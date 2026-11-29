@@ -64,3 +64,10 @@ record = ["dep:rerun"]
 # lists the changes.
 [patch.crates-io]
 quad-snd = { path = "vendor/quad-snd" }
+
+# `cargo test` (verify.ps1's tests) builds the tests optimized, keeping the
+# dev profile's debug assertions and overflow checks: the same results (Rust
+# keeps floating point exact at every optimization level), in a fraction of
+# the time.
+[profile.test]
+opt-level = 3

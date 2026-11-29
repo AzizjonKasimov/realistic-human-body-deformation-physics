@@ -273,7 +273,7 @@ From the repository root in PowerShell:
 .\tools\verify.ps1
 ```
 
-The Rust verifier gives every text file Unix line endings (see [Development Notes](#development-notes)), then runs formatting checks, simulation tests, deterministic strike playback and its offset sweep, anatomy diagnostics, and visual damage diagnostics, and prints how long each step took (about half a minute in all). The scenario and diagnostic programs run as release builds, which give the same results as debug builds several times faster. Options:
+The Rust verifier gives every text file Unix line endings (see [Development Notes](#development-notes)), then runs formatting checks, simulation tests, deterministic strike playback and its offset sweep, anatomy diagnostics, and visual damage diagnostics, and prints how long each step took. The scenario and diagnostic programs run as release builds, which give the same results as debug builds several times faster, and `cargo test` builds the tests optimized too (`[profile.test]` in `Cargo.toml`), keeping the debug build's assertions and overflow checks: its 258 tests ran in 48 s that way against 655 s unoptimized (2026-11-29), with the same results, since Rust keeps floating point exact at every optimization level. Options:
 
 - `-BuildApp` also rebuilds the root `realistic_physics.exe` (`-StopRunningApp` closes a running copy that blocks it).
 - `-Capture` also saves real app screenshots of the body at rest at 1280x720, 800x600, and 390x844 (see [Screenshots](#screenshots)).
