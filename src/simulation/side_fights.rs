@@ -146,7 +146,26 @@ pub fn bone_in_a_wound(world: &World, bone: &BoneSegment, at: Vec2) -> bool {
 /// Plays random fight `seed` for `seconds` between two side-view fighters
 /// built on `materials`, and says what it did.
 pub fn play_side_fight(seed: u64, seconds: f64, materials: Materials) -> SideFight {
+    play_side_fight_timed(seed, seconds, materials, None).0
+}
+
+/// Plays random fight `seed` as [`play_side_fight`] does, and with `clock`
+/// times every phase of its steps ([`World::time_phases`]) and the checks
+/// it makes after each step (bone through the skin, knockouts, falls, heads
+/// off their poses), whose milliseconds come last; `strike_scenarios
+/// --side-fights N --phases` lists them. Timing changes nothing the fight
+/// does.
+pub fn play_side_fight_timed(
+    seed: u64,
+    seconds: f64,
+    materials: Materials,
+    clock: Option<PhaseClock>,
+) -> (SideFight, PhaseTimes, f64) {
     let mut world = create_side_fighters(materials);
+    if clock.is_some() {
+        world.time_phases(clock);
+    }
+    let mut checks_ms = 0.0;
     let dt = world.materials.fixed_dt;
     let mut moves = RandomMoves::new(seed);
     let mut fight = SideFight {
@@ -170,6 +189,7 @@ pub fn play_side_fight(seed: u64, seconds: f64, materials: Materials) -> SideFig
             }
         }
         world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
+        let checked = clock.map(|clock| clock());
         let fastest = world
             .bones
             .iter()
@@ -236,6 +256,9 @@ pub fn play_side_fight(seed: u64, seconds: f64, materials: Materials) -> SideFig
                 _ => {}
             }
         }
+        if let (Some(clock), Some(checked)) = (clock, checked) {
+            checks_ms += clock() - checked;
+        }
     }
     for body in 0..2 {
         if let Some(since) = down_since[body] {
@@ -263,13 +286,14 @@ pub fn play_side_fight(seed: u64, seconds: f64, materials: Materials) -> SideFig
         }
     }
     fight.muscle_torn = world.stats.broken_muscle;
-    fight
+    (fight, world.phase_times().clone(), checks_ms)
 }
 
 #[cfg(test)]
 mod bare_tests {
     use super::*;
     use crate::inspect::{bare_bones, bone_name, BareBone};
+    use crate::simulation::on_all_cores::{in_order, say};
 
     /// One stretch of frames a bone showed through its flesh.
     struct Episode {
@@ -326,7 +350,8 @@ mod bare_tests {
     /// the flesh tied to it (`inspect::followed_phases`): `RP_BARE_MIN=0.05`
     /// prints phases that moved either that far, in pixels, rather than half
     /// a pixel, and `RP_BARE_RUNS=1` each run of a phase on its own line.
-    fn print_traced(world: &World, step: usize, bone: usize, flesh: &[usize]) {
+    /// What it prints goes into `told`.
+    fn print_traced(told: &mut String, world: &World, step: usize, bone: usize, flesh: &[usize]) {
         let least: f64 = std::env::var("RP_BARE_MIN")
             .ok()
             .and_then(|value| value.parse().ok())
@@ -336,12 +361,13 @@ mod bare_tests {
         let Some((first, phases)) = lines.split_first() else {
             return;
         };
-        println!(
+        say!(
+            told,
             "  step {step}: {first}, {}",
             doing_text(world, world.bones[bone].body as usize)
         );
         for line in phases {
-            println!("    {line}");
+            say!(told, "    {line}");
         }
     }
 
@@ -392,180 +418,196 @@ mod bare_tests {
                 found.out
             );
         }
-        for seed in first..=fights {
-            if only.is_some_and(|only| only != seed) {
-                continue;
-            }
-            // `RP_SET=name=value,...` changes settings as `--set` does, from
-            // the start or, with `RP_SET_AT=STEP`, from that step on.
-            let settings: Vec<(String, String)> = std::env::var("RP_SET")
-                .ok()
-                .map(|items| crate::parse_settings(&[items]).expect("RP_SET takes name=value"))
-                .unwrap_or_default();
-            let set_at: usize = std::env::var("RP_SET_AT")
-                .ok()
-                .and_then(|step| step.parse().ok())
-                .unwrap_or(0);
-            let mut materials = Materials::default();
-            if set_at == 0 {
-                crate::apply_settings(&mut materials, &settings).expect("RP_SET's settings");
-            }
-            let mut world = create_side_fighters(materials);
-            let dt = world.materials.fixed_dt;
-            let mut moves = RandomMoves::new(seed);
-            // `RP_MOVES=0:step=in,40:duck=on,60:jab` plays those moves on
-            // those steps instead of random ones, each written as a gesture
-            // writes it (`scenarios::fighter_move`).
-            let script: Option<Vec<(usize, usize, Move)>> =
-                std::env::var("RP_MOVES").ok().map(|script| {
-                    script
-                        .split(',')
-                        .filter_map(|part| {
-                            let (step, word) = part.split_once(':')?;
-                            match crate::scenarios::fighter_move(word)? {
-                                crate::scenarios::GestureStep::Act(body, made) => {
-                                    Some((step.parse().ok()?, body, made))
-                                }
-                                _ => None,
+        // The fights play on all cores (`on_all_cores`), and print in order.
+        let seeds: Vec<u64> = (first..=fights)
+            .filter(|&seed| !only.is_some_and(|only| only != seed))
+            .collect();
+        in_order(
+            seeds.len(),
+            |index| bare_bones_told(seeds[index], seconds, least, trace_bone, &trace_steps),
+            |_, told| print!("{told}"),
+        );
+    }
+
+    /// What `print_bare_bones` prints of fight `seed`: bone showing `least`
+    /// pixels or more out, and bone `trace_bone` followed through the steps
+    /// `trace_steps`.
+    fn bare_bones_told(
+        seed: u64,
+        seconds: f64,
+        least: f64,
+        trace_bone: Option<usize>,
+        trace_steps: &std::ops::RangeInclusive<usize>,
+    ) -> String {
+        let mut told = String::new();
+        // `RP_SET=name=value,...` changes settings as `--set` does, from
+        // the start or, with `RP_SET_AT=STEP`, from that step on.
+        let settings: Vec<(String, String)> = std::env::var("RP_SET")
+            .ok()
+            .map(|items| crate::parse_settings(&[items]).expect("RP_SET takes name=value"))
+            .unwrap_or_default();
+        let set_at: usize = std::env::var("RP_SET_AT")
+            .ok()
+            .and_then(|step| step.parse().ok())
+            .unwrap_or(0);
+        let mut materials = Materials::default();
+        if set_at == 0 {
+            crate::apply_settings(&mut materials, &settings).expect("RP_SET's settings");
+        }
+        let mut world = create_side_fighters(materials);
+        let dt = world.materials.fixed_dt;
+        let mut moves = RandomMoves::new(seed);
+        // `RP_MOVES=0:step=in,40:duck=on,60:jab` plays those moves on
+        // those steps instead of random ones, each written as a gesture
+        // writes it (`scenarios::fighter_move`).
+        let script: Option<Vec<(usize, usize, Move)>> =
+            std::env::var("RP_MOVES").ok().map(|script| {
+                script
+                    .split(',')
+                    .filter_map(|part| {
+                        let (step, word) = part.split_once(':')?;
+                        match crate::scenarios::fighter_move(word)? {
+                            crate::scenarios::GestureStep::Act(body, made) => {
+                                Some((step.parse().ok()?, body, made))
                             }
-                        })
-                        .collect()
-                });
-            let mut earlier = MotionSnapshot::default();
-            let mut actual = MotionSnapshot::default();
-            let mut open: std::collections::BTreeMap<usize, Episode> = Default::default();
-            let mut episodes: Vec<(usize, Episode)> = Vec::new();
-            let mut breaks: Vec<(usize, usize, String)> = Vec::new();
-            let mut fractured = world.stats.fractured_bones;
-            let steps = (seconds / dt) as usize;
-            for step in 1..=steps {
-                if set_at > 0 && step == set_at {
-                    for (name, value) in &settings {
-                        world.set_setting(name, value).expect("RP_SET's settings");
-                    }
-                }
-                let mut input = InputState::default();
-                if let Some(script) = &script {
-                    for (slot, (_, body, made)) in
-                        script.iter().filter(|made| made.0 == step).enumerate()
-                    {
-                        input.moves[slot] = Some((*body, *made));
-                    }
-                } else {
-                    for (body, made) in moves.next_step().into_iter().enumerate() {
-                        if let Some(made) = made {
-                            input.moves[body] = Some((body, made));
+                            _ => None,
                         }
-                    }
-                }
-                world.capture_motion(&mut earlier);
-                // `RP_BARE_TRACE=FROM-TO` with `RP_BARE_BONE=N` follows bone N
-                // and the flesh tied to it through those steps, phase by
-                // phase.
-                let traced = trace_bone.filter(|_| trace_steps.contains(&step));
-                let flesh: Vec<usize> = traced.map_or(Vec::new(), |bone| {
-                    crate::inspect::follow_bone(&mut world, bone)
-                });
-                world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
-                if let Some(bone) = traced {
-                    print_traced(&world, step, bone, &flesh);
-                    world.trace(&[]);
-                }
-                if world.stats.fractured_bones > fractured {
-                    fractured = world.stats.fractured_bones;
-                    for (index, bone) in world.bones.iter().enumerate() {
-                        if (bone.fractured || bone.splinter)
-                            && !breaks.iter().any(|(_, known, _)| *known == index)
-                        {
-                            breaks.push((step, index, bone_name(&world, index)));
-                        }
-                    }
-                }
-                let on_step = bare_bones(&world);
-                world.blend_motion(&earlier, 0.5, &mut actual);
-                let between = bare_bones(&world);
-                world.restore_motion(&actual);
-                let mut seen: Vec<(BareBone, bool)> = Vec::new();
-                for found in on_step.iter().filter(|found| found.out >= least) {
-                    seen.push((*found, true));
-                }
-                for found in between.iter().filter(|found| found.out >= least) {
-                    if let Some(known) = seen.iter_mut().find(|(known, _)| known.bone == found.bone)
-                    {
-                        known.0.out = known.0.out.max(found.out);
-                    } else {
-                        seen.push((*found, false));
-                    }
-                }
-                for (found, shown_on_step) in &seen {
-                    let body = world.bones[found.bone].body as usize;
-                    let episode = open.entry(found.bone).or_insert_with(|| Episode {
-                        from: step,
-                        to: step,
-                        out: 0.0,
-                        bare: 0.0,
-                        at: found.farthest,
-                        wound: false,
-                        on_step: false,
-                        doing: doing_text(&world, body),
-                    });
-                    episode.to = step;
-                    episode.wound |=
-                        bone_in_a_wound(&world, &world.bones[found.bone], found.farthest);
-                    if found.out > episode.out {
-                        episode.at = found.farthest;
-                    }
-                    episode.out = episode.out.max(found.out);
-                    episode.bare = episode.bare.max(found.bare);
-                    episode.on_step |= *shown_on_step;
-                }
-                let closed: Vec<usize> = open
-                    .keys()
-                    .copied()
-                    .filter(|bone| !seen.iter().any(|(found, _)| found.bone == *bone))
-                    .collect();
-                for bone in closed {
-                    let episode = open.remove(&bone).expect("open");
-                    episodes.push((bone, episode));
+                    })
+                    .collect()
+            });
+        let mut earlier = MotionSnapshot::default();
+        let mut actual = MotionSnapshot::default();
+        let mut open: std::collections::BTreeMap<usize, Episode> = Default::default();
+        let mut episodes: Vec<(usize, Episode)> = Vec::new();
+        let mut breaks: Vec<(usize, usize, String)> = Vec::new();
+        let mut fractured = world.stats.fractured_bones;
+        let steps = (seconds / dt) as usize;
+        for step in 1..=steps {
+            if set_at > 0 && step == set_at {
+                for (name, value) in &settings {
+                    world.set_setting(name, value).expect("RP_SET's settings");
                 }
             }
-            for (bone, episode) in open {
+            let mut input = InputState::default();
+            if let Some(script) = &script {
+                for (slot, (_, body, made)) in
+                    script.iter().filter(|made| made.0 == step).enumerate()
+                {
+                    input.moves[slot] = Some((*body, *made));
+                }
+            } else {
+                for (body, made) in moves.next_step().into_iter().enumerate() {
+                    if let Some(made) = made {
+                        input.moves[body] = Some((body, made));
+                    }
+                }
+            }
+            world.capture_motion(&mut earlier);
+            // `RP_BARE_TRACE=FROM-TO` with `RP_BARE_BONE=N` follows bone N
+            // and the flesh tied to it through those steps, phase by
+            // phase.
+            let traced = trace_bone.filter(|_| trace_steps.contains(&step));
+            let flesh: Vec<usize> = traced.map_or(Vec::new(), |bone| {
+                crate::inspect::follow_bone(&mut world, bone)
+            });
+            world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
+            if let Some(bone) = traced {
+                print_traced(&mut told, &world, step, bone, &flesh);
+                world.trace(&[]);
+            }
+            if world.stats.fractured_bones > fractured {
+                fractured = world.stats.fractured_bones;
+                for (index, bone) in world.bones.iter().enumerate() {
+                    if (bone.fractured || bone.splinter)
+                        && !breaks.iter().any(|(_, known, _)| *known == index)
+                    {
+                        breaks.push((step, index, bone_name(&world, index)));
+                    }
+                }
+            }
+            let on_step = bare_bones(&world);
+            world.blend_motion(&earlier, 0.5, &mut actual);
+            let between = bare_bones(&world);
+            world.restore_motion(&actual);
+            let mut seen: Vec<(BareBone, bool)> = Vec::new();
+            for found in on_step.iter().filter(|found| found.out >= least) {
+                seen.push((*found, true));
+            }
+            for found in between.iter().filter(|found| found.out >= least) {
+                if let Some(known) = seen.iter_mut().find(|(known, _)| known.bone == found.bone) {
+                    known.0.out = known.0.out.max(found.out);
+                } else {
+                    seen.push((*found, false));
+                }
+            }
+            for (found, shown_on_step) in &seen {
+                let body = world.bones[found.bone].body as usize;
+                let episode = open.entry(found.bone).or_insert_with(|| Episode {
+                    from: step,
+                    to: step,
+                    out: 0.0,
+                    bare: 0.0,
+                    at: found.farthest,
+                    wound: false,
+                    on_step: false,
+                    doing: doing_text(&world, body),
+                });
+                episode.to = step;
+                episode.wound |= bone_in_a_wound(&world, &world.bones[found.bone], found.farthest);
+                if found.out > episode.out {
+                    episode.at = found.farthest;
+                }
+                episode.out = episode.out.max(found.out);
+                episode.bare = episode.bare.max(found.bare);
+                episode.on_step |= *shown_on_step;
+            }
+            let closed: Vec<usize> = open
+                .keys()
+                .copied()
+                .filter(|bone| !seen.iter().any(|(found, _)| found.bone == *bone))
+                .collect();
+            for bone in closed {
+                let episode = open.remove(&bone).expect("open");
                 episodes.push((bone, episode));
             }
-            episodes.sort_by_key(|(_, episode)| episode.from);
-            println!(
-                "seed {seed}: {} episodes of bone showing {least} px or more out, bones broken {}, world digest {:016x} after {steps} steps",
-                episodes.len(),
-                world.stats.fractured_bones,
-                crate::inspect::digest(&world)
-            );
-            for (step, bone, name) in &breaks {
-                println!("  step {step}: broke, piece {bone} {name}");
-            }
-            for (bone, episode) in &episodes {
-                let segment = &world.bones[*bone];
-                println!(
-                    "  steps {}-{} ({} frames){}{}: fighter {} {} [{}{}], out {:.1} px at ({:.0}, {:.0}), bare {:.1} px; {}",
-                    episode.from,
-                    episode.to,
-                    episode.to - episode.from + 1,
-                    if episode.on_step { "" } else { " between steps only" },
-                    if episode.wound { " in a wound" } else { "" },
-                    segment.body,
-                    bone_name(&world, *bone),
-                    bone,
-                    if segment.fractured || segment.splinter {
-                        ", broken"
-                    } else {
-                        ""
-                    },
-                    episode.out,
-                    episode.at.x,
-                    episode.at.y,
-                    episode.bare,
-                    episode.doing
-                );
-            }
         }
+        for (bone, episode) in open {
+            episodes.push((bone, episode));
+        }
+        episodes.sort_by_key(|(_, episode)| episode.from);
+        say!(told,
+            "seed {seed}: {} episodes of bone showing {least} px or more out, bones broken {}, world digest {:016x} after {steps} steps",
+            episodes.len(),
+            world.stats.fractured_bones,
+            crate::inspect::digest(&world)
+        );
+        for (step, bone, name) in &breaks {
+            say!(told, "  step {step}: broke, piece {bone} {name}");
+        }
+        for (bone, episode) in &episodes {
+            let segment = &world.bones[*bone];
+            say!(told,
+                "  steps {}-{} ({} frames){}{}: fighter {} {} [{}{}], out {:.1} px at ({:.0}, {:.0}), bare {:.1} px; {}",
+                episode.from,
+                episode.to,
+                episode.to - episode.from + 1,
+                if episode.on_step { "" } else { " between steps only" },
+                if episode.wound { " in a wound" } else { "" },
+                segment.body,
+                bone_name(&world, *bone),
+                bone,
+                if segment.fractured || segment.splinter {
+                    ", broken"
+                } else {
+                    ""
+                },
+                episode.out,
+                episode.at.x,
+                episode.at.y,
+                episode.bare,
+                episode.doing
+            );
+        }
+        told
     }
 }

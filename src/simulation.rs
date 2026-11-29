@@ -18,6 +18,8 @@ mod knockout;
 mod lean;
 mod motion;
 mod mover;
+#[cfg(test)]
+mod on_all_cores;
 mod outline;
 mod phases;
 #[cfg(test)]
@@ -53,7 +55,9 @@ pub use motion::MotionSnapshot;
 pub use mover::{Move, Mover};
 pub use phases::{PhaseClock, PhaseTime, PhaseTimes, Traced, TracedStage};
 pub use punch::Punch;
-pub use side_fights::{bone_in_a_wound, play_side_fight, RandomMoves, SideFight, BONE_SHOWS_PX};
+pub use side_fights::{
+    bone_in_a_wound, play_side_fight, play_side_fight_timed, RandomMoves, SideFight, BONE_SHOWS_PX,
+};
 pub use sight::{Doing, LandedPunch, PunchKind, Punching, Stamina, Stepping, Struck};
 pub use stance::{Carry, FootHold, HipHold, JointDrive, Limb, PostureBinding};
 pub use tendons::{Muscle, Tendon, TendonEnd};

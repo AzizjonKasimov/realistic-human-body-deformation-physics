@@ -20,6 +20,52 @@ pub(crate) const SIDE_FIGHT_SECONDS: f64 = 20.0;
 /// what the fights were played with.
 pub(crate) const SIDE_FIGHTS_HEADER: &str = "fight,seed,seconds,left_joints_torn,right_joints_torn,left_joints_slipped,right_joints_slipped,left_bones_broken,right_bones_broken,left_skin_torn,right_skin_torn,muscle_torn,left_knocked_out,right_knocked_out,left_fell,right_fell,left_head_off_cm,right_head_off_cm,fastest_m_s,left_torn_joints,right_torn_joints,left_slipped_joints,right_slipped_joints,left_downs,right_downs,left_got_up,right_got_up,left_longest_down_s,right_longest_down_s,left_bone_shown,right_bone_shown,left_bone_shown_px,right_bone_shown_px,left_bone_in_wounds,right_bone_in_wounds,left_bone_shown_at_sides,right_bone_shown_at_sides";
 
+/// Plays side-view fights `seed` to `seed + count - 1` one after another on
+/// one thread, each [`SIDE_FIGHT_SECONDS`] long, with every phase of their
+/// steps timed and the checks each fight makes after a step (bone through
+/// the skin, knockouts, falls, heads off their poses), and prints and writes
+/// where a step's time goes, slowest phase first (`--side-fights N
+/// --phases`, `side_fight_phases.txt`).
+pub(crate) fn time_side_fight_phases(count: usize, seed: u64, output_dir: &Path) {
+    let materials = rp::scenarios::set_materials();
+    let mut total = rp::PhaseTimes::default();
+    let mut checks_ms = 0.0;
+    let mut fight_lines = String::new();
+    for seed in seed..seed + count as u64 {
+        let (_, times, checks) =
+            rp::play_side_fight_timed(seed, SIDE_FIGHT_SECONDS, materials.clone(), Some(now_ms));
+        let steps = times.steps.max(1) as f64;
+        fight_lines.push_str(&format!(
+            "  {:<30} {:>7.3} {:>8.3} {:>7.3}\n",
+            format!("seed {seed}"),
+            times.total_ms / steps,
+            times.slowest_step_ms,
+            checks / steps
+        ));
+        checks_ms += checks;
+        total.merge(&times);
+    }
+    let steps = total.steps.max(1) as f64;
+    let mut report = format!(
+        "{} steps of {count} random side-view fights, seeds {seed} to {}, {SIDE_FIGHT_SECONDS} s each, on one thread: {:.3} ms a step on average, {:.3} ms at most; the checks each fight makes after a step took {:.3} ms more\n\n",
+        total.steps,
+        seed + count as u64 - 1,
+        total.total_ms / steps,
+        total.slowest_step_ms,
+        checks_ms / steps
+    );
+    report.push_str(&phase_table(&total));
+    report.push_str(&format!(
+        "  {:<30} {:>7} {:>8} {:>7}\n",
+        "fight", "ms/step", "slowest", "checks"
+    ));
+    report.push_str(&fight_lines);
+    let path = output_dir.join("side_fight_phases.txt");
+    fs::write(&path, &report).expect("write side fight phase times");
+    print!("{report}");
+    println!("wrote {}", path.display());
+}
+
 /// Plays side-view fights `seed` to `seed + count - 1`, each
 /// [`SIDE_FIGHT_SECONDS`] long, on all cores, writes them to
 /// `side_fights.csv` in `output_dir`, and prints and writes what they did.

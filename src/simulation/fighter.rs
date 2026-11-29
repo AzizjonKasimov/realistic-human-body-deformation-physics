@@ -1022,6 +1022,7 @@ pub fn side_fighters_from(body: &World, spacing: f64) -> World {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::simulation::on_all_cores::{all_in_order, in_order, say};
 
     fn fighter() -> World {
         create_side_fighter_in(crate::world_frame(), Materials::default())
@@ -1816,19 +1817,18 @@ mod tests {
             );
         }
         let detail = std::env::var("RP_DETAIL").is_ok();
-        let mut tally: std::collections::BTreeMap<String, [f64; 16]> = Default::default();
+        // Each distance's jab and cross, into open hands and into a block;
+        // `RP_ONLY=cross` or `jab`, and `RP_BLOCK=0` or `1`, play only those.
+        let only = std::env::var("RP_ONLY").unwrap_or_default();
+        let block = std::env::var("RP_BLOCK").unwrap_or_default();
+        let mut runs = Vec::new();
         for spacing in (0..46).map(|step| 0.50 + step as f64 * 0.005) {
-            let pair = side_fighters_from(&one, spacing);
             for (made, blocked) in [
                 (Move::Jab, false),
                 (Move::Cross, false),
                 (Move::Jab, true),
                 (Move::Cross, true),
             ] {
-                // `RP_ONLY=cross` or `jab`, and `RP_BLOCK=0` or `1`, play
-                // only those.
-                let only = std::env::var("RP_ONLY").unwrap_or_default();
-                let block = std::env::var("RP_BLOCK").unwrap_or_default();
                 if (only == "cross" && made != Move::Cross)
                     || (only == "jab" && made != Move::Jab)
                     || (block == "0" && blocked)
@@ -1836,7 +1836,17 @@ mod tests {
                 {
                     continue;
                 }
-                let mut world = pair.clone();
+                runs.push((spacing, made, blocked));
+            }
+        }
+        // Played on all cores (`on_all_cores`), each run's numbers added to
+        // its kind's in the runs' order.
+        let mut tally: std::collections::BTreeMap<String, [f64; 16]> = Default::default();
+        in_order(
+            runs.len(),
+            |index| {
+                let (spacing, made, blocked) = runs[index];
+                let mut world = side_fighters_from(&one, spacing);
                 world.keep_journal();
                 let dt = world.materials.fixed_dt;
                 let rig = world.bodies[1].fighter.clone().unwrap();
@@ -1951,30 +1961,34 @@ mod tests {
                         thrown.max(hypot(gained.x, gained.y) / h * mm * 0.001 / STANDARD_GRAVITY);
                 }
                 let key = format!("{made:?}{}", if blocked { " into a block" } else { "" });
-                let sums = tally.entry(key).or_default();
-                sums[0] += 1.0;
-                sums[1] += f64::from(!landed.is_empty());
-                sums[2] += landed_speed;
-                sums[3] += head_speed;
-                sums[4] += f64::from(world.stats.broken_skin > 0);
-                sums[5] += f64::from(world.stats.broken_bone_joints > 0);
-                sums[6] += f64::from(world.stats.bone_joint_subluxations > 0);
-                sums[7] += f64::from(world.stats.fractured_bones > 0);
-                if !landed.is_empty() {
-                    sums[8] += f64::from(reddened[0] > 0);
-                    sums[9] += f64::from(reddened[1] > 0);
-                    sums[10] += head_moved * mm * 0.1;
-                    sums[11] = sums[11].max(pressed);
-                    sums[12] += turned.to_degrees();
-                    sums[13] += spun;
-                    sums[14] += spin;
-                    sums[15] += thrown;
-                }
+                // This run's share of its kind's numbers, added up below: those
+                // from 8 on count only for a punch that landed, and 11 is the
+                // greatest.
+                let run = [
+                    1.0,
+                    f64::from(!landed.is_empty()),
+                    landed_speed,
+                    head_speed,
+                    f64::from(world.stats.broken_skin > 0),
+                    f64::from(world.stats.broken_bone_joints > 0),
+                    f64::from(world.stats.bone_joint_subluxations > 0),
+                    f64::from(world.stats.fractured_bones > 0),
+                    f64::from(reddened[0] > 0),
+                    f64::from(reddened[1] > 0),
+                    head_moved * mm * 0.1,
+                    pressed,
+                    turned.to_degrees(),
+                    spun,
+                    spin,
+                    thrown,
+                ];
+                let mut told = String::new();
                 if !detail && !story {
-                    continue;
+                    return (key, run, !landed.is_empty(), told);
                 }
                 let (watched, _, _) = world.hardest_head_spin(1).unwrap_or_default();
-                println!(
+                say!(
+                    told,
                     "{spacing:.3} apart, {made:?}{}: fist up to {fastest:.1} m/s, landed at {landed:.1?} m/s; reddened points head and trunk {}, arms {}; skull pressed {pressed:.2} of its strength, head up to {head_speed:.1} m/s and {:.1} cm off its hips, turned {:.0} deg, spun at up to {spun:.0} rad/s2 (watched {watched:.0}{}) and {spin:.1} rad/s, its turning changed by {changed:.1} rad/s within the blow, and thrown at {thrown:.0} g, hips shoved {:.1} cm; torn joints {}, skin {}, muscle {}, broken bones {}",
                     if blocked { " into a block" } else { "" },
                     reddened[0],
@@ -1991,12 +2005,28 @@ mod tests {
                 if story {
                     if let Some(journal) = world.journal() {
                         for line in crate::inspect::story(&world, journal) {
-                            println!("    {line}");
+                            say!(told, "    {line}");
                         }
                     }
                 }
-            }
-        }
+                (key, run, !landed.is_empty(), told)
+            },
+            |_, (key, run, landed, told)| {
+                let sums = tally.entry(key).or_default();
+                for (slot, (sum, value)) in sums.iter_mut().zip(run).enumerate() {
+                    if slot < 8 {
+                        *sum += value;
+                    } else if landed {
+                        *sum = if slot == 11 {
+                            sum.max(value)
+                        } else {
+                            *sum + value
+                        };
+                    }
+                }
+                print!("{told}");
+            },
+        );
         for (key, sums) in tally {
             let landed = sums[1].max(1.0);
             println!(
@@ -2129,87 +2159,111 @@ mod tests {
     fn print_body_punches() {
         let one = create_side_fighter_in(crate::world_frame(), materials());
         let to_head = std::env::var("RP_HEAD").is_ok();
-        for defence in ["open", "a high block", "a low block"] {
-            for made in [Move::Jab, Move::Cross] {
-                let mut struck: std::collections::BTreeMap<String, usize> = Default::default();
-                let (mut speeds, mut hurt_total, mut ribs) = (Vec::new(), 0, 0);
-                for spacing in (0..46).map(|step| 0.50 + step as f64 * 0.005) {
-                    let mut world = side_fighters_from(&one, spacing);
-                    world.keep_journal();
-                    let mut moves = Vec::new();
-                    if !to_head {
-                        moves.push((0, 0, Move::Duck(true)));
-                    }
-                    if defence != "open" {
-                        moves.push((0, 1, Move::Block(true)));
-                    }
-                    if defence == "a low block" {
-                        moves.push((0, 1, Move::Duck(true)));
-                    }
-                    moves.push((25, 0, made));
-                    let mut landed = None;
-                    for step in 0..75 {
-                        play(&mut world, step..step + 1, &moves);
-                        if landed.is_none() {
-                            landed = world.landed_punches().iter().find(|p| p.by == 0).copied();
-                        }
-                    }
-                    let what = landed.map_or("nothing".to_string(), |p| format!("{:?}", p.struck));
-                    // `RP_DETAIL=1` names what tore or broke, and where.
-                    if std::env::var("RP_DETAIL").is_ok() && hurt(&world) > 0 {
-                        let journal = world.journal().map_or(&[][..], |j| &j.events[..]);
-                        let named: Vec<String> = journal
-                            .iter()
-                            .filter(|event| {
-                                matches!(
-                                    event.kind,
-                                    EventKind::SkinTorn
-                                        | EventKind::MuscleTorn
-                                        | EventKind::JointSlipped
-                                        | EventKind::JointTorn
-                                        | EventKind::BoneBroken
-                                )
-                            })
-                            .map(|event| {
-                                let bone = match event.subject {
-                                    Subject::Spring(spring) => world
-                                        .springs
-                                        .get(spring)
-                                        .map(|s| world.point_holds[s.a].posture.bones[0]),
-                                    Subject::Joint(joint) => {
-                                        world.bone_joints.get(joint).map(|j| j.a)
-                                    }
-                                    Subject::Bone(bone) => Some(bone),
-                                    _ => None,
-                                };
-                                let part = bone
-                                    .and_then(|bone| world.bones.get(bone))
-                                    .map_or("?".to_string(), |bone| {
-                                        format!("{} of body {}", bone.part.name(), bone.body)
-                                    });
-                                format!(
-                                    "{} at frame {} ({part})",
-                                    event.kind.describe(),
-                                    event.step + 1
-                                )
-                            })
-                            .collect();
-                        println!("  {spacing:.3} {what}: {}", named.join("; "));
-                    }
-                    *struck.entry(what).or_default() += 1;
-                    speeds.extend(landed.map(|p| p.speed));
-                    hurt_total += hurt(&world);
-                    ribs += world
-                        .body_state(1)
-                        .map_or(0, |state| state.fractures[BonePart::Rib.index()]);
+        // Each defence's jab and cross from each of the 46 distances, played
+        // on all cores (`on_all_cores`) and counted in order.
+        let kinds: Vec<(&str, Move)> = ["open", "a high block", "a low block"]
+            .into_iter()
+            .flat_map(|defence| [(defence, Move::Jab), (defence, Move::Cross)])
+            .collect();
+        let mut struck: std::collections::BTreeMap<String, usize> = Default::default();
+        let (mut speeds, mut hurt_total, mut ribs) = (Vec::new(), 0, 0);
+        in_order(
+            kinds.len() * 46,
+            |index| {
+                let (defence, made) = kinds[index / 46];
+                let spacing = 0.50 + (index % 46) as f64 * 0.005;
+                let mut world = side_fighters_from(&one, spacing);
+                world.keep_journal();
+                let mut moves = Vec::new();
+                if !to_head {
+                    moves.push((0, 0, Move::Duck(true)));
                 }
-                let mean = speeds.iter().sum::<f64>() / speeds.len().max(1) as f64;
-                println!(
-                    "{made:?} {} into {defence}: struck {struck:?}, at {mean:.1} m/s on average; {hurt_total} torn or broken in all, {ribs} ribs",
-                    if to_head { "at the head" } else { "from a duck, at the body" },
-                );
-            }
-        }
+                if defence != "open" {
+                    moves.push((0, 1, Move::Block(true)));
+                }
+                if defence == "a low block" {
+                    moves.push((0, 1, Move::Duck(true)));
+                }
+                moves.push((25, 0, made));
+                let mut landed = None;
+                for step in 0..75 {
+                    play(&mut world, step..step + 1, &moves);
+                    if landed.is_none() {
+                        landed = world.landed_punches().iter().find(|p| p.by == 0).copied();
+                    }
+                }
+                let what = landed.map_or("nothing".to_string(), |p| format!("{:?}", p.struck));
+                let mut told = String::new();
+                // `RP_DETAIL=1` names what tore or broke, and where.
+                if std::env::var("RP_DETAIL").is_ok() && hurt(&world) > 0 {
+                    let journal = world.journal().map_or(&[][..], |j| &j.events[..]);
+                    let named: Vec<String> = journal
+                        .iter()
+                        .filter(|event| {
+                            matches!(
+                                event.kind,
+                                EventKind::SkinTorn
+                                    | EventKind::MuscleTorn
+                                    | EventKind::JointSlipped
+                                    | EventKind::JointTorn
+                                    | EventKind::BoneBroken
+                            )
+                        })
+                        .map(|event| {
+                            let bone = match event.subject {
+                                Subject::Spring(spring) => world
+                                    .springs
+                                    .get(spring)
+                                    .map(|s| world.point_holds[s.a].posture.bones[0]),
+                                Subject::Joint(joint) => world.bone_joints.get(joint).map(|j| j.a),
+                                Subject::Bone(bone) => Some(bone),
+                                _ => None,
+                            };
+                            let part = bone
+                                .and_then(|bone| world.bones.get(bone))
+                                .map_or("?".to_string(), |bone| {
+                                    format!("{} of body {}", bone.part.name(), bone.body)
+                                });
+                            format!(
+                                "{} at frame {} ({part})",
+                                event.kind.describe(),
+                                event.step + 1
+                            )
+                        })
+                        .collect();
+                    say!(told, "  {spacing:.3} {what}: {}", named.join("; "));
+                }
+                let broken_ribs = world
+                    .body_state(1)
+                    .map_or(0, |state| state.fractures[BonePart::Rib.index()]);
+                (
+                    what,
+                    landed.map(|p| p.speed),
+                    hurt(&world),
+                    broken_ribs,
+                    told,
+                )
+            },
+            |index, (what, speed, torn, broken_ribs, told)| {
+                print!("{told}");
+                *struck.entry(what).or_default() += 1;
+                speeds.extend(speed);
+                hurt_total += torn;
+                ribs += broken_ribs;
+                // A kind's last distance: its line, and its counts start again.
+                if index % 46 == 45 {
+                    let (defence, made) = kinds[index / 46];
+                    let mean = speeds.iter().sum::<f64>() / speeds.len().max(1) as f64;
+                    println!(
+                        "{made:?} {} into {defence}: struck {struck:?}, at {mean:.1} m/s on average; {hurt_total} torn or broken in all, {ribs} ribs",
+                        if to_head { "at the head" } else { "from a duck, at the body" },
+                    );
+                    struck.clear();
+                    speeds.clear();
+                    (hurt_total, ribs) = (0, 0);
+                }
+            },
+        );
     }
 
     /// A high block covers the head and a low block the body: a cross thrown
@@ -2538,9 +2592,18 @@ mod tests {
     #[test]
     #[ignore]
     fn random_fights_leave_the_fighters_whole() {
+        // The six fights, each watched and played as the scenario tool plays
+        // it, on all cores; judged in order on this thread.
+        let played = all_in_order(6, |index| {
+            let seed = index as u64 + 1;
+            let mut told = String::new();
+            let seen = random_fight_watched(seed, 20.0, None, None, &mut told);
+            (seen, play_side_fight(seed, 20.0, materials()), told)
+        });
         let mut fibres = 0;
-        for seed in 1..=6 {
-            let seen = random_fight_watched(seed, 20.0, None, None);
+        for (index, (seen, fight, told)) in played.into_iter().enumerate() {
+            let seed = index + 1;
+            print!("{told}");
             let stats = seen.world.stats;
             assert_eq!(
                 (
@@ -2567,7 +2630,6 @@ mod tests {
             // No bone shows through whole skin (`skin_hold.rs`): before the
             // skin held a fighter's bones in, bone showed in fights 1, 3,
             // and 4 as punches landed.
-            let fight = play_side_fight(seed, 20.0, materials());
             assert_eq!(
                 fight.bone_shown,
                 [0, 0],
@@ -2639,7 +2701,9 @@ mod tests {
     #[test]
     fn the_scenario_tools_random_fights_are_the_tests() {
         let fight = play_side_fight(15, 20.0, materials());
-        let seen = random_fight_watched(15, 20.0, None, None);
+        let mut told = String::new();
+        let seen = random_fight_watched(15, 20.0, None, None, &mut told);
+        print!("{told}");
         assert_eq!(fight.head_off, [seen.head_off[0].0, seen.head_off[1].0]);
         for body in 0..2 {
             assert_eq!(
@@ -2659,12 +2723,15 @@ mod tests {
     /// from where it began with that bone traced, and prints what each phase
     /// of the step did to it. With `followed`, some frames and some bones,
     /// it prints what each phase of each of those frames did to each of
-    /// those bones, and which limbs pressed on them.
+    /// those bones, and which limbs pressed on them. What it prints goes
+    /// into `told`, for the fight to be printed whole beside others
+    /// (`on_all_cores`).
     fn random_fight_watched(
         seed: u64,
         seconds: f64,
         flung: Option<f64>,
         followed: Option<(std::ops::RangeInclusive<usize>, Vec<usize>)>,
+        told: &mut String,
     ) -> FightSeen {
         let mut world = create_side_fighters(materials());
         world.keep_journal();
@@ -2699,7 +2766,8 @@ mod tests {
             world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
             // `RP_BREAKS=1` prints what each fighter was doing as a bone broke.
             if world.stats.fractured_bones > broken && std::env::var("RP_BREAKS").is_ok() {
-                println!(
+                say!(
+                    told,
                     "    frame {}: a bone broke
       fighter 0: {}
       fighter 1: {}",
@@ -2709,14 +2777,20 @@ mod tests {
                 );
             }
             if let Some((_, bones)) = follows {
-                println!("    frame {}: moves {:?}", frame + 1, &input.moves[..2]);
+                say!(
+                    told,
+                    "    frame {}: moves {:?}",
+                    frame + 1,
+                    &input.moves[..2]
+                );
                 // Where each fighter's head and hips are, and what it is
                 // doing.
                 for body in 0..2 {
                     let rig = world.bodies[body].fighter.as_ref().unwrap();
                     let (skull, pelvis) = (world.bones[rig.skull], world.bones[rig.pelvis]);
                     let head = lerp(skull.a, skull.b, 0.5);
-                    println!(
+                    say!(
+                        told,
                         "      fighter {body}: head ({:.0}, {:.0}), hips ({:.0}, {:.0}); {}",
                         head.x,
                         head.y,
@@ -2727,7 +2801,7 @@ mod tests {
                 }
                 for (target, &bone) in bones.iter().enumerate() {
                     let segment = world.bones[bone];
-                    println!(
+                    say!(told,
                         "      bone {bone} ({} of body {}, {:?}), {:?}, from ({:.0}, {:.0}) to ({:.0}, {:.0})",
                         segment.part.name(),
                         segment.body,
@@ -2741,7 +2815,7 @@ mod tests {
                     for stage in world.traced_stages() {
                         let moved = hypot(stage.moved.x, stage.moved.y);
                         if stage.target == target && (moved > 1.0 || stage.turned.abs() > 0.02) {
-                            println!(
+                            say!(told,
                                 "        {:>20} at {:.2}: moved it ({:+.1}, {:+.1}) px, turned it {:+.3} rad",
                                 stage.phase, stage.time, stage.moved.x, stage.moved.y, stage.turned
                             );
@@ -2750,7 +2824,7 @@ mod tests {
                     let named = format!("bone {bone} (");
                     for line in world.traced_clashes() {
                         if line.contains(&named) && !line.ends_with(": 0 N") {
-                            println!("        {line}");
+                            say!(told, "        {line}");
                         }
                     }
                 }
@@ -2771,7 +2845,8 @@ mod tests {
                 .ok()
                 .and_then(|frames| frames.parse().ok());
             if every.is_some_and(|every| (frame + 1) % every.max(1) == 0) && followed.is_none() {
-                println!(
+                say!(
+                    told,
                     "    frame {}: heads {:.0} and {:.0} cm off their poses
       {}
       {}",
@@ -2804,7 +2879,7 @@ mod tests {
                 .unwrap();
             if fastest.0 > limit {
                 let bone = world.bones[fastest.1];
-                println!(
+                say!(told,
                     "frame {}: bone {} ({} of body {}, {:?}) moved at {:.1} m/s; moves this step {:?}",
                     world.journal().map_or(0, |journal| journal.steps.len()),
                     fastest.1,
@@ -2818,14 +2893,18 @@ mod tests {
                 before.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
                 // Which limbs pressed on each other in each substep.
                 for line in before.traced_clashes() {
-                    println!("    {line}");
+                    say!(told, "    {line}");
                 }
                 for stage in before.traced_stages() {
                     let moved = hypot(stage.moved.x, stage.moved.y);
                     if moved > 2.0 {
-                        println!(
+                        say!(
+                            told,
                             "    {:>24}: moved it ({:+.1}, {:+.1}) px, turned it {:+.2} rad",
-                            stage.phase, stage.moved.x, stage.moved.y, stage.turned
+                            stage.phase,
+                            stage.moved.x,
+                            stage.moved.y,
+                            stage.turned
                         );
                     }
                 }
@@ -2843,7 +2922,10 @@ mod tests {
 
     /// Prints what random fights do to the fighters, and how long a step
     /// takes (`cargo test --release --lib print_random_fights -- --ignored
-    /// --nocapture`).
+    /// --nocapture`). The fights play on all cores and print in order
+    /// (`on_all_cores`), so a step's time is a fight's own while the others
+    /// play beside it; `RP_THREADS=1` plays them one at a time, for a step's
+    /// time alone.
     #[test]
     #[ignore]
     fn print_random_fights() {
@@ -2857,231 +2939,243 @@ mod tests {
             .ok()
             .and_then(|fights| fights.parse().ok())
             .unwrap_or(6);
-        for seed in 1..=fights {
-            if only.is_some_and(|only| only != seed) {
-                continue;
-            }
-            let started = std::time::Instant::now();
-            // `RP_SECONDS=30` plays each fight that long instead of 20 s.
-            let seconds = std::env::var("RP_SECONDS")
-                .ok()
-                .and_then(|seconds| seconds.parse().ok())
-                .unwrap_or(20.0);
-            // `RP_FLUNG=30` stops at the first bone moved faster than 30 m/s
-            // and prints which phase moved it.
-            let flung = std::env::var("RP_FLUNG")
-                .ok()
-                .and_then(|speed| speed.parse().ok());
-            let FightSeen {
-                world,
-                tears,
-                moves,
-                head_off,
-                fastest,
-            } = random_fight_watched(seed, seconds, flung, None);
-            // `RP_WHY=8` with `RP_SEED` plays the fight again and follows,
-            // through the eight frames up to the first thing torn or put
-            // out, the bones it happened at: a joint's two bones, or the
-            // bones a torn fibre's two ends are held to.
-            let why: Option<usize> = std::env::var("RP_WHY")
-                .ok()
-                .and_then(|frames| frames.parse().ok());
-            let first_hurt = world.journal().and_then(|journal| {
-                journal.events.iter().find_map(|event| {
-                    let bones = match (event.kind, event.subject) {
-                        (EventKind::JointSlipped | EventKind::JointTorn, Subject::Joint(joint)) => {
-                            let joint = world.bone_joints.get(joint)?;
-                            vec![joint.a, joint.b]
-                        }
-                        (EventKind::SkinTorn | EventKind::MuscleTorn, Subject::Spring(spring)) => {
-                            let spring = world.springs.get(spring)?;
-                            let mut bones: Vec<usize> = [spring.a, spring.b]
-                                .iter()
-                                .map(|&point| world.point_holds[point].posture.bones[0])
-                                .collect();
-                            bones.dedup();
-                            bones
-                        }
-                        _ => return None,
-                    };
-                    Some((event.step as usize + 1, bones))
-                })
-            });
-            if let (Some(frames), Some((hurt, bones)), true) = (why, first_hurt, only.is_some()) {
-                println!("  why the first thing tore, at frame {hurt}:");
-                random_fight_watched(
-                    seed,
-                    hurt as f64 * world.materials.fixed_dt,
-                    None,
-                    Some((hurt.saturating_sub(frames)..=hurt, bones)),
-                );
-            }
-            let steps = seconds / world.materials.fixed_dt;
-            println!(
-                "seed {seed}: joints torn {}, slipped {}, bones broken {}, skin torn {}, muscle torn {}, bruises {}, {:.2} ms a step",
-                world.stats.broken_bone_joints,
-                world.stats.bone_joint_subluxations,
-                world.stats.fractured_bones,
-                world.stats.broken_skin,
-                world.stats.broken_muscle,
-                world.stats.contusion_events,
-                started.elapsed().as_secs_f64() * 1000.0 / steps,
+        let seeds: Vec<u64> = (1..=fights)
+            .filter(|&seed| !only.is_some_and(|only| only != seed))
+            .collect();
+        in_order(
+            seeds.len(),
+            |index| random_fight_told(seeds[index], only.is_some()),
+            |_, told| print!("{told}"),
+        );
+    }
+
+    /// What `print_random_fights` prints of fight `seed`, played `alone`
+    /// (`RP_SEED`) or among others.
+    fn random_fight_told(seed: u64, alone: bool) -> String {
+        let mut told = String::new();
+        let started = std::time::Instant::now();
+        // `RP_SECONDS=30` plays each fight that long instead of 20 s.
+        let seconds = std::env::var("RP_SECONDS")
+            .ok()
+            .and_then(|seconds| seconds.parse().ok())
+            .unwrap_or(20.0);
+        // `RP_FLUNG=30` stops at the first bone moved faster than 30 m/s
+        // and prints which phase moved it.
+        let flung = std::env::var("RP_FLUNG")
+            .ok()
+            .and_then(|speed| speed.parse().ok());
+        let FightSeen {
+            world,
+            tears,
+            moves,
+            head_off,
+            fastest,
+        } = random_fight_watched(seed, seconds, flung, None, &mut told);
+        // `RP_WHY=8` with `RP_SEED` plays the fight again and follows,
+        // through the eight frames up to the first thing torn or put
+        // out, the bones it happened at: a joint's two bones, or the
+        // bones a torn fibre's two ends are held to.
+        let why: Option<usize> = std::env::var("RP_WHY")
+            .ok()
+            .and_then(|frames| frames.parse().ok());
+        let first_hurt = world.journal().and_then(|journal| {
+            journal.events.iter().find_map(|event| {
+                let bones = match (event.kind, event.subject) {
+                    (EventKind::JointSlipped | EventKind::JointTorn, Subject::Joint(joint)) => {
+                        let joint = world.bone_joints.get(joint)?;
+                        vec![joint.a, joint.b]
+                    }
+                    (EventKind::SkinTorn | EventKind::MuscleTorn, Subject::Spring(spring)) => {
+                        let spring = world.springs.get(spring)?;
+                        let mut bones: Vec<usize> = [spring.a, spring.b]
+                            .iter()
+                            .map(|&point| world.point_holds[point].posture.bones[0])
+                            .collect();
+                        bones.dedup();
+                        bones
+                    }
+                    _ => return None,
+                };
+                Some((event.step as usize + 1, bones))
+            })
+        });
+        if let (Some(frames), Some((hurt, bones)), true) = (why, first_hurt, alone) {
+            say!(told, "  why the first thing tore, at frame {hurt}:");
+            random_fight_watched(
+                seed,
+                hurt as f64 * world.materials.fixed_dt,
+                None,
+                Some((hurt.saturating_sub(frames)..=hurt, bones)),
+                &mut told,
             );
-            println!("    the fastest a bone moved was {fastest:.1} m/s");
-            // `RP_GESTURE=1` with `RP_SEED` writes the fight as a gesture the
-            // app's capture mode plays (`--side --gesture`), to film it.
-            if only.is_some() && std::env::var("RP_GESTURE").is_ok() {
-                let on = |held: bool| if held { "on" } else { "off" };
-                let mut gesture = String::from("hammer:-1.6,0.95");
-                let mut at = 0;
-                for &(frame, body, made) in &moves {
-                    let frame = frame - 1;
-                    if frame > at {
-                        gesture += &format!(":wait={}", frame - at);
-                        at = frame;
-                    }
-                    let who = if body == 0 { "" } else { "2" };
-                    gesture += &match made {
-                        Move::Jab => format!(":jab{who}"),
-                        Move::Cross => format!(":cross{who}"),
-                        Move::StepIn => format!(":step{who}=in"),
-                        Move::StepOut => format!(":step{who}=out"),
-                        Move::LeanBack(held) => format!(":back{who}={}", on(held)),
-                        Move::Duck(held) => format!(":duck{who}={}", on(held)),
-                        Move::Block(held) => format!(":block{who}={}", on(held)),
-                        Move::Shoved(newton_seconds) => format!(":shove{who}={newton_seconds}"),
-                    };
+        }
+        let steps = seconds / world.materials.fixed_dt;
+        say!(told,
+            "seed {seed}: joints torn {}, slipped {}, bones broken {}, skin torn {}, muscle torn {}, bruises {}, {:.2} ms a step",
+            world.stats.broken_bone_joints,
+            world.stats.bone_joint_subluxations,
+            world.stats.fractured_bones,
+            world.stats.broken_skin,
+            world.stats.broken_muscle,
+            world.stats.contusion_events,
+            started.elapsed().as_secs_f64() * 1000.0 / steps,
+        );
+        say!(told, "    the fastest a bone moved was {fastest:.1} m/s");
+        // `RP_GESTURE=1` with `RP_SEED` writes the fight as a gesture the
+        // app's capture mode plays (`--side --gesture`), to film it.
+        if alone && std::env::var("RP_GESTURE").is_ok() {
+            let on = |held: bool| if held { "on" } else { "off" };
+            let mut gesture = String::from("hammer:-1.6,0.95");
+            let mut at = 0;
+            for &(frame, body, made) in &moves {
+                let frame = frame - 1;
+                if frame > at {
+                    gesture += &format!(":wait={}", frame - at);
+                    at = frame;
                 }
-                gesture += &format!(":wait={}", (steps as usize).saturating_sub(at));
-                println!("    gesture: {gesture}");
+                let who = if body == 0 { "" } else { "2" };
+                gesture += &match made {
+                    Move::Jab => format!(":jab{who}"),
+                    Move::Cross => format!(":cross{who}"),
+                    Move::StepIn => format!(":step{who}=in"),
+                    Move::StepOut => format!(":step{who}=out"),
+                    Move::LeanBack(held) => format!(":back{who}={}", on(held)),
+                    Move::Duck(held) => format!(":duck{who}={}", on(held)),
+                    Move::Block(held) => format!(":block{who}={}", on(held)),
+                    Move::Shoved(newton_seconds) => format!(":shove{who}={newton_seconds}"),
+                };
             }
-            // How hard each head was turned, and whether it was knocked out
-            // (`knockout.rs`).
-            for body in 0..2 {
-                let (hardest, spin, changed) = world.hardest_head_spin(body).unwrap_or_default();
-                let out = world.journal().and_then(|journal| {
-                    journal
-                        .events
-                        .iter()
-                        .find(|event| {
-                            event.kind == EventKind::KnockedOut
-                                && world.bone_body(match event.subject {
-                                    Subject::Bone(bone) => bone,
-                                    _ => MISSING_BONE,
-                                }) == body
-                        })
-                        .map(|event| event.step + 1)
-                });
-                println!(
-                    "    fighter {body}'s head was turned at up to {hardest:.0} rad/s2 and {spin:.1} rad/s, its turning changed by up to {changed:.1} rad/s within a blow{}{}",
-                    out.map_or(String::new(), |frame| format!(", knocked out at frame {frame}")),
-                    if world.fighter_fallen(body) && out.is_none() {
-                        ", fallen"
-                    } else {
-                        ""
-                    },
-                );
-            }
-            // How well each body followed its moves.
-            for (body, (farthest, first)) in head_off.iter().enumerate() {
-                println!(
-                    "    fighter {body}'s head got {:.0} cm from where its pose put it{}",
-                    farthest * 100.0,
-                    first.map_or(String::new(), |frame| format!(
-                        ", more than 25 cm from frame {frame}"
-                    )),
-                );
-                // With `RP_SEED`, every move either fighter made up to then.
-                if let (Some(first), true) = (first, only.is_some()) {
-                    for (frame, mover, made) in &moves {
-                        if frame <= first {
-                            println!("      frame {frame}: fighter {mover} {made:?}");
-                        }
-                    }
-                }
-            }
-            // How near the fighters stood when things tore: they begin
-            // `SIDE_FIGHTER_SPACING` apart.
-            let within = |from: f64, to: f64| -> i32 {
-                tears[1..]
+            gesture += &format!(":wait={}", (steps as usize).saturating_sub(at));
+            say!(told, "    gesture: {gesture}");
+        }
+        // How hard each head was turned, and whether it was knocked out
+        // (`knockout.rs`).
+        for body in 0..2 {
+            let (hardest, spin, changed) = world.hardest_head_spin(body).unwrap_or_default();
+            let out = world.journal().and_then(|journal| {
+                journal
+                    .events
                     .iter()
-                    .filter(|(apart, _)| (from..to).contains(apart))
-                    .map(|(_, torn)| torn)
-                    .sum()
-            };
-            println!(
-                "    hips {:.2} m apart to begin with, nearest {:.2} m; torn with the hips under 0.6 m apart {}, to 0.9 m {}, to 1.2 m {}, farther {}",
-                hips_apart(&create_side_fighters(Materials::default())),
-                tears[0].0,
-                within(0.0, 0.6),
-                within(0.6, 0.9),
-                within(0.9, 1.2),
-                within(1.2, f64::INFINITY),
+                    .find(|event| {
+                        event.kind == EventKind::KnockedOut
+                            && world.bone_body(match event.subject {
+                                Subject::Bone(bone) => bone,
+                                _ => MISSING_BONE,
+                            }) == body
+                    })
+                    .map(|event| event.step + 1)
+            });
+            say!(told,
+                "    fighter {body}'s head was turned at up to {hardest:.0} rad/s2 and {spin:.1} rad/s, its turning changed by up to {changed:.1} rad/s within a blow{}{}",
+                out.map_or(String::new(), |frame| format!(", knocked out at frame {frame}")),
+                if world.fighter_fallen(body) && out.is_none() {
+                    ", fallen"
+                } else {
+                    ""
+                },
             );
-            // What tore, slipped, or broke, from the journal.
-            if let Some(journal) = world.journal() {
-                let story = crate::inspect::story(&world, journal);
-                if only.is_some() {
-                    let until = story
-                        .iter()
-                        .position(|line| {
-                            ["joint torn", "skin torn", "muscle torn"]
-                                .iter()
-                                .any(|word| line.contains(word))
-                        })
-                        .map_or(story.len(), |at| at + 4);
-                    for line in &story[until.saturating_sub(40)..until.min(story.len())] {
-                        println!("    {line}");
-                    }
-                    // The moves made in the second and a half before the
-                    // first joint was put out or torn.
-                    let hurt = journal
-                        .events
-                        .iter()
-                        .find(|event| {
-                            matches!(
-                                event.kind,
-                                EventKind::JointSlipped
-                                    | EventKind::JointTorn
-                                    | EventKind::SkinTorn
-                                    | EventKind::MuscleTorn
-                            )
-                        })
-                        .map_or(usize::MAX, |event| event.step as usize + 1);
-                    let lately = hurt.saturating_sub(90)..=hurt;
-                    for (frame, body, made) in &moves {
-                        if lately.contains(frame) {
-                            println!("    frame {frame}: fighter {body} {made:?}");
-                        }
-                    }
-                    // And the punches that landed or gave way in it.
-                    for event in &journal.events {
-                        if event.kind == EventKind::PunchTurnedBack
-                            && lately.contains(&(event.step as usize + 1))
-                        {
-                            println!(
-                                "    frame {}: punch turned back, {:?} by {:?}, {:?} {:.1} (limit {:.1})",
-                                event.step + 1,
-                                event.subject,
-                                event.by,
-                                event.measure,
-                                event.value,
-                                event.limit
-                            );
-                        }
-                    }
-                    continue;
-                }
-                for line in story {
-                    if ["torn", "slipped", "broke", "came loose"]
-                        .iter()
-                        .any(|word| line.contains(word))
-                    {
-                        println!("    {}", line.trim());
+        }
+        // How well each body followed its moves.
+        for (body, (farthest, first)) in head_off.iter().enumerate() {
+            say!(
+                told,
+                "    fighter {body}'s head got {:.0} cm from where its pose put it{}",
+                farthest * 100.0,
+                first.map_or(String::new(), |frame| format!(
+                    ", more than 25 cm from frame {frame}"
+                )),
+            );
+            // With `RP_SEED`, every move either fighter made up to then.
+            if let (Some(first), true) = (first, alone) {
+                for (frame, mover, made) in &moves {
+                    if frame <= first {
+                        say!(told, "      frame {frame}: fighter {mover} {made:?}");
                     }
                 }
             }
         }
+        // How near the fighters stood when things tore: they begin
+        // `SIDE_FIGHTER_SPACING` apart.
+        let within = |from: f64, to: f64| -> i32 {
+            tears[1..]
+                .iter()
+                .filter(|(apart, _)| (from..to).contains(apart))
+                .map(|(_, torn)| torn)
+                .sum()
+        };
+        say!(told,
+            "    hips {:.2} m apart to begin with, nearest {:.2} m; torn with the hips under 0.6 m apart {}, to 0.9 m {}, to 1.2 m {}, farther {}",
+            hips_apart(&create_side_fighters(Materials::default())),
+            tears[0].0,
+            within(0.0, 0.6),
+            within(0.6, 0.9),
+            within(0.9, 1.2),
+            within(1.2, f64::INFINITY),
+        );
+        // What tore, slipped, or broke, from the journal.
+        if let Some(journal) = world.journal() {
+            let story = crate::inspect::story(&world, journal);
+            if alone {
+                let until = story
+                    .iter()
+                    .position(|line| {
+                        ["joint torn", "skin torn", "muscle torn"]
+                            .iter()
+                            .any(|word| line.contains(word))
+                    })
+                    .map_or(story.len(), |at| at + 4);
+                for line in &story[until.saturating_sub(40)..until.min(story.len())] {
+                    say!(told, "    {line}");
+                }
+                // The moves made in the second and a half before the
+                // first joint was put out or torn.
+                let hurt = journal
+                    .events
+                    .iter()
+                    .find(|event| {
+                        matches!(
+                            event.kind,
+                            EventKind::JointSlipped
+                                | EventKind::JointTorn
+                                | EventKind::SkinTorn
+                                | EventKind::MuscleTorn
+                        )
+                    })
+                    .map_or(usize::MAX, |event| event.step as usize + 1);
+                let lately = hurt.saturating_sub(90)..=hurt;
+                for (frame, body, made) in &moves {
+                    if lately.contains(frame) {
+                        say!(told, "    frame {frame}: fighter {body} {made:?}");
+                    }
+                }
+                // And the punches that landed or gave way in it.
+                for event in &journal.events {
+                    if event.kind == EventKind::PunchTurnedBack
+                        && lately.contains(&(event.step as usize + 1))
+                    {
+                        say!(told,
+                            "    frame {}: punch turned back, {:?} by {:?}, {:?} {:.1} (limit {:.1})",
+                            event.step + 1,
+                            event.subject,
+                            event.by,
+                            event.measure,
+                            event.value,
+                            event.limit
+                        );
+                    }
+                }
+                return told;
+            }
+            for line in story {
+                if ["torn", "slipped", "broke", "came loose"]
+                    .iter()
+                    .any(|word| line.contains(word))
+                {
+                    say!(told, "    {}", line.trim());
+                }
+            }
+        }
+        told
     }
 
     /// Two fighters stand as mirror images of each other.

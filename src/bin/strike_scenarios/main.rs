@@ -179,7 +179,10 @@
 //!   --list                            print the scenarios and their plays
 //!   --phases                          instead, time each phase of a step over the
 //!                                     selected scenarios (or the custom play) and
-//!                                     print where the time goes (strike_phases.txt)
+//!                                     print where the time goes (strike_phases.txt);
+//!                                     with --side-fights N, over N side-view
+//!                                     fights on one thread, with the checks each
+//!                                     makes after a step (side_fight_phases.txt)
 //! ```
 //!
 //! Every run is watched by the watchdogs (`realistic_physics::inspect`): a
@@ -295,6 +298,7 @@ fn main() {
         eprintln!(
             "       strike_scenarios [CSV] [--only NAME,...] [--strike SPEC | --gesture SPEC] --phases"
         );
+        eprintln!("       strike_scenarios [CSV] --side-fights N [--seed S] --phases");
         eprintln!(
             "       strike_scenarios [CSV] [--only NAME,... | --strike SPEC | --gesture SPEC] --grid NAME=V1,V2,... [--grid ...] [--quick | --sweep]"
         );
@@ -378,7 +382,11 @@ fn main() {
         return;
     }
     if let Some(count) = options.side_fights {
-        side_fights::side_fights(count, options.seed, &output_dir);
+        if options.phases {
+            side_fights::time_side_fight_phases(count, options.seed, &output_dir);
+        } else {
+            side_fights::side_fights(count, options.seed, &output_dir);
+        }
         return;
     }
     if let Some(count) = options.fights {
@@ -1088,28 +1096,7 @@ fn time_phases(selected: &[Scenario], output_dir: &Path) {
         total.total_ms / steps,
         total.slowest_step_ms
     ));
-    report.push_str(&format!(
-        "  {:<30} {:>7} {:>6} {:>8}\n",
-        "phase", "ms/step", "share", "slowest"
-    ));
-    let mut phases = total.phases.clone();
-    phases.sort_by(|a, b| b.total_ms.total_cmp(&a.total_ms));
-    for phase in &phases {
-        report.push_str(&format!(
-            "  {:<30} {:>7.3} {:>5.1}% {:>8.3}\n",
-            phase.name,
-            phase.total_ms / steps,
-            phase.total_ms / total.total_ms.max(f64::EPSILON) * 100.0,
-            phase.slowest_step_ms
-        ));
-    }
-    let between = total.total_ms - phases.iter().map(|phase| phase.total_ms).sum::<f64>();
-    report.push_str(&format!(
-        "  {:<30} {:>7.3} {:>5.1}%\n\n",
-        "(between phases)",
-        between / steps,
-        between / total.total_ms.max(f64::EPSILON) * 100.0
-    ));
+    report.push_str(&phase_table(&total));
     report.push_str(&format!(
         "  {:<30} {:>7} {:>8}\n",
         "scenario", "ms/step", "slowest"
@@ -1120,4 +1107,33 @@ fn time_phases(selected: &[Scenario], output_dir: &Path) {
     fs::write(&path, &report).expect("write phase times");
     print!("{report}");
     println!("wrote {}", path.display());
+}
+
+/// Each phase's time a step, its share of the step, and its slowest step,
+/// slowest phase first, then the time between phases.
+fn phase_table(total: &rp::PhaseTimes) -> String {
+    let steps = total.steps.max(1) as f64;
+    let mut table = format!(
+        "  {:<30} {:>7} {:>6} {:>8}\n",
+        "phase", "ms/step", "share", "slowest"
+    );
+    let mut phases = total.phases.clone();
+    phases.sort_by(|a, b| b.total_ms.total_cmp(&a.total_ms));
+    for phase in &phases {
+        table.push_str(&format!(
+            "  {:<30} {:>7.3} {:>5.1}% {:>8.3}\n",
+            phase.name,
+            phase.total_ms / steps,
+            phase.total_ms / total.total_ms.max(f64::EPSILON) * 100.0,
+            phase.slowest_step_ms
+        ));
+    }
+    let between = total.total_ms - phases.iter().map(|phase| phase.total_ms).sum::<f64>();
+    table.push_str(&format!(
+        "  {:<30} {:>7.3} {:>5.1}%\n\n",
+        "(between phases)",
+        between / steps,
+        between / total.total_ms.max(f64::EPSILON) * 100.0
+    ));
+    table
 }

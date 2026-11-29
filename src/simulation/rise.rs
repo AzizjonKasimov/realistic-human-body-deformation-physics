@@ -1139,6 +1139,7 @@ mod tests {
 #[cfg(test)]
 mod fights {
     use super::*;
+    use crate::simulation::on_all_cores::in_order;
 
     /// Plays random side-view fights `RP_FIGHTS` (24) long, `RP_SECONDS`
     /// (40) each, longer than the scenario tool's 20 so that a fighter going
@@ -1185,28 +1186,32 @@ mod fights {
             }
             return;
         }
+        // The fights play on all cores (`on_all_cores`), and print in order.
         let (mut downs, mut ups, mut stuck) = (0, 0, 0);
-        for seed in 1..=count {
-            let fight = play_side_fight(seed, seconds, Materials::default());
-            let mut line = format!(
-                "seed {seed:2}: torn joints {}, slipped {}, bones {}, skin {}, muscle {}",
-                fight.torn_joints[0].len() + fight.torn_joints[1].len(),
-                fight.slipped_joints[0].len() + fight.slipped_joints[1].len(),
-                fight.bones_broken[0] + fight.bones_broken[1],
-                fight.skin_torn[0] + fight.skin_torn[1],
-                fight.muscle_torn
-            );
-            for (body, side) in ["left", "right"].iter().enumerate() {
-                if fight.downs[body] == 0 {
-                    continue;
-                }
-                downs += fight.downs[body];
-                ups += fight.got_up[body];
-                let still = fight.downs[body] > fight.got_up[body];
-                if still {
-                    stuck += 1;
-                }
-                line.push_str(&format!(
+        in_order(
+            count as usize,
+            |index| play_side_fight(index as u64 + 1, seconds, Materials::default()),
+            |index, fight| {
+                let seed = index as u64 + 1;
+                let mut line = format!(
+                    "seed {seed:2}: torn joints {}, slipped {}, bones {}, skin {}, muscle {}",
+                    fight.torn_joints[0].len() + fight.torn_joints[1].len(),
+                    fight.slipped_joints[0].len() + fight.slipped_joints[1].len(),
+                    fight.bones_broken[0] + fight.bones_broken[1],
+                    fight.skin_torn[0] + fight.skin_torn[1],
+                    fight.muscle_torn
+                );
+                for (body, side) in ["left", "right"].iter().enumerate() {
+                    if fight.downs[body] == 0 {
+                        continue;
+                    }
+                    downs += fight.downs[body];
+                    ups += fight.got_up[body];
+                    let still = fight.downs[body] > fight.got_up[body];
+                    if still {
+                        stuck += 1;
+                    }
+                    line.push_str(&format!(
                     "; {side} down {} (knocked out first on step {:?}, fell {}), up {}, longest {:.1} s{}",
                     fight.downs[body],
                     fight.knocked_out[body],
@@ -1215,9 +1220,10 @@ mod fights {
                     fight.longest_down[body],
                     if still { ", still down" } else { "" }
                 ));
-            }
-            println!("{line}");
-        }
+                }
+                println!("{line}");
+            },
+        );
         println!("went down {downs} times, got up {ups}; {stuck} still down at the end");
     }
 }
