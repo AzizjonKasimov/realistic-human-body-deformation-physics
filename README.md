@@ -349,6 +349,16 @@ To check touch input on a phone without a phone:
 
 It builds the web version (unless `-SkipBuild`) and plays it in headless Edge (or Chrome) as a phone with a touch screen (390x844 by default), with touches sent the way a finger's arrive: a first touch on the chest, which grows the buttons to finger size and must take the hammer up without striking the body, then a firm swipe into the belly, which must strike it (the page counts the blow), all with no errors logged. It saves a screenshot after each in `output\touch_check` and exits 1 on a failure. The headless browser keeps drawing frames at full rate, which the app's browser pane does not while it is hidden.
 
+To see whether a long fight gets slower on a phone, play the Fight page of a site built with `-Fight` for a while:
+
+```powershell
+.\tools\touch_check.ps1 -Fight -Minutes 4
+.\tools\touch_check.ps1 -Fight -Minutes 1.5 -Slowdown 2
+.\tools\touch_check.ps1 -Fight -Phone -Minutes 5
+```
+
+`-Minutes N` keeps playing the left fighter as a busy player does (steps, jabs, crosses, a body jab from a duck, a block and a lean back held) and prints every 10 s the frame rate, the game's time over a frame on average and in 19 of 20 frames, the share of frames over 16.7 ms, how much of the time it kept the page busy, what the Fight page says of its frames (a step's time and steps a frame, drawing's time, and the fight's speed against its own 60 steps a second), and the page's memory; then the first minute against the last. Each 10 s goes to `output\touch_check\long_play.csv` and every frame to `long_play_frames.csv`. `-Slowdown K` runs the page K times slower, as a slower phone or one heat has slowed would. `-Phone` plays on a real Android phone instead, Chrome on it opening the site this PC serves (adb reverse) and the touches and timings going over Chrome's DevTools (adb forward): adb must reach the phone (its cable, or Wireless debugging), the phone must be unlocked, and the page keeps its screen on while the test plays; it adds the phone's thermal status, its chip's and skin's temperatures, and its fastest cores' clock and the most they may run at, every 10 s (`-Serial` picks a phone, `-Watch` touches nothing while a person plays). `-ProfileFor S` runs the browser's own sampling profiler over S seconds of the play from `-ProfileFrom` seconds in (30), prints the functions it found running most often, and saves the whole profile as `long_play.cpuprofile` for Chrome's DevTools (Performance, Load profile).
+
 ## Screenshots
 
 The app can play a scripted strike and save the screen without anyone at the keyboard:

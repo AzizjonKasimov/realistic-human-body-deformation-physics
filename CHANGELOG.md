@@ -2,6 +2,12 @@
 
 What each version of Realistic Physics changed, newest first. The game shows its version on the start screen and in its bottom-left corner, and every Short made from the game shows the version it was made with. Only the newest version is online.
 
+## v0.20.4 (2026-11-29)
+
+- The Fight page draws its fighters about four times faster: each part of a fighter is drawn on its own, without looking through both fighters' whole bodies for every part. The picture is the same to the pixel.
+- Blood on the skin no longer makes drawing slower as a bout goes on.
+- The physics can work out what stays the same within each small time step once instead of three times. The Fight page turns this on, and the fights stay exactly the same.
+
 ## v0.20.3 (2026-11-27)
 
 - On the Fight page, punches sound like punches: each one as hard as the fist was fast, a sharp smack on the head, a deeper thump on the body, and a muffled pat on a guarding arm. Before, every punch played the same soft hammer thud.

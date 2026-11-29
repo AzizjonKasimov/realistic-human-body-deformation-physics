@@ -96,6 +96,105 @@ impl Softness {
         -self.mass_scale * mass * (speed + self.bias_rate * error) - self.impulse_scale * given
     }
 
+    /// The terms of [`Softness::impulse`] for effective mass `mass` and
+    /// error `error`, which hold while the speed and the impulse given
+    /// change.
+    fn terms(&self, mass: f64, error: f64) -> ImpulseTerms {
+        ImpulseTerms {
+            mass: -self.mass_scale * mass,
+            bias: self.bias_rate * error,
+            impulse_scale: self.impulse_scale,
+        }
+    }
+}
+
+/// The terms of a soft constraint's impulse that hold through a substep:
+/// minus its mass scale times its effective mass, its bias rate times its
+/// error, and its impulse scale ([`Softness::impulse`]).
+#[derive(Clone, Copy, Debug, Default)]
+struct ImpulseTerms {
+    mass: f64,
+    bias: f64,
+    impulse_scale: f64,
+}
+
+impl ImpulseTerms {
+    /// [`Softness::impulse`] at `speed`, `given` given already: the same sums
+    /// in the same order, so the same impulse to the last bit.
+    fn impulse(&self, speed: f64, given: f64) -> f64 {
+        self.mass * (speed + self.bias) - self.impulse_scale * given
+    }
+}
+
+/// What a soft constraint pulling along the line between two points works
+/// out from where they were as the substep began, the same in every pass of
+/// the substep: the way it pulls, from its first point to its second, and
+/// its impulse's terms. It does not act where it was skipped: no mass to
+/// move, its points on top of each other, or no stiffness.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct SoftLine {
+    normal: Vec2,
+    terms: ImpulseTerms,
+    acts: bool,
+}
+
+/// What a triangle's soft hold on its area works out from where its corners
+/// were as the substep began: the gradient of its area at each corner, and
+/// its impulse's terms.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct SoftArea {
+    gradients: [Vec2; 3],
+    terms: ImpulseTerms,
+    acts: bool,
+}
+
+/// The tissue's soft constraints judge themselves from where their points
+/// were as the substep began (`place`), so each fiber, fat tie, and triangle
+/// works out the same length, direction, stiffness, and softness in every
+/// pass of a substep: only its speed and the impulse it has given change.
+/// While `Materials::reuse_soft_work` is set, a substep's first pass keeps that
+/// work here and its other passes use it, rather than working it out again,
+/// to the same impulses to the last bit. The work is worked out afresh in a
+/// pass after any point's place has moved (`World::places_moved`: a loose
+/// piece of bone pushing flesh, `solve_bone_fragment_tissue_contacts`), or
+/// the constraints grew; a constraint that broke since is still skipped, as
+/// each pass asks. The ties of muscle to bone are left out: a bone that
+/// breaks in a pass ties its flesh to its new pieces.
+#[derive(Clone, Debug, Default)]
+pub(super) struct SoftReuse {
+    fibers: Vec<SoftLine>,
+    fat: Vec<SoftLine>,
+    areas: Vec<SoftArea>,
+    /// The substep and the version of the points' places each list was
+    /// worked out for (`World::substeps_begun`, `World::places_moved`).
+    fibers_for: Option<(u64, u64)>,
+    fat_for: Option<(u64, u64)>,
+    areas_for: Option<(u64, u64)>,
+}
+
+/// Whether a list of kept work made for `made_for` may be used now, `now`,
+/// for `count` constraints; if not, and work is kept at all, it is cleared
+/// to `count` entries to be worked out in this pass, and marked for `now`.
+fn kept_work<T: Clone + Default>(
+    keep: bool,
+    entries: &mut Vec<T>,
+    made_for: &mut Option<(u64, u64)>,
+    count: usize,
+    now: (u64, u64),
+) -> bool {
+    if !keep {
+        return false;
+    }
+    if *made_for == Some(now) && entries.len() == count {
+        return true;
+    }
+    entries.clear();
+    entries.resize(count, T::default());
+    *made_for = Some(now);
+    false
+}
+
+impl Softness {
     /// The impulse to add to a contact of effective mass `mass` whose two
     /// sides part at `speed` (negative closing) with `gap` between their
     /// surfaces (negative where they overlap), that has given `given`
@@ -220,6 +319,8 @@ impl World {
         let h = dt / substeps as f64;
         self.split_step_into_substeps(substeps);
         for substep in 0..substeps {
+            // Work kept from an earlier substep no longer holds.
+            self.substeps_begun += 1;
             self.solver_dt = h;
             self.solver_progress = (substep + 1) as f64 / substeps as f64;
             self.mark_trace_time(substep as f64 / substeps as f64);
@@ -1073,45 +1174,97 @@ impl World {
     /// Each fiber pulls and pushes its ends by its stiffness at its stretch
     /// (`tissue.rs`), damped along its length.
     fn solve_soft_springs(&mut self, h: f64) {
+        let now = (self.substeps_begun, self.places_moved);
+        let reuse = &mut self.soft_reuse;
+        let again = kept_work(
+            self.materials.reuse_soft_work,
+            &mut reuse.fibers,
+            &mut reuse.fibers_for,
+            self.springs.len(),
+            now,
+        );
         for index in 0..self.springs.len() {
             let spring = self.springs[index];
             if spring.broken {
                 continue;
             }
+            let line = if again {
+                self.soft_reuse.fibers[index]
+            } else {
+                let line = self.fiber_line(&spring, h);
+                if self.materials.reuse_soft_work {
+                    self.soft_reuse.fibers[index] = line;
+                }
+                line
+            };
+            if !line.acts {
+                continue;
+            }
             let (a, b) = (self.points[spring.a], self.points[spring.b]);
             let (wa, wb) = (self.inverse_masses[spring.a], self.inverse_masses[spring.b]);
-            let w = wa + wb;
-            if w <= EPSILON {
-                continue;
-            }
-            let along = subtract(place(&b), place(&a));
-            let length = hypot(along.x, along.y);
-            if length < EPSILON {
-                continue;
-            }
-            let normal = scale(along, 1.0 / length);
-            let (stiffness, rest) = self.spring_stiffness_at(&spring, length);
-            if stiffness <= 0.0 {
-                continue;
-            }
-            let mass = 1.0 / w;
-            let softness = Softness::of_spring(stiffness, mass, self.spring_damping(&spring), h);
-            let speed = dot(normal, subtract(velocity(&b, h), velocity(&a, h)));
-            let impulse = softness.impulse(mass, speed, length - rest, spring.impulse);
+            let speed = dot(line.normal, subtract(velocity(&b, h), velocity(&a, h)));
+            let impulse = line.terms.impulse(speed, spring.impulse);
             self.springs[index].impulse += impulse;
-            let push = scale(normal, impulse);
+            let push = scale(line.normal, impulse);
             speed_up(&mut self.points[spring.a], scale(push, -wa), h);
             speed_up(&mut self.points[spring.b], scale(push, wb), h);
+        }
+    }
+
+    /// What fiber `spring` works out this substep from where its ends began
+    /// it (`SoftLine`).
+    fn fiber_line(&self, spring: &Spring, h: f64) -> SoftLine {
+        let (a, b) = (&self.points[spring.a], &self.points[spring.b]);
+        let w = self.inverse_masses[spring.a] + self.inverse_masses[spring.b];
+        if w <= EPSILON {
+            return SoftLine::default();
+        }
+        let along = subtract(place(b), place(a));
+        let length = hypot(along.x, along.y);
+        if length < EPSILON {
+            return SoftLine::default();
+        }
+        let normal = scale(along, 1.0 / length);
+        let (stiffness, rest) = self.spring_stiffness_at(spring, length);
+        if stiffness <= 0.0 {
+            return SoftLine::default();
+        }
+        let mass = 1.0 / w;
+        let softness = Softness::of_spring(stiffness, mass, self.spring_damping(spring), h);
+        SoftLine {
+            normal,
+            terms: softness.terms(mass, length - rest),
+            acts: true,
         }
     }
 
     /// The fat under the skin holds each skin point to the muscle beneath it,
     /// softly.
     fn solve_soft_attachments(&mut self, h: f64) {
-        let zeta = self.materials.fat_damping_ratio;
+        let now = (self.substeps_begun, self.places_moved);
+        let reuse = &mut self.soft_reuse;
+        let again = kept_work(
+            self.materials.reuse_soft_work,
+            &mut reuse.fat,
+            &mut reuse.fat_for,
+            self.attachments.len(),
+            now,
+        );
         for index in 0..self.attachments.len() {
             let attachment = self.attachments[index];
             if attachment.broken || attachment.stiffness <= 0.0 {
+                continue;
+            }
+            let line = if again {
+                self.soft_reuse.fat[index]
+            } else {
+                let line = self.fat_line(&attachment, h);
+                if self.materials.reuse_soft_work {
+                    self.soft_reuse.fat[index] = line;
+                }
+                line
+            };
+            if !line.acts {
                 continue;
             }
             let (skin, muscle) = (
@@ -1122,31 +1275,48 @@ impl World {
                 self.inverse_masses[attachment.skin_point],
                 self.inverse_masses[attachment.muscle_point],
             );
-            let w = ws + wm;
-            if w <= EPSILON {
-                continue;
-            }
-            let along = subtract(place(&muscle), place(&skin));
-            let length = hypot(along.x, along.y);
-            if length < EPSILON {
-                continue;
-            }
-            let normal = scale(along, 1.0 / length);
-            let mass = 1.0 / w;
-            let shear = self.fat_shear(&attachment, length);
-            let stiffness = attachment.stiffness * self.fat_stiffening(shear);
-            let softness = Softness::of_spring(stiffness, mass, zeta, h);
-            let speed = dot(normal, subtract(velocity(&muscle, h), velocity(&skin, h)));
-            let impulse =
-                softness.impulse(mass, speed, length - attachment.rest, attachment.impulse);
+            let speed = dot(
+                line.normal,
+                subtract(velocity(&muscle, h), velocity(&skin, h)),
+            );
+            let impulse = line.terms.impulse(speed, attachment.impulse);
             self.attachments[index].impulse += impulse;
-            let push = scale(normal, impulse);
+            let push = scale(line.normal, impulse);
             speed_up(&mut self.points[attachment.skin_point], scale(push, -ws), h);
             speed_up(
                 &mut self.points[attachment.muscle_point],
                 scale(push, wm),
                 h,
             );
+        }
+    }
+
+    /// What the fat tie `attachment` works out this substep from where its
+    /// skin and muscle began it (`SoftLine`).
+    fn fat_line(&self, attachment: &Attachment, h: f64) -> SoftLine {
+        let (skin, muscle) = (
+            &self.points[attachment.skin_point],
+            &self.points[attachment.muscle_point],
+        );
+        let w = self.inverse_masses[attachment.skin_point]
+            + self.inverse_masses[attachment.muscle_point];
+        if w <= EPSILON {
+            return SoftLine::default();
+        }
+        let along = subtract(place(muscle), place(skin));
+        let length = hypot(along.x, along.y);
+        if length < EPSILON {
+            return SoftLine::default();
+        }
+        let normal = scale(along, 1.0 / length);
+        let mass = 1.0 / w;
+        let shear = self.fat_shear(attachment, length);
+        let stiffness = attachment.stiffness * self.fat_stiffening(shear);
+        let softness = Softness::of_spring(stiffness, mass, self.materials.fat_damping_ratio, h);
+        SoftLine {
+            normal,
+            terms: softness.terms(mass, length - attachment.rest),
+            acts: true,
         }
     }
 
@@ -1254,45 +1424,83 @@ impl World {
     /// Each triangle of tissue resists growing or shrinking, as tissue that
     /// keeps its volume bulges rather than squashes.
     fn solve_soft_areas(&mut self, h: f64) {
-        let turgor_by_body = self.turgor_by_body();
+        let now = (self.substeps_begun, self.places_moved);
+        let reuse = &mut self.soft_reuse;
+        let again = kept_work(
+            self.materials.reuse_soft_work,
+            &mut reuse.areas,
+            &mut reuse.areas_for,
+            self.areas.len(),
+            now,
+        );
+        let turgor_by_body = if again {
+            Vec::new()
+        } else {
+            self.turgor_by_body()
+        };
         for index in 0..self.areas.len() {
             let area = self.areas[index];
             if area.stiffness <= 0.0 || !self.area_alive(&area) {
                 continue;
             }
-            let turgor = turgor_by_body
-                .get(self.points[area.a].body as usize)
-                .copied()
-                .unwrap_or(1.0);
-            let corners = [area.a, area.b, area.c];
-            let gradients = area_gradients(&self.points, &area);
-            let mut weight = 0.0;
-            let mut speed = 0.0;
-            for (corner, gradient) in corners.into_iter().zip(gradients) {
-                let point = &self.points[corner];
-                weight += self.inverse_masses[corner] * dot(gradient, gradient);
-                speed += dot(gradient, velocity(point, h));
-            }
-            if weight <= EPSILON {
+            let held = if again {
+                self.soft_reuse.areas[index]
+            } else {
+                let held = self.area_hold(&area, &turgor_by_body, h);
+                if self.materials.reuse_soft_work {
+                    self.soft_reuse.areas[index] = held;
+                }
+                held
+            };
+            if !held.acts {
                 continue;
             }
-            let (pa, pb, pc) = (
-                place(&self.points[area.a]),
-                place(&self.points[area.b]),
-                place(&self.points[area.c]),
-            );
-            let error = signed_area(pa, pb, pc) - area.rest_area;
-            let mass = 1.0 / weight;
-            // Stiffness per unit area change, from the sheet's modulus over
-            // the triangle's rest area (`tissue.rs`).
-            let stiffness = area.stiffness * turgor / area.rest_area.abs().max(1.0);
-            let softness = Softness::of_spring(stiffness, mass, self.area_damping(&area), h);
-            let impulse = softness.impulse(mass, speed, error, area.impulse);
+            let corners = [area.a, area.b, area.c];
+            let mut speed = 0.0;
+            for (corner, gradient) in corners.into_iter().zip(held.gradients) {
+                speed += dot(gradient, velocity(&self.points[corner], h));
+            }
+            let impulse = held.terms.impulse(speed, area.impulse);
             self.areas[index].impulse += impulse;
-            for (corner, gradient) in corners.into_iter().zip(gradients) {
+            for (corner, gradient) in corners.into_iter().zip(held.gradients) {
                 let w = self.inverse_masses[corner];
                 speed_up(&mut self.points[corner], scale(gradient, w * impulse), h);
             }
+        }
+    }
+
+    /// What triangle `area` works out this substep from where its corners
+    /// began it, its body's flesh as firm as `turgor_by_body` says
+    /// (`SoftArea`).
+    fn area_hold(&self, area: &AreaConstraint, turgor_by_body: &[f64], h: f64) -> SoftArea {
+        let turgor = turgor_by_body
+            .get(self.points[area.a].body as usize)
+            .copied()
+            .unwrap_or(1.0);
+        let corners = [area.a, area.b, area.c];
+        let gradients = area_gradients(&self.points, area);
+        let mut weight = 0.0;
+        for (corner, gradient) in corners.into_iter().zip(gradients) {
+            weight += self.inverse_masses[corner] * dot(gradient, gradient);
+        }
+        if weight <= EPSILON {
+            return SoftArea::default();
+        }
+        let (pa, pb, pc) = (
+            place(&self.points[area.a]),
+            place(&self.points[area.b]),
+            place(&self.points[area.c]),
+        );
+        let error = signed_area(pa, pb, pc) - area.rest_area;
+        let mass = 1.0 / weight;
+        // Stiffness per unit area change, from the sheet's modulus over the
+        // triangle's rest area (`tissue.rs`).
+        let stiffness = area.stiffness * turgor / area.rest_area.abs().max(1.0);
+        let softness = Softness::of_spring(stiffness, mass, self.area_damping(area), h);
+        SoftArea {
+            gradients,
+            terms: softness.terms(mass, error),
+            acts: true,
         }
     }
 
@@ -1761,6 +1969,97 @@ mod tests {
     fn run(world: &mut World) {
         let dt = world.materials.fixed_dt;
         world.step(dt, &InputState::default(), 1000.0);
+    }
+
+    /// Every point's place now and as its step began, every bone's ends,
+    /// and every spring's carried impulse, to the last bit.
+    fn motion_bits(world: &World) -> Vec<u64> {
+        let mut bits = Vec::new();
+        for point in &world.points {
+            for value in [
+                point.position.x,
+                point.position.y,
+                point.previous.x,
+                point.previous.y,
+            ] {
+                bits.push(value.to_bits());
+            }
+        }
+        for bone in &world.bones {
+            for value in [bone.a.x, bone.a.y, bone.b.x, bone.b.y] {
+                bits.push(value.to_bits());
+            }
+        }
+        bits.extend(world.springs.iter().map(|spring| spring.impulse.to_bits()));
+        bits
+    }
+
+    /// Keeping each fiber's, fat tie's, and triangle's work from a substep's
+    /// first pass for its other passes (`Materials::reuse_soft_work`) moves
+    /// everything as working it out again each pass does, to the last bit,
+    /// step for step: through a random fight of two side-view fighters, and
+    /// through blows of each tool that break bones, cut, and tear, one of
+    /// them leaving loose pieces of bone that push flesh mid-pass, after
+    /// which the kept work is worked out again (`World::places_moved`).
+    #[test]
+    fn keeping_the_soft_constraints_work_changes_nothing() {
+        let fighters = create_side_fighters(Materials::default());
+        let mut worked = fighters.clone();
+        let mut kept = fighters;
+        kept.materials.reuse_soft_work = true;
+        let mut moves = RandomMoves::new(3);
+        let dt = worked.materials.fixed_dt;
+        for step in 1..=900 {
+            let mut input = InputState::default();
+            for (body, made) in moves.next_step().into_iter().enumerate() {
+                if let Some(made) = made {
+                    input.moves[body] = Some((body, made));
+                }
+            }
+            worked.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
+            kept.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
+            assert!(
+                motion_bits(&worked) == motion_bits(&kept),
+                "random side-view fight 3 parted on step {step}"
+            );
+        }
+        let mut places_moved = 0;
+        for name in [
+            "torso_heavy_fragment_settle",
+            "hammer_forearm",
+            "bat_hard_shin",
+            "knife_fast_slash",
+            "punch_to_the_head",
+        ] {
+            let scenario = crate::scenarios::scenario(name).unwrap();
+            let (width, height) = (
+                crate::scenarios::SCENARIO_WIDTH,
+                crate::scenarios::SCENARIO_HEIGHT,
+            );
+            let play = |reuse: bool| {
+                let mut materials = scenario.materials();
+                materials.reuse_soft_work = reuse;
+                let world = create_layered_body(width, height, materials);
+                let mut steps = Vec::new();
+                let (world, _) =
+                    crate::scenarios::run_on(world, &scenario, width, height, |_, _, world| {
+                        steps.push(motion_bits(world));
+                    });
+                (steps, world.places_moved)
+            };
+            let (worked, _) = play(false);
+            let (kept, moved) = play(true);
+            places_moved += moved;
+            let parted = worked.iter().zip(&kept).position(|(a, b)| a != b);
+            assert!(
+                parted.is_none() && worked.len() == kept.len(),
+                "{name} parted on step {parted:?}"
+            );
+        }
+        assert!(
+            places_moved > 0,
+            "no loose piece of bone moved flesh's places mid-pass, so the work worked out again after it went untried"
+        );
     }
 
     #[test]

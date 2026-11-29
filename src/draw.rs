@@ -13,6 +13,7 @@
 mod blood;
 mod body;
 mod bones;
+mod layers;
 mod pieces;
 mod rim;
 mod shapes;
@@ -23,6 +24,7 @@ use macroquad::prelude::*;
 
 use blood::*;
 use bones::*;
+use layers::*;
 use pieces::*;
 use rim::*;
 use shapes::*;
@@ -179,29 +181,8 @@ impl Only {
         self.holds(point.body, point.sheet)
     }
 
-    pub(crate) fn triangle(self, world: &rp::World, triangle: &rp::Triangle) -> bool {
-        self == Only::All || self.point(&world.points()[triangle.a])
-    }
-
-    pub(crate) fn spring(self, world: &rp::World, spring: &rp::Spring) -> bool {
-        self == Only::All || self.point(&world.points()[spring.a])
-    }
-
     pub(crate) fn bone(self, bone: &rp::BoneSegment) -> bool {
         self.holds(bone.body, bone.sheet)
-    }
-
-    pub(crate) fn cut(self, cut: &rp::OpenedCut) -> bool {
-        self.holds(cut.sheet.0, cut.sheet.1)
-    }
-
-    /// A place on the skin, by the skin triangle it lies on.
-    pub(crate) fn spot(self, world: &rp::World, spot: rp::SkinSpot) -> bool {
-        self == Only::All
-            || world
-                .triangles()
-                .get(spot.triangle)
-                .is_some_and(|triangle| self.triangle(world, triangle))
     }
 
     /// Something held at a point of flesh, or at none.

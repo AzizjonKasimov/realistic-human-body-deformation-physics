@@ -8,14 +8,18 @@ pub fn draw_body_layers(ctx: &Scene) {
     let world = ctx.world;
 
     // One pass for a world of front-view bodies; a side-view fighter's
-    // sheets each in a pass of their own, the farthest first (`passes`).
-    for only in passes(world, ctx.rim) {
+    // sheets each in a pass of their own, the farthest first (`passes`),
+    // each with its own share of the world worked out once for the frame
+    // (`layers.rs`).
+    let layers = Layers::of(ctx);
+    for pass in &layers.passes {
+        let only = pass.only;
         if ctx.anatomy {
-            draw_muscle_layer(ctx, only);
-            draw_crushed_flesh(ctx, only);
-            draw_cut_insides(ctx, only);
+            draw_muscle_layer(ctx, &layers, pass);
+            draw_crushed_flesh(ctx, pass);
+            draw_cut_insides(ctx, &layers, pass);
             draw_major_vessels(ctx, only);
-            draw_skin_layer(ctx, only);
+            draw_skin_layer(ctx, &layers, pass);
             draw_bone_attachments(ctx, only);
             draw_bones(ctx, BonePass::Anatomy, only);
         } else {
@@ -23,18 +27,18 @@ pub fn draw_body_layers(ctx: &Scene) {
             // bones, the muscle, then the skin. Bone shows only through
             // openings in the flesh, or where a broken end sticks out of the
             // body.
-            draw_crushed_flesh(ctx, only);
-            draw_cut_insides(ctx, only);
+            draw_crushed_flesh(ctx, pass);
+            draw_cut_insides(ctx, &layers, pass);
             draw_bones(ctx, BonePass::Buried, only);
-            draw_muscle_layer(ctx, only);
-            draw_cut_lips(ctx, rp::TissueLayer::Muscle, only);
-            draw_skin_layer(ctx, only);
-            draw_closed_cut_skin(ctx, only);
+            draw_muscle_layer(ctx, &layers, pass);
+            draw_cut_lips(ctx, &layers, pass, rp::TissueLayer::Muscle);
+            draw_skin_layer(ctx, &layers, pass);
+            draw_closed_cut_skin(ctx, &layers, pass);
         }
-        draw_cut_lips(ctx, rp::TissueLayer::Skin, only);
+        draw_cut_lips(ctx, &layers, pass, rp::TissueLayer::Skin);
 
-        draw_skin_wounds(ctx, only);
-        draw_skin_blood(ctx, only);
+        draw_skin_wounds(ctx, &layers, pass);
+        draw_skin_blood(ctx, pass);
         if !ctx.anatomy {
             draw_major_vessels(ctx, only);
         }
@@ -64,17 +68,16 @@ pub fn draw_body_layers(ctx: &Scene) {
     }
 }
 
-pub(super) fn draw_muscle_layer(ctx: &Scene, only: Only) {
+pub(super) fn draw_muscle_layer(ctx: &Scene, layers: &Layers, pass: &PassParts) {
     if !ctx.anatomy {
-        draw_muscle_flesh(ctx, only);
+        draw_muscle_flesh(ctx, layers, pass);
         return;
     }
     let world = ctx.world;
-    for triangle in world.triangles() {
-        if triangle.layer != rp::TissueLayer::Muscle
-            || !world.triangle_alive(triangle)
-            || !only.triangle(world, triangle)
-        {
+    let triangles = world.triangles();
+    for &index in &pass.triangles {
+        let triangle = &triangles[index];
+        if triangle.layer != rp::TissueLayer::Muscle || !world.triangle_alive(triangle) {
             continue;
         }
 
@@ -118,9 +121,10 @@ pub(super) fn draw_muscle_layer(ctx: &Scene, only: Only) {
 
 /// Muscle as solid flesh in one mesh. The skin covers it, so it shows only
 /// through openings in the skin, as red flesh rather than a faint wash.
-pub(super) fn draw_muscle_flesh(ctx: &Scene, only: Only) {
+pub(super) fn draw_muscle_flesh(ctx: &Scene, layers: &Layers, pass: &PassParts) {
     let world = ctx.world;
     let points = world.points();
+    let triangles = world.triangles();
     let color_of = |index: usize| {
         let point = shown_point(points, index);
         let heat = (point.load / 900.0 + point.exposure * 0.35).clamp(0.0, 1.0) as f32;
@@ -133,17 +137,15 @@ pub(super) fn draw_muscle_flesh(ctx: &Scene, only: Only) {
         color.a = 0.94;
         color
     };
-    let mut vertex_of = vec![u16::MAX; points.len()];
+    let mut vertex_of = layers.vertex_of.borrow_mut();
     let mut mesh = Mesh {
         vertices: Vec::new(),
         indices: Vec::new(),
         texture: None,
     };
-    for triangle in world.triangles() {
-        if triangle.layer != rp::TissueLayer::Muscle
-            || !world.triangle_alive(triangle)
-            || !only.triangle(world, triangle)
-        {
+    for &at in &pass.triangles {
+        let triangle = &triangles[at];
+        if triangle.layer != rp::TissueLayer::Muscle || !world.triangle_alive(triangle) {
             continue;
         }
         if triangle.cut.is_some() {
@@ -168,18 +170,31 @@ pub(super) fn draw_muscle_flesh(ctx: &Scene, only: Only) {
         }
     }
     draw_mesh(&mesh);
+    forget_vertices(&mut vertex_of, &pass.triangles, triangles);
+}
+
+/// Leaves the room [`Layers::vertex_of`] gives each pass as the pass found
+/// it, every point of its `triangles` no mesh vertex.
+fn forget_vertices(vertex_of: &mut [u16], pass_triangles: &[usize], triangles: &[rp::Triangle]) {
+    for &index in pass_triangles {
+        let triangle = &triangles[index];
+        for corner in [triangle.a, triangle.b, triangle.c] {
+            vertex_of[corner] = u16::MAX;
+        }
+    }
 }
 
 /// The inside of a cut through muscle: the gap between its two lips, as deep
 /// raw flesh. It lies beneath the bones and muscle, so it shows only where
 /// the cut has opened.
-pub(super) fn draw_cut_insides(ctx: &Scene, only: Only) {
+pub(super) fn draw_cut_insides(ctx: &Scene, layers: &Layers, pass: &PassParts) {
     let color = with_alpha(
         mix(ctx.palette.wound_core, ctx.palette.wound_edge, 0.32),
         0.96,
     );
-    for cut in ctx.world.opened_cuts() {
-        if cut.layer != rp::TissueLayer::Muscle || !only.cut(&cut) {
+    for &index in &pass.cuts {
+        let cut = &layers.cuts[index];
+        if cut.layer != rp::TissueLayer::Muscle {
             continue;
         }
         // The two lips' ends correspond in order.
@@ -191,7 +206,12 @@ pub(super) fn draw_cut_insides(ctx: &Scene, only: Only) {
 }
 
 /// A thin dark line along each lip of the open cuts through `layer`.
-pub(super) fn draw_cut_lips(ctx: &Scene, layer: rp::TissueLayer, only: Only) {
+pub(super) fn draw_cut_lips(
+    ctx: &Scene,
+    layers: &Layers,
+    pass: &PassParts,
+    layer: rp::TissueLayer,
+) {
     let (width, color) = match layer {
         rp::TissueLayer::Skin => (
             1.3,
@@ -202,8 +222,9 @@ pub(super) fn draw_cut_lips(ctx: &Scene, layer: rp::TissueLayer, only: Only) {
         ),
         rp::TissueLayer::Muscle => (1.0, with_alpha(ctx.palette.wound_shadow, 0.55)),
     };
-    for cut in ctx.world.opened_cuts() {
-        if cut.layer != layer || !only.cut(&cut) {
+    for &index in &pass.cuts {
+        let cut = &layers.cuts[index];
+        if cut.layer != layer {
             continue;
         }
         for (a, b) in cut.lips {
@@ -226,20 +247,19 @@ pub(super) const PULP_FADE_TO: f32 = 5.0;
 /// lies beneath the bones and the living muscle and skin, so it shows only
 /// where they have gone, and it fades where tissue is pulled far apart, as
 /// across a flap torn loose, where no flesh is left between.
-pub(super) fn draw_crushed_flesh(ctx: &Scene, only: Only) {
+pub(super) fn draw_crushed_flesh(ctx: &Scene, pass: &PassParts) {
     let world = ctx.world;
     let points = world.points();
     let springs = world.springs();
+    let triangles = world.triangles();
     let mut mesh = Mesh {
         vertices: Vec::new(),
         indices: Vec::new(),
         texture: None,
     };
-    for triangle in world.triangles() {
-        if world.triangle_alive(triangle)
-            || mesh.vertices.len() + 4 > u16::MAX as usize
-            || !only.triangle(world, triangle)
-        {
+    for &at in &pass.triangles {
+        let triangle = &triangles[at];
+        if world.triangle_alive(triangle) || mesh.vertices.len() + 4 > u16::MAX as usize {
             continue;
         }
         let corners = [triangle.a, triangle.b, triangle.c];
@@ -277,18 +297,17 @@ pub(super) fn draw_crushed_flesh(ctx: &Scene, only: Only) {
     draw_mesh(&mesh);
 }
 
-pub(super) fn draw_skin_layer(ctx: &Scene, only: Only) {
+pub(super) fn draw_skin_layer(ctx: &Scene, layers: &Layers, pass: &PassParts) {
     if !ctx.anatomy {
-        draw_shaded_skin(ctx, only);
+        draw_shaded_skin(ctx, layers, pass);
         return;
     }
     // Anatomy view: a faint skin veil with its wireframe over the exposed layers.
     let world = ctx.world;
-    for triangle in world.triangles() {
-        if triangle.layer != rp::TissueLayer::Skin
-            || !world.triangle_alive(triangle)
-            || !only.triangle(world, triangle)
-        {
+    let triangles = world.triangles();
+    for &at in &pass.triangles {
+        let triangle = &triangles[at];
+        if triangle.layer != rp::TissueLayer::Skin || !world.triangle_alive(triangle) {
             continue;
         }
         let (load, _) = triangle_point_metrics(world, triangle);
@@ -310,20 +329,19 @@ pub(super) fn draw_skin_layer(ctx: &Scene, only: Only) {
 /// Intact skin as one mesh with per-point colors, so shading blends smoothly
 /// across triangles instead of showing the mesh: darker toward the outline for
 /// a rounded look, warmer under load, bruised where contused.
-pub(super) fn draw_shaded_skin(ctx: &Scene, only: Only) {
+pub(super) fn draw_shaded_skin(ctx: &Scene, layers: &Layers, pass: &PassParts) {
     let world = ctx.world;
     let points = world.points();
-    let mut vertex_of = vec![u16::MAX; points.len()];
+    let triangles = world.triangles();
+    let mut vertex_of = layers.vertex_of.borrow_mut();
     let mut mesh = Mesh {
         vertices: Vec::new(),
         indices: Vec::new(),
         texture: None,
     };
-    for triangle in world.triangles() {
-        if triangle.layer != rp::TissueLayer::Skin
-            || !world.triangle_alive(triangle)
-            || !only.triangle(world, triangle)
-        {
+    for &at in &pass.triangles {
+        let triangle = &triangles[at];
+        if triangle.layer != rp::TissueLayer::Skin || !world.triangle_alive(triangle) {
             continue;
         }
         if triangle.cut.is_some() {
@@ -349,7 +367,9 @@ pub(super) fn draw_shaded_skin(ctx: &Scene, only: Only) {
         }
     }
     draw_mesh(&mesh);
-    draw_skin_rim(ctx, only);
+    forget_vertices(&mut vertex_of, &pass.triangles, triangles);
+    drop(vertex_of);
+    draw_skin_rim(ctx, layers, pass);
 }
 
 /// How far a broken skin spring's ends have pulled apart, relative to its rest
@@ -382,23 +402,24 @@ pub(super) fn skin_opening(world: &rp::World, triangle: &rp::Triangle) -> f32 {
 /// cannot split inside a triangle, so without this a thin knife cut would show
 /// as a whole row of missing skin; instead the skin stays closed over the cut
 /// and fades away only as the edges separate.
-pub(super) fn draw_closed_cut_skin(ctx: &Scene, only: Only) {
+pub(super) fn draw_closed_cut_skin(ctx: &Scene, layers: &Layers, pass: &PassParts) {
     let world = ctx.world;
     let points = world.points();
+    let triangles = world.triangles();
     let mut mesh = Mesh {
         vertices: Vec::new(),
         indices: Vec::new(),
         texture: None,
     };
-    for triangle in world.triangles() {
+    for &at in &pass.triangles {
+        let triangle = &triangles[at];
         if triangle.layer != rp::TissueLayer::Skin
             || triangle.failed
             || world.triangle_alive(triangle)
-            || !only.triangle(world, triangle)
         {
             continue;
         }
-        let closed = 1.0 - skin_opening(world, triangle);
+        let closed = 1.0 - layers.opening[at];
         if closed <= 0.02 || mesh.vertices.len() + 4 > u16::MAX as usize {
             continue;
         }
@@ -416,17 +437,28 @@ pub(super) fn draw_closed_cut_skin(ctx: &Scene, only: Only) {
 /// Soft shading strips just inside the silhouette plus a thin outline. Kept
 /// separate from the mesh colors because thin wrists and ankles are meshed only
 /// from outline points, so per-point shading alone would leave them dark.
-pub(super) fn draw_skin_rim(ctx: &Scene, only: Only) {
+pub(super) fn draw_skin_rim(ctx: &Scene, layers: &Layers, pass: &PassParts) {
     let world = ctx.world;
     let points = world.points();
     let springs = world.springs();
     let rim = ctx.rim;
-    let mut inward = vec![rp::Vec2 { x: 0.0, y: 0.0 }; points.len()];
-    for edge in &rim.edges {
+    // This pass's whole edges, in order.
+    let edges: Vec<&OutlineEdge> = pass
+        .rim_edges
+        .iter()
+        .map(|&index| &rim.edges[index])
+        .filter(|edge| !springs[edge.spring].broken)
+        .collect();
+    // Each point's inward direction, summed from no direction over this
+    // pass's edges at it, as a fresh slot for each point would.
+    let mut inward = layers.inward.borrow_mut();
+    for edge in &edges {
         let spring = springs[edge.spring];
-        if spring.broken || !only.spring(world, &spring) {
-            continue;
-        }
+        inward[spring.a] = rp::Vec2 { x: 0.0, y: 0.0 };
+        inward[spring.b] = rp::Vec2 { x: 0.0, y: 0.0 };
+    }
+    for edge in &edges {
+        let spring = springs[edge.spring];
         let normal = inward_normal(points, spring, edge.inner_point, |p| p.position);
         inward[spring.a] = add(inward[spring.a], normal);
         inward[spring.b] = add(inward[spring.b], normal);
@@ -439,11 +471,8 @@ pub(super) fn draw_skin_rim(ctx: &Scene, only: Only) {
             indices: Vec::new(),
             texture: None,
         };
-        for edge in &rim.edges {
+        for edge in &edges {
             let spring = springs[edge.spring];
-            if spring.broken || !only.spring(world, &spring) {
-                continue;
-            }
             let base = mesh.vertices.len() as u16;
             for index in [spring.a, spring.b] {
                 let position = points[index].position;
@@ -480,16 +509,14 @@ pub(super) fn draw_skin_rim(ctx: &Scene, only: Only) {
     }
 
     let outline = with_alpha(ctx.palette.skin_outline, 0.78);
-    for edge in &rim.edges {
+    for edge in &edges {
         let spring = springs[edge.spring];
-        if !spring.broken && only.spring(world, &spring) {
-            draw_line_vec(
-                points[spring.a].position,
-                points[spring.b].position,
-                1.4,
-                outline,
-            );
-        }
+        draw_line_vec(
+            points[spring.a].position,
+            points[spring.b].position,
+            1.4,
+            outline,
+        );
     }
 }
 
@@ -524,29 +551,20 @@ pub(super) fn skin_point_color(ctx: &Scene, point: &rp::Point) -> Color {
 /// torn spring's line fades as the tear pulls open; a blade cut that opened
 /// gapes between its lips instead (`draw_cut_lips`). Where skin has torn
 /// open, a thin dark rim marks the edge of the intact skin around it.
-pub(super) fn draw_skin_wounds(ctx: &Scene, only: Only) {
+pub(super) fn draw_skin_wounds(ctx: &Scene, layers: &Layers, pass: &PassParts) {
     let world = ctx.world;
     let points = world.points();
     let springs = world.springs();
     let triangles = world.triangles();
-    let opening: Vec<f32> = triangles
-        .iter()
-        .map(|triangle| {
-            if triangle.layer == rp::TissueLayer::Skin {
-                skin_opening(world, triangle)
-            } else {
-                1.0
-            }
-        })
-        .collect();
+    let opening = &layers.opening;
     let line_color = mix(ctx.palette.wound_shadow, ctx.palette.wound_edge, 0.35);
 
-    for (index, triangle) in triangles.iter().enumerate() {
+    for &index in &pass.triangles {
+        let triangle = &triangles[index];
         // A cut that opened shows its lips instead (`draw_cut_lips`).
         if triangle.layer != rp::TissueLayer::Skin
             || opening[index] >= 0.98
             || triangle.cut.is_some()
-            || !only.triangle(world, triangle)
         {
             continue;
         }
@@ -595,18 +613,13 @@ pub(super) fn draw_skin_wounds(ctx: &Scene, only: Only) {
         }
     }
 
-    for (spring_index, sides) in ctx.rim.edge_triangles.iter().enumerate() {
-        if sides[1] == NO_TRIANGLE {
-            continue;
-        }
+    for &spring_index in &pass.seams {
+        let sides = ctx.rim.edge_triangles[spring_index];
         let rim = (opening[sides[0]] - opening[sides[1]]).abs();
         if rim < 0.05 {
             continue;
         }
         let spring = springs[spring_index];
-        if !only.spring(world, &spring) {
-            continue;
-        }
         draw_line_vec(
             points[spring.a].position,
             points[spring.b].position,

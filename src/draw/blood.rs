@@ -89,13 +89,13 @@ pub(super) fn draw_blood_stains(ctx: &Scene) {
 
 /// Blood on the skin: the trails it left running down, then the drops still
 /// on it, all carried by the skin, each as wide as its blood wets the skin.
-pub(super) fn draw_skin_blood(ctx: &Scene, only: Only) {
+pub(super) fn draw_skin_blood(ctx: &Scene, pass: &PassParts) {
     let world = ctx.world;
+    let trails = world.blood_trails();
+    let fluids = world.fluids();
     let mut stretches = Vec::new();
-    for trail in world.blood_trails() {
-        if !only.spot(world, trail.from) {
-            continue;
-        }
+    for &index in &pass.trails {
+        let trail = &trails[index];
         let Some((from, to)) = world.blood_trail_ends(trail) else {
             continue;
         };
@@ -112,11 +112,12 @@ pub(super) fn draw_skin_blood(ctx: &Scene, only: Only) {
         draw_line_vec(from, to, width * 0.75, color);
         draw_circle(to.x as f32, to.y as f32, width * 0.375, color);
     }
-    for fluid in world.fluids() {
+    for &index in &pass.drops {
+        let fluid = &fluids[index];
         let Some(spot) = fluid.on_skin else {
             continue;
         };
-        if fluid.life <= 0.0 || !only.spot(world, spot) {
+        if fluid.life <= 0.0 {
             continue;
         }
         let Some(center) = world.skin_spot_position(spot) else {

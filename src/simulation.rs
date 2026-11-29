@@ -321,6 +321,10 @@ pub struct Materials {
     /// Whether each substep starts the soft constraints from the impulses they
     /// ended the last one with, as Box2D does.
     pub warm_starting: bool,
+    /// Whether the solver keeps each fiber's, fat tie's, and triangle's work
+    /// from a substep's first pass for its other passes (`soft::SoftReuse`):
+    /// the same motion to the last bit, in less time.
+    pub reuse_soft_work: bool,
     /// How fast things fall, in metres per second squared; the world turns
     /// it into pixels at the body's scale (`World::gravity_px`), so the body
     /// and its blood fall as a 1.75 m person's do however large it is drawn.
@@ -329,6 +333,15 @@ pub struct Materials {
     /// from what the tissue's own springs damp.
     pub linear_drag: f64,
     pub point_spacing: f64,
+    /// How far apart a side-view fighter's flesh is meshed, in pixels, in
+    /// place of `point_spacing` (`fighter.rs`). The sandbox's spacing for
+    /// now. Meshed at 15 px two fighters have 37% fewer points and a fight's
+    /// step takes two thirds of the time, which phones would welcome, and at
+    /// a phone's size they look the same; but bone then showed through
+    /// unbroken skin in 3-4 of 100 random fights at 13-15 px, a landed
+    /// fist's flesh sliding off its hand bone and shins and feet in falls,
+    /// against none at 11.5 (2026-11-29, `notes/solver-and-performance.md`).
+    pub fighter_point_spacing: f64,
     pub floor_friction: f64,
     pub striker_radius: f64,
     pub striker_mass: f64,
@@ -685,9 +698,11 @@ impl Default for Materials {
             substeps: 4,
             contact_passes: 3,
             warm_starting: true,
+            reuse_soft_work: false,
             gravity: STANDARD_GRAVITY,
             linear_drag: 0.4,
             point_spacing: 11.5,
+            fighter_point_spacing: 11.5,
             floor_friction: 0.78,
             striker_radius: 34.0,
             striker_mass: 2.9,
@@ -2208,6 +2223,14 @@ pub struct World {
     /// Each point's inverse mass, worked out as each substep begins
     /// (`World::refresh_inverse_masses`).
     inverse_masses: Vec<f64>,
+    /// The tissue's soft constraints' work for this substep, kept from its
+    /// first pass for the others while `Materials::reuse_soft_work` is set
+    /// (`soft::SoftReuse`); the substeps begun so far, and how often a pass
+    /// has moved where a point began its substep, which say whether that
+    /// work still holds.
+    soft_reuse: soft::SoftReuse,
+    substeps_begun: u64,
+    places_moved: u64,
     /// The time a velocity spans in the solver's passes: a substep while the
     /// substeps run (`soft.rs`), a step otherwise; and how far through the
     /// step the substeps have come.
@@ -2333,6 +2356,9 @@ impl World {
             journal: None,
             grid: grid::SpatialGrid::default(),
             inverse_masses: Vec::new(),
+            soft_reuse: soft::SoftReuse::default(),
+            substeps_begun: 0,
+            places_moved: 0,
             solver_dt: materials.fixed_dt,
             solver_progress: 1.0,
             outline_wrap_stale: false,
@@ -6296,6 +6322,10 @@ impl World {
                         },
                     ),
                 );
+                // Where the point began the substep moved: the soft
+                // constraints' work kept for the substep no longer holds
+                // (`soft::SoftReuse`).
+                self.places_moved += 1;
                 // A piece of bone pressing on the skin from inside tents it
                 // but does not load it toward tearing; a sharp chip does.
                 if point.layer == TissueLayer::Muscle || bone.splinter {
