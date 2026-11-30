@@ -120,7 +120,10 @@ const LEG_REACH: f64 = 0.55;
 /// How much of its flesh's thickness the floor leaves under the bone of a
 /// knee and a fist it bears, in body heights: about half, as a heel's pad
 /// keeps (`fighter.rs`, `HEEL_PAD_LOADED`), of the shin's 6 cm round the knee
-/// and the fist's 5 cm. And the most the floor holds either up with, in body
+/// and the fist's 5 cm. A fist whose bones are whole is held up sooner, by
+/// their outline (`shaped_bones.rs`), its knuckles 0.021 up resting on
+/// them; this holds up a fist whose hand is broken, its bone a rod in its
+/// flesh again. And the most the floor holds either up with, in body
 /// weights.
 const KNEE_PAD: f64 = 0.019;
 const FIST_PAD: f64 = 0.015;

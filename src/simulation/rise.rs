@@ -176,10 +176,21 @@ enum Route {
 
 /// Which part of the body a stage's key pose is set on the floor by: the
 /// pose's own zero goes where that part of the pose then lies on the part
-/// of the body it stands for.
+/// of the body it stands for. A pose set on the seat (`Seat`) is set as by
+/// the hips, and the legs reach for the feet it draws in from where the
+/// seat sits now: reached for on the floor where the pose first put them,
+/// from a seat that had slid toward them as the chest came up, the legs bent
+/// further to reach them, and with the feet gripping the floor, dragged the
+/// seat on after them, further than the hold on the hips could bring it
+/// back; the stage held on until it gave up and began again. Shoved over
+/// backward at 170 to 230 N s, a fighter got up in 7.2 to 7.4 s in 4 shoves
+/// of 7 (engine v0.20.4), and now in 4.7 to 5.3 s in 6 of them; at 230 N s
+/// its legs, swinging down off its back, carry its seat 26 cm forward before
+/// anything under it bears it, and it still begins again (7.2 s).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Anchor {
     Hips,
+    Seat,
     LeadBall,
     RearBall,
 }
@@ -212,7 +223,7 @@ const FROM_THE_BACK: [Stage; 3] = [
         name: "sitting up",
         pose: profile::sitting_up,
         seconds: 1.0,
-        anchor: Anchor::Hips,
+        anchor: Anchor::Seat,
         feet_stay: [false, false],
         hands_until: 0.0,
         swing: None,
@@ -521,10 +532,14 @@ impl World {
         // A foot that stays is reached for on the floor where it stood as
         // the stage began: reached for where it was, a rear foot the legs had
         // lifted 6 cm as they lifted the hips stayed in the air and was
-        // carried on with them, past the lead foot.
+        // carried on with them, past the lead foot. A foot a pose set on the
+        // seat draws in is reached for from where the seat sits now
+        // (`Anchor::Seat`).
         for side in 0..2 {
             if stage.feet_stay[side] {
                 shape.feet[side].ball = (rise.from.feet[side].ball.0, 0.0);
+            } else if stage.anchor == Anchor::Seat {
+                shape.feet[side].ball.0 = now.hips.0 + (aim.feet[side].ball.0 - aim.hips.0);
             }
         }
         if stage.hands_until > 0.0 {
@@ -735,7 +750,7 @@ impl World {
             );
         }
         let origin = match route.stages()[stage].anchor {
-            Anchor::Hips => from.hips.0 - key.hips.0,
+            Anchor::Hips | Anchor::Seat => from.hips.0 - key.hips.0,
             Anchor::LeadBall => from.feet[0].ball.0 - key.feet[0].ball.0,
             Anchor::RearBall => from.feet[1].ball.0 - key.feet[1].ball.0,
         };
@@ -926,7 +941,13 @@ mod tests {
         let spacing = if how == "ko" { 0.60 } else { 1.40 };
         let mut world = create_side_fighters_at(Materials::default(), spacing);
         world.keep_journal();
-        world.materials.knockout_turn = 10.0;
+        // A cross knocks out only below the knockout limit (it changes the
+        // head's turning by about 20 rad/s, the limit is 34), so the
+        // knockout lowers it. A shove keeps it: falling back, the head
+        // strikes the wall, and its turning changes by about 14 rad/s.
+        if how == "ko" {
+            world.materials.knockout_turn = 10.0;
+        }
         let made = match how {
             "back" => Move::Shoved(220),
             "front" => Move::Shoved(-260),
@@ -934,6 +955,102 @@ mod tests {
             _ => Move::Cross,
         };
         (world, made)
+    }
+
+    /// A fighter that sinks onto its folded rear leg lies with its joints
+    /// where the fall left them, but no further past their ranges than the
+    /// fall forced them: in random fight 52 a duck, a lean back, a block and
+    /// a jab stacked, the fighter sank onto its rear knee and toes, and its
+    /// muscles, aimed where its ankle lay, held the foot against the joint's
+    /// own limit, until the ankle was 51 degrees past its range and tore
+    /// (`let_fallen_joints_be`). Standing in the stacked moves before it
+    /// fell, the ankle was already up to 30 degrees past it.
+    #[test]
+    fn a_fighter_sunk_onto_its_folded_leg_does_not_hold_its_ankle_past_its_range() {
+        let mut world = create_side_fighters(Materials::default());
+        let dt = world.materials.fixed_dt;
+        let rig = world.bodies[1].fighter.clone().unwrap();
+        let ankle = rig.hinge(Hinge::Ankle(Side::Rear));
+        let mut moves = RandomMoves::new(52);
+        let (mut fell, mut past): (bool, f64) = (false, 0.0);
+        for _ in 0..120 {
+            let mut input = InputState::default();
+            for (body, made) in moves.next_step().into_iter().enumerate() {
+                if let Some(made) = made {
+                    input.moves[body] = Some((body, made));
+                }
+            }
+            world.step(dt, &input, SCENARIO_WIDTH);
+            if world.fighter_fallen(1) {
+                fell = true;
+                let joint = world.bone_joints[ankle];
+                let turn = world.joint_turn(ankle).unwrap_or_default();
+                past = past.max((turn - turn.clamp(joint.min_angle, joint.max_angle)).abs());
+            }
+        }
+        println!(
+            "fallen {fell}, the rear ankle down at most {:.1} degrees past its range, joints slipped {} and torn {}",
+            past.to_degrees(),
+            world.stats.bone_joint_subluxations,
+            world.stats.broken_bone_joints
+        );
+        assert!(fell, "the fighter did not sink onto its folded leg");
+        assert!(
+            past.to_degrees() < 30.0,
+            "down, the rear ankle went {:.1} degrees past its range",
+            past.to_degrees()
+        );
+        assert_eq!(world.stats.bone_joint_subluxations, 0, "a joint slipped");
+        assert_eq!(world.stats.broken_bone_joints, 0, "a joint tore");
+    }
+
+    /// A fighter shoved over onto its back sits up at its first try: its
+    /// legs reach for the feet it draws in from where its seat sits
+    /// (`Anchor::Seat`). Reached for where the pose first put them, from a
+    /// seat that slid toward them, they dragged the seat on after them, the
+    /// stage began again 2.5 s later, and shoved at 190 and 200 N s the
+    /// fighter got up in 7.4 and 7.2 s (engine v0.20.4) rather than 4.7 and
+    /// 5.3.
+    #[test]
+    fn a_fighter_shoved_onto_its_back_sits_up_at_its_first_try() {
+        for shove in [190, 200] {
+            let (mut world, _) = about_to_go_down("back");
+            let dt = world.materials.fixed_dt;
+            let (mut down_at, mut up_at, mut tries) = (None, None, 0);
+            for step in 0..600 {
+                let mut input = InputState::default();
+                if step == 20 {
+                    input.moves[0] = Some((1, Move::Shoved(shove)));
+                }
+                world.step(dt, &input, SCENARIO_WIDTH);
+                let rise = world.bodies[1]
+                    .mover
+                    .as_ref()
+                    .and_then(|mover| mover.down.as_ref())
+                    .and_then(|down| down.rise.as_ref());
+                if let Some(rise) = rise {
+                    tries = tries.max(rise.tries);
+                }
+                match (down_at, world.fighter_fallen(1)) {
+                    (None, true) => down_at = Some(step),
+                    (Some(_), false) if up_at.is_none() => up_at = Some(step),
+                    _ => {}
+                }
+            }
+            let (Some(down), Some(up)) = (down_at, up_at) else {
+                panic!("shoved at {shove} N s, it went down on step {down_at:?} and got up on {up_at:?}");
+            };
+            let seconds = (up - down) as f64 * dt;
+            println!("shoved at {shove} N s, up in {seconds:.1} s, began again {tries} times");
+            assert_eq!(
+                tries, 0,
+                "shoved at {shove} N s, it began getting up again {tries} times"
+            );
+            assert!(
+                seconds < 6.0,
+                "shoved at {shove} N s, it was down {seconds:.1} s"
+            );
+        }
     }
 
     /// A fighter shoved over backward, or forward onto its knees, gets up

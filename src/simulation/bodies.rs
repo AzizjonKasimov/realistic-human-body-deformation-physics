@@ -237,6 +237,13 @@ impl World {
             added.body += first as u8;
             self.bones.push(added);
         }
+        self.take_bone_shapes(
+            &other.bone_shapes,
+            &other.bony_flesh,
+            &other.skin_on_bone,
+            points,
+            bones,
+        );
         self.bone_covers.extend(other.bone_covers);
         for mut tie in other.bone_attachments {
             (tie.point, tie.bone) = (point(tie.point), bone(tie.bone));
@@ -317,6 +324,8 @@ impl World {
         }
         // What is measured across a bone, a quarter turn counterclockwise
         // from it, turns the other way in the mirror; so do angles and turns.
+        world.mirror_bone_shapes();
+        world.mirror_skin_on_bone();
         for hold in &mut world.point_holds {
             hold.posture.sigma = hold.posture.sigma.map(|sigma| -sigma);
             hold.posture_impulse = motion(hold.posture_impulse);

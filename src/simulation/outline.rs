@@ -704,7 +704,21 @@ impl World {
         // first: one after the other, two fighters touching at rest drifted
         // off each other's mirror image.
         let mut between = Vec::new();
+        let mut between_pieces: Vec<(usize, Vec2)> = Vec::new();
         for crossing in [false, true] {
+            // Between bodies every push is found before any is applied, so a
+            // skull or a fist pressing into the other body at several points
+            // meets each push with its mass split among them, as a rigid
+            // body solved by Jacobi passes does (Tonge, Benevolenski and
+            // Voroshilov 2012): with all of its mass behind each, the pushes
+            // added up to throw a landing fist back as many times too far as
+            // it had points in the face it hit.
+            let split = if crossing {
+                self.piece_contacts_between_bodies(max_depth)
+            } else {
+                Vec::new()
+            };
+            let split = |bone: usize| split.get(bone).map_or(1.0, |&n| n.max(1) as f64);
             for pair_index in 0..self.outline_pairs.len() {
                 let pair = self.outline_pairs[pair_index];
                 let outline = &self.outlines[pair.outline];
@@ -714,34 +728,26 @@ impl World {
                 if (self.points[pair.point].body != self.points[ia].body) != crossing {
                     continue;
                 }
-                let outward = outline.outward;
-                let (p, a, b) = (self.points[pair.point], self.points[ia], self.points[ib]);
-                let Some(normal) = outward_normal(a.position, b.position, outward) else {
+                let Some((normal, t, separation)) = self.outline_overlap(pair, max_depth) else {
                     continue;
                 };
-                let along = subtract(b.position, a.position);
-                // A stretch of outline turned over in a crease, as the skin
-                // of the armpit folds under an arm pressed to the chest, faces
-                // into the body: it is no surface to press against, and a
-                // point in front of it would read as deep behind it.
-                if dot(along, subtract(b.home, a.home)) <= 0.0 {
-                    continue;
-                }
-                let t = dot(subtract(p.position, a.position), along) / dot(along, along);
-                if !(0.0..=1.0).contains(&t) {
-                    continue;
-                }
-                let separation = dot(subtract(p.position, a.position), normal);
-                if separation >= 0.0 || separation < -max_depth {
-                    continue;
-                }
+                let (p, a, b) = (self.points[pair.point], self.points[ia], self.points[ib]);
                 // Between two bodies a skin point presses with the muscle the
                 // fat ties under it, as one column of flesh: pressing the skin
                 // alone, two fighters' arms driven into each other dragged the
-                // skin off the muscle until it tore.
+                // skin off the muscle until it tore. A point that moves as
+                // part of a skull or a fist gives as its whole piece does at
+                // it, and the push moves the piece (`shaped_bones.rs`), as a
+                // rigid body takes a contact on its surface (Shinar, Schroeder
+                // and Fedkiw 2008): pushed as a point alone, a landing fist's
+                // skin was pushed off its knuckles' bone.
                 let inverse = |index: usize, point: &Point| {
                     if point.pinned {
                         return 0.0;
+                    }
+                    if let Some(piece) = self.bony_piece(index) {
+                        let arm = cross(subtract(point.previous, piece.centre), normal);
+                        return split(piece.bone) * (1.0 / piece.mass + arm * arm / piece.inertia);
                     }
                     let column = if crossing {
                         self.flesh_under(index)
@@ -753,24 +759,51 @@ impl World {
                     1.0 / (point.mass + column).max(EPSILON)
                 };
                 let (wp, wa, wb) = (inverse(pair.point, &p), inverse(ia, &a), inverse(ib, &b));
-                let weight = wp + wa * (1.0 - t) * (1.0 - t) + wb * t * t;
+                // A stretch both ends of which move with one skull or fist
+                // gives as that piece does at the place pressed, not as two
+                // points apart, which pushed it up to twice as hard.
+                let one_piece = match (self.bony_piece(ia), self.bony_piece(ib)) {
+                    (Some(piece), Some(other)) if piece.bone == other.bone => {
+                        let at = add(a.previous, scale(subtract(b.previous, a.previous), t));
+                        let arm = cross(subtract(at, piece.centre), normal);
+                        Some(split(piece.bone) * (1.0 / piece.mass + arm * arm / piece.inertia))
+                    }
+                    _ => None,
+                };
+                let weight = match one_piece {
+                    Some(edge) => wp + edge,
+                    None => wp + wa * (1.0 - t) * (1.0 - t) + wb * t * t,
+                };
                 if weight <= EPSILON {
                     continue;
                 }
                 let push = (-separation * OUTLINE_CONTACT_STIFFNESS).min(max_push) / weight;
+                // How far the push moves each point, and its share of the
+                // push, which moves a skull or a fist the point is part of.
                 let moves = [
-                    (pair.point, scale(normal, push * wp)),
-                    (ia, scale(normal, -push * wa * (1.0 - t))),
-                    (ib, scale(normal, -push * wb * t)),
+                    (pair.point, scale(normal, push * wp), push),
+                    (ia, scale(normal, -push * wa * (1.0 - t)), -push * (1.0 - t)),
+                    (ib, scale(normal, -push * wb * t), -push * t),
                 ];
                 self.debug.outline_contacts += 1;
                 if crossing {
-                    between.extend(moves);
+                    for (point, shift, share) in moves {
+                        if self.moves_as_bone(point) {
+                            between_pieces.push((point, scale(normal, share)));
+                        } else {
+                            between.push((point, shift));
+                        }
+                    }
                     self.debug.max_overlap_between_bodies =
                         self.debug.max_overlap_between_bodies.max(-separation);
                 } else {
-                    for (point, shift) in moves {
-                        self.points[point].position = add(self.points[point].position, shift);
+                    for (point, shift, share) in moves {
+                        if let Some(piece) = self.bony_piece(point) {
+                            self.push_piece_at(&piece, point, scale(normal, share));
+                            self.move_flesh_with_sides();
+                        } else {
+                            self.points[point].position = add(self.points[point].position, shift);
+                        }
                     }
                     if self.body_part_of(pair.point) != self.body_part_of(ia) {
                         self.debug.max_overlap_between_parts =
@@ -802,6 +835,78 @@ impl World {
                 self.points[point].position = add(self.points[point].position, shift);
             }
         }
+        // And each skull or fist as far as the pushes on its points take it.
+        if !between_pieces.is_empty() {
+            between_pieces.sort_by_key(|&(point, _)| point);
+            for (point, push) in between_pieces {
+                if let Some(piece) = self.bony_piece(point) {
+                    self.push_piece_at(&piece, point, push);
+                }
+            }
+            self.move_flesh_with_sides();
+        }
+    }
+
+    /// Whether outline point `pair.point` lies behind its stretch of
+    /// outline, pressed in no deeper than `max_depth`: the stretch's outward
+    /// normal, how far along the stretch the point lies, and how far out in
+    /// front of it, less than nought.
+    fn outline_overlap(&self, pair: OutlinePair, max_depth: f64) -> Option<(Vec2, f64, f64)> {
+        let outline = &self.outlines[pair.outline];
+        let count = outline.points.len();
+        let ia = outline.points[pair.edge];
+        let ib = outline.points[(pair.edge + 1) % count];
+        let (p, a, b) = (&self.points[pair.point], &self.points[ia], &self.points[ib]);
+        let normal = outward_normal(a.position, b.position, outline.outward)?;
+        let along = subtract(b.position, a.position);
+        // A stretch of outline turned over in a crease, as the skin of the
+        // armpit folds under an arm pressed to the chest, faces into the
+        // body: it is no surface to press against, and a point in front of it
+        // would read as deep behind it.
+        if dot(along, subtract(b.home, a.home)) <= 0.0 {
+            return None;
+        }
+        let t = dot(subtract(p.position, a.position), along) / dot(along, along);
+        if !(0.0..=1.0).contains(&t) {
+            return None;
+        }
+        let separation = dot(subtract(p.position, a.position), normal);
+        if separation >= 0.0 || separation < -max_depth {
+            return None;
+        }
+        Some((normal, t, separation))
+    }
+
+    /// How many of the outline contacts between two bodies each skull or
+    /// fist takes part in, by its bone, with a point or a stretch of its own;
+    /// empty where no bone has a shape of its own.
+    fn piece_contacts_between_bodies(&self, max_depth: f64) -> Vec<u32> {
+        if self.bony_flesh.is_empty() {
+            return Vec::new();
+        }
+        let mut contacts = vec![0; self.bones.len()];
+        for &pair in &self.outline_pairs {
+            let outline = &self.outlines[pair.outline];
+            let ia = outline.points[pair.edge];
+            let ib = outline.points[(pair.edge + 1) % outline.points.len()];
+            if self.points[pair.point].body == self.points[ia].body {
+                continue;
+            }
+            let pieces =
+                [pair.point, ia, ib].map(|point| self.bony_piece(point).map(|piece| piece.bone));
+            if pieces.iter().all(Option::is_none) || self.outline_overlap(pair, max_depth).is_none()
+            {
+                continue;
+            }
+            for (k, piece) in pieces.iter().enumerate() {
+                if let Some(bone) = *piece {
+                    if !pieces[..k].contains(&Some(bone)) {
+                        contacts[bone] += 1;
+                    }
+                }
+            }
+        }
+        contacts
     }
 }
 

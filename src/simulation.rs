@@ -26,6 +26,7 @@ mod phases;
 mod properties;
 mod punch;
 mod rise;
+mod shaped_bones;
 mod side_fights;
 mod sides;
 mod sight;
@@ -55,6 +56,7 @@ pub use motion::MotionSnapshot;
 pub use mover::{Move, Mover};
 pub use phases::{PhaseClock, PhaseTime, PhaseTimes, Traced, TracedStage};
 pub use punch::Punch;
+pub use shaped_bones::BoneShape;
 pub use side_fights::{
     bone_in_a_wound, play_side_fight, play_side_fight_timed, RandomMoves, SideFight, BONE_SHOWS_PX,
 };
@@ -66,6 +68,9 @@ pub use tools::{swing_power, tool_geometry, tool_pose, ToolGeometry, ToolPose, T
 pub use tuning::{apply_settings, parse_settings, trying};
 
 const EPSILON: f64 = 0.0001;
+/// How far inside the world's left and right edges every point and bone is
+/// kept, in pixels (`World::constrain_to_world`).
+const WORLD_SIDE_MARGIN: f64 = 8.0;
 /// Share of a blunt blow's knock on a point that bears on a scab there.
 const BLOW_REOPEN_SHARE: f64 = 0.25;
 /// How close to broken skin, in point spacings, blood has to be to get out.
@@ -1077,6 +1082,10 @@ pub struct PointHold {
     /// hold this point of the outline against the stretch the skin rests at
     /// (`outline.rs`).
     pub wrap: Vec2,
+    /// Whether the point lies inside a bone with a shape of its own, a
+    /// fighter's skull or clenched fist, and moves with it as part of it
+    /// (`shaped_bones.rs`): its posture binds it to that bone alone.
+    pub bony: bool,
 }
 
 /// A fiber of tissue as the solver reads it on every pass of every substep:
@@ -1362,6 +1371,12 @@ pub struct BoneSegment {
     /// foot, which the hold on the foot keeps it on (`fighter.rs`,
     /// `solve_foot_holds`). 0 for every other bone.
     pub sole: f64,
+    /// Which of the world's bone shapes is this bone's own
+    /// (`World::bone_shapes`, `shaped_bones.rs`), one past its place there,
+    /// or 0 for a bone that is a rod round its line: a side-view fighter's
+    /// skull and clenched fist fill the head and the fist as real bone does.
+    /// A broken bone's pieces are rods.
+    pub shape: u16,
 }
 
 impl Default for BoneSegment {
@@ -1405,6 +1420,7 @@ impl Default for BoneSegment {
             flesh_round: [0.0; FLESH_WAYS],
             sheet: 0,
             sole: 0.0,
+            shape: 0,
         }
     }
 }
@@ -2163,6 +2179,17 @@ pub struct World {
     /// round them this substep, and the muscle under the skin they press
     /// (`skin_hold.rs`).
     bones_in_skin: Vec<skin_hold::BoneInSkin>,
+    /// The shapes of the bones that are more than rods (`BoneSegment::shape`,
+    /// `shaped_bones.rs`).
+    bone_shapes: Vec<shaped_bones::BoneShape>,
+    /// The points of flesh that lie inside a shaped bone and move as part of
+    /// it (`PointHold::bony`), and the skin over shaped bones, which flesh
+    /// as thick as a body's keeps off them (`shaped_bones.rs`).
+    bony_flesh: Vec<usize>,
+    skin_on_bone: Vec<shaped_bones::SkinOnBone>,
+    /// The places round shaped bones that the floor or a side of the world
+    /// pushed this substep, and how hard (`shaped_bones.rs`).
+    bones_on_the_ground: Vec<shaped_bones::OnTheGround>,
     bones_in_skin_key: Option<(u64, usize, usize, usize)>,
     /// Each fat tie by the skin point it holds, in order (`skin_hold.rs`).
     fat_ties_by_skin: Vec<(usize, usize)>,
@@ -2331,6 +2358,10 @@ impl World {
             flesh_under_skin: Vec::new(),
             flesh_ties: Vec::new(),
             bones_in_skin: Vec::new(),
+            bone_shapes: Vec::new(),
+            bony_flesh: Vec::new(),
+            skin_on_bone: Vec::new(),
+            bones_on_the_ground: Vec::new(),
             bones_in_skin_key: None,
             fat_ties_by_skin: Vec::new(),
             skin_holds: Vec::new(),
@@ -7194,7 +7225,7 @@ impl World {
     /// sides, a side-view fighter's sunken bones lifted with their flesh
     /// first (`lift_sunk_bones_with_flesh`).
     fn constrain_to_world(&mut self, width: f64, floor_y: f64) {
-        let margin = 8.0;
+        let margin = WORLD_SIDE_MARGIN;
         if self.materials.floor_lifts_flesh {
             self.lift_sunk_bones_with_flesh(floor_y);
         }

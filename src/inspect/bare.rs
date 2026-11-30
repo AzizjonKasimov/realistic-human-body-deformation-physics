@@ -11,12 +11,13 @@
 use crate::draw::sheet_passes;
 use crate::*;
 
-/// A bone with part of its axis bare.
+/// A bone with part of its axis bare, or of its outline, for a bone with a
+/// shape of its own (`World::bone_outline`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BareBone {
     /// The bone, by its place in [`World::bones`].
     pub bone: usize,
-    /// How much of its axis lies bare, in pixels.
+    /// How much of its axis, and of its outline, lies bare, in pixels.
     pub bare: f64,
     /// The bare place farthest from its own sheet's flesh, and how far from
     /// it, in pixels.
@@ -203,23 +204,41 @@ pub fn bare_bones(world: &World) -> Vec<BareBone> {
             continue;
         }
         let pass = pass_of(bone.body, bone.sheet);
-        let length = distance(bone.a, bone.b);
-        let samples = (length / SAMPLE_SPACING).ceil().max(1.0) as usize;
+        // Places along its axis, and round the outline of a bone with a
+        // shape of its own, which is drawn filled, out to that outline,
+        // nearer the skin than a rod's axis lies.
+        let mut runs = vec![(bone.a, bone.b)];
+        let outline = world.bone_outline(bone);
+        for (k, &from) in outline.iter().enumerate() {
+            runs.push((from, outline[(k + 1) % outline.len()]));
+        }
+        let places: Vec<(Vec2, f64)> = runs
+            .into_iter()
+            .flat_map(|(from, to)| {
+                let length = distance(from, to);
+                let samples = (length / SAMPLE_SPACING).ceil().max(1.0) as usize;
+                (0..=samples).map(move |sample| {
+                    (
+                        lerp(from, to, sample as f64 / samples as f64),
+                        length / samples as f64,
+                    )
+                })
+            })
+            .collect();
         let mut found = BareBone {
             bone: index,
             bare: 0.0,
             farthest: bone.a,
             out: 0.0,
         };
-        for sample in 0..=samples {
-            let at = lerp(bone.a, bone.b, sample as f64 / samples as f64);
+        for (at, length) in places {
             let covered = grid
                 .near(at)
                 .any(|&cover| covers[cover].pass >= pass && covers[cover].holds(at));
             if covered {
                 continue;
             }
-            found.bare += length / samples as f64;
+            found.bare += length;
             let out = covers
                 .iter()
                 .filter(|cover| cover.pass == pass)

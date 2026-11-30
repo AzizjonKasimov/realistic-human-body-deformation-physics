@@ -363,6 +363,7 @@ impl World {
             // Where bones may meet the skin round them from inside this
             // substep (`skin_hold.rs`).
             self.timed("bones in skin", |world| world.measure_skin_holds(h));
+            self.begin_shaped_bones();
             if self.materials.warm_starting {
                 self.warm_start_soft(h);
             } else {
@@ -406,11 +407,22 @@ impl World {
                 self.timed("fragment-tissue", Self::solve_bone_fragment_tissue_contacts);
                 self.timed("fragment pairs", Self::solve_bone_fragment_repulsion);
                 self.timed("outline contact", Self::solve_outline_contacts);
+                // Skin pressed onto a skull or a fist pushes the bone with
+                // its flesh (`shaped_bones.rs`).
+                self.timed("skin on bone", |world| world.solve_skin_on_bone(h));
                 self.timed("skin holds bones", |world| world.solve_skin_holds(h));
                 self.timed("skin holds pieces", Self::hold_closed_pieces_in_the_skin);
+                // The floor and the world's sides hold a skull or a fist up
+                // by its outline (`shaped_bones.rs`).
+                self.timed("bones on the ground", |world| {
+                    world.solve_shaped_bones_on_the_ground(width, floor_y, h)
+                });
                 self.timed("world bounds", |world| {
                     world.constrain_to_world(width, floor_y)
                 });
+                // The flesh inside a skull or a fist moves as part of it,
+                // whatever this pass moved it by (`shaped_bones.rs`).
+                self.timed("bony flesh", Self::carry_bony_flesh);
             }
             debug_assert!(
                 self.points

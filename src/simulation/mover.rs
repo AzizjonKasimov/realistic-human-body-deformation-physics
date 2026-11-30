@@ -154,10 +154,13 @@ const CARRY_LIMIT: Vec2 = Vec2 { x: 0.5, y: 1.25 };
 const CARRY_TILT_HERTZ: f64 = 3.0;
 const CARRY_TILT_LIMIT: f64 = 2.0 * fighter::HIP_STRENGTH;
 
-/// How deep a fighter's knuckles sink into what they hit, in metres: as far
-/// as the flesh over bone gives, an estimate, the flesh of a face being a
-/// centimetre or two thick. The bare fist of the sandbox is carried through
-/// its whole step, 15 cm at a cross's speed, as a tool in the hand is, and
+/// How deep a fighter's knuckles sink into what they hit, at the most, in
+/// metres: as far as the flesh over bone gives, an estimate, the trunk's
+/// being a centimetre or two thick. A face's flesh is 6 to 12 mm thick, and
+/// the skull under it stops the fist sooner (`shaped_bones.rs`): let sink
+/// only 8 mm, a cross pressed the face in 0.8 mm rather than 1.1 and turned
+/// the head as hard. The bare fist of the sandbox is carried through its
+/// whole step, 15 cm at a cross's speed, as a tool in the hand is, and
 /// shoves and drags the skin all that way: a cross that happened to reach
 /// the face as a step began split its skin (5 of 42 crosses).
 const FIST_SINKS_METRES: f64 = 0.02;
@@ -1473,14 +1476,23 @@ impl World {
     /// aim it where it is and only slow it, and the shoulders' seats stop
     /// sliding. Aimed at its stance still, a fighter shoved off its feet
     /// pushed itself back up from sitting on the floor to standing, which
-    /// getting up, a movement of its own, should do.
+    /// getting up, a movement of its own, should do. A joint the fall forced
+    /// past its range they aim at the range's end, as a real joint's
+    /// muscles cannot hold it beyond: aimed where it lay, a fighter that sank
+    /// onto its folded rear leg had its ankle's muscles hold the foot against
+    /// the joint's own limit, the ankle went from 16 to 51 degrees past its
+    /// range in 11 frames and tore (random fight 52); aimed at its range's
+    /// end, it went no more than 22 past and came back.
     pub(super) fn let_fallen_joints_be(&mut self, rig: &fighter::Rig) {
         for &index in &rig.hinges {
             let Some(turn) = self.joint_turn(index) else {
                 continue;
             };
             if let Some(joint) = self.bone_joints.get_mut(index) {
-                joint.drive.swing = turn;
+                joint.drive.swing = turn.clamp(
+                    joint.min_angle - joint.drive.aim,
+                    joint.max_angle - joint.drive.aim,
+                );
                 joint.drive.swing_speed = 0.0;
                 joint.seat_speed = Vec2::default();
             }

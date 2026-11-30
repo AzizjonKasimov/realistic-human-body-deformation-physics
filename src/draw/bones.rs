@@ -99,6 +99,10 @@ pub(super) fn draw_bones(ctx: &Scene, pass: BonePass, only: Only) {
 }
 
 pub(super) fn draw_bone(ctx: &Scene, bone: &rp::BoneSegment, alpha: f32, details: bool) {
+    if let Some(shape) = ctx.world.bone_shape(bone) {
+        draw_shaped_bone(ctx, shape, &ctx.world.bone_outline(bone), alpha, details);
+        return;
+    }
     let width = (bone.radius * if details { 1.85 } else { 1.45 }).max(2.5) as f32;
     let shadow = with_alpha(ctx.palette.bone_shadow, alpha * 0.70);
     draw_line_vec(bone.a, bone.b, width + 4.0, shadow);
@@ -129,6 +133,34 @@ pub(super) fn draw_bone(ctx: &Scene, bone: &rp::BoneSegment, alpha: f32, details
     }
     if details && bone.broken_end {
         draw_fracture_cap(ctx, bone, false);
+    }
+}
+
+/// A bone with a shape of its own (`shaped_bones.rs`): filled, with a thin
+/// rim of the shadow the rods are drawn with, and in the see-through view a
+/// faint edge.
+fn draw_shaped_bone(
+    ctx: &Scene,
+    shape: &rp::BoneShape,
+    outline: &[rp::Vec2],
+    alpha: f32,
+    details: bool,
+) {
+    let count = outline.len();
+    let shadow = with_alpha(ctx.palette.bone_shadow, alpha * 0.70);
+    for k in 0..count {
+        draw_line_vec(outline[k], outline[(k + 1) % count], 3.0, shadow);
+    }
+    let fill = with_alpha(ctx.palette.bone, alpha);
+    for triangle in &shape.triangles {
+        let [a, b, c] = triangle.map(|k| to_mq(outline[k as usize]));
+        draw_triangle(a, b, c, fill);
+    }
+    if details {
+        let edge = with_alpha(rgba(255, 250, 232, 255), alpha * 0.35);
+        for k in 0..count {
+            draw_line_vec(outline[k], outline[(k + 1) % count], 1.2, edge);
+        }
     }
 }
 

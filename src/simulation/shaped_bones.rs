@@ -1,0 +1,850 @@
+//! Bones with a shape of their own. Every bone of the engine is a rod, a
+//! line with a radius, and the flesh round it hangs on it by soft ties. Where
+//! real bone fills most of a part, as the skull fills the head and the
+//! bones of a clenched fist fill the fist, a rod left the part a ball of
+//! flesh: a side-view fighter's skull was a rod of 2.5 cm in the back of a
+//! head 20 cm long, with nothing in the face or the jaw, and its hand a rod
+//! of 1 cm in a fist of 9.5, so a punch sank 14 mm into the face on average
+//! (22 at most) and the knuckles' own flesh gave 9 (25), where the flesh
+//! over a skull is about 6 mm thick and over the knuckles about 3.
+//!
+//! A shaped bone keeps its rod for everything a rod does (its joints, its
+//! weight, how it breaks), and adds the outline the bone really has, in the
+//! bone's own frame, so it turns and moves with the bone: what the drawing
+//! shows of it. The flesh lying inside that outline is bone: each such point
+//! is held wholly to it, and whatever pushes it pushes the bone with all its
+//! flesh as one rigid piece (`sides.rs`), as character simulations weld the
+//! mesh inside a skeleton's bones to them and let only the layer between
+//! bone and skin give (Sifakis, Neverov and Fedkiw 2005, the face over a
+//! rigid skull and jaw, doi:10.1145/1073204.1073208; Kim and Pollard 2011,
+//! doi:10.1145/2019627.2019640; Jain and Liu 2011, soft contact over rigid
+//! bones, doi:10.1145/2070781.2024197); a push on such a point, as the other
+//! fighter's skin presses it, moves the whole piece (`outline.rs`). Only
+//! the flesh inside that the skinning holds mostly to the bone is bone: at
+//! the jaw's lower edge toward the throat, held as much to the neck, the
+//! flesh is the soft floor of the mouth and bends with the neck. The skin
+//! over the skull is kept off it by the flesh between, which gives only so
+//! far as real flesh is pressed before bone meets bone: a push on the skin
+//! past that pushes the bone with it. A clenched fist's skin, 3.5 mm thick,
+//! is stretched tight over its knuckles and moves with them as part of the
+//! fist. The floor and the sides of the world hold a shaped
+//! bone up by its outline, as a rigid body's shape rests on the ground, with
+//! the flesh it keeps under it between: the flesh round it touches the floor
+//! only at its points, which lie a few centimetres apart, and held up only
+//! there, the skull of a fighter knocked down sank 45 mm into the floor as
+//! its head struck it, and a fist planted to get up 11 to 15 mm, through
+//! their own skin.
+
+use super::sides::BonePiece;
+use super::soft::Softness;
+use super::stance::bone_frame;
+use super::*;
+
+/// How much of its thickness the flesh between a shaped bone and the skin
+/// over it gives under a blow before bone meets bone. Skin and fat stiffen
+/// sharply as they are pressed, the faster the more (Comley and Fleck 2012,
+/// doi:10.1016/j.ijimpeng.2011.12.009), and facial flesh acts only as a
+/// short cushion in front of the bone (Huempfner-Hierl et al. 2015,
+/// doi:10.1186/s13005-015-0078-5); no study gives how far it gives, and an
+/// estimate of 50 to 70% is taken at its middle: 3.6 mm of the 6 over the
+/// forehead, 6.6 of the 11 over the chin. A clenched fist's skin gives none
+/// (`BoneShape::tight`).
+const FLESH_GIVES: f64 = 0.6;
+/// How far from a shaped bone, in millimetres, skin still lies over it: past
+/// that, as behind the angle of the jaw over the neck, the flesh between is
+/// soft flesh of its own.
+const SKIN_ON_BONE_MM: f64 = 20.0;
+/// The fastest the skin over a shaped bone pressed past its floor, or the
+/// bone pressed into the floor or a side of the world, is pushed back out,
+/// in metres a second: Box2D's `contactSpeed`, as the skin holds bones in
+/// (`skin_hold.rs`).
+const PUSH_OUT_SPEED: f64 = 3.0;
+
+/// A point of skin over a shaped bone, kept off it by the flesh between: the
+/// place on the bone's surface under it as built (`tau`, `sigma`, as a
+/// posture binding places a point), the way out from that place to the skin
+/// in the bone's own frame, along it and across it, and the least the flesh
+/// between keeps, in pixels.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SkinOnBone {
+    pub(super) point: usize,
+    pub(super) bone: usize,
+    tau: f64,
+    sigma: f64,
+    out: (f64, f64),
+    floor: f64,
+    /// The impulse it has given this substep.
+    impulse: f64,
+}
+
+/// The outline of a bone that is more than a rod, in its own frame: each
+/// place round it as `(tau, sigma)`, how far along the bone from its `a`
+/// end and how far across it, a quarter turn counterclockwise, as shares of
+/// its length as built (as a posture binding places a point,
+/// `PostureBinding`); how thick the flesh over each place is, as a share of
+/// the same length; the triangles that fill it; and whether the skin over
+/// it is stretched tight over it and moves with it, as a clenched fist's
+/// is, or gives as the flesh between gives (`FLESH_GIVES`).
+#[derive(Clone, Debug, Default)]
+pub struct BoneShape {
+    pub outline: Vec<(f64, f64)>,
+    pub flesh: Vec<f64>,
+    pub triangles: Vec<[u16; 3]>,
+    pub tight: bool,
+}
+
+/// A place round a shaped bone pressed toward the floor or a side of the
+/// world this substep: which bone, which place of its outline, which of the
+/// three (`GROUNDS`), and the impulse the ground has given it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct OnTheGround {
+    bone: usize,
+    place: usize,
+    ground: usize,
+    impulse: f64,
+}
+
+/// The floor, the world's left side, and its right side, each as the way
+/// out of it.
+const GROUNDS: [Vec2; 3] = [
+    Vec2 { x: 0.0, y: -1.0 },
+    Vec2 { x: 1.0, y: 0.0 },
+    Vec2 { x: -1.0, y: 0.0 },
+];
+
+impl World {
+    /// Gives bone `index` the shape whose outline runs through `places`, as
+    /// the bone lies as built, counterclockwise or clockwise, under `flesh`
+    /// pixels of flesh at each, the skin over it `tight` on it or not.
+    pub(super) fn shape_bone(&mut self, index: usize, places: &[Vec2], flesh: &[f64], tight: bool) {
+        let bone = self.bones[index];
+        let length = distance(bone.home_a, bone.home_b).max(EPSILON);
+        let outline: Vec<(f64, f64)> = places
+            .iter()
+            .map(|&at| bone_frame(bone.home_a, bone.home_b, at))
+            .collect();
+        let flesh = flesh.iter().map(|&thick| thick / length).collect();
+        let triangles = fill_outline(places);
+        self.bone_shapes.push(BoneShape {
+            outline,
+            flesh,
+            triangles,
+            tight,
+        });
+        self.bones[index].shape = self.bone_shapes.len() as u16;
+    }
+
+    /// The shape of `bone`, if it has one and is whole: a broken bone's
+    /// pieces are rods.
+    pub fn bone_shape(&self, bone: &BoneSegment) -> Option<&BoneShape> {
+        if bone.shape == 0
+            || bone.fractured
+            || bone.splinter
+            || bone.broken_start
+            || bone.broken_end
+        {
+            return None;
+        }
+        self.bone_shapes.get(bone.shape as usize - 1)
+    }
+
+    /// Where the outline of `bone`'s shape lies now, place by place; empty
+    /// for a rod.
+    pub fn bone_outline(&self, bone: &BoneSegment) -> Vec<Vec2> {
+        self.bone_shape(bone)
+            .map(|shape| {
+                shape
+                    .outline
+                    .iter()
+                    .map(|&(tau, sigma)| on_bone(bone.a, bone.b, tau, sigma))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The shapes, mirrored as the world is (`World::mirrored`): what lies
+    /// across a bone lies the other way across it in the mirror.
+    pub(super) fn mirror_bone_shapes(&mut self) {
+        for shape in &mut self.bone_shapes {
+            for place in &mut shape.outline {
+                place.1 = -place.1;
+            }
+        }
+    }
+
+    /// The shapes of `other`'s bones joined to this world's, as its bones
+    /// join them (`World::add_body`): each added bone's shape follows those
+    /// already here, and so do the points of its flesh that are bone and its
+    /// skin over bone, by the points and bones already here.
+    pub(super) fn take_bone_shapes(
+        &mut self,
+        other: &[BoneShape],
+        bony: &[usize],
+        skin: &[SkinOnBone],
+        first_point: usize,
+        first_bone: usize,
+    ) {
+        let before = self.bone_shapes.len() as u16;
+        self.bone_shapes.extend(other.iter().cloned());
+        for bone in &mut self.bones[first_bone..] {
+            if bone.shape != 0 {
+                bone.shape += before;
+            }
+        }
+        self.bony_flesh
+            .extend(bony.iter().map(|&point| point + first_point));
+        self.skin_on_bone
+            .extend(skin.iter().map(|&held| SkinOnBone {
+                point: held.point + first_point,
+                bone: held.bone + first_bone,
+                ..held
+            }));
+    }
+
+    /// Mirrors what lies across the bones of the skin over them, as the
+    /// world is mirrored (`World::mirrored`).
+    pub(super) fn mirror_skin_on_bone(&mut self) {
+        for held in &mut self.skin_on_bone {
+            held.sigma = -held.sigma;
+            held.out.1 = -held.out.1;
+        }
+    }
+
+    /// Makes the flesh inside each shaped bone of the body as built part of
+    /// it, and keeps the skin over it off it: every point of the bone's own
+    /// body and sheet that lies inside its outline is held to it alone
+    /// (`PointHold::bony`), and every point of the skin's outline held
+    /// mostly to it and lying within `SKIN_ON_BONE_MM` of it keeps the
+    /// flesh between it and the bone's surface from giving more than
+    /// `FLESH_GIVES` of its thickness, or, where the skin is stretched
+    /// tight over the bone (`BoneShape::tight`), is part of it too. Called
+    /// once the flesh is bound to the bones (`bind_posture`).
+    pub(super) fn fill_shaped_bones(&mut self) {
+        let reach = SKIN_ON_BONE_MM / self.mm_per_px();
+        for index in 0..self.bones.len() {
+            let bone = self.bones[index];
+            let Some(shape) = self.bone_shape(&bone) else {
+                continue;
+            };
+            let tight = shape.tight;
+            let outline: Vec<Vec2> = shape
+                .outline
+                .iter()
+                .map(|&(tau, sigma)| on_bone(bone.home_a, bone.home_b, tau, sigma))
+                .collect();
+            let along = normalized(subtract(bone.home_b, bone.home_a), Vec2 { x: 0.0, y: -1.0 });
+            let across = Vec2 {
+                x: -along.y,
+                y: along.x,
+            };
+            for point in 0..self.points.len() {
+                let flesh = self.points[point];
+                if flesh.body != bone.body
+                    || flesh.sheet != bone.sheet
+                    || flesh.pinned
+                    || flesh.is_ghost()
+                {
+                    continue;
+                }
+                let binding = self.point_holds[point].posture;
+                let held_to_it =
+                    (0..2).any(|slot| binding.bones[slot] == index && binding.weights[slot] >= 0.5);
+                // Flesh inside the outline is part of the bone where its
+                // place is held mostly to it. Held mostly to another, as the
+                // flesh at the jaw's lower edge toward the throat is held to
+                // the neck, it is the soft floor of the mouth between the
+                // jaw's two halves, and bends with the neck: made part of
+                // the skull, it left the one fibre from it to the throat the
+                // whole of the head's bend on the neck, stretched 35% as a
+                // fighter ducked, and a jab that snapped the head back tore it
+                // in 9 of 100 random fights.
+                if inside(&outline, flesh.home) {
+                    if held_to_it {
+                        self.make_bony(point, index);
+                    }
+                    continue;
+                }
+                if flesh.layer != TissueLayer::Skin || flesh.surface_depth > 0.5 || !held_to_it {
+                    continue;
+                }
+                let Some((surface, gap)) = nearest_on_outline(&outline, flesh.home) else {
+                    continue;
+                };
+                if gap > reach || gap <= EPSILON {
+                    continue;
+                }
+                // Skin stretched tight over the bone moves with it. A fist's
+                // is 3.5 mm thick, and drawn through points 36 mm apart its
+                // straight stretches between them lie as deep over its round
+                // knuckles: left to give, it was pushed back off them as a
+                // punch landed, and bone showed through it for a frame or
+                // two in 25 of 100 random fights.
+                if tight {
+                    self.make_bony(point, index);
+                    continue;
+                }
+                let out = scale(subtract(flesh.home, surface), 1.0 / gap);
+                let (tau, sigma) = bone_frame(bone.home_a, bone.home_b, surface);
+                self.skin_on_bone.push(SkinOnBone {
+                    point,
+                    bone: index,
+                    tau,
+                    sigma,
+                    out: (dot(out, along), dot(out, across)),
+                    floor: gap * (1.0 - FLESH_GIVES),
+                    impulse: 0.0,
+                });
+            }
+        }
+        self.bony_flesh.sort_unstable();
+    }
+
+    /// Holds point `point` to bone `index` alone, where it lies as built,
+    /// to move as part of it (`PointHold::bony`).
+    fn make_bony(&mut self, point: usize, index: usize) {
+        let bone = self.bones[index];
+        let (tau, sigma) = bone_frame(bone.home_a, bone.home_b, self.points[point].home);
+        let hold = &mut self.point_holds[point];
+        hold.posture = PostureBinding {
+            bones: [index, MISSING_BONE],
+            weights: [1.0, 0.0],
+            tau: [tau, 0.0],
+            sigma: [sigma, 0.0],
+        };
+        hold.posture_impulse = Vec2::default();
+        hold.bony = true;
+        self.bony_flesh.push(point);
+    }
+
+    /// The piece a point of flesh that moves as part of a whole shaped bone
+    /// moves with this substep (`moves_as_bone`, `shaped_piece`).
+    pub(super) fn bony_piece(&self, point: usize) -> Option<BonePiece> {
+        let hold = self.point_holds.get(point)?;
+        if !hold.bony {
+            return None;
+        }
+        self.shaped_piece(hold.posture.bones[0])
+    }
+
+    /// Moves `piece` as a push `push` on its point `point` moves it, in
+    /// mass times length, as a contact moves a point of flesh by its push
+    /// over its mass: the piece goes and turns about its centre, from where
+    /// the substep began, so that the point moves along the push as far as
+    /// the piece's give at it (`move_piece`).
+    pub(super) fn push_piece_at(&mut self, piece: &BonePiece, point: usize, push: Vec2) {
+        let lever = subtract(self.points[point].previous, piece.centre);
+        self.move_piece(
+            piece,
+            scale(push, 1.0 / piece.mass),
+            cross(lever, push) / piece.inertia,
+        );
+    }
+
+    /// Whether point `index` lies inside a whole shaped bone and moves as
+    /// part of it.
+    pub(super) fn moves_as_bone(&self, index: usize) -> bool {
+        let hold = &self.point_holds[index];
+        hold.bony
+            && self
+                .bones
+                .get(hold.posture.bones[0])
+                .is_some_and(|bone| self.bone_shape(bone).is_some())
+    }
+
+    /// The piece a whole shaped bone `bone` moves as this substep, with the
+    /// flesh held to it (`sides.rs`).
+    fn shaped_piece(&self, bone: usize) -> Option<BonePiece> {
+        let segment = self.bones.get(bone)?;
+        self.bone_shape(segment)?;
+        self.bone_pieces.get(bone).cloned().flatten()
+    }
+
+    /// Forgets what the skin over shaped bones, and the floor and the
+    /// world's sides under them, gave last substep: each substep they are
+    /// found afresh, as Box2D's contacts are without a warm start, which held
+    /// the skin's own wall on bones worse (`skin_hold.rs`).
+    pub(super) fn begin_shaped_bones(&mut self) {
+        for held in &mut self.skin_on_bone {
+            held.impulse = 0.0;
+        }
+        self.bones_on_the_ground.clear();
+    }
+
+    /// Holds each shaped bone off the floor and inside the world's sides by
+    /// its outline, as Box2D holds a rigid body's shape on the ground, with
+    /// the flesh it keeps under each place between: pressed nearer than the
+    /// flesh gives (`FLESH_GIVES`), the place is pushed back out with the
+    /// whole piece the bone moves as (`push_piece`), as firmly as a substep
+    /// allows, and the flesh round it follows.
+    pub(super) fn solve_shaped_bones_on_the_ground(&mut self, width: f64, floor_y: f64, h: f64) {
+        if self.bone_shapes.is_empty() {
+            return;
+        }
+        let firmness = Softness::new(2.0 * PI * 0.25 / h, 1.0, h);
+        let max_push = PUSH_OUT_SPEED * 1000.0 / self.mm_per_px();
+        let mut pushed = false;
+        for index in 0..self.bones.len() {
+            let Some(piece) = self.shaped_piece(index) else {
+                continue;
+            };
+            let shape = self.bones[index].shape as usize - 1;
+            let length = distance(self.bones[index].home_a, self.bones[index].home_b);
+            for place in 0..self.bone_shapes[shape].outline.len() {
+                let (tau, sigma) = self.bone_shapes[shape].outline[place];
+                let keeps = self.bone_shapes[shape].flesh[place] * length * (1.0 - FLESH_GIVES);
+                for (ground, out) in GROUNDS.iter().enumerate() {
+                    let bone = self.bones[index];
+                    let at = on_bone(bone.a, bone.b, tau, sigma);
+                    let was = on_bone(bone.previous_a, bone.previous_b, tau, sigma);
+                    let gap = match ground {
+                        0 => floor_y - keeps - at.y,
+                        1 => at.x - WORLD_SIDE_MARGIN - keeps,
+                        _ => width - WORLD_SIDE_MARGIN - keeps - at.x,
+                    };
+                    let speed = dot(subtract(at, was), *out) / h;
+                    let held = self.bones_on_the_ground.iter().position(|held| {
+                        held.bone == index && held.place == place && held.ground == ground
+                    });
+                    // Apart from it and not reaching it this substep.
+                    if held.is_none() && gap + speed.min(0.0) * h > 0.0 {
+                        continue;
+                    }
+                    let lever = subtract(was, piece.centre);
+                    let arm = cross(lever, *out);
+                    let mass = 1.0 / (1.0 / piece.mass + arm * arm / piece.inertia);
+                    let given = held.map_or(0.0, |held| self.bones_on_the_ground[held].impulse);
+                    let impulse = firmness.contact_impulse(mass, speed, gap, given, max_push, h);
+                    let total = (given + impulse).max(0.0);
+                    let applied = total - given;
+                    match held {
+                        Some(held) => self.bones_on_the_ground[held].impulse = total,
+                        None if total > 0.0 => self.bones_on_the_ground.push(OnTheGround {
+                            bone: index,
+                            place,
+                            ground,
+                            impulse: total,
+                        }),
+                        None => {}
+                    }
+                    if applied == 0.0 {
+                        continue;
+                    }
+                    self.push_piece(&piece, lever, scale(*out, applied), h);
+                    pushed = true;
+                }
+            }
+        }
+        if pushed {
+            self.move_flesh_with_sides();
+        }
+    }
+
+    /// Keeps the skin over each shaped bone off it by the flesh between, as
+    /// Box2D solves a contact point, as firmly as a substep allows: skin
+    /// pressed nearer the bone than its flesh gives pushes the bone with all
+    /// its flesh as one piece (`push_piece`), and is pushed back out by it.
+    pub(super) fn solve_skin_on_bone(&mut self, h: f64) {
+        if self.skin_on_bone.is_empty() {
+            return;
+        }
+        let firmness = Softness::new(2.0 * PI * 0.25 / h, 1.0, h);
+        let max_push = PUSH_OUT_SPEED * 1000.0 / self.mm_per_px();
+        let mut pushed = false;
+        for index in 0..self.skin_on_bone.len() {
+            let held = self.skin_on_bone[index];
+            let skin_give = self.inverse_masses[held.point];
+            if skin_give <= 0.0 {
+                continue;
+            }
+            let Some(piece) = self.shaped_piece(held.bone) else {
+                continue;
+            };
+            let bone = self.bones[held.bone];
+            let line = subtract(bone.b, bone.a);
+            let length = hypot(line.x, line.y).max(EPSILON);
+            let way = scale(line, 1.0 / length);
+            let out = add(
+                scale(way, held.out.0),
+                scale(perpendicular(way), held.out.1),
+            );
+            let surface = on_bone(bone.a, bone.b, held.tau, held.sigma);
+            let skin = self.points[held.point];
+            let gap = dot(subtract(skin.position, surface), out) - held.floor;
+            let surface_velocity = on_bone(
+                scale(subtract(bone.a, bone.previous_a), 1.0 / h),
+                scale(subtract(bone.b, bone.previous_b), 1.0 / h),
+                held.tau,
+                held.sigma,
+            );
+            let skin_velocity = scale(subtract(skin.position, skin.previous), 1.0 / h);
+            let speed = dot(subtract(skin_velocity, surface_velocity), out);
+            let lever = subtract(surface, piece.centre);
+            let arm = cross(lever, out);
+            let bone_give = 1.0 / piece.mass + arm * arm / piece.inertia;
+            let mass = 1.0 / (skin_give + bone_give);
+            let impulse = firmness.contact_impulse(mass, speed, gap, held.impulse, max_push, h);
+            let total = (held.impulse + impulse).max(0.0);
+            let applied = total - held.impulse;
+            self.skin_on_bone[index].impulse = total;
+            if applied == 0.0 {
+                continue;
+            }
+            let push = scale(out, applied);
+            let point = &mut self.points[held.point];
+            point.position = add(point.position, scale(push, skin_give * h));
+            self.push_piece(&piece, lever, scale(push, -1.0), h);
+            pushed = true;
+        }
+        if pushed {
+            self.move_flesh_with_sides();
+        }
+    }
+
+    /// Carries the flesh inside each shaped bone as part of it: whatever
+    /// moved such a point off its place on the bone this pass, a fibre or a
+    /// tie pulling it, a contact pushing it, or the bone's light line moved
+    /// alone, moves the bone with all its flesh as one rigid piece by the
+    /// momentum it gave the point, and the point is back in its place on the
+    /// bone, as a rigid body takes the impulses on any part of it.
+    pub(super) fn carry_bony_flesh(&mut self) {
+        if self.bony_flesh.is_empty() {
+            return;
+        }
+        // Each shaped bone's sum of what its flesh was given, and of how
+        // that turns it about its piece's centre.
+        let mut given: Vec<(usize, BonePiece, Vec2, f64)> = Vec::new();
+        for slot in 0..self.bony_flesh.len() {
+            let index = self.bony_flesh[slot];
+            let hold = self.point_holds[index];
+            let bone_index = hold.posture.bones[0];
+            let at = match given.last() {
+                Some((last, ..)) if *last == bone_index => given.len() - 1,
+                _ => match given.iter().position(|(bone, ..)| *bone == bone_index) {
+                    Some(found) => found,
+                    None => {
+                        let Some(piece) = self.shaped_piece(bone_index) else {
+                            continue;
+                        };
+                        given.push((bone_index, piece, Vec2::default(), 0.0));
+                        given.len() - 1
+                    }
+                },
+            };
+            let bone = self.bones[bone_index];
+            let place = on_bone(bone.a, bone.b, hold.posture.tau[0], hold.posture.sigma[0]);
+            let point = &mut self.points[index];
+            let moved = scale(subtract(point.position, place), point.mass);
+            point.position = place;
+            let lever = subtract(point.previous, given[at].1.centre);
+            given[at].2 = add(given[at].2, moved);
+            given[at].3 += cross(lever, moved);
+        }
+        let mut carried = false;
+        for (_, piece, moved, turning) in given {
+            if moved == Vec2::default() && turning == 0.0 {
+                continue;
+            }
+            self.move_piece(
+                &piece,
+                scale(moved, 1.0 / piece.mass),
+                turning / piece.inertia,
+            );
+            carried = true;
+        }
+        if carried {
+            self.move_flesh_with_sides();
+        }
+    }
+}
+
+/// Whether `at` lies inside the polygon `outline`, by the even-odd rule.
+fn inside(outline: &[Vec2], at: Vec2) -> bool {
+    let count = outline.len();
+    let mut within = false;
+    for k in 0..count {
+        let (p, q) = (outline[k], outline[(k + 1) % count]);
+        if (p.y > at.y) != (q.y > at.y) {
+            let x = p.x + (at.y - p.y) / (q.y - p.y) * (q.x - p.x);
+            if at.x < x {
+                within = !within;
+            }
+        }
+    }
+    within
+}
+
+/// The place on the polygon `outline` nearest `at`, and how far it lies.
+fn nearest_on_outline(outline: &[Vec2], at: Vec2) -> Option<(Vec2, f64)> {
+    let count = outline.len();
+    (0..count)
+        .map(|k| {
+            let (p, q) = (outline[k], outline[(k + 1) % count]);
+            let place = lerp(p, q, segment_t(at, p, q));
+            (place, distance(at, place))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+/// A quarter turn counterclockwise.
+fn perpendicular(value: Vec2) -> Vec2 {
+    Vec2 {
+        x: -value.y,
+        y: value.x,
+    }
+}
+
+/// Where a place `(tau, sigma)` on a bone from `a` to `b` lies.
+pub(super) fn on_bone(a: Vec2, b: Vec2, tau: f64, sigma: f64) -> Vec2 {
+    let along = subtract(b, a);
+    let across = Vec2 {
+        x: -along.y,
+        y: along.x,
+    };
+    add(a, add(scale(along, tau), scale(across, sigma)))
+}
+
+/// Triangles that fill the simple polygon `places`, by ear clipping.
+fn fill_outline(places: &[Vec2]) -> Vec<[u16; 3]> {
+    let count = places.len();
+    if count < 3 {
+        return Vec::new();
+    }
+    let area: f64 = (0..count)
+        .map(|k| cross(places[k], places[(k + 1) % count]))
+        .sum();
+    let turn = if area >= 0.0 { 1.0 } else { -1.0 };
+    let mut left: Vec<usize> = (0..count).collect();
+    let mut triangles = Vec::new();
+    let mut guard = 0;
+    while left.len() > 3 && guard < count * count {
+        guard += 1;
+        let n = left.len();
+        let ear = (0..n).find(|&k| {
+            let (p, q, r) = (left[(k + n - 1) % n], left[k], left[(k + 1) % n]);
+            let (a, b, c) = (places[p], places[q], places[r]);
+            let convex = cross(subtract(b, a), subtract(c, b)) * turn > 0.0;
+            convex
+                && left.iter().all(|&other| {
+                    other == p || other == q || other == r || !in_triangle(places[other], a, b, c)
+                })
+        });
+        let Some(k) = ear else {
+            break;
+        };
+        let (p, q, r) = (left[(k + n - 1) % n], left[k], left[(k + 1) % n]);
+        triangles.push([p as u16, q as u16, r as u16]);
+        left.remove(k);
+    }
+    if left.len() == 3 {
+        triangles.push([left[0] as u16, left[1] as u16, left[2] as u16]);
+    }
+    triangles
+}
+
+/// Whether `p` lies inside the triangle `a`, `b`, `c`, either way round.
+fn in_triangle(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
+    let d1 = cross(subtract(b, a), subtract(p, a));
+    let d2 = cross(subtract(c, b), subtract(p, b));
+    let d3 = cross(subtract(a, c), subtract(p, c));
+    let negative = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
+    let positive = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
+    !(negative && positive)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scenarios::SCENARIO_WIDTH;
+
+    /// A fighter's skull and fists are filled with bone. The skin over the
+    /// skull keeps flesh as thick as a man's off it, 6 mm over the crown and
+    /// forehead and 11-12 at the mouth and chin; the skin of a clenched
+    /// fist, 3.5 mm over the knuckles, is tight on its bones and part of it.
+    #[test]
+    fn a_fighter_s_skull_and_fists_are_bone_under_thin_skin() {
+        let world = create_side_fighter_in(crate::world_frame(), Materials::default());
+        let rig = world.bodies[0].fighter.clone().unwrap();
+        let mm = world.mm_per_px();
+        for (name, bone, tight) in [
+            ("skull", rig.skull, false),
+            ("lead fist", rig.hands[0], true),
+            ("rear fist", rig.hands[1], true),
+        ] {
+            let bony: Vec<usize> = world
+                .bony_flesh
+                .iter()
+                .copied()
+                .filter(|&point| world.point_holds[point].posture.bones[0] == bone)
+                .collect();
+            let bony_skin = bony
+                .iter()
+                .filter(|&&point| {
+                    world.points[point].layer == TissueLayer::Skin
+                        && world.points[point].surface_depth <= 0.5
+                })
+                .count();
+            let skin: Vec<f64> = world
+                .skin_on_bone
+                .iter()
+                .filter(|held| held.bone == bone)
+                .map(|held| held.floor / (1.0 - FLESH_GIVES) * mm)
+                .collect();
+            let thinnest = skin.iter().copied().fold(f64::INFINITY, f64::min);
+            let thickest = skin.iter().copied().fold(0.0, f64::max);
+            println!(
+                "{name}: {} points of flesh are bone, {bony_skin} of them its skin; {} points of skin lie over it, {thinnest:.1}-{thickest:.1} mm off it",
+                bony.len(),
+                skin.len()
+            );
+            assert!(bony.len() >= 10, "{name}: {}", bony.len());
+            if tight {
+                assert!(
+                    skin.is_empty() && bony_skin >= 6,
+                    "{name}: {} {bony_skin}",
+                    skin.len()
+                );
+            } else {
+                assert!(
+                    bony_skin == 0 && skin.len() >= 8,
+                    "{name}: {bony_skin} {}",
+                    skin.len()
+                );
+                assert!(
+                    thinnest > 1.0 && thickest <= SKIN_ON_BONE_MM,
+                    "{name}: {thinnest} {thickest}"
+                );
+            }
+        }
+    }
+
+    /// A fighter knocked out rests its skull on the floor as it lies, and
+    /// its fists as it sits up onto them and gets up, on the flesh over them:
+    /// no place round either sinks into the floor. Held up only where their
+    /// flesh met the floor, the skull of a fighter knocked down sank 45 mm
+    /// into it as its head struck it, and a fist planted to get up 11 to 15
+    /// mm, through their own skin.
+    #[test]
+    fn a_skull_and_fists_rest_on_the_floor_on_their_flesh() {
+        let mut world = create_side_fighters_at(Materials::default(), 0.60);
+        world.materials.knockout_turn = 10.0;
+        let dt = world.materials.fixed_dt;
+        let mm = world.mm_per_px();
+        let mut deepest = (f64::MIN, String::new(), 0);
+        for step in 0..600 {
+            let mut input = InputState::default();
+            if step == 20 {
+                input.moves[0] = Some((0, Move::Cross));
+            }
+            world.step(dt, &input, SCENARIO_WIDTH);
+            for body in 0..2 {
+                let rig = world.bodies[body].fighter.clone().unwrap();
+                for (name, bone) in [
+                    ("skull", rig.skull),
+                    ("lead fist", rig.hands[0]),
+                    ("rear fist", rig.hands[1]),
+                ] {
+                    let sunk = world
+                        .bone_outline(&world.bones[bone])
+                        .iter()
+                        .map(|place| (place.y - world.floor_y()) * mm)
+                        .fold(f64::MIN, f64::max);
+                    if sunk > deepest.0 {
+                        deepest = (sunk, format!("fighter {body}'s {name}"), step);
+                    }
+                }
+            }
+        }
+        println!("deepest: {deepest:?}");
+        assert!(
+            deepest.0 < 1.0,
+            "{} sank {:.1} mm into the floor on step {}",
+            deepest.1,
+            deepest.0,
+            deepest.2
+        );
+    }
+
+    /// A jab that snaps a ducking fighter's head back on its neck tears
+    /// nothing between its jaw and its throat. Ducking, the fighter on the
+    /// right bends its head back on its neck to keep its eyes up, and a jab
+    /// turns it back further within two frames (the first 70 frames of
+    /// random fight 16). With the flesh at the jaw's lower edge toward the
+    /// throat made part of the skull, the one fibre from it to the throat
+    /// stood stretched 35% as the fighter ducked, and tore at 92% as the jab
+    /// landed.
+    #[test]
+    fn a_jab_snapping_a_ducking_head_back_tears_nothing_in_its_neck() {
+        let mut world = create_side_fighters(Materials::default());
+        let dt = world.materials.fixed_dt;
+        let rig = world.bodies[1].fighter.clone().unwrap();
+        let head_and_neck = [rig.skull, rig.cervical];
+        let angle = |bone: BoneSegment| libm::atan2(bone.b.y - bone.a.y, bone.b.x - bone.a.x);
+        let mut moves = RandomMoves::new(16);
+        let (mut bent, mut stretched): (f64, f64) = (0.0, 0.0);
+        for _ in 0..70 {
+            let mut input = InputState::default();
+            for (body, made) in moves.next_step().into_iter().enumerate() {
+                if let Some(made) = made {
+                    input.moves[body] = Some((body, made));
+                }
+            }
+            world.step(dt, &input, SCENARIO_WIDTH);
+            let (skull, neck) = (world.bones[rig.skull], world.bones[rig.cervical]);
+            bent = bent.max((angle(skull) - angle(neck)).to_degrees());
+            for spring in &world.springs {
+                let held = |point: usize| world.point_holds[point].posture.bones[0];
+                if spring.layer == TissueLayer::Muscle
+                    && world.points[spring.a].body == 1
+                    && head_and_neck.contains(&held(spring.a))
+                    && head_and_neck.contains(&held(spring.b))
+                {
+                    let length = distance(
+                        world.points[spring.a].position,
+                        world.points[spring.b].position,
+                    );
+                    stretched = stretched.max(length / spring.rest - 1.0);
+                }
+            }
+        }
+        println!(
+            "the head bent back on its neck {bent:.1} degrees at most, its head's and neck's muscle stretched {:.0}% at most, muscle torn {}",
+            stretched * 100.0,
+            world.stats.broken_muscle
+        );
+        assert!(
+            bent > 35.0,
+            "the jab bent the head back {bent:.1} degrees on its neck"
+        );
+        assert_eq!(world.stats.broken_muscle, 0, "muscle torn");
+    }
+
+    #[test]
+    fn an_outline_is_filled_by_triangles_covering_its_area() {
+        // An L, which has a corner turned in.
+        let places: Vec<Vec2> = [
+            (0.0, 0.0),
+            (4.0, 0.0),
+            (4.0, 1.0),
+            (1.0, 1.0),
+            (1.0, 3.0),
+            (0.0, 3.0),
+        ]
+        .iter()
+        .map(|&(x, y)| Vec2 { x, y })
+        .collect();
+        let triangles = fill_outline(&places);
+        assert_eq!(triangles.len(), 4);
+        let area: f64 = triangles
+            .iter()
+            .map(|t| {
+                let (a, b, c) = (
+                    places[t[0] as usize],
+                    places[t[1] as usize],
+                    places[t[2] as usize],
+                );
+                cross(subtract(b, a), subtract(c, a)).abs() * 0.5
+            })
+            .sum();
+        assert!((area - 6.0).abs() < 1.0e-9, "{area}");
+    }
+}

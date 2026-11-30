@@ -24,6 +24,8 @@
 //! hip joint 0.530 of the height above the floor, knee 0.285, shoulder 0.818,
 //! upper arm 0.186, forearm 0.146.
 
+use std::f64::consts::PI;
+
 use crate::silhouette::{capsule, smooth_union, Circle, Landmark, SilhouetteField};
 
 /// A place in the fighter's own frame: forward of where it stands, and above
@@ -719,8 +721,8 @@ pub(crate) fn blend(a: &Pose, b: &Pose, t: f64) -> Pose {
 
 /// `angle` brought within a half turn of zero.
 fn wrap(angle: f64) -> f64 {
-    let turn = 2.0 * std::f64::consts::PI;
-    angle - turn * libm::floor((angle + std::f64::consts::PI) / turn)
+    let turn = 2.0 * PI;
+    angle - turn * libm::floor((angle + PI) / turn)
 }
 
 /// How high off the floor a heel or a ball may be, in body heights, and
@@ -796,6 +798,121 @@ pub(crate) fn keep_the_weight(pose: &mut Pose) {
         let centre = centre_of_mass(&Joints::of(pose)).0;
         pose.hips.0 += (wanted - centre) / 0.8;
     }
+}
+
+/// How thick the flesh over the skull is where a side view shows it, in
+/// body heights (living men measured by ultrasound, De Greef et al. 2006,
+/// doi:10.1016/j.forsciint.2006.02.034; Stephan and Simpson 2008): the scalp
+/// and the forehead about 6 mm, the bridge of the nose 7, the upper lip 12,
+/// the chin 11, under the chin 7.5, and over the angle of the jaw about 14.
+const SCALP: f64 = 6.0 / 1750.0;
+const UPPER_LIP: f64 = 12.0 / 1750.0;
+const CHIN: f64 = 11.0 / 1750.0;
+const UNDER_CHIN: f64 = 7.5 / 1750.0;
+const JAW_ANGLE: f64 = 14.0 / 1750.0;
+/// Where the jaw's joint sits from the base of the skull, the head upright:
+/// just in front of the ear, a centimetre or so in front of the ear's
+/// opening (anatomy texts), which lies a little behind the middle of the
+/// head's length.
+const JAW_JOINT: Place = (0.008, 0.009);
+/// The bones of a clenched fist under its skin, in body heights: about 3.5
+/// mm of skin and tendon over the knuckles and the backs of the fingers
+/// folded under them (no study measures it; skin of the back of the hand
+/// 1-1.5 mm and the extensor tendon's hood over a knuckle 1.5-2), and the
+/// wrist's small bones about 2 cm deep.
+const KNUCKLE_SKIN: f64 = 3.5 / 1750.0;
+const WRIST_BONES: f64 = 0.010;
+
+/// The skull seen from the side under the head's flesh: the cranium, the
+/// face, and the jaw held clenched to it, as a boxer's is behind a
+/// mouthguard, as places round its outline in the figure's frame with the
+/// figure's joints at `joints`, counterclockwise. The mannequin's head has
+/// no nose or lips, so the bone follows its outline in, as deep as the
+/// flesh over each part of a real skull lies.
+pub(crate) fn skull_outline(joints: &Joints) -> Vec<Place> {
+    let (crown, crown_radius) = CROWN;
+    let (jaw, jaw_radius) = JAW;
+    let round = |centre: Place, radius: f64, angle: f64| {
+        plus(
+            centre,
+            (radius * libm::cos(angle), radius * libm::sin(angle)),
+        )
+    };
+    let mut upright: Vec<Place> = Vec::new();
+    // Over the brow and the crown to the back of the head.
+    let (brow, occiput) = (-0.30, 3.85);
+    let arcs = 18;
+    for k in 0..=arcs {
+        let angle = brow + (occiput - brow) * k as f64 / arcs as f64;
+        upright.push(round(crown, crown_radius - SCALP, angle));
+    }
+    // Under the back of the skull to the bone behind the ear, up in front
+    // of it to the jaw's joint, and down the back of the jaw to its angle.
+    upright.extend([
+        (-0.012, -0.001),
+        (-0.004, -0.004),
+        (0.004, 0.004),
+        JAW_JOINT,
+        (0.010, -0.002),
+    ]);
+    // Along the jaw's lower edge from its angle, under the chin, to the
+    // chin, the flesh thinning from the angle to under the chin and
+    // thickening again on the chin.
+    let (angle_at, under, chin_at) = (-2.60, -PI / 2.0, -0.25);
+    let jaw_arcs = 10;
+    for k in 0..=jaw_arcs {
+        let angle = angle_at + (chin_at - angle_at) * k as f64 / jaw_arcs as f64;
+        let flesh = if angle < under {
+            JAW_ANGLE + (UNDER_CHIN - JAW_ANGLE) * (angle - angle_at) / (under - angle_at)
+        } else {
+            UNDER_CHIN + (CHIN - UNDER_CHIN) * (angle - under) / (chin_at - under)
+        };
+        upright.push(round(jaw, jaw_radius - flesh, angle));
+    }
+    // Up the face, behind the mouth and the upper lip, to the brow.
+    let face = crown.0 + crown_radius;
+    upright.extend([
+        (face - UPPER_LIP, -0.003),
+        (face - UPPER_LIP, 0.008),
+        (face - CHIN, 0.017),
+    ]);
+    upright
+        .into_iter()
+        .map(|place| plus(joints.skull_base, leaned(place, joints.leans[4])))
+        .collect()
+}
+
+/// The bones of the fist on `side` seen from the side under its skin: the
+/// knuckles and the backs of the fingers folded under them filling its
+/// front, narrowing back over the palm to the small bones of the wrist, as
+/// places round its outline in the figure's frame with the figure's joints
+/// at `joints`, counterclockwise.
+pub(crate) fn fist_outline(joints: &Joints, side: Side) -> Vec<Place> {
+    let side = side.index();
+    let wrist = joints.wrist[side];
+    let along = times(minus(joints.knuckles[side], wrist), 1.0 / HAND);
+    let across = (-along.1, along.0);
+    let radius = FIST_RADIUS - KNUCKLE_SKIN;
+    let mut own: Vec<Place> = Vec::new();
+    let arcs = 8;
+    for k in 0..=arcs {
+        let angle = -PI / 2.0 + PI * k as f64 / arcs as f64;
+        own.push((
+            FIST_TO + radius * libm::cos(angle),
+            radius * libm::sin(angle),
+        ));
+    }
+    own.extend([
+        (FIST_FROM + 0.012, radius),
+        (FIST_FROM, radius - 0.006),
+        (0.003, WRIST_BONES),
+        (0.003, -WRIST_BONES),
+        (FIST_FROM, -(radius - 0.006)),
+        (FIST_FROM + 0.012, -radius),
+    ]);
+    own.into_iter()
+        .map(|(x, y)| plus(wrist, plus(times(along, x), times(across, y))))
+        .collect()
 }
 
 /// Where the stance holds the fists' knuckles for a head at `head`: the lead

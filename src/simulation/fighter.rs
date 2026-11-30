@@ -403,6 +403,25 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
     }
 
     let (rig, sheet_bones, sheet_of_bone) = add_side_skeleton(&mut world, frame, &joints);
+    // The skull and the clenched fists fill the head and the fists as real
+    // bone does (`shaped_bones.rs`), each place round them as deep under the
+    // flesh as the body's surface lies over it: the head's in the trunk's
+    // part, the fist's in the forearm's.
+    let shaped = |part: Part, outline: Vec<Place>| -> (Vec<Vec2>, Vec<f64>) {
+        let flesh = outline
+            .iter()
+            .map(|&place| (-profile::part_distance(part, &joints, place)).max(0.0) * frame.height)
+            .collect();
+        (outline.into_iter().map(at).collect(), flesh)
+    };
+    // A clenched fist's skin is stretched tight over its bones and moves
+    // with them; the head's flesh gives.
+    let (skull, flesh) = shaped(Part::Trunk, profile::skull_outline(&joints));
+    world.shape_bone(rig.skull, &skull, &flesh, false);
+    for side in Side::BOTH {
+        let (fist, flesh) = shaped(Part::Forearm(side), profile::fist_outline(&joints, side));
+        world.shape_bone(rig.hands[side.index()], &fist, &flesh, true);
+    }
 
     // Each point of muscle is tied to the nearest bone of its own sheet that
     // it reaches through flesh.
@@ -468,6 +487,9 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
             .cloned()
             .unwrap_or_default()
     });
+    // The flesh inside the skull and the fists is bone, and the skin over
+    // them gives only as far as the flesh between does (`shaped_bones.rs`).
+    world.fill_shaped_bones();
     world.measure_bone_flesh();
     world.measure_skull_flesh();
     world.bodies[0].fighter = Some(rig.clone());
@@ -1848,7 +1870,7 @@ mod tests {
         }
         // Played on all cores (`on_all_cores`), each run's numbers added to
         // its kind's in the runs' order.
-        let mut tally: std::collections::BTreeMap<String, [f64; 16]> = Default::default();
+        let mut tally: std::collections::BTreeMap<String, [f64; 22]> = Default::default();
         in_order(
             runs.len(),
             |index| {
@@ -1880,6 +1902,15 @@ mod tests {
                 // a second. Measured as Walilko, Viano and Bir (2005) measured
                 // Olympic boxers' punches on a dummy's head.
                 let mut head_motion: Vec<(f64, Vec2)> = Vec::new();
+                // How far the struck head's skin and the punching fist's
+                // knuckles give on their bones (`inspect::skin_give`), from
+                // where they sat as the punch was thrown.
+                let hand_bone = own.hands[side.index()];
+                let (mut face_rest, mut knuckles_rest) = (Vec::new(), Vec::new());
+                let (mut dented, mut flattened): (f64, f64) = (0.0, 0.0);
+                // And how far each is pressed in toward its bone, leaving out
+                // skin sliding round it.
+                let (mut pressed_face, mut pressed_knuckles): (f64, f64) = (0.0, 0.0);
                 // `RP_COUNTER=10` has the struck fighter step in that many
                 // frames before the punch is thrown, so it lands as a counter.
                 let counter: Option<usize> = std::env::var("RP_COUNTER")
@@ -1895,6 +1926,13 @@ mod tests {
                     }
                     if step == 20 {
                         input.moves[1] = Some((0, made));
+                        face_rest = crate::inspect::skin_on_bone(&world, rig.skull);
+                        knuckles_rest = crate::inspect::skin_on_bone(&world, hand_bone);
+                        // Only the skin over the knuckles' half of the hand:
+                        // the skin at its wrist end bends with the wrist.
+                        let hand = world.bones[hand_bone];
+                        let half = distance(hand.a, hand.b) * 0.5;
+                        knuckles_rest.retain(|&(_, at)| at.x >= half);
                     }
                     let hand = world.bones[own.hands[side.index()]];
                     let head = middle(&world.bones[rig.skull]);
@@ -1916,6 +1954,21 @@ mod tests {
                     let now = world.bones[own.hands[side.index()]];
                     fastest = fastest.max(distance(hand.b, now.b) / dt * mm * 0.001);
                     if step > 20 {
+                        dented =
+                            dented.max(crate::inspect::skin_give(&world, rig.skull, &face_rest));
+                        pressed_face = pressed_face.max(crate::inspect::skin_pressed_in(
+                            &world, rig.skull, &face_rest,
+                        ));
+                        pressed_knuckles = pressed_knuckles.max(crate::inspect::skin_pressed_in(
+                            &world,
+                            hand_bone,
+                            &knuckles_rest,
+                        ));
+                        flattened = flattened.max(crate::inspect::skin_give(
+                            &world,
+                            hand_bone,
+                            &knuckles_rest,
+                        ));
                         let speed = distance(head, middle(&world.bones[rig.skull])) / dt;
                         head_speed = head_speed.max(speed * mm * 0.001);
                         head_moved = head_moved.max((head_from_hips(&world) - stood).abs());
@@ -1988,6 +2041,12 @@ mod tests {
                     spun,
                     spin,
                     thrown,
+                    dented,
+                    flattened,
+                    dented,
+                    flattened,
+                    pressed_face,
+                    pressed_knuckles,
                 ];
                 let mut told = String::new();
                 if !detail && !story {
@@ -1996,7 +2055,7 @@ mod tests {
                 let (watched, _, _) = world.hardest_head_spin(1).unwrap_or_default();
                 say!(
                     told,
-                    "{spacing:.3} apart, {made:?}{}: fist up to {fastest:.1} m/s, landed at {landed:.1?} m/s; reddened points head and trunk {}, arms {}; skull pressed {pressed:.2} of its strength, head up to {head_speed:.1} m/s and {:.1} cm off its hips, turned {:.0} deg, spun at up to {spun:.0} rad/s2 (watched {watched:.0}{}) and {spin:.1} rad/s, its turning changed by {changed:.1} rad/s within the blow, and thrown at {thrown:.0} g, hips shoved {:.1} cm; torn joints {}, skin {}, muscle {}, broken bones {}",
+                    "{spacing:.3} apart, {made:?}{}: fist up to {fastest:.1} m/s, landed at {landed:.1?} m/s; face's skin moved {dented:.1} mm on the skull (pressed in {pressed_face:.1}), knuckles' {flattened:.1} (pressed in {pressed_knuckles:.1}); reddened points head and trunk {}, arms {}; skull pressed {pressed:.2} of its strength, head up to {head_speed:.1} m/s and {:.1} cm off its hips, turned {:.0} deg, spun at up to {spun:.0} rad/s2 (watched {watched:.0}{}) and {spin:.1} rad/s, its turning changed by {changed:.1} rad/s within the blow, and thrown at {thrown:.0} g, hips shoved {:.1} cm; torn joints {}, skin {}, muscle {}, broken bones {}",
                     if blocked { " into a block" } else { "" },
                     reddened[0],
                     reddened[1],
@@ -2024,7 +2083,7 @@ mod tests {
                     if slot < 8 {
                         *sum += value;
                     } else if landed {
-                        *sum = if slot == 11 {
+                        *sum = if matches!(slot, 11 | 18 | 19) {
                             sum.max(value)
                         } else {
                             *sum + value
@@ -2037,7 +2096,7 @@ mod tests {
         for (key, sums) in tally {
             let landed = sums[1].max(1.0);
             println!(
-                "{key}: landed in {:.0} of {:.0} runs, at {:.1} m/s on average; of those it reddened the head or trunk in {:.0} and the arms in {:.0}, moved the head {:.1} cm off its hips and turned it {:.0} deg on average (up to {:.1} m/s), spun it at up to {:.0} rad/s2 and {:.1} rad/s and threw it at {:.0} g on average, pressed the skull with at most {:.2} of its strength; runs with skin torn {:.0}, a joint torn {:.0}, a joint slipped {:.0}, a bone broken {:.0}",
+                "{key}: landed in {:.0} of {:.0} runs, at {:.1} m/s on average; of those it reddened the head or trunk in {:.0} and the arms in {:.0}, moved the head {:.1} cm off its hips and turned it {:.0} deg on average (up to {:.1} m/s), spun it at up to {:.0} rad/s2 and {:.1} rad/s and threw it at {:.0} g on average, pressed the skull with at most {:.2} of its strength; the face's skin moved on the skull {:.1} mm on average (at most {:.1}) and was pressed in {:.1}, the fist's knuckles moved {:.1} mm (at most {:.1}) and were pressed in {:.1}; runs with skin torn {:.0}, a joint torn {:.0}, a joint slipped {:.0}, a bone broken {:.0}",
                 sums[1],
                 sums[0],
                 sums[2] / landed,
@@ -2050,6 +2109,12 @@ mod tests {
                 sums[14] / landed,
                 sums[15] / landed,
                 sums[11],
+                sums[16] / landed,
+                sums[18],
+                sums[20] / landed,
+                sums[17] / landed,
+                sums[19],
+                sums[21] / landed,
                 sums[4],
                 sums[5],
                 sums[6],

@@ -498,8 +498,10 @@ impl World {
             .collect();
         for index in 0..self.points.len() {
             let point = self.points[index];
-            // A ghost is not flesh of its own and has no place to keep.
-            if point.pinned || point.is_ghost() {
+            // A ghost is not flesh of its own and has no place to keep, and
+            // flesh inside a shaped bone moves as part of it
+            // (`shaped_bones.rs`).
+            if point.pinned || point.is_ghost() || self.moves_as_bone(index) {
                 continue;
             }
             let turgor = turgor_by_body
@@ -567,7 +569,10 @@ impl World {
         for index in 0..self.points.len() {
             let point = self.points[index];
             let point_hold = self.point_holds[index];
-            if point.pinned || point_hold.posture_impulse == Vec2::default() {
+            if point.pinned
+                || point_hold.posture_impulse == Vec2::default()
+                || self.moves_as_bone(index)
+            {
                 continue;
             }
             let Some(hold) = PostureHold::of(
