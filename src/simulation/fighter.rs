@@ -418,9 +418,20 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
     // with them; the head's flesh gives.
     let (skull, flesh) = shaped(Part::Trunk, profile::skull_outline(&joints));
     world.shape_bone(rig.skull, &skull, &flesh, false);
+    // What a drawing shows on them besides (`BoneShape::hollows`).
+    let marked = |marks: Vec<Vec<Place>>| -> Vec<Vec<Vec2>> {
+        marks
+            .into_iter()
+            .map(|mark| mark.into_iter().map(at).collect())
+            .collect()
+    };
+    let (hollows, lines) = profile::skull_marks(&joints);
+    world.mark_bone(rig.skull, &marked(hollows), &marked(lines));
     for side in Side::BOTH {
         let (fist, flesh) = shaped(Part::Forearm(side), profile::fist_outline(&joints, side));
         world.shape_bone(rig.hands[side.index()], &fist, &flesh, true);
+        let (hollows, lines) = profile::fist_marks(&joints, side);
+        world.mark_bone(rig.hands[side.index()], &marked(hollows), &marked(lines));
     }
 
     // Each point of muscle is tied to the nearest bone of its own sheet that
@@ -1870,7 +1881,7 @@ mod tests {
         }
         // Played on all cores (`on_all_cores`), each run's numbers added to
         // its kind's in the runs' order.
-        let mut tally: std::collections::BTreeMap<String, [f64; 22]> = Default::default();
+        let mut tally: std::collections::BTreeMap<String, [f64; 27]> = Default::default();
         in_order(
             runs.len(),
             |index| {
@@ -1916,6 +1927,18 @@ mod tests {
                 let counter: Option<usize> = std::env::var("RP_COUNTER")
                     .ok()
                     .and_then(|frames| frames.parse().ok());
+                // How far the struck fighter's wrists are pulled past their
+                // rest length (`BoneJoint::stress`), at most, after the punch
+                // is thrown: what slips a wrist with a load on its bones
+                // (`judge_bone_joints`).
+                let wrists = Side::BOTH.map(|side| rig.hinge(Hinge::Wrist(side)));
+                let mut wrist_stretch: f64 = 0.0;
+                // And the greatest load its arms' bones carried.
+                let arm_bones: Vec<usize> = Side::BOTH
+                    .iter()
+                    .flat_map(|side| [rig.forearms[side.index()], rig.hands[side.index()]])
+                    .collect();
+                let mut arm_load: f64 = 0.0;
                 for step in 0..70 {
                     let mut input = InputState::default();
                     if step == 0 && blocked {
@@ -1972,6 +1995,12 @@ mod tests {
                         let speed = distance(head, middle(&world.bones[rig.skull])) / dt;
                         head_speed = head_speed.max(speed * mm * 0.001);
                         head_moved = head_moved.max((head_from_hips(&world) - stood).abs());
+                        for &wrist in &wrists {
+                            wrist_stretch = wrist_stretch.max(world.bone_joints[wrist].stress);
+                        }
+                        for &bone in &arm_bones {
+                            arm_load = arm_load.max(world.bones[bone].load);
+                        }
                     }
                     let skull = world.bones[rig.skull];
                     pressed = pressed.max(skull.break_load / skull.fracture_impulse);
@@ -2021,9 +2050,13 @@ mod tests {
                         thrown.max(hypot(gained.x, gained.y) / h * mm * 0.001 / STANDARD_GRAVITY);
                 }
                 let key = format!("{made:?}{}", if blocked { " into a block" } else { "" });
+                let wrist_slipped = wrists.iter().any(|&wrist| {
+                    let joint = &world.bone_joints[wrist];
+                    joint.subluxated || joint.broken
+                });
                 // This run's share of its kind's numbers, added up below: those
-                // from 8 on count only for a punch that landed, and 11 is the
-                // greatest.
+                // from 8 on count only for a punch that landed, and 11, 18,
+                // 19, and 23 are the greatest.
                 let run = [
                     1.0,
                     f64::from(!landed.is_empty()),
@@ -2047,6 +2080,11 @@ mod tests {
                     flattened,
                     pressed_face,
                     pressed_knuckles,
+                    wrist_stretch,
+                    wrist_stretch,
+                    f64::from(wrist_slipped),
+                    arm_load,
+                    arm_load,
                 ];
                 let mut told = String::new();
                 if !detail && !story {
@@ -2083,7 +2121,7 @@ mod tests {
                     if slot < 8 {
                         *sum += value;
                     } else if landed {
-                        *sum = if matches!(slot, 11 | 18 | 19) {
+                        *sum = if matches!(slot, 11 | 18 | 19 | 23 | 26) {
                             sum.max(value)
                         } else {
                             *sum + value
@@ -2096,7 +2134,7 @@ mod tests {
         for (key, sums) in tally {
             let landed = sums[1].max(1.0);
             println!(
-                "{key}: landed in {:.0} of {:.0} runs, at {:.1} m/s on average; of those it reddened the head or trunk in {:.0} and the arms in {:.0}, moved the head {:.1} cm off its hips and turned it {:.0} deg on average (up to {:.1} m/s), spun it at up to {:.0} rad/s2 and {:.1} rad/s and threw it at {:.0} g on average, pressed the skull with at most {:.2} of its strength; the face's skin moved on the skull {:.1} mm on average (at most {:.1}) and was pressed in {:.1}, the fist's knuckles moved {:.1} mm (at most {:.1}) and were pressed in {:.1}; runs with skin torn {:.0}, a joint torn {:.0}, a joint slipped {:.0}, a bone broken {:.0}",
+                "{key}: landed in {:.0} of {:.0} runs, at {:.1} m/s on average; of those it reddened the head or trunk in {:.0} and the arms in {:.0}, moved the head {:.1} cm off its hips and turned it {:.0} deg on average (up to {:.1} m/s), spun it at up to {:.0} rad/s2 and {:.1} rad/s and threw it at {:.0} g on average, pressed the skull with at most {:.2} of its strength; the face's skin moved on the skull {:.1} mm on average (at most {:.1}) and was pressed in {:.1}, the fist's knuckles moved {:.1} mm (at most {:.1}) and were pressed in {:.1}; the struck fighter's wrists stretched {:.0}% on average (at most {:.0}%), slipped or torn in {:.0} runs, its arms' bones loaded {:.0} on average (at most {:.0}); runs with skin torn {:.0}, a joint torn {:.0}, a joint slipped {:.0}, a bone broken {:.0}",
                 sums[1],
                 sums[0],
                 sums[2] / landed,
@@ -2115,6 +2153,11 @@ mod tests {
                 sums[17] / landed,
                 sums[19],
                 sums[21] / landed,
+                sums[22] / landed * 100.0,
+                sums[23] * 100.0,
+                sums[24],
+                sums[25] / landed,
+                sums[26],
                 sums[4],
                 sums[5],
                 sums[6],

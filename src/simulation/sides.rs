@@ -481,6 +481,66 @@ impl World {
         self.push_piece(outer, r_outer, push, h);
     }
 
+    /// Holds the second bone's anchor of joint `index`, a side-view
+    /// fighter's slipped out of place, no further than `play` from where the
+    /// whole joint held it on the first bone (`JointPin`), between its two
+    /// bones with their flesh as `solve_side_link` holds them: a slipped
+    /// joint is loose in its socket, not out of it. Held by the gap between
+    /// its anchors alone, up to `bone_joint_subluxation_slack` (18 px)
+    /// further apart than a rest gap of 8, a joint that slipped could not
+    /// stay slipped: pulled taut, the slack read as a stretch of half its
+    /// length again, which slipped it further and lengthened the slack,
+    /// until the stretch passed what tears it. A wrist a knocked-out
+    /// fighter's own weight bent 52 degrees past its range, its arm folded
+    /// under it, slipped at no load on its bones and was 120% past its rest
+    /// gap and torn two steps later, under about 100 N (the Fight page's
+    /// hard opponent against the boxer, bout seed 1, 42.80 to 42.83 s); the
+    /// hand's and the forearm's bones, apart, then showed through the skin
+    /// of the wrist.
+    pub(super) fn solve_side_play(
+        &mut self,
+        index: usize,
+        sides: &JointSides,
+        play: f64,
+        loosened: f64,
+        cap: f64,
+        h: f64,
+    ) {
+        let joint = self.bone_joints[index];
+        let pin = JointPin::of(&joint, &self.bones, 1.0);
+        let (inner_at, outer_at) = pin.places(&self.bones);
+        let apart = hypot(pin.error.x, pin.error.y);
+        let given = joint.impulse;
+        let error = apart - play;
+        if apart <= EPSILON || (error < 0.0 && given >= 0.0) {
+            self.bone_joints[index].impulse = 0.0;
+            return;
+        }
+        let normal = scale(pin.error, 1.0 / apart);
+        let [inner, outer] = &sides.sides;
+        let (r_inner, r_outer) = (
+            subtract(inner_at, inner.centre),
+            subtract(outer_at, outer.centre),
+        );
+        let (arm_inner, arm_outer) = (cross(r_inner, normal), cross(r_outer, normal));
+        let inverse = 1.0 / inner.mass
+            + 1.0 / outer.mass
+            + arm_inner * arm_inner / inner.inertia
+            + arm_outer * arm_outer / outer.inertia;
+        if inverse <= EPSILON {
+            self.bone_joints[index].impulse = 0.0;
+            return;
+        }
+        let hertz = (self.materials.bone_joint_hertz * SIDE_HOLD_STIFFENING * loosened)
+            .min(cap * SIDE_HOLD_STIFFENING);
+        let softness = Softness::new(2.0 * PI * hertz, self.materials.bone_joint_damping_ratio, h);
+        let speed = dot(pin.speed(&self.bones, h), normal);
+        // It only pulls the anchor back toward its place.
+        let total = (given + softness.impulse(1.0 / inverse, speed, error, given)).min(0.0);
+        self.bone_joints[index].impulse = total;
+        self.push_joint_sides(&pin, sides, scale(normal, total - given), h);
+    }
+
     /// Joint `index` holds its second bone's anchor where it was built on
     /// the first, as `solve_soft_joints` holds a whole joint, but between
     /// its two bones with their flesh, each moved as one piece: the point
@@ -562,5 +622,64 @@ impl World {
                 point.position = add(point.position, scale(at, share));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profile::{Hinge, Side};
+    use crate::scenarios::SCENARIO_WIDTH;
+
+    /// A fighter's wrist that has slipped out of place stays in its socket
+    /// while the fighter goes on jabbing at the air: its hand is held within
+    /// a play of where the whole wrist held it (`solve_side_play`), and
+    /// never comes more than half the wrist's rest gap further from the
+    /// forearm. Held by the gap between its anchors alone, with the
+    /// sandbox's slack (`fighter_slip_play` 0), the same jabs pull the slack
+    /// taut, which reads as a stretch, slips the wrist further, lengthens
+    /// the slack, and tears it.
+    #[test]
+    fn a_fighter_s_slipped_wrist_stays_in_its_socket() {
+        let jabbing = |play: f64| {
+            let mut materials = Materials::default();
+            materials.fighter_slip_play = play;
+            // Out of each other's reach.
+            let mut world = create_side_fighters_at(materials, 1.2);
+            let rig = world.bodies[0].fighter.clone().unwrap();
+            let wrist = rig.hinge(Hinge::Wrist(Side::Lead));
+            world.bone_joints[wrist].subluxated = true;
+            world.bone_joints[wrist].subluxation = 0.3;
+            let dt = world.materials.fixed_dt;
+            let mut stretched: f64 = 0.0;
+            for step in 0..240 {
+                let mut input = InputState::default();
+                if step % 40 == 10 {
+                    input.moves[0] = Some((0, Move::Jab));
+                }
+                world.step(dt, &input, SCENARIO_WIDTH);
+                stretched = stretched.max(world.bone_joints[wrist].stress);
+            }
+            let joint = world.bone_joints[wrist];
+            println!(
+                "play {play}: the slipped wrist stretched {:.0}% past its rest gap at the most, slipped {:.2} of the way, torn: {}",
+                stretched * 100.0,
+                joint.subluxation,
+                joint.broken
+            );
+            (joint.broken, stretched)
+        };
+        let (torn, stretched) = jabbing(Materials::default().fighter_slip_play);
+        assert!(!torn, "the slipped wrist tore");
+        assert!(
+            stretched < 0.5,
+            "the slipped wrist came {:.0}% past its rest gap",
+            stretched * 100.0
+        );
+        let (torn, _) = jabbing(0.0);
+        assert!(
+            torn,
+            "held by its gap alone, the slipped wrist no longer tears: this test shows nothing"
+        );
     }
 }

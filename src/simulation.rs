@@ -400,6 +400,15 @@ pub struct Materials {
     /// every other push moves a fighter's bone; false lifts the bone alone,
     /// to set the two beside each other.
     pub floor_lifts_flesh: bool,
+    /// How far a side-view fighter's joint that has slipped out of place
+    /// lets its second bone's anchor wander from where the whole joint held
+    /// it, in the joint's own rest gaps when it has slipped all the way
+    /// (`BoneJoint::subluxation`), and in proportion before (`sides.rs`,
+    /// `solve_side_play`); 0 holds it as the sandbox's body's is held, by
+    /// the gap between its anchors alone and up to
+    /// `bone_joint_subluxation_slack` further apart, to set the two beside
+    /// each other.
+    pub fighter_slip_play: f64,
     /// How firmly legs that carry a fighter's hips push them across toward
     /// where its pose puts them over its feet, and keep its pelvis tilted
     /// as the pose has it, in hertz on the body's weight and on its turning
@@ -725,6 +734,7 @@ impl Default for Materials {
             skin_holds_bones: true,
             skin_holds_front: true,
             floor_lifts_flesh: true,
+            fighter_slip_play: 0.6,
             legs_across_hertz: 2.0,
             legs_tilt_hertz: 3.0,
             legs_up_hertz: 0.0,

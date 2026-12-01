@@ -401,6 +401,25 @@ impl World {
         ))
     }
 
+    /// What joint `joint` gave its bones over the step's last substep: the
+    /// force its hold on them gave, in newtons, and the torque the stop at
+    /// the end of its range gave, in newton metres, signed as the joint
+    /// turns; or `None` for no such joint. A stop that gives far less than
+    /// the load on its joint is being bent past its range.
+    pub fn joint_effort(&self, joint: usize) -> Option<(f64, f64)> {
+        let joint = self.bone_joints.get(joint)?;
+        let h = self.materials.fixed_dt / self.materials.substeps.max(1) as f64;
+        let hold = if joint.subluxated {
+            joint.impulse.abs()
+        } else {
+            hypot(joint.hold_impulse.x, joint.hold_impulse.y)
+        };
+        Some((
+            hold / h / self.newtons(),
+            joint.angular_impulse / h / self.newton_metres(),
+        ))
+    }
+
     /// Where point `point` keeps its place on the skeleton now
     /// (`PostureBinding`), or `None` for one bound to no bone.
     pub fn posture_target(&self, point: usize) -> Option<Vec2> {

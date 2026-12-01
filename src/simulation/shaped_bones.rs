@@ -84,13 +84,19 @@ pub(super) struct SkinOnBone {
 /// `PostureBinding`); how thick the flesh over each place is, as a share of
 /// the same length; the triangles that fill it; and whether the skin over
 /// it is stretched tight over it and moves with it, as a clenched fist's
-/// is, or gives as the flesh between gives (`FLESH_GIVES`).
+/// is, or gives as the flesh between gives (`FLESH_GIVES`). And what a
+/// drawing shows on it besides, in the same frame, which the simulation
+/// leaves alone: the hollows in it, as a skull's eye socket, each a closed
+/// outline that bulges nowhere inward, and the lines across it, as the edge
+/// of the jaw against the skull or the joints between a fist's bones.
 #[derive(Clone, Debug, Default)]
 pub struct BoneShape {
     pub outline: Vec<(f64, f64)>,
     pub flesh: Vec<f64>,
     pub triangles: Vec<[u16; 3]>,
     pub tight: bool,
+    pub hollows: Vec<Vec<(f64, f64)>>,
+    pub lines: Vec<Vec<(f64, f64)>>,
 }
 
 /// A place round a shaped bone pressed toward the floor or a side of the
@@ -130,8 +136,54 @@ impl World {
             flesh,
             triangles,
             tight,
+            hollows: Vec::new(),
+            lines: Vec::new(),
         });
         self.bones[index].shape = self.bone_shapes.len() as u16;
+    }
+
+    /// Gives the shape of bone `index` what a drawing shows on it besides
+    /// its outline (`BoneShape::hollows`, `BoneShape::lines`), each as
+    /// places where the bone lies as built.
+    pub(super) fn mark_bone(&mut self, index: usize, hollows: &[Vec<Vec2>], lines: &[Vec<Vec2>]) {
+        let bone = self.bones[index];
+        let Some(shape) = (bone.shape as usize)
+            .checked_sub(1)
+            .and_then(|shape| self.bone_shapes.get_mut(shape))
+        else {
+            return;
+        };
+        let framed = |marks: &[Vec<Vec2>]| -> Vec<Vec<(f64, f64)>> {
+            marks
+                .iter()
+                .map(|mark| {
+                    mark.iter()
+                        .map(|&at| bone_frame(bone.home_a, bone.home_b, at))
+                        .collect()
+                })
+                .collect()
+        };
+        shape.hollows = framed(hollows);
+        shape.lines = framed(lines);
+    }
+
+    /// Where the hollows and the lines a drawing shows on `bone`'s shape lie
+    /// now (`BoneShape::hollows`, `BoneShape::lines`); empty for a rod.
+    pub fn bone_marks(&self, bone: &BoneSegment) -> (Vec<Vec<Vec2>>, Vec<Vec<Vec2>>) {
+        let Some(shape) = self.bone_shape(bone) else {
+            return (Vec::new(), Vec::new());
+        };
+        let placed = |marks: &[Vec<(f64, f64)>]| -> Vec<Vec<Vec2>> {
+            marks
+                .iter()
+                .map(|mark| {
+                    mark.iter()
+                        .map(|&(tau, sigma)| on_bone(bone.a, bone.b, tau, sigma))
+                        .collect()
+                })
+                .collect()
+        };
+        (placed(&shape.hollows), placed(&shape.lines))
     }
 
     /// The shape of `bone`, if it has one and is whole: a broken bone's
@@ -162,11 +214,49 @@ impl World {
             .unwrap_or_default()
     }
 
+    /// How far `at` lies out from the skin over `bone`'s shape, the bone
+    /// lying from `a` to `b`: from the outline, less the flesh over the
+    /// place of it nearest `at`, below zero within the skin; `None` for a
+    /// rod. The middle distance from a rod to the skin round it
+    /// (`BoneSegment::flesh`) says nothing of where a shaped bone's skin
+    /// lies: a skull's is 25 px from its rod, where its face lies 33 to 39.
+    pub(super) fn out_from_shaped_skin(
+        &self,
+        bone: &BoneSegment,
+        a: Vec2,
+        b: Vec2,
+        at: Vec2,
+    ) -> Option<f64> {
+        let shape = self.bone_shape(bone)?;
+        let count = shape.outline.len();
+        if count < 3 {
+            return None;
+        }
+        let places: Vec<Vec2> = shape
+            .outline
+            .iter()
+            .map(|&(tau, sigma)| on_bone(a, b, tau, sigma))
+            .collect();
+        let (edge, t, gap) = (0..count)
+            .map(|k| {
+                let (p, q) = (places[k], places[(k + 1) % count]);
+                let t = segment_t(at, p, q);
+                (k, t, distance(at, lerp(p, q, t)))
+            })
+            .min_by(|x, y| x.2.total_cmp(&y.2))?;
+        let length = distance(bone.home_a, bone.home_b);
+        let flesh = length
+            * (shape.flesh[edge] + (shape.flesh[(edge + 1) % count] - shape.flesh[edge]) * t);
+        let gap = if inside(&places, at) { -gap } else { gap };
+        Some(gap - flesh)
+    }
+
     /// The shapes, mirrored as the world is (`World::mirrored`): what lies
     /// across a bone lies the other way across it in the mirror.
     pub(super) fn mirror_bone_shapes(&mut self) {
         for shape in &mut self.bone_shapes {
-            for place in &mut shape.outline {
+            let marks = shape.hollows.iter_mut().chain(&mut shape.lines).flatten();
+            for place in shape.outline.iter_mut().chain(marks) {
                 place.1 = -place.1;
             }
         }
@@ -213,11 +303,11 @@ impl World {
     /// Makes the flesh inside each shaped bone of the body as built part of
     /// it, and keeps the skin over it off it: every point of the bone's own
     /// body and sheet that lies inside its outline is held to it alone
-    /// (`PointHold::bony`), and every point of the skin's outline held
-    /// mostly to it and lying within `SKIN_ON_BONE_MM` of it keeps the
-    /// flesh between it and the bone's surface from giving more than
-    /// `FLESH_GIVES` of its thickness, or, where the skin is stretched
-    /// tight over the bone (`BoneShape::tight`), is part of it too. Called
+    /// (`PointHold::bony`), and every point of the skin's outline held to
+    /// it and lying within `SKIN_ON_BONE_MM` of it keeps the flesh between
+    /// it and the bone's surface from giving more than `FLESH_GIVES` of its
+    /// thickness, or, where the skin is stretched tight over the bone
+    /// (`BoneShape::tight`) and held mostly to it, is part of it too. Called
     /// once the flesh is bound to the bones (`bind_posture`).
     pub(super) fn fill_shaped_bones(&mut self) {
         let reach = SKIN_ON_BONE_MM / self.mm_per_px();
@@ -264,7 +354,18 @@ impl World {
                     }
                     continue;
                 }
-                if flesh.layer != TissueLayer::Skin || flesh.surface_depth > 0.5 || !held_to_it {
+                // Skin held to it as much as to another bone, as the skin
+                // under the jaw is held to the neck, is kept off it as well,
+                // though it does not move with it: left free, it was pressed
+                // in past the jaw's lower edge by the other fighter's fist
+                // until the bone showed through it, 3.4 px (the Fight page's
+                // hard opponent countering a puncher, bout seed 3, 51.12 s).
+                // A tight skin is part of its bone, and only where held
+                // mostly to it.
+                let held_partly =
+                    (0..2).any(|slot| binding.bones[slot] == index && binding.weights[slot] > 0.0);
+                let kept_off = held_to_it || (held_partly && !tight);
+                if flesh.layer != TissueLayer::Skin || flesh.surface_depth > 0.5 || !kept_off {
                     continue;
                 }
                 let Some((surface, gap)) = nearest_on_outline(&outline, flesh.home) else {

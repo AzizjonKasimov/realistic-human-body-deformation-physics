@@ -734,6 +734,13 @@ impl World {
             if joint.impulse != 0.0 {
                 let link = JointLink::of(&joint, &self.bones);
                 match sides.get(index).and_then(Option::as_ref) {
+                    // A fighter's slipped joint pulls its second bone's
+                    // anchor back toward where it held it (`solve_side_play`).
+                    Some(pieces) if hold.play > 0.0 => {
+                        let pin = JointPin::of(&joint, &self.bones, 1.0);
+                        let way = normalized(pin.error, link.normal);
+                        self.push_joint_sides(&pin, pieces, scale(way, joint.impulse), h);
+                    }
                     Some(pieces) => {
                         let push = scale(link.normal, joint.impulse);
                         let (a, b) = (self.bones[joint.a], self.bones[joint.b]);
@@ -937,7 +944,11 @@ impl World {
             // A slipped joint of an arm still holds its bones with their
             // flesh (`sides.rs`).
             if let Some(sides) = sides.get(index).and_then(Option::as_ref) {
-                self.solve_side_link(index, sides, hold.length, hold.loosened, cap, h);
+                if hold.play > 0.0 {
+                    self.solve_side_play(index, sides, hold.play, hold.loosened, cap, h);
+                } else {
+                    self.solve_side_link(index, sides, hold.length, hold.loosened, cap, h);
+                }
                 self.solve_joint_limit(index, &hold, Some(sides), cap, h);
                 continue;
             }
@@ -1026,6 +1037,22 @@ impl World {
         }
     }
 
+    /// How far, in pixels, `joint` lets its second bone's anchor wander from
+    /// where it held it whole: a side-view fighter's joint slipped out of
+    /// place, by how far it has slipped (`Materials::fighter_slip_play`);
+    /// none for any other.
+    fn slip_play(&self, joint: &BoneJoint) -> f64 {
+        let fighter = self
+            .bones
+            .get(joint.a)
+            .is_some_and(|bone| self.side_fighter(bone.body as usize));
+        if joint.subluxated && fighter {
+            self.materials.fighter_slip_play.max(0.0) * joint.rest * joint.subluxation
+        } else {
+            0.0
+        }
+    }
+
     /// How joint `joint` holds its bones now, or `None` if it holds nothing:
     /// whole, or loose, as a break or an injury left it.
     pub(super) fn joint_hold(&self, joint: &BoneJoint) -> Option<JointHold> {
@@ -1033,9 +1060,14 @@ impl World {
         let m = &self.materials;
         if !joint.broken && !joint.post_fracture_limited {
             let slack = m.bone_joint_subluxation_angular * joint.subluxation * 0.55;
+            let play = self.slip_play(joint);
             return Some(JointHold {
                 rest: joint.rest,
-                length: joint.rest + m.bone_joint_subluxation_slack * joint.subluxation,
+                length: if play > 0.0 {
+                    joint.rest
+                } else {
+                    joint.rest + m.bone_joint_subluxation_slack * joint.subluxation
+                },
                 rest_angle: joint.rest_angle,
                 min_angle: joint.min_angle - slack,
                 max_angle: joint.max_angle + slack,
@@ -1046,6 +1078,7 @@ impl World {
                 },
                 pulls_only: joint.subluxated,
                 loose: false,
+                play,
             });
         }
         if a.splinter || b.splinter {
@@ -1083,6 +1116,7 @@ impl World {
             loosened: 1.0,
             pulls_only: true,
             loose: true,
+            play: 0.0,
         })
     }
 
@@ -1624,6 +1658,10 @@ pub(super) struct JointHold {
     pub(super) pulls_only: bool,
     /// A break or an injury has loosened it.
     loose: bool,
+    /// How far, in pixels, a side-view fighter's joint slipped out of place
+    /// lets its second bone's anchor wander from where it held it whole
+    /// (`World::slip_play`); 0 for any other.
+    pub(super) play: f64,
 }
 
 impl JointHold {

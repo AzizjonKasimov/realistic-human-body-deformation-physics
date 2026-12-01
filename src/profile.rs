@@ -915,6 +915,112 @@ pub(crate) fn fist_outline(joints: &Joints, side: Side) -> Vec<Place> {
         .collect()
 }
 
+/// Places round a circle of `radius` about `centre`, `count` steps from the
+/// angle `from` to the angle `to`, both ends in.
+fn arc(centre: Place, radius: (f64, f64), from: f64, to: f64, count: usize) -> Vec<Place> {
+    (0..=count)
+        .map(|k| {
+            let angle = from + (to - from) * k as f64 / count as f64;
+            plus(
+                centre,
+                (radius.0 * libm::cos(angle), radius.1 * libm::sin(angle)),
+            )
+        })
+        .collect()
+}
+
+/// What a drawing shows on the skull besides its outline
+/// (`skull_outline`), so it reads as a skull seen from the side: its
+/// hollows, the eye socket, the opening of the nose, and the ear's; and its
+/// lines, the edge of the jaw against the skull from the front teeth back
+/// along them and up to its joint in front of the ear, the teeth, and the
+/// cheekbone's arch. Places in the figure's frame, as the outline's. They
+/// are where an adult's lie on a head this size (anatomy texts' side views:
+/// the socket about a third of the way down the face and 15 to 20 mm behind
+/// the brow, the nose's opening under it, the teeth level with the mouth);
+/// the simulation does nothing with them.
+pub(crate) fn skull_marks(joints: &Joints) -> (Vec<Vec<Place>>, Vec<Vec<Place>>) {
+    let face = CROWN.0 .0 + CROWN.1;
+    let mouth = JAW.0 .1 + 0.001;
+    let front = face - UPPER_LIP;
+    let socket = arc((face - 0.0185, 0.0315), (0.0062, 0.0082), 0.0, 2.0 * PI, 12);
+    let nose = vec![
+        (front - 0.0006, 0.0200),
+        (front - 0.0085, 0.0120),
+        (front - 0.0006, 0.0075),
+    ];
+    let ear = arc((0.0035, 0.0125), (0.0021, 0.0021), 0.0, 2.0 * PI, 8);
+    // The jaw's upper edge: along the teeth, up the front of its branch to
+    // the tip the chewing muscle pulls on, and through the notch behind it
+    // to the head that sits in the joint.
+    let jaw = vec![
+        (front, mouth),
+        (front - 0.013, mouth - 0.0008),
+        (front - 0.025, mouth),
+        (0.0310, 0.0025),
+        (0.0262, 0.0092),
+        (0.0195, 0.0068),
+        (0.0125, 0.0096),
+        JAW_JOINT,
+    ];
+    let mut lines = vec![jaw];
+    // The teeth, upper and lower, each a short stroke across the line
+    // where they meet.
+    for k in 0..6 {
+        let x = front - 0.0015 - 0.0042 * k as f64;
+        lines.push(vec![(x, mouth + 0.0026), (x, mouth - 0.0026)]);
+    }
+    // The cheekbone's arch, from under the socket back to the ear.
+    lines.push(vec![
+        (face - 0.0215, 0.0205),
+        (0.0340, 0.0178),
+        (0.0140, 0.0170),
+    ]);
+    let placed = |marks: Vec<Vec<Place>>| -> Vec<Vec<Place>> {
+        marks
+            .into_iter()
+            .map(|mark| {
+                mark.into_iter()
+                    .map(|place| plus(joints.skull_base, leaned(place, joints.leans[4])))
+                    .collect()
+            })
+            .collect()
+    };
+    (placed(vec![socket, nose, ear]), placed(lines))
+}
+
+/// What a drawing shows on the bones of the fist on `side` besides their
+/// outline (`fist_outline`): the lines between the bones of the fingers
+/// folded round the palm, the hollow of the hand inside them and the
+/// joints across them, the knuckles' first. Places in the figure's frame,
+/// as the outline's; the simulation does nothing with them.
+pub(crate) fn fist_marks(joints: &Joints, side: Side) -> (Vec<Vec<Place>>, Vec<Vec<Place>>) {
+    let side = side.index();
+    let wrist = joints.wrist[side];
+    let along = times(minus(joints.knuckles[side], wrist), 1.0 / HAND);
+    let across = (-along.1, along.0);
+    let radius = FIST_RADIUS - KNUCKLE_SKIN;
+    let inner = radius * 0.52;
+    let centre = (FIST_TO, 0.0);
+    let mut lines = vec![arc(centre, (inner, inner), -2.2, 2.2, 14)];
+    for angle in [0.95_f64, 0.08, -0.88] {
+        let way = (libm::cos(angle), libm::sin(angle));
+        lines.push(vec![
+            plus(centre, times(way, inner)),
+            plus(centre, times(way, radius)),
+        ]);
+    }
+    let placed = lines
+        .into_iter()
+        .map(|line| {
+            line.into_iter()
+                .map(|(x, y)| plus(wrist, plus(times(along, x), times(across, y))))
+                .collect()
+        })
+        .collect();
+    (Vec::new(), placed)
+}
+
 /// Where the stance holds the fists' knuckles for a head at `head`: the lead
 /// fist out in front at the height of the chin, the rear fist under the
 /// chin, both below the face and, in a real stance, one each side of the

@@ -2541,8 +2541,19 @@ impl World {
             })
             .map(|index| {
                 let bone = &self.bones[index];
-                let gap = distance_to_segment(blow.at, bone.previous_a, bone.previous_b);
-                (gap - bone.flesh, index)
+                // A skull or a fist is reached at the skin over its outline
+                // (`shaped_bones.rs`). Reached round its rod, at the middle
+                // distance of its flesh, a skull lay out of reach of
+                // knuckles landing on its face, which no longer gives under
+                // them: a cross that met the face at 7.8 m/s passed nothing
+                // on and did not turn the head (the Fight page's knockdown
+                // test, `knockout_turn` 10).
+                let gap = self
+                    .out_from_shaped_skin(bone, bone.previous_a, bone.previous_b, blow.at)
+                    .unwrap_or_else(|| {
+                        distance_to_segment(blow.at, bone.previous_a, bone.previous_b) - bone.flesh
+                    });
+                (gap, index)
             })
             .min_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)))?;
         if gap > reach {

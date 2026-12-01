@@ -745,9 +745,10 @@ impl World {
                     if point.pinned {
                         return 0.0;
                     }
-                    if let Some(piece) = self.bony_piece(index) {
-                        let arm = cross(subtract(point.previous, piece.centre), normal);
-                        return split(piece.bone) * (1.0 / piece.mass + arm * arm / piece.inertia);
+                    if let Some((bone, mass, middle, inertia)) = self.pressed_piece(index, crossing)
+                    {
+                        let arm = cross(subtract(point.previous, middle), normal);
+                        return split(bone) * (1.0 / mass + arm * arm / inertia);
                     }
                     let column = if crossing {
                         self.flesh_under(index)
@@ -762,11 +763,14 @@ impl World {
                 // A stretch both ends of which move with one skull or fist
                 // gives as that piece does at the place pressed, not as two
                 // points apart, which pushed it up to twice as hard.
-                let one_piece = match (self.bony_piece(ia), self.bony_piece(ib)) {
-                    (Some(piece), Some(other)) if piece.bone == other.bone => {
+                let one_piece = match (
+                    self.pressed_piece(ia, crossing),
+                    self.pressed_piece(ib, crossing),
+                ) {
+                    (Some((bone, mass, middle, inertia)), Some((other, ..))) if bone == other => {
                         let at = add(a.previous, scale(subtract(b.previous, a.previous), t));
-                        let arm = cross(subtract(at, piece.centre), normal);
-                        Some(split(piece.bone) * (1.0 / piece.mass + arm * arm / piece.inertia))
+                        let arm = cross(subtract(at, middle), normal);
+                        Some(split(bone) * (1.0 / mass + arm * arm / inertia))
                     }
                     _ => None,
                 };
@@ -835,16 +839,51 @@ impl World {
                 self.points[point].position = add(self.points[point].position, shift);
             }
         }
-        // And each skull or fist as far as the pushes on its points take it.
+        // And each skull or fist as far as the pushes on its points take it,
+        // a fist closed in a block with its whole braced arm
+        // (`pressed_piece`).
         if !between_pieces.is_empty() {
             between_pieces.sort_by_key(|&(point, _)| point);
             for (point, push) in between_pieces {
-                if let Some(piece) = self.bony_piece(point) {
+                let Some(piece) = self.bony_piece(point) else {
+                    continue;
+                };
+                let pieces = self.struck_pieces(piece.bone);
+                if pieces.len() > 1 {
+                    let at = self.points[point].previous;
+                    self.push_together(&pieces, at, push, 1.0);
+                } else {
                     self.push_piece_at(&piece, point, push);
                 }
             }
             self.move_flesh_with_sides();
         }
+    }
+
+    /// The piece that point `point` moves with as part of a whole shaped
+    /// bone, when a push on it is `crossing` from another body or not: that
+    /// bone's index, and the mass, middle, and turning inertia it gives with.
+    /// Pressed by the other body, a fist closed in a block gives and moves
+    /// with its whole braced arm (`struck_pieces`), as it does when a punch
+    /// lands on it (`brace_arm`, `land_fist_blows`) or the other's arm
+    /// presses it (`clash.rs`). Pushed alone, a piece of half a kilogram, by
+    /// the fist that had landed on it and pressed on, the hand ran ahead of
+    /// its forearm faster than the wrist could hold it, and the wrist slipped
+    /// under the landing's load and later tore (the Fight page's hard
+    /// opponent blocking a puncher, bout seed 3, at 7.4 s: pulled 38% past
+    /// its rest length, against at most 3% in a blocked cross before fists
+    /// had bones' shapes; 44 s later the forearm's free end showed through
+    /// the skin).
+    fn pressed_piece(&self, point: usize, crossing: bool) -> Option<(usize, f64, Vec2, f64)> {
+        let piece = self.bony_piece(point)?;
+        if crossing {
+            let pieces = self.struck_pieces(piece.bone);
+            if pieces.len() > 1 {
+                let (mass, middle, inertia) = Self::pieces_together(&pieces)?;
+                return Some((piece.bone, mass, middle, inertia));
+            }
+        }
+        Some((piece.bone, piece.mass, piece.centre, piece.inertia))
     }
 
     /// Whether outline point `pair.point` lies behind its stretch of

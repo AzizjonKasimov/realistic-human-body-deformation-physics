@@ -101,6 +101,7 @@ pub(super) fn draw_bones(ctx: &Scene, pass: BonePass, only: Only) {
 pub(super) fn draw_bone(ctx: &Scene, bone: &rp::BoneSegment, alpha: f32, details: bool) {
     if let Some(shape) = ctx.world.bone_shape(bone) {
         draw_shaped_bone(ctx, shape, &ctx.world.bone_outline(bone), alpha, details);
+        draw_bone_marks(ctx, bone, alpha);
         return;
     }
     let width = (bone.radius * if details { 1.85 } else { 1.45 }).max(2.5) as f32;
@@ -160,6 +161,41 @@ fn draw_shaped_bone(
         let edge = with_alpha(rgba(255, 250, 232, 255), alpha * 0.35);
         for k in 0..count {
             draw_line_vec(outline[k], outline[(k + 1) % count], 1.2, edge);
+        }
+    }
+}
+
+/// What a shaped bone shows besides its outline (`rp::BoneShape`): its
+/// hollows, as a skull's eye socket, dark as the shadow round a bone, and
+/// the lines across it, as the edge of the jaw or the joints of a fist's
+/// bones, thin and fainter.
+fn draw_bone_marks(ctx: &Scene, bone: &rp::BoneSegment, alpha: f32) {
+    let (hollows, lines) = ctx.world.bone_marks(bone);
+    let dark = with_alpha(ctx.palette.bone_shadow, alpha * 0.92);
+    for hollow in &hollows {
+        let count = hollow.len();
+        if count < 3 {
+            continue;
+        }
+        let middle = scale(
+            hollow
+                .iter()
+                .fold(rp::Vec2::default(), |sum, &at| add(sum, at)),
+            1.0 / count as f64,
+        );
+        for k in 0..count {
+            draw_triangle(
+                to_mq(middle),
+                to_mq(hollow[k]),
+                to_mq(hollow[(k + 1) % count]),
+                dark,
+            );
+        }
+    }
+    let line = with_alpha(ctx.palette.bone_shadow, alpha * 0.62);
+    for run in &lines {
+        for pair in run.windows(2) {
+            draw_line_vec(pair[0], pair[1], 1.3, line);
         }
     }
 }

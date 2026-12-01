@@ -2,12 +2,12 @@
 
 What each version of Realistic Physics changed, newest first. The game shows its version on the start screen and in its bottom-left corner, and every Short made from the game shows the version it was made with. Only the newest version is online.
 
-## v0.21 (2026-11-30)
+## v0.21 (2026-12-01)
 
 - On the Fight page, a fighter's head has a real skull under its skin, with the jaw held shut as behind a mouthguard, and each fist has its bones right under the knuckles: a punch to the head now lands on bone under a few millimetres of flesh instead of sinking into a soft head, and the knuckles land hard instead of squashing like a pad.
-- Punches turn the head about as hard as before, so knockouts come about as often.
-- The see-through view shows the skull's and the fists' shapes.
+- Landing on bone, a clean punch turns the head about a quarter harder than before, about as hard as boxers' punches turn heads in sparring. Knockouts come about as often.
 - A fighter who sinks onto a folded leg no longer tears its ankle: its muscles no longer hold a joint that the fall bent too far.
+- A joint that a bad fall knocks out of place stays in its socket, loose, instead of coming apart a moment later.
 - A fighter shoved onto its back sits up and gets up at the first try, in about 5 seconds, instead of sometimes stopping halfway and starting again.
 
 ## v0.20.4 (2026-11-29)
