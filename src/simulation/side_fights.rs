@@ -108,6 +108,28 @@ pub struct SideFight {
     pub bone_shown_px: [f64; 2],
     pub bone_in_wounds: [u32; 2],
     pub bone_shown_at_sides: [u32; 2],
+    /// The steps on which, while it was down, a joint of it that still
+    /// joined its bones stood [`JOINT_FOLDS_DEG`] or more past its range
+    /// with its own muscles not pushing it there (`inspect::bent_joints`),
+    /// as a stop that cannot bear a fallen body's weight lets a joint fold;
+    /// the farthest any of its joints stood so while it was down, in
+    /// degrees; and that joint, by its place in [`World::bone_joints`]. The
+    /// steps a joint stood folded so while it was on its feet. And the
+    /// steps, down or up, a joint stood that far past its range pushed
+    /// there by its own muscles, a pose asking for more than the joint
+    /// bends: a fighter's rear foot stands on its ball, and its moves lean
+    /// the shin over it further than an ankle bends, as a real foot bends
+    /// at the toes.
+    pub joints_folded: [u32; 2],
+    pub joint_folded_deg: [f64; 2],
+    pub joint_folded_most: [Option<usize>; 2],
+    pub joints_folded_standing: [u32; 2],
+    pub joints_overdriven: [u32; 2],
+    /// How high the middle of its skull stood above the floor
+    /// [`LIES_AFTER_SECONDS`] after a blow first knocked it out, in metres,
+    /// if the fight went on that long: a fighter knocked out lies limp, and
+    /// one whose head is still up then is propped on its own folded limbs.
+    pub head_up_knocked_out: [Option<f64>; 2],
     /// Every move made: the step, the fighter, and the move.
     pub moves: Vec<(usize, usize, Move)>,
 }
@@ -115,6 +137,17 @@ pub struct SideFight {
 /// How far out of the flesh drawn over it, in pixels (about a centimetre),
 /// bone counts as showing in a fight ([`SideFight::bone_shown`]).
 pub const BONE_SHOWS_PX: f64 = 3.0;
+
+/// How far past its range, in degrees, a joint counts as folded in a fight
+/// ([`SideFight::joints_folded`]): well past what a stop gives under the
+/// loads of a fight, and more than halfway to where a joint slips out of
+/// place (`bone_joint_subluxation_angular`, 36 degrees).
+pub const JOINT_FOLDS_DEG: f64 = 20.0;
+
+/// How long after a knockout, in seconds, a fight notes how high the
+/// knocked-out fighter's head stands ([`SideFight::head_up_knocked_out`]):
+/// long enough to have fallen, and before the soonest it gets up.
+pub const LIES_AFTER_SECONDS: f64 = 1.5;
 
 /// Whether bone `bone`, bare at `at`, shows in a wound: beside a fibre of
 /// its own flesh's skin torn or cut, or a triangle of that skin that has
@@ -233,11 +266,44 @@ pub fn play_side_fight_timed(
             fight.bone_in_wounds[body] += u32::from(wound && !whole);
             fight.bone_shown_at_sides[body] += u32::from(at_sides && !whole && !wound);
         }
+        // Folded under a load, and by its own muscles.
+        let mut folded = [[false; 2]; 2];
+        let down = [0, 1].map(|body| world.fighter_fallen(body));
+        for bent in crate::inspect::bent_joints(&world) {
+            let body = world.bones[world.bone_joints[bent.joint].a].body as usize;
+            if body > 1 {
+                continue;
+            }
+            let degrees = bent.past.abs().to_degrees();
+            if down[body] && !bent.driven && degrees > fight.joint_folded_deg[body] {
+                fight.joint_folded_deg[body] = degrees;
+                fight.joint_folded_most[body] = Some(bent.joint);
+            }
+            folded[body][usize::from(bent.driven)] |= degrees >= JOINT_FOLDS_DEG;
+        }
+        for (body, [borne, driven]) in folded.into_iter().enumerate() {
+            if down[body] {
+                fight.joints_folded[body] += u32::from(borne);
+            } else {
+                fight.joints_folded_standing[body] += u32::from(borne);
+            }
+            fight.joints_overdriven[body] += u32::from(driven);
+        }
         for body in 0..2 {
             let off = world.head_off_pose(body).unwrap_or(0.0);
             fight.head_off[body] = fight.head_off[body].max(off);
             if fight.knocked_out[body].is_none() && world.knocked_out(body) {
                 fight.knocked_out[body] = Some(step + 1);
+            }
+            let lies_at =
+                fight.knocked_out[body].map(|out| out + (LIES_AFTER_SECONDS / dt).round() as usize);
+            if lies_at == Some(step + 1) {
+                let skull = world.bodies[body]
+                    .fighter
+                    .as_ref()
+                    .map(|rig| world.bones[rig.skull]);
+                fight.head_up_knocked_out[body] =
+                    skull.map(|skull| (world.floor_y() - lerp(skull.a, skull.b, 0.5).y) * metres);
             }
             match (down_since[body], world.fighter_fallen(body)) {
                 (None, true) => {

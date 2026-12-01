@@ -29,6 +29,15 @@ struct Fighter {
     head_off_cm: f64,
     /// Steps bone showed through whole skin, away from the window's sides.
     bone_shown: u32,
+    /// Steps a joint stood folded 20 degrees or more past its range under
+    /// a load, while the fighter was down and while it was on its feet, and
+    /// by its own muscles.
+    joints_folded: u32,
+    joints_folded_standing: u32,
+    joints_overdriven: u32,
+    /// Knocked out, its head was still up a while after
+    /// (`side_fights::HEAD_PROPPED_CM`).
+    propped: bool,
     torn_joints: String,
     slipped_joints: String,
 }
@@ -111,6 +120,12 @@ impl SideFights {
                 fell: number(&format!("{side}_fell")) > 0,
                 head_off_cm: field(&format!("{side}_head_off_cm")).parse().unwrap_or(0.0),
                 bone_shown: number(&format!("{side}_bone_shown")),
+                joints_folded: number(&format!("{side}_joints_folded")),
+                joints_folded_standing: number(&format!("{side}_joints_folded_standing")),
+                joints_overdriven: number(&format!("{side}_joints_overdriven")),
+                propped: field(&format!("{side}_head_up_knocked_out_cm"))
+                    .parse::<f64>()
+                    .is_ok_and(|up| up > side_fights::HEAD_PROPPED_CM),
                 torn_joints: field(&format!("{side}_torn_joints")),
                 slipped_joints: field(&format!("{side}_slipped_joints")),
             };
@@ -151,7 +166,7 @@ impl SideFights {
 
 /// What is counted of each fighter, how it is named, which way it gets
 /// worse, and whether it must hold.
-const MEASURES: [(&str, Worse, Holds); 8] = [
+const MEASURES: [(&str, Worse, Holds); 12] = [
     ("joints torn apart", Worse::Up, Holds::Must),
     ("joints put out of place", Worse::Up, Holds::Must),
     ("bones broken", Worse::Up, Holds::Must),
@@ -168,6 +183,26 @@ const MEASURES: [(&str, Worse, Holds); 8] = [
         Worse::Up,
         Holds::Drift,
     ),
+    (
+        "steps a joint stood folded 20 degrees past its range, down",
+        Worse::Up,
+        Holds::Drift,
+    ),
+    (
+        "steps a joint stood folded 20 degrees past its range, on its feet",
+        Worse::Up,
+        Holds::Drift,
+    ),
+    (
+        "steps its own muscles held a joint 20 degrees past its range",
+        Worse::Neither,
+        Holds::Drift,
+    ),
+    (
+        "knocked out, head still up 1.5 s after",
+        Worse::Up,
+        Holds::Drift,
+    ),
 ];
 
 /// Measure `index` of [`MEASURES`] in `fighter`.
@@ -180,7 +215,11 @@ fn measure(fighter: &Fighter, index: usize) -> u32 {
         4 => fighter.skin,
         5 => u32::from(fighter.knocked_out),
         6 => u32::from(fighter.head_off_cm > HEAD_OFF_CM),
-        _ => fighter.bone_shown,
+        7 => fighter.bone_shown,
+        8 => fighter.joints_folded,
+        9 => fighter.joints_folded_standing,
+        10 => fighter.joints_overdriven,
+        _ => u32::from(fighter.propped),
     }
 }
 

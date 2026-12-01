@@ -12,13 +12,19 @@ use rp::inspect::joint_name;
 /// The file the side-view fights are written to, which `--diff` reads.
 pub(crate) const SIDE_FIGHTS_FILE: &str = "side_fights.csv";
 
+/// How high above the floor, in centimetres, a knocked-out fighter's head
+/// counts as still up a while after its knockout
+/// (`SideFight::head_up_knocked_out`): higher than a head lying on the floor
+/// or on its own arm, as a fighter propped on its folded legs holds it.
+pub(crate) const HEAD_PROPPED_CM: f64 = 45.0;
+
 /// How long each fight lasts, in seconds: as `print_random_fights` plays
 /// them.
 pub(crate) const SIDE_FIGHT_SECONDS: f64 = 20.0;
 
 /// The columns of a side-view fights file, after the comment lines that say
 /// what the fights were played with.
-pub(crate) const SIDE_FIGHTS_HEADER: &str = "fight,seed,seconds,left_joints_torn,right_joints_torn,left_joints_slipped,right_joints_slipped,left_bones_broken,right_bones_broken,left_skin_torn,right_skin_torn,muscle_torn,left_knocked_out,right_knocked_out,left_fell,right_fell,left_head_off_cm,right_head_off_cm,fastest_m_s,left_torn_joints,right_torn_joints,left_slipped_joints,right_slipped_joints,left_downs,right_downs,left_got_up,right_got_up,left_longest_down_s,right_longest_down_s,left_bone_shown,right_bone_shown,left_bone_shown_px,right_bone_shown_px,left_bone_in_wounds,right_bone_in_wounds,left_bone_shown_at_sides,right_bone_shown_at_sides";
+pub(crate) const SIDE_FIGHTS_HEADER: &str = "fight,seed,seconds,left_joints_torn,right_joints_torn,left_joints_slipped,right_joints_slipped,left_bones_broken,right_bones_broken,left_skin_torn,right_skin_torn,muscle_torn,left_knocked_out,right_knocked_out,left_fell,right_fell,left_head_off_cm,right_head_off_cm,fastest_m_s,left_torn_joints,right_torn_joints,left_slipped_joints,right_slipped_joints,left_downs,right_downs,left_got_up,right_got_up,left_longest_down_s,right_longest_down_s,left_bone_shown,right_bone_shown,left_bone_shown_px,right_bone_shown_px,left_bone_in_wounds,right_bone_in_wounds,left_bone_shown_at_sides,right_bone_shown_at_sides,left_joints_folded,right_joints_folded,left_joint_folded_deg,right_joint_folded_deg,left_joint_folded_most,right_joint_folded_most,left_joints_folded_standing,right_joints_folded_standing,left_head_up_knocked_out_cm,right_head_up_knocked_out_cm,left_joints_overdriven,right_joints_overdriven";
 
 /// Plays side-view fights `seed` to `seed + count - 1` one after another on
 /// one thread, each [`SIDE_FIGHT_SECONDS`] long, with every phase of their
@@ -112,9 +118,10 @@ pub(crate) fn side_fights(count: usize, seed: u64, output_dir: &Path) {
     .expect("write side fights CSV");
     for (index, fight) in fights.iter().enumerate() {
         let out = |step: Option<usize>| step.map_or(String::new(), |step| step.to_string());
+        let head_up = |up: Option<f64>| up.map_or(String::new(), |up| format!("{:.0}", up * 100.0));
         writeln!(
             csv,
-            "{index},{},{SIDE_FIGHT_SECONDS},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.1},{:.1},{:.2},\"{}\",\"{}\",\"{}\",\"{}\",{},{},{},{},{:.2},{:.2},{},{},{:.1},{:.1},{},{},{},{}",
+            "{index},{},{SIDE_FIGHT_SECONDS},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.1},{:.1},{:.2},\"{}\",\"{}\",\"{}\",\"{}\",{},{},{},{},{:.2},{:.2},{},{},{:.1},{:.1},{},{},{},{},{},{},{:.1},{:.1},\"{}\",\"{}\",{},{},{},{},{},{}",
             fight.seed,
             fight.torn_joints[0].len(),
             fight.torn_joints[1].len(),
@@ -150,6 +157,18 @@ pub(crate) fn side_fights(count: usize, seed: u64, output_dir: &Path) {
             fight.bone_in_wounds[1],
             fight.bone_shown_at_sides[0],
             fight.bone_shown_at_sides[1],
+            fight.joints_folded[0],
+            fight.joints_folded[1],
+            fight.joint_folded_deg[0],
+            fight.joint_folded_deg[1],
+            fight.joint_folded_most[0].map_or(String::new(), |joint| joint_name(&world, joint)),
+            fight.joint_folded_most[1].map_or(String::new(), |joint| joint_name(&world, joint)),
+            fight.joints_folded_standing[0],
+            fight.joints_folded_standing[1],
+            head_up(fight.head_up_knocked_out[0]),
+            head_up(fight.head_up_knocked_out[1]),
+            fight.joints_overdriven[0],
+            fight.joints_overdriven[1],
         )
         .expect("write side fights CSV");
     }
@@ -200,14 +219,39 @@ pub(crate) fn side_fights(count: usize, seed: u64, output_dir: &Path) {
                     fight.bone_shown_at_sides[body]
                 ));
             }
+            if let Some(up) = fight.head_up_knocked_out[body] {
+                line.push_str(&format!(
+                    "; the {side} fighter's head {:.0} cm up {} s after its knockout",
+                    up * 100.0,
+                    rp::LIES_AFTER_SECONDS
+                ));
+            }
+            if fight.joints_folded[body] > 0 {
+                line.push_str(&format!(
+                    "; down, a joint of the {side} fighter ({}) stood folded {:.0} degrees or more past its range on {} steps, {:.0} at the most",
+                    fight.joint_folded_most[body]
+                        .map_or(String::new(), |joint| joint_name(&world, joint)),
+                    rp::JOINT_FOLDS_DEG,
+                    fight.joints_folded[body],
+                    fight.joint_folded_deg[body]
+                ));
+            }
         }
         report.push_str(&line);
         report.push('\n');
     }
     let count_of =
         |test: &dyn Fn(&rp::SideFight) -> bool| fights.iter().filter(|f| test(f)).count();
+    // How high each knocked-out fighter's head stood a while after, in
+    // centimetres.
+    let heads_up: Vec<f64> = fights
+        .iter()
+        .flat_map(|fight| fight.head_up_knocked_out)
+        .flatten()
+        .map(|up| up * 100.0)
+        .collect();
     report.push_str(&format!(
-        "\nIn all: {} fights tore or put out a joint, {} broke a bone, {} tore skin or muscle, {} knocked a fighter out, {} had a fighter fall with no knockout; fighters went down {} times and got up {}; heads got {:.0} cm from their poses at the median; bone showed {} px or more through whole skin in {} fights, on {} steps (and in wounds on {} more, and near the window's sides, which the game's ring keeps fighters from, on {} more).\n",
+        "\nIn all: {} fights tore or put out a joint, {} broke a bone, {} tore skin or muscle, {} knocked a fighter out, {} had a fighter fall with no knockout; fighters went down {} times and got up {}; heads got {:.0} cm from their poses at the median; bone showed {} px or more through whole skin in {} fights, on {} steps (and in wounds on {} more, and near the window's sides, which the game's ring keeps fighters from, on {} more); a joint of a fighter down stood folded {:.0} degrees or more past its range in {} fights, on {} steps, {:.0} degrees at the most (and of a fighter on its feet on {} steps; by its own muscles, as a rear ankle is on the ball of its foot, on {} steps); {} s after a knockout {} of {} fighters' heads were still more than {:.0} cm up, {:.0} cm at the median.\n",
         count_of(&|f| f.torn_joints.iter().chain(&f.slipped_joints).any(|joints| !joints.is_empty())),
         count_of(&|f| f.bones_broken.iter().sum::<i32>() > 0),
         count_of(&|f| f.skin_torn.iter().sum::<i32>() + f.muscle_torn > 0),
@@ -226,6 +270,20 @@ pub(crate) fn side_fights(count: usize, seed: u64, output_dir: &Path) {
         fights.iter().map(|f| f.bone_shown.iter().sum::<u32>()).sum::<u32>(),
         fights.iter().map(|f| f.bone_in_wounds.iter().sum::<u32>()).sum::<u32>(),
         fights.iter().map(|f| f.bone_shown_at_sides.iter().sum::<u32>()).sum::<u32>(),
+        rp::JOINT_FOLDS_DEG,
+        count_of(&|f| f.joints_folded.iter().sum::<u32>() > 0),
+        fights.iter().map(|f| f.joints_folded.iter().sum::<u32>()).sum::<u32>(),
+        fights
+            .iter()
+            .flat_map(|fight| fight.joint_folded_deg)
+            .fold(0.0, f64::max),
+        fights.iter().map(|f| f.joints_folded_standing.iter().sum::<u32>()).sum::<u32>(),
+        fights.iter().map(|f| f.joints_overdriven.iter().sum::<u32>()).sum::<u32>(),
+        rp::LIES_AFTER_SECONDS,
+        heads_up.iter().filter(|&&up| up > HEAD_PROPPED_CM).count(),
+        heads_up.len(),
+        HEAD_PROPPED_CM,
+        diff::median(heads_up.clone()),
     ));
     let report_path = output_dir.join("side_fights_report.txt");
     fs::write(&report_path, &report).expect("write side fights report");

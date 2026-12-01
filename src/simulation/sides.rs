@@ -64,12 +64,61 @@ pub(super) struct JointSides {
     sides: [BonePiece; 2],
     /// Where the joint holds its first bone, as the substep began.
     anchor: Vec2,
+    /// Where a side-view fighter's whole joint pins its two pieces
+    /// together, as the substep began: the place on its first bone where it
+    /// holds its second bone's anchor, and that anchor (`JointPin::places`).
+    /// `None` for any other joint, and for one slipped out of place, which
+    /// holds no pin.
+    pin: Option<(Vec2, Vec2)>,
 }
 
 impl JointSides {
     /// Where the joint holds its first bone, as the substep began.
     pub(super) fn anchor(&self) -> Vec2 {
         self.anchor
+    }
+
+    /// The joint's two pieces: its first bone's, then its second's.
+    pub(super) fn pieces(&self) -> &[BonePiece; 2] {
+        &self.sides
+    }
+
+    /// The push on the piece beyond the joint, at the joint's pin, that
+    /// keeps the two pieces' anchors together as the turning impulse
+    /// `impulse` turns them against each other; the piece before takes the
+    /// same back. `None` where the joint holds no pin to turn about
+    /// (`JointSides::pin`).
+    fn pin_push(&self, impulse: f64) -> Option<Vec2> {
+        let (inner_at, outer_at) = self.pin?;
+        let [inner, outer] = &self.sides;
+        let (r_inner, r_outer) = (
+            subtract(inner_at, inner.centre),
+            subtract(outer_at, outer.centre),
+        );
+        let (m_inner, m_outer) = (1.0 / inner.mass, 1.0 / outer.mass);
+        let (i_inner, i_outer) = (1.0 / inner.inertia, 1.0 / outer.inertia);
+        // The pin's mass matrix, as `solve_side_pin` has it.
+        let k11 =
+            m_inner + m_outer + r_inner.y * r_inner.y * i_inner + r_outer.y * r_outer.y * i_outer;
+        let k12 = -r_inner.y * r_inner.x * i_inner - r_outer.y * r_outer.x * i_outer;
+        let k22 =
+            m_inner + m_outer + r_inner.x * r_inner.x * i_inner + r_outer.x * r_outer.x * i_outer;
+        let determinant = k11 * k22 - k12 * k12;
+        if determinant.abs() <= EPSILON * EPSILON {
+            return None;
+        }
+        // How fast the turn alone parts the anchors.
+        let parting = scale(
+            add(
+                scale(perpendicular(r_outer), i_outer),
+                scale(perpendicular(r_inner), i_inner),
+            ),
+            impulse,
+        );
+        Some(Vec2 {
+            x: -(k22 * parting.x - k12 * parting.y) / determinant,
+            y: -(k11 * parting.y - k12 * parting.x) / determinant,
+        })
     }
 
     /// How hard the two pieces are to turn against each other, or, with
@@ -256,9 +305,27 @@ impl World {
                 }
                 let joint = self.bone_joints[index];
                 let a = self.bones[joint.a];
+                let pin = self
+                    .joint_hold(&joint)
+                    .filter(|hold| {
+                        // An experiment: 2 turns every joint of a fighter
+                        // so, 1 its arms' joints alone.
+                        let arm = matches!(
+                            self.bones[joint.b].part,
+                            BonePart::UpperArm | BonePart::Forearm | BonePart::Hand
+                        );
+                        let turns = self.materials.joints_turn_about_pins;
+                        (turns >= 2.0 || (turns > 0.0 && arm))
+                            && !hold.pulls_only
+                            && self.side_fighter(a.body as usize)
+                    })
+                    .map(|hold| {
+                        JointPin::of(&joint, &self.bones, hold.reach()).places(&self.bones)
+                    });
                 Some(JointSides {
                     sides: [piece(joint.a)?, piece(joint.b)?],
                     anchor: joint_seat(&joint, &a, a.previous_a, a.previous_b),
+                    pin,
                 })
             })
             .collect();
@@ -367,6 +434,24 @@ impl World {
         }
         self.turn_piece(inner, -impulse, h);
         self.turn_piece(outer, impulse, h);
+        // A side-view fighter's joint turns its pieces about its pin: with
+        // the turn goes the push at the pin that keeps the two anchors
+        // together, as Box2D v2 solved a revolute joint's point and angle
+        // as one block (Erin Catto, zlib, `b2RevoluteJoint.cpp`). Turned
+        // each about its own middle, the pieces' anchors part sideways and
+        // the pin pulls them back a pass later: under an elbow's muscles
+        // pulling their hardest, 64 N m as a cross lands on a block, the gap
+        // read a fifth longer than at rest, and the elbow slipped.
+        if let Some(push) = sides.pin_push(impulse) {
+            let (inner_at, outer_at) = sides.pin.expect("a pin's push");
+            self.push_piece(
+                inner,
+                subtract(inner_at, inner.centre),
+                scale(push, -1.0),
+                h,
+            );
+            self.push_piece(outer, subtract(outer_at, outer.centre), push, h);
+        }
     }
 
     /// Gives the piece beyond a joint `push` at its anchor, `anchors.1`, and
@@ -630,6 +715,112 @@ mod tests {
     use super::*;
     use crate::profile::{Hinge, Side};
     use crate::scenarios::SCENARIO_WIDTH;
+
+    /// The push `JointSides::pin_push` gives with a turn keeps the two
+    /// pieces' anchors together: the turn and the push, on two pieces of
+    /// unlike weight met off their middles, leave the place the joint pins
+    /// moving alike on both.
+    #[test]
+    fn a_joint_turned_about_its_pin_keeps_its_anchors_together() {
+        let piece = |bone, mass, centre: (f64, f64), inertia| BonePiece {
+            bone,
+            mass,
+            centre: Vec2 {
+                x: centre.0,
+                y: centre.1,
+            },
+            inertia,
+        };
+        let pin = Vec2 { x: 30.0, y: 4.0 };
+        let sides = JointSides {
+            sides: [
+                piece(0, 18.0, (0.0, 0.0), 6200.0),
+                piece(1, 5.0, (41.0, -9.0), 310.0),
+            ],
+            anchor: pin,
+            pin: Some((pin, pin)),
+        };
+        let impulse = 730.0;
+        let push = sides.pin_push(impulse).expect("the joint has a pin");
+        // How fast each piece's place at the pin moves, for a turning
+        // impulse and a push there.
+        let moved = |piece: &BonePiece, turn: f64, push: Vec2| {
+            let lever = subtract(pin, piece.centre);
+            let spin = (turn + cross(lever, push)) / piece.inertia;
+            add(
+                scale(push, 1.0 / piece.mass),
+                scale(perpendicular(lever), spin),
+            )
+        };
+        let [inner, outer] = &sides.sides;
+        let parted = subtract(
+            moved(outer, impulse, push),
+            moved(inner, -impulse, scale(push, -1.0)),
+        );
+        let alone = subtract(
+            moved(outer, impulse, Vec2::default()),
+            moved(inner, -impulse, Vec2::default()),
+        );
+        println!(
+            "the turn alone parts the anchors at ({:.2}, {:.2}), with the pin's push at ({:.1e}, {:.1e})",
+            alone.x, alone.y, parted.x, parted.y
+        );
+        assert!(
+            hypot(alone.x, alone.y) > 1.0,
+            "the turn alone parts nothing"
+        );
+        assert!(hypot(parted.x, parted.y) < 1.0e-9, "{parted:?}");
+    }
+
+    /// A cross into a block from 0.585 body heights lands on the blocking
+    /// forearm near its elbow and bends the elbow, whose muscles pull
+    /// against it with all they have, 64 N m. Turned about the elbow's pin,
+    /// forearm and upper arm stay together, and no joint of the blocker
+    /// slips. Turned each about its own middle, their anchors parted
+    /// sideways faster than the pin drew them back, the gap read 22% longer
+    /// than at rest while the bones still carried the blow, and the elbow
+    /// slipped out of place.
+    #[test]
+    fn a_cross_into_a_block_leaves_the_blocker_s_elbow_in_place() {
+        let blocked = |about_pins: f64| {
+            let mut materials = Materials::default();
+            materials.joints_turn_about_pins = about_pins;
+            let mut world = create_side_fighters_at(materials, 0.585);
+            let rig = world.bodies[1].fighter.clone().unwrap();
+            let elbow = rig.hinge(Hinge::Elbow(Side::Lead));
+            let dt = world.materials.fixed_dt;
+            let mut stretched: f64 = 0.0;
+            for step in 0..70 {
+                let mut input = InputState::default();
+                if step == 0 {
+                    input.moves[0] = Some((1, Move::Block(true)));
+                }
+                if step == 20 {
+                    input.moves[1] = Some((0, Move::Cross));
+                }
+                world.step(dt, &input, SCENARIO_WIDTH);
+                stretched = stretched.max(world.bone_joints[elbow].stress);
+            }
+            let slipped = world.stats.bone_joint_subluxations;
+            println!(
+                "turned about pins {about_pins}: the elbow read {:.0}% past its rest gap at the most, joints slipped {slipped}",
+                stretched * 100.0
+            );
+            (stretched, slipped)
+        };
+        let (stretched, slipped) = blocked(1.0);
+        assert_eq!(slipped, 0, "a joint slipped out of place");
+        assert!(
+            stretched < 0.1,
+            "the elbow read {:.0}% past its rest gap",
+            stretched * 100.0
+        );
+        let (_, slipped) = blocked(0.0);
+        assert!(
+            slipped > 0,
+            "turned about their middles, the blocked cross no longer slips the elbow: this test shows nothing"
+        );
+    }
 
     /// A fighter's wrist that has slipped out of place stays in its socket
     /// while the fighter goes on jabbing at the air: its hand is held within

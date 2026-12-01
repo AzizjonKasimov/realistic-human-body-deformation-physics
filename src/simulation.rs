@@ -12,6 +12,8 @@ mod cover;
 mod cuts;
 mod fatigue;
 mod fighter;
+#[cfg(test)]
+mod folded_joints;
 mod grid;
 mod journal;
 mod knockout;
@@ -33,6 +35,7 @@ mod sight;
 mod skin_hold;
 mod soft;
 mod stance;
+mod stopped_ends;
 mod tendons;
 mod tissue;
 mod tools;
@@ -59,6 +62,7 @@ pub use punch::Punch;
 pub use shaped_bones::BoneShape;
 pub use side_fights::{
     bone_in_a_wound, play_side_fight, play_side_fight_timed, RandomMoves, SideFight, BONE_SHOWS_PX,
+    JOINT_FOLDS_DEG, LIES_AFTER_SECONDS,
 };
 pub use sight::{Doing, LandedPunch, PunchKind, Punching, Stamina, Stepping, Struck};
 pub use stance::{Carry, FootHold, HipHold, JointDrive, Limb, PostureBinding};
@@ -409,6 +413,18 @@ pub struct Materials {
     /// `bone_joint_subluxation_slack` further apart, to set the two beside
     /// each other.
     pub fighter_slip_play: f64,
+    /// How much of the floor's push on a side-view fighter's hand or foot
+    /// whose joint stands at its stop the piece before the joint takes with
+    /// it, as one piece (`stopped_ends.rs`): 1 all of it once the joint is
+    /// well past its range, 0 none, the floor pushing the hand or foot
+    /// alone, to set the two beside each other.
+    pub stops_bear_floor: f64,
+    /// Whether a side-view fighter's joints turn their two pieces about
+    /// the joint's pin, the push that keeps the anchors together given with
+    /// the turn (`sides.rs`, `turn_joint_sides_from`): 1 does, 0 turns each
+    /// piece about its own middle and leaves the anchors to the pin, to set
+    /// the two beside each other.
+    pub joints_turn_about_pins: f64,
     /// How firmly legs that carry a fighter's hips push them across toward
     /// where its pose puts them over its feet, and keep its pelvis tilted
     /// as the pose has it, in hertz on the body's weight and on its turning
@@ -735,6 +751,8 @@ impl Default for Materials {
             skin_holds_front: true,
             floor_lifts_flesh: true,
             fighter_slip_play: 0.6,
+            stops_bear_floor: 1.0,
+            joints_turn_about_pins: 0.0,
             legs_across_hertz: 2.0,
             legs_tilt_hertz: 3.0,
             legs_up_hertz: 0.0,
@@ -2294,6 +2312,12 @@ pub struct World {
     /// The two pieces each joint that holds its bones with their flesh holds
     /// together this substep (`sides.rs`).
     joint_sides: Vec<Option<sides::JointSides>>,
+    /// Each hand or foot whose joint stands at its stop this substep, by
+    /// its bone (`stopped_ends.rs`).
+    stopped_ends: Vec<Option<stopped_ends::StoppedEnd>>,
+    /// How much of the floor's push each foot shares with its shin, by its
+    /// bone, as its fighter lies down or stands (`stopped_ends.rs`).
+    foot_floor_shares: Vec<f64>,
     /// How those joints moved each bone this phase, as a shift and a turn
     /// about the centre of its piece, which the flesh held to it follows
     /// (`World::move_flesh_with_sides`).
@@ -2410,6 +2434,8 @@ impl World {
             foot_pieces: Vec::new(),
             bone_pieces: Vec::new(),
             joint_sides: Vec::new(),
+            stopped_ends: Vec::new(),
+            foot_floor_shares: Vec::new(),
             side_motion: Vec::new(),
             loose_skin: Vec::new(),
             side_flesh: Vec::new(),
@@ -7236,6 +7262,9 @@ impl World {
     /// first (`lift_sunk_bones_with_flesh`).
     fn constrain_to_world(&mut self, width: f64, floor_y: f64) {
         let margin = WORLD_SIDE_MARGIN;
+        // A hand or foot whose joint stands at its stop comes up with the
+        // piece before the joint (`stopped_ends.rs`).
+        self.lift_stopped_ends(floor_y);
         if self.materials.floor_lifts_flesh {
             self.lift_sunk_bones_with_flesh(floor_y);
         }

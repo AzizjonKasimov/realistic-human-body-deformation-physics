@@ -608,6 +608,47 @@ pub(crate) fn fighter_move(part: &str) -> Option<GestureStep> {
     Some(GestureStep::Act(body, made))
 }
 
+/// The moves a recorded gesture gives two side-view fighters on each step,
+/// each with its fighter, to play a fight again step for step: the words
+/// [`fighter_move`] reads, each `wait=N` moving on N steps, a tool and its
+/// place at the front passed over. The Fight page's bout trial records a
+/// bout so (`RP_GESTURE=1`), the computer opponent's decisions included,
+/// and the engine's random fights theirs (`print_random_fights`); a world
+/// built as theirs was and given these moves step by step does what theirs
+/// did (`print_folded_joints` with `RP_REPLAY`).
+pub fn replayed_moves(spec: &str) -> Result<Vec<Vec<(usize, Move)>>, String> {
+    let mut steps: Vec<Vec<(usize, Move)>> = vec![Vec::new()];
+    let parts = spec
+        .split(':')
+        .map(str::trim)
+        .filter(|part| !part.is_empty());
+    for (index, part) in parts.enumerate() {
+        // The tool in hand, and where it is held.
+        let tool = index == 0 && !part.contains('=') && fighter_move(part).is_none();
+        if tool || part.contains(',') {
+            continue;
+        }
+        if let Some(frames) = part.strip_prefix("wait=") {
+            let frames: usize = frames
+                .parse()
+                .map_err(|_| format!("`{part}` wants a number of steps"))?;
+            steps.extend((0..frames).map(|_| Vec::new()));
+            continue;
+        }
+        match fighter_move(part) {
+            Some(GestureStep::Act(body, made)) => {
+                steps.last_mut().expect("a step").push((body, made))
+            }
+            _ => return Err(format!("unknown step `{part}` in a recorded gesture")),
+        }
+    }
+    // The last step's own wait leaves an empty step after it.
+    if steps.last().is_some_and(Vec::is_empty) {
+        steps.pop();
+    }
+    Ok(steps)
+}
+
 /// Writes the gesture in the syntax [`Gesture::parse`] reads.
 impl fmt::Display for Gesture {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

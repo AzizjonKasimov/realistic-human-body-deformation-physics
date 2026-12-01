@@ -69,6 +69,8 @@ named_settings!(
     skin_holds_front,
     floor_lifts_flesh,
     fighter_slip_play,
+    stops_bear_floor,
+    joints_turn_about_pins,
     legs_across_hertz,
     legs_tilt_hertz,
     legs_up_hertz,

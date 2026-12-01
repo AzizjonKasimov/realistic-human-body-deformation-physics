@@ -242,9 +242,11 @@ struct Fighter {
     /// How long the punch it was throwing had been going, if it was punching.
     punch_age: Option<f64>,
     /// Its lowest part ([`World::fighter_low_point`]), in pixels down the
-    /// window, and how fast that part was going down, in pixels a second.
+    /// window, and how fast that part was going down, in pixels a second,
+    /// over the last step and over the step before.
     low: Option<f64>,
     falling: f64,
+    fell: f64,
     /// Its body has reached the floor and not risen off it since.
     floored: bool,
 }
@@ -397,18 +399,18 @@ impl Foley {
             }
             ear.punch_age = doing.punch.map(|punch| punch.age);
             // Its lowest part, falling fast near the floor, stopped short:
-            // it reached the floor.
+            // it reached the floor. It may take two steps to stop: a
+            // forearm that came down at 2.1 m/s, then 1.5, then stood still,
+            // slowed on no single step to a third of the step before, and
+            // went unheard.
             let Some(low) = world.fighter_low_point(body) else {
                 continue;
             };
             let falling = ear.low.map_or(0.0, |last| (low - last) / dt);
+            let fastest = ear.falling.max(ear.fell);
             let near = low > floor - FLOOR_NEAR * height;
-            if near
-                && !ear.floored
-                && ear.falling * metres > FALL_FROM
-                && falling < 0.3 * ear.falling
-            {
-                let strength = ((ear.falling * metres - FALL_FROM) / FALL_SPAN).clamp(0.15, 1.0);
+            if near && !ear.floored && fastest * metres > FALL_FROM && falling < 0.3 * fastest {
+                let strength = ((fastest * metres - FALL_FROM) / FALL_SPAN).clamp(0.15, 1.0);
                 cues.push((CueKind::Fall, strength as f32));
                 ear.floored = true;
             }
@@ -416,6 +418,7 @@ impl Foley {
                 ear.floored = false;
             }
             ear.low = Some(low);
+            ear.fell = ear.falling;
             ear.falling = falling;
         }
         for (kind, strength) in cues {

@@ -360,6 +360,10 @@ impl World {
             // its hips from (`balance.rs`), before the hold on the hips warm
             // starts and pushes back on them.
             self.timed("stance", Self::measure_stances);
+            // The hands and feet whose joints stand at their stops, once it
+            // is known which feet their fighters stand on
+            // (`stopped_ends.rs`).
+            self.timed("stopped ends", Self::measure_stopped_ends);
             // Where bones may meet the skin round them from inside this
             // substep (`skin_hold.rs`).
             self.timed("bones in skin", |world| world.measure_skin_holds(h));
@@ -441,6 +445,7 @@ impl World {
         self.foot_pieces.clear();
         self.bone_pieces.clear();
         self.joint_sides.clear();
+        self.stopped_ends.clear();
         self.side_motion.clear();
         self.loose_skin.clear();
         self.side_flesh.clear();
@@ -1669,6 +1674,14 @@ impl JointHold {
     /// joint slipping out of place holds them further.
     pub(super) fn reach(&self) -> f64 {
         self.length / self.rest.max(EPSILON)
+    }
+
+    /// How far a joint whose second bone is turned `angle` against its
+    /// first (`JointTurn::angle`) stands past the range it is held within,
+    /// signed as it turns; nothing within the range.
+    pub(super) fn past(&self, angle: f64) -> f64 {
+        let angle = wrap_angle(angle - self.rest_angle);
+        angle - angle.clamp(self.min_angle, self.max_angle)
     }
 }
 

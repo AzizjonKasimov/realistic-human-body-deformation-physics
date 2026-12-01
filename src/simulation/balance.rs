@@ -918,8 +918,9 @@ impl World {
                     Bears::Hand(_) => (bone.b, bone.previous_b, FIST_PAD),
                 };
                 let level = self.floor_y - pad * height;
-                let lever = subtract(previous, piece.centre);
-                let mass = 1.0 / (1.0 / piece.mass + lever.x * lever.x / piece.inertia);
+                // A fist whose wrist stands at its stop takes the floor's
+                // push with its forearm (`stopped_ends.rs`).
+                let mass = 1.0 / self.give_to_floor(&piece, previous);
                 let speed = (place.y - previous.y) / h;
                 let given = self.stances[body]
                     .as_ref()
@@ -934,9 +935,9 @@ impl World {
                 if let Some(stance) = self.stances[body].as_mut() {
                     stance.floor_given[index] = total;
                 }
-                self.push_piece(
+                self.push_from_floor(
                     &piece,
-                    lever,
+                    previous,
                     Vec2 {
                         x: 0.0,
                         y: total - given,

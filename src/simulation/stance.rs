@@ -420,6 +420,17 @@ impl World {
         ))
     }
 
+    /// The force joint `joint`'s hold gave its second bone over the step's
+    /// last substep, in newtons, across the screen and down it; its first
+    /// bone took the same back. `None` for no such joint, and nothing for
+    /// one slipped out of place or loosened, which holds only the gap
+    /// between its bones (`joint_effort` gives how hard).
+    pub fn joint_pull(&self, joint: usize) -> Option<Vec2> {
+        let joint = self.bone_joints.get(joint)?;
+        let h = self.materials.fixed_dt / self.materials.substeps.max(1) as f64;
+        Some(scale(joint.hold_impulse, 1.0 / h / self.newtons()))
+    }
+
     /// Where point `point` keeps its place on the skeleton now
     /// (`PostureBinding`), or `None` for one bound to no bone.
     pub fn posture_target(&self, point: usize) -> Option<Vec2> {
@@ -1146,7 +1157,9 @@ impl World {
                 // each way.
                 let lever = subtract(previous, piece.centre);
                 let mass_x = 1.0 / (1.0 / piece.mass + lever.y * lever.y / piece.inertia);
-                let mass_y = 1.0 / (1.0 / piece.mass + lever.x * lever.x / piece.inertia);
+                // A foot whose ankle stands at its stop takes the floor's
+                // push with its shin (`stopped_ends.rs`).
+                let mass_y = 1.0 / self.give_to_floor(piece, previous);
                 let soft_x = Softness::of_stiffness(stiffness, damping, mass_x, h);
                 let soft_y = Softness::of_stiffness(stiffness, damping, mass_y, h);
                 let pull = Vec2 {
@@ -1167,7 +1180,7 @@ impl World {
                 if pull.x.abs() > friction {
                     state.planted[end].x = previous.x;
                 }
-                self.push_piece(piece, lever, subtract(total, given), h);
+                self.push_from_floor(piece, previous, subtract(total, given), h);
             }
         }
         self.foot_pieces = pieces;
@@ -1280,12 +1293,7 @@ impl World {
                 } else {
                     bone.previous_b
                 };
-                self.push_piece(
-                    piece,
-                    subtract(previous, piece.centre),
-                    hold.impulse[end],
-                    h,
-                );
+                self.push_from_floor(piece, previous, hold.impulse[end], h);
             }
         }
         self.foot_pieces = pieces;

@@ -512,7 +512,20 @@ impl World {
                     }
                     let lever = subtract(was, piece.centre);
                     let arm = cross(lever, *out);
-                    let mass = 1.0 / (1.0 / piece.mass + arm * arm / piece.inertia);
+                    // A fist whose wrist stands at its stop takes a push
+                    // that would fold it further with its forearm, as one
+                    // piece (`stopped_ends.rs`).
+                    let through = self
+                        .pushed_through_its_stop(index, was, *out)
+                        .map(|(share, pieces, together)| (share, pieces.clone(), together));
+                    let mass = match &through {
+                        Some((share, _, (mass, middle, inertia))) => {
+                            let arm_both = cross(subtract(was, *middle), *out);
+                            1.0 / ((1.0 - share) * (1.0 / piece.mass + arm * arm / piece.inertia)
+                                + share * (1.0 / mass + arm_both * arm_both / inertia))
+                        }
+                        None => 1.0 / (1.0 / piece.mass + arm * arm / piece.inertia),
+                    };
                     let given = held.map_or(0.0, |held| self.bones_on_the_ground[held].impulse);
                     let impulse = firmness.contact_impulse(mass, speed, gap, given, max_push, h);
                     let total = (given + impulse).max(0.0);
@@ -530,7 +543,13 @@ impl World {
                     if applied == 0.0 {
                         continue;
                     }
-                    self.push_piece(&piece, lever, scale(*out, applied), h);
+                    match through {
+                        Some((share, pieces, _)) => {
+                            self.push_piece(&piece, lever, scale(*out, applied * (1.0 - share)), h);
+                            self.push_together(&pieces, was, scale(*out, applied * share), h);
+                        }
+                        None => self.push_piece(&piece, lever, scale(*out, applied), h),
+                    }
                     pushed = true;
                 }
             }
