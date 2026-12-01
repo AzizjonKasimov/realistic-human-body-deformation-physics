@@ -82,9 +82,25 @@ DevTools opens (Performance, Load profile). Works on a phone too.
 With -Phone, touch nothing: the person holding the phone taps Start and
 plays, and the tool only measures for -Minutes once the fight has started.
 
+.PARAMETER Live
+Play the live site instead of a local build, once a push to main has deployed
+(live_check.ps1 runs it with its other checks): the sandbox's touches, or with
+-Fight the Fight page's buttons. The live site counts its visits, so the
+headless browser can look up no address but the live site's own, and DevTools
+blocks GoatCounter's besides (two locks, each tried before the page opens);
+the check fails if a request got through or the page asked another site for
+anything. It ends with a line that starts "Visit counts:".
+
+.PARAMETER Out
+Where the screenshots and tables go, instead of output\touch_check.
+
 .EXAMPLE
 .\tools\touch_check.ps1 -Size 844x390 -SkipBuild
 The same on a phone held sideways.
+
+.EXAMPLE
+.\tools\touch_check.ps1 -Fight -Live
+The live Fight page's buttons under real fingers, without counting a visit.
 
 .EXAMPLE
 .\tools\build_web.ps1 -Fight ..\realistic_physics_fight; .\tools\touch_check.ps1 -Fight
@@ -112,15 +128,20 @@ param(
     # More of the Fight page's address after its ?stats, such as "level=2".
     [string]$Query = "",
     [double]$ProfileFor = 0,
-    [double]$ProfileFrom = 30
+    [double]$ProfileFrom = 30,
+    [switch]$Live,
+    [string]$Out = ""
 )
 
 . "$PSScriptRoot\common.ps1"
 . "$PSScriptRoot\headless.ps1"
+. "$PSScriptRoot\live_site.ps1"
 
 $repoRoot = Get-RepoRoot
-$out = Join-Path $repoRoot "output\touch_check"
-New-Item -ItemType Directory -Force $out | Out-Null
+if (-not $Out) {
+    $Out = Join-Path $repoRoot "output\touch_check"
+}
+New-Item -ItemType Directory -Force $Out | Out-Null
 $width, $height = $Size -split "[xX]" | ForEach-Object { [int]$_ }
 if (-not $width -or -not $height) {
     throw "-Size should look like 390x844."
@@ -131,12 +152,17 @@ if ($Phone -and -not $Fight) {
 if ($Watch -and -not ($Phone -and $Minutes -gt 0)) {
     throw "-Watch measures a person's play on a phone: add -Phone and -Minutes."
 }
-if (-not $SkipBuild -and -not $Fight) {
-    & (Join-Path $PSScriptRoot "build_web.ps1")
+if ($Live -and $Phone) {
+    throw "-Live plays in the headless browser, where the check keeps itself out of the site's visit counts: leave -Phone out."
 }
 $siteDir = Join-Path $repoRoot "target\web"
-if (-not (Test-Path -LiteralPath (Join-Path $siteDir "index.html"))) {
-    throw "No web build in $siteDir; run without -SkipBuild."
+if (-not $Live) {
+    if (-not $SkipBuild -and -not $Fight) {
+        & (Join-Path $PSScriptRoot "build_web.ps1")
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $siteDir "index.html"))) {
+        throw "No web build in $siteDir; run without -SkipBuild."
+    }
 }
 
 $problems = [System.Collections.Generic.List[string]]::new()
@@ -399,30 +425,40 @@ function Save-Screenshot([string]$Name) {
 
 $server = $null
 $page = $null
+# -Live: what the page asked of GoatCounter (Get-VisitCountReport).
+$visits = $null
 try {
-    $server = Start-Process pwsh -PassThru -WindowStyle Hidden -ArgumentList @(
-        "-NoProfile", "-File", (Join-Path $PSScriptRoot "serve_web.ps1"), "-Port", $Port, "-Root", $siteDir
-    )
-    $url = "http://localhost:$Port/"
-    $deadline = (Get-Date).AddSeconds(20)
-    while ($true) {
-        try {
-            Invoke-WebRequest -Uri $url -Method Head -TimeoutSec 2 | Out-Null
-            break
-        } catch {
-            if ($server.HasExited -or (Get-Date) -gt $deadline) {
-                throw "The web server did not start on port $Port (is the port taken? try -Port)."
+    if ($Live) {
+        $url = Get-LiveSiteUrl
+    } else {
+        $server = Start-Process pwsh -PassThru -WindowStyle Hidden -ArgumentList @(
+            "-NoProfile", "-File", (Join-Path $PSScriptRoot "serve_web.ps1"), "-Port", $Port, "-Root", $siteDir
+        )
+        $url = "http://localhost:$Port/"
+        $deadline = (Get-Date).AddSeconds(20)
+        while ($true) {
+            try {
+                Invoke-WebRequest -Uri $url -Method Head -TimeoutSec 2 | Out-Null
+                break
+            } catch {
+                if ($server.HasExited -or (Get-Date) -gt $deadline) {
+                    throw "The web server did not start on port $Port (is the port taken? try -Port)."
+                }
+                Start-Sleep -Milliseconds 200
             }
-            Start-Sleep -Milliseconds 200
         }
     }
 
     # The Fight page measures its own frames with ?stats (window.__perf).
     $pageUrl = if ($Fight) { $url + "fight/?stats" + $(if ($Query) { "&$Query" }) } else { $url }
-    if ($Fight -and -not (Test-Path -LiteralPath (Join-Path $siteDir "fight\index.html"))) {
+    if ($Fight -and -not $Live -and -not (Test-Path -LiteralPath (Join-Path $siteDir "fight\index.html"))) {
         throw "No Fight page in $siteDir; build it with .\tools\build_web.ps1 -Fight <the game's checkout>."
     }
-    $page = if ($Phone) { Start-PhoneBrowser $Serial $pageUrl $Port } else { Start-HeadlessBrowser $Browser "touch" }
+    $page = if ($Phone) {
+        Start-PhoneBrowser $Serial $pageUrl $Port
+    } else {
+        Start-HeadlessBrowser $Browser "touch" $(if ($Live) { Get-LiveSiteOnlyArguments })
+    }
     $page.OnEvent = {
         param($message)
         $params = $message.params
@@ -430,9 +466,22 @@ try {
             $errors.Add("exception: $($params.exceptionDetails.text) $($params.exceptionDetails.exception.description)")
         } elseif ($message.method -eq "Runtime.consoleAPICalled" -and $params.type -in @("error", "warning", "assert")) {
             $errors.Add("console $($params.type): $(($params.args | ForEach-Object { $_.value ?? $_.description }) -join ' ')")
+        } elseif ($message.method -eq "Log.entryAdded" -and $params.entry.level -eq "error" -and -not (Test-VisitCounterUrl $params.entry.url)) {
+            # What the browser itself logs: a file the page asks for that is
+            # missing, a script it refuses. Not GoatCounter's script, which
+            # -Live keeps the page from loading.
+            $errors.Add("browser error: $($params.entry.text) $($params.entry.url)".TrimEnd())
         }
     }
     Invoke-Cdp $page "Runtime.enable" | Out-Null
+    # The browser's own log, in the headless browser, whose page is new: a
+    # phone's tab would hand over what its earlier pages logged.
+    if (-not $Phone) {
+        Invoke-Cdp $page "Log.enable" | Out-Null
+    }
+    if ($Live) {
+        Block-VisitCounts $page
+    }
     # A real phone has its own screen and fingers.
     if (-not $Phone) {
         Invoke-Cdp $page "Emulation.setDeviceMetricsOverride" @{
@@ -582,6 +631,13 @@ return await new Promise(done => {
             $frameMs = ($perf | Measure-Object -Property avgMs -Average).Average
             $p95Ms = ($perf | Measure-Object -Property p95Ms -Maximum).Maximum
             $frameCost = "frame {0:N1} ms on average, at most {1:N1} ms in 19 of 20" -f $frameMs, $p95Ms
+            # The page splits a frame into its steps and its drawing (since
+            # Fight v0.7.5), over the seconds in which the fight stepped.
+            $stepped = @($perf | Where-Object { $_.stepMs -gt 0 })
+            if ($stepped.Count -gt 0) {
+                $frameCost += "; a step {0:N1} ms, drawing {1:N1} ms" -f `
+                    ($stepped | Measure-Object -Property stepMs -Average).Average, ($stepped | Measure-Object -Property drawMs -Average).Average
+            }
         }
         if ($Minutes -gt 0) {
             $longPlay = Invoke-LongPlay
@@ -636,14 +692,22 @@ return await new Promise(done => {
             # The tab is gone already.
         }
     }
+    # Said here, so that a check that stops on an error says it too.
+    if ($page -and $page.PSObject.Properties["VisitCounts"]) {
+        $visits = Get-VisitCountReport $page
+        Write-Host $visits.Line
+    }
     Stop-HeadlessBrowser $page
     if ($server -and -not $server.HasExited) {
         Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
     }
 }
 
-foreach ($line in $errors) {
+foreach ($line in $errors | Select-Object -Unique) {
     $problems.Add("The page logged $line")
+}
+if ($visits) {
+    $visits.Problems | ForEach-Object { $problems.Add($_) }
 }
 if ($longPlay -and $longPlay.Count -gt 0) {
     # The first minute of the long play against its last.
@@ -664,7 +728,7 @@ if ($longPlay -and $longPlay.Count -gt 0) {
     }
 }
 Write-Host ""
-Write-Host "Touch on a $Size phone, $fps fps$(if ($Fight) { ", the Fight page$(if ($frameCost) { ", $frameCost" })" }):"
+Write-Host "Touch on a $Size phone, $fps fps$(if ($Live) { ", the live site" })$(if ($Fight) { ", the Fight page$(if ($frameCost) { ", $frameCost" })" }):"
 if ($problems.Count -eq 0 -and $Fight) {
     Write-Host "  STEP IN stepped, JAB punched with BLOCK held by another finger, CROSS punched, DUCK and LEAN BACK held, and the console stayed clean."
 } elseif ($problems.Count -eq 0) {

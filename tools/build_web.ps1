@@ -48,22 +48,6 @@ function Get-CrateScripts {
     return $scripts
 }
 
-# The version as the game shows it, from Cargo.toml: v0.7 for 0.7.0 and v0.7.1
-# for 0.7.1, as `version_label` in src/version.rs writes it.
-function Get-VersionLabel {
-    $manifest = [IO.File]::ReadAllText((Join-Path $repoRoot "Cargo.toml"))
-    $match = [regex]::Match($manifest, '(?m)^version\s*=\s*"([^"]+)"')
-    if (-not $match.Success) {
-        throw "Cargo.toml has no package version."
-    }
-    $version = $match.Groups[1].Value
-    $parts = $version.Split(".")
-    if ($parts.Count -eq 3 -and $parts[2] -eq "0") {
-        return "v$($parts[0]).$($parts[1])"
-    }
-    return "v$version"
-}
-
 # The changes listed under the newest entry of CHANGELOG.md, which must be the
 # entry for this version, so the start screen never shows another version's.
 function Get-NewestChanges([string]$Label) {
@@ -88,6 +72,7 @@ function Get-NewestChanges([string]$Label) {
     return $changes
 }
 
+# The version as the start screen shows it, v0.7 for 0.7.0 (common.ps1).
 $versionLabel = Get-VersionLabel
 $newestChanges = Get-NewestChanges $versionLabel
 

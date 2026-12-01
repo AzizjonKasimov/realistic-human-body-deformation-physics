@@ -24,6 +24,28 @@ function Get-CargoPath {
     throw "Could not find cargo.exe. Install Rust with: winget install Rustlang.Rustup; then restart PowerShell."
 }
 
+# A version as the game shows it: v0.7 for 0.7.0 and v0.7.1 for 0.7.1, as
+# `version_label` in src/version.rs writes it. A tag's leading v (v0.8.0, as
+# web/fight.version names the game's) is taken too.
+function ConvertTo-VersionLabel([string]$Version) {
+    $number = $Version.Trim() -replace "^v", ""
+    $parts = $number.Split(".")
+    if ($parts.Count -eq 3 -and $parts[2] -eq "0") {
+        return "v$($parts[0]).$($parts[1])"
+    }
+    return "v$number"
+}
+
+# The version in Cargo.toml, as the game shows it.
+function Get-VersionLabel {
+    $manifest = [IO.File]::ReadAllText((Join-Path (Get-RepoRoot) "Cargo.toml"))
+    $match = [regex]::Match($manifest, '(?m)^version\s*=\s*"([^"]+)"')
+    if (-not $match.Success) {
+        throw "Cargo.toml has no package version."
+    }
+    return ConvertTo-VersionLabel $match.Groups[1].Value
+}
+
 # The full hash of the commit $Ref names.
 function Resolve-Commit([string]$Ref) {
     $sha = (& git -C (Get-RepoRoot) rev-parse --verify --quiet "$Ref^{commit}")

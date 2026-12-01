@@ -1,7 +1,7 @@
 # Drives a headless Edge or Chrome over the DevTools protocol, for the checks
 # that need a real browser page: parity.ps1 (the self-test), touch_check.ps1
-# (a phone's touches), and analytics_check.ps1 (visit counts). Dot-source it
-# after common.ps1.
+# (a phone's touches), analytics_check.ps1 (visit counts), install_check.ps1,
+# and pad_check.ps1. Dot-source it after common.ps1.
 
 function Find-Browser([string]$Path) {
     if ($Path) {
@@ -34,7 +34,9 @@ function Get-InstalledAppScript {
 # Starts a headless browser on a fresh profile and connects to its page. Pass
 # the result to the other functions here, and to Stop-HeadlessBrowser in a
 # finally block. A script block in its OnEvent receives each DevTools event
-# that arrives while a command waits for its reply.
+# that arrives while a command waits for its reply; one in its Watch receives
+# the session and the event first, for a helper that keeps notes of its own
+# beside the check's OnEvent (Block-VisitCounts in live_site.ps1).
 function Start-HeadlessBrowser([string]$Path, [string]$Name, [string[]]$Arguments = @()) {
     $browserPath = Find-Browser $Path
     $profileDir = Join-Path ([IO.Path]::GetTempPath()) "rp-$Name-$PID"
@@ -47,6 +49,7 @@ function Start-HeadlessBrowser([string]$Path, [string]$Name, [string[]]$Argument
         Socket     = $null
         NextId     = 1
         OnEvent    = $null
+        Watch      = $null
     }
     try {
         # Port 0 lets the browser pick a free DevTools port, which it writes
@@ -126,6 +129,7 @@ function Start-PhoneBrowser([string]$Serial, [string]$Url, [int]$Port) {
         Socket     = $null
         NextId     = 1
         OnEvent    = $null
+        Watch      = $null
         Adb        = $adb
         Phone      = $phone
         Forwarded  = $null
@@ -261,8 +265,8 @@ function Send-Cdp($Session, [string]$Method, [hashtable]$Params = @{}) {
 }
 
 # Sends one DevTools command and returns its result. Events that arrive in
-# the meantime go to the session's OnEvent; replies to commands sent with
-# Send-Cdp are dropped, with a warning when the command failed.
+# the meantime go to the session's Watch and OnEvent; replies to commands
+# sent with Send-Cdp are dropped, with a warning when the command failed.
 function Invoke-Cdp($Session, [string]$Method, [hashtable]$Params = @{}) {
     $id = Send-Cdp $Session $Method $Params
     while ($true) {
@@ -274,6 +278,9 @@ function Invoke-Cdp($Session, [string]$Method, [hashtable]$Params = @{}) {
             return $message.result
         }
         if ($message.method) {
+            if ($Session.Watch) {
+                & $Session.Watch $Session $message
+            }
             if ($Session.OnEvent) {
                 & $Session.OnEvent $message
             }

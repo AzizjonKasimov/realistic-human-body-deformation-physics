@@ -27,8 +27,12 @@ headless Edge (or Chrome). It checks that:
 It writes output\install\report.txt and exits 1 on any problem.
 
 .PARAMETER Live
-Check the live site instead, after a deploy. GoatCounter's addresses are
-blocked, so the check counts no visits.
+Check the live site instead, after a deploy (live_check.ps1 runs it with its
+other checks). The headless browser can look up no address but the live
+site's own, and DevTools blocks GoatCounter's besides (two locks, each tried
+before the page opens), so the check counts no visits; it fails if a request
+got through, and says what the page asked for in a line that starts "Visit
+counts:".
 
 .PARAMETER SkipBuild
 Use the existing target\web build.
@@ -38,6 +42,9 @@ Port to serve the web build on while the check runs.
 
 .PARAMETER Browser
 Path to a Chromium browser; Edge or Chrome is found by default.
+
+.PARAMETER Out
+Where the report goes, instead of output\install.
 
 .EXAMPLE
 .\tools\install_check.ps1
@@ -51,17 +58,21 @@ param(
     [switch]$Live,
     [switch]$SkipBuild,
     [int]$Port = 8091,
-    [string]$Browser = ""
+    [string]$Browser = "",
+    [string]$Out = ""
 )
 
 . "$PSScriptRoot\common.ps1"
 . "$PSScriptRoot\headless.ps1"
+. "$PSScriptRoot\live_site.ps1"
 
 $repoRoot = Get-RepoRoot
-$out = Join-Path $repoRoot "output\install"
-New-Item -ItemType Directory -Force $out | Out-Null
+if (-not $Out) {
+    $Out = Join-Path $repoRoot "output\install"
+}
+New-Item -ItemType Directory -Force $Out | Out-Null
 $siteDir = Join-Path $repoRoot "target\web"
-$liveUrl = "https://azizjonkasimov.github.io/realistic-human-body-deformation-physics/"
+$liveUrl = Get-LiveSiteUrl
 $lines = [System.Collections.Generic.List[string]]::new()
 $problems = [System.Collections.Generic.List[string]]::new()
 
@@ -455,12 +466,14 @@ return { hidden: box.hidden, top: Math.round(rect.top), bottom: Math.round(rect.
 $url = $liveUrl
 $server = $null
 $page = $null
+# -Live: what the page asked of GoatCounter (Get-VisitCountReport).
+$visits = $null
 try {
     $arguments = @()
     if ($Live) {
-        # The live page counts visits; with GoatCounter's script and counter
-        # unreachable it sends nothing.
-        $arguments = @("--host-resolver-rules=`"MAP *.goatcounter.com ~NOTFOUND, MAP gc.zgo.at ~NOTFOUND`"")
+        # The live page counts visits; in a browser that reaches the live
+        # site only, it sends nothing.
+        $arguments = Get-LiveSiteOnlyArguments
         Add-Line "Live site $liveUrl"
     } else {
         if (-not $SkipBuild) {
@@ -490,6 +503,9 @@ try {
 
     $page = Start-HeadlessBrowser $Browser "install" $arguments
     Invoke-Cdp $page "Page.enable" | Out-Null
+    if ($Live) {
+        Block-VisitCounts $page
+    }
     # The headless browser offers to install the page itself a moment after
     # it loads, which would turn the steps into the Install button partway
     # through a case. Its offers are counted and kept from the page; the
@@ -514,10 +530,19 @@ try {
     Test-InstallSection $url
     Test-InstallPlacement $url
 } finally {
+    # Said here, so that a check that stops on an error says it too.
+    if ($page -and $page.PSObject.Properties["VisitCounts"]) {
+        $visits = Get-VisitCountReport $page
+        Add-Line ""
+        Add-Line $visits.Line
+    }
     Stop-HeadlessBrowser $page
     if ($server -and -not $server.HasExited) {
         Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
     }
+}
+if ($visits) {
+    $visits.Problems | ForEach-Object { $problems.Add($_) }
 }
 
 Add-Line ""
@@ -529,8 +554,8 @@ if ($problems.Count -eq 0) {
         Add-Line "  $problem"
     }
 }
-[IO.File]::WriteAllLines((Join-Path $out "report.txt"), $lines)
-Write-Host "Report in $(Join-Path $out 'report.txt')"
+[IO.File]::WriteAllLines((Join-Path $Out "report.txt"), $lines)
+Write-Host "Report in $(Join-Path $Out 'report.txt')"
 if ($problems.Count -gt 0) {
     exit 1
 }

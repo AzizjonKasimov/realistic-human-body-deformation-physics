@@ -2,7 +2,7 @@
 .SYNOPSIS
 Checks that the browser build simulates exactly like the native one: plays the
 self-test natively and in a headless browser and compares every scenario's
-numbers.
+numbers. With -Live the browser build is the live site's.
 
 .DESCRIPTION
 Builds the native app and the web version (unless -SkipBuild), runs
@@ -13,8 +13,24 @@ or tissue speed differ. Exits 1 on any mismatch. The headless browser keeps
 animation frames running, which the app's browser pane stops while it is
 hidden. Reports go to output\parity (native.json, web.json, report.txt).
 
+With -Live it plays ?selftest on the live site instead, which GitHub builds
+on Linux, and compares it with this checkout's native self-test: run it once
+a push to main has deployed (live_check.ps1 runs it with its other checks).
+It first reads the version the live page shows, which must be Cargo.toml's,
+and says so when the deploy is still running or the page shows another
+version. The page counts no visit with ?selftest, and the check's browser
+reaches no site but the live one besides. It builds only the native app, and
+its reports go to output\parity\live (native.json, live.json, report.txt).
+
 .PARAMETER SkipBuild
 Use the existing target\release app and target\web build.
+
+.PARAMETER Live
+Compare the live site's self-test with this checkout's native one.
+
+.PARAMETER Version
+With -Live, the version the live page should show, such as v0.21, instead of
+Cargo.toml's.
 
 .PARAMETER Port
 Port to serve the web build on while the check runs.
@@ -25,27 +41,71 @@ Path to a Chromium browser; Edge or Chrome is found by default.
 .PARAMETER TimeoutSeconds
 How long to wait for the browser self-test.
 
+.PARAMETER Out
+Where the reports go, instead of output\parity (output\parity\live with
+-Live).
+
 .EXAMPLE
 .\tools\parity.ps1
 Builds both, plays both self-tests, and compares them.
+
+.EXAMPLE
+.\tools\parity.ps1 -Live
+Plays the live site's self-test and compares it with the native one.
 #>
 param(
     [switch]$SkipBuild,
+    [switch]$Live,
+    [string]$Version = "",
     [int]$Port = 8090,
     [string]$Browser = "",
-    [int]$TimeoutSeconds = 300
+    [int]$TimeoutSeconds = 300,
+    [string]$Out = ""
 )
 
 . "$PSScriptRoot\common.ps1"
 . "$PSScriptRoot\headless.ps1"
+. "$PSScriptRoot\live_site.ps1"
 
+if ($Version -and -not $Live) {
+    throw "-Version says what the live page should show: add -Live."
+}
 $repoRoot = Get-RepoRoot
-$out = Join-Path $repoRoot "output\parity"
-New-Item -ItemType Directory -Force $out | Out-Null
-$nativeReport = Join-Path $out "native.json"
-$webReport = Join-Path $out "web.json"
+if (-not $Out) {
+    $Out = Join-Path $repoRoot $(if ($Live) { "output\parity\live" } else { "output\parity" })
+}
+New-Item -ItemType Directory -Force $Out | Out-Null
+$nativeReport = Join-Path $Out "native.json"
+$webReport = Join-Path $Out $(if ($Live) { "live.json" } else { "web.json" })
+$reportPath = Join-Path $Out "report.txt"
+# What the browser's side is called in the report.
+$side = if ($Live) { "live" } else { "browser" }
 
-# Plays ?selftest in a headless browser and returns window.__selftest as JSON.
+# Waits for the self-test the page is playing and returns window.__selftest
+# as JSON.
+function Wait-SelfTest($Page) {
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ($true) {
+        Start-Sleep -Seconds 1
+        $result = Invoke-Cdp $Page "Runtime.evaluate" @{
+            expression    = "window.__selftest ? JSON.stringify(window.__selftest) : ''"
+            returnByValue = $true
+        }
+        if ($result.result.value) {
+            return $result.result.value
+        }
+        if ((Get-Date) -gt $deadline) {
+            $status = Invoke-Cdp $Page "Runtime.evaluate" @{
+                expression    = "document.getElementById('status').textContent"
+                returnByValue = $true
+            }
+            throw "The browser self-test did not finish in $TimeoutSeconds s (status: $($status.result.value))."
+        }
+    }
+}
+
+# Plays ?selftest on the local web build in a headless browser and returns
+# window.__selftest as JSON.
 function Invoke-WebSelfTest {
     $siteDir = Join-Path $repoRoot "target\web"
     if (-not (Test-Path -LiteralPath (Join-Path $siteDir "index.html"))) {
@@ -73,24 +133,7 @@ function Invoke-WebSelfTest {
 
         $page = Start-HeadlessBrowser $Browser "parity"
         Invoke-Cdp $page "Page.navigate" @{ url = "$($url)?selftest" } | Out-Null
-        $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-        while ($true) {
-            Start-Sleep -Seconds 1
-            $result = Invoke-Cdp $page "Runtime.evaluate" @{
-                expression    = "window.__selftest ? JSON.stringify(window.__selftest) : ''"
-                returnByValue = $true
-            }
-            if ($result.result.value) {
-                return $result.result.value
-            }
-            if ((Get-Date) -gt $deadline) {
-                $status = Invoke-Cdp $page "Runtime.evaluate" @{
-                    expression    = "document.getElementById('status').textContent"
-                    returnByValue = $true
-                }
-                throw "The browser self-test did not finish in $TimeoutSeconds s (status: $($status.result.value))."
-            }
-        }
+        return Wait-SelfTest $page
     } finally {
         Stop-HeadlessBrowser $page
         if ($server -and -not $server.HasExited) {
@@ -99,9 +142,89 @@ function Invoke-WebSelfTest {
     }
 }
 
+# Plays ?selftest on the live site in a headless browser that reaches no
+# other site. Returns the version the page showed there, window.__selftest
+# as JSON (nothing when that version is not `$Expected`: another version's
+# self-test says nothing of this checkout), and what the page asked of
+# GoatCounter.
+function Invoke-LiveSelfTest([string]$Expected) {
+    $played = [pscustomobject]@{ Shown = ""; Json = ""; Visits = $null }
+    $page = $null
+    try {
+        $page = Start-HeadlessBrowser $Browser "parity" (Get-LiveSiteOnlyArguments)
+        Block-VisitCounts $page
+        Invoke-Cdp $page "Page.navigate" @{ url = "$(Get-LiveSiteUrl)?selftest" } | Out-Null
+        $deadline = (Get-Date).AddSeconds(60)
+        while (-not $played.Shown) {
+            Start-Sleep -Milliseconds 250
+            try {
+                $played.Shown = Invoke-PageScript $page "const shown = document.querySelector('.version'); return shown && document.readyState !== 'loading' ? shown.textContent.trim() : '';"
+            } catch {
+                # The page was still being replaced.
+            }
+            if (-not $played.Shown -and (Get-Date) -gt $deadline) {
+                throw "The live page did not load within 60 s."
+            }
+        }
+        if ($played.Shown -eq $Expected) {
+            $played.Json = Wait-SelfTest $page
+        }
+        return $played
+    } finally {
+        if ($page -and $page.PSObject.Properties["VisitCounts"]) {
+            $played.Visits = Get-VisitCountReport $page
+            # A check that ends here says it now; one that goes on, in its report.
+            if (-not $played.Json) {
+                Write-Host $played.Visits.Line
+            }
+        }
+        Stop-HeadlessBrowser $page
+    }
+}
+
+# Ends a live check that cannot go on, with why in the report.
+function Stop-LiveCheck([string]$Why) {
+    [IO.File]::WriteAllLines($reportPath, @("FAIL: $Why"))
+    Write-Host ""
+    Write-Host "FAIL: $Why"
+    Write-Host "Report in $Out"
+    exit 1
+}
+
+if ($Live) {
+    # The live page must show this checkout's version before anything is
+    # built or compared: a deploy still running, or a page that shows another
+    # version, is said in a line instead of in a list of differing scenarios.
+    $expected = if ($Version) { ConvertTo-VersionLabel $Version } else { Get-VersionLabel }
+    $from = if ($Version) { "-Version" } else { "Cargo.toml" }
+    # Why the live page shows another version than expected, or "".
+    function Get-LiveVersionProblem([string]$Shown) {
+        if ($Shown -eq $expected) {
+            return ""
+        }
+        $run = $null
+        $unread = ""
+        try {
+            $run = Get-DeployRun
+        } catch {
+            $unread = $_.Exception.Message
+        }
+        return Get-VersionProblem "sandbox page" $Shown $expected $from $run $unread
+    }
+    Write-Host "==> The live site, $(Get-LiveSiteUrl)"
+    $shown = Get-ShownVersion (Read-LivePage (Get-LiveSiteUrl))
+    $problem = Get-LiveVersionProblem $shown
+    if ($problem) {
+        Stop-LiveCheck $problem
+    }
+    Write-Host "It shows $shown, as $from says."
+}
+
 if (-not $SkipBuild) {
     Invoke-Cargo -Arguments @("build", "--release", "--bin", "realistic_physics") -Label "Build native app (Release)"
-    & (Join-Path $PSScriptRoot "build_web.ps1")
+    if (-not $Live) {
+        & (Join-Path $PSScriptRoot "build_web.ps1")
+    }
 }
 
 $app = Join-Path $repoRoot "target\release\realistic_physics.exe"
@@ -117,14 +240,29 @@ if ($LASTEXITCODE -ne 0 -or -not $nativeJson.StartsWith("{")) {
 [IO.File]::WriteAllText($nativeReport, $nativeJson)
 
 Write-Host ""
-Write-Host "==> Browser self-test (headless, http://localhost:$Port/?selftest)"
-$webJson = Invoke-WebSelfTest
+$visits = $null
+if ($Live) {
+    Write-Host "==> Live self-test (headless, $(Get-LiveSiteUrl)?selftest)"
+    $played = Invoke-LiveSelfTest $expected
+    if (-not $played.Json) {
+        # The browser was handed another page than the one read above.
+        Stop-LiveCheck (Get-LiveVersionProblem $played.Shown)
+    }
+    $webJson = $played.Json
+    $visits = $played.Visits
+} else {
+    Write-Host "==> Browser self-test (headless, http://localhost:$Port/?selftest)"
+    $webJson = Invoke-WebSelfTest
+}
 [IO.File]::WriteAllText($webReport, $webJson)
 
 $native = $nativeJson | ConvertFrom-Json -Depth 16
 $web = $webJson | ConvertFrom-Json -Depth 16
 $fields = @("in_band", "bones", "ribs", "skin", "muscle", "bruises", "fluid", "blood_loss", "max_tool_turn", "fastest_tissue")
 $lines = [System.Collections.Generic.List[string]]::new()
+if ($Live) {
+    $lines.Add("The live site, $(Get-LiveSiteUrl) ($expected), against the native self-test of this checkout ($((Get-HeadCommit).Substring(0, 7))):")
+}
 $mismatched = 0
 $names = @($native.scenarios.name) + @($web.scenarios.name) | Select-Object -Unique
 foreach ($name in $names) {
@@ -132,12 +270,12 @@ foreach ($name in $names) {
     $b = $web.scenarios | Where-Object { $_.name -eq $name }
     if (-not $a -or -not $b) {
         $mismatched++
-        $lines.Add(("{0,-28} only {1}" -f $name, $(if ($a) { "native" } else { "browser" })))
+        $lines.Add(("{0,-28} only {1}" -f $name, $(if ($a) { "native" } else { $side })))
         continue
     }
     $differences = foreach ($field in $fields) {
         if ("$($a.$field)" -ne "$($b.$field)") {
-            "$field $($a.$field) native, $($b.$field) browser"
+            "$field $($a.$field) native, $($b.$field) $side"
         }
     }
     if ($differences) {
@@ -149,13 +287,16 @@ foreach ($name in $names) {
 }
 $lines.Add("")
 $lines.Add(("{0} of {1} scenarios match exactly." -f ($names.Count - $mismatched), $names.Count))
-$lines.Add(("Step time: native {0:N2} ms on average ({1:N2} max), browser {2:N2} ms ({3:N2} max)." -f `
-    $native.avg_step_ms, $native.max_step_ms, $web.avg_step_ms, $web.max_step_ms))
-$lines.Add(("Self-test in band: native {0}, browser {1}." -f $native.passed, $web.passed))
-[IO.File]::WriteAllLines((Join-Path $out "report.txt"), $lines)
+$lines.Add(("Step time: native {0:N2} ms on average ({1:N2} max), {4} {2:N2} ms ({3:N2} max)." -f `
+    $native.avg_step_ms, $native.max_step_ms, $web.avg_step_ms, $web.max_step_ms, $side))
+$lines.Add(("Self-test in band: native {0}, {2} {1}." -f $native.passed, $web.passed, $side))
+if ($visits) {
+    $lines.Add($visits.Line)
+}
+[IO.File]::WriteAllLines($reportPath, $lines)
 Write-Host ""
 $lines | ForEach-Object { Write-Host $_ }
-Write-Host "Reports in $out"
-if ($mismatched -gt 0) {
+Write-Host "Reports in $Out"
+if ($mismatched -gt 0 -or ($visits -and $visits.Problems.Count -gt 0)) {
     exit 1
 }
