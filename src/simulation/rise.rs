@@ -1264,7 +1264,8 @@ mod fights {
     /// fighter went down and got up, how long it was down at the longest,
     /// whether it was still down at the end, and what tore (`cargo test
     /// --release --lib print_getting_up_in_random_fights -- --ignored
-    /// --nocapture`).
+    /// --nocapture`). `RP_SET=name=value,...` changes settings as `--set`
+    /// does, to set a change beside the same fights without it.
     #[test]
     #[ignore]
     fn print_getting_up_in_random_fights() {
@@ -1275,10 +1276,17 @@ mod fights {
                 .unwrap_or(default)
         };
         let (count, seconds) = (number("RP_FIGHTS", 24.0) as u64, number("RP_SECONDS", 40.0));
+        let mut materials = Materials::default();
+        if let Ok(settings) = std::env::var("RP_SET") {
+            for setting in settings.split(',').filter(|setting| !setting.is_empty()) {
+                let (name, value) = setting.split_once('=').expect("RP_SET takes name=value");
+                materials.set(name, value).unwrap();
+            }
+        }
         // `RP_SEED=N` plays fight N alone and prints what each fighter was
         // doing each half second it was down, and what the journal kept.
         if let Ok(seed) = std::env::var("RP_SEED").map(|seed| seed.parse::<u64>().unwrap_or(1)) {
-            let mut world = create_side_fighters(Materials::default());
+            let mut world = create_side_fighters(materials);
             world.keep_journal();
             let dt = world.materials.fixed_dt;
             let mut moves = RandomMoves::new(seed);
@@ -1307,7 +1315,7 @@ mod fights {
         let (mut downs, mut ups, mut stuck) = (0, 0, 0);
         in_order(
             count as usize,
-            |index| play_side_fight(index as u64 + 1, seconds, Materials::default()),
+            |index| play_side_fight(index as u64 + 1, seconds, materials),
             |index, fight| {
                 let seed = index as u64 + 1;
                 let mut line = format!(
