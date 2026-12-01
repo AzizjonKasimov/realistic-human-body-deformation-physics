@@ -31,7 +31,9 @@
 //! further over it than an ankle bends, 20 to 42 degrees past its range on
 //! one step in six of a random fight: a real foot bends at the toes there,
 //! which the figure's stiff foot cannot, and its ankle's soft stop is what
-//! the stance stands on.
+//! the stance stands on. As its fighter goes down, a foot takes the floor's
+//! push up with its shin over [`FOOT_HANDS_OVER`] substeps, and gives it
+//! back as slowly when its legs carry the fighter again.
 
 use super::sides::BonePiece;
 use super::soft::JointTurn;

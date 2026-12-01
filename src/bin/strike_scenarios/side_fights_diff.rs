@@ -51,10 +51,13 @@ struct SideFightLine {
     muscle: u32,
 }
 
-/// A side-view fights file read back, and what its fights were played with.
+/// A side-view fights file read back, what its fights were played with,
+/// and the columns it holds: a build from before a measure was counted
+/// wrote no column for it.
 struct SideFights {
     fights: Vec<SideFightLine>,
     settings: String,
+    columns: Vec<String>,
 }
 
 /// The side-view fights file in `path`, a folder or the file itself.
@@ -146,6 +149,7 @@ impl SideFights {
         Ok(SideFights {
             fights,
             settings: settings.join(", "),
+            columns,
         })
     }
 
@@ -164,42 +168,54 @@ impl SideFights {
     }
 }
 
-/// What is counted of each fighter, how it is named, which way it gets
-/// worse, and whether it must hold.
-const MEASURES: [(&str, Worse, Holds); 12] = [
-    ("joints torn apart", Worse::Up, Holds::Must),
-    ("joints put out of place", Worse::Up, Holds::Must),
-    ("bones broken", Worse::Up, Holds::Must),
-    ("falls with no knockout", Worse::Up, Holds::Must),
-    ("skin fibres torn", Worse::Up, Holds::Drift),
-    ("knockouts", Worse::Neither, Holds::Drift),
+/// What is counted of each fighter: how it is named, the column it is read
+/// from (after `left_` or `right_`), which way it gets worse, and whether it
+/// must hold.
+const MEASURES: [(&str, &str, Worse, Holds); 12] = [
+    ("joints torn apart", "joints_torn", Worse::Up, Holds::Must),
+    (
+        "joints put out of place",
+        "joints_slipped",
+        Worse::Up,
+        Holds::Must,
+    ),
+    ("bones broken", "bones_broken", Worse::Up, Holds::Must),
+    ("falls with no knockout", "fell", Worse::Up, Holds::Must),
+    ("skin fibres torn", "skin_torn", Worse::Up, Holds::Drift),
+    ("knockouts", "knocked_out", Worse::Neither, Holds::Drift),
     (
         "heads more than 25 cm off their poses",
+        "head_off_cm",
         Worse::Up,
         Holds::Drift,
     ),
     (
         "steps bone showed through whole skin",
+        "bone_shown",
         Worse::Up,
         Holds::Drift,
     ),
     (
         "steps a joint stood folded 20 degrees past its range, down",
+        "joints_folded",
         Worse::Up,
         Holds::Drift,
     ),
     (
         "steps a joint stood folded 20 degrees past its range, on its feet",
+        "joints_folded_standing",
         Worse::Up,
         Holds::Drift,
     ),
     (
         "steps its own muscles held a joint 20 degrees past its range",
+        "joints_overdriven",
         Worse::Neither,
         Holds::Drift,
     ),
     (
         "knocked out, head still up 1.5 s after",
+        "head_up_knocked_out_cm",
         Worse::Up,
         Holds::Drift,
     ),
@@ -229,7 +245,7 @@ fn how_much_worse(worse: &SideFightLine, better: &SideFightLine) -> (u32, String
     let mut beyond = 0;
     let mut parts = Vec::new();
     for (side, name) in ["left", "right"].iter().enumerate() {
-        for (index, (what, _, _)) in MEASURES.iter().enumerate().take(5) {
+        for (index, (what, _, _, _)) in MEASURES.iter().enumerate().take(5) {
             let (w, b) = (
                 measure(&worse.fighters[side], index),
                 measure(&better.fighters[side], index),
@@ -276,7 +292,24 @@ fn side_fights_report(
     });
     for (side, fighter) in ["left", "right"].iter().enumerate() {
         report.push_str(&format!("\nThe {fighter} fighter:\n"));
-        for (index, (what, worse, holds)) in MEASURES.iter().enumerate() {
+        for (index, (what, column, worse, holds)) in MEASURES.iter().enumerate() {
+            // A side whose build did not count this yet has no column for
+            // it: read as none, a measure the change brought would look as
+            // if the change had caused all it counts.
+            let column = format!("{fighter}_{column}");
+            let without: Vec<&str> = [("A", a), ("B", b)]
+                .iter()
+                .filter(|(_, fights)| !fights.columns.contains(&column))
+                .map(|(side, _)| *side)
+                .collect();
+            if !without.is_empty() {
+                report.push_str(&format!(
+                    "    {what}: not counted on side {} (no column {column}), so not compared
+",
+                    without.join(" and ")
+                ));
+                continue;
+            }
             let change = Change::of(&a.fights, &b.fights, paired, &|fight: &SideFightLine| {
                 measure(&fight.fighters[side], index)
             });
@@ -390,6 +423,33 @@ mod tests {
         assert_eq!(first.muscle, 2);
         assert!(fights.fights[1].fighters[1].fell);
         assert!(fights.settings.contains("seed 1"));
+    }
+
+    /// A measure one side's file has no column for, written by a build from
+    /// before it was counted, is said to be not counted there and is left
+    /// out of the findings; read as none, it would look as if the other
+    /// side's change had caused all it counts.
+    #[test]
+    fn a_measure_one_side_did_not_count_is_not_compared() {
+        let new = file(&[(1, 0, false), (2, 0, false)]);
+        let before = SIDE_FIGHTS_HEADER
+            .split(",left_joints_folded,")
+            .next()
+            .unwrap();
+        let old = new.replace(SIDE_FIGHTS_HEADER, before);
+        let a = SideFights::parse(&old).unwrap();
+        let b = SideFights::parse(&new).unwrap();
+        let (report, findings) = side_fights_report(&a, "a", &b, "b");
+        assert!(
+            report.contains("down: not counted on side A (no column left_joints_folded)"),
+            "{report}"
+        );
+        assert!(!findings
+            .iter()
+            .any(|finding| finding.item.contains("folded")));
+        assert!(findings
+            .iter()
+            .any(|finding| finding.item == "the left fighter's joints torn apart"));
     }
 
     /// The same fights are set fight against fight, and a must-hold measure

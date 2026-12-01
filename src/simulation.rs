@@ -419,12 +419,6 @@ pub struct Materials {
     /// well past its range, 0 none, the floor pushing the hand or foot
     /// alone, to set the two beside each other.
     pub stops_bear_floor: f64,
-    /// Whether a side-view fighter's joints turn their two pieces about
-    /// the joint's pin, the push that keeps the anchors together given with
-    /// the turn (`sides.rs`, `turn_joint_sides_from`): 1 does, 0 turns each
-    /// piece about its own middle and leaves the anchors to the pin, to set
-    /// the two beside each other.
-    pub joints_turn_about_pins: f64,
     /// How firmly legs that carry a fighter's hips push them across toward
     /// where its pose puts them over its feet, and keep its pelvis tilted
     /// as the pose has it, in hertz on the body's weight and on its turning
@@ -752,7 +746,6 @@ impl Default for Materials {
             floor_lifts_flesh: true,
             fighter_slip_play: 0.6,
             stops_bear_floor: 1.0,
-            joints_turn_about_pins: 0.0,
             legs_across_hertz: 2.0,
             legs_tilt_hertz: 3.0,
             legs_up_hertz: 0.0,
