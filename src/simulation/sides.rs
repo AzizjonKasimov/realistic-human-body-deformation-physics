@@ -308,14 +308,19 @@ impl World {
                 let pin = self
                     .joint_hold(&joint)
                     .filter(|hold| {
-                        // An experiment: 2 turns every joint of a fighter
-                        // so, 1 its arms' joints alone.
+                        // An experiment: 1 turns so the elbow and the wrist
+                        // of an arm closed in a block, 2 every joint of a
+                        // fighter's arms, 3 every joint of a fighter.
+                        let outer = self.bones[joint.b];
                         let arm = matches!(
-                            self.bones[joint.b].part,
+                            outer.part,
                             BonePart::UpperArm | BonePart::Forearm | BonePart::Hand
                         );
+                        let braced = matches!(outer.part, BonePart::Forearm | BonePart::Hand)
+                            && self.stands(outer.body, outer.sheet)
+                                == super::mover::Stands::Guarding;
                         let turns = self.materials.joints_turn_about_pins;
-                        (turns >= 2.0 || (turns > 0.0 && arm))
+                        (turns >= 3.0 || (turns >= 2.0 && arm) || (turns > 0.0 && braced))
                             && !hold.pulls_only
                             && self.side_fighter(a.body as usize)
                     })

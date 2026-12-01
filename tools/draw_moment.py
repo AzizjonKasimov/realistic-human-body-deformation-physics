@@ -3,6 +3,7 @@
     python tools/draw_moment.py MOMENTS.jsonl OUT.png [--steps 2562,2567,2570]
         [--crop X,Y,W,H] [--scale 4] [--cols 4] [--title TEXT]
         [--past 15] [--below MOMENTS2.jsonl] [--labels TOP,BOTTOM] [--both]
+        [--only NAME]
 
 MOMENTS.jsonl holds one moment a line, as the engine's print_folded_joints
 writes them with RP_DRAW=FILE (RP_JOINTS_OF=BONE and RP_JOINT_STEPS=FROM-TO
@@ -19,7 +20,9 @@ pixels; default: round the followed bone) and enlarged by --scale.
 
 --below draws a second dump's same steps in a row under the first, for a
 before above an after; --labels names the two rows. --both draws the other
-fighter's bones too, in blue, where the two press on each other.
+fighter's bones too, in blue, where the two press on each other. --only
+marks only the joints whose names hold NAME (--only wrist), for a picture
+about one joint.
 
 Run it from Git Bash, whose Python has Pillow. It only reads the dump and
 writes OUT.png.
@@ -72,7 +75,7 @@ def short(name):
     return name
 
 
-def panel(moment, crop, scale, past_least, text_font, small_font, both=False):
+def panel(moment, crop, scale, past_least, text_font, small_font, both=False, only=""):
     x0, y0, width, height = crop
     size = (int(width * scale), int(height * scale))
     image = Image.new("RGB", size, BACKGROUND)
@@ -116,6 +119,10 @@ def panel(moment, crop, scale, past_least, text_font, small_font, both=False):
             continue
         x, y = at(joint["at"])
         past = abs(joint["past_deg"])
+        if only and only not in joint["name"]:
+            r = 1.5 * scale
+            draw.ellipse([x - r, y - r, x + r, y + r], fill=BONE_EDGE)
+            continue
         stretched = joint.get("stretched", 0.0)
         if past >= past_least:
             r = 5 * scale
@@ -180,6 +187,7 @@ def main():
     parser.add_argument("--below", default="")
     parser.add_argument("--labels", default="")
     parser.add_argument("--both", action="store_true")
+    parser.add_argument("--only", default="")
     args = parser.parse_args()
 
     rows = [read(args.moments)]
@@ -212,7 +220,9 @@ def main():
     labels = [label for label in args.labels.split(",") if label]
     panels = [
         [
-            panel(row[step], crop, args.scale, args.past, text_font, small_font, args.both)
+            panel(
+                row[step], crop, args.scale, args.past, text_font, small_font, args.both, args.only
+            )
             for step in steps
         ]
         for row in rows
