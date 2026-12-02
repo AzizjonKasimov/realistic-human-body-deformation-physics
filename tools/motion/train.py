@@ -1,0 +1,331 @@
+"""Train a movement AI for the side-view fighter, on the engine itself.
+
+The engine plays many fighters at once on all cores (`src/bin/train_env.rs`,
+`rp::training`); each fighter follows a recorded move (Ohio State's advance,
+stepping forward in a fighting stance) while the AI adds a turn to each of
+its 16 joints' aims 30 times a second, with the fighter's own hold on its
+hips and its catching steps off, so what keeps it up is the AI's. The AI is
+trained by PPO (Schulman et al. 2017), as DeepMimic's are (Peng et al.
+2018), with the reward for following the recording that DeepMimic uses.
+This file's PPO follows CleanRL's (Huang et al., MIT) in outline.
+
+  .venv_motion\\Scripts\\python.exe tools\\motion\\train.py --minutes 15 --out output\\movement_ai\\run1
+      [--envs 32] [--threads 8] [--assist 0] [--device cuda]
+  ... train.py --benchmark            times the engine alone, random actions
+  ... train.py --play RUN_DIR         plays the trained AI once and films it
+
+It writes, in --out: `log.csv` (one row per round of learning: samples so
+far, how fast, reward, how long episodes lasted, how many ended in a fall),
+`policy.pt`, and at the end `summary.txt`, which says how long training at
+DeepMimic's sizes would take at the speed measured.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+import torch.nn as nn
+
+REPO = Path(__file__).resolve().parents[2]
+EXE = REPO / "target" / "release" / ("train_env.exe" if sys.platform == "win32" else "train_env")
+
+
+class Engine:
+    """The engine's fighters, over a pipe."""
+
+    def __init__(self, envs: int, threads: int, clip: str, assist: float):
+        if not EXE.exists():
+            sys.exit(f"build it first: cargo build --release --bin train_env ({EXE})")
+        self.process = subprocess.Popen(
+            [str(EXE), "--envs", str(envs), "--threads", str(threads), "--clip", clip, "--assist", str(assist)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+        )
+        header = self.process.stdout.readline().decode().split()
+        sizes = dict(part.split("=") for part in header[1:])
+        self.obs, self.act, self.envs = int(sizes["obs"]), int(sizes["act"]), int(sizes["envs"])
+
+    def _read(self, count: int, dtype) -> np.ndarray:
+        size = np.dtype(dtype).itemsize * count
+        data = self.process.stdout.read(size)
+        if len(data) != size:
+            raise RuntimeError("the engine stopped")
+        return np.frombuffer(data, dtype=dtype)
+
+    def reset(self) -> np.ndarray:
+        self.process.stdin.write(b"R")
+        self.process.stdin.flush()
+        return self._read(self.envs * self.obs, "<f4").reshape(self.envs, self.obs)
+
+    def step(self, actions: np.ndarray):
+        self.process.stdin.write(b"S" + np.ascontiguousarray(actions, dtype="<f4").tobytes())
+        self.process.stdin.flush()
+        seen = self._read(self.envs * self.obs, "<f4").reshape(self.envs, self.obs)
+        rewards = self._read(self.envs, "<f4")
+        ended = self._read(self.envs, "u1")
+        return seen, rewards, ended
+
+    def bones(self) -> np.ndarray:
+        self.process.stdin.write(b"B")
+        self.process.stdin.flush()
+        count = int(self._read(1, "<u4")[0])
+        return self._read(count * 4, "<f4").reshape(count, 4)
+
+    def close(self):
+        try:
+            self.process.stdin.write(b"Q")
+            self.process.stdin.flush()
+        except OSError:
+            pass
+        self.process.wait(timeout=30)
+
+
+class Normalizer:
+    """Running mean and spread of what the AI sees, to scale it."""
+
+    def __init__(self, size: int):
+        self.mean = np.zeros(size)
+        self.var = np.ones(size)
+        self.count = 1e-4
+
+    def update(self, batch: np.ndarray):
+        mean, var, count = batch.mean(0), batch.var(0), len(batch)
+        delta = mean - self.mean
+        total = self.count + count
+        self.mean += delta * count / total
+        self.var = (self.var * self.count + var * count + delta**2 * self.count * count / total) / total
+        self.count = total
+
+    def __call__(self, batch: np.ndarray) -> np.ndarray:
+        return np.clip((batch - self.mean) / np.sqrt(self.var + 1e-8), -10, 10)
+
+
+class ActorCritic(nn.Module):
+    def __init__(self, obs: int, act: int):
+        super().__init__()
+
+        def body(out: int, gain: float):
+            layers = [nn.Linear(obs, 512), nn.ReLU(), nn.Linear(512, 256), nn.ReLU(), nn.Linear(256, out)]
+            nn.init.orthogonal_(layers[-1].weight, gain)
+            nn.init.zeros_(layers[-1].bias)
+            return nn.Sequential(*layers)
+
+        self.actor = body(act, 0.01)
+        self.critic = body(1, 1.0)
+        self.log_std = nn.Parameter(torch.full((act,), -1.2))
+
+    def dist(self, obs):
+        return torch.distributions.Normal(self.actor(obs), self.log_std.exp())
+
+    def value(self, obs):
+        return self.critic(obs).squeeze(-1)
+
+
+def train(args):
+    device = torch.device(args.device)
+    engine = Engine(args.envs, args.threads, args.clip, args.assist)
+    model = ActorCritic(engine.obs, engine.act).to(device)
+    optimizer = torch.optim.Adam(model.parameters(), lr=3e-4, eps=1e-5)
+    norm = Normalizer(engine.obs)
+    args.out.mkdir(parents=True, exist_ok=True)
+    log = open(args.out / "log.csv", "w", newline="")
+    writer = csv.writer(log)
+    writer.writerow(["round", "samples", "minutes", "samples_per_s", "engine_share", "reward_per_step", "episode_seconds", "fell_share", "episodes"])
+
+    n, horizon = engine.envs, args.horizon
+    obs_raw = engine.reset()
+    norm.update(obs_raw)
+    started = time.time()
+    samples, round_ = 0, 0
+    episode_steps = np.zeros(n)
+    finished_lengths, finished_fell = [], []
+    engine_seconds = 0.0
+    while time.time() - started < args.minutes * 60:
+        round_ += 1
+        buf_obs = np.zeros((horizon, n, engine.obs), np.float32)
+        buf_act = np.zeros((horizon, n, engine.act), np.float32)
+        buf_logp = np.zeros((horizon, n), np.float32)
+        buf_rew = np.zeros((horizon, n), np.float32)
+        buf_done = np.zeros((horizon, n), np.float32)
+        buf_val = np.zeros((horizon, n), np.float32)
+        round_lengths, round_fell = [], []
+        for t in range(horizon):
+            obs = norm(obs_raw).astype(np.float32)
+            with torch.no_grad():
+                o = torch.as_tensor(obs, device=device)
+                dist = model.dist(o)
+                action = dist.sample()
+                logp = dist.log_prob(action).sum(-1)
+                value = model.value(o)
+            act = action.cpu().numpy()
+            tick = time.time()
+            next_raw, reward, ended = engine.step(np.clip(act, -1, 1))
+            engine_seconds += time.time() - tick
+            buf_obs[t], buf_act[t] = obs, act
+            buf_logp[t], buf_val[t] = logp.cpu().numpy(), value.cpu().numpy()
+            buf_rew[t], buf_done[t] = reward, (ended > 0)
+            episode_steps += 1
+            for i in np.nonzero(ended)[0]:
+                round_lengths.append(episode_steps[i] / 30.0)
+                round_fell.append(ended[i] == 1)
+                episode_steps[i] = 0
+            obs_raw = next_raw
+            norm.update(obs_raw)
+        samples += horizon * n
+        # How good each moment was, looking ahead (GAE, Schulman et al. 2016).
+        with torch.no_grad():
+            last_value = model.value(torch.as_tensor(norm(obs_raw).astype(np.float32), device=device)).cpu().numpy()
+        advantages = np.zeros_like(buf_rew)
+        running = np.zeros(n, np.float32)
+        for t in reversed(range(horizon)):
+            next_value = last_value if t == horizon - 1 else buf_val[t + 1]
+            alive = 1.0 - buf_done[t]
+            delta = buf_rew[t] + args.gamma * next_value * alive - buf_val[t]
+            running = delta + args.gamma * args.lam * alive * running
+            advantages[t] = running
+        returns = advantages + buf_val
+        flat = lambda a: torch.as_tensor(a.reshape(horizon * n, *a.shape[2:]), device=device)
+        b_obs, b_act, b_logp = flat(buf_obs), flat(buf_act), flat(buf_logp)
+        b_adv, b_ret = flat(advantages), flat(returns)
+        b_adv = (b_adv - b_adv.mean()) / (b_adv.std() + 1e-8)
+        size = horizon * n
+        for _ in range(args.epochs):
+            order = torch.randperm(size, device=device)
+            for start in range(0, size, args.minibatch):
+                idx = order[start : start + args.minibatch]
+                dist = model.dist(b_obs[idx])
+                logp = dist.log_prob(b_act[idx]).sum(-1)
+                ratio = (logp - b_logp[idx]).exp()
+                adv = b_adv[idx]
+                policy_loss = torch.max(-adv * ratio, -adv * ratio.clamp(0.8, 1.2)).mean()
+                value_loss = 0.5 * ((model.value(b_obs[idx]) - b_ret[idx]) ** 2).mean()
+                loss = policy_loss + 0.5 * value_loss
+                optimizer.zero_grad()
+                loss.backward()
+                nn.utils.clip_grad_norm_(model.parameters(), 0.5)
+                optimizer.step()
+        finished_lengths += round_lengths
+        finished_fell += round_fell
+        minutes = (time.time() - started) / 60
+        rate = samples / (time.time() - started)
+        row = [
+            round_,
+            samples,
+            round(minutes, 2),
+            round(rate),
+            round(engine_seconds / (time.time() - started), 2),
+            round(float(buf_rew.mean()), 4),
+            round(float(np.mean(round_lengths)), 2) if round_lengths else "",
+            round(float(np.mean(round_fell)), 2) if round_fell else "",
+            len(round_lengths),
+        ]
+        writer.writerow(row)
+        log.flush()
+        if round_ % 5 == 1:
+            print(
+                f"round {round_}: {samples:,} samples in {minutes:.1f} min ({rate:.0f}/s), "
+                f"reward {row[5]}, episodes last {row[6]} s, {row[7]} fell",
+                flush=True,
+            )
+        torch.save({"model": model.state_dict(), "mean": norm.mean, "var": norm.var, "obs": engine.obs, "act": engine.act}, args.out / "policy.pt")
+    engine.close()
+    log.close()
+    spent = time.time() - started
+    rate = samples / spent
+    lines = [
+        f"Trained {samples:,} samples in {spent / 60:.1f} minutes: {rate:.0f} samples a second "
+        f"({args.envs} fighters, {args.threads} threads; the engine took {engine_seconds / spent:.0%} of the time).",
+        f"At that speed: 2 million samples take {2e6 / rate / 60:.0f} minutes, 10 million {1e7 / rate / 3600:.1f} hours, "
+        f"60 million (DeepMimic's budget for one skill) {6e7 / rate / 3600:.1f} hours.",
+    ]
+    (args.out / "summary.txt").write_text("\n".join(lines) + "\n")
+    print("\n".join(lines))
+
+
+def benchmark(args):
+    for envs in (8, 16, 32):
+        engine = Engine(envs, args.threads, args.clip, args.assist)
+        engine.reset()
+        rng = np.random.default_rng(1)
+        steps = 30
+        tick = time.time()
+        for _ in range(steps):
+            engine.step(rng.normal(0, 0.3, (envs, engine.act)).astype(np.float32))
+        spent = time.time() - tick
+        engine.close()
+        print(f"{envs} fighters on {args.threads} threads: {envs * steps / spent:.0f} samples a second ({spent / steps * 1000:.0f} ms a step of all)")
+
+
+def play(args):
+    import cv2
+
+    run = Path(args.play)
+    saved = torch.load(run / "policy.pt", map_location="cpu", weights_only=False)
+    model = ActorCritic(saved["obs"], saved["act"])
+    model.load_state_dict(saved["model"])
+    norm = Normalizer(saved["obs"])
+    norm.mean, norm.var = saved["mean"], saved["var"]
+    engine = Engine(1, 1, args.clip, args.assist)
+    obs = engine.reset()
+    frames = []
+    reward_total, steps = 0.0, 0
+    while True:
+        frames.append(engine.bones())
+        with torch.no_grad():
+            act = model.actor(torch.as_tensor(norm(obs).astype(np.float32))).numpy()
+        obs, reward, ended = engine.step(np.clip(act, -1, 1))
+        reward_total += float(reward[0])
+        steps += 1
+        if ended[0]:
+            how = "fell" if ended[0] == 1 else "reached the end of the recording"
+            break
+    engine.close()
+    size = 360
+    video = cv2.VideoWriter(str(run / "play.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 30, (size * 2, size))
+    for bones in frames:
+        image = np.full((size, size * 2, 3), 24, np.uint8)
+        floor = int(size * 0.92)
+        cv2.line(image, (0, floor), (size * 2, floor), (70, 70, 70), 1)
+        for ax, ay, bx, by in bones:
+            p = (int(size * 0.5 + ax * size * 0.8), int(floor - ay * size * 0.8))
+            q = (int(size * 0.5 + bx * size * 0.8), int(floor - by * size * 0.8))
+            cv2.line(image, p, q, (200, 170, 120), 3, cv2.LINE_AA)
+        video.write(image)
+    video.release()
+    print(f"played {steps} actions ({steps / 30:.1f} s), {how}; reward {reward_total / max(steps, 1):.3f} a step -> {run / 'play.mp4'}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--out", type=Path, default=REPO / "output" / "movement_ai" / "run")
+    parser.add_argument("--minutes", type=float, default=15)
+    parser.add_argument("--envs", type=int, default=32)
+    parser.add_argument("--threads", type=int, default=8)
+    parser.add_argument("--clip", default="advance")
+    parser.add_argument("--assist", type=float, default=0.0, help="how much of the fighter's own hip hold to leave on (0-1)")
+    parser.add_argument("--horizon", type=int, default=64)
+    parser.add_argument("--epochs", type=int, default=5)
+    parser.add_argument("--minibatch", type=int, default=512)
+    parser.add_argument("--gamma", type=float, default=0.95)
+    parser.add_argument("--lam", type=float, default=0.95)
+    parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    parser.add_argument("--benchmark", action="store_true")
+    parser.add_argument("--play", default=None)
+    args = parser.parse_args()
+    if args.benchmark:
+        benchmark(args)
+    elif args.play:
+        play(args)
+    else:
+        train(args)
+
+
+if __name__ == "__main__":
+    main()

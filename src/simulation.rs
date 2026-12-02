@@ -41,6 +41,8 @@ mod stopped_ends;
 mod tendons;
 mod tissue;
 mod tools;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod training;
 mod tuning;
 
 pub use blood::{BloodTrail, SkinSpot};

@@ -623,6 +623,19 @@ pub struct Mover {
     /// from which the aims' speeds follow.
     last_turns: Option<[f64; 16]>,
     last_hips: Option<[Vec2; 2]>,
+    /// A pose set from outside on every step, in place of the moves, with
+    /// how much further to turn each joint than it asks: a trained
+    /// controller's (`training.rs`). While it is set, the fighter takes no
+    /// catching step of its own, so what keeps it up is the controller's.
+    pub(super) driven: Option<Driven>,
+}
+
+/// A pose and joint turns set from outside (`Mover::driven`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Driven {
+    pub(crate) pose: Pose,
+    /// Radians, in the order of [`Hinge::ALL`], the figure's way round.
+    pub(crate) turns: [f64; 16],
 }
 
 impl Mover {
@@ -644,6 +657,7 @@ impl Mover {
             crowded: 0.0,
             last_turns: None,
             last_hips: None,
+            driven: None,
         }
     }
 
@@ -1811,7 +1825,7 @@ impl World {
             // Drakunov and Goswami 2006); past that, no step can catch it, and
             // it falls (and gets up again, `rise.rs`). Toward the other
             // fighter, it steps no nearer than two fighters stand.
-            if mover.step.is_none() && mover.down.is_none() {
+            if mover.step.is_none() && mover.down.is_none() && mover.driven.is_none() {
                 let (beyond, travel) = self.capture_beyond(body, frame.facing, frame.height);
                 if beyond != 0.0 {
                     // The whole stance moves under where the body comes to
@@ -1861,7 +1875,9 @@ impl World {
             // where the move puts the hips, it went wherever they went: as
             // the hips lagged behind a step in, the lead foot came down 8 cm
             // short of where the step meant it to land.
-            let mut planned = mover.pose();
+            let mut planned = mover
+                .driven
+                .map_or_else(|| mover.pose(), |driven| driven.pose);
             // A swinging foot stays up until it has got as far along its way
             // as its time says: lowered by the clock while it lagged 2.5 cm
             // behind, a short step's lead foot came down short, and the
@@ -1974,6 +1990,9 @@ impl World {
             // from the floor its hand was reaching for.
             if let Some((started, come)) = from {
                 turn = started[place] + (turn - started[place]) * come;
+            }
+            if let Some(driven) = &mover.driven {
+                turn += driven.turns[place];
             }
             turns[place] = turn;
             let was = mover.last_turns.map_or(turn, |last| last[place]);

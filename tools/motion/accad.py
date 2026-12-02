@@ -142,11 +142,19 @@ def side_view(joints, punching_hand: str):
     axis_up = int(np.argmax(np.abs(vertical)))
     up_sign = np.sign(vertical[axis_up])
     horizontal = [a for a in range(3) if a != axis_up]
-    # Forward: the way the punching fist travels farthest from its start.
-    fist = joints[f"{punching_hand}_knuckles"][:, horizontal]
-    travel = fist - fist[np.isfinite(fist).all(axis=1)][0]
-    far = np.nanargmax(np.linalg.norm(travel, axis=1))
-    forward = travel[far] / np.linalg.norm(travel[far])
+    if punching_hand:
+        # Forward: the way the punching fist travels farthest from its start.
+        fist = joints[f"{punching_hand}_knuckles"][:, horizontal]
+        travel = fist - fist[np.isfinite(fist).all(axis=1)][0]
+        far = np.nanargmax(np.linalg.norm(travel, axis=1))
+        forward = travel[far] / np.linalg.norm(travel[far])
+    else:
+        # Forward: the way the face looks over the first half second, for a
+        # move with no punch (a step, a block, a duck).
+        face = (joints["nose"] - (joints["left_ear"] + joints["right_ear"]) / 2)[:, horizontal]
+        seen = face[np.isfinite(face).all(axis=1)][:60]
+        forward = seen.mean(axis=0)
+        forward /= np.linalg.norm(forward)
     out = {}
     for name, xyz in joints.items():
         h = xyz[:, horizontal]
@@ -159,10 +167,11 @@ def main():
     parser.add_argument("recording", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--hand", choices=SIDES, default=None, help="the punching hand (default: from the file name)")
+    parser.add_argument("--no-punch", action="store_true", help="a move with no punch: forward is where the face looks")
     args = parser.parse_args()
 
     labels, rate, points = read_points(args.recording)
-    hand = args.hand or ("left" if "left" in args.recording.stem.lower() else "right")
+    hand = None if args.no_punch else (args.hand or ("left" if "left" in args.recording.stem.lower() else "right"))
     joints = side_view(joints_from_markers(labels, points), hand)
     names = list(joints)
     stacked = np.stack([joints[n] for n in names], axis=1).astype(np.float32)  # frames x joints x 2
@@ -179,7 +188,7 @@ def main():
         source=str(args.recording),
         model="accad_c3d",
         units="mm, side view: x forward toward the punch, y up",
-        hand=hand,
+        hand=hand or "none",
     )
     print(f"{args.recording.name}: {len(stacked)} frames at {rate:g} Hz, {len(names)} joints -> {args.out}")
 
