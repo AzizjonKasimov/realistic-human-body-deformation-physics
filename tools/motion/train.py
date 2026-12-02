@@ -6,18 +6,26 @@ stepping forward in a fighting stance) while the AI adds a turn to each of
 its 16 joints' aims 30 times a second, with the fighter's own hold on its
 hips and its catching steps off, so what keeps it up is the AI's. The AI is
 trained by PPO (Schulman et al. 2017), as DeepMimic's are (Peng et al.
-2018), with the reward for following the recording that DeepMimic uses.
-This file's PPO follows CleanRL's (Huang et al., MIT) in outline.
+2018), with the reward for following the recording that DeepMimic uses,
+and practises as DeepMimic's do (`rp::training::Practice`): each try
+starts at a random one of the recording's moments nearest the fighter's
+stance and ends once the hips stray --stray-limit metres (0.5) from the
+recording's; --plain-practice trains as the first runs did, every try from
+the start, ended only by a fall. This file's PPO follows CleanRL's (Huang
+et al., MIT) in outline.
 
   .venv_motion\\Scripts\\python.exe tools\\motion\\train.py --minutes 15 --out output\\movement_ai\\run1
-      [--samples N] [--envs 32] [--threads 8] [--assist 0] [--set NAME=VALUE ...] [--width PX] [--device cuda]
+      [--samples N] [--envs 32] [--threads 8] [--assist 0] [--set NAME=VALUE ...] [--width PX]
+      [--stray-limit 0.5] [--plain-practice] [--device cuda]
   ... train.py --benchmark            times the engine alone, random actions
-  ... train.py --play RUN_DIR         plays the trained AI once and films it
+  ... train.py --play RUN_DIR         plays the trained AI once from the start and films it
 
 It writes, in --out: `log.csv` (one row per round of learning: samples so
-far, how fast, reward, how long episodes lasted, how many ended in a fall),
-`policy.pt`, and at the end `summary.txt`, which says how long training at
-DeepMimic's sizes would take at the speed measured.
+far, how fast, reward, how long episodes lasted, how many ended in a fall
+and how many strayed), `policy.pt`, and at the end `summary.txt`, which
+says how long training at DeepMimic's sizes would take at the speed
+measured. With random starts, episodes start part way through the
+recording, so their lengths read shorter than a plain run's.
 
 `--play` films the recording, the AI, and the fighter with no AI in rows
 (`play.mp4`, `play.gif`, `play_sheet.jpg`) and writes `play.txt`: how far
@@ -57,13 +65,17 @@ EXE = REPO / "target" / "release" / ("train_env.exe" if sys.platform == "win32" 
 class Engine:
     """The engine's fighters, over a pipe."""
 
-    def __init__(self, envs: int, threads: int, clip: str, assist: float, settings=(), width=None):
+    def __init__(
+        self, envs: int, threads: int, clip: str, assist: float, settings=(), width=None, random_starts=False, stray_limit=None
+    ):
         if not EXE.exists():
             sys.exit(f"build it first: cargo build --release --bin train_env ({EXE})")
         self.process = subprocess.Popen(
             [str(EXE), "--envs", str(envs), "--threads", str(threads), "--clip", clip, "--assist", str(assist)]
             + [part for setting in settings for part in ("--set", setting)]
-            + (["--width", str(width)] if width else []),
+            + (["--width", str(width)] if width else [])
+            + (["--random-starts"] if random_starts else [])
+            + (["--stray-limit", str(stray_limit)] if stray_limit else []),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
         )
@@ -161,14 +173,19 @@ class ActorCritic(nn.Module):
 
 def train(args):
     device = torch.device(args.device)
-    engine = Engine(args.envs, args.threads, args.clip, args.assist, args.set, args.width)
+    # Each try starts at a random moment of the recording and ends once the
+    # hips stray from it (`rp::training::Practice`), unless --plain-practice.
+    practice = {} if args.plain_practice else {"random_starts": True, "stray_limit": args.stray_limit}
+    engine = Engine(args.envs, args.threads, args.clip, args.assist, args.set, args.width, **practice)
     model = ActorCritic(engine.obs, engine.act).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=3e-4, eps=1e-5)
     norm = Normalizer(engine.obs)
     args.out.mkdir(parents=True, exist_ok=True)
     log = open(args.out / "log.csv", "w", newline="")
     writer = csv.writer(log)
-    writer.writerow(["round", "samples", "minutes", "samples_per_s", "engine_share", "reward_per_step", "episode_seconds", "fell_share", "episodes"])
+    writer.writerow(
+        ["round", "samples", "minutes", "samples_per_s", "engine_share", "reward_per_step", "episode_seconds", "fell_share", "episodes", "strayed_share"]
+    )
 
     n, horizon = engine.envs, args.horizon
     obs_raw = engine.reset()
@@ -188,7 +205,7 @@ def train(args):
         buf_rew = np.zeros((horizon, n), np.float32)
         buf_done = np.zeros((horizon, n), np.float32)
         buf_val = np.zeros((horizon, n), np.float32)
-        round_lengths, round_fell = [], []
+        round_lengths, round_fell, round_strayed = [], [], []
         for t in range(horizon):
             obs = norm(obs_raw).astype(np.float32)
             with torch.no_grad():
@@ -208,6 +225,7 @@ def train(args):
             for i in np.nonzero(ended)[0]:
                 round_lengths.append(episode_steps[i] / 30.0)
                 round_fell.append(ended[i] == 1)
+                round_strayed.append(ended[i] == 3)
                 episode_steps[i] = 0
             obs_raw = next_raw
             norm.update(obs_raw)
@@ -258,13 +276,14 @@ def train(args):
             round(float(np.mean(round_lengths)), 2) if round_lengths else "",
             round(float(np.mean(round_fell)), 2) if round_fell else "",
             len(round_lengths),
+            round(float(np.mean(round_strayed)), 2) if round_strayed else "",
         ]
         writer.writerow(row)
         log.flush()
         if round_ % 5 == 1:
             print(
                 f"round {round_}: {samples:,} samples in {minutes:.1f} min ({rate:.0f}/s), "
-                f"reward {row[5]}, episodes last {row[6]} s, {row[7]} fell",
+                f"reward {row[5]}, episodes last {row[6]} s, {row[7]} fell, {row[9]} strayed",
                 flush=True,
             )
         torch.save(
@@ -277,6 +296,7 @@ def train(args):
                 "minutes": minutes,
                 "settings": list(args.set),
                 "width": args.width,
+                "practice": practice,
             },
             args.out / "policy.pt",
         )
@@ -290,7 +310,12 @@ def train(args):
         f"At that speed: 2 million samples take {2e6 / rate / 60:.0f} minutes, 10 million {1e7 / rate / 3600:.1f} hours, "
         f"60 million (DeepMimic's budget for one skill) {6e7 / rate / 3600:.1f} hours.",
         f"Settings: {', '.join(args.set) if args.set else 'none changed'}; "
-        f"world {args.width or 'the training width'} px wide.",
+        f"world {args.width or 'the training width'} px wide; "
+        + (
+            "every try from the recording's start, ended only by a fall."
+            if args.plain_practice
+            else f"tries from random start moments, ended {args.stray_limit} m from the recording's hips."
+        ),
     ]
     (args.out / "summary.txt").write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
@@ -320,7 +345,8 @@ def run_episode(engine, choose):
         obs, reward, ended = engine.step(np.clip(choose(obs), -1, 1))
         rewards.append(float(reward[0]))
         if ended[0]:
-            return frames, float(np.mean(rewards)), ("fell" if ended[0] == 1 else "stayed up to the end")
+            how = {1: "fell", 3: "strayed from the recording"}.get(int(ended[0]), "stayed up to the end")
+            return frames, float(np.mean(rewards)), how
 
 
 def recorded_joints(clip: str):
@@ -440,6 +466,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", type=Path, default=REPO / "output" / "movement_ai" / "run")
     parser.add_argument("--minutes", type=float, default=15)
+    parser.add_argument(
+        "--stray-limit",
+        type=float,
+        default=0.5,
+        help="end a practice try once the hips are this many metres from where the recording puts them",
+    )
+    parser.add_argument(
+        "--plain-practice",
+        action="store_true",
+        help="train as runs before 2026-12-02 did: every try from the recording's start, ended only by a fall",
+    )
     parser.add_argument(
         "--samples",
         type=int,

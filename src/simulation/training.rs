@@ -12,7 +12,9 @@
 //! own hold on its hips is off (`carry_strength` 0 unless `assist` says
 //! otherwise) and so are its catching steps (`Mover::driven`), so what keeps
 //! it up is the AI's. An episode ends when the fighter falls, or when the
-//! recording runs out.
+//! recording runs out; practising (`Practice`), it starts at a moment of
+//! the recording chosen at random and also ends once the fighter strays
+//! from it.
 //!
 //! Its feet grip the floor by how hard the floor bears them
 //! (`Materials::feet_grip_by_floor`). The game's fighters grip by the weight
@@ -56,6 +58,32 @@ const FALLEN_LEAN: f64 = 1.1;
 pub const TRAINING_WIDTH: f64 = 4.0 * crate::scenarios::SCENARIO_WIDTH;
 /// Body heights to metres, for the reward's distances.
 const METRES: f64 = 1.75;
+/// The shortest try a random start leaves before the recording ends, in
+/// seconds (`start_moments`).
+const SHORTEST_TRY: f64 = 1.5;
+
+/// How the AI practises beyond following the recording from its start,
+/// as DeepMimic's controllers do (Peng et al. 2018, section 6): each try
+/// starting somewhere along the recording (its reference state
+/// initialisation), so the AI practises its later parts as often as its
+/// first, and a try ending once the fighter strays from it (early
+/// termination; DeepMimic ends one at a fall, and later trackers when the
+/// body strays half a metre from the recording, as Luo et al.'s do), so
+/// standing still and copying the joints' turns no longer pays: done so,
+/// the first AIs on real grip walked 1.0 to 1.8 m of the recording's 3.45,
+/// while three quarters of the reward a step needs no walking at all.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Practice {
+    /// Each try starts at a moment of the recording chosen at random among
+    /// those where the person stands nearest the fighter's stance
+    /// (`start_moments`): the fighter cannot be put into a recorded pose
+    /// mid-step, as DeepMimic puts its character, without rebuilding its
+    /// flesh, so it starts in its stance where the recording nearly is.
+    pub random_starts: bool,
+    /// A try ends once the hips are this far, in metres, from where the
+    /// recording puts them, ahead or behind.
+    pub stray_limit: Option<f64>,
+}
 
 /// The recorded moves the AI can learn to follow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +112,45 @@ impl Clip {
 pub enum Ended {
     Fell,
     TimeUp,
+    /// The hips strayed past `Practice::stray_limit` from the recording's.
+    Strayed,
+}
+
+/// The moments a try may start at (`Practice::random_starts`): the
+/// recording's start, and each moment whose joints stand nearest the
+/// stance there, a least of how far its joints' turns are from the
+/// stance's among the lowest quarter of the recording's, at least a third
+/// of a second after the last, and `SHORTEST_TRY` before its end.
+pub(crate) fn start_moments(recording: &Recording) -> Vec<(f64, f64)> {
+    let stance = profile::stance();
+    let last = recording.duration() - SHORTEST_TRY;
+    let times: Vec<f64> = (0..)
+        .map(|frame| f64::from(frame) / 30.0)
+        .take_while(|&seconds| seconds <= last)
+        .collect();
+    let off: Vec<f64> = times
+        .iter()
+        .map(|&seconds| {
+            read_pose(&recording.pose_at(seconds, &stance))
+                .turns
+                .iter()
+                .map(|turn| turn * turn)
+                .sum::<f64>()
+                .sqrt()
+        })
+        .collect();
+    let mut sorted = off.clone();
+    sorted.sort_by(f64::total_cmp);
+    let low = sorted.get(sorted.len() / 4).copied().unwrap_or(0.0);
+    let mut moments = vec![(0.0, 0.0)];
+    for k in 1..times.len().saturating_sub(1) {
+        let least = off[k] <= off[k - 1] && off[k] <= off[k + 1];
+        let apart = times[k] - moments.last().map_or(0.0, |moment| moment.0) >= 1.0 / 3.0;
+        if least && apart && off[k] <= low {
+            moments.push((times[k], off[k]));
+        }
+    }
+    moments
 }
 
 /// What one action did: what the AI sees now, the reward for it, and
@@ -305,6 +372,13 @@ pub struct Env {
     last_walls: Walls,
     /// How wide its world is, in pixels: nothing passes its sides.
     width: f64,
+    /// How it practises, the moments a try may start at, when this one
+    /// started, in seconds into the recording, and the random numbers that
+    /// pick the next start (xorshift).
+    practice: Practice,
+    starts: Vec<f64>,
+    start_time: f64,
+    random: u64,
 }
 
 impl Env {
@@ -358,9 +432,36 @@ impl Env {
             walls: Walls::default(),
             last_walls: Walls::default(),
             width,
+            practice: Practice::default(),
+            starts: Vec::new(),
+            start_time: 0.0,
+            random: 0x9E37_79B9_7F4A_7C15,
         };
+        env.starts = start_moments(&env.recording)
+            .into_iter()
+            .map(|(seconds, _)| seconds)
+            .collect();
         env.reset();
         env
+    }
+
+    /// The same fighter practising as `practice` says, its random starts
+    /// drawn from `seed`.
+    pub fn practising(mut self, practice: Practice, seed: u64) -> Env {
+        self.practice = practice;
+        self.random = 0x9E37_79B9_7F4A_7C15 ^ seed.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        self.reset();
+        self
+    }
+
+    /// The next random number (xorshift64).
+    fn next_random(&mut self) -> u64 {
+        let mut x = self.random.max(1);
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.random = x;
+        x
     }
 
     /// What the read-outs found this episode so far, a line each
@@ -487,7 +588,7 @@ impl Env {
 
     /// Back to the start of the recording, the fighter in its stance.
     pub fn reset(&mut self) -> Vec<f32> {
-        if self.time > 0.0 {
+        if self.time > self.start_time {
             self.last_feet = self.feet;
             self.last_strength = self.strength;
             self.last_walls = self.walls;
@@ -496,9 +597,17 @@ impl Env {
         self.strength = Strength::default();
         self.walls = Walls::default();
         self.world = self.start.clone();
-        self.time = 0.0;
+        // From the recording's start, or from a moment of it chosen at
+        // random (`Practice::random_starts`).
+        self.start_time = if self.practice.random_starts && !self.starts.is_empty() {
+            let pick = self.next_random() % self.starts.len() as u64;
+            self.starts[pick as usize]
+        } else {
+            0.0
+        };
+        self.time = self.start_time;
         self.first_body = self.read_body();
-        self.first_pose = read_pose(&self.recording.pose_at(0.0, &profile::stance()));
+        self.first_pose = read_pose(&self.recording.pose_at(self.start_time, &profile::stance()));
         self.last_body = self.first_body;
         self.last_pose = self.first_pose;
         self.observation()
@@ -625,17 +734,28 @@ impl Env {
                 let thorax = &self.world.bones[rig.thoracic];
                 lean_up(frame.own(thorax.a), frame.own(thorax.b)).abs() > FALLEN_LEAN
             };
+        // How far the hips are from where the recording puts them, each
+        // measured from where it started, in metres.
+        let strayed = self.practice.stray_limit.is_some_and(|limit| {
+            let across =
+                (body.hips.0 - self.first_body.hips.0) - (wanted.hips.0 - self.first_pose.hips.0);
+            let up =
+                (body.hips.1 - self.first_body.hips.1) - (wanted.hips.1 - self.first_pose.hips.1);
+            (across * across + up * up).sqrt() * METRES > limit
+        });
         self.last_body = body;
         self.last_pose = wanted;
         let ended = if fell {
             Some(Ended::Fell)
+        } else if strayed {
+            Some(Ended::Strayed)
         } else if self.time + 1e-9 >= self.seconds {
             Some(Ended::TimeUp)
         } else {
             None
         };
         Outcome {
-            reward: if fell { 0.0 } else { reward as f32 },
+            reward: if fell || strayed { 0.0 } else { reward as f32 },
             ended,
         }
     }
@@ -749,10 +869,13 @@ impl VecEnv {
         assist: f64,
         settings: &[String],
         width: f64,
+        practice: Practice,
     ) -> VecEnv {
         let one = Env::new(clip, assist, settings, width);
         VecEnv {
-            envs: vec![one; count],
+            envs: (0..count)
+                .map(|index| one.clone().practising(practice, index as u64 + 1))
+                .collect(),
             threads: threads.max(1),
         }
     }
@@ -880,5 +1003,53 @@ mod tests {
             outcome.reward
         );
         assert!(env.observation().iter().all(|v| v.is_finite()));
+    }
+
+    /// Practising, a try starts at one of the recording's start moments,
+    /// and one whose hips stray past the limit ends there with no reward.
+    #[test]
+    fn a_practice_try_starts_at_a_start_moment_and_ends_when_it_strays() {
+        let env = Env::new(Clip::Advance, 0.0, &[], TRAINING_WIDTH);
+        assert!(env.starts.len() > 1, "start moments {:?}", env.starts);
+        let practice = Practice {
+            random_starts: true,
+            stray_limit: Some(1e-6),
+        };
+        let mut env = env.practising(practice, 7);
+        let mut started = Vec::new();
+        for _ in 0..8 {
+            env.reset();
+            assert!(env.starts.contains(&env.start_time));
+            started.push(env.start_time);
+        }
+        assert!(started.iter().any(|&start| start > 0.0), "{started:?}");
+        let outcome = env.step(&[0.0; ACTION_SIZE]);
+        assert_eq!(outcome.ended, Some(Ended::Strayed));
+        assert_eq!(outcome.reward, 0.0);
+    }
+
+    /// Prints how far each moment of the recording stands from the
+    /// fighter's stance, and the moments a practice try may start at
+    /// (`start_moments`) (`cargo test --release --lib print_start_moments --
+    /// --ignored --nocapture`).
+    #[test]
+    #[ignore = "prints the recording's start moments; run with --ignored --nocapture"]
+    fn print_start_moments() {
+        let recording = Clip::Advance.recording();
+        let stance = profile::stance();
+        let mut seconds = 0.0;
+        while seconds <= recording.duration() {
+            let off: f64 = read_pose(&recording.pose_at(seconds, &stance))
+                .turns
+                .iter()
+                .map(|turn| turn * turn)
+                .sum::<f64>()
+                .sqrt();
+            println!("{seconds:5.2} s: {off:.3} rad from the stance");
+            seconds += 0.25;
+        }
+        for (seconds, off) in start_moments(&recording) {
+            println!("start moment {seconds:5.2} s, {off:.3} rad from the stance");
+        }
     }
 }

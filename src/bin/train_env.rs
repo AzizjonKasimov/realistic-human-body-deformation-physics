@@ -4,9 +4,15 @@
 //!
 //!   train_env --envs N [--threads T] [--clip advance] [--assist A]
 //!             [--width PX] [--set NAME=VALUE ...]
+//!             [--random-starts] [--stray-limit METRES]
 //!
 //! `--width` is how wide the fighters' world is, in pixels
 //! (`TRAINING_WIDTH`, 5120, unless given; the game's is 1280).
+//!
+//! `--random-starts` starts each try at a moment of the recording chosen at
+//! random, and `--stray-limit` ends a try once the hips are that far from
+//! where the recording puts them (`Practice`); without them each try starts
+//! at the recording's start and ends only at a fall or its end.
 //!
 //! `--set` changes the fighters' `Materials` as `strike_scenarios --set`
 //! does, before they are built (`feet_grip_by_floor=false` to grip as the
@@ -18,7 +24,8 @@
 //!   R            every fighter back to its start: N*O f32, what each sees
 //!   S + N*A f32  each fighter's action: N*O f32 (a fighter whose episode
 //!                ended has started again, and this is from its start), N
-//!                f32 rewards, N u8 (0 going on, 1 fell, 2 time up)
+//!                f32 rewards, N u8 (0 going on, 1 fell, 2 time up, 3
+//!                strayed from the recording)
 //!   B            the first fighter's bones: u32 count, then count*4 f32
 //!                (each bone's ends, in body heights, facing +x)
 //!   F            what the read-outs found over the first fighter's last
@@ -31,7 +38,7 @@
 use std::io::{self, BufWriter, Read, Write};
 
 use realistic_physics::training::{
-    Clip, Ended, VecEnv, ACTION_SIZE, OBSERVATION_SIZE, TRAINING_WIDTH,
+    Clip, Ended, Practice, VecEnv, ACTION_SIZE, OBSERVATION_SIZE, TRAINING_WIDTH,
 };
 
 fn floats(out: &mut impl Write, values: &[f32]) -> io::Result<()> {
@@ -68,7 +75,12 @@ fn main() -> io::Result<()> {
         .and_then(|v| v.parse().ok())
         .unwrap_or(TRAINING_WIDTH);
 
-    let mut envs = VecEnv::new(count, threads, clip, assist, &settings, width);
+    let practice = Practice {
+        random_starts: args.iter().any(|a| a == "--random-starts"),
+        stray_limit: value("--stray-limit").and_then(|v| v.parse().ok()),
+    };
+
+    let mut envs = VecEnv::new(count, threads, clip, assist, &settings, width, practice);
     let stdin = io::stdin();
     let mut input = stdin.lock();
     let mut out = BufWriter::new(io::stdout().lock());
@@ -102,6 +114,7 @@ fn main() -> io::Result<()> {
                         None => 0,
                         Some(Ended::Fell) => 1,
                         Some(Ended::TimeUp) => 2,
+                        Some(Ended::Strayed) => 3,
                     })
                     .collect();
                 out.write_all(&flags)?;
