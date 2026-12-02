@@ -11,6 +11,7 @@ mod clash;
 mod cover;
 mod cuts;
 mod fatigue;
+mod feet_on_floor;
 mod fighter;
 #[cfg(test)]
 mod folded_joints;
@@ -50,6 +51,7 @@ pub use clash::FLESH_WAYS;
 pub use cover::Cover;
 pub use cuts::{OpenedCut, Piece, TriangleCut};
 pub use fatigue::{FatigueRates, MuscleGroup};
+pub use feet_on_floor::{FeetOnFloor, FeetWatch};
 pub use fighter::{
     create_side_fighter_in, create_side_fighters, create_side_fighters_at, side_fighter_frames_at,
     side_fighters_from, Rig, SIDE_FIGHTER_SPACING,
@@ -388,6 +390,17 @@ pub struct Materials {
     /// back on the feet standing on the floor (`balance.rs`), rather than it
     /// pushing the hips from nowhere.
     pub legs_carry: bool,
+    /// Whether a side-view fighter's foot standing on the floor grips it by
+    /// how hard the floor bears it now (Coulomb's friction: `FOOT_FRICTION`
+    /// times the floor's push up, as Box2D grips a contact by its normal
+    /// impulse) rather than by the weight the hold on its hips gives it back
+    /// (`solve_foot_holds`). That weight stands in for the floor's push while
+    /// the hold carries the body, as in the game; with the hold off, as a
+    /// movement AI learns (`training.rs`), it gave none, and a foot bearing
+    /// the body gripped by its own leg's weight alone, 85 N, and slid: 1.9 m
+    /// in a 6.4 s recording of stepping forward. Off as built, so that the
+    /// fights play as before.
+    pub feet_grip_by_floor: bool,
     /// Whether a side-view fighter's skin holds every bone of it in
     /// (`skin_hold.rs`), as it does; false leaves only its closed breaks'
     /// pieces held in, near the skin, as the sandbox's body has them with
@@ -741,6 +754,7 @@ impl Default for Materials {
             hip_hold_hertz: 6.0,
             carry_strength: 1.0,
             legs_carry: true,
+            feet_grip_by_floor: false,
             skin_holds_bones: true,
             skin_holds_front: true,
             floor_lifts_flesh: true,
@@ -2565,6 +2579,7 @@ impl World {
             bone,
             planted: [segment.a, segment.b],
             impulse: [Vec2::default(); 2],
+            grip: [0.0; 2],
             lifted: [false; 2],
             swinging: false,
             load: 1.0,

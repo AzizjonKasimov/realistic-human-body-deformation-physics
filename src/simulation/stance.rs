@@ -233,6 +233,10 @@ pub struct FootHold {
     /// The impulse it gave each end last substep, which warm starts the
     /// next.
     pub impulse: [Vec2; 2],
+    /// The most the floor let each end be pushed across last substep, as an
+    /// impulse: its grip, 0 for an end off the floor. Only the tools that
+    /// print it read it (`training.rs`).
+    pub grip: [f64; 2],
     /// Whether each end has come up off the floor, so that it stands again
     /// wherever it comes down.
     pub lifted: [bool; 2],
@@ -1089,6 +1093,7 @@ impl World {
             };
             if hold.swinging {
                 self.foot_holds[index].impulse = [Vec2::default(); 2];
+                self.foot_holds[index].grip = [0.0; 2];
                 self.carry_swinging_foot(index, piece, h);
                 continue;
             }
@@ -1130,6 +1135,7 @@ impl World {
                 if previous.y < planted.y - FOOT_LIFT_MARGIN {
                     let state = &mut self.foot_holds[index];
                     state.impulse[end] = Vec2::default();
+                    state.grip[end] = 0.0;
                     state.lifted[end] = true;
                     continue;
                 }
@@ -1137,6 +1143,7 @@ impl World {
                     // Down again: it stands where it came down.
                     let state = &mut self.foot_holds[index];
                     state.planted[end].x = previous.x;
+                    state.grip[end] = 0.0;
                     state.lifted[end] = false;
                     continue;
                 }
@@ -1166,15 +1173,24 @@ impl World {
                     x: given.x + soft_x.impulse(mass_x, speed.x, error.x, given.x),
                     y: given.y + soft_y.impulse(mass_y, speed.y, error.y, given.y),
                 };
+                let up = match sole {
+                    Some(_) => pull.y.clamp(-SOLE_HOLDS * weight_unit, 0.0),
+                    None => pull.y.clamp(0.0, weight),
+                };
+                // Gripped by how hard the floor bears it now, the floor's
+                // push solved first (`Materials::feet_grip_by_floor`).
+                let friction = if self.materials.feet_grip_by_floor && sole.is_some() {
+                    FOOT_FRICTION * (-up).max(0.0)
+                } else {
+                    friction
+                };
                 let total = Vec2 {
                     x: pull.x.clamp(-friction, friction),
-                    y: match sole {
-                        Some(_) => pull.y.clamp(-SOLE_HOLDS * weight_unit, 0.0),
-                        None => pull.y.clamp(0.0, weight),
-                    },
+                    y: up,
                 };
                 let state = &mut self.foot_holds[index];
                 state.impulse[end] = total;
+                state.grip[end] = friction;
                 // Pushed harder than friction holds, it slides: it stands
                 // again wherever the push leaves it.
                 if pull.x.abs() > friction {
@@ -1211,6 +1227,7 @@ impl World {
             if piece.is_none() {
                 let state = &mut self.foot_holds[index];
                 state.impulse = [Vec2::default(); 2];
+                state.grip = [0.0; 2];
                 state.lifted = [true; 2];
             }
             pieces.push(piece);

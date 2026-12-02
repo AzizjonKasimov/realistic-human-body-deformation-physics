@@ -146,6 +146,10 @@ pub struct SideFight {
     /// if the fight went on that long: a fighter knocked out lies limp, and
     /// one whose head is still up then is propped on its own folded limbs.
     pub head_up_knocked_out: [Option<f64>; 2],
+    /// What its feet did on the floor while it was on them: the floor's push
+    /// on each against the grip the engine gave it, and how far each slid
+    /// standing (`FeetOnFloor`).
+    pub feet: [FeetOnFloor; 2],
     /// Every move made: the step, the fighter, and the move.
     pub moves: Vec<(usize, usize, Move)>,
 }
@@ -234,6 +238,7 @@ pub fn play_side_fight_timed(
     // though the bare place farthest out moves off the tear as it swings
     // (`bone_in_a_wound` judges a place).
     let mut wounded: Vec<bool> = Vec::new();
+    let mut feet = FeetWatch::default();
     for step in 0..steps {
         let mut input = InputState::default();
         for (body, made) in moves.next_step().into_iter().enumerate() {
@@ -242,8 +247,10 @@ pub fn play_side_fight_timed(
                 fight.moves.push((step + 1, body, made));
             }
         }
+        feet.before_step(&world);
         world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
         let checked = clock.map(|clock| clock());
+        feet.after_step(&world);
         let fastest = world
             .bones
             .iter()
@@ -388,6 +395,7 @@ pub fn play_side_fight_timed(
         }
     }
     fight.muscle_torn = world.stats.broken_muscle;
+    fight.feet = feet.fighters;
     (fight, world.phase_times().clone(), checks_ms)
 }
 

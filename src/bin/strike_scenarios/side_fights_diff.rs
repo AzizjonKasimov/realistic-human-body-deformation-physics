@@ -38,6 +38,12 @@ struct Fighter {
     /// Knocked out, its head was still up a while after
     /// (`side_fights::HEAD_PROPPED_CM`).
     propped: bool,
+    /// Each foot's, the lead's first: how far it slid standing, in
+    /// millimetres, and the steps the floor pushed it across in all, its
+    /// hold and its leg's share of the push on the hips, harder than a dry
+    /// floor holds under the floor's push on it (`rp::FeetOnFloor`).
+    slid_mm: [u32; 2],
+    past_friction: [u32; 2],
     torn_joints: String,
     slipped_joints: String,
 }
@@ -129,6 +135,14 @@ impl SideFights {
                 propped: field(&format!("{side}_head_up_knocked_out_cm"))
                     .parse::<f64>()
                     .is_ok_and(|up| up > side_fights::HEAD_PROPPED_CM),
+                slid_mm: ["lead", "rear"].map(|foot| {
+                    let cm = field(&format!("{side}_{foot}_slid_cm"))
+                        .parse::<f64>()
+                        .unwrap_or(0.0);
+                    (cm * 10.0).round() as u32
+                }),
+                past_friction: ["lead", "rear"]
+                    .map(|foot| number(&format!("{side}_{foot}_past_friction_all"))),
                 torn_joints: field(&format!("{side}_torn_joints")),
                 slipped_joints: field(&format!("{side}_slipped_joints")),
             };
@@ -171,7 +185,7 @@ impl SideFights {
 /// What is counted of each fighter: how it is named, the column it is read
 /// from (after `left_` or `right_`), which way it gets worse, and whether it
 /// must hold.
-const MEASURES: [(&str, &str, Worse, Holds); 12] = [
+const MEASURES: [(&str, &str, Worse, Holds); 16] = [
     ("joints torn apart", "joints_torn", Worse::Up, Holds::Must),
     (
         "joints put out of place",
@@ -219,6 +233,30 @@ const MEASURES: [(&str, &str, Worse, Holds); 12] = [
         Worse::Up,
         Holds::Drift,
     ),
+    (
+        "mm its lead foot slid standing",
+        "lead_slid_cm",
+        Worse::Neither,
+        Holds::Drift,
+    ),
+    (
+        "mm its rear foot slid standing",
+        "rear_slid_cm",
+        Worse::Neither,
+        Holds::Drift,
+    ),
+    (
+        "steps the floor pushed its lead foot across past a dry floor's friction",
+        "lead_past_friction_all",
+        Worse::Up,
+        Holds::Drift,
+    ),
+    (
+        "steps the floor pushed its rear foot across past a dry floor's friction",
+        "rear_past_friction_all",
+        Worse::Up,
+        Holds::Drift,
+    ),
 ];
 
 /// Measure `index` of [`MEASURES`] in `fighter`.
@@ -235,7 +273,11 @@ fn measure(fighter: &Fighter, index: usize) -> u32 {
         8 => fighter.joints_folded,
         9 => fighter.joints_folded_standing,
         10 => fighter.joints_overdriven,
-        _ => u32::from(fighter.propped),
+        11 => u32::from(fighter.propped),
+        12 => fighter.slid_mm[0],
+        13 => fighter.slid_mm[1],
+        14 => fighter.past_friction[0],
+        _ => fighter.past_friction[1],
     }
 }
 

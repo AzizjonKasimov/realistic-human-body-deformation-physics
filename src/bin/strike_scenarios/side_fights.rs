@@ -26,6 +26,73 @@ pub(crate) const SIDE_FIGHT_SECONDS: f64 = 20.0;
 /// what the fights were played with.
 pub(crate) const SIDE_FIGHTS_HEADER: &str = "fight,seed,seconds,left_joints_torn,right_joints_torn,left_joints_slipped,right_joints_slipped,left_bones_broken,right_bones_broken,left_skin_torn,right_skin_torn,muscle_torn,left_knocked_out,right_knocked_out,left_fell,right_fell,left_head_off_cm,right_head_off_cm,fastest_m_s,left_torn_joints,right_torn_joints,left_slipped_joints,right_slipped_joints,left_downs,right_downs,left_got_up,right_got_up,left_longest_down_s,right_longest_down_s,left_bone_shown,right_bone_shown,left_bone_shown_px,right_bone_shown_px,left_bone_in_wounds,right_bone_in_wounds,left_bone_shown_at_sides,right_bone_shown_at_sides,left_joints_folded,right_joints_folded,left_joint_folded_deg,right_joint_folded_deg,left_joint_folded_most,right_joint_folded_most,left_joints_folded_standing,right_joints_folded_standing,left_head_up_knocked_out_cm,right_head_up_knocked_out_cm,left_joints_overdriven,right_joints_overdriven";
 
+/// What is written of each fighter's feet on the floor (`rp::FeetOnFloor`),
+/// after the columns above, a column each for every fighter and foot
+/// (`left_lead_slid_cm`): the steps the foot stood; the floor's push on it,
+/// its grip, how hard its hold pushed it across, and its leg's share of the
+/// push on the hips across, on average over those steps, in newtons; the
+/// steps its hold pushed it as hard as its grip and past what a dry floor
+/// holds, how much past on average then, in newtons, and the steps the two
+/// together pushed it past that; the steps it stood while its fighter
+/// punched, and of those, held past friction and pushed past it in all; and
+/// how far it slid standing, in centimetres.
+const FEET_COLUMNS: [&str; 13] = [
+    "standing",
+    "floor_push_n",
+    "grip_n",
+    "across_n",
+    "hips_across_n",
+    "at_grip",
+    "past_friction",
+    "past_friction_n",
+    "past_friction_all",
+    "punching",
+    "past_friction_punching",
+    "past_friction_all_punching",
+    "slid_cm",
+];
+
+/// The feet's columns' names, in the order they are written.
+fn feet_header() -> String {
+    let mut names = Vec::new();
+    for fighter in ["left", "right"] {
+        for foot in ["lead", "rear"] {
+            for column in FEET_COLUMNS {
+                names.push(format!("{fighter}_{foot}_{column}"));
+            }
+        }
+    }
+    names.join(",")
+}
+
+/// Fight `fight`'s feet, as [`feet_header`] names the columns.
+fn feet_fields(fight: &rp::SideFight) -> String {
+    let mut fields = Vec::new();
+    for feet in &fight.feet {
+        for side in 0..2 {
+            let (push, grip, across) = feet.averages(side);
+            let hips = feet.hips_across[side] / f64::from(feet.standing[side].max(1));
+            let past = feet.past_friction_n[side] / f64::from(feet.past_friction[side].max(1));
+            fields.extend([
+                feet.standing[side].to_string(),
+                format!("{push:.1}"),
+                format!("{grip:.1}"),
+                format!("{across:.1}"),
+                format!("{hips:.1}"),
+                feet.at_grip[side].to_string(),
+                feet.past_friction[side].to_string(),
+                format!("{past:.1}"),
+                feet.past_friction_all[side].to_string(),
+                feet.punching[side].to_string(),
+                feet.past_friction_punching[side].to_string(),
+                feet.past_friction_all_punching[side].to_string(),
+                format!("{:.2}", feet.slid_cm[side]),
+            ]);
+        }
+    }
+    fields.join(",")
+}
+
 /// Plays side-view fights `seed` to `seed + count - 1` one after another on
 /// one thread, each [`SIDE_FIGHT_SECONDS`] long, with every phase of their
 /// steps timed and the checks each fight makes after a step (bone through
@@ -72,6 +139,48 @@ pub(crate) fn time_side_fight_phases(count: usize, seed: u64, output_dir: &Path)
     println!("wrote {}", path.display());
 }
 
+/// What the fighters' feet did on the floor over `fights`, played on
+/// `materials`: each fighter's feet summed over the fights (the floor's push
+/// against the grip the engine gave, how often a foot was pushed past what a
+/// dry floor holds, how far it slid standing), and the fight a foot slid
+/// farthest in.
+fn feet_report(fights: &[rp::SideFight], materials: &rp::Materials) -> String {
+    let mut report = format!(
+        "\nThe feet on the floor while their fighters stood on them, over all {} fights (a shoe on a dry floor grips with about 0.6 of the floor's push; the engine gripped {}):\n",
+        fights.len(),
+        if materials.feet_grip_by_floor {
+            "so, by the floor's push solved each pass"
+        } else {
+            "by the weight the hold on the hips gave back to each foot and its own leg's weight"
+        }
+    );
+    for (body, fighter) in ["left", "right"].iter().enumerate() {
+        let mut feet = rp::FeetOnFloor::default();
+        for fight in fights {
+            feet.add(&fight.feet[body]);
+        }
+        for line in feet.lines(fights.len()) {
+            report.push_str(&format!("  the {fighter} fighter's {line}\n"));
+        }
+    }
+    let farthest = fights
+        .iter()
+        .flat_map(|fight| {
+            (0..2).flat_map(move |body| {
+                (0..2).map(move |side| (fight.feet[body].slid_cm[side], fight.seed, body, side))
+            })
+        })
+        .max_by(|x, y| x.0.total_cmp(&y.0));
+    if let Some((slid, seed, body, side)) = farthest {
+        report.push_str(&format!(
+            "  the farthest a foot slid standing in a fight: {slid:.1} cm, the {} fighter's {} foot in fight {seed}\n",
+            ["left", "right"][body],
+            ["lead", "rear"][side]
+        ));
+    }
+    report
+}
+
 /// Plays side-view fights `seed` to `seed + count - 1`, each
 /// [`SIDE_FIGHT_SECONDS`] long, on all cores, writes them to
 /// `side_fights.csv` in `output_dir`, and prints and writes what they did.
@@ -98,7 +207,7 @@ pub(crate) fn side_fights(count: usize, seed: u64, output_dir: &Path) {
     fights.sort_by_key(|(index, _)| *index);
     let fights: Vec<rp::SideFight> = fights.into_iter().map(|(_, fight)| fight).collect();
     // Joints are named from a world built as the fights' were.
-    let world = rp::create_side_fighters(materials);
+    let world = rp::create_side_fighters(materials.clone());
     let names = |joints: &[usize]| {
         joints
             .iter()
@@ -111,9 +220,10 @@ pub(crate) fn side_fights(count: usize, seed: u64, output_dir: &Path) {
     let mut csv = BufWriter::new(File::create(&csv_path).expect("create side fights CSV"));
     writeln!(
         csv,
-        "# settings: {}\n# trying: {}\n# seed: {seed}\n# seconds: {SIDE_FIGHT_SECONDS}\n{SIDE_FIGHTS_HEADER}",
+        "# settings: {}\n# trying: {}\n# seed: {seed}\n# seconds: {SIDE_FIGHT_SECONDS}\n{SIDE_FIGHTS_HEADER},{}",
         rp::scenarios::settings_used().join(" "),
         env::var("RP_TRY").unwrap_or_default(),
+        feet_header(),
     )
     .expect("write side fights CSV");
     for (index, fight) in fights.iter().enumerate() {
@@ -121,7 +231,7 @@ pub(crate) fn side_fights(count: usize, seed: u64, output_dir: &Path) {
         let head_up = |up: Option<f64>| up.map_or(String::new(), |up| format!("{:.0}", up * 100.0));
         writeln!(
             csv,
-            "{index},{},{SIDE_FIGHT_SECONDS},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.1},{:.1},{:.2},\"{}\",\"{}\",\"{}\",\"{}\",{},{},{},{},{:.2},{:.2},{},{},{:.1},{:.1},{},{},{},{},{},{},{:.1},{:.1},\"{}\",\"{}\",{},{},{},{},{},{}",
+            "{index},{},{SIDE_FIGHT_SECONDS},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.1},{:.1},{:.2},\"{}\",\"{}\",\"{}\",\"{}\",{},{},{},{},{:.2},{:.2},{},{},{:.1},{:.1},{},{},{},{},{},{},{:.1},{:.1},\"{}\",\"{}\",{},{},{},{},{},{},{}",
             fight.seed,
             fight.torn_joints[0].len(),
             fight.torn_joints[1].len(),
@@ -169,6 +279,7 @@ pub(crate) fn side_fights(count: usize, seed: u64, output_dir: &Path) {
             head_up(fight.head_up_knocked_out[1]),
             fight.joints_overdriven[0],
             fight.joints_overdriven[1],
+            feet_fields(fight),
         )
         .expect("write side fights CSV");
     }
@@ -285,6 +396,7 @@ pub(crate) fn side_fights(count: usize, seed: u64, output_dir: &Path) {
         HEAD_PROPPED_CM,
         diff::median(heads_up.clone()),
     ));
+    report.push_str(&feet_report(&fights, &materials));
     let report_path = output_dir.join("side_fights_report.txt");
     fs::write(&report_path, &report).expect("write side fights report");
     print!("{report}");
