@@ -19,6 +19,8 @@ et al., MIT) in outline.
       [--stray-limit 0.5] [--plain-practice] [--device cuda]
   ... train.py --benchmark            times the engine alone, random actions
   ... train.py --play RUN_DIR         plays the trained AI once from the start and films it
+  ... train.py --evaluate RUN_DIR     plays it from every start moment and sums it up (evaluate.txt):
+                                      how far it kept up, its falls, its feet's slip a metre walked
 
 It writes, in --out: `log.csv` (one row per round of learning: samples so
 far, how fast, reward, how long episodes lasted, how many ended in a fall
@@ -68,7 +70,16 @@ class Engine:
     """The engine's fighters, over a pipe."""
 
     def __init__(
-        self, envs: int, threads: int, clip: str, assist: float, settings=(), width=None, random_starts=False, stray_limit=None
+        self,
+        envs: int,
+        threads: int,
+        clip: str,
+        assist: float,
+        settings=(),
+        width=None,
+        random_starts=False,
+        stray_limit=None,
+        start_at=None,
     ):
         if not EXE.exists():
             sys.exit(f"build it first: cargo build --release --bin train_env ({EXE})")
@@ -77,7 +88,8 @@ class Engine:
             + [part for setting in settings for part in ("--set", setting)]
             + (["--width", str(width)] if width else [])
             + (["--random-starts"] if random_starts else [])
-            + (["--stray-limit", str(stray_limit)] if stray_limit else []),
+            + (["--stray-limit", str(stray_limit)] if stray_limit else [])
+            + (["--start-at", str(start_at)] if start_at is not None else []),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
         )
@@ -117,11 +129,20 @@ class Engine:
         floor, the joints at full strength, the world's sides; a line each."""
         self.process.stdin.write(b"F")
         self.process.stdin.flush()
+        return self._text().splitlines()
+
+    def moments(self) -> list:
+        """The recording's start moments, in seconds (`start_moments`)."""
+        self.process.stdin.write(b"M")
+        self.process.stdin.flush()
+        return [float(part) for part in self._text().split()]
+
+    def _text(self) -> str:
         size = int(self._read(1, "<u4")[0])
         data = self.process.stdout.read(size)
         if len(data) != size:
             raise RuntimeError("the engine stopped")
-        return data.decode("utf-8").splitlines()
+        return data.decode("utf-8")
 
     def close(self):
         try:
@@ -371,10 +392,10 @@ def recorded_joints(clip: str):
     return out
 
 
-def play(args):
-    import cv2
-
-    run = Path(args.play)
+def load_policy(run: Path):
+    """A trained AI from RUN's policy.pt, as a function from what it sees to
+    its action (its mean, without exploration's noise), and what was saved
+    with it."""
     saved = torch.load(run / "policy.pt", map_location="cpu", weights_only=False)
     model = ActorCritic(saved["obs"], saved["act"])
     model.load_state_dict(saved["model"])
@@ -384,6 +405,61 @@ def play(args):
     def trained(obs):
         with torch.no_grad():
             return model.actor(torch.as_tensor(norm(obs).astype(np.float32))).numpy()
+
+    return trained, saved
+
+
+def bones_middle(bones) -> float:
+    """Where a body is across, in body heights: its bones' middles."""
+    bones = np.asarray(bones)
+    return float(np.mean((bones[:, 0] + bones[:, 2]) / 2))
+
+
+def evaluate(args):
+    """Plays a trained AI once from each of the recording's start moments,
+    without exploration's noise, and says how far it kept up with the
+    recording, how often it fell, and how much its feet slipped under the
+    body's weight: one walk from the start is a shaky measure of an AI
+    (two runs whose training went alike round for round walked 3.21 and
+    0.89 m from it)."""
+    run = Path(args.evaluate)
+    trained, _ = load_policy(run)
+    probe = Engine(1, 1, args.clip, args.assist, args.set, args.width)
+    moments = probe.moments()
+    probe.close()
+    recorded = recorded_joints(args.clip)
+    lines, kept, fell, slipped, walked = [], [], 0, 0.0, 0.0
+    for start in moments:
+        engine = Engine(1, 1, args.clip, args.assist, args.set, args.width, start_at=start)
+        frames, reward, how = run_episode(engine, trained)
+        report = engine.report()
+        engine.close()
+        first = min(int(round(start * 30)), len(recorded) - 1)
+        to_end = (bones_middle(recorded[-1]) - bones_middle(recorded[first])) * 1.75
+        went = (bones_middle(frames[-1]) - bones_middle(frames[0])) * 1.75
+        slip = sum(float(cm) for cm in re.findall(r"\(([\d.]+) cm of it bearing", "\n".join(report)))
+        kept.append(went / max(to_end, 1e-9))
+        fell += how == "fell"
+        slipped += slip
+        walked += max(went, 0.0)
+        lines.append(
+            f"from {start:4.2f} s: {how} after {len(frames) / 30:.1f} s, went {went:.2f} m of the recording's "
+            f"{to_end:.2f} m to its end ({kept[-1]:.0%}), feet slipped {slip:.0f} cm under the body's weight"
+        )
+    lines.append(
+        f"over {len(moments)} starts: kept up {np.mean(kept):.0%} of the way on average, fell {fell} times, "
+        f"feet slipped {slipped / max(walked, 1e-9):.0f} cm under the body's weight a metre walked"
+    )
+    stem = "evaluate" + "".join("_" + setting.replace("=", "-") for setting in args.set)
+    (run / f"{stem}.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print("\n".join(lines))
+
+
+def play(args):
+    import cv2
+
+    run = Path(args.play)
+    trained, saved = load_policy(run)
 
     engine = Engine(1, 1, args.clip, args.assist, args.set, args.width)
     ai_frames, ai_reward, ai_how = run_episode(engine, trained)
@@ -510,11 +586,14 @@ def main():
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--benchmark", action="store_true")
     parser.add_argument("--play", default=None)
+    parser.add_argument("--evaluate", default=None, help="play a trained AI from each start moment and sum it up")
     args = parser.parse_args()
     if args.benchmark:
         benchmark(args)
     elif args.play:
         play(args)
+    elif args.evaluate:
+        evaluate(args)
     else:
         train(args)
 

@@ -4,7 +4,7 @@
 //!
 //!   train_env --envs N [--threads T] [--clip advance] [--assist A]
 //!             [--width PX] [--set NAME=VALUE ...]
-//!             [--random-starts] [--stray-limit METRES]
+//!             [--random-starts] [--stray-limit METRES] [--start-at SECONDS]
 //!
 //! `--width` is how wide the fighters' world is, in pixels
 //! (`TRAINING_WIDTH`, 5120, unless given; the game's is 1280).
@@ -13,6 +13,8 @@
 //! random, and `--stray-limit` ends a try once the hips are that far from
 //! where the recording puts them (`Practice`); without them each try starts
 //! at the recording's start and ends only at a fall or its end.
+//! `--start-at` starts every try at that moment of the recording, for
+//! testing an AI from each start moment (`train.py --evaluate`).
 //!
 //! `--set` changes the fighters' `Materials` as `strike_scenarios --set`
 //! does, before they are built (`feet_grip_by_floor=false` to grip as the
@@ -33,6 +35,9 @@
 //!                floor, its joints at full strength, the world's sides):
 //!                u32 byte count, then that many bytes of UTF-8 text, a line
 //!                each
+//!   M            the recording's start moments (`start_moments`): u32 byte
+//!                count, then that many bytes of text, seconds apart by
+//!                spaces
 //!   Q            quit
 
 use std::io::{self, BufWriter, Read, Write};
@@ -78,6 +83,7 @@ fn main() -> io::Result<()> {
     let practice = Practice {
         random_starts: args.iter().any(|a| a == "--random-starts"),
         stray_limit: value("--stray-limit").and_then(|v| v.parse().ok()),
+        start_at: value("--start-at").and_then(|v| v.parse().ok()),
     };
 
     let mut envs = VecEnv::new(count, threads, clip, assist, &settings, width, practice);
@@ -128,6 +134,17 @@ fn main() -> io::Result<()> {
             }
             b'F' => {
                 let text = envs.env(0).last_report().join("\n");
+                out.write_all(&(text.len() as u32).to_le_bytes())?;
+                out.write_all(text.as_bytes())?;
+            }
+            b'M' => {
+                let moments: Vec<String> = envs
+                    .env(0)
+                    .start_moments()
+                    .iter()
+                    .map(|seconds| format!("{seconds:.4}"))
+                    .collect();
+                let text = moments.join(" ");
                 out.write_all(&(text.len() as u32).to_le_bytes())?;
                 out.write_all(text.as_bytes())?;
             }

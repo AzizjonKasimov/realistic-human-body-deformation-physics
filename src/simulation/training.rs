@@ -87,6 +87,10 @@ pub struct Practice {
     /// A try ends once the hips are this far, in metres, from where the
     /// recording puts them, ahead or behind.
     pub stray_limit: Option<f64>,
+    /// Every try starts at this moment of the recording, in seconds, over
+    /// `random_starts`: to test an AI from each start moment in turn
+    /// (`train.py --evaluate`).
+    pub start_at: Option<f64>,
 }
 
 /// The recorded moves the AI can learn to follow.
@@ -496,6 +500,12 @@ impl Env {
         report_lines(&self.last_feet, &self.last_strength, &self.last_walls)
     }
 
+    /// The moments of the recording a practice try may start at, in
+    /// seconds (`start_moments`).
+    pub fn start_moments(&self) -> &[f64] {
+        &self.starts
+    }
+
     /// Notes whether any of the fighter's flesh or bones stood at a side of
     /// its world after the world's last step, `seconds` into the episode.
     fn log_walls(&mut self, seconds: f64) {
@@ -628,9 +638,12 @@ impl Env {
         self.strength = Strength::default();
         self.walls = Walls::default();
         self.world = self.start.clone();
-        // From the recording's start, or from a moment of it chosen at
-        // random (`Practice::random_starts`).
-        self.start_time = if self.practice.random_starts && !self.starts.is_empty() {
+        // From the recording's start, from the moment asked for
+        // (`Practice::start_at`), or from a moment of it chosen at random
+        // (`Practice::random_starts`).
+        self.start_time = if let Some(at) = self.practice.start_at {
+            at.clamp(0.0, (self.seconds - SHORTEST_TRY).max(0.0))
+        } else if self.practice.random_starts && !self.starts.is_empty() {
             let pick = self.next_random() % self.starts.len() as u64;
             self.starts[pick as usize]
         } else {
@@ -1045,6 +1058,7 @@ mod tests {
         let practice = Practice {
             random_starts: true,
             stray_limit: Some(1e-6),
+            start_at: None,
         };
         let mut env = env.practising(practice, 7);
         let mut started = Vec::new();
