@@ -177,10 +177,12 @@ It builds the web version, serves it on localhost, and checks in headless Edge (
 
 ### Visit Counts
 
-The live page counts visits with [GoatCounter](https://www.goatcounter.com), which sets no cookies and stores nothing on the visitor's device, so it needs no consent banner. The counts are on the `realistic-physics` site's dashboard, <https://realistic-physics.goatcounter.com> (sign-in required). `web/analytics.js` sends the visit and these events, each under its own name on the dashboard:
+The live page counts visits with [GoatCounter](https://www.goatcounter.com), which sets no cookies. To tell new visitors from returning ones, the page keeps one mark in the browser's storage (`rp-visits`, not a cookie): when that browser first and last had the game open, with no ID, dropped 13 months after the first visit. The start screen's footer tells visitors so. The counts are on the `realistic-physics` site's dashboard, <https://realistic-physics.goatcounter.com> (sign-in required). `web/analytics.js` sends the visit and these events, each under its own name on the dashboard:
 
 | Event | Counted when |
 | --- | --- |
+| `new-visitor` | the first visit from this browser, on either page (once, until its mark is 13 months old) |
+| `came-back` | a visit from a browser that visited before, beginning 30 minutes or more after it last had the game open; the same name on both pages |
 | `start` | the visitor presses Start simulation (once a visit) |
 | `loaded` | the simulation has loaded and runs |
 | `no-webgl`, `load-failed` | it could not start: WebGL is off or unsupported, or the download or startup failed |
@@ -194,7 +196,7 @@ The live page counts visits with [GoatCounter](https://www.goatcounter.com), whi
 | `installed` | the visitor installed it as an app, from the start screen's button or the browser's menu (Chrome, Edge and Samsung Internet tell the page; Safari does not) |
 | `fight-*` | the same on the [Fight](#fight) page, counted apart (`fight-start`, `fight-loaded`, `fight-played-1min`, ...), and the game's own, each once a visit: `fight-punch` (the player's first jab or cross), `fight-step`, `fight-block`, `fight-duck`, and `fight-lean` (the first of each), `fight-knockout` (a fighter was knocked out, either one), `fight-two-players` (a friend took the right fighter), `fight-restart`, `fight-controller` (a game controller played a fighter) |
 
-It sends only from `azizjonkasimov.github.io`, so local builds, copies published elsewhere, and `?selftest` runs count nothing. Every event still lands in `window.__analytics`, and the play time counted so far in `window.rpAnalytics.playedSeconds()`, for checks. To leave your own visits out, open the page once in each browser you use with `#toggle-goatcounter` at the end of its address. To see which post brought visitors when the referrer is missing (apps' built-in browsers often drop it), add `?campaign=NAME` to the links you share; GoatCounter lists them under Campaigns.
+It sends only from `azizjonkasimov.github.io`, so local builds, copies published elsewhere, and `?selftest` runs count nothing. Every event still lands in `window.__analytics`, and the play time counted so far in `window.rpAnalytics.playedSeconds()`, for checks. To leave your own visits out, open the page once in each browser you use with `#toggle-goatcounter` at the end of its address: GoatCounter's script says in a pop-up that it now counts nothing in that browser (opening it again counts the browser again). On Android the installed app shares the browser's switch. The switch also turns off the portfolio site's Google Analytics in that browser, since both sites live on `azizjonkasimov.github.io`. To see which post brought visitors when the referrer is missing (apps' built-in browsers often drop it), add `?campaign=NAME` to the links you share; GoatCounter lists them under Campaigns.
 
 To check the counting after a change to the page or its events:
 
@@ -202,7 +204,7 @@ To check the counting after a change to the page or its events:
 .\tools\analytics_check.ps1
 ```
 
-It builds the web version and plays it at the live site's address in headless Edge (or Chrome), answering GoatCounter's requests itself so nothing is counted: Start, a blow with each tool, a link, the about card, a minute of play, three page loads that fail on purpose (WebGL off, the download failing, a crash), and two that open the page as the installed app and tell it that it was installed. It lists each event with the request sent for it, writes `output\analytics\report.txt`, and exits 1 when an event is missing, doubled, unexpected, or sent wrong. `-Live` plays a short visit on the live site instead and checks that GoatCounter accepts each request and that the live `analytics.js` is the one in `web\`; GoatCounter files a headless browser's visits under bots, so this adds nothing to the counts. `-SkipBuild` reuses the last build.
+It builds the web version and plays it at the live site's address in headless Edge (or Chrome), answering GoatCounter's requests itself so nothing is counted: Start, a blow with each tool, a link, the about card, a minute of play, three page loads that fail on purpose (WebGL off, the download failing, a crash), two that open the page as the installed app and tell it that it was installed, a return visit and a mark 13 months old, a browser whose storage is full, and `#toggle-goatcounter` turned on (nothing may be sent, on that load or the next) and off again. It lists each event with the request sent for it, writes `output\analytics\report.txt`, and exits 1 when an event is missing, doubled, unexpected, or sent wrong. `-Live` plays a short visit on the live site instead and checks that GoatCounter accepts each request and that the live `analytics.js` is the one in `web\`; GoatCounter files a headless browser's visits under bots, so this adds nothing to the counts. `-SkipBuild` reuses the last build.
 
 ### Check The Live Site
 

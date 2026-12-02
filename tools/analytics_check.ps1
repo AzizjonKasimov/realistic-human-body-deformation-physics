@@ -8,7 +8,9 @@ By default it plays the local web build (target\web, rebuilt unless
 -SkipBuild) at the live site's address, so analytics.js sends as it does
 there and loads GoatCounter's real script, while the check answers every
 request to GoatCounter itself, so nothing is counted (a host rule also stops
-any request that would slip past). It plays six page loads:
+any request that would slip past). It plays these page loads, in one new
+browser profile, so the first counts new-visitor and the others, within 30
+minutes of it, count neither new-visitor nor came-back unless they say so:
 
 - Playing: Start, a blow with each tool, a link followed, the about card
   opened (play time must stop, and its button must not count a second
@@ -22,6 +24,14 @@ any request that would slip past). It plays six page loads:
   must count opened-as-app.
 - Installed: the browser tells the page it was installed, which must count
   installed.
+- Came back: the browser's visitor mark says it last had the game open two
+  hours ago, which must count came-back.
+- Mark 13 months old: the page must drop it and count new-visitor.
+- Storage full: the page can keep no mark, so it must count neither.
+- Your own browser: opened with #toggle-goatcounter, GoatCounter's script
+  must say in its pop-up that it counts nothing in this browser, and the page
+  must send nothing, on that load and the next; opened with it again, the
+  browser must count again.
 
 It lists each page's events with the request sent for each, writes
 output\analytics\report.txt, and exits 1 when an event is missing, counted
@@ -87,6 +97,9 @@ $fileCache = @{}
 $failDownload = $false
 $lines = [System.Collections.Generic.List[string]]::new()
 $problems = [System.Collections.Generic.List[string]]::new()
+# The pop-ups the page raised (GoatCounter's #toggle-goatcounter says what it
+# did in one), each answered at once.
+$dialogs = [System.Collections.Generic.List[string]]::new()
 
 function Add-Line([string]$Text) {
     $lines.Add($Text)
@@ -185,14 +198,25 @@ $onEvent = {
         "Fetch.requestPaused" {
             Send-LocalResponse $params
         }
+        "Page.javascriptDialogOpening" {
+            # An alert holds the page until it is answered.
+            $dialogs.Add("$($params.message)")
+            Send-Cdp $page "Page.handleJavaScriptDialog" @{ accept = $true } | Out-Null
+        }
     }
 }
 
 # Opens the page afresh and waits until it has loaded GoatCounter's script,
-# which it fetches from GoatCounter in both checks.
-function Open-Page {
+# which it fetches from GoatCounter in both checks. With a hash
+# (#toggle-goatcounter) it opens the page from a blank one, so the browser
+# loads it anew rather than only moving to the hash.
+function Open-Page([string]$Hash = "") {
     $requests.Clear()
-    Invoke-Cdp $page "Page.navigate" @{ url = $liveUrl } | Out-Null
+    if ($Hash) {
+        Invoke-Cdp $page "Page.navigate" @{ url = "about:blank" } | Out-Null
+        Start-Sleep -Milliseconds 500
+    }
+    Invoke-Cdp $page "Page.navigate" @{ url = "$liveUrl$Hash" } | Out-Null
     $deadline = (Get-Date).AddSeconds(30)
     while ($true) {
         $ready = $false
@@ -384,6 +408,33 @@ function Test-Run([string]$Name, [string[]]$Expected, [string[]]$Optional = @())
     }
 }
 
+# For a page that must send nothing: no request to GoatCounter at all.
+function Test-NothingSent([string]$Name) {
+    Wait-Page 2
+    $sent = @($requests.Values)
+    Add-Line ""
+    Add-Line $Name
+    if ($sent.Count -gt 0) {
+        $problems.Add("${Name}: $($sent.Count) request(s) went to GoatCounter ($(($sent | ForEach-Object { $_.Query['p'] }) -join ', '))")
+        Add-Line "  $($sent.Count) REQUEST(S) SENT"
+    } else {
+        Add-Line "  nothing sent to GoatCounter"
+    }
+}
+
+# Makes the next page load find the visitor mark of a browser that first
+# opened the game $FirstAgo ago and last had it open $LastAgo ago (rp-visits,
+# analytics.js). The mark is written as the new page starts, since the page
+# being left notes on its way out that the game was open until then. Returns
+# the identifier to remove the script with once the page has loaded.
+function Set-NextMark([timespan]$FirstAgo, [timespan]$LastAgo) {
+    $first = [long]$FirstAgo.TotalMilliseconds
+    $last = [long]$LastAgo.TotalMilliseconds
+    return (Invoke-Cdp $page "Page.addScriptToEvaluateOnNewDocument" @{
+            source = "if (location.hostname === '$liveHost') localStorage.setItem('rp-visits', JSON.stringify({ first: Date.now() - $first, last: Date.now() - $last }));"
+        }).identifier
+}
+
 if (-not $Live) {
     if (-not $SkipBuild) {
         & (Join-Path $PSScriptRoot "build_web.ps1")
@@ -431,7 +482,7 @@ try {
             Invoke-Blow "sledgehammer"
         }
         Invoke-Link "Source code"
-        Test-Run "Live site: Start, a blow, a link" @("visit", "start", "loaded", "hit", "tool-sledgehammer", "link-source-code") @("fps-*")
+        Test-Run "Live site: Start, a blow, a link" @("visit", "new-visitor", "start", "loaded", "hit", "tool-sledgehammer", "link-source-code") @("fps-*")
     } else {
         $reached = Invoke-PageScript $page "try { await fetch('https://$countHost/', { mode: 'no-cors' }); return true; } catch (error) { return false; }"
         if ($reached) {
@@ -486,7 +537,7 @@ try {
             }
         }
         Test-Run "Playing: Start, each tool, a link, the about card, a minute" @(
-            "visit", "start", "loaded", "hit", "tool-sledgehammer", "tool-bat", "tool-knife", "tool-fist",
+            "visit", "new-visitor", "start", "loaded", "hit", "tool-sledgehammer", "tool-bat", "tool-knife", "tool-fist",
             "link-source-code", "fps-*-mouse", "played-1min"
         )
 
@@ -536,6 +587,54 @@ try {
         Invoke-PageScript $page "window.dispatchEvent(new Event('appinstalled')); return true;" | Out-Null
         Wait-Counted "installed" 3 | Out-Null
         Test-Run "Installed" @("visit", "installed")
+
+        Write-Host ""
+        Write-Host "Came back: a browser that last had the game open two hours ago..."
+        $mark = Set-NextMark ([timespan]::FromDays(3)) ([timespan]::FromHours(2))
+        Open-Page
+        Invoke-Cdp $page "Page.removeScriptToEvaluateOnNewDocument" @{ identifier = $mark } | Out-Null
+        Test-Run "Came back" @("visit", "came-back")
+
+        Write-Host ""
+        Write-Host "Mark 13 months old: a browser that first opened the game 400 days ago..."
+        $mark = Set-NextMark ([timespan]::FromDays(400)) ([timespan]::FromHours(2))
+        Open-Page
+        Invoke-Cdp $page "Page.removeScriptToEvaluateOnNewDocument" @{ identifier = $mark } | Out-Null
+        $age = Invoke-PageScript $page "return Date.now() - JSON.parse(localStorage.getItem('rp-visits')).first;"
+        if ($age -gt 60000) {
+            $problems.Add("Mark 13 months old: the page kept the old mark (first visit $([math]::Round($age / 86400000)) days ago)")
+        }
+        Test-Run "Mark 13 months old" @("visit", "new-visitor")
+
+        Write-Host ""
+        Write-Host "Storage full: a browser that can keep no mark..."
+        $full = Invoke-Cdp $page "Page.addScriptToEvaluateOnNewDocument" @{
+            source = "if (location.hostname === '$liveHost') { localStorage.removeItem('rp-visits'); Storage.prototype.setItem = function () { throw new DOMException('analytics_check: storage is full on purpose', 'QuotaExceededError'); }; }"
+        }
+        Open-Page
+        Invoke-Cdp $page "Page.removeScriptToEvaluateOnNewDocument" @{ identifier = $full.identifier } | Out-Null
+        Test-Run "Storage full" @("visit")
+
+        Write-Host ""
+        Write-Host "Your own browser: #toggle-goatcounter on, a plain load, then off again..."
+        $dialogs.Clear()
+        Open-Page "#toggle-goatcounter"
+        Test-NothingSent "Your own browser: opened with #toggle-goatcounter"
+        $skip = Invoke-PageScript $page "return localStorage.getItem('skipgc');"
+        if ($skip -ne "t" -or -not ($dialogs | Where-Object { $_ -match "DISABLED" })) {
+            $problems.Add("Your own browser: #toggle-goatcounter did not turn counting off (skipgc '$skip', pop-up '$($dialogs -join ' / ')')")
+        } else {
+            Add-Line "  GoatCounter stored skipgc=t and said: $($dialogs[$dialogs.Count - 1])"
+        }
+        Open-Page
+        Test-NothingSent "Your own browser: the next load"
+        $dialogs.Clear()
+        Open-Page "#toggle-goatcounter"
+        $skip = Invoke-PageScript $page "return localStorage.getItem('skipgc');"
+        if ($skip -or -not ($dialogs | Where-Object { $_ -match "ENABLED" })) {
+            $problems.Add("Your own browser: opening #toggle-goatcounter again did not count the browser again (skipgc '$skip', pop-up '$($dialogs -join ' / ')')")
+        }
+        Test-Run "Your own browser: #toggle-goatcounter again" @("visit")
     }
 } finally {
     Stop-HeadlessBrowser $page

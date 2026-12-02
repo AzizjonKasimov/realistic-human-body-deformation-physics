@@ -1,9 +1,20 @@
 // Counts visits to the live page with GoatCounter (https://www.goatcounter.com),
-// which sets no cookies and keeps nothing on the visitor's device, and a few
-// events that show what visitors did: pressing Start, the simulation loading
-// or failing to, the first blow with each tool, how long they played, whether
-// the frame rate held, which links they followed, and whether they installed
-// the game as an app or opened it as one.
+// which sets no cookies, and a few events that show what visitors did: pressing
+// Start, the simulation loading or failing to, the first blow with each tool,
+// how long they played, whether the frame rate held, which links they
+// followed, and whether they installed the game as an app or opened it as one.
+//
+// To tell new visitors from returning ones, the page keeps one small mark in
+// the browser's storage (not a cookie): when this browser first and last had
+// the game open. It holds no ID, nothing about the visitor is sent with it,
+// and it is dropped 13 months after the first visit (countVisitor, below).
+// The start screen's footer tells visitors so.
+//
+// The owner's own browsers count nothing once GoatCounter's switch is on:
+// opening the page with #toggle-goatcounter makes GoatCounter's script store
+// skipgc=t in the browser and then send nothing; opening it again counts the
+// browser again. The portfolio site, on the same address, turns its Google
+// Analytics off where it finds that mark.
 //
 // Only the published site sends anything. Local builds (serve_web.ps1, the
 // parity check, the browser pane), copies published elsewhere, and ?selftest
@@ -36,6 +47,14 @@
   const IDLE_MS = 60000;
   // Seconds of play whose frame rates decide the frame-rate event.
   const FPS_SECONDS = 20;
+  // The visitor mark (countVisitor): its key in the browser's storage, how
+  // long it lasts from the first visit (13 months), how long after the game
+  // was last open a new visit begins, and how often it notes that the game is
+  // still open.
+  const MARK_KEY = "rp-visits";
+  const MARK_LIFETIME_MS = 395 * 24 * 60 * 60 * 1000;
+  const NEW_VISIT_MS = 30 * 60 * 1000;
+  const MARK_TOUCH_MS = 60 * 1000;
 
   if (new URLSearchParams(location.search).has("selftest")) {
     return;
@@ -64,9 +83,13 @@
     }
   }
 
-  function count(name, title) {
-    name = EVENT_PREFIX + name;
-    title = (EVENT_PREFIX ? "Fight: " : "") + title;
+  // An event under this page's names, or with wholeSite under the same name
+  // on both pages.
+  function count(name, title, wholeSite) {
+    if (!wholeSite) {
+      name = EVENT_PREFIX + name;
+      title = (EVENT_PREFIX ? "Fight: " : "") + title;
+    }
     events.push({ name: name, title: title, at: Math.round(performance.now()) });
     send({ path: name, title: title, event: true });
   }
@@ -98,6 +121,69 @@
   // tags such as ?ref=linkedin from the query it is sent.
   events.push({ name: "visit", title: document.title, at: Math.round(performance.now()) });
   send({ path: location.pathname, title: document.title });
+
+  // A new visitor, or one who came back. The sandbox and the Fight page share
+  // the mark, so these two count for the whole site, under the same names on
+  // both pages.
+  countVisitor();
+  let lastMarkTouch = performance.now();
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "hidden") {
+      touchMark();
+    }
+  });
+  window.addEventListener("pagehide", touchMark);
+
+  // The mark is { first, last }, in milliseconds since 1970: when this
+  // browser first opened the game, and when it last had it open. A visit
+  // begins 30 minutes or more after the last, as a session does in most
+  // analytics; a mark older than 13 months is dropped, and that browser counts
+  // as new again. A browser that keeps nothing (storage blocked or full)
+  // counts as neither.
+  function readMark() {
+    try {
+      const mark = JSON.parse(localStorage.getItem(MARK_KEY));
+      if (mark && typeof mark.first === "number" && typeof mark.last === "number" && Date.now() - mark.first < MARK_LIFETIME_MS) {
+        return mark;
+      }
+    } catch (error) {
+      // Blocked, or not a mark this script wrote.
+    }
+    return null;
+  }
+
+  function writeMark(first, last) {
+    try {
+      localStorage.setItem(MARK_KEY, JSON.stringify({ first: first, last: last }));
+      return true;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function countVisitor() {
+    const now = Date.now();
+    const mark = readMark();
+    if (!mark) {
+      if (writeMark(now, now)) {
+        count("new-visitor", "New visitor: this browser's first visit", true);
+      }
+      return;
+    }
+    if (now - mark.last >= NEW_VISIT_MS) {
+      count("came-back", "Came back: this browser visited before", true);
+    }
+    writeMark(mark.first, now);
+  }
+
+  // Notes that the game is still open, so a reload, a second tab, or the
+  // other page within the visit does not count as coming back.
+  function touchMark() {
+    const mark = readMark();
+    if (mark) {
+      writeMark(mark.first, Date.now());
+    }
+  }
 
   // Visits that open the game installed as an app (from the home screen, the
   // computer's apps, or the Dock), and installs, from the start screen's
@@ -215,6 +301,10 @@
     lastTick = now;
     frames = 0;
     const visible = document.visibilityState === "visible";
+    if (visible && now - lastMarkTouch >= MARK_TOUCH_MS) {
+      lastMarkTouch = now;
+      touchMark();
+    }
     if (loaded && errorSeen && visible && framesThisTick === 0 && !crashCounted) {
       crashCounted = true;
       count("crashed", "Simulation stopped with an error");
