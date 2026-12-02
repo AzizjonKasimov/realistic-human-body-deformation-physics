@@ -3,6 +3,11 @@
 //! (`rp::training`).
 //!
 //!   train_env --envs N [--threads T] [--clip advance] [--assist A]
+//!             [--set NAME=VALUE ...]
+//!
+//! `--set` changes the fighters' `Materials` as `strike_scenarios --set`
+//! does, before they are built (`feet_grip_by_floor=false` to grip as the
+//! game's fighters do, by the hold on their hips).
 //!
 //! It first writes one line, `rp_train obs=O act=A envs=N`, then answers
 //! commands, each one byte, with little-endian numbers:
@@ -13,6 +18,10 @@
 //!                f32 rewards, N u8 (0 going on, 1 fell, 2 time up)
 //!   B            the first fighter's bones: u32 count, then count*4 f32
 //!                (each bone's ends, in body heights, facing +x)
+//!   F            what the first fighter's feet did on the floor over its
+//!                last episode that ended, and how often its joints pulled
+//!                at full strength: 14 f32 (`Feet::numbers`), then 17 f32
+//!                (`Strength::numbers`)
 //!   Q            quit
 
 use std::io::{self, BufWriter, Read, Write};
@@ -44,8 +53,13 @@ fn main() -> io::Result<()> {
     let assist: f64 = value("--assist")
         .and_then(|v| v.parse().ok())
         .unwrap_or(0.0);
+    let settings: Vec<String> = args
+        .windows(2)
+        .filter(|pair| pair[0] == "--set")
+        .map(|pair| pair[1].clone())
+        .collect();
 
-    let mut envs = VecEnv::new(count, threads, clip, assist);
+    let mut envs = VecEnv::new(count, threads, clip, assist, &settings);
     let stdin = io::stdin();
     let mut input = stdin.lock();
     let mut out = BufWriter::new(io::stdout().lock());
@@ -89,6 +103,10 @@ fn main() -> io::Result<()> {
                 for bone in bones {
                     floats(&mut out, &bone)?;
                 }
+            }
+            b'F' => {
+                floats(&mut out, &envs.env(0).last_feet().numbers())?;
+                floats(&mut out, &envs.env(0).last_strength().numbers())?;
             }
             b'Q' => return Ok(()),
             other => panic!("unknown command {other}"),

@@ -13,11 +13,22 @@
 //! otherwise) and so are its catching steps (`Mover::driven`), so what keeps
 //! it up is the AI's. An episode ends when the fighter falls, or when the
 //! recording runs out.
+//!
+//! Its feet grip the floor by how hard the floor bears them
+//! (`Materials::feet_grip_by_floor`). The game's fighters grip by the weight
+//! the hold on their hips gives back to their feet, and with the hold off
+//! that is none: each foot gripped by its own leg's weight, 85 N, a third of
+//! what a shoe on a dry floor grips with under the weight the floor bore, and
+//! the first AI trained so learned to skate, its feet sliding 1.5 to 1.8 m
+//! while they stood on the floor in the 6.4 s recording (`Feet`, which
+//! `train.py --play` prints). What else the engine may hold the AI back by,
+//! its muscles' strength, is read out the same way (`Strength`).
 
 use super::fighter::{create_side_fighter_in, Rig};
 use super::mover::{Driven, Frame};
+use super::stance::{FOOT_FRICTION, FOOT_LIFT_MARGIN};
 use super::*;
-use crate::profile::{self, Hinge, Joints, Place};
+use crate::profile::{self, Hinge, Joints, Place, Side};
 use crate::recorded::Recording;
 
 /// Joints the AI turns: every joint a pose turns (`Hinge::ALL`).
@@ -73,6 +84,143 @@ pub struct Outcome {
     pub ended: Option<Ended>,
 }
 
+/// What the fighter's feet did on the floor over an episode, for the tools
+/// that print it (`Env::feet`): how far each slid while it stood on the
+/// floor and moved while off it, and, over the steps it stood, how hard the
+/// floor bore it, the most the engine let it push across (its grip,
+/// `World::solve_foot_holds`), and how hard it pushed across. A shoe on a
+/// dry floor grips with about 0.6 of the weight on it (`FOOT_FRICTION`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Feet {
+    /// Each foot, the lead's first, in centimetres: how far its ends slid
+    /// while they stood on the floor, and moved while off it, the two ends'
+    /// paths averaged.
+    pub slid_cm: [f64; 2],
+    pub moved_cm: [f64; 2],
+    /// Summed over the steps it stood on the floor, in newtons: the floor's
+    /// push up on it, its grip, and its push across.
+    pub floor_push: [f64; 2],
+    pub grip: [f64; 2],
+    pub across: [f64; 2],
+    /// The steps it stood on the floor, and of those, the steps it pushed
+    /// across as hard as its grip let it.
+    pub standing: [u32; 2],
+    pub at_grip: [u32; 2],
+}
+
+impl Feet {
+    /// The numbers `train_env` writes for it: for each foot, the lead's
+    /// first, each field in the order above.
+    pub fn numbers(&self) -> [f32; 14] {
+        let mut out = [0.0; 14];
+        for side in 0..2 {
+            let at = side * 7;
+            out[at] = self.slid_cm[side] as f32;
+            out[at + 1] = self.moved_cm[side] as f32;
+            out[at + 2] = self.floor_push[side] as f32;
+            out[at + 3] = self.grip[side] as f32;
+            out[at + 4] = self.across[side] as f32;
+            out[at + 5] = self.standing[side] as f32;
+            out[at + 6] = self.at_grip[side] as f32;
+        }
+        out
+    }
+
+    /// One line a foot: how far it slid and moved, and, over its steps on
+    /// the floor, the floor's push up, its grip against what a shoe on a dry
+    /// floor would grip with, and how often it pushed across at its grip.
+    pub fn lines(&self) -> Vec<String> {
+        (0..2)
+            .map(|side| {
+                let steps = f64::from(self.standing[side].max(1));
+                let push = self.floor_push[side] / steps;
+                format!(
+                    "{} foot: slid {:.1} cm standing on the floor, moved {:.1} cm off it; \
+                     standing ({} steps) the floor bore it with {:.0} N, a shoe on a dry floor \
+                     would grip with {:.0} N, the engine let it grip with {:.0} N, it pushed \
+                     across with {:.0} N, at its grip on {:.0}% of the steps",
+                    ["lead", "rear"][side],
+                    self.slid_cm[side],
+                    self.moved_cm[side],
+                    self.standing[side],
+                    push,
+                    FOOT_FRICTION * push.max(0.0),
+                    self.grip[side] / steps,
+                    self.across[side] / steps,
+                    100.0 * f64::from(self.at_grip[side]) / steps,
+                )
+            })
+            .collect()
+    }
+}
+
+/// How often each of the fighter's joints pulled with all its muscles'
+/// strength over an episode, for the tools that print it (`Env::strength`):
+/// a joint that needed more than its muscles have is where the muscles, not
+/// the AI, set the limit.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Strength {
+    /// For each joint a pose turns, in `Hinge::ALL`'s order, the world's
+    /// steps whose last substep it pulled at its full strength, and the
+    /// steps counted.
+    pub at_full: [u32; ACTION_SIZE],
+    pub steps: u32,
+}
+
+impl Strength {
+    /// The numbers `train_env` writes for it: each joint's steps at full
+    /// strength, then the steps counted.
+    pub fn numbers(&self) -> [f32; ACTION_SIZE + 1] {
+        let mut out = [0.0; ACTION_SIZE + 1];
+        for (place, &steps) in self.at_full.iter().enumerate() {
+            out[place] = steps as f32;
+        }
+        out[ACTION_SIZE] = self.steps as f32;
+        out
+    }
+
+    /// The joints that pulled at full strength on at least one step in a
+    /// hundred, the most often first, as a share of the steps.
+    pub fn line(&self) -> String {
+        let steps = f64::from(self.steps.max(1));
+        let mut strained: Vec<(f64, String)> = Hinge::ALL
+            .iter()
+            .zip(self.at_full)
+            .map(|(&hinge, at_full)| (100.0 * f64::from(at_full) / steps, hinge_name(hinge)))
+            .filter(|(share, _)| *share >= 1.0)
+            .collect();
+        strained.sort_by(|a, b| b.0.total_cmp(&a.0));
+        if strained.is_empty() {
+            return "no joint pulled at its full strength".to_string();
+        }
+        let listed: Vec<String> = strained
+            .iter()
+            .map(|(share, name)| format!("{name} {share:.0}%"))
+            .collect();
+        format!(
+            "joints at their full strength, share of the steps: {}",
+            listed.join(", ")
+        )
+    }
+}
+
+/// A joint's name in plain words.
+fn hinge_name(hinge: Hinge) -> String {
+    let side = |side: Side| if side == Side::Lead { "lead" } else { "rear" };
+    match hinge {
+        Hinge::Back => "lower back".to_string(),
+        Hinge::Mid => "middle back".to_string(),
+        Hinge::Neck => "neck".to_string(),
+        Hinge::Head => "head".to_string(),
+        Hinge::Shoulder(s) => format!("{} shoulder", side(s)),
+        Hinge::Elbow(s) => format!("{} elbow", side(s)),
+        Hinge::Wrist(s) => format!("{} wrist", side(s)),
+        Hinge::Hip(s) => format!("{} hip", side(s)),
+        Hinge::Knee(s) => format!("{} knee", side(s)),
+        Hinge::Ankle(s) => format!("{} ankle", side(s)),
+    }
+}
+
 /// How the body stood, read the same way from the world and from a pose.
 #[derive(Clone, Copy, Debug)]
 struct Reading {
@@ -100,18 +248,38 @@ pub struct Env {
     /// The last readings, for speeds.
     last_body: Reading,
     last_pose: Reading,
+    /// What the feet did on the floor this episode, and over the last
+    /// episode that ended; and how often its joints pulled at full strength.
+    feet: Feet,
+    last_feet: Feet,
+    strength: Strength,
+    last_strength: Strength,
 }
 
 impl Env {
     /// One fighter built in its stance and settled with its hips held, as the
     /// game builds one, then `assist` of that hold left on (0 for none).
-    pub fn new(clip: Clip, assist: f64) -> Env {
-        // As the game plays it: each substep's soft work worked out once for
-        // its passes, the same to the last bit and faster (`reuse_soft_work`).
-        let materials = Materials {
+    /// `settings` (each `name=value`, as `--set` takes them) change its
+    /// `Materials` before it is built.
+    pub fn new(clip: Clip, assist: f64, settings: &[String]) -> Env {
+        let mut materials = Materials {
+            // As the game plays it: each substep's soft work worked out once
+            // for its passes, the same to the last bit and faster.
             reuse_soft_work: true,
+            // Its feet grip by how hard the floor bears them: with the hold
+            // on the hips off, the weight it gives back to the feet, which
+            // they grip by otherwise, is none, and they slid.
+            feet_grip_by_floor: true,
             ..Materials::default()
         };
+        for setting in settings {
+            let (name, value) = setting
+                .split_once('=')
+                .unwrap_or_else(|| panic!("a setting is name=value, not `{setting}`"));
+            materials
+                .set(name, value)
+                .unwrap_or_else(|error| panic!("{error}"));
+        }
         let mut start = create_side_fighter_in(crate::world_frame(), materials);
         let dt = start.materials.fixed_dt;
         for _ in 0..60 {
@@ -130,9 +298,110 @@ impl Env {
             first_pose: Reading::zero(),
             last_body: Reading::zero(),
             last_pose: Reading::zero(),
+            feet: Feet::default(),
+            last_feet: Feet::default(),
+            strength: Strength::default(),
+            last_strength: Strength::default(),
         };
         env.reset();
         env
+    }
+
+    /// How often the joints pulled at full strength this episode so far.
+    pub fn strength(&self) -> Strength {
+        self.strength
+    }
+
+    /// How often the joints pulled at full strength over the last episode
+    /// that ended.
+    pub fn last_strength(&self) -> Strength {
+        self.last_strength
+    }
+
+    /// Counts the joints that pulled at their full strength on the world's
+    /// last step's last substep (`World::solve_joint_drives`).
+    fn log_strength(&mut self) {
+        let (rig, _) = self.rig();
+        let world = &self.world;
+        let h = world.materials.fixed_dt / world.materials.substeps as f64;
+        for (place, &index) in rig.hinges.iter().enumerate() {
+            let joint = world.bone_joints[index];
+            let limit =
+                world.drive_limit(&joint) * h * world.muscle_strength(world.joint_body(&joint));
+            if limit <= 0.0 {
+                continue;
+            }
+            let (least, most) = joint.drive.bounds(limit);
+            if joint.drive_impulse >= 0.99 * most || joint.drive_impulse <= 0.99 * least {
+                self.strength.at_full[place] += 1;
+            }
+        }
+        self.strength.steps += 1;
+    }
+
+    /// What the feet did on the floor this episode so far.
+    pub fn feet(&self) -> Feet {
+        self.feet
+    }
+
+    /// What the feet did on the floor over the last episode that ended.
+    pub fn last_feet(&self) -> Feet {
+        self.last_feet
+    }
+
+    /// Each foot's ends, the lead's first, where they are and whether they
+    /// stand on the floor, judged as `World::solve_foot_holds` judges it.
+    fn feet_ends(&self) -> [[(Vec2, bool); 2]; 2] {
+        let (rig, _) = self.rig();
+        let world = &self.world;
+        let mut ends = [[(Vec2::default(), false); 2]; 2];
+        for (side, ends) in ends.iter_mut().enumerate() {
+            let bone = world.bones[rig.feet[side]];
+            let floor = world.floor_y() - bone.sole.max(bone.radius.max(1.0)) - FOOT_LIFT_MARGIN;
+            *ends = [(bone.a, bone.a.y >= floor), (bone.b, bone.b.y >= floor)];
+        }
+        ends
+    }
+
+    /// Adds what the feet did over the world's last step, from where their
+    /// ends stood before it (`Feet`).
+    fn log_feet(&mut self, before: &[[(Vec2, bool); 2]; 2]) {
+        let after = self.feet_ends();
+        let (rig, _) = self.rig();
+        let world = &self.world;
+        let cm = world.mm_per_px() * 0.1;
+        let h = world.materials.fixed_dt / world.materials.substeps as f64;
+        // An impulse over the substep, in newtons.
+        let newtons = world.newtons() * h;
+        for side in 0..2 {
+            for end in 0..2 {
+                let path = (after[side][end].0.x - before[side][end].0.x).abs() * cm * 0.5;
+                if before[side][end].1 && after[side][end].1 {
+                    self.feet.slid_cm[side] += path;
+                } else {
+                    self.feet.moved_cm[side] += path;
+                }
+            }
+            let Some(hold) = world
+                .foot_holds
+                .iter()
+                .find(|hold| hold.bone == rig.feet[side])
+            else {
+                continue;
+            };
+            if hold.grip.iter().all(|&grip| grip <= 0.0) {
+                continue;
+            }
+            self.feet.standing[side] += 1;
+            self.feet.floor_push[side] -= (hold.impulse[0].y + hold.impulse[1].y) / newtons;
+            self.feet.grip[side] += (hold.grip[0] + hold.grip[1]) / newtons;
+            self.feet.across[side] += (hold.impulse[0].x + hold.impulse[1].x).abs() / newtons;
+            if (0..2).any(|end| {
+                hold.grip[end] > 0.0 && hold.impulse[end].x.abs() >= 0.999 * hold.grip[end]
+            }) {
+                self.feet.at_grip[side] += 1;
+            }
+        }
     }
 
     fn rig(&self) -> (Rig, Frame) {
@@ -143,6 +412,12 @@ impl Env {
 
     /// Back to the start of the recording, the fighter in its stance.
     pub fn reset(&mut self) -> Vec<f32> {
+        if self.time > 0.0 {
+            self.last_feet = self.feet;
+            self.last_strength = self.strength;
+        }
+        self.feet = Feet::default();
+        self.strength = Strength::default();
         self.world = self.start.clone();
         self.time = 0.0;
         self.first_body = self.read_body();
@@ -253,8 +528,11 @@ impl Env {
         }
         let dt = self.start.materials.fixed_dt;
         for _ in 0..STEPS_PER_ACTION {
+            let before = self.feet_ends();
             self.world
                 .step(dt, &InputState::default(), crate::scenarios::SCENARIO_WIDTH);
+            self.log_feet(&before);
+            self.log_strength();
         }
         self.time = ahead;
         let body = self.read_body();
@@ -387,8 +665,14 @@ pub struct VecEnv {
 }
 
 impl VecEnv {
-    pub fn new(count: usize, threads: usize, clip: Clip, assist: f64) -> VecEnv {
-        let one = Env::new(clip, assist);
+    pub fn new(
+        count: usize,
+        threads: usize,
+        clip: Clip,
+        assist: f64,
+        settings: &[String],
+    ) -> VecEnv {
+        let one = Env::new(clip, assist, settings);
         VecEnv {
             envs: vec![one; count],
             threads: threads.max(1),
@@ -462,19 +746,22 @@ impl VecEnv {
 mod tests {
     use super::*;
 
-    /// Prints how the fighter stands at the start and over its first steps
-    /// with no action (`cargo test --release --lib print_training_start --
-    /// --ignored --nocapture`).
+    /// Prints how the fighter stands at the start and through the recording
+    /// with no action, with its hips' hold on and off and its feet gripping
+    /// by the floor's push or by the hold's (`feet_grip_by_floor`), and what
+    /// its feet did on the floor (`Feet`) (`cargo test --release --lib
+    /// print_training_start -- --ignored --nocapture`).
     #[test]
     #[ignore = "prints the training fighter's start; run with --ignored --nocapture"]
     fn print_training_start() {
-        for assist in [1.0, 0.0] {
-            let mut env = Env::new(Clip::Advance, assist);
+        for (assist, by_floor) in [(1.0, false), (0.0, false), (0.0, true)] {
+            let settings = [format!("feet_grip_by_floor={by_floor}")];
+            let mut env = Env::new(Clip::Advance, assist, &settings);
             let (rig, frame) = env.rig();
             let thorax = &env.world.bones[rig.thoracic];
             let pelvis = &env.world.bones[rig.pelvis];
             println!(
-                "assist {assist}: hips {:?}, pelvis a {:?} b {:?}, thorax a {:?} b {:?}, down {}",
+                "assist {assist}, feet grip by the floor {by_floor}: hips {:?}, pelvis a {:?} b {:?}, thorax a {:?} b {:?}, down {}",
                 env.first_body.hips,
                 frame.own(pelvis.a),
                 frame.own(pelvis.b),
@@ -482,10 +769,11 @@ mod tests {
                 frame.own(thorax.b),
                 env.world.bodies[0].mover.as_ref().is_some_and(|m| m.down.is_some()),
             );
-            for step in 0..60 {
+            // The whole recording, a line each half second.
+            for step in 0.. {
                 let outcome = env.step(&[0.0; ACTION_SIZE]);
                 let body = env.read_body();
-                if step % 6 == 0 || outcome.ended.is_some() {
+                if step % 15 == 0 || outcome.ended.is_some() {
                     println!(
                         "  {:.2} s: hips {:.3},{:.3} reward {:.3} ended {:?}",
                         env.time, body.hips.0, body.hips.1, outcome.reward, outcome.ended
@@ -495,12 +783,16 @@ mod tests {
                     break;
                 }
             }
+            for line in env.feet().lines() {
+                println!("  {line}");
+            }
+            println!("  {}", env.strength().line());
         }
     }
 
     #[test]
     fn an_episode_sees_and_rewards_in_bounds() {
-        let mut env = Env::new(Clip::Advance, 1.0);
+        let mut env = Env::new(Clip::Advance, 1.0, &[]);
         let first = env.reset();
         assert_eq!(first.len(), OBSERVATION_SIZE);
         assert!(first.iter().all(|v| v.is_finite()));

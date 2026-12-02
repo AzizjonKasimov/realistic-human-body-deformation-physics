@@ -10,7 +10,7 @@ trained by PPO (Schulman et al. 2017), as DeepMimic's are (Peng et al.
 This file's PPO follows CleanRL's (Huang et al., MIT) in outline.
 
   .venv_motion\\Scripts\\python.exe tools\\motion\\train.py --minutes 15 --out output\\movement_ai\\run1
-      [--envs 32] [--threads 8] [--assist 0] [--device cuda]
+      [--envs 32] [--threads 8] [--assist 0] [--set NAME=VALUE ...] [--device cuda]
   ... train.py --benchmark            times the engine alone, random actions
   ... train.py --play RUN_DIR         plays the trained AI once and films it
 
@@ -18,12 +18,25 @@ It writes, in --out: `log.csv` (one row per round of learning: samples so
 far, how fast, reward, how long episodes lasted, how many ended in a fall),
 `policy.pt`, and at the end `summary.txt`, which says how long training at
 DeepMimic's sizes would take at the speed measured.
+
+`--play` films the recording, the AI, and the fighter with no AI in rows
+(`play.mp4`, `play.gif`, `play_sheet.jpg`) and writes `play.txt`: how far
+each went forward, and what each foot did on the floor (how far it slid
+while standing on it, and how hard the floor bore it against the grip the
+engine gave it), and how often each joint pulled with all its muscles'
+strength. `--set` changes the fighters' `Materials` (the films then
+carry the settings in their names): the fighters' feet grip by how hard the
+floor bears them (`feet_grip_by_floor`), and `--set
+feet_grip_by_floor=false` plays them gripping as the game's fighters do,
+by the hold on their hips, which is off here, as runs trained before
+2026-12-02 learned.
 """
 
 from __future__ import annotations
 
 import argparse
 import csv
+import re
 import subprocess
 import sys
 import time
@@ -35,16 +48,23 @@ import torch.nn as nn
 
 REPO = Path(__file__).resolve().parents[2]
 EXE = REPO / "target" / "release" / ("train_env.exe" if sys.platform == "win32" else "train_env")
+# The joints the AI turns, in the engine's order (`Hinge::ALL`).
+JOINTS = [
+    "lower back", "middle back", "neck", "head",
+    "lead shoulder", "lead elbow", "lead wrist", "lead hip", "lead knee", "lead ankle",
+    "rear shoulder", "rear elbow", "rear wrist", "rear hip", "rear knee", "rear ankle",
+]
 
 
 class Engine:
     """The engine's fighters, over a pipe."""
 
-    def __init__(self, envs: int, threads: int, clip: str, assist: float):
+    def __init__(self, envs: int, threads: int, clip: str, assist: float, settings=()):
         if not EXE.exists():
             sys.exit(f"build it first: cargo build --release --bin train_env ({EXE})")
         self.process = subprocess.Popen(
-            [str(EXE), "--envs", str(envs), "--threads", str(threads), "--clip", clip, "--assist", str(assist)],
+            [str(EXE), "--envs", str(envs), "--threads", str(threads), "--clip", clip, "--assist", str(assist)]
+            + [part for setting in settings for part in ("--set", setting)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
         )
@@ -77,6 +97,38 @@ class Engine:
         self.process.stdin.flush()
         count = int(self._read(1, "<u4")[0])
         return self._read(count * 4, "<f4").reshape(count, 4)
+
+    def feet(self) -> list:
+        """What the first fighter's feet did on the floor over its last
+        episode that ended (`rp::training::Feet`), one line a foot, and a
+        line of the joints that pulled at their full strength
+        (`rp::training::Strength`)."""
+        self.process.stdin.write(b"F")
+        self.process.stdin.flush()
+        numbers = self._read(14, "<f4")
+        strength = self._read(17, "<f4")
+        lines = []
+        for side, name in enumerate(["lead", "rear"]):
+            slid, moved, push, grip, across, standing, at_grip = numbers[side * 7 : side * 7 + 7]
+            steps = max(standing, 1.0)
+            lines.append(
+                f"{name} foot: slid {slid:.1f} cm standing on the floor, moved {moved:.1f} cm off it; "
+                f"standing ({standing:.0f} steps) the floor bore it with {push / steps:.0f} N, a shoe on a dry "
+                f"floor would grip with {0.6 * max(push / steps, 0.0):.0f} N, the engine let it grip with "
+                f"{grip / steps:.0f} N, it pushed across with {across / steps:.0f} N, at its grip on "
+                f"{100.0 * at_grip / steps:.0f}% of the steps"
+            )
+        steps = max(strength[16], 1.0)
+        strained = sorted(
+            ((100.0 * at_full / steps, name) for name, at_full in zip(JOINTS, strength[:16]) if at_full / steps >= 0.01),
+            reverse=True,
+        )
+        lines.append(
+            "joints at their full strength, share of the steps: " + ", ".join(f"{name} {share:.0f}%" for share, name in strained)
+            if strained
+            else "no joint pulled at its full strength"
+        )
+        return lines
 
     def close(self):
         try:
@@ -130,7 +182,7 @@ class ActorCritic(nn.Module):
 
 def train(args):
     device = torch.device(args.device)
-    engine = Engine(args.envs, args.threads, args.clip, args.assist)
+    engine = Engine(args.envs, args.threads, args.clip, args.assist, args.set)
     model = ActorCritic(engine.obs, engine.act).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=3e-4, eps=1e-5)
     norm = Normalizer(engine.obs)
@@ -234,7 +286,18 @@ def train(args):
                 f"reward {row[5]}, episodes last {row[6]} s, {row[7]} fell",
                 flush=True,
             )
-        torch.save({"model": model.state_dict(), "mean": norm.mean, "var": norm.var, "obs": engine.obs, "act": engine.act}, args.out / "policy.pt")
+        torch.save(
+            {
+                "model": model.state_dict(),
+                "mean": norm.mean,
+                "var": norm.var,
+                "obs": engine.obs,
+                "act": engine.act,
+                "minutes": minutes,
+                "settings": list(args.set),
+            },
+            args.out / "policy.pt",
+        )
     engine.close()
     log.close()
     spent = time.time() - started
@@ -244,6 +307,7 @@ def train(args):
         f"({args.envs} fighters, {args.threads} threads; the engine took {engine_seconds / spent:.0%} of the time).",
         f"At that speed: 2 million samples take {2e6 / rate / 60:.0f} minutes, 10 million {1e7 / rate / 3600:.1f} hours, "
         f"60 million (DeepMimic's budget for one skill) {6e7 / rate / 3600:.1f} hours.",
+        f"Settings: {', '.join(args.set) if args.set else 'none changed'}.",
     ]
     (args.out / "summary.txt").write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
@@ -251,7 +315,7 @@ def train(args):
 
 def benchmark(args):
     for envs in (8, 16, 32):
-        engine = Engine(envs, args.threads, args.clip, args.assist)
+        engine = Engine(envs, args.threads, args.clip, args.assist, args.set)
         engine.reset()
         rng = np.random.default_rng(1)
         steps = 30
@@ -310,24 +374,39 @@ def play(args):
         with torch.no_grad():
             return model.actor(torch.as_tensor(norm(obs).astype(np.float32))).numpy()
 
-    engine = Engine(1, 1, args.clip, args.assist)
+    engine = Engine(1, 1, args.clip, args.assist, args.set)
     ai_frames, ai_reward, ai_how = run_episode(engine, trained)
+    ai_feet = engine.feet()
     plain_frames, plain_reward, plain_how = run_episode(engine, lambda obs: np.zeros((1, engine.act), np.float32))
+    plain_feet = engine.feet()
     engine.close()
     recorded = recorded_joints(args.clip)
 
     from PIL import Image
+
+    # How long it trained: saved with the policy, or read from the summary
+    # of a run saved before that.
+    minutes = saved.get("minutes")
+    if minutes is None and (run / "summary.txt").exists():
+        found = re.search(r"in ([\d.]+) minutes", (run / "summary.txt").read_text())
+        minutes = float(found.group(1)) if found else None
+    trained_label = f"The AI after {minutes:.0f} minutes of training" if minutes else "The trained AI"
+    if args.set:
+        trained_label += f" ({', '.join(args.set)})"
+    # Played with other settings, its films and report get names of their
+    # own, beside the ones played as trained.
+    stem = "play" + "".join("_" + setting.replace("=", "-") for setting in args.set)
 
     # One row each, as wide as the move travels, all at one scale with the
     # same floor marks, so how far each gets is plain to see.
     width, row, scale = 1080, 250, 190.0
     rows = [
         ("The recording (Ohio State, stepping forward)", recorded, (120, 200, 255)),
-        ("The AI after 15 minutes of training", ai_frames, (200, 170, 120)),
+        (trained_label, ai_frames, (200, 170, 120)),
         ("No AI (the same fighter, the same recording)", plain_frames, (150, 150, 150)),
     ]
     count = max(len(f) for _, f, _ in rows)
-    video = cv2.VideoWriter(str(run / "play.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 30, (width, row * 3))
+    video = cv2.VideoWriter(str(run / f"{stem}.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 30, (width, row * 3))
     stills, gif = [], []
     for k in range(count):
         image = np.full((row * 3, width, 3), 24, np.uint8)
@@ -349,11 +428,28 @@ def play(args):
         if k % 30 == 0:
             stills.append(image)
     video.release()
-    gif[0].save(run / "play.gif", save_all=True, append_images=gif[1:], duration=67, loop=0)
-    cv2.imwrite(str(run / "play_sheet.jpg"), np.vstack(stills[:7]), [cv2.IMWRITE_JPEG_QUALITY, 80])
-    print(f"AI: {len(ai_frames) / 30:.1f} s, {ai_how}, reward {ai_reward:.3f} a step")
-    print(f"no AI: {len(plain_frames) / 30:.1f} s, {plain_how}, reward {plain_reward:.3f} a step")
-    print(f"-> {run / 'play.mp4'}, {run / 'play_sheet.jpg'}")
+    gif[0].save(run / f"{stem}.gif", save_all=True, append_images=gif[1:], duration=67, loop=0)
+    cv2.imwrite(str(run / f"{stem}_sheet.jpg"), np.vstack(stills[:7]), [cv2.IMWRITE_JPEG_QUALITY, 80])
+
+    def travelled(frames):
+        """How far forward the body went, in metres, by its bones' middles:
+        at the farthest it got, when, and at the end."""
+        middle = lambda bones: float(np.mean((np.asarray(bones)[:, 0] + np.asarray(bones)[:, 2]) / 2))
+        gone = [(middle(bones) - middle(frames[0])) * 1.75 for bones in frames]
+        farthest = int(np.argmax(gone))
+        return f"went {gone[farthest]:.2f} m forward at the farthest ({farthest / 30:.1f} s), {gone[-1]:.2f} m at the end"
+
+    report = [f"the recording {travelled(recorded)} ({len(recorded) / 30:.1f} s)"]
+    report += [f"AI: {len(ai_frames) / 30:.1f} s, {ai_how}, reward {ai_reward:.3f} a step, {travelled(ai_frames)}"]
+    report += [f"  {line}" for line in ai_feet]
+    report += [
+        f"no AI: {len(plain_frames) / 30:.1f} s, {plain_how}, reward {plain_reward:.3f} a step, "
+        f"{travelled(plain_frames)}"
+    ]
+    report += [f"  {line}" for line in plain_feet]
+    (run / f"{stem}.txt").write_text("\n".join(report) + "\n", encoding="utf-8")
+    print("\n".join(report))
+    print(f"-> {run / f'{stem}.mp4'}, {run / f'{stem}_sheet.jpg'}, {run / f'{stem}.txt'}")
 
 
 def main():
@@ -364,6 +460,13 @@ def main():
     parser.add_argument("--threads", type=int, default=8)
     parser.add_argument("--clip", default="advance")
     parser.add_argument("--assist", type=float, default=0.0, help="how much of the fighter's own hip hold to leave on (0-1)")
+    parser.add_argument(
+        "--set",
+        action="append",
+        default=[],
+        metavar="NAME=VALUE",
+        help="change one of the fighters' Materials, as strike_scenarios --set does (repeatable)",
+    )
     parser.add_argument("--horizon", type=int, default=64)
     parser.add_argument("--epochs", type=int, default=5)
     parser.add_argument("--minibatch", type=int, default=512)
