@@ -61,8 +61,8 @@ pub use phases::{PhaseClock, PhaseTime, PhaseTimes, Traced, TracedStage};
 pub use punch::Punch;
 pub use shaped_bones::BoneShape;
 pub use side_fights::{
-    bone_in_a_wound, play_side_fight, play_side_fight_timed, RandomMoves, SideFight, BONE_SHOWS_PX,
-    JOINT_FOLDS_DEG, LIES_AFTER_SECONDS,
+    bone_in_a_wound, play_side_fight, play_side_fight_timed, GetUp, RandomMoves, SideFight,
+    BONE_SHOWS_PX, JOINT_FOLDS_DEG, LIES_AFTER_SECONDS,
 };
 pub use sight::{Doing, LandedPunch, PunchKind, Punching, Stamina, Stepping, Struck};
 pub use stance::{Carry, FootHold, HipHold, JointDrive, Limb, PostureBinding};

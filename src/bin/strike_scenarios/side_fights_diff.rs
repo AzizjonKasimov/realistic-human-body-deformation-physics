@@ -304,7 +304,7 @@ fn side_fights_report(
                 .collect();
             if !without.is_empty() {
                 report.push_str(&format!(
-                    "    {what}: not counted on side {} (no column {column}), so not compared
+                    "     {what}: not counted on side {} (no column {column}), so not compared
 ",
                     without.join(" and ")
                 ));

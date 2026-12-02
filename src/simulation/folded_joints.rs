@@ -113,9 +113,12 @@ fn print_folded_joints() {
     }
     let seeds: Vec<u64> = match &replay {
         Some(_) => vec![0],
-        None => (first..=fights)
-            .filter(|&seed| only.is_none_or(|only| only == seed))
-            .collect(),
+        // `RP_SEED` plays that fight alone; else `RP_FIGHTS` fights from
+        // `RP_FIRST` on.
+        None => match only {
+            Some(seed) => vec![seed],
+            None => (first..first + fights).collect(),
+        },
     };
     // Each kind of joint: its folds, the fights it folded in, the steps
     // it stood folded, and the farthest, standing and down.

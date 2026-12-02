@@ -66,6 +66,20 @@ impl RandomMoves {
     }
 }
 
+/// One time a fighter got up again in a random side-view fight: whether a
+/// blow had knocked it out, how long it was down in all, how long of that
+/// getting up took, from when it began to get up (`rise.rs`) until it
+/// stood, in seconds, and how many times it gave a stage of getting up up
+/// and began again. A knocked-out fighter lies limp for as long as the blow
+/// was hard, so only the getting up tells one build from another.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GetUp {
+    pub knocked_out: bool,
+    pub down: f64,
+    pub rising: f64,
+    pub began_again: u32,
+}
+
 /// What a random side-view fight did, fighter by fighter, the left's first.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SideFight {
@@ -91,6 +105,8 @@ pub struct SideFight {
     pub downs: [u32; 2],
     pub got_up: [u32; 2],
     pub longest_down: [f64; 2],
+    /// Each time it got up again, in order.
+    pub get_ups: [Vec<GetUp>; 2],
     /// The farthest its head got from where its moves put it, in metres.
     pub head_off: [f64; 2],
     /// The fastest an end of any bone moved over a step, in metres a second.
@@ -208,6 +224,11 @@ pub fn play_side_fight_timed(
     let steps = (seconds / dt) as usize;
     let metres = world.mm_per_px() * 0.001;
     let mut down_since: [Option<usize>; 2] = [None; 2];
+    // The step each fighter down began to get up on, whether a blow had
+    // knocked it out as it went down, and how often it has begun again.
+    let mut rising_since: [Option<usize>; 2] = [None; 2];
+    let mut down_knocked_out = [false; 2];
+    let mut began_again = [0; 2];
     // Each bone showing now, and whether it came out in a wound: a bone
     // out through torn skin is a wound's for as long as it keeps showing,
     // though the bare place farthest out moves off the tear as it swings
@@ -308,6 +329,9 @@ pub fn play_side_fight_timed(
             match (down_since[body], world.fighter_fallen(body)) {
                 (None, true) => {
                     down_since[body] = Some(step);
+                    rising_since[body] = None;
+                    began_again[body] = 0;
+                    down_knocked_out[body] = world.knocked_out(body);
                     fight.downs[body] += 1;
                     if !world.knocked_out(body) {
                         fight.fell[body] = true;
@@ -318,6 +342,18 @@ pub fn play_side_fight_timed(
                     fight.got_up[body] += 1;
                     fight.longest_down[body] =
                         fight.longest_down[body].max((step - since) as f64 * dt);
+                    fight.get_ups[body].push(GetUp {
+                        knocked_out: down_knocked_out[body],
+                        down: (step - since) as f64 * dt,
+                        rising: (step - rising_since[body].unwrap_or(step)) as f64 * dt,
+                        began_again: began_again[body],
+                    });
+                }
+                (Some(_), true) => {
+                    if rising_since[body].is_none() && world.rising(body) {
+                        rising_since[body] = Some(step);
+                    }
+                    began_again[body] = began_again[body].max(world.began_again(body));
                 }
                 _ => {}
             }

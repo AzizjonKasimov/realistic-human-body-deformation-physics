@@ -414,6 +414,18 @@ impl World {
             .is_some_and(Down::getting_up)
     }
 
+    /// How many times side-view fighter `body`, getting up off the floor,
+    /// has given a stage up and begun again from how it lay
+    /// (`STAGE_PATIENCE`); none once it stands up on its feet.
+    pub(super) fn began_again(&self, body: usize) -> u32 {
+        self.bodies
+            .get(body)
+            .and_then(|state| state.mover.as_ref())
+            .and_then(|mover| mover.down.as_ref())
+            .and_then(|down| down.rise.as_ref())
+            .map_or(0, |rise| rise.tries)
+    }
+
     /// Moves side-view fighter `body`, down on the floor, on by a step `dt`
     /// long: it lies until it comes to or to rest, then gets up through its
     /// stages, and once it stands again, it stands (`Mover::stand_up`).
@@ -1264,8 +1276,13 @@ mod fights {
     /// fighter went down and got up, how long it was down at the longest,
     /// whether it was still down at the end, and what tore (`cargo test
     /// --release --lib print_getting_up_in_random_fights -- --ignored
-    /// --nocapture`). `RP_SET=name=value,...` changes settings as `--set`
-    /// does, to set a change beside the same fights without it.
+    /// --nocapture`); then how long getting up took, from when a fighter
+    /// began to get up until it stood, and how often it gave a stage up and
+    /// began again, for those knocked out and those that fell, which is
+    /// what tells one build's getting up from another's: a knocked-out
+    /// fighter lies limp for as long as the blow was hard.
+    /// `RP_SET=name=value,...` changes settings as `--set` does, to set a
+    /// change beside the same fights without it.
     #[test]
     #[ignore]
     fn print_getting_up_in_random_fights() {
@@ -1313,6 +1330,10 @@ mod fights {
         }
         // The fights play on all cores (`on_all_cores`), and print in order.
         let (mut downs, mut ups, mut stuck) = (0, 0, 0);
+        // Each get-up's seconds from beginning to get up until standing,
+        // and how often it began again: of fighters knocked out, and of
+        // fighters that fell.
+        let mut rises: [Vec<(f64, u32)>; 2] = Default::default();
         in_order(
             count as usize,
             |index| play_side_fight(index as u64 + 1, seconds, materials),
@@ -1332,6 +1353,10 @@ mod fights {
                     }
                     downs += fight.downs[body];
                     ups += fight.got_up[body];
+                    for got_up in &fight.get_ups[body] {
+                        rises[usize::from(!got_up.knocked_out)]
+                            .push((got_up.rising, got_up.began_again));
+                    }
                     let still = fight.downs[body] > fight.got_up[body];
                     if still {
                         stuck += 1;
@@ -1345,10 +1370,35 @@ mod fights {
                     fight.longest_down[body],
                     if still { ", still down" } else { "" }
                 ));
+                    for got_up in &fight.get_ups[body] {
+                        line.push_str(&format!(
+                            ", got up in {:.1} s{}",
+                            got_up.rising,
+                            match got_up.began_again {
+                                0 => String::new(),
+                                times => format!(" (began again {times})"),
+                            }
+                        ));
+                    }
                 }
                 println!("{line}");
             },
         );
         println!("went down {downs} times, got up {ups}; {stuck} still down at the end");
+        for (how, mut took) in ["knocked out", "fallen"].into_iter().zip(rises) {
+            if took.is_empty() {
+                continue;
+            }
+            took.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let again = took.iter().filter(|(_, again)| *again > 0).count();
+            println!(
+                "getting up, {how}: {} times, {:.2} s on average from beginning to get up until standing, the middle one {:.2} s, the longest {:.2} s; {again} began a stage again, {} times in all",
+                took.len(),
+                took.iter().map(|(seconds, _)| seconds).sum::<f64>() / took.len() as f64,
+                took[took.len() / 2].0,
+                took[took.len() - 1].0,
+                took.iter().map(|(_, again)| again).sum::<u32>(),
+            );
+        }
     }
 }
