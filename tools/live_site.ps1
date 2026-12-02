@@ -94,7 +94,9 @@ function Get-DeployText($Run) {
     if ($Run.Status -eq "in_progress") {
         return "$what is still running, started $(Format-Age $Run.Started) ago ($($Run.Url))"
     }
-    return "$what has not started yet ($($Run.Status) for $(Format-Age $Run.Started), $($Run.Url))"
+    # Queued or waiting: before its first job, or between its build and its
+    # deploy job.
+    return "$what is not finished yet ($($Run.Status), $(Format-Age $Run.Started) after it began: $($Run.Url))"
 }
 
 # A live page's HTML. Fetching it runs none of the page's scripts, so it
