@@ -420,6 +420,15 @@ cargo run --release --bin strike_scenarios -- --phases
 
 `bench.ps1` plays the app's native self-test with the working tree's release build and the commit's (built in the same cached worktree as `compare.ps1`, with that commit's own release profile), taking turns for `-Runs` rounds (default 5) so changes in the machine's load hit both alike. It reports each build's best and median average step and slowest step, the speedup, and whether every scenario's injuries stayed the same, as they must when a change only makes the simulation faster (`output\bench\report.txt`). `-BaseExe` and `-Exe` time two prebuilt apps instead. Builds or other heavy work on the machine show up as noise, so compare the best runs and add runs when the two are close.
 
+`bench.ps1 -SideFights N` times the [side-view fighters](#side-view-fighters) instead, as the Fight page and the movement AI's training play them: each run plays `-OneThread` fights (default 2) on one thread, timed by the processor time the run used as well as by the clock, and N fights on all cores, as the long checks and the training run them, timed by the clock. A one-thread run's processor time leaves out the time it waited while other work had the processors, so it holds up on a busy machine better than the clock does. The all-cores fights of every run of both builds must come out the same to the last digit of `side_fights.csv`, and the report says where they do not (exit 1). `-Set reuse_soft_work=true` plays both builds with a setting changed, as the game and the training play them; `-Seed` picks the fights.
+
+```powershell
+.\tools\bench.ps1 -Ref main -SideFights 16 -Set reuse_soft_work=true -Runs 3
+cargo run --release --bin strike_scenarios -- --side-fights 4 --race reuse_soft_work=true
+```
+
+A change that can be switched by a setting is timed best by a race: `--side-fights N --race NAME=VALUE` plays each fight twice at once on one thread, a step of each world in turn (which goes first alternating), the second world with the setting changed on top of any `--set`, and lists both ways' phase times side by side, how many times as fast the second way was, and whether the two worlds' points and bones stayed alike to the last bit after every step, as they must for a change meant only to make the solver faster (`rp::race_side_fight`, `output\side_fight_race.txt`). Both worlds meet the same load at the same moments, so a race tells a few percent apart on a machine busy with other work, where runs one after another vary by more than that.
+
 `strike_scenarios --phases` times each phase of a step (springs, areas, the contact passes, the tool's sweep, and so on) over the tuned scenarios, or `--only` some of them, or a custom `--strike` or `--gesture`, on one thread, and prints where the time goes, slowest phase first, with each phase's worst step and each scenario's average and slowest step (`output\strike_phases.txt`). The world times its phases only when given a clock (`World::time_phases`), which the app never does.
 
 ## Strike Scenarios

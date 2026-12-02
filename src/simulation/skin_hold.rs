@@ -85,6 +85,13 @@ const SKIN_HOLD_SPACING: f64 = 1.0;
 /// How far outside the skin round it, in point spacings, a bone's place is
 /// still drawn back in: past that the flesh has let it go.
 const SKIN_HOLD_REACH: f64 = 3.0;
+
+/// How much farther, in square pixels, than the nearest found yet (or the
+/// reach) a stretch of skin's box must lie to be passed over without its
+/// distance worked out (`nearest_skin_from`): many times what rounding could
+/// move a squared distance by in a world a few thousand pixels wide, and far
+/// less than any distance that matters.
+const BOX_SPARE_PX2: f64 = 1.0e-6;
 /// The most of its depth as built a place along a bone is kept inside the
 /// skin, so that nothing at rest is pushed.
 const MOST_KEPT: f64 = 0.8;
@@ -116,6 +123,11 @@ pub(super) struct SkinHold {
     margin: f64,
     /// The impulse it has given this substep.
     impulse: f64,
+    /// One over the mass each of the two skin points presses with, its own
+    /// and the muscle's under it (`column_inverse_mass`): the same through
+    /// the substep, so worked out once as it begins rather than in each
+    /// pass.
+    gives: [f64; 2],
 }
 
 /// What the skin holds of one bone, as the body was built: the skin's
@@ -240,7 +252,7 @@ impl World {
             let edges: Vec<usize> = (0..count)
                 .filter(|&edge| {
                     self.skin_round_whole(points[edge], index)
-                        && self.skin_round_whole(points[(edge + 1) % count], index)
+                        && self.skin_round_whole(points[next_around(edge, count)], index)
                 })
                 .collect();
             if !edges.is_empty() {
@@ -343,15 +355,19 @@ impl World {
             let points = self.outlines[outline].points();
             let count = points.len();
             let samples = held.margins.len().saturating_sub(1).max(1);
+            // Each place along the bone looks first where the place before
+            // it found its nearest stretch, which is near it.
+            let mut start = 0;
             for (sample, &margin) in held.margins.iter().enumerate() {
                 let Some(margin) = margin else {
                     continue;
                 };
                 let along = sample as f64 / samples as f64;
                 let at = lerp(bone.previous_a, bone.previous_b, along);
-                let Some(mut found) = self.nearest_skin(
+                let nearest_found = self.nearest_skin_from(
                     outline,
                     &held.edges,
+                    start,
                     at,
                     reach,
                     if yields {
@@ -360,9 +376,11 @@ impl World {
                         Surface::Whole
                     },
                     |point| point.previous,
-                ) else {
+                );
+                let Some((mut found, position)) = nearest_found else {
                     continue;
                 };
+                start = position;
                 let mut due = self.skin_hold_due(&bone, along, outline, &found, margin, h);
                 // A fighter's skin folded over onto its own flesh, as a hand
                 // slid back inside its forearm once the wrist tore folds it,
@@ -407,11 +425,19 @@ impl World {
                     normal: found.normal,
                     margin,
                     impulse: 0.0,
+                    gives: [0.0; 2],
                 });
             }
         }
         self.skin_holds = holds;
         self.measure_skin_columns();
+        for index in 0..self.skin_holds.len() {
+            let [first, second] = self.skin_holds[index].skin;
+            self.skin_holds[index].gives = [
+                self.column_inverse_mass(first),
+                self.column_inverse_mass(second),
+            ];
+        }
     }
 
     /// Whether the place `along` bone `bone` may reach the stretch of skin
@@ -482,7 +508,7 @@ impl World {
         let count = points.len();
         let (a, b) = (
             place(&self.points[points[edge]]),
-            place(&self.points[points[(edge + 1) % count]]),
+            place(&self.points[points[next_around(edge, count)]]),
         );
         let along = subtract(b, a);
         let length = hypot(along.x, along.y);
@@ -527,7 +553,7 @@ impl World {
             let (point, edge, outline) = (pair.point, pair.edge, pair.outline);
             let points = self.outlines[outline].points();
             let count = points.len();
-            let (a, b) = (points[edge], points[(edge + 1) % count]);
+            let (a, b) = (points[edge], points[next_around(edge, count)]);
             let gap = distance_to_segment(
                 self.points[point].previous,
                 self.points[a].previous,
@@ -683,10 +709,7 @@ impl World {
             let speed = dot(subtract(bone_velocity, skin_velocity), hold.normal);
             let end = bone.inverse_end_mass();
             let bone_give = end * ((1.0 - hold.along).powi(2) + hold.along.powi(2));
-            let (give_first, give_second) = (
-                self.column_inverse_mass(first),
-                self.column_inverse_mass(second),
-            );
+            let [give_first, give_second] = hold.gives;
             let skin_give = (1.0 - hold.at).powi(2) * give_first + hold.at.powi(2) * give_second;
             if bone_give + skin_give <= EPSILON {
                 continue;
@@ -735,13 +758,35 @@ impl World {
         surface: Surface,
         place: impl Fn(&Point) -> Vec2,
     ) -> Option<NearestSkin> {
+        self.nearest_skin_from(outline, edges, 0, at, reach, surface, place)
+            .map(|(found, _)| found)
+    }
+
+    /// [`World::nearest_skin`], looking first from position `start` in
+    /// `edges`, such as where the nearest to the place before it lay: the
+    /// stretch found is the same from any start (the nearest, and of
+    /// stretches as near, the first in `edges`), only found sooner, so that
+    /// most stretches' boxes lie farther than it and they are passed over
+    /// without their distance worked out. Returns it with its position in
+    /// `edges`.
+    #[allow(clippy::too_many_arguments)]
+    fn nearest_skin_from(
+        &self,
+        outline: usize,
+        edges: &[usize],
+        start: usize,
+        at: Vec2,
+        reach: f64,
+        surface: Surface,
+        place: impl Fn(&Point) -> Vec2,
+    ) -> Option<(NearestSkin, usize)> {
         let loop_ = &self.outlines[outline];
         let points = loop_.points();
         let count = points.len();
         let inward = |edge: usize| {
             let (a, b) = (
                 place(&self.points[points[edge]]),
-                place(&self.points[points[(edge + 1) % count]]),
+                place(&self.points[points[next_around(edge, count)]]),
             );
             let along = subtract(b, a);
             let length = hypot(along.x, along.y);
@@ -750,20 +795,37 @@ impl World {
                 y: -along.x / length * loop_.outward(),
             })
         };
-        let mut nearest: Option<(f64, usize, f64)> = None;
-        for &edge in edges {
+        // The nearest found yet: its squared distance, its position in
+        // `edges`, the stretch, and where along it.
+        let mut nearest: Option<(f64, usize, usize, f64)> = None;
+        let reach_sq = reach * reach;
+        let start = if start < edges.len() { start } else { 0 };
+        for position in (start..edges.len()).chain(0..start) {
+            let edge = edges[position];
             let (a, b) = (
                 place(&self.points[points[edge]]),
-                place(&self.points[points[(edge + 1) % count]]),
+                place(&self.points[points[next_around(edge, count)]]),
             );
+            // A stretch whose box lies farther than the reach, or than the
+            // nearest found yet, is farther than that whatever its nearest
+            // point, so it is passed over before the division `segment_t`
+            // costs; with a hair to spare, so rounding never passes over one
+            // the full test below would keep.
+            let bound = nearest.map_or(reach_sq, |(closest, ..)| closest.min(reach_sq));
+            let box_x = (a.x.min(b.x) - at.x).max(at.x - a.x.max(b.x)).max(0.0);
+            let box_y = (a.y.min(b.y) - at.y).max(at.y - a.y.max(b.y)).max(0.0);
+            if box_x * box_x + box_y * box_y > bound + bound * 1.0e-9 + BOX_SPARE_PX2 {
+                continue;
+            }
             let t = segment_t(at, a, b);
             // Squared, as only which is nearer matters: `hypot` on every
             // stretch of skin for every place was most of the hold's cost.
             let gap = distance_sq(at, lerp(a, b, t));
             // Whether it is whole skin is asked only of a stretch nearer
-            // than the nearest found yet, which few are.
-            if gap > reach * reach
-                || nearest.is_some_and(|(closest, ..)| gap >= closest)
+            // than the nearest found yet, which few are; of two as near, the
+            // first in `edges` is kept, whichever was looked at first.
+            if gap > reach_sq
+                || nearest.is_some_and(|(closest, kept, ..)| (gap, position) >= (closest, kept))
                 || (surface != Surface::Any && !self.skin_edge_whole(outline, edge))
             {
                 continue;
@@ -776,15 +838,15 @@ impl World {
             if surface == Surface::Uncreased {
                 let (home_a, home_b) = (
                     self.points[points[edge]].home,
-                    self.points[points[(edge + 1) % count]].home,
+                    self.points[points[next_around(edge, count)]].home,
                 );
                 if dot(subtract(b, a), subtract(home_b, home_a)) <= 0.0 {
                     continue;
                 }
             }
-            nearest = Some((gap, edge, t));
+            nearest = Some((gap, position, edge, t));
         }
-        let (_, edge, t) = nearest?;
+        let (_, position, edge, t) = nearest?;
         let own = inward(edge)?;
         // A corner's way in lies between its two edges' (the pseudonormal).
         let normal = if t <= 0.0 || t >= 1.0 {
@@ -799,15 +861,18 @@ impl World {
         };
         let (a, b) = (
             place(&self.points[points[edge]]),
-            place(&self.points[points[(edge + 1) % count]]),
+            place(&self.points[points[next_around(edge, count)]]),
         );
         let depth = dot(subtract(at, lerp(a, b, t)), normal);
-        Some(NearestSkin {
-            edge,
-            at: t,
-            normal,
-            depth,
-        })
+        Some((
+            NearestSkin {
+                edge,
+                at: t,
+                normal,
+                depth,
+            },
+            position,
+        ))
     }
 
     /// Whether edge `edge` of outline `outline` is whole skin that holds a
@@ -819,7 +884,7 @@ impl World {
         loop_.edge_spring(edge).is_some_and(|spring| {
             !self.springs[spring].broken
                 && is_flesh(&self.flesh, points[edge])
-                && is_flesh(&self.flesh, points[(edge + 1) % count])
+                && is_flesh(&self.flesh, points[next_around(edge, count)])
         })
     }
 

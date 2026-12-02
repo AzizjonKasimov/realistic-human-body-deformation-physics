@@ -18,6 +18,19 @@ Each self-test opens the app's window for a few seconds. Other heavy work on
 the machine, such as builds, shows up as noise: compare best runs, and add
 runs when the two sides are close.
 
+With -SideFights N it times the side-view fighters instead, as the Fight page
+and the movement AI's training play them: each run plays -OneThread fights on
+one thread (strike_scenarios --side-fights --phases), timed by the processor
+time the run used as well as by the clock, and N fights on all cores, as the
+long checks and the training run them, timed by the clock. A one-thread run's
+processor time leaves out the time it waited while other work had the
+processors, so it holds up on a busy machine better than its wall time. The
+all-cores fights of every run of both builds must come out the same, to the
+last digit of side_fights.csv, as they must when a change only makes the
+simulation faster; the report says where they do not. -Set NAME=VALUE plays
+both builds with a setting changed: reuse_soft_work=true as the game and the
+training play.
+
 .EXAMPLE
 .\tools\bench.ps1 -Ref main
 The working tree against main, five runs each.
@@ -25,13 +38,22 @@ The working tree against main, five runs each.
 .EXAMPLE
 .\tools\bench.ps1 -BaseExe C:\builds\before.exe -Exe C:\builds\after.exe -Runs 9
 Two prebuilt apps, without building anything.
+
+.EXAMPLE
+.\tools\bench.ps1 -Ref main -SideFights 16 -Set reuse_soft_work=true -Runs 3
+The side-view fighters as the game plays them: two fights on one thread and
+16 on all cores a run, three runs each.
 #>
 param(
     [string]$Ref = "HEAD",
     [int]$Runs = 5,
     [string]$BaseExe = "",
     [string]$Exe = "",
-    [string]$Out = ""
+    [string]$Out = "",
+    [int]$SideFights = 0,
+    [int]$OneThread = 2,
+    [int]$Seed = 1,
+    [string[]]$Set = @()
 )
 
 . "$PSScriptRoot\common.ps1"
@@ -49,6 +71,156 @@ function Get-ExeLabel([string]$Path) {
         return $full.Substring($repoRoot.Length).TrimStart([char]'\', [char]'/')
     }
     return $full
+}
+
+function Get-Median([double[]]$Values) {
+    $sorted = @($Values | Sort-Object)
+    $middle = [int][Math]::Floor($sorted.Count / 2)
+    if ($sorted.Count % 2) {
+        return $sorted[$middle]
+    }
+    return ($sorted[$middle - 1] + $sorted[$middle]) / 2
+}
+
+# "best / median" of $Values, with $Format.
+function Format-BestMedian([double[]]$Values, [string]$Format) {
+    $best = ($Values | Measure-Object -Minimum).Minimum
+    return ("{0:$Format} / {1:$Format}" -f $best, (Get-Median $Values))
+}
+
+# Runs $Path with $Arguments to its end and returns what it printed, how long
+# it took by the clock, and the processor time it used.
+function Invoke-Measured([string]$Path, [string[]]$Arguments) {
+    $info = [System.Diagnostics.ProcessStartInfo]::new($Path)
+    foreach ($argument in $Arguments) {
+        $info.ArgumentList.Add($argument)
+    }
+    $info.UseShellExecute = $false
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    $process = [System.Diagnostics.Process]::Start($info)
+    $errors = $process.StandardError.ReadToEndAsync()
+    $output = $process.StandardOutput.ReadToEnd()
+    $process.WaitForExit()
+    $clock.Stop()
+    if ($process.ExitCode -ne 0) {
+        throw "$Path $($Arguments -join ' ') failed with exit code $($process.ExitCode): $($errors.Result)"
+    }
+    return [pscustomobject]@{
+        Output = $output
+        Seconds = $clock.Elapsed.TotalSeconds
+        CpuSeconds = $process.TotalProcessorTime.TotalSeconds
+    }
+}
+
+# Times the side-view fighters with both builds' strike_scenarios, taking
+# turns, and checks that their fights come out the same (-SideFights).
+function Invoke-SideFightBench {
+    $sha = Resolve-Commit $Ref
+    $baseLabel = "$Ref ($($sha.Substring(0, 10)))"
+    $baseTool = Get-CommitBinary $sha $baseLabel "strike_scenarios"
+    Invoke-Cargo -Arguments @("build", "--release", "--bin", "strike_scenarios") -Label "Build working tree strike_scenarios (Release)"
+    $sides = @(
+        [pscustomobject]@{ Label = $baseLabel; Name = "base"; Tool = $baseTool },
+        [pscustomobject]@{ Label = "working tree"; Name = "tree"; Tool = (Join-Path $repoRoot "target\release\strike_scenarios.exe") }
+    )
+    foreach ($side in $sides) {
+        $side | Add-Member One ([System.Collections.Generic.List[object]]::new())
+        $side | Add-Member All ([System.Collections.Generic.List[object]]::new())
+    }
+    $settings = @($Set | ForEach-Object { "--set"; $_ })
+    $threads = [Environment]::ProcessorCount
+    $last = $Seed + $SideFights - 1
+    Write-Host ""
+    Write-Host "==> Side-view fights, $Runs runs each, taking turns"
+    for ($run = 1; $run -le $Runs; $run++) {
+        foreach ($side in $sides) {
+            $dir = Join-Path $Out "$($side.Name)-$run"
+            New-Item -ItemType Directory -Force $dir | Out-Null
+            if ($OneThread -gt 0) {
+                $arguments = @((Join-Path $dir "one.csv"), "--side-fights", "$OneThread", "--seed", "$Seed", "--phases") + $settings
+                $result = Invoke-Measured $side.Tool $arguments
+                $match = [regex]::Match($result.Output, '(\d+) steps of .*?: ([\d.]+) ms a step on average')
+                if (-not $match.Success) {
+                    throw "$($side.Label) printed no step time: $($result.Output)"
+                }
+                $steps = [double]$match.Groups[1].Value
+                $one = [pscustomobject]@{ CpuMs = 1000.0 * $result.CpuSeconds / $steps; WallMs = [double]$match.Groups[2].Value }
+                $side.One.Add($one)
+                Write-Host ("  run {0}/{1}  {2,-30} one thread: {3,7:N3} ms a step of processor time, {4,7:N3} by the clock" -f $run, $Runs, $side.Label, $one.CpuMs, $one.WallMs)
+            }
+            $arguments = @((Join-Path $dir "all.csv"), "--side-fights", "$SideFights", "--seed", "$Seed") + $settings
+            $result = Invoke-Measured $side.Tool $arguments
+            $fights = [IO.File]::ReadAllText((Join-Path $dir "side_fights.csv"))
+            $side.All.Add([pscustomobject]@{ Seconds = $result.Seconds; CpuSeconds = $result.CpuSeconds; Fights = $fights })
+            Write-Host ("  run {0}/{1}  {2,-30} all cores:  {3,7:N1} s by the clock, {4,7:N1} s of processor time" -f $run, $Runs, $side.Label, $result.Seconds, $result.CpuSeconds)
+        }
+    }
+
+    $report = [System.Collections.Generic.List[string]]::new()
+    $setting = if ($Set.Count) { "settings $($Set -join ', ')" } else { "default settings" }
+    $report.Add("Side-view fights, seeds $Seed to $last, $setting, $Runs runs each, taking turns")
+    $best = @{}
+    if ($OneThread -gt 0) {
+        $report.Add("")
+        $report.Add(("  One thread, {0} fights a run          {1,24} {2,24}" -f $OneThread, "processor ms a step", "clock ms a step"))
+        $report.Add(("  {0,-36} {1,24} {2,24}" -f "", "best / median", "best / median"))
+        foreach ($side in $sides) {
+            $cpu = [double[]]@($side.One | ForEach-Object { $_.CpuMs })
+            $wall = [double[]]@($side.One | ForEach-Object { $_.WallMs })
+            $best["one $($side.Name)"] = ($cpu | Measure-Object -Minimum).Minimum
+            $report.Add(("  {0,-36} {1,24} {2,24}" -f $side.Label, (Format-BestMedian $cpu "N3"), (Format-BestMedian $wall "N3")))
+        }
+    }
+    $report.Add("")
+    $report.Add(("  All cores ({0} threads), {1} fights a run {2,16} {3,24}" -f $threads, $SideFights, "clock s", "processor s"))
+    $report.Add(("  {0,-36} {1,24} {2,24}" -f "", "best / median", "best / median"))
+    foreach ($side in $sides) {
+        $wall = [double[]]@($side.All | ForEach-Object { $_.Seconds })
+        $cpu = [double[]]@($side.All | ForEach-Object { $_.CpuSeconds })
+        $best["all $($side.Name)"] = ($wall | Measure-Object -Minimum).Minimum
+        $report.Add(("  {0,-36} {1,24} {2,24}" -f $side.Label, (Format-BestMedian $wall "N1"), (Format-BestMedian $cpu "N1")))
+    }
+    $report.Add("")
+    $speedups = @()
+    if ($OneThread -gt 0) {
+        $speedups += ("{0:N2}x on one thread (best processor time a step)" -f ($best["one base"] / $best["one tree"]))
+    }
+    $speedups += ("{0:N2}x on all cores (best time by the clock)" -f ($best["all base"] / $best["all tree"]))
+    $report.Add("Speedup: $($speedups -join ', ')")
+
+    $reference = $sides[0].All[0].Fights
+    $differing = [System.Collections.Generic.List[string]]::new()
+    foreach ($side in $sides) {
+        for ($run = 0; $run -lt $side.All.Count; $run++) {
+            if ($side.All[$run].Fights -cne $reference) {
+                $differing.Add("$($side.Label) run $($run + 1) ($(Join-Path $Out "$($side.Name)-$($run + 1)\side_fights.csv"))")
+            }
+        }
+    }
+    if ($differing.Count -eq 0) {
+        $report.Add("Fights: the same in every run of both builds (side_fights.csv)")
+    } else {
+        $report.Add("Fights differ from $($sides[0].Label)'s first run in: $($differing -join '; ')")
+    }
+    $reportPath = Join-Path $Out "report.txt"
+    $report | Set-Content -LiteralPath $reportPath
+    Write-Host ""
+    $report | ForEach-Object { Write-Host $_ }
+    Write-Host ""
+    Write-Host "Report: $reportPath"
+    if ($differing.Count) {
+        exit 1
+    }
+}
+
+if ($SideFights -gt 0) {
+    if ($BaseExe -or $Exe) {
+        throw "-SideFights builds strike_scenarios for both sides; leave out -BaseExe and -Exe"
+    }
+    Invoke-SideFightBench
+    return
 }
 
 if ($BaseExe) {
@@ -85,15 +257,6 @@ function Get-Injuries($Report) {
         "{0}: in band {1}, bones {2}, ribs {3}, skin {4}, muscle {5}, bruises {6}, fluid {7}, blood loss {8}, tool turn {9}, fastest tissue {10}" -f `
             $s.name, $s.in_band, $s.bones, $s.ribs, $s.skin, $s.muscle, $s.bruises, $s.fluid, $s.blood_loss, $s.max_tool_turn, $s.fastest_tissue
     }
-}
-
-function Get-Median([double[]]$Values) {
-    $sorted = @($Values | Sort-Object)
-    $middle = [int][Math]::Floor($sorted.Count / 2)
-    if ($sorted.Count % 2) {
-        return $sorted[$middle]
-    }
-    return ($sorted[$middle - 1] + $sorted[$middle]) / 2
 }
 
 $sides = @(

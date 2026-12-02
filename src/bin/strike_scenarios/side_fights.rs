@@ -127,6 +127,7 @@ pub(crate) fn time_side_fight_phases(count: usize, seed: u64, output_dir: &Path)
         total.slowest_step_ms,
         checks_ms / steps
     );
+    report.push_str(&world_sizes(&rp::create_side_fighters(materials)));
     report.push_str(&phase_table(&total));
     report.push_str(&format!(
         "  {:<30} {:>7} {:>8} {:>7}\n",
@@ -179,6 +180,172 @@ fn feet_report(fights: &[rp::SideFight], materials: &rp::Materials) -> String {
         ));
     }
     report
+}
+
+/// Plays side-view fights `seed` to `seed + count - 1` on one thread, each
+/// twice at once, a step of each in turn: once with the tools' settings and
+/// once with `race` changed on top (`rp::race_side_fight`). Prints and writes
+/// both ways' phase times side by side, how much faster the second way was,
+/// and whether every fight stayed the same to the last bit
+/// (`side_fight_race.txt`): the check for a change meant only to make the
+/// solver faster, which holds on a busy machine, where runs one after
+/// another are timed under different loads.
+pub(crate) fn race_side_fights(
+    count: usize,
+    seed: u64,
+    race: &[(String, String)],
+    output_dir: &Path,
+) {
+    let a = rp::scenarios::set_materials();
+    let mut b = a.clone();
+    rp::apply_settings(&mut b, race).expect("race settings checked when given");
+    let changed: Vec<String> = race
+        .iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect();
+    let mut totals = [rp::PhaseTimes::default(), rp::PhaseTimes::default()];
+    let mut fight_lines = String::new();
+    let mut parted = Vec::new();
+    for seed in seed..seed + count as u64 {
+        let (first, second, split) =
+            rp::race_side_fight(seed, SIDE_FIGHT_SECONDS, a.clone(), b.clone(), now_ms);
+        let per_step = |times: &rp::PhaseTimes| times.total_ms / times.steps.max(1) as f64;
+        fight_lines.push_str(&format!(
+            "  {:<12} {:>9.3} {:>9.3} {:>7.2}x  {}\n",
+            format!("seed {seed}"),
+            per_step(&first),
+            per_step(&second),
+            per_step(&first) / per_step(&second).max(f64::EPSILON),
+            split.map_or("same".to_string(), |step| format!(
+                "parted after step {step}"
+            ))
+        ));
+        if let Some(step) = split {
+            parted.push(format!("seed {seed} after step {step}"));
+        }
+        totals[0].merge(&first);
+        totals[1].merge(&second);
+    }
+    let steps = totals[0].steps.max(1) as f64;
+    let (before, after) = (totals[0].total_ms / steps, totals[1].total_ms / steps);
+    let mut report = format!(
+        "{count} random side-view fights, seeds {seed} to {}, {SIDE_FIGHT_SECONDS} s each, each played twice at once on one thread, a step of each in turn: as set, and with {}\n\n",
+        seed + count as u64 - 1,
+        changed.join(" ")
+    );
+    report.push_str(&format!(
+        "  {:.3} ms a step as set, {:.3} ms with {}: {:.2}x as fast\n",
+        before,
+        after,
+        changed.join(" "),
+        before / after.max(f64::EPSILON)
+    ));
+    report.push_str(&if parted.is_empty() {
+        "  Every fight stayed the same to the last bit: each step, every point and bone of the two worlds alike.\n\n".to_string()
+    } else {
+        format!(
+            "  The two ways PARTED in {} of {count} fights: {}\n\n",
+            parted.len(),
+            parted.join("; ")
+        )
+    });
+    report.push_str(&race_table(&totals[0], &totals[1]));
+    report.push_str(&format!(
+        "  {:<12} {:>9} {:>9} {:>8}\n",
+        "fight", "as set", "changed", "faster"
+    ));
+    report.push_str(&fight_lines);
+    let path = output_dir.join("side_fight_race.txt");
+    fs::write(&path, &report).expect("write side fight race");
+    print!("{report}");
+    println!("wrote {}", path.display());
+}
+
+/// Two sets of phase times side by side, a phase to a line, the one that
+/// took longest as set first: milliseconds a step each way and how many
+/// times as fast the second was.
+fn race_table(first: &rp::PhaseTimes, second: &rp::PhaseTimes) -> String {
+    let (steps_a, steps_b) = (first.steps.max(1) as f64, second.steps.max(1) as f64);
+    let mut phases = first.phases.clone();
+    phases.sort_by(|x, y| y.total_ms.total_cmp(&x.total_ms));
+    let mut table = format!(
+        "  {:<30} {:>9} {:>9} {:>8}\n",
+        "phase", "as set", "changed", "faster"
+    );
+    for phase in &phases {
+        let other = second
+            .phases
+            .iter()
+            .find(|other| other.name == phase.name)
+            .map_or(0.0, |other| other.total_ms / steps_b);
+        let mine = phase.total_ms / steps_a;
+        table.push_str(&format!(
+            "  {:<30} {:>9.3} {:>9.3} {:>7.2}x\n",
+            phase.name,
+            mine,
+            other,
+            mine / other.max(f64::EPSILON)
+        ));
+    }
+    for phase in second
+        .phases
+        .iter()
+        .filter(|phase| first.phases.iter().all(|other| other.name != phase.name))
+    {
+        table.push_str(&format!(
+            "  {:<30} {:>9} {:>9.3}\n",
+            phase.name,
+            "-",
+            phase.total_ms / steps_b
+        ));
+    }
+    table.push('\n');
+    table
+}
+
+/// How many of each thing the solver works through a pass two fighters hold
+/// as a fight begins, and the bytes each takes: how much memory a step reads,
+/// which bounds it when many fights run at once.
+fn world_sizes(world: &rp::World) -> String {
+    let line = |name: &str, count: usize, bytes: usize| {
+        format!(
+            "  {name:<30} {count:>7} x {bytes:>3} bytes = {:>6.0} KB\n",
+            (count * bytes) as f64 / 1024.0
+        )
+    };
+    let mut text = String::from("Two fighters as a fight begins:\n");
+    text.push_str(&line(
+        "points",
+        world.points().len(),
+        std::mem::size_of_val(&world.points()[0]),
+    ));
+    text.push_str(&line(
+        "fibres",
+        world.springs().len(),
+        std::mem::size_of_val(&world.springs()[0]),
+    ));
+    text.push_str(&line(
+        "fat ties",
+        world.attachments().len(),
+        std::mem::size_of_val(&world.attachments()[0]),
+    ));
+    text.push_str(&line(
+        "triangles' areas",
+        world.areas().len(),
+        std::mem::size_of_val(&world.areas()[0]),
+    ));
+    text.push_str(&line(
+        "muscle ties",
+        world.bone_attachments().len(),
+        std::mem::size_of_val(&world.bone_attachments()[0]),
+    ));
+    text.push_str(&line(
+        "bones",
+        world.bones().len(),
+        std::mem::size_of_val(&world.bones()[0]),
+    ));
+    text.push('\n');
+    text
 }
 
 /// Plays side-view fights `seed` to `seed + count - 1`, each

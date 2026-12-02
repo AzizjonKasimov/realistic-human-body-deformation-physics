@@ -63,8 +63,8 @@ pub use phases::{PhaseClock, PhaseTime, PhaseTimes, Traced, TracedStage};
 pub use punch::Punch;
 pub use shaped_bones::BoneShape;
 pub use side_fights::{
-    bone_in_a_wound, play_side_fight, play_side_fight_timed, GetUp, RandomMoves, SideFight,
-    BONE_SHOWS_PX, JOINT_FOLDS_DEG, LIES_AFTER_SECONDS,
+    bone_in_a_wound, play_side_fight, play_side_fight_timed, race_side_fight, GetUp, RandomMoves,
+    SideFight, BONE_SHOWS_PX, JOINT_FOLDS_DEG, LIES_AFTER_SECONDS,
 };
 pub use sight::{Doing, LandedPunch, PunchKind, Punching, Stamina, Stepping, Struck};
 pub use stance::{Carry, FootHold, HipHold, JointDrive, Limb, PostureBinding};
@@ -3447,6 +3447,8 @@ impl World {
             self.open_skin.push(index);
             self.outline_wrap_stale = true;
         }
+        // A triangle it bounded may have come apart (`soft.rs`).
+        self.soft_reuse.springs_broken += 1;
     }
 
     fn refresh_open_skin(&mut self) {
@@ -12026,6 +12028,20 @@ fn distance_sq(a: Vec2, b: Vec2) -> f64 {
     let dx = b.x - a.x;
     let dy = b.y - a.y;
     dx * dx + dy * dy
+}
+
+/// The index after `index` round a loop of `count`, as `(index + 1) % count`
+/// gives it, without the division a remainder costs in the hot loops that
+/// go round outlines: an index within the loop is followed by the next, or
+/// by the first after the last.
+#[inline]
+fn next_around(index: usize, count: usize) -> usize {
+    let next = index + 1;
+    if next < count {
+        next
+    } else {
+        next % count
+    }
 }
 
 fn lerp(a: Vec2, b: Vec2, t: f64) -> Vec2 {
