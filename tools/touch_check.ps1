@@ -36,12 +36,17 @@ Builds the web version and plays the touches on a 390x844 phone.
 
 .PARAMETER Fight
 Play the site's Fight page (fight/) instead, as built with build_web.ps1 -Fight
-(so it implies -SkipBuild): tap Start, then with real fingers tap STEP IN,
-hold BLOCK and tap JAB with a second finger while it is held, tap CROSS, then
-hold DUCK and LEAN BACK in turn. It checks that the page counted each kind of move
-(fight-step, fight-punch, fight-block, fight-duck, fight-lean), and that it
-logged no errors, and prints the frame cost the page measured (?stats). The
-game tells the page where its buttons are (window.__fightButtons).
+(so it implies -SkipBuild): tap Start, then hold STEP BACK with a real
+finger, which must take the fighter two steps back to the ring's edge, and
+hold D on the keyboard, which must walk it back in at least two steps (a
+friend's key first takes the right fighter, which then stands still, so the
+computer opponent's steps cannot take the room); then tap STEP IN, hold BLOCK
+and tap JAB with a second finger while it is held, tap CROSS, then hold DUCK
+and LEAN BACK in turn. It checks the steps, that the page counted each kind of
+move (fight-step, fight-punch, fight-block, fight-duck, fight-lean), and that
+it logged no errors, and prints the frame cost the page measured (?stats).
+The game tells the page where its buttons are (window.__fightButtons) and
+where each fighter stands (window.__fightStands, since Fight v0.8.2).
 
 .PARAMETER Minutes
 With -Fight, keep playing the left fighter for this many minutes after the
@@ -593,6 +598,81 @@ return await new Promise(done => {
             Send-Fingers "touchEnd" @()
             Wait-Page $Then
         }
+        # A key going down or coming back up, as a keyboard sends it.
+        function Send-Key([string]$Type, [string]$Key, [string]$Code, [int]$KeyCode) {
+            Invoke-Cdp $page "Input.dispatchKeyEvent" @{
+                type = $Type; key = $Key; code = $Code; windowsVirtualKeyCode = $KeyCode; nativeVirtualKeyCode = $KeyCode
+            } | Out-Null
+        }
+        # Where the fighters stand, in body heights from the ring's middle,
+        # the left fighter's below 0, as the game tells the page (since Fight
+        # v0.8.2); $null from a game that does not.
+        function Get-Stands {
+            $stands = Invoke-PageScript $page "return window.__fightStands || null;"
+            if ($null -eq $stands) {
+                return $null
+            }
+            return @([double]$stands[0], [double]$stands[1])
+        }
+        # Waits while the page draws, and counts the steps the left fighter
+        # began since it stood at $From: where it stands jumps by the whole
+        # step as one begins (the engine's World::fighter_stands counts the
+        # step being taken as taken), and a step lasts over half a second.
+        # Returns the steps and where it stands at the end.
+        function Measure-Steps([double]$Seconds, [double]$From) {
+            $steps = 0
+            $last = $From
+            $deadline = (Get-Date).AddSeconds($Seconds)
+            do {
+                Start-Sleep -Milliseconds 100
+                $now = (Get-Stands)[0]
+                if ([Math]::Abs($now - $last) -ge 0.02) {
+                    $steps++
+                    $last = $now
+                }
+            } while ((Get-Date) -lt $deadline)
+            return @{ Steps = $steps; Stand = $last }
+        }
+        # Holding a step keeps stepping, a step at a time, under a finger or
+        # on a key alike (since Fight v0.8.2; before, a press took one step
+        # however long it was held). A friend's key, the right fighter's
+        # block on the number pad's 3, first takes the right fighter for
+        # 10 s, in which it stands still: the computer opponent would follow
+        # the left fighter in and out and take its room. (Not its block on
+        # the slash key: miniquad 0.4.10's gl.js sends the slash key as 189,
+        # which its own Rust side does not know, so in a browser it never
+        # reaches the game.)
+        Send-Key "keyDown" "3" "Numpad3" 99
+        Wait-Page 0.1
+        Send-Key "keyUp" "3" "Numpad3" 99
+        Wait-Page 0.4
+        $walked = $null
+        $before = Get-Stands
+        if ($null -eq $before) {
+            $problems.Add("The game does not tell the page where the fighters stand (window.__fightStands), so holding a step was not checked.")
+        } else {
+            # The ring has room for two steps behind where the fighters
+            # start: held for 3 s, STEP BACK takes both.
+            Send-Fingers "touchStart" @(Get-Finger "out1" 1)
+            $held = Measure-Steps 3.0 $before[0]
+            Save-Screenshot "fight-step-back-held.png"
+            Send-Fingers "touchEnd" @()
+            $after = Measure-Steps 0.8 $held.Stand
+            $back = $held.Steps + $after.Steps
+            if ($back -lt 2) {
+                $problems.Add(("STEP BACK held for 3 s took {0} step(s), not two to the ring's edge (the fighter stood {1:N2}, then {2:N2} body heights from the middle)." -f $back, $before[0], $after.Stand))
+            }
+            $atEdge = $after.Stand
+            Send-Key "keyDown" "d" "KeyD" 68
+            $held = Measure-Steps 2.4 $atEdge
+            Send-Key "keyUp" "d" "KeyD" 68
+            $after = Measure-Steps 0.8 $held.Stand
+            $in = $held.Steps + $after.Steps
+            if ($in -lt 2) {
+                $problems.Add(("D held for 2.4 s took {0} step(s), not two or more (the fighter stood {1:N2}, then {2:N2} body heights from the middle, the other fighter {3:N2})." -f $in, $atEdge, $after.Stand, (Get-Stands)[1]))
+            }
+            $walked = "STEP BACK held took $back steps back to the ring's edge, D held took $in back in"
+        }
         # A step in, into reach.
         Send-Tap "in1" 1.0
         # BLOCK held, and while it is, a second finger taps JAB: the first
@@ -730,7 +810,7 @@ if ($longPlay -and $longPlay.Count -gt 0) {
 Write-Host ""
 Write-Host "Touch on a $Size phone, $fps fps$(if ($Live) { ", the live site" })$(if ($Fight) { ", the Fight page$(if ($frameCost) { ", $frameCost" })" }):"
 if ($problems.Count -eq 0 -and $Fight) {
-    Write-Host "  STEP IN stepped, JAB punched with BLOCK held by another finger, CROSS punched, DUCK and LEAN BACK held, and the console stayed clean."
+    Write-Host "  $(if ($walked) { "$walked, " })STEP IN stepped, JAB punched with BLOCK held by another finger, CROSS punched, DUCK and LEAN BACK held, and the console stayed clean."
 } elseif ($problems.Count -eq 0) {
     Write-Host "  the first touch took the hammer up without striking, the swipe struck the body, and the console stayed clean."
 } else {
