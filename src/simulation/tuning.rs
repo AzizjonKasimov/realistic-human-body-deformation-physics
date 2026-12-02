@@ -66,6 +66,7 @@ named_settings!(
     carry_strength,
     legs_carry,
     feet_grip_by_floor,
+    floor_grip,
     skin_holds_bones,
     skin_holds_front,
     floor_lifts_flesh,

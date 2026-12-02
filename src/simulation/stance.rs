@@ -1191,7 +1191,7 @@ impl World {
                 // Gripped by how hard the floor bears it now, the floor's
                 // push solved first (`Materials::feet_grip_by_floor`).
                 let friction = if self.materials.feet_grip_by_floor && sole.is_some() {
-                    FOOT_FRICTION * (-up).max(0.0)
+                    self.materials.floor_grip * (-up).max(0.0)
                 } else {
                     friction
                 };

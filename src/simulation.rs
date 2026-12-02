@@ -403,6 +403,13 @@ pub struct Materials {
     /// in a 6.4 s recording of stepping forward. Off as built, so that the
     /// fights play as before.
     pub feet_grip_by_floor: bool,
+    /// How hard a foot gripping by the floor's push (`feet_grip_by_floor`)
+    /// grips, as a share of that push: the shoe's coefficient of friction on
+    /// the floor. 0.6 as built (`stance::FOOT_FRICTION`, the least OSHA asks
+    /// of a walking surface); DeepMimic's ground has 0.9, MuJoCo's default
+    /// is 1, and about 0.8 is said to grip enough for the most powerful
+    /// athletic moves.
+    pub floor_grip: f64,
     /// Whether a side-view fighter's skin holds every bone of it in
     /// (`skin_hold.rs`), as it does; false leaves only its closed breaks'
     /// pieces held in, near the skin, as the sandbox's body has them with
@@ -767,6 +774,7 @@ impl Default for Materials {
             carry_strength: 1.0,
             legs_carry: true,
             feet_grip_by_floor: false,
+            floor_grip: stance::FOOT_FRICTION,
             skin_holds_bones: true,
             skin_holds_front: true,
             floor_lifts_flesh: true,

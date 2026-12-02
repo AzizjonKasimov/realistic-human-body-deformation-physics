@@ -194,18 +194,20 @@ impl Feet {
             .map(|side| {
                 let steps = f64::from(self.standing[side].max(1));
                 let push = self.floor_push[side] / steps;
+                let grip = self.grip[side] / steps;
                 format!(
                     "{} foot: slid {:.1} cm standing on the floor, moved {:.1} cm off it; \
-                     standing ({} steps) the floor bore it with {:.0} N, a shoe on a dry floor \
-                     would grip with {:.0} N, the engine let it grip with {:.0} N, it pushed \
-                     across with {:.0} N, at its grip on {:.0}% of the steps",
+                     standing ({} steps) the floor bore it with {:.0} N, the engine let it grip \
+                     with {:.0} N ({:.2} of that; a shoe on a dry floor grips with at least \
+                     {FOOT_FRICTION}), it pushed across with {:.0} N, at its grip on {:.0}% of \
+                     the steps",
                     ["lead", "rear"][side],
                     self.slid_cm[side],
                     self.moved_cm[side],
                     self.standing[side],
                     push,
-                    FOOT_FRICTION * push.max(0.0),
-                    self.grip[side] / steps,
+                    grip,
+                    grip / push.max(1e-9),
                     self.across[side] / steps,
                     100.0 * f64::from(self.at_grip[side]) / steps,
                 )
@@ -397,6 +399,14 @@ impl Env {
             // on the hips off, the weight it gives back to the feet, which
             // they grip by otherwise, is none, and they slid.
             feet_grip_by_floor: true,
+            // As firmly as DeepMimic's ground grips: trained to the same
+            // samples, an AI on a floor gripping with 0.6 of its push walked
+            // 2.37 m of the recording's 3.45, its feet sliding 1.1 m each
+            // while they stood, and one on 0.9 walked 3.21 m, its feet
+            // sliding 0.3 and 0.7 m. The game's feet, gripping by the hold
+            // on the hips, grip with 0.7 to 0.8 of the floor's push in
+            // random fights.
+            floor_grip: 0.9,
             ..Materials::default()
         };
         for setting in settings {

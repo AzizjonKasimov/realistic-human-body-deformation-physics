@@ -41,7 +41,9 @@ feet_grip_by_floor=false` plays them gripping as the game's fighters do,
 by the hold on their hips, which is off here, as runs trained before
 2026-12-02 learned; their world is 16 m wide unless `--width` says
 otherwise, and runs trained before 2026-12-02 learned in the game's, 1280
-px, whose right side stood 1.9 m ahead of the fighter.
+px, whose right side stood 1.9 m ahead of the fighter; and the floor grips
+with 0.9 of its push (`floor_grip`), where the runs before `floor09`
+learned on 0.6 (`--set floor_grip=0.6` plays them as they learned).
 """
 
 from __future__ import annotations
