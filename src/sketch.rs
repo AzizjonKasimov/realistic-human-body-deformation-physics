@@ -243,6 +243,185 @@ mod tests {
         ]
     }
 
+    /// From 0 to 1 as `x` goes from 0 to 1, smoothly at both ends.
+    fn ease(x: f64) -> f64 {
+        let x = x.clamp(0.0, 1.0);
+        x * x * x * (10.0 - 15.0 * x + 6.0 * x * x)
+    }
+
+    /// From 0 to 1 as `x` goes from 0 to 1, as a fist is thrown: fastest
+    /// four fifths of the way out, where it means to land, and braked over
+    /// the last fifth.
+    fn snap(x: f64) -> f64 {
+        let rise = |u: f64| 2.0 * u * u * u - u * u * u * u;
+        let x = x.clamp(0.0, 1.0);
+        if x < 0.8 {
+            0.8 * rise(x / 0.8)
+        } else {
+            1.0 - 0.2 * rise((1.0 - x) / 0.2)
+        }
+    }
+
+    /// A boxer's guard, drawn by hand: the chin down, the rear hand at the
+    /// chin with its elbow in front of the ribs, the lead hand in front of
+    /// the cheek.
+    fn ready() -> Pose {
+        let mut pose = profile::stance();
+        pose.thorax += 0.06;
+        pose.neck += 0.04;
+        pose.head += 0.10;
+        pose.fists = homes(&pose);
+        pose
+    }
+
+    /// Where the guard holds the fists for `pose`'s head.
+    fn homes(pose: &Pose) -> [(f64, f64); 2] {
+        let head = Joints::of(pose).head();
+        [
+            (head.0 + 0.150, head.1 - 0.030),
+            (head.0 + 0.066, head.1 - 0.062),
+        ]
+    }
+
+    /// A jab (`hand` 0) or a cross (1) drawn by hand, `ms` milliseconds
+    /// after it sets off, at a fighter `apart` body heights away: a sketch
+    /// of the order a boxer's body moves in, for agreeing how a punch should
+    /// look before it is built. The legs push first and the hips go forward
+    /// over the lead leg, the rear heel rising; the trunk and shoulders turn
+    /// into it next; the arm goes last, straight from the guard, fastest as
+    /// it lands; the other hand stays at the chin; and it all comes back the
+    /// way it went.
+    fn mock_punch(hand: usize, ms: f64, apart: f64) -> Pose {
+        // When each part sets off and arrives, and when it starts back and
+        // is home again, in milliseconds.
+        let (legs, turn, arm) = if hand == 1 {
+            (
+                (0.0, 150.0, 250.0, 520.0),
+                (30.0, 180.0, 240.0, 480.0),
+                (80.0, 200.0, 230.0, 450.0),
+            )
+        } else {
+            (
+                (0.0, 90.0, 150.0, 350.0),
+                (10.0, 100.0, 140.0, 330.0),
+                (25.0, 115.0, 135.0, 315.0),
+            )
+        };
+        let amount = |(from, to, back, home): (f64, f64, f64, f64), out: fn(f64) -> f64| {
+            out((ms - from) / (to - from)) - ease((ms - back) / (home - back))
+        };
+        let (legs, turn, arm) = (amount(legs, ease), amount(turn, ease), amount(arm, snap));
+        let mut pose = ready();
+        if hand == 1 {
+            pose.hips.0 += 0.055 * legs;
+            pose.hips.1 -= 0.018 * legs;
+            pose.pelvis += 0.05 * legs;
+            pose.feet[1].pitch += 0.62 * legs;
+            pose.lumbar += 0.07 * turn;
+            pose.thorax += 0.10 * turn;
+            pose.head += 0.04 * turn;
+            pose.shoulders[1] += 0.165 * turn;
+            pose.shoulders[0] -= 0.085 * turn;
+        } else {
+            pose.hips.0 += 0.030 * legs;
+            pose.hips.1 -= 0.006 * legs;
+            pose.feet[1].pitch += 0.18 * legs;
+            pose.lumbar += 0.02 * turn;
+            pose.thorax += 0.05 * turn;
+            pose.head += 0.03 * turn;
+            pose.shoulders[0] += 0.075 * turn;
+            pose.shoulders[1] -= 0.045 * turn;
+        }
+        // The fists ride on the trunk in their guard; the punching one is
+        // carried forward by its shoulder as the trunk turns, then thrown
+        // along the line from its shoulder to the other fighter's jaw.
+        let mut fists = homes(&pose);
+        let carried = if hand == 1 { 0.110 } else { 0.050 };
+        fists[hand].0 += carried * turn;
+        let joints = Joints::of(&pose);
+        let shoulder = joints.shoulder[hand];
+        let other = Joints::of(&ready());
+        let jaw = (apart - other.skull_base.0, other.skull_base.1);
+        let line = (jaw.0 - shoulder.0, jaw.1 - shoulder.1);
+        let far = (line.0 * line.0 + line.1 * line.1).sqrt();
+        let length = 0.955 * (profile::UPPER_ARM + profile::FOREARM + profile::HAND);
+        let end = (
+            shoulder.0 + line.0 * length / far,
+            shoulder.1 + line.1 * length / far,
+        );
+        let home = fists[hand];
+        let mut fist = (
+            home.0 + (end.0 - home.0) * arm,
+            home.1 + (end.1 - home.1) * arm,
+        );
+        // It stops on the other fighter's face.
+        let face = apart - other.head().0 - 0.066;
+        if fist.0 > face {
+            let stopped = (face - home.0) / (fist.0 - home.0);
+            fist = (face, home.1 + (fist.1 - home.1) * stopped);
+        }
+        fists[hand] = fist;
+        // The other hand closes on the chin while the punch is out.
+        let head = joints.head();
+        let chin = (head.0 + 0.066, head.1 - 0.058);
+        let rest = 1 - hand;
+        fists[rest].0 += (chin.0 - fists[rest].0) * turn;
+        fists[rest].1 += (chin.1 - fists[rest].1) * turn;
+        pose.fists = fists;
+        pose
+    }
+
+    /// A jab and a cross as boxers throw them, drawn by hand frame by frame
+    /// (`output/sketch/punches/jab-NNNN.png` and `cross-NNNN.png`, a frame a
+    /// step), with a sheet of their key moments: a sketch to agree how the
+    /// punches should look, not the engine (`cargo test --release --lib
+    /// print_punch_sketch -- --ignored --nocapture`). The frames have the
+    /// size and place of the app's captures of two fighters 0.65 body
+    /// heights apart, cropped to 300,60,800,580 and drawn at 0.8 of their
+    /// size, so `tools/film.py --below` plays them under such a film.
+    #[test]
+    #[ignore = "draws the punches by hand; run with --ignored --nocapture"]
+    fn print_punch_sketch() {
+        let folder = frames_folder("punches");
+        let apart = 0.65;
+        let (body, floor, stand) = (449.3, 454.0, 126.0);
+        let draw = |canvas: &mut Canvas, pose: &Pose, at: f64| {
+            canvas.draw(&Figure {
+                pose: ready(),
+                stand: at + apart * body,
+                facing: -1.0,
+            });
+            canvas.draw(&Figure {
+                pose: *pose,
+                stand: at,
+                facing: 1.0,
+            });
+        };
+        for (name, hand, frames) in [("jab", 0, 36), ("cross", 1, 46)] {
+            for frame in 0..frames {
+                // Six steps in the guard before it sets off.
+                let ms = (frame as f64 - 6.0) * 1000.0 / 60.0;
+                let mut canvas = Canvas::new(640, 464, body, floor);
+                draw(&mut canvas, &mock_punch(hand, ms, apart), stand);
+                canvas.save(&folder.join(format!("{name}-{frame:04}.png")));
+            }
+        }
+        // Key moments: the guard; the jab landing; the cross with the legs
+        // and hips gone and the arm still home, and landing.
+        let moments = [
+            mock_punch(0, -100.0, apart),
+            mock_punch(0, 110.0, apart),
+            mock_punch(1, 110.0, apart),
+            mock_punch(1, 200.0, apart),
+        ];
+        let width = 560.0;
+        let mut canvas = Canvas::new((width * moments.len() as f64) as usize, 464, body, floor);
+        for (index, pose) in moments.iter().enumerate() {
+            draw(&mut canvas, pose, stand - 30.0 + width * index as f64);
+        }
+        canvas.save(&folder.join("key_moments.png"));
+    }
+
     /// How low each key pose's parts reach, to set them on the floor, and a
     /// sheet of them side by side (`output/sketch/key_poses`), for setting
     /// key poses by eye (`cargo test --release --lib print_key_poses --

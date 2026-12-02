@@ -27,6 +27,8 @@ mod phases;
 #[cfg(test)]
 mod properties;
 mod punch;
+#[cfg(test)]
+mod punch_form;
 mod rise;
 mod shaped_bones;
 mod side_fights;
