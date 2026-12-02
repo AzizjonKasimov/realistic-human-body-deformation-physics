@@ -263,6 +263,39 @@ def benchmark(args):
         print(f"{envs} fighters on {args.threads} threads: {envs * steps / spent:.0f} samples a second ({spent / steps * 1000:.0f} ms a step of all)")
 
 
+def run_episode(engine, choose):
+    """One episode on a one-fighter engine: the bones each thirtieth of a
+    second, the reward a step, and how it ended."""
+    obs = engine.reset()
+    frames, rewards = [], []
+    while True:
+        frames.append(engine.bones())
+        obs, reward, ended = engine.step(np.clip(choose(obs), -1, 1))
+        rewards.append(float(reward[0]))
+        if ended[0]:
+            return frames, float(np.mean(rewards)), ("fell" if ended[0] == 1 else "stayed up to the end")
+
+
+def recorded_joints(clip: str):
+    """The recording the AI follows, as stick-figure lines each thirtieth of a
+    second, in the fighter's own body heights."""
+    path = REPO / "src" / "recorded" / f"{clip}.csv"
+    lines = [l for l in path.read_text().splitlines() if l and not l.startswith("#")]
+    header = lines[0].split(",")
+    data = np.array([[float(v) for v in l.split(",")] for l in lines[1:]])
+    col = {name: i for i, name in enumerate(header)}
+    links = [("head", "neck")] + [
+        (f"{s}_{a}", f"{s}_{b}")
+        for s in ("lead", "rear")
+        for a, b in (("shoulder", "elbow"), ("elbow", "wrist"), ("wrist", "knuckles"), ("hip", "knee"), ("knee", "ankle"), ("ankle", "heel"), ("heel", "ball"), ("ankle", "ball"))
+    ] + [("neck", "lead_shoulder"), ("neck", "rear_shoulder"), ("neck", "lead_hip"), ("neck", "rear_hip")]
+    out = []
+    for t in np.arange(0, data[-1, 0], 1 / 30):
+        row = np.array([np.interp(t, data[:, 0], data[:, j]) for j in range(data.shape[1])])
+        out.append([(row[col[a + "_x"]], row[col[a + "_y"]], row[col[b + "_x"]], row[col[b + "_y"]]) for a, b in links])
+    return out
+
+
 def play(args):
     import cv2
 
@@ -272,34 +305,55 @@ def play(args):
     model.load_state_dict(saved["model"])
     norm = Normalizer(saved["obs"])
     norm.mean, norm.var = saved["mean"], saved["var"]
-    engine = Engine(1, 1, args.clip, args.assist)
-    obs = engine.reset()
-    frames = []
-    reward_total, steps = 0.0, 0
-    while True:
-        frames.append(engine.bones())
+
+    def trained(obs):
         with torch.no_grad():
-            act = model.actor(torch.as_tensor(norm(obs).astype(np.float32))).numpy()
-        obs, reward, ended = engine.step(np.clip(act, -1, 1))
-        reward_total += float(reward[0])
-        steps += 1
-        if ended[0]:
-            how = "fell" if ended[0] == 1 else "reached the end of the recording"
-            break
+            return model.actor(torch.as_tensor(norm(obs).astype(np.float32))).numpy()
+
+    engine = Engine(1, 1, args.clip, args.assist)
+    ai_frames, ai_reward, ai_how = run_episode(engine, trained)
+    plain_frames, plain_reward, plain_how = run_episode(engine, lambda obs: np.zeros((1, engine.act), np.float32))
     engine.close()
-    size = 360
-    video = cv2.VideoWriter(str(run / "play.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 30, (size * 2, size))
-    for bones in frames:
-        image = np.full((size, size * 2, 3), 24, np.uint8)
-        floor = int(size * 0.92)
-        cv2.line(image, (0, floor), (size * 2, floor), (70, 70, 70), 1)
-        for ax, ay, bx, by in bones:
-            p = (int(size * 0.5 + ax * size * 0.8), int(floor - ay * size * 0.8))
-            q = (int(size * 0.5 + bx * size * 0.8), int(floor - by * size * 0.8))
-            cv2.line(image, p, q, (200, 170, 120), 3, cv2.LINE_AA)
+    recorded = recorded_joints(args.clip)
+
+    from PIL import Image
+
+    # One row each, as wide as the move travels, all at one scale with the
+    # same floor marks, so how far each gets is plain to see.
+    width, row, scale = 1080, 250, 190.0
+    rows = [
+        ("The recording (Ohio State, stepping forward)", recorded, (120, 200, 255)),
+        ("The AI after 15 minutes of training", ai_frames, (200, 170, 120)),
+        ("No AI (the same fighter, the same recording)", plain_frames, (150, 150, 150)),
+    ]
+    count = max(len(f) for _, f, _ in rows)
+    video = cv2.VideoWriter(str(run / "play.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 30, (width, row * 3))
+    stills, gif = [], []
+    for k in range(count):
+        image = np.full((row * 3, width, 3), 24, np.uint8)
+        for r, (label, frames, color) in enumerate(rows):
+            top, floor = r * row, r * row + row - 18
+            cv2.line(image, (0, floor), (width, floor), (70, 70, 70), 1)
+            for metre in range(6):
+                x = int(60 + metre / 1.75 * scale)
+                cv2.line(image, (x, floor), (x, floor + 6), (90, 90, 90), 1)
+            cv2.putText(image, label, (8, top + 20), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (220, 220, 220), 1, cv2.LINE_AA)
+            for ax, ay, bx, by in frames[min(k, len(frames) - 1)]:
+                a = (int(60 + ax * scale), int(floor - ay * scale))
+                b = (int(60 + bx * scale), int(floor - by * scale))
+                cv2.line(image, a, b, color, 3, cv2.LINE_AA)
+        cv2.putText(image, f"{k / 30:.1f} s", (width - 70, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (180, 180, 180), 1, cv2.LINE_AA)
         video.write(image)
+        if k % 2 == 0:
+            gif.append(Image.fromarray(cv2.cvtColor(cv2.resize(image, (width // 2, row * 3 // 2)), cv2.COLOR_BGR2RGB)))
+        if k % 30 == 0:
+            stills.append(image)
     video.release()
-    print(f"played {steps} actions ({steps / 30:.1f} s), {how}; reward {reward_total / max(steps, 1):.3f} a step -> {run / 'play.mp4'}")
+    gif[0].save(run / "play.gif", save_all=True, append_images=gif[1:], duration=67, loop=0)
+    cv2.imwrite(str(run / "play_sheet.jpg"), np.vstack(stills[:7]), [cv2.IMWRITE_JPEG_QUALITY, 80])
+    print(f"AI: {len(ai_frames) / 30:.1f} s, {ai_how}, reward {ai_reward:.3f} a step")
+    print(f"no AI: {len(plain_frames) / 30:.1f} s, {plain_how}, reward {plain_reward:.3f} a step")
+    print(f"-> {run / 'play.mp4'}, {run / 'play_sheet.jpg'}")
 
 
 def main():
