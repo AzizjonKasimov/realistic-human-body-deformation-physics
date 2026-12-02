@@ -98,12 +98,20 @@ pub struct Practice {
 pub enum Clip {
     /// Stepping forward in a fighting stance (ACCAD, `src/recorded/advance.csv`).
     Advance,
+    /// Stepping back in a fighting stance, 2.9 m in 7.7 s
+    /// (`src/recorded/retreat.csv`).
+    Retreat,
+    /// Bouncing in place in a fighting stance, 7.5 s
+    /// (`src/recorded/bounce.csv`).
+    Bounce,
 }
 
 impl Clip {
     pub fn named(name: &str) -> Option<Clip> {
         match name {
             "advance" => Some(Clip::Advance),
+            "retreat" => Some(Clip::Retreat),
+            "bounce" => Some(Clip::Bounce),
             _ => None,
         }
     }
@@ -111,6 +119,8 @@ impl Clip {
     fn recording(self) -> Recording {
         match self {
             Clip::Advance => Recording::parse(include_str!("../recorded/advance.csv")),
+            Clip::Retreat => Recording::parse(include_str!("../recorded/retreat.csv")),
+            Clip::Bounce => Recording::parse(include_str!("../recorded/bounce.csv")),
         }
     }
 }
@@ -1080,21 +1090,26 @@ mod tests {
     #[test]
     #[ignore = "prints the recording's start moments; run with --ignored --nocapture"]
     fn print_start_moments() {
-        let recording = Clip::Advance.recording();
         let stance = profile::stance();
-        let mut seconds = 0.0;
-        while seconds <= recording.duration() {
-            let off: f64 = read_pose(&recording.pose_at(seconds, &stance))
-                .turns
-                .iter()
-                .map(|turn| turn * turn)
-                .sum::<f64>()
-                .sqrt();
-            println!("{seconds:5.2} s: {off:.3} rad from the stance");
-            seconds += 0.25;
-        }
-        for (seconds, off) in start_moments(&recording) {
-            println!("start moment {seconds:5.2} s, {off:.3} rad from the stance");
+        for clip in [Clip::Advance, Clip::Retreat, Clip::Bounce] {
+            let recording = clip.recording();
+            println!("{clip:?}, {:.2} s:", recording.duration());
+            let mut seconds = 0.0;
+            let mut line = String::new();
+            while seconds <= recording.duration() {
+                let off: f64 = read_pose(&recording.pose_at(seconds, &stance))
+                    .turns
+                    .iter()
+                    .map(|turn| turn * turn)
+                    .sum::<f64>()
+                    .sqrt();
+                line.push_str(&format!(" {seconds:.2} s {off:.2},"));
+                seconds += 0.25;
+            }
+            println!("  rad from the stance every quarter second:{line}");
+            for (seconds, off) in start_moments(&recording) {
+                println!("  start moment {seconds:5.2} s, {off:.3} rad from the stance");
+            }
         }
     }
 }

@@ -184,6 +184,33 @@ impl Recording {
             });
         }
         assert!(frames.len() >= 2, "a recording needs two frames or more");
+        // A point missing from the first frames, as a marker hidden as the
+        // capture began, takes its first value seen: carried forward alone,
+        // it stayed missing, and every pose laid over the first frame with it
+        // (ACCAD's retreat and bounce began with a knuckle or an ankle
+        // missing).
+        let fill = |place: &mut Place, later: Place| {
+            if !(place.0.is_finite() && place.1.is_finite()) {
+                *place = later;
+            }
+        };
+        for index in (0..frames.len() - 1).rev() {
+            let later = frames[index + 1];
+            let frame = &mut frames[index];
+            fill(&mut frame.head, later.head);
+            fill(&mut frame.neck, later.neck);
+            for side in 0..2 {
+                fill(&mut frame.shoulder[side], later.shoulder[side]);
+                fill(&mut frame.elbow[side], later.elbow[side]);
+                fill(&mut frame.wrist[side], later.wrist[side]);
+                fill(&mut frame.knuckles[side], later.knuckles[side]);
+                fill(&mut frame.hip[side], later.hip[side]);
+                fill(&mut frame.knee[side], later.knee[side]);
+                fill(&mut frame.ankle[side], later.ankle[side]);
+                fill(&mut frame.heel[side], later.heel[side]);
+                fill(&mut frame.ball[side], later.ball[side]);
+            }
+        }
         let start = frames[0].time;
         for frame in &mut frames {
             frame.time -= start;
