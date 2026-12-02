@@ -10,7 +10,7 @@ trained by PPO (Schulman et al. 2017), as DeepMimic's are (Peng et al.
 This file's PPO follows CleanRL's (Huang et al., MIT) in outline.
 
   .venv_motion\\Scripts\\python.exe tools\\motion\\train.py --minutes 15 --out output\\movement_ai\\run1
-      [--envs 32] [--threads 8] [--assist 0] [--set NAME=VALUE ...] [--device cuda]
+      [--samples N] [--envs 32] [--threads 8] [--assist 0] [--set NAME=VALUE ...] [--width PX] [--device cuda]
   ... train.py --benchmark            times the engine alone, random actions
   ... train.py --play RUN_DIR         plays the trained AI once and films it
 
@@ -21,15 +21,19 @@ DeepMimic's sizes would take at the speed measured.
 
 `--play` films the recording, the AI, and the fighter with no AI in rows
 (`play.mp4`, `play.gif`, `play_sheet.jpg`) and writes `play.txt`: how far
-each went forward, and what each foot did on the floor (how far it slid
-while standing on it, and how hard the floor bore it against the grip the
-engine gave it), and how often each joint pulled with all its muscles'
-strength. `--set` changes the fighters' `Materials` (the films then
-carry the settings in their names): the fighters' feet grip by how hard the
-floor bears them (`feet_grip_by_floor`), and `--set
+each went forward, at the farthest and at the end, and what the engine's
+read-outs found (`rp::training::report_lines`): what each foot did on the
+floor (how far it slid while standing on it, and how hard the floor bore it
+against the grip the engine gave it), how often each joint pulled with all
+its muscles' strength and which way, and when the fighter met the world's
+sides. `--set` changes the fighters' `Materials` and `--width` the world's
+width (the films then carry them in their names): the fighters' feet grip
+by how hard the floor bears them (`feet_grip_by_floor`), and `--set
 feet_grip_by_floor=false` plays them gripping as the game's fighters do,
 by the hold on their hips, which is off here, as runs trained before
-2026-12-02 learned.
+2026-12-02 learned; their world is 16 m wide unless `--width` says
+otherwise, and runs trained before 2026-12-02 learned in the game's, 1280
+px, whose right side stood 1.9 m ahead of the fighter.
 """
 
 from __future__ import annotations
@@ -48,23 +52,18 @@ import torch.nn as nn
 
 REPO = Path(__file__).resolve().parents[2]
 EXE = REPO / "target" / "release" / ("train_env.exe" if sys.platform == "win32" else "train_env")
-# The joints the AI turns, in the engine's order (`Hinge::ALL`).
-JOINTS = [
-    "lower back", "middle back", "neck", "head",
-    "lead shoulder", "lead elbow", "lead wrist", "lead hip", "lead knee", "lead ankle",
-    "rear shoulder", "rear elbow", "rear wrist", "rear hip", "rear knee", "rear ankle",
-]
 
 
 class Engine:
     """The engine's fighters, over a pipe."""
 
-    def __init__(self, envs: int, threads: int, clip: str, assist: float, settings=()):
+    def __init__(self, envs: int, threads: int, clip: str, assist: float, settings=(), width=None):
         if not EXE.exists():
             sys.exit(f"build it first: cargo build --release --bin train_env ({EXE})")
         self.process = subprocess.Popen(
             [str(EXE), "--envs", str(envs), "--threads", str(threads), "--clip", clip, "--assist", str(assist)]
-            + [part for setting in settings for part in ("--set", setting)],
+            + [part for setting in settings for part in ("--set", setting)]
+            + (["--width", str(width)] if width else []),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
         )
@@ -98,37 +97,17 @@ class Engine:
         count = int(self._read(1, "<u4")[0])
         return self._read(count * 4, "<f4").reshape(count, 4)
 
-    def feet(self) -> list:
-        """What the first fighter's feet did on the floor over its last
-        episode that ended (`rp::training::Feet`), one line a foot, and a
-        line of the joints that pulled at their full strength
-        (`rp::training::Strength`)."""
+    def report(self) -> list:
+        """What the engine's read-outs found over the first fighter's last
+        episode that ended (`rp::training::report_lines`): each foot on the
+        floor, the joints at full strength, the world's sides; a line each."""
         self.process.stdin.write(b"F")
         self.process.stdin.flush()
-        numbers = self._read(14, "<f4")
-        strength = self._read(17, "<f4")
-        lines = []
-        for side, name in enumerate(["lead", "rear"]):
-            slid, moved, push, grip, across, standing, at_grip = numbers[side * 7 : side * 7 + 7]
-            steps = max(standing, 1.0)
-            lines.append(
-                f"{name} foot: slid {slid:.1f} cm standing on the floor, moved {moved:.1f} cm off it; "
-                f"standing ({standing:.0f} steps) the floor bore it with {push / steps:.0f} N, a shoe on a dry "
-                f"floor would grip with {0.6 * max(push / steps, 0.0):.0f} N, the engine let it grip with "
-                f"{grip / steps:.0f} N, it pushed across with {across / steps:.0f} N, at its grip on "
-                f"{100.0 * at_grip / steps:.0f}% of the steps"
-            )
-        steps = max(strength[16], 1.0)
-        strained = sorted(
-            ((100.0 * at_full / steps, name) for name, at_full in zip(JOINTS, strength[:16]) if at_full / steps >= 0.01),
-            reverse=True,
-        )
-        lines.append(
-            "joints at their full strength, share of the steps: " + ", ".join(f"{name} {share:.0f}%" for share, name in strained)
-            if strained
-            else "no joint pulled at its full strength"
-        )
-        return lines
+        size = int(self._read(1, "<u4")[0])
+        data = self.process.stdout.read(size)
+        if len(data) != size:
+            raise RuntimeError("the engine stopped")
+        return data.decode("utf-8").splitlines()
 
     def close(self):
         try:
@@ -182,7 +161,7 @@ class ActorCritic(nn.Module):
 
 def train(args):
     device = torch.device(args.device)
-    engine = Engine(args.envs, args.threads, args.clip, args.assist, args.set)
+    engine = Engine(args.envs, args.threads, args.clip, args.assist, args.set, args.width)
     model = ActorCritic(engine.obs, engine.act).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=3e-4, eps=1e-5)
     norm = Normalizer(engine.obs)
@@ -199,7 +178,9 @@ def train(args):
     episode_steps = np.zeros(n)
     finished_lengths, finished_fell = [], []
     engine_seconds = 0.0
-    while time.time() - started < args.minutes * 60:
+    # Until the samples asked for, so that two runs compare alike whatever
+    # else the PC is doing, or else for the minutes asked for.
+    while (samples < args.samples) if args.samples else (time.time() - started < args.minutes * 60):
         round_ += 1
         buf_obs = np.zeros((horizon, n, engine.obs), np.float32)
         buf_act = np.zeros((horizon, n, engine.act), np.float32)
@@ -295,6 +276,7 @@ def train(args):
                 "act": engine.act,
                 "minutes": minutes,
                 "settings": list(args.set),
+                "width": args.width,
             },
             args.out / "policy.pt",
         )
@@ -307,7 +289,8 @@ def train(args):
         f"({args.envs} fighters, {args.threads} threads; the engine took {engine_seconds / spent:.0%} of the time).",
         f"At that speed: 2 million samples take {2e6 / rate / 60:.0f} minutes, 10 million {1e7 / rate / 3600:.1f} hours, "
         f"60 million (DeepMimic's budget for one skill) {6e7 / rate / 3600:.1f} hours.",
-        f"Settings: {', '.join(args.set) if args.set else 'none changed'}.",
+        f"Settings: {', '.join(args.set) if args.set else 'none changed'}; "
+        f"world {args.width or 'the training width'} px wide.",
     ]
     (args.out / "summary.txt").write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
@@ -315,7 +298,7 @@ def train(args):
 
 def benchmark(args):
     for envs in (8, 16, 32):
-        engine = Engine(envs, args.threads, args.clip, args.assist, args.set)
+        engine = Engine(envs, args.threads, args.clip, args.assist, args.set, args.width)
         engine.reset()
         rng = np.random.default_rng(1)
         steps = 30
@@ -374,11 +357,11 @@ def play(args):
         with torch.no_grad():
             return model.actor(torch.as_tensor(norm(obs).astype(np.float32))).numpy()
 
-    engine = Engine(1, 1, args.clip, args.assist, args.set)
+    engine = Engine(1, 1, args.clip, args.assist, args.set, args.width)
     ai_frames, ai_reward, ai_how = run_episode(engine, trained)
-    ai_feet = engine.feet()
+    ai_feet = engine.report()
     plain_frames, plain_reward, plain_how = run_episode(engine, lambda obs: np.zeros((1, engine.act), np.float32))
-    plain_feet = engine.feet()
+    plain_feet = engine.report()
     engine.close()
     recorded = recorded_joints(args.clip)
 
@@ -391,11 +374,12 @@ def play(args):
         found = re.search(r"in ([\d.]+) minutes", (run / "summary.txt").read_text())
         minutes = float(found.group(1)) if found else None
     trained_label = f"The AI after {minutes:.0f} minutes of training" if minutes else "The trained AI"
-    if args.set:
-        trained_label += f" ({', '.join(args.set)})"
-    # Played with other settings, its films and report get names of their
-    # own, beside the ones played as trained.
-    stem = "play" + "".join("_" + setting.replace("=", "-") for setting in args.set)
+    played_with = list(args.set) + ([f"width={args.width:g}"] if args.width else [])
+    if played_with:
+        trained_label += f" ({', '.join(played_with)})"
+    # Played with other settings or another world's width, its films and
+    # report get names of their own, beside the ones played as trained.
+    stem = "play" + "".join("_" + setting.replace("=", "-") for setting in played_with)
 
     # One row each, as wide as the move travels, all at one scale with the
     # same floor marks, so how far each gets is plain to see.
@@ -456,6 +440,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", type=Path, default=REPO / "output" / "movement_ai" / "run")
     parser.add_argument("--minutes", type=float, default=15)
+    parser.add_argument(
+        "--samples",
+        type=int,
+        default=None,
+        help="train until this many samples instead of for --minutes: runs compared so learn as much whatever else the PC runs",
+    )
     parser.add_argument("--envs", type=int, default=32)
     parser.add_argument("--threads", type=int, default=8)
     parser.add_argument("--clip", default="advance")
@@ -466,6 +456,12 @@ def main():
         default=[],
         metavar="NAME=VALUE",
         help="change one of the fighters' Materials, as strike_scenarios --set does (repeatable)",
+    )
+    parser.add_argument(
+        "--width",
+        type=float,
+        default=None,
+        help="how wide the fighters' world is, in pixels (the engine's TRAINING_WIDTH, 5120, unless given; the game's is 1280)",
     )
     parser.add_argument("--horizon", type=int, default=64)
     parser.add_argument("--epochs", type=int, default=5)

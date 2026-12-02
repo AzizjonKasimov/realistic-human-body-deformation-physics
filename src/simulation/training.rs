@@ -21,8 +21,10 @@
 //! what a shoe on a dry floor grips with under the weight the floor bore, and
 //! the first AI trained so learned to skate, its feet sliding 1.5 to 1.8 m
 //! while they stood on the floor in the 6.4 s recording (`Feet`, which
-//! `train.py --play` prints). What else the engine may hold the AI back by,
-//! its muscles' strength, is read out the same way (`Strength`).
+//! `train.py --play` prints). What else the engine may hold the AI back by
+//! is read out the same way: its muscles' strength (`Strength`), and the
+//! sides of its world, which nothing passes and which stood 1.9 m ahead of
+//! it in the game's world (`Walls`, `TRAINING_WIDTH`).
 
 use super::fighter::{create_side_fighter_in, Rig};
 use super::mover::{Driven, Frame};
@@ -44,6 +46,14 @@ const ACTION_SCALE: f64 = 0.5;
 const FALLEN_HIPS: f64 = 0.30;
 /// The trunk leaning further than this, in radians, has fallen.
 const FALLEN_LEAN: f64 = 1.1;
+/// How wide a training fighter's world is, in pixels: four of the game's
+/// (`SCENARIO_WIDTH`, 4.0 m), 16 m, so that a fighter standing where the
+/// game's world has it, 666 px from the left side, has 13.9 m ahead. In the
+/// game's world it had 1.9 m: the first AI to walk on real grip met the
+/// right side 3.4 s in, 1.45 m forward, and fell back off it at 5.5 s, the
+/// "invisible wall" the user saw in its film; in this world the same AI
+/// stayed up all 6.4 s and walked 1.82 m (`Walls`).
+pub const TRAINING_WIDTH: f64 = 4.0 * crate::scenarios::SCENARIO_WIDTH;
 /// Body heights to metres, for the reward's distances.
 const METRES: f64 = 1.75;
 
@@ -109,23 +119,6 @@ pub struct Feet {
 }
 
 impl Feet {
-    /// The numbers `train_env` writes for it: for each foot, the lead's
-    /// first, each field in the order above.
-    pub fn numbers(&self) -> [f32; 14] {
-        let mut out = [0.0; 14];
-        for side in 0..2 {
-            let at = side * 7;
-            out[at] = self.slid_cm[side] as f32;
-            out[at + 1] = self.moved_cm[side] as f32;
-            out[at + 2] = self.floor_push[side] as f32;
-            out[at + 3] = self.grip[side] as f32;
-            out[at + 4] = self.across[side] as f32;
-            out[at + 5] = self.standing[side] as f32;
-            out[at + 6] = self.at_grip[side] as f32;
-        }
-        out
-    }
-
     /// One line a foot: how far it slid and moved, and, over its steps on
     /// the floor, the floor's push up, its grip against what a shoe on a dry
     /// floor would grip with, and how often it pushed across at its grip.
@@ -161,46 +154,99 @@ impl Feet {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Strength {
     /// For each joint a pose turns, in `Hinge::ALL`'s order, the world's
-    /// steps whose last substep it pulled at its full strength, and the
-    /// steps counted.
-    pub at_full: [u32; ACTION_SIZE],
+    /// steps whose last substep it pulled at its full strength each way:
+    /// first the way a pose's turn of it is negative, then positive
+    /// (`hinge_ways`); and the steps counted.
+    pub at_full: [[u32; 2]; ACTION_SIZE],
     pub steps: u32,
 }
 
 impl Strength {
-    /// The numbers `train_env` writes for it: each joint's steps at full
-    /// strength, then the steps counted.
-    pub fn numbers(&self) -> [f32; ACTION_SIZE + 1] {
-        let mut out = [0.0; ACTION_SIZE + 1];
-        for (place, &steps) in self.at_full.iter().enumerate() {
-            out[place] = steps as f32;
-        }
-        out[ACTION_SIZE] = self.steps as f32;
-        out
-    }
-
     /// The joints that pulled at full strength on at least one step in a
-    /// hundred, the most often first, as a share of the steps.
+    /// hundred, the most often first, as a share of the steps, and which
+    /// way.
     pub fn line(&self) -> String {
         let steps = f64::from(self.steps.max(1));
+        let share = |count: u32| 100.0 * f64::from(count) / steps;
         let mut strained: Vec<(f64, String)> = Hinge::ALL
             .iter()
             .zip(self.at_full)
-            .map(|(&hinge, at_full)| (100.0 * f64::from(at_full) / steps, hinge_name(hinge)))
-            .filter(|(share, _)| *share >= 1.0)
+            .filter(|(_, ways)| share(ways[0] + ways[1]) >= 1.0)
+            .map(|(&hinge, ways)| {
+                let names = hinge_ways(hinge);
+                let each: Vec<String> = (0..2)
+                    .filter(|&way| ways[way] > 0)
+                    .map(|way| format!("{} {:.0}%", names[way], share(ways[way])))
+                    .collect();
+                (
+                    share(ways[0] + ways[1]),
+                    format!(
+                        "{} {:.0}% ({})",
+                        hinge_name(hinge),
+                        share(ways[0] + ways[1]),
+                        each.join(", ")
+                    ),
+                )
+            })
             .collect();
         strained.sort_by(|a, b| b.0.total_cmp(&a.0));
         if strained.is_empty() {
             return "no joint pulled at its full strength".to_string();
         }
-        let listed: Vec<String> = strained
-            .iter()
-            .map(|(share, name)| format!("{name} {share:.0}%"))
-            .collect();
+        let listed: Vec<String> = strained.into_iter().map(|(_, text)| text).collect();
         format!(
             "joints at their full strength, share of the steps: {}",
             listed.join(", ")
         )
+    }
+}
+
+/// When the fighter met the sides of its world over an episode, for the
+/// tools that print it (`Env::walls`): nothing passes them
+/// (`World::constrain_to_world`), so a fighter walking into one is stopped
+/// as by a wall no one can see. The game's world, 1280 px (4.0 m) wide, had
+/// the training fighter stand 1.9 m from its right side, while the recording
+/// it learned to follow walks 3.45 m forward (`TRAINING_WIDTH`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Walls {
+    /// The world's steps on which some of the fighter's flesh or bones
+    /// stood at a side, and when the first began, in seconds.
+    pub steps: u32,
+    pub first: Option<f64>,
+}
+
+impl Walls {
+    pub fn line(&self) -> String {
+        match self.first {
+            Some(first) => format!(
+                "met the world's side on {} steps, the first at {first:.1} s",
+                self.steps
+            ),
+            None => "never met the world's sides".to_string(),
+        }
+    }
+}
+
+/// Everything the read-outs found over an episode, a line each: each foot,
+/// the joints at full strength, and the world's sides.
+pub fn report_lines(feet: &Feet, strength: &Strength, walls: &Walls) -> Vec<String> {
+    let mut lines = feet.lines();
+    lines.push(strength.line());
+    lines.push(walls.line());
+    lines
+}
+
+/// Which way a joint's muscles turn it, in plain words: first the way a
+/// pose's turn of it is negative, then positive (`fighter::hinge_range`).
+fn hinge_ways(hinge: Hinge) -> [&'static str; 2] {
+    match hinge {
+        Hinge::Back | Hinge::Mid | Hinge::Neck | Hinge::Head => ["forward", "back"],
+        Hinge::Shoulder(_) => ["arm back", "arm forward"],
+        Hinge::Elbow(_) => ["straightening", "bending"],
+        Hinge::Wrist(_) => ["one way", "the other way"],
+        Hinge::Hip(_) => ["thigh back", "thigh forward"],
+        Hinge::Knee(_) => ["bending", "straightening"],
+        Hinge::Ankle(_) => ["toes down", "toes up"],
     }
 }
 
@@ -249,19 +295,26 @@ pub struct Env {
     last_body: Reading,
     last_pose: Reading,
     /// What the feet did on the floor this episode, and over the last
-    /// episode that ended; and how often its joints pulled at full strength.
+    /// episode that ended; how often its joints pulled at full strength; and
+    /// when it met the world's sides.
     feet: Feet,
     last_feet: Feet,
     strength: Strength,
     last_strength: Strength,
+    walls: Walls,
+    last_walls: Walls,
+    /// How wide its world is, in pixels: nothing passes its sides.
+    width: f64,
 }
 
 impl Env {
     /// One fighter built in its stance and settled with its hips held, as the
-    /// game builds one, then `assist` of that hold left on (0 for none).
-    /// `settings` (each `name=value`, as `--set` takes them) change its
-    /// `Materials` before it is built.
-    pub fn new(clip: Clip, assist: f64, settings: &[String]) -> Env {
+    /// game builds one, then `assist` of that hold left on (0 for none), in
+    /// a world `width` pixels wide (`TRAINING_WIDTH`; the fighter stands
+    /// where the game's world has it, 666 px from the left side). `settings`
+    /// (each `name=value`, as `--set` takes them) change its `Materials`
+    /// before it is built.
+    pub fn new(clip: Clip, assist: f64, settings: &[String], width: f64) -> Env {
         let mut materials = Materials {
             // As the game plays it: each substep's soft work worked out once
             // for its passes, the same to the last bit and faster.
@@ -302,26 +355,49 @@ impl Env {
             last_feet: Feet::default(),
             strength: Strength::default(),
             last_strength: Strength::default(),
+            walls: Walls::default(),
+            last_walls: Walls::default(),
+            width,
         };
         env.reset();
         env
     }
 
-    /// How often the joints pulled at full strength this episode so far.
-    pub fn strength(&self) -> Strength {
-        self.strength
+    /// What the read-outs found this episode so far, a line each
+    /// (`report_lines`).
+    pub fn report(&self) -> Vec<String> {
+        report_lines(&self.feet, &self.strength, &self.walls)
     }
 
-    /// How often the joints pulled at full strength over the last episode
-    /// that ended.
-    pub fn last_strength(&self) -> Strength {
-        self.last_strength
+    /// What the read-outs found over the last episode that ended.
+    pub fn last_report(&self) -> Vec<String> {
+        report_lines(&self.last_feet, &self.last_strength, &self.last_walls)
+    }
+
+    /// Notes whether any of the fighter's flesh or bones stood at a side of
+    /// its world after the world's last step, `seconds` into the episode.
+    fn log_walls(&mut self, seconds: f64) {
+        let world = &self.world;
+        let (low, high) = (
+            WORLD_SIDE_MARGIN + 0.5,
+            self.width - WORLD_SIDE_MARGIN - 0.5,
+        );
+        let at_side = |x: f64| x <= low || x >= high;
+        let met = world.points.iter().any(|point| at_side(point.position.x))
+            || world
+                .bones
+                .iter()
+                .any(|bone| at_side(bone.a.x) || at_side(bone.b.x));
+        if met {
+            self.walls.steps += 1;
+            self.walls.first.get_or_insert(seconds);
+        }
     }
 
     /// Counts the joints that pulled at their full strength on the world's
     /// last step's last substep (`World::solve_joint_drives`).
     fn log_strength(&mut self) {
-        let (rig, _) = self.rig();
+        let (rig, frame) = self.rig();
         let world = &self.world;
         let h = world.materials.fixed_dt / world.materials.substeps as f64;
         for (place, &index) in rig.hinges.iter().enumerate() {
@@ -332,21 +408,20 @@ impl Env {
                 continue;
             }
             let (least, most) = joint.drive.bounds(limit);
-            if joint.drive_impulse >= 0.99 * most || joint.drive_impulse <= 0.99 * least {
-                self.strength.at_full[place] += 1;
-            }
+            // A pose's turns are `-facing` times the window's
+            // (`read_body`): a fighter facing right turning a joint with
+            // positive torque in the window turns it the pose's negative way.
+            let window_way = if joint.drive_impulse >= 0.99 * most && most > 0.0 {
+                1.0
+            } else if joint.drive_impulse <= 0.99 * least && least < 0.0 {
+                -1.0
+            } else {
+                continue;
+            };
+            let way = usize::from(-frame.facing * window_way > 0.0);
+            self.strength.at_full[place][way] += 1;
         }
         self.strength.steps += 1;
-    }
-
-    /// What the feet did on the floor this episode so far.
-    pub fn feet(&self) -> Feet {
-        self.feet
-    }
-
-    /// What the feet did on the floor over the last episode that ended.
-    pub fn last_feet(&self) -> Feet {
-        self.last_feet
     }
 
     /// Each foot's ends, the lead's first, where they are and whether they
@@ -415,9 +490,11 @@ impl Env {
         if self.time > 0.0 {
             self.last_feet = self.feet;
             self.last_strength = self.strength;
+            self.last_walls = self.walls;
         }
         self.feet = Feet::default();
         self.strength = Strength::default();
+        self.walls = Walls::default();
         self.world = self.start.clone();
         self.time = 0.0;
         self.first_body = self.read_body();
@@ -527,12 +604,12 @@ impl Env {
             mover.driven = Some(Driven { pose, turns });
         }
         let dt = self.start.materials.fixed_dt;
-        for _ in 0..STEPS_PER_ACTION {
+        for step in 0..STEPS_PER_ACTION {
             let before = self.feet_ends();
-            self.world
-                .step(dt, &InputState::default(), crate::scenarios::SCENARIO_WIDTH);
+            self.world.step(dt, &InputState::default(), self.width);
             self.log_feet(&before);
             self.log_strength();
+            self.log_walls(self.time + dt * (step + 1) as f64);
         }
         self.time = ahead;
         let body = self.read_body();
@@ -671,8 +748,9 @@ impl VecEnv {
         clip: Clip,
         assist: f64,
         settings: &[String],
+        width: f64,
     ) -> VecEnv {
-        let one = Env::new(clip, assist, settings);
+        let one = Env::new(clip, assist, settings, width);
         VecEnv {
             envs: vec![one; count],
             threads: threads.max(1),
@@ -756,7 +834,7 @@ mod tests {
     fn print_training_start() {
         for (assist, by_floor) in [(1.0, false), (0.0, false), (0.0, true)] {
             let settings = [format!("feet_grip_by_floor={by_floor}")];
-            let mut env = Env::new(Clip::Advance, assist, &settings);
+            let mut env = Env::new(Clip::Advance, assist, &settings, TRAINING_WIDTH);
             let (rig, frame) = env.rig();
             let thorax = &env.world.bones[rig.thoracic];
             let pelvis = &env.world.bones[rig.pelvis];
@@ -783,16 +861,15 @@ mod tests {
                     break;
                 }
             }
-            for line in env.feet().lines() {
+            for line in env.report() {
                 println!("  {line}");
             }
-            println!("  {}", env.strength().line());
         }
     }
 
     #[test]
     fn an_episode_sees_and_rewards_in_bounds() {
-        let mut env = Env::new(Clip::Advance, 1.0, &[]);
+        let mut env = Env::new(Clip::Advance, 1.0, &[], TRAINING_WIDTH);
         let first = env.reset();
         assert_eq!(first.len(), OBSERVATION_SIZE);
         assert!(first.iter().all(|v| v.is_finite()));

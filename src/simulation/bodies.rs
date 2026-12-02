@@ -376,6 +376,9 @@ impl World {
             // Mirrored, the muscles that turned the joint each way turn it
             // the other way in the window's angles.
             joint.drive.muscles.swap(0, 1);
+            if let Some(each_way) = &mut joint.drive.each_way {
+                each_way.swap(0, 1);
+            }
         }
         for tendon in &mut world.tendons {
             tendon.from.sigma = -tendon.from.sigma;

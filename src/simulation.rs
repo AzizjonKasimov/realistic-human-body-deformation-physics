@@ -434,6 +434,16 @@ pub struct Materials {
     /// well past its range, 0 none, the floor pushing the hand or foot
     /// alone, to set the two beside each other.
     pub stops_bear_floor: f64,
+    /// The most a side-view fighter's calf muscles push its toes down with
+    /// at the ankle, and the most the muscles in front of the shin pull
+    /// them up with, in newton metres. Both are 110 as built, the ankle's
+    /// one strength (`fighter::ANKLE_STRENGTH`); a person's calf is much
+    /// stronger than the muscles that lift the toes, and a movement AI
+    /// walking the fighter pushed its rear ankle at full strength on 23% of
+    /// its steps (`training.rs`), so these test what a stronger push does.
+    /// Read as the fighter is built.
+    pub ankle_push_strength: f64,
+    pub ankle_lift_strength: f64,
     /// How firmly legs that carry a fighter's hips push them across toward
     /// where its pose puts them over its feet, and keep its pelvis tilted
     /// as the pose has it, in hertz on the body's weight and on its turning
@@ -762,6 +772,8 @@ impl Default for Materials {
             floor_lifts_flesh: true,
             fighter_slip_play: 0.6,
             stops_bear_floor: 1.0,
+            ankle_push_strength: fighter::ANKLE_STRENGTH,
+            ankle_lift_strength: fighter::ANKLE_STRENGTH,
             legs_across_hertz: 2.0,
             legs_tilt_hertz: 3.0,
             legs_up_hertz: 0.0,

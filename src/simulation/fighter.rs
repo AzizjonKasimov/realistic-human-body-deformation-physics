@@ -102,7 +102,7 @@ fn hinge_drive(hinge: Hinge) -> (f64, f64) {
         Hinge::Wrist(_) => 14.0,
         Hinge::Hip(_) => HIP_STRENGTH,
         Hinge::Knee(_) => 200.0,
-        Hinge::Ankle(_) => 110.0,
+        Hinge::Ankle(_) => ANKLE_STRENGTH,
     };
     // A joint's stiffness grows with the torque its muscles hold (at the
     // elbow 8.7 N·m/rad and 6.2 more for each N·m held, Gomi and Osu 1998):
@@ -121,6 +121,11 @@ fn hinge_drive(hinge: Hinge) -> (f64, f64) {
 /// (`hinge_drive`): both hips' together are what keeps a fighter's pelvis
 /// tilted as its moves have it (`mover.rs`, `CARRY_TILT_LIMIT`).
 pub(super) const HIP_STRENGTH: f64 = 200.0;
+
+/// How strongly the muscles across an ankle turn it at most, each way, in
+/// newton metres (`hinge_drive`; `Materials::ankle_push_strength` and
+/// `ankle_lift_strength` change each way).
+pub(super) const ANKLE_STRENGTH: f64 = 110.0;
 
 /// How long a fighter's neck muscles take to change how hard they pull by
 /// their whole strength, in seconds (`JointDrive::rise`): struck, a head
@@ -767,6 +772,19 @@ fn add_side_skeleton(
     };
     let drive_of = |hinge: Hinge, limb: Limb| {
         let (stiffness, max_torque) = hinge_drive(hinge);
+        // An ankle whose muscles push the toes down and pull them up with
+        // other strengths than `hinge_drive`'s (`Materials`). The fighter
+        // faces right, so pushing the toes down turns the foot with positive
+        // torque in the window's angles: the first way of `muscles`.
+        let each_way = match hinge {
+            Hinge::Ankle(_)
+                if materials.ankle_push_strength != max_torque
+                    || materials.ankle_lift_strength != max_torque =>
+            {
+                Some([materials.ankle_push_strength, materials.ankle_lift_strength])
+            }
+            _ => None,
+        };
         JointDrive {
             stiffness,
             damping: stiffness * DRIVE_DAMPING_TIME,
@@ -780,6 +798,7 @@ fn add_side_skeleton(
                 _ => 0.0,
             },
             muscles: tiring_muscles(hinge),
+            each_way,
         }
     };
     let join = |world: &mut World,
@@ -853,6 +872,7 @@ fn add_side_skeleton(
                     swing_speed: 0.0,
                     rise: 0.0,
                     muscles: Default::default(),
+                    each_way: None,
                 },
             );
         }

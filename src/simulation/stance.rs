@@ -79,16 +79,27 @@ pub struct JointDrive {
     /// with positive torque in the window's angles, the second with
     /// negative. Muscles with no rates never tire.
     pub muscles: [MuscleGroup; 2],
+    /// The most the muscles turning the joint each way give, in newton
+    /// metres, in `muscles`' order, where the two ways differ from
+    /// `max_torque`: a fighter's ankle with `Materials::ankle_push_strength`
+    /// or `ankle_lift_strength` changed. `None` gives `max_torque` each way.
+    pub each_way: Option<[f64; 2]>,
 }
 
 impl JointDrive {
     /// The least and most a drive may give, from its whole strength each
-    /// way, `limit`: each way only as much as the muscles turning it that
-    /// way have left.
+    /// way, `limit` (`max_torque`'s): each way only as strong as its muscles
+    /// are (`each_way`), and only as much as they have left.
     pub fn bounds(&self, limit: f64) -> (f64, f64) {
+        let (forward, back) = match self.each_way {
+            Some([forward, back]) if self.max_torque > 0.0 => {
+                (forward / self.max_torque, back / self.max_torque)
+            }
+            _ => (1.0, 1.0),
+        };
         (
-            -limit * self.muscles[1].capacity(),
-            limit * self.muscles[0].capacity(),
+            -limit * back * self.muscles[1].capacity(),
+            limit * forward * self.muscles[0].capacity(),
         )
     }
 }
