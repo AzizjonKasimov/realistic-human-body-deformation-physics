@@ -422,6 +422,44 @@ mod tests {
         canvas.save(&folder.join("key_moments.png"));
     }
 
+    /// The recorded cross (`crate::recorded::cross`) laid over the stance and
+    /// drawn on the fighter with nothing simulated, frame by frame at 60 a
+    /// second, the other fighter standing 0.62 body heights away
+    /// (`output/sketch/recorded_cross`): how the recorded move looks on the
+    /// fighter's body, to set beside the video it was measured from with
+    /// `tools/film.py --below` (`cargo test --release --lib
+    /// print_recorded_sketch -- --ignored --nocapture`).
+    #[test]
+    #[ignore = "draws the recorded cross; run with --ignored --nocapture"]
+    fn print_recorded_sketch() {
+        let folder = frames_folder("recorded_cross");
+        let recording = crate::recorded::cross();
+        let apart = 0.62;
+        let (body, floor, stand) = (449.3, 454.0, 126.0);
+        let stance = profile::stance();
+        let frames = (recording.duration() * 60.0).floor() as usize + 1;
+        for frame in 0..frames {
+            let pose = recording.pose_at(frame as f64 / 60.0, &stance);
+            let mut canvas = Canvas::new(640, 464, body, floor);
+            canvas.draw(&Figure {
+                pose: ready(),
+                stand: stand + apart * body,
+                facing: -1.0,
+            });
+            canvas.draw(&Figure {
+                pose,
+                stand,
+                facing: 1.0,
+            });
+            canvas.save(&folder.join(format!("cross-{frame:04}.png")));
+        }
+        println!(
+            "{frames} frames over {:.2} s -> {}",
+            recording.duration(),
+            folder.display()
+        );
+    }
+
     /// How low each key pose's parts reach, to set them on the floor, and a
     /// sheet of them side by side (`output/sketch/key_poses`), for setting
     /// key poses by eye (`cargo test --release --lib print_key_poses --
