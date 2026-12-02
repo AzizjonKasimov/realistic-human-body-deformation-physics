@@ -200,18 +200,15 @@ impl Env {
         let world = &self.world;
         let pelvis = &world.bones[rig.pelvis];
         let thorax = &world.bones[rig.thoracic];
-        let lean = |bone: &BoneSegment| {
-            let up = frame.own(bone.a);
-            let down = frame.own(bone.b);
-            libm::atan2(up.0 - down.0, up.1 - down.1)
-        };
         let mut out = Vec::with_capacity(OBSERVATION_SIZE);
         out.push((self.time / self.seconds.max(1e-9)) as f32);
         out.push(body.hips.1 as f32);
         out.push(((body.hips.0 - self.last_body.hips.0) / dt) as f32);
         out.push(((body.hips.1 - self.last_body.hips.1) / dt) as f32);
-        out.push(lean(pelvis) as f32);
-        out.push(lean(thorax) as f32);
+        // The pelvis runs down from the sacrum (`a`) to the hips (`b`), the
+        // chest up from the waist (`a`) to the neck (`b`).
+        out.push(lean_up(frame.own(pelvis.b), frame.own(pelvis.a)) as f32);
+        out.push(lean_up(frame.own(thorax.a), frame.own(thorax.b)) as f32);
         out.push((body.hips.0 - self.first_body.hips.0) as f32);
         for place in 0..16 {
             out.push(body.turns[place] as f32);
@@ -271,8 +268,7 @@ impl Env {
             || {
                 let (rig, frame) = self.rig();
                 let thorax = &self.world.bones[rig.thoracic];
-                let (up, down) = (frame.own(thorax.a), frame.own(thorax.b));
-                libm::atan2(up.0 - down.0, up.1 - down.1).abs() > FALLEN_LEAN
+                lean_up(frame.own(thorax.a), frame.own(thorax.b)).abs() > FALLEN_LEAN
             };
         self.last_body = body;
         self.last_pose = wanted;
@@ -358,6 +354,12 @@ impl Reading {
             feet: [(0.0, 0.0); 2],
         }
     }
+}
+
+/// How far the line from `low` up to `high` leans forward from upright, in
+/// radians.
+fn lean_up(low: Place, high: Place) -> f64 {
+    libm::atan2(high.0 - low.0, high.1 - low.1)
 }
 
 /// A pose read as the fighter is read: each joint's turn from the stance,
@@ -459,6 +461,42 @@ impl VecEnv {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Prints how the fighter stands at the start and over its first steps
+    /// with no action (`cargo test --release --lib print_training_start --
+    /// --ignored --nocapture`).
+    #[test]
+    #[ignore = "prints the training fighter's start; run with --ignored --nocapture"]
+    fn print_training_start() {
+        for assist in [1.0, 0.0] {
+            let mut env = Env::new(Clip::Advance, assist);
+            let (rig, frame) = env.rig();
+            let thorax = &env.world.bones[rig.thoracic];
+            let pelvis = &env.world.bones[rig.pelvis];
+            println!(
+                "assist {assist}: hips {:?}, pelvis a {:?} b {:?}, thorax a {:?} b {:?}, down {}",
+                env.first_body.hips,
+                frame.own(pelvis.a),
+                frame.own(pelvis.b),
+                frame.own(thorax.a),
+                frame.own(thorax.b),
+                env.world.bodies[0].mover.as_ref().is_some_and(|m| m.down.is_some()),
+            );
+            for step in 0..60 {
+                let outcome = env.step(&[0.0; ACTION_SIZE]);
+                let body = env.read_body();
+                if step % 6 == 0 || outcome.ended.is_some() {
+                    println!(
+                        "  {:.2} s: hips {:.3},{:.3} reward {:.3} ended {:?}",
+                        env.time, body.hips.0, body.hips.1, outcome.reward, outcome.ended
+                    );
+                }
+                if outcome.ended.is_some() {
+                    break;
+                }
+            }
+        }
+    }
 
     #[test]
     fn an_episode_sees_and_rewards_in_bounds() {
