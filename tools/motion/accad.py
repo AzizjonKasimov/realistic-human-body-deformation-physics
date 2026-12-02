@@ -107,7 +107,9 @@ def joints_from_markers(labels, points):
         joints[f"{side}_ankle"] = at[f"{s}ANK"]
         joints[f"{side}_heel"] = at[f"{s}HEE"]
         # Plug-in Gait's toe marker sits on the second metatarsal's head: the
-        # ball of the foot, where the game measures a foot from.
+        # ball of the foot, where the game measures a foot from (drawn as the
+        # foot's end, `big_toe`, by `sheet.py`).
+        joints[f"{side}_ball"] = at[f"{s}TOE"]
         joints[f"{side}_big_toe"] = at[f"{s}TOE"]
     # Hip joint centres from the pelvis markers (Davis et al. 1991's
     # regression, simplified): from the middle of the two front pelvis

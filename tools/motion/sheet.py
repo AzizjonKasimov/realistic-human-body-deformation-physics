@@ -67,7 +67,7 @@ def joint(names, points, scores, name, frame, floor=0.3):
         side = name.split("_")[0]
         found = [
             joint(names, points, scores, f"{side}_{f}", frame, floor)
-            for f in ("index_finger1", "middle_finger1")
+            for f in ("forefinger_third_joint", "middle_finger_third_joint")
         ]
         found = [p for p in found if p is not None]
         if found:
