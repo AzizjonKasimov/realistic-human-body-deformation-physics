@@ -133,6 +133,14 @@ pub(crate) struct Foot {
     pub(crate) pitch: f64,
 }
 
+impl Foot {
+    /// Where the ankle stands over the foot's ball, at the foot's pitch: what
+    /// the leg reaches for (`Joints::of`).
+    pub(crate) fn ankle(&self) -> Place {
+        minus(self.ball, leaned(BALL_ON_FLOOR, self.pitch))
+    }
+}
+
 /// How the figure holds itself: a handful of numbers a move sets.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Pose {
@@ -264,8 +272,7 @@ impl Joints {
             // The leg reaches from its hip to its ankle, the knee forward.
             let hip = plus(hips, leaned((HIP_TURN[side], 0.0), pose.pelvis));
             let foot = pose.feet[side];
-            let ankle = minus(foot.ball, leaned(BALL_ON_FLOOR, foot.pitch));
-            let (knee, ankle) = reach(hip, ankle, THIGH, SHIN, 1.0);
+            let (knee, ankle) = reach(hip, foot.ankle(), THIGH, SHIN, 1.0);
             joints.hip[side] = hip;
             joints.knee[side] = knee;
             joints.ankle[side] = ankle;

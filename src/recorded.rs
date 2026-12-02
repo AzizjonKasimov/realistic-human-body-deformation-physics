@@ -275,6 +275,112 @@ pub(crate) fn cross() -> Recording {
     Recording::parse(include_str!("recorded/cross.csv"))
 }
 
+/// Stepping forward in a fighting stance, from a motion capture
+/// (`src/recorded/advance.csv` says which).
+pub(crate) fn advance() -> Recording {
+    Recording::parse(include_str!("recorded/advance.csv"))
+}
+
+/// How a recording fits the fighter's body when laid on `base`
+/// (`Recording::pose_at`), with nothing simulated: whether each leg is asked
+/// to reach past its own length (a foot out of reach is pulled in toward the
+/// hip, `profile::reach`, so it floats off where the person's stood); while
+/// the person's foot stood still on the floor, how far the pose's foot
+/// floats off the floor or sinks into it and how far it slides, beside how
+/// far the person's own foot moved; and how far the person's foot moved
+/// while low on the floor but not still, as a boxer's foot drags in a
+/// shuffle.
+pub(crate) fn fit_lines(recording: &Recording, base: &Pose) -> Vec<String> {
+    use crate::profile::{SHIN, THIGH};
+    let leg = THIGH + SHIN;
+    let floor = Joints::of(base).ball.map(|ball| ball.1);
+    // Body heights to centimetres, the figure 1.75 m tall.
+    let cm = 175.0;
+    // The person's foot is low on the floor while its ball is within 1.5 cm
+    // of the lowest it went, and stands still there while it moves under
+    // half a centimetre a thirtieth of a second (15 cm a second).
+    let lowest = [0, 1].map(|side| {
+        recording
+            .frames
+            .iter()
+            .map(|frame| frame.ball[side].1)
+            .fold(f64::INFINITY, f64::min)
+    });
+    let low_at = |frame: &Frame, side: usize| (frame.ball[side].1 - lowest[side]) * cm < 1.5;
+    let steps = (recording.duration() * 30.0) as usize;
+    let (mut over, mut farthest, mut theirs_farthest) = ([0usize; 2], [0.0f64; 2], [0.0f64; 2]);
+    let (mut planted, mut floating) = ([0usize; 2], [0usize; 2]);
+    let (mut highest, mut deepest) = ([0.0f64; 2], [0.0f64; 2]);
+    let (mut slid, mut theirs_slid) = ([0.0f64; 2], [0.0f64; 2]);
+    let (mut dragged, mut dragged_cm) = ([0usize; 2], [0.0f64; 2]);
+    let mut last: Option<(Joints, Frame)> = None;
+    for step in 0..=steps {
+        let seconds = step as f64 / 30.0;
+        let pose = recording.pose_at(seconds, base);
+        let joints = Joints::of(&pose);
+        let frame = recording.frame_at(seconds);
+        for side in 0..2 {
+            let reach = distance(pose.feet[side].ankle(), joints.hip[side]) / leg;
+            if reach > 1.0 {
+                over[side] += 1;
+            }
+            farthest[side] = farthest[side].max(reach);
+            theirs_farthest[side] =
+                theirs_farthest[side].max(distance(frame.ankle[side], frame.hip[side]) / leg);
+            let Some((before, before_frame)) = &last else {
+                continue;
+            };
+            if !(low_at(&frame, side) && low_at(before_frame, side)) {
+                continue;
+            }
+            let theirs = (frame.ball[side].0 - before_frame.ball[side].0).abs() * cm;
+            if theirs >= 0.5 {
+                dragged[side] += 1;
+                dragged_cm[side] += theirs;
+                continue;
+            }
+            planted[side] += 1;
+            let height = (joints.ball[side].1 - floor[side]) * cm;
+            if height > 1.0 {
+                floating[side] += 1;
+            }
+            highest[side] = highest[side].max(height);
+            deepest[side] = deepest[side].min(height);
+            slid[side] += (joints.ball[side].0 - before.ball[side].0).abs() * cm;
+            theirs_slid[side] += theirs;
+        }
+        last = Some((joints, frame));
+    }
+    let frames = steps + 1;
+    let mut lines = Vec::new();
+    for (side, name) in ["lead", "rear"].iter().enumerate() {
+        lines.push(format!(
+            "{name} leg: asked to reach past its length on {} of {frames} frames ({:.0}%), \
+             at most {:.0}% of its length (the person's own leg at most {:.0}%)",
+            over[side],
+            100.0 * over[side] as f64 / frames as f64,
+            100.0 * farthest[side],
+            100.0 * theirs_farthest[side],
+        ));
+        lines.push(format!(
+            "  the person's foot low on the floor and moving (dragged) on {} frames, {:.1} cm",
+            dragged[side], dragged_cm[side],
+        ));
+        lines.push(format!(
+            "  while the person's foot stood still ({} frames): the pose's foot floated over 1 cm on {} \
+             ({:.0}%), up to {:.1} cm, sank up to {:.1} cm; slid {:.1} cm, the person's {:.1} cm",
+            planted[side],
+            floating[side],
+            100.0 * floating[side] as f64 / planted[side].max(1) as f64,
+            highest[side],
+            -deepest[side],
+            slid[side],
+            theirs_slid[side],
+        ));
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,6 +399,20 @@ mod tests {
                     start.fists[side].1 - stance.fists[side].1
                 ) < 1e-9
             );
+        }
+    }
+
+    /// Prints how each recording fits the fighter's body laid on its stance
+    /// (`fit_lines`) (`cargo test --release --lib print_recording_fit --
+    /// --ignored --nocapture`).
+    #[test]
+    #[ignore = "prints how the recordings fit the fighter; run with --ignored --nocapture"]
+    fn print_recording_fit() {
+        for (name, recording) in [("advance", advance()), ("cross", cross())] {
+            println!("{name}:");
+            for line in fit_lines(&recording, &profile::stance()) {
+                println!("  {line}");
+            }
         }
     }
 
