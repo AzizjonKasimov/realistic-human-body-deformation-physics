@@ -61,6 +61,10 @@ const METRES: f64 = 1.75;
 /// The shortest try a random start leaves before the recording ends, in
 /// seconds (`start_moments`).
 const SHORTEST_TRY: f64 = 1.5;
+/// The share of the body's weight a foot bears for its slide to count as
+/// slipping under the body (`Feet::slid_loaded_cm`): a quarter, half of
+/// what each foot bears standing still.
+const LOADED_SHARE: f64 = 0.25;
 
 /// How the AI practises beyond following the recording from its start,
 /// as DeepMimic's controllers do (Peng et al. 2018, section 6): each try
@@ -174,6 +178,11 @@ pub struct Feet {
     /// paths averaged.
     pub slid_cm: [f64; 2],
     pub moved_cm: [f64; 2],
+    /// How much of that slide the foot made bearing at least
+    /// `LOADED_SHARE` of the body's weight, in centimetres: a foot slipping
+    /// under the body, rather than drawn lightly along the floor, as a
+    /// boxer's shuffle draws it.
+    pub slid_loaded_cm: [f64; 2],
     /// Summed over the steps it stood on the floor, in newtons: the floor's
     /// push up on it, its grip, and its push across.
     pub floor_push: [f64; 2],
@@ -196,13 +205,15 @@ impl Feet {
                 let push = self.floor_push[side] / steps;
                 let grip = self.grip[side] / steps;
                 format!(
-                    "{} foot: slid {:.1} cm standing on the floor, moved {:.1} cm off it; \
-                     standing ({} steps) the floor bore it with {:.0} N, the engine let it grip \
-                     with {:.0} N ({:.2} of that; a shoe on a dry floor grips with at least \
-                     {FOOT_FRICTION}), it pushed across with {:.0} N, at its grip on {:.0}% of \
-                     the steps",
+                    "{} foot: slid {:.1} cm standing on the floor ({:.1} cm of it bearing at \
+                     least {:.0}% of the body's weight), moved {:.1} cm off it; standing ({} \
+                     steps) the floor bore it with {:.0} N, the engine let it grip with {:.0} N \
+                     ({:.2} of that; a shoe on a dry floor grips with at least {FOOT_FRICTION}), \
+                     it pushed across with {:.0} N, at its grip on {:.0}% of the steps",
                     ["lead", "rear"][side],
                     self.slid_cm[side],
+                    self.slid_loaded_cm[side],
+                    100.0 * LOADED_SHARE,
                     self.moved_cm[side],
                     self.standing[side],
                     push,
@@ -559,20 +570,30 @@ impl Env {
         let h = world.materials.fixed_dt / world.materials.substeps as f64;
         // An impulse over the substep, in newtons.
         let newtons = world.newtons() * h;
+        let weight = super::tissue::BODY_MASS_KG * world.materials.gravity;
         for side in 0..2 {
+            let hold = world
+                .foot_holds
+                .iter()
+                .find(|hold| hold.bone == rig.feet[side]);
+            // Whether the floor bore the foot with a good share of the
+            // body's weight on the step's last substep.
+            let push = hold.map_or(0.0, |hold| {
+                -(hold.impulse[0].y + hold.impulse[1].y) / newtons
+            });
+            let loaded = push >= LOADED_SHARE * weight;
             for end in 0..2 {
                 let path = (after[side][end].0.x - before[side][end].0.x).abs() * cm * 0.5;
                 if before[side][end].1 && after[side][end].1 {
                     self.feet.slid_cm[side] += path;
+                    if loaded {
+                        self.feet.slid_loaded_cm[side] += path;
+                    }
                 } else {
                     self.feet.moved_cm[side] += path;
                 }
             }
-            let Some(hold) = world
-                .foot_holds
-                .iter()
-                .find(|hold| hold.bone == rig.feet[side])
-            else {
+            let Some(hold) = hold else {
                 continue;
             };
             if hold.grip.iter().all(|&grip| grip <= 0.0) {
