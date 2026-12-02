@@ -16,7 +16,8 @@ $siteDir = Join-Path $repoRoot "target/web"
 
 # The page loads two scripts that ship inside crates, copied from the crates Cargo
 # builds so they always match the wasm: miniquad's loader, gl.js, which has to match
-# the miniquad version in Cargo.lock (macroquad pins it exactly), and the sound
+# the miniquad version in Cargo.lock (macroquad pins it exactly) and gets two key
+# codes corrected (Repair-MiniquadKeys, below), and the sound
 # plugin, audio.js, from quad-snd, which Cargo.toml points at the patched copy in
 # vendor/quad-snd. (macroquad's js/mq_js_bundle.js bundles both with a networking
 # plugin this app does not use and that throws on load.)
@@ -43,9 +44,54 @@ function Get-CrateScripts {
         if (-not (Test-Path -LiteralPath $path)) {
             throw "$($script.Package) $($package.version) does not ship $($script.File) (looked in $path)."
         }
-        $scripts += $path
+        $scripts += [pscustomobject]@{
+            Package = $script.Package; Version = $package.version; Crate = (Split-Path -Parent $package.manifest_path); Path = $path
+        }
     }
     return $scripts
+}
+
+# miniquad's gl.js (MIT or Apache-2.0, https://github.com/not-fl3/miniquad)
+# turns each key's browser code into a number that miniquad's Rust side turns
+# back into a key (src/native/wasm/keycodes.rs). It sends the slash key as 189
+# and the quote key as 222, numbers the Rust side does not know, so in a
+# browser both keys arrive as KeyCode::Unknown: the Fight page's friend could
+# not block on the slash key. The Rust side, and gl.js's own key handler,
+# which stops Firefox's Quick Find on these two keys, both expect 47 and 39,
+# so the copy the page loads gets those, with a line saying so at its top.
+# Then every number the copy sends must be one the Rust side knows. miniquad
+# 0.4.11, the newest in December 2026, still sends 189 and 222; the build
+# stops if a version no longer has these lines, or sends any key its Rust
+# side does not know, to check its key codes and update or drop this fix.
+# The game's own tools/build_web.ps1 does the same for the Fight page.
+function Repair-MiniquadKeys([string]$Path, [string]$Crate, [string]$Version) {
+    $fixes = @(
+        @{ From = 'case "Slash": return 189;'; To = 'case "Slash": return 47;' },
+        @{ From = 'case "Quote": return 222;'; To = 'case "Quote": return 39;' }
+    )
+    $text = [IO.File]::ReadAllText($Path)
+    foreach ($fix in $fixes) {
+        $count = ([regex]::Matches($text, [regex]::Escape($fix.From))).Count
+        if ($count -ne 1) {
+            throw "miniquad $Version's gl.js should contain '$($fix.From)' exactly once, found $count. Check its key codes against its src/native/wasm/keycodes.rs, then update or drop Repair-MiniquadKeys in tools/build_web.ps1."
+        }
+        $text = $text.Replace($fix.From, $fix.To)
+    }
+    $table = [regex]::Match($text, '(?s)function into_sapp_keycode\(.*?\n}').Value
+    $sent = @([regex]::Matches($table, 'case "(\w+)": return (\d+);'))
+    $known = @{}
+    foreach ($arm in [regex]::Matches([IO.File]::ReadAllText((Join-Path $Crate "src/native/wasm/keycodes.rs")), '(\d+) => KeyCode::')) {
+        $known[[int]$arm.Groups[1].Value] = $true
+    }
+    if ($sent.Count -lt 100 -or $known.Count -lt 100) {
+        throw "Could not read miniquad $Version's key tables (gl.js's into_sapp_keycode gave $($sent.Count) keys, src/native/wasm/keycodes.rs $($known.Count)). Check them by hand, then update Repair-MiniquadKeys in tools/build_web.ps1."
+    }
+    $unknown = @($sent | Where-Object { -not $known.ContainsKey([int]$_.Groups[2].Value) } | ForEach-Object { "$($_.Groups[1].Value) as $($_.Groups[2].Value)" })
+    if ($unknown.Count -gt 0) {
+        throw "miniquad $Version's gl.js sends keys its Rust side does not know: $($unknown -join ', '). Add each to Repair-MiniquadKeys in tools/build_web.ps1 with the number src/native/wasm/keycodes.rs gives it."
+    }
+    $note = "// miniquad $Version's gl.js, with the slash and quote keys sent as 47 and 39 instead of 189 and 222 (tools/build_web.ps1).`n"
+    [IO.File]::WriteAllText($Path, $note + $text, [Text.UTF8Encoding]::new($false))
 }
 
 # The changes listed under the newest entry of CHANGELOG.md, which must be the
@@ -88,7 +134,10 @@ if (Test-Path -LiteralPath $siteDir) {
 }
 New-Item -ItemType Directory -Force -Path $siteDir | Out-Null
 Copy-Item -LiteralPath $wasm -Destination $siteDir
-Copy-Item -LiteralPath (Get-CrateScripts) -Destination $siteDir
+$crateScripts = Get-CrateScripts
+Copy-Item -LiteralPath ($crateScripts | ForEach-Object { $_.Path }) -Destination $siteDir
+$miniquad = $crateScripts | Where-Object { $_.Package -eq "miniquad" }
+Repair-MiniquadKeys (Join-Path $siteDir "gl.js") $miniquad.Crate $miniquad.Version
 # The page's own visit counting (web/analytics.js), which sends only from the
 # published site.
 Copy-Item -LiteralPath (Join-Path $repoRoot "web/analytics.js") -Destination $siteDir

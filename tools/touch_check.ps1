@@ -38,13 +38,15 @@ Builds the web version and plays the touches on a 390x844 phone.
 Play the site's Fight page (fight/) instead, as built with build_web.ps1 -Fight
 (so it implies -SkipBuild): tap Start, then hold STEP BACK with a real
 finger, which must take the fighter two steps back to the ring's edge, and
-hold D on the keyboard, which must walk it back in at least two steps (a
-friend's key first takes the right fighter, which then stands still, so the
-computer opponent's steps cannot take the room); then tap STEP IN, hold BLOCK
-and tap JAB with a second finger while it is held, tap CROSS, then hold DUCK
-and LEAN BACK in turn. It checks the steps, that the page counted each kind of
-move (fight-step, fight-punch, fight-block, fight-duck, fight-lean), and that
-it logged no errors, and prints the frame cost the page measured (?stats).
+hold D on the keyboard, which must walk it back in at least two steps (the
+friend's block key, slash, first takes the right fighter, which then stands
+still, so the computer opponent's steps cannot take the room; the page must
+count fight-two-players for it, which shows the slash key reaches the game);
+then tap STEP IN, hold BLOCK and tap JAB with a second finger while it is
+held, tap CROSS, then hold DUCK and LEAN BACK in turn. It checks the steps,
+that the page counted each kind of move (fight-step, fight-punch,
+fight-block, fight-duck, fight-lean), and that it logged no errors, and
+prints the frame cost the page measured (?stats).
 The game tells the page where its buttons are (window.__fightButtons) and
 where each fighter stands (window.__fightStands, since Fight v0.8.2).
 
@@ -636,16 +638,31 @@ return await new Promise(done => {
         # Holding a step keeps stepping, a step at a time, under a finger or
         # on a key alike (since Fight v0.8.2; before, a press took one step
         # however long it was held). A friend's key, the right fighter's
-        # block on the number pad's 3, first takes the right fighter for
-        # 10 s, in which it stands still: the computer opponent would follow
-        # the left fighter in and out and take its room. (Not its block on
-        # the slash key: miniquad 0.4.10's gl.js sends the slash key as 189,
-        # which its own Rust side does not know, so in a browser it never
-        # reaches the game.)
-        Send-Key "keyDown" "3" "Numpad3" 99
-        Wait-Page 0.1
-        Send-Key "keyUp" "3" "Numpad3" 99
+        # block on the slash key, held for a moment, first takes the right
+        # fighter for 10 s, in which it stands still: the computer opponent
+        # would follow the left fighter in and out and take its room
+        # (fight-friend-block.png shows the block, fight-friend-let-go.png
+        # the guard after it). Only the right fighter's own moves make a
+        # friend its player, and the page counts fight-two-players the first
+        # time, so this also checks that the slash key holds the friend's
+        # block in a browser: miniquad's gl.js sent it as a number its Rust
+        # side does not know, until Fight v0.8.3's build corrected it
+        # (build_web.ps1, Repair-MiniquadKeys).
+        $friendEarly = (Get-Counted) -contains "fight-two-players"
+        Send-Key "keyDown" "/" "Slash" 191
+        Wait-Page 0.6
+        Save-Screenshot "fight-friend-block.png"
+        Send-Key "keyUp" "/" "Slash" 191
         Wait-Page 0.4
+        Save-Screenshot "fight-friend-let-go.png"
+        $friend = $null
+        if ($friendEarly) {
+            $problems.Add("A friend took the right fighter before the slash key was pressed (the page had counted fight-two-players), so the slash key went unchecked.")
+        } elseif ((Get-Counted) -notcontains "fight-two-players") {
+            $problems.Add("The slash key, the friend's block, did not reach the game: it did not hand the right fighter to a friend (the page did not count fight-two-players). miniquad's gl.js sends the slash key as 189, which its Rust side does not know, unless the page's build corrects it (build_web.ps1, Repair-MiniquadKeys).")
+        } else {
+            $friend = "the slash key handed the right fighter to a friend"
+        }
         $walked = $null
         $before = Get-Stands
         if ($null -eq $before) {
@@ -810,7 +827,7 @@ if ($longPlay -and $longPlay.Count -gt 0) {
 Write-Host ""
 Write-Host "Touch on a $Size phone, $fps fps$(if ($Live) { ", the live site" })$(if ($Fight) { ", the Fight page$(if ($frameCost) { ", $frameCost" })" }):"
 if ($problems.Count -eq 0 -and $Fight) {
-    Write-Host "  $(if ($walked) { "$walked, " })STEP IN stepped, JAB punched with BLOCK held by another finger, CROSS punched, DUCK and LEAN BACK held, and the console stayed clean."
+    Write-Host "  $(if ($friend) { "$friend, " })$(if ($walked) { "$walked, " })STEP IN stepped, JAB punched with BLOCK held by another finger, CROSS punched, DUCK and LEAN BACK held, and the console stayed clean."
 } elseif ($problems.Count -eq 0) {
     Write-Host "  the first touch took the hammer up without striking, the swipe struck the body, and the console stayed clean."
 } else {
