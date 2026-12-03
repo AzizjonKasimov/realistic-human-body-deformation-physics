@@ -105,6 +105,13 @@ impl Policy {
     /// The action for what the fighter sees (`Env::observation`), each part
     /// between -1 and 1.
     pub fn act(&self, observation: &[f32]) -> Vec<f32> {
+        // An AI trained on what the fighter saw before it changed would
+        // otherwise act on a shortened input without a word.
+        assert_eq!(
+            observation.len(),
+            self.layers.first().map_or(0, |layer| layer.inputs),
+            "the AI was trained on another observation: train it again"
+        );
         let mut values = observation.to_vec();
         for (index, layer) in self.layers.iter().enumerate() {
             let mut next = layer.biases.clone();
@@ -337,6 +344,17 @@ impl Playground {
     /// How its joints moved over all its play (`training::JointUse`).
     pub fn joint_use(&self) -> &JointUse {
         self.env.joint_use()
+    }
+
+    /// The fighter's training environment, for the checks that read it
+    /// moment by moment (`play_check --hold`).
+    pub fn env(&self) -> &Env {
+        &self.env
+    }
+
+    /// Seconds since its held move last went back in its held part.
+    pub fn since_loop(&self) -> f64 {
+        self.since_loop
     }
 
     /// Its move has just passed one of its start moments: the last action

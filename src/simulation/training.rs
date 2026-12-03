@@ -38,7 +38,7 @@ use crate::recorded::Recording;
 /// Joints the AI turns: every joint a pose turns (`Hinge::ALL`).
 pub const ACTION_SIZE: usize = 16;
 /// What the AI sees each time it acts (`Env::observation`).
-pub const OBSERVATION_SIZE: usize = 65;
+pub const OBSERVATION_SIZE: usize = 63;
 /// Steps of the world for each action: the AI acts 30 times a second, as
 /// DeepMimic's controllers do.
 const STEPS_PER_ACTION: usize = 2;
@@ -287,7 +287,56 @@ const HELD_MARGIN: f64 = 1.0;
 /// pose 1.3 radians off in all (`pose_distance`).
 const SPEED_WEIGHT: f64 = 4.0;
 
+/// How far back a held move goes at the end of its held part
+/// (`Clip::loop_point`), in seconds: about one step of the walks. Gone back
+/// at least 2 s, the held forward move fell every time at the same moment of
+/// its second time round (the take at 4.43 s, 3.2 s after going back, 14
+/// times in 4 minutes, `play_check --hold-move`): the practice seldom holds a
+/// move that long, while a loop of one step comes round in every hold that
+/// reaches the end.
+const SHORTEST_LOOP: f64 = 0.7;
+/// How long the path a fighter follows takes to come back to it along the
+/// floor, in seconds (`Env::step`): a fighter keeping 3% ahead of a
+/// recording at 0.6 m/s stays about 4 cm off it.
+const PATH_FOLLOW: f64 = 2.0;
+const LONGEST_LOOP: f64 = 1.5;
+
 impl Clip {
+    /// Where a held move goes on from once it reaches the end of its held
+    /// part (`Env::loop_back`), in seconds: the moment
+    /// `SHORTEST_LOOP` to `LONGEST_LOOP` before the end whose pose and hips' speed are nearest
+    /// the end's, as motion matching would pick them (`pose_distance`,
+    /// `SPEED_WEIGHT`), worked out once.
+    pub fn loop_point(self) -> f64 {
+        static POINTS: std::sync::OnceLock<[f64; 4]> = std::sync::OnceLock::new();
+        POINTS.get_or_init(|| {
+            Clip::ALL.map(|clip| {
+                let readings = clip.readings();
+                let (from, end) = clip.held();
+                let speed = |frame: usize| {
+                    let frame = frame.min(readings.len() - 2);
+                    (
+                        (readings[frame + 1].hips.0 - readings[frame].hips.0) * 30.0,
+                        (readings[frame + 1].hips.1 - readings[frame].hips.1) * 30.0,
+                    )
+                };
+                let last = frame_of(end);
+                let mut nearest = (f64::MAX, from);
+                for seconds in moments_between((end - LONGEST_LOOP).max(from), end - SHORTEST_LOOP)
+                {
+                    let frame = frame_of(seconds);
+                    let (a, b) = (speed(last), speed(frame));
+                    let off = pose_distance(&readings[last], &readings[frame])
+                        + SPEED_WEIGHT * ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2));
+                    if off < nearest.0 {
+                        nearest = (off, seconds);
+                    }
+                }
+                nearest.1
+            })
+        })[self.index()]
+    }
+
     /// The recording read as the fighter is read (`read_pose`) at each
     /// thirtieth of a second from its start, worked out once: what changing
     /// moves compares the fighter with.
@@ -873,6 +922,26 @@ impl Env {
         &self.joint_use
     }
 
+    /// The AI's last action, as each joint's turn past the recorded pose
+    /// (radians), and each joint's turn as the fighter holds it now
+    /// (`read_body`), both in `Hinge::ALL`'s order: for the checks that
+    /// look at single moments (`play_check --hold`).
+    pub fn last_action(&self) -> [f64; ACTION_SIZE] {
+        self.last_action
+    }
+
+    pub fn held_turns(&self) -> [f64; ACTION_SIZE] {
+        self.last_body.turns
+    }
+
+    /// How far the fighter's hips are behind where the recording's path
+    /// has them now, in metres along the floor (ahead is negative, for a
+    /// move forward; the path runs the move's way).
+    pub fn lag(&self) -> f64 {
+        let target = self.first_body.hips.0 + (self.last_pose.hips.0 - self.first_pose.hips.0);
+        (target - self.last_body.hips.0) * METRES
+    }
+
     /// The same fighter practising as `practice` says, its random starts
     /// drawn from `seed`.
     pub fn practising(mut self, practice: Practice, seed: u64) -> Env {
@@ -1041,12 +1110,39 @@ impl Env {
         self.go_to_nearest(clip, &moments)
     }
 
-    /// A held move at the end of its held part goes on from its moment
-    /// nearest the way the fighter stands, between the part's start and
-    /// `HELD_MARGIN` before its end (`Clip::held`).
+    /// A held move at the end of its held part goes on from its loop point
+    /// (`Clip::loop_point`), the path its hips, fists and feet are to follow
+    /// going on from where it has reached rather than starting again from
+    /// where the fighter stands: so nothing the AI sees jumps but the
+    /// recording's next pose, which the loop point matches. Going on from the
+    /// moment nearest the fighter's pose, as a change of move does, a held
+    /// step went back about once a second, and right after each time the AI's
+    /// aim for the legs changed 1.7 times as much as at other moments
+    /// (`play_check --hold`).
     fn loop_back(&mut self) -> f64 {
-        let (from, end) = self.clip.held();
-        self.go_to_nearest(self.clip, &moments_between(from, end - HELD_MARGIN))
+        let at = self.clip.loop_point();
+        let next = self.clip.readings()[frame_of(at)];
+        // Where the path has the hips, fists and feet now, kept as the
+        // anchor of the path from the loop point on.
+        let on = |first: Place, pose: Place, first_pose: Place| {
+            (
+                first.0 + pose.0 - first_pose.0,
+                first.1 + pose.1 - first_pose.1,
+            )
+        };
+        let (first, pose, first_pose) = (self.first_body, self.last_pose, self.first_pose);
+        self.first_body.hips = on(first.hips, pose.hips, first_pose.hips);
+        for side in 0..2 {
+            self.first_body.fists[side] =
+                on(first.fists[side], pose.fists[side], first_pose.fists[side]);
+            self.first_body.feet[side] =
+                on(first.feet[side], pose.feet[side], first_pose.feet[side]);
+        }
+        self.first_pose = next;
+        self.last_pose = next;
+        self.time = at;
+        self.start_time = at;
+        at
     }
 
     /// Follows `clip` from whichever of `moments` (seconds, each a thirtieth
@@ -1389,7 +1485,12 @@ impl Env {
         let pelvis = &world.bones[rig.pelvis];
         let thorax = &world.bones[rig.thoracic];
         let mut out = Vec::with_capacity(self.observation_size());
-        out.push((self.time / self.seconds.max(1e-9)) as f32);
+        // Nothing here jumps when a held move goes back in its held part
+        // (`loop_back`): how far into the recording it was and how far the
+        // hips had gone since the move began jumped there, and the AI's aim
+        // jumped with them, 8 times its usual change just after each loop
+        // of the stand (`play_check --hold`), which the user saw as the
+        // fighter pulsing as it stood.
         out.push(body.hips.1 as f32);
         out.push(((body.hips.0 - self.last_body.hips.0) / dt) as f32);
         out.push(((body.hips.1 - self.last_body.hips.1) / dt) as f32);
@@ -1397,7 +1498,6 @@ impl Env {
         // chest up from the waist (`a`) to the neck (`b`).
         out.push(lean_up(frame.own(pelvis.b), frame.own(pelvis.a)) as f32);
         out.push(lean_up(frame.own(thorax.a), frame.own(thorax.b)) as f32);
-        out.push((body.hips.0 - self.first_body.hips.0) as f32);
         for place in 0..16 {
             out.push(body.turns[place] as f32);
         }
@@ -1492,6 +1592,20 @@ impl Env {
                 (body.hips.1 - self.first_body.hips.1) - (wanted.hips.1 - self.first_pose.hips.1);
             (across * across + up * up).sqrt() * METRES > limit
         });
+        // The path's anchor follows the fighter along the floor over
+        // `PATH_FOLLOW` seconds, for the next action: a held move's path goes
+        // on across its loops (`loop_back`), and a fighter stepping back 3%
+        // faster than the recording got 0.3 m past it within 10 s and fell,
+        // again and again (`play_check --hold-move retreat`). Slow drift is
+        // forgiven; quick straying still counts.
+        let drift =
+            (body.hips.0 - self.first_body.hips.0) - (wanted.hips.0 - self.first_pose.hips.0);
+        let shift = drift * self.action_seconds() / PATH_FOLLOW;
+        self.first_body.hips.0 += shift;
+        for side in 0..2 {
+            self.first_body.fists[side].0 += shift;
+            self.first_body.feet[side].0 += shift;
+        }
         let seconds = self.action_seconds();
         self.hips_speed = (
             (body.hips.0 - self.last_body.hips.0) / seconds,
@@ -2214,6 +2328,11 @@ mod tests {
             for (seconds, off) in start_moments(recording, clip.held().1) {
                 println!("  start moment {seconds:5.2} s, {off:.3} rad from the stance");
             }
+            let (from, end) = clip.held();
+            println!(
+                "  held part {from:.2}-{end:.2} s, going back to {:.2} s at its end",
+                clip.loop_point()
+            );
         }
     }
 }

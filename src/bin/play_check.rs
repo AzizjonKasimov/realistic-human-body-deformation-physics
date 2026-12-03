@@ -8,6 +8,7 @@
 //!
 //!   play_check [--ais src/trained] [--sessions 32] [--minutes 1] [--hold 1.5]
 //!              [--threads 8] [--seed 1] [--switching anywhere|from-starts|at-starts] [--joints]
+//!   play_check --hold-move MOVE [--minutes 1] [--ais FOLDER]   one move held: do the aim and the joints jump as it loops?
 //!
 //! The first line is for scripts: `falls_per_minute=F falls=N minutes=M`.
 
@@ -99,6 +100,126 @@ fn by(
     )
 }
 
+/// The joints the AI turns, by group in `Hinge::ALL`'s order: the upper
+/// body (trunk, neck, head, arms) and the legs.
+const UPPER: [usize; 10] = [0, 1, 2, 3, 4, 5, 6, 10, 11, 12];
+const LEGS: [usize; 6] = [7, 8, 9, 13, 14, 15];
+
+/// Holds one move for `minutes` and says whether the AI's aim and the
+/// joints jump just after the move goes back in its held part (`--hold
+/// MOVE`): the root mean square of the aim's change and of the joints'
+/// wobble (their turn's second difference) between actions, in degrees,
+/// for the upper body and the legs, within 0.2 s after going back against
+/// the rest, and the largest changes of the upper body's aim.
+fn hold(folder: &PathBuf, clip: Clip, minutes: f64) {
+    let mut play = Playground::from_folder(folder).unwrap_or_else(|error| panic!("{error}"));
+    let step = play.action_seconds();
+    let actions = (minutes * 60.0 / step).round() as usize;
+    // Sums of squares and counts: [after a loop, the rest] x [aim, wobble] x [upper, legs].
+    let mut sums = [[[0.0f64; 2]; 2]; 2];
+    let mut counts = [0usize; 2];
+    let mut spikes: Vec<(f64, f64, f64)> = Vec::new();
+    let mut before: Option<([f64; 16], [f64; 16], [f64; 16])> = None;
+    let mut loops = 0;
+    let mut lags: Vec<(f64, f64)> = Vec::new();
+    // Each fall: when, how long after going back in the held part, and the
+    // recording's moment then.
+    let mut falls: Vec<(f64, f64, f64)> = Vec::new();
+    for index in 0..actions {
+        let down = play.down();
+        let since = play.since_loop();
+        let fell_before = play.falls();
+        let moment = play.env().time();
+        play.act(clip);
+        if play.since_loop() < since {
+            loops += 1;
+        }
+        if index % 30 == 0 || play.falls() > fell_before {
+            lags.push((index as f64 * step, play.env().lag()));
+        }
+        if play.falls() > fell_before {
+            falls.push((index as f64 * step, since, moment));
+        }
+
+        let (action, turns) = (play.env().last_action(), play.env().held_turns());
+        if down || play.down() {
+            before = None;
+            continue;
+        }
+        if let Some((last_action, last_turns, turns_before)) = before {
+            let after = usize::from(play.since_loop() >= 0.2);
+            counts[after] += 1;
+            for (group, joints) in [&UPPER[..], &LEGS[..]].iter().enumerate() {
+                for &j in joints.iter() {
+                    let change = action[j] - last_action[j];
+                    let wobble = turns[j] - 2.0 * last_turns[j] + turns_before[j];
+                    sums[after][0][group] += change * change;
+                    sums[after][1][group] += wobble * wobble;
+                }
+            }
+            let upper: f64 = UPPER
+                .iter()
+                .map(|&j| (action[j] - last_action[j]).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            spikes.push((upper.to_degrees(), index as f64 * step, play.since_loop()));
+            before = Some((action, turns, last_turns));
+        } else {
+            before = Some((action, turns, turns));
+        }
+    }
+    let rms = |sum: f64, count: usize, joints: usize| {
+        (sum / (count * joints).max(1) as f64).sqrt().to_degrees()
+    };
+    println!(
+        "{} held {minutes} min: went back in its held part {loops} times, fell {} times",
+        clip.name(),
+        play.falls()
+    );
+    for (after, name) in [(0, "within 0.2 s after going back"), (1, "the rest")] {
+        println!(
+            "  {name} ({} actions): aim changing upper body {:.2} deg, legs {:.2}; wobble upper body {:.2} deg, legs {:.2}",
+            counts[after],
+            rms(sums[after][0][0], counts[after], UPPER.len()),
+            rms(sums[after][0][1], counts[after], LEGS.len()),
+            rms(sums[after][1][0], counts[after], UPPER.len()),
+            rms(sums[after][1][1], counts[after], LEGS.len()),
+        );
+    }
+    spikes.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let top: Vec<String> = spikes
+        .iter()
+        .take(6)
+        .map(|(size, at, since)| {
+            format!("{size:.1} deg at {at:.1} s ({since:.2} s after going back)")
+        })
+        .collect();
+    println!(
+        "  largest jumps of the upper body's aim (all its joints together): {}",
+        top.join("; ")
+    );
+    let lag_line: Vec<String> = lags
+        .iter()
+        .step_by(3)
+        .map(|(at, lag)| format!("{at:.0}s {lag:+.2}"))
+        .collect();
+    println!(
+        "  the hips behind the recording's path (metres), every 3 s: {}",
+        lag_line.join(", ")
+    );
+    let fell: Vec<String> = falls
+        .iter()
+        .map(|(at, since, moment)| {
+            format!("{at:.1} s ({since:.2} s after going back, the recording at {moment:.2} s)")
+        })
+        .collect();
+    println!("  falls: {}", fell.join("; "));
+    println!("  each joint:");
+    for line in play.joint_use().lines() {
+        println!("    {line}");
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let value = |name: &str| {
@@ -114,6 +235,11 @@ fn main() {
     let minutes: f64 = value("--minutes")
         .and_then(|v| v.parse().ok())
         .unwrap_or(1.0);
+    if let Some(name) = value("--hold-move") {
+        let clip = Clip::named(&name).unwrap_or_else(|| panic!("no move {name}"));
+        hold(&folder, clip, minutes);
+        return;
+    }
     let hold: f64 = value("--hold").and_then(|v| v.parse().ok()).unwrap_or(1.5);
     let threads: usize = value("--threads")
         .and_then(|v| v.parse().ok())
