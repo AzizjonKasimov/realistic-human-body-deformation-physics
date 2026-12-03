@@ -38,7 +38,9 @@
 //!
 //! `--set` changes the fighters' `Materials` as `strike_scenarios --set`
 //! does, before they are built (`feet_grip_by_floor=false` to grip as the
-//! game's fighters do, by the hold on their hips).
+//! game's fighters do, by the hold on their hips; `fighter_toes=false` for
+//! the game's stiff feet, with two joints fewer to turn and four numbers
+//! fewer to see, as the header says).
 //!
 //! It first writes one line, `rp_train obs=O act=A envs=N clips=a,b,c` (the
 //! moves, in `Clip::ALL`'s order, that the clip numbers below index), then
@@ -73,7 +75,7 @@
 
 use std::io::{self, BufWriter, Read, Write};
 
-use realistic_physics::training::{Clip, Ended, Practice, VecEnv, ACTION_SIZE, TRAINING_WIDTH};
+use realistic_physics::training::{Clip, Ended, Practice, VecEnv, TRAINING_WIDTH};
 
 fn floats(out: &mut impl Write, values: &[f32]) -> io::Result<()> {
     for value in values {
@@ -149,15 +151,18 @@ fn main() -> io::Result<()> {
     let mut input = stdin.lock();
     let mut out = BufWriter::new(io::stdout().lock());
     let names: Vec<&str> = Clip::ALL.iter().map(|clip| clip.name()).collect();
+    // How many joints the AI turns: two more for a fighter whose feet bend
+    // at their toes, as they do unless `--set fighter_toes=false`.
+    let joints = envs.env(0).action_size();
     writeln!(
         out,
-        "rp_train obs={} act={ACTION_SIZE} envs={count} clips={}",
+        "rp_train obs={} act={joints} envs={count} clips={}",
         envs.env(0).observation_size(),
         names.join(",")
     )?;
     out.flush()?;
     let mut command = [0u8; 1];
-    let mut action_bytes = vec![0u8; count * ACTION_SIZE * 4];
+    let mut action_bytes = vec![0u8; count * joints * 4];
     loop {
         if input.read_exact(&mut command).is_err() {
             return Ok(());

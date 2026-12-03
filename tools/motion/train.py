@@ -79,6 +79,10 @@ PLAY_CHECK = REPO / "target" / "release" / f"play_check{SUFFIX}"
 CLIP_NAMES = {"advance": "stepping forward", "retreat": "stepping back", "bounce": "bouncing in stance", "stand": "standing still in the guard"}
 # The moves the playground steers among (`rp::play::MOVES`), whose AIs `play_check` needs.
 PLAYGROUND_MOVES = ["advance", "retreat", "stand"]
+# The joints a pose turns (`profile::Hinge::ALL`). A fighter whose feet bend
+# at the toes turns two more, its toes (`rp::training::ACTION_SIZE`): the
+# engine says how many it turns (`Engine.act`).
+POSE_JOINTS = 16
 # The discount, for every move: XQC's 1 - 5 / T for tries of about 200
 # steps, as the takes' held parts give (the first runs' 0.974 to 0.978).
 GAMMA = 0.975
@@ -264,19 +268,31 @@ class ActorCritic(nn.Module):
         return self.critic(obs).squeeze(-1)
 
 
-def smooth_weights(weight: float) -> list:
+def smooth_weights(weight: float, joints: int = POSE_JOINTS) -> list:
     """How strongly each joint's aim is kept from jumping (`xqc.Learner`'s
     `smooth`), in the order the AI turns them (`profile::Hinge::ALL`: lower
     back, middle back, neck, head, then each side's shoulder, elbow, wrist,
-    hip, knee, ankle, the lead's first): the neck, head and arms at `weight`,
-    the trunk at a third of it, the legs not at all. Kept on every joint at
+    hip, knee, ankle, the lead's first; then the toes of a fighter that has
+    them, `joints` in all): the neck, head and arms at `weight`, the trunk at
+    a third of it, the legs and the toes not at all. Kept on every joint at
     1, the steps fell from 5 or 6 of their 5 or 6 starts at 60,000 samples a
     move and the playground 8.6 times a minute (2.8 without): the legs must
     correct fast to balance, while the shaking was the upper body's (its
     joints wobbled 4 to 90 times the recorded person's, the legs' 1.2 to 1.8)."""
     trunk, neck_head, arm, leg = weight / 3.0, weight, weight, 0.0
     side = [arm, arm, arm, leg, leg, leg]
-    return [trunk, trunk, neck_head, neck_head] + side + side
+    return [trunk, trunk, neck_head, neck_head] + side + side + [leg] * (joints - POSE_JOINTS)
+
+
+def body_settings(saved: dict, settings) -> list:
+    """The engine's settings to play a saved AI on the body it learned on:
+    one from before the fighter's feet bent at the toes turns a pose's
+    joints alone, and plays on the stiff feet it learned on
+    (`fighter_toes=false`) unless the settings say otherwise."""
+    settings = list(settings)
+    if saved.get("act") == POSE_JOINTS and not any(s.startswith("fighter_toes=") for s in settings):
+        settings.append("fighter_toes=false")
+    return settings
 
 
 def practice_of(args) -> dict:
@@ -570,14 +586,17 @@ def warm_start(learner, inits: list, clips: list, obs: int, act: int) -> tuple:
     return started == set(clips), critics == set(clips)
 
 
-def export_ais(learner, clips: list, obs: int, act: int, folder: Path) -> list:
+def export_ais(learner, clips: list, obs: int, act: int, folder: Path, settings=()) -> list:
     """Writes each move's actor as the engine reads it (`export_policy.py`)
     into `folder`, with `src/trained`'s AI for a move this run did not train,
-    so the playground has all three."""
+    so the playground has all three, and `settings.txt`, the run's `--set`
+    settings a line each, so the playground builds the fighter they learned
+    on (`rp::play::Playground::from_folder`)."""
     import export_policy
 
     lines = []
     folder.mkdir(parents=True, exist_ok=True)
+    (folder / "settings.txt").write_text("".join(f"{setting}\n" for setting in settings), encoding="utf-8")
     states = learner.actor_states()
     for k, clip in enumerate(clips):
         lines.append(f"{clip}: " + export_policy.write_policy(states[k], obs, act, folder / f"{clip}.bin"))
@@ -618,7 +637,7 @@ def train_xqc(args):
     per_move = args.samples or 1_000_000
     capacity = min(int(per_move * 1.5) + 10_000, 1_000_000)
     learner = xqc.Learner(
-        moves, engine.obs, engine.act, [GAMMA] * moves, capacity, device, args.critic_width, args.critic_depth, args.batch, smooth_weights(args.smooth)
+        moves, engine.obs, engine.act, [GAMMA] * moves, capacity, device, args.critic_width, args.critic_depth, args.batch, smooth_weights(args.smooth, engine.act)
     )
     acting, freeze = False, 0
     if args.init:
@@ -773,7 +792,7 @@ def train_xqc(args):
     torch.save(actors_payload(training / 60), args.out / "policy.pt")
     torch.save({"clips": clips, "learner": learner.state()}, args.out / "learner.pt")
     tick = time.time()
-    exported = export_ais(learner, clips, engine.obs, engine.act, args.out / "ais")
+    exported = export_ais(learner, clips, engine.obs, engine.act, args.out / "ais", args.set)
     export_seconds = time.time() - tick
     falls, check = None, "(skipped)"
     tick = time.time()
@@ -943,9 +962,10 @@ def evaluate(args):
     saved = torch.load(run / name, map_location="cpu", weights_only=False)
     clips = list(saved["actors"]) if "actors" in saved else [saved.get("clip") or args.clip or "advance"]
     actors = [load_policy(run, args.checkpoint, clip)[0] for clip in clips]
+    args.set = body_settings(saved, args.set)
 
     def act(obs, members):
-        out = np.zeros((len(obs), 16), np.float32)
+        out = np.zeros((len(obs), saved.get("act", POSE_JOINTS)), np.float32)
         for k, actor in enumerate(actors):
             pick = members == k
             if pick.any():
@@ -982,7 +1002,7 @@ def play(args):
     clip = args.clip or saved.get("clip") or (next(iter(saved["actors"])) if "actors" in saved else "advance")
 
     lookahead = bool((saved.get("practice") or {}).get("lookahead"))
-    engine = Engine(1, 1, clip, args.assist, args.set, args.width, lookahead=lookahead)
+    engine = Engine(1, 1, clip, args.assist, body_settings(saved, args.set), args.width, lookahead=lookahead)
     ai_frames, ai_reward, ai_how = run_episode(engine, trained)
     ai_feet = engine.report()
     plain_frames, plain_reward, plain_how = run_episode(engine, lambda obs: np.zeros((1, engine.act), np.float32))

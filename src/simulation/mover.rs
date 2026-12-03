@@ -622,6 +622,7 @@ pub struct Mover {
     /// the order of [`Hinge::ALL`], and where each end of the hips was put,
     /// from which the aims' speeds follow.
     last_turns: Option<[f64; 16]>,
+    last_toes: Option<[f64; 2]>,
     last_hips: Option<[Vec2; 2]>,
     /// A pose set from outside on every step, in place of the moves, with
     /// how much further to turn each joint than it asks: a trained
@@ -636,6 +637,10 @@ pub(crate) struct Driven {
     pub(crate) pose: Pose,
     /// Radians, in the order of [`Hinge::ALL`], the figure's way round.
     pub(crate) turns: [f64; 16],
+    /// How far to turn each foot's toes from straight, up positive, the
+    /// lead foot's first, in radians: for a fighter whose feet bend at them
+    /// (`toes.rs`), which no pose turns.
+    pub(crate) toes: [f64; 2],
 }
 
 impl Mover {
@@ -656,6 +661,7 @@ impl Mover {
             crouch_place: 0.0,
             crowded: 0.0,
             last_turns: None,
+            last_toes: None,
             last_hips: None,
             driven: None,
         }
@@ -2016,6 +2022,28 @@ impl World {
             }
         }
         mover.last_turns = Some(turns);
+        // The toes of a foot that bends at them hang straight on their
+        // spring, turned only as far as a pose set from outside says
+        // (`Driven::toes`, `toes.rs`).
+        if let Some(toes) = rig.toes {
+            let asked = mover.driven.map_or([0.0; 2], |driven| driven.toes);
+            let was = mover.last_toes.unwrap_or(asked);
+            for side in Side::BOTH {
+                let s = side.index();
+                let limb = match side {
+                    Side::Lead => Limb::LeftLeg,
+                    Side::Rear => Limb::RightLeg,
+                };
+                if self.limp(body, limb) {
+                    continue;
+                }
+                if let Some(joint) = self.bone_joints.get_mut(toes.joints[s]) {
+                    joint.drive.swing = -frame.facing * asked[s];
+                    joint.drive.swing_speed = -frame.facing * (asked[s] - was[s]) / dt.max(EPSILON);
+                }
+            }
+            mover.last_toes = Some(asked);
+        }
         // A shoulder slides across the chest from where it was built.
         let stance = profile::stance();
         for side in Side::BOTH {
@@ -2123,6 +2151,18 @@ impl World {
                         },
                     ];
                     hold.lifted = [false; 2];
+                    continue;
+                }
+                if hold.toes.is_some() {
+                    // The ball of a foot that bends at its toes rests as
+                    // high as it was planted, the toes flat before it, and
+                    // its heel rises about it as the pose pitches the foot,
+                    // over the foot's own length to its ball (`toes.rs`).
+                    let foot = self.bones[hold.bone];
+                    let length = distance(foot.a, hold.ball(foot.a, foot.b));
+                    let posed = distance(heel, ball).max(EPSILON);
+                    hold.planted[0] =
+                        add(hold.planted[1], scale(subtract(heel, ball), length / posed));
                     continue;
                 }
                 // The ball stays where the floor holds it; the heel rises

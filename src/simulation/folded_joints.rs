@@ -170,7 +170,7 @@ fn print_folded_joints() {
 /// is, how far past its range, the force its hold gave, the torque its
 /// stop and its muscles gave, and how far it has lately been pulled past
 /// its rest length).
-fn moment_json(world: &World, step: usize, followed: usize) -> String {
+pub(super) fn moment_json(world: &World, step: usize, followed: usize) -> String {
     let pair = |at: Vec2| format!("[{:.2},{:.2}]", at.x, at.y);
     let outlines: Vec<String> = world
         .outlines

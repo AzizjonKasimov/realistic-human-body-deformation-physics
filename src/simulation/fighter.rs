@@ -26,6 +26,7 @@ use super::body::{
 };
 use super::fatigue;
 use super::soft::KG_PER_MASS;
+use super::toes::{self, Toes};
 use super::*;
 use crate::profile::{self, Hinge, Joints, Part, Place, Side};
 
@@ -61,7 +62,7 @@ fn part_mass_share(part: Part) -> f64 {
 /// (bending a knee turns the shin clockwise; raising an arm forward turns it
 /// counterclockwise): its range of motion forward and back (AAOS normal
 /// ranges, Greene and Heckman 1994; the spine's shared between its joints).
-fn hinge_range(hinge: Hinge) -> (f64, f64) {
+pub(super) fn hinge_range(hinge: Hinge) -> (f64, f64) {
     match hinge {
         // The lower back bends forward about 60 degrees and back 25, the
         // lumbar spine's and the chest's together.
@@ -82,9 +83,14 @@ fn hinge_range(hinge: Hinge) -> (f64, f64) {
         // The knee bends 140 degrees and straightens.
         Hinge::Knee(_) => (-2.44, 0.03),
         // The foot points down 50 degrees and pulls up about 23.
-        Hinge::Ankle(_) => (-0.87, 0.40),
+        Hinge::Ankle(_) => (-0.87, ANKLE_LIFT_RANGE),
     }
 }
+
+/// How far a fighter's ankle pulls its toes up from standing upright, in
+/// radians, as built: about 23 degrees, the clinical figure, measured with
+/// the foot hanging free (`Materials::ankle_lift_range` changes it).
+pub(super) const ANKLE_LIFT_RANGE: f64 = 0.40;
 
 /// The muscles across `hinge`, bending it forward and back: how stiffly they
 /// hold it braced, in newton metres per radian, and how strongly at most, in
@@ -179,6 +185,8 @@ pub struct Rig {
     pub(super) thighs: [usize; 2],
     pub(super) shins: [usize; 2],
     pub(super) feet: [usize; 2],
+    /// Its toes, if its feet bend at them (`toes.rs`).
+    pub(super) toes: Option<Toes>,
     /// Its joints, in the order of [`Hinge::ALL`].
     pub(super) hinges: [usize; 16],
     /// Where each shoulder's joint sat on the chest as built
@@ -229,6 +237,14 @@ impl Rig {
         }
         for joint in &mut self.hinges {
             *joint += joints;
+        }
+        if let Some(toes) = &mut self.toes {
+            for bone in &mut toes.bones {
+                *bone += bones;
+            }
+            for joint in &mut toes.joints {
+                *joint += joints;
+            }
         }
     }
 
@@ -518,15 +534,35 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
     // along its own line, the bone sank 3.6 cm through the sole once the
     // legs bore the weight, and the whole fighter with it.
     world.set_floor_y(frame.point(0.0, 1.0).y);
-    for foot in rig.feet {
-        let bone = world.bones[foot];
-        let resting = (world.floor_y() - bone.a.y).min(world.floor_y() - bone.b.y);
-        world.bones[foot].sole = resting.max(0.0) * HEEL_PAD_LOADED;
+    for (side, foot) in rig.feet.into_iter().enumerate() {
+        let Some(toes) = rig.toes else {
+            let bone = world.bones[foot];
+            let resting = (world.floor_y() - bone.a.y).min(world.floor_y() - bone.b.y);
+            world.bones[foot].sole = resting.max(0.0) * HEEL_PAD_LOADED;
+            continue;
+        };
+        // A foot that bends at its toes rests on its ball, the point the
+        // toes turn about, as high as it stands with the foot flat however
+        // the stance pitches the foot, and its toes rest at their tip as far
+        // below that as they lie with the foot flat: standing flat on its
+        // sole, a foot's toes lie straight.
+        let (ball, tip) = profile::toes_above_floor();
+        let sole = ball * frame.height * HEEL_PAD_LOADED;
+        world.bones[foot].sole = sole;
+        world.bones[toes.bones[side]].sole = (sole - (ball - tip) * frame.height).max(0.0);
     }
     world.hold_hip(rig.pelvis, false);
     world.hold_hip(rig.pelvis, true);
-    for foot in rig.feet {
+    for (side, foot) in rig.feet.into_iter().enumerate() {
         world.plant_foot(foot);
+        if let Some(toes) = rig.toes {
+            let (ball, _) = profile::toes_above_floor();
+            world.plant_toes(foot, toes.bones[side], ball * frame.height);
+        }
+        if materials.feet_rest_flat {
+            let rise = profile::heel_above_ball(rig.toes.is_some()) * frame.height;
+            world.rest_heel(foot, rise);
+        }
     }
     world.carry_fighter_hips(0);
     world
@@ -693,6 +729,9 @@ fn add_side_skeleton(
     let mut thighs = [0; 2];
     let mut shins = [0; 2];
     let mut feet = [0; 2];
+    let with_toes = materials.fighter_toes;
+    let mut toe_bones = [0; 2];
+    let mut toe_joints = [0; 2];
     for side in Side::BOTH {
         let s = side.index();
         let (shoulder, elbow, wrist, knuckles) = (
@@ -749,15 +788,36 @@ fn add_side_skeleton(
             leg,
             Part::Shin(side),
         );
+        // A foot that bends at its toes ends a joint's gap short of the
+        // ball they turn about, and their bone runs on from there on the
+        // same line, in the foot's flesh (`toes.rs`).
+        let heel = at(joints.heel[s]);
+        let (toe_joint, toe_tip) = joints.toes(s);
+        let ball = if with_toes {
+            short_of(heel, at(toe_joint))
+        } else {
+            at(joints.ball[s])
+        };
         feet[s] = add_bone(
             world,
-            (at(joints.heel[s]), at(joints.ball[s])),
+            (heel, ball),
             4.0,
             BonePart::Foot,
             bone_strength(BonePart::Foot),
             leg,
             Part::Foot(side),
         );
+        if with_toes {
+            toe_bones[s] = add_bone(
+                world,
+                (at(toe_joint), at(toe_tip)),
+                toes::TOE_BONE_RADIUS,
+                BonePart::Foot,
+                bone_strength(BonePart::Foot),
+                leg,
+                Part::Foot(side),
+            );
+        }
     }
 
     // The joints. Each turns within its range from upright, less how far
@@ -768,6 +828,12 @@ fn add_side_skeleton(
     let range_of = |hinge: Hinge| {
         let turned = wrap_angle(built.turn(hinge) - straight.turn(hinge));
         let (low, high) = hinge_range(hinge);
+        // An ankle that pulls its toes up further than `hinge_range`'s
+        // (`Materials::ankle_lift_range`).
+        let high = match hinge {
+            Hinge::Ankle(_) => materials.ankle_lift_range,
+            _ => high,
+        };
         (-(high - turned), -(low - turned))
     };
     let drive_of = |hinge: Hinge, limb: Limb| {
@@ -962,6 +1028,23 @@ fn add_side_skeleton(
                 leg,
             ),
         );
+        if with_toes {
+            // The toes turn up and curl down from straight, as they are
+            // built: up is counterclockwise for a fighter facing right, and
+            // the window's angles run the other way.
+            let index = world
+                .add_bone_joint(
+                    feet[s],
+                    1.0,
+                    toe_bones[s],
+                    0.0,
+                    -toes::TOES_UP,
+                    toes::TOES_DOWN,
+                )
+                .expect("the fighter's toes can be joined");
+            world.drive_bone_joint(index, toes::drive(leg));
+            toe_joints[s] = index;
+        }
     }
 
     // The bones each sheet's flesh keeps its place on: the ribs move with
@@ -973,6 +1056,7 @@ fn add_side_skeleton(
             Part::Forearm(side) => vec![forearms[side.index()], hands[side.index()]],
             Part::Thigh(side) => vec![thighs[side.index()]],
             Part::Shin(side) => vec![shins[side.index()]],
+            Part::Foot(side) if with_toes => vec![feet[side.index()], toe_bones[side.index()]],
             Part::Foot(side) => vec![feet[side.index()]],
             Part::Trunk => vec![pelvis, lumbar, thoracic, cervical, skull],
         })
@@ -989,6 +1073,10 @@ fn add_side_skeleton(
         thighs,
         shins,
         feet,
+        toes: with_toes.then_some(Toes {
+            bones: toe_bones,
+            joints: toe_joints,
+        }),
         hinges,
         shoulder_seats,
         shoulder_slide,
@@ -1008,6 +1096,15 @@ fn weigh_parts(world: &mut World, rig: &Rig, sheet_of_bone: &[usize]) {
     // ribs stand for a whole chest's.
     for (bone, kilograms) in [(rig.lumbar, 0.5), (rig.thoracic, 0.6), (rig.cervical, 0.15)] {
         world.bones[bone].mass = kilograms / KG_PER_MASS;
+    }
+    // A foot's bone and its toes' weigh together what a stiff foot's one
+    // bone does.
+    if let Some(toes) = rig.toes {
+        for side in 0..2 {
+            let whole = world.bones[rig.feet[side]].mass;
+            world.bones[toes.bones[side]].mass = whole * toes::TOE_BONE_SHARE;
+            world.bones[rig.feet[side]].mass = whole * (1.0 - toes::TOE_BONE_SHARE);
+        }
     }
     for (sheet, &part) in Part::FAR_TO_NEAR.iter().enumerate() {
         let bones: f64 = world

@@ -281,6 +281,9 @@ impl World {
         }
         for mut hold in other.foot_holds {
             hold.bone = bone(hold.bone);
+            if let Some(toes) = &mut hold.toes {
+                toes.bone = bone(toes.bone);
+            }
             self.foot_holds.push(hold);
         }
         self.open_skin
@@ -413,6 +416,14 @@ impl World {
         for hold in &mut world.foot_holds {
             hold.planted = hold.planted.map(place);
             hold.impulse = hold.impulse.map(motion);
+            if let Some(toes) = &mut hold.toes {
+                toes.planted = place(Vec2 {
+                    x: toes.planted,
+                    y: 0.0,
+                })
+                .x;
+                toes.impulse = motion(toes.impulse);
+            }
         }
         world
     }

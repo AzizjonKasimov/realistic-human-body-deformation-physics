@@ -439,12 +439,14 @@ impl World {
         let mut ends: Vec<f64> = feet
             .iter()
             .flat_map(|foot| {
-                let bone = self.bones[foot.foot.bone];
-                let ends = [bone.previous_a, bone.previous_b];
-                let touching = self.ends_on_floor(&bone, ends);
-                (0..2)
-                    .filter(|&end| touching[end] || !touching.contains(&true))
-                    .map(|end| ends[end].x)
+                // Its heel and its ball, and its toes' tip if it has toes
+                // (`foot_contacts`).
+                let contacts = self.foot_contacts(&self.foot_holds[foot.foot_hold], true);
+                let none = !contacts.iter().any(|&(_, touches)| touches);
+                contacts
+                    .into_iter()
+                    .filter(|&(_, touches)| touches || none)
+                    .map(|(at, _)| at.x)
                     .collect::<Vec<f64>>()
             })
             .collect();
@@ -465,12 +467,11 @@ impl World {
             let places: Vec<Option<f64>> = feet
                 .iter()
                 .map(|foot| {
-                    let bone = self.bones[foot.foot.bone];
-                    let ends = [bone.previous_a, bone.previous_b];
-                    let touching = self.ends_on_floor(&bone, ends);
-                    let on: Vec<f64> = (0..2)
-                        .filter(|&end| touching[end])
-                        .map(|end| ends[end].x)
+                    let on: Vec<f64> = self
+                        .foot_contacts(&self.foot_holds[foot.foot_hold], true)
+                        .into_iter()
+                        .filter(|&(_, touches)| touches)
+                        .map(|(at, _)| at.x)
                         .collect();
                     if on.is_empty() {
                         foot.ankle.x
@@ -630,10 +631,11 @@ impl World {
         if hold.swinging || hold.lifted == [true; 2] {
             return None;
         }
-        let bone = self.bones.get(hold.bone)?;
+        self.bones.get(hold.bone)?;
         if !self
-            .ends_on_floor(bone, [bone.previous_a, bone.previous_b])
-            .contains(&true)
+            .foot_contacts(&hold, true)
+            .iter()
+            .any(|&(_, touches)| touches)
         {
             return None;
         }

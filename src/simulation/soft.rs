@@ -801,6 +801,7 @@ impl World {
         }
         for hold in &mut self.foot_holds {
             hold.impulse = [Vec2::default(); 2];
+            hold.let_toes_go();
         }
         for joint in &mut self.bone_joints {
             joint.impulse = 0.0;

@@ -15,7 +15,7 @@
 use std::path::PathBuf;
 
 use realistic_physics::play::{Fall, Playground, Presses, Switching, MOVES};
-use realistic_physics::training::{Clip, JointUse, Match};
+use realistic_physics::training::{Clip, JointUse, Match, ACTION_SIZE};
 
 /// What one session found.
 struct Session {
@@ -101,7 +101,9 @@ fn by(
 }
 
 /// The joints the AI turns, by group in `Hinge::ALL`'s order: the upper
-/// body (trunk, neck, head, arms) and the legs.
+/// body (trunk, neck, head, arms) and the legs. The toes of a fighter that
+/// has them come after these and are left out, so that one with toes is
+/// set against one without joint for joint.
 const UPPER: [usize; 10] = [0, 1, 2, 3, 4, 5, 6, 10, 11, 12];
 const LEGS: [usize; 6] = [7, 8, 9, 13, 14, 15];
 
@@ -119,7 +121,7 @@ fn hold(folder: &PathBuf, clip: Clip, minutes: f64) {
     let mut sums = [[[0.0f64; 2]; 2]; 2];
     let mut counts = [0usize; 2];
     let mut spikes: Vec<(f64, f64, f64)> = Vec::new();
-    let mut before: Option<([f64; 16], [f64; 16], [f64; 16])> = None;
+    let mut before: Option<([f64; ACTION_SIZE], [f64; ACTION_SIZE], [f64; ACTION_SIZE])> = None;
     let mut loops = 0;
     let mut lags: Vec<(f64, f64)> = Vec::new();
     // Each fall: when, how long after going back in the held part, and the

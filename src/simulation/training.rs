@@ -35,9 +35,16 @@ use super::*;
 use crate::profile::{self, Hinge, Joints, Place, Side};
 use crate::recorded::Recording;
 
-/// Joints the AI turns: every joint a pose turns (`Hinge::ALL`).
-pub const ACTION_SIZE: usize = 16;
-/// What the AI sees each time it acts (`Env::observation`).
+/// Joints a pose turns (`Hinge::ALL`), each of which the AI turns past the
+/// recorded pose.
+const POSE_JOINTS: usize = 16;
+/// The most joints the AI turns: every joint a pose turns, then each foot's
+/// toes, the lead foot's first, for a fighter whose feet bend at them
+/// (`Materials::fighter_toes`, `Env::action_size`).
+pub const ACTION_SIZE: usize = POSE_JOINTS + 2;
+/// What a fighter with no toes sees each time it acts (`Env::observation`);
+/// one with toes sees their turns and speeds besides
+/// (`Env::observation_size`).
 pub const OBSERVATION_SIZE: usize = 63;
 /// Steps of the world for each action: the AI acts 30 times a second, as
 /// DeepMimic's controllers do.
@@ -509,6 +516,13 @@ pub struct Feet {
     /// across as hard as its grip let it.
     pub standing: [u32; 2],
     pub at_grip: [u32; 2],
+    /// How much of the floor's push up its heel took, and its toes, summed
+    /// over the steps it stood, in newtons (its ball took the rest): none
+    /// for the toes of a foot that has none (`toes.rs`). And the steps the
+    /// floor bore its heel at all.
+    pub heel_push: [f64; 2],
+    pub toes_push: [f64; 2],
+    pub heel_down: [u32; 2],
 }
 
 impl Feet {
@@ -526,7 +540,7 @@ impl Feet {
                      least {:.0}% of the body's weight), moved {:.1} cm off it; standing ({} \
                      steps) the floor bore it with {:.0} N, the engine let it grip with {:.0} N \
                      ({:.2} of that; a shoe on a dry floor grips with at least {FOOT_FRICTION}), \
-                     it pushed across with {:.0} N, at its grip on {:.0}% of the steps",
+                     it pushed across with {:.0} N, at its grip on {:.0}% of the steps{}",
                     ["lead", "rear"][side],
                     self.slid_cm[side],
                     self.slid_loaded_cm[side],
@@ -538,6 +552,16 @@ impl Feet {
                     grip / push.max(1e-9),
                     self.across[side] / steps,
                     100.0 * f64::from(self.at_grip[side]) / steps,
+                    format!(
+                        "; of the floor's push its heel took {:.0} N (borne on {:.0}% of the steps){}",
+                        self.heel_push[side] / steps,
+                        100.0 * f64::from(self.heel_down[side]) / steps,
+                        if self.toes_push[side] > 0.0 {
+                            format!(" and its toes {:.0} N", self.toes_push[side] / steps)
+                        } else {
+                            String::new()
+                        }
+                    ),
                 )
             })
             .collect()
@@ -550,10 +574,10 @@ impl Feet {
 /// the AI, set the limit.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Strength {
-    /// For each joint a pose turns, in `Hinge::ALL`'s order, the world's
-    /// steps whose last substep it pulled at its full strength each way:
-    /// first the way a pose's turn of it is negative, then positive
-    /// (`hinge_ways`); and the steps counted.
+    /// For each joint the AI turns, in `Hinge::ALL`'s order and then the
+    /// toes (`place_name`), the world's steps whose last substep it pulled
+    /// at its full strength each way: first the way a turn of it is
+    /// negative, then positive (`place_ways`); and the steps counted.
     pub at_full: [[u32; 2]; ACTION_SIZE],
     pub steps: u32,
 }
@@ -565,12 +589,11 @@ impl Strength {
     pub fn line(&self) -> String {
         let steps = f64::from(self.steps.max(1));
         let share = |count: u32| 100.0 * f64::from(count) / steps;
-        let mut strained: Vec<(f64, String)> = Hinge::ALL
-            .iter()
+        let mut strained: Vec<(f64, String)> = (0..ACTION_SIZE)
             .zip(self.at_full)
             .filter(|(_, ways)| share(ways[0] + ways[1]) >= 1.0)
-            .map(|(&hinge, ways)| {
-                let names = hinge_ways(hinge);
+            .map(|(place, ways)| {
+                let names = place_ways(place);
                 let each: Vec<String> = (0..2)
                     .filter(|&way| ways[way] > 0)
                     .map(|way| format!("{} {:.0}%", names[way], share(ways[way])))
@@ -579,7 +602,7 @@ impl Strength {
                     share(ways[0] + ways[1]),
                     format!(
                         "{} {:.0}% ({})",
-                        hinge_name(hinge),
+                        place_name(place),
                         share(ways[0] + ways[1]),
                         each.join(", ")
                     ),
@@ -664,10 +687,31 @@ fn hinge_name(hinge: Hinge) -> String {
     }
 }
 
-/// How the body stood, read the same way from the world and from a pose.
+/// The name of the joint at `place` among those the AI turns
+/// (`ACTION_SIZE`): a pose's joints, in `Hinge::ALL`'s order, then the lead
+/// foot's toes and the rear's.
+fn place_name(place: usize) -> String {
+    match Hinge::ALL.get(place) {
+        Some(&hinge) => hinge_name(hinge),
+        None => format!("{} toes", ["lead", "rear"][(place - POSE_JOINTS).min(1)]),
+    }
+}
+
+/// Which way the joint at `place` turns, in plain words: first the way its
+/// turn is negative, then positive (`hinge_ways`).
+fn place_ways(place: usize) -> [&'static str; 2] {
+    match Hinge::ALL.get(place) {
+        Some(&hinge) => hinge_ways(hinge),
+        None => ["curled down", "bent up"],
+    }
+}
+
+/// How the body stood, read the same way from the world and from a pose:
+/// each joint's turn (a pose's joints, then the toes, which no pose turns),
+/// and where its hips, fists, and feet are.
 #[derive(Clone, Copy, Debug)]
 struct Reading {
-    turns: [f64; 16],
+    turns: [f64; ACTION_SIZE],
     hips: Place,
     fists: [Place; 2],
     feet: [Place; 2],
@@ -744,8 +788,9 @@ pub struct Env {
     try_actions: u32,
 }
 
-/// How each joint a pose turns moved over all of a fighter's play, for the
-/// checks (`play_check --joints`), each in `Hinge::ALL`'s order: the world's
+/// How each joint the AI turns moved over all of a fighter's play, for the
+/// checks (`play_check --joints`), each in `Hinge::ALL`'s order and then the
+/// toes (`place_name`): the world's
 /// steps it stood at an end of its range (within 0.02 rad) and those its
 /// muscles pulled with all their strength, each way (the way a pose's turn
 /// of it is negative first, `hinge_ways`); and over its actions, how much
@@ -755,6 +800,9 @@ pub struct Env {
 /// in radians of aim).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct JointUse {
+    /// Whether the fighter's feet bend at their toes, the last two joints
+    /// listed.
+    pub toes: bool,
     pub steps: u32,
     pub at_stop: [[u32; 2]; ACTION_SIZE],
     pub at_full: [[u32; 2]; ACTION_SIZE],
@@ -767,6 +815,7 @@ pub struct JointUse {
 impl JointUse {
     /// The two summed.
     pub fn add(&mut self, other: &JointUse) {
+        self.toes |= other.toes;
         self.steps += other.steps;
         self.actions += other.actions;
         for place in 0..ACTION_SIZE {
@@ -788,16 +837,15 @@ impl JointUse {
         let steps = f64::from(self.steps.max(1));
         let actions = f64::from(self.actions.max(1));
         let rms = |sum: f64| (sum / actions).sqrt().to_degrees();
-        Hinge::ALL
-            .iter()
-            .enumerate()
-            .map(|(place, &hinge)| {
-                let ways = hinge_ways(hinge);
+        let joints = if self.toes { ACTION_SIZE } else { POSE_JOINTS };
+        (0..joints)
+            .map(|place| {
+                let ways = place_ways(place);
                 let share = |count: u32| 100.0 * f64::from(count) / steps;
                 format!(
                     "{:<15} at its range's end: {} {:.1}%, {} {:.1}%; at full strength: {} {:.1}%, {} {:.1}%; \
                      wobble {:.2} deg (the recording's {:.2}); the AI's aim changing {:.2} deg",
-                    hinge_name(hinge),
+                    place_name(place),
                     ways[0],
                     share(self.at_stop[place][0]),
                     ways[1],
@@ -855,6 +903,11 @@ impl Env {
             // on the hips, grip with 0.7 to 0.8 of the floor's push in
             // random fights.
             floor_grip: 0.9,
+            // Its feet bend at the toes (`toes.rs`): on stiff feet, the AI
+            // stepping forward stood its rear ankle at its toes-up stop on
+            // a third of its steps. `fighter_toes=false` builds the game's
+            // stiff feet, which the AIs trained before the toes play on.
+            fighter_toes: true,
             ..Materials::default()
         };
         for setting in settings {
@@ -875,6 +928,10 @@ impl Env {
             start.step(dt, &InputState::default(), width);
         }
         start.materials.carry_strength = assist;
+        let start_has_toes = start.bodies[0]
+            .fighter
+            .as_ref()
+            .is_some_and(|rig| rig.toes.is_some());
         let mut env = Env {
             world: start.clone(),
             start,
@@ -908,7 +965,10 @@ impl Env {
             stopped: false,
             hips_speed: (0.0, 0.0),
             last_match: None,
-            joint_use: JointUse::default(),
+            joint_use: JointUse {
+                toes: start_has_toes,
+                ..JointUse::default()
+            },
             turns_before: [[0.0; ACTION_SIZE]; 2],
             last_action: [0.0; ACTION_SIZE],
             try_actions: 0,
@@ -969,15 +1029,29 @@ impl Env {
         count - 1
     }
 
+    /// Whether the fighter's feet bend at their toes
+    /// (`Materials::fighter_toes`).
+    pub fn has_toes(&self) -> bool {
+        self.joint_use.toes
+    }
+
+    /// How many joints the AI turns: a pose's, and the toes of a fighter
+    /// that has them.
+    pub fn action_size(&self) -> usize {
+        POSE_JOINTS + if self.has_toes() { 2 } else { 0 }
+    }
+
     /// How many numbers the fighter sees each time it acts: more with
-    /// `Practice::lookahead`.
+    /// `Practice::lookahead`, and its toes' turns and speeds if it has
+    /// toes.
     pub fn observation_size(&self) -> usize {
         OBSERVATION_SIZE
             + if self.practice.lookahead {
-                LOOKAHEAD.len() * (ACTION_SIZE + 2)
+                LOOKAHEAD.len() * (POSE_JOINTS + 2)
             } else {
                 0
             }
+            + if self.has_toes() { 4 } else { 0 }
     }
 
     /// The next random number (xorshift64).
@@ -1234,7 +1308,8 @@ impl Env {
         let (rig, frame) = self.rig();
         let world = &self.world;
         let h = world.materials.fixed_dt / world.materials.substeps as f64;
-        for (place, &index) in rig.hinges.iter().enumerate() {
+        let toes = rig.toes.map(|toes| toes.joints);
+        for (place, &index) in rig.hinges.iter().chain(toes.iter().flatten()).enumerate() {
             let joint = world.bone_joints[index];
             // At an end of its range, the same way round as the strength.
             if let Some(turn) = world.joint_turn(index) {
@@ -1275,7 +1350,9 @@ impl Env {
     }
 
     /// Each foot's ends, the lead's first, where they are and whether they
-    /// stand on the floor, judged as `World::solve_foot_holds` judges it.
+    /// stand on the floor, judged as `World::solve_foot_holds` judges it:
+    /// its heel and its ball, which on a foot that bends at its toes lies
+    /// past its bone's end (`FootHold::ball`).
     fn feet_ends(&self) -> [[(Vec2, bool); 2]; 2] {
         let (rig, _) = self.rig();
         let world = &self.world;
@@ -1283,7 +1360,16 @@ impl Env {
         for (side, ends) in ends.iter_mut().enumerate() {
             let bone = world.bones[rig.feet[side]];
             let floor = world.floor_y() - bone.sole.max(bone.radius.max(1.0)) - FOOT_LIFT_MARGIN;
-            *ends = [(bone.a, bone.a.y >= floor), (bone.b, bone.b.y >= floor)];
+            let hold = world
+                .foot_holds
+                .iter()
+                .find(|hold| hold.bone == rig.feet[side]);
+            let ball = hold.map_or(bone.b, |hold| hold.ball(bone.a, bone.b));
+            let heel_rest = hold.map_or(0.0, |hold| hold.heel_rest);
+            *ends = [
+                (bone.a, bone.a.y >= floor - heel_rest),
+                (ball, ball.y >= floor),
+            ];
         }
         ends
     }
@@ -1304,10 +1390,15 @@ impl Env {
                 .foot_holds
                 .iter()
                 .find(|hold| hold.bone == rig.feet[side]);
+            // What the floor gave the foot's toes, if it has toes, and the
+            // most it let them push across with.
+            let (toes, toes_grip) = hold
+                .and_then(|hold| hold.toes)
+                .map_or((Vec2::default(), 0.0), |toes| (toes.impulse, toes.grip));
             // Whether the floor bore the foot with a good share of the
             // body's weight on the step's last substep.
             let push = hold.map_or(0.0, |hold| {
-                -(hold.impulse[0].y + hold.impulse[1].y) / newtons
+                -(hold.impulse[0].y + hold.impulse[1].y + toes.y) / newtons
             });
             let loaded = push >= LOADED_SHARE * weight;
             for end in 0..2 {
@@ -1324,17 +1415,26 @@ impl Env {
             let Some(hold) = hold else {
                 continue;
             };
-            if hold.grip.iter().all(|&grip| grip <= 0.0) {
+            if hold.grip.iter().all(|&grip| grip <= 0.0) && toes_grip <= 0.0 {
                 continue;
             }
             self.feet.standing[side] += 1;
-            self.feet.floor_push[side] -= (hold.impulse[0].y + hold.impulse[1].y) / newtons;
-            self.feet.grip[side] += (hold.grip[0] + hold.grip[1]) / newtons;
-            self.feet.across[side] += (hold.impulse[0].x + hold.impulse[1].x).abs() / newtons;
+            self.feet.floor_push[side] -=
+                (hold.impulse[0].y + hold.impulse[1].y + toes.y) / newtons;
+            self.feet.grip[side] += (hold.grip[0] + hold.grip[1] + toes_grip) / newtons;
+            self.feet.across[side] +=
+                (hold.impulse[0].x + hold.impulse[1].x + toes.x).abs() / newtons;
             if (0..2).any(|end| {
                 hold.grip[end] > 0.0 && hold.impulse[end].x.abs() >= 0.999 * hold.grip[end]
-            }) {
+            }) || (toes_grip > 0.0 && toes.x.abs() >= 0.999 * toes_grip)
+            {
                 self.feet.at_grip[side] += 1;
+            }
+            // How much of the floor's push the heel and the toes took.
+            self.feet.heel_push[side] -= hold.impulse[0].y / newtons;
+            self.feet.toes_push[side] -= toes.y / newtons;
+            if hold.impulse[0].y < 0.0 {
+                self.feet.heel_down[side] += 1;
             }
         }
     }
@@ -1439,7 +1539,10 @@ impl Env {
     fn read_body(&self) -> Reading {
         let (rig, frame) = self.rig();
         let world = &self.world;
-        let mut turns = [0.0; 16];
+        let mut turns = [0.0; ACTION_SIZE];
+        if let Some(toes) = world.toe_turns(0) {
+            turns[POSE_JOINTS..].copy_from_slice(&toes);
+        }
         for (place, hinge) in rig.hinges.iter().enumerate() {
             let joint = &world.bone_joints[*hinge];
             let relative = wrap_angle(
@@ -1498,10 +1601,10 @@ impl Env {
         // chest up from the waist (`a`) to the neck (`b`).
         out.push(lean_up(frame.own(pelvis.b), frame.own(pelvis.a)) as f32);
         out.push(lean_up(frame.own(thorax.a), frame.own(thorax.b)) as f32);
-        for place in 0..16 {
+        for place in 0..POSE_JOINTS {
             out.push(body.turns[place] as f32);
         }
-        for place in 0..16 {
+        for place in 0..POSE_JOINTS {
             out.push(((body.turns[place] - self.last_body.turns[place]) / dt * 0.1) as f32);
         }
         for side in 0..2 {
@@ -1510,7 +1613,7 @@ impl Env {
             out.push((body.fists[side].0 - body.hips.0) as f32);
             out.push((body.fists[side].1 - body.hips.1) as f32);
         }
-        for place in 0..16 {
+        for place in 0..POSE_JOINTS {
             out.push(pose_next.turns[place] as f32);
         }
         let wanted = (
@@ -1526,7 +1629,7 @@ impl Env {
             for ahead in LOOKAHEAD {
                 let later = (self.time + ahead).min(self.seconds);
                 let pose = read_pose(&self.clip.recording().pose_at(later, &profile::stance()));
-                for place in 0..ACTION_SIZE {
+                for place in 0..POSE_JOINTS {
                     out.push(pose.turns[place] as f32);
                 }
                 out.push(
@@ -1537,6 +1640,16 @@ impl Env {
                     (self.first_body.hips.1 + (pose.hips.1 - self.first_pose.hips.1) - body.hips.1)
                         as f32,
                 );
+            }
+        }
+        if self.has_toes() {
+            // How each foot's toes are bent, and how fast they are bending:
+            // no recording says how they should be.
+            for place in POSE_JOINTS..ACTION_SIZE {
+                out.push(body.turns[place] as f32);
+            }
+            for place in POSE_JOINTS..ACTION_SIZE {
+                out.push(((body.turns[place] - self.last_body.turns[place]) / dt * 0.1) as f32);
             }
         }
         debug_assert_eq!(out.len(), self.observation_size());
@@ -1550,16 +1663,24 @@ impl Env {
     }
 
     /// Plays one action: the recorded pose for the next thirtieth of a
-    /// second, each joint turned `action * ACTION_SCALE` radians past it.
+    /// second, each joint turned `action * ACTION_SCALE` radians past it,
+    /// and the toes of a fighter that has them that far from straight
+    /// (`action_size` numbers; any more are not read).
     pub fn step(&mut self, action: &[f32]) -> Outcome {
-        let mut turns = [0.0; 16];
-        for place in 0..16 {
-            turns[place] = f64::from(action[place]).clamp(-1.0, 1.0) * ACTION_SCALE;
+        let mut turns = [0.0; ACTION_SIZE];
+        for (place, turn) in turns.iter_mut().enumerate().take(self.action_size()) {
+            *turn = f64::from(action[place]).clamp(-1.0, 1.0) * ACTION_SCALE;
         }
         let ahead = self.time + self.action_seconds();
         let pose = self.clip.recording().pose_at(ahead, &profile::stance());
         if let Some(mover) = self.world.bodies[0].mover.as_mut() {
-            mover.driven = Some(Driven { pose, turns });
+            let mut posed = [0.0; POSE_JOINTS];
+            posed.copy_from_slice(&turns[..POSE_JOINTS]);
+            mover.driven = Some(Driven {
+                pose,
+                turns: posed,
+                toes: [turns[POSE_JOINTS], turns[POSE_JOINTS + 1]],
+            });
         }
         let dt = self.start.materials.fixed_dt;
         for step in 0..STEPS_PER_ACTION {
@@ -1674,7 +1795,9 @@ impl Env {
         let dt = self.action_seconds();
         let mut turns = 0.0;
         let mut speeds = 0.0;
-        for place in 0..16 {
+        // The joints a pose turns: no recording says how the toes should
+        // be, and they count for nothing here.
+        for place in 0..POSE_JOINTS {
             turns += (body.turns[place] - wanted.turns[place]).powi(2);
             let speed = (body.turns[place] - self.last_body.turns[place]) / dt;
             let wanted_speed = (wanted.turns[place] - self.last_pose.turns[place]) / dt;
@@ -1730,7 +1853,7 @@ impl Env {
 impl Reading {
     fn zero() -> Reading {
         Reading {
-            turns: [0.0; 16],
+            turns: [0.0; ACTION_SIZE],
             hips: (0.0, 0.0),
             fists: [(0.0, 0.0); 2],
             feet: [(0.0, 0.0); 2],
@@ -1750,7 +1873,7 @@ fn read_pose(pose: &profile::Pose) -> Reading {
     let joints = Joints::of(pose);
     let asked = joints.directions();
     let stood = Joints::of(&profile::stance()).directions();
-    let mut turns = [0.0; 16];
+    let mut turns = [0.0; ACTION_SIZE];
     for (place, &hinge) in Hinge::ALL.iter().enumerate() {
         turns[place] = wrap_angle(asked.turn(hinge) - stood.turn(hinge));
     }
@@ -1766,7 +1889,7 @@ fn read_pose(pose: &profile::Pose) -> Reading {
 /// joints' turns, in radians, and each foot's place from the hips, a
 /// quarter of a body height counting as a radian.
 fn pose_distance(a: &Reading, b: &Reading) -> f64 {
-    let turns: f64 = (0..16)
+    let turns: f64 = (0..POSE_JOINTS)
         .map(|place| (a.turns[place] - b.turns[place]).powi(2))
         .sum();
     let feet: f64 = (0..2)
@@ -1982,23 +2105,24 @@ impl VecEnv {
         self.envs.iter_mut().flat_map(|env| env.reset()).collect()
     }
 
-    /// Plays each fighter's action (`ACTION_SIZE` numbers each, one fighter
-    /// after another). A fighter whose try ended starts again, and what it
+    /// Plays each fighter's action (`Env::action_size` numbers each, one
+    /// fighter after another). A fighter whose try ended starts again, and what it
     /// sees is from its new start; a practice changing moves may change a
     /// fighter's move after its action (`Env::practise_change`).
     pub fn step(&mut self, actions: &[f32]) -> Stepped {
         let count = self.envs.len();
         let mut results: Vec<(Vec<f32>, Vec<f32>, Outcome, Clip)> = Vec::with_capacity(count);
         let per_thread = count.div_ceil(self.threads);
+        let joints = self.envs.first().map_or(ACTION_SIZE, Env::action_size);
         std::thread::scope(|scope| {
             let handles: Vec<_> = self
                 .envs
                 .chunks_mut(per_thread)
-                .zip(actions.chunks(per_thread * ACTION_SIZE))
+                .zip(actions.chunks(per_thread * joints))
                 .map(|(envs, actions)| {
                     scope.spawn(move || {
                         envs.iter_mut()
-                            .zip(actions.chunks(ACTION_SIZE))
+                            .zip(actions.chunks(joints))
                             .map(|(env, action)| {
                                 if env.stopped {
                                     // Its one try is over: it stands, and
@@ -2130,19 +2254,32 @@ mod tests {
         }
     }
 
+    /// A fighter with toes turns two joints more and sees four numbers
+    /// more, their turns and speeds; one built with the game's stiff feet
+    /// sees and turns what the AIs trained before the toes did.
     #[test]
     fn an_episode_sees_and_rewards_in_bounds() {
-        let mut env = Env::new(Clip::Advance, 1.0, &[], TRAINING_WIDTH);
-        let first = env.reset();
-        assert_eq!(first.len(), OBSERVATION_SIZE);
-        assert!(first.iter().all(|v| v.is_finite()));
-        let outcome = env.step(&[0.0; ACTION_SIZE]);
-        assert!(
-            (0.0..=1.0).contains(&outcome.reward),
-            "reward {}",
-            outcome.reward
-        );
-        assert!(env.observation().iter().all(|v| v.is_finite()));
+        for (settings, joints, sees) in [
+            (vec![], ACTION_SIZE, OBSERVATION_SIZE + 4),
+            (
+                vec!["fighter_toes=false".to_string()],
+                POSE_JOINTS,
+                OBSERVATION_SIZE,
+            ),
+        ] {
+            let mut env = Env::new(Clip::Advance, 1.0, &settings, TRAINING_WIDTH);
+            assert_eq!(env.action_size(), joints);
+            let first = env.reset();
+            assert_eq!(first.len(), sees);
+            assert!(first.iter().all(|v| v.is_finite()));
+            let outcome = env.step(&[0.0; ACTION_SIZE]);
+            assert!(
+                (0.0..=1.0).contains(&outcome.reward),
+                "reward {}",
+                outcome.reward
+            );
+            assert!(env.observation().iter().all(|v| v.is_finite()));
+        }
     }
 
     /// How far from the fighter's guard a move may hold its back, neck, or
@@ -2265,9 +2402,10 @@ mod tests {
         };
         let mut env = Env::new(Clip::Advance, 0.0, &[], TRAINING_WIDTH).practising(practice, 1);
         let seen = env.reset();
+        // The poses further on, and its toes' turns and speeds.
         assert_eq!(
             env.observation_size(),
-            OBSERVATION_SIZE + 3 * (ACTION_SIZE + 2)
+            OBSERVATION_SIZE + 3 * (POSE_JOINTS + 2) + 4
         );
         assert_eq!(seen.len(), env.observation_size());
         assert!(seen.iter().all(|value| value.is_finite()));
@@ -2299,6 +2437,112 @@ mod tests {
         let outcome = env.step(&[0.0; ACTION_SIZE]);
         assert_eq!(outcome.ended, Some(Ended::Strayed));
         assert_eq!(outcome.reward, 0.0);
+    }
+
+    /// Prints, for each move the playground plays, how often its recording
+    /// asks a joint for more than the fighter's joint turns
+    /// (`fighter::hinge_range`), over its held part, and by how much at the
+    /// most: where the body's ranges, not the AI, stop the fighter from
+    /// doing what the recorded person did (`cargo test --release --lib
+    /// print_recording_ranges -- --ignored --nocapture`).
+    #[test]
+    #[ignore = "prints where the recordings ask more than the joints turn; run with --ignored --nocapture"]
+    fn print_recording_ranges() {
+        let straight = Joints::of(&profile::upright()).directions();
+        for clip in crate::simulation::play::MOVES {
+            let (from, to) = clip.held();
+            let recording = clip.recording();
+            let mut past = [[0u32; 2]; POSE_JOINTS];
+            let mut most = [[0.0f64; 2]; POSE_JOINTS];
+            let mut moments = 0u32;
+            let mut seconds = from;
+            while seconds <= to {
+                let asked =
+                    Joints::of(&recording.pose_at(seconds, &profile::stance())).directions();
+                for (place, &hinge) in Hinge::ALL.iter().enumerate() {
+                    let turn = wrap_angle(asked.turn(hinge) - straight.turn(hinge));
+                    let (low, high) = super::super::fighter::hinge_range(hinge);
+                    for (way, over) in [low - turn, turn - high].into_iter().enumerate() {
+                        if over > 0.0 {
+                            past[place][way] += 1;
+                            most[place][way] = most[place][way].max(over);
+                        }
+                    }
+                }
+                moments += 1;
+                seconds += 1.0 / 30.0;
+            }
+            println!("{}, its held part {from:.2}-{to:.2} s:", clip.name());
+            let mut any = false;
+            for place in 0..POSE_JOINTS {
+                for way in 0..2 {
+                    if past[place][way] == 0 {
+                        continue;
+                    }
+                    any = true;
+                    println!(
+                        "  {} asked {} past its range on {:.0}% of the moments, by up to {:.0} deg",
+                        place_name(place),
+                        place_ways(place)[way],
+                        100.0 * f64::from(past[place][way]) / f64::from(moments),
+                        most[place][way].to_degrees()
+                    );
+                }
+            }
+            if !any {
+                println!("  every joint asked within its range");
+            }
+            // The ankles, which are asked the most: how far up the stance
+            // already turns each, how far the move's poses turn it, and how
+            // far the recorded person's own ankle was turned, by the angle
+            // between their shin and the line from heel to ball (a right
+            // angle with the foot flat under an upright shin, give or take
+            // how the markers sit on the foot).
+            let stood = Joints::of(&profile::stance()).directions();
+            for side in Side::BOTH {
+                let s = side.index();
+                let hinge = Hinge::Ankle(side);
+                let stance_turn = wrap_angle(stood.turn(hinge) - straight.turn(hinge));
+                let (mut least, mut most_up) = (f64::INFINITY, f64::NEG_INFINITY);
+                let (mut person_least, mut person_most) = (f64::INFINITY, f64::NEG_INFINITY);
+                let mut seconds = from;
+                while seconds <= to {
+                    let asked =
+                        Joints::of(&recording.pose_at(seconds, &profile::stance())).directions();
+                    let turn = wrap_angle(asked.turn(hinge) - straight.turn(hinge));
+                    least = least.min(turn);
+                    most_up = most_up.max(turn);
+                    let frame = recording.frame_at(seconds);
+                    let shin = (
+                        frame.knee[s].0 - frame.ankle[s].0,
+                        frame.knee[s].1 - frame.ankle[s].1,
+                    );
+                    let foot = (
+                        frame.ball[s].0 - frame.heel[s].0,
+                        frame.ball[s].1 - frame.heel[s].1,
+                    );
+                    let between = libm::acos(
+                        (shin.0 * foot.0 + shin.1 * foot.1)
+                            / (libm::hypot(shin.0, shin.1) * libm::hypot(foot.0, foot.1)).max(1e-9),
+                    );
+                    let up = std::f64::consts::FRAC_PI_2 - between;
+                    person_least = person_least.min(up);
+                    person_most = person_most.max(up);
+                    seconds += 1.0 / 30.0;
+                }
+                println!(
+                    "  {}: the stance turns it {:+.0} deg up; the move's poses {:+.0} to {:+.0}; \
+                     the recorded person's own {:+.0} to {:+.0} (the fighter's turns up {:.0} at the most)",
+                    hinge_name(hinge),
+                    stance_turn.to_degrees(),
+                    least.to_degrees(),
+                    most_up.to_degrees(),
+                    person_least.to_degrees(),
+                    person_most.to_degrees(),
+                    super::super::fighter::hinge_range(hinge).1.to_degrees(),
+                );
+            }
+        }
     }
 
     /// Prints how far each moment of the recording stands from the

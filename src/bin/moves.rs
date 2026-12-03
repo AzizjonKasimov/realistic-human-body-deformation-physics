@@ -89,12 +89,17 @@ fn trained() -> Playground {
 }
 
 /// Films a steering session for checking by eye, natively: `moves --film
-/// DIR [--seconds 60] [--seed 1] [--hold 1.5] [--script advance:6,retreat:2,...]`
+/// DIR [--seconds 60] [--seed 1] [--hold 1.5] [--script advance:6,retreat:2,...]
+/// [--ais FOLDER] [--zoom 2.5] [--anatomy]`
 /// plays random presses as `play_check` does (`rp::play::Presses`), or the
 /// moves and seconds of `--script`, saves the window each action
 /// (`DIR/frame-0000.png`, 30 a second, the real speed), prints when the
 /// fighter fell, and quits; `ffmpeg -framerate 30 -i DIR/frame-%04d.png
-/// OUT.mp4` makes the film.
+/// OUT.mp4` makes the film. `--ais` plays the AIs of a training run
+/// (`RUN/ais`) in place of the ones built in, on the feet they learned on
+/// (`Playground::new`), to film one run beside another; `--zoom` draws the
+/// fighter that many times larger, the floor where it was, for a close look
+/// at its feet; `--anatomy` draws it see-through, its bones showing.
 #[cfg(not(target_arch = "wasm32"))]
 async fn film(dir: std::path::PathBuf, args: &[String]) {
     use rp::play::Presses;
@@ -124,7 +129,15 @@ async fn film(dir: std::path::PathBuf, args: &[String]) {
         })
         .unwrap_or_default();
     std::fs::create_dir_all(&dir).expect("the film's folder");
-    let mut play = trained();
+    let look = Look {
+        zoom: value("--zoom").and_then(|v| v.parse().ok()).unwrap_or(1.0),
+        anatomy: args.iter().any(|a| a == "--anatomy"),
+    };
+    let mut play = match value("--ais") {
+        Some(folder) => Playground::from_folder(std::path::Path::new(&folder))
+            .unwrap_or_else(|error| panic!("{error}")),
+        None => trained(),
+    };
     let mut presses = Presses::new(seed, hold);
     let mut rim = SkinRim::of(play.world());
     let body_height = rp::world_frame().height;
@@ -147,6 +160,7 @@ async fn film(dir: std::path::PathBuf, args: &[String]) {
         body_height,
         Clip::Stand,
         &buttons,
+        look,
     );
     next_frame().await;
     let actions = (total / step).round() as usize;
@@ -185,6 +199,7 @@ async fn film(dir: std::path::PathBuf, args: &[String]) {
             body_height,
             wanted,
             &buttons,
+            look,
         );
         let path = dir.join(format!("frame-{frame:04}.png"));
         get_screen_data().export_png(&path.to_string_lossy());
@@ -244,11 +259,31 @@ async fn main() {
             body_height,
             wanted,
             &buttons,
+            Look::default(),
         );
         next_frame().await;
     }
 }
 
+/// How the fighter is drawn: how many times larger than the game draws it,
+/// the floor staying where it is, and whether see-through, its bones
+/// showing (a film's `--zoom` and `--anatomy`).
+#[derive(Clone, Copy)]
+struct Look {
+    zoom: f64,
+    anatomy: bool,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Look {
+            zoom: 1.0,
+            anatomy: false,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw(
     play: &Playground,
     rim: &SkinRim,
@@ -257,10 +292,11 @@ fn draw(
     body_height: f64,
     wanted: Clip,
     buttons: &Buttons,
+    look: Look,
 ) {
     let (width, height) = (screen_width(), screen_height());
     let world = play.world();
-    let scale = f64::from(height) * BODY_SHARE / body_height;
+    let scale = f64::from(height) * BODY_SHARE / body_height * look.zoom;
     let floor = f64::from(height) * FLOOR_SHARE;
     let view = rp::View {
         scale,
@@ -278,7 +314,7 @@ fn draw(
         height,
         floor_y: floor as f32,
         world_floor_y: world.floor_y() as f32,
-        anatomy: false,
+        anatomy: look.anatomy,
         debug: false,
         show_tool: false,
         tool_blood: 0.0,

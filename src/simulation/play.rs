@@ -133,6 +133,12 @@ impl Policy {
     pub fn examples(&self) -> &[(Vec<f32>, Vec<f32>)] {
         &self.examples
     }
+
+    /// How many joints it turns: two more than a pose's if it learned on a
+    /// fighter whose feet bend at their toes (`training::ACTION_SIZE`).
+    pub fn outputs(&self) -> usize {
+        self.layers.last().map_or(0, |layer| layer.outputs)
+    }
 }
 
 /// A player pressing at random, for checking how the fighter holds up
@@ -240,14 +246,33 @@ pub struct Fall {
 impl Playground {
     /// The fighter in its stance about the middle of a world `PLAY_WIDTH`
     /// wide, standing in its guard, with the AIs trained for each move. A held move keeps
-    /// going in its held part (`Clip::held`, `Practice::loops`).
+    /// going in its held part (`Clip::held`, `Practice::loops`). Its feet
+    /// bend at their toes if the AIs learned to turn toes, and are the
+    /// game's stiff feet if they learned before the fighter had any
+    /// (`Policy::outputs`).
     pub fn new(advance: Policy, retreat: Policy, stand: Policy) -> Playground {
+        Playground::built(advance, retreat, stand, &[])
+    }
+
+    /// That playground, its fighter built with `settings` besides (each
+    /// `name=value`, as `--set` takes them): the body the AIs learned on,
+    /// where their training changed it.
+    pub fn built(
+        advance: Policy,
+        retreat: Policy,
+        stand: Policy,
+        settings: &[String],
+    ) -> Playground {
         let held = Practice {
             loops: true,
             ..Practice::default()
         };
+        let toes = advance.outputs() == ACTION_SIZE;
+        let mut all = vec![format!("fighter_toes={toes}")];
+        all.extend(settings.iter().cloned());
+        let settings = all;
         Playground {
-            env: Env::new(Clip::Stand, 0.0, &[], PLAY_WIDTH).practising(held, 0),
+            env: Env::new(Clip::Stand, 0.0, &settings, PLAY_WIDTH).practising(held, 0),
             policies: [advance, retreat, stand],
             down: None,
             falls: 0,
@@ -262,18 +287,32 @@ impl Playground {
     /// (`advance.bin`, `retreat.bin`, `stand.bin`), as
     /// `tools/motion/export_policy.py` writes them; for native tools, which
     /// read them as they run rather than built in (`src/bin/play_check.rs`).
+    /// A `settings.txt` beside them, a `name=value` a line, is how their
+    /// training built the fighter (`train.py --set`), and builds it so
+    /// here: played on another body than they learned on, AIs trained with
+    /// a wider ankle and feet resting flat fell 1.5 times a minute.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn from_folder(folder: &std::path::Path) -> Result<Playground, String> {
+        let settings: Vec<String> = std::fs::read_to_string(folder.join("settings.txt"))
+            .map(|text| {
+                text.lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty() && !line.starts_with('#'))
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
         let load = |clip: Clip| {
             let path = folder.join(format!("{}.bin", clip.name()));
             let bytes =
                 std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
             Policy::from_bytes(&bytes).map_err(|error| format!("{}: {error}", path.display()))
         };
-        Ok(Playground::new(
+        Ok(Playground::built(
             load(Clip::Advance)?,
             load(Clip::Retreat)?,
             load(Clip::Stand)?,
+            &settings,
         ))
     }
 
@@ -502,7 +541,7 @@ mod tests {
             assert!(!policy.examples().is_empty(), "{name} keeps no examples");
             for (inputs, wanted) in policy.examples() {
                 let action = policy.act(inputs);
-                assert_eq!(action.len(), ACTION_SIZE);
+                assert_eq!(action.len(), policy.outputs());
                 let worst = action
                     .iter()
                     .zip(wanted)

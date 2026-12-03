@@ -63,6 +63,14 @@ const SHOULDER_SEAT: Place = (0.034, 0.128);
 const FOOT_HEEL_END: Place = (-0.020, 0.00233);
 const FOOT_BALL_END: Place = (0.084, -0.00977);
 const BALL_ON_FLOOR: Place = (0.085, -ANKLE_HEIGHT);
+/// A foot that bends at its toes (`simulation::toes`): how far forward of
+/// the ankle the toes turn on the foot, and how far forward their bone ends,
+/// both on the line of the foot's bone. The toes turn at the heads of the
+/// metatarsals, about 0.72 of a foot's length from the back of its heel
+/// (the figure's foot is 0.1475 of the height long, its heel 0.042 behind
+/// the ankle), and the big toe's bones are about 5.5 cm long.
+const TOE_JOINT_FORWARD: f64 = 0.066;
+const TOE_TIP_FORWARD: f64 = 0.096;
 
 /// Where the flesh of the trunk and head is centred on each bone, from the
 /// bone's lower joint with the bone upright, and how far it reaches round
@@ -316,6 +324,51 @@ impl Joints {
     pub(crate) fn chest_forward(&self) -> Place {
         leaned((1.0, 0.0), self.leans[2])
     }
+
+    /// Where the toes of the foot on `side` turn on it, at the ball of the
+    /// foot, and where their bone ends, the toes straight: both on the line
+    /// of the foot's bone, which a foot with toes ends short of the first
+    /// (`simulation::toes`).
+    pub(crate) fn toes(&self, side: usize) -> (Place, Place) {
+        let on_foot = |forward: f64| {
+            plus(
+                self.ankle[side],
+                leaned(on_foot_bone(forward), self.pitch[side]),
+            )
+        };
+        (on_foot(TOE_JOINT_FORWARD), on_foot(TOE_TIP_FORWARD))
+    }
+}
+
+/// The point of the foot bone's line `forward` of the ankle, from the ankle,
+/// with the foot flat.
+fn on_foot_bone(forward: f64) -> Place {
+    let along = minus(FOOT_BALL_END, FOOT_HEEL_END);
+    let t = (forward - FOOT_HEEL_END.0) / along.0;
+    plus(FOOT_HEEL_END, times(along, t))
+}
+
+/// How much higher the heel end of a foot's bone stands than its ball with
+/// the foot flat, in body heights: than the bone's other end, or, for a
+/// foot that bends at its toes, than the point they turn about
+/// (`simulation::stance::FootHold::heel_rest`).
+pub(crate) fn heel_above_ball(with_toes: bool) -> f64 {
+    let ball = if with_toes {
+        on_foot_bone(TOE_JOINT_FORWARD).1
+    } else {
+        FOOT_BALL_END.1
+    };
+    FOOT_HEEL_END.1 - ball
+}
+
+/// How high the point the toes turn about, and their bone's end, stand above
+/// the floor with the foot flat on it, in body heights, before the sole is
+/// pressed (`simulation::toes`).
+pub(crate) fn toes_above_floor() -> (f64, f64) {
+    (
+        ANKLE_HEIGHT + on_foot_bone(TOE_JOINT_FORWARD).1,
+        ANKLE_HEIGHT + on_foot_bone(TOE_TIP_FORWARD).1,
+    )
 }
 
 /// A joint of the figure, between two of its bones.

@@ -41,6 +41,7 @@ mod stance;
 mod stopped_ends;
 mod tendons;
 mod tissue;
+mod toes;
 mod tools;
 pub mod training;
 mod tuning;
@@ -72,6 +73,7 @@ pub use sight::{Doing, LandedPunch, PunchKind, Punching, Stamina, Stepping, Stru
 pub use stance::{Carry, FootHold, HipHold, JointDrive, Limb, PostureBinding};
 pub use tendons::{Muscle, Tendon, TendonEnd};
 pub use tissue::SpringKind;
+pub use toes::{ToeHold, Toes};
 pub use tools::{swing_power, tool_geometry, tool_pose, ToolGeometry, ToolPose, ToolReach};
 pub use tuning::{apply_settings, parse_settings, trying};
 
@@ -451,6 +453,44 @@ pub struct Materials {
     /// Read as the fighter is built.
     pub ankle_push_strength: f64,
     pub ankle_lift_strength: f64,
+    /// How far a side-view fighter's ankle pulls its toes up from standing
+    /// upright, in radians: 0.40 as built (`fighter::ANKLE_LIFT_RANGE`),
+    /// about 23 degrees, the clinical figure for a foot hanging free. Under
+    /// the body's weight a healthy ankle bends further: under 30 to 36
+    /// degrees counts as restricted, and people measure from 8 to 52
+    /// (`docs/INJURY_REFERENCE.md`, the ankle under load). The
+    /// fighter's stance alone turns its rear ankle 22 degrees up, a degree
+    /// from that end, and the recorded steps a movement AI follows ask it up
+    /// to 14 degrees past it (`training::print_recording_ranges`). A
+    /// movement AI trained on a fighter built with 0.70, 40 degrees, learned
+    /// its steps no better than one built with 0.40 (the README's Recorded
+    /// Motion And The Movement AI), so its fighter keeps 0.40 too. Read as
+    /// the fighter is built.
+    pub ankle_lift_range: f64,
+    /// Whether a side-view fighter's feet bend at the toes (`toes.rs`): a
+    /// bone for the toes on a joint at the ball of each foot, in the foot's
+    /// own flesh, the floor bearing the ball and the toes' tip. False as
+    /// built, so that the fights play as before, their feet one stiff piece
+    /// each; a movement AI's fighter has them (`training.rs`), since its rear
+    /// ankle stood at its toes-up stop on a third of its steps forward,
+    /// rolling over a foot that could not bend. Read as the fighter is
+    /// built.
+    pub fighter_toes: bool,
+    /// Whether a side-view fighter's foot standing flat on the floor rests
+    /// on its heel as well as its ball. The floor bears both ends of a
+    /// foot's bone at one height, the pressed sole under its ball
+    /// (`BoneSegment::sole`), and the bone is built sloping, its heel end
+    /// 1.7 to 2.1 cm higher than its ball: so a foot flat on the floor
+    /// stands on its ball alone, and its heel bears nothing until the foot
+    /// has tipped back about 7 degrees (`toes::tests::print_toes`: the
+    /// floor bore a standing fighter's heels with 0 N). With this, the heel
+    /// rests as far above the ball as it is built (`FootHold::heel_rest`),
+    /// and a flat foot bears on both. False as built, so that the fights
+    /// play as before, and for a movement AI's fighter too: trained on feet
+    /// resting flat, it tracked its moves worse and fell twice as often,
+    /// above all standing (the README's Recorded Motion And The Movement
+    /// AI); why is not found. Read as the fighter is built.
+    pub feet_rest_flat: bool,
     /// How firmly legs that carry a fighter's hips push them across toward
     /// where its pose puts them over its feet, and keep its pelvis tilted
     /// as the pose has it, in hertz on the body's weight and on its turning
@@ -782,6 +822,9 @@ impl Default for Materials {
             stops_bear_floor: 1.0,
             ankle_push_strength: fighter::ANKLE_STRENGTH,
             ankle_lift_strength: fighter::ANKLE_STRENGTH,
+            ankle_lift_range: fighter::ANKLE_LIFT_RANGE,
+            fighter_toes: false,
+            feet_rest_flat: false,
             legs_across_hertz: 2.0,
             legs_tilt_hertz: 3.0,
             legs_up_hertz: 0.0,
@@ -2534,6 +2577,14 @@ impl World {
             for planted in &mut hold.planted {
                 moved(planted);
             }
+            if let Some(toes) = &mut hold.toes {
+                let mut tip = Vec2 {
+                    x: toes.planted,
+                    y: 0.0,
+                };
+                moved(&mut tip);
+                toes.planted = tip.x;
+            }
         }
         for wound in &mut self.wounds {
             moved(&mut wound.position);
@@ -2608,6 +2659,9 @@ impl World {
             swing_to: Vec2::default(),
             swing_speed: Vec2::default(),
             swing_impulse: Vec2::default(),
+            ball_reach: 0.0,
+            heel_rest: 0.0,
+            toes: None,
         });
     }
 
