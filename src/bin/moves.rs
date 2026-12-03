@@ -88,8 +88,122 @@ fn trained() -> Playground {
     )
 }
 
+/// Films a steering session for checking by eye, natively: `moves --film
+/// DIR [--seconds 60] [--seed 1] [--hold 1.5] [--script advance:6,retreat:2,...]`
+/// plays random presses as `play_check` does (`rp::play::Presses`), or the
+/// moves and seconds of `--script`, saves the window each action
+/// (`DIR/frame-0000.png`, 30 a second, the real speed), prints when the
+/// fighter fell, and quits; `ffmpeg -framerate 30 -i DIR/frame-%04d.png
+/// OUT.mp4` makes the film.
+#[cfg(not(target_arch = "wasm32"))]
+async fn film(dir: std::path::PathBuf, args: &[String]) {
+    use rp::play::Presses;
+    let value = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
+    let seconds: f64 = value("--seconds")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(60.0);
+    let seed: u64 = value("--seed").and_then(|v| v.parse().ok()).unwrap_or(1);
+    let hold: f64 = value("--hold").and_then(|v| v.parse().ok()).unwrap_or(1.5);
+    // The moves asked for, each for its seconds, or random presses.
+    let script: Vec<(Clip, f64)> = value("--script")
+        .map(|text| {
+            text.split(',')
+                .map(|part| {
+                    let (name, time) = part.split_once(':').expect("move:seconds");
+                    (
+                        Clip::named(name).unwrap_or_else(|| panic!("no move {name}")),
+                        time.parse().expect("seconds"),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    std::fs::create_dir_all(&dir).expect("the film's folder");
+    let mut play = trained();
+    let mut presses = Presses::new(seed, hold);
+    let mut rim = SkinRim::of(play.world());
+    let body_height = rp::world_frame().height;
+    let start_x = play.hips_in_world().x;
+    let mut camera_x = start_x;
+    let step = play.action_seconds();
+    let total = if script.is_empty() {
+        seconds
+    } else {
+        script.iter().map(|(_, time)| time).sum()
+    };
+    // A first frame drawn and thrown away: text drawn for the first time
+    // can come out garbled.
+    let buttons = Buttons::now();
+    draw(
+        &play,
+        &rim,
+        camera_x,
+        start_x,
+        body_height,
+        Clip::Bounce,
+        &buttons,
+    );
+    next_frame().await;
+    let actions = (total / step).round() as usize;
+    for frame in 0..actions {
+        let time = frame as f64 * step;
+        let wanted = if script.is_empty() {
+            presses.next(step)
+        } else {
+            let mut until = 0.0;
+            script
+                .iter()
+                .find(|(_, lasting)| {
+                    until += lasting;
+                    time < until
+                })
+                .map_or(Clip::Bounce, |(clip, _)| *clip)
+        };
+        let falls = play.falls();
+        play.act(wanted);
+        if play.falls() > falls {
+            println!("fell at {:.1} s, doing {}", time + step, play.clip().name());
+        }
+        rim.refresh(play.world());
+        let hips = play.hips_in_world().x;
+        if (hips - camera_x).abs() > 2.0 * body_height {
+            camera_x = hips;
+        } else {
+            camera_x += (hips - camera_x) * (3.0 * step).min(1.0);
+        }
+        let buttons = Buttons::now();
+        draw(
+            &play,
+            &rim,
+            camera_x,
+            start_x,
+            body_height,
+            wanted,
+            &buttons,
+        );
+        let path = dir.join(format!("frame-{frame:04}.png"));
+        get_screen_data().export_png(&path.to_string_lossy());
+        next_frame().await;
+    }
+    println!("wrote {actions} frames to {}", dir.display());
+}
+
 #[macroquad::main(window_conf)]
 async fn main() {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let args: Vec<String> = std::env::args().collect();
+        if let Some(at) = args.iter().position(|a| a == "--film") {
+            let dir = std::path::PathBuf::from(args.get(at + 1).expect("--film DIR"));
+            film(dir, &args).await;
+            return;
+        }
+    }
     // The fighter changes moves at once, as each AI practised taking over
     // from the others (`Practice::switch_every`).
     let mut play = trained();
