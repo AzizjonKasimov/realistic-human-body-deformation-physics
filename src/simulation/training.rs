@@ -136,7 +136,18 @@ pub struct Practice {
     /// One try only: once it ends, the fighter stands where it ended and
     /// plays no more (`VecEnv::scoring`).
     pub once: bool,
+    /// The share of the practice's holds that are long, `LONG_HOLD` times
+    /// `switch_every` on average (`Practice::switch_every`): a player also
+    /// holds a move for many seconds, which holds of 1.5 s on average alone
+    /// almost never practised (one in 37 lasted 5 s), and the AIs trained so
+    /// followed their moves worse from a still start to the end of their held
+    /// parts (the advance kept up 74% of the way, where it kept up 93%).
+    pub long_holds: f64,
 }
+
+/// How much longer a long hold of a move is on average than
+/// `Practice::switch_every` (`Practice::long_holds`).
+const LONG_HOLD: f64 = 4.0;
 
 /// The shortest hold of a move when practising changes
 /// (`Practice::switch_every`), in seconds: a quick tap.
@@ -845,8 +856,10 @@ impl Env {
     /// How long the practice's player holds the next move, in seconds
     /// (`Practice::switch_every`, `hold_seconds`).
     fn draw_hold(&mut self) -> f64 {
+        let mean = self.practice.switch_every.unwrap_or(1.0);
+        let long = self.practice.long_holds > 0.0 && self.uniform() < self.practice.long_holds;
         let uniform = self.uniform();
-        hold_seconds(self.practice.switch_every.unwrap_or(1.0), uniform)
+        hold_seconds(if long { mean * LONG_HOLD } else { mean }, uniform)
     }
 
     /// The moves a try may start in and change among

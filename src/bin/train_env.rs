@@ -6,12 +6,13 @@
 //!             [--width PX] [--set NAME=VALUE ...]
 //!             [--random-starts] [--stray-limit METRES] [--start-at SECONDS]
 //!             [--seed N] [--adaptive-starts] [--lookahead] [--stray-tighten-to METRES]
-//!             [--loops] [--switch-every SECONDS] [--max-try SECONDS]
+//!             [--loops] [--switch-every SECONDS] [--long-holds SHARE] [--max-try SECONDS]
 //!   train_env --scoring [--threads T] [--clips ...] [--lookahead] [--set ...]
 //!
 //! `--clips` names the moves the fighters follow (`--clip` one), shared out
 //! among them in turn; `--switch-every` changes each fighter's move among
-//! them as a player would, every that many seconds on average, so each
+//! them as a player would, every that many seconds on average (with
+//! `--long-holds` that share of holds four times as long), so each
 //! move's AI learns to take over from the others (`Practice::switch_every`);
 //! `--loops` keeps a move that reaches the end of its held part going from
 //! its nearest moment in it, as the playground does (`Clip::held`), and
@@ -132,6 +133,9 @@ fn main() -> io::Result<()> {
         loops: flag("--loops"),
         switch_every: value("--switch-every").and_then(|v| v.parse().ok()),
         max_try: value("--max-try").and_then(|v| v.parse().ok()),
+        long_holds: value("--long-holds")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0),
         ..Practice::default()
     };
 

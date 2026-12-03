@@ -493,20 +493,37 @@ class Learner:
         return [self.actors.actor_state(k) for k in range(self.moves)]
 
     def state(self) -> dict:
-        """Everything but the buffers, to go on learning from later
-        (`train.py --init`)."""
+        """Everything to go on learning from later (`train.py --init`):
+        the networks, temperatures and return spreads, and each move's
+        buffer as far as it is filled (states and actions in half
+        precision, about 300 bytes a sample). A run continued with an empty
+        buffer learned from its first few thousand samples alone and fell
+        more for its first 40,000 samples a move."""
+        buffers = []
+        for m in range(self.moves):
+            n = self.size[m]
+            buffers.append(
+                {
+                    "s": self.s[m, :n].half().cpu(),
+                    "a": self.a[m, :n].half().cpu(),
+                    "r": self.r[m, :n].cpu(),
+                    "s2": self.s2[m, :n].half().cpu(),
+                    "d": self.d[m, :n].cpu(),
+                    "next": self.next[m],
+                }
+            )
         return {
             "critics": self.critics.state_dict(),
             "targets": self.targets.state_dict(),
             "actors": self.actors.state_dict(),
             "log_alpha": self.log_alpha.detach().cpu(),
             "ret": [list(stats) for stats in self.ret],
-            "critic_shape": (self.critics.head.weight.shape[2], sum(isinstance(l, Linears) for l in self.critics.body.net)),
+            "buffers": buffers,
         }
 
     def load_state(self, state: dict, moves) -> None:
         """Goes on from `state` (`state()`), its moves `moves[k]` taken as
-        this learner's move k (None: left as it is)."""
+        this learner's move k (None: left as it is), their buffers too."""
         with torch.no_grad():
             for k, other in enumerate(moves):
                 if other is None:
@@ -516,6 +533,16 @@ class Learner:
                 self._copy_members(self.actors, state["actors"], [k], [other])
                 self.log_alpha[k] = state["log_alpha"][other].to(self.device)
                 self.ret[k] = list(state["ret"][other])
+                if "buffers" in state:
+                    saved = state["buffers"][other]
+                    # The newest samples, if the saved buffer is the larger.
+                    n = min(len(saved["r"]), self.capacity)
+                    for mine, name in ((self.s, "s"), (self.a, "a"), (self.r, "r"), (self.s2, "s2"), (self.d, "d")):
+                        mine[k, :n] = saved[name][-n:].to(self.device, torch.float32)
+                    self.size[k] = n
+                    self.next[k] = n % self.capacity
+            self.filled.copy_(torch.tensor([[float(max(size, 1))] for size in self.size]))
+            self.scale.copy_(torch.tensor([[1.0 / math.sqrt(m2 / count + 1e-8)] for count, _, m2 in self.ret]))
 
     @staticmethod
     def _copy_members(module: nn.Module, saved: dict, mine: list, theirs: list) -> None:

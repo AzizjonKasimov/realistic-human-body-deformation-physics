@@ -2,13 +2,15 @@
 //! (`rp::play::Playground`). The right arrow or D steps forward, the left
 //! arrow or A steps back, and letting go bounces in the stance; on a touch
 //! screen, the two buttons at the bottom do the same. Each move is played by
-//! the AI trained on it, on the engine itself; a fighter that falls gets up
-//! where it began. `tools/build_moves_web.ps1` builds it for the browser.
+//! the AI trained on it, on the engine itself; the fighter changes moves at
+//! once, as each AI practised taking over from the others, and one that
+//! falls gets up where it began. `tools/build_moves_web.ps1` builds it for
+//! the browser.
 
 use macroquad::prelude::*;
 use realistic_physics as rp;
 use rp::draw::{with_alpha, Palette, Scene, SkinRim, WorldCamera};
-use rp::play::{Playground, Policy, Switching};
+use rp::play::{Playground, Policy};
 use rp::training::Clip;
 
 /// The most actions one frame plays: on a slow device the fighter moves
@@ -88,11 +90,9 @@ fn trained() -> Playground {
 
 #[macroquad::main(window_conf)]
 async fn main() {
+    // The fighter changes moves at once, as each AI practised taking over
+    // from the others (`Practice::switch_every`).
     let mut play = trained();
-    // Each AI learned to begin from its stance, so the fighter changes moves
-    // when its move passes a moment near it: half the falls of changing at
-    // once, in `print_play_session`.
-    play.switching = Switching::AtStarts;
     let mut rim = SkinRim::of(play.world());
     let body_height = rp::world_frame().height;
     let start_x = play.hips_in_world().x;

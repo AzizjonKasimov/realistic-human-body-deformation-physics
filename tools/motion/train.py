@@ -23,7 +23,7 @@ One command trains, scores, exports, and checks:
 
   .venv_motion\\Scripts\\python.exe -I tools\\motion\\train.py --out output\\movement_ai\\RUN
       [--clips advance,retreat,bounce] [--samples 140000] [--minutes M]
-      [--loops] [--switch-every 1.5] [--max-try 20] [--init RUN | --init CLIP=RUN[@SAMPLES] ...]
+      [--loops] [--switch-every 1.5] [--long-holds 0.4] [--max-try 20] [--init RUN | --init CLIP=RUN[@SAMPLES] ...]
       [--envs 48] [--threads 8] [--utd 2] [--batch 128] [--critic-width 512] [--critic-depth 4]
       [--score-every 20000] [--patience 0] [--session-check SECONDS] [--play-check 32]
       [--assist 0] [--set NAME=VALUE ...] [--width PX] [--stray-limit 0.5] [--plain-practice]
@@ -105,6 +105,7 @@ class Engine:
         loops=False,
         switch_every=None,
         max_try=None,
+        long_holds=None,
         scoring=False,
     ):
         if not EXE.exists():
@@ -124,6 +125,7 @@ class Engine:
             + (["--loops"] if loops else [])
             + (["--switch-every", str(switch_every)] if switch_every else [])
             + (["--max-try", str(max_try)] if max_try else [])
+            + (["--long-holds", str(long_holds)] if long_holds else [])
             + (["--scoring"] if scoring else []),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -277,6 +279,7 @@ def practice_of(args) -> dict:
         "loops": args.loops,
         "switch_every": args.switch_every,
         "max_try": args.max_try,
+        "long_holds": args.long_holds,
     }
 
 
@@ -605,8 +608,12 @@ def train_xqc(args):
         acting, warm_critics = warm_start(learner, args.init, clips, engine.obs, engine.act)
         # Actors started from earlier runs act from the first step; critics
         # learned afresh first learn what those actors' moves are worth
-        # before the actors follow them.
-        freeze = 0 if warm_critics else args.actor_freeze
+        # before the actors follow them. Critics taken from a run start
+        # with an empty buffer too: followed at once, they made the actors
+        # fall more for a while (a run continued with them fell 4.1 times a
+        # minute after 20,000 samples a move, from 0.6), so --actor-freeze
+        # holds the actors then as well.
+        freeze = args.actor_freeze if args.actor_freeze is not None else (0 if warm_critics else 5000)
     learner.actor_frozen_until = freeze
     args.out.mkdir(parents=True, exist_ok=True)
     log = open(args.out / "log.csv", "w", newline="")
@@ -1052,8 +1059,9 @@ def main():
     parser.add_argument("--loops", action="store_true", help="a move reaching the end of its held part goes on in it, as the playground plays it")
     parser.add_argument("--switch-every", type=float, default=None, help="change each fighter's move at random every this many seconds on average, as a player would")
     parser.add_argument("--max-try", type=float, default=None, help="with --loops, end a try after this many seconds (a time limit, not a failure)")
+    parser.add_argument("--long-holds", type=float, default=None, help="with --switch-every, this share of holds four times as long on average")
     parser.add_argument("--init", action="append", default=[], metavar="RUN|CLIP=RUN[@SAMPLES]", help="start from earlier runs (repeatable)")
-    parser.add_argument("--actor-freeze", type=int, default=5000, help="with --init of actors alone, updates of the critics before the actors learn")
+    parser.add_argument("--actor-freeze", type=int, default=None, help="with --init, updates of the critics before the actors learn (5000 for actors alone, 0 when the critics come too)")
     parser.add_argument("--envs", type=int, default=48)
     parser.add_argument("--threads", type=int, default=8)
     parser.add_argument("--utd", type=float, default=2.0, help="updates of each move's networks for each of its samples")
