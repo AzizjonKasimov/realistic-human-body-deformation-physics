@@ -5,6 +5,12 @@
 //!   train_env --envs N [--threads T] [--clip advance] [--assist A]
 //!             [--width PX] [--set NAME=VALUE ...]
 //!             [--random-starts] [--stray-limit METRES] [--start-at SECONDS]
+//!             [--seed N] [--adaptive-starts] [--lookahead] [--stray-tighten-to METRES]
+//!
+//! `--adaptive-starts` starts more tries just before where tries fail,
+//! `--lookahead` lets the fighters see the target poses further ahead (the
+//! header's `obs` grows), and `--stray-tighten-to` tightens the stray limit
+//! toward that many metres as the move is learned (`Practice`).
 //!
 //! `--width` is how wide the fighters' world is, in pixels
 //! (`TRAINING_WIDTH`, 5120, unless given; the game's is 1280).
@@ -35,6 +41,9 @@
 //!                floor, its joints at full strength, the world's sides):
 //!                u32 byte count, then that many bytes of UTF-8 text, a line
 //!                each
+//!   P            how the practice stands (`VecEnv::practice_line`: the stray
+//!                limit, each start moment's failure average): u32 byte
+//!                count, then that many bytes of text
 //!   M            the recording's start moments (`start_moments`): u32 byte
 //!                count, then that many bytes of text, seconds apart by
 //!                spaces
@@ -42,9 +51,7 @@
 
 use std::io::{self, BufWriter, Read, Write};
 
-use realistic_physics::training::{
-    Clip, Ended, Practice, VecEnv, ACTION_SIZE, OBSERVATION_SIZE, TRAINING_WIDTH,
-};
+use realistic_physics::training::{Clip, Ended, Practice, VecEnv, ACTION_SIZE, TRAINING_WIDTH};
 
 fn floats(out: &mut impl Write, values: &[f32]) -> io::Result<()> {
     for value in values {
@@ -84,6 +91,10 @@ fn main() -> io::Result<()> {
         random_starts: args.iter().any(|a| a == "--random-starts"),
         stray_limit: value("--stray-limit").and_then(|v| v.parse().ok()),
         start_at: value("--start-at").and_then(|v| v.parse().ok()),
+        seed: value("--seed").and_then(|v| v.parse().ok()).unwrap_or(0),
+        adaptive_starts: args.iter().any(|a| a == "--adaptive-starts"),
+        lookahead: args.iter().any(|a| a == "--lookahead"),
+        stray_tighten_to: value("--stray-tighten-to").and_then(|v| v.parse().ok()),
     };
 
     let mut envs = VecEnv::new(count, threads, clip, assist, &settings, width, practice);
@@ -92,7 +103,8 @@ fn main() -> io::Result<()> {
     let mut out = BufWriter::new(io::stdout().lock());
     writeln!(
         out,
-        "rp_train obs={OBSERVATION_SIZE} act={ACTION_SIZE} envs={count}"
+        "rp_train obs={} act={ACTION_SIZE} envs={count}",
+        envs.env(0).observation_size()
     )?;
     out.flush()?;
     let mut command = [0u8; 1];
@@ -134,6 +146,11 @@ fn main() -> io::Result<()> {
             }
             b'F' => {
                 let text = envs.env(0).last_report().join("\n");
+                out.write_all(&(text.len() as u32).to_le_bytes())?;
+                out.write_all(text.as_bytes())?;
+            }
+            b'P' => {
+                let text = envs.practice_line();
                 out.write_all(&(text.len() as u32).to_le_bytes())?;
                 out.write_all(text.as_bytes())?;
             }

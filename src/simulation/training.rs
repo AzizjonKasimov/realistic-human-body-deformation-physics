@@ -91,7 +91,50 @@ pub struct Practice {
     /// `random_starts`: to test an AI from each start moment in turn
     /// (`train.py --evaluate`).
     pub start_at: Option<f64>,
+    /// Which random start moments a run's fighters draw: runs with other
+    /// seeds practise from other draws, so a comparison can repeat a run.
+    pub seed: u64,
+    /// Start more tries just before where tries fail: each start moment is
+    /// drawn as often as tries going on from it fell or strayed before the
+    /// next one, with a floor for the moments that go well (BeyondMimic,
+    /// Liao et al. 2025, https://arxiv.org/abs/2508.08241: without it 3 of
+    /// its 4 motions never learned their hardest part; GMT and EGM do the
+    /// same). `VecEnv` keeps the failure averages.
+    pub adaptive_starts: bool,
+    /// The fighter also sees the target poses `LOOKAHEAD` seconds ahead,
+    /// not only the next one (GMT, Chen et al. 2025,
+    /// https://arxiv.org/abs/2506.14770: the next frame alone gave 9-13%
+    /// more position error than poses up to 2 s ahead), so it can shift its
+    /// weight before a step.
+    pub lookahead: bool,
+    /// The stray limit tightens toward this, in metres, as the move is
+    /// learned, from `stray_limit` at the start: loose while the AI can do
+    /// little, so its first tries are not all wasted, and tight once it can
+    /// (GMT's 0.6 to 0.25 m; ASAP's and KungfuBot's 1.5 to 0.3 m). `VecEnv`
+    /// tightens it while few tries stray and loosens it back when many do.
+    pub stray_tighten_to: Option<f64>,
 }
+
+/// How far ahead the fighter sees the target poses, in seconds, with
+/// `Practice::lookahead`: each the 16 joints' turns and where the hips
+/// should be against where they are.
+const LOOKAHEAD: [f64; 3] = [0.2, 0.5, 1.0];
+
+/// How fast a start moment's failure average follows its tries, and the
+/// share of starts drawn evenly whatever the failures
+/// (`Practice::adaptive_starts`): faster than BeyondMimic's 0.999 a try,
+/// since a run here makes far fewer tries.
+const FAILURE_RATE: f64 = 0.05;
+const EVEN_STARTS: f64 = 0.25;
+
+/// How the stray limit follows the share of tries that strayed
+/// (`Practice::stray_tighten_to`): tightened by 2% at each try's end while
+/// fewer than 15% strayed of late, loosened while more than 40% did, the
+/// share followed at 2% a try.
+const TIGHTEN: f64 = 0.98;
+const STRAY_FEW: f64 = 0.15;
+const STRAY_MANY: f64 = 0.40;
+const STRAY_SHARE_RATE: f64 = 0.02;
 
 /// The recorded moves the AI can learn to follow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,6 +220,11 @@ pub(crate) fn start_moments(recording: &Recording) -> Vec<(f64, f64)> {
 pub struct Outcome {
     pub reward: f32,
     pub ended: Option<Ended>,
+    /// Which start moment the try began at (an index into the start
+    /// moments, 0 for the recording's start) and how far into the
+    /// recording it is now, in seconds: where a try that ended failed.
+    pub start: usize,
+    pub at: f64,
 }
 
 /// What the fighter's feet did on the floor over an episode, for the tools
@@ -405,6 +453,11 @@ pub struct Env {
     practice: Practice,
     starts: Vec<f64>,
     start_time: f64,
+    /// Which start moment this try began at (an index into `starts`), and
+    /// how likely each is to be drawn next (`Practice::adaptive_starts`;
+    /// `VecEnv` sets them; empty draws evenly).
+    start_index: usize,
+    start_weights: Vec<f64>,
     random: u64,
 }
 
@@ -470,6 +523,8 @@ impl Env {
             practice: Practice::default(),
             starts: Vec::new(),
             start_time: 0.0,
+            start_index: 0,
+            start_weights: Vec::new(),
             random: 0x9E37_79B9_7F4A_7C15,
         };
         env.starts = start_moments(&env.recording)
@@ -487,6 +542,35 @@ impl Env {
         self.random = 0x9E37_79B9_7F4A_7C15 ^ seed.wrapping_mul(0xBF58_476D_1CE4_E5B9);
         self.reset();
         self
+    }
+
+    /// A start moment drawn at random: as `start_weights` say, or evenly.
+    fn draw_start(&mut self) -> usize {
+        let count = self.starts.len();
+        if self.start_weights.len() != count {
+            return (self.next_random() % count as u64) as usize;
+        }
+        let roll = (self.next_random() >> 11) as f64 / (1u64 << 53) as f64;
+        let total: f64 = self.start_weights.iter().sum();
+        let mut left = roll * total;
+        for (index, weight) in self.start_weights.iter().enumerate() {
+            left -= weight;
+            if left < 0.0 {
+                return index;
+            }
+        }
+        count - 1
+    }
+
+    /// How many numbers the fighter sees each time it acts: more with
+    /// `Practice::lookahead`.
+    pub fn observation_size(&self) -> usize {
+        OBSERVATION_SIZE
+            + if self.practice.lookahead {
+                LOOKAHEAD.len() * (ACTION_SIZE + 2)
+            } else {
+                0
+            }
     }
 
     /// The next random number (xorshift64).
@@ -651,11 +735,12 @@ impl Env {
         // From the recording's start, from the moment asked for
         // (`Practice::start_at`), or from a moment of it chosen at random
         // (`Practice::random_starts`).
+        self.start_index = 0;
         self.start_time = if let Some(at) = self.practice.start_at {
             at.clamp(0.0, (self.seconds - SHORTEST_TRY).max(0.0))
         } else if self.practice.random_starts && !self.starts.is_empty() {
-            let pick = self.next_random() % self.starts.len() as u64;
-            self.starts[pick as usize]
+            self.start_index = self.draw_start();
+            self.starts[self.start_index]
         } else {
             0.0
         };
@@ -715,7 +800,7 @@ impl Env {
         let world = &self.world;
         let pelvis = &world.bones[rig.pelvis];
         let thorax = &world.bones[rig.thoracic];
-        let mut out = Vec::with_capacity(OBSERVATION_SIZE);
+        let mut out = Vec::with_capacity(self.observation_size());
         out.push((self.time / self.seconds.max(1e-9)) as f32);
         out.push(body.hips.1 as f32);
         out.push(((body.hips.0 - self.last_body.hips.0) / dt) as f32);
@@ -746,7 +831,27 @@ impl Env {
         );
         out.push((wanted.0 - body.hips.0) as f32);
         out.push((wanted.1 - body.hips.1) as f32);
-        debug_assert_eq!(out.len(), OBSERVATION_SIZE);
+        if self.practice.lookahead {
+            // The target poses further ahead, clamped to the recording's
+            // end: each the joints' turns and where the hips should be then
+            // against where they are now.
+            for ahead in LOOKAHEAD {
+                let later = (self.time + ahead).min(self.seconds);
+                let pose = read_pose(&self.recording.pose_at(later, &profile::stance()));
+                for place in 0..ACTION_SIZE {
+                    out.push(pose.turns[place] as f32);
+                }
+                out.push(
+                    (self.first_body.hips.0 + (pose.hips.0 - self.first_pose.hips.0) - body.hips.0)
+                        as f32,
+                );
+                out.push(
+                    (self.first_body.hips.1 + (pose.hips.1 - self.first_pose.hips.1) - body.hips.1)
+                        as f32,
+                );
+            }
+        }
+        debug_assert_eq!(out.len(), self.observation_size());
         out
     }
 
@@ -811,6 +916,8 @@ impl Env {
         Outcome {
             reward: if fell || strayed { 0.0 } else { reward as f32 },
             ended,
+            start: self.start_index,
+            at: self.time,
         }
     }
 
@@ -913,6 +1020,14 @@ fn read_pose(pose: &profile::Pose) -> Reading {
 pub struct VecEnv {
     envs: Vec<Env>,
     threads: usize,
+    practice: Practice,
+    /// For each start moment, how often the tries going on from it failed
+    /// before the next start moment, of late (`Practice::adaptive_starts`).
+    failures: Vec<f64>,
+    /// The share of tries that strayed of late, and the stray limit now,
+    /// in metres (`Practice::stray_tighten_to`).
+    strayed: f64,
+    limit: Option<f64>,
 }
 
 impl VecEnv {
@@ -926,12 +1041,100 @@ impl VecEnv {
         practice: Practice,
     ) -> VecEnv {
         let one = Env::new(clip, assist, settings, width);
-        VecEnv {
+        let starts = one.starts.len();
+        let mut envs = VecEnv {
             envs: (0..count)
-                .map(|index| one.clone().practising(practice, index as u64 + 1))
+                .map(|index| {
+                    let seed = practice.seed.wrapping_mul(1_000_003) + index as u64 + 1;
+                    one.clone().practising(practice, seed)
+                })
                 .collect(),
             threads: threads.max(1),
+            practice,
+            failures: vec![0.5; starts],
+            strayed: 1.0,
+            limit: practice.stray_limit,
+        };
+        envs.share_practice();
+        envs
+    }
+
+    /// Hands each fighter the start moments' weights and the stray limit
+    /// as they stand now.
+    fn share_practice(&mut self) {
+        let weights: Vec<f64> = if self.practice.adaptive_starts {
+            let total: f64 = self.failures.iter().sum();
+            let count = self.failures.len().max(1) as f64;
+            self.failures
+                .iter()
+                .map(|failure| {
+                    EVEN_STARTS / count
+                        + (1.0 - EVEN_STARTS)
+                            * if total > 0.0 {
+                                failure / total
+                            } else {
+                                1.0 / count
+                            }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        for env in &mut self.envs {
+            env.start_weights.clone_from(&weights);
+            env.practice.stray_limit = self.limit;
         }
+    }
+
+    /// Learns from a try that ended: which start moment's part it failed
+    /// in, if it did, and whether it strayed.
+    fn note_ending(&mut self, outcome: &Outcome, starts: &[f64]) {
+        let failed = matches!(outcome.ended, Some(Ended::Fell | Ended::Strayed));
+        if self.practice.adaptive_starts && !starts.is_empty() {
+            // Each start moment's part the try went through: passed, or the
+            // one it failed in.
+            let failed_in = starts
+                .iter()
+                .rposition(|&start| start <= outcome.at + 1e-9)
+                .unwrap_or(0);
+            let last = if failed { failed_in } else { starts.len() - 1 };
+            for part in outcome.start..=last.max(outcome.start) {
+                let missed = if failed && part == failed_in {
+                    1.0
+                } else {
+                    0.0
+                };
+                self.failures[part] += FAILURE_RATE * (missed - self.failures[part]);
+            }
+        }
+        if let (Some(limit), Some(to)) = (self.limit, self.practice.stray_tighten_to) {
+            let strayed = if outcome.ended == Some(Ended::Strayed) {
+                1.0
+            } else {
+                0.0
+            };
+            self.strayed += STRAY_SHARE_RATE * (strayed - self.strayed);
+            let start = self.practice.stray_limit.unwrap_or(limit);
+            self.limit = Some(if self.strayed < STRAY_FEW {
+                (limit * TIGHTEN).max(to)
+            } else if self.strayed > STRAY_MANY {
+                (limit / TIGHTEN).min(start)
+            } else {
+                limit
+            });
+        }
+    }
+
+    /// How the practice stands now, for the training's log: the stray
+    /// limit, and each start moment's failure average.
+    pub fn practice_line(&self) -> String {
+        let failures: Vec<String> = self.failures.iter().map(|f| format!("{f:.2}")).collect();
+        format!(
+            "stray_limit={} failures={}",
+            self.limit
+                .map_or("none".to_string(), |limit| format!("{limit:.3}")),
+            failures.join(",")
+        )
     }
 
     pub fn len(&self) -> usize {
@@ -985,14 +1188,27 @@ impl VecEnv {
                 results.extend(handle.join().expect("a training thread"));
             }
         });
-        let mut seen = Vec::with_capacity(count * OBSERVATION_SIZE);
+        let size = self
+            .envs
+            .first()
+            .map_or(OBSERVATION_SIZE, Env::observation_size);
+        let mut seen = Vec::with_capacity(count * size);
         let mut rewards = Vec::with_capacity(count);
         let mut ended = Vec::with_capacity(count);
+        let starts = self
+            .envs
+            .first()
+            .map(|env| env.starts.clone())
+            .unwrap_or_default();
         for (obs, outcome) in results {
             seen.extend(obs);
             rewards.push(outcome.reward);
             ended.push(outcome.ended);
+            if outcome.ended.is_some() {
+                self.note_ending(&outcome, &starts);
+            }
         }
+        self.share_practice();
         (seen, rewards, ended)
     }
 }
@@ -1059,6 +1275,68 @@ mod tests {
         assert!(env.observation().iter().all(|v| v.is_finite()));
     }
 
+    /// The newer practice learns where tries fail and draws more starts
+    /// just before there, and tightens its stray limit while few tries
+    /// stray and loosens it back while many do.
+    #[test]
+    fn the_practice_learns_where_tries_fail_and_tightens_its_limit() {
+        let practice = Practice {
+            random_starts: true,
+            stray_limit: Some(0.8),
+            adaptive_starts: true,
+            stray_tighten_to: Some(0.3),
+            ..Practice::default()
+        };
+        let mut envs = VecEnv::new(1, 1, Clip::Advance, 0.0, &[], TRAINING_WIDTH, practice);
+        let starts = envs.env(0).starts.clone();
+        let ending = |ended, start, at| Outcome {
+            reward: 0.0,
+            ended: Some(ended),
+            start,
+            at,
+        };
+        // Tries from the start fail in the third start moment's part.
+        for _ in 0..200 {
+            envs.note_ending(&ending(Ended::Fell, 0, starts[2] + 0.1), &starts);
+        }
+        assert!(envs.failures[2] > 0.9, "{:?}", envs.failures);
+        assert!(
+            envs.failures[0] < 0.1 && envs.failures[1] < 0.1,
+            "{:?}",
+            envs.failures
+        );
+        envs.share_practice();
+        let weights = envs.env(0).start_weights.clone();
+        assert!(weights[2] > 3.0 * weights[0], "{weights:?}");
+        // Few strays: the limit tightens to its floor; many: back to its start.
+        for _ in 0..500 {
+            envs.note_ending(&ending(Ended::TimeUp, 0, 6.0), &starts);
+        }
+        assert!((envs.limit.unwrap() - 0.3).abs() < 1e-9, "{:?}", envs.limit);
+        for _ in 0..500 {
+            envs.note_ending(&ending(Ended::Strayed, 0, 1.0), &starts);
+        }
+        assert!(envs.limit.unwrap() > 0.79, "{:?}", envs.limit);
+    }
+
+    /// Seeing ahead adds the target poses further on to what the fighter
+    /// sees, every number of them finite.
+    #[test]
+    fn seeing_ahead_adds_the_poses_further_on() {
+        let practice = Practice {
+            lookahead: true,
+            ..Practice::default()
+        };
+        let mut env = Env::new(Clip::Advance, 0.0, &[], TRAINING_WIDTH).practising(practice, 1);
+        let seen = env.reset();
+        assert_eq!(
+            env.observation_size(),
+            OBSERVATION_SIZE + 3 * (ACTION_SIZE + 2)
+        );
+        assert_eq!(seen.len(), env.observation_size());
+        assert!(seen.iter().all(|value| value.is_finite()));
+    }
+
     /// Practising, a try starts at one of the recording's start moments,
     /// and one whose hips stray past the limit ends there with no reward.
     #[test]
@@ -1068,7 +1346,7 @@ mod tests {
         let practice = Practice {
             random_starts: true,
             stray_limit: Some(1e-6),
-            start_at: None,
+            ..Practice::default()
         };
         let mut env = env.practising(practice, 7);
         let mut started = Vec::new();

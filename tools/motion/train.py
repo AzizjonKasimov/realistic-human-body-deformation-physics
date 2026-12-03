@@ -11,16 +11,24 @@ and practises as DeepMimic's do (`rp::training::Practice`): each try
 starts at a random one of the recording's moments nearest the fighter's
 stance and ends once the hips stray --stray-limit metres (0.5) from the
 recording's; --plain-practice trains as the first runs did, every try from
-the start, ended only by a fall. This file's PPO follows CleanRL's (Huang
-et al., MIT) in outline.
+the start, ended only by a fall. The newer practice from 2025 tracking work
+is switched on by --adaptive-starts (more tries start just before where
+tries fail, BeyondMimic), --lookahead (the AI sees the target poses 0.2,
+0.5 and 1 s ahead, GMT) and --stray-tighten-to M (the stray limit starts at
+--stray-limit and tightens toward M as few tries stray). This file's PPO
+follows CleanRL's (Huang et al., MIT) in outline; --algo xqc trains with
+XQC instead (`xqc.py`: off-policy, from far fewer samples, if its paper
+holds for us).
 
   .venv_motion\\Scripts\\python.exe tools\\motion\\train.py --minutes 15 --out output\\movement_ai\\run1
       [--samples N] [--envs 32] [--threads 8] [--assist 0] [--set NAME=VALUE ...] [--width PX]
-      [--stray-limit 0.5] [--plain-practice] [--device cuda]
+      [--stray-limit 0.5] [--plain-practice] [--adaptive-starts] [--lookahead] [--stray-tighten-to M]
+      [--algo ppo|xqc] [--seed N] [--checkpoint-every SAMPLES] [--device cuda]
   ... train.py --benchmark            times the engine alone, random actions
   ... train.py --play RUN_DIR         plays the trained AI once from the start and films it
   ... train.py --evaluate RUN_DIR     plays it from every start moment and sums it up (evaluate.txt):
                                       how far it kept up, its falls, its feet's slip a metre walked
+      (--checkpoint SAMPLES plays policy_<SAMPLES>.pt, saved by --checkpoint-every)
 
 It writes, in --out: `log.csv` (one row per round of learning: samples so
 far, how fast, reward, how long episodes lasted, how many ended in a fall
@@ -80,6 +88,10 @@ class Engine:
         random_starts=False,
         stray_limit=None,
         start_at=None,
+        seed=0,
+        adaptive_starts=False,
+        lookahead=False,
+        stray_tighten_to=None,
     ):
         if not EXE.exists():
             sys.exit(f"build it first: cargo build --release --bin train_env ({EXE})")
@@ -89,7 +101,11 @@ class Engine:
             + (["--width", str(width)] if width else [])
             + (["--random-starts"] if random_starts else [])
             + (["--stray-limit", str(stray_limit)] if stray_limit else [])
-            + (["--start-at", str(start_at)] if start_at is not None else []),
+            + (["--start-at", str(start_at)] if start_at is not None else [])
+            + (["--seed", str(seed)] if seed else [])
+            + (["--adaptive-starts"] if adaptive_starts else [])
+            + (["--lookahead"] if lookahead else [])
+            + (["--stray-tighten-to", str(stray_tighten_to)] if stray_tighten_to else []),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
         )
@@ -136,6 +152,13 @@ class Engine:
         self.process.stdin.write(b"M")
         self.process.stdin.flush()
         return [float(part) for part in self._text().split()]
+
+    def practice_line(self) -> str:
+        """How the practice stands: the stray limit and each start moment's
+        failure average (`VecEnv::practice_line`)."""
+        self.process.stdin.write(b"P")
+        self.process.stdin.flush()
+        return self._text()
 
     def _text(self) -> str:
         size = int(self._read(1, "<u4")[0])
@@ -194,12 +217,41 @@ class ActorCritic(nn.Module):
         return self.critic(obs).squeeze(-1)
 
 
-def train(args):
-    device = torch.device(args.device)
-    # Each try starts at a random moment of the recording and ends once the
-    # hips stray from it (`rp::training::Practice`), unless --plain-practice.
+def practice_of(args) -> dict:
+    """Each try starts at a random moment of the recording and ends once the
+    hips stray from it (`rp::training::Practice`), unless --plain-practice;
+    --seed picks which random moments. --adaptive-starts, --lookahead and
+    --stray-tighten-to add the newer practice."""
     practice = {} if args.plain_practice else {"random_starts": True, "stray_limit": args.stray_limit}
-    engine = Engine(args.envs, args.threads, args.clip, args.assist, args.set, args.width, **practice)
+    return {
+        **practice,
+        "seed": args.seed,
+        "adaptive_starts": args.adaptive_starts,
+        "lookahead": args.lookahead,
+        "stray_tighten_to": args.stray_tighten_to,
+    }
+
+
+def save_checkpoint(args, samples: int, done_before: int, payload: dict) -> int:
+    """Saves `policy_<samples>.pt` each time training passes a multiple of
+    --checkpoint-every, so runs can be compared at equal samples; returns
+    the last multiple passed."""
+    if not args.checkpoint_every:
+        return done_before
+    passed = samples // args.checkpoint_every * args.checkpoint_every
+    if passed > done_before:
+        torch.save(payload, args.out / f"policy_{passed}.pt")
+        return passed
+    return done_before
+
+
+def train(args):
+    torch.manual_seed(args.seed)
+    np.random.seed(args.seed)
+    if args.algo == "xqc":
+        return train_xqc(args)
+    device = torch.device(args.device)
+    engine = Engine(args.envs, args.threads, args.clip, args.assist, args.set, args.width, **practice_of(args))
     model = ActorCritic(engine.obs, engine.act).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=3e-4, eps=1e-5)
     norm = Normalizer(engine.obs)
@@ -207,14 +259,14 @@ def train(args):
     log = open(args.out / "log.csv", "w", newline="")
     writer = csv.writer(log)
     writer.writerow(
-        ["round", "samples", "minutes", "samples_per_s", "engine_share", "reward_per_step", "episode_seconds", "fell_share", "episodes", "strayed_share"]
+        ["round", "samples", "minutes", "samples_per_s", "engine_share", "reward_per_step", "episode_seconds", "fell_share", "episodes", "strayed_share", "practice"]
     )
 
     n, horizon = engine.envs, args.horizon
     obs_raw = engine.reset()
     norm.update(obs_raw)
     started = time.time()
-    samples, round_ = 0, 0
+    samples, round_, checkpointed = 0, 0, 0
     episode_steps = np.zeros(n)
     finished_lengths, finished_fell = [], []
     engine_seconds = 0.0
@@ -300,6 +352,7 @@ def train(args):
             round(float(np.mean(round_fell)), 2) if round_fell else "",
             len(round_lengths),
             round(float(np.mean(round_strayed)), 2) if round_strayed else "",
+            engine.practice_line() if args.adaptive_starts or args.stray_tighten_to else "",
         ]
         writer.writerow(row)
         log.flush()
@@ -309,27 +362,33 @@ def train(args):
                 f"reward {row[5]}, episodes last {row[6]} s, {row[7]} fell, {row[9]} strayed",
                 flush=True,
             )
-        torch.save(
-            {
-                "model": model.state_dict(),
-                "mean": norm.mean,
-                "var": norm.var,
-                "obs": engine.obs,
-                "act": engine.act,
-                "minutes": minutes,
-                "settings": list(args.set),
-                "width": args.width,
-                "practice": practice,
-            },
-            args.out / "policy.pt",
-        )
+        payload = {
+            "algo": "ppo",
+            "model": model.state_dict(),
+            "mean": norm.mean,
+            "var": norm.var,
+            "obs": engine.obs,
+            "act": engine.act,
+            "minutes": minutes,
+            "settings": list(args.set),
+            "width": args.width,
+            "practice": practice_of(args),
+        }
+        torch.save(payload, args.out / "policy.pt")
+        checkpointed = save_checkpoint(args, samples, checkpointed, payload)
     engine.close()
     log.close()
-    spent = time.time() - started
+    write_summary(args, samples, time.time() - started, engine_seconds)
+
+
+def write_summary(args, samples: int, spent: float, engine_seconds: float, extra: str = "") -> None:
+    """`summary.txt`: how fast training went, and what it would cost at
+    DeepMimic's sizes at that speed."""
     rate = samples / spent
     lines = [
-        f"Trained {samples:,} samples in {spent / 60:.1f} minutes: {rate:.0f} samples a second "
-        f"({args.envs} fighters, {args.threads} threads; the engine took {engine_seconds / spent:.0%} of the time).",
+        f"Trained {samples:,} samples in {spent / 60:.1f} minutes with {args.algo.upper()}, seed {args.seed}: "
+        f"{rate:.0f} samples a second ({args.envs} fighters, {args.threads} threads; the engine took "
+        f"{engine_seconds / spent:.0%} of the time){extra}.",
         f"At that speed: 2 million samples take {2e6 / rate / 60:.0f} minutes, 10 million {1e7 / rate / 3600:.1f} hours, "
         f"60 million (DeepMimic's budget for one skill) {6e7 / rate / 3600:.1f} hours.",
         f"Settings: {', '.join(args.set) if args.set else 'none changed'}; "
@@ -342,6 +401,119 @@ def train(args):
     ]
     (args.out / "summary.txt").write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
+
+
+def train_xqc(args):
+    """Trains with XQC (`xqc.py`) instead of PPO: off-policy, two updates a
+    sample, so far fewer samples may do, each costing more of the GPU."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import xqc
+
+    device = torch.device(args.device)
+    engine = Engine(args.envs, args.threads, args.clip, args.assist, args.set, args.width, **practice_of(args))
+    # XQC's discount for episodes of T steps: 1 - 5 / T, clipped to 0.95-0.995.
+    steps = len(recorded_joints(args.clip))
+    gamma = float(np.clip(1.0 - 5.0 / steps, 0.95, 0.995))
+    budget = args.samples or 1_000_000
+    learner = xqc.XQC(engine.obs, engine.act, gamma, min(budget, 1_000_000), device)
+    args.out.mkdir(parents=True, exist_ok=True)
+    log = open(args.out / "log.csv", "w", newline="")
+    writer = csv.writer(log)
+    writer.writerow(
+        ["round", "samples", "minutes", "samples_per_s", "engine_share", "reward_per_step", "episode_seconds", "fell_share", "episodes", "strayed_share", "updates_per_s", "practice"]
+    )
+    n = engine.envs
+    obs = engine.reset()
+    started = time.time()
+    samples, round_, checkpointed = 0, 0, 0
+    engine_seconds, learn_seconds = 0.0, 0.0
+    episode_steps = np.zeros(n)
+    window_rewards, lengths, fell, strayed = [], [], [], []
+    per_round = args.horizon * n
+
+    def save(minutes: float, checkpointed: int) -> int:
+        payload = {
+            "algo": "xqc",
+            **learner.state(),
+            "obs": engine.obs,
+            "act": engine.act,
+            "minutes": minutes,
+            "settings": list(args.set),
+            "width": args.width,
+            "practice": practice_of(args),
+            "gamma": gamma,
+        }
+        torch.save(payload, args.out / "policy.pt")
+        return save_checkpoint(args, samples, checkpointed, payload)
+
+    while (samples < args.samples) if args.samples else (time.time() - started < args.minutes * 60):
+        if samples < xqc.WARMUP:
+            action = np.random.uniform(-1.0, 1.0, (n, engine.act)).astype(np.float32)
+        else:
+            action = learner.act(obs)
+        # The updates are queued on the GPU before the engine steps, from
+        # what is stored so far, so that the GPU learns while the CPU
+        # simulates (the next action waits for them): one after the other,
+        # a step of 32 fighters took the engine's 46 ms and the GPU's 141.
+        if samples >= xqc.WARMUP:
+            tick = time.time()
+            for _ in range(xqc.UPDATES_PER_SAMPLE * n):
+                learner.update()
+            learn_seconds += time.time() - tick
+        tick = time.time()
+        next_obs, reward, ended = engine.step(np.clip(action, -1, 1))
+        engine_seconds += time.time() - tick
+        # Every ending is an end: a fall, straying, or the recording run out.
+        learner.store(obs, action, reward, next_obs, (ended > 0).astype(np.float32))
+        obs = next_obs
+        samples += n
+        window_rewards.append(float(np.mean(reward)))
+        episode_steps += 1
+        for i in np.nonzero(ended)[0]:
+            lengths.append(episode_steps[i] / 30.0)
+            fell.append(ended[i] == 1)
+            strayed.append(ended[i] == 3)
+            episode_steps[i] = 0
+        if samples // per_round > round_:
+            round_ = samples // per_round
+            spent = time.time() - started
+            minutes = spent / 60
+            row = [
+                round_,
+                samples,
+                round(minutes, 2),
+                round(samples / spent),
+                round(engine_seconds / spent, 2),
+                round(float(np.mean(window_rewards)), 4),
+                round(float(np.mean(lengths)), 2) if lengths else "",
+                round(float(np.mean(fell)), 2) if fell else "",
+                len(lengths),
+                round(float(np.mean(strayed)), 2) if strayed else "",
+                round(learner.updates / spent),
+                engine.practice_line() if args.adaptive_starts or args.stray_tighten_to else "",
+            ]
+            writer.writerow(row)
+            log.flush()
+            if round_ % 5 == 1:
+                print(
+                    f"round {round_}: {samples:,} samples in {minutes:.1f} min ({row[3]}/s, {row[10]} updates/s), "
+                    f"reward {row[5]}, episodes last {row[6]} s, {row[7]} fell, {row[9]} strayed",
+                    flush=True,
+                )
+            window_rewards, lengths, fell, strayed = [], [], [], []
+            checkpointed = save(minutes, checkpointed)
+    engine.close()
+    log.close()
+    spent = time.time() - started
+    save(spent / 60, checkpointed)
+    write_summary(
+        args,
+        samples,
+        spent,
+        engine_seconds,
+        f"; {learner.updates:,} updates, {learner.updates / spent:.0f} a second of the run "
+        f"(queuing them took {learn_seconds / spent:.0%} of it; the GPU works them while the engine steps)",
+    )
 
 
 def benchmark(args):
@@ -392,11 +564,25 @@ def recorded_joints(clip: str):
     return out
 
 
-def load_policy(run: Path):
-    """A trained AI from RUN's policy.pt, as a function from what it sees to
-    its action (its mean, without exploration's noise), and what was saved
-    with it."""
-    saved = torch.load(run / "policy.pt", map_location="cpu", weights_only=False)
+def load_policy(run: Path, checkpoint=None):
+    """A trained AI from RUN's policy.pt (or `policy_<checkpoint>.pt`), as a
+    function from what it sees to its action (its mean, without
+    exploration's noise), and what was saved with it."""
+    name = f"policy_{checkpoint}.pt" if checkpoint else "policy.pt"
+    saved = torch.load(run / name, map_location="cpu", weights_only=False)
+    if saved.get("algo") == "xqc":
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import xqc
+
+        actor = xqc.Actor(saved["obs"], saved["act"])
+        actor.load_state_dict(saved["actor"])
+        actor.eval()
+
+        def trained(obs):
+            with torch.no_grad():
+                return actor.deterministic(torch.as_tensor(np.asarray(obs), dtype=torch.float32)).numpy()
+
+        return trained, saved
     model = ActorCritic(saved["obs"], saved["act"])
     model.load_state_dict(saved["model"])
     norm = Normalizer(saved["obs"])
@@ -423,14 +609,16 @@ def evaluate(args):
     (two runs whose training went alike round for round walked 3.21 and
     0.89 m from it)."""
     run = Path(args.evaluate)
-    trained, _ = load_policy(run)
-    probe = Engine(1, 1, args.clip, args.assist, args.set, args.width)
+    trained, saved = load_policy(run, args.checkpoint)
+    # The AI sees as far ahead as it learned to.
+    lookahead = bool((saved.get("practice") or {}).get("lookahead"))
+    probe = Engine(1, 1, args.clip, args.assist, args.set, args.width, lookahead=lookahead)
     moments = probe.moments()
     probe.close()
     recorded = recorded_joints(args.clip)
     lines, kept, fell, slipped, walked = [], [], 0, 0.0, 0.0
     for start in moments:
-        engine = Engine(1, 1, args.clip, args.assist, args.set, args.width, start_at=start)
+        engine = Engine(1, 1, args.clip, args.assist, args.set, args.width, start_at=start, lookahead=lookahead)
         frames, reward, how = run_episode(engine, trained)
         report = engine.report()
         engine.close()
@@ -450,7 +638,11 @@ def evaluate(args):
         f"over {len(moments)} starts: kept up {np.mean(kept):.0%} of the way on average, fell {fell} times, "
         f"feet slipped {slipped / max(walked, 1e-9):.0f} cm under the body's weight a metre walked"
     )
-    stem = "evaluate" + "".join("_" + setting.replace("=", "-") for setting in args.set)
+    stem = (
+        "evaluate"
+        + (f"_{args.checkpoint}" if args.checkpoint else "")
+        + "".join("_" + setting.replace("=", "-") for setting in args.set)
+    )
     (run / f"{stem}.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines))
 
@@ -459,9 +651,10 @@ def play(args):
     import cv2
 
     run = Path(args.play)
-    trained, saved = load_policy(run)
+    trained, saved = load_policy(run, args.checkpoint)
 
-    engine = Engine(1, 1, args.clip, args.assist, args.set, args.width)
+    lookahead = bool((saved.get("practice") or {}).get("lookahead"))
+    engine = Engine(1, 1, args.clip, args.assist, args.set, args.width, lookahead=lookahead)
     ai_frames, ai_reward, ai_how = run_episode(engine, trained)
     ai_feet = engine.report()
     plain_frames, plain_reward, plain_how = run_episode(engine, lambda obs: np.zeros((1, engine.act), np.float32))
@@ -587,6 +780,28 @@ def main():
     parser.add_argument("--benchmark", action="store_true")
     parser.add_argument("--play", default=None)
     parser.add_argument("--evaluate", default=None, help="play a trained AI from each start moment and sum it up")
+    parser.add_argument(
+        "--algo",
+        choices=["ppo", "xqc"],
+        default="ppo",
+        help="the learner: PPO, or XQC (xqc.py, off-policy, two updates a sample)",
+    )
+    parser.add_argument("--seed", type=int, default=0, help="seeds the network, the actions, and the random start moments")
+    parser.add_argument("--adaptive-starts", action="store_true", help="start more tries just before where tries fail")
+    parser.add_argument("--lookahead", action="store_true", help="let the AI see the target poses 0.2, 0.5 and 1 s ahead")
+    parser.add_argument(
+        "--stray-tighten-to",
+        type=float,
+        default=None,
+        help="tighten the stray limit from --stray-limit toward this many metres as few tries stray",
+    )
+    parser.add_argument(
+        "--checkpoint-every",
+        type=int,
+        default=None,
+        help="also save policy_<samples>.pt at each multiple of this many samples, to compare runs at equal samples",
+    )
+    parser.add_argument("--checkpoint", type=int, default=None, help="with --evaluate or --play: use policy_<N>.pt")
     args = parser.parse_args()
     if args.benchmark:
         benchmark(args)
