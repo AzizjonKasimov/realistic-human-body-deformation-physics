@@ -51,7 +51,9 @@ feet_grip_by_floor=false` plays them gripping as the game's fighters do,
 by the hold on their hips, which is off here, as runs trained before
 2026-12-02 learned; their world is 16 m wide unless `--width` says
 otherwise, and runs trained before 2026-12-02 learned in the game's, 1280
-px, whose right side stood 1.9 m ahead of the fighter; and the floor grips
+px, whose right side stood 1.9 m ahead of the fighter; the fighter stands
+about the world's middle, where runs trained before 2026-12-03 stood 2.0 m
+from its left side, as in the game's world; and the floor grips
 with 0.9 of its push (`floor_grip`), where the runs before `floor09`
 learned on 0.6 (`--set floor_grip=0.6` plays them as they learned).
 """
@@ -593,8 +595,10 @@ def load_policy(run: Path, checkpoint=None):
         actor.eval()
 
         def trained(obs):
+            # A copy: what the engine sends arrives read-only, which PyTorch
+            # warns of.
             with torch.no_grad():
-                return actor.deterministic(torch.as_tensor(np.asarray(obs), dtype=torch.float32)).numpy()
+                return actor.deterministic(torch.as_tensor(np.array(obs, np.float32))).numpy()
 
         return trained, saved
     model = ActorCritic(saved["obs"], saved["act"])

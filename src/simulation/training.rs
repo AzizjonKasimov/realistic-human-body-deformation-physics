@@ -49,12 +49,14 @@ const FALLEN_HIPS: f64 = 0.30;
 /// The trunk leaning further than this, in radians, has fallen.
 const FALLEN_LEAN: f64 = 1.1;
 /// How wide a training fighter's world is, in pixels: four of the game's
-/// (`SCENARIO_WIDTH`, 4.0 m), 16 m, so that a fighter standing where the
-/// game's world has it, 666 px from the left side, has 13.9 m ahead. In the
-/// game's world it had 1.9 m: the first AI to walk on real grip met the
-/// right side 3.4 s in, 1.45 m forward, and fell back off it at 5.5 s, the
-/// "invisible wall" the user saw in its film; in this world the same AI
-/// stayed up all 6.4 s and walked 1.82 m (`Walls`).
+/// (`SCENARIO_WIDTH`, 4.0 m), 16 m, with the fighter about its middle
+/// (`Env::new`), so it has 7.9 m ahead and 8.0 m behind. In the game's world
+/// it had 1.9 m ahead: the first AI to walk on real grip met the right side
+/// 3.4 s in, 1.45 m forward, and fell back off it at 5.5 s, the "invisible
+/// wall" the user saw in its film; in this world the same AI stayed up all
+/// 6.4 s and walked 1.82 m (`Walls`). Standing 666 px from the left side,
+/// as in the game's world, it had 2.0 m behind, and the first AI to step
+/// back, along a recording going 2.9 m back, met the left side 3.5 s in.
 pub const TRAINING_WIDTH: f64 = 4.0 * crate::scenarios::SCENARIO_WIDTH;
 /// Body heights to metres, for the reward's distances.
 const METRES: f64 = 1.75;
@@ -464,8 +466,9 @@ pub struct Env {
 impl Env {
     /// One fighter built in its stance and settled with its hips held, as the
     /// game builds one, then `assist` of that hold left on (0 for none), in
-    /// a world `width` pixels wide (`TRAINING_WIDTH`; the fighter stands
-    /// where the game's world has it, 666 px from the left side). `settings`
+    /// a world `width` pixels wide (`TRAINING_WIDTH`; the fighter stands as
+    /// far from the world's middle as the game's world has it, 26 px to the
+    /// right of it, so 666 px from the left side in the game's). `settings`
     /// (each `name=value`, as `--set` takes them) change its `Materials`
     /// before it is built.
     pub fn new(clip: Clip, assist: f64, settings: &[String], width: f64) -> Env {
@@ -495,10 +498,14 @@ impl Env {
                 .set(name, value)
                 .unwrap_or_else(|error| panic!("{error}"));
         }
-        let mut start = create_side_fighter_in(crate::world_frame(), materials);
+        // Where the game's world has it, about the middle of this one, so
+        // that a wider world leaves as much room behind the fighter as ahead.
+        let mut frame = crate::world_frame();
+        frame.origin.x += (width - crate::scenarios::SCENARIO_WIDTH) / 2.0;
+        let mut start = create_side_fighter_in(frame, materials);
         let dt = start.materials.fixed_dt;
         for _ in 0..60 {
-            start.step(dt, &InputState::default(), crate::scenarios::SCENARIO_WIDTH);
+            start.step(dt, &InputState::default(), width);
         }
         start.materials.carry_strength = assist;
         let recording = clip.recording();
@@ -1273,6 +1280,72 @@ mod tests {
             outcome.reward
         );
         assert!(env.observation().iter().all(|v| v.is_finite()));
+    }
+
+    /// How far from the fighter's guard a move may hold its back, neck, or
+    /// head over half of it, in radians
+    /// (`no_move_holds_the_spine_far_from_the_guard`): the three moves hold
+    /// them within 0.05.
+    const MOST_HELD_LEAN: f64 = 0.15;
+
+    /// A move leans the trunk and the neck as the person's leaned since its
+    /// first frame (`Recording::pose_at`), so that frame must stand for the
+    /// person's guard: over half of each move the back, the neck, and the
+    /// head stay near the fighter's guard. The stepping-back take's first
+    /// 0.04 s held a neck marker that jumped 8 cm in a frame, and from there
+    /// the whole move asked the fighter's neck 0.28 rad back. (The limbs move
+    /// by where the feet and fists go, and the moves hold the knees and the
+    /// shoulders up to 0.34 rad from the guard over half of them.)
+    #[test]
+    fn no_move_holds_the_spine_far_from_the_guard() {
+        for clip in [Clip::Advance, Clip::Retreat, Clip::Bounce] {
+            let recording = clip.recording();
+            let stance = profile::stance();
+            let poses: Vec<Reading> = (0..)
+                .map(|frame| f64::from(frame) / 30.0)
+                .take_while(|&seconds| seconds <= recording.duration())
+                .map(|seconds| read_pose(&recording.pose_at(seconds, &stance)))
+                .collect();
+            for (place, hinge) in Hinge::ALL.iter().enumerate() {
+                if !matches!(hinge, Hinge::Back | Hinge::Mid | Hinge::Neck | Hinge::Head) {
+                    continue;
+                }
+                let mut turns: Vec<f64> = poses.iter().map(|pose| pose.turns[place]).collect();
+                turns.sort_by(f64::total_cmp);
+                let middle = turns[turns.len() / 2];
+                assert!(
+                    middle.abs() < MOST_HELD_LEAN,
+                    "{clip:?}: the {} is turned {middle:+.3} rad from the guard over half the move",
+                    hinge_name(*hinge)
+                );
+            }
+        }
+    }
+
+    /// The training fighter has room for each recording both ways: its
+    /// moves go 3.45 m forward and 2.9 m back at most.
+    #[test]
+    fn a_training_fighter_has_room_behind_it_as_ahead() {
+        let env = Env::new(Clip::Retreat, 0.0, &[], TRAINING_WIDTH);
+        let (_, frame) = env.rig();
+        let (least, most) = env
+            .start
+            .points
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(least, most), point| {
+                (least.min(point.position.x), most.max(point.position.x))
+            });
+        let metres = |pixels: f64| pixels / frame.height * METRES;
+        let behind = metres(least - WORLD_SIDE_MARGIN);
+        let ahead = metres(TRAINING_WIDTH - WORLD_SIDE_MARGIN - most);
+        assert!(
+            behind > 7.0 && ahead > 7.0,
+            "{behind:.2} m behind, {ahead:.2} m ahead"
+        );
+        assert!(
+            (behind - ahead).abs() < 0.5,
+            "{behind:.2} m behind, {ahead:.2} m ahead"
+        );
     }
 
     /// The newer practice learns where tries fail and draws more starts
