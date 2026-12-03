@@ -72,6 +72,8 @@ import torch.nn as nn
 
 REPO = Path(__file__).resolve().parents[2]
 EXE = REPO / "target" / "release" / ("train_env.exe" if sys.platform == "win32" else "train_env")
+# What each clip shows, for the films (`rp::training::Clip`).
+CLIP_NAMES = {"advance": "stepping forward", "retreat": "stepping back", "bounce": "bouncing in stance"}
 
 
 class Engine:
@@ -551,6 +553,18 @@ def recorded_joints(clip: str):
     lines = [l for l in path.read_text().splitlines() if l and not l.startswith("#")]
     header = lines[0].split(",")
     data = np.array([[float(v) for v in l.split(",")] for l in lines[1:]])
+    # A point missing from some frames takes its last value seen, or, before
+    # its first, that first one, as the engine's reader does
+    # (`Recording::parse`): ACCAD's retreat and bounce begin with markers
+    # missing.
+    for column in data.T:
+        seen = np.isfinite(column)
+        if seen.any() and not seen.all():
+            last = np.where(seen, np.arange(len(column)), 0)
+            np.maximum.accumulate(last, out=last)
+            column[:] = column[last]
+            first = int(np.argmax(seen))
+            column[:first] = column[first]
     col = {name: i for i, name in enumerate(header)}
     links = [("head", "neck")] + [
         (f"{s}_{a}", f"{s}_{b}")
@@ -616,7 +630,7 @@ def evaluate(args):
     moments = probe.moments()
     probe.close()
     recorded = recorded_joints(args.clip)
-    lines, kept, fell, slipped, walked = [], [], 0, 0.0, 0.0
+    lines, kept, fell, slipped, walked, scores = [], [], 0, 0.0, 0.0, []
     for start in moments:
         engine = Engine(1, 1, args.clip, args.assist, args.set, args.width, start_at=start, lookahead=lookahead)
         frames, reward, how = run_episode(engine, trained)
@@ -626,17 +640,26 @@ def evaluate(args):
         to_end = (bones_middle(recorded[-1]) - bones_middle(recorded[first])) * 1.75
         went = (bones_middle(frames[-1]) - bones_middle(frames[0])) * 1.75
         slip = sum(float(cm) for cm in re.findall(r"\(([\d.]+) cm of it bearing", "\n".join(report)))
-        kept.append(went / max(to_end, 1e-9))
+        # How far it kept up, forward or back, for a move that travels; a
+        # move in place (the bounce) has no way to keep up along.
+        moves = abs(to_end) >= 0.25
+        if moves:
+            kept.append(went / to_end)
         fell += how == "fell"
         slipped += slip
-        walked += max(went, 0.0)
+        walked += abs(went)
+        scores.append(reward)
         lines.append(
-            f"from {start:4.2f} s: {how} after {len(frames) / 30:.1f} s, went {went:.2f} m of the recording's "
-            f"{to_end:.2f} m to its end ({kept[-1]:.0%}), feet slipped {slip:.0f} cm under the body's weight"
+            f"from {start:4.2f} s: {how} after {len(frames) / 30:.1f} s, tracking score {reward:.3f} a step, "
+            f"went {went:+.2f} m of the recording's {to_end:+.2f} m to its end"
+            + (f" ({kept[-1]:.0%})" if moves else "")
+            + f", feet slipped {slip:.0f} cm under the body's weight"
         )
     lines.append(
-        f"over {len(moments)} starts: kept up {np.mean(kept):.0%} of the way on average, fell {fell} times, "
-        f"feet slipped {slipped / max(walked, 1e-9):.0f} cm under the body's weight a metre walked"
+        f"over {len(moments)} starts: tracking score {np.mean(scores):.3f} a step, "
+        + (f"kept up {np.mean(kept):.0%} of the way on average, " if kept else "")
+        + f"fell {fell} times, feet slipped {slipped:.0f} cm under the body's weight in all"
+        + (f", {slipped / walked:.0f} a metre walked" if walked >= 1.0 else "")
     )
     stem = (
         "evaluate"
@@ -681,8 +704,12 @@ def play(args):
     # One row each, as wide as the move travels, all at one scale with the
     # same floor marks, so how far each gets is plain to see.
     width, row, scale = 1080, 250, 190.0
+    # Where the start stands across the film: so that the recording, forward
+    # or back, stays in the picture (60 px in from the left for a move forward).
+    leftmost = min(min(ax, bx) for bones in recorded for ax, _, bx, _ in bones)
+    origin = 60 - min(leftmost, 0.0) * scale
     rows = [
-        ("The recording (Ohio State, stepping forward)", recorded, (120, 200, 255)),
+        (f"The recording (Ohio State, {CLIP_NAMES.get(args.clip, args.clip)})", recorded, (120, 200, 255)),
         (trained_label, ai_frames, (200, 170, 120)),
         ("No AI (the same fighter, the same recording)", plain_frames, (150, 150, 150)),
     ]
@@ -694,13 +721,13 @@ def play(args):
         for r, (label, frames, color) in enumerate(rows):
             top, floor = r * row, r * row + row - 18
             cv2.line(image, (0, floor), (width, floor), (70, 70, 70), 1)
-            for metre in range(6):
-                x = int(60 + metre / 1.75 * scale)
+            for metre in range(-6, 7):
+                x = int(origin + metre / 1.75 * scale)
                 cv2.line(image, (x, floor), (x, floor + 6), (90, 90, 90), 1)
             cv2.putText(image, label, (8, top + 20), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (220, 220, 220), 1, cv2.LINE_AA)
             for ax, ay, bx, by in frames[min(k, len(frames) - 1)]:
-                a = (int(60 + ax * scale), int(floor - ay * scale))
-                b = (int(60 + bx * scale), int(floor - by * scale))
+                a = (int(origin + ax * scale), int(floor - ay * scale))
+                b = (int(origin + bx * scale), int(floor - by * scale))
                 cv2.line(image, a, b, color, 3, cv2.LINE_AA)
         cv2.putText(image, f"{k / 30:.1f} s", (width - 70, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (180, 180, 180), 1, cv2.LINE_AA)
         video.write(image)
