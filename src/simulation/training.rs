@@ -115,6 +115,39 @@ pub struct Practice {
     /// (GMT's 0.6 to 0.25 m; ASAP's and KungfuBot's 1.5 to 0.3 m). `VecEnv`
     /// tightens it while few tries stray and loosens it back when many do.
     pub stray_tighten_to: Option<f64>,
+    /// A move reaching the end of its held part goes on from its nearest
+    /// moment in that part (`Clip::held`), as the playground plays a held
+    /// move, rather than ending the try there.
+    pub loops: bool,
+    /// The moves a try may start in and change among, by `Clip::index`;
+    /// none means the fighter's own move alone.
+    pub clips: [bool; 3],
+    /// Change moves as a player would, every this many seconds on average
+    /// (each hold 0.15 s plus a random wait, exponential): to a move drawn
+    /// from `clips`, at once, from its moment nearest the way the fighter
+    /// stands (`Env::switch_to_nearest`), as the playground changes moves.
+    /// Each AI then learns to take over from what the others hand it: one
+    /// that learned only to begin from a still stance fell when it took
+    /// over a fighter in the middle of a step.
+    pub switch_every: Option<f64>,
+    /// A try that loops ends after this many seconds, if it has not fallen
+    /// or strayed: a time limit, not a failure (`Ended::TimeUp`).
+    pub max_try: Option<f64>,
+    /// One try only: once it ends, the fighter stands where it ended and
+    /// plays no more (`VecEnv::scoring`).
+    pub once: bool,
+}
+
+/// The shortest hold of a move when practising changes
+/// (`Practice::switch_every`), in seconds: a quick tap.
+const SHORTEST_HOLD: f64 = 0.15;
+
+/// How long a player holds a move, in seconds, `mean` on average: a quick
+/// tap and then a wait drawn from an exponential, `uniform` a random number
+/// from 0 up to 1. The training's practice (`Practice::switch_every`) and
+/// the checks' random player (`play::Presses`) press alike.
+pub fn hold_seconds(mean: f64, uniform: f64) -> f64 {
+    SHORTEST_HOLD - (mean - SHORTEST_HOLD).max(0.0) * libm::log(1.0 - uniform)
 }
 
 /// How far ahead the fighter sees the target poses, in seconds, with
@@ -152,22 +185,120 @@ pub enum Clip {
 }
 
 impl Clip {
+    /// Every move, in the order their AIs are kept (`index`).
+    pub const ALL: [Clip; 3] = [Clip::Advance, Clip::Retreat, Clip::Bounce];
+
     pub fn named(name: &str) -> Option<Clip> {
-        match name {
-            "advance" => Some(Clip::Advance),
-            "retreat" => Some(Clip::Retreat),
-            "bounce" => Some(Clip::Bounce),
-            _ => None,
+        Clip::ALL.into_iter().find(|clip| clip.name() == name)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Clip::Advance => "advance",
+            Clip::Retreat => "retreat",
+            Clip::Bounce => "bounce",
         }
     }
 
-    fn recording(self) -> Recording {
+    /// Where the move stands in `ALL`.
+    pub fn index(self) -> usize {
         match self {
-            Clip::Advance => Recording::parse(include_str!("../recorded/advance.csv")),
-            Clip::Retreat => Recording::parse(include_str!("../recorded/retreat.csv")),
-            Clip::Bounce => Recording::parse(include_str!("../recorded/bounce.csv")),
+            Clip::Advance => 0,
+            Clip::Retreat => 1,
+            Clip::Bounce => 2,
         }
     }
+
+    /// The move's recording, read once and shared by every fighter.
+    fn recording(self) -> &'static Recording {
+        static RECORDINGS: std::sync::OnceLock<[Recording; 3]> = std::sync::OnceLock::new();
+        &RECORDINGS.get_or_init(|| {
+            [
+                Recording::parse(include_str!("../recorded/advance.csv")),
+                Recording::parse(include_str!("../recorded/retreat.csv")),
+                Recording::parse(include_str!("../recorded/bounce.csv")),
+            ]
+        })[self.index()]
+    }
+
+    /// The moments a try may start at (`start_moments`), worked out once.
+    fn starts(self) -> &'static [f64] {
+        static STARTS: std::sync::OnceLock<[Vec<f64>; 3]> = std::sync::OnceLock::new();
+        &STARTS.get_or_init(|| {
+            Clip::ALL.map(|clip| {
+                start_moments(clip.recording(), clip.held().1)
+                    .into_iter()
+                    .map(|(seconds, _)| seconds)
+                    .collect()
+            })
+        })[self.index()]
+    }
+
+    /// The part of the take a held move keeps going in, in seconds: once it
+    /// reaches the second moment it goes on from the moment between the
+    /// first and a second before the second whose pose is nearest the
+    /// fighter's (`Env::switch_to_nearest`), and a move changed to begins
+    /// anywhere before the second. Each take begins with the person standing
+    /// still in the stance, which a move may begin from, and ends with them
+    /// stopping, which a held move must not reach (`take_ends`, read from
+    /// the takes: hips height and speed, trunk lean, knees, feet apart, the
+    /// guard): the advance pauses from 5.0 s and at 6.25 s the person stands
+    /// up and drops the guard, the fighter copying it before it fell; the
+    /// retreat stops stepping at 6.0 s; the bounce calms down from 6.5 s.
+    /// Each second moment is a moment of both feet down and slow, which
+    /// earlier moments of the take match (the advance's 4.0 and 2.25 s, the
+    /// retreat's 4.0 s, the bounce's peaks at 2.75 and 4.75 s).
+    pub fn held(self) -> (f64, f64) {
+        match self {
+            Clip::Advance => (1.0, 5.0),
+            Clip::Retreat => (1.6, 5.0),
+            Clip::Bounce => (0.6, 6.0),
+        }
+    }
+}
+
+/// How far before the end of a move's held part (`Clip::held`) the moment
+/// it goes on from may lie, in seconds: so that it does not jump back again
+/// at once.
+const HELD_MARGIN: f64 = 1.0;
+
+/// How much a difference in the hips' speed counts against a moment to go
+/// on from (`Env::go_to_nearest`), per (body height a second) squared: a
+/// metre a second (0.57 body heights a second) counts about as much as a
+/// pose 1.3 radians off in all (`pose_distance`).
+const SPEED_WEIGHT: f64 = 4.0;
+
+impl Clip {
+    /// The recording read as the fighter is read (`read_pose`) at each
+    /// thirtieth of a second from its start, worked out once: what changing
+    /// moves compares the fighter with.
+    fn readings(self) -> &'static [Reading] {
+        static READINGS: std::sync::OnceLock<[Vec<Reading>; 3]> = std::sync::OnceLock::new();
+        &READINGS.get_or_init(|| {
+            Clip::ALL.map(|clip| {
+                let recording = clip.recording();
+                let stance = profile::stance();
+                moments_between(0.0, recording.duration())
+                    .into_iter()
+                    .map(|seconds| read_pose(&recording.pose_at(seconds, &stance)))
+                    .collect()
+            })
+        })[self.index()]
+    }
+}
+
+/// Each thirtieth of a second from `from` to `to`, in seconds.
+fn moments_between(from: f64, to: f64) -> Vec<f64> {
+    let first = libm::ceil(from * 30.0 - 1e-9).max(0.0) as u32;
+    (first..)
+        .map(|frame| f64::from(frame) / 30.0)
+        .take_while(|&seconds| seconds <= to + 1e-9)
+        .collect()
+}
+
+/// Which thirtieth of a second `seconds` is (`Clip::readings`).
+fn frame_of(seconds: f64) -> usize {
+    libm::round(seconds * 30.0).max(0.0) as usize
 }
 
 /// Why an episode ended.
@@ -183,10 +314,14 @@ pub enum Ended {
 /// recording's start, and each moment whose joints stand nearest the
 /// stance there, a least of how far its joints' turns are from the
 /// stance's among the lowest quarter of the recording's, at least a third
-/// of a second after the last, and `SHORTEST_TRY` before its end.
-pub(crate) fn start_moments(recording: &Recording) -> Vec<(f64, f64)> {
+/// of a second after the last, and `SHORTEST_TRY` before `end` (the end of
+/// the part a held move keeps going in, `Clip::held`). The quarter is of
+/// the whole recording but its last `SHORTEST_TRY`, so that the moments are
+/// those of the whole take that lie before `end`.
+pub(crate) fn start_moments(recording: &Recording, end: f64) -> Vec<(f64, f64)> {
     let stance = profile::stance();
     let last = recording.duration() - SHORTEST_TRY;
+    let latest = end.min(recording.duration()) - SHORTEST_TRY;
     let times: Vec<f64> = (0..)
         .map(|frame| f64::from(frame) / 30.0)
         .take_while(|&seconds| seconds <= last)
@@ -209,7 +344,7 @@ pub(crate) fn start_moments(recording: &Recording) -> Vec<(f64, f64)> {
     for k in 1..times.len().saturating_sub(1) {
         let least = off[k] <= off[k - 1] && off[k] <= off[k + 1];
         let apart = times[k] - moments.last().map_or(0.0, |moment| moment.0) >= 1.0 / 3.0;
-        if least && apart && off[k] <= low {
+        if least && apart && off[k] <= low && times[k] <= latest + 1e-9 {
             moments.push((times[k], off[k]));
         }
     }
@@ -227,6 +362,56 @@ pub struct Outcome {
     /// recording it is now, in seconds: where a try that ended failed.
     pub start: usize,
     pub at: f64,
+}
+
+/// How a try went, from where it started to its end, for scoring an AI
+/// (`train.py`'s scoring plays one try from each start moment of each move).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TryStats {
+    pub clip: Clip,
+    /// The moment of the recording it started at, in seconds.
+    pub start: f64,
+    pub ended: Ended,
+    /// How long it lasted, in seconds, and its reward a step on average
+    /// (the tracking score).
+    pub seconds: f64,
+    pub reward: f64,
+    /// How far the fighter went, forward or back, by its bones' middles,
+    /// and how far the recording's hips go from the moment the try started
+    /// at to the end of its move's held part (`Clip::held`), in metres: how
+    /// far a try that keeps up all the way goes.
+    pub went: f64,
+    pub recording_went: f64,
+    /// How far its feet slid on the floor bearing at least a quarter of the
+    /// body's weight, in centimetres (`Feet::slid_loaded_cm`, both feet).
+    pub slipped_cm: f64,
+    /// How long a try from its start moment to the end of its move's held
+    /// part lasts, in seconds: as long as a try that stays up can.
+    pub possible: f64,
+}
+
+impl TryStats {
+    /// One line, as `train_env`'s `T` command gives it: the move, start,
+    /// how it ended, then seconds, reward a step, went, the recording's
+    /// way, slip and the seconds possible, spaces between.
+    pub fn line(&self) -> String {
+        format!(
+            "{} {:.4} {} {:.4} {:.5} {:.4} {:.4} {:.2} {:.4}",
+            self.clip.name(),
+            self.start,
+            match self.ended {
+                Ended::Fell => "fell",
+                Ended::TimeUp => "time_up",
+                Ended::Strayed => "strayed",
+            },
+            self.seconds,
+            self.reward,
+            self.went,
+            self.recording_went,
+            self.slipped_cm,
+            self.possible
+        )
+    }
 }
 
 /// What the fighter's feet did on the floor over an episode, for the tools
@@ -425,12 +610,12 @@ struct Reading {
 pub struct Env {
     start: World,
     world: World,
-    /// The move it follows, and its recording.
+    /// The move it follows (its recording, `Clip::recording`).
     clip: Clip,
-    recording: Recording,
-    /// Seconds into the episode.
+    /// Seconds into the recording.
     time: f64,
-    /// The longest an episode lasts, in seconds: the recording's length.
+    /// The recording's length, in seconds, which the AI sees how far into
+    /// it is against.
     seconds: f64,
     /// How the world and the recording read as the episode began, which
     /// every later reading is measured from, so that where a bone's end lies
@@ -451,18 +636,52 @@ pub struct Env {
     last_walls: Walls,
     /// How wide its world is, in pixels: nothing passes its sides.
     width: f64,
-    /// How it practises, the moments a try may start at, when this one
-    /// started, in seconds into the recording, and the random numbers that
-    /// pick the next start (xorshift).
+    /// How it practises, when this try started, in seconds into the
+    /// recording, and the random numbers that pick the next start and move
+    /// (xorshift).
     practice: Practice,
-    starts: Vec<f64>,
     start_time: f64,
-    /// Which start moment this try began at (an index into `starts`), and
-    /// how likely each is to be drawn next (`Practice::adaptive_starts`;
-    /// `VecEnv` sets them; empty draws evenly).
+    /// Which start moment this try began at (an index into the move's
+    /// `Clip::starts`), and how likely each is to be drawn next
+    /// (`Practice::adaptive_starts`; `VecEnv` sets them; empty draws
+    /// evenly).
     start_index: usize,
     start_weights: Vec<f64>,
     random: u64,
+    /// Seconds left before the practice's player changes moves
+    /// (`Practice::switch_every`).
+    hold_left: f64,
+    /// This try so far: the move and moment it started at, how long it has
+    /// lasted, its rewards, and where the fighter's bones' middle stood as
+    /// it began, in metres (`bones_middle`); and the last try that ended.
+    try_clip: Clip,
+    try_start: f64,
+    try_seconds: f64,
+    try_reward: f64,
+    try_steps: u32,
+    try_from: f64,
+    last_try: Option<TryStats>,
+    /// Its one try is over (`Practice::once`): it plays no more.
+    stopped: bool,
+    /// How fast its hips moved over the last action, in body heights a
+    /// second, along and up; and how its last change of move fitted it.
+    hips_speed: (f64, f64),
+    last_match: Option<Match>,
+}
+
+/// How the moment a change of move went on from fitted the fighter
+/// (`Env::switch_to_nearest`, `Env::last_match`): the move and moment, how
+/// far its pose was from the fighter's (`pose_distance`), and how far the
+/// fighter's hips' speed was from the recording's there, in metres a second,
+/// with the two speeds along the floor (forward positive).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Match {
+    pub clip: Clip,
+    pub at: f64,
+    pub distance: f64,
+    pub speed_gap: f64,
+    pub hips_speed: f64,
+    pub recorded_speed: f64,
 }
 
 impl Env {
@@ -510,15 +729,12 @@ impl Env {
             start.step(dt, &InputState::default(), width);
         }
         start.materials.carry_strength = assist;
-        let recording = clip.recording();
-        let seconds = recording.duration();
         let mut env = Env {
             world: start.clone(),
             start,
             clip,
-            recording,
             time: 0.0,
-            seconds,
+            seconds: clip.recording().duration(),
             first_body: Reading::zero(),
             first_pose: Reading::zero(),
             last_body: Reading::zero(),
@@ -531,16 +747,22 @@ impl Env {
             last_walls: Walls::default(),
             width,
             practice: Practice::default(),
-            starts: Vec::new(),
             start_time: 0.0,
             start_index: 0,
             start_weights: Vec::new(),
             random: 0x9E37_79B9_7F4A_7C15,
+            hold_left: f64::INFINITY,
+            try_clip: clip,
+            try_start: 0.0,
+            try_seconds: 0.0,
+            try_reward: 0.0,
+            try_steps: 0,
+            try_from: 0.0,
+            last_try: None,
+            stopped: false,
+            hips_speed: (0.0, 0.0),
+            last_match: None,
         };
-        env.starts = start_moments(&env.recording)
-            .into_iter()
-            .map(|(seconds, _)| seconds)
-            .collect();
         env.reset();
         env
     }
@@ -556,7 +778,7 @@ impl Env {
 
     /// A start moment drawn at random: as `start_weights` say, or evenly.
     fn draw_start(&mut self) -> usize {
-        let count = self.starts.len();
+        let count = self.clip.starts().len();
         if self.start_weights.len() != count {
             return (self.next_random() % count as u64) as usize;
         }
@@ -607,7 +829,64 @@ impl Env {
     /// The moments of the recording a practice try may start at, in
     /// seconds (`start_moments`).
     pub fn start_moments(&self) -> &[f64] {
-        &self.starts
+        self.clip.starts()
+    }
+
+    /// The last try that ended, how it went.
+    pub fn last_try(&self) -> Option<TryStats> {
+        self.last_try
+    }
+
+    /// A random number from 0 up to 1.
+    fn uniform(&mut self) -> f64 {
+        (self.next_random() >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    /// How long the practice's player holds the next move, in seconds
+    /// (`Practice::switch_every`, `hold_seconds`).
+    fn draw_hold(&mut self) -> f64 {
+        let uniform = self.uniform();
+        hold_seconds(self.practice.switch_every.unwrap_or(1.0), uniform)
+    }
+
+    /// The moves a try may start in and change among
+    /// (`Practice::clips`): the fighter's own alone unless it says.
+    fn allowed_clips(&self) -> Vec<Clip> {
+        let allowed: Vec<Clip> = Clip::ALL
+            .into_iter()
+            .filter(|clip| self.practice.clips[clip.index()])
+            .collect();
+        if allowed.is_empty() {
+            vec![self.clip]
+        } else {
+            allowed
+        }
+    }
+
+    /// The practice's player: once its hold of the move is over, changes to
+    /// another of `Practice::clips` at once, from its moment nearest the way
+    /// the fighter stands (`Practice::switch_every`). Gives what the fighter
+    /// saw just before the change, for the move handing over: its AI's last
+    /// action is judged by what came of it as if it went on.
+    pub fn practise_change(&mut self) -> Option<Vec<f32>> {
+        self.practice.switch_every?;
+        self.hold_left -= self.action_seconds();
+        if self.hold_left > 0.0 {
+            return None;
+        }
+        self.hold_left = self.draw_hold();
+        let others: Vec<Clip> = self
+            .allowed_clips()
+            .into_iter()
+            .filter(|&clip| clip != self.clip)
+            .collect();
+        if others.is_empty() {
+            return None;
+        }
+        let seen = self.observation();
+        let next = others[(self.next_random() % others.len() as u64) as usize];
+        self.switch_to_nearest(next, false);
+        Some(seen)
     }
 
     /// The move it follows now.
@@ -641,46 +920,87 @@ impl Env {
     /// stance: from the moment of the recording whose pose is nearest the
     /// way the fighter stands now (`pose_distance`; motion matching), among
     /// its start moments if `from_starts` (`start_moments`, where the AI
-    /// learned to begin) or else any at least `SHORTEST_TRY` before the
-    /// recording's end, measured from where the fighter is. Gives that
-    /// moment, in seconds. A move that has run out goes on the same way,
-    /// from its own nearest moment (`play::Playground`).
+    /// learned to begin) or else any up to `HELD_MARGIN` before the end of
+    /// its held part (`Clip::held`), its still beginning included, measured
+    /// from where the fighter is. Gives that moment, in seconds.
     pub fn switch_to_nearest(&mut self, clip: Clip, from_starts: bool) -> f64 {
-        if clip != self.clip {
-            self.clip = clip;
-            self.recording = clip.recording();
-            self.seconds = self.recording.duration();
-            self.starts = start_moments(&self.recording)
-                .into_iter()
-                .map(|(seconds, _)| seconds)
-                .collect();
-        }
-        let body = self.read_body();
-        let stance = profile::stance();
-        let last = (self.seconds - SHORTEST_TRY).max(0.0);
+        let (_, end) = clip.held();
         let moments: Vec<f64> = if from_starts {
-            self.starts.clone()
+            clip.starts().to_vec()
         } else {
-            (0..)
-                .map(|frame| f64::from(frame) / 30.0)
-                .take_while(|&seconds| seconds <= last)
-                .collect()
+            moments_between(0.0, end - HELD_MARGIN)
         };
+        self.go_to_nearest(clip, &moments)
+    }
+
+    /// A held move at the end of its held part goes on from its moment
+    /// nearest the way the fighter stands, between the part's start and
+    /// `HELD_MARGIN` before its end (`Clip::held`).
+    fn loop_back(&mut self) -> f64 {
+        let (from, end) = self.clip.held();
+        self.go_to_nearest(self.clip, &moments_between(from, end - HELD_MARGIN))
+    }
+
+    /// Follows `clip` from whichever of `moments` (seconds, each a thirtieth
+    /// of a second) has the pose nearest the fighter's, measured from there.
+    fn go_to_nearest(&mut self, clip: Clip, moments: &[f64]) -> f64 {
+        self.clip = clip;
+        self.seconds = clip.recording().duration();
+        let body = self.read_body();
+        let readings = clip.readings();
+        // The recording's hips' speed at a thirtieth of a second, in body
+        // heights a second.
+        let speed_at = |frame: usize| {
+            let frame = frame.min(readings.len() - 2);
+            (
+                (readings[frame + 1].hips.0 - readings[frame].hips.0) * 30.0,
+                (readings[frame + 1].hips.1 - readings[frame].hips.1) * 30.0,
+            )
+        };
+        // The pose, and the hips' speed: a moment whose pose is near but whose
+        // hips move a metre a second faster or slower than the fighter's
+        // asks for what no body can do at once, and changes of move from such
+        // moments ended in a fall ten times as often as those within a
+        // quarter of a metre a second (`play_check`), as motion matching
+        // compares the hips' speed as well as the pose (Clavet 2016;
+        // Holden et al. 2020).
         let mut nearest = (f64::MAX, 0.0);
-        for seconds in moments {
-            let off = pose_distance(&body, &read_pose(&self.recording.pose_at(seconds, &stance)));
+        for &seconds in moments {
+            let frame = frame_of(seconds);
+            let speed = speed_at(frame);
+            let gap = (self.hips_speed.0 - speed.0).powi(2) + (self.hips_speed.1 - speed.1).powi(2);
+            let off = pose_distance(&body, &readings[frame]) + SPEED_WEIGHT * gap;
             if off < nearest.0 {
                 nearest = (off, seconds);
             }
         }
         let at = nearest.1;
+        // How the moment chosen fits the way the fighter moves, for the
+        // checks that look for why a change of move fails (`last_match`).
+        let recorded = speed_at(frame_of(at));
+        self.last_match = Some(Match {
+            clip,
+            at,
+            distance: pose_distance(&body, &readings[frame_of(at)]),
+            speed_gap: libm::hypot(
+                self.hips_speed.0 - recorded.0,
+                self.hips_speed.1 - recorded.1,
+            ) * METRES,
+            hips_speed: self.hips_speed.0 * METRES,
+            recorded_speed: recorded.0 * METRES,
+        });
         self.time = at;
         self.start_time = at;
         self.start_index = 0;
         self.first_body = body;
-        self.first_pose = read_pose(&self.recording.pose_at(at, &stance));
+        self.first_pose = readings[frame_of(at)];
         self.last_pose = self.first_pose;
         at
+    }
+
+    /// How the last change of move fitted the fighter (`Match`).
+    pub fn last_match(&self) -> Option<Match> {
+        self.last_match
     }
 
     /// Notes whether any of the fighter's flesh or bones stood at a side of
@@ -806,7 +1126,8 @@ impl Env {
 
     /// Back to the start of the recording, the fighter in its stance.
     pub fn reset(&mut self) -> Vec<f32> {
-        if self.time > self.start_time {
+        self.stopped = false;
+        if self.try_steps > 0 {
             self.last_feet = self.feet;
             self.last_strength = self.strength;
             self.last_walls = self.walls;
@@ -815,24 +1136,81 @@ impl Env {
         self.strength = Strength::default();
         self.walls = Walls::default();
         self.world = self.start.clone();
+        // A practice changing moves starts each try in one of them, drawn
+        // at random.
+        if self.practice.switch_every.is_some() {
+            let allowed = self.allowed_clips();
+            self.clip = allowed[(self.next_random() % allowed.len() as u64) as usize];
+        }
+        self.seconds = self.clip.recording().duration();
         // From the recording's start, from the moment asked for
         // (`Practice::start_at`), or from a moment of it chosen at random
         // (`Practice::random_starts`).
+        let (_, end) = self.clip.held();
         self.start_index = 0;
         self.start_time = if let Some(at) = self.practice.start_at {
-            at.clamp(0.0, (self.seconds - SHORTEST_TRY).max(0.0))
-        } else if self.practice.random_starts && !self.starts.is_empty() {
+            at.clamp(0.0, (end - SHORTEST_TRY).max(0.0))
+        } else if self.practice.random_starts {
             self.start_index = self.draw_start();
-            self.starts[self.start_index]
+            self.clip.starts()[self.start_index]
         } else {
             0.0
         };
         self.time = self.start_time;
         self.first_body = self.read_body();
-        self.first_pose = read_pose(&self.recording.pose_at(self.start_time, &profile::stance()));
+        self.first_pose = read_pose(
+            &self
+                .clip
+                .recording()
+                .pose_at(self.start_time, &profile::stance()),
+        );
         self.last_body = self.first_body;
         self.last_pose = self.first_pose;
+        self.hips_speed = (0.0, 0.0);
+        self.try_clip = self.clip;
+        self.try_start = self.start_time;
+        self.try_seconds = 0.0;
+        self.try_reward = 0.0;
+        self.try_steps = 0;
+        self.try_from = self.bones_middle();
+        self.hold_left = if self.practice.switch_every.is_some() {
+            self.draw_hold()
+        } else {
+            f64::INFINITY
+        };
         self.observation()
+    }
+
+    /// Where the fighter's bones' middles are on average along the floor,
+    /// in metres forward of where it was built.
+    fn bones_middle(&self) -> f64 {
+        let (_, frame) = self.rig();
+        let bones = &self.world.bones;
+        let sum: f64 = bones
+            .iter()
+            .map(|bone| (frame.own(bone.a).0 + frame.own(bone.b).0) / 2.0)
+            .sum();
+        sum / bones.len().max(1) as f64 * METRES
+    }
+
+    /// Notes how the try that just ended went (`TryStats`).
+    fn finish_try(&mut self, ended: Ended) {
+        let (_, end) = self.try_clip.held();
+        let readings = self.try_clip.readings();
+        let last = frame_of(end).min(readings.len() - 1);
+        let first = readings[frame_of(self.try_start).min(last)];
+        self.last_try = Some(TryStats {
+            clip: self.try_clip,
+            start: self.try_start,
+            ended,
+            seconds: self.try_seconds,
+            reward: self.try_reward / f64::from(self.try_steps.max(1)),
+            went: self.bones_middle() - self.try_from,
+            recording_went: (readings[last].hips.0 - first.hips.0) * METRES,
+            slipped_cm: self.feet.slid_loaded_cm[0] + self.feet.slid_loaded_cm[1],
+            possible: end - self.try_start,
+        });
+        self.stopped = self.practice.once;
     }
 
     /// The fighter as it stands now.
@@ -875,7 +1253,8 @@ impl Env {
         let body = self.read_body();
         let pose_next = read_pose(
             &self
-                .recording
+                .clip
+                .recording()
                 .pose_at(self.time + self.action_seconds(), &profile::stance()),
         );
         let dt = self.action_seconds();
@@ -920,7 +1299,7 @@ impl Env {
             // against where they are now.
             for ahead in LOOKAHEAD {
                 let later = (self.time + ahead).min(self.seconds);
-                let pose = read_pose(&self.recording.pose_at(later, &profile::stance()));
+                let pose = read_pose(&self.clip.recording().pose_at(later, &profile::stance()));
                 for place in 0..ACTION_SIZE {
                     out.push(pose.turns[place] as f32);
                 }
@@ -952,7 +1331,7 @@ impl Env {
             turns[place] = f64::from(action[place]).clamp(-1.0, 1.0) * ACTION_SCALE;
         }
         let ahead = self.time + self.action_seconds();
-        let pose = self.recording.pose_at(ahead, &profile::stance());
+        let pose = self.clip.recording().pose_at(ahead, &profile::stance());
         if let Some(mover) = self.world.bodies[0].mover.as_mut() {
             mover.driven = Some(Driven { pose, turns });
         }
@@ -987,23 +1366,46 @@ impl Env {
                 (body.hips.1 - self.first_body.hips.1) - (wanted.hips.1 - self.first_pose.hips.1);
             (across * across + up * up).sqrt() * METRES > limit
         });
+        let seconds = self.action_seconds();
+        self.hips_speed = (
+            (body.hips.0 - self.last_body.hips.0) / seconds,
+            (body.hips.1 - self.last_body.hips.1) / seconds,
+        );
         self.last_body = body;
         self.last_pose = wanted;
+        let reward = if fell || strayed { 0.0 } else { reward as f32 };
+        self.try_seconds += self.action_seconds();
+        self.try_reward += f64::from(reward);
+        self.try_steps += 1;
+        // The end of the move's held part ends the try, or, held in a loop,
+        // goes on from the part's nearest moment.
+        let at_end = self.time + 1e-9 >= self.clip.held().1;
         let ended = if fell {
             Some(Ended::Fell)
         } else if strayed {
             Some(Ended::Strayed)
-        } else if self.time + 1e-9 >= self.seconds {
+        } else if self.practice.loops {
+            self.practice
+                .max_try
+                .filter(|&most| self.try_seconds + 1e-9 >= most)
+                .map(|_| Ended::TimeUp)
+        } else if at_end {
             Some(Ended::TimeUp)
         } else {
             None
         };
-        Outcome {
-            reward: if fell || strayed { 0.0 } else { reward as f32 },
+        let outcome = Outcome {
+            reward,
             ended,
             start: self.start_index,
             at: self.time,
+        };
+        if let Some(how) = ended {
+            self.finish_try(how);
+        } else if self.practice.loops && at_end {
+            self.loop_back();
         }
+        outcome
     }
 
     /// DeepMimic's reward: 0.65 for the joints' turns, 0.1 for their speeds,
@@ -1132,25 +1534,90 @@ pub struct VecEnv {
     limit: Option<f64>,
 }
 
+/// What a step of every fighter gave, one fighter after another
+/// (`VecEnv::step`).
+pub struct Stepped {
+    /// What each sees now, for its next action: from its new start if its
+    /// try ended, in its new move if its move changed.
+    pub seen: Vec<f32>,
+    /// What each saw as its action ended, in the move that played it, for
+    /// judging that action (the same as `seen` but where the try ended or
+    /// the move changed): a move that handed over, or a try cut off by its
+    /// time limit, is judged as if it went on.
+    pub seen_after: Vec<f32>,
+    pub rewards: Vec<f32>,
+    pub ended: Vec<Option<Ended>>,
+    /// The move each follows now, for its next action.
+    pub clips: Vec<Clip>,
+}
+
 impl VecEnv {
+    /// `count` fighters practising as `practice` says, on `threads`
+    /// threads, in `clips` (the fighters share them out in turn; a practice
+    /// that changes moves, `Practice::switch_every`, changes among them).
     pub fn new(
         count: usize,
         threads: usize,
-        clip: Clip,
+        clips: &[Clip],
         assist: f64,
         settings: &[String],
         width: f64,
         practice: Practice,
     ) -> VecEnv {
-        let one = Env::new(clip, assist, settings, width);
-        let starts = one.starts.len();
+        let mut practice = practice;
+        for clip in clips {
+            practice.clips[clip.index()] = true;
+        }
+        assert!(
+            !(practice.adaptive_starts && clips.len() > 1),
+            "adaptive starts follow one move's start moments"
+        );
+        let one = Env::new(clips[0], assist, settings, width);
+        let starts = one.start_moments().len();
+        let envs = (0..count)
+            .map(|index| {
+                let seed = practice.seed.wrapping_mul(1_000_003) + index as u64 + 1;
+                let mut env = one.clone();
+                env.clip = clips[index % clips.len()];
+                env.practising(practice, seed)
+            })
+            .collect();
+        VecEnv::of(envs, threads, practice, starts)
+    }
+
+    /// One fighter for each start moment of each of `clips`, each playing
+    /// one try from there to the end of its move's held part (`Clip::held`)
+    /// or a fall, with nothing changing its move: how `train.py` scores an
+    /// AI (`TryStats`). With `practice.lookahead` as the AI learned.
+    pub fn scoring(
+        threads: usize,
+        clips: &[Clip],
+        assist: f64,
+        settings: &[String],
+        width: f64,
+        practice: Practice,
+    ) -> VecEnv {
+        let one = Env::new(clips[0], assist, settings, width);
+        let mut envs = Vec::new();
+        for &clip in clips {
+            for &start in clip.starts() {
+                let mut env = one.clone();
+                env.clip = clip;
+                let pinned = Practice {
+                    lookahead: practice.lookahead,
+                    start_at: Some(start),
+                    once: true,
+                    ..Practice::default()
+                };
+                envs.push(env.practising(pinned, 0));
+            }
+        }
+        VecEnv::of(envs, threads, Practice::default(), 0)
+    }
+
+    fn of(envs: Vec<Env>, threads: usize, practice: Practice, starts: usize) -> VecEnv {
         let mut envs = VecEnv {
-            envs: (0..count)
-                .map(|index| {
-                    let seed = practice.seed.wrapping_mul(1_000_003) + index as u64 + 1;
-                    one.clone().practising(practice, seed)
-                })
-                .collect(),
+            envs,
             threads: threads.max(1),
             practice,
             failures: vec![0.5; starts],
@@ -1257,12 +1724,12 @@ impl VecEnv {
     }
 
     /// Plays each fighter's action (`ACTION_SIZE` numbers each, one fighter
-    /// after another). A fighter whose episode ended starts again, and what
-    /// it sees is from its new start. Returns what each sees, each reward,
-    /// and how each episode ended, if it did.
-    pub fn step(&mut self, actions: &[f32]) -> (Vec<f32>, Vec<f32>, Vec<Option<Ended>>) {
+    /// after another). A fighter whose try ended starts again, and what it
+    /// sees is from its new start; a practice changing moves may change a
+    /// fighter's move after its action (`Env::practise_change`).
+    pub fn step(&mut self, actions: &[f32]) -> Stepped {
         let count = self.envs.len();
-        let mut results: Vec<(Vec<f32>, Outcome)> = Vec::with_capacity(count);
+        let mut results: Vec<(Vec<f32>, Vec<f32>, Outcome, Clip)> = Vec::with_capacity(count);
         let per_thread = count.div_ceil(self.threads);
         std::thread::scope(|scope| {
             let handles: Vec<_> = self
@@ -1274,13 +1741,32 @@ impl VecEnv {
                         envs.iter_mut()
                             .zip(actions.chunks(ACTION_SIZE))
                             .map(|(env, action)| {
+                                if env.stopped {
+                                    // Its one try is over: it stands, and
+                                    // what it sees no longer matters.
+                                    let size = env.observation_size();
+                                    let idle = Outcome {
+                                        reward: 0.0,
+                                        ended: None,
+                                        start: env.start_index,
+                                        at: env.time,
+                                    };
+                                    return (vec![0.0; size], vec![0.0; size], idle, env.clip);
+                                }
                                 let outcome = env.step(action);
-                                let seen = if outcome.ended.is_some() {
-                                    env.reset()
+                                let (seen, after) = if env.stopped {
+                                    let seen = env.observation();
+                                    (seen.clone(), seen)
+                                } else if outcome.ended.is_some() {
+                                    let after = env.observation();
+                                    (env.reset(), after)
+                                } else if let Some(before) = env.practise_change() {
+                                    (env.observation(), before)
                                 } else {
-                                    env.observation()
+                                    let seen = env.observation();
+                                    (seen.clone(), seen)
                                 };
-                                (seen, outcome)
+                                (seen, after, outcome, env.clip)
                             })
                             .collect::<Vec<_>>()
                     })
@@ -1294,24 +1780,47 @@ impl VecEnv {
             .envs
             .first()
             .map_or(OBSERVATION_SIZE, Env::observation_size);
-        let mut seen = Vec::with_capacity(count * size);
-        let mut rewards = Vec::with_capacity(count);
-        let mut ended = Vec::with_capacity(count);
+        let mut stepped = Stepped {
+            seen: Vec::with_capacity(count * size),
+            seen_after: Vec::with_capacity(count * size),
+            rewards: Vec::with_capacity(count),
+            ended: Vec::with_capacity(count),
+            clips: Vec::with_capacity(count),
+        };
         let starts = self
             .envs
             .first()
-            .map(|env| env.starts.clone())
+            .map(|env| env.start_moments().to_vec())
             .unwrap_or_default();
-        for (obs, outcome) in results {
-            seen.extend(obs);
-            rewards.push(outcome.reward);
-            ended.push(outcome.ended);
+        for (seen, after, outcome, clip) in results {
+            stepped.seen.extend(seen);
+            stepped.seen_after.extend(after);
+            stepped.rewards.push(outcome.reward);
+            stepped.ended.push(outcome.ended);
+            stepped.clips.push(clip);
             if outcome.ended.is_some() {
                 self.note_ending(&outcome, &starts);
             }
         }
         self.share_practice();
-        (seen, rewards, ended)
+        stepped
+    }
+
+    /// How each fighter's last finished try went, a line each
+    /// (`TryStats::line`; `none` for one that has not finished a try).
+    pub fn try_lines(&self) -> Vec<String> {
+        self.envs
+            .iter()
+            .map(|env| {
+                env.last_try()
+                    .map_or("none".to_string(), |stats| stats.line())
+            })
+            .collect()
+    }
+
+    /// The move each fighter follows now.
+    pub fn clips(&self) -> Vec<Clip> {
+        self.envs.iter().map(|env| env.clip).collect()
     }
 }
 
@@ -1455,8 +1964,8 @@ mod tests {
             stray_tighten_to: Some(0.3),
             ..Practice::default()
         };
-        let mut envs = VecEnv::new(1, 1, Clip::Advance, 0.0, &[], TRAINING_WIDTH, practice);
-        let starts = envs.env(0).starts.clone();
+        let mut envs = VecEnv::new(1, 1, &[Clip::Advance], 0.0, &[], TRAINING_WIDTH, practice);
+        let starts = envs.env(0).start_moments().to_vec();
         let ending = |ended, start, at| Outcome {
             reward: 0.0,
             ended: Some(ended),
@@ -1510,7 +2019,11 @@ mod tests {
     #[test]
     fn a_practice_try_starts_at_a_start_moment_and_ends_when_it_strays() {
         let env = Env::new(Clip::Advance, 0.0, &[], TRAINING_WIDTH);
-        assert!(env.starts.len() > 1, "start moments {:?}", env.starts);
+        assert!(
+            env.start_moments().len() > 1,
+            "start moments {:?}",
+            env.start_moments()
+        );
         let practice = Practice {
             random_starts: true,
             stray_limit: Some(1e-6),
@@ -1520,7 +2033,7 @@ mod tests {
         let mut started = Vec::new();
         for _ in 0..8 {
             env.reset();
-            assert!(env.starts.contains(&env.start_time));
+            assert!(env.start_moments().contains(&env.start_time));
             started.push(env.start_time);
         }
         assert!(started.iter().any(|&start| start > 0.0), "{started:?}");
@@ -1553,7 +2066,7 @@ mod tests {
                 seconds += 0.25;
             }
             println!("  rad from the stance every quarter second:{line}");
-            for (seconds, off) in start_moments(&recording) {
+            for (seconds, off) in start_moments(recording, clip.held().1) {
                 println!("  start moment {seconds:5.2} s, {off:.3} rad from the stance");
             }
         }

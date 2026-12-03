@@ -10,14 +10,28 @@ slow.
 
 Followed from the paper and its code (`conf/agent/base_agent.yaml`,
 `xqc.yaml`): 4 x 512 critic and 4 x 256 actor layers, batch norm eps 1e-3
-and momentum 0.01 (flax's 0.99); the current and next state-actions pass
-each critic, and the target critic, together, so batch norm sees both; the
-target critic picks, per sample, the one of two with the lower expected
-value; Polyak 0.005; batch 256; Adam 3e-4 (the paper's constant rate; the
-code decays it to 3e-5); temperature from 0.01 toward an entropy of -|A|/2;
-rewards divided by the running spread of the discounted return; discount 1 -
-5 / T clipped to 0.95-0.995 for episodes of T steps; 5,000 random actions to
-start. No observation scaling: the input's batch norm scales them.
+and momentum 0.01 (flax's 0.99); the
+current and next state-actions pass each critic, and the target critic,
+together, so batch norm sees both; the target critic picks, per sample, the
+one of two with the lower expected value; Polyak 0.005; Adam 3e-4 (the
+paper's constant rate; the code decays it to 3e-5); temperature from 0.01
+toward an entropy of -|A|/2; rewards divided by the running spread of the
+discounted return; discount 1 - 5 / T clipped to 0.95-0.995 for episodes of
+T steps; 5,000 random actions to start. No observation scaling: the input's
+batch norm scales them.
+
+Several moves learn at once, each with its own actor, critics and
+temperature, all of them updated together as one batch of networks (each
+layer one batched matrix product, each batch norm one over every network's
+channels, Adam fused): on this PC's RTX 4060 laptop GPU, with it free, one
+update of three moves' networks takes 3.1 ms, where one move's took 2.0 ms
+alone (`train.py --bench-learner`). Batches are 128 rather than the paper's
+256: its Figure 10 found 128 and 512 learn as 256 does, and so it did here
+(the advance alone, 140,000 samples: tracking score 0.63 and kept up 97%,
+the runs with 256 0.62-0.68 and 83-95%), for less work an update; smaller
+critics did not keep up (4 x 256 reached 0.57, 2 x 512 0.58, 3 x 512 about
+0.60), though `--critic-width` and `--critic-depth` set them for quick
+trials.
 """
 
 from __future__ import annotations
@@ -31,12 +45,11 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 ATOMS, V_MIN, V_MAX = 101, -5.0, 5.0
-BATCH = 256
 TAU = 0.005
 LR = 3e-4
 POLICY_DELAY = 3
 WARMUP = 5000
-UPDATES_PER_SAMPLE = 2
+ACTOR_WIDTH, ACTOR_DEPTH = 256, 4
 
 
 def _body(inputs: int, width: int, depth: int) -> nn.Sequential:
@@ -59,25 +72,19 @@ def project_weights(module: nn.Module) -> None:
     for layer in module.modules():
         if isinstance(layer, nn.Linear):
             layer.weight.div_(layer.weight.norm(dim=1, keepdim=True).clamp_min(1e-12))
-
-
-class Critic(nn.Module):
-    def __init__(self, obs: int, act: int):
-        super().__init__()
-        self.body = _body(obs + act, 512, 4)
-        self.head = nn.Linear(512, ATOMS)
-        project_weights(self)
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.head(self.body(x))
+        elif isinstance(layer, Linears):
+            layer.weight.div_(layer.weight.norm(dim=2, keepdim=True).clamp_min(1e-12))
 
 
 class Actor(nn.Module):
+    """One move's actor, as it is saved, played (`train.py --play`), and
+    exported for the engine (`export_policy.py`)."""
+
     def __init__(self, obs: int, act: int):
         super().__init__()
-        self.body = _body(obs, 256, 4)
-        self.mean = nn.Linear(256, act)
-        self.log_std = nn.Linear(256, act)
+        self.body = _body(obs, ACTOR_WIDTH, ACTOR_DEPTH)
+        self.mean = nn.Linear(ACTOR_WIDTH, act)
+        self.log_std = nn.Linear(ACTOR_WIDTH, act)
         nn.init.orthogonal_(self.log_std.weight, 1.0)
         project_weights(self)
 
@@ -85,8 +92,93 @@ class Actor(nn.Module):
         hidden = self.body(obs)
         return self.mean(hidden), self.log_std(hidden).clamp(-10.0, 2.0)
 
+    def deterministic(self, obs: torch.Tensor) -> torch.Tensor:
+        return torch.tanh(self(obs)[0])
+
+
+class Linears(nn.Module):
+    """`count` linear layers side by side: x [count, B, inputs] -> [count, B,
+    outputs], one batched matrix product. Each is initialised as one
+    `nn.Linear` would be (orthogonal with `gain`, or PyTorch's default)."""
+
+    def __init__(self, count: int, inputs: int, outputs: int, gain=None, bias=False):
+        super().__init__()
+        weight = torch.empty(count, outputs, inputs)
+        for k in range(count):
+            if gain is None:
+                nn.init.kaiming_uniform_(weight[k], a=math.sqrt(5))
+            else:
+                nn.init.orthogonal_(weight[k], gain)
+        self.weight = nn.Parameter(weight)
+        bound = 1.0 / math.sqrt(inputs)
+        self.bias = nn.Parameter(torch.empty(count, 1, outputs).uniform_(-bound, bound)) if bias else None
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        y = torch.bmm(x, self.weight.transpose(1, 2))
+        return y if self.bias is None else y + self.bias
+
+
+class Norms(nn.Module):
+    """Batch norm for `count` networks side by side: x [count, B, D], each
+    network's channels normalised over its own batch (one `BatchNorm1d` over
+    all their channels)."""
+
+    def __init__(self, count: int, size: int):
+        super().__init__()
+        self.count, self.size = count, size
+        self.norm = nn.BatchNorm1d(count * size, eps=1e-3, momentum=0.01)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        count, batch, size = x.shape
+        y = self.norm(x.transpose(0, 1).reshape(batch, count * size))
+        return y.view(batch, count, size).transpose(0, 1)
+
+
+class Bodies(nn.Module):
+    """`count` networks' bodies side by side, each as `_body` builds one."""
+
+    def __init__(self, count: int, inputs: int, width: int, depth: int):
+        super().__init__()
+        layers: list[nn.Module] = [Norms(count, inputs)]
+        size = inputs
+        for _ in range(depth):
+            layers += [Linears(count, size, width, gain=math.sqrt(2)), Norms(count, width), nn.ReLU()]
+            size = width
+        self.net = nn.Sequential(*layers)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.net(x)
+
+
+class Critics(nn.Module):
+    """`count` categorical critics side by side."""
+
+    def __init__(self, count: int, inputs: int, width: int, depth: int):
+        super().__init__()
+        self.body = Bodies(count, inputs, width, depth)
+        self.head = Linears(count, width, ATOMS, bias=True)
+        project_weights(self)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.head(self.body(x))
+
+
+class Actors(nn.Module):
+    """One actor for each move, side by side."""
+
+    def __init__(self, count: int, obs: int, act: int):
+        super().__init__()
+        self.body = Bodies(count, obs, ACTOR_WIDTH, ACTOR_DEPTH)
+        self.mean = Linears(count, ACTOR_WIDTH, act, bias=True)
+        self.log_std = Linears(count, ACTOR_WIDTH, act, gain=1.0, bias=True)
+        project_weights(self)
+
+    def forward(self, obs: torch.Tensor):
+        hidden = self.body(obs)
+        return self.mean(hidden), self.log_std(hidden).clamp(-10.0, 2.0)
+
     def sample(self, obs: torch.Tensor):
-        """A tanh-squashed Gaussian action and its log-probability."""
+        """Tanh-squashed Gaussian actions and their log-probabilities."""
         mean, log_std = self(obs)
         std = log_std.exp()
         u = mean + std * torch.randn_like(mean)
@@ -97,6 +189,54 @@ class Actor(nn.Module):
 
     def deterministic(self, obs: torch.Tensor) -> torch.Tensor:
         return torch.tanh(self(obs)[0])
+
+    def _pairs(self):
+        """(this module's per-network tensors, the `Actor`'s name for one
+        network's slice, how to slice), body first."""
+        pairs = []
+        body = list(self.body.net)
+        for at, layer in enumerate(body):
+            if isinstance(layer, Norms):
+                size = layer.size
+                for name in ("weight", "bias", "running_mean", "running_var"):
+                    pairs.append((getattr(layer.norm, name), f"body.{at}.{name}", ("norm", size)))
+            elif isinstance(layer, Linears):
+                pairs.append((layer.weight, f"body.{at}.weight", ("linear", None)))
+        for head in ("mean", "log_std"):
+            layer = getattr(self, head)
+            pairs.append((layer.weight, f"{head}.weight", ("linear", None)))
+            pairs.append((layer.bias, f"{head}.bias", ("bias", None)))
+        return pairs
+
+    @torch.no_grad()
+    def actor_state(self, k: int) -> dict:
+        """Network `k` as one `Actor`'s state dict."""
+        state = {}
+        for tensor, name, (kind, size) in self._pairs():
+            if kind == "norm":
+                state[name] = tensor[k * size : (k + 1) * size].detach().cpu().clone()
+            elif kind == "linear":
+                state[name] = tensor[k].detach().cpu().clone()
+            else:
+                state[name] = tensor[k, 0].detach().cpu().clone()
+        # BatchNorm1d's step counters, which `Actor` keeps too (unused with
+        # a momentum set).
+        for name in Actor(1, 1).state_dict():
+            if name.endswith("num_batches_tracked"):
+                state[name] = torch.tensor(0)
+        return state
+
+    @torch.no_grad()
+    def load_actor(self, k: int, state: dict) -> None:
+        """Network `k` set from one `Actor`'s state dict (a warm start)."""
+        for tensor, name, (kind, size) in self._pairs():
+            value = state[name].to(tensor.device)
+            if kind == "norm":
+                tensor[k * size : (k + 1) * size].copy_(value)
+            elif kind == "linear":
+                tensor[k].copy_(value)
+            else:
+                tensor[k, 0].copy_(value)
 
 
 def project_distribution(target_atoms: torch.Tensor, probs: torch.Tensor, atoms: torch.Tensor) -> torch.Tensor:
@@ -109,90 +249,148 @@ def project_distribution(target_atoms: torch.Tensor, probs: torch.Tensor, atoms:
     exact = lower == upper
     lower_weight = torch.where(exact, torch.ones_like(lower_weight), lower_weight)
     out = torch.zeros_like(probs)
-    out.scatter_add_(1, lower.long().clamp(0, ATOMS - 1), probs * lower_weight)
-    out.scatter_add_(1, upper.long().clamp(0, ATOMS - 1), probs * upper_weight)
+    out.scatter_add_(-1, lower.long().clamp(0, ATOMS - 1), probs * lower_weight)
+    out.scatter_add_(-1, upper.long().clamp(0, ATOMS - 1), probs * upper_weight)
     return out
 
 
-class XQC:
-    """The learner: a replay buffer on the device, two critics and their
-    targets, the actor, and the temperature."""
+class Learner:
+    """XQC for `moves` moves at once: a replay buffer for each on the device,
+    and their actors, critics (two each), targets and temperatures as
+    batches of networks, updated together."""
 
-    def __init__(self, obs: int, act: int, gamma: float, capacity: int, device: torch.device):
-        self.obs_size, self.act_size, self.gamma, self.device = obs, act, gamma, device
-        # On the GPU each update is recorded once as a CUDA graph and
-        # replayed: launched op by op it is some 470 small kernels, and on
-        # Windows with the CPU busy each launch took about 60 us, so an
-        # update took 66 ms against the GPU's 3 ms of work (15 updates a
-        # second). TF32 matrix products speed the work itself.
+    def __init__(
+        self,
+        moves: int,
+        obs: int,
+        act: int,
+        gammas,
+        capacity: int,
+        device: torch.device,
+        critic_width: int = 512,
+        critic_depth: int = 4,
+        batch: int = 128,
+    ):
+        self.moves, self.obs_size, self.act_size, self.device = moves, obs, act, device
+        self.batch = batch
         self.graphs = device.type == "cuda"
         if self.graphs:
             torch.backends.cuda.matmul.allow_tf32 = True
             torch.backends.cudnn.allow_tf32 = True
-        self.critics = nn.ModuleList([Critic(obs, act), Critic(obs, act)]).to(device)
+        # Network 2k and 2k + 1 are move k's two critics.
+        self.critics = Critics(2 * moves, obs + act, critic_width, critic_depth).to(device)
         self.targets = copy.deepcopy(self.critics)
-        self.actor = Actor(obs, act).to(device)
-        self.log_alpha = torch.tensor(math.log(0.01), device=device, requires_grad=True)
+        self.actors = Actors(moves, obs, act).to(device)
+        self.log_alpha = torch.full((moves,), math.log(0.01), device=device, requires_grad=True)
         self.entropy_target = -act / 2.0
-        self.critic_opt = torch.optim.Adam(self.critics.parameters(), lr=LR, capturable=self.graphs)
-        self.actor_opt = torch.optim.Adam(self.actor.parameters(), lr=LR, capturable=self.graphs)
-        self.alpha_opt = torch.optim.Adam([self.log_alpha], lr=LR, capturable=self.graphs)
+        # Adam fused into one kernel per step, and safe to record in a CUDA graph.
+        options = dict(lr=LR, capturable=self.graphs, fused=self.graphs)
+        self.critic_opt = torch.optim.Adam(self.critics.parameters(), **options)
+        self.actor_opt = torch.optim.Adam(self.actors.parameters(), **options)
+        self.alpha_opt = torch.optim.Adam([self.log_alpha], **options)
         self.atoms = torch.linspace(V_MIN, V_MAX, ATOMS, device=device)
-        # What each update reads, filled before it runs: which samples, and
-        # the reward scale.
-        self.index = torch.zeros(BATCH, dtype=torch.long, device=device)
-        self.scale = torch.ones((), device=device)
+        self.gamma = torch.as_tensor(np.asarray(gammas, np.float32), device=device).view(moves, 1)
+        self.gamma_of = [float(gamma) for gamma in gammas]
+        # What each update reads, set before it runs: how many samples each
+        # buffer holds, and each move's reward scale.
+        self.filled = torch.ones(moves, 1, device=device)
+        self.scale = torch.ones(moves, 1, device=device)
         self.critic_graph = None
         self.full_graph = None
         self.capacity = capacity
-        self.s = torch.zeros((capacity, obs), device=device)
-        self.a = torch.zeros((capacity, act), device=device)
-        self.r = torch.zeros(capacity, device=device)
-        self.s2 = torch.zeros((capacity, obs), device=device)
-        self.d = torch.zeros(capacity, device=device)
-        self.size, self.next = 0, 0
+        self.s = torch.zeros((moves, capacity, obs), device=device)
+        self.a = torch.zeros((moves, capacity, act), device=device)
+        self.r = torch.zeros((moves, capacity), device=device)
+        self.s2 = torch.zeros((moves, capacity, obs), device=device)
+        self.d = torch.zeros((moves, capacity), device=device)
+        self.size = [0] * moves
+        self.next = [0] * moves
         self.updates = 0
-        # The running spread of the discounted return, which rewards are
-        # divided by (XQC's reward normalisation).
-        self.returns = None
-        self.ret_count, self.ret_mean, self.ret_m2 = 1e-4, 0.0, 0.0
+        # Updates before the actors learn: for actors taken from an earlier
+        # run with critics learned afresh (`train.py --init`).
+        self.actor_frozen_until = 0
+        # Each move's running spread of the discounted return, which its
+        # rewards are divided by (XQC's reward normalisation), followed per
+        # fighter.
+        self.returns: dict = {}
+        self.ret = [[1e-4, 0.0, 0.0] for _ in range(moves)]
 
-    def act(self, obs: np.ndarray) -> np.ndarray:
-        """Actions to explore with: sampled, the actor's batch norm on its
-        running statistics."""
-        self.actor.eval()
+    def ready(self) -> bool:
+        """Every move has its first random samples: learning may start."""
+        return min(self.size) >= WARMUP
+
+    def act(self, obs: np.ndarray, moves: np.ndarray, deterministic=False) -> np.ndarray:
+        """An action for each fighter from its move's actor: sampled to
+        explore, or its mean; the actors' batch norms on their running
+        statistics."""
+        self.actors.eval()
         with torch.no_grad():
-            action, _ = self.actor.sample(torch.as_tensor(obs, dtype=torch.float32, device=self.device))
-        self.actor.train()
-        return action.cpu().numpy()
+            x = torch.as_tensor(np.array(obs, np.float32), device=self.device)
+            x = x.unsqueeze(0).expand(self.moves, -1, -1)
+            action = self.actors.deterministic(x) if deterministic else self.actors.sample(x)[0]
+            pick = torch.as_tensor(np.asarray(moves), dtype=torch.long, device=self.device)
+            chosen = action[pick, torch.arange(len(pick), device=self.device)]
+        self.actors.train()
+        return chosen.cpu().numpy()
 
-    def store(self, s, a, r, s2, done) -> None:
-        n = len(r)
-        index = (torch.arange(n) + self.next) % self.capacity
-        as_tensor = lambda x: torch.as_tensor(np.asarray(x), dtype=torch.float32, device=self.device)
-        self.s[index], self.a[index], self.r[index] = as_tensor(s), as_tensor(a), as_tensor(r)
-        self.s2[index], self.d[index] = as_tensor(s2), as_tensor(done)
-        self.next = (self.next + n) % self.capacity
-        self.size = min(self.size + n, self.capacity)
-        # The discounted return per fighter, and its running spread (Welford).
-        r, done = np.asarray(r, dtype=np.float64), np.asarray(done, dtype=np.float64)
-        self.returns = r if self.returns is None else self.gamma * self.returns * (1.0 - done) + r
-        for value in self.returns:
-            self.ret_count += 1.0
-            delta = value - self.ret_mean
-            self.ret_mean += delta / self.ret_count
-            self.ret_m2 += delta * (value - self.ret_mean)
+    def store(self, moves, fighters, s, a, r, s2, done) -> None:
+        """Each fighter's transition into its move's buffer: `moves` the
+        move of each, `fighters` which fighter it is (for its running
+        return)."""
+        moves = np.asarray(moves)
+        r, done = np.asarray(r, np.float32), np.asarray(done, np.float32)
+        # Where each goes: its move's buffer, at that buffer's next slots.
+        slots = np.zeros(len(moves), np.int64)
+        for m in range(self.moves):
+            pick = np.nonzero(moves == m)[0]
+            if len(pick) == 0:
+                continue
+            slots[pick] = (np.arange(len(pick)) + self.next[m]) % self.capacity
+            self.next[m] = (self.next[m] + len(pick)) % self.capacity
+            self.size[m] = min(self.size[m] + len(pick), self.capacity)
+            # The discounted return per fighter, and its running spread
+            # (Welford), for this move.
+            gamma = float(self.gamma_of[m])
+            stats = self.ret[m]
+            for i in pick:
+                key = (m, int(fighters[i]))
+                value = float(r[i]) + gamma * self.returns.get(key, 0.0)
+                self.returns[key] = 0.0 if done[i] else value
+                stats[0] += 1.0
+                delta = value - stats[1]
+                stats[1] += delta / stats[0]
+                stats[2] += delta * (value - stats[1])
+        # One copy to the GPU of the samples and one of where they go: each
+        # copy from the CPU waits for the GPU to finish what is queued, so
+        # copying piece by piece, or before each update, kept the GPU from
+        # working while the engine stepped.
+        data = np.concatenate([np.asarray(s), np.asarray(a), r[:, None], np.asarray(s2), done[:, None]], 1)
+        data = torch.as_tensor(data.astype(np.float32), device=self.device)
+        where = torch.as_tensor(np.stack([moves.astype(np.int64), slots]), device=self.device)
+        o, k = self.obs_size, self.act_size
+        self.s[where[0], where[1]] = data[:, :o]
+        self.a[where[0], where[1]] = data[:, o : o + k]
+        self.r[where[0], where[1]] = data[:, o + k]
+        self.s2[where[0], where[1]] = data[:, o + k + 1 : 2 * o + k + 1]
+        self.d[where[0], where[1]] = data[:, -1]
+        # What the updates read, refreshed once a step: how full each buffer
+        # is, and each move's reward scale.
+        self.filled.copy_(torch.tensor([[float(max(size, 1))] for size in self.size]))
+        self.scale.copy_(torch.tensor([[1.0 / math.sqrt(m2 / count + 1e-8)] for count, _, m2 in self.ret]))
 
-    def reward_scale(self) -> float:
-        return 1.0 / math.sqrt(self.ret_m2 / self.ret_count + 1e-8)
+    def forget_returns(self, fighter: int) -> None:
+        """A fighter's move changed or its try ended: its running returns
+        start again."""
+        for m in range(self.moves):
+            self.returns.pop((m, fighter), None)
 
     def update(self) -> None:
-        """One update: the critics, and every third the actor and the
-        temperature too, replayed from a CUDA graph on the GPU."""
-        self.index.copy_(torch.randint(0, self.size, (BATCH,), device=self.device))
-        self.scale.fill_(self.reward_scale())
+        """One update of every move's critics, and every third of their
+        actors and temperatures too, replayed from a CUDA graph on the GPU:
+        nothing in it waits for the GPU, so updates queue up while the engine
+        steps."""
         self.updates += 1
-        full = self.updates % POLICY_DELAY == 0
+        full = self.updates % POLICY_DELAY == 0 and self.updates > self.actor_frozen_until
         if not self.graphs:
             self._step(full)
             return
@@ -229,34 +427,38 @@ class XQC:
             self._step(True)
 
     def _step(self, full: bool) -> None:
-        """The update's work, reading only tensors that stay put
-        (`index`, `scale`), so that it can be recorded and replayed."""
-        index = self.index
-        s, a, s2, done = self.s[index], self.a[index], self.s2[index], self.d[index]
-        r = self.r[index] * self.scale
-        alpha = self.log_alpha.exp().detach()
+        """The update's work, reading only tensors that stay put, so that it
+        can be recorded and replayed."""
+        M, B = self.moves, self.batch
+        if not self.graphs:
+            for optimizer in (self.critic_opt, self.actor_opt, self.alpha_opt):
+                optimizer.zero_grad(set_to_none=True)
+        index = (torch.rand(M, B, device=self.device) * self.filled).long()
+        rows = torch.arange(M, device=self.device).unsqueeze(1)
+        s, a, s2 = self.s[rows, index], self.a[rows, index], self.s2[rows, index]
+        r, done = self.r[rows, index] * self.scale, self.d[rows, index]
+        alpha = self.log_alpha.exp().detach().unsqueeze(1)
         with torch.no_grad():
-            self.actor.eval()
-            a2, log_prob2 = self.actor.sample(s2)
-            self.actor.train()
-        joint = torch.cat([torch.cat([s, a], 1), torch.cat([s2, a2], 1)], 0)
+            self.actors.eval()
+            a2, log_prob2 = self.actors.sample(s2)
+            self.actors.train()
+        # Each move's current and next state-actions as one batch, for both
+        # of its critics.
+        joint = torch.cat([torch.cat([s, a], -1), torch.cat([s2, a2], -1)], 1).repeat_interleave(2, dim=0)
         with torch.no_grad():
             # The targets see the joint batch in training mode, as the
             # critics do, and the one with the lower expected value is
             # followed, per sample.
-            probs = [F.softmax(target(joint)[BATCH:], dim=-1) for target in self.targets]
-            values = [(p * self.atoms).sum(-1) for p in probs]
-            lower = (values[1] < values[0]).unsqueeze(-1)
-            next_probs = torch.where(lower, probs[1], probs[0])
-            shifted = r.unsqueeze(-1) + self.gamma * (1.0 - done).unsqueeze(-1) * (
-                self.atoms.unsqueeze(0) - alpha * log_prob2.unsqueeze(-1)
+            probs = F.softmax(self.targets(joint)[:, B:], dim=-1).view(M, 2, B, ATOMS)
+            values = (probs * self.atoms).sum(-1)
+            lower = (values[:, 1] < values[:, 0]).unsqueeze(-1)
+            next_probs = torch.where(lower, probs[:, 1], probs[:, 0])
+            shifted = r.unsqueeze(-1) + self.gamma.unsqueeze(-1) * (1.0 - done).unsqueeze(-1) * (
+                self.atoms.view(1, 1, -1) - alpha.unsqueeze(-1) * log_prob2.unsqueeze(-1)
             )
             target_probs = project_distribution(shifted.clamp(V_MIN, V_MAX), next_probs, self.atoms)
-        loss = sum(
-            -(target_probs * F.log_softmax(critic(joint)[:BATCH], dim=-1)).sum(-1).mean() for critic in self.critics
-        )
-        if not self.graphs:
-            self.critic_opt.zero_grad(set_to_none=True)
+        logits = self.critics(joint)[:, :B].view(M, 2, B, ATOMS)
+        loss = -(target_probs.unsqueeze(1) * F.log_softmax(logits, dim=-1)).sum(-1).mean(-1).sum()
         loss.backward()
         self.critic_opt.step()
         project_weights(self.critics)
@@ -266,32 +468,69 @@ class XQC:
             torch._foreach_add_(targets, critics, alpha=TAU)
         if not full:
             return
-        # The actor and the temperature, every third update, the critics on
+        # The actors and the temperatures, every third update, the critics on
         # their running statistics and out of the gradient.
         self.critics.eval()
         for parameter in self.critics.parameters():
             parameter.requires_grad_(False)
-        action, log_prob = self.actor.sample(s)
-        x = torch.cat([s, action], 1)
-        q = torch.min(
-            torch.stack([(F.softmax(critic(x), dim=-1) * self.atoms).sum(-1) for critic in self.critics]), dim=0
-        ).values
-        actor_loss = (alpha * log_prob - q).mean()
-        if not self.graphs:
-            self.actor_opt.zero_grad(set_to_none=True)
+        action, log_prob = self.actors.sample(s)
+        x = torch.cat([s, action], -1).repeat_interleave(2, dim=0)
+        q = (F.softmax(self.critics(x), dim=-1) * self.atoms).sum(-1).view(M, 2, B).min(1).values
+        actor_loss = (alpha * log_prob - q).mean(-1).sum()
         actor_loss.backward()
         self.actor_opt.step()
-        project_weights(self.actor)
+        project_weights(self.actors)
         for parameter in self.critics.parameters():
             parameter.requires_grad_(True)
         self.critics.train()
-        entropy = -log_prob.detach().mean()
-        alpha_loss = self.log_alpha.exp() * (entropy - self.entropy_target)
-        if not self.graphs:
-            self.alpha_opt.zero_grad(set_to_none=True)
+        entropy = -log_prob.detach().mean(-1)
+        alpha_loss = (self.log_alpha.exp() * (entropy - self.entropy_target)).sum()
         alpha_loss.backward()
         self.alpha_opt.step()
 
+    def actor_states(self) -> list:
+        """Each move's actor as one `Actor`'s state dict."""
+        return [self.actors.actor_state(k) for k in range(self.moves)]
+
     def state(self) -> dict:
-        """What `train.py` saves to play the AI again: the actor alone."""
-        return {"actor": self.actor.state_dict()}
+        """Everything but the buffers, to go on learning from later
+        (`train.py --init`)."""
+        return {
+            "critics": self.critics.state_dict(),
+            "targets": self.targets.state_dict(),
+            "actors": self.actors.state_dict(),
+            "log_alpha": self.log_alpha.detach().cpu(),
+            "ret": [list(stats) for stats in self.ret],
+            "critic_shape": (self.critics.head.weight.shape[2], sum(isinstance(l, Linears) for l in self.critics.body.net)),
+        }
+
+    def load_state(self, state: dict, moves) -> None:
+        """Goes on from `state` (`state()`), its moves `moves[k]` taken as
+        this learner's move k (None: left as it is)."""
+        with torch.no_grad():
+            for k, other in enumerate(moves):
+                if other is None:
+                    continue
+                for mine, saved in ((self.critics, state["critics"]), (self.targets, state["targets"])):
+                    self._copy_members(mine, saved, [2 * k, 2 * k + 1], [2 * other, 2 * other + 1])
+                self._copy_members(self.actors, state["actors"], [k], [other])
+                self.log_alpha[k] = state["log_alpha"][other].to(self.device)
+                self.ret[k] = list(state["ret"][other])
+
+    @staticmethod
+    def _copy_members(module: nn.Module, saved: dict, mine: list, theirs: list) -> None:
+        """Copies networks `theirs` of a saved batch of them (a state dict of
+        the same shape of network) into networks `mine`."""
+        count = next(layer.weight.shape[0] for layer in module.modules() if isinstance(layer, Linears))
+        for name, tensor in module.state_dict().items():
+            if name.endswith("num_batches_tracked"):
+                continue
+            value = saved[name].to(tensor.device)
+            if ".norm." in name:
+                # A batch norm's channels: every network's in turn.
+                width = tensor.shape[0] // count
+                for m, t in zip(mine, theirs):
+                    tensor[m * width : (m + 1) * width].copy_(value[t * width : (t + 1) * width])
+            else:
+                for m, t in zip(mine, theirs):
+                    tensor[m].copy_(value[t])

@@ -1,6 +1,10 @@
 """Writes a trained XQC AI as the engine reads it (`rp::training::Policy`).
 
-    python tools/motion/export_policy.py output/movement_ai/RUN --out src/trained/MOVE.bin [--checkpoint N]
+    python tools/motion/export_policy.py output/movement_ai/RUN --out src/trained/MOVE.bin [--checkpoint N] [--clip MOVE]
+    python tools/motion/export_policy.py output/movement_ai/RUN --all --out src/trained
+
+`train.py` writes each move it trained this way itself, into the run's
+`ais` folder; `--all` writes them from a saved policy.
 
 The actor's batch norms, which in play only scale and shift by what they
 learned, are folded into its linear layers, so the engine runs a plain
@@ -68,24 +72,16 @@ def run_folded(layers, inputs: np.ndarray) -> np.ndarray:
     return np.tanh(x)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("run", type=Path)
-    parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--checkpoint", type=int, default=None)
-    args = parser.parse_args()
-
-    name = f"policy_{args.checkpoint}.pt" if args.checkpoint else "policy.pt"
-    saved = torch.load(args.run / name, map_location="cpu", weights_only=False)
-    if saved.get("algo") != "xqc":
-        raise SystemExit(f"{args.run / name} was not trained with XQC")
-    actor = xqc.Actor(saved["obs"], saved["act"])
-    actor.load_state_dict(saved["actor"])
+def write_policy(state: dict, obs: int, act: int, out: Path) -> str:
+    """Writes one actor (an `xqc.Actor` state dict) as the engine reads it;
+    gives a line saying what was written."""
+    actor = xqc.Actor(obs, act)
+    actor.load_state_dict(state)
     actor.eval()
     layers = folded_layers(actor)
 
     random = np.random.default_rng(0)
-    inputs = np.concatenate([np.zeros((1, saved["obs"])), random.normal(size=(EXAMPLES - 1, saved["obs"]))]).astype(np.float32)
+    inputs = np.concatenate([np.zeros((1, obs)), random.normal(size=(EXAMPLES - 1, obs))]).astype(np.float32)
     with torch.no_grad():
         actions = actor.deterministic(torch.from_numpy(inputs)).numpy()
     folded = run_folded(layers, inputs)
@@ -93,22 +89,55 @@ def main():
     if worst > 1e-4:
         raise SystemExit(f"the folded network differs from the actor by {worst:.2g}")
 
-    out = bytearray(b"RPAI")
-    out += struct.pack("<4I", 1, saved["obs"], saved["act"], len(layers))
+    data = bytearray(b"RPAI")
+    data += struct.pack("<4I", 1, obs, act, len(layers))
     for w, b in layers:
-        out += struct.pack("<2I", *w.shape)
-        out += w.astype("<f4").tobytes()
-        out += b.astype("<f4").tobytes()
-    out += struct.pack("<I", len(inputs))
+        data += struct.pack("<2I", *w.shape)
+        data += w.astype("<f4").tobytes()
+        data += b.astype("<f4").tobytes()
+    data += struct.pack("<I", len(inputs))
     for x, a in zip(inputs, actions):
-        out += x.astype("<f4").tobytes()
-        out += a.astype("<f4").tobytes()
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_bytes(bytes(out))
-    print(
-        f"{args.run / name}: {len(layers)} layers, {saved['obs']} inputs, {saved['act']} outputs; "
-        f"folded network within {worst:.1e} of the actor; {len(out) / 1e6:.2f} MB -> {args.out}"
+        data += x.astype("<f4").tobytes()
+        data += a.astype("<f4").tobytes()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(bytes(data))
+    return (
+        f"{len(layers)} layers, {obs} inputs, {act} outputs; folded network within {worst:.1e} of the actor; "
+        f"{len(data) / 1e6:.2f} MB -> {out}"
     )
+
+
+def actor_of(saved: dict, clip):
+    """The actor of `clip` in a saved policy: one run's moves each have one
+    (`actors`), a run of one move before 2026-12-03 has `actor`."""
+    if "actors" in saved:
+        if clip is None:
+            if len(saved["actors"]) != 1:
+                raise SystemExit(f"the run trained {', '.join(saved['actors'])}: say which with --clip")
+            clip = next(iter(saved["actors"]))
+        return saved["actors"][clip]
+    return saved["actor"]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("run", type=Path)
+    parser.add_argument("--out", type=Path, required=True, help="the file to write, or with --all the folder")
+    parser.add_argument("--checkpoint", type=int, default=None)
+    parser.add_argument("--clip", default=None, help="which move of a run that trained several")
+    parser.add_argument("--all", action="store_true", help="write each move the run trained as --out/<move>.bin")
+    args = parser.parse_args()
+
+    name = f"policy_{args.checkpoint}.pt" if args.checkpoint else "policy.pt"
+    saved = torch.load(args.run / name, map_location="cpu", weights_only=False)
+    if saved.get("algo") != "xqc":
+        raise SystemExit(f"{args.run / name} was not trained with XQC")
+    if args.all:
+        for clip, state in saved["actors"].items():
+            print(f"{args.run / name} {clip}: " + write_policy(state, saved["obs"], saved["act"], args.out / f"{clip}.bin"))
+    else:
+        state = actor_of(saved, args.clip)
+        print(f"{args.run / name}: " + write_policy(state, saved["obs"], saved["act"], args.out))
 
 
 if __name__ == "__main__":

@@ -2,10 +2,24 @@
 //! over standard input and output by `tools/motion/train.py`
 //! (`rp::training`).
 //!
-//!   train_env --envs N [--threads T] [--clip advance] [--assist A]
+//!   train_env --envs N [--threads T] [--clips advance,retreat,bounce] [--assist A]
 //!             [--width PX] [--set NAME=VALUE ...]
 //!             [--random-starts] [--stray-limit METRES] [--start-at SECONDS]
 //!             [--seed N] [--adaptive-starts] [--lookahead] [--stray-tighten-to METRES]
+//!             [--loops] [--switch-every SECONDS] [--max-try SECONDS]
+//!   train_env --scoring [--threads T] [--clips ...] [--lookahead] [--set ...]
+//!
+//! `--clips` names the moves the fighters follow (`--clip` one), shared out
+//! among them in turn; `--switch-every` changes each fighter's move among
+//! them as a player would, every that many seconds on average, so each
+//! move's AI learns to take over from the others (`Practice::switch_every`);
+//! `--loops` keeps a move that reaches the end of its held part going from
+//! its nearest moment in it, as the playground does (`Clip::held`), and
+//! `--max-try` ends such tries after that many seconds.
+//!
+//! `--scoring` plays one fighter from each start moment of each move, each
+//! to the end of its move's held part or a fall, nothing changing its move
+//! (`VecEnv::scoring`): `T` then says how each try went.
 //!
 //! `--adaptive-starts` starts more tries just before where tries fail,
 //! `--lookahead` lets the fighters see the target poses further ahead (the
@@ -18,22 +32,26 @@
 //! `--random-starts` starts each try at a moment of the recording chosen at
 //! random, and `--stray-limit` ends a try once the hips are that far from
 //! where the recording puts them (`Practice`); without them each try starts
-//! at the recording's start and ends only at a fall or its end.
-//! `--start-at` starts every try at that moment of the recording, for
-//! testing an AI from each start moment (`train.py --evaluate`).
+//! at the recording's start and ends only at a fall or the end of the
+//! move's held part. `--start-at` starts every try at that moment.
 //!
 //! `--set` changes the fighters' `Materials` as `strike_scenarios --set`
 //! does, before they are built (`feet_grip_by_floor=false` to grip as the
 //! game's fighters do, by the hold on their hips).
 //!
-//! It first writes one line, `rp_train obs=O act=A envs=N`, then answers
-//! commands, each one byte, with little-endian numbers:
+//! It first writes one line, `rp_train obs=O act=A envs=N clips=a,b,c` (the
+//! moves, in `Clip::ALL`'s order, that the clip numbers below index), then
+//! answers commands, each one byte, with little-endian numbers:
 //!
-//!   R            every fighter back to its start: N*O f32, what each sees
-//!   S + N*A f32  each fighter's action: N*O f32 (a fighter whose episode
-//!                ended has started again, and this is from its start), N
-//!                f32 rewards, N u8 (0 going on, 1 fell, 2 time up, 3
-//!                strayed from the recording)
+//!   R            every fighter back to its start: N*O f32, what each sees,
+//!                then N u8, the move each follows
+//!   S + N*A f32  each fighter's action: N*O f32, what each sees for its next
+//!                action (a fighter whose try ended has started again, and
+//!                this is from its start; one whose move changed sees its new
+//!                move); N*O f32, what each saw as its action ended, in the
+//!                move that played it (`Stepped::seen_after`); N f32
+//!                rewards; N u8 (0 going on, 1 fell, 2 time up, 3 strayed
+//!                from the recording); N u8, the move each follows now
 //!   B            the first fighter's bones: u32 count, then count*4 f32
 //!                (each bone's ends, in body heights, facing +x)
 //!   F            what the read-outs found over the first fighter's last
@@ -44,9 +62,12 @@
 //!   P            how the practice stands (`VecEnv::practice_line`: the stray
 //!                limit, each start moment's failure average): u32 byte
 //!                count, then that many bytes of text
-//!   M            the recording's start moments (`start_moments`): u32 byte
-//!                count, then that many bytes of text, seconds apart by
-//!                spaces
+//!   M            the first fighter's move's start moments (`start_moments`):
+//!                u32 byte count, then that many bytes of text, seconds apart
+//!                by spaces
+//!   T            how each fighter's last finished try went
+//!                (`TryStats::line`): u32 byte count, then the text, a line a
+//!                fighter
 //!   Q            quit
 
 use std::io::{self, BufWriter, Read, Write};
@@ -60,6 +81,15 @@ fn floats(out: &mut impl Write, values: &[f32]) -> io::Result<()> {
     Ok(())
 }
 
+fn clip_numbers(clips: &[Clip]) -> Vec<u8> {
+    clips.iter().map(|clip| clip.index() as u8).collect()
+}
+
+fn text(out: &mut impl Write, text: &str) -> io::Result<()> {
+    out.write_all(&(text.len() as u32).to_le_bytes())?;
+    out.write_all(text.as_bytes())
+}
+
 fn main() -> io::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let value = |name: &str| {
@@ -68,13 +98,17 @@ fn main() -> io::Result<()> {
             .and_then(|i| args.get(i + 1))
             .cloned()
     };
+    let flag = |name: &str| args.iter().any(|a| a == name);
     let count: usize = value("--envs").and_then(|v| v.parse().ok()).unwrap_or(16);
     let threads: usize = value("--threads")
         .and_then(|v| v.parse().ok())
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
-    let clip = value("--clip")
-        .map(|name| Clip::named(&name).unwrap_or_else(|| panic!("no clip {name}")))
-        .unwrap_or(Clip::Advance);
+    let clips: Vec<Clip> = value("--clips")
+        .or_else(|| value("--clip"))
+        .unwrap_or_else(|| "advance".to_string())
+        .split(',')
+        .map(|name| Clip::named(name).unwrap_or_else(|| panic!("no clip {name}")))
+        .collect();
     let assist: f64 = value("--assist")
         .and_then(|v| v.parse().ok())
         .unwrap_or(0.0);
@@ -88,23 +122,34 @@ fn main() -> io::Result<()> {
         .unwrap_or(TRAINING_WIDTH);
 
     let practice = Practice {
-        random_starts: args.iter().any(|a| a == "--random-starts"),
+        random_starts: flag("--random-starts"),
         stray_limit: value("--stray-limit").and_then(|v| v.parse().ok()),
         start_at: value("--start-at").and_then(|v| v.parse().ok()),
         seed: value("--seed").and_then(|v| v.parse().ok()).unwrap_or(0),
-        adaptive_starts: args.iter().any(|a| a == "--adaptive-starts"),
-        lookahead: args.iter().any(|a| a == "--lookahead"),
+        adaptive_starts: flag("--adaptive-starts"),
+        lookahead: flag("--lookahead"),
         stray_tighten_to: value("--stray-tighten-to").and_then(|v| v.parse().ok()),
+        loops: flag("--loops"),
+        switch_every: value("--switch-every").and_then(|v| v.parse().ok()),
+        max_try: value("--max-try").and_then(|v| v.parse().ok()),
+        ..Practice::default()
     };
 
-    let mut envs = VecEnv::new(count, threads, clip, assist, &settings, width, practice);
+    let mut envs = if flag("--scoring") {
+        VecEnv::scoring(threads, &clips, assist, &settings, width, practice)
+    } else {
+        VecEnv::new(count, threads, &clips, assist, &settings, width, practice)
+    };
+    let count = envs.len();
     let stdin = io::stdin();
     let mut input = stdin.lock();
     let mut out = BufWriter::new(io::stdout().lock());
+    let names: Vec<&str> = Clip::ALL.iter().map(|clip| clip.name()).collect();
     writeln!(
         out,
-        "rp_train obs={} act={ACTION_SIZE} envs={count}",
-        envs.env(0).observation_size()
+        "rp_train obs={} act={ACTION_SIZE} envs={count} clips={}",
+        envs.env(0).observation_size(),
+        names.join(",")
     )?;
     out.flush()?;
     let mut command = [0u8; 1];
@@ -116,6 +161,7 @@ fn main() -> io::Result<()> {
         match command[0] {
             b'R' => {
                 floats(&mut out, &envs.reset())?;
+                out.write_all(&clip_numbers(&envs.clips()))?;
             }
             b'S' => {
                 input.read_exact(&mut action_bytes)?;
@@ -123,10 +169,12 @@ fn main() -> io::Result<()> {
                     .chunks_exact(4)
                     .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
                     .collect();
-                let (seen, rewards, ended) = envs.step(&actions);
-                floats(&mut out, &seen)?;
-                floats(&mut out, &rewards)?;
-                let flags: Vec<u8> = ended
+                let stepped = envs.step(&actions);
+                floats(&mut out, &stepped.seen)?;
+                floats(&mut out, &stepped.seen_after)?;
+                floats(&mut out, &stepped.rewards)?;
+                let flags: Vec<u8> = stepped
+                    .ended
                     .iter()
                     .map(|e| match e {
                         None => 0,
@@ -136,6 +184,7 @@ fn main() -> io::Result<()> {
                     })
                     .collect();
                 out.write_all(&flags)?;
+                out.write_all(&clip_numbers(&stepped.clips))?;
             }
             b'B' => {
                 let bones = envs.env(0).bones();
@@ -144,16 +193,8 @@ fn main() -> io::Result<()> {
                     floats(&mut out, &bone)?;
                 }
             }
-            b'F' => {
-                let text = envs.env(0).last_report().join("\n");
-                out.write_all(&(text.len() as u32).to_le_bytes())?;
-                out.write_all(text.as_bytes())?;
-            }
-            b'P' => {
-                let text = envs.practice_line();
-                out.write_all(&(text.len() as u32).to_le_bytes())?;
-                out.write_all(text.as_bytes())?;
-            }
+            b'F' => text(&mut out, &envs.env(0).last_report().join("\n"))?,
+            b'P' => text(&mut out, &envs.practice_line())?,
             b'M' => {
                 let moments: Vec<String> = envs
                     .env(0)
@@ -161,10 +202,9 @@ fn main() -> io::Result<()> {
                     .iter()
                     .map(|seconds| format!("{seconds:.4}"))
                     .collect();
-                let text = moments.join(" ");
-                out.write_all(&(text.len() as u32).to_le_bytes())?;
-                out.write_all(text.as_bytes())?;
+                text(&mut out, &moments.join(" "))?;
             }
+            b'T' => text(&mut out, &envs.try_lines().join("\n"))?,
             b'Q' => return Ok(()),
             other => panic!("unknown command {other}"),
         }

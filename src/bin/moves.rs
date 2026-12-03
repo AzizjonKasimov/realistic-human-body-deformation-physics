@@ -8,7 +8,7 @@
 use macroquad::prelude::*;
 use realistic_physics as rp;
 use rp::draw::{with_alpha, Palette, Scene, SkinRim, WorldCamera};
-use rp::play::{Playground, Switching};
+use rp::play::{Playground, Policy, Switching};
 use rp::training::Clip;
 
 /// The most actions one frame plays: on a slow device the fighter moves
@@ -75,9 +75,20 @@ fn wanted(buttons: &Buttons) -> Clip {
     }
 }
 
+/// The playground with the AIs in `src/trained/`, built into this app alone,
+/// so that a newly trained AI rebuilds the app and not the engine.
+fn trained() -> Playground {
+    let load = |bytes: &[u8]| Policy::from_bytes(bytes).expect("a trained policy");
+    Playground::new(
+        load(include_bytes!("../trained/advance.bin")),
+        load(include_bytes!("../trained/retreat.bin")),
+        load(include_bytes!("../trained/bounce.bin")),
+    )
+}
+
 #[macroquad::main(window_conf)]
 async fn main() {
-    let mut play = Playground::trained();
+    let mut play = trained();
     // Each AI learned to begin from its stance, so the fighter changes moves
     // when its move passes a moment near it: half the falls of changing at
     // once, in `print_play_session`.

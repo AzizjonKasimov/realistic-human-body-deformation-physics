@@ -1,61 +1,59 @@
-"""Train a movement AI for the side-view fighter, on the engine itself.
+"""Train the movement AI for the side-view fighter, on the engine itself.
 
 The engine plays many fighters at once on all cores (`src/bin/train_env.rs`,
-`rp::training`); each fighter follows a recorded move (Ohio State's advance,
-stepping forward in a fighting stance) while the AI adds a turn to each of
-its 16 joints' aims 30 times a second, with the fighter's own hold on its
-hips and its catching steps off, so what keeps it up is the AI's. The AI is
-trained by PPO (Schulman et al. 2017), as DeepMimic's are (Peng et al.
-2018), with the reward for following the recording that DeepMimic uses,
-and practises as DeepMimic's do (`rp::training::Practice`): each try
-starts at a random one of the recording's moments nearest the fighter's
-stance and ends once the hips stray --stray-limit metres (0.5) from the
-recording's; --plain-practice trains as the first runs did, every try from
-the start, ended only by a fall. The newer practice from 2025 tracking work
-is switched on by --adaptive-starts (more tries start just before where
-tries fail, BeyondMimic), --lookahead (the AI sees the target poses 0.2,
-0.5 and 1 s ahead, GMT) and --stray-tighten-to M (the stray limit starts at
---stray-limit and tightens toward M as few tries stray). This file's PPO
-follows CleanRL's (Huang et al., MIT) in outline; --algo xqc trains with
-XQC instead (`xqc.py`: off-policy, from far fewer samples, if its paper
-holds for us).
+`rp::training`); each fighter follows a recorded move (Ohio State's
+stepping forward, stepping back, and bouncing in a fighting stance) while
+its move's AI adds a turn to each of its 16 joints' aims 30 times a second,
+with the fighter's own hold on its hips and its catching steps off, so what
+keeps it up is the AI's. Every move has its own AI, and all of them learn in
+one run by XQC (`xqc.py`, Palenicek et al. 2026: off-policy, from far fewer
+samples than PPO), with the reward for following the recording that
+DeepMimic uses (Peng et al. 2018), practising as DeepMimic's do
+(`rp::training::Practice`): each try starts at a random one of a move's
+moments nearest the fighter's stance and ends once the hips stray
+--stray-limit metres (0.5) from the recording's. `--loops` keeps a held
+move going in the part of its take it loops in (`Clip::held`), as the
+playground does, and `--switch-every S` changes each fighter's move at
+random every S seconds on average, as a player would, so each move's AI
+learns to take over from what the others hand it. --algo ppo trains one move
+by PPO as the first runs did (Schulman et al. 2017, following CleanRL's in
+outline, MIT).
 
-  .venv_motion\\Scripts\\python.exe tools\\motion\\train.py --minutes 15 --out output\\movement_ai\\run1
-      [--samples N] [--envs 32] [--threads 8] [--assist 0] [--set NAME=VALUE ...] [--width PX]
-      [--stray-limit 0.5] [--plain-practice] [--adaptive-starts] [--lookahead] [--stray-tighten-to M]
-      [--algo ppo|xqc] [--seed N] [--checkpoint-every SAMPLES] [--device cuda]
-  ... train.py --benchmark            times the engine alone, random actions
-  ... train.py --play RUN_DIR         plays the trained AI once from the start and films it
-  ... train.py --evaluate RUN_DIR     plays it from every start moment and sums it up (evaluate.txt):
-                                      how far it kept up, its falls, its feet's slip a metre walked
-      (--checkpoint SAMPLES plays policy_<SAMPLES>.pt, saved by --checkpoint-every)
+One command trains, scores, exports, and checks:
 
-It writes, in --out: `log.csv` (one row per round of learning: samples so
-far, how fast, reward, how long episodes lasted, how many ended in a fall
-and how many strayed), `policy.pt`, and at the end `summary.txt`, which
-says how long training at DeepMimic's sizes would take at the speed
-measured. With random starts, episodes start part way through the
-recording, so their lengths read shorter than a plain run's.
+  .venv_motion\\Scripts\\python.exe -I tools\\motion\\train.py --out output\\movement_ai\\RUN
+      [--clips advance,retreat,bounce] [--samples 140000] [--minutes M]
+      [--loops] [--switch-every 1.5] [--max-try 20] [--init RUN | --init CLIP=RUN[@SAMPLES] ...]
+      [--envs 48] [--threads 8] [--utd 2] [--batch 128] [--critic-width 512] [--critic-depth 4]
+      [--score-every 20000] [--patience 0] [--session-check SECONDS] [--play-check 32]
+      [--assist 0] [--set NAME=VALUE ...] [--width PX] [--stray-limit 0.5] [--plain-practice]
+      [--adaptive-starts] [--lookahead] [--stray-tighten-to M] [--seed N] [--device cuda]
+
+It trains until each move has --samples samples (or for --minutes), scores
+every move every --score-every samples a move on all cores (one try from
+each start moment, nothing changing its move: `train_env --scoring`) and,
+with --patience N, stops once that score has not risen for N scorings
+(--session-check S also plays 16 fighters S seconds as the playground does
+at each scoring, and logs their falls a minute); then it writes each move's
+AI as the engine reads it (`ais/<move>.bin`,
+`export_policy.py`) and plays them in random playground sessions
+(`play_check`, its falls a minute: the one number for "plays well"). In
+--out: `log.csv` (training), `scores.csv` (each scoring), `policy.pt` (the
+actors), `learner.pt` (everything to go on learning from, `--init RUN`),
+`ais/`, and `summary.txt` (the scores, the check, and where the time went).
+
+  ... train.py --evaluate RUN [--checkpoint N] [--clips ...]   scores a run's AIs (evaluate.txt)
+  ... train.py --play RUN --clip MOVE                          films one move from its start, with read-outs
+  ... train.py --benchmark                                     times the engine alone
+  ... train.py --bench-learner                                 times the learner's updates
 
 `--play` films the recording, the AI, and the fighter with no AI in rows
 (`play.mp4`, `play.gif`, `play_sheet.jpg`) and writes `play.txt`: how far
-each went forward, at the farthest and at the end, and what the engine's
-read-outs found (`rp::training::report_lines`): what each foot did on the
-floor (how far it slid while standing on it, and how hard the floor bore it
-against the grip the engine gave it), how often each joint pulled with all
-its muscles' strength and which way, and when the fighter met the world's
-sides. `--set` changes the fighters' `Materials` and `--width` the world's
-width (the films then carry them in their names): the fighters' feet grip
-by how hard the floor bears them (`feet_grip_by_floor`), and `--set
-feet_grip_by_floor=false` plays them gripping as the game's fighters do,
-by the hold on their hips, which is off here, as runs trained before
-2026-12-02 learned; their world is 16 m wide unless `--width` says
-otherwise, and runs trained before 2026-12-02 learned in the game's, 1280
-px, whose right side stood 1.9 m ahead of the fighter; the fighter stands
-about the world's middle, where runs trained before 2026-12-03 stood 2.0 m
-from its left side, as in the game's world; and the floor grips
-with 0.9 of its push (`floor_grip`), where the runs before `floor09`
-learned on 0.6 (`--set floor_grip=0.6` plays them as they learned).
+each went, and what the engine's read-outs found
+(`rp::training::report_lines`): what each foot did on the floor, how often
+each joint pulled with all its muscles' strength, and when the fighter met
+the world's sides. `--set` changes the fighters' `Materials` and `--width`
+the world's width (the films then carry them in their names).
 """
 
 from __future__ import annotations
@@ -63,6 +61,7 @@ from __future__ import annotations
 import argparse
 import csv
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -73,20 +72,27 @@ import torch
 import torch.nn as nn
 
 REPO = Path(__file__).resolve().parents[2]
-EXE = REPO / "target" / "release" / ("train_env.exe" if sys.platform == "win32" else "train_env")
+SUFFIX = ".exe" if sys.platform == "win32" else ""
+EXE = REPO / "target" / "release" / f"train_env{SUFFIX}"
+PLAY_CHECK = REPO / "target" / "release" / f"play_check{SUFFIX}"
 # What each clip shows, for the films (`rp::training::Clip`).
 CLIP_NAMES = {"advance": "stepping forward", "retreat": "stepping back", "bounce": "bouncing in stance"}
+# The discount, for every move: XQC's 1 - 5 / T for tries of about 200
+# steps, as the takes' held parts give (the first runs' 0.974 to 0.978).
+GAMMA = 0.975
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 
 class Engine:
-    """The engine's fighters, over a pipe."""
+    """The engine's fighters, over a pipe (`train_env`)."""
 
     def __init__(
         self,
         envs: int,
         threads: int,
-        clip: str,
-        assist: float,
+        clips,
+        assist: float = 0.0,
         settings=(),
         width=None,
         random_starts=False,
@@ -96,11 +102,16 @@ class Engine:
         adaptive_starts=False,
         lookahead=False,
         stray_tighten_to=None,
+        loops=False,
+        switch_every=None,
+        max_try=None,
+        scoring=False,
     ):
         if not EXE.exists():
             sys.exit(f"build it first: cargo build --release --bin train_env ({EXE})")
+        clips = [clips] if isinstance(clips, str) else list(clips)
         self.process = subprocess.Popen(
-            [str(EXE), "--envs", str(envs), "--threads", str(threads), "--clip", clip, "--assist", str(assist)]
+            [str(EXE), "--envs", str(envs), "--threads", str(threads), "--clips", ",".join(clips), "--assist", str(assist)]
             + [part for setting in settings for part in ("--set", setting)]
             + (["--width", str(width)] if width else [])
             + (["--random-starts"] if random_starts else [])
@@ -109,13 +120,19 @@ class Engine:
             + (["--seed", str(seed)] if seed else [])
             + (["--adaptive-starts"] if adaptive_starts else [])
             + (["--lookahead"] if lookahead else [])
-            + (["--stray-tighten-to", str(stray_tighten_to)] if stray_tighten_to else []),
+            + (["--stray-tighten-to", str(stray_tighten_to)] if stray_tighten_to else [])
+            + (["--loops"] if loops else [])
+            + (["--switch-every", str(switch_every)] if switch_every else [])
+            + (["--max-try", str(max_try)] if max_try else [])
+            + (["--scoring"] if scoring else []),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
         )
         header = self.process.stdout.readline().decode().split()
         sizes = dict(part.split("=") for part in header[1:])
         self.obs, self.act, self.envs = int(sizes["obs"]), int(sizes["act"]), int(sizes["envs"])
+        # The engine's moves, which its clip numbers index.
+        self.all_clips = sizes["clips"].split(",")
 
     def _read(self, count: int, dtype) -> np.ndarray:
         size = np.dtype(dtype).itemsize * count
@@ -124,18 +141,24 @@ class Engine:
             raise RuntimeError("the engine stopped")
         return np.frombuffer(data, dtype=dtype)
 
-    def reset(self) -> np.ndarray:
+    def reset(self):
+        """What each fighter sees, and the number of the move it follows."""
         self.process.stdin.write(b"R")
         self.process.stdin.flush()
-        return self._read(self.envs * self.obs, "<f4").reshape(self.envs, self.obs)
+        seen = self._read(self.envs * self.obs, "<f4").reshape(self.envs, self.obs)
+        return seen, self._read(self.envs, "u1")
 
     def step(self, actions: np.ndarray):
+        """What each sees for its next action, what each saw as its action
+        ended in the move that played it, the rewards, how tries ended (0
+        going on, 1 fell, 2 time up, 3 strayed), and each fighter's move now."""
         self.process.stdin.write(b"S" + np.ascontiguousarray(actions, dtype="<f4").tobytes())
         self.process.stdin.flush()
         seen = self._read(self.envs * self.obs, "<f4").reshape(self.envs, self.obs)
+        after = self._read(self.envs * self.obs, "<f4").reshape(self.envs, self.obs)
         rewards = self._read(self.envs, "<f4")
         ended = self._read(self.envs, "u1")
-        return seen, rewards, ended
+        return seen, after, rewards, ended, self._read(self.envs, "u1")
 
     def bones(self) -> np.ndarray:
         self.process.stdin.write(b"B")
@@ -152,7 +175,7 @@ class Engine:
         return self._text().splitlines()
 
     def moments(self) -> list:
-        """The recording's start moments, in seconds (`start_moments`)."""
+        """The first fighter's move's start moments, in seconds."""
         self.process.stdin.write(b"M")
         self.process.stdin.flush()
         return [float(part) for part in self._text().split()]
@@ -163,6 +186,22 @@ class Engine:
         self.process.stdin.write(b"P")
         self.process.stdin.flush()
         return self._text()
+
+    def tries(self) -> list:
+        """How each fighter's last finished try went (`TryStats::line`), a
+        dict each, or None for one that has not finished a try."""
+        self.process.stdin.write(b"T")
+        self.process.stdin.flush()
+        out = []
+        for line in self._text().splitlines():
+            parts = line.split()
+            if parts[0] == "none":
+                out.append(None)
+                continue
+            names = ("start", "seconds", "reward", "went", "recording_went", "slipped_cm", "possible")
+            values = [float(v) for v in parts[1:2] + parts[3:]]
+            out.append({"clip": parts[0], "ended": parts[2], **dict(zip(names, values))})
+        return out
 
     def _text(self) -> str:
         size = int(self._read(1, "<u4")[0])
@@ -181,7 +220,7 @@ class Engine:
 
 
 class Normalizer:
-    """Running mean and spread of what the AI sees, to scale it."""
+    """Running mean and spread of what the AI sees, to scale it (PPO)."""
 
     def __init__(self, size: int):
         self.mean = np.zeros(size)
@@ -224,8 +263,10 @@ class ActorCritic(nn.Module):
 def practice_of(args) -> dict:
     """Each try starts at a random moment of the recording and ends once the
     hips stray from it (`rp::training::Practice`), unless --plain-practice;
-    --seed picks which random moments. --adaptive-starts, --lookahead and
-    --stray-tighten-to add the newer practice."""
+    --seed picks which random moments; --loops, --switch-every and
+    --max-try play held moves and change moves as the playground does;
+    --adaptive-starts, --lookahead and --stray-tighten-to add the newer
+    practice."""
     practice = {} if args.plain_practice else {"random_starts": True, "stray_limit": args.stray_limit}
     return {
         **practice,
@@ -233,6 +274,9 @@ def practice_of(args) -> dict:
         "adaptive_starts": args.adaptive_starts,
         "lookahead": args.lookahead,
         "stray_tighten_to": args.stray_tighten_to,
+        "loops": args.loops,
+        "switch_every": args.switch_every,
+        "max_try": args.max_try,
     }
 
 
@@ -254,8 +298,14 @@ def train(args):
     np.random.seed(args.seed)
     if args.algo == "xqc":
         return train_xqc(args)
+    return train_ppo(args)
+
+
+def train_ppo(args):
+    if len(args.clips) != 1:
+        sys.exit("PPO trains one move at a time: --clips MOVE")
     device = torch.device(args.device)
-    engine = Engine(args.envs, args.threads, args.clip, args.assist, args.set, args.width, **practice_of(args))
+    engine = Engine(args.envs, args.threads, args.clips, args.assist, args.set, args.width, **practice_of(args))
     model = ActorCritic(engine.obs, engine.act).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=3e-4, eps=1e-5)
     norm = Normalizer(engine.obs)
@@ -267,15 +317,12 @@ def train(args):
     )
 
     n, horizon = engine.envs, args.horizon
-    obs_raw = engine.reset()
+    obs_raw = engine.reset()[0]
     norm.update(obs_raw)
     started = time.time()
     samples, round_, checkpointed = 0, 0, 0
     episode_steps = np.zeros(n)
-    finished_lengths, finished_fell = [], []
     engine_seconds = 0.0
-    # Until the samples asked for, so that two runs compare alike whatever
-    # else the PC is doing, or else for the minutes asked for.
     while (samples < args.samples) if args.samples else (time.time() - started < args.minutes * 60):
         round_ += 1
         buf_obs = np.zeros((horizon, n, engine.obs), np.float32)
@@ -295,7 +342,7 @@ def train(args):
                 value = model.value(o)
             act = action.cpu().numpy()
             tick = time.time()
-            next_raw, reward, ended = engine.step(np.clip(act, -1, 1))
+            next_raw, _, reward, ended, _ = engine.step(np.clip(act, -1, 1))
             engine_seconds += time.time() - tick
             buf_obs[t], buf_act[t] = obs, act
             buf_logp[t], buf_val[t] = logp.cpu().numpy(), value.cpu().numpy()
@@ -341,8 +388,6 @@ def train(args):
                 loss.backward()
                 nn.utils.clip_grad_norm_(model.parameters(), 0.5)
                 optimizer.step()
-        finished_lengths += round_lengths
-        finished_fell += round_fell
         minutes = (time.time() - started) / 60
         rate = samples / (time.time() - started)
         row = [
@@ -377,171 +422,415 @@ def train(args):
             "settings": list(args.set),
             "width": args.width,
             "practice": practice_of(args),
+            "clip": args.clips[0],
         }
         torch.save(payload, args.out / "policy.pt")
         checkpointed = save_checkpoint(args, samples, checkpointed, payload)
     engine.close()
     log.close()
-    write_summary(args, samples, time.time() - started, engine_seconds)
+    spent = time.time() - started
+    (args.out / "summary.txt").write_text(
+        f"Trained {samples:,} samples of {args.clips[0]} in {spent / 60:.1f} minutes with PPO, seed {args.seed}: "
+        f"{samples / spent:.0f} samples a second (the engine took {engine_seconds / spent:.0%} of the time).\n"
+    )
 
 
-def write_summary(args, samples: int, spent: float, engine_seconds: float, extra: str = "") -> None:
-    """`summary.txt`: how fast training went, and what it would cost at
-    DeepMimic's sizes at that speed."""
-    rate = samples / spent
-    lines = [
-        f"Trained {samples:,} samples in {spent / 60:.1f} minutes with {args.algo.upper()}, seed {args.seed}: "
-        f"{rate:.0f} samples a second ({args.envs} fighters, {args.threads} threads; the engine took "
-        f"{engine_seconds / spent:.0%} of the time){extra}.",
-        f"At that speed: 2 million samples take {2e6 / rate / 60:.0f} minutes, 10 million {1e7 / rate / 3600:.1f} hours, "
-        f"60 million (DeepMimic's budget for one skill) {6e7 / rate / 3600:.1f} hours.",
-        f"Settings: {', '.join(args.set) if args.set else 'none changed'}; "
-        f"world {args.width or 'the training width'} px wide; "
-        + (
-            "every try from the recording's start, ended only by a fall."
-            if args.plain_practice
-            else f"tries from random start moments, ended {args.stray_limit} m from the recording's hips."
-        ),
-    ]
-    (args.out / "summary.txt").write_text("\n".join(lines) + "\n")
-    print("\n".join(lines))
+def summarize(tries: list, clips: list) -> dict:
+    """Each move's score from its scoring tries (`score`): the tracking score
+    (reward a step on average), how far it kept up with the recording to the
+    end of its held part (moves that travel), its falls of its starts, its
+    feet's slip under the body's weight a metre walked, and the score that
+    weighs the tracking score by how much of each try it stayed up for; and
+    `score`, that last averaged over the moves."""
+    out = {}
+    for clip in clips:
+        mine = [t for t in tries if t and t["clip"] == clip]
+        if not mine:
+            continue
+        kept = [t["went"] / t["recording_went"] for t in mine if abs(t["recording_went"]) >= 0.25]
+        walked = sum(abs(t["went"]) for t in mine)
+        out[clip] = {
+            "starts": len(mine),
+            "tracking": float(np.mean([t["reward"] for t in mine])),
+            "kept": float(np.mean(kept)) if kept else None,
+            "falls": sum(t["ended"] == "fell" for t in mine),
+            "slip_per_m": sum(t["slipped_cm"] for t in mine) / walked if walked >= 1.0 else None,
+            "score": float(np.mean([t["reward"] * min(1.0, t["seconds"] / max(t["possible"], 1e-9)) for t in mine])),
+            "tries": mine,
+        }
+    out["score"] = float(np.mean([out[clip]["score"] for clip in clips if clip in out]))
+    return out
+
+
+def score(act, clips: list, args, lookahead: bool) -> dict:
+    """Plays one try from each start moment of each move at once, on all
+    cores, without exploration's noise (`train_env --scoring`): each to the
+    end of its move's held part or a fall, nothing changing its move; `act`
+    gives the actions for what each fighter sees and its move's number in
+    `clips`. Gives `summarize`'s scores."""
+    engine = Engine(0, args.threads, clips, args.assist, args.set, args.width, lookahead=lookahead, scoring=True)
+    member_of = {engine.all_clips.index(name): k for k, name in enumerate(clips)}
+    obs, numbers = engine.reset()
+    members = np.array([member_of[int(c)] for c in numbers])
+    finished = np.zeros(engine.envs, bool)
+    tries = [None] * engine.envs
+    while not finished.all():
+        seen, _, _, ended, _ = engine.step(np.clip(act(obs, members), -1, 1))
+        newly = (ended > 0) & ~finished
+        if newly.any():
+            lines = engine.tries()
+            for i in np.nonzero(newly)[0]:
+                tries[i] = lines[i]
+            finished |= newly
+        obs = seen
+    engine.close()
+    return summarize(tries, clips)
+
+
+def session_check(act, clips: list, args, lookahead: bool, seconds: float) -> float:
+    """The falls a minute of 16 fighters played as the playground plays them
+    for `seconds` each (`train_env --loops --switch-every`: held moves loop,
+    a random player changes moves every 1.5 s on average, the same presses
+    each time), without exploration's noise: what `play_check` measures, from
+    the actors as they learn."""
+    fighters = 16
+    engine = Engine(
+        fighters, args.threads, clips, args.assist, args.set, args.width, lookahead=lookahead, loops=True, switch_every=1.5, seed=7
+    )
+    member_of = {engine.all_clips.index(name): k for k, name in enumerate(clips)}
+    obs, numbers = engine.reset()
+    members = np.array([member_of[int(c)] for c in numbers])
+    falls = 0
+    for _ in range(int(seconds * 30)):
+        obs, _, _, ended, numbers = engine.step(np.clip(act(obs, members), -1, 1))
+        falls += int((ended == 1).sum())
+        members = np.array([member_of[int(c)] for c in numbers])
+    engine.close()
+    return falls / (fighters * seconds / 60)
+
+
+def score_line(scores: dict, clips: list) -> str:
+    """One line for the log: the score, then each move's."""
+    parts = []
+    for clip in clips:
+        s = scores.get(clip)
+        if not s:
+            continue
+        kept = f", kept up {s['kept']:.0%}" if s["kept"] is not None else ""
+        parts.append(f"{clip} {s['score']:.3f} (tracking {s['tracking']:.3f}{kept}, fell {s['falls']} of {s['starts']})")
+    return f"score {scores['score']:.3f}: " + "; ".join(parts)
+
+
+def warm_start(learner, inits: list, clips: list, obs: int, act: int) -> tuple:
+    """Starts the learner from earlier runs (`--init`): `RUN` a run of this
+    trainer (its `learner.pt`: actors, critics, temperatures) for every move
+    it trained, or `CLIP=RUN[@SAMPLES]` one move's actor from any XQC run
+    (its `policy.pt`, or `policy_<SAMPLES>.pt`). Gives whether every move's
+    actor was started, and whether their critics were too."""
+    started, critics = set(), set()
+    for init in inits:
+        clip, _, spec = init.rpartition("=")
+        path, _, checkpoint = spec.partition("@")
+        run = Path(path)
+        if not clip and (run / "learner.pt").exists():
+            saved = torch.load(run / "learner.pt", map_location="cpu", weights_only=False)
+            theirs = saved["clips"]
+            learner.load_state(saved["learner"], [theirs.index(c) if c in theirs else None for c in clips])
+            started |= {c for c in clips if c in theirs}
+            critics |= {c for c in clips if c in theirs}
+            continue
+        name = f"policy_{checkpoint}.pt" if checkpoint else "policy.pt"
+        saved = torch.load(run / name, map_location="cpu", weights_only=False)
+        if saved.get("algo") != "xqc" or saved["obs"] != obs or saved["act"] != act:
+            sys.exit(f"{run / name} is not an XQC AI that sees {obs} numbers")
+        for c in [clip] if clip else list(saved.get("actors", {})):
+            state = saved["actors"][c] if "actors" in saved else saved["actor"]
+            learner.actors.load_actor(clips.index(c), state)
+            started.add(c)
+    return started == set(clips), critics == set(clips)
+
+
+def export_ais(learner, clips: list, obs: int, act: int, folder: Path) -> list:
+    """Writes each move's actor as the engine reads it (`export_policy.py`)
+    into `folder`, with `src/trained`'s AI for a move this run did not train,
+    so the playground has all three."""
+    import export_policy
+
+    lines = []
+    folder.mkdir(parents=True, exist_ok=True)
+    states = learner.actor_states()
+    for k, clip in enumerate(clips):
+        lines.append(f"{clip}: " + export_policy.write_policy(states[k], obs, act, folder / f"{clip}.bin"))
+    for clip in CLIP_NAMES:
+        if clip not in clips:
+            shutil.copyfile(REPO / "src" / "trained" / f"{clip}.bin", folder / f"{clip}.bin")
+    return lines
+
+
+def play_check(folder: Path, sessions: int, threads: int) -> tuple:
+    """Random playground sessions with the AIs in `folder` (`play_check`):
+    the falls a minute and its report."""
+    if not PLAY_CHECK.exists():
+        return None, f"(no playground check: cargo build --release --bin play_check)"
+    done = subprocess.run(
+        [str(PLAY_CHECK), "--ais", str(folder), "--sessions", str(sessions), "--threads", str(threads)],
+        capture_output=True,
+        text=True,
+    )
+    found = re.search(r"falls_per_minute=([\d.]+)", done.stdout)
+    return (float(found.group(1)) if found else None), done.stdout.strip() + done.stderr.strip()
 
 
 def train_xqc(args):
-    """Trains with XQC (`xqc.py`) instead of PPO: off-policy, two updates a
-    sample, so far fewer samples may do, each costing more of the GPU."""
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    """Trains every move of --clips at once with XQC (`xqc.Learner`): one
+    engine, each fighter acting from its move's actor and its samples kept
+    for its move, and every move's networks updated together."""
     import xqc
 
+    clips = args.clips
     device = torch.device(args.device)
-    engine = Engine(args.envs, args.threads, args.clip, args.assist, args.set, args.width, **practice_of(args))
-    # XQC's discount for episodes of T steps: 1 - 5 / T, clipped to 0.95-0.995.
-    steps = len(recorded_joints(args.clip))
-    gamma = float(np.clip(1.0 - 5.0 / steps, 0.95, 0.995))
-    budget = args.samples or 1_000_000
-    learner = xqc.XQC(engine.obs, engine.act, gamma, min(budget, 1_000_000), device)
+    began = time.time()
+    engine = Engine(args.envs, args.threads, clips, args.assist, args.set, args.width, **practice_of(args))
+    moves, n = len(clips), engine.envs
+    member_of = np.full(len(engine.all_clips), -1)
+    for k, name in enumerate(clips):
+        member_of[engine.all_clips.index(name)] = k
+    per_move = args.samples or 1_000_000
+    capacity = min(int(per_move * 1.5) + 10_000, 1_000_000)
+    learner = xqc.Learner(
+        moves, engine.obs, engine.act, [GAMMA] * moves, capacity, device, args.critic_width, args.critic_depth, args.batch
+    )
+    acting, freeze = False, 0
+    if args.init:
+        acting, warm_critics = warm_start(learner, args.init, clips, engine.obs, engine.act)
+        # Actors started from earlier runs act from the first step; critics
+        # learned afresh first learn what those actors' moves are worth
+        # before the actors follow them.
+        freeze = 0 if warm_critics else args.actor_freeze
+    learner.actor_frozen_until = freeze
     args.out.mkdir(parents=True, exist_ok=True)
     log = open(args.out / "log.csv", "w", newline="")
     writer = csv.writer(log)
     writer.writerow(
-        ["round", "samples", "minutes", "samples_per_s", "engine_share", "reward_per_step", "episode_seconds", "fell_share", "episodes", "strayed_share", "updates_per_s", "practice"]
+        ["round", "samples", "minutes", "samples_per_s", "engine_share", "updates_per_s"]
+        + [f"{c}_{what}" for c in clips for what in ("samples", "reward", "fell", "strayed")]
     )
-    n = engine.envs
-    obs = engine.reset()
+    scores_file = open(args.out / "scores.csv", "w", newline="")
+    scores_writer = csv.writer(scores_file)
+    scores_writer.writerow(
+        ["samples_a_move", "minutes", "score", "falls_a_minute"]
+        + [f"{c}_{what}" for c in clips for what in ("score", "tracking", "kept", "falls")]
+    )
+    obs, numbers = engine.reset()
+    member = member_of[numbers]
     started = time.time()
-    samples, round_, checkpointed = 0, 0, 0
-    engine_seconds, learn_seconds = 0.0, 0.0
-    episode_steps = np.zeros(n)
-    window_rewards, lengths, fell, strayed = [], [], [], []
+    samples = np.zeros(moves, np.int64)
+    rounds, owed = 0, 0.0
+    engine_seconds = learn_seconds = score_seconds = 0.0
+    window = {k: {"reward": [], "fell": [], "strayed": []} for k in range(moves)}
+    best, since_best, next_score, last_scores, stopped_early = -1.0, 0, args.score_every, None, False
+    scored_at = -1
     per_round = args.horizon * n
 
-    def save(minutes: float, checkpointed: int) -> int:
-        payload = {
+    def actors_payload(minutes: float) -> dict:
+        states = learner.actor_states()
+        return {
             "algo": "xqc",
-            **learner.state(),
+            "actors": {clip: states[k] for k, clip in enumerate(clips)},
             "obs": engine.obs,
             "act": engine.act,
             "minutes": minutes,
+            "samples": {clip: int(samples[k]) for k, clip in enumerate(clips)},
             "settings": list(args.set),
             "width": args.width,
             "practice": practice_of(args),
-            "gamma": gamma,
+            "gamma": GAMMA,
         }
-        torch.save(payload, args.out / "policy.pt")
-        return save_checkpoint(args, samples, checkpointed, payload)
 
-    while (samples < args.samples) if args.samples else (time.time() - started < args.minutes * 60):
-        if samples < xqc.WARMUP:
-            action = np.random.uniform(-1.0, 1.0, (n, engine.act)).astype(np.float32)
+    def deterministic(o, m):
+        return learner.act(o, m, deterministic=True)
+
+    while True:
+        spent = time.time() - started
+        if args.samples and samples.min() >= per_move:
+            break
+        if args.minutes and spent >= args.minutes * 60:
+            break
+        if learner.ready() or acting:
+            action = learner.act(obs, member)
         else:
-            action = learner.act(obs)
-        # The updates are queued on the GPU before the engine steps, from
-        # what is stored so far, so that the GPU learns while the CPU
-        # simulates (the next action waits for them): one after the other,
-        # a step of 32 fighters took the engine's 46 ms and the GPU's 141.
-        if samples >= xqc.WARMUP:
+            action = np.random.uniform(-1.0, 1.0, (n, engine.act)).astype(np.float32)
+        # The updates are queued on the GPU before the engine steps, so that
+        # the GPU learns while the CPU simulates (the next action waits for
+        # them): `utd` updates of each move's networks for each of its new
+        # samples, all moves' networks updated together.
+        if learner.ready():
             tick = time.time()
-            for _ in range(xqc.UPDATES_PER_SAMPLE * n):
+            owed += args.utd * n / moves
+            for _ in range(int(owed)):
                 learner.update()
+            owed -= int(owed)
             learn_seconds += time.time() - tick
         tick = time.time()
-        next_obs, reward, ended = engine.step(np.clip(action, -1, 1))
+        seen, after, reward, ended, numbers = engine.step(np.clip(action, -1, 1))
         engine_seconds += time.time() - tick
-        # Every ending is an end: a fall, straying, or the recording run out.
-        learner.store(obs, action, reward, next_obs, (ended > 0).astype(np.float32))
-        obs = next_obs
-        samples += n
-        window_rewards.append(float(np.mean(reward)))
-        episode_steps += 1
-        for i in np.nonzero(ended)[0]:
-            lengths.append(episode_steps[i] / 30.0)
-            fell.append(ended[i] == 1)
-            strayed.append(ended[i] == 3)
-            episode_steps[i] = 0
-        if samples // per_round > round_:
-            round_ = samples // per_round
+        # A fall or straying ends the move's future; a time limit or a change
+        # of move does not, and the action is judged by what it saw after.
+        done = ((ended == 1) | (ended == 3)).astype(np.float32)
+        learner.store(member, np.arange(n), obs, action, reward, after, done)
+        following = member_of[numbers]
+        for i in np.nonzero((ended > 0) | (following != member))[0]:
+            learner.forget_returns(int(i))
+        for k in range(moves):
+            mine = member == k
+            samples[k] += int(mine.sum())
+            if mine.any():
+                window[k]["reward"].append(float(reward[mine].mean()))
+            for i in np.nonzero(mine & (ended > 0))[0]:
+                window[k]["fell"].append(ended[i] == 1)
+                window[k]["strayed"].append(ended[i] == 3)
+        obs, member = seen, following
+        total = int(samples.sum())
+        if total // per_round > rounds:
+            rounds = total // per_round
             spent = time.time() - started
-            minutes = spent / 60
-            row = [
-                round_,
-                samples,
-                round(minutes, 2),
-                round(samples / spent),
-                round(engine_seconds / spent, 2),
-                round(float(np.mean(window_rewards)), 4),
-                round(float(np.mean(lengths)), 2) if lengths else "",
-                round(float(np.mean(fell)), 2) if fell else "",
-                len(lengths),
-                round(float(np.mean(strayed)), 2) if strayed else "",
-                round(learner.updates / spent),
-                engine.practice_line() if args.adaptive_starts or args.stray_tighten_to else "",
-            ]
+            row = [rounds, total, round(spent / 60, 2), round(total / spent), round(engine_seconds / spent, 2), round(learner.updates / spent)]
+            for k in range(moves):
+                w = window[k]
+                row += [
+                    int(samples[k]),
+                    round(float(np.mean(w["reward"])), 4) if w["reward"] else "",
+                    round(float(np.mean(w["fell"])), 2) if w["fell"] else "",
+                    round(float(np.mean(w["strayed"])), 2) if w["strayed"] else "",
+                ]
             writer.writerow(row)
             log.flush()
-            if round_ % 5 == 1:
-                print(
-                    f"round {round_}: {samples:,} samples in {minutes:.1f} min ({row[3]}/s, {row[10]} updates/s), "
-                    f"reward {row[5]}, episodes last {row[6]} s, {row[7]} fell, {row[9]} strayed",
-                    flush=True,
-                )
-            window_rewards, lengths, fell, strayed = [], [], [], []
-            checkpointed = save(minutes, checkpointed)
+            window = {k: {"reward": [], "fell": [], "strayed": []} for k in range(moves)}
+        if args.score_every and samples.min() >= next_score and learner.ready():
+            point = next_score
+            next_score += args.score_every
+            tick = time.time()
+            last_scores = score(deterministic, clips, args, args.lookahead)
+            falling = session_check(deterministic, clips, args, args.lookahead, args.session_check) if args.session_check else None
+            score_seconds += time.time() - tick
+            scored_at = int(samples.min())
+            minutes = (time.time() - started) / 60
+            print(
+                f"{scored_at:,} samples a move, {minutes:.1f} min: "
+                + score_line(last_scores, clips)
+                + (f"; playground {falling:.2f} falls a minute" if falling is not None else ""),
+                flush=True,
+            )
+            row = [scored_at, round(minutes, 2), round(last_scores["score"], 4), "" if falling is None else round(falling, 3)]
+            for clip in clips:
+                s = last_scores[clip]
+                row += [round(s["score"], 4), round(s["tracking"], 4), "" if s["kept"] is None else round(s["kept"], 3), s["falls"]]
+            scores_writer.writerow(row)
+            scores_file.flush()
+            payload = actors_payload(minutes)
+            torch.save(payload, args.out / "policy.pt")
+            if args.keep_checkpoints:
+                torch.save(payload, args.out / f"policy_{point}.pt")
+            if last_scores["score"] > best + args.min_gain:
+                best, since_best = last_scores["score"], 0
+            else:
+                since_best += 1
+                if args.patience and since_best >= args.patience:
+                    stopped_early = True
+                    print(f"the score has not risen for {since_best} scorings: stopping", flush=True)
+                    break
     engine.close()
     log.close()
-    spent = time.time() - started
-    save(spent / 60, checkpointed)
-    write_summary(
-        args,
-        samples,
-        spent,
-        engine_seconds,
-        f"; {learner.updates:,} updates, {learner.updates / spent:.0f} a second of the run "
-        f"(queuing them took {learn_seconds / spent:.0%} of it; the GPU works them while the engine steps)",
-    )
+    training = time.time() - started
+    if scored_at < int(samples.min()):
+        tick = time.time()
+        last_scores = score(deterministic, clips, args, args.lookahead)
+        score_seconds += time.time() - tick
+    torch.save(actors_payload(training / 60), args.out / "policy.pt")
+    torch.save({"clips": clips, "learner": learner.state()}, args.out / "learner.pt")
+    tick = time.time()
+    exported = export_ais(learner, clips, engine.obs, engine.act, args.out / "ais")
+    export_seconds = time.time() - tick
+    falls, check = None, "(skipped)"
+    tick = time.time()
+    if args.play_check:
+        falls, check = play_check(args.out / "ais", args.play_check, args.threads)
+    check_seconds = time.time() - tick
+    whole = time.time() - began
+    lines = [
+        f"Trained {', '.join(clips)} at once with XQC to {int(samples.min()):,} samples a move "
+        f"({int(samples.sum()):,} in all) in {training / 60:.1f} minutes, seed {args.seed}"
+        + (", stopped early as the score stopped rising" if stopped_early else "")
+        + f": {samples.sum() / training:.0f} samples a second ({n} fighters, {args.threads} threads); "
+        f"{learner.updates:,} updates of every move's networks, {learner.updates / training:.0f} a second "
+        f"(critics {args.critic_depth} x {args.critic_width}, batches of {args.batch}, {args.utd:g} updates a sample).",
+        f"Where the time went: the engine stepping {engine_seconds / 60:.1f} min, queuing updates {learn_seconds / 60:.1f} min, "
+        f"scoring {score_seconds / 60:.1f} min (inside training), exporting {export_seconds:.0f} s, "
+        f"the playground check {check_seconds:.0f} s; {whole / 60:.1f} min from start to end.",
+        "Scores, one try from each start moment of each move to the end of its held part: " + score_line(last_scores, clips),
+        f"Playground, random presses: {falls if falls is not None else '?'} falls a minute.",
+        f"Settings: {', '.join(args.set) if args.set else 'none changed'}; practice {practice_of(args)}"
+        + (f"; started from {', '.join(args.init)}" + (f", actors frozen for {freeze:,} updates" if freeze else "") if args.init else "")
+        + ".",
+        "",
+        check,
+        "",
+        *exported,
+    ]
+    (args.out / "summary.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print("\n".join(lines))
 
 
 def benchmark(args):
-    for envs in (8, 16, 32):
-        engine = Engine(envs, args.threads, args.clip, args.assist, args.set, args.width)
+    """The engine's samples a second, random actions, for some fighter and
+    thread counts."""
+    for envs, threads in ((32, 6), (32, 8), (48, 8), (64, 8), (48, 12), (48, 16)):
+        engine = Engine(envs, threads, args.clips, args.assist, args.set, args.width, random_starts=True, stray_limit=0.5)
         engine.reset()
         rng = np.random.default_rng(1)
-        steps = 30
+        for _ in range(5):
+            engine.step(rng.normal(0, 0.3, (envs, engine.act)).astype(np.float32))
+        steps = 40
         tick = time.time()
         for _ in range(steps):
             engine.step(rng.normal(0, 0.3, (envs, engine.act)).astype(np.float32))
         spent = time.time() - tick
         engine.close()
-        print(f"{envs} fighters on {args.threads} threads: {envs * steps / spent:.0f} samples a second ({spent / steps * 1000:.0f} ms a step of all)")
+        print(f"{envs} fighters on {threads} threads: {envs * steps / spent:.0f} samples a second", flush=True)
+
+
+def bench_learner(args):
+    """How long one update of the learner takes on this GPU, for some sizes
+    (the GPU shared with another program reads slower)."""
+    import xqc
+
+    device = torch.device(args.device)
+    rng = np.random.default_rng(0)
+    for moves, width, depth, batch in ((1, 512, 4, 256), (3, 512, 4, 128), (3, 512, 3, 128), (3, 512, 2, 128), (3, 256, 4, 128)):
+        learner = xqc.Learner(moves, 65, 16, [GAMMA] * moves, 20_000, device, width, depth, batch)
+        for _ in range(10):
+            m = rng.integers(0, moves, 1000)
+            s = rng.normal(size=(1000, 65)).astype(np.float32)
+            learner.store(m, np.arange(1000), s, rng.uniform(-1, 1, (1000, 16)), rng.uniform(0, 1, 1000), s, np.zeros(1000))
+        for _ in range(30):
+            learner.update()
+        torch.cuda.synchronize()
+        tick = time.perf_counter()
+        for _ in range(300):
+            learner.update()
+        torch.cuda.synchronize()
+        ms = (time.perf_counter() - tick) / 300 * 1000
+        print(f"{moves} moves, critics {depth} x {width}, batches of {batch}: {ms:.2f} ms an update of every move", flush=True)
 
 
 def run_episode(engine, choose):
     """One episode on a one-fighter engine: the bones each thirtieth of a
     second, the reward a step, and how it ended."""
-    obs = engine.reset()
+    obs = engine.reset()[0]
     frames, rewards = [], []
     while True:
         frames.append(engine.bones())
-        obs, reward, ended = engine.step(np.clip(choose(obs), -1, 1))
+        obs, _, reward, ended, _ = engine.step(np.clip(choose(obs), -1, 1))
         rewards.append(float(reward[0]))
         if ended[0]:
             how = {1: "fell", 3: "strayed from the recording"}.get(int(ended[0]), "stayed up to the end")
@@ -580,18 +869,19 @@ def recorded_joints(clip: str):
     return out
 
 
-def load_policy(run: Path, checkpoint=None):
+def load_policy(run: Path, checkpoint=None, clip=None):
     """A trained AI from RUN's policy.pt (or `policy_<checkpoint>.pt`), as a
     function from what it sees to its action (its mean, without
-    exploration's noise), and what was saved with it."""
+    exploration's noise), for `clip` in a run that trained several, and what
+    was saved with it."""
     name = f"policy_{checkpoint}.pt" if checkpoint else "policy.pt"
     saved = torch.load(run / name, map_location="cpu", weights_only=False)
     if saved.get("algo") == "xqc":
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import export_policy
         import xqc
 
         actor = xqc.Actor(saved["obs"], saved["act"])
-        actor.load_state_dict(saved["actor"])
+        actor.load_state_dict(export_policy.actor_of(saved, clip))
         actor.eval()
 
         def trained(obs):
@@ -620,51 +910,37 @@ def bones_middle(bones) -> float:
 
 
 def evaluate(args):
-    """Plays a trained AI once from each of the recording's start moments,
-    without exploration's noise, and says how far it kept up with the
-    recording, how often it fell, and how much its feet slipped under the
-    body's weight: one walk from the start is a shaky measure of an AI
-    (two runs whose training went alike round for round walked 3.21 and
-    0.89 m from it)."""
+    """Scores a run's AIs as training scores them (`score`): one try from
+    each start moment of each move at once, on all cores, without
+    exploration's noise. A run of one move from before 2026-12-03 is scored
+    for its move (`--clip`); one of this trainer for each move it trained."""
     run = Path(args.evaluate)
-    trained, saved = load_policy(run, args.checkpoint)
-    # The AI sees as far ahead as it learned to.
+    name = f"policy_{args.checkpoint}.pt" if args.checkpoint else "policy.pt"
+    saved = torch.load(run / name, map_location="cpu", weights_only=False)
+    clips = list(saved["actors"]) if "actors" in saved else [saved.get("clip") or args.clip or "advance"]
+    actors = [load_policy(run, args.checkpoint, clip)[0] for clip in clips]
+
+    def act(obs, members):
+        out = np.zeros((len(obs), 16), np.float32)
+        for k, actor in enumerate(actors):
+            pick = members == k
+            if pick.any():
+                out[pick] = actor(obs[pick])
+        return out
+
     lookahead = bool((saved.get("practice") or {}).get("lookahead"))
-    probe = Engine(1, 1, args.clip, args.assist, args.set, args.width, lookahead=lookahead)
-    moments = probe.moments()
-    probe.close()
-    recorded = recorded_joints(args.clip)
-    lines, kept, fell, slipped, walked, scores = [], [], 0, 0.0, 0.0, []
-    for start in moments:
-        engine = Engine(1, 1, args.clip, args.assist, args.set, args.width, start_at=start, lookahead=lookahead)
-        frames, reward, how = run_episode(engine, trained)
-        report = engine.report()
-        engine.close()
-        first = min(int(round(start * 30)), len(recorded) - 1)
-        to_end = (bones_middle(recorded[-1]) - bones_middle(recorded[first])) * 1.75
-        went = (bones_middle(frames[-1]) - bones_middle(frames[0])) * 1.75
-        slip = sum(float(cm) for cm in re.findall(r"\(([\d.]+) cm of it bearing", "\n".join(report)))
-        # How far it kept up, forward or back, for a move that travels; a
-        # move in place (the bounce) has no way to keep up along.
-        moves = abs(to_end) >= 0.25
-        if moves:
-            kept.append(went / to_end)
-        fell += how == "fell"
-        slipped += slip
-        walked += abs(went)
-        scores.append(reward)
-        lines.append(
-            f"from {start:4.2f} s: {how} after {len(frames) / 30:.1f} s, tracking score {reward:.3f} a step, "
-            f"went {went:+.2f} m of the recording's {to_end:+.2f} m to its end"
-            + (f" ({kept[-1]:.0%})" if moves else "")
-            + f", feet slipped {slip:.0f} cm under the body's weight"
-        )
-    lines.append(
-        f"over {len(moments)} starts: tracking score {np.mean(scores):.3f} a step, "
-        + (f"kept up {np.mean(kept):.0%} of the way on average, " if kept else "")
-        + f"fell {fell} times, feet slipped {slipped:.0f} cm under the body's weight in all"
-        + (f", {slipped / walked:.0f} a metre walked" if walked >= 1.0 else "")
-    )
+    tick = time.time()
+    scores = score(act, clips, args, lookahead)
+    lines = []
+    for clip in clips:
+        for t in scores[clip]["tries"]:
+            kept = f" ({t['went'] / t['recording_went']:.0%})" if abs(t["recording_went"]) >= 0.25 else ""
+            lines.append(
+                f"{clip} from {t['start']:4.2f} s: {t['ended']} after {t['seconds']:.1f} of {t['possible']:.1f} s, "
+                f"tracking score {t['reward']:.3f} a step, went {t['went']:+.2f} m of the recording's "
+                f"{t['recording_went']:+.2f} m{kept}, feet slipped {t['slipped_cm']:.0f} cm under the body's weight"
+            )
+    lines.append(score_line(scores, clips) + f" (scored in {time.time() - tick:.1f} s)")
     stem = (
         "evaluate"
         + (f"_{args.checkpoint}" if args.checkpoint else "")
@@ -678,16 +954,17 @@ def play(args):
     import cv2
 
     run = Path(args.play)
-    trained, saved = load_policy(run, args.checkpoint)
+    trained, saved = load_policy(run, args.checkpoint, args.clip)
+    clip = args.clip or saved.get("clip") or (next(iter(saved["actors"])) if "actors" in saved else "advance")
 
     lookahead = bool((saved.get("practice") or {}).get("lookahead"))
-    engine = Engine(1, 1, args.clip, args.assist, args.set, args.width, lookahead=lookahead)
+    engine = Engine(1, 1, clip, args.assist, args.set, args.width, lookahead=lookahead)
     ai_frames, ai_reward, ai_how = run_episode(engine, trained)
     ai_feet = engine.report()
     plain_frames, plain_reward, plain_how = run_episode(engine, lambda obs: np.zeros((1, engine.act), np.float32))
     plain_feet = engine.report()
     engine.close()
-    recorded = recorded_joints(args.clip)
+    recorded = recorded_joints(clip)
 
     from PIL import Image
 
@@ -703,7 +980,7 @@ def play(args):
         trained_label += f" ({', '.join(played_with)})"
     # Played with other settings or another world's width, its films and
     # report get names of their own, beside the ones played as trained.
-    stem = "play" + "".join("_" + setting.replace("=", "-") for setting in played_with)
+    stem = "play" + (f"_{clip}" if "actors" in saved else "") + "".join("_" + setting.replace("=", "-") for setting in played_with)
 
     # One row each, as wide as the move travels, all at one scale with the
     # same floor marks, so how far each gets is plain to see.
@@ -713,7 +990,7 @@ def play(args):
     leftmost = min(min(ax, bx) for bones in recorded for ax, _, bx, _ in bones)
     origin = 60 - min(leftmost, 0.0) * scale
     rows = [
-        (f"The recording (Ohio State, {CLIP_NAMES.get(args.clip, args.clip)})", recorded, (120, 200, 255)),
+        (f"The recording (Ohio State, {CLIP_NAMES.get(clip, clip)})", recorded, (120, 200, 255)),
         (trained_label, ai_frames, (200, 170, 120)),
         ("No AI (the same fighter, the same recording)", plain_frames, (150, 150, 150)),
     ]
@@ -746,8 +1023,7 @@ def play(args):
     def travelled(frames):
         """How far forward the body went, in metres, by its bones' middles:
         at the farthest it got, when, and at the end."""
-        middle = lambda bones: float(np.mean((np.asarray(bones)[:, 0] + np.asarray(bones)[:, 2]) / 2))
-        gone = [(middle(bones) - middle(frames[0])) * 1.75 for bones in frames]
+        gone = [(bones_middle(bones) - bones_middle(frames[0])) * 1.75 for bones in frames]
         farthest = int(np.argmax(gone))
         return f"went {gone[farthest]:.2f} m forward at the farthest ({farthest / 30:.1f} s), {gone[-1]:.2f} m at the end"
 
@@ -767,41 +1043,36 @@ def play(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", type=Path, default=REPO / "output" / "movement_ai" / "run")
-    parser.add_argument("--minutes", type=float, default=15)
-    parser.add_argument(
-        "--stray-limit",
-        type=float,
-        default=0.5,
-        help="end a practice try once the hips are this many metres from where the recording puts them",
-    )
-    parser.add_argument(
-        "--plain-practice",
-        action="store_true",
-        help="train as runs before 2026-12-02 did: every try from the recording's start, ended only by a fall",
-    )
-    parser.add_argument(
-        "--samples",
-        type=int,
-        default=None,
-        help="train until this many samples instead of for --minutes: runs compared so learn as much whatever else the PC runs",
-    )
-    parser.add_argument("--envs", type=int, default=32)
+    parser.add_argument("--clips", default="advance,retreat,bounce", help="the moves to train, each its own AI, all at once")
+    parser.add_argument("--clip", default=None, help="one move: to train alone, or which move --play films")
+    parser.add_argument("--samples", type=int, default=140_000, help="train until each move has this many samples (0: by --minutes)")
+    parser.add_argument("--minutes", type=float, default=0, help="stop after this many minutes, if sooner")
+    parser.add_argument("--stray-limit", type=float, default=0.5, help="end a practice try once the hips are this many metres from where the recording puts them")
+    parser.add_argument("--plain-practice", action="store_true", help="every try from the recording's start, ended only by a fall or the held part's end")
+    parser.add_argument("--loops", action="store_true", help="a move reaching the end of its held part goes on in it, as the playground plays it")
+    parser.add_argument("--switch-every", type=float, default=None, help="change each fighter's move at random every this many seconds on average, as a player would")
+    parser.add_argument("--max-try", type=float, default=None, help="with --loops, end a try after this many seconds (a time limit, not a failure)")
+    parser.add_argument("--init", action="append", default=[], metavar="RUN|CLIP=RUN[@SAMPLES]", help="start from earlier runs (repeatable)")
+    parser.add_argument("--actor-freeze", type=int, default=5000, help="with --init of actors alone, updates of the critics before the actors learn")
+    parser.add_argument("--envs", type=int, default=48)
     parser.add_argument("--threads", type=int, default=8)
-    parser.add_argument("--clip", default="advance")
-    parser.add_argument("--assist", type=float, default=0.0, help="how much of the fighter's own hip hold to leave on (0-1)")
+    parser.add_argument("--utd", type=float, default=2.0, help="updates of each move's networks for each of its samples")
+    parser.add_argument("--batch", type=int, default=128)
+    parser.add_argument("--critic-width", type=int, default=512)
+    parser.add_argument("--critic-depth", type=int, default=4)
+    parser.add_argument("--score-every", type=int, default=20_000, help="score every move every this many samples a move (0: only at the end)")
+    parser.add_argument("--patience", type=int, default=0, help="stop once the score has not risen for this many scorings (0: never)")
+    parser.add_argument("--min-gain", type=float, default=0.003, help="how much the score must rise to count as rising")
+    parser.add_argument("--play-check", type=int, default=32, help="random playground sessions of a minute after training (0: none)")
     parser.add_argument(
-        "--set",
-        action="append",
-        default=[],
-        metavar="NAME=VALUE",
-        help="change one of the fighters' Materials, as strike_scenarios --set does (repeatable)",
-    )
-    parser.add_argument(
-        "--width",
+        "--session-check",
         type=float,
-        default=None,
-        help="how wide the fighters' world is, in pixels (the engine's TRAINING_WIDTH, 5120, unless given; the game's is 1280)",
+        default=0,
+        help="at each scoring also play 16 fighters this many seconds as the playground does, for their falls a minute",
     )
+    parser.add_argument("--assist", type=float, default=0.0, help="how much of the fighter's own hip hold to leave on (0-1)")
+    parser.add_argument("--set", action="append", default=[], metavar="NAME=VALUE", help="change one of the fighters' Materials, as strike_scenarios --set does (repeatable)")
+    parser.add_argument("--width", type=float, default=None, help="how wide the fighters' world is, in pixels (the engine's TRAINING_WIDTH, 5120, unless given)")
     parser.add_argument("--horizon", type=int, default=64)
     parser.add_argument("--epochs", type=int, default=5)
     parser.add_argument("--minibatch", type=int, default=512)
@@ -809,33 +1080,26 @@ def main():
     parser.add_argument("--lam", type=float, default=0.95)
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--benchmark", action="store_true")
+    parser.add_argument("--bench-learner", action="store_true")
     parser.add_argument("--play", default=None)
-    parser.add_argument("--evaluate", default=None, help="play a trained AI from each start moment and sum it up")
-    parser.add_argument(
-        "--algo",
-        choices=["ppo", "xqc"],
-        default="ppo",
-        help="the learner: PPO, or XQC (xqc.py, off-policy, two updates a sample)",
-    )
-    parser.add_argument("--seed", type=int, default=0, help="seeds the network, the actions, and the random start moments")
+    parser.add_argument("--evaluate", default=None, help="score a run's AIs from each start moment")
+    parser.add_argument("--algo", choices=["ppo", "xqc"], default="xqc")
+    parser.add_argument("--seed", type=int, default=0, help="seeds the networks, the actions, and the random start moments")
     parser.add_argument("--adaptive-starts", action="store_true", help="start more tries just before where tries fail")
     parser.add_argument("--lookahead", action="store_true", help="let the AI see the target poses 0.2, 0.5 and 1 s ahead")
-    parser.add_argument(
-        "--stray-tighten-to",
-        type=float,
-        default=None,
-        help="tighten the stray limit from --stray-limit toward this many metres as few tries stray",
-    )
-    parser.add_argument(
-        "--checkpoint-every",
-        type=int,
-        default=None,
-        help="also save policy_<samples>.pt at each multiple of this many samples, to compare runs at equal samples",
-    )
+    parser.add_argument("--stray-tighten-to", type=float, default=None, help="tighten the stray limit from --stray-limit toward this many metres as few tries stray")
+    parser.add_argument("--checkpoint-every", type=int, default=None, help="PPO: also save policy_<samples>.pt at each multiple of this many samples")
+    parser.add_argument("--keep-checkpoints", action="store_true", help="XQC: also save policy_<samples a move>.pt at each scoring")
     parser.add_argument("--checkpoint", type=int, default=None, help="with --evaluate or --play: use policy_<N>.pt")
     args = parser.parse_args()
+    args.clips = [args.clip] if args.clip and not (args.play or args.evaluate) else args.clips.split(",")
+    for clip in args.clips + ([args.clip] if args.clip else []):
+        if clip not in CLIP_NAMES:
+            sys.exit(f"no move {clip}: {', '.join(CLIP_NAMES)}")
     if args.benchmark:
         benchmark(args)
+    elif args.bench_learner:
+        bench_learner(args)
     elif args.play:
         play(args)
     elif args.evaluate:

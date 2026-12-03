@@ -5,7 +5,7 @@
 //! bounces in its stance otherwise, each move followed by the AI trained on
 //! it, as `training::Env` trained it.
 
-use super::training::{Clip, Ended, Env, ACTION_SIZE};
+use super::training::{hold_seconds, Clip, Ended, Env, Match, Practice, ACTION_SIZE};
 use super::{Vec2, World};
 
 /// How wide the playground's world is, in pixels: about 200 m, the fighter
@@ -125,6 +125,61 @@ impl Policy {
     }
 }
 
+/// A player pressing at random, for checking how the fighter holds up
+/// (`src/bin/play_check.rs`): it holds each move a while, as the training's
+/// practice changes moves (`Practice::switch_every`, `training::hold_seconds`),
+/// then asks for one of the other two.
+pub struct Presses {
+    random: u64,
+    mean_hold: f64,
+    left: f64,
+    wanted: Clip,
+}
+
+impl Presses {
+    /// Presses drawn from `seed`, each held `mean_hold` seconds on average,
+    /// starting with the bounce, as the playground starts.
+    pub fn new(seed: u64, mean_hold: f64) -> Presses {
+        let mut presses = Presses {
+            random: 0x9E37_79B9_7F4A_7C15 ^ seed.wrapping_mul(0xBF58_476D_1CE4_E5B9),
+            mean_hold,
+            left: 0.0,
+            wanted: Clip::Bounce,
+        };
+        presses.left = presses.draw_hold();
+        presses
+    }
+
+    /// The move wanted for the next action, `seconds` long.
+    pub fn next(&mut self, seconds: f64) -> Clip {
+        self.left -= seconds;
+        if self.left <= 0.0 {
+            let others: Vec<Clip> = Clip::ALL
+                .into_iter()
+                .filter(|&clip| clip != self.wanted)
+                .collect();
+            self.wanted = others[(self.next_random() % others.len() as u64) as usize];
+            self.left = self.draw_hold();
+        }
+        self.wanted
+    }
+
+    fn draw_hold(&mut self) -> f64 {
+        let uniform = (self.next_random() >> 11) as f64 / (1u64 << 53) as f64;
+        hold_seconds(self.mean_hold, uniform)
+    }
+
+    /// The next random number (xorshift64).
+    fn next_random(&mut self) -> u64 {
+        let mut x = self.random.max(1);
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.random = x;
+        x
+    }
+}
+
 /// When the fighter changes moves (`Playground::act`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Switching {
@@ -147,45 +202,84 @@ pub enum Switching {
 /// its world began.
 pub struct Playground {
     env: Env,
-    /// The AIs for stepping forward, stepping back, and bouncing.
+    /// The AIs for stepping forward, stepping back, and bouncing, in
+    /// `Clip::ALL`'s order.
     policies: [Policy; 3],
     /// How long it has lain since it fell, while it lies.
     down: Option<f64>,
     falls: u32,
     pub switching: Switching,
+    /// Seconds since the player last changed its move, and since its held
+    /// move last went back in its held part (`Clip::held`).
+    since_change: f64,
+    since_loop: f64,
+    /// When it last fell, what it was doing.
+    last_fall: Option<Fall>,
+}
+
+/// What a fighter was doing when it fell (`Playground::last_fall`): its
+/// move, and how long since the player changed its move and since its held
+/// move last went back in its held part, in seconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fall {
+    pub clip: Clip,
+    pub since_change: f64,
+    pub since_loop: f64,
 }
 
 impl Playground {
     /// The fighter in its stance about the middle of a world `PLAY_WIDTH`
-    /// wide, bouncing, with the AIs trained for each move.
+    /// wide, bouncing, with the AIs trained for each move. A held move keeps
+    /// going in its held part (`Clip::held`, `Practice::loops`).
     pub fn new(advance: Policy, retreat: Policy, bounce: Policy) -> Playground {
+        let held = Practice {
+            loops: true,
+            ..Practice::default()
+        };
         Playground {
-            env: Env::new(Clip::Bounce, 0.0, &[], PLAY_WIDTH),
+            env: Env::new(Clip::Bounce, 0.0, &[], PLAY_WIDTH).practising(held, 0),
             policies: [advance, retreat, bounce],
             down: None,
             falls: 0,
             switching: Switching::Anywhere,
+            since_change: 0.0,
+            since_loop: f64::INFINITY,
+            last_fall: None,
         }
     }
 
-    /// The playground with the AIs in `src/trained/`.
-    pub fn trained() -> Playground {
-        let load = |bytes: &[u8]| Policy::from_bytes(bytes).expect("a trained policy");
-        Playground::new(
-            load(include_bytes!("../trained/advance.bin")),
-            load(include_bytes!("../trained/retreat.bin")),
-            load(include_bytes!("../trained/bounce.bin")),
-        )
+    /// The playground with the AIs in `folder`, each move's in its own file
+    /// (`advance.bin`, `retreat.bin`, `bounce.bin`), as
+    /// `tools/motion/export_policy.py` writes them; for native tools, which
+    /// read them as they run rather than built in (`src/bin/play_check.rs`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn from_folder(folder: &std::path::Path) -> Result<Playground, String> {
+        let load = |clip: Clip| {
+            let path = folder.join(format!("{}.bin", clip.name()));
+            let bytes =
+                std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+            Policy::from_bytes(&bytes).map_err(|error| format!("{}: {error}", path.display()))
+        };
+        Ok(Playground::new(
+            load(Clip::Advance)?,
+            load(Clip::Retreat)?,
+            load(Clip::Bounce)?,
+        ))
     }
 
     /// One action, `action_seconds` long, the player asking for `wanted`.
     pub fn act(&mut self, wanted: Clip) {
+        let seconds = self.env.action_seconds();
+        self.since_change += seconds;
+        self.since_loop += seconds;
         if let Some(lain) = self.down {
             self.env.step(&[0.0; ACTION_SIZE]);
-            let lain = lain + self.env.action_seconds();
+            let lain = lain + seconds;
             if lain >= DOWN_SECONDS {
                 self.env.reset();
                 self.down = None;
+                self.since_change = 0.0;
+                self.since_loop = f64::INFINITY;
             } else {
                 self.down = Some(lain);
             }
@@ -196,17 +290,24 @@ impl Playground {
             && (self.switching != Switching::AtStarts || self.at_start_moment())
         {
             self.env.switch_to_nearest(wanted, from_starts);
+            self.since_change = 0.0;
         }
-        let policy = &self.policies[match self.env.clip() {
-            Clip::Advance => 0,
-            Clip::Retreat => 1,
-            Clip::Bounce => 2,
-        }];
+        let policy = &self.policies[self.env.clip().index()];
         let action = policy.act(&self.env.observation());
-        match self.env.step(&action).ended {
+        let before = self.env.time();
+        let outcome = self.env.step(&action);
+        if self.env.time() < before {
+            self.since_loop = 0.0;
+        }
+        match outcome.ended {
             Some(Ended::Fell) => {
                 self.falls += 1;
                 self.down = Some(0.0);
+                self.last_fall = Some(Fall {
+                    clip: self.env.clip(),
+                    since_change: self.since_change,
+                    since_loop: self.since_loop,
+                });
             }
             Some(Ended::TimeUp | Ended::Strayed) => {
                 let clip = self.env.clip();
@@ -214,6 +315,17 @@ impl Playground {
             }
             None => {}
         }
+    }
+
+    /// When it last fell, what it was doing.
+    pub fn last_fall(&self) -> Option<Fall> {
+        self.last_fall
+    }
+
+    /// How its last change of move, or going back in its held part, fitted
+    /// it (`training::Match`).
+    pub fn last_match(&self) -> Option<Match> {
+        self.env.last_match()
     }
 
     /// Its move has just passed one of its start moments: the last action
@@ -299,8 +411,18 @@ mod tests {
         }
     }
 
+    /// The AIs in `src/trained/`, read as the tests run, so that a newly
+    /// trained AI changes no build.
+    fn trained() -> Playground {
+        Playground::from_folder(&trained_folder()).expect("the trained AIs")
+    }
+
+    fn trained_folder() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/trained")
+    }
+
     fn play_session(switching: Switching) {
-        let mut play = Playground::trained();
+        let mut play = trained();
         play.switching = switching;
         let mut seconds = 0.0;
         for (wanted, lasting) in SESSION {
@@ -326,8 +448,7 @@ mod tests {
     /// `src/bin/moves.rs` plays it.
     #[test]
     fn a_player_steers_the_fighter_forward_and_back() {
-        let mut play = Playground::trained();
-        play.switching = Switching::AtStarts;
+        let mut play = trained();
         let hold = |play: &mut Playground, wanted: Clip, seconds: f64| {
             for _ in 0..(seconds / play.action_seconds()).round() as usize {
                 play.act(wanted);
@@ -345,12 +466,10 @@ mod tests {
     /// float rounding.
     #[test]
     fn each_trained_policy_acts_as_its_actor_did() {
-        for (name, bytes) in [
-            ("advance", &include_bytes!("../trained/advance.bin")[..]),
-            ("retreat", &include_bytes!("../trained/retreat.bin")[..]),
-            ("bounce", &include_bytes!("../trained/bounce.bin")[..]),
-        ] {
-            let policy = Policy::from_bytes(bytes).expect("a policy");
+        for clip in Clip::ALL {
+            let name = clip.name();
+            let bytes = std::fs::read(trained_folder().join(format!("{name}.bin"))).expect(name);
+            let policy = Policy::from_bytes(&bytes).expect("a policy");
             assert!(!policy.examples().is_empty(), "{name} keeps no examples");
             for (inputs, wanted) in policy.examples() {
                 let action = policy.act(inputs);
