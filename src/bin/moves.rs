@@ -1,6 +1,6 @@
 //! Moves: one fighter you steer with the moves the movement AI learned
 //! (`rp::play::Playground`). The right arrow or D steps forward, the left
-//! arrow or A steps back, and letting go bounces in the stance; on a touch
+//! arrow or A steps back, and letting go stands in the guard; on a touch
 //! screen, the two buttons at the bottom do the same. Each move is played by
 //! the AI trained on it, on the engine itself; the fighter changes moves at
 //! once, as each AI practised taking over from the others, and one that
@@ -73,7 +73,7 @@ fn wanted(buttons: &Buttons) -> Clip {
     match (forward, back) {
         (true, false) => Clip::Advance,
         (false, true) => Clip::Retreat,
-        _ => Clip::Bounce,
+        _ => Clip::Stand,
     }
 }
 
@@ -84,7 +84,7 @@ fn trained() -> Playground {
     Playground::new(
         load(include_bytes!("../trained/advance.bin")),
         load(include_bytes!("../trained/retreat.bin")),
-        load(include_bytes!("../trained/bounce.bin")),
+        load(include_bytes!("../trained/stand.bin")),
     )
 }
 
@@ -145,7 +145,7 @@ async fn film(dir: std::path::PathBuf, args: &[String]) {
         camera_x,
         start_x,
         body_height,
-        Clip::Bounce,
+        Clip::Stand,
         &buttons,
     );
     next_frame().await;
@@ -162,7 +162,7 @@ async fn film(dir: std::path::PathBuf, args: &[String]) {
                     until += lasting;
                     time < until
                 })
-                .map_or(Clip::Bounce, |(clip, _)| *clip)
+                .map_or(Clip::Stand, |(clip, _)| *clip)
         };
         let falls = play.falls();
         play.act(wanted);
@@ -321,6 +321,7 @@ fn draw(
             Clip::Advance => "Stepping forward",
             Clip::Retreat => "Stepping back",
             Clip::Bounce => "Bouncing in its stance",
+            Clip::Stand => "Standing in its guard",
         }
     };
     draw_text(doing, 20.0, 72.0, 24.0, ink);
@@ -337,7 +338,7 @@ fn draw(
         soft,
     );
     draw_text(
-        "Right arrow or D: step forward.  Left arrow or A: step back.  Let go: bounce.",
+        "Right arrow or D: step forward.  Left arrow or A: step back.  Let go: stand.",
         20.0,
         128.0,
         18.0,

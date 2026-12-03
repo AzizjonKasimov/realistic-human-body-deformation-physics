@@ -7,14 +7,14 @@
 //! "plays well", and what it was doing when it fell.
 //!
 //!   play_check [--ais src/trained] [--sessions 32] [--minutes 1] [--hold 1.5]
-//!              [--threads 8] [--seed 1] [--switching anywhere|from-starts|at-starts]
+//!              [--threads 8] [--seed 1] [--switching anywhere|from-starts|at-starts] [--joints]
 //!
 //! The first line is for scripts: `falls_per_minute=F falls=N minutes=M`.
 
 use std::path::PathBuf;
 
-use realistic_physics::play::{Fall, Playground, Presses, Switching};
-use realistic_physics::training::{Clip, Match};
+use realistic_physics::play::{Fall, Playground, Presses, Switching, MOVES};
+use realistic_physics::training::{Clip, JointUse, Match};
 
 /// What one session found.
 struct Session {
@@ -24,6 +24,8 @@ struct Session {
     /// Every change of move the fighter made: the move it left, how the new
     /// move's moment fitted it, and whether it fell within `SOON` after.
     switches: Vec<(Clip, Match, bool)>,
+    /// How its joints moved (`JointUse`).
+    joints: JointUse,
 }
 
 /// A fall this soon after a change of move, in seconds, counts against
@@ -41,8 +43,9 @@ fn play(folder: &PathBuf, seed: u64, minutes: f64, hold: f64, switching: Switchi
         seconds: actions as f64 * step,
         changes: 0,
         switches: Vec::new(),
+        joints: JointUse::default(),
     };
-    let mut wanted = Clip::Bounce;
+    let mut wanted = Clip::Stand;
     let mut since_switch = f64::INFINITY;
     for _ in 0..actions {
         let next = presses.next(step);
@@ -66,6 +69,7 @@ fn play(folder: &PathBuf, seed: u64, minutes: f64, hold: f64, switching: Switchi
             }
         }
     }
+    session.joints = *play.joint_use();
     session
 }
 
@@ -160,7 +164,7 @@ fn main() {
         f64::from(changes) / total_minutes,
         folder.display()
     );
-    let by_move: Vec<String> = Clip::ALL
+    let by_move: Vec<String> = MOVES
         .iter()
         .map(|&clip| {
             let count = falls.iter().filter(|fall| fall.clip == clip).count();
@@ -229,8 +233,8 @@ fn main() {
         )
     );
     let mut pairs: Vec<(String, Box<dyn Fn(&(Clip, Match, bool)) -> bool>)> = Vec::new();
-    for from in Clip::ALL {
-        for to in Clip::ALL {
+    for from in MOVES {
+        for to in MOVES {
             if from != to {
                 pairs.push((
                     format!("{} to {}", from.name(), to.name()),
@@ -244,4 +248,14 @@ fn main() {
         .map(|(name, test)| (name.as_str(), test.as_ref()))
         .collect();
     println!("{}", by(&switches, "change", &groups));
+    if args.iter().any(|a| a == "--joints") {
+        let mut joints = JointUse::default();
+        for session in &results {
+            joints.add(&session.joints);
+        }
+        println!("each joint over all the sessions:");
+        for line in joints.lines() {
+            println!("  {line}");
+        }
+    }
 }

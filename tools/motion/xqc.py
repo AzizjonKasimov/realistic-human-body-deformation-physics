@@ -270,9 +270,16 @@ class Learner:
         critic_width: int = 512,
         critic_depth: int = 4,
         batch: int = 128,
+        smooth=0.0,
     ):
         self.moves, self.obs_size, self.act_size, self.device = moves, obs, act, device
         self.batch = batch
+        # How much the actors are taught to keep their aim from jumping
+        # between one moment and the next (`_step`, CAPS): one weight for
+        # every joint, or one each.
+        weights = np.broadcast_to(np.asarray(smooth, np.float32), (act,))
+        self.smooth = float(weights.sum()) > 0.0
+        self.smooth_weights = torch.as_tensor(weights.copy(), device=device)
         self.graphs = device.type == "cuda"
         if self.graphs:
             torch.backends.cuda.matmul.allow_tf32 = True
@@ -477,6 +484,17 @@ class Learner:
         x = torch.cat([s, action], -1).repeat_interleave(2, dim=0)
         q = (F.softmax(self.critics(x), dim=-1) * self.atoms).sum(-1).view(M, 2, B).min(1).values
         actor_loss = (alpha * log_prob - q).mean(-1).sum()
+        if self.smooth:
+            # The aim it plays at a moment and at the next kept close (CAPS's
+            # temporal term, Mysore et al. 2021, "Regularizing Action
+            # Policies for Smooth Control with Reinforcement Learning"),
+            # within a try: the trained AIs changed each joint's aim by 2 to
+            # 5 degrees every thirtieth of a second, and their head, neck,
+            # trunk and arms wobbled 4 to 90 times as much as the recorded
+            # person's (`play_check --joints`).
+            both = self.actors.deterministic(torch.cat([s, s2], 1))
+            change = (((both[:, :B] - both[:, B:]) ** 2) * self.smooth_weights).sum(-1)
+            actor_loss = actor_loss + self.smooth * (change * (1.0 - done)).mean(-1).sum()
         actor_loss.backward()
         self.actor_opt.step()
         project_weights(self.actors)

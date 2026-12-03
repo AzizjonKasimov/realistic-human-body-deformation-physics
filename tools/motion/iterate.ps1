@@ -52,7 +52,7 @@ try {
 }
 
 if ($Install) {
-    foreach ($move in @('advance', 'retreat', 'bounce')) {
+    foreach ($move in @('advance', 'retreat', 'stand')) {
         Copy-Item -LiteralPath (Join-Path $outPath "ais\$move.bin") -Destination (Join-Path $repoRoot "src\trained\$move.bin")
     }
     & (Join-Path $repoRoot 'tools\build_moves_web.ps1')

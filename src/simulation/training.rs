@@ -121,7 +121,7 @@ pub struct Practice {
     pub loops: bool,
     /// The moves a try may start in and change among, by `Clip::index`;
     /// none means the fighter's own move alone.
-    pub clips: [bool; 3],
+    pub clips: [bool; 4],
     /// Change moves as a player would, every this many seconds on average
     /// (each hold 0.15 s plus a random wait, exponential): to a move drawn
     /// from `clips`, at once, from its moment nearest the way the fighter
@@ -193,11 +193,14 @@ pub enum Clip {
     /// Bouncing in place in a fighting stance, 7.5 s
     /// (`src/recorded/bounce.csv`).
     Bounce,
+    /// Standing still in a fighting stance, its guard up (`src/recorded/stand.csv`:
+    /// the stance held, what the playground does when no key is held).
+    Stand,
 }
 
 impl Clip {
     /// Every move, in the order their AIs are kept (`index`).
-    pub const ALL: [Clip; 3] = [Clip::Advance, Clip::Retreat, Clip::Bounce];
+    pub const ALL: [Clip; 4] = [Clip::Advance, Clip::Retreat, Clip::Bounce, Clip::Stand];
 
     pub fn named(name: &str) -> Option<Clip> {
         Clip::ALL.into_iter().find(|clip| clip.name() == name)
@@ -208,6 +211,7 @@ impl Clip {
             Clip::Advance => "advance",
             Clip::Retreat => "retreat",
             Clip::Bounce => "bounce",
+            Clip::Stand => "stand",
         }
     }
 
@@ -217,24 +221,26 @@ impl Clip {
             Clip::Advance => 0,
             Clip::Retreat => 1,
             Clip::Bounce => 2,
+            Clip::Stand => 3,
         }
     }
 
     /// The move's recording, read once and shared by every fighter.
     fn recording(self) -> &'static Recording {
-        static RECORDINGS: std::sync::OnceLock<[Recording; 3]> = std::sync::OnceLock::new();
+        static RECORDINGS: std::sync::OnceLock<[Recording; 4]> = std::sync::OnceLock::new();
         &RECORDINGS.get_or_init(|| {
             [
                 Recording::parse(include_str!("../recorded/advance.csv")),
                 Recording::parse(include_str!("../recorded/retreat.csv")),
                 Recording::parse(include_str!("../recorded/bounce.csv")),
+                Recording::parse(include_str!("../recorded/stand.csv")),
             ]
         })[self.index()]
     }
 
     /// The moments a try may start at (`start_moments`), worked out once.
     fn starts(self) -> &'static [f64] {
-        static STARTS: std::sync::OnceLock<[Vec<f64>; 3]> = std::sync::OnceLock::new();
+        static STARTS: std::sync::OnceLock<[Vec<f64>; 4]> = std::sync::OnceLock::new();
         &STARTS.get_or_init(|| {
             Clip::ALL.map(|clip| {
                 start_moments(clip.recording(), clip.held().1)
@@ -264,6 +270,8 @@ impl Clip {
             Clip::Advance => (1.0, 5.0),
             Clip::Retreat => (1.6, 5.0),
             Clip::Bounce => (0.6, 6.0),
+            // The stance held: every moment alike, any loops into any.
+            Clip::Stand => (0.5, 3.5),
         }
     }
 }
@@ -284,7 +292,7 @@ impl Clip {
     /// thirtieth of a second from its start, worked out once: what changing
     /// moves compares the fighter with.
     fn readings(self) -> &'static [Reading] {
-        static READINGS: std::sync::OnceLock<[Vec<Reading>; 3]> = std::sync::OnceLock::new();
+        static READINGS: std::sync::OnceLock<[Vec<Reading>; 4]> = std::sync::OnceLock::new();
         &READINGS.get_or_init(|| {
             Clip::ALL.map(|clip| {
                 let recording = clip.recording();
@@ -678,6 +686,84 @@ pub struct Env {
     /// second, along and up; and how its last change of move fitted it.
     hips_speed: (f64, f64),
     last_match: Option<Match>,
+    /// How its joints moved over all its play, never reset (`JointUse`);
+    /// the turns asked and held two actions back, the last action, and the
+    /// actions so far in this try.
+    joint_use: JointUse,
+    turns_before: [[f64; ACTION_SIZE]; 2],
+    last_action: [f64; ACTION_SIZE],
+    try_actions: u32,
+}
+
+/// How each joint a pose turns moved over all of a fighter's play, for the
+/// checks (`play_check --joints`), each in `Hinge::ALL`'s order: the world's
+/// steps it stood at an end of its range (within 0.02 rad) and those its
+/// muscles pulled with all their strength, each way (the way a pose's turn
+/// of it is negative first, `hinge_ways`); and over its actions, how much
+/// its turn wobbled from one to the next (the sum of squares of its second
+/// difference, radians), how much the recorded person's turn did over the
+/// same moments, and how much the AI's action changed (the sum of squares,
+/// in radians of aim).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct JointUse {
+    pub steps: u32,
+    pub at_stop: [[u32; 2]; ACTION_SIZE],
+    pub at_full: [[u32; 2]; ACTION_SIZE],
+    pub actions: u32,
+    pub wobble: [f64; ACTION_SIZE],
+    pub recorded_wobble: [f64; ACTION_SIZE],
+    pub action_change: [f64; ACTION_SIZE],
+}
+
+impl JointUse {
+    /// The two summed.
+    pub fn add(&mut self, other: &JointUse) {
+        self.steps += other.steps;
+        self.actions += other.actions;
+        for place in 0..ACTION_SIZE {
+            for way in 0..2 {
+                self.at_stop[place][way] += other.at_stop[place][way];
+                self.at_full[place][way] += other.at_full[place][way];
+            }
+            self.wobble[place] += other.wobble[place];
+            self.recorded_wobble[place] += other.recorded_wobble[place];
+            self.action_change[place] += other.action_change[place];
+        }
+    }
+
+    /// A line a joint: at its range's ends and at full strength, each way,
+    /// as shares of the steps; its wobble against the recording's, and the
+    /// AI's action changing, each the root mean square between actions, in
+    /// degrees.
+    pub fn lines(&self) -> Vec<String> {
+        let steps = f64::from(self.steps.max(1));
+        let actions = f64::from(self.actions.max(1));
+        let rms = |sum: f64| (sum / actions).sqrt().to_degrees();
+        Hinge::ALL
+            .iter()
+            .enumerate()
+            .map(|(place, &hinge)| {
+                let ways = hinge_ways(hinge);
+                let share = |count: u32| 100.0 * f64::from(count) / steps;
+                format!(
+                    "{:<15} at its range's end: {} {:.1}%, {} {:.1}%; at full strength: {} {:.1}%, {} {:.1}%; \
+                     wobble {:.2} deg (the recording's {:.2}); the AI's aim changing {:.2} deg",
+                    hinge_name(hinge),
+                    ways[0],
+                    share(self.at_stop[place][0]),
+                    ways[1],
+                    share(self.at_stop[place][1]),
+                    ways[0],
+                    share(self.at_full[place][0]),
+                    ways[1],
+                    share(self.at_full[place][1]),
+                    rms(self.wobble[place]),
+                    rms(self.recorded_wobble[place]),
+                    rms(self.action_change[place]),
+                )
+            })
+            .collect()
+    }
 }
 
 /// How the moment a change of move went on from fitted the fighter
@@ -773,9 +859,18 @@ impl Env {
             stopped: false,
             hips_speed: (0.0, 0.0),
             last_match: None,
+            joint_use: JointUse::default(),
+            turns_before: [[0.0; ACTION_SIZE]; 2],
+            last_action: [0.0; ACTION_SIZE],
+            try_actions: 0,
         };
         env.reset();
         env
+    }
+
+    /// How its joints moved over all its play (`JointUse`).
+    pub fn joint_use(&self) -> &JointUse {
+        &self.joint_use
     }
 
     /// The same fighter practising as `practice` says, its random starts
@@ -1007,6 +1102,7 @@ impl Env {
         self.start_index = 0;
         self.first_body = body;
         self.first_pose = readings[frame_of(at)];
+        self.try_actions = 0;
         self.last_pose = self.first_pose;
         at
     }
@@ -1044,6 +1140,20 @@ impl Env {
         let h = world.materials.fixed_dt / world.materials.substeps as f64;
         for (place, &index) in rig.hinges.iter().enumerate() {
             let joint = world.bone_joints[index];
+            // At an end of its range, the same way round as the strength.
+            if let Some(turn) = world.joint_turn(index) {
+                let window_way = if turn <= joint.min_angle + 0.02 {
+                    -1.0
+                } else if turn >= joint.max_angle - 0.02 {
+                    1.0
+                } else {
+                    0.0
+                };
+                if window_way != 0.0 {
+                    let way = usize::from(-frame.facing * window_way > 0.0);
+                    self.joint_use.at_stop[place][way] += 1;
+                }
+            }
             let limit =
                 world.drive_limit(&joint) * h * world.muscle_strength(world.joint_body(&joint));
             if limit <= 0.0 {
@@ -1062,8 +1172,10 @@ impl Env {
             };
             let way = usize::from(-frame.facing * window_way > 0.0);
             self.strength.at_full[place][way] += 1;
+            self.joint_use.at_full[place][way] += 1;
         }
         self.strength.steps += 1;
+        self.joint_use.steps += 1;
     }
 
     /// Each foot's ends, the lead's first, where they are and whether they
@@ -1180,6 +1292,7 @@ impl Env {
         self.last_body = self.first_body;
         self.last_pose = self.first_pose;
         self.hips_speed = (0.0, 0.0);
+        self.try_actions = 0;
         self.try_clip = self.clip;
         self.try_start = self.start_time;
         self.try_seconds = 0.0;
@@ -1384,6 +1497,25 @@ impl Env {
             (body.hips.0 - self.last_body.hips.0) / seconds,
             (body.hips.1 - self.last_body.hips.1) / seconds,
         );
+        // Each joint's wobble, the fighter's and the recording's, and the
+        // AI's aim changing (`JointUse`), from the third action of a try or
+        // of a move.
+        if self.try_actions >= 2 {
+            self.joint_use.actions += 1;
+            for place in 0..ACTION_SIZE {
+                let held = body.turns[place] - 2.0 * self.last_body.turns[place]
+                    + self.turns_before[1][place];
+                let asked = wanted.turns[place] - 2.0 * self.last_pose.turns[place]
+                    + self.turns_before[0][place];
+                let change = turns[place] - self.last_action[place];
+                self.joint_use.wobble[place] += held * held;
+                self.joint_use.recorded_wobble[place] += asked * asked;
+                self.joint_use.action_change[place] += change * change;
+            }
+        }
+        self.turns_before = [self.last_pose.turns, self.last_body.turns];
+        self.last_action = turns;
+        self.try_actions += 1;
         self.last_body = body;
         self.last_pose = wanted;
         let reward = if fell || strayed { 0.0 } else { reward as f32 };
@@ -1915,7 +2047,7 @@ mod tests {
     /// shoulders up to 0.34 rad from the guard over half of them.)
     #[test]
     fn no_move_holds_the_spine_far_from_the_guard() {
-        for clip in [Clip::Advance, Clip::Retreat, Clip::Bounce] {
+        for clip in Clip::ALL {
             let recording = clip.recording();
             let stance = profile::stance();
             let poses: Vec<Reading> = (0..)
@@ -2063,7 +2195,7 @@ mod tests {
     #[ignore = "prints the recording's start moments; run with --ignored --nocapture"]
     fn print_start_moments() {
         let stance = profile::stance();
-        for clip in [Clip::Advance, Clip::Retreat, Clip::Bounce] {
+        for clip in Clip::ALL {
             let recording = clip.recording();
             println!("{clip:?}, {:.2} s:", recording.duration());
             let mut seconds = 0.0;

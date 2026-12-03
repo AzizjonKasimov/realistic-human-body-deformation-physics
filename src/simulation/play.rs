@@ -2,16 +2,19 @@
 //! (`Policy`, written by `tools/motion/export_policy.py` into
 //! `src/trained/`) and a fighter that a player steers with them
 //! (`Playground`): it steps forward or back while the player asks, and
-//! bounces in its stance otherwise, each move followed by the AI trained on
+//! stands in its guard otherwise, each move followed by the AI trained on
 //! it, as `training::Env` trained it.
 
-use super::training::{hold_seconds, Clip, Ended, Env, Match, Practice, ACTION_SIZE};
+use super::training::{hold_seconds, Clip, Ended, Env, JointUse, Match, Practice, ACTION_SIZE};
 use super::{Vec2, World};
 
 /// How wide the playground's world is, in pixels: about 200 m, the fighter
 /// starting about its middle (`Env::new`), so it can step a long way
 /// either way before it meets a side.
 pub const PLAY_WIDTH: f64 = 64_000.0;
+/// The moves a player steers among: forward and back while a key is held,
+/// standing in the guard while none is.
+pub const MOVES: [Clip; 3] = [Clip::Advance, Clip::Retreat, Clip::Stand];
 /// How long a fighter that fell lies before it stands in its stance again,
 /// in seconds.
 const DOWN_SECONDS: f64 = 1.5;
@@ -138,13 +141,13 @@ pub struct Presses {
 
 impl Presses {
     /// Presses drawn from `seed`, each held `mean_hold` seconds on average,
-    /// starting with the bounce, as the playground starts.
+    /// starting by standing, as the playground starts.
     pub fn new(seed: u64, mean_hold: f64) -> Presses {
         let mut presses = Presses {
             random: 0x9E37_79B9_7F4A_7C15 ^ seed.wrapping_mul(0xBF58_476D_1CE4_E5B9),
             mean_hold,
             left: 0.0,
-            wanted: Clip::Bounce,
+            wanted: Clip::Stand,
         };
         presses.left = presses.draw_hold();
         presses
@@ -154,7 +157,7 @@ impl Presses {
     pub fn next(&mut self, seconds: f64) -> Clip {
         self.left -= seconds;
         if self.left <= 0.0 {
-            let others: Vec<Clip> = Clip::ALL
+            let others: Vec<Clip> = MOVES
                 .into_iter()
                 .filter(|&clip| clip != self.wanted)
                 .collect();
@@ -194,7 +197,7 @@ pub enum Switching {
 }
 
 /// One fighter that a player steers with the moves the AI learned: forward,
-/// back, or bouncing in its stance. Each action goes on with the move asked
+/// back, or standing in its guard. Each action goes on with the move asked
 /// for from the moment of its recording nearest the way the fighter stands
 /// (`Env::switch_to_nearest`), so it changes moves without standing still
 /// first; a move that runs out goes on from its own nearest moment; and a
@@ -202,8 +205,8 @@ pub enum Switching {
 /// its world began.
 pub struct Playground {
     env: Env,
-    /// The AIs for stepping forward, stepping back, and bouncing, in
-    /// `Clip::ALL`'s order.
+    /// The AIs for stepping forward, stepping back, and standing, in
+    /// `MOVES`' order.
     policies: [Policy; 3],
     /// How long it has lain since it fell, while it lies.
     down: Option<f64>,
@@ -229,16 +232,16 @@ pub struct Fall {
 
 impl Playground {
     /// The fighter in its stance about the middle of a world `PLAY_WIDTH`
-    /// wide, bouncing, with the AIs trained for each move. A held move keeps
+    /// wide, standing in its guard, with the AIs trained for each move. A held move keeps
     /// going in its held part (`Clip::held`, `Practice::loops`).
-    pub fn new(advance: Policy, retreat: Policy, bounce: Policy) -> Playground {
+    pub fn new(advance: Policy, retreat: Policy, stand: Policy) -> Playground {
         let held = Practice {
             loops: true,
             ..Practice::default()
         };
         Playground {
-            env: Env::new(Clip::Bounce, 0.0, &[], PLAY_WIDTH).practising(held, 0),
-            policies: [advance, retreat, bounce],
+            env: Env::new(Clip::Stand, 0.0, &[], PLAY_WIDTH).practising(held, 0),
+            policies: [advance, retreat, stand],
             down: None,
             falls: 0,
             switching: Switching::Anywhere,
@@ -249,7 +252,7 @@ impl Playground {
     }
 
     /// The playground with the AIs in `folder`, each move's in its own file
-    /// (`advance.bin`, `retreat.bin`, `bounce.bin`), as
+    /// (`advance.bin`, `retreat.bin`, `stand.bin`), as
     /// `tools/motion/export_policy.py` writes them; for native tools, which
     /// read them as they run rather than built in (`src/bin/play_check.rs`).
     #[cfg(not(target_arch = "wasm32"))]
@@ -263,7 +266,7 @@ impl Playground {
         Ok(Playground::new(
             load(Clip::Advance)?,
             load(Clip::Retreat)?,
-            load(Clip::Bounce)?,
+            load(Clip::Stand)?,
         ))
     }
 
@@ -292,7 +295,10 @@ impl Playground {
             self.env.switch_to_nearest(wanted, from_starts);
             self.since_change = 0.0;
         }
-        let policy = &self.policies[self.env.clip().index()];
+        let policy = &self.policies[MOVES
+            .iter()
+            .position(|&clip| clip == self.env.clip())
+            .expect("a move of the playground")];
         let action = policy.act(&self.env.observation());
         let before = self.env.time();
         let outcome = self.env.step(&action);
@@ -326,6 +332,11 @@ impl Playground {
     /// it (`training::Match`).
     pub fn last_match(&self) -> Option<Match> {
         self.env.last_match()
+    }
+
+    /// How its joints moved over all its play (`training::JointUse`).
+    pub fn joint_use(&self) -> &JointUse {
+        self.env.joint_use()
     }
 
     /// Its move has just passed one of its start moments: the last action
@@ -380,19 +391,19 @@ mod tests {
 
     /// A player's presses: each move asked for, and for how many seconds.
     const SESSION: [(Clip, f64); 13] = [
-        (Clip::Bounce, 2.0),
+        (Clip::Stand, 2.0),
         (Clip::Advance, 4.0),
-        (Clip::Bounce, 1.5),
+        (Clip::Stand, 1.5),
         (Clip::Retreat, 4.0),
         (Clip::Advance, 1.0),
         (Clip::Retreat, 1.0),
         (Clip::Advance, 0.5),
-        (Clip::Bounce, 2.0),
+        (Clip::Stand, 2.0),
         (Clip::Advance, 9.0),
-        (Clip::Bounce, 0.7),
+        (Clip::Stand, 0.7),
         (Clip::Retreat, 9.0),
         (Clip::Advance, 2.0),
-        (Clip::Bounce, 3.0),
+        (Clip::Stand, 3.0),
     ];
 
     /// Steers the playground through `SESSION` and prints where the fighter
@@ -466,7 +477,7 @@ mod tests {
     /// float rounding.
     #[test]
     fn each_trained_policy_acts_as_its_actor_did() {
-        for clip in Clip::ALL {
+        for clip in MOVES {
             let name = clip.name();
             let bytes = std::fs::read(trained_folder().join(format!("{name}.bin"))).expect(name);
             let policy = Policy::from_bytes(&bytes).expect("a policy");

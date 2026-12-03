@@ -76,7 +76,9 @@ SUFFIX = ".exe" if sys.platform == "win32" else ""
 EXE = REPO / "target" / "release" / f"train_env{SUFFIX}"
 PLAY_CHECK = REPO / "target" / "release" / f"play_check{SUFFIX}"
 # What each clip shows, for the films (`rp::training::Clip`).
-CLIP_NAMES = {"advance": "stepping forward", "retreat": "stepping back", "bounce": "bouncing in stance"}
+CLIP_NAMES = {"advance": "stepping forward", "retreat": "stepping back", "bounce": "bouncing in stance", "stand": "standing still in the guard"}
+# The moves the playground steers among (`rp::play::MOVES`), whose AIs `play_check` needs.
+PLAYGROUND_MOVES = ["advance", "retreat", "stand"]
 # The discount, for every move: XQC's 1 - 5 / T for tries of about 200
 # steps, as the takes' held parts give (the first runs' 0.974 to 0.978).
 GAMMA = 0.975
@@ -260,6 +262,21 @@ class ActorCritic(nn.Module):
 
     def value(self, obs):
         return self.critic(obs).squeeze(-1)
+
+
+def smooth_weights(weight: float) -> list:
+    """How strongly each joint's aim is kept from jumping (`xqc.Learner`'s
+    `smooth`), in the order the AI turns them (`profile::Hinge::ALL`: lower
+    back, middle back, neck, head, then each side's shoulder, elbow, wrist,
+    hip, knee, ankle, the lead's first): the neck, head and arms at `weight`,
+    the trunk at a third of it, the legs not at all. Kept on every joint at
+    1, the steps fell from 5 or 6 of their 5 or 6 starts at 60,000 samples a
+    move and the playground 8.6 times a minute (2.8 without): the legs must
+    correct fast to balance, while the shaking was the upper body's (its
+    joints wobbled 4 to 90 times the recorded person's, the legs' 1.2 to 1.8)."""
+    trunk, neck_head, arm, leg = weight / 3.0, weight, weight, 0.0
+    side = [arm, arm, arm, leg, leg, leg]
+    return [trunk, trunk, neck_head, neck_head] + side + side
 
 
 def practice_of(args) -> dict:
@@ -564,7 +581,7 @@ def export_ais(learner, clips: list, obs: int, act: int, folder: Path) -> list:
     states = learner.actor_states()
     for k, clip in enumerate(clips):
         lines.append(f"{clip}: " + export_policy.write_policy(states[k], obs, act, folder / f"{clip}.bin"))
-    for clip in CLIP_NAMES:
+    for clip in PLAYGROUND_MOVES:
         if clip not in clips:
             shutil.copyfile(REPO / "src" / "trained" / f"{clip}.bin", folder / f"{clip}.bin")
     return lines
@@ -601,7 +618,7 @@ def train_xqc(args):
     per_move = args.samples or 1_000_000
     capacity = min(int(per_move * 1.5) + 10_000, 1_000_000)
     learner = xqc.Learner(
-        moves, engine.obs, engine.act, [GAMMA] * moves, capacity, device, args.critic_width, args.critic_depth, args.batch
+        moves, engine.obs, engine.act, [GAMMA] * moves, capacity, device, args.critic_width, args.critic_depth, args.batch, smooth_weights(args.smooth)
     )
     acting, freeze = False, 0
     if args.init:
@@ -1050,7 +1067,7 @@ def play(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", type=Path, default=REPO / "output" / "movement_ai" / "run")
-    parser.add_argument("--clips", default="advance,retreat,bounce", help="the moves to train, each its own AI, all at once")
+    parser.add_argument("--clips", default="advance,retreat,stand", help="the moves to train, each its own AI, all at once")
     parser.add_argument("--clip", default=None, help="one move: to train alone, or which move --play films")
     parser.add_argument("--samples", type=int, default=140_000, help="train until each move has this many samples (0: by --minutes)")
     parser.add_argument("--minutes", type=float, default=0, help="stop after this many minutes, if sooner")
@@ -1066,6 +1083,7 @@ def main():
     parser.add_argument("--threads", type=int, default=8)
     parser.add_argument("--utd", type=float, default=2.0, help="updates of each move's networks for each of its samples")
     parser.add_argument("--batch", type=int, default=128)
+    parser.add_argument("--smooth", type=float, default=0.0, help="teach the AIs to keep the upper body's aim from jumping between moments (CAPS), this strongly")
     parser.add_argument("--critic-width", type=int, default=512)
     parser.add_argument("--critic-depth", type=int, default=4)
     parser.add_argument("--score-every", type=int, default=20_000, help="score every move every this many samples a move (0: only at the end)")
