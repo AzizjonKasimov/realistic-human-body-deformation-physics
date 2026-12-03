@@ -24,6 +24,7 @@ mod mover;
 mod on_all_cores;
 mod outline;
 mod phases;
+pub mod play;
 #[cfg(test)]
 mod properties;
 mod punch;
@@ -41,7 +42,6 @@ mod stopped_ends;
 mod tendons;
 mod tissue;
 mod tools;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod training;
 mod tuning;
 

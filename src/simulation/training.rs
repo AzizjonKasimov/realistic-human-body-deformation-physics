@@ -425,6 +425,8 @@ struct Reading {
 pub struct Env {
     start: World,
     world: World,
+    /// The move it follows, and its recording.
+    clip: Clip,
     recording: Recording,
     /// Seconds into the episode.
     time: f64,
@@ -513,6 +515,7 @@ impl Env {
         let mut env = Env {
             world: start.clone(),
             start,
+            clip,
             recording,
             time: 0.0,
             seconds,
@@ -605,6 +608,79 @@ impl Env {
     /// seconds (`start_moments`).
     pub fn start_moments(&self) -> &[f64] {
         &self.starts
+    }
+
+    /// The move it follows now.
+    pub fn clip(&self) -> Clip {
+        self.clip
+    }
+
+    /// The world it moves in.
+    pub fn world(&self) -> &World {
+        &self.world
+    }
+
+    /// How far into its recording it is, in seconds.
+    pub fn time(&self) -> f64 {
+        self.time
+    }
+
+    /// Where the fighter's hips are in its world, in pixels.
+    pub fn hips_in_world(&self) -> Vec2 {
+        let (rig, _) = self.rig();
+        self.world.bones[rig.pelvis].b
+    }
+
+    /// How far forward of where it was built the fighter's hips are, in
+    /// metres (back is negative).
+    pub fn metres_forward(&self) -> f64 {
+        self.read_body().hips.0 * METRES
+    }
+
+    /// Follows `clip` from here on without standing the fighter back in its
+    /// stance: from the moment of the recording whose pose is nearest the
+    /// way the fighter stands now (`pose_distance`; motion matching), among
+    /// its start moments if `from_starts` (`start_moments`, where the AI
+    /// learned to begin) or else any at least `SHORTEST_TRY` before the
+    /// recording's end, measured from where the fighter is. Gives that
+    /// moment, in seconds. A move that has run out goes on the same way,
+    /// from its own nearest moment (`play::Playground`).
+    pub fn switch_to_nearest(&mut self, clip: Clip, from_starts: bool) -> f64 {
+        if clip != self.clip {
+            self.clip = clip;
+            self.recording = clip.recording();
+            self.seconds = self.recording.duration();
+            self.starts = start_moments(&self.recording)
+                .into_iter()
+                .map(|(seconds, _)| seconds)
+                .collect();
+        }
+        let body = self.read_body();
+        let stance = profile::stance();
+        let last = (self.seconds - SHORTEST_TRY).max(0.0);
+        let moments: Vec<f64> = if from_starts {
+            self.starts.clone()
+        } else {
+            (0..)
+                .map(|frame| f64::from(frame) / 30.0)
+                .take_while(|&seconds| seconds <= last)
+                .collect()
+        };
+        let mut nearest = (f64::MAX, 0.0);
+        for seconds in moments {
+            let off = pose_distance(&body, &read_pose(&self.recording.pose_at(seconds, &stance)));
+            if off < nearest.0 {
+                nearest = (off, seconds);
+            }
+        }
+        let at = nearest.1;
+        self.time = at;
+        self.start_time = at;
+        self.start_index = 0;
+        self.first_body = body;
+        self.first_pose = read_pose(&self.recording.pose_at(at, &stance));
+        self.last_pose = self.first_pose;
+        at
     }
 
     /// Notes whether any of the fighter's flesh or bones stood at a side of
@@ -862,7 +938,9 @@ impl Env {
         out
     }
 
-    fn action_seconds(&self) -> f64 {
+    /// How long each action lasts, in seconds: `STEPS_PER_ACTION` steps of
+    /// the world.
+    pub fn action_seconds(&self) -> f64 {
         self.start.materials.fixed_dt * STEPS_PER_ACTION as f64
     }
 
@@ -1021,6 +1099,23 @@ fn read_pose(pose: &profile::Pose) -> Reading {
         fists: joints.knuckles,
         feet: joints.ball,
     }
+}
+
+/// How far apart two ways of standing are (`Env::switch_to_nearest`): the
+/// joints' turns, in radians, and each foot's place from the hips, a
+/// quarter of a body height counting as a radian.
+fn pose_distance(a: &Reading, b: &Reading) -> f64 {
+    let turns: f64 = (0..16)
+        .map(|place| (a.turns[place] - b.turns[place]).powi(2))
+        .sum();
+    let feet: f64 = (0..2)
+        .map(|side| {
+            let across = (a.feet[side].0 - a.hips.0) - (b.feet[side].0 - b.hips.0);
+            let up = (a.feet[side].1 - a.hips.1) - (b.feet[side].1 - b.hips.1);
+            across * across + up * up
+        })
+        .sum();
+    turns + 16.0 * feet
 }
 
 /// Many fighters learning at once, played on all cores.

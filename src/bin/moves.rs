@@ -1,0 +1,247 @@
+//! Moves: one fighter you steer with the moves the movement AI learned
+//! (`rp::play::Playground`). The right arrow or D steps forward, the left
+//! arrow or A steps back, and letting go bounces in the stance; on a touch
+//! screen, the two buttons at the bottom do the same. Each move is played by
+//! the AI trained on it, on the engine itself; a fighter that falls gets up
+//! where it began. `tools/build_moves_web.ps1` builds it for the browser.
+
+use macroquad::prelude::*;
+use realistic_physics as rp;
+use rp::draw::{with_alpha, Palette, Scene, SkinRim, WorldCamera};
+use rp::play::{Playground, Switching};
+use rp::training::Clip;
+
+/// The most actions one frame plays: on a slow device the fighter moves
+/// slower rather than stalling to catch up.
+const MOST_ACTIONS_A_FRAME: u32 = 4;
+/// Body heights to metres.
+const METRES: f64 = 1.75;
+/// How much of the window's height the fighter stands.
+const BODY_SHARE: f64 = 0.5;
+/// Where the floor lies, as a share of the window's height from its top.
+const FLOOR_SHARE: f64 = 0.74;
+
+fn window_conf() -> Conf {
+    Conf {
+        window_title: "Moves".to_owned(),
+        window_width: 1100,
+        window_height: 700,
+        high_dpi: true,
+        sample_count: 4,
+        ..Conf::default()
+    }
+}
+
+/// The two buttons a touch screen steers with, at the window's bottom
+/// corners.
+struct Buttons {
+    back: Rect,
+    forward: Rect,
+}
+
+impl Buttons {
+    fn now() -> Buttons {
+        let tall = (screen_height() * 0.13).clamp(56.0, 110.0);
+        let wide = tall * 1.5;
+        let y = screen_height() - tall - 16.0;
+        Buttons {
+            back: Rect::new(16.0, y, wide, tall),
+            forward: Rect::new(screen_width() - 16.0 - wide, y, wide, tall),
+        }
+    }
+}
+
+/// The move asked for: forward or back while its key or button is held,
+/// and bouncing while neither (or both) are.
+fn wanted(buttons: &Buttons) -> Clip {
+    let mut forward = is_key_down(KeyCode::Right) || is_key_down(KeyCode::D);
+    let mut back = is_key_down(KeyCode::Left) || is_key_down(KeyCode::A);
+    let mut press = |at: Vec2| {
+        forward |= buttons.forward.contains(at);
+        back |= buttons.back.contains(at);
+    };
+    for touch in touches() {
+        if !matches!(touch.phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+            press(touch.position);
+        }
+    }
+    if is_mouse_button_down(MouseButton::Left) {
+        press(mouse_position().into());
+    }
+    match (forward, back) {
+        (true, false) => Clip::Advance,
+        (false, true) => Clip::Retreat,
+        _ => Clip::Bounce,
+    }
+}
+
+#[macroquad::main(window_conf)]
+async fn main() {
+    let mut play = Playground::trained();
+    // Each AI learned to begin from its stance, so the fighter changes moves
+    // when its move passes a moment near it: half the falls of changing at
+    // once, in `print_play_session`.
+    play.switching = Switching::AtStarts;
+    let mut rim = SkinRim::of(play.world());
+    let body_height = rp::world_frame().height;
+    let start_x = play.hips_in_world().x;
+    let mut camera_x = start_x;
+    let mut owed = 0.0;
+    loop {
+        let buttons = Buttons::now();
+        let wanted = wanted(&buttons);
+        let frame = f64::from(get_frame_time());
+        let step = play.action_seconds();
+        owed += frame;
+        let mut played = 0;
+        while owed >= step && played < MOST_ACTIONS_A_FRAME {
+            play.act(wanted);
+            owed -= step;
+            played += 1;
+        }
+        if played == MOST_ACTIONS_A_FRAME {
+            owed = 0.0;
+        }
+        rim.refresh(play.world());
+        // The view follows the hips, and jumps with a fighter that got up
+        // where it began.
+        let hips = play.hips_in_world().x;
+        if (hips - camera_x).abs() > 2.0 * body_height {
+            camera_x = hips;
+        } else {
+            camera_x += (hips - camera_x) * (3.0 * frame).min(1.0);
+        }
+        draw(
+            &play,
+            &rim,
+            camera_x,
+            start_x,
+            body_height,
+            wanted,
+            &buttons,
+        );
+        next_frame().await;
+    }
+}
+
+fn draw(
+    play: &Playground,
+    rim: &SkinRim,
+    camera_x: f64,
+    start_x: f64,
+    body_height: f64,
+    wanted: Clip,
+    buttons: &Buttons,
+) {
+    let (width, height) = (screen_width(), screen_height());
+    let world = play.world();
+    let scale = f64::from(height) * BODY_SHARE / body_height;
+    let floor = f64::from(height) * FLOOR_SHARE;
+    let view = rp::View {
+        scale,
+        offset: rp::Vec2 {
+            x: f64::from(width) / 2.0 - camera_x * scale,
+            y: floor - world.floor_y() * scale,
+        },
+    };
+    let palette = Palette::default();
+    let scene = Scene {
+        world,
+        rim,
+        palette,
+        width,
+        height,
+        floor_y: floor as f32,
+        world_floor_y: world.floor_y() as f32,
+        anatomy: false,
+        debug: false,
+        show_tool: false,
+        tool_blood: 0.0,
+        pressing: false,
+    };
+    rp::draw::draw_background(&scene);
+
+    // A mark on the floor every metre from where the fighter began.
+    let per_metre = body_height / METRES;
+    let half = f64::from(width) / 2.0 / scale;
+    let first = ((camera_x - half - start_x) / per_metre).floor() as i32;
+    let last = ((camera_x + half - start_x) / per_metre).ceil() as i32;
+    for metre in first..=last {
+        let x = (view.offset.x + (start_x + f64::from(metre) * per_metre) * scale) as f32;
+        let y = floor as f32;
+        let strong = if metre == 0 { 0.6 } else { 0.3 };
+        draw_line(x, y, x, y + 12.0, 2.0, with_alpha(WHITE, strong));
+        draw_text(
+            &format!("{metre} m"),
+            x + 4.0,
+            y + 28.0,
+            18.0,
+            with_alpha(WHITE, strong),
+        );
+    }
+
+    set_camera(&WorldCamera::of(view));
+    rp::draw::draw_body_layers(&scene);
+    rp::draw::draw_effects(&scene);
+    set_default_camera();
+
+    // What it is doing, how far it has come, and how often it fell.
+    let ink = Color::new(0.93, 0.93, 0.95, 1.0);
+    let soft = with_alpha(ink, 0.65);
+    draw_text("Moves the AI learned", 20.0, 40.0, 32.0, ink);
+    let doing = if play.down() {
+        "Fell. Getting up again..."
+    } else {
+        match play.clip() {
+            Clip::Advance => "Stepping forward",
+            Clip::Retreat => "Stepping back",
+            Clip::Bounce => "Bouncing in its stance",
+        }
+    };
+    draw_text(doing, 20.0, 72.0, 24.0, ink);
+    let falls = match play.falls() {
+        0 => "no falls yet".to_owned(),
+        1 => "fell once".to_owned(),
+        n => format!("fell {n} times"),
+    };
+    draw_text(
+        &format!("{:+.1} m from the start, {falls}", play.metres_forward()),
+        20.0,
+        100.0,
+        20.0,
+        soft,
+    );
+    draw_text(
+        "Right arrow or D: step forward.  Left arrow or A: step back.  Let go: bounce.",
+        20.0,
+        128.0,
+        18.0,
+        soft,
+    );
+
+    // The buttons, lit while their move is asked for.
+    for (rect, forward) in [(buttons.back, false), (buttons.forward, true)] {
+        let lit = wanted
+            == if forward {
+                Clip::Advance
+            } else {
+                Clip::Retreat
+            };
+        draw_rectangle(
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            with_alpha(ink, if lit { 0.32 } else { 0.12 }),
+        );
+        draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 2.0, with_alpha(ink, 0.5));
+        let (cx, cy, size) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0, rect.h * 0.28);
+        let towards = if forward { 1.0 } else { -1.0 };
+        draw_triangle(
+            vec2(cx + towards * size, cy),
+            vec2(cx - towards * size, cy - size),
+            vec2(cx - towards * size, cy + size),
+            ink,
+        );
+    }
+}
