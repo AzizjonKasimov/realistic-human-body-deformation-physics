@@ -58,7 +58,14 @@ struct Buttons {
 impl Buttons {
     fn now(punches: bool) -> Buttons {
         let tall = (screen_height() * 0.13).clamp(56.0, 110.0);
-        let wide = tall * 1.5;
+        let mut wide = tall * 1.5;
+        if punches {
+            // Four in a row across a narrow screen, a phone held upright,
+            // narrower so that none covers another: at their full width the
+            // punches' buttons lay over the steps', and a finger on forward
+            // threw a cross (2026-12-04, `tools/moves_check.ps1`).
+            wide = wide.min((screen_width() - 2.0 * 16.0 - 2.0 * 12.0 - 16.0) / 4.0);
+        }
         let y = screen_height() - tall - 16.0;
         let middle = screen_width() / 2.0;
         Buttons {
@@ -742,7 +749,9 @@ fn draw(
             with_alpha(ink, if lit { 0.32 } else { 0.12 }),
         );
         draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 2.0, with_alpha(ink, 0.5));
-        let size = (rect.h * 0.3).round();
+        // As large as the button's height allows, and narrow enough to fit
+        // a narrow button.
+        let size = (rect.h * 0.3).min(rect.w * 0.26).round();
         let text = measure_text(label, None, size as u16, 1.0);
         draw_text(
             label,
