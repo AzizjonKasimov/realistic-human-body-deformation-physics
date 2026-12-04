@@ -297,9 +297,9 @@ impl Recording {
 }
 
 /// The cross, measured from a side-on video of a boxer hitting a heavy bag
-/// (`src/recorded/cross.csv` says which).
+/// (`src/recorded/cross_youtube.csv` says which).
 pub(crate) fn cross() -> Recording {
-    Recording::parse(include_str!("recorded/cross.csv"))
+    Recording::parse(include_str!("recorded/cross_youtube.csv"))
 }
 
 /// Stepping forward in a fighting stance, from a motion capture

@@ -13,8 +13,16 @@ use super::{Vec2, World};
 /// either way before it meets a side.
 pub const PLAY_WIDTH: f64 = 64_000.0;
 /// The moves a player steers among: forward and back while a key is held,
-/// standing in the guard while none is.
-pub const MOVES: [Clip; 3] = [Clip::Advance, Clip::Retreat, Clip::Stand];
+/// standing in the guard while none is, and a jab or a cross thrown at a
+/// press (`Clip::is_strike`), again and again while it is held. A
+/// playground has the punches only when their AIs are given.
+pub const MOVES: [Clip; 5] = [
+    Clip::Advance,
+    Clip::Retreat,
+    Clip::Stand,
+    Clip::Jab,
+    Clip::Cross,
+];
 /// How long a fighter that fell lies before it stands in its stance again,
 /// in seconds.
 const DOWN_SECONDS: f64 = 1.5;
@@ -144,23 +152,25 @@ impl Policy {
 /// A player pressing at random, for checking how the fighter holds up
 /// (`src/bin/play_check.rs`): it holds each move a while, as the training's
 /// practice changes moves (`Practice::switch_every`, `training::hold_seconds`),
-/// then asks for one of the other two.
+/// then asks for one of the others its playground has (`Playground::moves`).
 pub struct Presses {
     random: u64,
     mean_hold: f64,
     left: f64,
     wanted: Clip,
+    moves: Vec<Clip>,
 }
 
 impl Presses {
-    /// Presses drawn from `seed`, each held `mean_hold` seconds on average,
-    /// starting by standing, as the playground starts.
-    pub fn new(seed: u64, mean_hold: f64) -> Presses {
+    /// Presses among `moves` drawn from `seed`, each held `mean_hold`
+    /// seconds on average, starting by standing, as the playground starts.
+    pub fn new(seed: u64, mean_hold: f64, moves: &[Clip]) -> Presses {
         let mut presses = Presses {
             random: 0x9E37_79B9_7F4A_7C15 ^ seed.wrapping_mul(0xBF58_476D_1CE4_E5B9),
             mean_hold,
             left: 0.0,
             wanted: Clip::Stand,
+            moves: moves.to_vec(),
         };
         presses.left = presses.draw_hold();
         presses
@@ -170,8 +180,10 @@ impl Presses {
     pub fn next(&mut self, seconds: f64) -> Clip {
         self.left -= seconds;
         if self.left <= 0.0 {
-            let others: Vec<Clip> = MOVES
-                .into_iter()
+            let others: Vec<Clip> = self
+                .moves
+                .iter()
+                .copied()
                 .filter(|&clip| clip != self.wanted)
                 .collect();
             self.wanted = others[(self.next_random() % others.len() as u64) as usize];
@@ -210,17 +222,18 @@ pub enum Switching {
 }
 
 /// One fighter that a player steers with the moves the AI learned: forward,
-/// back, or standing in its guard. Each action goes on with the move asked
-/// for from the moment of its recording nearest the way the fighter stands
-/// (`Env::switch_to_nearest`), so it changes moves without standing still
-/// first; a move that runs out goes on from its own nearest moment; and a
-/// fighter that falls lies a moment, then stands in its stance again where
-/// its world began.
+/// back, standing in its guard, and a jab or a cross. Each action goes on
+/// with the move asked for from the moment of its recording nearest the way
+/// the fighter stands (`Env::switch_to_nearest`), so it changes moves
+/// without standing still first, and a punch from its start once the punch
+/// before it is back at the guard (`Clip::is_strike`); a move that runs out
+/// goes on from its own nearest moment; and a fighter that falls lies a
+/// moment, then stands in its stance again where its world began.
 pub struct Playground {
     env: Env,
-    /// The AIs for stepping forward, stepping back, and standing, in
-    /// `MOVES`' order.
-    policies: [Policy; 3],
+    /// Each move it plays, with the AI trained for it: stepping forward,
+    /// stepping back, and standing, then the punches if given.
+    policies: Vec<(Clip, Policy)>,
     /// How long it has lain since it fell, while it lies.
     down: Option<f64>,
     falls: u32,
@@ -250,30 +263,34 @@ impl Playground {
     /// bend at their toes if the AIs learned to turn toes, and are the
     /// game's stiff feet if they learned before the fighter had any
     /// (`Policy::outputs`).
-    pub fn new(advance: Policy, retreat: Policy, stand: Policy) -> Playground {
-        Playground::built(advance, retreat, stand, &[])
+    /// `policies` gives each move's AI: stepping forward, stepping back,
+    /// and standing, which it must have, and the punches, which it may.
+    pub fn new(policies: Vec<(Clip, Policy)>) -> Playground {
+        Playground::built(policies, &[])
     }
 
     /// That playground, its fighter built with `settings` besides (each
     /// `name=value`, as `--set` takes them): the body the AIs learned on,
     /// where their training changed it.
-    pub fn built(
-        advance: Policy,
-        retreat: Policy,
-        stand: Policy,
-        settings: &[String],
-    ) -> Playground {
+    pub fn built(policies: Vec<(Clip, Policy)>, settings: &[String]) -> Playground {
+        for needed in [Clip::Advance, Clip::Retreat, Clip::Stand] {
+            assert!(
+                policies.iter().any(|(clip, _)| *clip == needed),
+                "a playground needs an AI for {}",
+                needed.name()
+            );
+        }
         let held = Practice {
             loops: true,
             ..Practice::default()
         };
-        let toes = advance.outputs() == ACTION_SIZE;
+        let toes = policies[0].1.outputs() == ACTION_SIZE;
         let mut all = vec![format!("fighter_toes={toes}")];
         all.extend(settings.iter().cloned());
         let settings = all;
         Playground {
             env: Env::new(Clip::Stand, 0.0, &settings, PLAY_WIDTH).practising(held, 0),
-            policies: [advance, retreat, stand],
+            policies,
             down: None,
             falls: 0,
             switching: Switching::Anywhere,
@@ -284,7 +301,8 @@ impl Playground {
     }
 
     /// The playground with the AIs in `folder`, each move's in its own file
-    /// (`advance.bin`, `retreat.bin`, `stand.bin`), as
+    /// (`advance.bin`, `retreat.bin`, `stand.bin`, and `jab.bin` and
+    /// `cross.bin` where the punches were trained), as
     /// `tools/motion/export_policy.py` writes them; for native tools, which
     /// read them as they run rather than built in (`src/bin/play_check.rs`).
     /// A `settings.txt` beside them, a `name=value` a line, is how their
@@ -302,22 +320,35 @@ impl Playground {
                     .collect()
             })
             .unwrap_or_default();
-        let load = |clip: Clip| {
+        let mut policies = Vec::new();
+        for clip in MOVES {
             let path = folder.join(format!("{}.bin", clip.name()));
+            if clip.is_strike() && !path.exists() {
+                continue;
+            }
             let bytes =
                 std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-            Policy::from_bytes(&bytes).map_err(|error| format!("{}: {error}", path.display()))
-        };
-        Ok(Playground::built(
-            load(Clip::Advance)?,
-            load(Clip::Retreat)?,
-            load(Clip::Stand)?,
-            &settings,
-        ))
+            let policy = Policy::from_bytes(&bytes)
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+            policies.push((clip, policy));
+        }
+        Ok(Playground::built(policies, &settings))
     }
 
-    /// One action, `action_seconds` long, the player asking for `wanted`.
+    /// The moves it plays, in `MOVES`' order: the punches only if their AIs
+    /// were given.
+    pub fn moves(&self) -> Vec<Clip> {
+        self.policies.iter().map(|(clip, _)| *clip).collect()
+    }
+
+    /// One action, `action_seconds` long, the player asking for `wanted`
+    /// (standing for a move it has no AI for).
     pub fn act(&mut self, wanted: Clip) {
+        let wanted = if self.policies.iter().any(|(clip, _)| *clip == wanted) {
+            wanted
+        } else {
+            Clip::Stand
+        };
         let seconds = self.env.action_seconds();
         self.since_change += seconds;
         self.since_loop += seconds;
@@ -326,6 +357,10 @@ impl Playground {
             let lain = lain + seconds;
             if lain >= DOWN_SECONDS {
                 self.env.reset();
+                // Up again in its guard, not finishing the punch it fell in.
+                if self.env.clip().is_strike() {
+                    self.env.switch_to_nearest(Clip::Stand, false);
+                }
                 self.down = None;
                 self.since_change = 0.0;
                 self.since_loop = f64::INFINITY;
@@ -335,16 +370,27 @@ impl Playground {
             return;
         }
         let from_starts = self.switching != Switching::Anywhere;
-        if wanted != self.env.clip()
+        let current = self.env.clip();
+        if current.is_strike() {
+            // A punch plays out to the guard; there the move asked for
+            // takes over, the same punch again if it is still held.
+            if self.env.strike_done() {
+                self.env.switch_to_nearest(wanted, from_starts);
+                self.since_change = 0.0;
+            }
+        } else if wanted != current
             && (self.switching != Switching::AtStarts || self.at_start_moment())
         {
             self.env.switch_to_nearest(wanted, from_starts);
             self.since_change = 0.0;
         }
-        let policy = &self.policies[MOVES
+        let clip = self.env.clip();
+        let policy = &self
+            .policies
             .iter()
-            .position(|&clip| clip == self.env.clip())
-            .expect("a move of the playground")];
+            .find(|(move_, _)| *move_ == clip)
+            .expect("a move of the playground")
+            .1;
         let action = policy.act(&self.env.observation());
         let before = self.env.time();
         let outcome = self.env.step(&action);
@@ -362,8 +408,11 @@ impl Playground {
                 });
             }
             Some(Ended::TimeUp | Ended::Strayed) => {
+                // A move goes on from where the fighter is; a punch that
+                // strayed is not thrown again unasked.
                 let clip = self.env.clip();
-                self.env.switch_to_nearest(clip, from_starts);
+                let next = if clip.is_strike() { Clip::Stand } else { clip };
+                self.env.switch_to_nearest(next, from_starts);
             }
             None => {}
         }
@@ -394,6 +443,12 @@ impl Playground {
     /// Seconds since its held move last went back in its held part.
     pub fn since_loop(&self) -> f64 {
         self.since_loop
+    }
+
+    /// Its last action began a move: a change of move, or a punch thrown
+    /// again (`act`).
+    pub fn just_changed(&self) -> bool {
+        self.since_change == 0.0
     }
 
     /// Its move has just passed one of its start moments: the last action
@@ -530,11 +585,44 @@ mod tests {
         assert!(back < -1.0, "held back 6 s, it went {back:+.2} m");
     }
 
+    /// A punch tapped is thrown once and played out to the guard, where the
+    /// fighter stands again, and one held is thrown again and again, as
+    /// `src/bin/moves.rs` plays them; the fighter stays up throughout.
+    #[test]
+    fn a_tapped_punch_plays_out_and_a_held_one_is_thrown_again() {
+        for punch in [Clip::Jab, Clip::Cross] {
+            let mut play = trained();
+            assert!(play.moves().contains(&punch), "no AI for {punch:?}");
+            for _ in 0..30 {
+                play.act(Clip::Stand);
+            }
+            play.act(punch);
+            let mut seconds = play.action_seconds();
+            while play.clip() == punch {
+                play.act(Clip::Stand);
+                seconds += play.action_seconds();
+                assert!(seconds < 5.0, "{punch:?} never came back to the guard");
+            }
+            assert!(
+                seconds >= 1.6,
+                "a tapped {punch:?} lasted only {seconds:.2} s"
+            );
+            assert_eq!(play.clip(), Clip::Stand);
+            let mut thrown = 0;
+            for _ in 0..(4.0 / play.action_seconds()).round() as usize {
+                play.act(punch);
+                thrown += usize::from(play.clip() == punch && play.just_changed());
+            }
+            assert!(thrown >= 2, "{punch:?} held 4 s was thrown {thrown} times");
+            assert_eq!(play.falls(), 0, "the fighter fell punching");
+        }
+    }
+
     /// The engine computes the actions the trained actors gave, to within
     /// float rounding.
     #[test]
     fn each_trained_policy_acts_as_its_actor_did() {
-        for clip in MOVES {
+        for clip in trained().moves() {
             let name = clip.name();
             let bytes = std::fs::read(trained_folder().join(format!("{name}.bin"))).expect(name);
             let policy = Policy::from_bytes(&bytes).expect("a policy");

@@ -1,11 +1,13 @@
 //! Moves: one fighter you steer with the moves the movement AI learned
 //! (`rp::play::Playground`). The right arrow or D steps forward, the left
-//! arrow or A steps back, and letting go stands in the guard; on a touch
-//! screen, the two buttons at the bottom do the same. Each move is played by
-//! the AI trained on it, on the engine itself; the fighter changes moves at
-//! once, as each AI practised taking over from the others, and one that
-//! falls gets up where it began. `tools/build_moves_web.ps1` builds it for
-//! the browser.
+//! arrow or A steps back, letting go stands in the guard, and J throws a
+//! jab and K a cross, as the Fight page's keys do (again and again while
+//! held); on a touch screen, the buttons at the bottom do the same. Each
+//! move is played by the AI trained on it, on the engine itself; the
+//! fighter changes moves at once, as each AI practised taking over from the
+//! others, a punch once it has come back to the guard, and one that falls
+//! gets up where it began. `tools/build_moves_web.ps1` builds it for the
+//! browser.
 
 use macroquad::prelude::*;
 use realistic_physics as rp;
@@ -34,46 +36,115 @@ fn window_conf() -> Conf {
     }
 }
 
-/// The two buttons a touch screen steers with, at the window's bottom
-/// corners.
+/// The buttons a touch screen steers with: stepping back and forward at the
+/// window's bottom corners, and the jab and the cross between them, there
+/// only when the playground has the punches.
 struct Buttons {
     back: Rect,
     forward: Rect,
+    jab: Option<Rect>,
+    cross: Option<Rect>,
 }
 
 impl Buttons {
-    fn now() -> Buttons {
+    fn now(punches: bool) -> Buttons {
         let tall = (screen_height() * 0.13).clamp(56.0, 110.0);
         let wide = tall * 1.5;
         let y = screen_height() - tall - 16.0;
+        let middle = screen_width() / 2.0;
         Buttons {
             back: Rect::new(16.0, y, wide, tall),
             forward: Rect::new(screen_width() - 16.0 - wide, y, wide, tall),
+            jab: punches.then(|| Rect::new(middle - 8.0 - wide, y, wide, tall)),
+            cross: punches.then(|| Rect::new(middle + 8.0, y, wide, tall)),
         }
     }
 }
 
-/// The move asked for: forward or back while its key or button is held,
-/// and bouncing while neither (or both) are.
-fn wanted(buttons: &Buttons) -> Clip {
-    let mut forward = is_key_down(KeyCode::Right) || is_key_down(KeyCode::D);
-    let mut back = is_key_down(KeyCode::Left) || is_key_down(KeyCode::A);
-    let mut press = |at: Vec2| {
-        forward |= buttons.forward.contains(at);
-        back |= buttons.back.contains(at);
-    };
-    for touch in touches() {
-        if !matches!(touch.phase, TouchPhase::Ended | TouchPhase::Cancelled) {
-            press(touch.position);
+/// What the player asks for: the move held this frame (`Asking::read`),
+/// and a punch pressed and not yet thrown, so that a tap shorter than an
+/// action still throws it, and one pressed during another punch is thrown
+/// once that one is back at the guard.
+struct Asking {
+    held: Clip,
+    pressed: Option<Clip>,
+}
+
+impl Asking {
+    /// Reads this frame's keys, touches, and mouse: a punch while its key
+    /// or button is held (the jab first if both are); else forward or back
+    /// while its key or button is held, and standing while neither (or
+    /// both) are; and a punch's key or button just pressed.
+    fn read(&mut self, buttons: &Buttons) {
+        let mut forward = is_key_down(KeyCode::Right) || is_key_down(KeyCode::D);
+        let mut back = is_key_down(KeyCode::Left) || is_key_down(KeyCode::A);
+        let mut jab = is_key_down(KeyCode::J);
+        let mut cross = is_key_down(KeyCode::K);
+        let on_jab = |at: Vec2| buttons.jab.is_some_and(|rect| rect.contains(at));
+        let on_cross = |at: Vec2| buttons.cross.is_some_and(|rect| rect.contains(at));
+        let mut press = |at: Vec2| {
+            forward |= buttons.forward.contains(at);
+            back |= buttons.back.contains(at);
+            jab |= on_jab(at);
+            cross |= on_cross(at);
+        };
+        for touch in touches() {
+            if !matches!(touch.phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+                press(touch.position);
+            }
+            if touch.phase == TouchPhase::Started {
+                if on_jab(touch.position) {
+                    self.pressed = Some(Clip::Jab);
+                } else if on_cross(touch.position) {
+                    self.pressed = Some(Clip::Cross);
+                }
+            }
+        }
+        if is_mouse_button_down(MouseButton::Left) {
+            press(mouse_position().into());
+        }
+        if is_mouse_button_pressed(MouseButton::Left) {
+            let at: Vec2 = mouse_position().into();
+            if on_jab(at) {
+                self.pressed = Some(Clip::Jab);
+            } else if on_cross(at) {
+                self.pressed = Some(Clip::Cross);
+            }
+        }
+        if is_key_pressed(KeyCode::J) {
+            self.pressed = Some(Clip::Jab);
+        } else if is_key_pressed(KeyCode::K) {
+            self.pressed = Some(Clip::Cross);
+        }
+        self.held = if jab {
+            Clip::Jab
+        } else if cross {
+            Clip::Cross
+        } else {
+            match (forward, back) {
+                (true, false) => Clip::Advance,
+                (false, true) => Clip::Retreat,
+                _ => Clip::Stand,
+            }
+        };
+    }
+
+    /// The move asked for now: a punch held, else one pressed and not yet
+    /// thrown, else the move held.
+    fn wanted(&self) -> Clip {
+        if self.held.is_strike() {
+            self.held
+        } else {
+            self.pressed.unwrap_or(self.held)
         }
     }
-    if is_mouse_button_down(MouseButton::Left) {
-        press(mouse_position().into());
-    }
-    match (forward, back) {
-        (true, false) => Clip::Advance,
-        (false, true) => Clip::Retreat,
-        _ => Clip::Stand,
+
+    /// After an action: a punch pressed is thrown once, and no longer asked
+    /// for once it has begun.
+    fn played(&mut self, play: &Playground) {
+        if self.pressed == Some(play.clip()) && play.just_changed() {
+            self.pressed = None;
+        }
     }
 }
 
@@ -81,11 +152,19 @@ fn wanted(buttons: &Buttons) -> Clip {
 /// so that a newly trained AI rebuilds the app and not the engine.
 fn trained() -> Playground {
     let load = |bytes: &[u8]| Policy::from_bytes(bytes).expect("a trained policy");
-    Playground::new(
-        load(include_bytes!("../trained/advance.bin")),
-        load(include_bytes!("../trained/retreat.bin")),
-        load(include_bytes!("../trained/stand.bin")),
-    )
+    Playground::new(vec![
+        (
+            Clip::Advance,
+            load(include_bytes!("../trained/advance.bin")),
+        ),
+        (
+            Clip::Retreat,
+            load(include_bytes!("../trained/retreat.bin")),
+        ),
+        (Clip::Stand, load(include_bytes!("../trained/stand.bin"))),
+        (Clip::Jab, load(include_bytes!("../trained/jab.bin"))),
+        (Clip::Cross, load(include_bytes!("../trained/cross.bin"))),
+    ])
 }
 
 /// Films a steering session for checking by eye, natively: `moves --film
@@ -138,7 +217,8 @@ async fn film(dir: std::path::PathBuf, args: &[String]) {
             .unwrap_or_else(|error| panic!("{error}")),
         None => trained(),
     };
-    let mut presses = Presses::new(seed, hold);
+    let mut presses = Presses::new(seed, hold, &play.moves());
+    let punches = play.moves().contains(&Clip::Jab);
     let mut rim = SkinRim::of(play.world());
     let body_height = rp::world_frame().height;
     let start_x = play.hips_in_world().x;
@@ -151,7 +231,7 @@ async fn film(dir: std::path::PathBuf, args: &[String]) {
     };
     // A first frame drawn and thrown away: text drawn for the first time
     // can come out garbled.
-    let buttons = Buttons::now();
+    let buttons = Buttons::now(punches);
     draw(
         &play,
         &rim,
@@ -190,7 +270,7 @@ async fn film(dir: std::path::PathBuf, args: &[String]) {
         } else {
             camera_x += (hips - camera_x) * (3.0 * step).min(1.0);
         }
-        let buttons = Buttons::now();
+        let buttons = Buttons::now(punches);
         draw(
             &play,
             &rim,
@@ -222,23 +302,30 @@ async fn main() {
     // The fighter changes moves at once, as each AI practised taking over
     // from the others (`Practice::switch_every`).
     let mut play = trained();
+    let punches = play.moves().contains(&Clip::Jab);
     let mut rim = SkinRim::of(play.world());
     let body_height = rp::world_frame().height;
     let start_x = play.hips_in_world().x;
     let mut camera_x = start_x;
     let mut owed = 0.0;
+    let mut asking = Asking {
+        held: Clip::Stand,
+        pressed: None,
+    };
     loop {
-        let buttons = Buttons::now();
-        let wanted = wanted(&buttons);
+        let buttons = Buttons::now(punches);
+        asking.read(&buttons);
         let frame = f64::from(get_frame_time());
         let step = play.action_seconds();
         owed += frame;
         let mut played = 0;
         while owed >= step && played < MOST_ACTIONS_A_FRAME {
-            play.act(wanted);
+            play.act(asking.wanted());
+            asking.played(&play);
             owed -= step;
             played += 1;
         }
+        let wanted = asking.wanted();
         if played == MOST_ACTIONS_A_FRAME {
             owed = 0.0;
         }
@@ -358,6 +445,8 @@ fn draw(
             Clip::Retreat => "Stepping back",
             Clip::Bounce => "Bouncing in its stance",
             Clip::Stand => "Standing in its guard",
+            Clip::Jab => "Jab",
+            Clip::Cross => "Cross",
         }
     };
     draw_text(doing, 20.0, 72.0, 24.0, ink);
@@ -380,8 +469,43 @@ fn draw(
         18.0,
         soft,
     );
+    if buttons.jab.is_some() {
+        draw_text(
+            "J: jab.  K: cross.  Hold to keep punching.",
+            20.0,
+            152.0,
+            18.0,
+            soft,
+        );
+    }
 
-    // The buttons, lit while their move is asked for.
+    // The punches' buttons, lit while the punch is asked for or thrown.
+    for (rect, punch, label) in [
+        (buttons.jab, Clip::Jab, "JAB"),
+        (buttons.cross, Clip::Cross, "CROSS"),
+    ] {
+        let Some(rect) = rect else { continue };
+        let lit = wanted == punch || (!play.down() && play.clip() == punch);
+        draw_rectangle(
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            with_alpha(ink, if lit { 0.32 } else { 0.12 }),
+        );
+        draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 2.0, with_alpha(ink, 0.5));
+        let size = (rect.h * 0.3).round();
+        let text = measure_text(label, None, size as u16, 1.0);
+        draw_text(
+            label,
+            rect.x + (rect.w - text.width) / 2.0,
+            rect.y + (rect.h + text.offset_y) / 2.0,
+            size,
+            ink,
+        );
+    }
+
+    // The steps' buttons, lit while their move is asked for.
     for (rect, forward) in [(buttons.back, false), (buttons.forward, true)] {
         let lit = wanted
             == if forward {

@@ -76,9 +76,9 @@ SUFFIX = ".exe" if sys.platform == "win32" else ""
 EXE = REPO / "target" / "release" / f"train_env{SUFFIX}"
 PLAY_CHECK = REPO / "target" / "release" / f"play_check{SUFFIX}"
 # What each clip shows, for the films (`rp::training::Clip`).
-CLIP_NAMES = {"advance": "stepping forward", "retreat": "stepping back", "bounce": "bouncing in stance", "stand": "standing still in the guard"}
+CLIP_NAMES = {"advance": "stepping forward", "retreat": "stepping back", "bounce": "bouncing in stance", "stand": "standing still in the guard", "jab": "a jab", "cross": "a cross"}
 # The moves the playground steers among (`rp::play::MOVES`), whose AIs `play_check` needs.
-PLAYGROUND_MOVES = ["advance", "retreat", "stand"]
+PLAYGROUND_MOVES = ["advance", "retreat", "stand", "jab", "cross"]
 # The joints a pose turns (`profile::Hinge::ALL`). A fighter whose feet bend
 # at the toes turns two more, its toes (`rp::training::ACTION_SIZE`): the
 # engine says how many it turns (`Engine.act`).
@@ -601,8 +601,10 @@ def export_ais(learner, clips: list, obs: int, act: int, folder: Path, settings=
     for k, clip in enumerate(clips):
         lines.append(f"{clip}: " + export_policy.write_policy(states[k], obs, act, folder / f"{clip}.bin"))
     for clip in PLAYGROUND_MOVES:
-        if clip not in clips:
-            shutil.copyfile(REPO / "src" / "trained" / f"{clip}.bin", folder / f"{clip}.bin")
+        built_in = REPO / "src" / "trained" / f"{clip}.bin"
+        # The punches only once their AIs are built in: a playground has them if given.
+        if clip not in clips and built_in.exists():
+            shutil.copyfile(built_in, folder / f"{clip}.bin")
     return lines
 
 

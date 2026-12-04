@@ -128,7 +128,7 @@ pub struct Practice {
     pub loops: bool,
     /// The moves a try may start in and change among, by `Clip::index`;
     /// none means the fighter's own move alone.
-    pub clips: [bool; 4],
+    pub clips: [bool; Clip::COUNT],
     /// Change moves as a player would, every this many seconds on average
     /// (each hold 0.15 s plus a random wait, exponential): to a move drawn
     /// from `clips`, at once, from its moment nearest the way the fighter
@@ -203,11 +203,27 @@ pub enum Clip {
     /// Standing still in a fighting stance, its guard up (`src/recorded/stand.csv`:
     /// the stance held, what the playground does when no key is held).
     Stand,
+    /// A jab with the lead hand, stepping in, from the guard back to the
+    /// guard in 1.7 s (`src/recorded/jab.csv`): a strike (`is_strike`).
+    Jab,
+    /// A cross with the rear hand, from the guard back to the guard in
+    /// 1.77 s (`src/recorded/cross.csv`): a strike (`is_strike`).
+    Cross,
 }
 
 impl Clip {
+    /// How many moves there are.
+    pub const COUNT: usize = 6;
+
     /// Every move, in the order their AIs are kept (`index`).
-    pub const ALL: [Clip; 4] = [Clip::Advance, Clip::Retreat, Clip::Bounce, Clip::Stand];
+    pub const ALL: [Clip; Clip::COUNT] = [
+        Clip::Advance,
+        Clip::Retreat,
+        Clip::Bounce,
+        Clip::Stand,
+        Clip::Jab,
+        Clip::Cross,
+    ];
 
     pub fn named(name: &str) -> Option<Clip> {
         Clip::ALL.into_iter().find(|clip| clip.name() == name)
@@ -219,6 +235,8 @@ impl Clip {
             Clip::Retreat => "retreat",
             Clip::Bounce => "bounce",
             Clip::Stand => "stand",
+            Clip::Jab => "jab",
+            Clip::Cross => "cross",
         }
     }
 
@@ -229,27 +247,45 @@ impl Clip {
             Clip::Retreat => 1,
             Clip::Bounce => 2,
             Clip::Stand => 3,
+            Clip::Jab => 4,
+            Clip::Cross => 5,
         }
+    }
+
+    /// A punch: thrown once from its start, the guard, and played out to
+    /// the guard again before any other move, as a punch once thrown cannot
+    /// be called back; held, it is thrown again (`Env::practise_change`,
+    /// `play::Playground::act`). The other moves go on for as long as they
+    /// are held, from whichever of their moments fits the fighter.
+    pub fn is_strike(self) -> bool {
+        matches!(self, Clip::Jab | Clip::Cross)
     }
 
     /// The move's recording, read once and shared by every fighter.
     fn recording(self) -> &'static Recording {
-        static RECORDINGS: std::sync::OnceLock<[Recording; 4]> = std::sync::OnceLock::new();
+        static RECORDINGS: std::sync::OnceLock<[Recording; Clip::COUNT]> =
+            std::sync::OnceLock::new();
         &RECORDINGS.get_or_init(|| {
             [
                 Recording::parse(include_str!("../recorded/advance.csv")),
                 Recording::parse(include_str!("../recorded/retreat.csv")),
                 Recording::parse(include_str!("../recorded/bounce.csv")),
                 Recording::parse(include_str!("../recorded/stand.csv")),
+                Recording::parse(include_str!("../recorded/jab.csv")),
+                Recording::parse(include_str!("../recorded/cross.csv")),
             ]
         })[self.index()]
     }
 
-    /// The moments a try may start at (`start_moments`), worked out once.
+    /// The moments a try may start at (`start_moments`), worked out once: a
+    /// strike's only at its start, the guard before the punch.
     fn starts(self) -> &'static [f64] {
-        static STARTS: std::sync::OnceLock<[Vec<f64>; 4]> = std::sync::OnceLock::new();
+        static STARTS: std::sync::OnceLock<[Vec<f64>; Clip::COUNT]> = std::sync::OnceLock::new();
         &STARTS.get_or_init(|| {
             Clip::ALL.map(|clip| {
+                if clip.is_strike() {
+                    return vec![0.0];
+                }
                 start_moments(clip.recording(), clip.held().1)
                     .into_iter()
                     .map(|(seconds, _)| seconds)
@@ -279,6 +315,9 @@ impl Clip {
             Clip::Bounce => (0.6, 6.0),
             // The stance held: every moment alike, any loops into any.
             Clip::Stand => (0.5, 3.5),
+            // A punch, guard to guard: the whole take, thrown again from its
+            // start (`loop_point`).
+            Clip::Jab | Clip::Cross => (0.0, self.recording().duration()),
         }
     }
 }
@@ -315,9 +354,13 @@ impl Clip {
     /// the end's, as motion matching would pick them (`pose_distance`,
     /// `SPEED_WEIGHT`), worked out once.
     pub fn loop_point(self) -> f64 {
-        static POINTS: std::sync::OnceLock<[f64; 4]> = std::sync::OnceLock::new();
+        static POINTS: std::sync::OnceLock<[f64; Clip::COUNT]> = std::sync::OnceLock::new();
         POINTS.get_or_init(|| {
             Clip::ALL.map(|clip| {
+                // A punch held is thrown again, from the guard it began in.
+                if clip.is_strike() {
+                    return clip.held().0;
+                }
                 let readings = clip.readings();
                 let (from, end) = clip.held();
                 let speed = |frame: usize| {
@@ -348,7 +391,8 @@ impl Clip {
     /// thirtieth of a second from its start, worked out once: what changing
     /// moves compares the fighter with.
     fn readings(self) -> &'static [Reading] {
-        static READINGS: std::sync::OnceLock<[Vec<Reading>; 4]> = std::sync::OnceLock::new();
+        static READINGS: std::sync::OnceLock<[Vec<Reading>; Clip::COUNT]> =
+            std::sync::OnceLock::new();
         &READINGS.get_or_init(|| {
             Clip::ALL.map(|clip| {
                 let recording = clip.recording();
@@ -1116,13 +1160,36 @@ impl Env {
 
     /// The practice's player: once its hold of the move is over, changes to
     /// another of `Practice::clips` at once, from its moment nearest the way
-    /// the fighter stands (`Practice::switch_every`). Gives what the fighter
-    /// saw just before the change, for the move handing over: its AI's last
-    /// action is judged by what came of it as if it went on.
+    /// the fighter stands (`Practice::switch_every`), a punch from its start
+    /// and only once the punch it is throwing is back at the guard
+    /// (`Clip::is_strike`), where a punch still held is thrown again. Gives
+    /// what the fighter saw just before the change, for the move handing
+    /// over: its AI's last action is judged by what came of it as if it
+    /// went on.
     pub fn practise_change(&mut self) -> Option<Vec<f32>> {
-        self.practice.switch_every?;
+        if self.practice.switch_every.is_none() {
+            // With no player changing moves, a punch held in a loop is
+            // thrown again once it is back at the guard.
+            if self.practice.loops && self.strike_done() {
+                let seen = self.observation();
+                self.switch_to_nearest(self.clip, true);
+                return Some(seen);
+            }
+            return None;
+        }
         self.hold_left -= self.action_seconds();
-        if self.hold_left > 0.0 {
+        if self.clip.is_strike() {
+            // A punch plays out to the guard whatever the player does; at
+            // the guard, one still held is thrown again.
+            if !self.strike_done() {
+                return None;
+            }
+            if self.hold_left > 0.0 {
+                let seen = self.observation();
+                self.switch_to_nearest(self.clip, true);
+                return Some(seen);
+            }
+        } else if self.hold_left > 0.0 {
             return None;
         }
         self.hold_left = self.draw_hold();
@@ -1132,7 +1199,13 @@ impl Env {
             .filter(|&clip| clip != self.clip)
             .collect();
         if others.is_empty() {
-            return None;
+            // Its own move alone: a punch is thrown again.
+            if !self.strike_done() {
+                return None;
+            }
+            let seen = self.observation();
+            self.switch_to_nearest(self.clip, true);
+            return Some(seen);
         }
         let seen = self.observation();
         let next = others[(self.next_random() % others.len() as u64) as usize];
@@ -1143,6 +1216,12 @@ impl Env {
     /// The move it follows now.
     pub fn clip(&self) -> Clip {
         self.clip
+    }
+
+    /// Its move is a punch that has come back to the guard: the end of its
+    /// take (`Clip::is_strike`).
+    pub fn strike_done(&self) -> bool {
+        self.clip.is_strike() && self.time + 1e-9 >= self.clip.held().1
     }
 
     /// The world it moves in.
@@ -1176,7 +1255,8 @@ impl Env {
     /// from where the fighter is. Gives that moment, in seconds.
     pub fn switch_to_nearest(&mut self, clip: Clip, from_starts: bool) -> f64 {
         let (_, end) = clip.held();
-        let moments: Vec<f64> = if from_starts {
+        // A punch is thrown from its start whatever the fighter is doing.
+        let moments: Vec<f64> = if from_starts || clip.is_strike() {
             clip.starts().to_vec()
         } else {
             moments_between(0.0, end - HELD_MARGIN)
@@ -1782,7 +1862,10 @@ impl Env {
         };
         if let Some(how) = ended {
             self.finish_try(how);
-        } else if self.practice.loops && at_end {
+        } else if self.practice.loops && at_end && !self.clip.is_strike() {
+            // A punch back at the guard waits there for whoever plays the
+            // fighter to throw it again or change moves (`practise_change`,
+            // `play::Playground::act`).
             self.loop_back();
         }
         outcome
@@ -2437,6 +2520,112 @@ mod tests {
         let outcome = env.step(&[0.0; ACTION_SIZE]);
         assert_eq!(outcome.ended, Some(Ended::Strayed));
         assert_eq!(outcome.reward, 0.0);
+    }
+
+    /// The practice's player throws each punch from its start and changes
+    /// moves only once it is back at the guard, however short its holds
+    /// (`Clip::is_strike`, `Env::practise_change`): a punch once thrown
+    /// cannot be called back, so no AI learns to hand over halfway through
+    /// one. The fighter's own hold on its hips keeps it up with no AI.
+    #[test]
+    fn the_practice_throws_each_punch_whole() {
+        let mut practice = Practice {
+            loops: true,
+            switch_every: Some(0.2),
+            ..Practice::default()
+        };
+        for clip in [Clip::Stand, Clip::Jab, Clip::Cross] {
+            practice.clips[clip.index()] = true;
+        }
+        let mut env = Env::new(Clip::Stand, 1.0, &[], TRAINING_WIDTH).practising(practice, 5);
+        let (mut thrown, mut whole) = (0, 0);
+        for _ in 0..600 {
+            let before = env.clip();
+            if env.step(&[0.0; ACTION_SIZE]).ended.is_some() {
+                env.reset();
+                continue;
+            }
+            let done = env.strike_done();
+            if env.practise_change().is_none() {
+                continue;
+            }
+            if before.is_strike() {
+                assert!(done, "{before:?} was cut short at {:.2} s", env.time());
+                whole += 1;
+            }
+            if env.clip().is_strike() {
+                assert_eq!(env.time(), 0.0, "{:?} began past its start", env.clip());
+                thrown += 1;
+            }
+        }
+        assert!(
+            thrown >= 4 && whole >= 4,
+            "{thrown} punches thrown, {whole} played out"
+        );
+    }
+
+    /// Prints, for each punch, every tenth of a second, how far the trunk
+    /// leans forward and where the punching fist is from its shoulder (its
+    /// reach in body heights and its angle above level): the recorded
+    /// person's, the pose laid over the fighter's stance asks
+    /// (`Recording::pose_at`), and the fighter's with no AI and with its
+    /// muscles following that pose. Where the fighter's punch differs from
+    /// the person's, it says whether the pose or the body is why (`cargo test
+    /// --release --lib print_punch_shapes -- --ignored --nocapture`).
+    #[test]
+    #[ignore = "prints how the punches lean and reach; run with --ignored --nocapture"]
+    fn print_punch_shapes() {
+        let degrees = |radians: f64| radians.to_degrees();
+        let lean_of = |hips: Place, neck: Place| degrees(lean_up(hips, neck));
+        let fist_of = |shoulder: Place, fist: Place| {
+            let (dx, dy) = (fist.0 - shoulder.0, fist.1 - shoulder.1);
+            (libm::hypot(dx, dy), degrees(libm::atan2(dy, dx)))
+        };
+        for (clip, side) in [(Clip::Jab, 0), (Clip::Cross, 1)] {
+            let recording = clip.recording();
+            let stance = profile::stance();
+            let mut env = Env::new(clip, 0.0, &[], TRAINING_WIDTH);
+            println!(
+                "{} ({} fist): trunk lean forward of upright, and the fist's reach and angle above level from its shoulder",
+                clip.name(),
+                ["lead", "rear"][side]
+            );
+            loop {
+                let seconds = env.time;
+                let frame = recording.frame_at(seconds);
+                let person_hips = (
+                    (frame.hip[0].0 + frame.hip[1].0) / 2.0,
+                    (frame.hip[0].1 + frame.hip[1].1) / 2.0,
+                );
+                let person = (
+                    lean_of(person_hips, frame.neck),
+                    fist_of(frame.shoulder[side], frame.knuckles[side]),
+                );
+                let asked = Joints::of(&recording.pose_at(seconds, &stance));
+                let posed = (
+                    lean_of(asked.hips, asked.neck),
+                    fist_of(asked.shoulder[side], asked.knuckles[side]),
+                );
+                let (rig, own) = env.rig();
+                let bones = &env.world.bones;
+                let at = |bone: usize, end_b: bool| {
+                    own.own(if end_b { bones[bone].b } else { bones[bone].a })
+                };
+                let held = (
+                    lean_of(at(rig.pelvis, true), at(rig.thoracic, true)),
+                    fist_of(at(rig.upper_arms[side], false), at(rig.hands[side], true)),
+                );
+                if libm::round(seconds * 30.0) as i64 % 3 == 0 {
+                    println!(
+                        "  {seconds:4.2} s  trunk: person {:+5.1}, pose {:+5.1}, fighter {:+5.1}   fist: person {:.3} at {:+5.1}, pose {:.3} at {:+5.1}, fighter {:.3} at {:+5.1}",
+                        person.0, posed.0, held.0, person.1 .0, person.1 .1, posed.1 .0, posed.1 .1, held.1 .0, held.1 .1
+                    );
+                }
+                if env.step(&[0.0; ACTION_SIZE]).ended.is_some() {
+                    break;
+                }
+            }
+        }
     }
 
     /// Prints, for each move the playground plays, how often its recording

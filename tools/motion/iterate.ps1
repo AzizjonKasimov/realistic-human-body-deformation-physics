@@ -33,7 +33,7 @@ $repoRoot = Get-RepoRoot
 $common = (git -C $PSScriptRoot rev-parse --path-format=absolute --git-common-dir).Trim()
 $python = Join-Path (Split-Path $common -Parent) '.venv_motion\Scripts\python.exe'
 if (-not (Test-Path -LiteralPath $python)) {
-    throw "No motion environment at $python: run tools\motion\setup.ps1 first."
+    throw "No motion environment at ${python}: run tools\motion\setup.ps1 first."
 }
 $started = Get-Date
 
@@ -52,8 +52,12 @@ try {
 }
 
 if ($Install) {
-    foreach ($move in @('advance', 'retreat', 'stand')) {
-        Copy-Item -LiteralPath (Join-Path $outPath "ais\$move.bin") -Destination (Join-Path $repoRoot "src\trained\$move.bin")
+    foreach ($move in @('advance', 'retreat', 'stand', 'jab', 'cross')) {
+        $trained = Join-Path $outPath "ais\$move.bin"
+        # A run that trained no punches leaves the built-in ones as they are.
+        if (Test-Path -LiteralPath $trained) {
+            Copy-Item -LiteralPath $trained -Destination (Join-Path $repoRoot "src\trained\$move.bin")
+        }
     }
     & (Join-Path $repoRoot 'tools\build_moves_web.ps1')
 }

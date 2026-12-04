@@ -36,7 +36,7 @@ const SOON: f64 = 1.5;
 fn play(folder: &PathBuf, seed: u64, minutes: f64, hold: f64, switching: Switching) -> Session {
     let mut play = Playground::from_folder(folder).unwrap_or_else(|error| panic!("{error}"));
     play.switching = switching;
-    let mut presses = Presses::new(seed, hold);
+    let mut presses = Presses::new(seed, hold, &play.moves());
     let step = play.action_seconds();
     let actions = (minutes * 60.0 / step).round() as usize;
     let mut session = Session {
