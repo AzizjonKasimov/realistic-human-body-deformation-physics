@@ -30,9 +30,10 @@
 
 use super::follow::{
     action_seconds, action_turns, chest_lean, driven, fighter_of, has_toes, leg_flung,
-    target_inputs, Follower, Reading,
+    read_fighter, target_inputs, Follower, Reading,
 };
 use super::mover::Move;
+use super::one_ai;
 use super::play::Policy;
 use super::rise::Down;
 use super::training::{
@@ -111,6 +112,25 @@ const FIST_BACK: f64 = 0.3;
 /// the Moves page plays.
 pub(super) struct TrainedAis {
     policies: Vec<(Clip, Policy)>,
+    /// One AI for all of a fighter's moves (`one_ai.rs`), moving it in
+    /// place of `policies`, if a run made one (`free.bin`).
+    free: Option<Policy>,
+}
+
+impl std::fmt::Debug for TrainedAis {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TrainedAis")
+            .field(
+                "moves",
+                &self
+                    .policies
+                    .iter()
+                    .map(|(clip, _)| clip.name())
+                    .collect::<Vec<_>>(),
+            )
+            .field("one_for_all", &self.free.is_some())
+            .finish()
+    }
 }
 
 impl TrainedAis {
@@ -118,8 +138,21 @@ impl TrainedAis {
     /// exports them (`train.py`'s `ais/`): for the checks that play a run's
     /// AIs in a world of two fighters before they are built in (`RP_AIS`,
     /// `use_ais_from`).
+    /// A folder with `free.bin`, one AI for all moves (`train.py
+    /// --one-ai`), has that AI move the fighters; the moves' own AIs in it,
+    /// if any, are kept for copying (`one_ai::teacher_action`).
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn from_folder(folder: &std::path::Path) -> Result<TrainedAis, String> {
+        let read = |name: &str| -> Result<Option<Policy>, String> {
+            let path = folder.join(name);
+            if !path.exists() {
+                return Ok(None);
+            }
+            let bytes =
+                std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+            Policy::from_bytes(&bytes).map(Some)
+        };
+        let free = read("free.bin")?;
         let mut policies = Vec::new();
         for clip in [
             Clip::Advance,
@@ -128,12 +161,25 @@ impl TrainedAis {
             Clip::Jab,
             Clip::Cross,
         ] {
-            let path = folder.join(format!("{}.bin", clip.name()));
-            let bytes =
-                std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-            policies.push((clip, Policy::from_bytes(&bytes)?));
+            match read(&format!("{}.bin", clip.name()))? {
+                Some(policy) => policies.push((clip, policy)),
+                None if free.is_none() => {
+                    return Err(format!(
+                        "{}: no {}.bin and no free.bin",
+                        folder.display(),
+                        clip.name()
+                    ))
+                }
+                None => {}
+            }
         }
-        Ok(TrainedAis { policies })
+        Ok(TrainedAis { policies, free })
+    }
+
+    /// The one AI for all moves, if there is one.
+    #[cfg(test)]
+    pub(super) fn one_for_all(&self) -> Option<&Policy> {
+        self.free.as_ref()
     }
 
     pub(super) fn policy(&self, clip: Clip) -> &Policy {
@@ -189,6 +235,7 @@ pub(super) fn trained_ais() -> &'static TrainedAis {
                 (Clip::Jab, load(include_bytes!("../trained/jab.bin"))),
                 (Clip::Cross, load(include_bytes!("../trained/cross.bin"))),
             ],
+            free: None,
         }
     })
 }
@@ -314,12 +361,29 @@ pub(super) struct AiMover {
     /// Training moves it, choosing each joint's turns in place of its AI
     /// (`World::hand_the_ais_to_training`).
     practice: Option<AiPractice>,
+    /// How long ago its move began, in seconds, and how it stood at the
+    /// start of the action before (`one_ai::free_observation`): what the
+    /// one AI for all moves sees of its move and of how fast it moves.
+    move_age: f64,
+    previous: Option<Reading>,
 }
 
 /// A fighter training moves in a world of two (`pairs.rs`): what its AI is
 /// to see for the action it takes next, and what came of the last.
 #[derive(Clone, Debug, Default)]
 struct AiPractice {
+    /// It is the one AI for all moves that learns (`one_ai.rs`), choosing
+    /// each joint's turn anywhere in its range, rewarded for its moves'
+    /// ends (`one_ai::task_reward`) and judged for how a person moves
+    /// (`Judged::amp`); and the moves' own AIs whose actions it copies
+    /// first (`label`, `one_ai::teacher_action`), if given.
+    free: bool,
+    teacher: Option<&'static TrainedAis>,
+    /// What its teacher would do for the action it is to take now.
+    label: Option<Vec<f32>>,
+    /// How it stood as its action began, read as a recorded pose reads
+    /// (`one_ai::amp_reading`).
+    amp_from: Option<Reading>,
     /// What its AI sees for the action it is to take now, waiting for
     /// training's choice (`World::act_for_ai`).
     due: Option<Vec<f32>>,
@@ -349,6 +413,9 @@ pub(crate) struct Judged {
     /// The move that played the action.
     pub(crate) clip: Clip,
     pub(crate) after: Vec<f32>,
+    /// What it did over the action, for the judge of how a person moves
+    /// (`one_ai::amp_features`): none unless the one AI learns.
+    pub(crate) amp: Vec<f32>,
 }
 
 impl std::fmt::Debug for AiMover {
@@ -364,6 +431,7 @@ impl std::fmt::Debug for AiMover {
             .field("fresh", &self.fresh)
             .field("backing", &self.backing)
             .field("practice", &self.practice)
+            .field("move_age", &self.move_age)
             .finish()
     }
 }
@@ -382,7 +450,17 @@ impl AiMover {
             fresh: true,
             backing: false,
             practice: None,
+            move_age: 0.0,
+            previous: None,
         }
+    }
+
+    /// It is moved by the one AI for all moves (`one_ai.rs`): the one
+    /// training teaches, or one built in.
+    fn free(&self) -> bool {
+        self.practice
+            .as_ref()
+            .map_or(self.ais.free.is_some(), |practice| practice.free)
     }
 
     /// The step it is taking, as the game reads a step (`Doing::step`): its
@@ -529,7 +607,11 @@ impl World {
         let Some(seen) = self.ai_turn(body, ai) else {
             return;
         };
-        let policy = ai.ais.policy(ai.follow.clip);
+        let ais = ai.ais;
+        let policy = match &ais.free {
+            Some(free) => free,
+            None => ais.policy(ai.follow.clip),
+        };
         let chosen = policy.act(&seen[..policy.inputs().min(seen.len())]);
         self.ai_act(body, ai, &chosen);
     }
@@ -570,6 +652,7 @@ impl World {
         }
         // The action under way has played all its steps: it ends.
         if let Some(action) = ai.action.take() {
+            ai.move_age += action_seconds(self);
             let (fighter, wanted) = ai.follow.arrive(self, body, &action.pose, action.ahead);
             let judged = ai
                 .practice
@@ -609,6 +692,8 @@ impl World {
             ai.fresh = false;
             ai.follow.clip = Clip::Stand;
             ai.follow.begin_at(self, body, 0.0);
+            ai.move_age = 0.0;
+            ai.previous = None;
         }
         // Leaning past where training ended a try as a fall, it falls. (A
         // leg flung out, which ends a try of practice too, is left to the AI:
@@ -627,7 +712,11 @@ impl World {
             return None;
         }
         self.choose_move(body, ai);
-        Some(self.ai_sees(body, ai))
+        let seen = self.ai_sees(body, ai);
+        if ai.free() {
+            ai.previous = Some(read_fighter(self, body));
+        }
+        Some(seen)
     }
 
     /// Fighter `body`'s action beginning, as its AI chose it (`chosen`,
@@ -637,8 +726,19 @@ impl World {
     /// off.
     fn ai_act(&mut self, body: usize, ai: &mut AiMover, chosen: &[f32]) {
         let toes = has_toes(self, body);
-        let turns = action_turns(chosen, if toes { ACTION_SIZE } else { POSE_JOINTS });
+        let free = ai.free();
+        // The one AI for all moves turns each joint anywhere in its range,
+        // counted from the stance; a move's own AI past its recorded pose.
+        let turns = if free {
+            one_ai::free_turns(self, body, chosen)
+        } else {
+            action_turns(chosen, if toes { ACTION_SIZE } else { POSE_JOINTS })
+        };
         let (pose, ahead) = ai.follow.pose_ahead(action_seconds(self));
+        let aimed_from = if free { profile::stance() } else { pose };
+        if let Some(practice) = ai.practice.as_mut() {
+            practice.amp_from = practice.free.then(|| one_ai::amp_reading(self, body));
+        }
         // Where its feet stand now, for where the game and the other
         // fighter take it to stand (`World::fighter_stands`), and for the
         // hand-written moves should it go down.
@@ -653,7 +753,7 @@ impl World {
                 (punching_side(ai.follow.clip), timing, self.jaw_ahead(body))
             });
         if let Some(mover) = self.bodies[body].mover.as_mut() {
-            mover.driven = Some(driven(pose, &turns));
+            mover.driven = Some(driven(aimed_from, &turns));
             if let Some(feet) = feet {
                 mover.stands_on(feet);
             }
@@ -675,6 +775,16 @@ impl World {
     /// hand-written punches aim at too. A move that is no punch aims at
     /// nothing.
     fn ai_sees(&self, body: usize, ai: &AiMover) -> Vec<f32> {
+        if ai.free() {
+            return one_ai::free_observation(
+                self,
+                body,
+                ai.previous.as_ref(),
+                ai.follow.clip,
+                ai.move_age,
+                self.jaw_ahead(body),
+            );
+        }
         let mut seen = ai.follow.observation(self, body, false);
         if ai.practice.is_some() || ai.ais.policy(ai.follow.clip).inputs() > seen.len() {
             let target = ai
@@ -736,22 +846,46 @@ impl World {
         // (`pairs::tests::print_pair_practice`), as a jab aimed out to
         // 1.09 m had reached for what lay beyond in practising alone.
         let in_reach = self.hips_room(body) + super::mover::NEAREST_STAND <= AIM_APART.1;
-        let reward = match self.jaw_ahead(body).filter(|_| follow.clip.is_strike()) {
-            Some(jaw) => {
+        // How far a punch's fist is from the other's jaw, in metres.
+        let fist_off = self
+            .jaw_ahead(body)
+            .filter(|_| follow.clip.is_strike())
+            .map(|jaw| {
                 let (rig, frame) = fighter_of(self, body);
                 let side = punching_side(follow.clip).index();
                 let fist = frame.own(self.bones[rig.hands[side]].b);
-                let off = libm::hypot(fist.0 - jaw.0, fist.1 - jaw.1) * METRES;
-                practice.hit |= off < HIT_DISTANCE;
-                if practice.hit {
-                    (1.0 - AIM_SHARE) * tracking + AIM_SHARE
-                } else if in_reach {
+                libm::hypot(fist.0 - jaw.0, fist.1 - jaw.1) * METRES
+            });
+        if let Some(off) = fist_off {
+            practice.hit |= off < HIT_DISTANCE;
+        }
+        let dt = action_seconds(self);
+        let reward = if practice.free {
+            // The one AI for all moves: what the move is for, nothing of
+            // its recording; how a person moves is judged in training
+            // (`amp` below).
+            one_ai::task_reward(
+                follow.clip,
+                &follow.last_body,
+                fighter,
+                dt,
+                practice.hit,
+                fist_off.filter(|_| in_reach),
+            )
+        } else {
+            match fist_off {
+                Some(_) if practice.hit => (1.0 - AIM_SHARE) * tracking + AIM_SHARE,
+                Some(off) if in_reach => {
                     (1.0 - AIM_SHARE) * tracking + AIM_SHARE * libm::exp(-4.0 * off * off)
-                } else {
-                    tracking
                 }
+                _ => tracking,
             }
-            None => tracking,
+        };
+        let amp = match (practice.free, practice.amp_from) {
+            (true, Some(from)) => {
+                one_ai::amp_features(&from, &one_ai::amp_reading(self, body), dt).to_vec()
+            }
+            _ => Vec::new(),
         };
         let fell =
             down || fighter.hips.1 < FALLEN_HIPS || chest_lean(self, body).abs() > FALLEN_LEAN;
@@ -769,6 +903,7 @@ impl World {
             flung: leg_flung(fighter, wanted),
             clip: follow.clip,
             after: Vec::new(),
+            amp,
         }
     }
 
@@ -778,11 +913,20 @@ impl World {
     /// before the world's step plays the rest, as `drive_ai_fighters` does
     /// for a fighter its AI moves; each try ends once its hips stray
     /// `stray_limit` metres from its recording's path, if given.
-    pub(crate) fn hand_the_ais_to_training(&mut self, stray_limit: Option<f64>) {
+    /// With `free`, it is the one AI for all moves that learns
+    /// (`one_ai.rs`), copying `teacher`'s moves first if given.
+    pub(super) fn hand_the_ais_to_training(
+        &mut self,
+        stray_limit: Option<f64>,
+        free: bool,
+        teacher: Option<&'static TrainedAis>,
+    ) {
         for state in &mut self.bodies {
             if let Some(ai) = state.ai.as_mut() {
                 ai.practice = Some(AiPractice {
                     stray_limit,
+                    free,
+                    teacher,
                     ..AiPractice::default()
                 });
             }
@@ -800,12 +944,58 @@ impl World {
             };
             if ai.practice.is_some() {
                 let seen = self.ai_turn(body, &mut ai);
+                // What the moves' own AIs would do now, for the one AI to
+                // copy.
+                let teacher = ai.practice.as_ref().and_then(|practice| practice.teacher);
+                let label = match (&seen, teacher) {
+                    (Some(_), Some(teacher)) => {
+                        let recorded = self.recorded_sees(body, &ai);
+                        Some(one_ai::teacher_action(
+                            self,
+                            body,
+                            &ai.follow,
+                            teacher.policy(ai.follow.clip),
+                            &recorded,
+                        ))
+                    }
+                    _ => None,
+                };
                 if let Some(practice) = ai.practice.as_mut() {
                     practice.due = seen;
+                    practice.label = label;
                 }
             }
             self.bodies[body].ai = Some(ai);
         }
+    }
+
+    /// What a move's own AI sees of fighter `body` (`Follower::observation`,
+    /// then where the other's jaw is for a punch, `target_inputs`), whatever
+    /// AI moves it: for copying those AIs (`one_ai::teacher_action`).
+    fn recorded_sees(&self, body: usize, ai: &AiMover) -> Vec<f32> {
+        let mut seen = ai.follow.observation(self, body, false);
+        let target = ai
+            .follow
+            .clip
+            .is_strike()
+            .then(|| self.jaw_ahead(body))
+            .flatten();
+        seen.extend(target_inputs(self, body, target));
+        seen
+    }
+
+    /// What the moves' own AIs would do for fighter `body`'s action now, as
+    /// the one AI's action (`one_ai::teacher_action`), if training moves it
+    /// with them to copy (`hand_the_ais_to_training`).
+    pub(crate) fn ai_label(&self, body: usize) -> Option<&[f32]> {
+        self.bodies
+            .get(body)?
+            .ai
+            .as_ref()?
+            .practice
+            .as_ref()?
+            .label
+            .as_deref()
     }
 
     /// What fighter `body`'s AI sees for the action it is to take now, if
@@ -903,6 +1093,7 @@ impl World {
         if wanted != current || current.is_strike() {
             ai.follow.switch_to_nearest(self, body, wanted, false);
             ai.marked = false;
+            ai.move_age = 0.0;
             if let Some(practice) = ai.practice.as_mut() {
                 practice.hit = false;
             }
@@ -1386,6 +1577,102 @@ mod tests {
                 most(&|moment| moment.4[2]),
             );
         }
+    }
+
+    /// Prints how the fighters the AI moves punch in the random fights
+    /// `RP_SEEDS` names (1 to 40 if not; `RP_AIS` for a run's AIs), played
+    /// on all cores: the punches each throws (jabs and crosses begun) and
+    /// those that land, on the head, the body, or an arm, with how fast the
+    /// fist went, and the falls (`cargo test --release --lib
+    /// print_ai_fight_punches -- --ignored --nocapture`).
+    #[test]
+    #[ignore = "prints how the AI fighters punch in random fights; run with --ignored --nocapture"]
+    fn print_ai_fight_punches() {
+        let seeds: Vec<u64> = std::env::var("RP_SEEDS").map_or((1..=40).collect(), |seeds| {
+            seeds
+                .split(',')
+                .map(|seed| seed.trim().parse().expect("a seed"))
+                .collect()
+        });
+        // Thrown, landed on the head, the body, an arm or a leg, the landing
+        // speeds summed, and falls.
+        let totals = std::sync::Mutex::new([0.0f64; 7]);
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..std::thread::available_parallelism().map_or(4, |n| n.get()) {
+                scope.spawn(|| loop {
+                    let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(&seed) = seeds.get(index) else {
+                        break;
+                    };
+                    let mut world = fighters();
+                    let dt = world.materials.fixed_dt;
+                    let mut moves = RandomMoves::new(seed);
+                    let mut mine = [0.0f64; 7];
+                    let mut was = [(false, Clip::Stand, 0.0f64); 2];
+                    for _ in 0..(20.0 / dt) as usize {
+                        let mut input = InputState::default();
+                        for (body, made) in moves.next_step().into_iter().enumerate() {
+                            if let Some(made) = made {
+                                input.moves[body] = Some((body, made));
+                            }
+                        }
+                        world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
+                        for punch in world.landed_punches() {
+                            let place = match punch.struck {
+                                Struck::Head => 1,
+                                Struck::Body => 2,
+                                Struck::Arm => 3,
+                                Struck::Leg => 4,
+                            };
+                            mine[place] += 1.0;
+                            mine[5] += punch.speed;
+                        }
+                        for (body, before) in was.iter_mut().enumerate() {
+                            let down = world.fighter_fallen(body);
+                            if down && !before.0 {
+                                mine[6] += 1.0;
+                            }
+                            if let Some(ai) = world.bodies[body].ai.as_ref() {
+                                // A punch begun: its move is a punch whose
+                                // clock went back to its start.
+                                let clip = ai.follow.clip;
+                                if clip.is_strike() && (clip != before.1 || ai.move_age < before.2)
+                                {
+                                    mine[0] += 1.0;
+                                }
+                                *before = (down, clip, ai.move_age);
+                            } else {
+                                before.0 = down;
+                            }
+                        }
+                    }
+                    let mut all = totals.lock().expect("totals");
+                    for (sum, value) in all.iter_mut().zip(mine) {
+                        *sum += value;
+                    }
+                });
+            }
+        });
+        let all = totals.into_inner().expect("totals");
+        let landed = all[1] + all[2] + all[3] + all[4];
+        let minutes = seeds.len() as f64 * 2.0 * 20.0 / 60.0;
+        println!(
+            "{} fights, {:.0} fighter-minutes: punches thrown {:.0} ({:.1} a fighter-minute), landed {:.0} ({:.0}%): on the head {:.0}, the body {:.0}, an arm {:.0}, a leg {:.0}; landing at {:.2} m/s on average; falls {:.0} ({:.2} a fighter-minute)",
+            seeds.len(),
+            minutes,
+            all[0],
+            all[0] / minutes,
+            landed,
+            100.0 * landed / all[0].max(1.0),
+            all[1],
+            all[2],
+            all[3],
+            all[4],
+            all[5] / landed.max(1.0),
+            all[6],
+            all[6] / minutes
+        );
     }
 
     /// Prints, for the random fights `RP_SEEDS` names (`1,2,...`; 1 if not)

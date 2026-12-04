@@ -29,6 +29,9 @@ One command trains, scores, exports, and checks:
       [--assist 0] [--set NAME=VALUE ...] [--width PX] [--stray-limit 0.5] [--plain-practice]
       [--adaptive-starts] [--lookahead] [--stray-tighten-to M] [--seed N] [--device cuda]
       [--target] [--frozen advance,retreat,stand --frozen-from RUN] [--pairs]
+  .venv_motion\\Scripts\\python.exe -I tools\\motion\\train.py --one-ai --out output\\movement_ai\\RUN
+      (--teacher RUN\\ais | --init ONE_AI_RUN) [--minutes 5] [--style-share 0.5]
+      [--copy-samples 40000] [--copy-rounds 2] [--copy-epochs 30]
 
 It trains until each move has --samples samples (or for --minutes), scores
 every move every --score-every samples a move on all cores (one try from
@@ -58,6 +61,13 @@ sees the other's jaw as --target does (so it implies --target), and logs
 how the practice went (`practice.csv`: falls, knockouts, strays, punches
 landing on a head and legs flung out, each a fighter-minute). Scoring and the playground check
 still play each fighter alone.
+--one-ai trains one AI for all five moves, never held to a recording
+(`one_ai.py`): it aims each joint anywhere in its range, sees the move asked
+for rather than a recording, and is rewarded half for what the move is for
+and half for moving as the recordings do, as a judge learned beside it
+scores it (AMP); it practises in pairs, copying the moves' own AIs first
+(--teacher), and writes `ais/free.bin`, which the game's fighters play when
+it is there (`RP_AIS`).
 --frozen MOVES practises among those moves too, their finished AIs from
 --frozen-from RUN acting but not learning: a new or retrained move learns
 to take over from them, and the learner updates only its own networks,
@@ -147,6 +157,8 @@ class Engine:
         target=False,
         pushes=None,
         pairs=False,
+        one_ai=False,
+        teacher=None,
         scoring=False,
     ):
         if not EXE.exists():
@@ -170,6 +182,8 @@ class Engine:
             + (["--target"] if target else [])
             + (["--pushes", str(pushes)] if pushes else [])
             + (["--pairs"] if pairs else [])
+            + (["--one-ai"] if one_ai else [])
+            + (["--teacher", str(teacher)] if teacher else [])
             + (["--scoring"] if scoring else []),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -179,6 +193,12 @@ class Engine:
         self.obs, self.act, self.envs = int(sizes["obs"]), int(sizes["act"]), int(sizes["envs"])
         # The engine's moves, which its clip numbers index.
         self.all_clips = sizes["clips"].split(",")
+        # The one AI (`--one-ai`): what each fighter did over its action,
+        # for the judge, and what the moves' own AIs would do, to copy.
+        self.amp = int(sizes.get("amp", 0))
+        self.labelled = sizes.get("labels") == "1"
+        self.labels = None
+        self.amp_seen = None
 
     def _read(self, count: int, dtype) -> np.ndarray:
         size = np.dtype(dtype).itemsize * count
@@ -192,7 +212,10 @@ class Engine:
         self.process.stdin.write(b"R")
         self.process.stdin.flush()
         seen = self._read(self.envs * self.obs, "<f4").reshape(self.envs, self.obs)
-        return seen, self._read(self.envs, "u1")
+        numbers = self._read(self.envs, "u1")
+        if self.labelled:
+            self.labels = self._read(self.envs * self.act, "<f4").reshape(self.envs, self.act).copy()
+        return seen, numbers
 
     def step(self, actions: np.ndarray):
         """What each sees for its next action, what each saw as its action
@@ -204,7 +227,21 @@ class Engine:
         after = self._read(self.envs * self.obs, "<f4").reshape(self.envs, self.obs)
         rewards = self._read(self.envs, "<f4")
         ended = self._read(self.envs, "u1")
-        return seen, after, rewards, ended, self._read(self.envs, "u1")
+        numbers = self._read(self.envs, "u1")
+        if self.amp:
+            self.amp_seen = self._read(self.envs * self.amp, "<f4").reshape(self.envs, self.amp).copy()
+        if self.labelled:
+            self.labels = self._read(self.envs * self.act, "<f4").reshape(self.envs, self.act).copy()
+        return seen, after, rewards, ended, numbers
+
+    def reference(self):
+        """What the recordings did over each thirtieth of a second, for the
+        one AI's judge, and each one's move (`rp::training::amp_reference`)."""
+        self.process.stdin.write(b"A")
+        self.process.stdin.flush()
+        count = int(self._read(1, "<u4")[0])
+        features = self._read(count * self.amp, "<f4").reshape(count, self.amp).copy()
+        return features, self._read(count, "u1").copy()
 
     def bones(self) -> np.ndarray:
         self.process.stdin.write(b"B")
@@ -373,6 +410,11 @@ def save_checkpoint(args, samples: int, done_before: int, payload: dict) -> int:
 def train(args):
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
+    if args.one_ai:
+        import export_policy
+        import one_ai
+
+        return one_ai.train(args, Engine, warm_start, export_policy, GAMMA)
     if args.algo == "xqc":
         return train_xqc(args)
     return train_ppo(args)
@@ -1434,6 +1476,13 @@ def main():
     parser.add_argument(
         "--pairs", action="store_true", help="the fighters practise two by two against each other in the game's own world, taking real punches (implies --target)"
     )
+    parser.add_argument("--one-ai", action="store_true", help="one AI for all five moves, never held to a recording, practising in pairs (one_ai.py)")
+    parser.add_argument("--teacher", default=None, help="with --one-ai: a run's ais folder, an AI for each move, for the one AI to copy first")
+    parser.add_argument("--copy-samples", type=int, default=40_000, help="with --one-ai and --teacher: examples to copy the teachers from")
+    parser.add_argument("--copy-rounds", type=int, default=2, help="with --one-ai: rounds of copying, the first with the teachers moving the fighters")
+    parser.add_argument("--copy-epochs", type=int, default=30, help="with --one-ai: passes over the examples each round of copying")
+    parser.add_argument("--style-share", type=float, default=0.5, help="with --one-ai: the share of the reward for moving as the recordings do")
+    parser.add_argument("--actor-rate", type=float, default=3e-5, help="with --one-ai: the AI's own learning rate in practice (XQC's is 3e-4)")
     parser.add_argument("--actor-freeze", type=int, default=None, help="with --init, updates of the critics before the actors learn (5000 for actors alone, 0 when the critics come too)")
     parser.add_argument("--envs", type=int, default=48)
     parser.add_argument("--threads", type=int, default=8)
@@ -1481,7 +1530,9 @@ def main():
     args = parser.parse_args()
     args.clips = [args.clip] if args.clip and not (args.play or args.evaluate) else args.clips.split(",")
     args.frozen = [clip for clip in args.frozen.split(",") if clip]
-    if args.pairs:
+    if args.one_ai:
+        args.pairs = True
+    if args.pairs and not args.one_ai:
         # The game's moves, each fighter seeing the other's jaw.
         args.target = True
         missing = [clip for clip in PLAYGROUND_MOVES if clip not in args.clips + args.frozen]

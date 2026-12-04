@@ -39,6 +39,7 @@ use super::*;
 use crate::profile::{self, Hinge, Place, Side};
 use crate::recorded::Recording;
 
+pub use super::one_ai::{amp_reference, AMP_FEATURES, FREE_OBSERVATION, MOVES};
 pub use super::pairs::{PairEnv, PairVecEnv};
 
 /// Joints a pose turns (`Hinge::ALL`), each of which the AI turns past the
@@ -1883,6 +1884,13 @@ pub struct Stepped {
     pub ended: Vec<Option<Ended>>,
     /// The move each follows now, for its next action.
     pub clips: Vec<Clip>,
+    /// For the one AI for all moves (`PairVecEnv` with `one_ai`): what the
+    /// moves' own AIs would do for each fighter's next action, as its
+    /// action (`one_ai::teacher_action`), with a teacher to copy; and what
+    /// each did over its action, for the judge of how a person moves
+    /// (`one_ai::amp_features`). Empty otherwise.
+    pub labels: Vec<f32>,
+    pub amp: Vec<f32>,
 }
 
 impl VecEnv {
@@ -2127,6 +2135,8 @@ impl VecEnv {
             rewards: Vec::with_capacity(count),
             ended: Vec::with_capacity(count),
             clips: Vec::with_capacity(count),
+            labels: Vec::new(),
+            amp: Vec::new(),
         };
         let starts = self
             .envs

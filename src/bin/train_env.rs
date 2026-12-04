@@ -9,7 +9,7 @@
 //!             [--loops] [--switch-every SECONDS] [--long-holds SHARE] [--max-try SECONDS]
 //!             [--target] [--pushes SECONDS]
 //!   train_env --pairs --envs N [--threads T] [--stray-limit METRES] [--max-try SECONDS]
-//!             [--seed N] [--set NAME=VALUE ...]
+//!             [--seed N] [--set NAME=VALUE ...] [--one-ai [--teacher FOLDER]]
 //!   train_env --scoring [--threads T] [--clips ...] [--lookahead] [--set ...]
 //!
 //! `--clips` names the moves the fighters follow (`--clip` one), shared out
@@ -42,6 +42,20 @@
 //! end it as a time limit does. `P` then says how the practice went since it
 //! was last asked: its falls, knockouts, strays and punches landing on a
 //! head, each a fighter-minute.
+//!
+//! `--one-ai` (with `--pairs`) has one AI for all of a fighter's moves learn
+//! (`rp::training::MOVES`, `src/simulation/one_ai.rs`), never held to a
+//! recording: it sees the fighter's own body, the move asked for, how long
+//! ago the move began, and where the other's jaw is (`obs` in the header),
+//! and its actions aim each joint anywhere in its range; there is no stray
+//! limit. The header then says `amp=K`, and every `S` answer ends with what
+//! each fighter did over its action for the judge of how a person moves
+//! (N*K f32, `one_ai::amp_features`); `A` gives the recordings' own (u32
+//! count, count*K f32, then count u8, each one's move by its place in
+//! `MOVES`). `--teacher FOLDER` (a run's `ais/`, an AI for each move) has the
+//! header say `labels=1`, and `R` and `S` end with what those AIs would do
+//! for each fighter's next action, as the one AI's action (N*A f32,
+//! `one_ai::teacher_action`), for the one AI to copy.
 //!
 //! `--adaptive-starts` starts more tries just before where tries fail,
 //! `--lookahead` lets the fighters see the target poses further ahead (the
@@ -97,7 +111,7 @@
 use std::io::{self, BufWriter, Read, Write};
 
 use realistic_physics::training::{
-    Clip, Ended, PairVecEnv, Practice, Stepped, VecEnv, TRAINING_WIDTH,
+    amp_reference, Clip, Ended, PairVecEnv, Practice, Stepped, VecEnv, AMP_FEATURES, TRAINING_WIDTH,
 };
 
 /// The fighters the learner talks to: each practising alone, or two by two
@@ -147,6 +161,15 @@ impl Envs {
         match self {
             Envs::Alone(envs) => envs.clips(),
             Envs::Pairs(envs) => envs.clips(),
+        }
+    }
+
+    /// What the teachers would do for each fighter's action now
+    /// (`--teacher`): empty without them.
+    fn labels(&self) -> Vec<f32> {
+        match self {
+            Envs::Alone(_) => Vec::new(),
+            Envs::Pairs(envs) => envs.labels(),
         }
     }
 
@@ -263,8 +286,20 @@ fn main() -> io::Result<()> {
         ..Practice::default()
     };
 
+    let one_ai = flag("--one-ai");
+    let teacher = value("--teacher");
     let mut envs = if flag("--pairs") {
-        Envs::Pairs(PairVecEnv::new(count, threads, &settings, practice))
+        Envs::Pairs(
+            PairVecEnv::new(
+                count,
+                threads,
+                &settings,
+                practice,
+                one_ai,
+                teacher.as_deref().map(std::path::Path::new),
+            )
+            .unwrap_or_else(|error| panic!("--teacher: {error}")),
+        )
     } else if flag("--scoring") {
         Envs::Alone(VecEnv::scoring(
             threads, &clips, assist, &settings, width, practice,
@@ -282,12 +317,17 @@ fn main() -> io::Result<()> {
     // How many joints the AI turns: two more for a fighter whose feet bend
     // at their toes, as they do unless `--set fighter_toes=false`.
     let joints = envs.action_size();
-    writeln!(
+    let labelled = one_ai && teacher.is_some();
+    write!(
         out,
         "rp_train obs={} act={joints} envs={count} clips={}",
         envs.observation_size(),
         names.join(",")
     )?;
+    if one_ai {
+        write!(out, " amp={AMP_FEATURES} labels={}", u8::from(labelled))?;
+    }
+    writeln!(out)?;
     out.flush()?;
     let mut command = [0u8; 1];
     let mut action_bytes = vec![0u8; count * joints * 4];
@@ -299,6 +339,9 @@ fn main() -> io::Result<()> {
             b'R' => {
                 floats(&mut out, &envs.reset())?;
                 out.write_all(&clip_numbers(&envs.clips()))?;
+                if labelled {
+                    floats(&mut out, &envs.labels())?;
+                }
             }
             b'S' => {
                 input.read_exact(&mut action_bytes)?;
@@ -322,6 +365,18 @@ fn main() -> io::Result<()> {
                     .collect();
                 out.write_all(&flags)?;
                 out.write_all(&clip_numbers(&stepped.clips))?;
+                if one_ai {
+                    floats(&mut out, &stepped.amp)?;
+                }
+                if labelled {
+                    floats(&mut out, &stepped.labels)?;
+                }
+            }
+            b'A' => {
+                let (features, moves) = amp_reference();
+                out.write_all(&(moves.len() as u32).to_le_bytes())?;
+                floats(&mut out, &features)?;
+                out.write_all(&moves)?;
             }
             b'B' => {
                 let bones = envs.bones();

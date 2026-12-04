@@ -1,0 +1,367 @@
+//! One AI for all of a side-view fighter's moves, never held to a recorded
+//! motion (the user's rule, 2026-12-04: recordings may teach the AI how a
+//! person moves, as a style it is scored on, but nothing holds it to a
+//! recorded pose or to a band around one).
+//!
+//! It sees the fighter's own body (how its hips stand and move, each joint's
+//! turn and speed, where its feet and fists are), the move the player wants
+//! (`MOVES`), how long ago that move began, and where the other fighter's jaw
+//! is; never the recording's poses or how far into one it is. It aims each
+//! joint anywhere in that joint's own range (`free_turns`), not past a
+//! recorded pose. Training rewards it for what the move is for
+//! (`task_reward`: standing still, going forward or back at a walk, a punch
+//! landing on the head) and for moving as a person does, scored by a judge
+//! that learns to tell the recorded moves from the AI's (`train.py --one-ai`,
+//! after Peng et al. 2021, "AMP: Adversarial Motion Priors"), from what the
+//! fighter did over each action (`amp_features`) against the same of the
+//! recordings (`amp_reference`).
+//!
+//! It starts from the five AIs of one move each, copying what they do
+//! (`teacher_action`), then practises on its own.
+
+use super::follow::{fighter_of, has_toes, lean_up, read_fighter, read_pose, Follower, Reading};
+use super::training::{Clip, ACTION_SCALE, ACTION_SIZE, METRES, POSE_JOINTS};
+use super::*;
+use crate::profile::Place;
+
+/// The moves the one AI makes, in the order of the move it sees
+/// (`free_observation`): the five the game plays.
+pub const MOVES: [Clip; 5] = [
+    Clip::Stand,
+    Clip::Advance,
+    Clip::Retreat,
+    Clip::Jab,
+    Clip::Cross,
+];
+
+/// How long after a move began the AI's clock of it stops counting, in
+/// seconds: longer than a punch takes, and a step or the guard looks alike
+/// from then on.
+const MOVE_AGE_MOST: f64 = 2.0;
+
+/// How many numbers the one AI sees for a fighter whose feet bend at the
+/// toes: its body (49), the move (5), the move's age (1), and the other's
+/// jaw (3).
+pub const FREE_OBSERVATION: usize = 5 + 2 * POSE_JOINTS + 8 + 4 + MOVES.len() + 1 + 3;
+
+/// How many numbers describe what a fighter did over one action, for the
+/// judge of how human it moves (`amp_features`): the joints' turns, the
+/// hips' height, where the feet and fists are from the hips, the hips'
+/// speed, and the joints' speeds.
+pub const AMP_FEATURES: usize = POSE_JOINTS + 1 + 8 + 2 + POSE_JOINTS;
+
+/// How far each joint the AI turns can turn, as the AI's turns count it
+/// (`follow::read_fighter`: from the joint's aim in the stance, the way a
+/// pose turns it), the low end first: each of `Hinge::ALL`'s joints, then
+/// the toes, from the world's own ranges for side-view fighter `body`.
+pub(crate) fn turn_ranges(world: &World, body: usize) -> [(f64, f64); ACTION_SIZE] {
+    let (rig, frame) = fighter_of(world, body);
+    let mut ranges = [(0.0, 0.0); ACTION_SIZE];
+    let range = |index: usize| {
+        let joint = &world.bone_joints[index];
+        // The muscles aim `-facing` times a turn past the joint's own aim
+        // (`World::aim_joints`), within the joint's range from its rest.
+        let one = -frame.facing * (joint.min_angle - joint.drive.aim);
+        let other = -frame.facing * (joint.max_angle - joint.drive.aim);
+        (one.min(other), one.max(other))
+    };
+    for (place, &hinge) in rig.hinges.iter().enumerate() {
+        ranges[place] = range(hinge);
+    }
+    if let Some(toes) = rig.toes {
+        for (side, &joint) in toes.joints.iter().enumerate() {
+            ranges[POSE_JOINTS + side] = range(joint);
+        }
+    }
+    ranges
+}
+
+/// The one AI's action as each joint's turn (`ACTION_SIZE` numbers, each
+/// between -1 and 1): -1 the low end of the joint's range, 1 the high end
+/// (`turn_ranges`); the toes of a fighter without them none.
+pub(crate) fn free_turns(world: &World, body: usize, action: &[f32]) -> [f64; ACTION_SIZE] {
+    let ranges = turn_ranges(world, body);
+    let joints = if has_toes(world, body) {
+        ACTION_SIZE
+    } else {
+        POSE_JOINTS
+    };
+    let mut turns = [0.0; ACTION_SIZE];
+    for place in 0..joints.min(action.len()) {
+        let (low, high) = ranges[place];
+        let along = (f64::from(action[place]).clamp(-1.0, 1.0) + 1.0) / 2.0;
+        turns[place] = low + along * (high - low);
+    }
+    turns
+}
+
+/// The one AI's action that turns each joint `turns` (`free_turns` the other
+/// way), each held within its joint's range.
+pub(crate) fn free_action(world: &World, body: usize, turns: &[f64; ACTION_SIZE]) -> Vec<f32> {
+    let ranges = turn_ranges(world, body);
+    let joints = if has_toes(world, body) {
+        ACTION_SIZE
+    } else {
+        POSE_JOINTS
+    };
+    (0..joints)
+        .map(|place| {
+            let (low, high) = ranges[place];
+            let along = (turns[place] - low) / (high - low).max(1e-9);
+            (2.0 * along - 1.0).clamp(-1.0, 1.0) as f32
+        })
+        .collect()
+}
+
+/// What the one AI sees of side-view fighter `body`, `follow` following its
+/// move `clip` (`MOVES`) begun `move_age` seconds ago: how its hips stand
+/// and how fast they move against `previous`, how it stood an action ago (a
+/// fighter just begun sees itself still); how its pelvis and chest lean;
+/// each joint's turn and speed; where its feet and fists are from its hips;
+/// its toes' turns and speeds, if its feet bend at them; the move, one
+/// number each; the move's age; and whether there is another fighter, and
+/// where its jaw is from the hips (`jaw`, in `body`'s own frame).
+pub(crate) fn free_observation(
+    world: &World,
+    body: usize,
+    previous: Option<&Reading>,
+    clip: Clip,
+    move_age: f64,
+    jaw: Option<Place>,
+) -> Vec<f32> {
+    let dt = super::follow::action_seconds(world);
+    let fighter = read_fighter(world, body);
+    let before = previous.copied().unwrap_or(fighter);
+    let (rig, frame) = fighter_of(world, body);
+    let pelvis = &world.bones[rig.pelvis];
+    let thorax = &world.bones[rig.thoracic];
+    let mut out = Vec::with_capacity(FREE_OBSERVATION);
+    out.push(fighter.hips.1 as f32);
+    out.push(((fighter.hips.0 - before.hips.0) / dt) as f32);
+    out.push(((fighter.hips.1 - before.hips.1) / dt) as f32);
+    out.push(lean_up(frame.own(pelvis.b), frame.own(pelvis.a)) as f32);
+    out.push(lean_up(frame.own(thorax.a), frame.own(thorax.b)) as f32);
+    for place in 0..POSE_JOINTS {
+        out.push(fighter.turns[place] as f32);
+    }
+    for place in 0..POSE_JOINTS {
+        out.push(((fighter.turns[place] - before.turns[place]) / dt * 0.1) as f32);
+    }
+    for side in 0..2 {
+        out.push((fighter.feet[side].0 - fighter.hips.0) as f32);
+        out.push((fighter.feet[side].1 - fighter.hips.1) as f32);
+        out.push((fighter.fists[side].0 - fighter.hips.0) as f32);
+        out.push((fighter.fists[side].1 - fighter.hips.1) as f32);
+    }
+    if has_toes(world, body) {
+        for place in POSE_JOINTS..ACTION_SIZE {
+            out.push(fighter.turns[place] as f32);
+        }
+        for place in POSE_JOINTS..ACTION_SIZE {
+            out.push(((fighter.turns[place] - before.turns[place]) / dt * 0.1) as f32);
+        }
+    }
+    for &made in &MOVES {
+        out.push(if made == clip { 1.0 } else { 0.0 });
+    }
+    out.push((move_age.min(MOVE_AGE_MOST) / MOVE_AGE_MOST) as f32);
+    match jaw {
+        Some(jaw) => {
+            out.push(1.0);
+            out.push((jaw.0 - fighter.hips.0) as f32);
+            out.push((jaw.1 - fighter.hips.1) as f32);
+        }
+        None => out.extend([0.0; 3]),
+    }
+    out
+}
+
+/// Side-view fighter `body` read as a recorded pose reads
+/// (`follow::read_pose`), for the judge to set beside the recordings: its
+/// joints' turns and its hips as `read_fighter` reads them, its feet at the
+/// balls and its fists at the knuckles.
+pub(crate) fn amp_reading(world: &World, body: usize) -> Reading {
+    let (rig, frame) = fighter_of(world, body);
+    let mut reading = read_fighter(world, body);
+    for side in 0..2 {
+        reading.feet[side] = frame.own(world.bones[rig.feet[side]].b);
+        reading.fists[side] = frame.own(world.bones[rig.hands[side]].b);
+    }
+    reading
+}
+
+/// What a body did over `dt` seconds, from `before` to `now`
+/// (`amp_reading`, or a recorded pose's `read_pose`), for the judge: the
+/// joints' turns, the hips' height, where the feet and fists are from the
+/// hips, all as it stands now; the hips' speed; and the joints' speeds, a
+/// tenth of radians a second.
+pub(crate) fn amp_features(before: &Reading, now: &Reading, dt: f64) -> [f32; AMP_FEATURES] {
+    let mut out = [0.0f32; AMP_FEATURES];
+    let mut at = 0;
+    let mut push = |value: f64| {
+        out[at] = value as f32;
+        at += 1;
+    };
+    for place in 0..POSE_JOINTS {
+        push(now.turns[place]);
+    }
+    push(now.hips.1);
+    for side in 0..2 {
+        push(now.feet[side].0 - now.hips.0);
+        push(now.feet[side].1 - now.hips.1);
+        push(now.fists[side].0 - now.hips.0);
+        push(now.fists[side].1 - now.hips.1);
+    }
+    push((now.hips.0 - before.hips.0) / dt);
+    push((now.hips.1 - before.hips.1) / dt);
+    for place in 0..POSE_JOINTS {
+        push(wrap_angle(now.turns[place] - before.turns[place]) / dt * 0.1);
+    }
+    out
+}
+
+/// What the recordings did over each thirtieth of a second
+/// (`amp_features`), every move of `MOVES` from its first moment to its
+/// last, laid on the fighter's stance as the AIs that follow them see them:
+/// the judge's examples of a person moving, and which move each is
+/// (`move_index`).
+pub fn amp_reference() -> (Vec<f32>, Vec<u8>) {
+    let mut features = Vec::new();
+    let mut moves = Vec::new();
+    for (index, &clip) in MOVES.iter().enumerate() {
+        let readings = clip.readings();
+        for pair in readings.windows(2) {
+            features.extend(amp_features(&pair[0], &pair[1], 1.0 / 30.0));
+            moves.push(index as u8);
+        }
+    }
+    (features, moves)
+}
+
+/// How fast the hips go along the floor over move `clip`'s held part as
+/// recorded, in metres a second, forward positive (`Clip::held`).
+pub(crate) fn recorded_speed(clip: Clip) -> f64 {
+    let readings = clip.readings();
+    let (from, to) = clip.held();
+    let first = super::training::frame_of(from).min(readings.len() - 1);
+    let last = super::training::frame_of(to).min(readings.len() - 1);
+    if last <= first {
+        return 0.0;
+    }
+    (readings[last].hips.0 - readings[first].hips.0) * METRES / ((last - first) as f64 / 30.0)
+}
+
+/// What move `clip` is for, rewarded over an action `dt` seconds long after
+/// which the fighter reads `now` and before which it read `before`: in the
+/// guard, its hips still; stepping forward or back, going that way as fast
+/// as the recorded step (`recorded_speed`); a punch, its fist landing on
+/// the other's head (`hit`: all of it from then on), or within reach
+/// (`fist_off`, the fist's distance from the other's jaw in metres) coming
+/// to it (exp(-4 d^2), DeepMimic's strike), and out of reach, half.
+pub(crate) fn task_reward(
+    clip: Clip,
+    before: &Reading,
+    now: &Reading,
+    dt: f64,
+    hit: bool,
+    fist_off: Option<f64>,
+) -> f64 {
+    let speed = (now.hips.0 - before.hips.0) / dt * METRES;
+    let going = |wanted: f64| libm::exp(-4.0 * (speed - wanted) * (speed - wanted));
+    match clip {
+        Clip::Advance | Clip::Retreat => going(recorded_speed(clip)),
+        Clip::Jab | Clip::Cross => {
+            if hit {
+                1.0
+            } else if let Some(off) = fist_off {
+                libm::exp(-4.0 * off * off)
+            } else {
+                0.5
+            }
+        }
+        Clip::Stand | Clip::Bounce => going(0.0),
+    }
+}
+
+/// What one of the five AIs of one move each would do for side-view
+/// fighter `body` now, its move followed by `follow` (`teacher`: the move's
+/// AI, seeing what it learned on, `seen`), as the one AI's action
+/// (`free_action`): the turns that AI would ask, the recorded pose for the
+/// action's end turned by its action, read as each joint's turn.
+pub(crate) fn teacher_action(
+    world: &World,
+    body: usize,
+    follow: &Follower,
+    teacher: &super::play::Policy,
+    seen: &[f32],
+) -> Vec<f32> {
+    let chosen = teacher.act(&seen[..teacher.inputs().min(seen.len())]);
+    let (pose, _) = follow.pose_ahead(super::follow::action_seconds(world));
+    let recorded = read_pose(&pose);
+    let mut turns = [0.0; ACTION_SIZE];
+    for (place, turn) in turns.iter_mut().enumerate() {
+        let added = chosen.get(place).map_or(0.0, |&value| {
+            f64::from(value).clamp(-1.0, 1.0) * ACTION_SCALE
+        });
+        // The toes: no pose turns them.
+        let base = if place < POSE_JOINTS {
+            recorded.turns[place]
+        } else {
+            0.0
+        };
+        *turn = base + added;
+    }
+    free_action(world, body, &turns)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The one AI's turns and its actions map onto each other, within every
+    /// joint's range, and the stance's own turns lie within the ranges.
+    #[test]
+    fn free_turns_cover_each_joints_range_and_map_back() {
+        let world = create_side_fighters(Materials {
+            fighters_by_ai: true,
+            ..Materials::default()
+        });
+        for body in 0..2 {
+            let ranges = turn_ranges(&world, body);
+            for (place, &(low, high)) in ranges.iter().enumerate() {
+                assert!(high > low, "joint {place}: {low} to {high}");
+                // The stance stands each joint at no turn.
+                assert!(
+                    low <= 0.02 && high >= -0.02,
+                    "joint {place}: {low} to {high}"
+                );
+            }
+            let action: Vec<f32> = (0..ACTION_SIZE)
+                .map(|place| (place as f32 / ACTION_SIZE as f32) * 1.8 - 0.9)
+                .collect();
+            let turns = free_turns(&world, body, &action);
+            let back = free_action(&world, body, &turns);
+            for (a, b) in action.iter().zip(&back) {
+                assert!((a - b).abs() < 1e-5, "{a} came back as {b}");
+            }
+        }
+    }
+
+    /// The judge's examples: every pair of recorded moments of every move,
+    /// finite, each named by its move.
+    #[test]
+    fn the_judges_examples_cover_every_move() {
+        let (features, moves) = amp_reference();
+        assert_eq!(features.len(), moves.len() * AMP_FEATURES);
+        assert!(features.iter().all(|value| value.is_finite()));
+        for index in 0..MOVES.len() {
+            assert!(
+                moves.iter().filter(|&&made| made as usize == index).count() > 20,
+                "move {index}"
+            );
+        }
+        // Stepping forward goes forward, back goes back.
+        assert!(recorded_speed(Clip::Advance) > 0.1);
+        assert!(recorded_speed(Clip::Retreat) < -0.1);
+    }
+}

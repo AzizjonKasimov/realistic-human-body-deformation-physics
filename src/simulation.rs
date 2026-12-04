@@ -24,6 +24,7 @@ mod motion;
 mod mover;
 #[cfg(test)]
 mod on_all_cores;
+mod one_ai;
 mod outline;
 mod pairs;
 mod phases;

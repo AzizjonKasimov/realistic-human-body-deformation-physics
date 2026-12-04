@@ -20,13 +20,15 @@
 //! `START_SPACINGS` apart.
 //!
 //! The player of each fighter is drawn anew for each try (`Player`): the
-//! random fights' (`side_fights::RandomMoves`), or one pressing in and
-//! punching once in reach, as the game's own players do.
+//! random fights' (`side_fights::RandomMoves`), one pressing in and
+//! punching once in reach, as the game's own players do, or one making no
+//! moves at all, as the game's trial's idle player.
 
 use std::sync::Arc;
 
-use super::ai_fighters::Judged;
+use super::ai_fighters::{Judged, TrainedAis};
 use super::follow::{action_seconds, fighter_of, has_toes};
+use super::one_ai::AMP_FEATURES;
 use super::training::{Clip, Ended, Practice, Stepped, ACTION_SIZE, POSE_JOINTS};
 use super::*;
 
@@ -64,6 +66,11 @@ enum Player {
     /// Pressing in: out of reach mostly a step in, within reach mostly a
     /// punch, now and then a step back.
     Pressing,
+    /// No moves at all: the fighter stands in its guard and takes what
+    /// comes, as the game's trial's idle player does, under whose fighters
+    /// the AI moves bone showed through the skin where the random fights'
+    /// showed none (one AI copied from the moves' own, 2026-12-04).
+    Idle,
 }
 
 /// What a fighter's tries came to, over the practice's play since the last
@@ -118,22 +125,43 @@ pub struct PairEnv {
     hit_at: [f64; 2],
     /// Each fighter had a leg flung out at its last action.
     flung: [bool; 2],
+    /// The one AI for all moves learns (`one_ai.rs`).
+    one_ai: bool,
     tally: Tally,
 }
 
-/// What a step gave one fighter: what it sees for its next action, what it
-/// saw as its action ended, its reward, how its try ended, and the move it
-/// follows now (`training::Stepped`).
-type FighterStep = (Vec<f32>, Vec<f32>, f32, Option<Ended>, Clip);
+/// What a step gave one fighter (`training::Stepped`).
+struct FighterStep {
+    /// What it sees for its next action, and what it saw as its action
+    /// ended.
+    seen: Vec<f32>,
+    after: Vec<f32>,
+    reward: f32,
+    /// How its try ended, and the move it follows now.
+    ended: Option<Ended>,
+    clip: Clip,
+    /// What the moves' own AIs would do for its next action, with a teacher
+    /// to copy; and what it did over its action, for the one AI's judge.
+    label: Vec<f32>,
+    amp: Vec<f32>,
+}
 
 impl PairEnv {
     /// The game's two fighters, built on `settings` (each `name=value`, as
     /// `--set` takes them) and moved by training, practising as `practice`
-    /// says: its stray and time limits, and its seed.
-    pub fn new(settings: &[String], practice: Practice) -> PairEnv {
+    /// says: its stray and time limits, and its seed. With `one_ai`, the one
+    /// AI for all moves learns, with no stray limit (it is never held to a
+    /// recording), copying `teacher`'s moves first if given.
+    fn new(
+        settings: &[String],
+        practice: Practice,
+        one_ai: bool,
+        teacher: Option<&'static TrainedAis>,
+    ) -> PairEnv {
+        let stray_limit = if one_ai { None } else { practice.stray_limit };
         let starts: Vec<World> = START_SPACINGS
             .iter()
-            .map(|&spacing| start_world(settings, spacing, practice.stray_limit))
+            .map(|&spacing| start_world(settings, spacing, stray_limit, one_ai, teacher))
             .collect();
         let world = starts[0].clone();
         let mut env = PairEnv {
@@ -145,6 +173,7 @@ impl PairEnv {
             try_seconds: 0.0,
             hit_at: [f64::NEG_INFINITY; 2],
             flung: [false; 2],
+            one_ai,
             tally: Tally::default(),
         };
         env.seed(practice.seed);
@@ -184,10 +213,10 @@ impl PairEnv {
         let pick = (self.next_random() % self.starts.len() as u64) as usize;
         self.world = self.starts[pick].clone();
         for body in 0..2 {
-            self.players[body] = if self.next_random() % 2 == 0 {
-                Player::Random
-            } else {
-                Player::Pressing
+            self.players[body] = match self.next_random() % 5 {
+                0 | 1 => Player::Random,
+                2 | 3 => Player::Pressing,
+                _ => Player::Idle,
             };
         }
         self.try_seconds = 0.0;
@@ -207,6 +236,15 @@ impl PairEnv {
         seen
     }
 
+    /// What the moves' own AIs would do for each fighter's action now (the
+    /// left's first), if the one AI copies them: empty otherwise.
+    fn labels(&self) -> Vec<f32> {
+        (0..2)
+            .filter_map(|body| self.world.ai_label(body))
+            .flat_map(|label| label.iter().copied())
+            .collect()
+    }
+
     /// The move player `body` tells its fighter on the next step of the
     /// world, if any (`Player`).
     fn player_move(&mut self, body: usize) -> Option<Move> {
@@ -222,6 +260,7 @@ impl PairEnv {
                 5 => Some(Move::StepOut),
                 _ => None,
             },
+            Player::Idle => None,
             Player::Pressing => {
                 if self.world.hips_room(body) > IN_REACH {
                     match pick {
@@ -258,7 +297,7 @@ impl PairEnv {
     /// start, the players telling them their moves on the way: what came of
     /// them for each fighter. A try that ended for either fighter starts
     /// again for both, and what each sees then is from the new start.
-    pub fn step(&mut self, actions: &[f32]) -> [FighterStep; 2] {
+    fn step(&mut self, actions: &[f32]) -> [FighterStep; 2] {
         let size = actions.len() / 2;
         for body in 0..2 {
             self.world
@@ -335,6 +374,16 @@ impl PairEnv {
             }
         }
         let rewards = judged.each_ref().map(|came| came.reward as f32);
+        let one_ai = self.one_ai;
+        let amps = judged.each_ref().map(|came| {
+            if one_ai && came.amp.len() == AMP_FEATURES {
+                came.amp.clone()
+            } else if one_ai {
+                vec![0.0; AMP_FEATURES]
+            } else {
+                Vec::new()
+            }
+        });
         let [left, right] = judged;
         let afters = [left.after, right.after];
         let seen: Vec<Vec<f32>> = if over {
@@ -355,9 +404,32 @@ impl PairEnv {
         let [seen_left, seen_right]: [Vec<f32>; 2] = seen.try_into().expect("two fighters");
         let [after_left, after_right] = afters;
         let ended = [0, 1].map(|body| own[body].or(over.then_some(Ended::TimeUp)));
+        let labels = [0, 1].map(|body| {
+            self.world
+                .ai_label(body)
+                .map_or(Vec::new(), <[f32]>::to_vec)
+        });
+        let [amp_left, amp_right] = amps;
+        let [label_left, label_right] = labels;
         [
-            (seen_left, after_left, rewards[0], ended[0], clips[0]),
-            (seen_right, after_right, rewards[1], ended[1], clips[1]),
+            FighterStep {
+                seen: seen_left,
+                after: after_left,
+                reward: rewards[0],
+                ended: ended[0],
+                clip: clips[0],
+                label: label_left,
+                amp: amp_left,
+            },
+            FighterStep {
+                seen: seen_right,
+                after: after_right,
+                reward: rewards[1],
+                ended: ended[1],
+                clip: clips[1],
+                label: label_right,
+                amp: amp_right,
+            },
         ]
     }
 
@@ -382,7 +454,13 @@ impl PairEnv {
 /// The game's two fighters `spacing` body heights apart, built on
 /// `settings`, settled in their stances as the game settles them before the
 /// AI takes them, and handed to training (`World::hand_the_ais_to_training`).
-fn start_world(settings: &[String], spacing: f64, stray_limit: Option<f64>) -> World {
+fn start_world(
+    settings: &[String],
+    spacing: f64,
+    stray_limit: Option<f64>,
+    one_ai: bool,
+    teacher: Option<&'static TrainedAis>,
+) -> World {
     let mut materials = Materials {
         fighters_by_ai: true,
         // As the game plays it: each substep's soft work worked out once
@@ -403,7 +481,7 @@ fn start_world(settings: &[String], spacing: f64, stray_limit: Option<f64>) -> W
     for _ in 0..SETTLE_STEPS {
         world.step(dt, &InputState::default(), crate::scenarios::SCENARIO_WIDTH);
     }
-    world.hand_the_ais_to_training(stray_limit);
+    world.hand_the_ais_to_training(stray_limit, one_ai, teacher);
     world
 }
 
@@ -417,14 +495,35 @@ pub struct PairVecEnv {
 
 impl PairVecEnv {
     /// `fighters / 2` pairs (at least one) practising as `practice` says, on
-    /// `threads` threads, the fighters built on `settings`.
+    /// `threads` threads, the fighters built on `settings`; with `one_ai`,
+    /// the one AI for all moves learns (`one_ai.rs`), copying the moves' own
+    /// AIs in the folder `teacher` names first, if given (a run's `ais/`).
     pub fn new(
         fighters: usize,
         threads: usize,
         settings: &[String],
         practice: Practice,
+        one_ai: bool,
+        teacher: Option<&std::path::Path>,
+    ) -> Result<PairVecEnv, String> {
+        let teacher: Option<&'static TrainedAis> = match teacher {
+            Some(folder) => Some(Box::leak(Box::new(TrainedAis::from_folder(folder)?))),
+            None => None,
+        };
+        Ok(PairVecEnv::with(
+            fighters, threads, settings, practice, one_ai, teacher,
+        ))
+    }
+
+    fn with(
+        fighters: usize,
+        threads: usize,
+        settings: &[String],
+        practice: Practice,
+        one_ai: bool,
+        teacher: Option<&'static TrainedAis>,
     ) -> PairVecEnv {
-        let one = PairEnv::new(settings, practice);
+        let one = PairEnv::new(settings, practice, one_ai, teacher);
         let pairs = (0..(fighters / 2).max(1))
             .map(|index| {
                 let mut env = one.clone();
@@ -437,6 +536,13 @@ impl PairVecEnv {
             pairs,
             threads: threads.max(1),
         }
+    }
+
+    /// What the moves' own AIs would do for each fighter's action now, if
+    /// the one AI copies them (`one_ai::teacher_action`): `action_size`
+    /// numbers a fighter, fighter after fighter; empty otherwise.
+    pub fn labels(&self) -> Vec<f32> {
+        self.pairs.iter().flat_map(PairEnv::labels).collect()
     }
 
     /// How many fighters practise: two a pair.
@@ -494,13 +600,17 @@ impl PairVecEnv {
             rewards: Vec::with_capacity(results.len()),
             ended: Vec::with_capacity(results.len()),
             clips: Vec::with_capacity(results.len()),
+            labels: Vec::new(),
+            amp: Vec::new(),
         };
-        for (seen, after, reward, ended, clip) in results {
-            stepped.seen.extend(seen);
-            stepped.seen_after.extend(after);
-            stepped.rewards.push(reward);
-            stepped.ended.push(ended);
-            stepped.clips.push(clip);
+        for result in results {
+            stepped.seen.extend(result.seen);
+            stepped.seen_after.extend(result.after);
+            stepped.rewards.push(result.reward);
+            stepped.ended.push(result.ended);
+            stepped.clips.push(result.clip);
+            stepped.labels.extend(result.label);
+            stepped.amp.extend(result.amp);
         }
         stepped
     }
@@ -567,7 +677,7 @@ mod tests {
             seed: 3,
             ..Practice::default()
         };
-        let mut envs = PairVecEnv::new(2, 1, &[], practice);
+        let mut envs = PairVecEnv::with(2, 1, &[], practice, false, None);
         let size = envs.observation_size();
         assert_eq!(size, super::super::training::OBSERVATION_SIZE + 4 + 3);
         let act = envs.action_size();
@@ -623,7 +733,9 @@ mod tests {
             ..Practice::default()
         };
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
-        let mut envs = PairVecEnv::new(48, threads, &[], practice);
+        // A folder with one AI for all moves practises as that AI learned.
+        let one_ai = ais.one_for_all().is_some();
+        let mut envs = PairVecEnv::with(48, threads, &[], practice, one_ai, None);
         let size = envs.observation_size();
         let mut seen = envs.reset();
         let mut clips = envs.clips();
@@ -632,7 +744,7 @@ mod tests {
                 .chunks(size)
                 .zip(&clips)
                 .flat_map(|(sees, &clip)| {
-                    let policy = ais.policy(clip);
+                    let policy = ais.one_for_all().unwrap_or_else(|| ais.policy(clip));
                     policy.act(&sees[..policy.inputs().min(sees.len())])
                 })
                 .collect();
@@ -641,5 +753,42 @@ mod tests {
             clips = stepped.clips;
         }
         println!("{}", envs.practice_line());
+    }
+
+    /// The one AI for all moves practises: what it sees has its size, and
+    /// is finite, with the moves' own AIs' actions to copy for every fighter
+    /// and what each did over its action for the judge, every step.
+    #[test]
+    fn the_one_ai_practises_with_teachers_to_copy() {
+        let practice = Practice {
+            stray_limit: Some(0.5),
+            max_try: Some(1.0),
+            seed: 5,
+            ..Practice::default()
+        };
+        let teacher = super::super::ai_fighters::trained_ais();
+        let mut envs = PairVecEnv::with(2, 1, &[], practice, true, Some(teacher));
+        let size = envs.observation_size();
+        assert_eq!(size, super::super::one_ai::FREE_OBSERVATION);
+        let act = envs.action_size();
+        envs.reset();
+        let mut labels = envs.labels();
+        assert_eq!(labels.len(), 2 * act);
+        for _ in 0..40 {
+            // The teachers move the fighters, as the one AI's first copying
+            // does.
+            let stepped = envs.step(&labels);
+            assert_eq!(stepped.seen.len(), 2 * size);
+            assert_eq!(stepped.labels.len(), 2 * act);
+            assert_eq!(stepped.amp.len(), 2 * AMP_FEATURES);
+            assert!(stepped
+                .seen
+                .iter()
+                .chain(&stepped.labels)
+                .chain(&stepped.amp)
+                .all(|x| x.is_finite()));
+            assert!(stepped.labels.iter().all(|x| (-1.0..=1.0).contains(x)));
+            labels = stepped.labels;
+        }
     }
 }
