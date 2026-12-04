@@ -330,6 +330,12 @@ class Learner:
         # Updates before the actors learn: for actors taken from an earlier
         # run with critics learned afresh (`train.py --init`).
         self.actor_frozen_until = 0
+        # How strongly the actors are kept near the actions they actually
+        # took, the ones in their buffers (`_step`), when `anchoring` (set
+        # before the first update): a weight on the device, so that it can
+        # change between replays of the recorded updates.
+        self.anchoring = False
+        self.anchor = torch.zeros((), device=device)
         # Each move's running spread of the discounted return, which its
         # rewards are divided by (XQC's reward normalisation), followed per
         # fighter.
@@ -518,6 +524,15 @@ class Learner:
         x = torch.cat([s, action], -1).repeat_interleave(2, dim=0)
         q = (F.softmax(self.critics(x), dim=-1) * self.atoms).sum(-1).view(M, 2, B).min(1).values
         actor_loss = (alpha * log_prob - q).mean(-1).sum()
+        if self.anchoring:
+            # Kept near the actions it took, by `anchor` (TD3+BC, Fujimoto
+            # and Gu 2021, "A Minimalist Approach to Offline Reinforcement
+            # Learning"): the one AI, copied and then practising with critics
+            # still new, leapt toward actions those critics wrongly valued and
+            # fell 40 times a fighter-minute (`one_ai.py`, run one2). Its own
+            # actions, which follow it as it learns: no recording's.
+            kept = torch.tanh(self.actors(s)[0])
+            actor_loss = actor_loss + self.anchor * ((kept - a) ** 2).sum(-1).mean(-1).sum()
         if self.smooth:
             # The aim it plays at a moment and at the next kept close (CAPS's
             # temporal term, Mysore et al. 2021, "Regularizing Action

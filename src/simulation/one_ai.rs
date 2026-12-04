@@ -251,19 +251,27 @@ pub(crate) fn recorded_speed(clip: Clip) -> f64 {
     (readings[last].hips.0 - readings[first].hips.0) * METRES / ((last - first) as f64 / 30.0)
 }
 
+/// How fast a punch landing on the head is paid in full, in metres a
+/// second: about the fastest a trained boxer's cross lands (8 to 10 m/s,
+/// Adamec et al. 2021).
+const HARD_PUNCH: f64 = 9.0;
+
 /// What move `clip` is for, rewarded over an action `dt` seconds long after
 /// which the fighter reads `now` and before which it read `before`: in the
 /// guard, its hips still; stepping forward or back, going that way as fast
-/// as the recorded step (`recorded_speed`); a punch, its fist landing on
-/// the other's head (`hit`: all of it from then on), or within reach
-/// (`fist_off`, the fist's distance from the other's jaw in metres) coming
-/// to it (exp(-4 d^2), DeepMimic's strike), and out of reach, half.
+/// as the recorded step (`recorded_speed`); a punch, once it has hit
+/// (`hit`, the fastest it landed on the head in metres a second, 0 for a
+/// fist that came to the jaw without landing), half and the other half by
+/// how hard it landed (`HARD_PUNCH`), from then on; before, within reach
+/// (`fist_off`, the fist's distance from the other's jaw in metres), up to
+/// half for coming to it (exp(-4 d^2), DeepMimic's strike), and out of
+/// reach, a quarter.
 pub(crate) fn task_reward(
     clip: Clip,
     before: &Reading,
     now: &Reading,
     dt: f64,
-    hit: bool,
+    hit: Option<f64>,
     fist_off: Option<f64>,
 ) -> f64 {
     let speed = (now.hips.0 - before.hips.0) / dt * METRES;
@@ -271,12 +279,12 @@ pub(crate) fn task_reward(
     match clip {
         Clip::Advance | Clip::Retreat => going(recorded_speed(clip)),
         Clip::Jab | Clip::Cross => {
-            if hit {
-                1.0
+            if let Some(speed) = hit {
+                0.5 + 0.5 * (speed / HARD_PUNCH).min(1.0)
             } else if let Some(off) = fist_off {
-                libm::exp(-4.0 * off * off)
+                0.5 * libm::exp(-4.0 * off * off)
             } else {
-                0.5
+                0.25
             }
         }
         Clip::Stand | Clip::Bounce => going(0.0),

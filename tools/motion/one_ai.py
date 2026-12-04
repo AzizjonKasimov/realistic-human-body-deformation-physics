@@ -263,6 +263,12 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
     # rather than walking away from it while its critics are still new.
     for group in learner.actor_opt.param_groups:
         group["lr"] = args.actor_rate
+    # Its actions kept near those it took, so that it changes its moves
+    # gradually, toward what it has tried and found better (`xqc.Learner`'s
+    # anchor).
+    if args.anchor > 0:
+        learner.anchoring = True
+        learner.anchor.fill_(args.anchor)
     args.out.mkdir(parents=True, exist_ok=True)
     text_log = open(args.out / "one_ai.txt", "w", encoding="utf-8")
     lines = []

@@ -390,8 +390,10 @@ struct AiPractice {
     /// What came of its last action, once it has played out.
     judged: Option<Judged>,
     /// The punch under way has hit the other fighter: its fist came within
-    /// `HIT_DISTANCE` of the other's jaw, or landed on its head.
+    /// `HIT_DISTANCE` of the other's jaw, or landed on its head; and the
+    /// fastest it landed on the head, in metres a second (0 if it has not).
     hit: bool,
+    landed_at: f64,
     /// How far its hips may stray from its recording's path, in metres,
     /// before its try ends (`training::Practice::stray_limit`).
     stray_limit: Option<f64>,
@@ -808,13 +810,19 @@ impl World {
     /// A punch of fighter `body` that landed on the other fighter's head on
     /// the step just played has hit (`AiPractice::hit`).
     fn note_hits(&self, body: usize, ai: &mut AiMover) {
-        let landed = ai.follow.clip.is_strike()
-            && self
-                .landed_punches
-                .iter()
-                .any(|punch| punch.by == body && punch.struck == Struck::Head);
-        if let Some(practice) = ai.practice.as_mut() {
-            practice.hit |= landed;
+        let fastest = self
+            .landed_punches
+            .iter()
+            .filter(|punch| {
+                ai.follow.clip.is_strike() && punch.by == body && punch.struck == Struck::Head
+            })
+            .map(|punch| punch.speed)
+            .fold(None, |most: Option<f64>, speed| {
+                Some(most.map_or(speed, |most| most.max(speed)))
+            });
+        if let (Some(practice), Some(speed)) = (ai.practice.as_mut(), fastest) {
+            practice.hit = true;
+            practice.landed_at = practice.landed_at.max(speed);
         }
     }
 
@@ -869,7 +877,7 @@ impl World {
                 &follow.last_body,
                 fighter,
                 dt,
-                practice.hit,
+                practice.hit.then_some(practice.landed_at),
                 fist_off.filter(|_| in_reach),
             )
         } else {
@@ -1096,6 +1104,7 @@ impl World {
             ai.move_age = 0.0;
             if let Some(practice) = ai.practice.as_mut() {
                 practice.hit = false;
+                practice.landed_at = 0.0;
             }
         }
     }
