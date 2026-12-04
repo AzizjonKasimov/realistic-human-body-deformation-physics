@@ -7,7 +7,8 @@
 //! fighter changes moves at once, as each AI practised taking over from the
 //! others, a punch once it has come back to the guard, and one that falls
 //! gets up where it began. `tools/build_moves_web.ps1` builds it for the
-//! browser.
+//! browser; opened with `?stats`, the page shows how each frame went and
+//! keeps it for scripts (`page`, `tools/moves_check.ps1`).
 
 use macroquad::prelude::*;
 use realistic_physics as rp;
@@ -312,6 +313,11 @@ async fn main() {
         held: Clip::Stand,
         pressed: None,
     };
+    // Opened with ?stats, the page times each frame's parts.
+    let stats = page::stats_wanted();
+    if stats {
+        play.time_parts(Some(page::now_ms));
+    }
     loop {
         let buttons = Buttons::now(punches);
         asking.read(&buttons);
@@ -326,9 +332,13 @@ async fn main() {
             played += 1;
         }
         let wanted = asking.wanted();
-        if played == MOST_ACTIONS_A_FRAME {
-            owed = 0.0;
-        }
+        // A frame that played its most actions lets the time still owed go.
+        let lost = if played == MOST_ACTIONS_A_FRAME {
+            std::mem::take(&mut owed)
+        } else {
+            0.0
+        };
+        let drawing_began = if stats { page::now_ms() } else { 0.0 };
         rim.refresh(play.world());
         // The view follows the hips, and jumps with a fighter that got up
         // where it began.
@@ -348,7 +358,139 @@ async fn main() {
             &buttons,
             Look::default(),
         );
+        if stats {
+            let drawing_ms = page::now_ms() - drawing_began;
+            let spent = play.take_spent();
+            let view = view_of(play.world(), camera_x, body_height, 1.0);
+            let on_screen = |x: f64| view.offset.x + x * view.scale;
+            let move_number = |clip: Clip| match clip {
+                Clip::Stand => 0.0,
+                Clip::Advance => 1.0,
+                Clip::Retreat => 2.0,
+                Clip::Bounce => 3.0,
+                Clip::Jab => 5.0,
+                Clip::Cross => 6.0,
+            };
+            let (back, forward) = (buttons.back, buttons.forward);
+            page::frame(&[
+                f64::from(spent.actions),
+                spent.ai_ms,
+                spent.switching_ms,
+                spent.physics_ms,
+                drawing_ms,
+                owed * 1000.0,
+                frame * 1000.0,
+                lost * 1000.0,
+                step * 1000.0,
+                play.world().materials().fixed_dt * 1000.0,
+                play.metres_forward(),
+                f64::from(play.falls()),
+                move_number(wanted),
+                if play.down() {
+                    4.0
+                } else {
+                    move_number(play.clip())
+                },
+                on_screen(play.hips_in_world().x),
+                on_screen(start_x),
+                f64::from(screen_width()),
+                f64::from(screen_height()),
+                f64::from(back.x),
+                f64::from(back.y),
+                f64::from(back.w),
+                f64::from(back.h),
+                f64::from(forward.x),
+                f64::from(forward.y),
+                f64::from(forward.w),
+                f64::from(forward.h),
+            ]);
+        }
         next_frame().await;
+    }
+}
+
+/// What the page that runs Moves in a browser (`web/moves.html`) is asked
+/// and told: whether it was opened with `?stats`, a fine clock, and then
+/// how each frame went, which the page shows each second and keeps for
+/// scripts (`window.__perf`, `tools/moves_check.ps1`). The desktop app has
+/// no page and times nothing.
+mod page {
+    /// How many numbers a frame's report holds, in this order (the page
+    /// names them, `web/moves.html`): the actions played; the milliseconds
+    /// the AI took to choose them, spent changing moves, and the engine
+    /// took to play them (`rp::play::Spent`); the milliseconds drawing took
+    /// (refreshing the skin's rim and laying out what is drawn, not handing
+    /// it to the browser); the time still owed to the play after the frame,
+    /// the frame's time as the loop read it, the time let go because the
+    /// frame played its most actions (`MOST_ACTIONS_A_FRAME`), an action's
+    /// time, and a step of the world's, in milliseconds; the metres the
+    /// fighter stands from where it began and its falls; the move asked for
+    /// (0 standing, 1 forward, 2 back, 5 a jab, 6 a cross) and the one it
+    /// makes (the same, 3 bouncing, 4 down); where its hips and the floor's
+    /// 0 m mark are drawn
+    /// across the screen, and the screen's width and height, in the page's
+    /// pixels; and the back and forward buttons, each its x, y, width, and
+    /// height.
+    pub const NUMBERS: usize = 26;
+
+    #[cfg(target_arch = "wasm32")]
+    mod platform {
+        extern "C" {
+            fn moves_stats() -> u32;
+            fn moves_now() -> f64;
+            fn moves_frame(numbers: *const f64, count: u32);
+        }
+
+        pub fn stats_wanted() -> bool {
+            // SAFETY: the page provides these through its `moves` gl.js
+            // plugin; this takes nothing and returns a number.
+            unsafe { moves_stats() != 0 }
+        }
+
+        pub fn now_ms() -> f64 {
+            // SAFETY: as `stats_wanted`.
+            unsafe { moves_now() }
+        }
+
+        pub fn frame(numbers: &[f64]) {
+            // SAFETY: as `stats_wanted`; the page reads `count` numbers from
+            // the pointer during the call and keeps none of the memory.
+            unsafe { moves_frame(numbers.as_ptr(), numbers.len() as u32) }
+        }
+
+        /// gl.js checks the page's `moves` plugin version against this.
+        #[no_mangle]
+        pub extern "C" fn moves_crate_version() -> u32 {
+            1
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    mod platform {
+        pub fn stats_wanted() -> bool {
+            false
+        }
+
+        pub fn now_ms() -> f64 {
+            0.0
+        }
+
+        pub fn frame(_numbers: &[f64]) {}
+    }
+
+    /// The page was opened with `?stats`.
+    pub fn stats_wanted() -> bool {
+        platform::stats_wanted()
+    }
+
+    /// The page's clock (`performance.now()`), in milliseconds.
+    pub fn now_ms() -> f64 {
+        platform::now_ms()
+    }
+
+    /// Tells the page how a frame went.
+    pub fn frame(numbers: &[f64; NUMBERS]) {
+        platform::frame(numbers);
     }
 }
 
@@ -370,6 +512,22 @@ impl Default for Look {
     }
 }
 
+/// Where the world is drawn on the screen: the fighter `zoom` times as
+/// large as the game draws it, the view's middle at `camera_x` in the
+/// world, and the floor where it always lies on the screen.
+fn view_of(world: &rp::World, camera_x: f64, body_height: f64, zoom: f64) -> rp::View {
+    let (width, height) = (screen_width(), screen_height());
+    let scale = f64::from(height) * BODY_SHARE / body_height * zoom;
+    let floor = f64::from(height) * FLOOR_SHARE;
+    rp::View {
+        scale,
+        offset: rp::Vec2 {
+            x: f64::from(width) / 2.0 - camera_x * scale,
+            y: floor - world.floor_y() * scale,
+        },
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw(
     play: &Playground,
@@ -383,15 +541,9 @@ fn draw(
 ) {
     let (width, height) = (screen_width(), screen_height());
     let world = play.world();
-    let scale = f64::from(height) * BODY_SHARE / body_height * look.zoom;
+    let view = view_of(world, camera_x, body_height, look.zoom);
+    let scale = view.scale;
     let floor = f64::from(height) * FLOOR_SHARE;
-    let view = rp::View {
-        scale,
-        offset: rp::Vec2 {
-            x: f64::from(width) / 2.0 - camera_x * scale,
-            y: floor - world.floor_y() * scale,
-        },
-    };
     let palette = Palette::default();
     let scene = Scene {
         world,

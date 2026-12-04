@@ -35,11 +35,29 @@
     text-align: center;
   }
   #status.error { color: #ff9b8f; }
+  /* ?stats: how each frame went, over the game's line of keys (a phone has
+     none), above the fighter's head on a phone held upright, and beside
+     the fighter on a wide screen. */
+  #perf {
+    position: fixed;
+    left: 20px;
+    top: 106px;
+    max-width: min(46em, calc(100vw - 40px));
+    padding: 4px 8px;
+    font: 12px/1.4 ui-monospace, Consolas, monospace;
+    background: rgba(0, 0, 0, 0.65);
+    pointer-events: none;
+  }
+  @media (orientation: landscape) {
+    #perf { max-width: 30vw; }
+  }
+  #perf[hidden] { display: none; }
 </style>
 </head>
 <body>
 <canvas id="glcanvas" tabindex="1"></canvas>
 <p id="status">Loading the fighter...</p>
+<div id="perf" hidden></div>
 <!-- miniquad's loader (gl.js) and quad-snd's sound plugin (audio.js), copied
      from the crates by tools/build_moves_web.ps1. -->
 <script src="gl.js"></script>
@@ -71,6 +89,41 @@
         });
       };
     }
+    // Opened with ?stats, the game times each frame's parts and tells the
+    // page (src/bin/moves.rs, `page`): the page shows each second's in a
+    // corner and keeps them for scripts (tools/moves_check.ps1). Without it
+    // the game times nothing and tells nothing.
+    const stats = new URLSearchParams(location.search).has("stats");
+    // What each frame holds for scripts, in this order: when the browser
+    // began it (requestAnimationFrame's time, in milliseconds), how long the
+    // page took over it, and what the game said of it, in the order the game
+    // says it (src/bin/moves.rs, page::NUMBERS).
+    const FRAME_NAMES = ["time", "pageMs",
+      "actions", "aiMs", "switchingMs", "physicsMs", "drawingMs",
+      "owedMs", "frameMs", "lostMs", "actionMs", "stepMs",
+      "metres", "falls", "wanted", "doing", "hipsX", "floorX", "width", "height",
+      "backX", "backY", "backW", "backH", "forwardX", "forwardY", "forwardW", "forwardH"];
+    const MOVE_NAMES = ["standing", "forward", "back", "bouncing", "down", "jab", "cross"];
+    miniquad_add_plugin({
+      name: "moves",
+      version: 1,
+      register_plugin: function (importObject) {
+        importObject.env.moves_stats = function () {
+          return stats ? 1 : 0;
+        };
+        importObject.env.moves_now = function () {
+          return performance.now();
+        };
+        importObject.env.moves_frame = function (pointer, count) {
+          if (window.__movesFrame) {
+            window.__movesFrame(Array.from(new Float64Array(wasm_memory.buffer, pointer, count)));
+          }
+        };
+      }
+    });
+    if (stats) {
+      installStats();
+    }
     load("moves.wasm");
     const started = setInterval(function () {
       if (window.wasm_exports) {
@@ -79,6 +132,102 @@
         document.getElementById("glcanvas").focus();
       }
     }, 100);
+
+    // ?stats: every frame is timed as gl.js runs it through
+    // requestAnimationFrame (the game's input, actions, drawing, and handing
+    // the drawing to the browser), with what the game said of it. Each
+    // second's numbers go to window.__perf and the corner, the last 300
+    // seconds' to window.__perfHistory, the last frame to
+    // window.__movesLastFrame, and every frame to window.__movesFrames once
+    // a script sets it to an array.
+    function installStats() {
+      const perf = document.getElementById("perf");
+      const nativeRaf = window.requestAnimationFrame.bind(window);
+      const at = {};
+      FRAME_NAMES.forEach(function (name, index) { at[name] = index; });
+      let said = null;
+      let second = [];
+      window.__movesFrameNames = FRAME_NAMES;
+      window.__perf = null;
+      window.__perfHistory = [];
+      perf.hidden = false;
+      perf.textContent = "waiting for frames…";
+      window.__movesFrame = function (numbers) {
+        said = numbers;
+      };
+      window.requestAnimationFrame = function (callback) {
+        return nativeRaf(function (time) {
+          said = null;
+          const begin = performance.now();
+          callback(time);
+          const frame = [time, performance.now() - begin].concat(said || []);
+          window.__movesLastFrame = frame;
+          if (Array.isArray(window.__movesFrames)) {
+            window.__movesFrames.push(frame);
+          }
+          // The seconds are summed up from the frames the game told of: not
+          // the first, which builds the fighter.
+          if (!said) {
+            return;
+          }
+          second.push(frame);
+          if (second.length > 1 && time - second[0][at.time] >= 1000) {
+            publish(second);
+            second = [frame];
+          }
+        });
+      };
+
+      // One second's frames, summed up; the last frame starts the next
+      // second, so each second spans whole frames.
+      function publish(frames) {
+        const counted = frames.slice(1);
+        const span = frames[frames.length - 1][at.time] - frames[0][at.time];
+        const sum = function (name) {
+          return counted.reduce(function (total, frame) { return total + frame[at[name]]; }, 0);
+        };
+        const pageMs = counted.map(function (frame) { return frame[at.pageMs]; }).sort(function (a, b) { return a - b; });
+        const gaps = counted.map(function (frame, index) { return frame[at.time] - frames[index][at.time]; });
+        const usual = gaps.slice().sort(function (a, b) { return a - b; })[Math.floor(gaps.length / 2)];
+        const actions = sum("actions");
+        const last = frames[frames.length - 1];
+        const round = function (value) { return Number(value.toFixed(2)); };
+        window.__perf = {
+          fps: round((counted.length * 1000) / span),
+          avgMs: round(sum("pageMs") / counted.length),
+          p95Ms: round(pageMs[Math.min(pageMs.length - 1, Math.floor(pageMs.length * 0.95))]),
+          maxMs: round(pageMs[pageMs.length - 1]),
+          // Frames the browser began more than half a refresh late: the
+          // usual gap between frames is the screen's refresh.
+          lateFrames: gaps.filter(function (gap) { return gap > 1.5 * usual; }).length,
+          refreshMs: round(usual),
+          actionsPerFrame: round(actions / counted.length),
+          mostActions: Math.max.apply(null, counted.map(function (frame) { return frame[at.actions]; })),
+          // Each action's parts, and drawing's time a frame.
+          aiMs: actions > 0 ? round(sum("aiMs") / actions) : 0,
+          switchingMs: actions > 0 ? round(sum("switchingMs") / actions) : 0,
+          physicsMs: actions > 0 ? round(sum("physicsMs") / actions) : 0,
+          stepMs: actions > 0 ? round(sum("physicsMs") / actions * last[at.stepMs] / last[at.actionMs]) : 0,
+          drawMs: round(sum("drawingMs") / counted.length),
+          // The play's speed against real time, and time it let go.
+          speedPct: Math.round((100 * actions * last[at.actionMs]) / span),
+          lostMs: round(sum("lostMs")),
+          metres: round(last[at.metres]),
+          falls: last[at.falls],
+          doing: MOVE_NAMES[last[at.doing]]
+        };
+        window.__perfHistory.push(window.__perf);
+        if (window.__perfHistory.length > 300) {
+          window.__perfHistory.shift();
+        }
+        const p = window.__perf;
+        perf.textContent = p.fps.toFixed(0) + " fps (" + p.lateFrames + " late) · frame " + p.avgMs.toFixed(1) +
+          " ms (p95 " + p.p95Ms.toFixed(1) + ", max " + p.maxMs.toFixed(1) + ") · AI " + p.aiMs.toFixed(1) +
+          " ms + physics " + p.physicsMs.toFixed(1) + " ms an action, " + p.actionsPerFrame.toFixed(2) +
+          " a frame (most " + p.mostActions + ") · draw " + p.drawMs.toFixed(1) + " ms · play at " + p.speedPct +
+          "% · " + (p.metres >= 0 ? "+" : "") + p.metres.toFixed(1) + " m, " + p.falls + " falls";
+      }
+    }
   })();
 </script>
 </body>

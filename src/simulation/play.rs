@@ -6,7 +6,7 @@
 //! it, as `training::Env` trained it.
 
 use super::training::{hold_seconds, Clip, Ended, Env, JointUse, Match, Practice, ACTION_SIZE};
-use super::{Vec2, World};
+use super::{PhaseClock, Vec2, World};
 
 /// How wide the playground's world is, in pixels: about 200 m, the fighter
 /// starting about its middle (`Env::new`), so it can step a long way
@@ -244,6 +244,29 @@ pub struct Playground {
     since_loop: f64,
     /// When it last fell, what it was doing.
     last_fall: Option<Fall>,
+    /// The clock that times each action's parts, while one is handed it
+    /// (`Playground::time_parts`), and what they took since last read.
+    clock: Option<PhaseClock>,
+    spent: Spent,
+}
+
+/// What a playground's actions took since it was last asked
+/// (`Playground::take_spent`), timed by the clock handed it
+/// (`Playground::time_parts`): the Moves page's `?stats` shows it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Spent {
+    /// Actions played.
+    pub actions: u32,
+    /// Milliseconds the AI took to choose them: reading what the fighter
+    /// sees (`Env::observation`) and the network's answer (`Policy::act`).
+    pub ai_ms: f64,
+    /// Milliseconds spent changing moves (`Env::switch_to_nearest`, which
+    /// looks through the new move for the pose nearest the fighter's) and
+    /// standing a fallen fighter in its stance again (`Env::reset`).
+    pub switching_ms: f64,
+    /// Milliseconds the engine took to play them: each action's steps of
+    /// the world with what the training notes of each (`Env::step`).
+    pub physics_ms: f64,
 }
 
 /// What a fighter was doing when it fell (`Playground::last_fall`): its
@@ -297,6 +320,8 @@ impl Playground {
             since_change: 0.0,
             since_loop: f64::INFINITY,
             last_fall: None,
+            clock: None,
+            spent: Spent::default(),
         }
     }
 
@@ -352,8 +377,10 @@ impl Playground {
         let seconds = self.env.action_seconds();
         self.since_change += seconds;
         self.since_loop += seconds;
+        let began = self.clock_ms();
         if let Some(lain) = self.down {
             self.env.step(&[0.0; ACTION_SIZE]);
+            let stepped = self.clock_ms();
             let lain = lain + seconds;
             if lain >= DOWN_SECONDS {
                 self.env.reset();
@@ -367,6 +394,8 @@ impl Playground {
             } else {
                 self.down = Some(lain);
             }
+            let stood = self.clock_ms();
+            self.note_spent(stood - stepped, 0.0, stepped - began);
             return;
         }
         let from_starts = self.switching != Switching::Anywhere;
@@ -384,6 +413,7 @@ impl Playground {
             self.env.switch_to_nearest(wanted, from_starts);
             self.since_change = 0.0;
         }
+        let switched = self.clock_ms();
         let clip = self.env.clip();
         let policy = &self
             .policies
@@ -392,8 +422,10 @@ impl Playground {
             .expect("a move of the playground")
             .1;
         let action = policy.act(&self.env.observation());
+        let chosen = self.clock_ms();
         let before = self.env.time();
         let outcome = self.env.step(&action);
+        let stepped = self.clock_ms();
         if self.env.time() < before {
             self.since_loop = 0.0;
         }
@@ -415,6 +447,41 @@ impl Playground {
                 self.env.switch_to_nearest(next, from_starts);
             }
             None => {}
+        }
+        let ended = self.clock_ms();
+        self.note_spent(
+            (switched - began) + (ended - stepped),
+            chosen - switched,
+            stepped - chosen,
+        );
+    }
+
+    /// Times each action's parts with `clock` from here on, in milliseconds
+    /// (`Spent`), or no longer with `None`. Timing changes nothing the
+    /// fighter does.
+    pub fn time_parts(&mut self, clock: Option<PhaseClock>) {
+        self.clock = clock;
+        self.spent = Spent::default();
+    }
+
+    /// What the actions took since the last call, timed by the clock
+    /// handed to `time_parts`; then counting starts afresh.
+    pub fn take_spent(&mut self) -> Spent {
+        std::mem::take(&mut self.spent)
+    }
+
+    /// The timing clock's reading, or 0 while there is none.
+    fn clock_ms(&self) -> f64 {
+        self.clock.map_or(0.0, |clock| clock())
+    }
+
+    /// Adds one action's parts to what the actions took, while timed.
+    fn note_spent(&mut self, switching_ms: f64, ai_ms: f64, physics_ms: f64) {
+        if self.clock.is_some() {
+            self.spent.actions += 1;
+            self.spent.switching_ms += switching_ms;
+            self.spent.ai_ms += ai_ms;
+            self.spent.physics_ms += physics_ms;
         }
     }
 
@@ -616,6 +683,41 @@ mod tests {
             assert!(thrown >= 2, "{punch:?} held 4 s was thrown {thrown} times");
             assert_eq!(play.falls(), 0, "the fighter fell punching");
         }
+    }
+
+    /// A clock that moves on a millisecond each time it is read.
+    fn ticking_clock() -> f64 {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static READS: AtomicU64 = AtomicU64::new(0);
+        READS.fetch_add(1, Ordering::Relaxed) as f64
+    }
+
+    /// Timing each action's parts, as the Moves page's `?stats` does,
+    /// changes nothing the fighter does, and counts every action.
+    #[test]
+    fn timing_the_parts_changes_nothing() {
+        let mut timed = trained();
+        let mut plain = trained();
+        timed.time_parts(Some(ticking_clock));
+        for (wanted, actions) in [(Clip::Advance, 30), (Clip::Stand, 10), (Clip::Retreat, 20)] {
+            for _ in 0..actions {
+                timed.act(wanted);
+                plain.act(wanted);
+            }
+        }
+        let alike = timed
+            .world()
+            .points()
+            .iter()
+            .zip(plain.world().points())
+            .all(|(a, b)| a.position == b.position && a.previous == b.previous);
+        assert!(alike, "a timed fighter moved otherwise than one not timed");
+        assert_eq!(timed.falls(), plain.falls());
+        let spent = timed.take_spent();
+        assert_eq!(spent.actions, 60);
+        assert!(spent.ai_ms > 0.0 && spent.physics_ms > 0.0 && spent.switching_ms > 0.0);
+        assert_eq!(timed.take_spent(), Spent::default());
+        assert_eq!(plain.take_spent(), Spent::default());
     }
 
     /// The engine computes the actions the trained actors gave, to within
