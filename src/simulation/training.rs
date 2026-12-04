@@ -830,6 +830,20 @@ pub struct Env {
     turns_before: [[f64; ACTION_SIZE]; 2],
     last_action: [f64; ACTION_SIZE],
     try_actions: u32,
+    /// The action begun whose steps of the world are not all played yet
+    /// (`begin_action`, `step_world`).
+    playing: Option<Playing>,
+}
+
+/// An action begun and not yet played out: the turns it asked for past the
+/// recorded pose for the moment it plays to, and its steps of the world
+/// played so far.
+#[derive(Clone, Copy, Debug)]
+struct Playing {
+    turns: [f64; ACTION_SIZE],
+    pose: profile::Pose,
+    ahead: f64,
+    steps: usize,
 }
 
 /// How each joint the AI turns moved over all of a fighter's play, for the
@@ -1016,6 +1030,7 @@ impl Env {
             turns_before: [[0.0; ACTION_SIZE]; 2],
             last_action: [0.0; ACTION_SIZE],
             try_actions: 0,
+            playing: None,
         };
         env.reset();
         env
@@ -1227,6 +1242,13 @@ impl Env {
     /// The world it moves in.
     pub fn world(&self) -> &World {
         &self.world
+    }
+
+    /// The world, to draw it between two steps (`World::blend_motion`,
+    /// `World::restore_motion`) and nothing else: what is drawn must leave
+    /// the world as it was.
+    pub(crate) fn world_mut(&mut self) -> &mut World {
+        &mut self.world
     }
 
     /// How far into its recording it is, in seconds.
@@ -1528,6 +1550,7 @@ impl Env {
     /// Back to the start of the recording, the fighter in its stance.
     pub fn reset(&mut self) -> Vec<f32> {
         self.stopped = false;
+        self.playing = None;
         if self.try_steps > 0 {
             self.last_feet = self.feet;
             self.last_strength = self.strength;
@@ -1745,8 +1768,25 @@ impl Env {
     /// Plays one action: the recorded pose for the next thirtieth of a
     /// second, each joint turned `action * ACTION_SCALE` radians past it,
     /// and the toes of a fighter that has them that far from straight
-    /// (`action_size` numbers; any more are not read).
+    /// (`action_size` numbers; any more are not read). The same as
+    /// `begin_action` and then `step_world` until the action ends.
     pub fn step(&mut self, action: &[f32]) -> Outcome {
+        self.begin_action(action);
+        loop {
+            if let Some(outcome) = self.step_world() {
+                return outcome;
+            }
+        }
+    }
+
+    /// Begins an action as `step` plays it, whose steps of the world
+    /// `step_world` then plays one at a time: for a page that plays a step
+    /// a frame, drawing the fighter in each (`src/bin/moves.rs`).
+    pub fn begin_action(&mut self, action: &[f32]) {
+        assert!(
+            self.playing.is_none(),
+            "an action began before the last one ended"
+        );
         let mut turns = [0.0; ACTION_SIZE];
         for (place, turn) in turns.iter_mut().enumerate().take(self.action_size()) {
             *turn = f64::from(action[place]).clamp(-1.0, 1.0) * ACTION_SCALE;
@@ -1762,14 +1802,53 @@ impl Env {
                 toes: [turns[POSE_JOINTS], turns[POSE_JOINTS + 1]],
             });
         }
+        self.playing = Some(Playing {
+            turns,
+            pose,
+            ahead,
+            steps: 0,
+        });
+    }
+
+    /// An action began and has steps of the world still to play.
+    pub fn playing(&self) -> bool {
+        self.playing.is_some()
+    }
+
+    /// Plays the next step of the world of the action begun
+    /// (`begin_action`), and after its last step ends it, giving what it
+    /// earned and whether the try ended, as `step` does.
+    pub fn step_world(&mut self) -> Option<Outcome> {
+        let step = self
+            .playing
+            .as_ref()
+            .expect("a step of the world with no action begun")
+            .steps;
         let dt = self.start.materials.fixed_dt;
-        for step in 0..STEPS_PER_ACTION {
-            let before = self.feet_ends();
-            self.world.step(dt, &InputState::default(), self.width);
-            self.log_feet(&before);
-            self.log_strength();
-            self.log_walls(self.time + dt * (step + 1) as f64);
+        let before = self.feet_ends();
+        self.world.step(dt, &InputState::default(), self.width);
+        self.log_feet(&before);
+        self.log_strength();
+        self.log_walls(self.time + dt * (step + 1) as f64);
+        let playing = self.playing.as_mut().expect("the action being played");
+        playing.steps += 1;
+        if playing.steps < STEPS_PER_ACTION {
+            return None;
         }
+        let Playing {
+            turns, pose, ahead, ..
+        } = self.playing.take().expect("the action being played");
+        Some(self.end_action(turns, pose, ahead))
+    }
+
+    /// What an action did once all its steps are played: its reward,
+    /// whether the fighter fell or strayed, and what it holds for the next.
+    fn end_action(
+        &mut self,
+        turns: [f64; ACTION_SIZE],
+        pose: profile::Pose,
+        ahead: f64,
+    ) -> Outcome {
         self.time = ahead;
         let body = self.read_body();
         let wanted = read_pose(&pose);

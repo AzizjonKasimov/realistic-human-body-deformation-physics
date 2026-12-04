@@ -5,8 +5,10 @@
 //! stands in its guard otherwise, each move followed by the AI trained on
 //! it, as `training::Env` trained it.
 
-use super::training::{hold_seconds, Clip, Ended, Env, JointUse, Match, Practice, ACTION_SIZE};
-use super::{PhaseClock, Vec2, World};
+use super::training::{
+    hold_seconds, Clip, Ended, Env, JointUse, Match, Outcome, Practice, ACTION_SIZE,
+};
+use super::{MotionSnapshot, PhaseClock, Vec2, World};
 
 /// How wide the playground's world is, in pixels: about 200 m, the fighter
 /// starting about its middle (`Env::new`), so it can step a long way
@@ -248,6 +250,10 @@ pub struct Playground {
     /// (`Playground::time_parts`), and what they took since last read.
     clock: Option<PhaseClock>,
     spent: Spent,
+    /// Of the action being played: whether it began with the fighter lying
+    /// where it fell, and the moment of its move it began at.
+    begun_down: bool,
+    action_from: f64,
 }
 
 /// What a playground's actions took since it was last asked
@@ -255,8 +261,9 @@ pub struct Playground {
 /// (`Playground::time_parts`): the Moves page's `?stats` shows it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Spent {
-    /// Actions played.
+    /// Actions begun, and steps of the world played.
     pub actions: u32,
+    pub steps: u32,
     /// Milliseconds the AI took to choose them: reading what the fighter
     /// sees (`Env::observation`) and the network's answer (`Policy::act`).
     pub ai_ms: f64,
@@ -264,8 +271,9 @@ pub struct Spent {
     /// looks through the new move for the pose nearest the fighter's) and
     /// standing a fallen fighter in its stance again (`Env::reset`).
     pub switching_ms: f64,
-    /// Milliseconds the engine took to play them: each action's steps of
-    /// the world with what the training notes of each (`Env::step`).
+    /// Milliseconds the engine took to play the steps of the world, with
+    /// what the training notes of each and of each action
+    /// (`Env::step_world`).
     pub physics_ms: f64,
 }
 
@@ -322,6 +330,8 @@ impl Playground {
             last_fall: None,
             clock: None,
             spent: Spent::default(),
+            begun_down: false,
+            action_from: 0.0,
         }
     }
 
@@ -367,8 +377,48 @@ impl Playground {
     }
 
     /// One action, `action_seconds` long, the player asking for `wanted`
-    /// (standing for a move it has no AI for).
+    /// (standing for a move it has no AI for): its steps of the world, one
+    /// after another (`step`).
     pub fn act(&mut self, wanted: Clip) {
+        self.step(wanted);
+        while self.env.playing() {
+            self.step(wanted);
+        }
+    }
+
+    /// One step of the world, `step_seconds` long. An action begins when
+    /// the last one has played all its steps, the player asking for
+    /// `wanted` then (it changes moves, and the AI chooses the action from
+    /// what the fighter sees), and ends after its last step (a fall, or a
+    /// move run out): so a page can play a step a frame and draw the
+    /// fighter after each, where `act` plays a whole action at once, and
+    /// both play the same steps.
+    pub fn step(&mut self, wanted: Clip) {
+        if !self.env.playing() {
+            self.begin_action(wanted);
+        }
+        let began = self.clock_ms();
+        let outcome = self.env.step_world();
+        let stepped = self.clock_ms();
+        self.note_spent(Spent {
+            steps: 1,
+            physics_ms: stepped - began,
+            ..Spent::default()
+        });
+        if let Some(outcome) = outcome {
+            self.end_action(outcome);
+            self.note_spent(Spent {
+                switching_ms: self.clock_ms() - stepped,
+                ..Spent::default()
+            });
+        }
+    }
+
+    /// The first part of an action: the move asked for (standing for one it
+    /// has no AI for; a punch plays out to the guard first), and the AI's
+    /// choice of how to turn each joint past it, or nothing while the
+    /// fighter lies where it fell.
+    fn begin_action(&mut self, wanted: Clip) {
         let wanted = if self.policies.iter().any(|(clip, _)| *clip == wanted) {
             wanted
         } else {
@@ -377,27 +427,16 @@ impl Playground {
         let seconds = self.env.action_seconds();
         self.since_change += seconds;
         self.since_loop += seconds;
-        let began = self.clock_ms();
-        if let Some(lain) = self.down {
-            self.env.step(&[0.0; ACTION_SIZE]);
-            let stepped = self.clock_ms();
-            let lain = lain + seconds;
-            if lain >= DOWN_SECONDS {
-                self.env.reset();
-                // Up again in its guard, not finishing the punch it fell in.
-                if self.env.clip().is_strike() {
-                    self.env.switch_to_nearest(Clip::Stand, false);
-                }
-                self.down = None;
-                self.since_change = 0.0;
-                self.since_loop = f64::INFINITY;
-            } else {
-                self.down = Some(lain);
-            }
-            let stood = self.clock_ms();
-            self.note_spent(stood - stepped, 0.0, stepped - began);
+        self.begun_down = self.down.is_some();
+        if self.begun_down {
+            self.env.begin_action(&[0.0; ACTION_SIZE]);
+            self.note_spent(Spent {
+                actions: 1,
+                ..Spent::default()
+            });
             return;
         }
+        let began = self.clock_ms();
         let from_starts = self.switching != Switching::Anywhere;
         let current = self.env.clip();
         if current.is_strike() {
@@ -422,11 +461,39 @@ impl Playground {
             .expect("a move of the playground")
             .1;
         let action = policy.act(&self.env.observation());
+        self.action_from = self.env.time();
+        self.env.begin_action(&action);
         let chosen = self.clock_ms();
-        let before = self.env.time();
-        let outcome = self.env.step(&action);
-        let stepped = self.clock_ms();
-        if self.env.time() < before {
+        self.note_spent(Spent {
+            actions: 1,
+            switching_ms: switched - began,
+            ai_ms: chosen - switched,
+            ..Spent::default()
+        });
+    }
+
+    /// The last part of an action, after its last step: a fallen fighter
+    /// stands in its stance again once it has lain long enough; one on its
+    /// feet that fell goes down, and a move that ran out goes on from its
+    /// nearest moment.
+    fn end_action(&mut self, outcome: Outcome) {
+        if self.begun_down {
+            let lain = self.down.unwrap_or(0.0) + self.env.action_seconds();
+            if lain >= DOWN_SECONDS {
+                self.env.reset();
+                // Up again in its guard, not finishing the punch it fell in.
+                if self.env.clip().is_strike() {
+                    self.env.switch_to_nearest(Clip::Stand, false);
+                }
+                self.down = None;
+                self.since_change = 0.0;
+                self.since_loop = f64::INFINITY;
+            } else {
+                self.down = Some(lain);
+            }
+            return;
+        }
+        if self.env.time() < self.action_from {
             self.since_loop = 0.0;
         }
         match outcome.ended {
@@ -444,16 +511,11 @@ impl Playground {
                 // strayed is not thrown again unasked.
                 let clip = self.env.clip();
                 let next = if clip.is_strike() { Clip::Stand } else { clip };
+                let from_starts = self.switching != Switching::Anywhere;
                 self.env.switch_to_nearest(next, from_starts);
             }
             None => {}
         }
-        let ended = self.clock_ms();
-        self.note_spent(
-            (switched - began) + (ended - stepped),
-            chosen - switched,
-            stepped - chosen,
-        );
     }
 
     /// Times each action's parts with `clock` from here on, in milliseconds
@@ -475,14 +537,45 @@ impl Playground {
         self.clock.map_or(0.0, |clock| clock())
     }
 
-    /// Adds one action's parts to what the actions took, while timed.
-    fn note_spent(&mut self, switching_ms: f64, ai_ms: f64, physics_ms: f64) {
+    /// Adds a part of an action to what the actions took, while timed.
+    fn note_spent(&mut self, part: Spent) {
         if self.clock.is_some() {
-            self.spent.actions += 1;
-            self.spent.switching_ms += switching_ms;
-            self.spent.ai_ms += ai_ms;
-            self.spent.physics_ms += physics_ms;
+            self.spent.actions += part.actions;
+            self.spent.steps += part.steps;
+            self.spent.switching_ms += part.switching_ms;
+            self.spent.ai_ms += part.ai_ms;
+            self.spent.physics_ms += part.physics_ms;
         }
+    }
+
+    /// How long each step of the world lasts, in seconds: an action plays
+    /// `action_seconds / step_seconds` of them.
+    pub fn step_seconds(&self) -> f64 {
+        self.env.world().materials().fixed_dt
+    }
+
+    /// Records where the fighter's tissue and bones are now, before a step,
+    /// to draw it between steps (`World::capture_motion`).
+    pub fn capture_motion(&self, snapshot: &mut MotionSnapshot) {
+        self.env.world().capture_motion(snapshot);
+    }
+
+    /// Moves the fighter's tissue and bones `alpha` of the way from where
+    /// `earlier` had them toward where they are, to draw it between two
+    /// steps, keeping where they are in `actual`; `restore_motion` puts them
+    /// back, and must come before the next step (`World::blend_motion`).
+    pub fn blend_motion(
+        &mut self,
+        earlier: &MotionSnapshot,
+        alpha: f64,
+        actual: &mut MotionSnapshot,
+    ) {
+        self.env.world_mut().blend_motion(earlier, alpha, actual);
+    }
+
+    /// Puts the tissue and bones back where they were before `blend_motion`.
+    pub fn restore_motion(&mut self, actual: &MotionSnapshot) {
+        self.env.world_mut().restore_motion(actual);
     }
 
     /// When it last fell, what it was doing.
@@ -714,10 +807,57 @@ mod tests {
         assert!(alike, "a timed fighter moved otherwise than one not timed");
         assert_eq!(timed.falls(), plain.falls());
         let spent = timed.take_spent();
-        assert_eq!(spent.actions, 60);
+        assert_eq!((spent.actions, spent.steps), (60, 120));
         assert!(spent.ai_ms > 0.0 && spent.physics_ms > 0.0 && spent.switching_ms > 0.0);
         assert_eq!(timed.take_spent(), Spent::default());
         assert_eq!(plain.take_spent(), Spent::default());
+    }
+
+    /// Played a step of the world at a time and drawn between steps, as the
+    /// Moves page plays it (the player's move read at every step, the
+    /// fighter blended between its last two steps and put back), a fighter
+    /// moves exactly as one played a whole action at a time.
+    #[test]
+    fn stepping_and_drawing_between_steps_plays_as_acting() {
+        let mut stepped = trained();
+        let mut acted = trained();
+        let (mut earlier, mut actual) = (MotionSnapshot::default(), MotionSnapshot::default());
+        let script = [
+            (Clip::Advance, 40),
+            (Clip::Stand, 9),
+            (Clip::Jab, 3),
+            (Clip::Stand, 45),
+            (Clip::Retreat, 31),
+            (Clip::Cross, 2),
+            (Clip::Advance, 6),
+        ];
+        for (wanted, actions) in script {
+            for _ in 0..actions {
+                acted.act(wanted);
+                for half in 0..2 {
+                    stepped.capture_motion(&mut earlier);
+                    stepped.step(wanted);
+                    stepped.blend_motion(&earlier, 0.25 + 0.5 * f64::from(half), &mut actual);
+                    stepped.restore_motion(&actual);
+                }
+                assert!(
+                    !stepped.env().playing(),
+                    "two steps left an action unfinished"
+                );
+            }
+        }
+        let alike = stepped
+            .world()
+            .points()
+            .iter()
+            .zip(acted.world().points())
+            .all(|(a, b)| a.position == b.position && a.previous == b.previous);
+        assert!(alike, "a fighter played a step at a time moved otherwise");
+        assert_eq!(stepped.falls(), acted.falls());
+        assert_eq!(
+            stepped.metres_forward().to_bits(),
+            acted.metres_forward().to_bits()
+        );
     }
 
     /// The engine computes the actions the trained actors gave, to within

@@ -99,20 +99,27 @@
     // page took over it, and what the game said of it, in the order the game
     // says it (src/bin/moves.rs, page::NUMBERS).
     const FRAME_NAMES = ["time", "pageMs",
-      "actions", "aiMs", "switchingMs", "physicsMs", "drawingMs",
-      "owedMs", "frameMs", "lostMs", "actionMs", "stepMs",
+      "actions", "steps", "aiMs", "switchingMs", "physicsMs", "drawingMs",
+      "owedMs", "frameMs", "lostMs", "actionLengthMs", "stepLengthMs",
       "metres", "falls", "wanted", "doing", "hipsX", "floorX", "width", "height",
       "backX", "backY", "backW", "backH", "forwardX", "forwardY", "forwardW", "forwardH"];
     const MOVE_NAMES = ["standing", "forward", "back", "bouncing", "down", "jab", "cross"];
     miniquad_add_plugin({
       name: "moves",
-      version: 1,
+      version: 2,
       register_plugin: function (importObject) {
         importObject.env.moves_stats = function () {
           return stats ? 1 : 0;
         };
         importObject.env.moves_now = function () {
           return performance.now();
+        };
+        // The screen's clock, which the play and the view move by: the time
+        // the browser gives this frame (requestAnimationFrame's), even from
+        // frame to frame however long the last one took.
+        importObject.env.moves_frame_time = function () {
+          const time = document.timeline ? document.timeline.currentTime : null;
+          return time === null || time === undefined ? performance.now() : Number(time);
         };
         importObject.env.moves_frame = function (pointer, count) {
           if (window.__movesFrame) {
@@ -190,6 +197,7 @@
         const gaps = counted.map(function (frame, index) { return frame[at.time] - frames[index][at.time]; });
         const usual = gaps.slice().sort(function (a, b) { return a - b; })[Math.floor(gaps.length / 2)];
         const actions = sum("actions");
+        const steps = sum("steps");
         const last = frames[frames.length - 1];
         const round = function (value) { return Number(value.toFixed(2)); };
         window.__perf = {
@@ -201,16 +209,15 @@
           // usual gap between frames is the screen's refresh.
           lateFrames: gaps.filter(function (gap) { return gap > 1.5 * usual; }).length,
           refreshMs: round(usual),
-          actionsPerFrame: round(actions / counted.length),
-          mostActions: Math.max.apply(null, counted.map(function (frame) { return frame[at.actions]; })),
-          // Each action's parts, and drawing's time a frame.
+          stepsPerFrame: round(steps / counted.length),
+          mostSteps: Math.max.apply(null, counted.map(function (frame) { return frame[at.steps]; })),
+          // An action's parts, a step's, and drawing's time a frame.
           aiMs: actions > 0 ? round(sum("aiMs") / actions) : 0,
           switchingMs: actions > 0 ? round(sum("switchingMs") / actions) : 0,
-          physicsMs: actions > 0 ? round(sum("physicsMs") / actions) : 0,
-          stepMs: actions > 0 ? round(sum("physicsMs") / actions * last[at.stepMs] / last[at.actionMs]) : 0,
+          stepMs: steps > 0 ? round(sum("physicsMs") / steps) : 0,
           drawMs: round(sum("drawingMs") / counted.length),
           // The play's speed against real time, and time it let go.
-          speedPct: Math.round((100 * actions * last[at.actionMs]) / span),
+          speedPct: Math.round((100 * steps * last[at.stepLengthMs]) / span),
           lostMs: round(sum("lostMs")),
           metres: round(last[at.metres]),
           falls: last[at.falls],
@@ -223,8 +230,8 @@
         const p = window.__perf;
         perf.textContent = p.fps.toFixed(0) + " fps (" + p.lateFrames + " late) · frame " + p.avgMs.toFixed(1) +
           " ms (p95 " + p.p95Ms.toFixed(1) + ", max " + p.maxMs.toFixed(1) + ") · AI " + p.aiMs.toFixed(1) +
-          " ms + physics " + p.physicsMs.toFixed(1) + " ms an action, " + p.actionsPerFrame.toFixed(2) +
-          " a frame (most " + p.mostActions + ") · draw " + p.drawMs.toFixed(1) + " ms · play at " + p.speedPct +
+          " ms an action · a step " + p.stepMs.toFixed(1) + " ms, " + p.stepsPerFrame.toFixed(2) +
+          " a frame (most " + p.mostSteps + ") · draw " + p.drawMs.toFixed(1) + " ms · play at " + p.speedPct +
           "% · " + (p.metres >= 0 ? "+" : "") + p.metres.toFixed(1) + " m, " + p.falls + " falls";
       }
     }

@@ -16,9 +16,17 @@ use rp::draw::{with_alpha, Palette, Scene, SkinRim, WorldCamera};
 use rp::play::{Playground, Policy};
 use rp::training::Clip;
 
-/// The most actions one frame plays: on a slow device the fighter moves
-/// slower rather than stalling to catch up.
-const MOST_ACTIONS_A_FRAME: u32 = 4;
+/// The most steps of the world one frame plays. A screen at 60 Hz or more
+/// needs at most one a frame; a second makes up a frame that came late, or
+/// keeps a 30 Hz screen at the play's speed, and is played only when two
+/// fit in `TWO_STEPS_SHARE` of a refresh: a phone whose step took most of a
+/// refresh and played two after a late frame was late again, and stayed so
+/// (2026-12-04, `tools/moves_check.ps1 -Phone`). Time a frame cannot play
+/// goes, and the fighter moves slower for that moment.
+const MOST_STEPS_A_FRAME: u32 = 2;
+/// The share of a refresh of the screen that two steps must fit in, as the
+/// last step took, for a frame to play a second.
+const TWO_STEPS_SHARE: f64 = 0.75;
 /// Body heights to metres.
 const METRES: f64 = 1.75;
 /// How much of the window's height the fighter stands.
@@ -308,7 +316,20 @@ async fn main() {
     let body_height = rp::world_frame().height;
     let start_x = play.hips_in_world().x;
     let mut camera_x = start_x;
+    // The play moves by the screen's own clock, a step of the world at a
+    // time, and the fighter is drawn between where its last step found it
+    // (`earlier`) and where it left it, as far as the time owed since, at
+    // most a step: so it moves in every frame, at an even speed, whatever
+    // the screen's refresh ("Fix Your Timestep!", Glenn Fiedler 2004; the
+    // sandbox draws so too). Macroquad's own frame time is measured from
+    // the end of one frame to the end of the next in whole milliseconds,
+    // and on a phone it swung from 0 to 39 ms while the screen showed a
+    // frame every 16.7 ms.
+    let step = play.step_seconds();
     let mut owed = 0.0;
+    let mut screen = page::ScreenClock::default();
+    let (mut earlier, mut actual) = (rp::MotionSnapshot::default(), rp::MotionSnapshot::default());
+    play.capture_motion(&mut earlier);
     let mut asking = Asking {
         held: Clip::Stand,
         pressed: None,
@@ -321,23 +342,32 @@ async fn main() {
     loop {
         let buttons = Buttons::now(punches);
         asking.read(&buttons);
-        let frame = f64::from(get_frame_time());
-        let step = play.action_seconds();
+        let frame_began = page::now_ms();
+        let frame = screen.next_frame();
         owed += frame;
         let mut played = 0;
-        while owed >= step && played < MOST_ACTIONS_A_FRAME {
-            play.act(asking.wanted());
+        let mut last_step_ms = 0.0;
+        while owed >= step && played < MOST_STEPS_A_FRAME {
+            let elapsed_ms = page::now_ms() - frame_began;
+            if played > 0 && elapsed_ms + last_step_ms > TWO_STEPS_SHARE * screen.refresh() * 1000.0
+            {
+                break;
+            }
+            let step_began = page::now_ms();
+            play.capture_motion(&mut earlier);
+            // The move asked for is read as an action begins, every other
+            // step; a punch pressed is no longer asked for once it begins.
+            play.step(asking.wanted());
             asking.played(&play);
+            last_step_ms = page::now_ms() - step_began;
             owed -= step;
             played += 1;
         }
         let wanted = asking.wanted();
-        // A frame that played its most actions lets the time still owed go.
-        let lost = if played == MOST_ACTIONS_A_FRAME {
-            std::mem::take(&mut owed)
-        } else {
-            0.0
-        };
+        // Time the frame could not play goes: the play owes at most a step.
+        let lost = (owed - step).max(0.0);
+        owed = owed.min(step);
+        play.blend_motion(&earlier, owed / step, &mut actual);
         let drawing_began = if stats { page::now_ms() } else { 0.0 };
         rim.refresh(play.world());
         // The view follows the hips, and jumps with a fighter that got up
@@ -374,6 +404,7 @@ async fn main() {
             let (back, forward) = (buttons.back, buttons.forward);
             page::frame(&[
                 f64::from(spent.actions),
+                f64::from(spent.steps),
                 spent.ai_ms,
                 spent.switching_ms,
                 spent.physics_ms,
@@ -381,8 +412,8 @@ async fn main() {
                 owed * 1000.0,
                 frame * 1000.0,
                 lost * 1000.0,
+                play.action_seconds() * 1000.0,
                 step * 1000.0,
-                play.world().materials().fixed_dt * 1000.0,
                 play.metres_forward(),
                 f64::from(play.falls()),
                 move_number(wanted),
@@ -405,39 +436,93 @@ async fn main() {
                 f64::from(forward.h),
             ]);
         }
+        // Where the fighter really is, before the next step.
+        play.restore_motion(&actual);
         next_frame().await;
     }
 }
 
 /// What the page that runs Moves in a browser (`web/moves.html`) is asked
-/// and told: whether it was opened with `?stats`, a fine clock, and then
-/// how each frame went, which the page shows each second and keeps for
-/// scripts (`window.__perf`, `tools/moves_check.ps1`). The desktop app has
-/// no page and times nothing.
+/// and told: the screen's clock and a fine clock, whether it was opened
+/// with `?stats`, and then how each frame went, which the page shows each
+/// second and keeps for scripts (`window.__perf`, `tools/moves_check.ps1`).
+/// The desktop app has no page: it reads its clocks from macroquad and
+/// times nothing.
 mod page {
     /// How many numbers a frame's report holds, in this order (the page
-    /// names them, `web/moves.html`): the actions played; the milliseconds
-    /// the AI took to choose them, spent changing moves, and the engine
-    /// took to play them (`rp::play::Spent`); the milliseconds drawing took
-    /// (refreshing the skin's rim and laying out what is drawn, not handing
-    /// it to the browser); the time still owed to the play after the frame,
-    /// the frame's time as the loop read it, the time let go because the
-    /// frame played its most actions (`MOST_ACTIONS_A_FRAME`), an action's
-    /// time, and a step of the world's, in milliseconds; the metres the
-    /// fighter stands from where it began and its falls; the move asked for
-    /// (0 standing, 1 forward, 2 back, 5 a jab, 6 a cross) and the one it
-    /// makes (the same, 3 bouncing, 4 down); where its hips and the floor's
-    /// 0 m mark are drawn
-    /// across the screen, and the screen's width and height, in the page's
-    /// pixels; and the back and forward buttons, each its x, y, width, and
-    /// height.
-    pub const NUMBERS: usize = 26;
+    /// names them, `web/moves.html`): the actions begun and the steps of
+    /// the world played; the milliseconds the AI took to choose the
+    /// actions, spent changing moves, and the engine took to play the steps
+    /// (`rp::play::Spent`); the milliseconds drawing took (refreshing the
+    /// skin's rim and laying out what is drawn, not handing it to the
+    /// browser); the time still owed to the play after the frame (the
+    /// fighter is drawn that far past where its last step found it), the
+    /// frame's time by the screen's clock, the time let go because the
+    /// frame could play no more steps (`MOST_STEPS_A_FRAME`), an action's
+    /// time, and a step's, in milliseconds; the metres the fighter stands
+    /// from where it began and its falls; the move asked for (0 standing, 1
+    /// forward, 2 back, 5 a jab, 6 a cross) and the one it makes (the same,
+    /// 3 bouncing, 4 down); where its hips and the floor's 0 m mark are
+    /// drawn across the screen, and the screen's width and height, in the
+    /// page's pixels; and the back and forward buttons, each its x, y,
+    /// width, and height.
+    pub const NUMBERS: usize = 27;
+
+    /// The screen's own clock: when each frame is shown, as the browser
+    /// times it for requestAnimationFrame (the same in every part of a
+    /// frame, and even from frame to frame however long the page took over
+    /// the last); natively, when the frame began.
+    pub struct ScreenClock {
+        last_ms: Option<f64>,
+        /// The gaps between the last frames, in seconds, round and round.
+        gaps: [f64; 30],
+        next: usize,
+    }
+
+    impl Default for ScreenClock {
+        fn default() -> Self {
+            ScreenClock {
+                last_ms: None,
+                gaps: [1.0 / 60.0; 30],
+                next: 0,
+            }
+        }
+    }
+
+    impl ScreenClock {
+        /// The seconds since the last frame, by the screen's clock: none for
+        /// the first, and at most a quarter of a second (a page that was
+        /// hidden goes on from where it was).
+        pub fn next_frame(&mut self) -> f64 {
+            let now = platform::frame_time_ms();
+            let gap = self
+                .last_ms
+                .map_or(0.0, |last| ((now - last) / 1000.0).clamp(0.0, 0.25));
+            self.last_ms = Some(now);
+            if gap > 0.0 {
+                self.gaps[self.next] = gap;
+                self.next = (self.next + 1) % self.gaps.len();
+            }
+            gap
+        }
+
+        /// The screen's refresh, in seconds: the shortest gap between the
+        /// last frames, and no shorter than 4 ms.
+        pub fn refresh(&self) -> f64 {
+            self.gaps
+                .iter()
+                .copied()
+                .fold(f64::INFINITY, f64::min)
+                .max(0.004)
+        }
+    }
 
     #[cfg(target_arch = "wasm32")]
     mod platform {
         extern "C" {
             fn moves_stats() -> u32;
             fn moves_now() -> f64;
+            fn moves_frame_time() -> f64;
             fn moves_frame(numbers: *const f64, count: u32);
         }
 
@@ -452,16 +537,22 @@ mod page {
             unsafe { moves_now() }
         }
 
+        pub fn frame_time_ms() -> f64 {
+            // SAFETY: as `stats_wanted`.
+            unsafe { moves_frame_time() }
+        }
+
         pub fn frame(numbers: &[f64]) {
             // SAFETY: as `stats_wanted`; the page reads `count` numbers from
             // the pointer during the call and keeps none of the memory.
             unsafe { moves_frame(numbers.as_ptr(), numbers.len() as u32) }
         }
 
-        /// gl.js checks the page's `moves` plugin version against this.
+        /// gl.js checks the page's `moves` plugin version against this: 2
+        /// since the page gives the screen's clock.
         #[no_mangle]
         pub extern "C" fn moves_crate_version() -> u32 {
-            1
+            2
         }
     }
 
@@ -472,7 +563,11 @@ mod page {
         }
 
         pub fn now_ms() -> f64 {
-            0.0
+            macroquad::time::get_time() * 1000.0
+        }
+
+        pub fn frame_time_ms() -> f64 {
+            now_ms()
         }
 
         pub fn frame(_numbers: &[f64]) {}
@@ -483,7 +578,8 @@ mod page {
         platform::stats_wanted()
     }
 
-    /// The page's clock (`performance.now()`), in milliseconds.
+    /// A fine clock, in milliseconds: the page's `performance.now()`, or
+    /// natively macroquad's.
     pub fn now_ms() -> f64 {
         platform::now_ms()
     }

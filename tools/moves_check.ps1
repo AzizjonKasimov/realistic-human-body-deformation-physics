@@ -15,10 +15,11 @@ finger. It reports:
 - how far the fighter went in each hold, and how often it fell;
 - every 10 s, what the page measured of its frames (?stats,
   window.__movesFrames): the frame rate and the frames the browser began
-  late, the page's time over a frame, the AI's and the engine's time for an
-  action and a step of the world's, drawing's time, how many actions the
-  frames played, the play's speed against real time, and how the fighter
-  moved on the screen from frame to frame while it stepped.
+  late, the page's time over a frame, the AI's time for an action and the
+  engine's for a step of the world, drawing's time, how many steps the
+  frames played, the play's speed against real time, how far the frame
+  time the game moves by is off the real gap between frames, and how the
+  fighter moved on the screen from frame to frame while it stepped.
 
 Every frame's numbers go to output\moves_check\frames.csv, each 10 s to
 periods.csv, and each hold to holds.csv. Exits 1 on an error the page
@@ -230,8 +231,8 @@ function Get-Unevenness([System.Collections.Generic.List[double]]$Moves) {
 # move on the screen is the body's own move in the world, drawn, less the
 # view's (the floor's 0 m mark moves with the view alone), and each is
 # measured alike, to tell which makes the back and forth. Gives the frames
-# counted, the share of them that played no action (the body drawn where
-# the frame before had it), the back and forth on the screen, of the body
+# counted, the share of them that drew the body where the frame before had
+# it against the floor, the back and forth on the screen, of the body
 # alone, and of the view alone (root mean square, px), the turns of
 # direction on the screen a second, and how far the floor moved with the
 # view in a frame on average; $null with under 8 such frames.
@@ -256,11 +257,12 @@ function Measure-Screen([int]$From, [int]$To) {
             continue
         }
         $counted++
-        if ($now[$at.actions] -eq 0) {
-            $still++
-        }
         $hips = $now[$at.hipsX] - $before[$at.hipsX]
         $mark = $now[$at.floorX] - $before[$at.floorX]
+        # The body drawn where the frame before had it, against the floor.
+        if ([Math]::Abs($hips - $mark) -lt 0.05) {
+            $still++
+        }
         $floor += [Math]::Abs($mark)
         $onScreen.Add($hips)
         $body.Add($hips - $mark)
@@ -295,28 +297,28 @@ function Measure-Screen([int]$From, [int]$To) {
 
 # Sums up frames `$From` to `$To` (inclusive) of $frames, each counted
 # against the frame before it: the frame rate, the frames begun late, the
-# page's time over a frame, each action's parts, drawing, how many actions
-# the frames played, the play's speed, and how the fighter moved on the
-# screen while it stepped.
+# page's time over a frame, the AI's and the engine's parts, drawing, how
+# many steps of the world the frames played, the play's speed, and how the
+# fighter moved on the screen while it stepped.
 function Measure-Frames([int]$From, [int]$To, [double]$Seconds) {
     $first = [Math]::Max(1, $From + 1)
     $count = $To - $first + 1
     $gaps = [double[]]::new($count)
     $pageMs = [double[]]::new($count)
-    $sums = @{ actions = 0.0; aiMs = 0.0; switchingMs = 0.0; physicsMs = 0.0; drawingMs = 0.0; lostMs = 0.0; pageMs = 0.0 }
-    $byActions = [int[]]::new(4)
-    # How far the frame time the game read (macroquad's, which the play and
-    # the view move by) was from the real gap since the frame before.
+    $sums = @{ actions = 0.0; steps = 0.0; aiMs = 0.0; switchingMs = 0.0; physicsMs = 0.0; drawingMs = 0.0; lostMs = 0.0; pageMs = 0.0 }
+    $bySteps = [int[]]::new(4)
+    # How far the frame time the game read (which the play and the view
+    # move by) was from the real gap since the frame before.
     $clockSquares = 0.0
     for ($k = $first; $k -le $To; $k++) {
         $frame = $frames[$k]
         $gaps[$k - $first] = $frame[$at.time] - $frames[$k - 1][$at.time]
         $clockSquares += [Math]::Pow($frame[$at.frameMs] - $gaps[$k - $first], 2)
         $pageMs[$k - $first] = $frame[$at.pageMs]
-        foreach ($name in @("actions", "aiMs", "switchingMs", "physicsMs", "drawingMs", "lostMs", "pageMs")) {
+        foreach ($name in @("actions", "steps", "aiMs", "switchingMs", "physicsMs", "drawingMs", "lostMs", "pageMs")) {
             $sums[$name] += $frame[$at[$name]]
         }
-        $byActions[[Math]::Min(3, [int]$frame[$at.actions])]++
+        $bySteps[[Math]::Min(3, [int]$frame[$at.steps])]++
     }
     $span = ($frames[$To][$at.time] - $frames[$first - 1][$at.time]) / 1000
     $usual = Get-Share ([double[]]($gaps | Sort-Object)) 0.5
@@ -329,6 +331,8 @@ function Measure-Frames([int]$From, [int]$To, [double]$Seconds) {
     [Array]::Sort($pageMs)
     $last = $frames[$To]
     $actions = $sums.actions
+    $steps = $sums.steps
+    $stepsPerAction = $last[$at.actionLengthMs] / $last[$at.stepLengthMs]
     $parts = $sums.aiMs + $sums.switchingMs + $sums.physicsMs + $sums.drawingMs
     $screen = Measure-Screen $From $To
     return [pscustomobject]@{
@@ -342,17 +346,18 @@ function Measure-Frames([int]$From, [int]$To, [double]$Seconds) {
         BusyPct         = [Math]::Round(100 * ($sums.pageMs / 1000) / [Math]::Max($span, 0.001), 1)
         AiMs            = if ($actions -gt 0) { [Math]::Round($sums.aiMs / $actions, 2) } else { $null }
         SwitchMs        = if ($actions -gt 0) { [Math]::Round($sums.switchingMs / $actions, 2) } else { $null }
-        ActionMs        = if ($actions -gt 0) { [Math]::Round($sums.physicsMs / $actions, 2) } else { $null }
-        StepMs          = if ($actions -gt 0) { [Math]::Round($sums.physicsMs / $actions * $last[$at.stepMs] / $last[$at.actionMs], 2) } else { $null }
+        # The engine's time for a step of the world, and for an action's.
+        StepMs          = if ($steps -gt 0) { [Math]::Round($sums.physicsMs / $steps, 2) } else { $null }
+        ActionMs        = if ($steps -gt 0) { [Math]::Round($sums.physicsMs / $steps * $stepsPerAction, 2) } else { $null }
         DrawMs          = [Math]::Round($sums.drawingMs / $count, 2)
         # The page's time over a frame beyond the game's parts: handing the
         # drawing to the browser, reading input, and gl.js.
         RestMs          = [Math]::Round(($sums.pageMs - $parts) / $count, 2)
-        ActionsPerFrame = [Math]::Round($actions / $count, 2)
-        NonePct         = [Math]::Round(100 * $byActions[0] / $count, 1)
-        OnePct          = [Math]::Round(100 * $byActions[1] / $count, 1)
-        SeveralPct      = [Math]::Round(100 * ($byActions[2] + $byActions[3]) / $count, 1)
-        SpeedPct        = [Math]::Round(100 * $actions * $last[$at.actionMs] / 1000 / [Math]::Max($span, 0.001))
+        StepsPerFrame   = [Math]::Round($steps / $count, 2)
+        NonePct         = [Math]::Round(100 * $bySteps[0] / $count, 1)
+        OnePct          = [Math]::Round(100 * $bySteps[1] / $count, 1)
+        SeveralPct      = [Math]::Round(100 * ($bySteps[2] + $bySteps[3]) / $count, 1)
+        SpeedPct        = [Math]::Round(100 * $steps * $last[$at.stepLengthMs] / 1000 / [Math]::Max($span, 0.001))
         LostMs          = [Math]::Round($sums.lostMs, 1)
         ClockOffMs      = [Math]::Round([Math]::Sqrt($clockSquares / $count), 1)
         Metres          = [Math]::Round($last[$at.metres], 2)
@@ -412,8 +417,8 @@ function Update-Frames([switch]$Final) {
     } else {
         ""
     }
-    Write-Host ("  {0,4} s  {1,5:N1} fps, {2:N1}% late (refresh {3:N1} ms); frame {4:N1} ms, {5:N1} in 19 of 20, {6:N1} at most, busy {7:N0}%; an action: AI {8:N2} ms, engine {9:N1} ms (a step {10:N1}); drawing {11:N1} ms, the rest {12:N1} ms; actions a frame: none {13:N0}%, one {14:N0}%, several {15:N0}%; play at {16}% of real time, its frame time off by {17:N1} ms; {18:+0.00;-0.00} m, {19} falls{20}{21}" -f `
-            $row.Seconds, $row.Fps, $row.LatePct, $row.RefreshMs, $row.FrameMs, $row.P95Ms, $row.MaxMs, $row.BusyPct, $row.AiMs, $row.ActionMs, $row.StepMs,
+    Write-Host ("  {0,4} s  {1,5:N1} fps, {2:N1}% late (refresh {3:N1} ms); frame {4:N1} ms, {5:N1} in 19 of 20, {6:N1} at most, busy {7:N0}%; the AI {8:N2} ms an action, the engine {9:N1} ms a step ({10:N1} an action); drawing {11:N1} ms, the rest {12:N1} ms; steps a frame: none {13:N0}%, one {14:N0}%, several {15:N0}%; play at {16}% of real time, its frame time off by {17:N1} ms; {18:+0.00;-0.00} m, {19} falls{20}{21}" -f `
+            $row.Seconds, $row.Fps, $row.LatePct, $row.RefreshMs, $row.FrameMs, $row.P95Ms, $row.MaxMs, $row.BusyPct, $row.AiMs, $row.StepMs, $row.ActionMs,
         $row.DrawMs, $row.RestMs, $row.NonePct, $row.OnePct, $row.SeveralPct, $row.SpeedPct, $row.ClockOffMs, $row.Metres, $row.Falls, $screen, $heat)
 }
 
@@ -490,7 +495,7 @@ function Measure-Holds {
             $after = $frames[$end - 1]
             $played = 0.0
             for ($j = $read; $j -lt $end; $j++) {
-                $played += $frames[$j][$at.actions] * $frames[$j][$at.actionMs]
+                $played += $frames[$j][$at.steps] * $frames[$j][$at.stepLengthMs]
             }
             $result.ReadAfterMs = [Math]::Round($frames[$read][$at.time] - $done.From)
             $result.PlayedS = [Math]::Round($played / 1000, 1)
@@ -564,7 +569,7 @@ try {
     for ($k = 0; $k -lt $names.Count; $k++) {
         $at[[string]$names[$k]] = $k
     }
-    foreach ($name in @("time", "pageMs", "actions", "aiMs", "switchingMs", "physicsMs", "drawingMs", "lostMs", "actionMs", "stepMs", "metres", "falls", "wanted", "doing", "hipsX", "floorX", "forwardX", "backX")) {
+    foreach ($name in @("time", "pageMs", "actions", "steps", "aiMs", "switchingMs", "physicsMs", "drawingMs", "frameMs", "lostMs", "actionLengthMs", "stepLengthMs", "metres", "falls", "wanted", "doing", "hipsX", "floorX", "forwardX", "backX")) {
         if (-not $at.ContainsKey($name)) {
             throw "The page does not name $name among a frame's numbers (window.__movesFrameNames)."
         }
@@ -597,7 +602,7 @@ try {
     Invoke-PageScript $page "window.__movesFrames = []; return true;" | Out-Null
     $clock.started = Get-Date
     Write-Host ""
-    Write-Host ("Steering the Moves page on a {0} phone{1}{2}; every 10 s: frames a second and the share begun late, the page's time over a frame, an action's parts, drawing, actions a frame, the play's speed, and how the fighter moved on the screen while it stepped:" -f $Size,
+    Write-Host ("Steering the Moves page on a {0} phone{1}{2}; every 10 s: frames a second and the share begun late, the page's time over a frame, the AI's and the engine's parts, drawing, steps of the world a frame, the play's speed, and how the fighter moved on the screen while it stepped:" -f $Size,
         $(if ($Phone) { " (Chrome on the phone)" } else { " (headless)" }), $(if ($Slowdown -gt 1) { ", the page $Slowdown times slower" }))
     # It stands a moment first.
     Wait-Page 1
@@ -694,12 +699,12 @@ foreach ($way in @(@{ Move = "forward"; Sign = 1; Least = 0.15 }, @{ Move = "bac
 if ($frames.Count -gt 2) {
     $all = Measure-Frames 0 ($frames.Count - 1) ((Get-Date) - $clock.started).TotalSeconds
     Write-Host ""
-    Write-Host ("The whole play: {0:N1} fps, {1:N1}% of frames begun late against a {2:N1} ms refresh; frame {3:N1} ms on average, {4:N1} in 19 of 20, {5:N1} at most; an action: AI {6:N2} ms, changing moves {7:N2} ms, engine {8:N1} ms (a step {9:N1} ms); drawing {10:N1} ms and the rest {11:N1} ms a frame; {12:N2} actions a frame (none in {13:N0}% of frames, one in {14:N0}%, several in {15:N0}%), the play at {16}% of real time, {17:N0} ms let go; {18} falls." -f `
-            $all.Fps, $all.LatePct, $all.RefreshMs, $all.FrameMs, $all.P95Ms, $all.MaxMs, $all.AiMs, $all.SwitchMs, $all.ActionMs, $all.StepMs, $all.DrawMs, $all.RestMs,
-        $all.ActionsPerFrame, $all.NonePct, $all.OnePct, $all.SeveralPct, $all.SpeedPct, $all.LostMs, $all.Falls)
+    Write-Host ("The whole play: {0:N1} fps, {1:N1}% of frames begun late against a {2:N1} ms refresh; frame {3:N1} ms on average, {4:N1} in 19 of 20, {5:N1} at most; the AI {6:N2} ms an action and changing moves {7:N2} ms; the engine {8:N1} ms a step ({9:N1} an action); drawing {10:N1} ms and the rest {11:N1} ms a frame; {12:N2} steps a frame (none in {13:N0}% of frames, one in {14:N0}%, several in {15:N0}%), the play at {16}% of real time, {17:N0} ms let go; {18} falls." -f `
+            $all.Fps, $all.LatePct, $all.RefreshMs, $all.FrameMs, $all.P95Ms, $all.MaxMs, $all.AiMs, $all.SwitchMs, $all.StepMs, $all.ActionMs, $all.DrawMs, $all.RestMs,
+        $all.StepsPerFrame, $all.NonePct, $all.OnePct, $all.SeveralPct, $all.SpeedPct, $all.LostMs, $all.Falls)
     Write-Host ("The frame time the game read, which the play and the view move by, was off the real gap between frames by {0:N1} ms (root mean square)." -f $all.ClockOffMs)
     if ($all.SteppingFrames -gt 0) {
-        Write-Host ("While it stepped ({0} frames): its body was drawn where the frame before had it in {1:N0}% of frames, as a frame that plays no action leaves it; across the screen it went back and forth by {2:N1} px against its own average motion, turning {3:N0} times a second. Of that, the body's own moving, drawn, went back and forth {4:N1} px and the view following it {5:N1} px; the floor moved {6:N1} px a frame with the view." -f `
+        Write-Host ("While it stepped ({0} frames): its body was drawn where the frame before had it in {1:N0}% of frames; across the screen it went back and forth by {2:N1} px against its own average motion, turning {3:N0} times a second. Of that, the body's own moving, drawn, went back and forth {4:N1} px and the view following it {5:N1} px; the floor moved {6:N1} px a frame with the view." -f `
                 $all.SteppingFrames, $all.StillPct, $all.ShakePx, $all.TurnsPerS, $all.BodyShakePx, $all.ViewShakePx, $all.FloorPx)
     }
 }
