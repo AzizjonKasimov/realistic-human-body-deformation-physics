@@ -167,7 +167,8 @@ def main() -> None:
     out = note + notes + [",".join(header)]
     for row in rows:
         out.append(",".join("nan" if not math.isfinite(v) else f"{v:.6f}" for v in row))
-    args.output.write_text("\n".join(out) + "\n", encoding="utf-8")
+    # Unix line endings, as every text file of the project has.
+    args.output.write_text("\n".join(out) + "\n", encoding="utf-8", newline="\n")
     print(f"wrote {args.output}: arm {arm:.3f} (scale {scale:.3f}), guard {guard[0]:.3f},{guard[1]:.3f}, full reach {peak_place[0]:.3f},{peak_place[1]:.3f}")
 
 
