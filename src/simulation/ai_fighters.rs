@@ -145,8 +145,9 @@ impl TrainedAis {
     /// `use_ais_from`).
     /// A folder with `free.bin`, one AI for all moves (`train.py
     /// --one-ai`), has that AI move the fighters; the moves' own AIs in it,
-    /// if any, are kept for copying (`one_ai::teacher_action`).
-    #[cfg(not(target_arch = "wasm32"))]
+    /// if any, are kept for copying (`one_ai::teacher_action`). Built for
+    /// the browser too, where no folder can be read, since training's
+    /// `PairVecEnv::new` names it on every target.
     pub(super) fn from_folder(folder: &std::path::Path) -> Result<TrainedAis, String> {
         let read = |name: &str| -> Result<Option<Policy>, String> {
             let path = folder.join(name);
