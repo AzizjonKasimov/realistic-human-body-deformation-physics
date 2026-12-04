@@ -293,7 +293,7 @@ const FARTHEST_STEP: f64 = 0.30;
 /// by 15 rad/s within the blow; at the jaw, at about 3,100 and by 20. Aimed
 /// lower still, at the chin's point, it turned the head no harder and met
 /// the hands of the guard more often.
-const AIM_UP_THE_SKULL: f64 = 0.0;
+pub(super) const AIM_UP_THE_SKULL: f64 = 0.0;
 
 /// How far a duck lowers the hips, in body heights (18 cm).
 const DUCK_DROP: f64 = 0.100;

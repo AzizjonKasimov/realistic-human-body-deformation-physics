@@ -30,8 +30,8 @@
 
 use super::fighter::{create_side_fighter_in, Rig};
 use super::follow::{
-    action_turns, driven, fighter_of, lean_up, pose_distance, read_fighter, read_pose, Follower,
-    Reading,
+    action_turns, driven, fighter_of, jaw_of, lean_up, pose_distance, read_fighter, read_pose,
+    target_inputs, Follower, Reading, TARGET_INPUTS,
 };
 use super::mover::Frame;
 use super::stance::{FOOT_FRICTION, FOOT_LIFT_MARGIN};
@@ -147,6 +147,16 @@ pub struct Practice {
     /// One try only: once it ends, the fighter stands where it ended and
     /// plays no more (`VecEnv::scoring`).
     pub once: bool,
+    /// A punch aims at a head (`Env::aim_anew`): as it is thrown, a place
+    /// where another fighter's jaw would be, at a distance a punch reaches
+    /// from, which the fighter sees (`follow::target_inputs`), and part of
+    /// its reward is for its fist coming to it (`Env::aimed`), as
+    /// DeepMimic's characters learned to strike a target placed at random
+    /// (Peng et al. 2018, section 9, its strike task). Followed alone, the
+    /// recorded jab ended pointing up in front of another fighter's face,
+    /// and landed only on a fighter already touching it
+    /// (`ai_fighters::print_ai_punch_speeds`).
+    pub target: bool,
     /// The share of the practice's holds that are long, `LONG_HOLD` times
     /// `switch_every` on average (`Practice::switch_every`): a player also
     /// holds a move for many seconds, which holds of 1.5 s on average alone
@@ -155,6 +165,24 @@ pub struct Practice {
     /// parts (the advance kept up 74% of the way, where it kept up 93%).
     pub long_holds: f64,
 }
+
+/// The share of a punch's reward that is for its fist coming to its target
+/// (`Practice::target`), the rest for following its recording: DeepMimic's
+/// weights for a task beside the imitation (0.3 and 0.7).
+const AIM_SHARE: f64 = 0.3;
+/// How near the punching hand's knuckles come to the target, in metres,
+/// for the punch to have hit it: about where the knuckles meet the skin of
+/// the jaw, whose bone lies a centimetre or so under the skin.
+const HIT_DISTANCE: f64 = 0.06;
+/// How far apart, in body heights, the fighter's hips and those of the
+/// fighter it aims at stand, the nearest and the farthest: from where two
+/// fighters walking in on each other stand (0.47, 0.82 m) out to as far as a
+/// fist could reach with a step (0.62, 1.09 m).
+const AIM_APART: (f64, f64) = (0.47, 0.62);
+/// How far above or below the fighter's own jaw the target's stands, in
+/// body heights, at most: fighters of one size, one leaning in a little
+/// more than the other.
+const AIM_HEIGHT: f64 = 0.02;
 
 /// How much longer a long hold of a move is on average than
 /// `Practice::switch_every` (`Practice::long_holds`).
@@ -831,6 +859,10 @@ pub struct Env {
     turns_before: [[f64; ACTION_SIZE]; 2],
     last_action: [f64; ACTION_SIZE],
     try_actions: u32,
+    /// The place the punch thrown aims at, in the fighter's own frame, and
+    /// whether its fist has hit it (`Practice::target`).
+    target: Option<Place>,
+    hit: bool,
     /// The action begun whose steps of the world are not all played yet
     /// (`begin_action`, `step_world`).
     playing: Option<Playing>,
@@ -1005,6 +1037,8 @@ impl Env {
             turns_before: [[0.0; ACTION_SIZE]; 2],
             last_action: [0.0; ACTION_SIZE],
             try_actions: 0,
+            target: None,
+            hit: false,
             playing: None,
         };
         env.reset();
@@ -1087,6 +1121,11 @@ impl Env {
                 0
             }
             + if self.has_toes() { 4 } else { 0 }
+            + if self.practice.target {
+                TARGET_INPUTS
+            } else {
+                0
+            }
     }
 
     /// The next random number (xorshift64).
@@ -1257,6 +1296,7 @@ impl Env {
             .switch_to_nearest(&self.world, 0, clip, from_starts);
         self.start_index = 0;
         self.try_actions = 0;
+        self.aim_anew();
         at
     }
 
@@ -1465,6 +1505,7 @@ impl Env {
             0.0
         };
         self.follow.begin_at(&self.world, 0, start_time);
+        self.aim_anew();
         self.try_actions = 0;
         self.try_clip = self.follow.clip;
         self.try_start = self.follow.start_time;
@@ -1522,11 +1563,55 @@ impl Env {
     /// for next and how far its hips are from where the recording has them
     /// (`Follower::observation`).
     pub fn observation(&self) -> Vec<f32> {
-        let out = self
+        let mut out = self
             .follow
             .observation(&self.world, 0, self.practice.lookahead);
+        if self.practice.target {
+            out.extend(target_inputs(&self.world, 0, self.target));
+        }
         debug_assert_eq!(out.len(), self.observation_size());
         out
+    }
+
+    /// The punch thrown aims at a new place where another fighter's jaw
+    /// would be (`Practice::target`): that fighter standing as the
+    /// fighter's mirror image, its hips `AIM_APART` from the fighter's,
+    /// chosen at random, its jaw a little higher or lower. Any other move
+    /// aims at nothing.
+    fn aim_anew(&mut self) {
+        self.hit = false;
+        self.target = None;
+        if !self.practice.target || !self.follow.clip.is_strike() {
+            return;
+        }
+        let hips = self.read_body().hips;
+        let jaw = jaw_of(&self.world, 0);
+        let apart = AIM_APART.0 + (AIM_APART.1 - AIM_APART.0) * self.uniform();
+        let higher = AIM_HEIGHT * (2.0 * self.uniform() - 1.0);
+        // The other fighter's jaw lies as far toward the fighter from its
+        // hips as the fighter's own lies toward it from its own.
+        self.target = Some((hips.0 + apart - (jaw.0 - hips.0), jaw.1 + higher));
+    }
+
+    /// A punch's `reward` for following its recording, with its share for
+    /// its fist coming to its target (`Practice::target`): all of it once
+    /// the fist has hit, and before, by how near the fist is (DeepMimic's
+    /// strike task: exp(-4 d^2), d in metres).
+    fn aimed(&mut self, reward: f64) -> f64 {
+        let Some(target) = self.target else {
+            return reward;
+        };
+        let (rig, frame) = self.rig();
+        let side = usize::from(self.follow.clip == Clip::Cross);
+        let fist = frame.own(self.world.bones[rig.hands[side]].b);
+        let off = libm::hypot(fist.0 - target.0, fist.1 - target.1) * METRES;
+        self.hit |= off < HIT_DISTANCE;
+        let aim = if self.hit {
+            1.0
+        } else {
+            libm::exp(-4.0 * off * off)
+        };
+        (1.0 - AIM_SHARE) * reward + AIM_SHARE * aim
     }
 
     /// How long each action lasts, in seconds: `STEPS_PER_ACTION` steps of
@@ -1611,6 +1696,7 @@ impl Env {
     ) -> Outcome {
         let (body, wanted) = self.follow.arrive(&self.world, 0, &pose, ahead);
         let reward = self.reward(&body, &wanted);
+        let reward = self.aimed(reward);
         let fell = body.hips.1 < FALLEN_HIPS
             || self.world.bodies[0]
                 .mover
@@ -1837,6 +1923,7 @@ impl VecEnv {
                 env.follow.clip = clip;
                 let pinned = Practice {
                     lookahead: practice.lookahead,
+                    target: practice.target,
                     start_at: Some(start),
                     once: true,
                     ..Practice::default()
@@ -2398,6 +2485,158 @@ mod tests {
                     break;
                 }
             }
+        }
+    }
+
+    /// Prints how many samples a second the engine gives training on 1, 2,
+    /// 4, 8, and 16 threads, 32 fighters practising as training practises
+    /// (each move held a while, changing at random), each acting as the
+    /// built-in AIs act, and how long a step of one fighter's world takes
+    /// on one thread (`cargo test --release --lib print_training_speed --
+    /// --ignored --nocapture`; `RP_SECONDS=S` plays each S seconds of
+    /// fighters' time, 4 by default): whether training's cores are used
+    /// or wait on each other.
+    #[test]
+    #[ignore = "times training's engine; run with --ignored --nocapture"]
+    fn print_training_speed() {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/trained");
+        let policies: Vec<(Clip, crate::simulation::play::Policy)> = [
+            Clip::Advance,
+            Clip::Retreat,
+            Clip::Stand,
+            Clip::Jab,
+            Clip::Cross,
+        ]
+        .into_iter()
+        .map(|clip| {
+            let bytes = std::fs::read(folder.join(format!("{}.bin", clip.name()))).expect("an AI");
+            (
+                clip,
+                crate::simulation::play::Policy::from_bytes(&bytes).expect("an AI"),
+            )
+        })
+        .collect();
+        let clips = [
+            Clip::Advance,
+            Clip::Retreat,
+            Clip::Stand,
+            Clip::Jab,
+            Clip::Cross,
+        ];
+        let practice = Practice {
+            random_starts: true,
+            loops: true,
+            switch_every: Some(1.5),
+            clips: {
+                let mut allowed = [false; Clip::COUNT];
+                for clip in clips {
+                    allowed[clip.index()] = true;
+                }
+                allowed
+            },
+            ..Practice::default()
+        };
+        let seconds: f64 = std::env::var("RP_SECONDS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(4.0);
+        for threads in [1, 2, 4, 8, 16] {
+            let mut envs = VecEnv::new(32, threads, &clips, 0.0, &[], TRAINING_WIDTH, practice);
+            let mut seen = envs.reset();
+            let mut moves: Vec<Clip> = (0..envs.len())
+                .map(|index| envs.env(index).clip())
+                .collect();
+            let size = envs.env(0).observation_size();
+            let actions_each = (seconds * 30.0) as usize;
+            let started = std::time::Instant::now();
+            let mut ai_seconds = 0.0;
+            for _ in 0..actions_each {
+                let thinking = std::time::Instant::now();
+                let mut actions = Vec::with_capacity(envs.len() * ACTION_SIZE);
+                for (index, clip) in moves.iter().enumerate() {
+                    let policy = &policies
+                        .iter()
+                        .find(|(move_, _)| move_ == clip)
+                        .expect("an AI")
+                        .1;
+                    actions.extend(policy.act(&seen[index * size..(index + 1) * size]));
+                }
+                ai_seconds += thinking.elapsed().as_secs_f64();
+                let stepped = envs.step(&actions);
+                seen = stepped.seen;
+                moves = stepped.clips;
+            }
+            let wall = started.elapsed().as_secs_f64();
+            let samples = (actions_each * envs.len()) as f64;
+            println!(
+                "{threads:2} threads: {:6.0} samples a second ({:.2} ms a fighter's step, the AIs {:.0}% of the time)",
+                samples / wall,
+                wall / (samples * STEPS_PER_ACTION as f64) * 1000.0 * threads as f64,
+                ai_seconds / wall * 100.0
+            );
+        }
+    }
+
+    /// Prints how long a step of one fighter standing by the built-in AI
+    /// takes on one thread in worlds of several widths (`cargo test
+    /// --release --lib print_step_by_width -- --ignored --nocapture`).
+    #[test]
+    #[ignore = "times steps by world width; run with --ignored --nocapture"]
+    fn print_step_by_width() {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/trained");
+        let bytes = std::fs::read(folder.join("stand.bin")).expect("an AI");
+        let policy = crate::simulation::play::Policy::from_bytes(&bytes).expect("an AI");
+        let held = Practice {
+            loops: true,
+            ..Practice::default()
+        };
+        // `RP_SET=substeps=2,...` changes the fighter's settings.
+        let settings: Vec<String> = std::env::var("RP_SET")
+            .map(|list| {
+                list.split(',')
+                    .filter(|item| !item.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for width in [1280.0, 5120.0] {
+            let mut env = Env::new(Clip::Stand, 0.0, &settings, width).practising(held, 0);
+            let started = std::time::Instant::now();
+            let actions = 300;
+            for _ in 0..actions {
+                let action = policy.act(&env.observation());
+                env.step(&action);
+            }
+            let ms = started.elapsed().as_secs_f64() * 1000.0 / (actions * STEPS_PER_ACTION) as f64;
+            println!("world {width:6.0} px wide: {ms:.2} ms a step");
+        }
+        // The world alone, no training read-outs: one fighter, then two the
+        // AI moves, a step each, on one thread.
+        let mut alone = Env::new(Clip::Stand, 0.0, &settings, 5120.0).world.clone();
+        let mut two = crate::simulation::create_side_fighters(Materials {
+            fighters_by_ai: true,
+            reuse_soft_work: true,
+            ..Materials::default()
+        });
+        for (name, world) in [
+            ("one fighter, no AI", &mut alone),
+            ("two fighters, AI", &mut two),
+        ] {
+            let dt = world.materials.fixed_dt;
+            for _ in 0..60 {
+                world.step(dt, &InputState::default(), 5120.0);
+            }
+            let started = std::time::Instant::now();
+            for _ in 0..300 {
+                world.step(dt, &InputState::default(), 5120.0);
+            }
+            println!(
+                "{name}: {:.2} ms a step, {} points, {} springs, {} triangles",
+                started.elapsed().as_secs_f64() * 1000.0 / 300.0,
+                world.points.len(),
+                world.springs.len(),
+                world.triangles.len()
+            );
         }
     }
 

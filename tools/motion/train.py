@@ -28,6 +28,7 @@ One command trains, scores, exports, and checks:
       [--score-every 20000] [--patience 0] [--session-check SECONDS] [--play-check 32]
       [--assist 0] [--set NAME=VALUE ...] [--width PX] [--stray-limit 0.5] [--plain-practice]
       [--adaptive-starts] [--lookahead] [--stray-tighten-to M] [--seed N] [--device cuda]
+      [--target] [--frozen advance,retreat,stand --frozen-from RUN]
 
 It trains until each move has --samples samples (or for --minutes), scores
 every move every --score-every samples a move on all cores (one try from
@@ -41,6 +42,17 @@ AI as the engine reads it (`ais/<move>.bin`,
 --out: `log.csv` (training), `scores.csv` (each scoring), `policy.pt` (the
 actors), `learner.pt` (everything to go on learning from, `--init RUN`),
 `ais/`, and `summary.txt` (the scores, the check, and where the time went).
+
+--target has each punch aim at a place where another fighter's jaw would
+be (`rp::training::Practice::target`): the fighters see it, three numbers
+after all the others, and part of a punch's reward is for its fist coming
+to it. A run started from one that saw fewer numbers (`--init RUN`) takes
+them in at zero weight, its replay samples reading them as no target, so
+its AIs act as before until they learn to use them (`pad_learner_state`).
+--frozen MOVES practises among those moves too, their finished AIs from
+--frozen-from RUN acting but not learning: a new or retrained move learns
+to take over from them, and the learner updates only its own networks,
+much faster than all five moves' together.
 
   ... train.py --evaluate RUN [--checkpoint N] [--clips ...]   scores a run's AIs (evaluate.txt)
   ... train.py --play RUN --clip MOVE                          films one move from its start, with read-outs
@@ -112,6 +124,7 @@ class Engine:
         switch_every=None,
         max_try=None,
         long_holds=None,
+        target=False,
         scoring=False,
     ):
         if not EXE.exists():
@@ -132,6 +145,7 @@ class Engine:
             + (["--switch-every", str(switch_every)] if switch_every else [])
             + (["--max-try", str(max_try)] if max_try else [])
             + (["--long-holds", str(long_holds)] if long_holds else [])
+            + (["--target"] if target else [])
             + (["--scoring"] if scoring else []),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -313,6 +327,7 @@ def practice_of(args) -> dict:
         "switch_every": args.switch_every,
         "max_try": args.max_try,
         "long_holds": args.long_holds,
+        "target": args.target,
     }
 
 
@@ -504,7 +519,9 @@ def score(act, clips: list, args, lookahead: bool) -> dict:
     end of its move's held part or a fall, nothing changing its move; `act`
     gives the actions for what each fighter sees and its move's number in
     `clips`. Gives `summarize`'s scores."""
-    engine = Engine(0, args.threads, clips, args.assist, args.set, args.width, lookahead=lookahead, scoring=True)
+    engine = Engine(
+        0, args.threads, clips, args.assist, args.set, args.width, lookahead=lookahead, target=args.target, scoring=True
+    )
     member_of = {engine.all_clips.index(name): k for k, name in enumerate(clips)}
     obs, numbers = engine.reset()
     members = np.array([member_of[int(c)] for c in numbers])
@@ -531,7 +548,17 @@ def session_check(act, clips: list, args, lookahead: bool, seconds: float) -> fl
     the actors as they learn."""
     fighters = 16
     engine = Engine(
-        fighters, args.threads, clips, args.assist, args.set, args.width, lookahead=lookahead, loops=True, switch_every=1.5, seed=7
+        fighters,
+        args.threads,
+        clips,
+        args.assist,
+        args.set,
+        args.width,
+        lookahead=lookahead,
+        loops=True,
+        switch_every=1.5,
+        seed=7,
+        target=args.target,
     )
     member_of = {engine.all_clips.index(name): k for k, name in enumerate(clips)}
     obs, numbers = engine.reset()
@@ -557,6 +584,69 @@ def score_line(scores: dict, clips: list) -> str:
     return f"score {scores['score']:.3f}: " + "; ".join(parts)
 
 
+def pad_learner_state(state: dict, obs: int, act: int) -> dict:
+    """A saved learner's state (`xqc.Learner.state`) made to see `obs`
+    numbers where it saw fewer: the numbers it never saw (a punch's target,
+    `train_env --target`, which come after all the others) enter each
+    network at zero weight, through an input norm that passes them as they
+    are, and its replay samples read them as 0, no target, as they were. So
+    every network acts and judges as it did until it learns to use them;
+    XQC's weight normalisation keeps each row's length, which zeros do not
+    change."""
+    old = state["actors"]["body.net.1.weight"].shape[-1]
+    extra = obs - old
+    if extra <= 0:
+        return state
+    state = dict(state)
+
+    def norm_keys(saved: dict, width: int, at: int) -> dict:
+        saved = dict(saved)
+        for name, fill in (("weight", 1.0), ("bias", 0.0), ("running_mean", 0.0), ("running_var", 1.0)):
+            key = f"body.net.0.norm.{name}"
+            value = saved[key].view(-1, width)
+            pad = torch.full((value.shape[0], extra), fill, dtype=value.dtype)
+            saved[key] = torch.cat([value[:, :at], pad, value[:, at:]], 1).reshape(-1)
+        key = "body.net.1.weight"
+        value = saved[key]
+        pad = torch.zeros(value.shape[0], value.shape[1], extra, dtype=value.dtype)
+        saved[key] = torch.cat([value[..., :at], pad, value[..., at:]], -1)
+        return saved
+
+    # The actors see the numbers alone; the critics see them, then the action.
+    state["actors"] = norm_keys(state["actors"], old, old)
+    state["critics"] = norm_keys(state["critics"], old + act, old)
+    state["targets"] = norm_keys(state["targets"], old + act, old)
+    buffers = []
+    for saved in state.get("buffers", []):
+        saved = dict(saved)
+        for name in ("s", "s2"):
+            value = saved[name]
+            saved[name] = torch.cat([value, torch.zeros(value.shape[0], extra, dtype=value.dtype)], 1)
+        buffers.append(saved)
+    if "buffers" in state:
+        state["buffers"] = buffers
+    return state
+
+
+def frozen_actors(run: Path, clips: list, act: int, device) -> dict:
+    """Each of `clips`' actors from `run`'s `policy.pt`, to act for the moves
+    a run practises among but does not train (`--frozen`), each seeing the
+    numbers it learned on, the first of what the fighters see now."""
+    import xqc
+
+    saved = torch.load(run / "policy.pt", map_location="cpu", weights_only=False)
+    if saved.get("algo") != "xqc" or saved["act"] != act:
+        sys.exit(f"{run / 'policy.pt'} is not an XQC AI that turns {act} joints")
+    actors = {}
+    for clip in clips:
+        if clip not in saved["actors"]:
+            sys.exit(f"{run / 'policy.pt'} has no AI for {clip}")
+        actor = xqc.Actor(saved["obs"], act)
+        actor.load_state_dict(saved["actors"][clip])
+        actors[clip] = (actor.to(device).eval(), saved["obs"])
+    return actors
+
+
 def warm_start(learner, inits: list, clips: list, obs: int, act: int) -> tuple:
     """Starts the learner from earlier runs (`--init`): `RUN` a run of this
     trainer (its `learner.pt`: actors, critics, temperatures) for every move
@@ -571,7 +661,8 @@ def warm_start(learner, inits: list, clips: list, obs: int, act: int) -> tuple:
         if not clip and (run / "learner.pt").exists():
             saved = torch.load(run / "learner.pt", map_location="cpu", weights_only=False)
             theirs = saved["clips"]
-            learner.load_state(saved["learner"], [theirs.index(c) if c in theirs else None for c in clips])
+            state = pad_learner_state(saved["learner"], obs, act)
+            learner.load_state(state, [theirs.index(c) if c in theirs else None for c in clips])
             started |= {c for c in clips if c in theirs}
             critics |= {c for c in clips if c in theirs}
             continue
@@ -629,13 +720,25 @@ def train_xqc(args):
     import xqc
 
     clips = args.clips
+    frozen = [clip for clip in args.frozen if clip not in clips]
     device = torch.device(args.device)
     began = time.time()
-    engine = Engine(args.envs, args.threads, clips, args.assist, args.set, args.width, **practice_of(args))
+    # Moves practised among but not trained (`--frozen`) act from their
+    # finished AIs, and their samples are not kept: a new move learns to
+    # take over from them, and they stay as they are.
+    engine = Engine(args.envs, args.threads, clips + frozen, args.assist, args.set, args.width, **practice_of(args))
     moves, n = len(clips), engine.envs
     member_of = np.full(len(engine.all_clips), -1)
     for k, name in enumerate(clips):
         member_of[engine.all_clips.index(name)] = k
+    still = {}
+    if frozen:
+        if not args.frozen_from:
+            sys.exit("--frozen needs --frozen-from RUN, the run whose AIs play those moves")
+        still = {
+            engine.all_clips.index(clip): actor
+            for clip, actor in frozen_actors(Path(args.frozen_from), frozen, engine.act, device).items()
+        }
     per_move = args.samples or 1_000_000
     capacity = min(int(per_move * 1.5) + 10_000, 1_000_000)
     learner = xqc.Learner(
@@ -669,6 +772,8 @@ def train_xqc(args):
     obs, numbers = engine.reset()
     member = member_of[numbers]
     started = time.time()
+    if still and not (acting or args.init):
+        sys.exit("--frozen trains new moves beside finished ones: start them with --init")
     samples = np.zeros(moves, np.int64)
     rounds, owed = 0, 0.0
     engine_seconds = learn_seconds = score_seconds = 0.0
@@ -695,6 +800,23 @@ def train_xqc(args):
     def deterministic(o, m):
         return learner.act(o, m, deterministic=True)
 
+    def acting_all(o, member, numbers):
+        """Each fighter's action: from its move's actor as it learns, or from
+        a frozen move's finished AI."""
+        if not still:
+            return learner.act(o, member)
+        action = np.zeros((n, engine.act), np.float32)
+        mine = member >= 0
+        if mine.any():
+            action[mine] = learner.act(o[mine], member[mine])
+        for number, (actor, seen) in still.items():
+            pick = numbers == number
+            if pick.any():
+                with torch.no_grad():
+                    x = torch.as_tensor(o[pick][:, :seen], device=device)
+                    action[pick] = actor.deterministic(x).cpu().numpy()
+        return action
+
     while True:
         spent = time.time() - started
         if args.samples and samples.min() >= per_move:
@@ -702,7 +824,7 @@ def train_xqc(args):
         if args.minutes and spent >= args.minutes * 60:
             break
         if learner.ready() or acting:
-            action = learner.act(obs, member)
+            action = acting_all(obs, member, numbers)
         else:
             action = np.random.uniform(-1.0, 1.0, (n, engine.act)).astype(np.float32)
         # The updates are queued on the GPU before the engine steps, so that
@@ -816,6 +938,7 @@ def train_xqc(args):
         f"Playground, random presses: {falls if falls is not None else '?'} falls a minute.",
         f"Settings: {', '.join(args.set) if args.set else 'none changed'}; practice {practice_of(args)}"
         + (f"; started from {', '.join(args.init)}" + (f", actors frozen for {freeze:,} updates" if freeze else "") if args.init else "")
+        + (f"; practised beside {', '.join(frozen)} from {args.frozen_from}, not trained" if frozen else "")
         + ".",
         "",
         check,
@@ -1100,6 +1223,15 @@ def main():
     parser.add_argument("--max-try", type=float, default=None, help="with --loops, end a try after this many seconds (a time limit, not a failure)")
     parser.add_argument("--long-holds", type=float, default=None, help="with --switch-every, this share of holds four times as long on average")
     parser.add_argument("--init", action="append", default=[], metavar="RUN|CLIP=RUN[@SAMPLES]", help="start from earlier runs (repeatable)")
+    parser.add_argument(
+        "--frozen",
+        default="",
+        help="moves the practice changes among whose finished AIs act but do not learn (with --frozen-from), comma-separated",
+    )
+    parser.add_argument("--frozen-from", default=None, help="the run whose policy.pt plays the --frozen moves")
+    parser.add_argument(
+        "--target", action="store_true", help="each punch aims at a place where another fighter's jaw would be, seen and rewarded"
+    )
     parser.add_argument("--actor-freeze", type=int, default=None, help="with --init, updates of the critics before the actors learn (5000 for actors alone, 0 when the critics come too)")
     parser.add_argument("--envs", type=int, default=48)
     parser.add_argument("--threads", type=int, default=8)
@@ -1141,6 +1273,7 @@ def main():
     parser.add_argument("--checkpoint", type=int, default=None, help="with --evaluate or --play: use policy_<N>.pt")
     args = parser.parse_args()
     args.clips = [args.clip] if args.clip and not (args.play or args.evaluate) else args.clips.split(",")
+    args.frozen = [clip for clip in args.frozen.split(",") if clip]
     for clip in args.clips + ([args.clip] if args.clip else []):
         if clip not in CLIP_NAMES:
             sys.exit(f"no move {clip}: {', '.join(CLIP_NAMES)}")

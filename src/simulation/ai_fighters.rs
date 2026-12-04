@@ -28,7 +28,9 @@
 //! get up (`rise.rs`), with the hold on as they need it, and the AI takes it
 //! again from its guard once it stands.
 
-use super::follow::{action_seconds, action_turns, chest_lean, driven, has_toes, Follower};
+use super::follow::{
+    action_seconds, action_turns, chest_lean, driven, has_toes, target_inputs, Follower,
+};
 use super::mover::Move;
 use super::play::Policy;
 use super::rise::Down;
@@ -94,6 +96,27 @@ pub(super) struct TrainedAis {
 }
 
 impl TrainedAis {
+    /// The AIs in `folder`, a move's in each `<move>.bin`, as a training run
+    /// exports them (`train.py`'s `ais/`): for the checks that play a run's
+    /// AIs in a world of two fighters before they are built in (`RP_AIS`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn from_folder(folder: &std::path::Path) -> Result<TrainedAis, String> {
+        let mut policies = Vec::new();
+        for clip in [
+            Clip::Advance,
+            Clip::Retreat,
+            Clip::Stand,
+            Clip::Jab,
+            Clip::Cross,
+        ] {
+            let path = folder.join(format!("{}.bin", clip.name()));
+            let bytes =
+                std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+            policies.push((clip, Policy::from_bytes(&bytes)?));
+        }
+        Ok(TrainedAis { policies })
+    }
+
     fn policy(&self, clip: Clip) -> &Policy {
         &self
             .policies
@@ -470,8 +493,23 @@ impl World {
         }
         self.choose_move(body, ai);
         let toes = has_toes(self, body);
-        let seen = ai.follow.observation(self, body, false);
-        let chosen = ai.ais.policy(ai.follow.clip).act(&seen);
+        let policy = ai.ais.policy(ai.follow.clip);
+        let mut seen = ai.follow.observation(self, body, false);
+        if policy.inputs() > seen.len() {
+            // A punch that learned to aim sees the other fighter's jaw, the
+            // place the hand-written punches aim at too.
+            let target = ai
+                .follow
+                .clip
+                .is_strike()
+                .then(|| {
+                    let frame = self.fighter_frame(body)?;
+                    Some(frame.own(self.opponents_head(body)?))
+                })
+                .flatten();
+            seen.extend(target_inputs(self, body, target));
+        }
+        let chosen = policy.act(&seen[..policy.inputs().min(seen.len())]);
         let turns = action_turns(&chosen, if toes { ACTION_SIZE } else { POSE_JOINTS });
         let (pose, ahead) = ai.follow.pose_ahead(action_seconds(self));
         // Where its feet stand now, for where the game and the other
@@ -635,13 +673,30 @@ impl World {
 mod tests {
     use super::*;
 
-    /// Two fighters the AI moves, in the game's world.
+    /// Two fighters the AI moves, in the game's world, by the AIs built in
+    /// or, with `RP_AIS=FOLDER`, a training run's (`with_ais`).
     fn fighters() -> World {
-        create_side_fighters(Materials {
+        with_ais(create_side_fighters(Materials {
             fighters_by_ai: true,
             reuse_soft_work: true,
             ..Materials::default()
-        })
+        }))
+    }
+
+    /// `world`'s fighters moved by the AIs in the folder `RP_AIS` names, if
+    /// it names one: a training run's `ais/`, before they are built in.
+    fn with_ais(mut world: World) -> World {
+        if let Ok(folder) = std::env::var("RP_AIS") {
+            let ais: &'static TrainedAis = Box::leak(Box::new(
+                TrainedAis::from_folder(std::path::Path::new(&folder)).expect("RP_AIS's AIs"),
+            ));
+            for state in &mut world.bodies {
+                if let Some(ai) = state.ai.as_mut() {
+                    ai.ais = ais;
+                }
+            }
+        }
+        world
     }
 
     fn step_world(world: &mut World, moves: &[(usize, Move)]) {
@@ -837,14 +892,14 @@ mod tests {
         for (made, name) in [(Move::Jab, "jab"), (Move::Cross, "cross")] {
             let lines = crate::simulation::on_all_cores::all_in_order(spacings.len(), |index| {
                 let spacing = spacings[index];
-                let mut world = create_side_fighters_at(
+                let mut world = with_ais(create_side_fighters_at(
                     Materials {
                         fighters_by_ai: true,
                         reuse_soft_work: true,
                         ..Materials::default()
                     },
                     spacing,
-                );
+                ));
                 let hips = |world: &World| {
                     let [left, right] = [0, 1].map(|body| {
                         let rig = world.bodies[body].fighter.clone().expect("a fighter");

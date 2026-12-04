@@ -81,6 +81,36 @@ pub(crate) fn pose_distance(a: &Reading, b: &Reading) -> f64 {
     turns + 16.0 * feet
 }
 
+/// How many numbers a target adds to what an AI that aims sees
+/// (`target_inputs`): whether it has one, and where it is from its hips,
+/// along and up.
+pub(crate) const TARGET_INPUTS: usize = 3;
+
+/// What an AI that aims sees of its `target`, a place in fighter `body`'s
+/// own frame (body heights, facing +x): 1 and where it is from the hips,
+/// along and up; all 0 with none, as for a move that aims at nothing. The
+/// numbers come after everything else an AI sees, so an AI that learned
+/// before aiming reads what it saw then by taking the first of them.
+pub(crate) fn target_inputs(
+    world: &World,
+    body: usize,
+    target: Option<Place>,
+) -> [f32; TARGET_INPUTS] {
+    let Some(target) = target else {
+        return [0.0; TARGET_INPUTS];
+    };
+    let hips = read_fighter(world, body).hips;
+    [1.0, (target.0 - hips.0) as f32, (target.1 - hips.1) as f32]
+}
+
+/// Where side-view fighter `body`'s jaw is, in its own frame: the place on
+/// a fighter that punches aim at (`World::opponents_head`).
+pub(crate) fn jaw_of(world: &World, body: usize) -> Place {
+    let (rig, frame) = fighter_of(world, body);
+    let skull = &world.bones[rig.skull];
+    frame.own(lerp(skull.a, skull.b, super::mover::AIM_UP_THE_SKULL))
+}
+
 /// Side-view fighter `body`'s bones by name, and the frame it faces in.
 pub(crate) fn fighter_of(world: &World, body: usize) -> (Rig, Frame) {
     let rig = world.bodies[body].fighter.clone().expect("a fighter");

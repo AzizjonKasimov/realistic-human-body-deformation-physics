@@ -149,6 +149,12 @@ impl Policy {
     pub fn outputs(&self) -> usize {
         self.layers.last().map_or(0, |layer| layer.outputs)
     }
+
+    /// How many numbers it sees: three more than a move's AI that learned
+    /// before aiming, for a punch that aims (`follow::target_inputs`).
+    pub fn inputs(&self) -> usize {
+        self.layers.first().map_or(0, |layer| layer.inputs)
+    }
 }
 
 /// A player pressing at random, for checking how the fighter holds up
@@ -311,8 +317,15 @@ impl Playground {
                 needed.name()
             );
         }
+        // Punches that learned to aim aim at a place where another
+        // fighter's jaw would be, as they learned (`Practice::target`); each
+        // AI sees as many of the numbers as it learned on.
+        let aiming = policies
+            .iter()
+            .any(|(clip, policy)| clip.is_strike() && policy.inputs() > policies[0].1.inputs());
         let held = Practice {
             loops: true,
+            target: aiming,
             ..Practice::default()
         };
         let toes = policies[0].1.outputs() == ACTION_SIZE;
@@ -460,7 +473,8 @@ impl Playground {
             .find(|(move_, _)| *move_ == clip)
             .expect("a move of the playground")
             .1;
-        let action = policy.act(&self.env.observation());
+        let seen = self.env.observation();
+        let action = policy.act(&seen[..policy.inputs().min(seen.len())]);
         self.action_from = self.env.time();
         self.env.begin_action(&action);
         let chosen = self.clock_ms();

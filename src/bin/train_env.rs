@@ -7,6 +7,7 @@
 //!             [--random-starts] [--stray-limit METRES] [--start-at SECONDS]
 //!             [--seed N] [--adaptive-starts] [--lookahead] [--stray-tighten-to METRES]
 //!             [--loops] [--switch-every SECONDS] [--long-holds SHARE] [--max-try SECONDS]
+//!             [--target]
 //!   train_env --scoring [--threads T] [--clips ...] [--lookahead] [--set ...]
 //!
 //! `--clips` names the moves the fighters follow (`--clip` one), shared out
@@ -21,6 +22,10 @@
 //! `--scoring` plays one fighter from each start moment of each move, each
 //! to the end of its move's held part or a fall, nothing changing its move
 //! (`VecEnv::scoring`): `T` then says how each try went.
+//!
+//! `--target` has each punch aim at a place where another fighter's jaw
+//! would be, which the fighters see (the header's `obs` grows by three) and
+//! are rewarded for hitting (`Practice::target`).
 //!
 //! `--adaptive-starts` starts more tries just before where tries fail,
 //! `--lookahead` lets the fighters see the target poses further ahead (the
@@ -131,6 +136,7 @@ fn main() -> io::Result<()> {
         seed: value("--seed").and_then(|v| v.parse().ok()).unwrap_or(0),
         adaptive_starts: flag("--adaptive-starts"),
         lookahead: flag("--lookahead"),
+        target: flag("--target"),
         stray_tighten_to: value("--stray-tighten-to").and_then(|v| v.parse().ok()),
         loops: flag("--loops"),
         switch_every: value("--switch-every").and_then(|v| v.parse().ok()),
