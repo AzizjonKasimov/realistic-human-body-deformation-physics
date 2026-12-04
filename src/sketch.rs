@@ -460,6 +460,56 @@ mod tests {
         );
     }
 
+    /// Draws the jab and the cross as recorded (`src/recorded/*_accad.csv`)
+    /// and as edited to punch as a trained boxer does
+    /// (`tools/motion/edit_punch.py`), each on the fighter with nothing
+    /// simulated, six moments of each punch side by side: before, mid-way
+    /// out, at full reach, and on the way back (`output/sketch/punches`;
+    /// `cargo test --release --lib print_edited_punches -- --ignored
+    /// --nocapture`).
+    #[test]
+    #[ignore = "draws the punches before and after editing; run with --ignored --nocapture"]
+    fn print_edited_punches() {
+        use crate::recorded::Recording;
+        let folder = frames_folder("punches");
+        let (body, floor) = (300.0, 310.0);
+        let stance = profile::stance();
+        let rows = [
+            (
+                "jab_before",
+                Recording::parse(include_str!("recorded/jab_accad.csv")),
+                [0.35, 0.44, 0.47, 0.50, 0.56, 0.66],
+            ),
+            (
+                "jab_after",
+                Recording::parse(include_str!("recorded/jab.csv")),
+                [0.35, 0.44, 0.47, 0.50, 0.56, 0.66],
+            ),
+            (
+                "cross_before",
+                Recording::parse(include_str!("recorded/cross_accad.csv")),
+                [0.40, 0.52, 0.55, 0.583, 0.65, 0.75],
+            ),
+            (
+                "cross_after",
+                Recording::parse(include_str!("recorded/cross.csv")),
+                [0.40, 0.52, 0.55, 0.583, 0.65, 0.75],
+            ),
+        ];
+        for (name, recording, moments) in rows {
+            let mut canvas = Canvas::new(1500, 330, body, floor);
+            for (index, &seconds) in moments.iter().enumerate() {
+                canvas.draw(&Figure {
+                    pose: recording.pose_at(seconds, &stance),
+                    stand: 60.0 + 240.0 * index as f64,
+                    facing: 1.0,
+                });
+            }
+            canvas.save(&folder.join(format!("{name}.png")));
+        }
+        println!("-> {}", folder.display());
+    }
+
     /// How low each key pose's parts reach, to set them on the floor, and a
     /// sheet of them side by side (`output/sketch/key_poses`), for setting
     /// key poses by eye (`cargo test --release --lib print_key_poses --

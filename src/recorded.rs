@@ -458,6 +458,35 @@ mod tests {
         }
     }
 
+    /// Prints the fighter's guard as `tools/motion/edit_punch.py` lays a
+    /// punch over it: each side's shoulder and fist in the stance, the arm's
+    /// length, and the skull's ends, in body heights (`cargo test --release
+    /// --lib print_fighter_guard -- --ignored --nocapture`).
+    #[test]
+    #[ignore = "prints the fighter's guard; run with --ignored --nocapture"]
+    fn print_fighter_guard() {
+        let joints = Joints::of(&profile::stance());
+        for side in 0..2 {
+            println!(
+                "side {side}: shoulder {:.4} {:.4} fist {:.4} {:.4}",
+                joints.shoulder[side].0,
+                joints.shoulder[side].1,
+                joints.knuckles[side].0,
+                joints.knuckles[side].1
+            );
+        }
+        println!(
+            "arm {:.4} skull_base {:.4} {:.4} skull_top {:.4} {:.4} hips {:.4} {:.4}",
+            UPPER_ARM + FOREARM + HAND,
+            joints.skull_base.0,
+            joints.skull_base.1,
+            joints.skull_top.0,
+            joints.skull_top.1,
+            joints.hips.0,
+            joints.hips.1
+        );
+    }
+
     #[test]
     fn the_recorded_cross_reaches_out_with_the_rear_fist() {
         let recording = cross();

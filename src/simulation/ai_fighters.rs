@@ -1634,11 +1634,26 @@ mod tests {
                     )
                 };
                 let most = frames.iter().map(reach).fold(0.0, f64::max);
+                // The fist's fastest, laid over the fighter, at sixty
+                // moments a second, in metres a second.
+                let fine: Vec<Joints> = (0..)
+                    .map(|frame| f64::from(frame) / 60.0)
+                    .take_while(|&seconds| seconds <= recording.duration())
+                    .map(|seconds| Joints::of(&recording.pose_at(seconds, &stance)))
+                    .collect();
+                let fastest = fine
+                    .windows(2)
+                    .map(|pair| {
+                        let (a, b) = (pair[0].knuckles[side], pair[1].knuckles[side]);
+                        libm::hypot(b.0 - a.0, b.1 - a.1) * 60.0 * METRES
+                    })
+                    .fold(0.0, f64::max);
                 println!(
-                    "recorded {}: reach in the guard {:.2}, at its furthest {:.2}",
+                    "recorded {}: reach in the guard {:.2}, at its furthest {:.2}; fist at {:.1} m/s at the fastest",
                     clip.name(),
                     reach(&frames[0]),
-                    most
+                    most,
+                    fastest
                 );
             }
             let readings = clip.readings();
