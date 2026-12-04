@@ -39,8 +39,10 @@ use super::*;
 use crate::profile::{self, Joints, Side};
 
 /// Steps of the world a fighter stands in its stance, its hips held, before
-/// the AI takes it: as `training::Env::new` settles the fighter every AI
-/// learned to move from.
+/// the AI takes it, as the fight begins and once it has got up again: as
+/// `training::Env::new` settles the fighter every AI learned to move from.
+/// Taken at once as it stood up out of getting up's crouch, still moving,
+/// a fighter fell straight back down.
 const SETTLE_STEPS: u32 = 60;
 /// How long a step asked for (`Move::StepIn`, `Move::StepOut`) walks the
 /// fighter on, in seconds, as long as a hand-written step takes
@@ -81,6 +83,18 @@ const STOP_SECONDS: f64 = 0.35;
 /// just beyond where the recorded cross lands (0.92 m between the hips,
 /// `print_ai_punch_speeds`), whichever of them walked.
 const FEET_ROOM: f64 = 0.04;
+/// A fighter whose hips are nearer the other's than two fighters stand
+/// (`NEAREST_STAND`) by more than this, in body heights, steps back until
+/// they are `BACK_OFF_UNTIL` farther again, a punch it is throwing played
+/// out first and one asked for waiting: each recorded punch steps in a little, and two
+/// fighters punching at each other from near ended up with their trunks in
+/// each other's, then pushed apart and fell, where the hand-written
+/// fighters sit back on their hips when crowded (`Mover::crowded`). Judged by
+/// where the hips are, not where a fighter stands: leaning into a jab, a
+/// fighter's hips came within 0.57 m of the other's while the middle of its
+/// feet stood as far as a fighter may.
+const BACK_OFF_FROM: f64 = 0.02;
+const BACK_OFF_UNTIL: f64 = 0.02;
 /// How far a punch's fist moves forward of where it stood in its guard, in
 /// body heights, before its punch counts as set off (`StrikeTiming`).
 const FIST_SET_OFF: f64 = 0.03;
@@ -99,7 +113,7 @@ impl TrainedAis {
     /// The AIs in `folder`, a move's in each `<move>.bin`, as a training run
     /// exports them (`train.py`'s `ais/`): for the checks that play a run's
     /// AIs in a world of two fighters before they are built in (`RP_AIS`).
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(test)]
     pub(super) fn from_folder(folder: &std::path::Path) -> Result<TrainedAis, String> {
         let mut policies = Vec::new();
         for clip in [
@@ -264,6 +278,12 @@ pub(super) struct AiMover {
     marked: bool,
     /// It was down at the last action, the hand-written moves getting it up.
     down: bool,
+    /// Its move begins afresh at the next action, from its stance standing
+    /// still: as the AI first takes it, and once it has settled after
+    /// getting up.
+    fresh: bool,
+    /// It is stepping back from a fighter too near (`BACK_OFF_FROM`).
+    backing: bool,
 }
 
 impl std::fmt::Debug for AiMover {
@@ -276,6 +296,8 @@ impl std::fmt::Debug for AiMover {
             .field("punch", &self.punch)
             .field("marked", &self.marked)
             .field("down", &self.down)
+            .field("fresh", &self.fresh)
+            .field("backing", &self.backing)
             .finish()
     }
 }
@@ -291,6 +313,8 @@ impl AiMover {
             punch: None,
             marked: false,
             down: false,
+            fresh: true,
+            backing: false,
         }
     }
 
@@ -474,8 +498,18 @@ impl World {
             return;
         }
         if ai.down {
-            // Up again: the AI takes it from its guard, standing still.
+            // Up again: it stands a moment in its stance, its hips held, and
+            // the AI takes it from its guard, standing still.
             ai.down = false;
+            ai.settling = SETTLE_STEPS;
+            ai.fresh = true;
+            return;
+        }
+        if ai.fresh {
+            // What the AI sees of how the fighter moves is measured from
+            // here: begun from nothing, its first action saw the hips moving
+            // as fast as the whole way from where its world began.
+            ai.fresh = false;
             ai.follow.clip = Clip::Stand;
             ai.follow.begin_at(self, body, 0.0);
         }
@@ -556,7 +590,19 @@ impl World {
         if ai.punching() {
             return;
         }
-        let wanted = if let Some(punch) = ai.punch.take() {
+        let room = self.hips_room(body);
+        if room < -BACK_OFF_FROM {
+            ai.backing = true;
+        } else if room >= BACK_OFF_UNTIL {
+            ai.backing = false;
+        }
+        // Too near, it steps back first, and a punch asked for waits until
+        // it has room: punching on at each other from near, two fighters
+        // never stopped to step back and came on until their hips were
+        // 0.52 m apart.
+        let wanted = if ai.backing {
+            Clip::Retreat
+        } else if let Some(punch) = ai.punch.take() {
             punch
         } else if let Some(walk) = ai.walk {
             if walk.forward {
@@ -615,6 +661,26 @@ impl World {
             .map(toward)
             .fold(0.0, f64::max);
         toward(body) + others
+    }
+
+    /// How much farther side-view fighter `body`'s hips are from the nearest
+    /// other fighter's ahead of it than two fighters stand
+    /// (`NEAREST_STAND`), in body heights: below 0 nearer.
+    fn hips_room(&self, body: usize) -> f64 {
+        let hips = |fighter: usize| -> Option<f64> {
+            let rig = self.bodies.get(fighter)?.fighter.as_ref()?;
+            Some(self.bones.get(rig.pelvis)?.b.x)
+        };
+        let (Some(frame), Some(own)) = (self.fighter_frame(body), hips(body)) else {
+            return f64::INFINITY;
+        };
+        (0..self.bodies.len())
+            .filter(|&other| other != body && self.bodies[other].fighter.is_some())
+            .filter_map(hips)
+            .map(|other| frame.facing * (other - own) / frame.height)
+            .filter(|&gap| gap > 0.0)
+            .map(|gap| gap - super::mover::NEAREST_STAND)
+            .fold(f64::INFINITY, f64::min)
     }
 
     /// The room between the balls of side-view fighter `body`'s lead foot and
@@ -731,8 +797,16 @@ mod tests {
                 }
             }
             // One fighter punches, the other stands: `RP_MOVES=jab` or
-            // `cross` for the left fighter's punch, every 1.5 s.
-            if let Some(punch) = &punch {
+            // `cross` for the left fighter's punch, every 1.5 s; `both` has
+            // both throw a jab and a cross in turn, the right a beat after.
+            if punch.as_deref() == Some("both") {
+                for (body, offset) in [(0, 0), (1, 20)] {
+                    if step >= 60 && (step + offset) % 90 == 0 {
+                        let cross = (step / 90) % 2 == 1;
+                        moves.push((body, if cross { Move::Cross } else { Move::Jab }));
+                    }
+                }
+            } else if let Some(punch) = &punch {
                 if step >= 60 && step % 90 == 0 {
                     moves.push((
                         0,
@@ -780,12 +854,12 @@ mod tests {
                 });
                 let metres = world.mm_per_px() * 0.001;
                 println!(
-                    "{:5.2} s: hips {:.2} m apart; feet {:.3} bh apart; room {:+.3} and {:+.3}; moves {:?} {:?}; down {} {}",
+                    "{:5.2} s: hips {:.2} m apart; feet {:.3} bh apart; hips' room {:+.3} and {:+.3}; moves {:?} {:?}; down {} {}",
                     step as f64 * world.materials.fixed_dt,
                     (hips[1] - hips[0]) * metres,
                     world.feet_room(0),
-                    world.room_ahead(0),
-                    world.room_ahead(1),
+                    world.hips_room(0),
+                    world.hips_room(1),
                     world.bodies[0].ai.as_ref().map(|ai| ai.follow.clip),
                     world.bodies[1].ai.as_ref().map(|ai| ai.follow.clip),
                     world.fighter_fallen(0),

@@ -86,7 +86,7 @@ const STEP_LIFT: f64 = 0.020;
 /// arms and trunks stood in each other's space, with their hips as near as
 /// 36 cm, and of the 116 things one random fight tore or put out, 110 went
 /// with the hips nearer than 90 cm.
-const NEAREST_STAND: f64 = 0.50;
+pub(super) const NEAREST_STAND: f64 = 0.50;
 /// The shortest step a fighter takes, in body heights (5 cm): with less room
 /// than that left before the other fighter, it stays where it stands.
 const SHORTEST_STEP: f64 = 0.03;

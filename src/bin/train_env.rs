@@ -7,7 +7,7 @@
 //!             [--random-starts] [--stray-limit METRES] [--start-at SECONDS]
 //!             [--seed N] [--adaptive-starts] [--lookahead] [--stray-tighten-to METRES]
 //!             [--loops] [--switch-every SECONDS] [--long-holds SHARE] [--max-try SECONDS]
-//!             [--target]
+//!             [--target] [--pushes SECONDS]
 //!   train_env --scoring [--threads T] [--clips ...] [--lookahead] [--set ...]
 //!
 //! `--clips` names the moves the fighters follow (`--clip` one), shared out
@@ -26,6 +26,9 @@
 //! `--target` has each punch aim at a place where another fighter's jaw
 //! would be, which the fighters see (the header's `obs` grows by three) and
 //! are rewarded for hitting (`Practice::target`).
+//!
+//! `--pushes` shoves each fighter's trunk at random moments that many
+//! seconds apart on average, as landed punches do (`Practice::pushes`).
 //!
 //! `--adaptive-starts` starts more tries just before where tries fail,
 //! `--lookahead` lets the fighters see the target poses further ahead (the
@@ -137,6 +140,7 @@ fn main() -> io::Result<()> {
         adaptive_starts: flag("--adaptive-starts"),
         lookahead: flag("--lookahead"),
         target: flag("--target"),
+        pushes: value("--pushes").and_then(|v| v.parse().ok()),
         stray_tighten_to: value("--stray-tighten-to").and_then(|v| v.parse().ok()),
         loops: flag("--loops"),
         switch_every: value("--switch-every").and_then(|v| v.parse().ok()),

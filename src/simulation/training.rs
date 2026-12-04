@@ -157,6 +157,17 @@ pub struct Practice {
     /// and landed only on a fighter already touching it
     /// (`ai_fighters::print_ai_punch_speeds`).
     pub target: bool,
+    /// The fighter is shoved on its trunk at random moments, on average
+    /// this many seconds apart (`Env::push_now`), as landed punches shove a
+    /// fighter: four in five back, as from the front, of 10 to 30 newton
+    /// seconds (a landed cross carries about 23: 2.9 kg behind a fist at 8
+    /// m/s; people in balance experiments took shoves of 12 to 56, McGreavy
+    /// et al. 2020), and one in five forward, of 5 to 15. DeepMimic's and
+    /// AMP's characters learned to keep their feet so (Peng et al. 2018,
+    /// section 9, its perturbations). Trained on no shove, fighters fell in
+    /// 92 of 100 random fights once their punches landed, mostly as one hit
+    /// them.
+    pub pushes: Option<f64>,
     /// The share of the practice's holds that are long, `LONG_HOLD` times
     /// `switch_every` on average (`Practice::switch_every`): a player also
     /// holds a move for many seconds, which holds of 1.5 s on average alone
@@ -175,10 +186,13 @@ const AIM_SHARE: f64 = 0.3;
 /// the jaw, whose bone lies a centimetre or so under the skin.
 const HIT_DISTANCE: f64 = 0.06;
 /// How far apart, in body heights, the fighter's hips and those of the
-/// fighter it aims at stand, the nearest and the farthest: from where two
-/// fighters walking in on each other stand (0.47, 0.82 m) out to as far as a
-/// fist could reach with a step (0.62, 1.09 m).
-const AIM_APART: (f64, f64) = (0.47, 0.62);
+/// fighter it aims at stand, the nearest and the farthest: from as near as
+/// two fighters walking in on each other come (0.47, 0.82 m) out to as far
+/// as the punches reach (0.57, 1.0 m). Aimed out to 1.09 m too (0.62), the
+/// jab learned to land from 0.85 to 0.99 m but reached for what lay beyond,
+/// and the fighter fell 1.4 times a minute under quick random presses,
+/// mostly jabbing, where it had fallen 0.22 times.
+const AIM_APART: (f64, f64) = (0.47, 0.57);
 /// How far above or below the fighter's own jaw the target's stands, in
 /// body heights, at most: fighters of one size, one leaning in a little
 /// more than the other.
@@ -863,6 +877,8 @@ pub struct Env {
     /// whether its fist has hit it (`Practice::target`).
     target: Option<Place>,
     hit: bool,
+    /// Seconds before the next shove (`Practice::pushes`).
+    push_left: f64,
     /// The action begun whose steps of the world are not all played yet
     /// (`begin_action`, `step_world`).
     playing: Option<Playing>,
@@ -1039,6 +1055,7 @@ impl Env {
             try_actions: 0,
             target: None,
             hit: false,
+            push_left: f64::INFINITY,
             playing: None,
         };
         env.reset();
@@ -1506,6 +1523,7 @@ impl Env {
         };
         self.follow.begin_at(&self.world, 0, start_time);
         self.aim_anew();
+        self.push_left = self.next_push();
         self.try_actions = 0;
         self.try_clip = self.follow.clip;
         self.try_start = self.follow.start_time;
@@ -1571,6 +1589,41 @@ impl Env {
         }
         debug_assert_eq!(out.len(), self.observation_size());
         out
+    }
+
+    /// Seconds until the next shove: an exponential wait of
+    /// `Practice::pushes` on average, at least a third of a second; never
+    /// without pushes.
+    fn next_push(&mut self) -> f64 {
+        match self.practice.pushes {
+            Some(mean) => {
+                let uniform = self.uniform();
+                (mean * -libm::log(1.0 - uniform)).max(1.0 / 3.0)
+            }
+            None => f64::INFINITY,
+        }
+    }
+
+    /// Shoves the fighter's trunk once its wait is over
+    /// (`Practice::pushes`), and draws the next wait.
+    fn push_now(&mut self) {
+        if self.practice.pushes.is_none() {
+            return;
+        }
+        self.push_left -= self.action_seconds();
+        if self.push_left > 0.0 {
+            return;
+        }
+        let back = self.uniform() < 0.8;
+        let size = self.uniform();
+        let newton_seconds = if back {
+            10.0 + 20.0 * size
+        } else {
+            -(5.0 + 10.0 * size)
+        };
+        self.world
+            .command(0, Move::Shoved(libm::round(newton_seconds) as i32));
+        self.push_left = self.next_push();
     }
 
     /// The punch thrown aims at a new place where another fighter's jaw
@@ -1642,6 +1695,7 @@ impl Env {
             self.playing.is_none(),
             "an action began before the last one ended"
         );
+        self.push_now();
         let turns = action_turns(action, self.action_size());
         let (pose, ahead) = self.follow.pose_ahead(self.action_seconds());
         if let Some(mover) = self.world.bodies[0].mover.as_mut() {

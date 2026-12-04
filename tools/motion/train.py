@@ -136,6 +136,7 @@ class Engine:
         max_try=None,
         long_holds=None,
         target=False,
+        pushes=None,
         scoring=False,
     ):
         if not EXE.exists():
@@ -157,6 +158,7 @@ class Engine:
             + (["--max-try", str(max_try)] if max_try else [])
             + (["--long-holds", str(long_holds)] if long_holds else [])
             + (["--target"] if target else [])
+            + (["--pushes", str(pushes)] if pushes else [])
             + (["--scoring"] if scoring else []),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -339,6 +341,7 @@ def practice_of(args) -> dict:
         "max_try": args.max_try,
         "long_holds": args.long_holds,
         "target": args.target,
+        "pushes": args.pushes,
     }
 
 
@@ -1381,6 +1384,9 @@ def main():
     parser.add_argument("--frozen-from", default=None, help="the run whose policy.pt plays the --frozen moves")
     parser.add_argument(
         "--target", action="store_true", help="each punch aims at a place where another fighter's jaw would be, seen and rewarded"
+    )
+    parser.add_argument(
+        "--pushes", type=float, default=None, help="shove each fighter's trunk at random moments this many seconds apart on average, as landed punches do"
     )
     parser.add_argument("--actor-freeze", type=int, default=None, help="with --init, updates of the critics before the actors learn (5000 for actors alone, 0 when the critics come too)")
     parser.add_argument("--envs", type=int, default=48)
