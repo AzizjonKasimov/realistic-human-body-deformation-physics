@@ -3,11 +3,15 @@ MIT at https://github.com/danielpalenicek/xqc), rebuilt in PyTorch for
 `train.py --algo xqc`: soft actor-critic whose critics normalise every layer
 (batch norm before each activation, each layer's weights projected back to
 unit length per output after every step) and learn a categorical value (101
-atoms on -5 to 5, C51's projection), with two updates a sample and the actor
-and temperature updated every third. Off-policy, it learns from far fewer
-samples than PPO, but its two updates a sample are heavy: on this PC the
-GPU's learning, not the engine, is the slower half of each step (below), and
-`train.py`'s summary says which half was slower in each run.
+atoms on -5 to 5, C51's projection), the actor and temperature updated every
+third update. The paper makes two updates a sample; `train.py` makes one
+(`--utd 1`, the user's choice on 2026-12-04): with two, the GPU's learning,
+not the engine, was the slower half of each step on this PC, and a move
+alone took about 394 samples a second against 600 with one, while one
+learned the advance about as well (from scratch to 50,000 samples, one
+seed, scores within 0.05 of each other). Off-policy, it learns from far
+fewer samples than PPO, and `train.py`'s summary says which half was slower
+in each run.
 
 Followed from the paper and its code (`conf/agent/base_agent.yaml`,
 `xqc.yaml`): 4 x 512 critic and 4 x 256 actor layers, batch norm eps 1e-3

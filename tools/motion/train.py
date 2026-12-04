@@ -24,7 +24,7 @@ One command trains, scores, exports, and checks:
   .venv_motion\\Scripts\\python.exe -I tools\\motion\\train.py --out output\\movement_ai\\RUN
       [--clips advance,retreat,bounce] [--samples 140000] [--minutes M]
       [--loops] [--switch-every 1.5] [--long-holds 0.4] [--max-try 20] [--init RUN | --init CLIP=RUN[@SAMPLES] ...]
-      [--envs 48] [--threads 8] [--utd 2] [--batch 128] [--critic-width 512] [--critic-depth 4]
+      [--envs 48] [--threads 8] [--utd 1] [--batch 128] [--critic-width 512] [--critic-depth 4]
       [--score-every 20000] [--patience 0] [--session-check SECONDS] [--play-check 32]
       [--assist 0] [--set NAME=VALUE ...] [--width PX] [--stray-limit 0.5] [--plain-practice]
       [--adaptive-starts] [--lookahead] [--stray-tighten-to M] [--seed N] [--device cuda]
@@ -1391,7 +1391,12 @@ def main():
     parser.add_argument("--actor-freeze", type=int, default=None, help="with --init, updates of the critics before the actors learn (5000 for actors alone, 0 when the critics come too)")
     parser.add_argument("--envs", type=int, default=48)
     parser.add_argument("--threads", type=int, default=8)
-    parser.add_argument("--utd", type=float, default=2.0, help="updates of each move's networks for each of its samples")
+    parser.add_argument(
+        "--utd",
+        type=float,
+        default=1.0,
+        help="updates of each move's networks for each of its samples (1, the user's choice: about 1.5 times as fast as XQC's 2, and as good in a test)",
+    )
     parser.add_argument("--batch", type=int, default=128)
     parser.add_argument("--smooth", type=float, default=0.0, help="teach the AIs to keep the upper body's aim from jumping between moments (CAPS), this strongly")
     parser.add_argument("--critic-width", type=int, default=512)
