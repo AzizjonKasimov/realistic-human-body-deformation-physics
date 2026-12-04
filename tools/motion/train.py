@@ -28,7 +28,7 @@ One command trains, scores, exports, and checks:
       [--score-every 20000] [--patience 0] [--session-check SECONDS] [--play-check 32]
       [--assist 0] [--set NAME=VALUE ...] [--width PX] [--stray-limit 0.5] [--plain-practice]
       [--adaptive-starts] [--lookahead] [--stray-tighten-to M] [--seed N] [--device cuda]
-      [--target] [--frozen advance,retreat,stand --frozen-from RUN]
+      [--target] [--frozen advance,retreat,stand --frozen-from RUN] [--pairs]
 
 It trains until each move has --samples samples (or for --minutes), scores
 every move every --score-every samples a move on all cores (one try from
@@ -49,6 +49,15 @@ after all the others, and part of a punch's reward is for its fist coming
 to it. A run started from one that saw fewer numbers (`--init RUN`) takes
 them in at zero weight, its replay samples reading them as no target, so
 its AIs act as before until they learn to use them (`pad_learner_state`).
+--pairs has the fighters practise two by two against each other in the
+game's own world (`train_env --pairs`, `rp::training::PairVecEnv`): each
+fighter moved as the game moves it, its moves told it by a player, taking
+the other's real punches, so the AIs learn to stay up under real blows. It
+trains the moves the game plays (--clips advance,retreat,stand,jab,cross),
+sees the other's jaw as --target does (so it implies --target), and logs
+how the practice went (`practice.csv`: falls, knockouts, strays, punches
+landing on a head and legs flung out, each a fighter-minute). Scoring and the playground check
+still play each fighter alone.
 --frozen MOVES practises among those moves too, their finished AIs from
 --frozen-from RUN acting but not learning: a new or retrained move learns
 to take over from them, and the learner updates only its own networks,
@@ -137,6 +146,7 @@ class Engine:
         long_holds=None,
         target=False,
         pushes=None,
+        pairs=False,
         scoring=False,
     ):
         if not EXE.exists():
@@ -159,6 +169,7 @@ class Engine:
             + (["--long-holds", str(long_holds)] if long_holds else [])
             + (["--target"] if target else [])
             + (["--pushes", str(pushes)] if pushes else [])
+            + (["--pairs"] if pairs else [])
             + (["--scoring"] if scoring else []),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -342,6 +353,7 @@ def practice_of(args) -> dict:
         "long_holds": args.long_holds,
         "target": args.target,
         "pushes": args.pushes,
+        "pairs": args.pairs,
     }
 
 
@@ -870,6 +882,12 @@ def train_xqc(args):
         ["round", "samples", "minutes", "samples_per_s", "engine_share", "wait_share", "gpu_share", "slower", "updates_per_s"]
         + [f"{c}_{what}" for c in clips for what in ("samples", "reward", "fell", "strayed")]
     )
+    practice_file = None
+    if args.pairs:
+        practice_file = open(args.out / "practice.csv", "w", newline="")
+        practice_writer = csv.writer(practice_file)
+        practice_writer.writerow(["round", "minutes", "seconds", "tries", "falls_a_minute", "knockouts_a_minute", "strays_a_minute", "head_hits_a_minute", "flings_a_minute"])
+    practice_rows = []
     scores_file = open(args.out / "scores.csv", "w", newline="")
     scores_writer = csv.writer(scores_file)
     scores_writer.writerow(
@@ -993,6 +1011,14 @@ def train_xqc(args):
             writer.writerow(row)
             log.flush()
             window = {k: {"reward": [], "fell": [], "strayed": []} for k in range(moves)}
+            if practice_file is not None:
+                fields = dict(part.split("=") for part in engine.practice_line().split()[1:])
+                practice_row = [rounds, round((now - started) / 60, 2)] + [
+                    fields[name] for name in ("seconds", "tries", "falls_a_minute", "knockouts_a_minute", "strays_a_minute", "head_hits_a_minute", "flings_a_minute")
+                ]
+                practice_writer.writerow(practice_row)
+                practice_file.flush()
+                practice_rows.append([float(value) for value in practice_row[2:]])
         times.add("storing", tick)
         if args.score_every and samples.min() >= next_score and learner.ready():
             tick = time.perf_counter()
@@ -1031,6 +1057,22 @@ def train_xqc(args):
     tick = time.perf_counter()
     engine.close()
     log.close()
+    practice_summary = ""
+    if practice_file is not None:
+        practice_file.close()
+        # The first and the last thirds of the practice, each a fighter-minute.
+        third = max(1, len(practice_rows) // 3)
+
+        def rates(rows):
+            seconds = sum(r[0] for r in rows)
+            minutes = max(2 * seconds / 60, 1e-9)
+            per = lambda column: sum(r[column] * 2 * r[0] / 60 for r in rows) / minutes
+            return f"falls {per(2):.2f}, legs flung out {per(6):.2f}, knockouts {per(3):.2f}, hips strayed {per(4):.2f}, punches landing on a head {per(5):.1f} a fighter-minute"
+
+        if practice_rows:
+            practice_summary = (
+                f"Pairs practice, first third: {rates(practice_rows[:third])}; last third: {rates(practice_rows[-third:])}."
+            )
     saving = time.perf_counter() - tick
     last_scoring = 0.0
     if scored_at < int(samples.min()):
@@ -1061,6 +1103,7 @@ def train_xqc(args):
         *times.summary(training, started - began, after_training, whole),
         "Scores, one try from each start moment of each move to the end of its held part: " + score_line(last_scores, clips),
         f"Playground, random presses: {falls if falls is not None else '?'} falls a minute.",
+        *([practice_summary] if practice_summary else []),
         f"Settings: {', '.join(args.set) if args.set else 'none changed'}; practice {practice_of(args)}"
         + (f"; started from {', '.join(args.init)}" + (f", actors frozen for {freeze:,} updates" if freeze else "") if args.init else "")
         + (f"; practised beside {', '.join(frozen)} from {args.frozen_from}, not trained" if frozen else "")
@@ -1388,6 +1431,9 @@ def main():
     parser.add_argument(
         "--pushes", type=float, default=None, help="shove each fighter's trunk at random moments this many seconds apart on average, as landed punches do"
     )
+    parser.add_argument(
+        "--pairs", action="store_true", help="the fighters practise two by two against each other in the game's own world, taking real punches (implies --target)"
+    )
     parser.add_argument("--actor-freeze", type=int, default=None, help="with --init, updates of the critics before the actors learn (5000 for actors alone, 0 when the critics come too)")
     parser.add_argument("--envs", type=int, default=48)
     parser.add_argument("--threads", type=int, default=8)
@@ -1435,6 +1481,12 @@ def main():
     args = parser.parse_args()
     args.clips = [args.clip] if args.clip and not (args.play or args.evaluate) else args.clips.split(",")
     args.frozen = [clip for clip in args.frozen.split(",") if clip]
+    if args.pairs:
+        # The game's moves, each fighter seeing the other's jaw.
+        args.target = True
+        missing = [clip for clip in PLAYGROUND_MOVES if clip not in args.clips + args.frozen]
+        if missing:
+            sys.exit(f"--pairs plays every move the game plays: add {', '.join(missing)} to --clips or --frozen")
     for clip in args.clips + ([args.clip] if args.clip else []):
         if clip not in CLIP_NAMES:
             sys.exit(f"no move {clip}: {', '.join(CLIP_NAMES)}")

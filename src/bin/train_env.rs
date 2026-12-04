@@ -8,6 +8,8 @@
 //!             [--seed N] [--adaptive-starts] [--lookahead] [--stray-tighten-to METRES]
 //!             [--loops] [--switch-every SECONDS] [--long-holds SHARE] [--max-try SECONDS]
 //!             [--target] [--pushes SECONDS]
+//!   train_env --pairs --envs N [--threads T] [--stray-limit METRES] [--max-try SECONDS]
+//!             [--seed N] [--set NAME=VALUE ...]
 //!   train_env --scoring [--threads T] [--clips ...] [--lookahead] [--set ...]
 //!
 //! `--clips` names the moves the fighters follow (`--clip` one), shared out
@@ -29,6 +31,17 @@
 //!
 //! `--pushes` shoves each fighter's trunk at random moments that many
 //! seconds apart on average, as landed punches do (`Practice::pushes`).
+//!
+//! `--pairs` has the fighters practise two by two against each other in the
+//! game's own world (`PairVecEnv`, `src/simulation/pairs.rs`): N/2 pairs, each
+//! fighter moved as the game moves the fighters the AI moves, its moves told
+//! it by a player, taking the other's real punches; both see where the
+//! other's jaw is, as `--target` has a punch see its target, and the moves
+//! are those the game plays, whatever `--clips` says. A fall ends a try as a
+//! failure; a knockout, `--stray-limit`, `--max-try`, or the world's sides
+//! end it as a time limit does. `P` then says how the practice went since it
+//! was last asked: its falls, knockouts, strays and punches landing on a
+//! head, each a fighter-minute.
 //!
 //! `--adaptive-starts` starts more tries just before where tries fail,
 //! `--lookahead` lets the fighters see the target poses further ahead (the
@@ -83,7 +96,106 @@
 
 use std::io::{self, BufWriter, Read, Write};
 
-use realistic_physics::training::{Clip, Ended, Practice, VecEnv, TRAINING_WIDTH};
+use realistic_physics::training::{
+    Clip, Ended, PairVecEnv, Practice, Stepped, VecEnv, TRAINING_WIDTH,
+};
+
+/// The fighters the learner talks to: each practising alone, or two by two
+/// against each other (`--pairs`).
+enum Envs {
+    Alone(VecEnv),
+    Pairs(PairVecEnv),
+}
+
+impl Envs {
+    fn len(&self) -> usize {
+        match self {
+            Envs::Alone(envs) => envs.len(),
+            Envs::Pairs(envs) => envs.len(),
+        }
+    }
+
+    fn observation_size(&self) -> usize {
+        match self {
+            Envs::Alone(envs) => envs.env(0).observation_size(),
+            Envs::Pairs(envs) => envs.observation_size(),
+        }
+    }
+
+    fn action_size(&self) -> usize {
+        match self {
+            Envs::Alone(envs) => envs.env(0).action_size(),
+            Envs::Pairs(envs) => envs.action_size(),
+        }
+    }
+
+    fn reset(&mut self) -> Vec<f32> {
+        match self {
+            Envs::Alone(envs) => envs.reset(),
+            Envs::Pairs(envs) => envs.reset(),
+        }
+    }
+
+    fn step(&mut self, actions: &[f32]) -> Stepped {
+        match self {
+            Envs::Alone(envs) => envs.step(actions),
+            Envs::Pairs(envs) => envs.step(actions),
+        }
+    }
+
+    fn clips(&self) -> Vec<Clip> {
+        match self {
+            Envs::Alone(envs) => envs.clips(),
+            Envs::Pairs(envs) => envs.clips(),
+        }
+    }
+
+    fn bones(&self) -> Vec<[f32; 4]> {
+        match self {
+            Envs::Alone(envs) => envs.env(0).bones(),
+            Envs::Pairs(envs) => envs.bones(),
+        }
+    }
+
+    /// The read-outs of the first fighter's last episode: none for pairs.
+    fn report(&self) -> String {
+        match self {
+            Envs::Alone(envs) => envs.env(0).last_report().join("\n"),
+            Envs::Pairs(_) => String::new(),
+        }
+    }
+
+    fn practice_line(&mut self) -> String {
+        match self {
+            Envs::Alone(envs) => envs.practice_line(),
+            Envs::Pairs(envs) => envs.practice_line(),
+        }
+    }
+
+    /// The first fighter's move's start moments: none for pairs.
+    fn moments(&self) -> String {
+        match self {
+            Envs::Alone(envs) => {
+                let moments: Vec<String> = envs
+                    .env(0)
+                    .start_moments()
+                    .iter()
+                    .map(|seconds| format!("{seconds:.4}"))
+                    .collect();
+                moments.join(" ")
+            }
+            Envs::Pairs(_) => String::new(),
+        }
+    }
+
+    /// How each fighter's last finished try went: `none` each for pairs.
+    fn tries(&self) -> String {
+        match self {
+            Envs::Alone(envs) => envs.try_lines().join("\n"),
+            Envs::Pairs(envs) => vec!["none"; envs.len()].join("\n"),
+        }
+    }
+}
 
 fn floats(out: &mut impl Write, values: &[f32]) -> io::Result<()> {
     for value in values {
@@ -151,10 +263,16 @@ fn main() -> io::Result<()> {
         ..Practice::default()
     };
 
-    let mut envs = if flag("--scoring") {
-        VecEnv::scoring(threads, &clips, assist, &settings, width, practice)
+    let mut envs = if flag("--pairs") {
+        Envs::Pairs(PairVecEnv::new(count, threads, &settings, practice))
+    } else if flag("--scoring") {
+        Envs::Alone(VecEnv::scoring(
+            threads, &clips, assist, &settings, width, practice,
+        ))
     } else {
-        VecEnv::new(count, threads, &clips, assist, &settings, width, practice)
+        Envs::Alone(VecEnv::new(
+            count, threads, &clips, assist, &settings, width, practice,
+        ))
     };
     let count = envs.len();
     let stdin = io::stdin();
@@ -163,11 +281,11 @@ fn main() -> io::Result<()> {
     let names: Vec<&str> = Clip::ALL.iter().map(|clip| clip.name()).collect();
     // How many joints the AI turns: two more for a fighter whose feet bend
     // at their toes, as they do unless `--set fighter_toes=false`.
-    let joints = envs.env(0).action_size();
+    let joints = envs.action_size();
     writeln!(
         out,
         "rp_train obs={} act={joints} envs={count} clips={}",
-        envs.env(0).observation_size(),
+        envs.observation_size(),
         names.join(",")
     )?;
     out.flush()?;
@@ -206,24 +324,16 @@ fn main() -> io::Result<()> {
                 out.write_all(&clip_numbers(&stepped.clips))?;
             }
             b'B' => {
-                let bones = envs.env(0).bones();
+                let bones = envs.bones();
                 out.write_all(&(bones.len() as u32).to_le_bytes())?;
                 for bone in bones {
                     floats(&mut out, &bone)?;
                 }
             }
-            b'F' => text(&mut out, &envs.env(0).last_report().join("\n"))?,
+            b'F' => text(&mut out, &envs.report())?,
             b'P' => text(&mut out, &envs.practice_line())?,
-            b'M' => {
-                let moments: Vec<String> = envs
-                    .env(0)
-                    .start_moments()
-                    .iter()
-                    .map(|seconds| format!("{seconds:.4}"))
-                    .collect();
-                text(&mut out, &moments.join(" "))?;
-            }
-            b'T' => text(&mut out, &envs.try_lines().join("\n"))?,
+            b'M' => text(&mut out, &envs.moments())?,
+            b'T' => text(&mut out, &envs.tries())?,
             b'Q' => return Ok(()),
             other => panic!("unknown command {other}"),
         }

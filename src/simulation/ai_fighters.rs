@@ -29,14 +29,18 @@
 //! again from its guard once it stands.
 
 use super::follow::{
-    action_seconds, action_turns, chest_lean, driven, has_toes, target_inputs, Follower,
+    action_seconds, action_turns, chest_lean, driven, fighter_of, has_toes, leg_flung,
+    target_inputs, Follower, Reading,
 };
 use super::mover::Move;
 use super::play::Policy;
 use super::rise::Down;
-use super::training::{Clip, ACTION_SIZE, FALLEN_LEAN, POSE_JOINTS, STEPS_PER_ACTION};
+use super::training::{
+    Clip, ACTION_SIZE, AIM_APART, AIM_SHARE, FALLEN_HIPS, FALLEN_LEAN, HIT_DISTANCE, METRES,
+    POSE_JOINTS, STEPS_PER_ACTION,
+};
 use super::*;
-use crate::profile::{self, Joints, Side};
+use crate::profile::{self, Joints, Place, Side};
 
 /// Steps of the world a fighter stands in its stance, its hips held, before
 /// the AI takes it, as the fight begins and once it has got up again: as
@@ -112,8 +116,9 @@ pub(super) struct TrainedAis {
 impl TrainedAis {
     /// The AIs in `folder`, a move's in each `<move>.bin`, as a training run
     /// exports them (`train.py`'s `ais/`): for the checks that play a run's
-    /// AIs in a world of two fighters before they are built in (`RP_AIS`).
-    #[cfg(test)]
+    /// AIs in a world of two fighters before they are built in (`RP_AIS`,
+    /// `use_ais_from`).
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn from_folder(folder: &std::path::Path) -> Result<TrainedAis, String> {
         let mut policies = Vec::new();
         for clip in [
@@ -131,7 +136,7 @@ impl TrainedAis {
         Ok(TrainedAis { policies })
     }
 
-    fn policy(&self, clip: Clip) -> &Policy {
+    pub(super) fn policy(&self, clip: Clip) -> &Policy {
         &self
             .policies
             .iter()
@@ -141,10 +146,32 @@ impl TrainedAis {
     }
 }
 
-/// The AIs built into the engine, read once. Only a world whose fighters
-/// they move reaches them, so a build that never makes one, such as the
-/// sandbox's page, leaves them out.
-fn trained_ais() -> &'static TrainedAis {
+/// The AIs a tool chose in place of those built in (`use_ais_from`).
+#[cfg(not(target_arch = "wasm32"))]
+static CHOSEN_AIS: std::sync::OnceLock<TrainedAis> = std::sync::OnceLock::new();
+
+/// Has every fighter the AI moves from now on moved by the AIs in `folder`,
+/// as a training run exports them (`train.py`'s `ais/`), in place of those
+/// built in: for the tools that play a run's AIs in the game's fights before
+/// they are built in (`strike_scenarios --side-fights` with `RP_AIS`). Once
+/// only, before any fighter the AI moves is made.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn use_ais_from(folder: &std::path::Path) -> Result<(), String> {
+    let ais = TrainedAis::from_folder(folder)?;
+    CHOSEN_AIS
+        .set(ais)
+        .map_err(|_| "the AIs were chosen already".to_string())
+}
+
+/// The AIs built into the engine, read once, or those a tool chose
+/// (`use_ais_from`). Only a world whose fighters they move reaches them, so
+/// a build that never makes one, such as the sandbox's page, leaves them
+/// out.
+pub(super) fn trained_ais() -> &'static TrainedAis {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(chosen) = CHOSEN_AIS.get() {
+        return chosen;
+    }
     static AIS: std::sync::OnceLock<TrainedAis> = std::sync::OnceLock::new();
     AIS.get_or_init(|| {
         let load = |bytes: &[u8]| Policy::from_bytes(bytes).expect("a trained AI");
@@ -284,6 +311,44 @@ pub(super) struct AiMover {
     fresh: bool,
     /// It is stepping back from a fighter too near (`BACK_OFF_FROM`).
     backing: bool,
+    /// Training moves it, choosing each joint's turns in place of its AI
+    /// (`World::hand_the_ais_to_training`).
+    practice: Option<AiPractice>,
+}
+
+/// A fighter training moves in a world of two (`pairs.rs`): what its AI is
+/// to see for the action it takes next, and what came of the last.
+#[derive(Clone, Debug, Default)]
+struct AiPractice {
+    /// What its AI sees for the action it is to take now, waiting for
+    /// training's choice (`World::act_for_ai`).
+    due: Option<Vec<f32>>,
+    /// What came of its last action, once it has played out.
+    judged: Option<Judged>,
+    /// The punch under way has hit the other fighter: its fist came within
+    /// `HIT_DISTANCE` of the other's jaw, or landed on its head.
+    hit: bool,
+    /// How far its hips may stray from its recording's path, in metres,
+    /// before its try ends (`training::Practice::stray_limit`).
+    stray_limit: Option<f64>,
+}
+
+/// What came of an action of a fighter training moves (`World::judge`):
+/// its reward, as `training::Env` rewards a move, none if the fighter fell
+/// or strayed; whether it fell, whether a blow knocked it out, whether its
+/// hips strayed too far from its recording's path, and whether a leg was
+/// flung out (`follow::leg_flung`, counted for the log only); and what its
+/// AI saw as the action ended, in the move that played it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Judged {
+    pub(crate) reward: f64,
+    pub(crate) fell: bool,
+    pub(crate) knocked_out: bool,
+    pub(crate) strayed: bool,
+    pub(crate) flung: bool,
+    /// The move that played the action.
+    pub(crate) clip: Clip,
+    pub(crate) after: Vec<f32>,
 }
 
 impl std::fmt::Debug for AiMover {
@@ -298,6 +363,7 @@ impl std::fmt::Debug for AiMover {
             .field("down", &self.down)
             .field("fresh", &self.fresh)
             .field("backing", &self.backing)
+            .field("practice", &self.practice)
             .finish()
     }
 }
@@ -315,6 +381,7 @@ impl AiMover {
             down: false,
             fresh: true,
             backing: false,
+            practice: None,
         }
     }
 
@@ -444,21 +511,38 @@ impl World {
     /// makes is chosen, and the AI chooses how to turn each joint past the
     /// move's pose from what the fighter is then. It runs before anything
     /// else moves the world in the step, so that the AI sees the fighter as
-    /// it saw it learning, between two steps.
+    /// it saw it learning, between two steps. A fighter training moves is
+    /// left to `practise_ais`.
     pub(super) fn drive_ai_fighters(&mut self) {
         for body in 0..self.bodies.len() {
             let Some(mut ai) = self.bodies[body].ai.take() else {
                 continue;
             };
-            self.drive_ai(body, &mut ai);
+            if ai.practice.is_none() {
+                self.drive_ai(body, &mut ai);
+            }
             self.bodies[body].ai = Some(ai);
         }
     }
 
     fn drive_ai(&mut self, body: usize, ai: &mut AiMover) {
+        let Some(seen) = self.ai_turn(body, ai) else {
+            return;
+        };
+        let policy = ai.ais.policy(ai.follow.clip);
+        let chosen = policy.act(&seen[..policy.inputs().min(seen.len())]);
+        self.ai_act(body, ai, &chosen);
+    }
+
+    /// Fighter `body`'s AI's part of a step up to its choice: the step
+    /// counted, and at the start of each of its actions, the action before
+    /// it ended, the fighter left to the hand-written moves while it is
+    /// down, and the move it makes chosen. Gives what the AI sees when it
+    /// is to choose how to turn each joint now (`ai_act`).
+    fn ai_turn(&mut self, body: usize, ai: &mut AiMover) -> Option<Vec<f32>> {
         if ai.settling > 0 {
             ai.settling -= 1;
-            return;
+            return None;
         }
         let dt = self.materials.fixed_dt;
         if let Some(walk) = &mut ai.walk {
@@ -466,6 +550,9 @@ impl World {
             if walk.age >= WALK_SECONDS + WALK_GRACE {
                 ai.walk = None;
             }
+        }
+        if ai.practice.is_some() {
+            self.note_hits(body, ai);
         }
         let down = self.fighter_fallen(body);
         if down {
@@ -478,16 +565,26 @@ impl World {
         if let Some(action) = &mut ai.action {
             if action.steps < STEPS_PER_ACTION {
                 action.steps += 1;
-                return;
+                return None;
             }
         }
         // The action under way has played all its steps: it ends.
         if let Some(action) = ai.action.take() {
             let (fighter, wanted) = ai.follow.arrive(self, body, &action.pose, action.ahead);
+            let judged = ai
+                .practice
+                .is_some()
+                .then(|| self.judge(body, ai, &fighter, &wanted, down));
             ai.follow.follow_on(fighter, wanted, action_seconds(self));
             let at_end = ai.follow.time + 1e-9 >= ai.follow.clip.held().1;
             if at_end && !ai.follow.clip.is_strike() {
                 ai.follow.loop_back();
+            }
+            if let Some(mut judged) = judged {
+                judged.after = self.ai_sees(body, ai);
+                if let Some(practice) = ai.practice.as_mut() {
+                    practice.judged = Some(judged);
+                }
             }
         }
         if down {
@@ -495,7 +592,7 @@ impl World {
             ai.walk = None;
             ai.punch = None;
             ai.marked = false;
-            return;
+            return None;
         }
         if ai.down {
             // Up again: it stands a moment in its stance, its hips held, and
@@ -503,7 +600,7 @@ impl World {
             ai.down = false;
             ai.settling = SETTLE_STEPS;
             ai.fresh = true;
-            return;
+            return None;
         }
         if ai.fresh {
             // What the AI sees of how the fighter moves is measured from
@@ -513,7 +610,11 @@ impl World {
             ai.follow.clip = Clip::Stand;
             ai.follow.begin_at(self, body, 0.0);
         }
-        // Leaning past where training ended a try as a fall, it falls.
+        // Leaning past where training ended a try as a fall, it falls. (A
+        // leg flung out, which ends a try of practice too, is left to the AI:
+        // made to fall then, the fighters went down 157 times in 100 random
+        // fights where they had gone down 93, and bone showed through whole
+        // skin in 10 of them.)
         if chest_lean(self, body).abs() > FALLEN_LEAN {
             if let Some(mover) = self.bodies[body].mover.as_mut() {
                 mover.go_down(Down::fell());
@@ -523,28 +624,20 @@ impl World {
             ai.walk = None;
             ai.punch = None;
             ai.marked = false;
-            return;
+            return None;
         }
         self.choose_move(body, ai);
+        Some(self.ai_sees(body, ai))
+    }
+
+    /// Fighter `body`'s action beginning, as its AI chose it (`chosen`,
+    /// `ACTION_SIZE` numbers between -1 and 1; `ai_turn` says when): each
+    /// joint turned that far past the move's recorded pose for the action's
+    /// end (`action_turns`), its punch marked as a strike once its fist sets
+    /// off.
+    fn ai_act(&mut self, body: usize, ai: &mut AiMover, chosen: &[f32]) {
         let toes = has_toes(self, body);
-        let policy = ai.ais.policy(ai.follow.clip);
-        let mut seen = ai.follow.observation(self, body, false);
-        if policy.inputs() > seen.len() {
-            // A punch that learned to aim sees the other fighter's jaw, the
-            // place the hand-written punches aim at too.
-            let target = ai
-                .follow
-                .clip
-                .is_strike()
-                .then(|| {
-                    let frame = self.fighter_frame(body)?;
-                    Some(frame.own(self.opponents_head(body)?))
-                })
-                .flatten();
-            seen.extend(target_inputs(self, body, target));
-        }
-        let chosen = policy.act(&seen[..policy.inputs().min(seen.len())]);
-        let turns = action_turns(&chosen, if toes { ACTION_SIZE } else { POSE_JOINTS });
+        let turns = action_turns(chosen, if toes { ACTION_SIZE } else { POSE_JOINTS });
         let (pose, ahead) = ai.follow.pose_ahead(action_seconds(self));
         // Where its feet stand now, for where the game and the other
         // fighter take it to stand (`World::fighter_stands`), and for the
@@ -557,10 +650,7 @@ impl World {
             && ai.follow.time + 1e-9 >= StrikeTiming::of(ai.follow.clip).set_off)
             .then(|| {
                 let timing = StrikeTiming::of(ai.follow.clip);
-                let target = self
-                    .fighter_frame(body)
-                    .and_then(|frame| self.opponents_head(body).map(|head| frame.own(head)));
-                (punching_side(ai.follow.clip), timing, target)
+                (punching_side(ai.follow.clip), timing, self.jaw_ahead(body))
             });
         if let Some(mover) = self.bodies[body].mover.as_mut() {
             mover.driven = Some(driven(pose, &turns));
@@ -577,6 +667,194 @@ impl World {
             ahead,
             steps: 1,
         });
+    }
+
+    /// What fighter `body`'s AI sees (`Follower::observation`), with where
+    /// the other fighter's jaw is for a punch's AI that learned to aim and
+    /// for every fighter training moves (`target_inputs`): the place the
+    /// hand-written punches aim at too. A move that is no punch aims at
+    /// nothing.
+    fn ai_sees(&self, body: usize, ai: &AiMover) -> Vec<f32> {
+        let mut seen = ai.follow.observation(self, body, false);
+        if ai.practice.is_some() || ai.ais.policy(ai.follow.clip).inputs() > seen.len() {
+            let target = ai
+                .follow
+                .clip
+                .is_strike()
+                .then(|| self.jaw_ahead(body))
+                .flatten();
+            seen.extend(target_inputs(self, body, target));
+        }
+        seen
+    }
+
+    /// Where the jaw of the fighter before side-view fighter `body` is, in
+    /// `body`'s own frame (`World::opponents_head`).
+    fn jaw_ahead(&self, body: usize) -> Option<Place> {
+        let frame = self.fighter_frame(body)?;
+        Some(frame.own(self.opponents_head(body)?))
+    }
+
+    /// A punch of fighter `body` that landed on the other fighter's head on
+    /// the step just played has hit (`AiPractice::hit`).
+    fn note_hits(&self, body: usize, ai: &mut AiMover) {
+        let landed = ai.follow.clip.is_strike()
+            && self
+                .landed_punches
+                .iter()
+                .any(|punch| punch.by == body && punch.struck == Struck::Head);
+        if let Some(practice) = ai.practice.as_mut() {
+            practice.hit |= landed;
+        }
+    }
+
+    /// What came of the action of fighter `body` that just played out, for
+    /// training (`Judged`), the fighter reading as `fighter` and its
+    /// recording as `wanted`: the reward `training::Env` gives for
+    /// following the recording (`Follower::tracking_reward`), with a
+    /// punch's share for its fist coming to the other fighter's jaw, all of
+    /// it once it has hit (`AiPractice::hit`), as `training::Env::aimed`
+    /// gives it, while the other fighter is within reach (`AIM_APART`) or
+    /// once the punch has hit; and none if the fighter is down (`down`),
+    /// leans past `FALLEN_LEAN`, sank to `FALLEN_HIPS`, or strayed past the
+    /// stray limit.
+    fn judge(
+        &self,
+        body: usize,
+        ai: &mut AiMover,
+        fighter: &Reading,
+        wanted: &Reading,
+        down: bool,
+    ) -> Judged {
+        let follow = &ai.follow;
+        let practice = ai.practice.as_mut().expect("a fighter training moves");
+        let tracking = follow.tracking_reward(fighter, wanted, action_seconds(self));
+        // The other within reach: its hips no farther from the fighter's
+        // than practising alone placed them (`AIM_APART`). Paid for bringing
+        // its fist nearer a jaw out of reach as well, a punch lunged at it:
+        // in pairs, 34 of 36 legs flung out were the jab's and the cross's
+        // (`pairs::tests::print_pair_practice`), as a jab aimed out to
+        // 1.09 m had reached for what lay beyond in practising alone.
+        let in_reach = self.hips_room(body) + super::mover::NEAREST_STAND <= AIM_APART.1;
+        let reward = match self.jaw_ahead(body).filter(|_| follow.clip.is_strike()) {
+            Some(jaw) => {
+                let (rig, frame) = fighter_of(self, body);
+                let side = punching_side(follow.clip).index();
+                let fist = frame.own(self.bones[rig.hands[side]].b);
+                let off = libm::hypot(fist.0 - jaw.0, fist.1 - jaw.1) * METRES;
+                practice.hit |= off < HIT_DISTANCE;
+                if practice.hit {
+                    (1.0 - AIM_SHARE) * tracking + AIM_SHARE
+                } else if in_reach {
+                    (1.0 - AIM_SHARE) * tracking + AIM_SHARE * libm::exp(-4.0 * off * off)
+                } else {
+                    tracking
+                }
+            }
+            None => tracking,
+        };
+        let fell =
+            down || fighter.hips.1 < FALLEN_HIPS || chest_lean(self, body).abs() > FALLEN_LEAN;
+        let (first_body, first_pose) = (follow.first_body, follow.first_pose);
+        let strayed = practice.stray_limit.is_some_and(|limit| {
+            let across = (fighter.hips.0 - first_body.hips.0) - (wanted.hips.0 - first_pose.hips.0);
+            let up = (fighter.hips.1 - first_body.hips.1) - (wanted.hips.1 - first_pose.hips.1);
+            libm::hypot(across, up) * METRES > limit
+        });
+        Judged {
+            reward: if fell || strayed { 0.0 } else { reward },
+            fell,
+            knocked_out: self.knocked_out(body),
+            strayed,
+            flung: leg_flung(fighter, wanted),
+            clip: follow.clip,
+            after: Vec::new(),
+        }
+    }
+
+    /// Hands every fighter the AI moves to training (`pairs.rs`): from the
+    /// next step on, training chooses each joint's turns in its AI's place
+    /// (`act_for_ai`), `practise_ais` playing the AI's part of each step
+    /// before the world's step plays the rest, as `drive_ai_fighters` does
+    /// for a fighter its AI moves; each try ends once its hips stray
+    /// `stray_limit` metres from its recording's path, if given.
+    pub(crate) fn hand_the_ais_to_training(&mut self, stray_limit: Option<f64>) {
+        for state in &mut self.bodies {
+            if let Some(ai) = state.ai.as_mut() {
+                ai.practice = Some(AiPractice {
+                    stray_limit,
+                    ..AiPractice::default()
+                });
+            }
+        }
+    }
+
+    /// The AI's part of the step about to be played for every fighter
+    /// training moves, as `drive_ai_fighters` plays it for a fighter its AI
+    /// moves: call it before each `World::step`. A fighter at the start of
+    /// an action then waits for training's choice (`ai_due`, `act_for_ai`).
+    pub(crate) fn practise_ais(&mut self) {
+        for body in 0..self.bodies.len() {
+            let Some(mut ai) = self.bodies[body].ai.take() else {
+                continue;
+            };
+            if ai.practice.is_some() {
+                let seen = self.ai_turn(body, &mut ai);
+                if let Some(practice) = ai.practice.as_mut() {
+                    practice.due = seen;
+                }
+            }
+            self.bodies[body].ai = Some(ai);
+        }
+    }
+
+    /// What fighter `body`'s AI sees for the action it is to take now, if
+    /// training moves it and it is to take one (`practise_ais`).
+    pub(crate) fn ai_due(&self, body: usize) -> Option<&[f32]> {
+        self.bodies
+            .get(body)?
+            .ai
+            .as_ref()?
+            .practice
+            .as_ref()?
+            .due
+            .as_deref()
+    }
+
+    /// What came of fighter `body`'s last action, taken, once one has
+    /// played out (`Judged`).
+    pub(crate) fn take_judged(&mut self, body: usize) -> Option<Judged> {
+        self.bodies
+            .get_mut(body)?
+            .ai
+            .as_mut()?
+            .practice
+            .as_mut()?
+            .judged
+            .take()
+    }
+
+    /// The move side-view fighter `body` follows, if the AI moves it.
+    pub(crate) fn ai_clip(&self, body: usize) -> Option<Clip> {
+        Some(self.bodies.get(body)?.ai.as_ref()?.follow.clip)
+    }
+
+    /// Fighter `body`'s action, as training chose it for its AI (`action`,
+    /// as `ai_act` takes it), once `ai_due` says it is to take one.
+    pub(crate) fn act_for_ai(&mut self, body: usize, action: &[f32]) {
+        let mut ai = self.bodies[body].ai.take().expect("a fighter the AI moves");
+        let due = ai
+            .practice
+            .as_mut()
+            .expect("a fighter training moves")
+            .due
+            .take();
+        assert!(
+            due.is_some(),
+            "an action for a fighter not at an action's start"
+        );
+        self.ai_act(body, &mut ai, action);
+        self.bodies[body].ai = Some(ai);
     }
 
     /// The move side-view fighter `body` makes from this action on: a punch
@@ -625,6 +903,9 @@ impl World {
         if wanted != current || current.is_strike() {
             ai.follow.switch_to_nearest(self, body, wanted, false);
             ai.marked = false;
+            if let Some(practice) = ai.practice.as_mut() {
+                practice.hit = false;
+            }
         }
     }
 
@@ -666,7 +947,7 @@ impl World {
     /// How much farther side-view fighter `body`'s hips are from the nearest
     /// other fighter's ahead of it than two fighters stand
     /// (`NEAREST_STAND`), in body heights: below 0 nearer.
-    fn hips_room(&self, body: usize) -> f64 {
+    pub(crate) fn hips_room(&self, body: usize) -> f64 {
         let hips = |fighter: usize| -> Option<f64> {
             let rig = self.bodies.get(fighter)?.fighter.as_ref()?;
             Some(self.bones.get(rig.pelvis)?.b.x)
@@ -772,6 +1053,441 @@ mod tests {
         }
         let dt = world.materials.fixed_dt;
         world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
+    }
+
+    /// How side-view fighter `body` stands, for the read-outs: on its feet
+    /// or down, getting up, and the move its AI follows.
+    fn fighter_state(world: &World, body: usize) -> String {
+        let down = world.bodies[body]
+            .mover
+            .as_ref()
+            .and_then(|mover| mover.down.as_ref());
+        let feet = match down {
+            None => "on its feet".to_string(),
+            Some(down) => format!(
+                "down{}{}",
+                if down.getting_up() {
+                    ", getting up"
+                } else {
+                    ""
+                },
+                if down.standing_up() {
+                    ", standing up"
+                } else {
+                    ""
+                }
+            ),
+        };
+        let ai = world.bodies[body]
+            .ai
+            .as_ref()
+            .map_or("none".to_string(), |ai| {
+                format!(
+                    "{}{}{}",
+                    ai.follow.clip.name(),
+                    if ai.settling > 0 { ", settling" } else { "" },
+                    if ai.backing { ", backing off" } else { "" }
+                )
+            });
+        format!("{feet}; its AI's move: {ai}")
+    }
+
+    /// What fighter `body`'s legs are doing, for the read-out of bone
+    /// showing: each joint turned past its range (and whether by its own
+    /// muscles), each foot's toes' turn, and how near each of its feet and
+    /// toes comes to the other fighter's shins, feet and toes, in
+    /// centimetres.
+    fn legs_state(world: &World, body: usize) -> String {
+        let mut parts = Vec::new();
+        for bent in crate::inspect::bent_joints(world) {
+            let joint = &world.bone_joints[bent.joint];
+            if world.bones[joint.a].body as usize != body {
+                continue;
+            }
+            parts.push(format!(
+                "{} {:.0} deg past its range{}",
+                crate::inspect::joint_name(world, bent.joint),
+                bent.past.to_degrees(),
+                if bent.driven { " by its muscles" } else { "" }
+            ));
+        }
+        if let Some(toes) = world.toe_turns(body) {
+            parts.push(format!(
+                "toes turned {:.0} and {:.0} deg",
+                toes[0].to_degrees(),
+                toes[1].to_degrees()
+            ));
+        }
+        if let Some(driven) = world.bodies[body]
+            .mover
+            .as_ref()
+            .and_then(|mover| mover.driven.as_ref())
+        {
+            parts.push(format!(
+                "the AI turning them {:.0} and {:.0} deg",
+                driven.toes[0].to_degrees(),
+                driven.toes[1].to_degrees()
+            ));
+        }
+        let legs = |fighter: usize| -> Vec<usize> {
+            let Some(rig) = world.bodies[fighter].fighter.as_ref() else {
+                return Vec::new();
+            };
+            let mut bones = vec![rig.feet[0], rig.feet[1]];
+            if let Some(toes) = rig.toes {
+                bones.extend(toes.bones);
+            }
+            bones
+        };
+        let other = 1 - body;
+        let mut theirs = legs(other);
+        if let Some(rig) = world.bodies[other].fighter.as_ref() {
+            theirs.extend(rig.shins);
+        }
+        let cm = world.mm_per_px() * 0.1;
+        let nearest = legs(body)
+            .iter()
+            .flat_map(|&mine| {
+                let bone = world.bones[mine];
+                theirs.iter().map(move |&their| {
+                    let them = world.bones[their];
+                    [bone.a, bone.b]
+                        .iter()
+                        .map(|&end| distance_to_segment(end, them.a, them.b))
+                        .chain(
+                            [them.a, them.b]
+                                .iter()
+                                .map(|&end| distance_to_segment(end, bone.a, bone.b)),
+                        )
+                        .fold(f64::INFINITY, f64::min)
+                })
+            })
+            .fold(f64::INFINITY, f64::min);
+        parts.push(format!(
+            "its feet {:.0} cm from the other's legs",
+            nearest * cm
+        ));
+        parts.join("; ")
+    }
+
+    /// How far side-view fighter `body`, moved by `ai`, strays from its
+    /// move's recording now in the ways only a leg flung out does: how much
+    /// higher its higher foot is above the floor than the recording's, in
+    /// metres, and how far its farther-turned ankle and hip are from the
+    /// recording's turns, in degrees.
+    fn leg_strays(world: &World, body: usize, ai: &AiMover) -> (f64, [f64; 3]) {
+        let follow = &ai.follow;
+        let fighter = super::super::follow::read_fighter(world, body);
+        let wanted = super::super::follow::read_pose(
+            &follow
+                .clip
+                .recording()
+                .pose_at(follow.time, &profile::stance()),
+        );
+        let lifted = (0..2)
+            .map(|side| (fighter.feet[side].1 - wanted.feet[side].1) * METRES)
+            .fold(f64::MIN, f64::max);
+        // Ankles, hips and knees, the lead leg's and the rear's
+        // (`Hinge::ALL`).
+        let joints = [[9, 15], [7, 13], [8, 14]].map(|pair| {
+            pair.iter()
+                .map(|&place| {
+                    wrap_angle(fighter.turns[place] - wanted.turns[place])
+                        .abs()
+                        .to_degrees()
+                })
+                .fold(0.0, f64::max)
+        });
+        (lifted, joints)
+    }
+
+    /// Prints how far the fighters the AI moves stray from their moves'
+    /// recordings in the random fights `RP_SEEDS` names (1 to 20 if not;
+    /// `RP_AIS` for a run's AIs), at the start of each of the AI's actions
+    /// while a fighter is on its feet (`leg_strays`): their spread over all
+    /// such moments more than a second from a fall or from bone showing
+    /// through whole skin, and the most in the half second before each fall
+    /// and each time bone showed (`cargo test --release --lib
+    /// print_ai_leg_strays -- --ignored --nocapture`).
+    #[test]
+    #[ignore = "prints how far legs stray in random fights; run with --ignored --nocapture"]
+    fn print_ai_leg_strays() {
+        let seeds: Vec<u64> = std::env::var("RP_SEEDS").map_or((1..=20).collect(), |seeds| {
+            seeds
+                .split(',')
+                .map(|seed| seed.trim().parse().expect("a seed"))
+                .collect()
+        });
+        // Each moment: the fight, the fighter, when, and its strays.
+        type Moment = (u64, usize, f64, f64, [f64; 3]);
+        type Happening = (u64, usize, f64, &'static str);
+        // The fights on all cores, each its own moments and happenings.
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let played: std::sync::Mutex<Vec<(Vec<Moment>, Vec<Happening>)>> =
+            std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for _ in 0..std::thread::available_parallelism().map_or(4, |n| n.get()) {
+                scope.spawn(|| loop {
+                    let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(&seed) = seeds.get(index) else {
+                        break;
+                    };
+                    let mut moments: Vec<Moment> = Vec::new();
+                    let mut events: Vec<Happening> = Vec::new();
+                    {
+                        let mut world = fighters();
+                        let dt = world.materials.fixed_dt;
+                        let mut moves = RandomMoves::new(seed);
+                        let mut was_down = [false; 2];
+                        let mut wounded = vec![false; world.bones.len()];
+                        for step in 0..(20.0 / dt) as usize {
+                            let mut input = InputState::default();
+                            for (body, made) in moves.next_step().into_iter().enumerate() {
+                                if let Some(made) = made {
+                                    input.moves[body] = Some((body, made));
+                                }
+                            }
+                            world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
+                            let seconds = (step + 1) as f64 * dt;
+                            for (body, was) in was_down.iter_mut().enumerate() {
+                                let down = world.fighter_fallen(body);
+                                if down && !*was {
+                                    events.push((seed, body, seconds, "fall"));
+                                }
+                                *was = down;
+                                let Some(ai) = world.bodies[body].ai.as_ref() else {
+                                    continue;
+                                };
+                                let starting = ai.action.is_some_and(|action| action.steps == 1);
+                                if !down && ai.settling == 0 && starting {
+                                    let (foot, joints) = leg_strays(&world, body, ai);
+                                    moments.push((seed, body, seconds, foot, joints));
+                                }
+                            }
+                            wounded.resize(world.bones.len(), false);
+                            let mut showing = vec![false; world.bones.len()];
+                            for bare in crate::inspect::bare_bones(&world) {
+                                let body = world.bones[bare.bone].body as usize;
+                                if body > 1 {
+                                    continue;
+                                }
+                                let kind = crate::inspect::shown(&world, &bare);
+                                if kind.is_some() {
+                                    showing[bare.bone] = true;
+                                }
+                                if kind == Some(crate::inspect::Shown::InWound) {
+                                    wounded[bare.bone] = true;
+                                }
+                                if kind == Some(crate::inspect::Shown::Whole) && !wounded[bare.bone]
+                                {
+                                    events.push((seed, body, seconds, "bone"));
+                                }
+                            }
+                            for (wound, shows) in wounded.iter_mut().zip(showing) {
+                                *wound &= shows;
+                            }
+                        }
+                    }
+                    played.lock().expect("fights").push((moments, events));
+                });
+            }
+        });
+        let mut moments: Vec<Moment> = Vec::new();
+        let mut events: Vec<Happening> = Vec::new();
+        for (mine, happened) in played.into_inner().expect("fights") {
+            moments.extend(mine);
+            events.extend(happened);
+        }
+        events.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)).then(a.2.total_cmp(&b.2)));
+        let near = |moment: &(u64, usize, f64, f64, [f64; 3]), before: f64, after: f64| {
+            events.iter().any(|&(seed, body, at, _)| {
+                seed == moment.0
+                    && body == moment.1
+                    && moment.2 >= at - before
+                    && moment.2 <= at + after
+            })
+        };
+        let calm: Vec<_> = moments
+            .iter()
+            .filter(|moment| !near(moment, 1.0, 1.0))
+            .collect();
+        let spread = |values: &mut Vec<f64>| {
+            values.sort_by(f64::total_cmp);
+            let at = |share: f64| values[((values.len() - 1) as f64 * share) as usize];
+            format!(
+                "median {:.2}, 90% {:.2}, 99% {:.2}, 99.9% {:.2}, most {:.2}",
+                at(0.5),
+                at(0.9),
+                at(0.99),
+                at(0.999),
+                at(1.0)
+            )
+        };
+        println!(
+            "{} moments on their feet in {} fights, {} more than a second from a fall or bone showing:",
+            moments.len(),
+            seeds.len(),
+            calm.len()
+        );
+        println!(
+            "  foot lifted above the recording's, metres: {}",
+            spread(&mut calm.iter().map(|moment| moment.3).collect())
+        );
+        for (index, name) in ["ankle", "hip", "knee"].iter().enumerate() {
+            println!(
+                "  {name}, degrees: {}",
+                spread(&mut calm.iter().map(|moment| moment.4[index]).collect())
+            );
+        }
+        for (lift, ankle, hip) in [(0.2, 60.0, 50.0), (0.25, 70.0, 60.0), (0.3, 80.0, 70.0)] {
+            let past = |moment: &&(u64, usize, f64, f64, [f64; 3])| {
+                moment.3 > lift || moment.4[0] > ankle || moment.4[1] > hip
+            };
+            let events_caught = events
+                .iter()
+                .filter(|&&(seed, body, at, _)| {
+                    moments.iter().any(|moment| {
+                        moment.0 == seed
+                            && moment.1 == body
+                            && moment.2 <= at
+                            && moment.2 >= at - 0.5
+                            && past(&moment)
+                    })
+                })
+                .count();
+            println!(
+                "  limits: foot lifted {lift} m, ankle {ankle} deg, hip {hip} deg: past them on {:.2}% of the calm moments; in the half second before {events_caught} of the {} falls and bones",
+                100.0 * calm.iter().filter(|moment| past(moment)).count() as f64 / calm.len().max(1) as f64,
+                events.len()
+            );
+        }
+        // Each event once per half second: the most in the half second before.
+        let mut last: Option<(u64, usize, f64, &str)> = None;
+        for &(seed, body, at, what) in &events {
+            if last.is_some_and(|(s, b, t, w)| s == seed && b == body && w == what && at - t < 0.5)
+            {
+                continue;
+            }
+            last = Some((seed, body, at, what));
+            let before: Vec<_> = moments
+                .iter()
+                .filter(|moment| {
+                    moment.0 == seed && moment.1 == body && moment.2 <= at && moment.2 >= at - 0.5
+                })
+                .collect();
+            let most = |pick: &dyn Fn(&(u64, usize, f64, f64, [f64; 3])) -> f64| {
+                before.iter().map(|moment| pick(moment)).fold(0.0, f64::max)
+            };
+            println!(
+                "  {what} of fighter {body} in fight {seed} at {at:.2} s: before it, foot lifted {:.2} m, ankle {:.0}, hip {:.0}, knee {:.0} deg",
+                most(&|moment| moment.3),
+                most(&|moment| moment.4[0]),
+                most(&|moment| moment.4[1]),
+                most(&|moment| moment.4[2]),
+            );
+        }
+    }
+
+    /// Prints, for the random fights `RP_SEEDS` names (`1,2,...`; 1 if not)
+    /// of two fighters the AI moves (`RP_AIS` for a run's AIs), each step on
+    /// which bone shows through whole skin, as the random fights count it
+    /// (`side_fights::play_side_fight`), and each time a fighter goes down
+    /// or stands again: which bone and how far out, and how the fighter
+    /// stands then (`cargo test --release --lib print_ai_fight_bone --
+    /// --ignored --nocapture`).
+    #[test]
+    #[ignore = "prints when bone shows in random fights; run with --ignored --nocapture"]
+    fn print_ai_fight_bone() {
+        let seeds: Vec<u64> = std::env::var("RP_SEEDS").map_or(vec![1], |seeds| {
+            seeds
+                .split(',')
+                .map(|seed| seed.trim().parse().expect("a seed"))
+                .collect()
+        });
+        for seed in seeds {
+            let mut world = fighters();
+            let dt = world.materials.fixed_dt;
+            let mut moves = RandomMoves::new(seed);
+            let mut was_down = [false; 2];
+            let mut wounded = vec![false; world.bones.len()];
+            for step in 0..(20.0 / dt) as usize {
+                let mut input = InputState::default();
+                for (body, made) in moves.next_step().into_iter().enumerate() {
+                    if let Some(made) = made {
+                        input.moves[body] = Some((body, made));
+                    }
+                }
+                world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
+                let seconds = (step + 1) as f64 * dt;
+                for (body, was) in was_down.iter_mut().enumerate() {
+                    let down = world.fighter_fallen(body);
+                    if down != *was {
+                        println!(
+                            "seed {seed} {seconds:5.2} s: fighter {body} {} ({})",
+                            if down { "went down" } else { "stood up" },
+                            fighter_state(&world, body)
+                        );
+                        *was = down;
+                    }
+                }
+                wounded.resize(world.bones.len(), false);
+                let mut showing = vec![false; world.bones.len()];
+                for bare in crate::inspect::bare_bones(&world) {
+                    let body = world.bones[bare.bone].body as usize;
+                    if body > 1 {
+                        continue;
+                    }
+                    let kind = crate::inspect::shown(&world, &bare);
+                    if kind.is_some() {
+                        showing[bare.bone] = true;
+                    }
+                    if kind == Some(crate::inspect::Shown::InWound) {
+                        wounded[bare.bone] = true;
+                    }
+                    if kind == Some(crate::inspect::Shown::Whole) && !wounded[bare.bone] {
+                        // How far along the bone, from its `a` end to its
+                        // `b` end, the place farthest out lies.
+                        let bone = world.bones[bare.bone];
+                        let along = {
+                            let (dx, dy) = (bone.b.x - bone.a.x, bone.b.y - bone.a.y);
+                            ((bare.farthest.x - bone.a.x) * dx + (bare.farthest.y - bone.a.y) * dy)
+                                / (dx * dx + dy * dy).max(1e-9)
+                        };
+                        // `RP_DRAW=FILE` writes the moment, following the
+                        // bone, for `tools/draw_moment.py`.
+                        if let Ok(path) = std::env::var("RP_DRAW") {
+                            use std::io::Write as _;
+                            let mut file = std::fs::OpenOptions::new()
+                                .create(true)
+                                .append(true)
+                                .open(path)
+                                .expect("RP_DRAW names a file to write");
+                            writeln!(
+                                file,
+                                "{}",
+                                super::super::folded_joints::moment_json(
+                                    &world,
+                                    step + 1,
+                                    bare.bone
+                                )
+                            )
+                            .expect("write the moment");
+                        }
+                        println!(
+                            "seed {seed} {seconds:5.2} s (step {}): fighter {body}'s {} through whole skin, {:.1} px out, {along:.2} along it ({}; {})",
+                            step + 1,
+                            crate::inspect::bone_name(&world, bare.bone),
+                            bare.out,
+                            fighter_state(&world, body),
+                            legs_state(&world, body)
+                        );
+                    }
+                }
+                for (wound, shows) in wounded.iter_mut().zip(showing) {
+                    *wound &= shows;
+                }
+            }
+        }
     }
 
     /// Prints, as both fighters walk toward each other and punch, where

@@ -109,7 +109,11 @@
 //!                                     fighter's torn and slipped joints, broken
 //!                                     bones, torn skin, knockouts, and falls
 //!                                     (side_fights_report.txt, side_fights.csv),
-//!                                     for --diff to set beside another build's
+//!                                     for --diff to set beside another build's;
+//!                                     with --set fighters_by_ai=true and
+//!                                     RP_AIS=FOLDER, the fighters are moved by
+//!                                     the AIs in FOLDER (a training run's ais/)
+//!                                     in place of those built in
 //!   --set NAME=VALUE[,NAME=VALUE...]  change any setting of `Materials` from its
 //!                                     default for every world played (gravity,
 //!                                     bone_joint_hertz, ...), to try a value
@@ -317,6 +321,15 @@ fn main() {
             "settings changed from the defaults: {}",
             settings.join(", ")
         );
+    }
+    // A training run's AIs in place of those built in, for the fighters the
+    // AI moves.
+    if let Ok(folder) = env::var("RP_AIS") {
+        rp::use_ais_from(Path::new(&folder)).unwrap_or_else(|error| {
+            eprintln!("RP_AIS: {error}");
+            process::exit(2);
+        });
+        println!("the fighters the AI moves are moved by the AIs in {folder}");
     }
 
     if options.list {

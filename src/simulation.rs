@@ -25,6 +25,7 @@ mod mover;
 #[cfg(test)]
 mod on_all_cores;
 mod outline;
+mod pairs;
 mod phases;
 pub mod play;
 #[cfg(test)]
@@ -48,6 +49,8 @@ mod tools;
 pub mod training;
 mod tuning;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use ai_fighters::use_ais_from;
 pub use blood::{BloodTrail, SkinSpot};
 pub use bodies::{create_fighters, create_fighters_at, fighters_from, BodyState};
 pub use body::{

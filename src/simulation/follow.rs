@@ -81,6 +81,40 @@ pub(crate) fn pose_distance(a: &Reading, b: &Reading) -> f64 {
     turns + 16.0 * feet
 }
 
+/// How far a leg strays from its move's recording, in ways only a leg flung
+/// out to keep the balance does, for the practice's log to count it as
+/// flung out (`leg_flung`): a foot higher above the floor than the
+/// recording's by this much, in body heights (0.25 m), or an ankle or a hip
+/// turned this far from the recording's turn, in radians (60 degrees).
+/// Practising under shoves and real punches, the AIs learned to fling a leg
+/// up, kick it out, or stand on the tip of a foot to keep from falling, and
+/// in random fights a foot's bone came out through the skin of the foot it
+/// stood on; in 56 random fights, a foot lifted past this or an ankle or a
+/// hip turned past it came in the half second before 48 of the 59 falls and
+/// showings of bone, and on 3% of the AIs' other moments
+/// (`ai_fighters::tests::print_ai_leg_strays`). It is counted, never held
+/// against the AI: the AI is never held to the recorded motion (the user's
+/// rule, 2026-12-04). Ending a try of practice there, in pairs, and making
+/// the game's fighter fall there, the fighters went down 157 times in 100
+/// random fights where they had gone down 93.
+pub(crate) const FOOT_LIFT_STRAY: f64 = 0.25 / METRES;
+pub(crate) const LEG_TURN_STRAY: f64 = 60.0 * std::f64::consts::PI / 180.0;
+
+/// Whether a leg of a fighter that reads as `body` where its recording reads
+/// as `wanted` has strayed past `FOOT_LIFT_STRAY` or `LEG_TURN_STRAY`, as a
+/// leg flung out does.
+pub(crate) fn leg_flung(body: &Reading, wanted: &Reading) -> bool {
+    let lifted = (0..2).any(|side| body.feet[side].1 - wanted.feet[side].1 > FOOT_LIFT_STRAY);
+    let turned = Hinge::ALL
+        .iter()
+        .enumerate()
+        .filter(|(_, hinge)| matches!(hinge, Hinge::Hip(_) | Hinge::Ankle(_)))
+        .any(|(place, _)| {
+            wrap_angle(body.turns[place] - wanted.turns[place]).abs() > LEG_TURN_STRAY
+        });
+    lifted || turned
+}
+
 /// How many numbers a target adds to what an AI that aims sees
 /// (`target_inputs`): whether it has one, and where it is from its hips,
 /// along and up.
@@ -484,6 +518,55 @@ impl Follower {
         }
         debug_assert_eq!(out.len(), size);
         out
+    }
+
+    /// DeepMimic's reward for an action `dt` seconds long that left the
+    /// fighter as `body` reads and asked for what `wanted` reads, before
+    /// `follow_on` keeps them: 0.65 for the joints' turns, 0.1 for their
+    /// speeds, 0.15 for the fists and feet, 0.1 for the hips, each 1 when
+    /// the body is exactly as recorded and falling off as it strays, each
+    /// measured from where the move began.
+    pub(crate) fn tracking_reward(&self, body: &Reading, wanted: &Reading, dt: f64) -> f64 {
+        let mut turns = 0.0;
+        let mut speeds = 0.0;
+        // The joints a pose turns: no recording says how the toes should
+        // be, and they count for nothing here.
+        for place in 0..POSE_JOINTS {
+            turns += (body.turns[place] - wanted.turns[place]).powi(2);
+            let speed = (body.turns[place] - self.last_body.turns[place]) / dt;
+            let wanted_speed = (wanted.turns[place] - self.last_pose.turns[place]) / dt;
+            speeds += (speed - wanted_speed).powi(2);
+        }
+        let moved = |now: Place, first: Place| (now.0 - first.0, now.1 - first.1);
+        let apart =
+            |a: Place, b: Place| ((a.0 - b.0) * METRES).powi(2) + ((a.1 - b.1) * METRES).powi(2);
+        let mut ends = 0.0;
+        for side in 0..2 {
+            for (now, first, asked, asked_first) in [
+                (
+                    body.fists[side],
+                    self.first_body.fists[side],
+                    wanted.fists[side],
+                    self.first_pose.fists[side],
+                ),
+                (
+                    body.feet[side],
+                    self.first_body.feet[side],
+                    wanted.feet[side],
+                    self.first_pose.feet[side],
+                ),
+            ] {
+                ends += apart(moved(now, first), moved(asked, asked_first));
+            }
+        }
+        let hips = apart(
+            moved(body.hips, self.first_body.hips),
+            moved(wanted.hips, self.first_pose.hips),
+        );
+        0.65 * libm::exp(-2.0 * turns)
+            + 0.1 * libm::exp(-0.1 * speeds)
+            + 0.15 * libm::exp(-40.0 * ends)
+            + 0.1 * libm::exp(-10.0 * hips)
     }
 
     /// The recorded pose for the end of the next action, `seconds` long,

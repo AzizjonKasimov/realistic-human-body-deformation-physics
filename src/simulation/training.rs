@@ -39,6 +39,8 @@ use super::*;
 use crate::profile::{self, Hinge, Place, Side};
 use crate::recorded::Recording;
 
+pub use super::pairs::{PairEnv, PairVecEnv};
+
 /// Joints a pose turns (`Hinge::ALL`), each of which the AI turns past the
 /// recorded pose.
 pub(crate) const POSE_JOINTS: usize = 16;
@@ -56,7 +58,7 @@ pub(crate) const STEPS_PER_ACTION: usize = 2;
 /// How far an action of 1 turns a joint past the recorded pose, in radians.
 pub(crate) const ACTION_SCALE: f64 = 0.5;
 /// Hips lower than this, in body heights above the floor, have fallen.
-const FALLEN_HIPS: f64 = 0.30;
+pub(crate) const FALLEN_HIPS: f64 = 0.30;
 /// The trunk leaning further than this, in radians, has fallen.
 pub(crate) const FALLEN_LEAN: f64 = 1.1;
 /// How wide a training fighter's world is, in pixels: four of the game's
@@ -180,11 +182,11 @@ pub struct Practice {
 /// The share of a punch's reward that is for its fist coming to its target
 /// (`Practice::target`), the rest for following its recording: DeepMimic's
 /// weights for a task beside the imitation (0.3 and 0.7).
-const AIM_SHARE: f64 = 0.3;
+pub(crate) const AIM_SHARE: f64 = 0.3;
 /// How near the punching hand's knuckles come to the target, in metres,
 /// for the punch to have hit it: about where the knuckles meet the skin of
 /// the jaw, whose bone lies a centimetre or so under the skin.
-const HIT_DISTANCE: f64 = 0.06;
+pub(crate) const HIT_DISTANCE: f64 = 0.06;
 /// How far apart, in body heights, the fighter's hips and those of the
 /// fighter it aims at stand, the nearest and the farthest: from as near as
 /// two fighters walking in on each other come (0.47, 0.82 m) out to as far
@@ -192,7 +194,7 @@ const HIT_DISTANCE: f64 = 0.06;
 /// jab learned to land from 0.85 to 0.99 m but reached for what lay beyond,
 /// and the fighter fell 1.4 times a minute under quick random presses,
 /// mostly jabbing, where it had fallen 0.22 times.
-const AIM_APART: (f64, f64) = (0.47, 0.57);
+pub(crate) const AIM_APART: (f64, f64) = (0.47, 0.57);
 /// How far above or below the fighter's own jaw the target's stands, in
 /// body heights, at most: fighters of one size, one leaning in a little
 /// more than the other.
@@ -1830,51 +1832,11 @@ impl Env {
         outcome
     }
 
-    /// DeepMimic's reward: 0.65 for the joints' turns, 0.1 for their speeds,
-    /// 0.15 for the fists and feet, 0.1 for the hips, each 1 when the body is
-    /// exactly as recorded and falling off as it strays.
+    /// DeepMimic's reward for following the recording
+    /// (`Follower::tracking_reward`).
     fn reward(&self, body: &Reading, wanted: &Reading) -> f64 {
-        let dt = self.action_seconds();
-        let mut turns = 0.0;
-        let mut speeds = 0.0;
-        // The joints a pose turns: no recording says how the toes should
-        // be, and they count for nothing here.
-        for place in 0..POSE_JOINTS {
-            turns += (body.turns[place] - wanted.turns[place]).powi(2);
-            let speed = (body.turns[place] - self.follow.last_body.turns[place]) / dt;
-            let wanted_speed = (wanted.turns[place] - self.follow.last_pose.turns[place]) / dt;
-            speeds += (speed - wanted_speed).powi(2);
-        }
-        let moved = |now: Place, first: Place| (now.0 - first.0, now.1 - first.1);
-        let apart =
-            |a: Place, b: Place| ((a.0 - b.0) * METRES).powi(2) + ((a.1 - b.1) * METRES).powi(2);
-        let mut ends = 0.0;
-        for side in 0..2 {
-            for (now, first, asked, asked_first) in [
-                (
-                    body.fists[side],
-                    self.follow.first_body.fists[side],
-                    wanted.fists[side],
-                    self.follow.first_pose.fists[side],
-                ),
-                (
-                    body.feet[side],
-                    self.follow.first_body.feet[side],
-                    wanted.feet[side],
-                    self.follow.first_pose.feet[side],
-                ),
-            ] {
-                ends += apart(moved(now, first), moved(asked, asked_first));
-            }
-        }
-        let hips = apart(
-            moved(body.hips, self.follow.first_body.hips),
-            moved(wanted.hips, self.follow.first_pose.hips),
-        );
-        0.65 * libm::exp(-2.0 * turns)
-            + 0.1 * libm::exp(-0.1 * speeds)
-            + 0.15 * libm::exp(-40.0 * ends)
-            + 0.1 * libm::exp(-10.0 * hips)
+        self.follow
+            .tracking_reward(body, wanted, self.action_seconds())
     }
 
     /// Each of the fighter's bones, both ends, in its own frame (body
