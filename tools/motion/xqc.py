@@ -4,9 +4,10 @@ MIT at https://github.com/danielpalenicek/xqc), rebuilt in PyTorch for
 (batch norm before each activation, each layer's weights projected back to
 unit length per output after every step) and learn a categorical value (101
 atoms on -5 to 5, C51's projection), with two updates a sample and the actor
-and temperature updated every third. Off-policy, it can learn from far fewer
-samples than PPO, which matters here since the engine, not the network, is
-slow.
+and temperature updated every third. Off-policy, it learns from far fewer
+samples than PPO, but its two updates a sample are heavy: on this PC the
+GPU's learning, not the engine, is the slower half of each step (below), and
+`train.py`'s summary says which half was slower in each run.
 
 Followed from the paper and its code (`conf/agent/base_agent.yaml`,
 `xqc.yaml`): 4 x 512 critic and 4 x 256 actor layers, batch norm eps 1e-3
@@ -24,9 +25,12 @@ Several moves learn at once, each with its own actor, critics and
 temperature, all of them updated together as one batch of networks (each
 layer one batched matrix product, each batch norm one over every network's
 channels, Adam fused): on this PC's RTX 4060 laptop GPU, with it free, one
-update of three moves' networks takes 3.1 ms, where one move's took 2.0 ms
-alone (`train.py --bench-learner`). Batches are 128 rather than the paper's
-256: its Figure 10 found 128 and 512 learn as 256 does, and so it did here
+update of five moves' networks, for a fighter that sees 67 numbers and turns
+18 joints, takes 5.7 ms (`train.py --bench-learner --clips ...`), so a step
+of 48 fighters, 19.2 updates at two a sample, takes the GPU about 110 ms,
+longer than the engine takes to step them (80 to 95 ms). Batches are 128
+rather than the paper's 256: its Figure 10 found 128 and 512 learn as 256
+does, and so it did here
 (the advance alone, 140,000 samples: tracking score 0.63 and kept up 97%,
 the runs with 256 0.62-0.68 and 83-95%), for less work an update; smaller
 critics did not keep up (4 x 256 reached 0.57, 2 x 512 0.58, 3 x 512 about
@@ -313,6 +317,12 @@ class Learner:
         self.size = [0] * moves
         self.next = [0] * moves
         self.updates = 0
+        # The updates queued since the last `wait`, and events before the
+        # first and after the last, so that the GPU's own clock times them.
+        self.queued = 0
+        if self.graphs:
+            self.queued_from = torch.cuda.Event(enable_timing=True)
+            self.queued_to = torch.cuda.Event(enable_timing=True)
         # Updates before the actors learn: for actors taken from an earlier
         # run with critics learned afresh (`train.py --init`).
         self.actor_frozen_until = 0
@@ -395,7 +405,7 @@ class Learner:
         """One update of every move's critics, and every third of their
         actors and temperatures too, replayed from a CUDA graph on the GPU:
         nothing in it waits for the GPU, so updates queue up while the engine
-        steps."""
+        steps, until `wait`."""
         self.updates += 1
         full = self.updates % POLICY_DELAY == 0 and self.updates > self.actor_frozen_until
         if not self.graphs:
@@ -403,7 +413,27 @@ class Learner:
             return
         if self.full_graph is None:
             self._capture()
+        # Marked after the graphs are first recorded, which runs updates of
+        # its own and waits for them, so that only the replays are timed.
+        if not self.queued:
+            self.queued_from.record()
         (self.full_graph if full else self.critic_graph).replay()
+        self.queued_to.record()
+        self.queued += 1
+
+    def wait(self) -> float:
+        """Waits until the updates queued since the last wait have run, and
+        gives the GPU's time on them in seconds, by its own clock (0 if none
+        were queued, and without the GPU, where each update runs as it is
+        asked for). Any copy between the CPU and the GPU would wait for them
+        too (`store`, `act`), unseen: `train.py` waits here right after the
+        engine's step, so that its report can say how long the loop waited
+        and whether the GPU's learning or the engine was the slower half."""
+        if not self.queued:
+            return 0.0
+        self.queued_to.synchronize()
+        self.queued = 0
+        return self.queued_from.elapsed_time(self.queued_to) / 1000.0
 
     def _capture(self) -> None:
         """Records the two updates, the critics' alone and the whole one, as

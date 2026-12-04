@@ -54,10 +54,21 @@ its AIs act as before until they learn to use them (`pad_learner_state`).
 to take over from them, and the learner updates only its own networks,
 much faster than all five moves' together.
 
+Each step's updates run on the GPU while the engine steps on the CPU, and
+the loop then waits for whichever is slower (`Times`). `summary.txt` says
+where the time went, every part timed on its own so that a part no timer
+covers shows as unaccounted, and which half was slower: the engine's steps
+or the GPU's learning, by the GPU's own clock (`xqc.Learner.wait`). Each row
+of `log.csv` (a round, 64 steps) gives, over that round alone, the samples
+and updates a second, the shares of its time the engine stepped
+(`engine_share`), the loop waited for the GPU (`wait_share`) and the GPU
+worked on updates (`gpu_share`), which was slower (`slower`: engine or gpu,
+blank before learning starts), and each move's reward and tries.
+
   ... train.py --evaluate RUN [--checkpoint N] [--clips ...]   scores a run's AIs (evaluate.txt)
   ... train.py --play RUN --clip MOVE                          films one move from its start, with read-outs
   ... train.py --benchmark                                     times the engine alone
-  ... train.py --bench-learner                                 times the learner's updates
+  ... train.py --bench-learner [--clips ...]                   times the learner's updates at training's sizes
 
 `--play` films the recording, the AI, and the fighter with no AI in rows
 (`play.mp4`, `play.gif`, `play_sheet.jpg`) and writes `play.txt`: how far
@@ -713,16 +724,109 @@ def play_check(folder: Path, sessions: int, threads: int) -> tuple:
     return (float(found.group(1)) if found else None), done.stdout.strip() + done.stderr.strip()
 
 
+class Times:
+    """Where an XQC run's time goes. Each part of the loop is timed by the
+    clock on its own (`add`), so that time no timer covers shows as
+    unaccounted. The GPU's own time on each step's updates comes from CUDA
+    events (`xqc.Learner.wait`); the updates run while the engine steps, so
+    that time is not a part of the loop's but says which of the two halves
+    held the loop up: the engine's steps, or the GPU's learning."""
+
+    PARTS = ("engine", "waiting", "acting", "storing", "queuing", "scoring")
+    NAMES = {
+        "engine": "the engine stepping",
+        "waiting": "waiting for the GPU's learning",
+        "acting": "choosing actions",
+        "storing": "storing samples",
+        "queuing": "queuing updates",
+        "scoring": "scoring",
+    }
+
+    def __init__(self, on_gpu: bool, started: float):
+        # Without the GPU each update runs as it is asked for, in turn with
+        # the engine's steps: its time is then the queuing's.
+        self.on_gpu = on_gpu
+        self.seconds = dict.fromkeys(self.PARTS, 0.0)
+        self.gpu = 0.0
+        # The steps that learned, and those whose updates took the GPU
+        # longer than the engine took to step.
+        self.learned = self.gpu_slower = 0
+        # The totals at the last row of the log (`round_columns`).
+        self.mark = {"clock": started, "samples": 0, "updates": 0, "engine": 0.0, "waiting": 0.0, "gpu": 0.0}
+
+    def add(self, part: str, since: float) -> float:
+        """Adds the time since `since` (`time.perf_counter`) to `part`, and gives it."""
+        spent = time.perf_counter() - since
+        self.seconds[part] += spent
+        return spent
+
+    def step_learned(self, gpu: float, engine: float) -> None:
+        """A step's updates took the GPU `gpu` seconds, beside the engine's `engine`."""
+        self.gpu += gpu
+        self.learned += 1
+        self.gpu_slower += gpu > engine
+
+    def round_columns(self, now: float, samples: int, updates: int) -> list:
+        """The log's timing columns over the round since its last row: the
+        samples a second, the shares of the round's time the engine stepped,
+        the loop waited for the GPU and the GPU worked on updates, which half
+        was slower (blank before learning starts, and without the GPU), and
+        the updates a second."""
+        last = self.mark
+        seconds = max(now - last["clock"], 1e-9)
+        engine = self.seconds["engine"] - last["engine"]
+        waiting = self.seconds["waiting"] - last["waiting"]
+        gpu = self.gpu - last["gpu"]
+        learned = updates - last["updates"]
+        self.mark = {"clock": now, "samples": samples, "updates": updates, "engine": self.seconds["engine"], "waiting": self.seconds["waiting"], "gpu": self.gpu}
+        slower = ("gpu" if gpu > engine else "engine") if learned and self.on_gpu else ""
+        return [round((samples - last["samples"]) / seconds), round(engine / seconds, 2), round(waiting / seconds, 2), round(gpu / seconds, 2), slower, round(learned / seconds)]
+
+    def summary(self, training: float, starting: float, after: dict, whole: float) -> list:
+        """The summary's lines on time: where it went, every part in minutes
+        so that they add up, and which half was slower."""
+        import xqc
+
+        def minutes(seconds: float) -> str:
+            return f"{seconds / 60:.2f} min"
+
+        parts = dict(self.seconds)
+        unaccounted = training - sum(parts.values())
+        names = dict(self.NAMES, queuing="queuing updates" if self.on_gpu else "learning (on the CPU)")
+        where = (
+            f"Where the time went, {minutes(whole)} from start to end: starting {minutes(starting)}; training {minutes(training)}: "
+            + ", ".join(f"{names[part]} {minutes(parts[part])}" for part in self.PARTS)
+            + f", unaccounted {minutes(unaccounted)}; then "
+            + ", ".join(f"{name} {minutes(seconds)}" for name, seconds in after.items())
+            + "."
+        )
+        engine = parts["engine"]
+        if not self.on_gpu:
+            return [where, "The learning ran on the CPU, in turn with the engine's steps rather than beside them."]
+        if not self.learned:
+            return [where, f"The GPU did not learn: every move first gathers {xqc.WARMUP:,} samples of random actions."]
+        slower = "The GPU's learning" if self.gpu > engine else "The engine"
+        which = (
+            f"{slower} was the slower half: the GPU's updates took {minutes(self.gpu)} by its own clock and the engine's steps "
+            f"{minutes(engine)}; the updates took longer than the engine's step on {self.gpu_slower / self.learned:.0%} of the "
+            f"{self.learned:,} steps that learned, and the loop waited {minutes(parts['waiting'])} for them. The GPU worked on "
+            f"updates {self.gpu / training:.0%} of training's time, and the engine stepped {engine / training:.0%}."
+        )
+        return [where, which]
+
+
 def train_xqc(args):
     """Trains every move of --clips at once with XQC (`xqc.Learner`): one
     engine, each fighter acting from its move's actor and its samples kept
-    for its move, and every move's networks updated together."""
+    for its move, and every move's networks updated together. Each step's
+    updates run on the GPU while the engine steps, and `Times` says where
+    the time went and which of the two was slower."""
     import xqc
 
     clips = args.clips
     frozen = [clip for clip in args.frozen if clip not in clips]
     device = torch.device(args.device)
-    began = time.time()
+    began = time.perf_counter()
     # Moves practised among but not trained (`--frozen`) act from their
     # finished AIs, and their samples are not kept: a new move learns to
     # take over from them, and they stay as they are.
@@ -760,7 +864,7 @@ def train_xqc(args):
     log = open(args.out / "log.csv", "w", newline="")
     writer = csv.writer(log)
     writer.writerow(
-        ["round", "samples", "minutes", "samples_per_s", "engine_share", "updates_per_s"]
+        ["round", "samples", "minutes", "samples_per_s", "engine_share", "wait_share", "gpu_share", "slower", "updates_per_s"]
         + [f"{c}_{what}" for c in clips for what in ("samples", "reward", "fell", "strayed")]
     )
     scores_file = open(args.out / "scores.csv", "w", newline="")
@@ -771,12 +875,12 @@ def train_xqc(args):
     )
     obs, numbers = engine.reset()
     member = member_of[numbers]
-    started = time.time()
+    started = time.perf_counter()
+    times = Times(learner.graphs, started)
     if still and not (acting or args.init):
         sys.exit("--frozen trains new moves beside finished ones: start them with --init")
     samples = np.zeros(moves, np.int64)
     rounds, owed = 0, 0.0
-    engine_seconds = learn_seconds = score_seconds = 0.0
     window = {k: {"reward": [], "fell": [], "strayed": []} for k in range(moves)}
     best, since_best, next_score, last_scores, stopped_early = -1.0, 0, args.score_every, None, False
     scored_at = -1
@@ -818,29 +922,42 @@ def train_xqc(args):
         return action
 
     while True:
-        spent = time.time() - started
+        spent = time.perf_counter() - started
         if args.samples and samples.min() >= per_move:
             break
         if args.minutes and spent >= args.minutes * 60:
             break
+        tick = time.perf_counter()
         if learner.ready() or acting:
             action = acting_all(obs, member, numbers)
         else:
             action = np.random.uniform(-1.0, 1.0, (n, engine.act)).astype(np.float32)
+        times.add("acting", tick)
         # The updates are queued on the GPU before the engine steps, so that
-        # the GPU learns while the CPU simulates (the next action waits for
-        # them): `utd` updates of each move's networks for each of its new
-        # samples, all moves' networks updated together.
+        # the GPU learns while the CPU simulates: `utd` updates of each move's
+        # networks for each of its new samples, all moves' networks updated
+        # together.
+        queued = 0
         if learner.ready():
-            tick = time.time()
+            tick = time.perf_counter()
             owed += args.utd * n / moves
-            for _ in range(int(owed)):
+            queued = int(owed)
+            for _ in range(queued):
                 learner.update()
-            owed -= int(owed)
-            learn_seconds += time.time() - tick
-        tick = time.time()
+            owed -= queued
+            times.add("queuing", tick)
+        tick = time.perf_counter()
         seen, after, reward, ended, numbers = engine.step(np.clip(action, -1, 1))
-        engine_seconds += time.time() - tick
+        stepped = times.add("engine", tick)
+        # Then the loop waits for the updates, and times it: every copy
+        # between the CPU and the GPU waits for what is queued, so the wait
+        # would otherwise hide inside storing the samples, the first copy.
+        tick = time.perf_counter()
+        gpu = learner.wait()
+        times.add("waiting", tick)
+        if queued:
+            times.step_learned(gpu, stepped)
+        tick = time.perf_counter()
         # A fall or straying ends the move's future; a time limit or a change
         # of move does not, and the action is judged by what it saw after.
         done = ((ended == 1) | (ended == 3)).astype(np.float32)
@@ -860,8 +977,8 @@ def train_xqc(args):
         total = int(samples.sum())
         if total // per_round > rounds:
             rounds = total // per_round
-            spent = time.time() - started
-            row = [rounds, total, round(spent / 60, 2), round(total / spent), round(engine_seconds / spent, 2), round(learner.updates / spent)]
+            now = time.perf_counter()
+            row = [rounds, total, round((now - started) / 60, 2)] + times.round_columns(now, total, learner.updates)
             for k in range(moves):
                 w = window[k]
                 row += [
@@ -873,15 +990,15 @@ def train_xqc(args):
             writer.writerow(row)
             log.flush()
             window = {k: {"reward": [], "fell": [], "strayed": []} for k in range(moves)}
+        times.add("storing", tick)
         if args.score_every and samples.min() >= next_score and learner.ready():
+            tick = time.perf_counter()
             point = next_score
             next_score += args.score_every
-            tick = time.time()
             last_scores = score(deterministic, clips, args, args.lookahead)
             falling = session_check(deterministic, clips, args, args.lookahead, args.session_check) if args.session_check else None
-            score_seconds += time.time() - tick
             scored_at = int(samples.min())
-            minutes = (time.time() - started) / 60
+            minutes = (time.perf_counter() - started) / 60
             print(
                 f"{scored_at:,} samples a move, {minutes:.1f} min: "
                 + score_line(last_scores, clips)
@@ -902,28 +1019,35 @@ def train_xqc(args):
                 best, since_best = last_scores["score"], 0
             else:
                 since_best += 1
-                if args.patience and since_best >= args.patience:
-                    stopped_early = True
-                    print(f"the score has not risen for {since_best} scorings: stopping", flush=True)
-                    break
+                stopped_early = bool(args.patience) and since_best >= args.patience
+            times.add("scoring", tick)
+            if stopped_early:
+                print(f"the score has not risen for {since_best} scorings: stopping", flush=True)
+                break
+    training = time.perf_counter() - started
+    tick = time.perf_counter()
     engine.close()
     log.close()
-    training = time.time() - started
+    saving = time.perf_counter() - tick
+    last_scoring = 0.0
     if scored_at < int(samples.min()):
-        tick = time.time()
+        tick = time.perf_counter()
         last_scores = score(deterministic, clips, args, args.lookahead)
-        score_seconds += time.time() - tick
+        last_scoring = time.perf_counter() - tick
+    tick = time.perf_counter()
     torch.save(actors_payload(training / 60), args.out / "policy.pt")
     torch.save({"clips": clips, "learner": learner.state()}, args.out / "learner.pt")
-    tick = time.time()
+    saving += time.perf_counter() - tick
+    tick = time.perf_counter()
     exported = export_ais(learner, clips, engine.obs, engine.act, args.out / "ais", args.set)
-    export_seconds = time.time() - tick
+    exporting = time.perf_counter() - tick
     falls, check = None, "(skipped)"
-    tick = time.time()
+    tick = time.perf_counter()
     if args.play_check:
         falls, check = play_check(args.out / "ais", args.play_check, args.threads)
-    check_seconds = time.time() - tick
-    whole = time.time() - began
+    checking = time.perf_counter() - tick
+    whole = time.perf_counter() - began
+    after_training = {"the last scoring": last_scoring, "closing and saving": saving, "exporting": exporting, "the playground check": checking}
     lines = [
         f"Trained {', '.join(clips)} at once with XQC to {int(samples.min()):,} samples a move "
         f"({int(samples.sum()):,} in all) in {training / 60:.1f} minutes, seed {args.seed}"
@@ -931,9 +1055,7 @@ def train_xqc(args):
         + f": {samples.sum() / training:.0f} samples a second ({n} fighters, {args.threads} threads); "
         f"{learner.updates:,} updates of every move's networks, {learner.updates / training:.0f} a second "
         f"(critics {args.critic_depth} x {args.critic_width}, batches of {args.batch}, {args.utd:g} updates a sample).",
-        f"Where the time went: the engine stepping {engine_seconds / 60:.1f} min, queuing updates {learn_seconds / 60:.1f} min, "
-        f"scoring {score_seconds / 60:.1f} min (inside training), exporting {export_seconds:.0f} s, "
-        f"the playground check {check_seconds:.0f} s; {whole / 60:.1f} min from start to end.",
+        *times.summary(training, started - began, after_training, whole),
         "Scores, one try from each start moment of each move to the end of its held part: " + score_line(last_scores, clips),
         f"Playground, random presses: {falls if falls is not None else '?'} falls a minute.",
         f"Settings: {', '.join(args.set) if args.set else 'none changed'}; practice {practice_of(args)}"
@@ -968,27 +1090,55 @@ def benchmark(args):
 
 
 def bench_learner(args):
-    """How long one update of the learner takes on this GPU, for some sizes
-    (the GPU shared with another program reads slower)."""
+    """How long one update of every move's networks takes, at the sizes
+    training would use: the moves of --clips, what the engine's fighter sees
+    and how many joints it turns (the engine's header, with --set and the
+    practice's options as training would give them), the critics of
+    --critic-width and --critic-depth, batches of --batch, and --smooth; and
+    from it the GPU's time for a step of --envs fighters at --utd updates a
+    sample, and the samples a second the GPU alone could learn from, to set
+    against the engine's (`--benchmark`). The GPU to itself: beside the
+    engine or another program it reads slower (6.2 ms against 5.7 for five
+    moves on 2026-12-04)."""
     import xqc
 
     device = torch.device(args.device)
+    clips = args.clips
+    probe = Engine(1, 1, clips, args.assist, args.set, args.width, **practice_of(args))
+    obs, act = probe.obs, probe.act
+    probe.close()
+    moves = len(clips)
+    learner = xqc.Learner(
+        moves, obs, act, [GAMMA] * moves, 20_000, device, args.critic_width, args.critic_depth, args.batch, smooth_weights(args.smooth, act)
+    )
     rng = np.random.default_rng(0)
-    for moves, width, depth, batch in ((1, 512, 4, 256), (3, 512, 4, 128), (3, 512, 3, 128), (3, 512, 2, 128), (3, 256, 4, 128)):
-        learner = xqc.Learner(moves, 65, 16, [GAMMA] * moves, 20_000, device, width, depth, batch)
-        for _ in range(10):
-            m = rng.integers(0, moves, 1000)
-            s = rng.normal(size=(1000, 65)).astype(np.float32)
-            learner.store(m, np.arange(1000), s, rng.uniform(-1, 1, (1000, 16)), rng.uniform(0, 1, 1000), s, np.zeros(1000))
-        for _ in range(30):
-            learner.update()
-        torch.cuda.synchronize()
-        tick = time.perf_counter()
-        for _ in range(300):
-            learner.update()
-        torch.cuda.synchronize()
-        ms = (time.perf_counter() - tick) / 300 * 1000
-        print(f"{moves} moves, critics {depth} x {width}, batches of {batch}: {ms:.2f} ms an update of every move", flush=True)
+    for _ in range(10):
+        m = rng.integers(0, moves, 1000)
+        s = rng.normal(size=(1000, obs)).astype(np.float32)
+        learner.store(m, np.arange(1000), s, rng.uniform(-1, 1, (1000, act)), rng.uniform(0, 1, 1000), s, np.zeros(1000))
+    for _ in range(30):
+        learner.update()
+    learner.wait()
+    count = 300
+    tick = time.perf_counter()
+    for _ in range(count):
+        learner.update()
+    gpu = learner.wait()
+    # Without the GPU each update runs as it is asked for: the clock times it.
+    each = (gpu if learner.graphs else time.perf_counter() - tick) / count
+    per_step = args.utd * args.envs / moves
+    print(
+        f"{moves} moves ({', '.join(clips)}), each seeing {obs} numbers and turning {act} joints; "
+        f"critics {args.critic_depth} x {args.critic_width}, batches of {args.batch}" + (f", smoothing {args.smooth:g}" if args.smooth else "") + ":",
+        flush=True,
+    )
+    print(f"  one update of every move's networks: {each * 1000:.2f} ms on the {device.type.upper()} ({count} updates timed, {1 / each:.0f} a second)", flush=True)
+    if per_step:
+        print(
+            f"  a step of {args.envs} fighters needs {per_step:.1f} updates at {args.utd:g} a sample: {per_step * each * 1000:.0f} ms, "
+            f"so it alone learns from at most {args.envs / (per_step * each):.0f} samples a second (the engine alone: --benchmark)",
+            flush=True,
+        )
 
 
 def run_episode(engine, choose):
