@@ -49,6 +49,18 @@ import torch.nn as nn
 MOVES = ["stand", "advance", "retreat", "jab", "cross"]
 # The spread of its actions it is copied with, before the tanh (std 0.03).
 COPY_LOG_STD = -3.5
+# How much each joint's jitter counts in copying with --copy-smooth, in the
+# order the AI turns them (`profile::Hinge::ALL`, then the toes): the trunk
+# most, the neck and head as much as a third of it, the arms, legs and toes a
+# thirtieth (a punch moves the arms fast, and balance needs the legs' quick
+# corrections). Copied plainly, the one AI's trunk wobbled 36 times as much
+# as the recorded person's, its neck and head and arms about 3 times, its
+# legs about as much (`ai_fighters::tests::print_punch_reach_and_shake`);
+# with the arms weighed half as much as the trunk, the jab's reach fell from
+# 0.84 of the arm's length to 0.76 (run one_smooth).
+JITTER_WEIGHTS = np.array(
+    [3.0, 3.0, 1.0, 1.0, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1], np.float32
+)
 
 
 class Judge:
@@ -118,11 +130,17 @@ class Judge:
         self.opt.load_state_dict(state["opt"])
 
 
-def fit_actor(learner, x: np.ndarray, y: np.ndarray, epochs: int, batch: int = 512, lr: float = 1e-3) -> float:
+def fit_actor(
+    learner, x: np.ndarray, y: np.ndarray, epochs: int, batch: int = 512, lr: float = 1e-3, fighters: int = 0, smooth: float = 0.0
+) -> float:
     """The learner's actor taught to act as `y` says for what it sees in `x`
     (behaviour cloning: least squares on its actions without noise, and its
     noise drawn toward `COPY_LOG_STD`), keeping XQC's unit-length weights;
-    gives the last epoch's mean error."""
+    gives the last epoch's mean error. With `smooth`, `x` holds `fighters`
+    fighters a step, step after step as they played, and its actions over
+    three steps running in a row are also taught not to jitter: the square
+    of their second difference, each joint weighed by `JITTER_WEIGHTS`, so
+    that a fast, smooth move such as a punch costs nothing."""
     import xqc
 
     actors = learner.actors
@@ -130,6 +148,9 @@ def fit_actor(learner, x: np.ndarray, y: np.ndarray, epochs: int, batch: int = 5
     device = learner.device
     inputs = torch.as_tensor(x, dtype=torch.float32, device=device)
     wanted = torch.as_tensor(np.clip(y, -0.999, 0.999), dtype=torch.float32, device=device)
+    weights = torch.as_tensor(JITTER_WEIGHTS[: wanted.shape[1]], device=device)
+    # The first of each three steps in a row, by its place in `x`.
+    firsts = len(inputs) - 2 * fighters if smooth and fighters else 0
     actors.train()
     error = 0.0
     for _ in range(epochs):
@@ -142,6 +163,12 @@ def fit_actor(learner, x: np.ndarray, y: np.ndarray, epochs: int, batch: int = 5
             mean, log_std = actors(inputs[pick].unsqueeze(0))
             off = ((torch.tanh(mean[0]) - wanted[pick]) ** 2).mean()
             loss = off + 0.01 * ((log_std[0] - COPY_LOG_STD) ** 2).mean()
+            if firsts > 0:
+                first = torch.randint(firsts, (len(pick),), device=device)
+                three = torch.cat([inputs[first], inputs[first + fighters], inputs[first + 2 * fighters]])
+                acted = torch.tanh(actors(three.unsqueeze(0))[0][0]).view(3, len(pick), -1)
+                jitter = acted[0] - 2.0 * acted[1] + acted[2]
+                loss = loss + smooth * (weights * jitter**2).mean()
             opt.zero_grad()
             loss.backward()
             opt.step()
@@ -158,10 +185,13 @@ def practice_fields(engine) -> dict:
     return dict(part.split("=", 1) for part in parts)
 
 
-def copy_teachers(engine, learner, samples: int, rounds: int, epochs: int, log) -> list:
+def copy_teachers(engine, learner, samples: int, rounds: int, epochs: int, log, smooth: float = 0.0, student_first: bool = False) -> list:
     """The one AI copies the moves' own AIs: in the first round they move
-    the fighters, in each later one the AI does and they say what they would
-    have done (DAgger), all its examples kept; gives a line a round."""
+    the fighters (unless `student_first`, for an AI already copied), in
+    each later one the AI does and they say what they would have done
+    (DAgger), all its examples kept, the engine never started again between
+    rounds, so that every fighter's examples run step after step
+    (`fit_actor`'s `smooth`); gives a line a round."""
     n = engine.envs
     xs, ys = [], []
     lines = []
@@ -174,15 +204,15 @@ def copy_teachers(engine, learner, samples: int, rounds: int, epochs: int, log) 
         for _ in range(per_round // n):
             xs.append(obs.copy())
             ys.append(labels.copy())
-            if round_ == 0:
+            if round_ == 0 and not student_first:
                 action = labels
             else:
                 action = learner.act(obs, np.zeros(n, np.int64), deterministic=True)
             obs, _, _, _, _ = engine.step(np.clip(action, -1, 1))
             labels = engine.labels
         went = practice_fields(engine)
-        error = fit_actor(learner, np.concatenate(xs), np.concatenate(ys), epochs)
-        who = "the moves' own AIs moving the fighters" if round_ == 0 else "the one AI moving them"
+        error = fit_actor(learner, np.concatenate(xs), np.concatenate(ys), epochs, fighters=n, smooth=smooth)
+        who = "the moves' own AIs moving the fighters" if round_ == 0 and not student_first else "the one AI moving them"
         line = (
             f"copying, round {round_ + 1}: {len(xs) * n:,} examples, error {error:.4f} after {epochs} epochs; "
             f"while gathering ({who}): falls {float(went['falls_a_minute']):.2f}, "
@@ -243,10 +273,21 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
             judge.load(torch.load(run / "judge.pt", map_location=device, weights_only=False))
         lines.append(f"Went on from {run}: its AI, critics, buffer and judge.")
         freeze = args.actor_freeze if args.actor_freeze is not None else 0
+        if args.teacher and args.copy_rounds > 0 and args.copy_samples > 0:
+            # More copying of an AI already copied, the AI moving the
+            # fighters from the first round, its jitter taught away if
+            # asked (--copy-smooth).
+            lines += copy_teachers(
+                engine, learner, args.copy_samples, args.copy_rounds, args.copy_epochs, text_log, args.copy_smooth, student_first=True
+            )
+            copied_folder = args.out / "copied"
+            (copied_folder / "ais").mkdir(parents=True, exist_ok=True)
+            torch.save({"clips": ["all"], "learner": learner.state()}, copied_folder / "learner.pt")
+            lines.append(export_policy.write_policy(learner.actor_states()[0], obs_size, act, copied_folder / "ais" / "free.bin"))
     else:
         if not args.teacher:
             raise SystemExit("--one-ai starts from the moves' own AIs (--teacher RUN\\ais) or an earlier one-AI run (--init RUN)")
-        lines += copy_teachers(engine, learner, args.copy_samples, args.copy_rounds, args.copy_epochs, text_log)
+        lines += copy_teachers(engine, learner, args.copy_samples, args.copy_rounds, args.copy_epochs, text_log, args.copy_smooth)
         # The AI as copied, before it practises on its own: kept, to set
         # beside what practice makes of it (`copied/ais/free.bin`).
         copied_folder = args.out / "copied"

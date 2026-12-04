@@ -1481,6 +1481,7 @@ def main():
     parser.add_argument("--copy-samples", type=int, default=40_000, help="with --one-ai and --teacher: examples to copy the teachers from")
     parser.add_argument("--copy-rounds", type=int, default=2, help="with --one-ai: rounds of copying, the first with the teachers moving the fighters")
     parser.add_argument("--copy-epochs", type=int, default=30, help="with --one-ai: passes over the examples each round of copying")
+    parser.add_argument("--copy-smooth", type=float, default=0.0, help="with --one-ai: how strongly copying teaches the AI's aims not to jitter (one_ai.JITTER_WEIGHTS)")
     parser.add_argument("--style-share", type=float, default=0.5, help="with --one-ai: the share of the reward for moving as the recordings do")
     parser.add_argument("--actor-rate", type=float, default=3e-5, help="with --one-ai: the AI's own learning rate in practice (XQC's is 3e-4)")
     parser.add_argument("--actor-freeze", type=int, default=None, help="with --init, updates of the critics before the actors learn (5000 for actors alone, 0 when the critics come too)")

@@ -1579,6 +1579,216 @@ mod tests {
         }
     }
 
+    /// How far out an arm reaches, its knuckles' distance from its shoulder
+    /// over the arm's whole length (upper arm, forearm, hand): 1 straight.
+    fn reach_of(shoulder: Place, elbow: Place, wrist: Place, knuckles: Place) -> f64 {
+        let apart = |a: Place, b: Place| libm::hypot(a.0 - b.0, a.1 - b.1);
+        apart(shoulder, knuckles)
+            / (apart(shoulder, elbow) + apart(elbow, wrist) + apart(wrist, knuckles)).max(1e-9)
+    }
+
+    /// Prints how far the punches reach and how much the fighters shake,
+    /// for the recordings and for the fighters the AI moves in the random
+    /// fights `RP_SEEDS` names (1 to 24 if not; `RP_AIS` for a run's AIs):
+    /// each punch's furthest reach (`reach_of`), and each joint group's
+    /// wobble, the root mean square of its turn's second difference from
+    /// one thirtieth of a second to the next, in degrees, against the
+    /// recordings' (`cargo test --release --lib print_punch_reach_and_shake
+    /// -- --ignored --nocapture`).
+    #[test]
+    #[ignore = "prints punch reach and shaking; run with --ignored --nocapture"]
+    fn print_punch_reach_and_shake() {
+        use crate::profile::Hinge;
+        // The joint groups: arms, trunk, neck and head, legs.
+        let group = |place: usize| match Hinge::ALL[place] {
+            Hinge::Shoulder(_) | Hinge::Elbow(_) | Hinge::Wrist(_) => 0,
+            Hinge::Back | Hinge::Mid => 1,
+            Hinge::Neck | Hinge::Head => 2,
+            Hinge::Hip(_) | Hinge::Knee(_) | Hinge::Ankle(_) => 3,
+        };
+        let names = ["arms", "trunk", "neck and head", "legs"];
+        // The recordings: each punch's reach, and every move's wobble.
+        let stance = profile::stance();
+        let mut recorded_wobble = [(0.0f64, 0u32); 4];
+        for clip in [
+            Clip::Stand,
+            Clip::Advance,
+            Clip::Retreat,
+            Clip::Jab,
+            Clip::Cross,
+        ] {
+            let recording = clip.recording();
+            let frames: Vec<Joints> = (0..)
+                .map(|frame| f64::from(frame) / 30.0)
+                .take_while(|&seconds| seconds <= recording.duration())
+                .map(|seconds| Joints::of(&recording.pose_at(seconds, &stance)))
+                .collect();
+            if clip.is_strike() {
+                let side = punching_side(clip).index();
+                let reach = |joints: &Joints| {
+                    reach_of(
+                        joints.shoulder[side],
+                        joints.elbow[side],
+                        joints.wrist[side],
+                        joints.knuckles[side],
+                    )
+                };
+                let most = frames.iter().map(reach).fold(0.0, f64::max);
+                println!(
+                    "recorded {}: reach in the guard {:.2}, at its furthest {:.2}",
+                    clip.name(),
+                    reach(&frames[0]),
+                    most
+                );
+            }
+            let readings = clip.readings();
+            for window in readings.windows(3) {
+                for place in 0..POSE_JOINTS {
+                    let second = window[2].turns[place] - 2.0 * window[1].turns[place]
+                        + window[0].turns[place];
+                    let entry = &mut recorded_wobble[group(place)];
+                    entry.0 += second * second;
+                    entry.1 += 1;
+                }
+            }
+        }
+        let seeds: Vec<u64> = std::env::var("RP_SEEDS").map_or((1..=24).collect(), |seeds| {
+            seeds
+                .split(',')
+                .map(|seed| seed.trim().parse().expect("a seed"))
+                .collect()
+        });
+        // Each punch's furthest reach, and the wobble's sums, from all cores.
+        let found = std::sync::Mutex::new((Vec::<(Clip, f64)>::new(), [(0.0f64, 0u32); 4]));
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..std::thread::available_parallelism().map_or(4, |n| n.get()) {
+                scope.spawn(|| loop {
+                    let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(&seed) = seeds.get(index) else {
+                        break;
+                    };
+                    let mut world = fighters();
+                    let dt = world.materials.fixed_dt;
+                    let mut moves = RandomMoves::new(seed);
+                    let mut reaches = Vec::new();
+                    let mut wobble = [(0.0f64, 0u32); 4];
+                    // Per fighter: the punch under way and its furthest
+                    // reach; the last two turns read at an action's start.
+                    let mut punch: [Option<(Clip, f64)>; 2] = [None, None];
+                    let mut age_before = [0.0f64; 2];
+                    let mut turns: [Vec<[f64; ACTION_SIZE]>; 2] = [Vec::new(), Vec::new()];
+                    for _ in 0..(20.0 / dt) as usize {
+                        let mut input = InputState::default();
+                        for (body, made) in moves.next_step().into_iter().enumerate() {
+                            if let Some(made) = made {
+                                input.moves[body] = Some((body, made));
+                            }
+                        }
+                        world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
+                        for body in 0..2 {
+                            let Some(ai) = world.bodies[body].ai.as_ref() else {
+                                continue;
+                            };
+                            let down = world.fighter_fallen(body);
+                            let clip = ai.follow.clip;
+                            let rig = world.bodies[body].fighter.clone().expect("a fighter");
+                            let frame = world.fighter_frame(body).expect("a frame");
+                            // A punch's reach, each step it is under way.
+                            if clip.is_strike() && !down {
+                                let side = punching_side(clip).index();
+                                let upper = world.bones[rig.upper_arms[side]];
+                                let fore = world.bones[rig.forearms[side]];
+                                let hand = world.bones[rig.hands[side]];
+                                let reach = reach_of(
+                                    frame.own(upper.a),
+                                    frame.own(upper.b),
+                                    frame.own(fore.b),
+                                    frame.own(hand.b),
+                                );
+                                // A new punch: a punch where there was none
+                                // or another, or its clock gone back.
+                                let fresh = punch[body].is_none_or(|(was, _)| was != clip)
+                                    || ai.move_age < age_before[body];
+                                if fresh {
+                                    if let Some(done) = punch[body].take() {
+                                        reaches.push(done);
+                                    }
+                                    punch[body] = Some((clip, reach));
+                                } else if let Some((_, most)) = punch[body].as_mut() {
+                                    *most = most.max(reach);
+                                }
+                            } else if let Some(done) = punch[body].take() {
+                                reaches.push(done);
+                            }
+                            age_before[body] = ai.move_age;
+                            // The wobble, from the turns at each action's start.
+                            let starting = ai.action.is_some_and(|action| action.steps == 1);
+                            if starting && !down && ai.settling == 0 {
+                                turns[body]
+                                    .push(super::super::follow::read_fighter(&world, body).turns);
+                                if turns[body].len() >= 3 {
+                                    let n = turns[body].len();
+                                    let (a, b, c) = (
+                                        turns[body][n - 3],
+                                        turns[body][n - 2],
+                                        turns[body][n - 1],
+                                    );
+                                    for place in 0..POSE_JOINTS {
+                                        let second = c[place] - 2.0 * b[place] + a[place];
+                                        let entry = &mut wobble[group(place)];
+                                        entry.0 += second * second;
+                                        entry.1 += 1;
+                                    }
+                                }
+                            } else if down {
+                                turns[body].clear();
+                            }
+                        }
+                    }
+                    let mut all = found.lock().expect("found");
+                    all.0.extend(reaches);
+                    for (sum, mine) in all.1.iter_mut().zip(wobble) {
+                        sum.0 += mine.0;
+                        sum.1 += mine.1;
+                    }
+                });
+            }
+        });
+        let (reaches, wobble) = found.into_inner().expect("found");
+        for clip in [Clip::Jab, Clip::Cross] {
+            let mut mine: Vec<f64> = reaches
+                .iter()
+                .filter(|(made, _)| *made == clip)
+                .map(|(_, reach)| *reach)
+                .collect();
+            mine.sort_by(f64::total_cmp);
+            if mine.is_empty() {
+                continue;
+            }
+            let at = |share: f64| mine[((mine.len() - 1) as f64 * share) as usize];
+            println!(
+                "AI {}s in {} fights: {} punches, furthest reach median {:.2}, 90% {:.2}, most {:.2}",
+                clip.name(),
+                seeds.len(),
+                mine.len(),
+                at(0.5),
+                at(0.9),
+                at(1.0)
+            );
+        }
+        for (index, name) in names.iter().enumerate() {
+            let rms =
+                |(sum, count): (f64, u32)| (sum / f64::from(count.max(1))).sqrt().to_degrees();
+            println!(
+                "wobble of the {name}: the AI's {:.2} deg, the recordings' {:.2} deg ({:.1} times)",
+                rms(wobble[index]),
+                rms(recorded_wobble[index]),
+                rms(wobble[index]) / rms(recorded_wobble[index]).max(1e-9)
+            );
+        }
+    }
+
     /// Prints how the fighters the AI moves punch in the random fights
     /// `RP_SEEDS` names (1 to 40 if not; `RP_AIS` for a run's AIs), played
     /// on all cores: the punches each throws (jabs and crosses begun) and
