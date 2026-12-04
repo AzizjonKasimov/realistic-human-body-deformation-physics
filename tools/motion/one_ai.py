@@ -309,7 +309,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
     csv_file = open(args.out / "one_ai_log.csv", "w", newline="")
     writer = csv.writer(csv_file)
     writer.writerow(
-        ["round", "minutes", "samples", "samples_per_s", "task_reward", "style_reward", "judge_real", "judge_fake", "falls_a_minute", "knockouts_a_minute", "head_hits_a_minute", "flings_a_minute"]
+        ["round", "minutes", "samples", "samples_per_s", "task_reward", "style_reward", "judge_real", "judge_fake", "falls_a_minute", "knockouts_a_minute", "head_hits_a_minute", "flings_a_minute", "injuries_a_minute"]
     )
     obs, numbers = engine.reset()
     practice_fields(engine)
@@ -362,6 +362,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
                 went["knockouts_a_minute"],
                 went["head_hits_a_minute"],
                 went["flings_a_minute"],
+                went["injuries_a_minute"],
             ]
             writer.writerow(row)
             csv_file.flush()
@@ -389,7 +390,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
             return "none"
         mean = lambda column: float(np.mean([float(row[column]) for row in part]))
         return (
-            f"task reward {mean(4):.3f}, style reward {mean(5):.3f}, falls {mean(8):.2f}, legs flung out {mean(11):.2f}, "
+            f"task reward {mean(4):.3f}, style reward {mean(5):.3f}, falls {mean(8):.2f}, joints hurt {mean(12):.2f}, legs flung out {mean(11):.2f}, "
             f"punches landing on a head {mean(10):.1f} a fighter-minute"
         )
 

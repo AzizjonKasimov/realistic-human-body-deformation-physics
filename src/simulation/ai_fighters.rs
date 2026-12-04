@@ -1,9 +1,14 @@
 //! Side-view fighters moved by the movement AI, two in one world, as the
 //! game plays them when `Materials::fighters_by_ai` is on: each stands,
-//! steps toward the other fighter or away, and throws a jab or a cross, each
-//! move followed by the AI trained on it (`src/trained/`, `play::Policy`)
-//! exactly as it learned to follow it (`follow::Follower`, `training::Env`),
-//! the mirrored second fighter as the mirror image of the first.
+//! steps toward the other fighter or away, and throws a jab or a cross. One
+//! AI moves every move (`one_ai.rs`, built in as `src/trained/free.bin`):
+//! from what it sees of the fighter's own body, the move asked for, how long
+//! ago that move began, and where the other's jaw is, it aims each joint
+//! anywhere in its range, as it learned to practising in pairs
+//! (`pairs.rs`); the mirrored second fighter is moved as the mirror image of
+//! the first. A training run's AIs of one move each, which follow their
+//! moves' recordings (`follow::Follower`, `training::Env`), still play when
+//! a tool chooses them (`use_ais_from`).
 //!
 //! The game tells a fighter its moves as it tells any side-view fighter
 //! (`World::command`): a jab or a cross is thrown once the punch before it
@@ -209,15 +214,31 @@ pub fn use_ais_from(folder: &std::path::Path) -> Result<(), String> {
         .map_err(|_| "the AIs were chosen already".to_string())
 }
 
-/// The AIs built into the engine, read once, or those a tool chose
-/// (`use_ais_from`). Only a world whose fighters they move reaches them, so
-/// a build that never makes one, such as the sandbox's page, leaves them
-/// out.
+/// The AI built into the engine for the game's fighters, read once: the
+/// one AI for all moves (`src/trained/free.bin`, `one_ai.rs`; run
+/// practice1, 2026-12-04: copied from the moves' own AIs, then practised 5
+/// minutes in pairs), or the AIs a tool chose (`use_ais_from`). Only a world
+/// whose fighters it moves reaches it, so a build that never makes one, such
+/// as the sandbox's page, leaves it out; the moves' own AIs in `src/trained/`
+/// are the Moves page's (`src/bin/moves.rs`).
 pub(super) fn trained_ais() -> &'static TrainedAis {
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(chosen) = CHOSEN_AIS.get() {
         return chosen;
     }
+    static AIS: std::sync::OnceLock<TrainedAis> = std::sync::OnceLock::new();
+    AIS.get_or_init(|| TrainedAis {
+        policies: Vec::new(),
+        free: Some(
+            Policy::from_bytes(include_bytes!("../trained/free.bin")).expect("a trained AI"),
+        ),
+    })
+}
+
+/// The moves' own AIs in `src/trained/`, the Moves page's: for the tests
+/// that copy them into the one AI (`pairs.rs`).
+#[cfg(test)]
+pub(super) fn per_move_ais() -> &'static TrainedAis {
     static AIS: std::sync::OnceLock<TrainedAis> = std::sync::OnceLock::new();
     AIS.get_or_init(|| {
         let load = |bytes: &[u8]| Policy::from_bytes(bytes).expect("a trained AI");
@@ -412,6 +433,9 @@ pub(crate) struct Judged {
     pub(crate) knocked_out: bool,
     pub(crate) strayed: bool,
     pub(crate) flung: bool,
+    /// A joint of the fighter has slipped out of place or torn apart
+    /// (`World::joint_hurt`): it hurt itself.
+    pub(crate) injured: bool,
     /// The move that played the action.
     pub(crate) clip: Clip,
     pub(crate) after: Vec<f32>,
@@ -909,10 +933,28 @@ impl World {
             knocked_out: self.knocked_out(body),
             strayed,
             flung: leg_flung(fighter, wanted),
+            injured: self.joint_hurt(body),
             clip: follow.clip,
             after: Vec::new(),
             amp,
         }
+    }
+
+    /// Whether a joint of side-view fighter `body` has slipped out of place
+    /// or torn apart, a break's own joints left out: in the game's trial,
+    /// a fighter the one AI moved bent its ankles 52 and 54 degrees past
+    /// their range as it pressed in on a fighter standing still, they
+    /// slipped and then tore, and its foot's bones hung out through the skin
+    /// for the rest of the bout (hard, idle, seed 1).
+    pub(crate) fn joint_hurt(&self, body: usize) -> bool {
+        self.bone_joints.iter().any(|joint| {
+            !joint.fracture_link
+                && (joint.subluxated || joint.broken)
+                && self
+                    .bones
+                    .get(joint.a)
+                    .is_some_and(|bone| bone.body as usize == body)
+        })
     }
 
     /// Hands every fighter the AI moves to training (`pairs.rs`): from the

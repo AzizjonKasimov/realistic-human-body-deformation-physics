@@ -12,7 +12,9 @@
 //! (`World::judge`): for following the move's recording, and a punch also
 //! for its fist coming to the other fighter's jaw, all of it once it has
 //! hit. A fall ends the try for the fighter that fell, as a failure, and so
-//! does its hips straying past the stray limit, as practising alone; a
+//! do hurting itself (a joint slipped out of place or torn apart,
+//! `World::joint_hurt`) and its hips straying past the stray limit, as
+//! practising alone; a
 //! knockout, the time limit, or a fighter near the world's
 //! sides ends it for both as a time limit does, and so does the other
 //! fighter's fall: neither is the AI's own doing. Then both start again
@@ -83,6 +85,7 @@ struct Tally {
     knockouts: u32,
     strays: u32,
     flings: u32,
+    injuries: u32,
     head_hits: u32,
     /// The legs flung out, by the move flinging them (`Clip::index`), and
     /// those within half a second of a punch landing on the fighter's head.
@@ -98,6 +101,7 @@ impl Tally {
         self.knockouts += other.knockouts;
         self.strays += other.strays;
         self.flings += other.flings;
+        self.injuries += other.injuries;
         self.head_hits += other.head_hits;
         for (mine, theirs) in self.flings_by_move.iter_mut().zip(other.flings_by_move) {
             *mine += theirs;
@@ -334,13 +338,14 @@ impl PairEnv {
         }
         let judged = judged.map(|came| came.expect("both fighters' actions judged"));
         self.try_seconds += action_seconds(&self.world);
-        // A fall is the fighter's own failure; a knockout and straying end
-        // its try too, but as a time limit does.
+        // A fall is the fighter's own failure, and so is hurting itself, a
+        // joint slipped out of place or torn apart; a knockout and straying
+        // end its try too, but as a time limit does.
         let own: [Option<Ended>; 2] = [0, 1].map(|body| {
             let came = &judged[body];
             if came.knocked_out {
                 Some(Ended::TimeUp)
-            } else if came.fell {
+            } else if came.fell || came.injured {
                 Some(Ended::Fell)
             } else if came.strayed {
                 Some(Ended::Strayed)
@@ -369,7 +374,8 @@ impl PairEnv {
             self.tally.tries += 1;
             for (body, came) in judged.iter().enumerate() {
                 self.tally.knockouts += u32::from(came.knocked_out);
-                self.tally.falls += u32::from(own[body] == Some(Ended::Fell));
+                self.tally.falls += u32::from(own[body] == Some(Ended::Fell) && !came.injured);
+                self.tally.injuries += u32::from(own[body] == Some(Ended::Fell) && came.injured);
                 self.tally.strays += u32::from(own[body] == Some(Ended::Strayed));
             }
         }
@@ -650,6 +656,9 @@ impl PairVecEnv {
             f64::from(tally.head_hits) / minutes,
             f64::from(tally.flings) / minutes,
         ) + &format!(
+            " injuries_a_minute={:.3}",
+            f64::from(tally.injuries) / minutes
+        ) + &format!(
             " flings={} flings_after_hits={} flings_by_move={}",
             tally.flings,
             tally.flings_after_hits,
@@ -766,7 +775,7 @@ mod tests {
             seed: 5,
             ..Practice::default()
         };
-        let teacher = super::super::ai_fighters::trained_ais();
+        let teacher = super::super::ai_fighters::per_move_ais();
         let mut envs = PairVecEnv::with(2, 1, &[], practice, true, Some(teacher));
         let size = envs.observation_size();
         assert_eq!(size, super::super::one_ai::FREE_OBSERVATION);
