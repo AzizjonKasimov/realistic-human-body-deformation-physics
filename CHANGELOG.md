@@ -2,6 +2,12 @@
 
 What each version of Realistic Physics changed, newest first. The game shows its version on the start screen and in its bottom-left corner, and every Short made from the game shows the version it was made with. Only the newest version is online.
 
+## v0.22 (2026-12-04)
+
+- Fighters can now be moved by a movement AI instead of the hand-written moves: one AI, which learned from people's recorded moves and then by practising fights, stands, steps in and out, and throws a jab and a cross, keeping its own balance with no hold on its hips. The Fight page offers it as a choice of moves; the hand-written moves stay the default. It is new and rough: no block, duck or lean back yet, a fighter can fall when hit, and now and then a bone shows through the skin of a foot.
+- The Moves page plays the movement AI on one fighter: stand, step forward and back, jab and cross, with the arrows and two punch buttons.
+- The jab and cross the AI learned from now punch as trained boxers do: the arm straightens all the way out to the other fighter's jaw, the fist moving at about 8 metres a second in the jab and 9 in the cross.
+
 ## v0.21.1 (2026-12-02)
 
 - On the Fight page, a fighter who is knocked out and lands on its hand no longer has its wrist folded back under its own weight until it slips out of place: the floor now pushes the hand together with the forearm, so the arm leans over and lies down.
