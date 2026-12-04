@@ -146,6 +146,10 @@ pub struct SideFight {
     /// if the fight went on that long: a fighter knocked out lies limp, and
     /// one whose head is still up then is propped on its own folded limbs.
     pub head_up_knocked_out: [Option<f64>; 2],
+    /// What its feet did on the floor while it was on them: the floor's push
+    /// on each against the grip the engine gave it, and how far each slid
+    /// standing (`FeetOnFloor`).
+    pub feet: [FeetOnFloor; 2],
     /// Every move made: the step, the fighter, and the move.
     pub moves: Vec<(usize, usize, Move)>,
 }
@@ -234,6 +238,7 @@ pub fn play_side_fight_timed(
     // though the bare place farthest out moves off the tear as it swings
     // (`bone_in_a_wound` judges a place).
     let mut wounded: Vec<bool> = Vec::new();
+    let mut feet = FeetWatch::default();
     for step in 0..steps {
         let mut input = InputState::default();
         for (body, made) in moves.next_step().into_iter().enumerate() {
@@ -242,8 +247,10 @@ pub fn play_side_fight_timed(
                 fight.moves.push((step + 1, body, made));
             }
         }
+        feet.before_step(&world);
         world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
         let checked = clock.map(|clock| clock());
+        feet.after_step(&world);
         let fastest = world
             .bones
             .iter()
@@ -388,7 +395,68 @@ pub fn play_side_fight_timed(
         }
     }
     fight.muscle_torn = world.stats.broken_muscle;
+    fight.feet = feet.fighters;
     (fight, world.phase_times().clone(), checks_ms)
+}
+
+/// Plays random fight `seed` for `seconds` twice at once on one thread, on
+/// fighters built on `a` and on fighters built on `b`, a step of each in
+/// turn, every phase of both timed with `clock` ([`World::time_phases`]):
+/// two ways of solving the same fight compared at the same moments on the
+/// same processor, which separate runs on a busy machine cannot do. Which
+/// world steps first alternates, so neither always finds the caches as the
+/// other left them. Returns each one's phase times and the first step after
+/// which the two worlds' points or bones differ at all, if they part: a
+/// setting that only makes the solver faster must keep them the same to the
+/// last bit (`strike_scenarios --side-fights N --race NAME=VALUE`).
+pub fn race_side_fight(
+    seed: u64,
+    seconds: f64,
+    a: Materials,
+    b: Materials,
+    clock: PhaseClock,
+) -> (PhaseTimes, PhaseTimes, Option<usize>) {
+    let mut worlds = [create_side_fighters(a), create_side_fighters(b)];
+    let mut parted = (!same_motion(&worlds[0], &worlds[1])).then_some(0);
+    for world in &mut worlds {
+        world.time_phases(Some(clock));
+    }
+    let dt = worlds[0].materials.fixed_dt;
+    let mut moves = RandomMoves::new(seed);
+    for step in 0..(seconds / dt) as usize {
+        let mut input = InputState::default();
+        for (body, made) in moves.next_step().into_iter().enumerate() {
+            if let Some(made) = made {
+                input.moves[body] = Some((body, made));
+            }
+        }
+        let first = step % 2;
+        for side in [first, 1 - first] {
+            worlds[side].step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
+        }
+        if parted.is_none() && !same_motion(&worlds[0], &worlds[1]) {
+            parted = Some(step + 1);
+        }
+    }
+    let [a, b] = worlds;
+    (a.phase_times().clone(), b.phase_times().clone(), parted)
+}
+
+/// Whether two worlds' points and bones stand and move exactly alike, to the
+/// last bit.
+fn same_motion(a: &World, b: &World) -> bool {
+    let bits = |at: Vec2| (at.x.to_bits(), at.y.to_bits());
+    a.points.len() == b.points.len()
+        && a.bones.len() == b.bones.len()
+        && a.points.iter().zip(&b.points).all(|(p, q)| {
+            bits(p.position) == bits(q.position) && bits(p.previous) == bits(q.previous)
+        })
+        && a.bones.iter().zip(&b.bones).all(|(p, q)| {
+            [p.a, p.b, p.previous_a, p.previous_b]
+                .into_iter()
+                .zip([q.a, q.b, q.previous_a, q.previous_b])
+                .all(|(x, y)| bits(x) == bits(y))
+        })
 }
 
 #[cfg(test)]

@@ -101,6 +101,16 @@
 //!                                     leans and the right one's punches out,
 //!                                     spam-lean the right one's punches, with
 //!                                     the left one's punches on the same steps
+//!   --side-fights N --race NAME=VALUE
+//!                                     instead, play each of the N fights twice at
+//!                                     once on one thread, a step of each in turn,
+//!                                     the second with the setting changed, and
+//!                                     print both ways' phase times side by side,
+//!                                     how much faster the second was, and whether
+//!                                     the two stayed the same to the last bit
+//!                                     (side_fight_race.txt): for a change meant
+//!                                     only to make the solver faster, timed on
+//!                                     a busy machine
 //!   --side-fights N [--seed S]       instead, play N random fights between two
 //!                                     side-view fighters, seeds S to S+N-1, 20 s
 //!                                     each, both making a move four times a
@@ -287,6 +297,9 @@ struct Options {
     tools: Vec<rp::ToolMode>,
     /// Settings changed from the defaults for every world, `NAME=VALUE`.
     settings: Vec<String>,
+    /// Settings changed on top of those for the second world of a race
+    /// (`--side-fights N --race NAME=VALUE`).
+    race: Vec<String>,
     /// The custom swing or gesture as written, which a grid fills in.
     written: Option<blanks::Written>,
     /// The axes of a grid to play instead: settings, or blanks in the play.
@@ -395,7 +408,10 @@ fn main() {
         return;
     }
     if let Some(count) = options.side_fights {
-        if options.phases {
+        if !options.race.is_empty() {
+            let race = rp::parse_settings(&options.race).expect("race settings checked when given");
+            side_fights::race_side_fights(count, options.seed, &race, &output_dir);
+        } else if options.phases {
             side_fights::time_side_fight_phases(count, options.seed, &output_dir);
         } else {
             side_fights::side_fights(count, options.seed, &output_dir);
@@ -566,6 +582,7 @@ fn parse_options() -> Result<Options, String> {
             rp::ToolMode::Sharp,
         ],
         settings: Vec::new(),
+        race: Vec::new(),
         quick: false,
         diff: None,
         record: None,
@@ -657,6 +674,10 @@ fn parse_options() -> Result<Options, String> {
             "--set" => {
                 let item = args.next().ok_or("--set needs NAME=VALUE")?;
                 options.settings.push(item);
+            }
+            "--race" => {
+                let item = args.next().ok_or("--race needs NAME=VALUE")?;
+                options.race.push(item);
             }
             "--grid" => {
                 let spec = args.next().ok_or("--grid needs NAME=V1,V2,...")?;
@@ -764,6 +785,18 @@ fn parse_options() -> Result<Options, String> {
         return Err("--mix chooses the presses --fights plays".to_string());
     }
     rp::scenarios::use_settings(rp::parse_settings(&options.settings)?);
+    if !options.race.is_empty() {
+        if options.side_fights.is_none() {
+            return Err(
+                "--race plays side-view fights twice at once; give --side-fights N".to_string(),
+            );
+        }
+        // Unknown names or values are said now, not after the first fight.
+        rp::apply_settings(
+            &mut rp::Materials::default(),
+            &rp::parse_settings(&options.race)?,
+        )?;
+    }
     if options.grid.is_empty() {
         // A play with blanks left in it says to give them with --grid.
         if let Some(written) = &options.written {

@@ -2905,6 +2905,9 @@ mod tests {
         /// The fastest an end of any bone moved in a step, in metres a
         /// second.
         fastest: f64,
+        /// What each fighter's feet did on the floor while it stood on them
+        /// (`FeetOnFloor`).
+        feet: [FeetOnFloor; 2],
     }
 
     /// How fast the fastest end of any bone moved over the last step `dt`
@@ -2949,6 +2952,7 @@ mod tests {
         let seen = random_fight_watched(15, 20.0, None, None, &mut told);
         print!("{told}");
         assert_eq!(fight.head_off, [seen.head_off[0].0, seen.head_off[1].0]);
+        assert_eq!(fight.feet, seen.feet);
         for body in 0..2 {
             assert_eq!(
                 fight.downs[body] > fight.got_up[body],
@@ -2987,6 +2991,7 @@ mod tests {
         // The same moves `play_side_fight` and the scenario tool's
         // `--side-fights` draw for this seed (`side_fights.rs`).
         let mut random = RandomMoves::new(seed);
+        let mut feet = FeetWatch::default();
         let steps = (seconds / dt) as usize;
         for frame in 0..steps {
             let mut input = InputState::default();
@@ -3007,7 +3012,9 @@ mod tests {
                 let traced: Vec<Traced> = bones.iter().map(|&bone| Traced::Bone(bone)).collect();
                 world.trace(&traced);
             }
+            feet.before_step(&world);
             world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
+            feet.after_step(&world);
             // `RP_BREAKS=1` prints what each fighter was doing as a bone broke.
             if world.stats.fractured_bones > broken && std::env::var("RP_BREAKS").is_ok() {
                 say!(
@@ -3161,6 +3168,7 @@ mod tests {
             moves,
             head_off,
             fastest,
+            feet: feet.fighters,
         }
     }
 
@@ -3186,16 +3194,33 @@ mod tests {
         let seeds: Vec<u64> = (1..=fights)
             .filter(|&seed| !only.is_some_and(|only| only != seed))
             .collect();
+        // Each fighter's feet on the floor, summed over the fights.
+        let mut feet = [FeetOnFloor::default(); 2];
         in_order(
             seeds.len(),
             |index| random_fight_told(seeds[index], only.is_some()),
-            |_, told| print!("{told}"),
+            |_, (told, fought): (String, [FeetOnFloor; 2])| {
+                print!("{told}");
+                for (sum, fight) in feet.iter_mut().zip(&fought) {
+                    sum.add(fight);
+                }
+            },
         );
+        println!(
+            "the feet on the floor while their fighters stood on them, over all {} fights:",
+            seeds.len()
+        );
+        for (body, sum) in feet.iter().enumerate() {
+            for line in sum.lines(seeds.len()) {
+                println!("  fighter {body}'s {line}");
+            }
+        }
     }
 
     /// What `print_random_fights` prints of fight `seed`, played `alone`
-    /// (`RP_SEED`) or among others.
-    fn random_fight_told(seed: u64, alone: bool) -> String {
+    /// (`RP_SEED`) or among others, and what each fighter's feet did on the
+    /// floor.
+    fn random_fight_told(seed: u64, alone: bool) -> (String, [FeetOnFloor; 2]) {
         let mut told = String::new();
         let started = std::time::Instant::now();
         // `RP_SECONDS=30` plays each fight that long instead of 20 s.
@@ -3214,6 +3239,7 @@ mod tests {
             moves,
             head_off,
             fastest,
+            feet,
         } = random_fight_watched(seed, seconds, flung, None, &mut told);
         // `RP_WHY=8` with `RP_SEED` plays the fight again and follows,
         // through the eight frames up to the first thing torn or put
@@ -3265,6 +3291,12 @@ mod tests {
             started.elapsed().as_secs_f64() * 1000.0 / steps,
         );
         say!(told, "    the fastest a bone moved was {fastest:.1} m/s");
+        // What each fighter's feet did on the floor while it stood on them.
+        for (body, fighter_feet) in feet.iter().enumerate() {
+            for line in fighter_feet.lines(1) {
+                say!(told, "    fighter {body}'s {line}");
+            }
+        }
         // `RP_GESTURE=1` with `RP_SEED` writes the fight as a gesture the
         // app's capture mode plays (`--side --gesture`), to film it.
         if alone && std::env::var("RP_GESTURE").is_ok() {
@@ -3408,7 +3440,7 @@ mod tests {
                         );
                     }
                 }
-                return told;
+                return (told, feet);
             }
             for line in story {
                 if ["torn", "slipped", "broke", "came loose"]
@@ -3419,7 +3451,7 @@ mod tests {
                 }
             }
         }
-        told
+        (told, feet)
     }
 
     /// Two fighters stand as mirror images of each other.

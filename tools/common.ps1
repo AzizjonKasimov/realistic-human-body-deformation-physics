@@ -71,30 +71,35 @@ function Get-CommitWorktree([string]$Sha) {
     return $tree
 }
 
-# The app built from commit $Sha (`Resolve-Commit`), built once in the cached
-# worktree that compare.ps1 uses, with that commit's own Cargo.toml, and kept
-# in target\compare\apps\<commit>.
-function Get-CommitApp([string]$Sha, [string]$Label) {
+# Binary $Bin (such as strike_scenarios) built from commit $Sha
+# (`Resolve-Commit`), built once in the cached worktree that compare.ps1 uses,
+# with that commit's own Cargo.toml, and kept in target\compare\apps\<commit>.
+function Get-CommitBinary([string]$Sha, [string]$Label, [string]$Bin) {
     $repoRoot = Get-RepoRoot
     $short = $Sha.Substring(0, 10)
-    $exe = Join-Path $repoRoot "target\compare\apps\$short\realistic_physics.exe"
+    $exe = Join-Path $repoRoot "target\compare\apps\$short\$Bin.exe"
     if (Test-Path -LiteralPath $exe) {
         return $exe
     }
     $tree = Get-CommitWorktree $Sha
     $targetDir = Join-Path $repoRoot "target\compare\target"
     $cargo = Get-CargoPath
-    Invoke-Checked -Label "Build $Label app (Release)" -Command {
+    Invoke-Checked -Label "Build $Label $Bin (Release)" -Command {
         Push-Location $tree
         try {
-            & $cargo build --release --bin realistic_physics --target-dir $targetDir
+            & $cargo build --release --bin $Bin --target-dir $targetDir
         } finally {
             Pop-Location
         }
     }
     New-Item -ItemType Directory -Force (Split-Path -Parent $exe) | Out-Null
-    Copy-Item -LiteralPath (Join-Path $targetDir "release\realistic_physics.exe") -Destination $exe
+    Copy-Item -LiteralPath (Join-Path $targetDir "release\$Bin.exe") -Destination $exe
     return $exe
+}
+
+# The app built from commit $Sha (`Get-CommitBinary`).
+function Get-CommitApp([string]$Sha, [string]$Label) {
+    return Get-CommitBinary $Sha $Label "realistic_physics"
 }
 
 function Invoke-Checked {

@@ -1,16 +1,18 @@
 <#
 .SYNOPSIS
-Plays the same sweep, the same random fights, or the same random blows, two
-ways in one build and sets them side by side: the defaults or settings A against settings B, or the
-old way of a change against the new, with how likely chance is to make each
-difference.
+Plays the same sweep, the same random fights, the same random side-view
+fights, or the same random blows, two ways in one build and sets them side by
+side: the defaults or settings A against settings B, or the old way of a
+change against the new, with how likely chance is to make each difference.
 
 .DESCRIPTION
 Each side is a sweep (strike_scenarios --sweep, or --quick for 9 runs a
 scenario) written to output\ab\A and output\ab\B, then compared with
 strike_scenarios --diff into output\ab\sweep_diff.txt; with -Fights, random
 fights written to output\ab\fights\A and B and compared into
-output\ab\fights_diff.txt; with -Random, random blows from each seed written
+output\ab\fights_diff.txt; with -SideFights, random side-view fights written
+to output\ab\side-fights\A and B and compared into
+output\ab\side_fights_diff.txt; with -Random, random blows from each seed written
 to output\ab\random\A and B and compared into output\ab\random_diff.txt.
 Settings are any of the
 engine's Materials by name (strike_scenarios --set). Experiments are changes
@@ -45,8 +47,18 @@ Play this many random fights each way instead of the sweep (strike_scenarios
 joint, broken bones, torn skin, and watchdogs. 100 fights take about a
 minute a side.
 
+.PARAMETER SideFights
+Play this many random side-view fights each way instead of the sweep
+(strike_scenarios --side-fights: the Fight page's two side-view fighters, each
+making a random move about four times a second for 20 s), the same moves on
+both sides, and set them fight against fight
+(output\ab\side_fights_diff.txt): each fighter's torn and slipped joints,
+broken bones, falls, bone through whole skin, folded joints, and its feet's
+slides and pushes past a dry floor's friction. 100 fights take about five
+minutes a side on 16 cores.
+
 .PARAMETER Seed
-With -Fights, which fights to play (1 unless given).
+With -Fights or -SideFights, which fights to play (1 unless given).
 
 .PARAMETER Mix
 With -Fights, which presses: game (as the Fight page is played), spam (the
@@ -66,6 +78,11 @@ With -Random, the seeds, comma separated (1,2,3).
 .\tools\ab.ps1 -TryB new_way -Fights 100
 The same 100 random fights with the code's old way and with a change behind
 trying("new_way").
+
+.EXAMPLE
+.\tools\ab.ps1 -B "feet_grip_by_floor=true" -SideFights 100
+The same 100 random side-view fights with the fighters' feet gripping by the
+weight their hips' hold gives back and by the floor's push.
 
 .EXAMPLE
 .\tools\ab.ps1 -TryB new_way -Random 2000
@@ -88,6 +105,7 @@ param(
     [string]$Only = "",
     [switch]$Quick,
     [int]$Fights = 0,
+    [int]$SideFights = 0,
     [int]$Seed = 1,
     [ValidateSet("game", "spam", "spam-lean")]
     [string]$Mix = "game",
@@ -95,11 +113,12 @@ param(
     [string]$RandomSeeds = "1,2,3",
     [string]$Out = ""
 )
-if (($Fights -gt 0 -or $Random -gt 0) -and ($Only -or $Quick)) {
-    throw "-Fights and -Random play random fights or blows instead of the sweep, so they take no -Only or -Quick"
+$playing = @($Fights, $SideFights, $Random | Where-Object { $_ -gt 0 }).Count
+if ($playing -gt 0 -and ($Only -or $Quick)) {
+    throw "-Fights, -SideFights, and -Random play random fights or blows instead of the sweep, so they take no -Only or -Quick"
 }
-if ($Fights -gt 0 -and $Random -gt 0) {
-    throw "-Fights and -Random each play instead of the sweep; play one at a time"
+if ($playing -gt 1) {
+    throw "-Fights, -SideFights, and -Random each play instead of the sweep; play one at a time"
 }
 
 . "$PSScriptRoot\common.ps1"
@@ -112,10 +131,13 @@ Invoke-Cargo -Arguments @("build", "--release", "--bin", "strike_scenarios") -La
 $exe = Join-Path $repoRoot "target\release\strike_scenarios.exe"
 
 # With -Fights each side plays the fights into fights\A and fights\B instead,
-# and with -Random the blows into random\A and random\B, a folder a seed, so a
-# side's folder never holds a sweep and fights or blows from different runs.
+# with -SideFights into side-fights\A and B, and with -Random the blows into
+# random\A and random\B, a folder a seed, so a side's folder never holds a
+# sweep and fights or blows from different runs.
 $sides = if ($Fights -gt 0) {
     Join-Path $Out "fights"
+} elseif ($SideFights -gt 0) {
+    Join-Path $Out "side-fights"
 } elseif ($Random -gt 0) {
     Join-Path $Out "random"
 } else {
@@ -137,6 +159,9 @@ function Invoke-Side([string]$Name, [string]$Settings, [string]$Try) {
             $arguments += @("--mix", $Mix)
         }
         $runs.Add(@{ Arguments = $arguments; Log = (Join-Path $dir "fights.log") })
+    } elseif ($SideFights -gt 0) {
+        $arguments = @((Join-Path $dir "strike_scenarios.csv"), "--side-fights", $SideFights, "--seed", $Seed)
+        $runs.Add(@{ Arguments = $arguments; Log = (Join-Path $dir "side_fights.log") })
     } elseif ($Random -gt 0) {
         foreach ($each in $RandomSeeds -split ",") {
             $seedDir = Join-Path $dir "seed-$($each.Trim())"
