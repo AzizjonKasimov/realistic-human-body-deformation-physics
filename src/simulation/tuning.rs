@@ -77,6 +77,7 @@ named_settings!(
     ankle_lift_range,
     fighter_toes,
     feet_rest_flat,
+    fighters_by_ai,
     legs_across_hertz,
     legs_tilt_hertz,
     legs_up_hertz,

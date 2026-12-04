@@ -702,7 +702,7 @@ impl World {
 
     /// The pose fighter `rig` stands in `frame` in now, as its bones lie
     /// (`profile::measured`).
-    fn measured_pose(&self, rig: &fighter::Rig, frame: &Frame) -> Pose {
+    pub(super) fn measured_pose(&self, rig: &fighter::Rig, frame: &Frame) -> Pose {
         let ends = |bone: usize| {
             let bone = self.bones[bone];
             (frame.own(bone.a), frame.own(bone.b))

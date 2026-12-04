@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 
+mod ai_fighters;
 mod balance;
 mod bending;
 mod blood;
@@ -14,6 +15,7 @@ mod fatigue;
 mod fighter;
 #[cfg(test)]
 mod folded_joints;
+mod follow;
 mod grid;
 mod journal;
 mod knockout;
@@ -491,6 +493,15 @@ pub struct Materials {
     /// above all standing (the README's Recorded Motion And The Movement
     /// AI); why is not found. Read as the fighter is built.
     pub feet_rest_flat: bool,
+    /// Whether the side-view fighters the engine builds
+    /// (`create_side_fighters`) are moved by the movement AI rather than by
+    /// the hand-written moves (`ai_fighters.rs`): each stands, steps toward
+    /// the other fighter or away, and throws a jab or a cross, each move
+    /// followed by the AI trained on it, on the body it learned on (feet
+    /// that bend at the toes, gripping by the floor's push as it learned,
+    /// `training::as_the_ais_learned`). False as built, so that the fights
+    /// play as before. Read as the fighters are built.
+    pub fighters_by_ai: bool,
     /// How firmly legs that carry a fighter's hips push them across toward
     /// where its pose puts them over its feet, and keep its pelvis tilted
     /// as the pose has it, in hertz on the body's weight and on its turning
@@ -825,6 +836,7 @@ impl Default for Materials {
             ankle_lift_range: fighter::ANKLE_LIFT_RANGE,
             fighter_toes: false,
             feet_rest_flat: false,
+            fighters_by_ai: false,
             legs_across_hertz: 2.0,
             legs_tilt_hertz: 3.0,
             legs_up_hertz: 0.0,
@@ -3111,6 +3123,9 @@ impl World {
 
     /// One step, phase by phase; [`World::time_phases`] can time each.
     fn run_step(&mut self, dt: f64, input: &InputState, width: f64) {
+        // The fighters the movement AI moves choose their moves first, from
+        // the world as it stands between two steps, as they learned to.
+        self.timed("ai moves", Self::drive_ai_fighters);
         // Where the punching fists stood as the step began, to tell how fast
         // they moved over it.
         let fists = self.punching_fists();

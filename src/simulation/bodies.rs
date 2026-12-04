@@ -50,6 +50,9 @@ pub struct BodyState {
     /// How a side-view fighter's head has turned, and whether a blow has
     /// knocked it out (`knockout.rs`).
     pub(super) head: super::knockout::HeadSpin,
+    /// What moves a side-view fighter by the movement AI, if it does
+    /// (`ai_fighters.rs`).
+    pub(super) ai: Option<super::ai_fighters::AiMover>,
 }
 
 impl BodyState {
@@ -67,6 +70,7 @@ impl BodyState {
             fighter: None,
             mover: None,
             head: Default::default(),
+            ai: None,
         }
     }
 }

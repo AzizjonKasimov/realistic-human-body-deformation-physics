@@ -21,6 +21,18 @@ use crate::profile::{Joints, Place, Pose, FOREARM, HAND, UPPER_ARM};
 /// How a change in the trunk's lean is shared among its bones: the pelvis,
 /// the lower back, and the chest, as a person's spine bends most up high.
 const TRUNK_SHARES: [f64; 3] = [0.2, 0.3, 0.5];
+/// How far back across the chest a recording slides a shoulder at most, in
+/// body heights from where the fighter's stance has it (`Pose::shoulders`).
+/// The cross's take turns the trunk through until the person's lead
+/// shoulder lies 0.187 body heights (33 cm) further back along the chest,
+/// where the hand-written cross slides it 0.055: the fighter's shoulder,
+/// sliding there at up to 1.5 m/s, could not follow, and its joint slipped
+/// out of place in each cross a movement AI threw, alone or before another
+/// fighter, and tore in one of seven (`ai_fighters::print_ai_punch_joints`).
+/// Held to 0.09 back, none slipped in 30 s of crosses; held to 0.12, they
+/// still did. Forward the takes slide a shoulder 0.14 at most, as far as
+/// the hand-written cross does, which the shoulder follows.
+const SHOULDER_BACK_MOST: f64 = 0.09;
 
 /// One moment of a recording: each joint seen from the side, in body
 /// heights, the lead side's first.
@@ -267,7 +279,10 @@ impl Recording {
         pose.thorax += TRUNK_SHARES[2] * trunk;
         pose.neck += lean(now.neck, now.head) - lean(first.neck, first.head);
         for side in 0..2 {
-            pose.shoulders[side] += now.shoulder_slide(side) - first.shoulder_slide(side);
+            // A shoulder slides back across the chest no further than the
+            // fighter's shoulder follows (`SHOULDER_BACK_MOST`).
+            let slide = now.shoulder_slide(side) - first.shoulder_slide(side);
+            pose.shoulders[side] += slide.max(-SHOULDER_BACK_MOST);
             let foot = &mut pose.feet[side];
             let moved = minus(now.ball[side], first.ball[side]);
             foot.ball = (foot.ball.0 + moved.0, foot.ball.1 + moved.1);

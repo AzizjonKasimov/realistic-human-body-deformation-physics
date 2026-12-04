@@ -804,8 +804,12 @@ impl World {
                 // up than legs bear, and never down (the window's y runs
                 // down, so holding up is negative); a fighter coming to after
                 // a knockout, only as hard as its muscles have come back.
-                let strength = self.muscle_strength(self.bone_body(hold.bone));
-                let newtons = self.newtons() * h * self.materials.carry_strength * strength;
+                let body = self.bone_body(hold.bone);
+                let strength = self.muscle_strength(body);
+                // None while the movement AI moves the fighter
+                // (`carry_strength_of`).
+                let carried = self.carry_strength_of(body);
+                let newtons = self.newtons() * h * carried * strength;
                 let total = add(hold.impulse, impulse);
                 // Legs push the hips across no harder than the feet's grip
                 // on all the weight they bear, the whole body's, half at
@@ -813,12 +817,7 @@ impl World {
                 // (`GRIP_TO_SPARE`).
                 let across = if legs == Some(true) {
                     let borne = tissue::BODY_MASS_KG * self.materials.gravity * self.newtons() * h;
-                    FOOT_FRICTION
-                        * GRIP_TO_SPARE
-                        * borne
-                        * 0.5
-                        * self.materials.carry_strength
-                        * strength
+                    FOOT_FRICTION * GRIP_TO_SPARE * borne * 0.5 * carried * strength
                 } else {
                     carry.limit.x * newtons
                 };
@@ -913,7 +912,7 @@ impl World {
             let limit = carry.tilt_limit
                 * newton_metres
                 * h
-                * self.materials.carry_strength
+                * self.carry_strength_of(body)
                 * self.muscle_strength(body);
             let given = carry.tilt_impulse.clamp(-limit, limit);
             let total =

@@ -491,10 +491,17 @@ struct Strike {
     /// with a share of the strength, the arm covers the same way in the
     /// time a share's square root longer, at that much less speed.
     pace: f64,
+    /// How long its fist takes out, stays, and takes back, for a punch the
+    /// movement AI throws (`Mover::strike_driven`), whose fist goes as its
+    /// recording has it: the hand-written punches' times otherwise.
+    given: Option<(f64, f64, f64)>,
 }
 
 impl Strike {
     fn seconds(&self) -> (f64, f64, f64) {
+        if let Some(given) = self.given {
+            return given;
+        }
         let (out, stay, back) = match self.hand {
             Side::Lead => JAB_SECONDS,
             Side::Rear => CROSS_SECONDS,
@@ -711,6 +718,45 @@ impl Mover {
         }
         self.last_turns = None;
         self.last_hips = None;
+    }
+
+    /// A punch with its `hand` that the movement AI throws, its fist setting
+    /// off now (`ai_fighters.rs`): its arm goes as the AI moves it, out in
+    /// `out` seconds and back in `back`, and the punch is marked as one so
+    /// that its fist lands as a hand-written punch's does (`land_strikes`)
+    /// and the game reads it as a punch (`doing`). `target`, where the other
+    /// fighter's head is in its own frame, or straight ahead.
+    pub(super) fn strike_driven(&mut self, hand: Side, out: f64, back: f64, target: Option<Place>) {
+        let target = target.unwrap_or_else(|| {
+            let own = Joints::of(&self.pose()).head();
+            (own.0 + 0.45, own.1 - 0.02)
+        });
+        self.strike = Some(Strike {
+            hand,
+            age: 0.0,
+            target,
+            body: false,
+            landed: None,
+            turned: None,
+            pace: 1.0,
+            given: Some((out, 0.0, back)),
+        });
+    }
+
+    /// Its feet's balls stand at `feet`, in body heights forward of where it
+    /// was built, the lead foot's first, moved there by the movement AI
+    /// (`ai_fighters.rs`): it stands where its stance would have its feet
+    /// about the same middle (`World::fighter_stands`). Stood by its lead
+    /// foot, as getting up stands it (`stand_up_from`), it stood a step
+    /// ahead whenever that foot swung forward, and two fighters walking in
+    /// on each other judged their room a step late; stood by its hips, it
+    /// stood ahead as it leaned into a step, stopped there, and stood 28 cm
+    /// back again once its hips came back over its feet.
+    pub(super) fn stands_on(&mut self, feet: [f64; 2]) {
+        let stance = profile::stance();
+        self.feet = feet;
+        self.place =
+            0.5 * (feet[0] + feet[1]) - 0.5 * (stance.feet[0].ball.0 + stance.feet[1].ball.0);
     }
 
     /// Up on its feet after getting up off the floor (`rise.rs`), `crouch`
@@ -1426,7 +1472,7 @@ impl World {
             .min_by(|p, q| (p.x - own).abs().total_cmp(&(q.x - own).abs()))
     }
 
-    fn opponents_head(&self, body: usize) -> Option<Vec2> {
+    pub(super) fn opponents_head(&self, body: usize) -> Option<Vec2> {
         let own = self.midline_of(body)?;
         let skull = |bone: &BoneSegment| {
             bone.part == BonePart::Skull && bone.body as usize != body && !bone.splinter
@@ -1442,7 +1488,7 @@ impl World {
     /// in front of it, in body heights, before they stand as near as two
     /// fighters do (`NEAREST_STAND`), counting the steps both are in the
     /// middle of as taken; without limit if no fighter stands in front.
-    fn room_ahead(&self, body: usize) -> f64 {
+    pub(super) fn room_ahead(&self, body: usize) -> f64 {
         let (Some(frame), Some(own)) = (self.fighter_frame(body), self.fighter_stands(body)) else {
             return 0.0;
         };
@@ -1623,6 +1669,10 @@ impl World {
     /// [`World::command`], with `room` body heights for a step toward the
     /// other fighter.
     fn command_with_room(&mut self, body: usize, made: Move, room: f64) {
+        // A fighter the movement AI moves takes its moves through the AI.
+        if self.command_ai(body, made) {
+            return;
+        }
         let Some(frame) = self.fighter_frame(body) else {
             return;
         };
@@ -1688,6 +1738,7 @@ impl World {
                 landed: None,
                 turned: None,
                 pace: paces[hand.index()],
+                given: None,
             }
         };
         match made {

@@ -150,7 +150,13 @@ impl World {
     /// would see it; `None` for a body that is not a side-view fighter.
     pub fn fighter_doing(&self, body: usize) -> Option<Doing> {
         let mover = self.bodies.get(body)?.mover.as_ref()?;
-        Some(mover.doing())
+        let mut doing = mover.doing();
+        // A fighter the movement AI moves steps by walking
+        // (`ai_fighters.rs`).
+        if let Some(step) = self.ai_stepping(body) {
+            doing.step = step;
+        }
+        Some(doing)
     }
 
     /// The punches whose fists landed on another body during the last step:

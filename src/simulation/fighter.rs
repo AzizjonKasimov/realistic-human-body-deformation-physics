@@ -1155,11 +1155,23 @@ pub fn create_side_fighters(materials: Materials) -> World {
 
 /// Two side-view fighters as [`create_side_fighters`] builds them, `spacing`
 /// body heights apart.
+/// With `Materials::fighters_by_ai` on, the fighters are built on the body
+/// the movement AI learned on and moved by it (`ai_fighters.rs`).
 pub fn create_side_fighters_at(materials: Materials, spacing: f64) -> World {
-    side_fighters_from(
+    let by_ai = materials.fighters_by_ai;
+    let materials = if by_ai {
+        super::training::as_the_ais_learned(materials)
+    } else {
+        materials
+    };
+    let mut world = side_fighters_from(
         &create_side_fighter_in(crate::world_frame(), materials),
         spacing,
-    )
+    );
+    if by_ai {
+        world.hand_fighters_to_the_ais();
+    }
+    world
 }
 
 /// Two side-view fighters made of `body`, one fighter built at
