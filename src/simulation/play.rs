@@ -7,6 +7,7 @@
 
 use super::training::{
     hold_seconds, Clip, Ended, Env, JointUse, Match, Outcome, Practice, ACTION_SIZE,
+    OBSERVATION_SIZE,
 };
 use super::{MotionSnapshot, PhaseClock, Vec2, World};
 
@@ -318,17 +319,17 @@ impl Playground {
             );
         }
         // Punches that learned to aim aim at a place where another
-        // fighter's jaw would be, as they learned (`Practice::target`); each
-        // AI sees as many of the numbers as it learned on.
-        let aiming = policies
-            .iter()
-            .any(|(clip, policy)| clip.is_strike() && policy.inputs() > policies[0].1.inputs());
+        // fighter's jaw would be, as they learned (`Practice::target`): AIs
+        // that see more than a fighter's own numbers learned beside a
+        // target, each seeing as many of the numbers as it learned on.
+        let toes = policies[0].1.outputs() == ACTION_SIZE;
+        let own = OBSERVATION_SIZE + if toes { 4 } else { 0 };
+        let aiming = policies.iter().any(|(_, policy)| policy.inputs() > own);
         let held = Practice {
             loops: true,
             target: aiming,
             ..Practice::default()
         };
-        let toes = policies[0].1.outputs() == ACTION_SIZE;
         let mut all = vec![format!("fighter_toes={toes}")];
         all.extend(settings.iter().cloned());
         let settings = all;
