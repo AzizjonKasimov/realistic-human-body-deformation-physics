@@ -96,10 +96,13 @@ pub(crate) fn free_turns(world: &World, body: usize, action: &[f32]) -> [f64; AC
     turns
 }
 
-/// How many numbers the one AI's action holds past its joints' for a
-/// fighter whose trunk turns (one built in a boxer's stance,
-/// `Materials::boxer_stance`): how far it turns its pelvis and its chest
-/// (`trunk_turns`). Seen from the side, a body turns by its hips and
+/// How many numbers the one AI's action holds past its joints' and its
+/// toes' places for a fighter whose trunk turns (one built in a boxer's
+/// stance, `Materials::boxer_stance`): how far it turns its pelvis and its
+/// chest (`trunk_turns`). They come after the toes' two places whether or
+/// not its feet have toes, so that an AI that learned to turn toes (18
+/// numbers) is never taken for one turning a trunk: a stiff foot's fighter
+/// leaves the toes' places unread. Seen from the side, a body turns by its hips and
 /// shoulders sliding forward and back past each other, the hips leading:
 /// 2D game rigs turn a figure that way, and a chest turned over hips left
 /// square reads as a twisted spine.
@@ -131,37 +134,34 @@ pub(crate) fn turns_trunk(world: &World, body: usize) -> bool {
 }
 
 /// How many numbers the one AI's action holds for side-view fighter `body`:
-/// each joint's turn (`free_turns`), and the trunk's for a fighter whose
-/// trunk turns (`trunk_turns`).
+/// each joint's turn (`free_turns`), the toes' for a fighter whose feet bend
+/// at them, and, for a fighter whose trunk turns, the toes' places and the
+/// trunk's turns after them (`trunk_turns`).
 pub(crate) fn free_action_size(world: &World, body: usize) -> usize {
-    let joints = if has_toes(world, body) {
+    if turns_trunk(world, body) {
+        ACTION_SIZE + TRUNK_AIMS
+    } else if has_toes(world, body) {
         ACTION_SIZE
     } else {
         POSE_JOINTS
-    };
-    joints
-        + if turns_trunk(world, body) {
-            TRUNK_AIMS
-        } else {
-            0
-        }
+    }
 }
 
 /// How far the one AI's action turns side-view fighter `body`'s trunk, for
-/// a fighter whose trunk turns and an action with the numbers for it, past
-/// its joints' (`free_action_size`): the first, -1 to 1, its pelvis across
+/// a fighter whose trunk turns and an action with the numbers for it, after
+/// its joints' and toes' places (`free_action_size`): the first, -1 to 1,
+/// its pelvis across
 /// `HIP_TURNS`; the second its chest, 0 as its stance holds it, 1 turned in
 /// all the way (`CHEST_TURNED_IN`) and -1 out (`CHEST_TURNED_OUT`). None
 /// leaves the trunk as the stance turns it.
 pub(crate) fn trunk_turns(world: &World, body: usize, action: &[f32]) -> Option<Trunk> {
-    let size = free_action_size(world, body);
-    if !turns_trunk(world, body) || action.len() < size {
+    if !turns_trunk(world, body) || action.len() < ACTION_SIZE + TRUNK_AIMS {
         return None;
     }
     let (rig, _) = fighter_of(world, body);
     let stance = rig.stance.pose();
-    let hip = f64::from(action[size - TRUNK_AIMS]).clamp(-1.0, 1.0);
-    let chest = f64::from(action[size - TRUNK_AIMS + 1]).clamp(-1.0, 1.0);
+    let hip = f64::from(action[ACTION_SIZE]).clamp(-1.0, 1.0);
+    let chest = f64::from(action[ACTION_SIZE + 1]).clamp(-1.0, 1.0);
     let slide = if chest >= 0.0 {
         CHEST_TURNED_IN.map(|most| most * chest)
     } else {

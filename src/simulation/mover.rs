@@ -670,6 +670,15 @@ pub(crate) struct Driven {
 /// it out of place (`recorded::SHOULDER_BACK_MOST`).
 const TRUNK_SHOULDER_SPEED: f64 = 3.0;
 const TRUNK_HIP_SPEED: f64 = 1.0;
+/// How fast that speed changes at most, in metres a second squared: as
+/// fast as the hand-written cross speeds its rear shoulder up and slows it
+/// down (5.8 times its 0.236 m over its 0.15 s squared on a least-jerk
+/// path, about 60), which the shoulder follows; a hip a third of that.
+/// Turned by random aims from one end to the other at once, a seat sliding
+/// at full speed one way reversed within a step, the arm could not follow
+/// it, and the shoulder was pulled out of place, 11 times in 48 tries alone.
+const TRUNK_SHOULDER_PICKUP: f64 = 60.0;
+const TRUNK_HIP_PICKUP: f64 = 20.0;
 
 /// How far a fighter's trunk is turned: how far its lead hip lies forward of
 /// the hips' middle along the pelvis (`Pose::hip_turn`), and how far each
@@ -2142,15 +2151,32 @@ impl World {
         let stance = mover.stance;
         let trunk = mover.driven.and_then(|driven| driven.trunk);
         // Turned apart from the pose (`Driven::trunk`), a seat slides no
-        // faster than a trunk turns: as far in a step as `TRUNK_SHOULDER_SPEED`
-        // or `TRUNK_HIP_SPEED` take it, in pixels; a pose's own slides go
-        // where it puts them.
+        // faster than a trunk turns, as far in a step as `TRUNK_SHOULDER_SPEED`
+        // or `TRUNK_HIP_SPEED` take it, and its speed changes no faster than
+        // `TRUNK_SHOULDER_PICKUP` or `TRUNK_HIP_PICKUP` change it from the
+        // step before (`was`, pixels a second): a trunk turns as its muscles
+        // turn it and its arms' weight with it. A pose's own slides go where
+        // it puts them.
         let px_per_m = 1000.0 / self.mm_per_px();
-        let at_most = |speed: f64, step: Vec2| {
+        let at_most = |(speed, pickup): (f64, f64), step: Vec2, was: Vec2| {
+            if trunk.is_none() {
+                return step;
+            }
             let most = speed * px_per_m * dt;
             let far = distance(step, Vec2::default());
-            if trunk.is_some() && far > most {
+            let step = if far > most {
                 scale(step, most / far)
+            } else {
+                step
+            };
+            // The step's speed against the last, its change held to what
+            // the trunk can pick up in a step.
+            let wanted = scale(step, 1.0 / dt.max(EPSILON));
+            let change = subtract(wanted, was);
+            let most_change = pickup * px_per_m * dt;
+            let changed = distance(change, Vec2::default());
+            if changed > most_change {
+                scale(add(was, scale(change, most_change / changed)), dt)
             } else {
                 step
             }
@@ -2169,7 +2195,11 @@ impl World {
             if let Some(joint) = self.bone_joints.get_mut(rig.hinge(Hinge::Shoulder(side))) {
                 // It slides there over the step, substep by substep.
                 let seat = add(rig.shoulder_seats[s], scale(rig.shoulder_slide, by));
-                let step = at_most(TRUNK_SHOULDER_SPEED, subtract(seat, joint.seat));
+                let step = at_most(
+                    (TRUNK_SHOULDER_SPEED, TRUNK_SHOULDER_PICKUP),
+                    subtract(seat, joint.seat),
+                    joint.seat_speed,
+                );
                 joint.seat_speed = scale(step, 1.0 / dt.max(EPSILON));
             }
         }
@@ -2197,7 +2227,11 @@ impl World {
                 let by = (slid - built) * frame.height;
                 if let Some(joint) = self.bone_joints.get_mut(rig.hinge(Hinge::Hip(side))) {
                     let seat = add(rig.hip_seats[s], scale(slide, by));
-                    let step = at_most(TRUNK_HIP_SPEED, subtract(seat, joint.seat));
+                    let step = at_most(
+                        (TRUNK_HIP_SPEED, TRUNK_HIP_PICKUP),
+                        subtract(seat, joint.seat),
+                        joint.seat_speed,
+                    );
                     joint.seat_speed = scale(step, 1.0 / dt.max(EPSILON));
                 }
             }

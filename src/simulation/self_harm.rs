@@ -368,12 +368,11 @@ fn try_once(
         for (body, aim) in aims.iter_mut().enumerate() {
             if world.ai_due(body).is_some() {
                 let mut action = aim.next().to_vec();
-                // The joints' numbers, then the trunk's, as the one AI's
-                // action holds them (`one_ai::free_action_size`).
-                let turned: Vec<f32> = action.drain(ACTION_SIZE..).collect();
-                action.truncate(joints);
-                if trunk {
-                    action.extend(turned);
+                // The joints' numbers, then, for a turning trunk, the toes'
+                // places and the trunk's, as the one AI's action holds them
+                // (`one_ai::free_action_size`).
+                if !trunk {
+                    action.truncate(joints);
                 }
                 world.act_for_ai(body, &action);
             }

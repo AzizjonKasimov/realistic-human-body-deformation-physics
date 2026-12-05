@@ -2139,9 +2139,10 @@ mod tests {
     /// key to the first motion (a punch's fist 0.03 body heights, 5 cm,
     /// forward of where it stood in its guard, `FIST_SET_OFF`; a step's hips
     /// 0.01, 2 cm, the way it goes), to the punch landing, to the fist back
-    /// within 0.03 of its guard, and to the moment the game takes another
-    /// punch (`AiMover::punching` over), in milliseconds, the least, the
-    /// middle, and the most. Players notice added delay from about 50 to 100
+    /// within 0.03 of its guard, and to the punch's move being over
+    /// (`AiMover::punching`), in milliseconds, the least, the middle, and the
+    /// most. Before the plan's step 2 a punch asked for waited for that;
+    /// since, it is taken at the next action. Players notice added delay from about 50 to 100
     /// ms in fast games, and a fighting game's quick punch starts in about
     /// four frames (67 ms).
     #[test]
@@ -2251,7 +2252,7 @@ mod tests {
             if matches!(made, Move::Jab | Move::Cross) {
                 println!("  landed:                  {}", summary(&pick(1)));
                 println!("  fist back at its guard:  {}", summary(&pick(2)));
-                println!("  next punch taken:        {}", summary(&pick(3)));
+                println!("  the punch's move over:   {}", summary(&pick(3)));
             }
         }
     }

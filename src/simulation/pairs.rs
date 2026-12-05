@@ -201,9 +201,12 @@ impl PairEnv {
     }
 
     /// How many numbers each fighter's AI turns: two more for feet that bend
-    /// at their toes.
+    /// at their toes; and for the one AI, its toes' places and the trunk's
+    /// turns for a fighter whose trunk turns (`one_ai::free_action_size`).
     pub fn action_size(&self) -> usize {
-        if has_toes(&self.world, 0) {
+        if self.one_ai {
+            super::one_ai::free_action_size(&self.world, 0)
+        } else if has_toes(&self.world, 0) {
             ACTION_SIZE
         } else {
             POSE_JOINTS
