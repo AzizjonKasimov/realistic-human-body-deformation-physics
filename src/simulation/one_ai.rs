@@ -521,6 +521,108 @@ pub(crate) fn teacher_action(
 mod tests {
     use super::*;
 
+    /// Prints, as one JSON object a line, each recording the style judge
+    /// learns from laid on the fighter's boxer's stance, as the judge sees
+    /// it (`amp_reference`), a sixtieth of a second at a time: each joint's
+    /// place in body heights, facing +x (`profile::Joints`: the hips'
+    /// middle, the foot of the spine, the waist, the foot of the neck, the
+    /// base and top of the skull, then each side's hip, knee, ankle, heel,
+    /// ball of the foot, shoulder, elbow, wrist and knuckles, the lead
+    /// side's first), with the part the judge is shown; and the jab and the
+    /// cross as captured before they were edited (`jab_accad.csv`,
+    /// `cross_accad.csv`), which the judge is not shown. For the recordings'
+    /// viewer (`tools/motion/recordings_page.py`; `cargo test --release
+    /// --lib print_recordings_for_viewing -- --ignored --nocapture`).
+    #[test]
+    #[ignore = "prints the judge's recordings for the viewer; run with --ignored --nocapture"]
+    fn print_recordings_for_viewing() {
+        use crate::profile::{Joints, Stance};
+        let stance = Stance::Boxer;
+        let base = stance.pose();
+        let originals = [
+            crate::recorded::Recording::parse(include_str!("../recorded/jab_accad.csv")),
+            crate::recorded::Recording::parse(include_str!("../recorded/cross_accad.csv")),
+        ];
+        let takes: [(&str, Clip, Option<usize>); 7] = [
+            ("stand", Clip::Stand, None),
+            ("advance", Clip::Advance, None),
+            ("retreat", Clip::Retreat, None),
+            ("jab", Clip::Jab, None),
+            ("cross", Clip::Cross, None),
+            ("jab_accad", Clip::Jab, Some(0)),
+            ("cross_accad", Clip::Cross, Some(1)),
+        ];
+        let place = |p: Place| format!("{:.4},{:.4}", p.0, p.1);
+        for (name, clip, original) in takes {
+            let recording = original.map_or_else(|| clip.recording(), |at| &originals[at]);
+            // Sixty a second, as captured, for an even film and a fist's
+            // true fastest; the judge reads every other one.
+            let count = libm::round(recording.duration() * 60.0) as usize;
+            let poses: Vec<_> = (0..=count)
+                .map(|frame| recording.pose_at(frame as f64 / 60.0, &base))
+                .collect();
+            // Where a punch's fist sets off, on this take as laid.
+            let side = usize::from(clip == Clip::Cross);
+            let reach = |pose: &crate::profile::Pose| {
+                let read = read_pose(pose, stance);
+                read.fists[side].0 - read.hips.0
+            };
+            let sets_off = if clip.is_strike() {
+                let guard = reach(&poses[0]);
+                poses
+                    .iter()
+                    .position(|pose| reach(pose) - guard > FIST_SET_OFF)
+                    .map_or(0.0, |frame| frame as f64 / 60.0)
+            } else {
+                0.0
+            };
+            // The judge's own first moment, a thirtieth of a second at a time
+            // (`amp_reference`).
+            let judged = original.is_none().then(|| {
+                let first = super::super::training::frame_of(
+                    (punch_sets_off(clip, stance) - JUDGE_LEAD_IN).max(0.0),
+                );
+                first as f64 / 30.0
+            });
+            let frames: Vec<String> = poses
+                .iter()
+                .map(|pose| {
+                    let j = Joints::of(pose);
+                    let mut places = vec![
+                        place(j.hips),
+                        place(j.sacrum),
+                        place(j.waist),
+                        place(j.neck),
+                        place(j.skull_base),
+                        place(j.skull_top),
+                    ];
+                    for s in 0..2 {
+                        for p in [
+                            j.hip[s],
+                            j.knee[s],
+                            j.ankle[s],
+                            j.heel[s],
+                            j.ball[s],
+                            j.shoulder[s],
+                            j.elbow[s],
+                            j.wrist[s],
+                            j.knuckles[s],
+                        ] {
+                            places.push(place(p));
+                        }
+                    }
+                    format!("[{}]", places.join(","))
+                })
+                .collect();
+            println!(
+                "{{\"name\":\"{name}\",\"duration\":{:.4},\"sets_off\":{sets_off:.4},\"judged_from\":{},\"frames\":[{}]}}",
+                recording.duration(),
+                judged.map_or("null".to_string(), |from| format!("{from:.4}")),
+                frames.join(",")
+            );
+        }
+    }
+
     /// The one AI's turns and its actions map onto each other, within every
     /// joint's range, and the stance's own turns lie within the ranges.
     #[test]

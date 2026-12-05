@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fighter AI recordings</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&display=swap">
+<style>
+/* VOICE work: a review station for motion data, calm and exact
+   IDEA a boxing coach's film-review screen: clips side by side on the gym's dark stage, a scrub strip with the judged part marked like an editor's in and out
+   PICTURE the recorded person and the fighter carrying the same motion, large, looping, the punch's path traced
+   COLOUR white page; the game's own dark stage; mannequin skin for what the judge sees; chalk for the raw capture; signal red for the fist's path and the playhead
+   TYPE Barlow Condensed 700 for titles + the system face for text and figures, whose decimal points read clearly
+   LAYOUT laptop: title and move tabs, panels in a row, strip and controls under them, notes in two columns; phone: panels stacked, then the strip */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0f0d0e);--ink:light-dark(#151214,#f1ece8);--soft:light-dark(#5e5759,#b3aaa6);--rule:light-dark(#e3dedb,#2c2628);--panel:light-dark(#f4f1ef,#191517);--stage:#131012;--floor:#1d1917;--skin:#dc9a7c;--skin2:#a8705a;--chalk:#d7dfe8;--chalk2:#8d98a6;--red:#e4002b}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 "Segoe UI",system-ui,-apple-system,Roboto,sans-serif;overflow-x:clip}
+.band{padding:clamp(20px,3vw,40px) max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font:700 clamp(32px,4.4vw,48px)/1.05 "Barlow Condensed","Arial Narrow",sans-serif;letter-spacing:-.01em;margin:0;text-wrap:balance}
+h2{font:700 24px/1.15 "Barlow Condensed","Arial Narrow",sans-serif;margin:0 0 6px}
+.top{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px 32px;align-items:end}
+.lede{max-width:66ch;margin:10px 0 0;color:var(--soft)}
+.tabs{display:flex;flex-wrap:wrap;gap:6px}
+.tabs button{font:600 15px/1 "Segoe UI",system-ui,sans-serif;min-height:44px;padding:0 14px;border:1px solid var(--rule);background:var(--bg);color:var(--ink);border-radius:6px;cursor:pointer}
+.tabs button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+button:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+.stage{display:grid;gap:10px;margin-top:22px}
+.stage.n2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.stage.n3{grid-template-columns:repeat(3,minmax(0,1fr))}
+figure{margin:0;background:var(--stage);border:1px solid var(--rule);border-radius:8px;overflow:hidden;display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+figure .head{display:flex;justify-content:space-between;gap:8px;padding:9px 12px 0;color:#f1ece8;font-weight:600}
+figure .head small{color:#a59c98;font-weight:500;font-size:14px}
+.cv{position:relative;height:clamp(300px,46vh,520px)}
+.cv canvas{position:absolute;inset:0;width:100%;height:100%}
+.read{padding:6px 12px 10px;color:#cfc7c3;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.read b{color:#fff;font-weight:600}
+.strip{margin-top:14px}
+.bar{position:relative;height:30px;border-radius:5px;background:repeating-linear-gradient(135deg,var(--panel) 0 6px,var(--rule) 6px 8px);cursor:pointer;touch-action:none}
+.bar .judged{position:absolute;top:0;bottom:0;background:var(--ink);border-radius:5px}
+.bar .head{position:absolute;top:-4px;bottom:-4px;width:3px;margin-left:-1.5px;background:var(--red);border-radius:2px}
+.marks{position:relative;height:42px;font-size:13px;color:var(--soft)}
+.marks span{position:absolute;top:2px;padding-left:6px;border-left:1px solid var(--soft);white-space:nowrap;line-height:1.25}
+.marks span.end{transform:translateX(-100%);padding-left:0;padding-right:6px;border-left:0;border-right:1px solid var(--soft);text-align:right}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px;color:var(--soft);margin-top:2px}
+.legend i{display:inline-block;width:22px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+.controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;margin-top:12px}
+.controls button{font:600 15px/1 "Segoe UI",system-ui,sans-serif;min-height:44px;min-width:44px;padding:0 14px;border:1px solid var(--rule);border-radius:6px;background:var(--panel);color:var(--ink);cursor:pointer}
+.controls button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.controls .play{min-width:96px;background:var(--red);border-color:var(--red);color:#fff}
+.seg{display:inline-flex;gap:4px}
+.time{margin-left:auto;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--soft)}
+.notes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 40px;border-top:1px solid var(--rule);padding-top:18px}
+.notes p{margin:0 0 10px;max-width:68ch}
+.notes .k{color:var(--soft);font-size:14px;display:block}
+.tell{background:var(--panel);border-radius:8px;padding:14px 16px;margin-top:6px}
+.load{color:var(--soft);margin-top:22px}
+@media(max-width:800px){.stage.n3{grid-template-columns:repeat(2,minmax(0,1fr))}.stage.n3 figure:first-child{grid-column:1/-1}}
+@media(max-width:600px){.top{grid-template-columns:minmax(0,1fr)}.stage.n2,.stage.n3{grid-template-columns:minmax(0,1fr)}.stage.n3 figure:first-child{grid-column:auto}.cv{height:300px}.notes{grid-template-columns:minmax(0,1fr)}.time{margin-left:0;width:100%}}
+</style>
+</head>
+<body>
+<header class="band"><div class="wrap top">
+<div>
+<h1>The recordings the AI's style judge learns from</h1>
+<p class="lede">Five recordings of one person from ACCAD's motion-capture library (Male 2, CC BY 3.0). Each plays as he was captured, in chalk, and as the judge sees it, in skin colour: laid on the fighter's boxer stance. The judge only learns what moving like this looks like; nothing holds the AI to it.</p>
+</div>
+<nav class="tabs" id="tabs" aria-label="Recordings"></nav>
+</div></header>
+<main class="band" style="padding-top:0"><div class="wrap">
+<p class="load" id="load">Loading the recordings…</p>
+<div class="stage" id="stage"></div>
+<div class="strip" id="strip" hidden>
+<div class="bar" id="bar"><div class="judged" id="judged"></div><div class="head" id="playhead"></div></div>
+<div class="marks" id="marks"></div>
+<div class="legend"><span><i style="background:var(--ink)"></i>shown to the judge</span><span><i style="background:repeating-linear-gradient(135deg,var(--panel) 0 4px,var(--rule) 4px 6px)"></i>not shown</span><span><i style="background:var(--red)"></i>the fist's path in the last 0.4 s</span></div>
+<div class="controls">
+<button class="play" id="play" type="button">Pause</button>
+<button id="back" type="button" aria-label="One frame back">◀ Frame</button>
+<button id="fwd" type="button" aria-label="One frame on">Frame ▶</button>
+<span class="seg" id="speeds"></span>
+<span class="seg" id="loops"></span>
+<span class="time" id="time"></span>
+</div>
+</div>
+<section class="notes" id="notes" style="margin-top:24px" hidden></section>
+</div></main>
+<script>
+{
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const SPEEDS = [[1,"1×"],[0.5,"½×"],[0.25,"¼×"]];
+const LOOPS = [["take","Whole take"],["judged","Judged part"]];
+// The bones each figure is drawn with: [from, to, width in body heights, side] (side 0 lead, 1 rear, 2 middle).
+const CAP = {head:0,neck:1,ls:2,le:3,lw:4,lk:5,lh:6,lkn:7,la:8,lhe:9,lb:10,rs:11,re:12,rw:13,rk:14,rh:15,rkn:16,ra:17,rhe:18,rb:19};
+const LAID = {hips:0,sacrum:1,waist:2,neck:3,skb:4,skt:5};
+const side = (s, i) => 6 + s * 9 + i; // hip, knee, ankle, heel, ball, shoulder, elbow, wrist, knuckles
+let data = null, move = null, t = 0, playing = !matchMedia("(prefers-reduced-motion: reduce)").matches, speed = 1, loop = "take", last = 0;
+const panels = [];
+
+const P = (f, i) => [f[2 * i], f[2 * i + 1]];
+const mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+
+function frameAt(frames, time) {
+  const i = Math.min(frames.length - 1, Math.max(0, Math.round(time * data.fps)));
+  return [frames[i], i];
+}
+
+// Speed of a joint over the frame from i, in metres a second, as the engine
+// measures a recorded fist's (sixty a second).
+function speedOf(frames, i, joint) {
+  const k = Math.min(frames.length - 1, i + 1), j = k - 1;
+  if (j < 0) return 0;
+  const [ax, ay] = P(frames[j], joint), [bx, by] = P(frames[k], joint);
+  return Math.hypot(bx - ax, by - ay) * data.fps * data.metres_per_height;
+}
+
+function peak(frames, joint, from) {
+  let most = 0;
+  for (let i = Math.round(from * data.fps); i < frames.length; i++) most = Math.max(most, speedOf(frames, i, joint));
+  return most;
+}
+
+function makePanel(title, note, frames, kind, judgedFrom) {
+  const fig = document.createElement("figure");
+  fig.innerHTML = `<div class="head"><span>${esc(title)}</span><small>${esc(note)}</small></div><div class="cv"><canvas></canvas></div><div class="read"></div>`;
+  const canvas = fig.querySelector("canvas"), read = fig.querySelector(".read");
+  const panel = {fig, canvas, read, frames, kind, judgedFrom, ctx: canvas.getContext("2d")};
+  panel.ro = new ResizeObserver(() => { const r = canvas.getBoundingClientRect(), d = devicePixelRatio || 1; canvas.width = Math.max(1, r.width * d); canvas.height = Math.max(1, r.height * d); draw(panel); });
+  panel.ro.observe(canvas);
+  return panel;
+}
+
+// Joints of the punching fist, the hips, for a figure of `kind`.
+function fistJoint(kind, hand) { return kind === "laid" ? side(hand, 8) : (hand === 0 ? CAP.lk : CAP.rk); }
+function hipsOf(kind, f) { return kind === "laid" ? P(f, LAID.hips) : mid(P(f, CAP.lh), P(f, CAP.rh)); }
+
+function draw(panel) {
+  if (!data || !move) return;
+  const {ctx, canvas, frames, kind} = panel;
+  const W = canvas.width, H = canvas.height, d = devicePixelRatio || 1;
+  const [f, i] = frameAt(frames, t);
+  const span = 1.3, scale = H / span, floorY = H - 0.07 * scale;
+  const cx = hipsOf(kind, f)[0];
+  const X = x => W / 2 + (x - cx) * scale, Y = y => floorY - y * scale;
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = "#1d1917"; ctx.fillRect(0, floorY, W, H - floorY);
+  ctx.strokeStyle = "#4a403b"; ctx.lineWidth = 1 * d;
+  ctx.beginPath(); ctx.moveTo(0, floorY); ctx.lineTo(W, floorY); ctx.stroke();
+  // Ticks every 0.2 body heights (35 cm) on the floor, so a step shows as travel.
+  const first = Math.floor((cx - W / 2 / scale) / 0.2) * 0.2;
+  ctx.fillStyle = "#5b4f49";
+  for (let x = first; x < cx + W / 2 / scale + 0.2; x += 0.2) ctx.fillRect(X(x) - d, floorY + 4 * d, 2 * d, 10 * d);
+  const inJudged = panel.judgedFrom == null || t >= panel.judgedFrom - 1e-6;
+  const hand = move.key === "cross" ? 1 : move.key === "jab" ? 0 : -1;
+  if (kind === "laid") drawFighter(ctx, f, X, Y, scale); else drawCapture(ctx, f, X, Y, scale, d);
+  if (hand >= 0) {
+    const j = fistJoint(kind, hand);
+    ctx.lineCap = "round";
+    const trail = Math.round(0.4 * data.fps);
+    for (let k = Math.max(1, i - trail); k <= i; k++) {
+      const a = P(frames[k - 1], j), b = P(frames[k], j);
+      ctx.strokeStyle = `rgba(228,0,43,${0.25 + 0.75 * (k - i + trail) / trail})`; ctx.lineWidth = 4 * d;
+      ctx.beginPath(); ctx.moveTo(X(a[0]), Y(a[1])); ctx.lineTo(X(b[0]), Y(b[1])); ctx.stroke();
+    }
+  }
+  if (!inJudged) {
+    ctx.fillStyle = "rgba(19,16,18,0.62)"; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = "#f1ece8"; ctx.font = `600 ${14 * d}px "Segoe UI", system-ui, sans-serif`; ctx.textAlign = "center";
+    ctx.fillText("Not shown to the judge", W / 2, 26 * d);
+  }
+  if (hand >= 0) {
+    const j = fistJoint(kind, hand);
+    panel.read.innerHTML = `${hand ? "Rear" : "Lead"} fist <b>${speedOf(frames, i, j).toFixed(1)} m/s</b> now, fastest <b>${panel.peak.toFixed(1)} m/s</b>`;
+  } else {
+    const n = Math.round(data.fps / 15), a = hipsOf(kind, frames[Math.max(0, i - n)]), b = hipsOf(kind, frames[Math.min(frames.length - 1, i + n)]);
+    const v = (b[0] - a[0]) / ((Math.min(frames.length - 1, i + n) - Math.max(0, i - n)) / data.fps || 1) * data.metres_per_height;
+    panel.read.innerHTML = `Hips <b>${(hipsOf(kind, f)[1] * 175).toFixed(0)} cm</b> high, going <b>${v >= 0 ? "forward" : "back"} ${Math.abs(v).toFixed(2)} m/s</b>`;
+  }
+}
+
+function seg(ctx, a, b, w, color) {
+  ctx.strokeStyle = color; ctx.lineWidth = w; ctx.lineCap = "round";
+  ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+}
+
+function drawFighter(ctx, f, X, Y, s) {
+  const p = i => { const q = P(f, i); return [X(q[0]), Y(q[1])]; };
+  const limb = (sd, color) => {
+    const S = i => p(side(sd, i));
+    seg(ctx, S(0), S(1), 0.075 * s, color); seg(ctx, S(1), S(2), 0.058 * s, color);
+    seg(ctx, S(3), S(4), 0.04 * s, color); seg(ctx, S(2), S(3), 0.045 * s, color); seg(ctx, S(2), S(4), 0.04 * s, color);
+  };
+  const arm = (sd, color) => {
+    const S = i => p(side(sd, i));
+    seg(ctx, S(5), S(6), 0.055 * s, color); seg(ctx, S(6), S(7), 0.048 * s, color); seg(ctx, S(7), S(8), 0.052 * s, color);
+  };
+  limb(1, "#a8705a"); arm(1, "#a8705a");
+  seg(ctx, p(LAID.hips), p(LAID.sacrum), 0.13 * s, "#c88a6d");
+  seg(ctx, p(side(0, 0)), p(side(1, 0)), 0.09 * s, "#c88a6d");
+  seg(ctx, p(LAID.sacrum), p(LAID.waist), 0.11 * s, "#d19173");
+  seg(ctx, p(LAID.waist), p(LAID.neck), 0.14 * s, "#d19173");
+  seg(ctx, p(LAID.neck), p(LAID.skb), 0.045 * s, "#d19173");
+  const h = mid(p(LAID.skb), p(LAID.skt));
+  ctx.fillStyle = "#dc9a7c"; ctx.beginPath(); ctx.arc(h[0], h[1], 0.062 * s, 0, 7); ctx.fill();
+  limb(0, "#dc9a7c"); arm(0, "#e4a588");
+}
+
+function drawCapture(ctx, f, X, Y, s, d) {
+  const p = i => { const q = P(f, i); return [X(q[0]), Y(q[1])]; };
+  const hips = mid(p(CAP.lh), p(CAP.rh));
+  const chain = (ids, color, w) => { for (let k = 1; k < ids.length; k++) seg(ctx, p(ids[k - 1]), p(ids[k]), w, color); };
+  const w = Math.max(2.5 * d, 0.014 * s);
+  chain([CAP.rs, CAP.re, CAP.rw, CAP.rk], "#8d98a6", w); chain([CAP.rh, CAP.rkn, CAP.ra, CAP.rhe, CAP.rb, CAP.ra], "#8d98a6", w);
+  seg(ctx, p(CAP.lh), p(CAP.rh), w, "#b8c2ce"); seg(ctx, hips, p(CAP.neck), w, "#b8c2ce");
+  seg(ctx, p(CAP.neck), p(CAP.ls), w, "#b8c2ce"); seg(ctx, p(CAP.neck), p(CAP.rs), w, "#8d98a6");
+  seg(ctx, p(CAP.neck), p(CAP.head), w, "#d7dfe8");
+  ctx.strokeStyle = "#d7dfe8"; ctx.lineWidth = w; ctx.beginPath(); const hd = p(CAP.head); ctx.arc(hd[0], hd[1], 0.055 * s, 0, 7); ctx.stroke();
+  chain([CAP.lh, CAP.lkn, CAP.la, CAP.lhe, CAP.lb, CAP.la], "#d7dfe8", w); chain([CAP.ls, CAP.le, CAP.lw, CAP.lk], "#eef3f8", w);
+  ctx.fillStyle = "#eef3f8";
+  for (let k = 0; k < 20; k++) { const q = p(k); ctx.beginPath(); ctx.arc(q[0], q[1], w * 0.9, 0, 7); ctx.fill(); }
+}
+
+function judgedFrom() { return move.judged_from == null ? 0 : move.judged_from; }
+
+function show(key) {
+  move = data.moves.find(m => m.key === key) || data.moves[0];
+  for (const b of $("tabs").children) b.setAttribute("aria-pressed", b.dataset.key === move.key);
+  for (const p of panels) p.ro.disconnect();
+  panels.length = 0;
+  const stage = $("stage");
+  stage.innerHTML = "";
+  const jf = judgedFrom();
+  if (move.original_captured) {
+    panels.push(makePanel("Captured, before editing", "the judge never sees this", move.original_captured, "cap", null));
+    panels.push(makePanel("Captured, after editing", move.file, move.captured, "cap", null));
+  } else {
+    panels.push(makePanel("As captured", move.file, move.captured, "cap", null));
+  }
+  panels.push(makePanel("As the judge sees it", "on the fighter's boxer stance", move.laid, "laid", jf));
+  stage.className = "stage n" + panels.length;
+  const hand = move.key === "cross" ? 1 : 0;
+  for (const p of panels) { p.peak = peak(p.frames, fistJoint(p.kind, hand), p.kind === "laid" ? jf : 0); stage.appendChild(p.fig); }
+  const dur = move.duration;
+  $("judged").style.left = (jf / dur * 100) + "%"; $("judged").style.width = ((dur - jf) / dur * 100) + "%";
+  const marks = [];
+  if (move.judged_from > 0) marks.push([move.sets_off, "fist starts"]);
+  for (const m of move.marks || []) marks.push(m);
+  $("marks").innerHTML = marks.map(([at, label]) => `<span class="${at / dur > 0.7 ? "end" : ""}" style="left:${(at / dur * 100).toFixed(2)}%">${esc(at.toFixed(2))} s<br>${esc(label)}</span>`).join("");
+  $("notes").innerHTML = `<div><h2>${esc(move.move)}</h2>
+<p><span class="k">File</span>src/recorded/${esc(move.file)}, ${esc(dur.toFixed(2))} s</p>
+<p><span class="k">Captured</span>${esc(move.take)}</p>
+<p><span class="k">Changed</span>${esc(move.edits)}</p>
+<p><span class="k">Shown to the judge</span>${move.judged_from > 0 ? `from ${esc(move.judged_from.toFixed(2))} s to the end (0.1 s before the fist starts)` : "the whole take"}</p></div>
+<div><h2>What to look at</h2><p>${esc(move.look)}</p>
+<div class="tell"><p style="margin:0">Tell me in chat what looks wrong: which move, about when, and what a boxer would correct. Nothing here changes anything.</p></div></div>`;
+  $("notes").hidden = false; $("strip").hidden = false;
+  t = loop === "judged" ? jf : 0;
+  try { if (location.hash.slice(1) !== move.key) history.replaceState(null, "", "#" + move.key); } catch (err) { /* a frame that keeps its address */ }
+  render();
+}
+
+function render() {
+  for (const p of panels) draw(p);
+  const dur = move.duration;
+  $("playhead").style.left = (t / dur * 100) + "%";
+  $("time").textContent = `${t.toFixed(2)} s of ${dur.toFixed(2)} s`;
+  $("play").textContent = playing ? "Pause" : "Play";
+}
+
+function tick(now) {
+  const dt = Math.min(0.1, (now - last) / 1000); last = now;
+  if (playing && move) {
+    const from = loop === "judged" ? judgedFrom() : 0;
+    t += dt * speed;
+    if (t > move.duration) t = from + (t - move.duration) % Math.max(1e-3, move.duration - from);
+    if (t < from) t = from;
+    render();
+  }
+  requestAnimationFrame(tick);
+}
+
+function seek(e) {
+  const r = $("bar").getBoundingClientRect();
+  t = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * move.duration;
+  render();
+}
+
+function stepFrames(n) { playing = false; t = Math.min(move.duration, Math.max(0, Math.round(t * data.fps + n) / data.fps)); render(); }
+
+function setup() {
+  $("tabs").innerHTML = data.moves.map((m, k) => `<button type="button" data-key="${esc(m.key)}" aria-pressed="false">${esc(m.move.replace(/ \(.*\)/, ""))}</button>`).join("");
+  $("tabs").addEventListener("click", e => { const b = e.target.closest("button"); if (b) show(b.dataset.key); });
+  $("speeds").innerHTML = SPEEDS.map(([v, l]) => `<button type="button" data-v="${v}" aria-pressed="${v === speed}">${l}</button>`).join("");
+  $("speeds").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; speed = +b.dataset.v; for (const x of $("speeds").children) x.setAttribute("aria-pressed", x === b); });
+  $("loops").innerHTML = LOOPS.map(([v, l]) => `<button type="button" data-v="${v}" aria-pressed="${v === loop}">${l}</button>`).join("");
+  $("loops").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; loop = b.dataset.v; for (const x of $("loops").children) x.setAttribute("aria-pressed", x === b); if (loop === "judged" && t < judgedFrom()) t = judgedFrom(); render(); });
+  $("play").addEventListener("click", () => { playing = !playing; render(); });
+  $("back").addEventListener("click", () => stepFrames(-1));
+  $("fwd").addEventListener("click", () => stepFrames(1));
+  $("bar").addEventListener("pointerdown", e => { playing = false; $("bar").setPointerCapture(e.pointerId); seek(e); });
+  $("bar").addEventListener("pointermove", e => { if (e.buttons) seek(e); });
+  addEventListener("keydown", e => {
+    if (e.target.closest && e.target.closest("input,textarea")) return;
+    if (e.key === " ") { e.preventDefault(); playing = !playing; render(); }
+    else if (e.key === "ArrowLeft") stepFrames(-1);
+    else if (e.key === "ArrowRight") stepFrames(1);
+    else if (/^[1-5]$/.test(e.key)) show(data.moves[+e.key - 1].key);
+  });
+  addEventListener("hashchange", () => { const k = location.hash.slice(1); if (data.moves.some(m => m.key === k) && k !== move.key) show(k); });
+  $("load").remove();
+  show(location.hash.slice(1));
+  requestAnimationFrame(now => { last = now; requestAnimationFrame(tick); });
+}
+
+async function load() {
+  try {
+    // A copy for opening from disk carries the data in the page (`preview.html`).
+    const inline = document.getElementById("recordings");
+    if (inline) { data = JSON.parse(inline.textContent); setup(); return; }
+    const res = await fetch("data.json");
+    if (!res.ok) throw new Error("data.json: " + res.status);
+    let text;
+    if (res.body && res.body.getReader) {
+      const reader = res.body.getReader(); const parts = []; let got = 0;
+      for (;;) { const {done, value} = await reader.read(); if (done) break; parts.push(value); got += value.length; $("load").textContent = `Loading the recordings… ${(got / 1024).toFixed(0)} kB`; }
+      text = new TextDecoder().decode(await new Blob(parts).arrayBuffer());
+    } else {
+      text = await res.text();
+    }
+    data = JSON.parse(text);
+    setup();
+  } catch (err) {
+    $("load").textContent = "The recordings could not be loaded: " + err.message;
+  }
+}
+load();
+}
+</script>
+</body>
+</html>
