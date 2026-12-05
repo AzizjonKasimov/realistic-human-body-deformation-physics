@@ -342,6 +342,9 @@ fn try_once(
     let mut noted = 0;
     // A bone out in a wound stays the wound's for as long as it shows.
     let mut wounded: Vec<bool> = Vec::new();
+    // Each bone that showed through whole skin on the step before, for
+    // `RP_TELL` to tell only as one begins to.
+    let mut bare_before: Vec<bool> = Vec::new();
     let trace: usize = std::env::var("RP_TRACE")
         .ok()
         .and_then(|steps| steps.parse().ok())
@@ -382,6 +385,23 @@ fn try_once(
             say!(told, "  seed {seed} step {step}, joint {joint}:");
             for line in crate::inspect::followed_joint(&world, joint, 0.05, false) {
                 say!(told, "    {line}");
+            }
+            // What its fighter is doing, down: the stage of getting up.
+            let body = world.bones[world.bone_joints[joint].a].body as usize;
+            if let Some(down) = world.bodies[body]
+                .mover
+                .as_ref()
+                .and_then(|mover| mover.down.as_ref())
+            {
+                say!(told, "    {}", down.describe());
+            }
+            // The joint against its range, with what its muscles and its
+            // stop gave and where its muscles aim it.
+            let name = joint_name(&world, joint);
+            for line in crate::inspect::joint_lines(&world, world.bone_joints[joint].b) {
+                if line.starts_with(&name) {
+                    say!(told, "    {line}");
+                }
             }
             // `RP_DRAW=FILE` writes those steps for `tools/draw_moment.py`,
             // the joint's second bone followed.
@@ -500,10 +520,29 @@ fn try_once(
                         .bare_bones
                         .entry(without_fighter(bone_name(&world, bare.bone)))
                         .or_default() += 1;
+                    // With `RP_TELL`, each time a bone begins to show
+                    // through whole skin: when, which, and how far out.
+                    if tell && !bare_before.get(bare.bone).copied().unwrap_or(false) {
+                        say!(
+                            told,
+                            "  seed {seed}, {:.2} s (step {step}): bone through whole skin, {}, fighter {body} {}, {:.1} px out",
+                            step as f64 * dt,
+                            without_fighter(bone_name(&world, bare.bone)),
+                            PHASES[phases[body]],
+                            bare.out
+                        );
+                    }
                 }
                 _ => {}
             }
         }
+        bare_before.clear();
+        bare_before.extend(
+            showing
+                .iter()
+                .zip(&wounded)
+                .map(|(&shows, &wound)| shows && !wound),
+        );
         for (wound, shows) in wounded.iter_mut().zip(showing) {
             *wound &= shows;
         }
@@ -573,10 +612,13 @@ fn try_once(
 /// serious injury as it came, and `RP_TRACE=STEPS` to print the settling
 /// and each of the first STEPS steps of every try: each fighter's phase and
 /// the joints standing 5 degrees or more past their ranges. `RP_TELL` also
-/// says what parted each joint and the joint's number, and `RP_JOINT=J`
+/// says what parted each joint and the joint's number, and each time a bone
+/// begins to show through whole skin, when, which, and how far; `RP_JOINT=J`
 /// with `RP_JOINT_STEPS=FROM-TO` follows joint J through each phase of
-/// those steps (`inspect::followed_joint`), with `RP_DRAW=FILE` writing
-/// them for `tools/draw_moment.py`; `RP_TRUNK=0` leaves the trunk of a
+/// those steps (`inspect::followed_joint`), with what its fighter is doing
+/// down and the joint against its range, its muscles' aim and its stop's
+/// torque (`inspect::joint_lines`), and `RP_DRAW=FILE` writes them for
+/// `tools/draw_moment.py`; `RP_TRUNK=0` leaves the trunk of a
 /// fighter whose trunk turns (`one_ai::trunk_turns`) as its stance holds
 /// it.
 #[test]

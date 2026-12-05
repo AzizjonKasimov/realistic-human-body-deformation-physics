@@ -58,14 +58,7 @@ pub const AMP_FEATURES: usize = POSE_JOINTS + 1 + 8 + 2 + POSE_JOINTS;
 pub(crate) fn turn_ranges(world: &World, body: usize) -> [(f64, f64); ACTION_SIZE] {
     let (rig, frame) = fighter_of(world, body);
     let mut ranges = [(0.0, 0.0); ACTION_SIZE];
-    let range = |index: usize| {
-        let joint = &world.bone_joints[index];
-        // The muscles aim `-facing` times a turn past the joint's own aim
-        // (`World::aim_joints`), within the joint's range from its rest.
-        let one = -frame.facing * (joint.min_angle - joint.drive.aim);
-        let other = -frame.facing * (joint.max_angle - joint.drive.aim);
-        (one.min(other), one.max(other))
-    };
+    let range = |index: usize| super::mover::turn_range(&world.bone_joints[index], frame.facing);
     for (place, &hinge) in rig.hinges.iter().enumerate() {
         ranges[place] = range(hinge);
     }

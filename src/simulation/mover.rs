@@ -1114,6 +1114,52 @@ fn side_of(limb: Limb) -> Option<Side> {
     }
 }
 
+/// How far `joint` of a side-view fighter facing `facing` can be turned, as
+/// a pose's turns count it (`World::aim_joints`: from the joint's aim in the
+/// stance, the figure's way round), the low end first: its muscles aim
+/// `-facing` times a turn past the joint's own aim, within the joint's range
+/// from its rest.
+pub(super) fn turn_range(joint: &BoneJoint, facing: f64) -> (f64, f64) {
+    let one = -facing * (joint.min_angle - joint.drive.aim);
+    let other = -facing * (joint.max_angle - joint.drive.aim);
+    (one.min(other), one.max(other))
+}
+
+/// The turn `turn` asks of a joint, brought into the joint's range `(low,
+/// high)` as `turn_range` gives it: the same way round a whole number of
+/// turns away, where that lies in the range, and else the range's end nearer
+/// it round the circle, as a muscle can pull its joint to its end and no
+/// further (Unreal Engine projects a drive's target onto its joint's limits
+/// so, `FConstraintInstance::ClampDriveTargetToLimits`). Counted within a
+/// half turn either way of the stance's, as `aim_joints` counts it, a turn
+/// of about half a turn flips from one side to the other: getting up off its
+/// front with its rear leg folded up behind it, a fighter's rear foot, up in
+/// the air and set on the floor as it lay, was asked to fold 194 degrees
+/// from its stance;
+/// blended from where it lay, the ankle's aim went 37 degrees past one end
+/// of its range, then, as the asked turn passed half a turn, jumped in one
+/// step to past the other end and on to 74 degrees past it, and its muscles
+/// swung the foot through the whole range and on until the ankle slipped,
+/// 53 degrees past (`self_harm::print_self_harm`, pairs, seed 9).
+pub(super) fn into_range(turn: f64, (low, high): (f64, f64)) -> f64 {
+    let full = 2.0 * PI;
+    // The same way round, at or above the low end and less than a turn on.
+    let mut up = turn;
+    while up < low {
+        up += full;
+    }
+    while up >= low + full {
+        up -= full;
+    }
+    if up <= high {
+        up
+    } else if up - high <= low + full - up {
+        high
+    } else {
+        low
+    }
+}
+
 impl World {
     /// Has the hold on side-view fighter `body`'s hips carry them as its
     /// moves will (`Carry`), from where they stand: set before the body
@@ -2074,7 +2120,9 @@ impl World {
     /// slides its shoulders across its chest; with `from`, each joint's turn
     /// as a move began and how far from it toward `joints` the joint has
     /// come (`rise.rs`), so that a body getting up is asked first for where
-    /// its joints already are.
+    /// its joints already are. A fighter whose muscles keep within its
+    /// joints' ranges (`Rig::aims_within_ranges`) has each joint aimed within
+    /// its range (`into_range`) wherever `joints` puts it.
     pub(super) fn aim_joints(
         &mut self,
         body: usize,
@@ -2088,11 +2136,22 @@ impl World {
         let asked = joints.directions();
         let built = Joints::of(&mover.stance);
         let stood = built.directions();
+        let within = rig.aims_within_ranges();
         let mut turns = [0.0; 16];
         for (place, &hinge) in Hinge::ALL.iter().enumerate() {
             // The window's angles run the other way from the figure's for
             // a fighter facing right, and the same way for its mirror image.
             let mut turn = wrap_angle(asked.turn(hinge) - stood.turn(hinge));
+            // A fighter whose muscles keep within its joints' ranges is asked
+            // for the turn within the range, or for the range's nearer end
+            // (`into_range`), before it is blended from where the joint was.
+            let range = within
+                .then(|| self.bone_joints.get(rig.hinges[place]))
+                .flatten()
+                .map(|joint| turn_range(joint, frame.facing));
+            if let Some(range) = range {
+                turn = into_range(turn, range);
+            }
             // Both within the joint's range, which for a shoulder spans more
             // than half a turn: taken the shorter way round, an arm lying
             // over a knocked-out fighter's head swung on up past it, away
@@ -2102,6 +2161,9 @@ impl World {
             }
             if let Some(driven) = &mover.driven {
                 turn += driven.turns[place];
+            }
+            if let Some((low, high)) = range {
+                turn = turn.clamp(low, high);
             }
             turns[place] = turn;
             let was = mover.last_turns.map_or(turn, |last| last[place]);

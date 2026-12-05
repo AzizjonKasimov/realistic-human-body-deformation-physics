@@ -58,10 +58,12 @@ pub fn bent_joints(world: &World) -> Vec<BentJoint> {
 /// length and the loads its two bones carry (what slips or tears it,
 /// `judge_bone_joints`), the force its hold gave its second bone over the
 /// last substep, in newtons, across the screen and down it, the torque its
-/// muscles gave ([`World::joint_torque`]) and the torque the stop at the
-/// end of its range gave ([`World::joint_effort`]), and whether it has
-/// slipped out of place or torn. A joint folded far past its
-/// range whose stop gives little is bearing more than the stop can.
+/// muscles gave ([`World::joint_torque`]) and the turn they aim it at, on
+/// the same scale as its turn and range (`JointDrive::aim` and `swing`), the
+/// torque the stop at the end of its range gave ([`World::joint_effort`]),
+/// and whether it has slipped out of place or torn. A joint folded far past
+/// its range whose stop gives little is bearing more than the stop can; one
+/// whose muscles aim it far past its range is asked for more than it bends.
 pub fn joint_lines(world: &World, bone: usize) -> Vec<String> {
     let bones = world.bones();
     let mut lines = Vec::new();
@@ -76,8 +78,16 @@ pub fn joint_lines(world: &World, bone: usize) -> Vec<String> {
         let (held, stopped) = world.joint_effort(index).unwrap_or_default();
         let pull = world.joint_pull(index).unwrap_or_default();
         let muscles = world.joint_torque(index);
+        // Within a half turn of zero, as the muscles take it (`stance.rs`).
+        let mut aimed = joint.drive.aim + joint.drive.swing;
+        while aimed > std::f64::consts::PI {
+            aimed -= 2.0 * std::f64::consts::PI;
+        }
+        while aimed < -std::f64::consts::PI {
+            aimed += 2.0 * std::f64::consts::PI;
+        }
         lines.push(format!(
-            "{} [{index}] with {} [{other}]: turned {turned:+.2} rad, its range {:+.2} to {:+.2}{}, stretched {:+.0}% of {:.1} px, loads {:.0} and {:.0}, held with {held:.0} N ({:+.0} across, {:+.0} down), its muscles gave {muscles:+.1} N m and its stop {stopped:+.1}{}{}",
+            "{} [{index}] with {} [{other}]: turned {turned:+.2} rad, its range {:+.2} to {:+.2}{}, stretched {:+.0}% of {:.1} px, loads {:.0} and {:.0}, held with {held:.0} N ({:+.0} across, {:+.0} down), its muscles gave {muscles:+.1} N m aiming at {aimed:+.2} and its stop {stopped:+.1}{}{}",
             joint_name(world, index),
             bone_name(world, other),
             joint.min_angle,

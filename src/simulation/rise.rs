@@ -1030,6 +1030,32 @@ mod tests {
         assert_eq!(world.stats.broken_bone_joints, 0, "a joint tore");
     }
 
+    /// A joint of a fighter whose muscles keep within its joints' ranges
+    /// (`Rig::aims_within_ranges`) is asked for the turn within its range,
+    /// or for the range's nearer end (`mover::into_range`), and never for one
+    /// end and then the other as the turn asked of it passes half a turn
+    /// from its stance's: a boxer's rear ankle (its range -1.07 to +0.20 rad
+    /// from the stance), getting up with its foot up in the air, was asked
+    /// to fold 3.08 rad and then 3.20 (taken the other way round, -3.08),
+    /// was aimed past one end and then past the other in one step, and
+    /// slipped (`self_harm::print_self_harm`, pairs, seed 9).
+    #[test]
+    fn a_turn_no_joint_takes_is_asked_as_its_ranges_nearer_end() {
+        use super::super::mover::into_range;
+        let ankle = (-1.07, 0.20);
+        // Within the range, the same way round a whole turn away or not.
+        assert!((into_range(-0.5, ankle) + 0.5).abs() < 1e-12);
+        assert!((into_range(-0.5 + 2.0 * PI, ankle) + 0.5).abs() < 1e-12);
+        // Just past either end: that end.
+        assert_eq!(into_range(0.3, ankle), 0.20);
+        assert_eq!(into_range(-1.2, ankle), -1.07);
+        // Either side of half a turn from the stance: the same end.
+        assert_eq!(into_range(3.08, ankle), -1.07);
+        assert_eq!(into_range(3.20 - 2.0 * PI, ankle), -1.07);
+        // Nearer the high end round the circle: the high end.
+        assert_eq!(into_range(2.5, ankle), 0.20);
+    }
+
     /// A fighter shoved over onto its back sits up at its first try: its
     /// legs reach for the feet it draws in from where its seat sits
     /// (`Anchor::Seat`). Reached for where the pose first put them, from a
