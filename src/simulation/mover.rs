@@ -774,6 +774,14 @@ impl Mover {
         });
     }
 
+    /// The movement AI's punch is over, its fist back at its guard
+    /// (`ai_fighters.rs`, `World::follow_punch`): its strike ends.
+    pub(super) fn end_driven_strike(&mut self) {
+        if self.strike.is_some_and(|strike| strike.given.is_some()) {
+            self.strike = None;
+        }
+    }
+
     /// Its feet's balls stand at `feet`, in body heights forward of where it
     /// was built, the lead foot's first, moved there by the movement AI
     /// (`ai_fighters.rs`): it stands where its stance would have its feet

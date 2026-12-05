@@ -301,10 +301,45 @@ pub(crate) fn amp_features(before: &Reading, now: &Reading, dt: f64) -> [f32; AM
     out
 }
 
+/// How far a punch's fist moves forward of where it stood in its guard, from
+/// the hips, in body heights (5 cm), before the punch counts as set off: a
+/// fighter's punch is marked a strike then (`ai_fighters`,
+/// `World::follow_punch`), and over once its fist is back within this of its
+/// guard; and a recorded punch is shown to the judge from a little before
+/// then (`punch_sets_off`).
+pub(crate) const FIST_SET_OFF: f64 = 0.03;
+
+/// How long before its fist sets off a recorded punch is shown to the judge
+/// as the punch (`amp_reference`), in seconds: three thirtieths. The
+/// recorded boxer stands in his guard for the first 0.23 s of the jab's take
+/// and steps in, his fist setting off about 0.37 s in, and shown all of it,
+/// the judge took a fighter standing still while asked for a punch for one
+/// throwing it (the plan's step 2).
+const JUDGE_LEAD_IN: f64 = 0.1;
+
+/// When the fist of punch `clip`'s recording, laid on `stance`, has moved
+/// `FIST_SET_OFF` forward of where it stood at the take's start, from the
+/// hips, in seconds into the take, at a thirtieth of a second; 0 for a move
+/// that is no punch.
+pub(crate) fn punch_sets_off(clip: Clip, stance: crate::profile::Stance) -> f64 {
+    if !clip.is_strike() {
+        return 0.0;
+    }
+    let side = usize::from(clip == Clip::Cross);
+    let readings = clip.readings(stance);
+    let reach = |reading: &Reading| reading.fists[side].0 - reading.hips.0;
+    let guard = readings.first().map_or(0.0, reach);
+    readings
+        .iter()
+        .position(|reading| reach(reading) - guard > FIST_SET_OFF)
+        .map_or(0.0, |frame| frame as f64 / 30.0)
+}
+
 /// What the recordings did over each thirtieth of a second
-/// (`amp_features`), every move of `MOVES` from its first moment to its
-/// last, laid on the stance a fighter built with `materials` stands in, as
-/// the AIs that follow them see them: the judge's examples of a person
+/// (`amp_features`), every move of `MOVES` laid on the stance a fighter
+/// built with `materials` stands in, as the AIs that follow them see them,
+/// from its first moment to its last, a punch from `JUDGE_LEAD_IN` before
+/// its fist sets off (`punch_sets_off`): the judge's examples of a person
 /// moving, and which move each is (`move_index`).
 pub fn amp_reference(materials: &Materials) -> (Vec<f32>, Vec<u8>) {
     let stance = crate::profile::Stance::of(materials.boxer_stance);
@@ -312,7 +347,10 @@ pub fn amp_reference(materials: &Materials) -> (Vec<f32>, Vec<u8>) {
     let mut moves = Vec::new();
     for (index, &clip) in MOVES.iter().enumerate() {
         let readings = clip.readings(stance);
-        for pair in readings.windows(2) {
+        let first =
+            super::training::frame_of((punch_sets_off(clip, stance) - JUDGE_LEAD_IN).max(0.0))
+                .min(readings.len().saturating_sub(2));
+        for pair in readings[first..].windows(2) {
             features.extend(amp_features(&pair[0], &pair[1], 1.0 / 30.0));
             moves.push(index as u8);
         }
@@ -436,6 +474,24 @@ mod tests {
                 assert!((a - b).abs() < 1e-5, "{a} came back as {b}");
             }
         }
+    }
+
+    /// The recorded punches' fists set off after the recorded boxer has begun
+    /// to step in, and the judge is shown each from a tenth of a second
+    /// before that, its standing start left out.
+    #[test]
+    fn the_judge_sees_each_punch_from_just_before_its_fist_sets_off() {
+        use crate::profile::Stance;
+        for stance in Stance::ALL {
+            for clip in [Clip::Jab, Clip::Cross] {
+                let set_off = punch_sets_off(clip, stance);
+                assert!(
+                    (0.2..0.6).contains(&set_off),
+                    "{clip:?} sets off at {set_off:.2} s"
+                );
+            }
+        }
+        assert_eq!(punch_sets_off(Clip::Stand, Stance::Classic), 0.0);
     }
 
     /// The judge's examples: every pair of recorded moments of every move,
