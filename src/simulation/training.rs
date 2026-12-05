@@ -353,16 +353,20 @@ impl Clip {
     /// still in the stance, which a move may begin from, and ends with them
     /// stopping, which a held move must not reach (`take_ends`, read from
     /// the takes: hips height and speed, trunk lean, knees, feet apart, the
-    /// guard): the advance pauses from 5.0 s and at 6.25 s the person stands
-    /// up and drops the guard, the fighter copying it before it fell; the
-    /// retreat stops stepping at 6.0 s; the bounce calms down from 6.5 s.
+    /// guard). Stepping forward and back were cut and played 1.5 times as
+    /// fast on 2026-12-05 (`tools/motion/edit_timing.py`, the user's
+    /// direction: leave out where the person stops and stands up, and step
+    /// as fast as trained boxers): the advance now stops at 3.2 s (before,
+    /// it paused from 5.0 s and at 6.25 s the person stood up and dropped
+    /// the guard, the fighter copying it before it fell); the retreat stops
+    /// stepping at 3.2 s (6.0 before); the bounce calms down from 6.5 s.
     /// Each second moment is a moment of both feet down and slow, which
-    /// earlier moments of the take match (the advance's 4.0 and 2.25 s, the
-    /// retreat's 4.0 s, the bounce's peaks at 2.75 and 4.75 s).
+    /// earlier moments of the take match (the advance's 2.5 and 1.33 s, the
+    /// retreat's 1.87 s, the bounce's peaks at 2.75 and 4.75 s).
     pub fn held(self) -> (f64, f64) {
         match self {
-            Clip::Advance => (1.0, 5.0),
-            Clip::Retreat => (1.6, 5.0),
+            Clip::Advance => (0.5, 3.167),
+            Clip::Retreat => (0.267, 2.533),
             Clip::Bounce => (0.6, 6.0),
             // The stance held: every moment alike, any loops into any.
             Clip::Stand => (0.5, 3.5),
@@ -439,23 +443,181 @@ impl Clip {
         })[self.index()]
     }
 
-    /// The recording laid on `stance` and read as a fighter built in it is
-    /// read (`read_pose`) at each thirtieth of a second from its start,
-    /// worked out once: what changing moves compares the fighter with.
+    /// The recording laid on `stance` within the fighter's joints' ranges
+    /// (`laid_within_ranges`) and read as a fighter built in it is read
+    /// (`read_pose`) at each thirtieth of a second from its start, worked
+    /// out once: what changing moves compares the fighter with, and the
+    /// style judge's examples (`one_ai::amp_reference`).
     pub(crate) fn readings(self, stance: Stance) -> &'static [Reading] {
         static READINGS: [std::sync::OnceLock<[Vec<Reading>; Clip::COUNT]>; 2] =
             [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
         &READINGS[stance.index()].get_or_init(|| {
             Clip::ALL.map(|clip| {
                 let recording = clip.recording();
-                let pose = stance.pose();
                 moments_between(0.0, recording.duration())
                     .into_iter()
-                    .map(|seconds| read_pose(&recording.pose_at(seconds, &pose), stance))
+                    .map(|seconds| {
+                        read_pose(&laid_within_ranges(recording, seconds, stance), stance)
+                    })
                     .collect()
             })
         })[self.index()]
     }
+}
+
+/// `recording`'s pose at `seconds` laid on `stance` (`Recording::pose_at`)
+/// and brought within every joint's range (`fighter::hinge_range`): the
+/// part of the pose that sets a joint past its range moved just far enough. A recording laid on the boxer's stance
+/// asked the rear hip to swing the thigh back past its range on 21% of
+/// stepping forward, by up to 12 degrees, the rear ankle down by up to 13
+/// in the jab, and the head back by up to 14 in the cross
+/// (`print_recording_ranges`): the style judge was shown poses the fighter
+/// cannot make, partly from flattening a turned-out rear leg into a side
+/// view, where the recorded person's rear knee even bent backward, up to 17
+/// degrees in the jab. The parts moved: the lower back's, the chest's, the
+/// neck's and the head's leans for their joints, each turning what it
+/// carries with it, and a foot's pitch for the ankle, each turned the least
+/// either way that does; a fist toward the stance's guard for the shoulder,
+/// elbow and wrist; and a foot's ball toward where the stance stands it
+/// from the hips for the hip and the knee.
+pub(crate) fn laid_within_ranges(
+    recording: &Recording,
+    seconds: f64,
+    stance: Stance,
+) -> profile::Pose {
+    let stood = stance.pose();
+    within_ranges(recording.pose_at(seconds, &stood), &stood)
+}
+
+/// `pose` with every joint brought within its range, as
+/// `laid_within_ranges` says, toward `stood`.
+fn within_ranges(pose: profile::Pose, stood: &profile::Pose) -> profile::Pose {
+    use profile::{Joints, Pose};
+    let straight = Joints::of(&profile::upright()).directions();
+    let past = |pose: &Pose, hinge: Hinge| {
+        let turn = wrap_angle(Joints::of(pose).directions().turn(hinge) - straight.turn(hinge));
+        let (low, high) = super::fighter::hinge_range(hinge);
+        (low - turn).max(turn - high).max(0.0)
+    };
+    let guard = |side: usize| {
+        let held = Joints::of(stood).shoulder[side];
+        (stood.fists[side].0 - held.0, stood.fists[side].1 - held.1)
+    };
+    // `pose` with the part that turns `hinge` turned `by` radians, for a
+    // joint a single angle turns: a trunk's or neck's lean, which carries
+    // what lies beyond it, and a foot's pitch.
+    let turned = |pose: &Pose, hinge: Hinge, by: f64| {
+        let mut out = *pose;
+        let field = match hinge {
+            Hinge::Back => 0,
+            Hinge::Mid => 1,
+            Hinge::Neck => 2,
+            Hinge::Head => 3,
+            Hinge::Ankle(side) => {
+                out.feet[side.index()].pitch += by;
+                return out;
+            }
+            _ => return out,
+        };
+        for (at, value) in [
+            &mut out.lumbar,
+            &mut out.thorax,
+            &mut out.neck,
+            &mut out.head,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if at >= field {
+                *value += by;
+            }
+        }
+        out
+    };
+    // `pose` with `hinge`'s part moved `share` of the way to where the
+    // stance holds it, for a joint its fist or its foot's place turns.
+    let moved = |pose: &Pose, hinge: Hinge, share: f64| {
+        let mut out = *pose;
+        match hinge {
+            Hinge::Back | Hinge::Mid | Hinge::Neck | Hinge::Head | Hinge::Ankle(_) => {}
+            Hinge::Shoulder(side) | Hinge::Elbow(side) | Hinge::Wrist(side) => {
+                let s = side.index();
+                let shoulder = Joints::of(pose).shoulder[s];
+                let (along, up) = guard(s);
+                let wanted = (shoulder.0 + along, shoulder.1 + up);
+                out.fists[s] = (
+                    pose.fists[s].0 + share * (wanted.0 - pose.fists[s].0),
+                    pose.fists[s].1 + share * (wanted.1 - pose.fists[s].1),
+                );
+            }
+            Hinge::Hip(side) | Hinge::Knee(side) => {
+                let s = side.index();
+                let ball = stood.feet[s].ball;
+                let wanted = (
+                    pose.hips.0 + ball.0 - stood.hips.0,
+                    pose.hips.1 + ball.1 - stood.hips.1,
+                );
+                let now = pose.feet[s].ball;
+                out.feet[s].ball = (
+                    now.0 + share * (wanted.0 - now.0),
+                    now.1 + share * (wanted.1 - now.1),
+                );
+            }
+        }
+        out
+    };
+    let mut pose = pose;
+    // A joint brought in may push one before it out again (a foot moved in
+    // for the hip turns the ankle): three passes.
+    for _ in 0..3 {
+        for &hinge in &Hinge::ALL {
+            if past(&pose, hinge) <= 0.0 {
+                continue;
+            }
+            if matches!(
+                hinge,
+                Hinge::Back | Hinge::Mid | Hinge::Neck | Hinge::Head | Hinge::Ankle(_)
+            ) {
+                // Turned the least either way that brings it within its
+                // range: outward a half degree at a time, then finer.
+                let step = 0.5f64.to_radians();
+                let found = (1..=180).find_map(|k| {
+                    [1.0, -1.0].into_iter().find_map(|way| {
+                        let by = way * step * f64::from(k);
+                        (past(&turned(&pose, hinge, by), hinge) <= 0.0).then_some(by)
+                    })
+                });
+                if let Some(by) = found {
+                    let (mut within, mut beyond) = (by, by - by.signum() * step);
+                    for _ in 0..16 {
+                        let middle = 0.5 * (within + beyond);
+                        if past(&turned(&pose, hinge, middle), hinge) > 0.0 {
+                            beyond = middle;
+                        } else {
+                            within = middle;
+                        }
+                    }
+                    pose = turned(&pose, hinge, within);
+                }
+                continue;
+            }
+            if past(&moved(&pose, hinge, 1.0), hinge) > 0.0 {
+                pose = moved(&pose, hinge, 1.0);
+                continue;
+            }
+            let (mut within, mut beyond) = (1.0, 0.0);
+            for _ in 0..24 {
+                let share = 0.5 * (within + beyond);
+                if past(&moved(&pose, hinge, share), hinge) > 0.0 {
+                    beyond = share;
+                } else {
+                    within = share;
+                }
+            }
+            pose = moved(&pose, hinge, within);
+        }
+    }
+    pose
 }
 
 /// Each thirtieth of a second from `from` to `to`, in seconds.
@@ -2291,7 +2453,11 @@ mod tests {
     /// 0.04 s held a neck marker that jumped 8 cm in a frame, and from there
     /// the whole move asked the fighter's neck 0.28 rad back. (The limbs move
     /// by where the feet and fists go, and the moves hold the knees and the
-    /// shoulders up to 0.34 rad from the guard over half of them.)
+    /// shoulders up to 0.34 rad from the guard over half of them.) A punch,
+    /// cut since 2026-12-05 to begin where the punch begins, is mostly the
+    /// punch, and the recorded cross tilts the head back about 0.25 rad
+    /// through most of it: a punch is held to it at its first and last
+    /// moments instead, which stand in the guard.
     #[test]
     fn no_move_holds_the_spine_far_from_the_guard() {
         for clip in Clip::ALL {
@@ -2304,6 +2470,18 @@ mod tests {
                 .collect();
             for (place, hinge) in Hinge::ALL.iter().enumerate() {
                 if !matches!(hinge, Hinge::Back | Hinge::Mid | Hinge::Neck | Hinge::Head) {
+                    continue;
+                }
+                if clip.is_strike() {
+                    for (moment, pose) in [("first", &poses[0]), ("last", &poses[poses.len() - 1])]
+                    {
+                        let turn = pose.turns[place];
+                        assert!(
+                            turn.abs() < MOST_HELD_LEAN,
+                            "{clip:?}: the {} is turned {turn:+.3} rad from the guard at its {moment} moment",
+                            hinge_name(*hinge)
+                        );
+                    }
                     continue;
                 }
                 let mut turns: Vec<f64> = poses.iter().map(|pose| pose.turns[place]).collect();
@@ -2726,10 +2904,16 @@ mod tests {
             let recording = clip.recording();
             let mut past = [[0u32; 2]; POSE_JOINTS];
             let mut most = [[0.0f64; 2]; POSE_JOINTS];
+            // The same of the poses brought within the ranges, as the style
+            // judge is shown them (`laid_within_ranges`).
+            let mut fitted_past = 0u32;
+            let mut fitted_most = 0.0f64;
             let mut moments = 0u32;
             let mut seconds = from;
             while seconds <= to {
                 let asked = Joints::of(&recording.pose_at(seconds, &laid_on)).directions();
+                let fitted =
+                    Joints::of(&super::laid_within_ranges(recording, seconds, stance)).directions();
                 for (place, &hinge) in Hinge::ALL.iter().enumerate() {
                     let turn = wrap_angle(asked.turn(hinge) - straight.turn(hinge));
                     let (low, high) = super::super::fighter::hinge_range(hinge);
@@ -2738,6 +2922,12 @@ mod tests {
                             past[place][way] += 1;
                             most[place][way] = most[place][way].max(over);
                         }
+                    }
+                    let turn = wrap_angle(fitted.turn(hinge) - straight.turn(hinge));
+                    let over = (low - turn).max(turn - high);
+                    if over > 1e-6 {
+                        fitted_past += 1;
+                        fitted_most = fitted_most.max(over);
                     }
                 }
                 moments += 1;
@@ -2762,6 +2952,14 @@ mod tests {
             }
             if !any {
                 println!("  every joint asked within its range");
+            }
+            if fitted_past == 0 {
+                println!("  as the judge is shown it, every joint within its range");
+            } else {
+                println!(
+                    "  as the judge is shown it, still past a range {fitted_past} times, by up to {:.1} deg",
+                    fitted_most.to_degrees()
+                );
             }
             // The ankles, which are asked the most: how far up the stance
             // already turns each, how far the move's poses turn it, and how

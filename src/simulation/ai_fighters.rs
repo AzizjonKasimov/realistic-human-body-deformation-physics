@@ -1049,12 +1049,9 @@ impl World {
         let current = ai.follow.clip;
         if wanted != current || asked.is_some() {
             ai.follow.switch_to_nearest(self, body, wanted, false);
-            // A punch's clock starts where its recorded fist is about to
-            // set off, not at the recorded boxer's lead-in: with its clock
-            // at 0, the AI, which learned its punches' timing from the
-            // recordings, stood 0.37 to 0.47 s before its fist moved; from
-            // there, 0.13 to 0.15 s (`print_ai_reaction`, run retrain1).
-            ai.move_age = one_ai::move_clock_start(wanted, ai.follow.stance);
+            // A punch's clock starts where the AI's punches set off
+            // (`one_ai::PUNCH_CLOCK_START`).
+            ai.move_age = one_ai::move_clock_start(wanted);
             if wanted.is_strike() {
                 let hand = punching_side(wanted);
                 ai.punching = Some(Punch {

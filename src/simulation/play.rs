@@ -778,9 +778,11 @@ mod tests {
                 seconds += play.action_seconds();
                 assert!(seconds < 5.0, "{punch:?} never came back to the guard");
             }
+            // It plays its whole recording, guard to guard.
+            let whole = punch.recording().duration();
             assert!(
-                seconds >= 1.6,
-                "a tapped {punch:?} lasted only {seconds:.2} s"
+                seconds >= whole - 0.1,
+                "a tapped {punch:?} lasted only {seconds:.2} s of its {whole:.2} s"
             );
             assert_eq!(play.clip(), Clip::Stand);
             let mut thrown = 0;

@@ -355,22 +355,29 @@ pub(crate) fn amp_features(before: &Reading, now: &Reading, dt: f64) -> [f32; AM
 /// the hips, in body heights (5 cm), before the punch counts as set off: a
 /// fighter's punch is marked a strike then (`ai_fighters`,
 /// `World::follow_punch`), and over once its fist is back within this of its
-/// guard; and a recorded punch is shown to the judge from a little before
-/// then (`punch_sets_off`).
+/// guard (`punch_sets_off` for a recorded punch).
 pub(crate) const FIST_SET_OFF: f64 = 0.03;
 
-/// How long before its fist sets off a recorded punch is shown to the judge
-/// as the punch (`amp_reference`), in seconds: three thirtieths. The
-/// recorded boxer stands in his guard for the first 0.23 s of the jab's take
-/// and steps in, his fist setting off about 0.37 s in, and shown all of it,
-/// the judge took a fighter standing still while asked for a punch for one
-/// throwing it (the plan's step 2).
-const JUDGE_LEAD_IN: f64 = 0.1;
+/// Where the one AI's clock of a punch starts as the punch is asked for
+/// (what it sees as the move's age, `free_observation`), in seconds; every
+/// other move's starts at 0. The AI released with engine v0.22 learned to
+/// set its fist off 0.37 to 0.47 s into its punch's clock, from recordings
+/// that began with the recorded boxer standing in his guard; with its clock
+/// started here, its fist moved 0.13 to 0.15 s after the key, the cross
+/// landing at 0.25 to 0.27 s (`print_ai_reaction`, run retrain1). The
+/// recordings now begin where the punch begins, its legs and hips starting
+/// it (the user's direction, 2026-12-05), the fist setting off 0.13 s (the
+/// jab) and 0.19 s (the cross) in: a clock started here carries the AI's
+/// timing over to them, and an AI trained afresh learns from any start
+/// (DReCon, Bergamin et al. 2019, starts a move's clock where its motion
+/// starts).
+pub(crate) const PUNCH_CLOCK_START: f64 = 0.3;
 
 /// When the fist of punch `clip`'s recording, laid on `stance`, has moved
 /// `FIST_SET_OFF` forward of where it stood at the take's start, from the
 /// hips, in seconds into the take, at a thirtieth of a second; 0 for a move
 /// that is no punch.
+#[cfg(test)]
 pub(crate) fn punch_sets_off(clip: Clip, stance: crate::profile::Stance) -> f64 {
     if !clip.is_strike() {
         return 0.0;
@@ -385,34 +392,33 @@ pub(crate) fn punch_sets_off(clip: Clip, stance: crate::profile::Stance) -> f64 
         .map_or(0.0, |frame| frame as f64 / 30.0)
 }
 
-/// Where the one AI's clock of move `clip` starts as the move is asked for
-/// (what it sees as the move's age, `free_observation`), in seconds: for a
-/// punch, where the judge's example of it starts, `JUDGE_LEAD_IN` before
-/// its recorded fist sets off (`punch_sets_off`), so that the AI, which
-/// learned its punches' timing from their recordings, throws at once rather
-/// than standing through the recorded boxer's lead-in first (DReCon,
-/// Bergamin et al. 2019, starts a move's clock where its motion starts);
-/// 0 for every other move.
-pub(crate) fn move_clock_start(clip: Clip, stance: crate::profile::Stance) -> f64 {
-    (punch_sets_off(clip, stance) - JUDGE_LEAD_IN).max(0.0)
+/// Where the one AI's clock of move `clip` starts as the move is asked for,
+/// in seconds (`PUNCH_CLOCK_START`).
+pub(crate) fn move_clock_start(clip: Clip) -> f64 {
+    if clip.is_strike() {
+        PUNCH_CLOCK_START
+    } else {
+        0.0
+    }
 }
 
 /// What the recordings did over each thirtieth of a second
 /// (`amp_features`), every move of `MOVES` laid on the stance a fighter
-/// built with `materials` stands in, as the AIs that follow them see them,
-/// from its first moment to its last, a punch from `JUDGE_LEAD_IN` before
-/// its fist sets off (`punch_sets_off`): the judge's examples of a person
-/// moving, and which move each is (`move_index`).
+/// built with `materials` stands in, within the fighter's joints' ranges,
+/// as the AIs that follow them see them (`Clip::readings`), from its first
+/// moment to its last: the judge's examples of a person moving, and which
+/// move each is (`move_index`). Each recording begins where its move
+/// begins: a punch with its legs and hips starting it, the recorded boxer's
+/// standing in his guard before it cut away, and stepping forward ending
+/// where he stops, before he stands up (the user's directions, 2026-12-05;
+/// `tools/motion/edit_timing.py`).
 pub fn amp_reference(materials: &Materials) -> (Vec<f32>, Vec<u8>) {
     let stance = crate::profile::Stance::of(materials.boxer_stance);
     let mut features = Vec::new();
     let mut moves = Vec::new();
     for (index, &clip) in MOVES.iter().enumerate() {
         let readings = clip.readings(stance);
-        let first =
-            super::training::frame_of((punch_sets_off(clip, stance) - JUDGE_LEAD_IN).max(0.0))
-                .min(readings.len().saturating_sub(2));
-        for pair in readings[first..].windows(2) {
+        for pair in readings.windows(2) {
             features.extend(amp_features(&pair[0], &pair[1], 1.0 / 30.0));
             moves.push(index as u8);
         }
@@ -538,7 +544,6 @@ mod tests {
     fn print_recordings_for_viewing() {
         use crate::profile::{Joints, Stance};
         let stance = Stance::Boxer;
-        let base = stance.pose();
         let originals = [
             crate::recorded::Recording::parse(include_str!("../recorded/jab_accad.csv")),
             crate::recorded::Recording::parse(include_str!("../recorded/cross_accad.csv")),
@@ -559,7 +564,13 @@ mod tests {
             // true fastest; the judge reads every other one.
             let count = libm::round(recording.duration() * 60.0) as usize;
             let poses: Vec<_> = (0..=count)
-                .map(|frame| recording.pose_at(frame as f64 / 60.0, &base))
+                .map(|frame| {
+                    super::super::training::laid_within_ranges(
+                        recording,
+                        frame as f64 / 60.0,
+                        stance,
+                    )
+                })
                 .collect();
             // Where a punch's fist sets off, on this take as laid.
             let side = usize::from(clip == Clip::Cross);
@@ -576,14 +587,8 @@ mod tests {
             } else {
                 0.0
             };
-            // The judge's own first moment, a thirtieth of a second at a time
-            // (`amp_reference`).
-            let judged = original.is_none().then(|| {
-                let first = super::super::training::frame_of(
-                    (punch_sets_off(clip, stance) - JUDGE_LEAD_IN).max(0.0),
-                );
-                first as f64 / 30.0
-            });
+            // The judge is shown each recording whole (`amp_reference`).
+            let judged = original.is_none().then_some(0.0);
             let frames: Vec<String> = poses
                 .iter()
                 .map(|pose| {
@@ -652,17 +657,18 @@ mod tests {
         }
     }
 
-    /// The recorded punches' fists set off after the recorded boxer has begun
-    /// to step in, and the judge is shown each from a tenth of a second
-    /// before that, its standing start left out.
+    /// The recorded punches begin where the punch begins: the fist sets off
+    /// within a quarter of a second of the recording's start, after the
+    /// legs and hips have begun it, not after the recorded boxer has stood
+    /// in his guard.
     #[test]
-    fn the_judge_sees_each_punch_from_just_before_its_fist_sets_off() {
+    fn each_recorded_punch_begins_where_the_punch_begins() {
         use crate::profile::Stance;
         for stance in Stance::ALL {
             for clip in [Clip::Jab, Clip::Cross] {
                 let set_off = punch_sets_off(clip, stance);
                 assert!(
-                    (0.2..0.6).contains(&set_off),
+                    (0.05..0.25).contains(&set_off),
                     "{clip:?} sets off at {set_off:.2} s"
                 );
             }
