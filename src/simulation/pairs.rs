@@ -182,7 +182,16 @@ impl PairEnv {
         let stray_limit = if one_ai { None } else { practice.stray_limit };
         let starts: Vec<World> = START_SPACINGS
             .iter()
-            .map(|&spacing| start_world(settings, spacing, stray_limit, one_ai, teacher))
+            .map(|&spacing| {
+                start_world(
+                    settings,
+                    spacing,
+                    stray_limit,
+                    one_ai,
+                    teacher,
+                    practice.last_action,
+                )
+            })
             .collect();
         let world = starts[0].clone();
         let mut env = PairEnv {
@@ -505,6 +514,7 @@ fn start_world(
     stray_limit: Option<f64>,
     one_ai: bool,
     teacher: Option<&'static TrainedAis>,
+    last_action: bool,
 ) -> World {
     let mut materials = Materials {
         fighters_by_ai: true,
@@ -521,7 +531,7 @@ fn start_world(
     for _ in 0..SETTLE_STEPS {
         world.step(dt, &InputState::default(), crate::scenarios::SCENARIO_WIDTH);
     }
-    world.hand_the_ais_to_training(stray_limit, one_ai, teacher);
+    world.hand_the_ais_to_training(stray_limit, one_ai, teacher, last_action);
     world
 }
 
@@ -727,7 +737,7 @@ mod tests {
         for (name, settings) in [("old", Vec::new()), ("new", vec![new])] {
             let starts: Vec<World> = START_SPACINGS
                 .iter()
-                .map(|&spacing| start_world(&settings, spacing, None, true, None))
+                .map(|&spacing| start_world(&settings, spacing, None, true, None, false))
                 .collect();
             let world = &starts[0];
             let ranges = super::super::one_ai::turn_ranges(world, 0);

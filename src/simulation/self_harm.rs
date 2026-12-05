@@ -284,7 +284,7 @@ fn start(company: Company, settings: &[(String, String)]) -> World {
         }
         world.step(dt, &InputState::default(), crate::scenarios::SCENARIO_WIDTH);
     }
-    world.hand_the_ais_to_training(None, true, None);
+    world.hand_the_ais_to_training(None, true, None, false);
     world
 }
 

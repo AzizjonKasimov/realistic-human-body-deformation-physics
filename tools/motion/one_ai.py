@@ -303,6 +303,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         pairs=True,
         one_ai=True,
         teacher=args.teacher,
+        last_action=args.last_action,
     )
     n, obs_size, act = engine.envs, engine.obs, engine.act
     move_of = np.array([MOVES.index(clip) if clip in MOVES else 0 for clip in engine.all_clips])

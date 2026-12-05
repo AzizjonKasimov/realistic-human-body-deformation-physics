@@ -299,6 +299,10 @@ pub(super) struct AiMover {
     /// one AI for all moves sees of its move and of how fast it moves.
     move_age: f64,
     previous: Option<Reading>,
+    /// The action its AI chose last, empty as its move begins afresh: what
+    /// a one AI that learned to see it sees of it (`AiPractice::last_action`,
+    /// or the built-in AI's inputs).
+    last_action: Vec<f32>,
 }
 
 /// A fighter training moves in a world of two (`pairs.rs`): what its AI is
@@ -314,6 +318,9 @@ struct AiPractice {
     teacher: Option<&'static TrainedAis>,
     /// What its teacher would do for the action it is to take now.
     label: Option<Vec<f32>>,
+    /// The one AI learning also sees its own last action
+    /// (`training::Practice::last_action`).
+    last_action: bool,
     /// How it stood as its action began, read as a recorded pose reads
     /// (`one_ai::amp_reading`).
     amp_from: Option<Reading>,
@@ -392,6 +399,7 @@ impl AiMover {
             practice: None,
             move_age: 0.0,
             previous: None,
+            last_action: Vec::new(),
         }
     }
 
@@ -634,6 +642,7 @@ impl World {
             ai.follow.begin_at(self, body, 0.0);
             ai.move_age = 0.0;
             ai.previous = None;
+            ai.last_action.clear();
         }
         // Leaning past where training ended a try as a fall, it falls. (A
         // leg flung out, which ends a try of practice too, is left to the AI:
@@ -685,6 +694,9 @@ impl World {
         if let Some(practice) = ai.practice.as_mut() {
             practice.amp_from = practice.free.then(|| one_ai::amp_reading(self, body));
         }
+        if free {
+            ai.last_action = chosen.to_vec();
+        }
         // Where its feet stand now, for where the game and the other
         // fighter take it to stand (`World::fighter_stands`), and for the
         // hand-written moves should it go down.
@@ -712,7 +724,7 @@ impl World {
     /// nothing.
     fn ai_sees(&self, body: usize, ai: &AiMover) -> Vec<f32> {
         if ai.free() {
-            return one_ai::free_observation(
+            let mut seen = one_ai::free_observation(
                 self,
                 body,
                 ai.previous.as_ref(),
@@ -720,6 +732,24 @@ impl World {
                 ai.move_age,
                 self.jaw_ahead(body),
             );
+            // Its own last action, for an AI that learned to see it: one
+            // training teaches so, or one built in that takes more inputs.
+            let sees_last = ai.practice.as_ref().map_or_else(
+                || {
+                    ai.ais
+                        .free
+                        .as_ref()
+                        .is_some_and(|policy| policy.inputs() > seen.len())
+                },
+                |practice| practice.last_action,
+            );
+            if sees_last {
+                let size = one_ai::free_action_size(self, body);
+                seen.extend(
+                    (0..size).map(|place| ai.last_action.get(place).copied().unwrap_or(0.0)),
+                );
+            }
+            return seen;
         }
         let mut seen = ai.follow.observation(self, body, false);
         if ai.practice.is_some() || ai.ais.policy(ai.follow.clip).inputs() > seen.len() {
@@ -885,6 +915,7 @@ impl World {
         stray_limit: Option<f64>,
         free: bool,
         teacher: Option<&'static TrainedAis>,
+        last_action: bool,
     ) {
         for state in &mut self.bodies {
             if let Some(ai) = state.ai.as_mut() {
@@ -892,6 +923,7 @@ impl World {
                     stray_limit,
                     free,
                     teacher,
+                    last_action,
                     ..AiPractice::default()
                 });
             }

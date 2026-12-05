@@ -178,6 +178,11 @@ pub struct Practice {
     /// followed their moves worse from a still start to the end of their held
     /// parts (the advance kept up 74% of the way, where it kept up 93%).
     pub long_holds: f64,
+    /// The one AI also sees the action it chose last
+    /// (`one_ai::free_observation`), as walking robots' AIs do (Rudin et
+    /// al. 2022 and most since): knowing what it last commanded, it can keep
+    /// its next command smooth.
+    pub last_action: bool,
 }
 
 /// The share of a punch's reward that is for its fist coming to its target

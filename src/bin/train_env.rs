@@ -9,7 +9,7 @@
 //!             [--loops] [--switch-every SECONDS] [--long-holds SHARE] [--max-try SECONDS]
 //!             [--target] [--pushes SECONDS]
 //!   train_env --pairs --envs N [--threads T] [--stray-limit METRES] [--max-try SECONDS]
-//!             [--seed N] [--set NAME=VALUE ...] [--one-ai [--teacher FOLDER]]
+//!             [--seed N] [--set NAME=VALUE ...] [--one-ai [--teacher FOLDER] [--last-action]]
 //!   train_env --scoring [--threads T] [--clips ...] [--lookahead] [--set ...]
 //!
 //! `--clips` names the moves the fighters follow (`--clip` one), shared out
@@ -55,7 +55,9 @@
 //! `MOVES`). `--teacher FOLDER` (a run's `ais/`, an AI for each move) has the
 //! header say `labels=1`, and `R` and `S` end with what those AIs would do
 //! for each fighter's next action, as the one AI's action (N*A f32,
-//! `one_ai::teacher_action`), for the one AI to copy.
+//! `one_ai::teacher_action`), for the one AI to copy. `--last-action` has
+//! the one AI also see the action it chose last, after all it sees
+//! (`training::Practice::last_action`).
 //!
 //! `--adaptive-starts` starts more tries just before where tries fail,
 //! `--lookahead` lets the fighters see the target poses further ahead (the
@@ -284,6 +286,7 @@ fn main() -> io::Result<()> {
         long_holds: value("--long-holds")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0.0),
+        last_action: flag("--last-action"),
         ..Practice::default()
     };
 

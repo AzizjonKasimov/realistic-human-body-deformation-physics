@@ -160,6 +160,7 @@ class Engine:
         one_ai=False,
         teacher=None,
         scoring=False,
+        last_action=False,
     ):
         if not EXE.exists():
             sys.exit(f"build it first: cargo build --release --bin train_env ({EXE})")
@@ -184,7 +185,8 @@ class Engine:
             + (["--pairs"] if pairs else [])
             + (["--one-ai"] if one_ai else [])
             + (["--teacher", str(teacher)] if teacher else [])
-            + (["--scoring"] if scoring else []),
+            + (["--scoring"] if scoring else [])
+            + (["--last-action"] if last_action else []),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
         )
@@ -1499,6 +1501,7 @@ def main():
     parser.add_argument("--critic-width", type=int, default=512)
     parser.add_argument("--actor-width", type=int, default=256, help="with --one-ai: the actor's layers' width (an AI grown to it by grow_ai.py --actor-width)")
     parser.add_argument("--lcp", type=float, default=0.0, help="with --one-ai: how strongly the played action is kept from changing faster than what the AI sees (a Lipschitz-constrained policy on the action without noise, xqc.py)")
+    parser.add_argument("--last-action", action="store_true", help="with --one-ai: the AI also sees the action it chose last, after all it sees (an --init run that did not takes it in at zero weight)")
     parser.add_argument("--fresh-buffer", action="store_true", help="with --one-ai --init: leave the run's buffer behind (its samples gathered under other rewards or recordings)")
     parser.add_argument("--judge-window", type=int, default=1, help="with --one-ai: how many actions in a row the style judge sees (one cannot show a shake)")
     parser.add_argument("--critic-depth", type=int, default=4)
