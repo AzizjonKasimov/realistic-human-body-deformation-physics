@@ -1248,15 +1248,24 @@ mod tests {
 
     /// `world`'s fighters moved by the AIs in the folder `RP_AIS` names, if
     /// it names one: a training run's `ais/`, before they are built in.
+    /// With `RP_AIS_RIGHT=FOLDER` as well, the right fighter is moved by that
+    /// run's AIs instead, the left by `RP_AIS`'s: one AI set against another
+    /// in the same fights (cross-play), to tell an AI that falls more from
+    /// one whose opponent, the same AI, got harder to stand against. Both
+    /// fighters are built on `RP_AIS`'s body.
     fn with_ais(mut world: World) -> World {
-        if let Ok(folder) = std::env::var("RP_AIS") {
-            let ais: &'static TrainedAis = Box::leak(Box::new(
-                TrainedAis::from_folder(std::path::Path::new(&folder)).expect("RP_AIS's AIs"),
-            ));
-            for state in &mut world.bodies {
-                if let Some(ai) = state.ai.as_mut() {
-                    ai.ais = ais;
-                }
+        let load = |name: &str| -> Option<&'static TrainedAis> {
+            let folder = std::env::var(name).ok()?;
+            Some(Box::leak(Box::new(
+                TrainedAis::from_folder(std::path::Path::new(&folder))
+                    .unwrap_or_else(|error| panic!("{name}'s AIs: {error}")),
+            )))
+        };
+        let (left, right) = (load("RP_AIS"), load("RP_AIS_RIGHT"));
+        for (body, state) in world.bodies.iter_mut().enumerate() {
+            let chosen = if body == 1 { right.or(left) } else { left };
+            if let (Some(ai), Some(ais)) = (state.ai.as_mut(), chosen) {
+                ai.ais = ais;
             }
         }
         world
@@ -1845,8 +1854,22 @@ mod tests {
                 .collect()
         });
         // Thrown, landed on the head, the body, an arm or a leg, the landing
-        // speeds summed, and falls.
-        let totals = std::sync::Mutex::new([0.0f64; 7]);
+        // speeds summed, and falls; each fighter's apart, the left's first
+        // (with `RP_AIS_RIGHT`, two AIs against each other).
+        let totals = std::sync::Mutex::new([[0.0f64; 7]; 2]);
+        // How near the fighters stood: the steps both stood, the steps their
+        // hips were nearer than two fighters stand (`mover::NEAREST_STAND`),
+        // the room between them summed, and the falls that came while they
+        // stood that near.
+        let room = std::sync::Mutex::new([0.0f64; 4]);
+        // Each fall: whether a blow had knocked the fighter out, the move it
+        // was making, how long since it last stood up (or the fight began),
+        // and the fight it was in.
+        let falls = std::sync::Mutex::new(Vec::<(bool, Clip, f64, u64)>::new());
+        // How far the chest leaned forward on each step a fighter stood
+        // (`chest_lean`), in tenths of a radian: lunging at the other shows as
+        // a lean far past a boxer's.
+        let leans = std::sync::Mutex::new([0u32; 16]);
         let next = std::sync::atomic::AtomicUsize::new(0);
         std::thread::scope(|scope| {
             for _ in 0..std::thread::available_parallelism().map_or(4, |n| n.get()) {
@@ -1858,7 +1881,12 @@ mod tests {
                     let mut world = fighters();
                     let dt = world.materials.fixed_dt;
                     let mut moves = RandomMoves::new(seed);
-                    let mut mine = [0.0f64; 7];
+                    let mut mine = [[0.0f64; 7]; 2];
+                    let mut near = [0.0f64; 4];
+                    let mut fell = Vec::new();
+                    let mut leaned = [0u32; 16];
+                    let mut stood_at = [0.0f64; 2];
+                    let mut clock = 0.0f64;
                     let mut was = [(false, Clip::Stand, 0.0f64); 2];
                     for _ in 0..(20.0 / dt) as usize {
                         let mut input = InputState::default();
@@ -1868,6 +1896,7 @@ mod tests {
                             }
                         }
                         world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
+                        clock += dt;
                         for punch in world.landed_punches() {
                             let place = match punch.struck {
                                 Struck::Head => 1,
@@ -1875,13 +1904,43 @@ mod tests {
                                 Struck::Arm => 3,
                                 Struck::Leg => 4,
                             };
-                            mine[place] += 1.0;
-                            mine[5] += punch.speed;
+                            let by = punch.by.min(1);
+                            mine[by][place] += 1.0;
+                            mine[by][5] += punch.speed;
+                        }
+                        // The room beyond where two fighters stand, in body
+                        // heights (`World::hips_room`), while both stand.
+                        let gap = world.hips_room(0);
+                        let crowded = gap < 0.0;
+                        if gap.is_finite() && !world.fighter_fallen(0) && !world.fighter_fallen(1) {
+                            near[0] += 1.0;
+                            near[1] += f64::from(u8::from(crowded));
+                            near[2] += gap;
+                        }
+                        for body in 0..2 {
+                            if !world.fighter_fallen(body) {
+                                let tenths = (chest_lean(&world, body).max(0.0) * 10.0) as usize;
+                                leaned[tenths.min(15)] += 1;
+                            }
                         }
                         for (body, before) in was.iter_mut().enumerate() {
                             let down = world.fighter_fallen(body);
                             if down && !before.0 {
-                                mine[6] += 1.0;
+                                mine[body][6] += 1.0;
+                                near[3] += f64::from(u8::from(crowded));
+                                let clip = world.bodies[body]
+                                    .ai
+                                    .as_ref()
+                                    .map_or(Clip::Stand, |ai| ai.follow.clip);
+                                fell.push((
+                                    world.knocked_out(body),
+                                    clip,
+                                    clock - stood_at[body],
+                                    seed,
+                                ));
+                            }
+                            if !down && before.0 {
+                                stood_at[body] = clock;
                             }
                             if let Some(ai) = world.bodies[body].ai.as_ref() {
                                 // A punch begun: its move is a punch whose
@@ -1889,7 +1948,7 @@ mod tests {
                                 let clip = ai.follow.clip;
                                 if clip.is_strike() && (clip != before.1 || ai.move_age < before.2)
                                 {
-                                    mine[0] += 1.0;
+                                    mine[body][0] += 1.0;
                                 }
                                 *before = (down, clip, ai.move_age);
                             } else {
@@ -1898,13 +1957,48 @@ mod tests {
                         }
                     }
                     let mut all = totals.lock().expect("totals");
-                    for (sum, value) in all.iter_mut().zip(mine) {
+                    for (side, values) in all.iter_mut().zip(mine) {
+                        for (sum, value) in side.iter_mut().zip(values) {
+                            *sum += value;
+                        }
+                    }
+                    let mut room = room.lock().expect("room");
+                    for (sum, value) in room.iter_mut().zip(near) {
                         *sum += value;
+                    }
+                    falls.lock().expect("falls").extend(fell);
+                    for (sum, count) in leans.lock().expect("leans").iter_mut().zip(leaned) {
+                        *sum += count;
                     }
                 });
             }
         });
-        let all = totals.into_inner().expect("totals");
+        let sides = totals.into_inner().expect("totals");
+        let room = room.into_inner().expect("room");
+        let falls = falls.into_inner().expect("falls");
+        let leans = leans.into_inner().expect("leans");
+        if std::env::var("RP_AIS_RIGHT").is_ok() {
+            let fighter_minutes = seeds.len() as f64 * 20.0 / 60.0;
+            for (side, name) in [(0, "left (RP_AIS)"), (1, "right (RP_AIS_RIGHT)")] {
+                let one = sides[side];
+                let landed = one[1] + one[2] + one[3] + one[4];
+                println!(
+                    "the {name}: punches thrown {:.0}, landed {:.0} ({:.0}%) at {:.2} m/s on average; fell {:.0} times ({:.2} a fighter-minute)",
+                    one[0],
+                    landed,
+                    100.0 * landed / one[0].max(1.0),
+                    one[5] / landed.max(1.0),
+                    one[6],
+                    one[6] / fighter_minutes
+                );
+            }
+        }
+        let mut all = [0.0f64; 7];
+        for side in sides {
+            for (sum, value) in all.iter_mut().zip(side) {
+                *sum += value;
+            }
+        }
         let landed = all[1] + all[2] + all[3] + all[4];
         let minutes = seeds.len() as f64 * 2.0 * 20.0 / 60.0;
         println!(
@@ -1922,6 +2016,57 @@ mod tests {
             all[5] / landed.max(1.0),
             all[6],
             all[6] / minutes
+        );
+        println!(
+            "standing: hips nearer than two fighters stand on {:.0}% of the steps, {:.3} body heights of room beyond that on average; {:.0} of the {:.0} falls came while that near",
+            100.0 * room[1] / room[0].max(1.0),
+            room[2] / room[0].max(1.0),
+            room[3],
+            all[6]
+        );
+        // What each fall was: a knockout or not, how soon after standing up,
+        // the move, and how the falls lie across the fights.
+        let knocked = falls.iter().filter(|fall| fall.0).count();
+        let soon = falls.iter().filter(|fall| !fall.0 && fall.2 < 2.0).count();
+        let mut by_move: Vec<(Clip, usize)> = Vec::new();
+        for fall in falls.iter().filter(|fall| !fall.0) {
+            match by_move.iter_mut().find(|(clip, _)| *clip == fall.1) {
+                Some(entry) => entry.1 += 1,
+                None => by_move.push((fall.1, 1)),
+            }
+        }
+        let mut per_fight: Vec<(u64, usize)> = Vec::new();
+        for fall in &falls {
+            match per_fight.iter_mut().find(|(seed, _)| *seed == fall.3) {
+                Some(entry) => entry.1 += 1,
+                None => per_fight.push((fall.3, 1)),
+            }
+        }
+        per_fight.sort_by(|a, b| b.1.cmp(&a.1));
+        let stood: u32 = leans.iter().sum();
+        let share = |from: usize| {
+            100.0 * f64::from(leans[from..].iter().sum::<u32>()) / f64::from(stood.max(1))
+        };
+        println!(
+            "chest leaning forward, of the steps a fighter stood: past 0.3 rad (17 deg) {:.1}%, past 0.5 rad (29 deg) {:.1}%, past 0.7 rad (40 deg) {:.1}%",
+            share(3),
+            share(5),
+            share(7)
+        );
+        println!(
+            "falls: {knocked} knockouts; of the {} others, {soon} within 2 s of standing up (or the fight's start); by move: {}; the most in one fight: {}",
+            falls.len() - knocked,
+            by_move
+                .iter()
+                .map(|(clip, count)| format!("{} {count}", clip.name()))
+                .collect::<Vec<_>>()
+                .join(", "),
+            per_fight
+                .iter()
+                .take(5)
+                .map(|(seed, count)| format!("fight {seed}: {count}"))
+                .collect::<Vec<_>>()
+                .join(", ")
         );
     }
 
