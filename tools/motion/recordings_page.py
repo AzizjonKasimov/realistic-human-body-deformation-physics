@@ -41,7 +41,7 @@ TAKES = {
         "move": "Standing in the guard",
         "file": "stand.csv",
         "take": "ACCAD Male 2, Martial Arts Walks/Turns, \"E8 - bounce\", its first moment",
-        "edits": "One still pose, the first moment of the bounce take, held for 4 s. The bounce itself is not used.",
+        "edits": "One still pose, the first moment of the bounce take, held for 4 s. The bounce itself is not used. His rear knee, bent 1 degree backward, now bends forward as far (tools/motion/fix_knees.py).",
         "look": "His own guard holds the lead forearm out level at chest height, a martial artist's rather than a boxer's; the fighter keeps its own guard, and only his changes from this first pose are laid on it.",
     },
     "advance": {
@@ -55,7 +55,7 @@ TAKES = {
         "move": "Stepping back",
         "file": "retreat.csv",
         "take": "ACCAD Male 2, Martial Arts Walks/Turns, \"E5 - retreat\"",
-        "edits": "The take's first 0.05 s cut off, where the neck marker jumped 8 cm; then cut to 1.2-6.1 s, from just before he steps to where he stops, and played 1.5 times as fast (2026-12-05). It now averages 0.87 m/s, up to 1.7.",
+        "edits": "The take's first 0.05 s cut off, where the neck marker jumped 8 cm; then cut to 1.2-6.1 s, from just before he steps to where he stops, and played 1.5 times as fast (2026-12-05). It now averages 0.87 m/s, up to 1.7. His rear knee bent backward on a third of the moments, by up to 9 degrees: it now bends forward as far (tools/motion/fix_knees.py).",
         "look": "Is the stepping back now quick and boxer-like? Every pose on the fighter is kept within its joint ranges.",
     },
     "jab": {
@@ -63,7 +63,7 @@ TAKES = {
         "file": "jab.csv",
         "original": "jab_accad",
         "take": "ACCAD Male 2, Martial Arts Punches, \"E1 - Jab left\", cut from 0.65 to 2.35 s of the take",
-        "edits": "The fist's path rebuilt (tools/motion/edit_punch.py): straight out to 0.997 of the arm's length, the elbow at 171 degrees, at a boxer's speed (8.4 m/s at the fastest). Then cut to where his legs and hips start the punch, his standing in the guard before it left out, and that start played twice as fast (edit_timing.py, 2026-12-05): the fist sets off 0.15 s in and reaches full reach at 0.22 s. Legs, trunk and head as captured, a 14 cm step in included.",
+        "edits": "The fist's path rebuilt (tools/motion/edit_punch.py): straight out to 0.997 of the arm's length, the elbow at 171 degrees, at a boxer's speed (8.4 m/s at the fastest). Then cut to where his legs and hips start the punch, his standing in the guard before it left out, and that start played twice as fast (edit_timing.py, 2026-12-05): the fist sets off 0.15 s in and reaches full reach at 0.22 s. Legs, trunk and head as captured, a 14 cm step in included, but his rear knee, bent backward by up to 17 degrees throughout, now bends forward as far (tools/motion/fix_knees.py).",
         "look": "Is the arm straight enough now, and does the punch start from the legs as it should? The original, before the edits, plays beside it with its standing start; the judge never sees that one.",
     },
     "cross": {
@@ -71,7 +71,7 @@ TAKES = {
         "file": "cross.csv",
         "original": "cross_accad",
         "take": "ACCAD Male 2, Martial Arts Punches, \"E4 - cross right\", cut from 0.12 to 1.90 s of the take",
-        "edits": "The fist's path rebuilt the same way, to 0.997 of the arm, the elbow at 171 degrees (8.9 m/s at the fastest), with the upper body leaning in 0.12 rad (7 degrees) at full reach; cut to where his legs and hips start it, that start played twice as fast: the fist sets off 0.17 s in, full reach at 0.28 s.",
+        "edits": "The fist's path rebuilt the same way, to 0.997 of the arm, the elbow at 171 degrees (8.9 m/s at the fastest), with the upper body leaning in 0.12 rad (7 degrees) at full reach; cut to where his legs and hips start it, that start played twice as fast: the fist sets off 0.17 s in, full reach at 0.28 s. His rear knee, bent backward by up to 14 degrees on two thirds of the moments, now bends forward as far (tools/motion/fix_knees.py).",
         "look": "Through most of this punch the recorded boxer's head tilts back, about 15 degrees: chin up, which boxers avoid. On the fighter the head is kept within its range, but still tilts back. Tell me if it should be held still instead.",
     },
 }
