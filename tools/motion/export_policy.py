@@ -75,7 +75,7 @@ def run_folded(layers, inputs: np.ndarray) -> np.ndarray:
 def write_policy(state: dict, obs: int, act: int, out: Path) -> str:
     """Writes one actor (an `xqc.Actor` state dict) as the engine reads it;
     gives a line saying what was written."""
-    actor = xqc.Actor(obs, act)
+    actor = xqc.Actor(obs, act, state["body.1.weight"].shape[0])
     actor.load_state_dict(state)
     actor.eval()
     layers = folded_layers(actor)

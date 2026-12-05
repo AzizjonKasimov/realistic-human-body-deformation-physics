@@ -327,6 +327,9 @@ struct AiPractice {
     /// fastest it landed on the head, in metres a second (0 if it has not).
     hit: bool,
     landed_at: f64,
+    /// How long after its key the punch under way first landed on the
+    /// other's head, in seconds (`Punch::age`), if it has.
+    landed_after: Option<f64>,
     /// How far its hips may stray from its recording's path, in metres,
     /// before its try ends (`training::Practice::stray_limit`).
     stray_limit: Option<f64>,
@@ -751,9 +754,13 @@ impl World {
             .fold(None, |most: Option<f64>, speed| {
                 Some(most.map_or(speed, |most| most.max(speed)))
             });
+        let after = ai.punching.as_ref().map(|punch| punch.age);
         if let (Some(practice), Some(speed)) = (ai.practice.as_mut(), fastest) {
             practice.hit = true;
             practice.landed_at = practice.landed_at.max(speed);
+            if practice.landed_after.is_none() {
+                practice.landed_after = after;
+            }
         }
     }
 
@@ -809,6 +816,7 @@ impl World {
                 fighter,
                 dt,
                 practice.hit.then_some(practice.landed_at),
+                practice.landed_after,
                 fist_off.filter(|_| in_reach),
             )
         } else {
@@ -1041,7 +1049,12 @@ impl World {
         let current = ai.follow.clip;
         if wanted != current || asked.is_some() {
             ai.follow.switch_to_nearest(self, body, wanted, false);
-            ai.move_age = 0.0;
+            // A punch's clock starts where its recorded fist is about to
+            // set off, not at the recorded boxer's lead-in: with its clock
+            // at 0, the AI, which learned its punches' timing from the
+            // recordings, stood 0.37 to 0.47 s before its fist moved; from
+            // there, 0.13 to 0.15 s (`print_ai_reaction`, run retrain1).
+            ai.move_age = one_ai::move_clock_start(wanted, ai.follow.stance);
             if wanted.is_strike() {
                 let hand = punching_side(wanted);
                 ai.punching = Some(Punch {
@@ -1054,6 +1067,7 @@ impl World {
             if let Some(practice) = ai.practice.as_mut() {
                 practice.hit = false;
                 practice.landed_at = 0.0;
+                practice.landed_after = None;
             }
         }
     }
@@ -1161,13 +1175,46 @@ mod tests {
     use crate::profile::Joints;
 
     /// Two fighters the AI moves, in the game's world, by the AIs built in
-    /// or, with `RP_AIS=FOLDER`, a training run's (`with_ais`).
+    /// or, with `RP_AIS=FOLDER`, a training run's (`with_ais`), on the body
+    /// they learned on (`ai_settings`).
     fn fighters() -> World {
-        with_ais(create_side_fighters(Materials {
+        fighters_at(SIDE_FIGHTER_SPACING)
+    }
+
+    /// `fighters`, `spacing` body heights apart.
+    fn fighters_at(spacing: f64) -> World {
+        let settings = ai_settings();
+        let mut materials = Materials {
             fighters_by_ai: true,
             reuse_soft_work: true,
             ..Materials::default()
-        }))
+        };
+        crate::apply_settings(&mut materials, &settings).expect("the read-outs' settings");
+        with_ais(create_side_fighters_with(materials, spacing, &settings))
+    }
+
+    /// The settings the read-outs lay over the body the AIs learned on
+    /// (`training::as_the_ais_learned`): those of the run `RP_AIS` names,
+    /// which its fighters learned on (its `settings.txt`, a `NAME=VALUE` a
+    /// line, as `train.py` writes it), then `RP_SET`'s (`NAME=VALUE`, several
+    /// separated by commas).
+    fn ai_settings() -> Vec<(String, String)> {
+        let mut items = Vec::new();
+        if let Ok(folder) = std::env::var("RP_AIS") {
+            let file = std::path::Path::new(&folder).join("settings.txt");
+            if let Ok(text) = std::fs::read_to_string(file) {
+                items.extend(
+                    text.lines()
+                        .map(str::trim)
+                        .filter(|line| !line.is_empty())
+                        .map(String::from),
+                );
+            }
+        }
+        if let Ok(set) = std::env::var("RP_SET") {
+            items.push(set);
+        }
+        crate::parse_settings(&items).expect("RP_AIS's and RP_SET's settings")
     }
 
     /// `world`'s fighters moved by the AIs in the folder `RP_AIS` names, if
@@ -2152,10 +2199,6 @@ mod tests {
             .ok()
             .and_then(|value| value.parse::<f64>().ok())
             .unwrap_or(0.55);
-        let settings: Vec<(String, String)> = std::env::var("RP_SET")
-            .ok()
-            .map(|items| crate::parse_settings(&[items]).expect("RP_SET takes name=value"))
-            .unwrap_or_default();
         let presses: Vec<usize> = (0..8).map(|k| 90 + 7 * k).collect();
         let ms = |steps: usize, dt: f64| steps as f64 * dt * 1000.0;
         let summary = |times: &[f64]| -> String {
@@ -2181,13 +2224,7 @@ mod tests {
         ] {
             let results = crate::simulation::on_all_cores::all_in_order(presses.len(), |index| {
                 let press = presses[index];
-                let mut materials = Materials {
-                    fighters_by_ai: true,
-                    reuse_soft_work: true,
-                    ..Materials::default()
-                };
-                crate::apply_settings(&mut materials, &settings).expect("RP_SET's settings");
-                let mut world = with_ais(create_side_fighters_at(materials, spacing));
+                let mut world = fighters_at(spacing);
                 let dt = world.materials.fixed_dt;
                 let side = match made {
                     Move::Cross => Side::Rear,
@@ -2269,14 +2306,7 @@ mod tests {
         for (made, name) in [(Move::Jab, "jab"), (Move::Cross, "cross")] {
             let lines = crate::simulation::on_all_cores::all_in_order(spacings.len(), |index| {
                 let spacing = spacings[index];
-                let mut world = with_ais(create_side_fighters_at(
-                    Materials {
-                        fighters_by_ai: true,
-                        reuse_soft_work: true,
-                        ..Materials::default()
-                    },
-                    spacing,
-                ));
+                let mut world = fighters_at(spacing);
                 let hips = |world: &World| {
                     let [left, right] = [0, 1].map(|body| {
                         let rig = world.bodies[body].fighter.clone().expect("a fighter");

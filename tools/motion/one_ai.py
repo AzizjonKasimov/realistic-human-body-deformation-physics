@@ -63,24 +63,68 @@ JITTER_WEIGHTS = np.array(
 )
 
 
-class Judge:
-    """AMP's discriminator: scores what a body did over an action, told its
-    move, as a recording's (1) or the AI's (-1), least squares, with a
-    gradient penalty on the recordings' (Peng et al. 2021, weight 10); the AI
-    is paid max(0, 1 - (score - 1)^2 / 4)."""
+def windows_of(rows: np.ndarray, moves: np.ndarray, window: int) -> np.ndarray:
+    """Each row of `rows` (what a recording did over a thirtieth of a second,
+    `amp_reference`, every move's rows in their order) with the `window - 1`
+    before it of the same move, oldest first, the first of a move repeated
+    where it has fewer before it: as `Windows` gives the fighters'."""
+    out = np.empty((len(rows), window * rows.shape[1]), np.float32)
+    start = 0
+    for at in range(len(rows)):
+        if at > 0 and moves[at] != moves[at - 1]:
+            start = at
+        picks = [max(start, at - (window - 1) + k) for k in range(window)]
+        out[at] = rows[picks].reshape(-1)
+    return out
 
-    def __init__(self, features: int, reference: np.ndarray, reference_moves: np.ndarray, device, fakes: int = 200_000):
+
+class Windows:
+    """What each fighter did over its last `window` actions in one move and
+    one try, oldest first, the first repeated until there are that many
+    (`windows_of` for the recordings): the judge sees a shake, which one
+    action alone cannot show (the Fighter AI plan, step 3)."""
+
+    def __init__(self, fighters: int, window: int):
+        self.window = window
+        self.rows = [collections.deque(maxlen=window) for _ in range(fighters)]
+        self.moves = [-1] * fighters
+
+    def add(self, rows: np.ndarray, moves: np.ndarray) -> np.ndarray:
+        out = np.empty((len(rows), self.window * rows.shape[1]), np.float32)
+        for i, (row, move) in enumerate(zip(rows, moves)):
+            if self.moves[i] != move:
+                self.rows[i].clear()
+                self.moves[i] = int(move)
+            self.rows[i].append(row)
+            seen = list(self.rows[i])
+            out[i] = np.concatenate([seen[0]] * (self.window - len(seen)) + seen)
+        return out
+
+    def end(self, fighter: int) -> None:
+        """Fighter `fighter`'s try ended: its next action begins afresh."""
+        self.rows[fighter].clear()
+        self.moves[fighter] = -1
+
+
+class Judge:
+    """AMP's discriminator: scores what a body did over its last `window`
+    actions, told its move, as a recording's (1) or the AI's (-1), least
+    squares, with a gradient penalty on the recordings' (Peng et al. 2021,
+    weight 10); the AI is paid max(0, 1 - (score - 1)^2 / 4)."""
+
+    def __init__(self, features: int, reference: np.ndarray, reference_moves: np.ndarray, device, fakes: int = 200_000, window: int = 1):
         self.device = device
-        self.features = features
+        self.window = window
+        self.features = features * window
         mean = reference.mean(0)
         # A feature the recordings barely change is scaled as if it changed
         # some, so that any change of it by the AI does not stand out alone.
         spread = np.maximum(reference.std(0), 0.05)
-        self.mean = torch.as_tensor(mean, dtype=torch.float32, device=device)
-        self.spread = torch.as_tensor(spread, dtype=torch.float32, device=device)
-        self.real = self._inputs(reference, reference_moves)
+        self.mean = torch.as_tensor(np.tile(mean, window), dtype=torch.float32, device=device)
+        self.spread = torch.as_tensor(np.tile(spread, window), dtype=torch.float32, device=device)
+        self.real = self._inputs(windows_of(reference, reference_moves, window), reference_moves)
         self.net = nn.Sequential(
-            nn.Linear(features + len(MOVES), 256), nn.ReLU(), nn.Linear(256, 256), nn.ReLU(), nn.Linear(256, 1)
+            nn.Linear(self.features + len(MOVES), 256), nn.ReLU(), nn.Linear(256, 256), nn.ReLU(), nn.Linear(256, 1)
         ).to(device)
         # Learning at 1e-4 with a penalty of 5, two updates a step, it told
         # the copied AI's motion from the recordings' at once (scores 0.97
@@ -126,8 +170,22 @@ class Judge:
         return {"net": self.net.state_dict(), "opt": self.opt.state_dict()}
 
     def load(self, state: dict) -> None:
-        self.net.load_state_dict(state["net"])
-        self.opt.load_state_dict(state["opt"])
+        """Goes on from a saved judge; one that saw fewer actions (`window`)
+        sees the newest of its window as it saw its one, the actions before
+        entering at zero weight, so that it judges as it did until it learns
+        to use them (its optimiser then starts afresh)."""
+        first = state["net"]["0.weight"]
+        if first.shape[1] == self.features + len(MOVES):
+            self.net.load_state_dict(state["net"])
+            self.opt.load_state_dict(state["opt"])
+            return
+        seen = first.shape[1] - len(MOVES)
+        grown = dict(state["net"])
+        weight = torch.zeros(first.shape[0], self.features + len(MOVES), dtype=first.dtype)
+        weight[:, self.features - seen : self.features] = first[:, :seen]
+        weight[:, self.features :] = first[:, seen:]
+        grown["0.weight"] = weight
+        self.net.load_state_dict(grown)
 
 
 def fit_actor(
@@ -249,8 +307,11 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
     n, obs_size, act = engine.envs, engine.obs, engine.act
     move_of = np.array([MOVES.index(clip) if clip in MOVES else 0 for clip in engine.all_clips])
     reference, reference_moves = engine.reference()
-    judge = Judge(engine.amp, reference, reference_moves, device)
-    learner = xqc.Learner(1, obs_size, act, [gamma], 1_000_000, device, args.critic_width, args.critic_depth, args.batch)
+    judge = Judge(engine.amp, reference, reference_moves, device, window=args.judge_window)
+    windows = Windows(n, args.judge_window)
+    learner = xqc.Learner(
+        1, obs_size, act, [gamma], 1_000_000, device, args.critic_width, args.critic_depth, args.batch, lcp=args.lcp, actor_width=args.actor_width
+    )
     # Its actions aim each joint across its whole range, where a move's own
     # AI's turned it at most 29 degrees past its recording: XQC's entropy
     # target (-|A|/2, a spread of about 0.15 before the tanh, 0.2 radians
@@ -332,8 +393,9 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         # What each fighter did over the action, under the move it played,
         # scored by the judge, which learns from it too.
         played = move_of[numbers]
-        style = judge.reward(engine.amp_seen, played)
-        judge.remember(engine.amp_seen, played)
+        seen_over = windows.add(engine.amp_seen, played)
+        style = judge.reward(seen_over, played)
+        judge.remember(seen_over, played)
         judge.update()
         reward = (1.0 - style_share) * task + style_share * style
         fell = ended == 1
@@ -341,6 +403,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         learner.store(np.zeros(n, np.int64), np.arange(n), obs, action, reward, after, fell.astype(np.float32))
         for i in np.nonzero(ended > 0)[0]:
             learner.forget_returns(int(i))
+            windows.end(int(i))
         window["task"].append(float(task.mean()))
         window["style"].append(float(style.mean()))
         obs, numbers = seen, numbers_next

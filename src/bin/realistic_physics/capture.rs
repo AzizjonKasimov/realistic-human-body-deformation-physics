@@ -285,6 +285,14 @@ pub async fn run(request: CaptureRequest) {
     let materials = request
         .play
         .map_or_else(rp::Materials::default, |play| play.materials());
+    // A training run's AIs move side-view fighters the AI moves
+    // (`--set fighters_by_ai=true`) in place of those built in: `RP_AIS`
+    // names the run's `ais` folder, as for `strike_scenarios`. Give the
+    // body they learned on with `--set` (their `settings.txt`).
+    if let Ok(folder) = std::env::var("RP_AIS") {
+        rp::use_ais_from(std::path::Path::new(&folder))
+            .unwrap_or_else(|error| fail(&format!("RP_AIS: {error}")));
+    }
     let world = if request.side {
         Some(rp::create_side_fighters_at(materials, app.spacing))
     } else if let (Some(play), Some(_)) = (request.play, fight) {

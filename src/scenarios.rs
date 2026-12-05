@@ -24,6 +24,12 @@ pub fn use_settings(settings: Vec<(String, String)>) {
     let _ = SETTINGS.set(settings);
 }
 
+/// The settings the tools were given, as `(NAME, VALUE)` pairs: none for
+/// the game, which gives none.
+pub fn settings_given() -> Vec<(String, String)> {
+    SETTINGS.get().cloned().unwrap_or_default()
+}
+
 /// The settings the tools were given, as `NAME=VALUE` items.
 pub fn settings_used() -> Vec<String> {
     SETTINGS

@@ -1212,11 +1212,30 @@ pub fn create_side_fighters(materials: Materials) -> World {
 /// Two side-view fighters as [`create_side_fighters`] builds them, `spacing`
 /// body heights apart.
 /// With `Materials::fighters_by_ai` on, the fighters are built on the body
-/// the movement AI learned on and moved by it (`ai_fighters.rs`).
+/// the movement AI learned on and moved by it (`ai_fighters.rs`), the
+/// settings the tools were given (`scenarios::use_settings`) laid over it,
+/// as [`create_side_fighters_with`] lays them.
 pub fn create_side_fighters_at(materials: Materials, spacing: f64) -> World {
+    create_side_fighters_with(materials, spacing, &crate::scenarios::settings_given())
+}
+
+/// Two side-view fighters as [`create_side_fighters_at`] builds them, with
+/// `settings` (`NAME=VALUE`, as `--set` takes them) laid over the body the
+/// movement AI learned on (`training::as_the_ais_learned`) when the AI moves
+/// them: built from `materials` with them already set, that body's own
+/// settings were laid over them again, so training asked for stiff feet
+/// (`--set fighter_toes=false`) practised on toes. The game's own fighters
+/// are built from `materials` as they are.
+pub fn create_side_fighters_with(
+    materials: Materials,
+    spacing: f64,
+    settings: &[(String, String)],
+) -> World {
     let by_ai = materials.fighters_by_ai;
     let materials = if by_ai {
-        super::training::as_the_ais_learned(materials)
+        let mut materials = super::training::as_the_ais_learned(materials);
+        crate::apply_settings(&mut materials, settings).expect("settings checked as given");
+        materials
     } else {
         materials
     };

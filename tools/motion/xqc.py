@@ -76,23 +76,34 @@ def _body(inputs: int, width: int, depth: int) -> nn.Sequential:
 def project_weights(module: nn.Module) -> None:
     """Each linear layer's weights back onto unit length per output (XQC's
     weight normalisation, done after every optimiser step, not a
-    reparametrisation)."""
+    reparametrisation). A row marked growing (`Actors`'s heads, a new
+    output an AI grown to a new body starts at zero, `grow_ai.py`) keeps
+    the length it has learned while that is under 1, and is a row like the
+    others from when it reaches it: projected at once, the first update's
+    tiny step would come out at full length, a new aim at full swing."""
     for layer in module.modules():
         if isinstance(layer, nn.Linear):
             layer.weight.div_(layer.weight.norm(dim=1, keepdim=True).clamp_min(1e-12))
         elif isinstance(layer, Linears):
-            layer.weight.div_(layer.weight.norm(dim=2, keepdim=True).clamp_min(1e-12))
+            length = layer.weight.norm(dim=2, keepdim=True)
+            growing = getattr(layer, "growing", None)
+            if growing is None:
+                layer.weight.div_(length.clamp_min(1e-12))
+            else:
+                grow = growing.unsqueeze(-1)
+                layer.weight.div_(torch.where(grow, length.clamp_min(1.0), length.clamp_min(1e-12)))
+                growing.logical_and_(length.squeeze(-1) < 1.0)
 
 
 class Actor(nn.Module):
     """One move's actor, as it is saved, played (`train.py --play`), and
     exported for the engine (`export_policy.py`)."""
 
-    def __init__(self, obs: int, act: int):
+    def __init__(self, obs: int, act: int, width: int = ACTOR_WIDTH):
         super().__init__()
-        self.body = _body(obs, ACTOR_WIDTH, ACTOR_DEPTH)
-        self.mean = nn.Linear(ACTOR_WIDTH, act)
-        self.log_std = nn.Linear(ACTOR_WIDTH, act)
+        self.body = _body(obs, width, ACTOR_DEPTH)
+        self.mean = nn.Linear(width, act)
+        self.log_std = nn.Linear(width, act)
         nn.init.orthogonal_(self.log_std.weight, 1.0)
         project_weights(self)
 
@@ -174,11 +185,16 @@ class Critics(nn.Module):
 class Actors(nn.Module):
     """One actor for each move, side by side."""
 
-    def __init__(self, count: int, obs: int, act: int):
+    def __init__(self, count: int, obs: int, act: int, width: int = ACTOR_WIDTH):
         super().__init__()
-        self.body = Bodies(count, obs, ACTOR_WIDTH, ACTOR_DEPTH)
-        self.mean = Linears(count, ACTOR_WIDTH, act, bias=True)
-        self.log_std = Linears(count, ACTOR_WIDTH, act, gain=1.0, bias=True)
+        self.width = width
+        self.body = Bodies(count, obs, width, ACTOR_DEPTH)
+        self.mean = Linears(count, width, act, bias=True)
+        self.log_std = Linears(count, width, act, gain=1.0, bias=True)
+        # The heads' rows still growing from zero (`project_weights`): none
+        # in a new actor.
+        for head in (self.mean, self.log_std):
+            head.register_buffer("growing", torch.zeros(count, act, dtype=torch.bool))
         project_weights(self)
 
     def forward(self, obs: torch.Tensor):
@@ -279,8 +295,13 @@ class Learner:
         critic_depth: int = 4,
         batch: int = 128,
         smooth=0.0,
+        lcp=0.0,
+        actor_width: int = ACTOR_WIDTH,
     ):
         self.moves, self.obs_size, self.act_size, self.device = moves, obs, act, device
+        # How strongly the actors are kept from changing what they do faster
+        # than what they see changes (`_step`, LCP).
+        self.lcp = float(lcp)
         self.batch = batch
         # How much the actors are taught to keep their aim from jumping
         # between one moment and the next (`_step`, CAPS): one weight for
@@ -295,7 +316,7 @@ class Learner:
         # Network 2k and 2k + 1 are move k's two critics.
         self.critics = Critics(2 * moves, obs + act, critic_width, critic_depth).to(device)
         self.targets = copy.deepcopy(self.critics)
-        self.actors = Actors(moves, obs, act).to(device)
+        self.actors = Actors(moves, obs, act, actor_width).to(device)
         self.log_alpha = torch.full((moves,), math.log(0.01), device=device, requires_grad=True)
         self.entropy_target = -act / 2.0
         # Adam fused into one kernel per step, and safe to record in a CUDA graph.
@@ -533,6 +554,25 @@ class Learner:
             # actions, which follow it as it learns: no recording's.
             kept = torch.tanh(self.actors(s)[0])
             actor_loss = actor_loss + self.anchor * ((kept - a) ** 2).sum(-1).mean(-1).sum()
+        if self.lcp > 0:
+            # A Lipschitz-constrained policy (Chen et al. 2024, "Learning
+            # Smooth Humanoid Locomotion through Lipschitz-Constrained
+            # Policies", arXiv 2410.11825), rebuilt from MimicKit's
+            # `lcp_agent.py` (Apache-2.0): the squared gradient of the log-
+            # probability of the actions in the buffer with respect to what
+            # the actor sees, normalised (its first batch norm's output),
+            # summed over what it sees and averaged over the batch, at weight
+            # `lcp` (theirs 0.002): jitter fell from 42 to 3 in their tests,
+            # where a smoothness reward or a low-pass filter left 6 to 8. The
+            # tanh's own term does not depend on what is seen.
+            seen = self.actors.body.net[0](s)
+            hidden = self.actors.body.net[1:](seen)
+            mean_now = self.actors.mean(hidden)
+            log_std_now = self.actors.log_std(hidden).clamp(-10.0, 2.0)
+            u = torch.atanh(a.clamp(-0.999, 0.999))
+            log_prob_now = (-0.5 * ((u - mean_now) / log_std_now.exp()) ** 2 - log_std_now).sum(-1)
+            grad = torch.autograd.grad(log_prob_now.sum(), seen, create_graph=True)[0]
+            actor_loss = actor_loss + self.lcp * grad.pow(2).sum(-1).mean(-1).sum()
         if self.smooth:
             # The aim it plays at a moment and at the next kept close (CAPS's
             # temporal term, Mysore et al. 2021, "Regularizing Action
@@ -617,7 +657,8 @@ class Learner:
         the same shape of network) into networks `mine`."""
         count = next(layer.weight.shape[0] for layer in module.modules() if isinstance(layer, Linears))
         for name, tensor in module.state_dict().items():
-            if name.endswith("num_batches_tracked"):
+            # A state saved before the heads marked rows growing has none.
+            if name.endswith("num_batches_tracked") or (name.endswith(".growing") and name not in saved):
                 continue
             value = saved[name].to(tensor.device)
             if ".norm." in name:

@@ -12,14 +12,16 @@
 //! (`World::judge`): for following the move's recording, and a punch also
 //! for its fist coming to the other fighter's jaw, all of it once it has
 //! hit. A fall ends the try for the fighter that fell, as a failure, and so
-//! do hurting itself (a joint slipped out of place or torn apart,
-//! `World::joint_hurt`) and its hips straying past the stray limit, as
-//! practising alone; a
+//! does its hips straying past the stray limit, as practising alone; a
 //! knockout, the time limit, or a fighter near the world's
 //! sides ends it for both as a time limit does, and so does the other
 //! fighter's fall: neither is the AI's own doing. Then both start again
 //! from the game's start, settled in their stances, at one of
-//! `START_SPACINGS` apart.
+//! `START_SPACINGS` apart. A fighter hurting itself (a joint slipped out of
+//! place or torn apart, `World::joint_hurt`) is counted and ends nothing:
+//! the AI is taught no care for a body that gives way, the body is made to
+//! bear its own muscles and weight instead (the user's direction,
+//! 2026-12-05; `self_harm.rs`).
 //!
 //! The player of each fighter is drawn anew for each try (`Player`): the
 //! random fights' (`side_fights::RandomMoves`), one pressing in and
@@ -38,8 +40,11 @@ use super::*;
 /// one drawn at random for each try: the game's start (`SIDE_FIGHTER_SPACING`,
 /// 1.37 m) and nearer, down to where the recorded punches reach the other's
 /// head (about 0.93 to 1.14 m between the hips), so that a try spends more of
-/// its time trading punches.
-const START_SPACINGS: [f64; 4] = [0.55, 0.62, 0.70, SIDE_FIGHTER_SPACING];
+/// its time trading punches, and nearer than two fighters stand
+/// (`mover::NEAREST_STAND`), crowded, where players who step in and keep
+/// stepping leave them now that no rule of the game's stops them (the
+/// Fighter AI plan's step 2).
+const START_SPACINGS: [f64; 6] = [0.45, 0.50, 0.55, 0.62, 0.70, SIDE_FIGHTER_SPACING];
 /// Steps of the world the fighters stand in their stances before a try,
 /// their hips held, as the game's do before the AI takes them
 /// (`ai_fighters::SETTLE_STEPS`).
@@ -51,6 +56,9 @@ const SIDE_ROOM: f64 = 0.4;
 /// The chance on each step of the world that a player makes a move: about
 /// four times a second, as in the random fights.
 const MOVE_EVERY: u64 = 15;
+/// The same for a player pressing at a person's pace (`Player::Paced`):
+/// about one and a half times a second.
+const PACED_EVERY: u64 = 40;
 /// How much farther apart than two fighters stand (`NEAREST_STAND`) a
 /// fighter's hips may be from the other's, in body heights, for a pressing
 /// player to take the other as within reach of its punches: 0.62 body
@@ -73,6 +81,13 @@ enum Player {
     /// the AI moves bone showed through the skin where the random fights'
     /// showed none (one AI copied from the moves' own, 2026-12-04).
     Idle,
+    /// A key about every two thirds of a second, as a person at the keys
+    /// presses them, with pauses: mostly punches, now and then a step.
+    /// The random fights' players press a key the AI acts on every 0.4 s
+    /// or so, so a fighter rarely stood in its guard after a punch with no
+    /// key to follow, and the AI kept a cross's fist out up to 2 s after it
+    /// landed (`print_ai_reaction`, run retrain1).
+    Paced,
 }
 
 /// What a fighter's tries came to, over the practice's play since the last
@@ -127,8 +142,10 @@ pub struct PairEnv {
     /// landed on each fighter's head in it.
     try_seconds: f64,
     hit_at: [f64; 2],
-    /// Each fighter had a leg flung out at its last action.
+    /// Each fighter had a leg flung out at its last action, and has hurt
+    /// itself in this try (`World::joint_hurt`).
     flung: [bool; 2],
+    hurt: [bool; 2],
     /// The one AI for all moves learns (`one_ai.rs`).
     one_ai: bool,
     tally: Tally,
@@ -177,6 +194,7 @@ impl PairEnv {
             try_seconds: 0.0,
             hit_at: [f64::NEG_INFINITY; 2],
             flung: [false; 2],
+            hurt: [false; 2],
             one_ai,
             tally: Tally::default(),
         };
@@ -220,15 +238,17 @@ impl PairEnv {
         let pick = (self.next_random() % self.starts.len() as u64) as usize;
         self.world = self.starts[pick].clone();
         for body in 0..2 {
-            self.players[body] = match self.next_random() % 5 {
+            self.players[body] = match self.next_random() % 7 {
                 0 | 1 => Player::Random,
                 2 | 3 => Player::Pressing,
+                4 | 5 => Player::Paced,
                 _ => Player::Idle,
             };
         }
         self.try_seconds = 0.0;
         self.hit_at = [f64::NEG_INFINITY; 2];
         self.flung = [false; 2];
+        self.hurt = [false; 2];
         // The fighters settled with their first action's start next: each
         // AI's part of that step chooses its move and gives what it sees.
         self.world.practise_ais();
@@ -255,11 +275,23 @@ impl PairEnv {
     /// The move player `body` tells its fighter on the next step of the
     /// world, if any (`Player`).
     fn player_move(&mut self, body: usize) -> Option<Move> {
-        if self.next_random() % MOVE_EVERY != 0 {
+        let every = if self.players[body] == Player::Paced {
+            PACED_EVERY
+        } else {
+            MOVE_EVERY
+        };
+        if self.next_random() % every != 0 {
             return None;
         }
         let pick = self.next_random() % 10;
         match self.players[body] {
+            Player::Paced => match pick {
+                0..=3 => Some(Move::Jab),
+                4..=6 => Some(Move::Cross),
+                7 => Some(Move::StepIn),
+                8 => Some(Move::StepOut),
+                _ => None,
+            },
             Player::Random => match pick {
                 0 | 1 => Some(Move::Jab),
                 2 | 3 => Some(Move::Cross),
@@ -341,14 +373,15 @@ impl PairEnv {
         }
         let judged = judged.map(|came| came.expect("both fighters' actions judged"));
         self.try_seconds += action_seconds(&self.world);
-        // A fall is the fighter's own failure, and so is hurting itself, a
-        // joint slipped out of place or torn apart; a knockout and straying
-        // end its try too, but as a time limit does.
+        // A fall is the fighter's own failure; a knockout and straying end
+        // its try too, but as a time limit does. Hurting itself, a joint
+        // slipped out of place or torn apart, ends nothing: it is counted
+        // as it happens (`Tally::injuries`).
         let own: [Option<Ended>; 2] = [0, 1].map(|body| {
             let came = &judged[body];
             if came.knocked_out {
                 Some(Ended::TimeUp)
-            } else if came.fell || came.injured {
+            } else if came.fell {
                 Some(Ended::Fell)
             } else if came.strayed {
                 Some(Ended::Strayed)
@@ -372,13 +405,16 @@ impl PairEnv {
                     u32::from(self.try_seconds - self.hit_at[body] < 0.5);
             }
             self.flung[body] = came.flung;
+            if came.injured && !self.hurt[body] {
+                self.tally.injuries += 1;
+            }
+            self.hurt[body] |= came.injured;
         }
         if over {
             self.tally.tries += 1;
             for (body, came) in judged.iter().enumerate() {
                 self.tally.knockouts += u32::from(came.knocked_out);
-                self.tally.falls += u32::from(own[body] == Some(Ended::Fell) && !came.injured);
-                self.tally.injuries += u32::from(own[body] == Some(Ended::Fell) && came.injured);
+                self.tally.falls += u32::from(own[body] == Some(Ended::Fell));
                 self.tally.strays += u32::from(own[body] == Some(Ended::Strayed));
             }
         }
@@ -477,15 +513,10 @@ fn start_world(
         reuse_soft_work: true,
         ..Materials::default()
     };
-    for setting in settings {
-        let (name, value) = setting
-            .split_once('=')
-            .unwrap_or_else(|| panic!("a setting is name=value, not `{setting}`"));
-        materials
-            .set(name, value)
-            .unwrap_or_else(|error| panic!("{error}"));
-    }
-    let mut world = create_side_fighters_at(materials, spacing);
+    let settings = crate::parse_settings(settings).unwrap_or_else(|error| panic!("{error}"));
+    crate::apply_settings(&mut materials, &settings).unwrap_or_else(|error| panic!("{error}"));
+    // The settings laid over the body the AI learns on, not under it.
+    let mut world = create_side_fighters_with(materials, spacing, &settings);
     let dt = world.materials.fixed_dt;
     for _ in 0..SETTLE_STEPS {
         world.step(dt, &InputState::default(), crate::scenarios::SCENARIO_WIDTH);
@@ -677,6 +708,73 @@ impl PairVecEnv {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Prints, as one JSON object a line, what growing the one AI from one
+    /// body to another needs to know of each (`tools/motion/grow_ai.py`):
+    /// the body the released AI learned on (`as_the_ais_learned` as it
+    /// stands) and the body `RP_SET` lays over it (`NAME=VALUE`, several
+    /// separated by commas; a boxer's stance on stiff feet if not given):
+    /// each joint's turn range as the one AI's action spans it
+    /// (`one_ai::turn_ranges`), the action that holds every joint at its
+    /// stance's turn, and what a fighter settled in its stance sees at the
+    /// start of each try, at each of `START_SPACINGS` (`cargo test --release
+    /// --lib print_bodies_for_growing -- --ignored --nocapture`).
+    #[test]
+    #[ignore = "prints both bodies for growing the one AI; run with --ignored --nocapture"]
+    fn print_bodies_for_growing() {
+        let new = std::env::var("RP_SET")
+            .unwrap_or_else(|_| "boxer_stance=true,fighter_toes=false".to_string());
+        for (name, settings) in [("old", Vec::new()), ("new", vec![new])] {
+            let starts: Vec<World> = START_SPACINGS
+                .iter()
+                .map(|&spacing| start_world(&settings, spacing, None, true, None))
+                .collect();
+            let world = &starts[0];
+            let ranges = super::super::one_ai::turn_ranges(world, 0);
+            let action = super::super::one_ai::free_action(world, 0, &[0.0; ACTION_SIZE]);
+            let mut seen = Vec::new();
+            for start in &starts {
+                let mut world = start.clone();
+                world.practise_ais();
+                for body in 0..2 {
+                    seen.push(
+                        world
+                            .ai_due(body)
+                            .expect("a fighter at its first action's start")
+                            .to_vec(),
+                    );
+                }
+            }
+            let list = |values: &[f64]| {
+                values
+                    .iter()
+                    .map(|value| format!("{value:.6}"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            };
+            let ranges_json = ranges
+                .iter()
+                .map(|(low, high)| format!("[{low:.6},{high:.6}]"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let action: Vec<f64> = action.iter().map(|&value| f64::from(value)).collect();
+            let seen_json = seen
+                .iter()
+                .map(|row| {
+                    let row: Vec<f64> = row.iter().map(|&value| f64::from(value)).collect();
+                    format!("[{}]", list(&row))
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            println!(
+                "{{\"body\":\"{name}\",\"settings\":\"{}\",\"toes\":{},\"trunk\":{},\"ranges\":[{ranges_json}],\"stance_action\":[{}],\"seen\":[{seen_json}]}}",
+                settings.join(","),
+                has_toes(world, 0),
+                super::super::one_ai::turns_trunk(world, 0),
+                list(&action),
+            );
+        }
+    }
 
     /// A pair practises: both fighters see as many numbers as the AIs that
     /// aim learned on, their rewards lie between 0 and 1, and what they see

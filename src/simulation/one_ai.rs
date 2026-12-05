@@ -24,6 +24,7 @@ use super::mover::Trunk;
 use super::training::{Clip, ACTION_SCALE, ACTION_SIZE, METRES, POSE_JOINTS};
 use super::*;
 use crate::profile::Place;
+use crate::profile::{Hinge, Side};
 
 /// The moves the one AI makes, in the order of the move it sees
 /// (`free_observation`): the five the game plays.
@@ -44,6 +45,11 @@ const MOVE_AGE_MOST: f64 = 2.0;
 /// toes: its body (49), the move (5), the move's age (1), and the other's
 /// jaw (3).
 pub const FREE_OBSERVATION: usize = 5 + 2 * POSE_JOINTS + 8 + 4 + MOVES.len() + 1 + 3;
+
+/// How many more numbers the one AI sees of a fighter whose trunk turns
+/// (`trunk_now`): how far its pelvis and each shoulder are turned, and how
+/// fast. They come after its feet and fists, and its toes', if any.
+pub const TRUNK_SEEN: usize = 6;
 
 /// How many numbers describe what a fighter did over one action, for the
 /// judge of how human it moves (`amp_features`): the joints' turns, the
@@ -142,11 +148,11 @@ pub(crate) fn free_action_size(world: &World, body: usize) -> usize {
 
 /// How far the one AI's action turns side-view fighter `body`'s trunk, for
 /// a fighter whose trunk turns and an action with the numbers for it, after
-/// its joints' and toes' places (`free_action_size`): the first, -1 to 1,
-/// its pelvis across
-/// `HIP_TURNS`; the second its chest, 0 as its stance holds it, 1 turned in
-/// all the way (`CHEST_TURNED_IN`) and -1 out (`CHEST_TURNED_OUT`). None
-/// leaves the trunk as the stance turns it.
+/// its joints' and toes' places (`free_action_size`): the first its pelvis,
+/// 0 as its stance turns it, 1 and -1 the ends of `HIP_TURNS`; the second
+/// its chest, 0 as its stance holds it, 1 turned in all the way
+/// (`CHEST_TURNED_IN`) and -1 out (`CHEST_TURNED_OUT`). None leaves the
+/// trunk as the stance turns it.
 pub(crate) fn trunk_turns(world: &World, body: usize, action: &[f32]) -> Option<Trunk> {
     if !turns_trunk(world, body) || action.len() < ACTION_SIZE + TRUNK_AIMS {
         return None;
@@ -160,13 +166,60 @@ pub(crate) fn trunk_turns(world: &World, body: usize, action: &[f32]) -> Option<
     } else {
         CHEST_TURNED_OUT.map(|most| -most * chest)
     };
+    // As the chest's: 0 the stance's own turn, so that an AI that has not
+    // learned to turn its trunk (its numbers for it near 0) stands as its
+    // stance turns it; 1 turned all the way one way, -1 the other.
+    let hip_turn = if hip >= 0.0 {
+        stance.hip_turn + hip * (HIP_TURNS.1 - stance.hip_turn)
+    } else {
+        stance.hip_turn + hip * (stance.hip_turn - HIP_TURNS.0)
+    };
     Some(Trunk {
-        hip_turn: HIP_TURNS.0 + (hip + 1.0) / 2.0 * (HIP_TURNS.1 - HIP_TURNS.0),
+        hip_turn,
         shoulders: [
             stance.shoulders[0] + slide[0],
             stance.shoulders[1] + slide[1],
         ],
     })
+}
+
+/// How far side-view fighter `body`'s trunk is turned now and how fast it
+/// turns, for a fighter whose trunk turns (`turns_trunk`): where its lead
+/// hip sits along the pelvis from the hips' middle (`Pose::hip_turn`), and
+/// how far each shoulder has slid across the chest from where its stance
+/// holds it (`Pose::shoulders`), ten times body heights; then how fast each
+/// slides, in body heights a second. The seats slide toward the AI's aim no
+/// faster than a trunk turns (`mover::TRUNK_SHOULDER_SPEED`,
+/// `TRUNK_SHOULDER_PICKUP`), so the AI sees where its trunk has got to, as
+/// it sees its joints' turns and speeds.
+pub(crate) fn trunk_now(world: &World, body: usize) -> Option<[f64; TRUNK_SEEN]> {
+    let (rig, frame) = fighter_of(world, body);
+    let hip_slide = rig.hip_slide?;
+    let stance = rig.stance.pose();
+    let slid = |hinge: Hinge, built: Vec2, slide: Vec2| {
+        let joint = &world.bone_joints[rig.hinge(hinge)];
+        let seat = dot(subtract(joint.seat, built), slide) / frame.height;
+        (seat, dot(joint.seat_speed, slide) / frame.height)
+    };
+    let (hip, hip_speed) = slid(Hinge::Hip(Side::Lead), rig.hip_seats[0], hip_slide);
+    let (lead, lead_speed) = slid(
+        Hinge::Shoulder(Side::Lead),
+        rig.shoulder_seats[0],
+        rig.shoulder_slide,
+    );
+    let (rear, rear_speed) = slid(
+        Hinge::Shoulder(Side::Rear),
+        rig.shoulder_seats[1],
+        rig.shoulder_slide,
+    );
+    Some([
+        10.0 * (stance.hip_turn + hip),
+        10.0 * lead,
+        10.0 * rear,
+        hip_speed,
+        lead_speed,
+        rear_speed,
+    ])
 }
 
 /// The one AI's action that turns each joint `turns` (`free_turns` the other
@@ -192,9 +245,10 @@ pub(crate) fn free_action(world: &World, body: usize, turns: &[f64; ACTION_SIZE]
 /// and how fast they move against `previous`, how it stood an action ago (a
 /// fighter just begun sees itself still); how its pelvis and chest lean;
 /// each joint's turn and speed; where its feet and fists are from its hips;
-/// its toes' turns and speeds, if its feet bend at them; the move, one
-/// number each; the move's age; and whether there is another fighter, and
-/// where its jaw is from the hips (`jaw`, in `body`'s own frame).
+/// its toes' turns and speeds, if its feet bend at them; how far its trunk
+/// is turned and how fast, if it turns (`trunk_now`); the move, one number
+/// each; the move's age; and whether there is another fighter, and where
+/// its jaw is from the hips (`jaw`, in `body`'s own frame).
 pub(crate) fn free_observation(
     world: &World,
     body: usize,
@@ -234,6 +288,9 @@ pub(crate) fn free_observation(
         for place in POSE_JOINTS..ACTION_SIZE {
             out.push(((fighter.turns[place] - before.turns[place]) / dt * 0.1) as f32);
         }
+    }
+    if let Some(trunk) = trunk_now(world, body) {
+        out.extend(trunk.map(|value| value as f32));
     }
     for &made in &MOVES {
         out.push(if made == clip { 1.0 } else { 0.0 });
@@ -328,6 +385,18 @@ pub(crate) fn punch_sets_off(clip: Clip, stance: crate::profile::Stance) -> f64 
         .map_or(0.0, |frame| frame as f64 / 30.0)
 }
 
+/// Where the one AI's clock of move `clip` starts as the move is asked for
+/// (what it sees as the move's age, `free_observation`), in seconds: for a
+/// punch, where the judge's example of it starts, `JUDGE_LEAD_IN` before
+/// its recorded fist sets off (`punch_sets_off`), so that the AI, which
+/// learned its punches' timing from their recordings, throws at once rather
+/// than standing through the recorded boxer's lead-in first (DReCon,
+/// Bergamin et al. 2019, starts a move's clock where its motion starts);
+/// 0 for every other move.
+pub(crate) fn move_clock_start(clip: Clip, stance: crate::profile::Stance) -> f64 {
+    (punch_sets_off(clip, stance) - JUDGE_LEAD_IN).max(0.0)
+}
+
 /// What the recordings did over each thirtieth of a second
 /// (`amp_features`), every move of `MOVES` laid on the stance a fighter
 /// built with `materials` stands in, as the AIs that follow them see them,
@@ -370,22 +439,31 @@ pub(crate) fn recorded_speed(clip: Clip) -> f64 {
 /// Adamec et al. 2021).
 const HARD_PUNCH: f64 = 9.0;
 
+/// How soon after its key a punch lands for its speed to be paid in full,
+/// and how late for it to be paid nothing, in seconds: a trained boxer's
+/// cross takes 0.31 +/- 0.06 s from the fist setting off to landing
+/// (Cheraghi et al. 2014), and a player at the keys wants it at once.
+const PUNCH_SOON: f64 = 0.35;
+const PUNCH_LATE: f64 = 0.7;
+
 /// What move `clip` is for, rewarded over an action `dt` seconds long after
 /// which the fighter reads `now` and before which it read `before`: in the
 /// guard, its hips still; stepping forward or back, going that way as fast
 /// as the recorded step (`recorded_speed`); a punch, once it has hit
 /// (`hit`, the fastest it landed on the head in metres a second, 0 for a
 /// fist that came to the jaw without landing), half and the other half by
-/// how hard it landed (`HARD_PUNCH`), from then on; before, within reach
-/// (`fist_off`, the fist's distance from the other's jaw in metres), up to
-/// half for coming to it (exp(-4 d^2), DeepMimic's strike), and out of
-/// reach, a quarter.
+/// how hard it landed (`HARD_PUNCH`) and how soon after its key
+/// (`landed_after`, in seconds: in full by `PUNCH_SOON`, nothing from
+/// `PUNCH_LATE`), from then on; before, within reach (`fist_off`, the
+/// fist's distance from the other's jaw in metres), up to half for coming
+/// to it (exp(-4 d^2), DeepMimic's strike), and out of reach, a quarter.
 pub(crate) fn task_reward(
     clip: Clip,
     before: &Reading,
     now: &Reading,
     dt: f64,
     hit: Option<f64>,
+    landed_after: Option<f64>,
     fist_off: Option<f64>,
 ) -> f64 {
     let speed = (now.hips.0 - before.hips.0) / dt * METRES;
@@ -394,7 +472,10 @@ pub(crate) fn task_reward(
         Clip::Advance | Clip::Retreat => going(recorded_speed(clip)),
         Clip::Jab | Clip::Cross => {
             if let Some(speed) = hit {
-                0.5 + 0.5 * (speed / HARD_PUNCH).min(1.0)
+                let soon = landed_after.map_or(1.0, |after| {
+                    ((PUNCH_LATE - after) / (PUNCH_LATE - PUNCH_SOON)).clamp(0.0, 1.0)
+                });
+                0.5 + 0.5 * (speed / HARD_PUNCH).min(1.0) * soon
             } else if let Some(off) = fist_off {
                 0.5 * libm::exp(-4.0 * off * off)
             } else {
