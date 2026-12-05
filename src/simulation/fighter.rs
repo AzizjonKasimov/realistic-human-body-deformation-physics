@@ -215,10 +215,11 @@ impl Rig {
     /// up, standing up, the stance it settles in) aim each of its joints
     /// only within the joint's range, as a muscle can pull its joint to the
     /// end of its range and no further, and as its movement AI aims them
-    /// (`one_ai::free_turns`): a movement AI's fighter, built in a boxer's
-    /// stance (`World::aim_joints`). The game's own fighters' stance stands
-    /// on its rear ankle's stop, aimed past it (`stopped_ends.rs`), and they
-    /// play as before.
+    /// (`one_ai::free_turns`), and its muscles turn each joint toward their
+    /// aim the way round inside its range: a movement AI's fighter, built in
+    /// a boxer's stance (`World::aim_joints`, `World::solve_joint_drives`).
+    /// The game's own fighters' stance stands on its rear ankle's stop, aimed
+    /// past it (`stopped_ends.rs`), and they play as before.
     pub(super) fn aims_within_ranges(&self) -> bool {
         self.stance == profile::Stance::Boxer
     }

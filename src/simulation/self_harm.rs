@@ -358,15 +358,23 @@ fn try_once(
         let (from, to) = value.split_once('-')?;
         Some(from.parse::<usize>().ok()?..=to.parse::<usize>().ok()?)
     });
+    // `RP_BONE=N` with the same steps follows bone N and the flesh tied to
+    // it through each phase instead (`inspect::followed_phases`): what moved
+    // a bone a joint lost.
+    let follow_bone = std::env::var("RP_BONE")
+        .ok()
+        .and_then(|bone| bone.parse::<usize>().ok());
     for step in 0..steps {
-        let following = follow_joint.filter(|_| {
-            follow_steps
-                .as_ref()
-                .is_some_and(|steps| steps.contains(&step))
-        });
+        let in_steps = follow_steps
+            .as_ref()
+            .is_some_and(|steps| steps.contains(&step));
+        let following = follow_joint.filter(|_| in_steps && follow_bone.is_none());
         if let Some(joint) = following {
             crate::inspect::follow_joint(&mut world, joint);
         }
+        let flesh = follow_bone
+            .filter(|_| in_steps)
+            .map(|bone| (bone, crate::inspect::follow_bone(&mut world, bone)));
         world.practise_ais();
         for (body, aim) in aims.iter_mut().enumerate() {
             if world.ai_due(body).is_some() {
@@ -381,8 +389,20 @@ fn try_once(
             }
         }
         world.step(dt, &InputState::default(), crate::scenarios::SCENARIO_WIDTH);
+        if let Some((bone, flesh)) = &flesh {
+            say!(told, "  seed {seed} step {step}, bone {bone}:");
+            for line in crate::inspect::followed_phases(&world, *bone, flesh, 0.05, false) {
+                say!(told, "    {line}");
+            }
+        }
         if let Some(joint) = following {
-            say!(told, "  seed {seed} step {step}, joint {joint}:");
+            let held = world.bone_joints[joint];
+            say!(
+                told,
+                "  seed {seed} step {step}, joint {joint} (bones {} and {}):",
+                held.a,
+                held.b
+            );
             for line in crate::inspect::followed_joint(&world, joint, 0.05, false) {
                 say!(told, "    {line}");
             }
@@ -618,7 +638,9 @@ fn try_once(
 /// those steps (`inspect::followed_joint`), with what its fighter is doing
 /// down and the joint against its range, its muscles' aim and its stop's
 /// torque (`inspect::joint_lines`), and `RP_DRAW=FILE` writes them for
-/// `tools/draw_moment.py`; `RP_TRUNK=0` leaves the trunk of a
+/// `tools/draw_moment.py`; `RP_BONE=N` follows bone N and the flesh tied to
+/// it through each phase of those steps instead (`inspect::followed_phases`;
+/// `RP_JOINT` names a joint's two bones); `RP_TRUNK=0` leaves the trunk of a
 /// fighter whose trunk turns (`one_ai::trunk_turns`) as its stance holds
 /// it.
 #[test]

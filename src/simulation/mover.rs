@@ -1142,21 +1142,32 @@ pub(super) fn turn_range(joint: &BoneJoint, facing: f64) -> (f64, f64) {
 /// swung the foot through the whole range and on until the ankle slipped,
 /// 53 degrees past (`self_harm::print_self_harm`, pairs, seed 9).
 pub(super) fn into_range(turn: f64, (low, high): (f64, f64)) -> f64 {
+    round_to_range(turn, (low, high)).clamp(low, high)
+}
+
+/// `angle` taken the same way round a whole number of turns away so that it
+/// lies in the range `(low, high)`, or, where no such angle does, so that it
+/// lies past the range's end nearer it round the circle; not brought into the
+/// range. The way a joint with ends to its range counts its turns, rather
+/// than within a half turn either way: a shoulder turns through about 230
+/// degrees, and counted within a half turn, an arm aimed from one end of it
+/// toward the other, 211 degrees away, was pushed the shorter way round, out
+/// past the end it stood near and into its stop, until it slipped
+/// (`World::solve_joint_drives`).
+pub(super) fn round_to_range(angle: f64, (low, high): (f64, f64)) -> f64 {
     let full = 2.0 * PI;
     // The same way round, at or above the low end and less than a turn on.
-    let mut up = turn;
+    let mut up = angle;
     while up < low {
         up += full;
     }
     while up >= low + full {
         up -= full;
     }
-    if up <= high {
+    if up - high <= low + full - up {
         up
-    } else if up - high <= low + full - up {
-        high
     } else {
-        low
+        up - full
     }
 }
 
@@ -2181,9 +2192,20 @@ impl World {
             if self.limp(body, limb) {
                 continue;
             }
+            // Within the range, the aim moved by all it moved, the way round
+            // inside the range: taken within a half turn, a shoulder's aim
+            // swung 211 degrees from one end of its range toward the other
+            // read as swinging 149 the other way, out past the end the arm
+            // stood near, and the muscles' damping, which holds the joint to
+            // its aim's speed, threw the arm that way.
+            let moved = if range.is_some() {
+                turn - was
+            } else {
+                wrap_angle(turn - was)
+            };
             if let Some(joint) = self.bone_joints.get_mut(rig.hinges[place]) {
                 joint.drive.swing = -frame.facing * turn;
-                joint.drive.swing_speed = -frame.facing * wrap_angle(turn - was) / dt.max(EPSILON);
+                joint.drive.swing_speed = -frame.facing * moved / dt.max(EPSILON);
             }
         }
         mover.last_turns = Some(turns);

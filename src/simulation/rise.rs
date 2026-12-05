@@ -1056,6 +1056,26 @@ mod tests {
         assert_eq!(into_range(2.5, ankle), 0.20);
     }
 
+    /// A joint whose range spans more than half a turn, a shoulder's, is
+    /// turned toward its muscles' aim the way round inside its range
+    /// (`mover::round_to_range`, `World::solve_joint_drives`): a boxer's
+    /// lead shoulder (its range -2.17 to +1.83 rad) standing at +1.46,
+    /// aimed at -1.86, has 3.32 rad to turn back through its range, where
+    /// taken within a half turn it read as 2.96 the other way, out past its
+    /// high end, and its muscles drove the arm into its stop until the
+    /// shoulder slipped (`self_harm::print_self_harm`, alone, seeds 6, 32).
+    /// A turn a little past an end stays past that end.
+    #[test]
+    fn a_shoulder_turns_toward_its_aim_inside_its_range() {
+        use super::super::mover::round_to_range;
+        let shoulder = (-2.17, 1.83);
+        let left = round_to_range(1.46, shoulder) - round_to_range(-1.86, shoulder);
+        assert!((left - 3.32).abs() < 1e-9, "{left}");
+        assert!((round_to_range(1.94, shoulder) - 1.94).abs() < 1e-12);
+        assert!((round_to_range(-2.5, shoulder) + 2.5).abs() < 1e-12);
+        assert!((round_to_range(-2.5 + 2.0 * PI, shoulder) + 2.5).abs() < 1e-12);
+    }
+
     /// A fighter shoved over onto its back sits up at its first try: its
     /// legs reach for the feet it draws in from where its seat sits
     /// (`Anchor::Seat`). Reached for where the pose first put them, from a

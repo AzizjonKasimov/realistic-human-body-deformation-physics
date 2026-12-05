@@ -12,6 +12,7 @@
 //! stiffness, damping, and strength come from measurements of people
 //! (`body.rs`, `docs/INJURY_REFERENCE.md`).
 
+use super::mover::round_to_range;
 use super::sides::BonePiece;
 use super::soft::{JointTurn, Softness, KG_PER_MASS};
 use super::toes::ToeHold;
@@ -1579,6 +1580,15 @@ impl World {
         )
     }
 
+    /// Whether body `body` is a side-view fighter whose muscles keep within
+    /// its joints' ranges (`fighter::Rig::aims_within_ranges`).
+    fn aims_within_ranges(&self, body: usize) -> bool {
+        self.bodies
+            .get(body)
+            .and_then(|state| state.fighter.as_ref())
+            .is_some_and(fighter::Rig::aims_within_ranges)
+    }
+
     /// The muscles across each whole joint hold it at the angle the guard
     /// sets (`JointDrive`), with at most their strength; a joint whose bones
     /// are broken or that has come out of place holds nothing, and a limb it
@@ -1624,8 +1634,22 @@ impl World {
             let stiffness = (stiffness * strength * newton_metres).min(mass * cap * cap);
             let damping = damping * newton_metres;
             let softness = Softness::of_stiffness(stiffness, damping, mass, h);
-            let angle =
-                wrap_angle(turn.angle - joint.rest_angle - joint.drive.aim - joint.drive.swing);
+            // How far the joint is from its aim: within a half turn either
+            // way, or, for a fighter whose muscles keep within its joints'
+            // ranges (`Rig::aims_within_ranges`), the way round inside the
+            // range, as a joint with ends to its range turns (ROS's
+            // controllers take the shorter way round only for joints with
+            // none): a shoulder turns through about 230 degrees, and pulled
+            // the shorter way toward an aim 211 degrees off, its arm was
+            // driven out past the end it stood near, into its stop, until
+            // it slipped (`self_harm::print_self_harm`, alone, seeds 6, 32).
+            let angle = if self.aims_within_ranges(self.joint_body(&joint)) {
+                let range = (joint.min_angle, joint.max_angle);
+                round_to_range(wrap_angle(turn.angle - joint.rest_angle), range)
+                    - round_to_range(joint.drive.aim + joint.drive.swing, range)
+            } else {
+                wrap_angle(turn.angle - joint.rest_angle - joint.drive.aim - joint.drive.swing)
+            };
             let speed = turn.speed(&self.bones, h) - joint.drive.swing_speed;
             // Each way no harder than the muscles turning it that way have
             // left (`fatigue.rs`).
