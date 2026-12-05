@@ -482,7 +482,7 @@ impl World {
                 // way it comes up out of a duck, its hips carried by its
                 // legs from its feet as they stand.
                 let now = self.measured_pose(rig, frame);
-                let stance = profile::stance();
+                let stance = mover.stance;
                 let crouch = ((stance.hips.1 - now.hips.1) / profile::CROUCH_DROP).clamp(0.0, 1.0);
                 down.stands();
                 mover.down = Some(down);
@@ -505,6 +505,10 @@ impl World {
         let stage = &rise.route.stages()[rise.stage];
         let t = (rise.age / stage.seconds).clamp(0.0, 1.0);
         let mut key = (stage.pose)();
+        // The pelvis stays turned as its stance turns it: a boxer's hips,
+        // turned side-on, slid 2.5 cm along the pelvis toward the game's
+        // stance's turn as each stage began, and back as it stood.
+        key.hip_turn = mover.stance.hip_turn;
         key.hips.0 += rise.origin;
         for side in 0..2 {
             key.fists[side].0 += rise.origin;
@@ -720,7 +724,7 @@ impl World {
         // (`World::aim_joints`): measured as square, a knocked-out fighter's
         // shoulders, left where the stance slid them, were moved back 5 cm in
         // a step as its muscles came back, and one tore.
-        let stance = profile::stance();
+        let stance = rig.stance.pose();
         let slide = rig.shoulder_slide;
         for side in Side::BOTH {
             let s = side.index();
@@ -728,6 +732,16 @@ impl World {
                 let along = dot(subtract(joint.seat, rig.shoulder_seats[s]), slide)
                     / dot(slide, slide).max(EPSILON);
                 pose.shoulders[s] = stance.shoulders[s] + along / frame.height;
+            }
+        }
+        // The pelvis as far turned as its lead hip's seat has slid, for a
+        // fighter whose hips turn; the game's fighters' stay as built.
+        pose.hip_turn = stance.hip_turn;
+        if let Some(slide) = rig.hip_slide {
+            if let Some(joint) = self.bone_joints.get(rig.hinge(Hinge::Hip(Side::Lead))) {
+                let along = dot(subtract(joint.seat, rig.hip_seats[0]), slide)
+                    / dot(slide, slide).max(EPSILON);
+                pose.hip_turn = stance.hip_turn + along / frame.height;
             }
         }
         pose

@@ -37,7 +37,7 @@ use super::follow::{
     action_seconds, action_turns, chest_lean, driven, fighter_of, has_toes, leg_flung,
     read_fighter, target_inputs, Follower, Reading,
 };
-use super::mover::Move;
+use super::mover::{Driven, Move};
 use super::one_ai;
 use super::play::Policy;
 use super::rise::Down;
@@ -464,10 +464,11 @@ impl std::fmt::Debug for AiMover {
 }
 
 impl AiMover {
-    fn new() -> AiMover {
+    /// An AI mover for a fighter built in `stance`.
+    fn new(stance: profile::Stance) -> AiMover {
         AiMover {
             ais: trained_ais(),
-            follow: Follower::new(Clip::Stand),
+            follow: Follower::new(Clip::Stand, stance),
             settling: SETTLE_STEPS,
             action: None,
             walk: None,
@@ -518,8 +519,8 @@ impl World {
     /// moves it from then on.
     pub(super) fn hand_fighters_to_the_ais(&mut self) {
         for state in &mut self.bodies {
-            if state.fighter.is_some() && state.mover.is_some() {
-                state.ai = Some(AiMover::new());
+            if let (Some(rig), true) = (&state.fighter, state.mover.is_some()) {
+                state.ai = Some(AiMover::new(rig.stance));
             }
         }
     }
@@ -762,7 +763,13 @@ impl World {
             action_turns(chosen, if toes { ACTION_SIZE } else { POSE_JOINTS })
         };
         let (pose, ahead) = ai.follow.pose_ahead(action_seconds(self));
-        let aimed_from = if free { profile::stance() } else { pose };
+        let aimed_from = if free { ai.follow.stance.pose() } else { pose };
+        // A boxer's trunk turns as the one AI aims it, apart from its joints.
+        let trunk = if free {
+            one_ai::trunk_turns(self, body, chosen)
+        } else {
+            None
+        };
         if let Some(practice) = ai.practice.as_mut() {
             practice.amp_from = practice.free.then(|| one_ai::amp_reading(self, body));
         }
@@ -780,7 +787,10 @@ impl World {
                 (punching_side(ai.follow.clip), timing, self.jaw_ahead(body))
             });
         if let Some(mover) = self.bodies[body].mover.as_mut() {
-            mover.driven = Some(driven(aimed_from, &turns));
+            mover.driven = Some(Driven {
+                trunk,
+                ..driven(aimed_from, &turns)
+            });
             if let Some(feet) = feet {
                 mover.stands_on(feet);
             }
@@ -1164,14 +1174,12 @@ impl World {
                 .and_then(|state| state.ai.as_ref())
                 .map_or(0.0, |ai| {
                     let follow = &ai.follow;
-                    let now = follow
-                        .clip
-                        .recording()
-                        .pose_at(follow.time, &profile::stance());
+                    let stance = follow.stance.pose();
+                    let now = follow.clip.recording().pose_at(follow.time, &stance);
                     let later = follow
                         .clip
                         .recording()
-                        .pose_at(follow.time + seconds, &profile::stance());
+                        .pose_at(follow.time + seconds, &stance);
                     let recorded = if follow.clip == Clip::Advance {
                         later.hips.0 - now.hips.0
                     } else {
@@ -1235,7 +1243,7 @@ impl World {
             return 0.0;
         }
         let recording = follow.clip.recording();
-        let stance = profile::stance();
+        let stance = follow.stance.pose();
         let now = recording.pose_at(follow.time, &stance).feet[Side::Lead.index()]
             .ball
             .0;
@@ -1425,7 +1433,8 @@ mod tests {
             &follow
                 .clip
                 .recording()
-                .pose_at(follow.time, &profile::stance()),
+                .pose_at(follow.time, &follow.stance.pose()),
+            follow.stance,
         );
         let lifted = (0..2)
             .map(|side| (fighter.feet[side].1 - wanted.feet[side].1) * METRES)
@@ -1708,7 +1717,7 @@ mod tests {
                     fastest
                 );
             }
-            let readings = clip.readings();
+            let readings = clip.readings(profile::Stance::Classic);
             for window in readings.windows(3) {
                 for place in 0..POSE_JOINTS {
                     let second = window[2].turns[place] - 2.0 * window[1].turns[place]

@@ -16,7 +16,7 @@ use super::training::{
     METRES, OBSERVATION_SIZE, PATH_FOLLOW, POSE_JOINTS, SPEED_WEIGHT, STEPS_PER_ACTION,
 };
 use super::*;
-use crate::profile::{self, Hinge, Joints, Place};
+use crate::profile::{self, Hinge, Joints, Place, Stance};
 
 /// How the body stood, read the same way from the world and from a pose:
 /// each joint's turn (a pose's joints, then the toes, which no pose turns),
@@ -46,12 +46,13 @@ pub(crate) fn lean_up(low: Place, high: Place) -> f64 {
     libm::atan2(high.0 - low.0, high.1 - low.1)
 }
 
-/// A pose read as the fighter is read: each joint's turn from the stance,
-/// as `World::aim_joints` asks it, and where its hips, fists, and feet are.
-pub(crate) fn read_pose(pose: &profile::Pose) -> Reading {
+/// A pose read as a fighter built in `stance` is read: each joint's turn
+/// from the stance, as `World::aim_joints` asks it, and where its hips,
+/// fists, and feet are.
+pub(crate) fn read_pose(pose: &profile::Pose, stance: Stance) -> Reading {
     let joints = Joints::of(pose);
     let asked = joints.directions();
-    let stood = Joints::of(&profile::stance()).directions();
+    let stood = Joints::of(&stance.pose()).directions();
     let mut turns = [0.0; ACTION_SIZE];
     for (place, &hinge) in Hinge::ALL.iter().enumerate() {
         turns[place] = wrap_angle(asked.turn(hinge) - stood.turn(hinge));
@@ -188,6 +189,7 @@ pub(crate) fn driven(pose: profile::Pose, turns: &[f64; ACTION_SIZE]) -> Driven 
         pose,
         turns: posed,
         toes: [turns[POSE_JOINTS], turns[POSE_JOINTS + 1]],
+        trunk: None,
     }
 }
 
@@ -259,12 +261,17 @@ pub(crate) struct Follower {
     pub(crate) last_match: Option<Match>,
     /// When the move began, in seconds into the recording.
     pub(crate) start_time: f64,
+    /// The stance its fighter was built in, which the recording is laid on
+    /// (`fighter::Rig::stance`).
+    pub(crate) stance: Stance,
 }
 
 impl Follower {
-    /// Following `clip`, not begun yet (`begin_at`).
-    pub(crate) fn new(clip: Clip) -> Follower {
+    /// Following `clip` for a fighter built in `stance`, not begun yet
+    /// (`begin_at`).
+    pub(crate) fn new(clip: Clip, stance: Stance) -> Follower {
         Follower {
+            stance,
             clip,
             time: 0.0,
             seconds: clip.recording().duration(),
@@ -295,7 +302,8 @@ impl Follower {
             &self
                 .clip
                 .recording()
-                .pose_at(self.start_time, &profile::stance()),
+                .pose_at(self.start_time, &self.stance.pose()),
+            self.stance,
         );
         self.last_body = self.first_body;
         self.last_pose = self.first_pose;
@@ -320,7 +328,7 @@ impl Follower {
         let (_, end) = clip.held();
         // A punch is thrown from its start whatever the fighter is doing.
         let moments: Vec<f64> = if from_starts || clip.is_strike() {
-            clip.starts().to_vec()
+            clip.starts(self.stance).to_vec()
         } else {
             moments_between(0.0, end - HELD_MARGIN)
         };
@@ -338,7 +346,7 @@ impl Follower {
     /// (`play_check --hold`).
     pub(crate) fn loop_back(&mut self) -> f64 {
         let at = self.clip.loop_point();
-        let next = self.clip.readings()[frame_of(at)];
+        let next = self.clip.readings(self.stance)[frame_of(at)];
         // Where the path has the hips, fists and feet now, kept as the
         // anchor of the path from the loop point on.
         let on = |first: Place, pose: Place, first_pose: Place| {
@@ -375,7 +383,7 @@ impl Follower {
         self.clip = clip;
         self.seconds = clip.recording().duration();
         let body = read_fighter(world, body);
-        let readings = clip.readings();
+        let readings = clip.readings(self.stance);
         // The recording's hips' speed at a thirtieth of a second, in body
         // heights a second.
         let speed_at = |frame: usize| {
@@ -446,7 +454,8 @@ impl Follower {
             &self
                 .clip
                 .recording()
-                .pose_at(self.time + dt, &profile::stance()),
+                .pose_at(self.time + dt, &self.stance.pose()),
+            self.stance,
         );
         let (rig, frame) = fighter_of(world, body);
         let pelvis = &world.bones[rig.pelvis];
@@ -492,7 +501,10 @@ impl Follower {
             // against where they are now.
             for ahead in LOOKAHEAD {
                 let later = (self.time + ahead).min(self.seconds);
-                let pose = read_pose(&self.clip.recording().pose_at(later, &profile::stance()));
+                let pose = read_pose(
+                    &self.clip.recording().pose_at(later, &self.stance.pose()),
+                    self.stance,
+                );
                 for place in 0..POSE_JOINTS {
                     out.push(pose.turns[place] as f32);
                 }
@@ -574,7 +586,7 @@ impl Follower {
     pub(crate) fn pose_ahead(&self, seconds: f64) -> (profile::Pose, f64) {
         let ahead = self.time + seconds;
         (
-            self.clip.recording().pose_at(ahead, &profile::stance()),
+            self.clip.recording().pose_at(ahead, &self.stance.pose()),
             ahead,
         )
     }
@@ -589,7 +601,7 @@ impl Follower {
         ahead: f64,
     ) -> (Reading, Reading) {
         self.time = ahead;
-        (read_fighter(world, body), read_pose(pose))
+        (read_fighter(world, body), read_pose(pose, self.stance))
     }
 
     /// After an action `seconds` long that left the fighter as `body` reads

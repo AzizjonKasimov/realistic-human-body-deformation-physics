@@ -486,6 +486,15 @@ pub struct Materials {
     /// rolling over a foot that could not bend. Read as the fighter is
     /// built.
     pub fighter_toes: bool,
+    /// Whether a side-view fighter is built in a boxer's stance and stands
+    /// in it (`profile::boxer_stance`): the hips between the feet and
+    /// turned side-on, the rear leg reaching back nearly straight to a foot
+    /// on its ball. False as built, so that the fights play as before, in
+    /// the game's own stance (`profile::stance`), whose rear leg folds
+    /// forward under the hips with its ankle 2 degrees from the end of its
+    /// range; a movement AI's fighter stands in a boxer's, the stance the
+    /// recordings it learns from were made in. Read as the fighter is built.
+    pub boxer_stance: bool,
     /// Whether a side-view fighter's foot standing flat on the floor rests
     /// on its heel as well as its ball. The floor bears both ends of a
     /// foot's bone at one height, the pressed sole under its ball
@@ -843,6 +852,7 @@ impl Default for Materials {
             ankle_lift_strength: fighter::ANKLE_STRENGTH,
             ankle_lift_range: fighter::ANKLE_LIFT_RANGE,
             fighter_toes: false,
+            boxer_stance: false,
             feet_rest_flat: false,
             fighters_by_ai: false,
             legs_across_hertz: 2.0,

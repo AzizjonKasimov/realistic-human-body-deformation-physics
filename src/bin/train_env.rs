@@ -111,7 +111,8 @@
 use std::io::{self, BufWriter, Read, Write};
 
 use realistic_physics::training::{
-    amp_reference, Clip, Ended, PairVecEnv, Practice, Stepped, VecEnv, AMP_FEATURES, TRAINING_WIDTH,
+    ai_materials, amp_reference, Clip, Ended, PairVecEnv, Practice, Stepped, VecEnv, AMP_FEATURES,
+    TRAINING_WIDTH,
 };
 
 /// The fighters the learner talks to: each practising alone, or two by two
@@ -373,7 +374,7 @@ fn main() -> io::Result<()> {
                 }
             }
             b'A' => {
-                let (features, moves) = amp_reference();
+                let (features, moves) = amp_reference(&ai_materials(&settings));
                 out.write_all(&(moves.len() as u32).to_le_bytes())?;
                 floats(&mut out, &features)?;
                 out.write_all(&moves)?;

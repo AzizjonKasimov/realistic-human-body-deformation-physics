@@ -442,6 +442,7 @@ mod tests {
                         pose,
                         turns: [0.0; 16],
                         toes: [0.0; 2],
+                        trunk: None,
                     });
                 }
                 world.step(dt, &InputState::default(), SCENARIO_WIDTH);
@@ -486,6 +487,7 @@ mod tests {
                     pose,
                     turns: [0.0; 16],
                     toes: [0.0; 2],
+                    trunk: None,
                 });
             }
             world.step(dt, &InputState::default(), SCENARIO_WIDTH);

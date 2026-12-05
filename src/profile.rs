@@ -162,6 +162,11 @@ pub(crate) struct Pose {
     pub(crate) thorax: f64,
     pub(crate) neck: f64,
     pub(crate) head: f64,
+    /// How far the lead hip joint lies forward of the hips' middle along
+    /// the pelvis, and the rear one behind it by as much, as the pelvis
+    /// turns: 0 with the pelvis square to the viewer, half the hip joints'
+    /// spread (about 0.1 body heights) with it side-on.
+    pub(crate) hip_turn: f64,
     /// How far each shoulder has slid forward across the chest as the trunk
     /// turns, the lead side's first.
     pub(crate) shoulders: [f64; 2],
@@ -244,10 +249,11 @@ pub(crate) struct Joints {
     pub(crate) pitch: [f64; 2],
 }
 
-/// How far each hip joint lies forward of their middle along the pelvis, the
-/// lead side's first: the pelvis stands turned a little, the lead hip
-/// forward.
-const HIP_TURN: [f64; 2] = [0.010, -0.010];
+/// How far the lead hip joint lies forward of the hips' middle along the
+/// pelvis in every pose of the game's own fighters (`Pose::hip_turn`), the
+/// rear one as far behind: the pelvis stands turned a little, the lead hip
+/// forward, about 11 degrees from square.
+pub(crate) const HIP_TURN: f64 = 0.010;
 
 impl Joints {
     pub(crate) fn of(pose: &Pose) -> Self {
@@ -278,7 +284,12 @@ impl Joints {
         };
         for side in 0..2 {
             // The leg reaches from its hip to its ankle, the knee forward.
-            let hip = plus(hips, leaned((HIP_TURN[side], 0.0), pose.pelvis));
+            let turn = if side == 0 {
+                pose.hip_turn
+            } else {
+                -pose.hip_turn
+            };
+            let hip = plus(hips, leaned((turn, 0.0), pose.pelvis));
             let foot = pose.feet[side];
             let (knee, ankle) = reach(hip, foot.ankle(), THIGH, SHIN, 1.0);
             joints.hip[side] = hip;
@@ -483,6 +494,7 @@ pub(crate) fn upright() -> Pose {
         thorax: 0.0,
         neck: 0.0,
         head: 0.0,
+        hip_turn: HIP_TURN,
         shoulders: [0.0; 2],
         fists: [(0.0, 0.0); 2],
         feet: [Foot {
@@ -509,6 +521,7 @@ pub(crate) fn stance() -> Pose {
         thorax: 0.20,
         neck: 0.28,
         head: 0.14,
+        hip_turn: HIP_TURN,
         shoulders: [0.050, -0.035],
         fists: [(0.0, 0.0); 2],
         feet: [
@@ -526,6 +539,90 @@ pub(crate) fn stance() -> Pose {
     let head = Joints::of(&pose).head();
     pose.fists = guard_fists(head);
     pose
+}
+
+/// A boxer's stance, which a movement AI's fighter is built in and stands in
+/// (`Stance::Boxer`, `Materials::boxer_stance`), and which the recordings it
+/// learns from are laid on: as the recorded boxer stands at the start of
+/// every take (ACCAD's Male 2, `src/recorded`), the hips between the feet
+/// and turned side-on, the hip joints 0.065 to 0.077 body heights apart
+/// along the floor where [`stance`]'s are 0.020 (about 45 degrees from
+/// square: AIBA's coaches' manual turns a stance about 45), and the rear
+/// leg reaching back from the hip nearly straight, its thigh 10 to 20
+/// degrees behind the hip, where [`stance`]'s rear leg folds forward under
+/// the hips, its knee bent 46 degrees and its ankle turned 21 degrees up, 2
+/// from the end of its range, so that every recorded step asked it past
+/// that end (`training::print_recording_ranges`). The rear foot stands on
+/// its ball with its heel up (the manual: the rear heel a little up), which
+/// lifts its ankle, so the rear leg reaches 0.22 body heights back to keep
+/// the knee bent about 27 degrees and the ankle turned 10 up. The lead foot
+/// stands a little nearer, so that the weight lies between the feet.
+pub(crate) fn boxer_stance() -> Pose {
+    let mut pose = Pose {
+        hips: (0.0, 0.510),
+        pelvis: 0.05,
+        lumbar: 0.10,
+        thorax: 0.20,
+        neck: 0.28,
+        head: 0.14,
+        hip_turn: 0.035,
+        shoulders: [0.050, -0.035],
+        fists: [(0.0, 0.0); 2],
+        feet: [
+            Foot {
+                ball: (0.200, 0.0),
+                pitch: 0.0,
+            },
+            Foot {
+                ball: (-0.160, 0.0),
+                pitch: 0.45,
+            },
+        ],
+    };
+    let head = Joints::of(&pose).head();
+    pose.fists = guard_fists(head);
+    pose
+}
+
+/// The stance a side-view fighter is built in and stands in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Stance {
+    /// The game's own fighters' ([`stance`]).
+    #[default]
+    Classic,
+    /// A boxer's, the hips turned side-on and the rear leg reaching back
+    /// ([`boxer_stance`]): a movement AI's fighter's
+    /// (`Materials::boxer_stance`).
+    Boxer,
+}
+
+impl Stance {
+    #[cfg(test)]
+    pub(crate) const ALL: [Stance; 2] = [Stance::Classic, Stance::Boxer];
+
+    /// The stance a fighter built with `boxer` (`Materials::boxer_stance`)
+    /// stands in.
+    pub(crate) fn of(boxer: bool) -> Stance {
+        if boxer {
+            Stance::Boxer
+        } else {
+            Stance::Classic
+        }
+    }
+
+    pub(crate) fn pose(self) -> Pose {
+        match self {
+            Stance::Classic => stance(),
+            Stance::Boxer => boxer_stance(),
+        }
+    }
+
+    pub(crate) fn index(self) -> usize {
+        match self {
+            Stance::Classic => 0,
+            Stance::Boxer => 1,
+        }
+    }
 }
 
 /// The key poses a fighter gets up off the floor through
@@ -550,6 +647,7 @@ pub(crate) fn sitting_up() -> Pose {
         thorax: -0.30,
         neck: 0.05,
         head: 0.05,
+        hip_turn: HIP_TURN,
         shoulders: [0.0; 2],
         fists: [(0.0, 0.0); 2],
         feet: [
@@ -577,6 +675,7 @@ pub(crate) fn bridging() -> Pose {
         thorax: -0.80,
         neck: -0.15,
         head: 0.10,
+        hip_turn: HIP_TURN,
         shoulders: [0.0; 2],
         fists: [(0.0, 0.0); 2],
         feet: [
@@ -616,7 +715,7 @@ pub(crate) fn crouched(pose: &Pose, amount: f64) -> Pose {
 /// its feet stands up from.
 pub(crate) fn crouching() -> Pose {
     let mut pose = crouched(&stance(), 1.0);
-    keep_the_weight(&mut pose);
+    keep_the_weight(&mut pose, &stance());
     let head = Joints::of(&pose).head();
     pose.fists = guard_fists(head);
     pose
@@ -634,6 +733,7 @@ pub(crate) fn kneeling() -> Pose {
         thorax: 0.22,
         neck: 0.30,
         head: 0.14,
+        hip_turn: HIP_TURN,
         shoulders: [0.03, -0.02],
         fists: [(0.25, 0.33), (0.16, 0.48)],
         feet: [
@@ -677,6 +777,7 @@ pub(crate) fn on_all_fours() -> Pose {
         thorax: 1.40,
         neck: 1.00,
         head: 0.70,
+        hip_turn: HIP_TURN,
         shoulders: [0.0; 2],
         fists: [(0.0, 0.0); 2],
         feet: [
@@ -740,6 +841,7 @@ pub(crate) fn measured(bones: &BonePlaces) -> Pose {
         thorax: lean(THORACIC, bones.thoracic.0, bones.thoracic.1),
         neck: lean(CERVICAL, bones.cervical.0, bones.cervical.1),
         head: lean(SKULL, bones.skull.0, bones.skull.1),
+        hip_turn: HIP_TURN,
         shoulders: [0.0; 2],
         fists: bones.knuckles,
         feet: [Foot {
@@ -770,6 +872,7 @@ pub(crate) fn blend(a: &Pose, b: &Pose, t: f64) -> Pose {
     pose.thorax = mix(a.thorax, b.thorax);
     pose.neck = mix(a.neck, b.neck);
     pose.head = mix(a.head, b.head);
+    pose.hip_turn = mix(a.hip_turn, b.hip_turn);
     for side in 0..2 {
         pose.shoulders[side] = mix(a.shoulders[side], b.shoulders[side]);
         pose.fists[side] = place(a.fists[side], b.fists[side]);
@@ -819,17 +922,16 @@ pub(crate) fn centre_of_mass(joints: &Joints) -> Place {
     (x / mass, y / mass)
 }
 
-/// Moves `pose`'s hips across so that its centre of mass lies where the
-/// stance's would with its hips where `pose` had them: a move sets where
+/// Moves `pose`'s hips across so that its centre of mass lies where
+/// `stance`'s would with its hips where `pose` had them: a move sets where
 /// the hips go, and so where the weight goes, and the body keeps the weight
 /// there however the move bends the trunk, as a person ducking sits back
 /// on their heels. Carried by a hold from nowhere, the duck folded the
 /// trunk forward over hips that stayed put; standing on its own legs, its
 /// centre of mass ran past the front foot's toes and the fighter fell on
 /// its face.
-pub(crate) fn keep_the_weight(pose: &mut Pose) {
-    let stance = stance();
-    let built = Joints::of(&stance);
+pub(crate) fn keep_the_weight(pose: &mut Pose, stance: &Pose) {
+    let built = Joints::of(stance);
     let mut wanted = centre_of_mass(&built).0 + (pose.hips.0 - stance.hips.0);
     // No move puts the weight where the feet cannot hold it: over the
     // stretch of floor the feet touch, from the back of the rearmost to the
@@ -1274,6 +1376,7 @@ mod tests {
             thorax: 0.0,
             neck: 0.0,
             head: 0.0,
+            hip_turn: HIP_TURN,
             shoulders: [0.0; 2],
             fists: [(0.0, 0.3); 2],
             feet: [Foot {
@@ -1294,10 +1397,16 @@ mod tests {
         assert!(sole.abs() < 0.004, "the sole lies {sole} off the floor");
     }
 
-    /// In the stance every bone's line runs inside its own part's flesh.
+    /// In each stance every bone's line runs inside its own part's flesh.
     #[test]
     fn the_stances_bones_run_inside_their_flesh() {
-        let joints = Joints::of(&stance());
+        for stance in Stance::ALL {
+            bones_run_inside_their_flesh(&Joints::of(&stance.pose()));
+        }
+    }
+
+    fn bones_run_inside_their_flesh(joints: &Joints) {
+        let joints = *joints;
         let inside = |part: Part, from: Place, to: Place, margin: f64| {
             for step in 0..=10 {
                 let t = step as f64 / 10.0;

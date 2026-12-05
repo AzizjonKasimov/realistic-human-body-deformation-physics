@@ -20,6 +20,7 @@
 //! (`teacher_action`), then practises on its own.
 
 use super::follow::{fighter_of, has_toes, lean_up, read_fighter, read_pose, Follower, Reading};
+use super::mover::Trunk;
 use super::training::{Clip, ACTION_SCALE, ACTION_SIZE, METRES, POSE_JOINTS};
 use super::*;
 use crate::profile::Place;
@@ -93,6 +94,86 @@ pub(crate) fn free_turns(world: &World, body: usize, action: &[f32]) -> [f64; AC
         turns[place] = low + along * (high - low);
     }
     turns
+}
+
+/// How many numbers the one AI's action holds past its joints' for a
+/// fighter whose trunk turns (one built in a boxer's stance,
+/// `Materials::boxer_stance`): how far it turns its pelvis and its chest
+/// (`trunk_turns`). Seen from the side, a body turns by its hips and
+/// shoulders sliding forward and back past each other, the hips leading:
+/// 2D game rigs turn a figure that way, and a chest turned over hips left
+/// square reads as a twisted spine.
+pub const TRUNK_AIMS: usize = 2;
+
+/// How far the one AI turns a fighter's pelvis, as `Pose::hip_turn` counts
+/// it, from side-on with the rear hip forward to side-on with the lead hip
+/// forward: a man's hip joints stand about 0.1 body heights apart (17 to 18
+/// cm between their centres), so side-on each lies 0.05 forward or back of
+/// their middle.
+const HIP_TURNS: (f64, f64) = (-0.05, 0.05);
+
+/// How far each shoulder slides across the chest from the stance's
+/// (`Pose::shoulders`, the lead shoulder's first) with the chest turned all
+/// the way, its rear shoulder forward and its lead shoulder forward: as far
+/// as the hand-written cross and jab slide them at full reach
+/// (`Mover::pose_and_strike_line`), which the shoulders follow without
+/// slipping out of place (`recorded::SHOULDER_BACK_MOST`).
+const CHEST_TURNED_IN: [f64; 2] = [-0.055, 0.135];
+const CHEST_TURNED_OUT: [f64; 2] = [0.045, -0.020];
+
+/// Whether side-view fighter `body`'s trunk turns: its hips slide along its
+/// pelvis as its pelvis turns (`fighter::Rig::hip_slide`).
+pub(crate) fn turns_trunk(world: &World, body: usize) -> bool {
+    world.bodies[body]
+        .fighter
+        .as_ref()
+        .is_some_and(|rig| rig.hip_slide.is_some())
+}
+
+/// How many numbers the one AI's action holds for side-view fighter `body`:
+/// each joint's turn (`free_turns`), and the trunk's for a fighter whose
+/// trunk turns (`trunk_turns`).
+pub(crate) fn free_action_size(world: &World, body: usize) -> usize {
+    let joints = if has_toes(world, body) {
+        ACTION_SIZE
+    } else {
+        POSE_JOINTS
+    };
+    joints
+        + if turns_trunk(world, body) {
+            TRUNK_AIMS
+        } else {
+            0
+        }
+}
+
+/// How far the one AI's action turns side-view fighter `body`'s trunk, for
+/// a fighter whose trunk turns and an action with the numbers for it, past
+/// its joints' (`free_action_size`): the first, -1 to 1, its pelvis across
+/// `HIP_TURNS`; the second its chest, 0 as its stance holds it, 1 turned in
+/// all the way (`CHEST_TURNED_IN`) and -1 out (`CHEST_TURNED_OUT`). None
+/// leaves the trunk as the stance turns it.
+pub(crate) fn trunk_turns(world: &World, body: usize, action: &[f32]) -> Option<Trunk> {
+    let size = free_action_size(world, body);
+    if !turns_trunk(world, body) || action.len() < size {
+        return None;
+    }
+    let (rig, _) = fighter_of(world, body);
+    let stance = rig.stance.pose();
+    let hip = f64::from(action[size - TRUNK_AIMS]).clamp(-1.0, 1.0);
+    let chest = f64::from(action[size - TRUNK_AIMS + 1]).clamp(-1.0, 1.0);
+    let slide = if chest >= 0.0 {
+        CHEST_TURNED_IN.map(|most| most * chest)
+    } else {
+        CHEST_TURNED_OUT.map(|most| -most * chest)
+    };
+    Some(Trunk {
+        hip_turn: HIP_TURNS.0 + (hip + 1.0) / 2.0 * (HIP_TURNS.1 - HIP_TURNS.0),
+        shoulders: [
+            stance.shoulders[0] + slide[0],
+            stance.shoulders[1] + slide[1],
+        ],
+    })
 }
 
 /// The one AI's action that turns each joint `turns` (`free_turns` the other
@@ -222,14 +303,15 @@ pub(crate) fn amp_features(before: &Reading, now: &Reading, dt: f64) -> [f32; AM
 
 /// What the recordings did over each thirtieth of a second
 /// (`amp_features`), every move of `MOVES` from its first moment to its
-/// last, laid on the fighter's stance as the AIs that follow them see them:
-/// the judge's examples of a person moving, and which move each is
-/// (`move_index`).
-pub fn amp_reference() -> (Vec<f32>, Vec<u8>) {
+/// last, laid on the stance a fighter built with `materials` stands in, as
+/// the AIs that follow them see them: the judge's examples of a person
+/// moving, and which move each is (`move_index`).
+pub fn amp_reference(materials: &Materials) -> (Vec<f32>, Vec<u8>) {
+    let stance = crate::profile::Stance::of(materials.boxer_stance);
     let mut features = Vec::new();
     let mut moves = Vec::new();
     for (index, &clip) in MOVES.iter().enumerate() {
-        let readings = clip.readings();
+        let readings = clip.readings(stance);
         for pair in readings.windows(2) {
             features.extend(amp_features(&pair[0], &pair[1], 1.0 / 30.0));
             moves.push(index as u8);
@@ -241,7 +323,8 @@ pub fn amp_reference() -> (Vec<f32>, Vec<u8>) {
 /// How fast the hips go along the floor over move `clip`'s held part as
 /// recorded, in metres a second, forward positive (`Clip::held`).
 pub(crate) fn recorded_speed(clip: Clip) -> f64 {
-    let readings = clip.readings();
+    // The hips move alike laid on either stance.
+    let readings = clip.readings(crate::profile::Stance::Classic);
     let (from, to) = clip.held();
     let first = super::training::frame_of(from).min(readings.len() - 1);
     let last = super::training::frame_of(to).min(readings.len() - 1);
@@ -305,7 +388,7 @@ pub(crate) fn teacher_action(
 ) -> Vec<f32> {
     let chosen = teacher.act(&seen[..teacher.inputs().min(seen.len())]);
     let (pose, _) = follow.pose_ahead(super::follow::action_seconds(world));
-    let recorded = read_pose(&pose);
+    let recorded = read_pose(&pose, follow.stance);
     let mut turns = [0.0; ACTION_SIZE];
     for (place, turn) in turns.iter_mut().enumerate() {
         let added = chosen.get(place).map_or(0.0, |&value| {
@@ -359,7 +442,7 @@ mod tests {
     /// finite, each named by its move.
     #[test]
     fn the_judges_examples_cover_every_move() {
-        let (features, moves) = amp_reference();
+        let (features, moves) = amp_reference(&Materials::default());
         assert_eq!(features.len(), moves.len() * AMP_FEATURES);
         assert!(features.iter().all(|value| value.is_finite()));
         for index in 0..MOVES.len() {

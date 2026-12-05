@@ -591,6 +591,9 @@ impl Strike {
 /// what its joints were last asked for.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mover {
+    /// The stance it was built in and stands in (`fighter::Rig::stance`),
+    /// which every move begins from and its joints' turns are counted from.
+    pub(super) stance: Pose,
     /// Seconds since it was built, which its bounce keeps time by.
     clock: f64,
     /// How far forward of where it was built it stands, in body heights.
@@ -648,12 +651,40 @@ pub(crate) struct Driven {
     /// lead foot's first, in radians: for a fighter whose feet bend at them
     /// (`toes.rs`), which no pose turns.
     pub(crate) toes: [f64; 2],
+    /// How far to turn the pelvis and slide the shoulders, set apart from
+    /// the pose (`one_ai::trunk_turns`): turned through the pose, the hips
+    /// and shoulders would move the legs and arms the pose reaches with, and
+    /// with them every joint's turn, which a movement AI aims on its own.
+    /// None turns them as the pose does.
+    pub(crate) trunk: Option<Trunk>,
+}
+
+/// How fast a shoulder's seat slides across the chest, and a hip's along the
+/// pelvis, at most, in metres a second, as a trunk turned apart from a pose
+/// turns (`Driven::trunk`): about as fast as the hand-written cross slides its
+/// rear shoulder, which the shoulder follows (0.135 body heights in 0.15 s
+/// on a least-jerk path, up to 3 m/s); a hip, nearer the spine and on the
+/// slower-turning pelvis, a third of that. Moved to its aim within a step,
+/// a shoulder whose chest the random aims turned from end to end slid 27
+/// cm in a sixtieth of a second, where 1.5 m/s back across the chest slipped
+/// it out of place (`recorded::SHOULDER_BACK_MOST`).
+const TRUNK_SHOULDER_SPEED: f64 = 3.0;
+const TRUNK_HIP_SPEED: f64 = 1.0;
+
+/// How far a fighter's trunk is turned: how far its lead hip lies forward of
+/// the hips' middle along the pelvis (`Pose::hip_turn`), and how far each
+/// shoulder has slid forward across the chest (`Pose::shoulders`), in body
+/// heights.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Trunk {
+    pub(crate) hip_turn: f64,
+    pub(crate) shoulders: [f64; 2],
 }
 
 impl Mover {
-    pub(super) fn new() -> Self {
-        let stance = profile::stance();
+    pub(super) fn new(stance: Pose) -> Self {
         Self {
+            stance,
             clock: 0.0,
             place: 0.0,
             feet: [stance.feet[0].ball.0, stance.feet[1].ball.0],
@@ -753,7 +784,7 @@ impl Mover {
     /// stood ahead as it leaned into a step, stopped there, and stood 28 cm
     /// back again once its hips came back over its feet.
     pub(super) fn stands_on(&mut self, feet: [f64; 2]) {
-        let stance = profile::stance();
+        let stance = self.stance;
         self.feet = feet;
         self.place =
             0.5 * (feet[0] + feet[1]) - 0.5 * (stance.feet[0].ball.0 + stance.feet[1].ball.0);
@@ -779,7 +810,7 @@ impl Mover {
         self.last_hips = None;
         // Where the stance has its hips over its lead foot, and where the
         // crouch puts them from there.
-        self.place = feet[0] - profile::stance().feet[0].ball.0;
+        self.place = feet[0] - self.stance.feet[0].ball.0;
         self.crouch_place = 0.0;
         let crouched = self.pose().hips.0;
         self.crouch_place = if crouch > EPSILON {
@@ -812,7 +843,7 @@ impl Mover {
     /// fist is thrown along, if it is throwing a punch: from where the fist
     /// stood in its guard to where the punch ends.
     fn pose_and_strike_line(&self) -> (Pose, Option<(Place, Place)>) {
-        let mut pose = profile::stance();
+        let mut pose = self.stance;
         let turn = 2.0 * PI * BOUNCE_HERTZ * self.clock;
         let (bounce, sway) = (libm::sin(turn), libm::sin(turn * 0.5));
         // The stance, alive: a small bounce and a slower sway; sat back on
@@ -881,7 +912,7 @@ impl Mover {
         // The weight stays where the stance and the steps put the hips,
         // however a duck, a lean, or a block bends the trunk; a punch, below,
         // carries it on into the blow, as a cross does.
-        profile::keep_the_weight(&mut pose);
+        profile::keep_the_weight(&mut pose, &self.stance);
         // A punch turns the trunk into it before the fists are placed, so
         // the guard rides on the trunk as it turns.
         let reach = self.strike.map_or(0.0, |strike| strike.reach());
@@ -1103,7 +1134,7 @@ impl World {
         // ankles, which legs that carry the hips hold them over as it
         // settles, before any move does.
         let from_ankles = self.fighter_frame(body).map(|frame| {
-            let joints = Joints::of(&profile::stance());
+            let joints = Joints::of(&rig.stance.pose());
             let ends = self.pelvis_ends(&frame, &joints);
             let ankles = joints.ankle.map(|ankle| frame.world(ankle));
             ends.map(|end| ankles.map(|ankle| subtract(end, ankle)))
@@ -1134,7 +1165,11 @@ impl World {
             .get(body)
             .is_some_and(|state| state.fighter.is_some())
         {
-            self.bodies[body].mover = Some(Mover::new());
+            let stance = self.bodies[body]
+                .fighter
+                .as_ref()
+                .map_or(profile::stance(), |rig| rig.stance.pose());
+            self.bodies[body].mover = Some(Mover::new(stance));
         }
     }
 
@@ -1990,7 +2025,7 @@ impl World {
                     self.bodies[body].mover = Some(mover);
                     continue;
                 }
-                if mover.crouch.amount < STOOD_UP && hips_up > profile::stance().hips.1 - 0.06 {
+                if mover.crouch.amount < STOOD_UP && hips_up > mover.stance.hips.1 - 0.06 {
                     mover.down = None;
                 }
             }
@@ -2034,7 +2069,7 @@ impl World {
         dt: f64,
     ) {
         let asked = joints.directions();
-        let built = Joints::of(&profile::stance());
+        let built = Joints::of(&mover.stance);
         let stood = built.directions();
         let mut turns = [0.0; 16];
         for (place, &hinge) in Hinge::ALL.iter().enumerate() {
@@ -2096,17 +2131,67 @@ impl World {
             mover.last_toes = Some(asked);
         }
         // A shoulder slides across the chest from where it was built.
-        let stance = profile::stance();
+        let stance = mover.stance;
+        let trunk = mover.driven.and_then(|driven| driven.trunk);
+        // Turned apart from the pose (`Driven::trunk`), a seat slides no
+        // faster than a trunk turns: as far in a step as `TRUNK_SHOULDER_SPEED`
+        // or `TRUNK_HIP_SPEED` take it, in pixels; a pose's own slides go
+        // where it puts them.
+        let px_per_m = 1000.0 / self.mm_per_px();
+        let at_most = |speed: f64, step: Vec2| {
+            let most = speed * px_per_m * dt;
+            let far = distance(step, Vec2::default());
+            if trunk.is_some() && far > most {
+                scale(step, most / far)
+            } else {
+                step
+            }
+        };
         for side in Side::BOTH {
             let s = side.index();
-            let slid = (joints.shoulder[s].0 - joints.square_shoulder().0)
-                * joints.chest_forward().0
-                + (joints.shoulder[s].1 - joints.square_shoulder().1) * joints.chest_forward().1;
+            let slid = trunk.map_or_else(
+                || {
+                    (joints.shoulder[s].0 - joints.square_shoulder().0) * joints.chest_forward().0
+                        + (joints.shoulder[s].1 - joints.square_shoulder().1)
+                            * joints.chest_forward().1
+                },
+                |trunk| trunk.shoulders[s],
+            );
             let by = (slid - stance.shoulders[s]) * frame.height;
             if let Some(joint) = self.bone_joints.get_mut(rig.hinge(Hinge::Shoulder(side))) {
                 // It slides there over the step, substep by substep.
                 let seat = add(rig.shoulder_seats[s], scale(rig.shoulder_slide, by));
-                joint.seat_speed = scale(subtract(seat, joint.seat), 1.0 / dt.max(EPSILON));
+                let step = at_most(TRUNK_SHOULDER_SPEED, subtract(seat, joint.seat));
+                joint.seat_speed = scale(step, 1.0 / dt.max(EPSILON));
+            }
+        }
+        // A hip slides along the pelvis from where it was built, as the
+        // pelvis turns, for a fighter whose hips turn.
+        if let Some(slide) = rig.hip_slide {
+            let turned = joints.leans[0];
+            let forward = (libm::cos(turned), -libm::sin(turned));
+            for side in Side::BOTH {
+                let s = side.index();
+                let from_middle = (
+                    joints.hip[s].0 - joints.hips.0,
+                    joints.hip[s].1 - joints.hips.1,
+                );
+                let side_way = if s == 0 { 1.0 } else { -1.0 };
+                let slid = trunk.map_or(
+                    from_middle.0 * forward.0 + from_middle.1 * forward.1,
+                    |trunk| side_way * trunk.hip_turn,
+                );
+                let built = if s == 0 {
+                    stance.hip_turn
+                } else {
+                    -stance.hip_turn
+                };
+                let by = (slid - built) * frame.height;
+                if let Some(joint) = self.bone_joints.get_mut(rig.hinge(Hinge::Hip(side))) {
+                    let seat = add(rig.hip_seats[s], scale(slide, by));
+                    let step = at_most(TRUNK_HIP_SPEED, subtract(seat, joint.seat));
+                    joint.seat_speed = scale(step, 1.0 / dt.max(EPSILON));
+                }
             }
         }
     }

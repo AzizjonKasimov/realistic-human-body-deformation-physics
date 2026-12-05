@@ -208,6 +208,7 @@ mod tests {
             thorax: -1.62,
             neck: -1.45,
             head: -1.30,
+            hip_turn: profile::HIP_TURN,
             shoulders: [0.0, 0.0],
             fists: [(0.0, 0.0); 2],
             feet: [

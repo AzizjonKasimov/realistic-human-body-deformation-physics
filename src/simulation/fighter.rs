@@ -195,6 +195,15 @@ pub struct Rig {
     /// forward across the chest.
     pub(super) shoulder_seats: [Vec2; 2],
     pub(super) shoulder_slide: Vec2,
+    /// Where each hip's joint sat on the pelvis as built, and, for a
+    /// fighter whose hips turn (one built in a boxer's stance), how far that
+    /// seat moves along the pelvis and across it for each pixel the hip
+    /// moves forward as the pelvis turns (`World::aim_joints`).
+    pub(super) hip_seats: [Vec2; 2],
+    pub(super) hip_slide: Option<Vec2>,
+    /// The stance it was built in, which its joints' turns are counted from
+    /// (`Materials::boxer_stance`).
+    pub(crate) stance: profile::Stance,
     /// Where on the floor it was built to stand, under its hips, and how
     /// tall it is, in pixels.
     pub(super) stand: Vec2,
@@ -257,6 +266,12 @@ impl Rig {
             seat.y = -seat.y;
         }
         self.shoulder_slide.y = -self.shoulder_slide.y;
+        for seat in &mut self.hip_seats {
+            seat.y = -seat.y;
+        }
+        if let Some(slide) = &mut self.hip_slide {
+            slide.y = -slide.y;
+        }
     }
 }
 
@@ -360,7 +375,8 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
         point_spacing: materials.fighter_point_spacing,
         ..materials
     };
-    let joints = Joints::of(&profile::stance());
+    let stance = profile::Stance::of(materials.boxer_stance);
+    let joints = Joints::of(&stance.pose());
     let at = |place: Place| frame.point(place.0, 1.0 - place.1);
     let spacing = materials.point_spacing;
     let mut world = World::new(materials);
@@ -423,7 +439,7 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
         fields.push(field);
     }
 
-    let (rig, sheet_bones, sheet_of_bone) = add_side_skeleton(&mut world, frame, &joints);
+    let (rig, sheet_bones, sheet_of_bone) = add_side_skeleton(&mut world, frame, &joints, stance);
     // The skull and the clenched fists fill the head and the fists as real
     // bone does (`shaped_bones.rs`), each place round them as deep under the
     // flesh as the body's surface lies over it: the head's in the trunk's
@@ -613,6 +629,7 @@ fn add_side_skeleton(
     world: &mut World,
     frame: BodyFrame,
     joints: &Joints,
+    stance: profile::Stance,
 ) -> (Rig, Vec<Vec<usize>>, Vec<usize>) {
     let at = |place: Place| frame.point(place.0, 1.0 - place.1);
     let materials = world.materials;
@@ -962,6 +979,28 @@ fn add_side_skeleton(
         y: dot(forward, chest_across),
     };
     let mut shoulder_seats = [Vec2::default(); 2];
+    // How a hip's seat moves along the pelvis as the pelvis turns, for a
+    // fighter whose stance turns it (`profile::Pose::hip_turn`): forward
+    // along the pelvis as it stands, as a shoulder slides across the chest.
+    // The game's fighters' hips stay where they were built.
+    let hip_slide = (stance == profile::Stance::Boxer).then(|| {
+        let bone = world.bones[pelvis];
+        let along = toward(bone.a, bone.b);
+        let across = Vec2 {
+            x: -along.y,
+            y: along.x,
+        };
+        let forward = profile::leaned((1.0, 0.0), joints.leans[0]);
+        let forward = Vec2 {
+            x: forward.0,
+            y: -forward.1,
+        };
+        Vec2 {
+            x: dot(forward, along),
+            y: dot(forward, across),
+        }
+    });
+    let mut hip_seats = [Vec2::default(); 2];
     for side in Side::BOTH {
         let s = side.index();
         let (arm, leg) = (arm_of(side), leg_of(side));
@@ -1003,6 +1042,7 @@ fn add_side_skeleton(
             leg,
         );
         seat(world, hip, at(joints.hip[s]));
+        hip_seats[s] = world.bone_joints[hip].seat;
         put(Hinge::Hip(side), hip);
         put(
             Hinge::Knee(side),
@@ -1080,6 +1120,9 @@ fn add_side_skeleton(
         hinges,
         shoulder_seats,
         shoulder_slide,
+        hip_seats,
+        hip_slide,
+        stance,
         stand: frame.point(0.0, 1.0),
         height: frame.height,
     };

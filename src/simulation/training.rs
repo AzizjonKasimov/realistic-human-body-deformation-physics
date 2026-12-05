@@ -36,7 +36,7 @@ use super::follow::{
 use super::mover::Frame;
 use super::stance::{FOOT_FRICTION, FOOT_LIFT_MARGIN};
 use super::*;
-use crate::profile::{self, Hinge, Place, Side};
+use crate::profile::{self, Hinge, Place, Side, Stance};
 use crate::recorded::Recording;
 
 pub use super::one_ai::{amp_reference, AMP_FEATURES, FREE_OBSERVATION, MOVES};
@@ -326,16 +326,18 @@ impl Clip {
         })[self.index()]
     }
 
-    /// The moments a try may start at (`start_moments`), worked out once: a
-    /// strike's only at its start, the guard before the punch.
-    pub(crate) fn starts(self) -> &'static [f64] {
-        static STARTS: std::sync::OnceLock<[Vec<f64>; Clip::COUNT]> = std::sync::OnceLock::new();
-        &STARTS.get_or_init(|| {
+    /// The moments a try may start at for a fighter built in `stance`
+    /// (`start_moments`), worked out once: a strike's only at its start, the
+    /// guard before the punch.
+    pub(crate) fn starts(self, stance: Stance) -> &'static [f64] {
+        static STARTS: [std::sync::OnceLock<[Vec<f64>; Clip::COUNT]>; 2] =
+            [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
+        &STARTS[stance.index()].get_or_init(|| {
             Clip::ALL.map(|clip| {
                 if clip.is_strike() {
                     return vec![0.0];
                 }
-                start_moments(clip.recording(), clip.held().1)
+                start_moments(clip.recording(), clip.held().1, stance)
                     .into_iter()
                     .map(|(seconds, _)| seconds)
                     .collect()
@@ -401,7 +403,8 @@ impl Clip {
     /// part (`Env::loop_back`), in seconds: the moment
     /// `SHORTEST_LOOP` to `LONGEST_LOOP` before the end whose pose and hips' speed are nearest
     /// the end's, as motion matching would pick them (`pose_distance`,
-    /// `SPEED_WEIGHT`), worked out once.
+    /// `SPEED_WEIGHT`), worked out once, on the game's stance: the moments
+    /// of one recording stand as far apart from each other in either.
     pub fn loop_point(self) -> f64 {
         static POINTS: std::sync::OnceLock<[f64; Clip::COUNT]> = std::sync::OnceLock::new();
         POINTS.get_or_init(|| {
@@ -410,7 +413,7 @@ impl Clip {
                 if clip.is_strike() {
                     return clip.held().0;
                 }
-                let readings = clip.readings();
+                let readings = clip.readings(Stance::Classic);
                 let (from, end) = clip.held();
                 let speed = |frame: usize| {
                     let frame = frame.min(readings.len() - 2);
@@ -436,19 +439,19 @@ impl Clip {
         })[self.index()]
     }
 
-    /// The recording read as the fighter is read (`read_pose`) at each
-    /// thirtieth of a second from its start, worked out once: what changing
-    /// moves compares the fighter with.
-    pub(crate) fn readings(self) -> &'static [Reading] {
-        static READINGS: std::sync::OnceLock<[Vec<Reading>; Clip::COUNT]> =
-            std::sync::OnceLock::new();
-        &READINGS.get_or_init(|| {
+    /// The recording laid on `stance` and read as a fighter built in it is
+    /// read (`read_pose`) at each thirtieth of a second from its start,
+    /// worked out once: what changing moves compares the fighter with.
+    pub(crate) fn readings(self, stance: Stance) -> &'static [Reading] {
+        static READINGS: [std::sync::OnceLock<[Vec<Reading>; Clip::COUNT]>; 2] =
+            [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
+        &READINGS[stance.index()].get_or_init(|| {
             Clip::ALL.map(|clip| {
                 let recording = clip.recording();
-                let stance = profile::stance();
+                let pose = stance.pose();
                 moments_between(0.0, recording.duration())
                     .into_iter()
-                    .map(|seconds| read_pose(&recording.pose_at(seconds, &stance)))
+                    .map(|seconds| read_pose(&recording.pose_at(seconds, &pose), stance))
                     .collect()
             })
         })[self.index()]
@@ -486,8 +489,8 @@ pub enum Ended {
 /// the part a held move keeps going in, `Clip::held`). The quarter is of
 /// the whole recording but its last `SHORTEST_TRY`, so that the moments are
 /// those of the whole take that lie before `end`.
-pub(crate) fn start_moments(recording: &Recording, end: f64) -> Vec<(f64, f64)> {
-    let stance = profile::stance();
+pub(crate) fn start_moments(recording: &Recording, end: f64, stance: Stance) -> Vec<(f64, f64)> {
+    let pose = stance.pose();
     let last = recording.duration() - SHORTEST_TRY;
     let latest = end.min(recording.duration()) - SHORTEST_TRY;
     let times: Vec<f64> = (0..)
@@ -497,7 +500,7 @@ pub(crate) fn start_moments(recording: &Recording, end: f64) -> Vec<(f64, f64)> 
     let off: Vec<f64> = times
         .iter()
         .map(|&seconds| {
-            read_pose(&recording.pose_at(seconds, &stance))
+            read_pose(&recording.pose_at(seconds, &pose), stance)
                 .turns
                 .iter()
                 .map(|turn| turn * turn)
@@ -837,6 +840,27 @@ pub(crate) fn as_the_ais_learned(materials: Materials) -> Materials {
     }
 }
 
+/// The `Materials` a training fighter is built with: as the AIs learned
+/// (`as_the_ais_learned`), then `settings` (each `name=value`, as `--set`
+/// takes them).
+pub fn ai_materials(settings: &[String]) -> Materials {
+    let mut materials = as_the_ais_learned(Materials {
+        // As the game plays it: each substep's soft work worked out once
+        // for its passes, the same to the last bit and faster.
+        reuse_soft_work: true,
+        ..Materials::default()
+    });
+    for setting in settings {
+        let (name, value) = setting
+            .split_once('=')
+            .unwrap_or_else(|| panic!("a setting is name=value, not `{setting}`"));
+        materials
+            .set(name, value)
+            .unwrap_or_else(|error| panic!("{error}"));
+    }
+    materials
+}
+
 /// One fighter learning to follow a recorded move.
 #[derive(Clone)]
 pub struct Env {
@@ -1009,20 +1033,7 @@ impl Env {
     /// (each `name=value`, as `--set` takes them) change its `Materials`
     /// before it is built.
     pub fn new(clip: Clip, assist: f64, settings: &[String], width: f64) -> Env {
-        let mut materials = as_the_ais_learned(Materials {
-            // As the game plays it: each substep's soft work worked out once
-            // for its passes, the same to the last bit and faster.
-            reuse_soft_work: true,
-            ..Materials::default()
-        });
-        for setting in settings {
-            let (name, value) = setting
-                .split_once('=')
-                .unwrap_or_else(|| panic!("a setting is name=value, not `{setting}`"));
-            materials
-                .set(name, value)
-                .unwrap_or_else(|error| panic!("{error}"));
-        }
+        let materials = ai_materials(settings);
         // Where the game's world has it, about the middle of this one, so
         // that a wider world leaves as much room behind the fighter as ahead.
         let mut frame = crate::world_frame();
@@ -1037,10 +1048,14 @@ impl Env {
             .fighter
             .as_ref()
             .is_some_and(|rig| rig.toes.is_some());
+        let start_stance = start.bodies[0]
+            .fighter
+            .as_ref()
+            .map_or(Stance::Classic, |rig| rig.stance);
         let mut env = Env {
             world: start.clone(),
             start,
-            follow: Follower::new(clip),
+            follow: Follower::new(clip, start_stance),
             feet: Feet::default(),
             last_feet: Feet::default(),
             strength: Strength::default(),
@@ -1114,7 +1129,7 @@ impl Env {
 
     /// A start moment drawn at random: as `start_weights` say, or evenly.
     fn draw_start(&mut self) -> usize {
-        let count = self.follow.clip.starts().len();
+        let count = self.follow.clip.starts(self.follow.stance).len();
         if self.start_weights.len() != count {
             return (self.next_random() % count as u64) as usize;
         }
@@ -1184,7 +1199,7 @@ impl Env {
     /// The moments of the recording a practice try may start at, in
     /// seconds (`start_moments`).
     pub fn start_moments(&self) -> &[f64] {
-        self.follow.clip.starts()
+        self.follow.clip.starts(self.follow.stance)
     }
 
     /// The last try that ended, how it went.
@@ -1532,7 +1547,7 @@ impl Env {
             at.clamp(0.0, (end - SHORTEST_TRY).max(0.0))
         } else if self.practice.random_starts {
             self.start_index = self.draw_start();
-            self.follow.clip.starts()[self.start_index]
+            self.follow.clip.starts(self.follow.stance)[self.start_index]
         } else {
             0.0
         };
@@ -1569,7 +1584,7 @@ impl Env {
     /// Notes how the try that just ended went (`TryStats`).
     fn finish_try(&mut self, ended: Ended) {
         let (_, end) = self.try_clip.held();
-        let readings = self.try_clip.readings();
+        let readings = self.try_clip.readings(self.follow.stance);
         let last = frame_of(end).min(readings.len() - 1);
         let first = readings[frame_of(self.try_start).min(last)];
         self.last_try = Some(TryStats {
@@ -1954,7 +1969,7 @@ impl VecEnv {
         let one = Env::new(clips[0], assist, settings, width);
         let mut envs = Vec::new();
         for &clip in clips {
-            for &start in clip.starts() {
+            for &start in clip.starts(one.follow.stance) {
                 let mut env = one.clone();
                 env.follow.clip = clip;
                 let pinned = Practice {
@@ -2285,7 +2300,7 @@ mod tests {
             let poses: Vec<Reading> = (0..)
                 .map(|frame| f64::from(frame) / 30.0)
                 .take_while(|&seconds| seconds <= recording.duration())
-                .map(|seconds| read_pose(&recording.pose_at(seconds, &stance)))
+                .map(|seconds| read_pose(&recording.pose_at(seconds, &stance), Stance::Classic))
                 .collect();
             for (place, hinge) in Hinge::ALL.iter().enumerate() {
                 if !matches!(hinge, Hinge::Back | Hinge::Mid | Hinge::Neck | Hinge::Head) {
@@ -2687,7 +2702,25 @@ mod tests {
     #[test]
     #[ignore = "prints where the recordings ask more than the joints turn; run with --ignored --nocapture"]
     fn print_recording_ranges() {
+        for stance in stances_to_print() {
+            println!("Laid on the {stance:?} stance:");
+            print_recording_ranges_on(stance);
+        }
+    }
+
+    /// The stances a print names in `RP_STANCE` (`classic`, `boxer`), both
+    /// if it names none.
+    fn stances_to_print() -> Vec<Stance> {
+        match std::env::var("RP_STANCE").ok().as_deref() {
+            Some("classic") => vec![Stance::Classic],
+            Some("boxer") => vec![Stance::Boxer],
+            _ => Stance::ALL.to_vec(),
+        }
+    }
+
+    fn print_recording_ranges_on(stance: Stance) {
         let straight = Joints::of(&profile::upright()).directions();
+        let laid_on = stance.pose();
         for clip in crate::simulation::play::MOVES {
             let (from, to) = clip.held();
             let recording = clip.recording();
@@ -2696,8 +2729,7 @@ mod tests {
             let mut moments = 0u32;
             let mut seconds = from;
             while seconds <= to {
-                let asked =
-                    Joints::of(&recording.pose_at(seconds, &profile::stance())).directions();
+                let asked = Joints::of(&recording.pose_at(seconds, &laid_on)).directions();
                 for (place, &hinge) in Hinge::ALL.iter().enumerate() {
                     let turn = wrap_angle(asked.turn(hinge) - straight.turn(hinge));
                     let (low, high) = super::super::fighter::hinge_range(hinge);
@@ -2737,7 +2769,7 @@ mod tests {
             // between their shin and the line from heel to ball (a right
             // angle with the foot flat under an upright shin, give or take
             // how the markers sit on the foot).
-            let stood = Joints::of(&profile::stance()).directions();
+            let stood = Joints::of(&laid_on).directions();
             for side in Side::BOTH {
                 let s = side.index();
                 let hinge = Hinge::Ankle(side);
@@ -2746,8 +2778,7 @@ mod tests {
                 let (mut person_least, mut person_most) = (f64::INFINITY, f64::NEG_INFINITY);
                 let mut seconds = from;
                 while seconds <= to {
-                    let asked =
-                        Joints::of(&recording.pose_at(seconds, &profile::stance())).directions();
+                    let asked = Joints::of(&recording.pose_at(seconds, &laid_on)).directions();
                     let turn = wrap_angle(asked.turn(hinge) - straight.turn(hinge));
                     least = least.min(turn);
                     most_up = most_up.max(turn);
@@ -2791,14 +2822,21 @@ mod tests {
     #[test]
     #[ignore = "prints the recording's start moments; run with --ignored --nocapture"]
     fn print_start_moments() {
-        let stance = profile::stance();
+        for stance in stances_to_print() {
+            println!("On the {stance:?} stance:");
+            print_start_moments_on(stance);
+        }
+    }
+
+    fn print_start_moments_on(stance: Stance) {
+        let laid_on = stance.pose();
         for clip in Clip::ALL {
             let recording = clip.recording();
             println!("{clip:?}, {:.2} s:", recording.duration());
             let mut seconds = 0.0;
             let mut line = String::new();
             while seconds <= recording.duration() {
-                let off: f64 = read_pose(&recording.pose_at(seconds, &stance))
+                let off: f64 = read_pose(&recording.pose_at(seconds, &laid_on), stance)
                     .turns
                     .iter()
                     .map(|turn| turn * turn)
@@ -2808,7 +2846,7 @@ mod tests {
                 seconds += 0.25;
             }
             println!("  rad from the stance every quarter second:{line}");
-            for (seconds, off) in start_moments(recording, clip.held().1) {
+            for (seconds, off) in start_moments(recording, clip.held().1, stance) {
                 println!("  start moment {seconds:5.2} s, {off:.3} rad from the stance");
             }
             let (from, end) = clip.held();
