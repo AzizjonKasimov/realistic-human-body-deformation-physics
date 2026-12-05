@@ -36,6 +36,8 @@ mod punch;
 #[cfg(test)]
 mod punch_form;
 mod rise;
+#[cfg(test)]
+mod self_harm;
 mod shaped_bones;
 mod side_fights;
 mod sides;

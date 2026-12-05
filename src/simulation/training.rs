@@ -821,6 +821,18 @@ pub(crate) fn as_the_ais_learned(materials: Materials) -> Materials {
         // third of its steps. `fighter_toes=false` builds the game's stiff
         // feet, which the AIs trained before the toes play on.
         fighter_toes: true,
+        // Its joints' stops hold as firmly as a substep allows, a quarter of
+        // the substep rate (`soft.rs`, `solve_joint_limit`): a stop is a
+        // spring as stiff as its lighter piece is heavy, and at 30 Hz the
+        // body's own weight bent its ankles and toes 50 to 68 degrees past
+        // their ranges until they slipped and tore. Moved by random aims at
+        // full strength (`self_harm::print_self_harm`, 48 tries of 10 s
+        // each), its joints slipped or tore 17 times alone and 19 in pairs
+        // where at 30 Hz they did 113 and 207 times, and bone showed through
+        // whole skin on 10 and 5 fighter-steps where it did on 16 and 97: a
+        // body the AI moves must not be able to hurt itself (the user's
+        // direction, 2026-12-05).
+        bone_joint_angle_hertz: 60.0,
         ..materials
     }
 }
