@@ -338,7 +338,13 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         warm_start(learner, args.init, ["all"], obs_size, act)
         if (run / "judge.pt").exists():
             judge.load(torch.load(run / "judge.pt", map_location=device, weights_only=False))
-        lines.append(f"Went on from {run}: its AI, critics, buffer and judge.")
+        if args.fresh_buffer:
+            # Its practice was gathered under other rewards, recordings or
+            # clocks: the critics would learn from what no longer holds.
+            learner.empty_buffers()
+            lines.append(f"Went on from {run}: its AI, critics and judge, its buffer left behind.")
+        else:
+            lines.append(f"Went on from {run}: its AI, critics, buffer and judge.")
         freeze = args.actor_freeze if args.actor_freeze is not None else 0
         if args.teacher and args.copy_rounds > 0 and args.copy_samples > 0:
             # More copying of an AI already copied, the AI moving the

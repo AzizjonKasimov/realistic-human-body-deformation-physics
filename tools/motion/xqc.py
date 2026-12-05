@@ -426,6 +426,15 @@ class Learner:
         self.filled.copy_(torch.tensor([[float(max(size, 1))] for size in self.size]))
         self.scale.copy_(torch.tensor([[1.0 / math.sqrt(m2 / count + 1e-8)] for count, _, m2 in self.ret]))
 
+    def empty_buffers(self) -> None:
+        """Every move's buffer emptied, the networks kept: a run gone on
+        from (`train.py --init`) whose samples were gathered under other
+        rewards or what the fighters see (`--fresh-buffer`)."""
+        self.size = [0] * self.moves
+        self.next = [0] * self.moves
+        self.returns = {}
+        self.filled.copy_(torch.ones(self.moves, 1))
+
     def forget_returns(self, fighter: int) -> None:
         """A fighter's move changed or its try ended: its running returns
         start again."""
@@ -557,21 +566,27 @@ class Learner:
         if self.lcp > 0:
             # A Lipschitz-constrained policy (Chen et al. 2024, "Learning
             # Smooth Humanoid Locomotion through Lipschitz-Constrained
-            # Policies", arXiv 2410.11825), rebuilt from MimicKit's
-            # `lcp_agent.py` (Apache-2.0): the squared gradient of the log-
-            # probability of the actions in the buffer with respect to what
-            # the actor sees, normalised (its first batch norm's output),
-            # summed over what it sees and averaged over the batch, at weight
-            # `lcp` (theirs 0.002): jitter fell from 42 to 3 in their tests,
-            # where a smoothness reward or a low-pass filter left 6 to 8. The
-            # tanh's own term does not depend on what is seen.
+            # Policies", arXiv 2410.11825; MimicKit's `lcp_agent.py`,
+            # Apache-2.0): the actor is kept from changing what it does
+            # faster than what it sees changes. They penalise the squared
+            # gradient of the log-probability of the buffer's actions with
+            # respect to the normalised observation, at 0.002, for PPO with
+            # its broad action noise. This actor's noise is far narrower
+            # (a spread of about 0.04 before the tanh), which that gradient
+            # grows with as one over the spread squared: on run retrain1's
+            # actor and buffer it pulled on the actor's weights 160 times as
+            # hard as the actor's own loss (19.6 against 0.12), and in
+            # practice the fighters fell 22 times a fighter-minute within two
+            # minutes (run retrain2). So the same constraint is put on what
+            # the fighter plays, the action without noise: the squared
+            # Jacobian of tanh(mean) with respect to the normalised
+            # observation (its first batch norm's output), by one random
+            # projection an update (Hutchinson's estimator), at weight `lcp`.
             seen = self.actors.body.net[0](s)
             hidden = self.actors.body.net[1:](seen)
-            mean_now = self.actors.mean(hidden)
-            log_std_now = self.actors.log_std(hidden).clamp(-10.0, 2.0)
-            u = torch.atanh(a.clamp(-0.999, 0.999))
-            log_prob_now = (-0.5 * ((u - mean_now) / log_std_now.exp()) ** 2 - log_std_now).sum(-1)
-            grad = torch.autograd.grad(log_prob_now.sum(), seen, create_graph=True)[0]
+            played = torch.tanh(self.actors.mean(hidden))
+            probe = torch.randn_like(played)
+            grad = torch.autograd.grad((played * probe).sum(), seen, create_graph=True)[0]
             actor_loss = actor_loss + self.lcp * grad.pow(2).sum(-1).mean(-1).sum()
         if self.smooth:
             # The aim it plays at a moment and at the next kept close (CAPS's
