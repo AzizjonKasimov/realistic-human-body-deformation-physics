@@ -24,8 +24,11 @@
 //!
 //! It also plays random fights for where punches land from, how close the
 //! fighters stand and why (the presses, the steps' lengths, a fighter
-//! creeping in while it stands), and what the falls come after; and reads
-//! the run's training log for whether falls and hits got better or worse.
+//! creeping in while it stands), what the falls come after, and how much
+//! each joint group shakes against the recorded person; and plays the same
+//! fights with the run's first saved minute for whether falls and hits got
+//! better or worse (the run's training log if it saved none: practice also
+//! counts what bold punches and the other fighter's learning do).
 
 use super::*;
 use crate::profile::Hinge;
@@ -46,6 +49,14 @@ const FORCED_FOR: f64 = 0.4;
 const HARD_CROSS: f64 = 6.5;
 const HARD_JAB: f64 = 5.0;
 const SOON_MS: f64 = 350.0;
+/// The most each joint group may shake against the recorded person (the
+/// Fighter AI plan's target).
+const SHAKE_MOST: f64 = 2.0;
+
+/// The joint groups the shake is read by, as `print_punch_reach_and_shake`
+/// reads it.
+const SHAKE_GROUPS: [&str; 4] = ["arms", "trunk", "neck and head", "legs"];
+
 /// Random fights played, 20 s each.
 const FIGHTS: u64 = 16;
 
@@ -337,6 +348,51 @@ struct Fights {
     falls: Vec<(Clip, bool, bool)>,
     presses: [u32; 2],
     minutes: f64,
+    /// For each joint group (`SHAKE_GROUPS`), the sum of the squared second
+    /// differences of its joints' turns from one action's start to the
+    /// next, and how many.
+    shake: [(f64, u32); 4],
+}
+
+/// The group (`SHAKE_GROUPS`) of pose joint `place`.
+fn shake_group(place: usize) -> usize {
+    match Hinge::ALL[place] {
+        Hinge::Shoulder(_) | Hinge::Elbow(_) | Hinge::Wrist(_) => 0,
+        Hinge::Back | Hinge::Mid => 1,
+        Hinge::Neck | Hinge::Head => 2,
+        Hinge::Hip(_) | Hinge::Knee(_) | Hinge::Ankle(_) => 3,
+    }
+}
+
+/// The recorded person's shake in each group (`SHAKE_GROUPS`): the root
+/// mean square of a joint's turn's second difference from one thirtieth of
+/// a second to the next, in radians, over every move's recording.
+fn recorded_shake() -> [f64; 4] {
+    let mut sums = [(0.0f64, 0u32); 4];
+    for clip in one_ai::MOVES {
+        let readings = clip.readings(profile::Stance::Classic);
+        for window in readings.windows(3) {
+            for place in 0..POSE_JOINTS {
+                let second =
+                    window[2].turns[place] - 2.0 * window[1].turns[place] + window[0].turns[place];
+                let entry = &mut sums[shake_group(place)];
+                entry.0 += second * second;
+                entry.1 += 1;
+            }
+        }
+    }
+    sums.map(|(sum, count)| (sum / f64::from(count.max(1))).sqrt())
+}
+
+impl Fights {
+    /// How much each joint group shook, against the recorded person's.
+    fn shake_times(&self) -> [f64; 4] {
+        let recorded = recorded_shake();
+        std::array::from_fn(|group| {
+            let (sum, count) = self.shake[group];
+            (sum / f64::from(count.max(1))).sqrt() / recorded[group].max(1e-12)
+        })
+    }
 }
 
 fn play_fights(ais: &'static TrainedAis) -> Fights {
@@ -351,6 +407,8 @@ fn play_fights(ais: &'static TrainedAis) -> Fights {
             let mut was_down = [false; 2];
             let mut hit_at = [f64::NEG_INFINITY; 2];
             let mut clock = 0.0;
+            // Each fighter's joints' turns at its last actions' starts.
+            let mut turns: [Vec<_>; 2] = [Vec::new(), Vec::new()];
             for _ in 0..(20.0 / dt) as usize {
                 let mut input = InputState::default();
                 for (body, made) in moves.next_step().into_iter().enumerate() {
@@ -392,6 +450,28 @@ fn play_fights(ais: &'static TrainedAis) -> Fights {
                             .push((clip, clock - hit_at[body] <= 0.5, crowded));
                     }
                     was_down[body] = down;
+                    // The shake, from the turns at each action's start, as
+                    // `print_punch_reach_and_shake` reads it.
+                    let Some(ai) = world.bodies[body].ai.as_ref() else {
+                        continue;
+                    };
+                    let starting = ai.action.is_some_and(|action| action.steps == 1);
+                    if down {
+                        turns[body].clear();
+                    } else if starting && ai.settling == 0 {
+                        turns[body].push(read_fighter(&world, body).turns);
+                        let n = turns[body].len();
+                        if n >= 3 {
+                            let (a, b, c) =
+                                (turns[body][n - 3], turns[body][n - 2], turns[body][n - 1]);
+                            for place in 0..POSE_JOINTS {
+                                let second = c[place] - 2.0 * b[place] + a[place];
+                                let entry = &mut fights.shake[shake_group(place)];
+                                entry.0 += second * second;
+                                entry.1 += 1;
+                            }
+                        }
+                    }
                 }
             }
             fights.crowded = f64::from(near) / f64::from(stood.max(1));
@@ -407,8 +487,40 @@ fn play_fights(ais: &'static TrainedAis) -> Fights {
         all.presses[1] += one.presses[1];
         all.crowded += one.crowded / count;
         all.minutes += one.minutes;
+        for (sum, mine) in all.shake.iter_mut().zip(one.shake) {
+            sum.0 += mine.0;
+            sum.1 += mine.1;
+        }
     }
     all
+}
+
+/// Whether the fighters shake: each joint group's shake in the random
+/// fights against the recorded person's (`Fights::shake_times`), more than
+/// `SHAKE_MOST` in any.
+fn shake_findings(fights: &Fights) -> Vec<Finding> {
+    let times = fights.shake_times();
+    let worst = times.iter().copied().fold(0.0, f64::max);
+    if worst <= SHAKE_MOST {
+        return Vec::new();
+    }
+    vec![Finding {
+        weight: 0.3 + 0.7 * ((worst - SHAKE_MOST) / 8.0).clamp(0.0, 1.0),
+        what: format!(
+            "the fighters shake (wanted: each joint group at most {SHAKE_MOST:.0} times the recorded person's)"
+        ),
+        shown: vec![format!(
+            "in {FIGHTS} random fights, each joint's turn changed its speed from one action's start to the next, against the recorded person's: {}",
+            SHAKE_GROUPS
+                .iter()
+                .zip(times)
+                .map(|(name, time)| format!("{name} {time:.1} times"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )],
+        kind: "the AI's moves: its joints wobble from one moment to the next far more than a person's".to_string(),
+        next: "price the shaking in training (`train.py --shake-cost`), or raise the price if this run had one".to_string(),
+    }]
 }
 
 /// How the fighters keep their distance with no punches: how far one step
@@ -758,6 +870,7 @@ fn fight_findings(
     keeping: (f64, f64, f64),
     tries: &[PunchTries],
     trend: Option<((f64, f64), (f64, f64))>,
+    first: Option<&(u32, Fights)>,
 ) -> Vec<Finding> {
     let mut found = Vec::new();
     // Distance: punches landing from near, and why the fighters stand near.
@@ -830,8 +943,25 @@ fn fight_findings(
             next,
         });
     }
-    // Hits: whether training made the fighters land less.
-    if let Some(((_, first_hits), (_, last_hits))) = trend {
+    // Hits: whether training made the fighters land less, by the same
+    // random fights at the run's first saved minute (practice also counts
+    // what bold punches and the other fighter's learning do: in run free15
+    // its head hits halved while the random fights' landings nearly
+    // doubled); by the training log if the run saved no minute.
+    if let Some((minute, early)) = first {
+        let (before, after) = (early.landings.len() as f64, fights.landings.len() as f64);
+        if after < 0.7 * before {
+            found.push(Finding {
+                weight: 0.5 * (1.0 - after / before.max(1e-9)) + 0.2,
+                what: "training made the fighters land fewer punches".to_string(),
+                shown: vec![format!(
+                    "in the same {FIGHTS} random fights, {before:.0} punches landed on a head at minute {minute} and {after:.0} at the run's end"
+                )],
+                kind: "training: something in this run pays against landing".to_string(),
+                next: "find what pays against landing in this run (the style judge did, 2026-12-06; a cost charged during punches; a prize that makes the fighters lunge)".to_string(),
+            });
+        }
+    } else if let Some(((_, first_hits), (_, last_hits))) = trend {
         if last_hits < 0.7 * first_hits {
             found.push(Finding {
                 weight: 0.5 * (1.0 - last_hits / first_hits.max(1e-9)) + 0.2,
@@ -846,7 +976,10 @@ fn fight_findings(
     }
     // Falls: when they come, and whether training made them worse.
     let per_minute = fights.falls.len() as f64 / fights.minutes.max(1e-9);
-    let rising = trend.is_some_and(|((first, _), (last, _))| last > 2.0 * first.max(0.5));
+    let rising = match first {
+        Some((_, early)) => fights.falls.len() as f64 > 1.5 * early.falls.len().max(2) as f64,
+        None => trend.is_some_and(|((first, _), (last, _))| last > 2.0 * first.max(0.5)),
+    };
     if per_minute > 0.3 || rising {
         let count = fights.falls.len().max(1) as f64;
         let after_blow = fights.falls.iter().filter(|fall| fall.1).count();
@@ -873,9 +1006,16 @@ fn fight_findings(
                     .join(", ")
             ),
         ];
+        if let Some((minute, early)) = first {
+            shown.push(format!(
+                "in the same random fights, falls went from {} at minute {minute} to {} at the run's end",
+                early.falls.len(),
+                fights.falls.len()
+            ));
+        }
         if let Some(((first_falls, first_hits), (last_falls, last_hits))) = trend {
             shown.push(format!(
-                "in training, falls went from {first_falls:.1} to {last_falls:.1} a fighter-minute and head hits from {first_hits:.1} to {last_hits:.1}, first minute to last"
+                "in practice, falls went from {first_falls:.1} to {last_falls:.1} a fighter-minute and head hits from {first_hits:.1} to {last_hits:.1}, first minute to last"
             ));
         }
         let (kind, next) = if rising {
@@ -929,6 +1069,9 @@ fn print_ai_diagnosis() {
         PunchTries::of(ais, Clip::Cross),
     ];
     let fights = play_fights(ais);
+    let first = minutes
+        .first()
+        .map(|&(minute, early)| (minute, play_fights(early)));
     let keeping = distance_keeping(ais);
     let trend = training_trend(&folder);
     let mut found: Vec<Finding> = tries
@@ -936,7 +1079,8 @@ fn print_ai_diagnosis() {
         .flat_map(|t| punch_findings(t, &minutes))
         .collect();
     found.extend(through_findings(&tries));
-    found.extend(fight_findings(&fights, keeping, &tries, trend));
+    found.extend(fight_findings(&fights, keeping, &tries, trend, first.as_ref()));
+    found.extend(shake_findings(&fights));
     found.sort_by(|a, b| b.weight.total_cmp(&a.weight));
     println!("Check-up of {}", folder.display());
     println!(
@@ -947,6 +1091,16 @@ fn print_ai_diagnosis() {
         } else {
             format!(" and its {} saved minutes", minutes.len())
         }
+    );
+    let times = fights.shake_times();
+    println!(
+        "shake in the random fights, against the recorded person's: {}",
+        SHAKE_GROUPS
+            .iter()
+            .zip(times)
+            .map(|(name, time)| format!("{name} {time:.1} times"))
+            .collect::<Vec<_>>()
+            .join(", ")
     );
     if found.is_empty() {
         println!("\nNothing found against the targets.");

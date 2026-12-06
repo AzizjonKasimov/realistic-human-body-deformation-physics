@@ -69,6 +69,89 @@ ARM_AIMS = ([4, 5, 6], [10, 11, 12])
 # `ai_fighters::PUNCH_OUT_MOST`), and the move age the AI's reading of it is
 # a share of (`one_ai::MOVE_AGE_MOST`).
 PUNCH_CLOCK_START, PUNCH_OUT_MOST, MOVE_AGE_MOST = 0.3, 0.35, 2.0
+# How long a punch's fist takes back at most, in seconds
+# (`ai_fighters::PUNCH_BACK_MOST`).
+PUNCH_BACK_MOST = 0.5
+# The recorded person's shake in each joint group (arms, trunk, neck and
+# head, legs): the root mean square of a joint's turn's second difference
+# from one thirtieth of a second to the next, in radians
+# (`print_punch_reach_and_shake`: 2.96, 0.11, 0.76 and 6.37 degrees); and
+# each pose joint's group, in the order the AI turns them
+# (`profile::Hinge::ALL`).
+RECORDED_SHAKE = np.radians([2.96, 0.11, 0.76, 6.37])
+SHAKE_GROUP = np.array([1, 1, 2, 2, 0, 0, 0, 3, 3, 3, 0, 0, 0, 3, 3, 3])
+
+
+class ShakePrice:
+    """A price on shaking (`--shake-cost`, the user's choice, 2026-12-06):
+    each action's reward less the price times how much the fighter's joints
+    wobbled over it: each pose joint's second difference of its turn, from
+    the action before's start to the next action's, in units of the recorded
+    person's shake for its group (the shake the Fighter AI plan's target
+    counts, at most twice the recorded person's), averaged over the joints.
+    The punching arm is free from the key until its fist is back, so that a
+    punch can be as fast as the arm throws it. It is a price, not a hold:
+    the AI may shake when shaking pays. With nothing restraining it, the
+    AI's aims, played without noise, jumped 6 to 8 times as far from one
+    action to the next as run counted's and its joints' speeds changed 3 to
+    5 times as much (run free15's practice), and in random fights its trunk
+    shook 71 times the recorded person's (run counted 12). A cost on the
+    joints' accelerations is how legged robots are kept from jittering
+    (Rudin et al. 2021, "Learning to Walk in Minutes Using Massively
+    Parallel Deep Reinforcement Learning")."""
+
+    def __init__(self, n: int, obs_size: int, act: int, last_action: bool, cost: float):
+        # Where the jab's and the cross's flags and the move's age are among
+        # what the AI sees (`one_ai::free_observation`), and its joints'
+        # turns (after the hips' height and speeds and the two leans).
+        seen = obs_size - (act if last_action else 0)
+        self.jab, self.cross, self.age = seen - 6, seen - 5, seen - 4
+        self.turns = slice(5, 5 + len(SHAKE_GROUP))
+        self.cost = cost
+        self.scale = (1.0 / RECORDED_SHAKE[SHAKE_GROUP]).astype(np.float32)
+        self.free_until = (PUNCH_CLOCK_START + PUNCH_OUT_MOST + PUNCH_BACK_MOST) / MOVE_AGE_MOST
+        # Each fighter's turns at its last action's start, if that action
+        # was in the same try.
+        self.before = np.zeros((n, len(SHAKE_GROUP)), np.float32)
+        self.known = np.zeros(n, bool)
+        # For the summary: the price taken, and each group's shake.
+        self.taken, self.priced = 0.0, 0
+        self.sums = np.zeros(4)
+        self.counts = np.zeros(4)
+
+    def price(self, obs: np.ndarray, seen: np.ndarray, acted: np.ndarray, ended: np.ndarray) -> np.ndarray:
+        """Each fighter's price for the action it took at `obs`, its turns
+        at the next action's start in `seen`: 0 where the action before was
+        not in the same try, or this one ended it."""
+        now = obs[:, self.turns]
+        second = seen[:, self.turns] - 2.0 * now + self.before
+        times = np.abs(second) * self.scale
+        weight = np.ones_like(times)
+        punching = (obs[:, self.jab] > 0.5) | (obs[:, self.cross] > 0.5)
+        free = punching & (obs[:, self.age] < self.free_until)
+        for i in np.nonzero(free)[0]:
+            weight[i, ARM_AIMS[int(obs[i, self.cross] > 0.5)]] = 0.0
+        valid = acted & self.known & (ended == 0)
+        shake = (times * weight).sum(1) / weight.sum(1)
+        price = np.where(valid, self.cost * shake, 0.0).astype(np.float32)
+        for group in range(4):
+            joints = SHAKE_GROUP == group
+            mask = valid[:, None] & (weight[:, joints] > 0)
+            self.sums[group] += float((second[:, joints] ** 2 * mask).sum())
+            self.counts[group] += float(mask.sum())
+        self.taken += float(price.sum())
+        self.priced += int(valid.sum())
+        self.before = np.where(acted[:, None], now, self.before)
+        self.known = acted & (ended == 0)
+        return price
+
+    def summary(self) -> str:
+        times = np.sqrt(self.sums / np.maximum(self.counts, 1)) / RECORDED_SHAKE
+        return (
+            f"Shaking priced at {self.cost:g}: each action paid {self.taken / max(self.priced, 1):.3f} on average; in practice the joints shook "
+            + ", ".join(f"{name} {time:.1f}" for name, time in zip(["arms", "trunk", "neck and head", "legs"], times))
+            + " times the recorded person's (the punching arm left out while it punched)."
+        )
 
 
 class BoldPunches:
@@ -503,6 +586,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
     mark = (started, 0)
     rows = []
     bold = BoldPunches(n, obs_size, act, args.last_action, args.bold_punches, args.seed) if args.bold_punches > 0 else None
+    shake = ShakePrice(n, obs_size, act, args.last_action, args.shake_cost) if args.shake_cost > 0 else None
     while args.minutes > 0 and time.perf_counter() - started < args.minutes * 60:
         action = learner.act(obs, np.zeros(n, np.int64))
         if bold is not None:
@@ -546,6 +630,8 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
             held_all += int(held_now.sum())
             judge.update()
         reward = (1.0 - style_share) * task + style_share * style
+        if shake is not None:
+            reward = reward - shake.price(obs, seen, acted, ended)
         fell = ended == 1
         reward[fell] = 0.0
         if bold is not None:
@@ -633,6 +719,8 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
     ]
     if bold is not None:
         lines.append(bold.summary())
+    if shake is not None:
+        lines.append(shake.summary())
     lines += [
         f"First third: {third(rows[:split])}.",
         f"Last third: {third(rows[-split:])}.",

@@ -1505,6 +1505,7 @@ def main():
     parser.add_argument("--entropy-per-action", type=float, default=-2.0, help="with --one-ai: how widely the AI tries actions around its own, as XQC's entropy target for each action: -2 a spread of about 0.03 before the tanh, XQC's own -0.5 about 0.15")
     parser.add_argument("--anchor", type=float, default=2.0, help="with --one-ai: how strongly practice keeps the AI's actions near those it took (TD3+BC); 0 for none")
     parser.add_argument("--arm-anchor", type=float, default=None, help="with --one-ai: how strongly practice keeps the arms' aims near those they took, in place of --anchor for them")
+    parser.add_argument("--shake-cost", type=float, default=0.0, help="with --one-ai: what shaking costs an action's reward, times how much its joints wobbled over it against the recorded person (the punching arm free while it punches)")
     parser.add_argument("--bold-punches", type=float, default=0.0, help="with --one-ai: the share of punches thrown in practice with the punching arm aimed at random across its range, held while the fist goes out")
     parser.add_argument("--actor-freeze", type=int, default=None, help="with --init, updates of the critics before the actors learn (5000 for actors alone, 0 when the critics come too)")
     parser.add_argument("--envs", type=int, default=48)
