@@ -193,16 +193,7 @@ impl PairEnv {
         let stray_limit = if one_ai { None } else { practice.stray_limit };
         let starts: Vec<World> = START_SPACINGS
             .iter()
-            .map(|&spacing| {
-                start_world(
-                    settings,
-                    spacing,
-                    stray_limit,
-                    one_ai,
-                    teacher,
-                    practice.last_action,
-                )
-            })
+            .map(|&spacing| start_world(settings, spacing, stray_limit, one_ai, teacher, &practice))
             .collect();
         let world = starts[0].clone();
         let mut env = PairEnv {
@@ -545,14 +536,16 @@ impl PairEnv {
 
 /// The game's two fighters `spacing` body heights apart, built on
 /// `settings`, settled in their stances as the game settles them before the
-/// AI takes them, and handed to training (`World::hand_the_ais_to_training`).
+/// AI takes them, and handed to training (`World::hand_the_ais_to_training`)
+/// as `practice` says: the AI seeing its last action, and what blows taken
+/// and its muscles' work cost it (`World::price_the_ais`).
 fn start_world(
     settings: &[String],
     spacing: f64,
     stray_limit: Option<f64>,
     one_ai: bool,
     teacher: Option<&'static TrainedAis>,
-    last_action: bool,
+    practice: &Practice,
 ) -> World {
     let mut materials = Materials {
         fighters_by_ai: true,
@@ -569,7 +562,8 @@ fn start_world(
     for _ in 0..SETTLE_STEPS {
         world.step(dt, &InputState::default(), crate::scenarios::SCENARIO_WIDTH);
     }
-    world.hand_the_ais_to_training(stray_limit, one_ai, teacher, last_action);
+    world.hand_the_ais_to_training(stray_limit, one_ai, teacher, practice.last_action);
+    world.price_the_ais(practice.blow_cost, practice.effort_cost);
     world
 }
 
@@ -779,7 +773,9 @@ mod tests {
         for (name, settings) in [("old", Vec::new()), ("new", vec![new])] {
             let starts: Vec<World> = START_SPACINGS
                 .iter()
-                .map(|&spacing| start_world(&settings, spacing, None, true, None, false))
+                .map(|&spacing| {
+                    start_world(&settings, spacing, None, true, None, &Practice::default())
+                })
                 .collect();
             let world = &starts[0];
             let ranges = super::super::one_ai::turn_ranges(world, 0);

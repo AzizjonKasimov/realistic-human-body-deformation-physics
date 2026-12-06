@@ -61,6 +61,9 @@
 //! the one AI also see the action it chose last, after all it sees
 //! (`training::Practice::last_action`). `--fight-on` has pairs fight on
 //! after a fall, as the game does (`training::Practice::fight_on`).
+//! `--blow-cost W` and `--effort-cost W` take what blows taken and the
+//! muscles' work cost off each action's reward
+//! (`training::Practice::blow_cost`, `effort_cost`).
 //!
 //! `--adaptive-starts` starts more tries just before where tries fail,
 //! `--lookahead` lets the fighters see the target poses further ahead (the
@@ -292,6 +295,12 @@ fn main() -> io::Result<()> {
             .unwrap_or(0.0),
         last_action: flag("--last-action"),
         fight_on: flag("--fight-on"),
+        blow_cost: value("--blow-cost")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0),
+        effort_cost: value("--effort-cost")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0),
         ..Practice::default()
     };
 

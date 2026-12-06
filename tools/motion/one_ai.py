@@ -310,6 +310,8 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         teacher=args.teacher,
         last_action=args.last_action,
         fight_on=args.fight_on,
+        blow_cost=args.blow_cost,
+        effort_cost=args.effort_cost,
     )
     n, obs_size, act = engine.envs, engine.obs, engine.act
     move_of = np.array([MOVES.index(clip) if clip in MOVES else 0 for clip in engine.all_clips])
@@ -428,21 +430,23 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         # unlike a person, so the AIs learned not to land. Such an action is
         # paid the style the fighter had before the blow, the judge learns
         # nothing from it, and its window starts afresh after it.
-        blown = engine.blows if engine.blows is not None else np.zeros(n, bool)
-        judged_now = acted & ~blown
-        seen_over = windows.add(engine.amp_seen, played, judged_now)
+        # With --style-share 0 there is no judge: nothing is scored or learned.
         style = np.zeros(n, np.float32)
-        if judged_now.any():
-            style[judged_now] = judge.reward(seen_over[judged_now], played[judged_now])
-            judge.remember(seen_over[judged_now], played[judged_now])
-        held_now = acted & blown
-        style[held_now] = held_style[held_now]
-        held_style[judged_now] = style[judged_now]
-        for i in np.nonzero(held_now)[0]:
-            windows.end(int(i))
         taken_all += int(acted.sum())
-        held_all += int(held_now.sum())
-        judge.update()
+        if style_share > 0:
+            blown = engine.blows if engine.blows is not None else np.zeros(n, bool)
+            judged_now = acted & ~blown
+            seen_over = windows.add(engine.amp_seen, played, judged_now)
+            if judged_now.any():
+                style[judged_now] = judge.reward(seen_over[judged_now], played[judged_now])
+                judge.remember(seen_over[judged_now], played[judged_now])
+            held_now = acted & blown
+            style[held_now] = held_style[held_now]
+            held_style[judged_now] = style[judged_now]
+            for i in np.nonzero(held_now)[0]:
+                windows.end(int(i))
+            held_all += int(held_now.sum())
+            judge.update()
         reward = (1.0 - style_share) * task + style_share * style
         fell = ended == 1
         reward[fell] = 0.0
@@ -518,7 +522,10 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
     lines += [
         f"Then practised in pairs by XQC for {training / 60:.1f} minutes: {samples:,} samples, {samples / max(training, 1e-9):.0f} a second "
         f"({n} fighters, {args.threads} threads), {learner.updates:,} updates, the AI's actions held for the first {freeze:,}; "
-        f"reward half the move's end, half the judge's style ({style_share:g} style).",
+        f"reward {1 - style_share:g} the move's end and {style_share:g} the judge's style"
+        + (f", each blow taken costing {args.blow_cost:g} by its speed over 9 m/s" if args.blow_cost else "")
+        + (f", the muscles' work costing {args.effort_cost:g} by how hard they worked" if args.effort_cost else "")
+        + ".",
         f"First third: {third(rows[:split])}.",
         f"Last third: {third(rows[-split:])}.",
         f"Actions within a moment of a blow, kept from the judge and paid the style before it: {held_all:,} of {taken_all:,} ({100 * held_all / max(taken_all, 1):.1f}%).",

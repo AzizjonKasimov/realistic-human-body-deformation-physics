@@ -354,6 +354,18 @@ struct AiPractice {
     /// How long ago a blow last landed by it or on it, in seconds, if one
     /// has in this try (`BLOW_HOLD`).
     since_blow: Option<f64>,
+    /// What each blow taken costs the action it lands in, by its speed over
+    /// a hard punch's (`training::Practice::blow_cost`), and what its
+    /// muscles' work costs, by how hard they worked over the action
+    /// (`training::Practice::effort_cost`, `World::muscle_effort`).
+    blow_cost: f64,
+    effort_cost: f64,
+    /// Since its last action ended: the blows taken, each by its speed over
+    /// a hard punch's (at most 1); and its muscles' work summed over the
+    /// steps, and the steps.
+    taken: f64,
+    effort: f64,
+    effort_steps: u32,
     /// How far its hips may stray from its recording's path, in metres,
     /// before its try ends (`training::Practice::stray_limit`).
     stray_limit: Option<f64>,
@@ -799,6 +811,24 @@ impl World {
             .landed_punches
             .iter()
             .any(|punch| punch.by == body || punch.on == body);
+        // The blows taken, each by its speed over a hard punch's, and how
+        // hard its muscles worked, for what they cost
+        // (`AiPractice::blow_cost`, `effort_cost`).
+        let taken: f64 = self
+            .landed_punches
+            .iter()
+            .filter(|punch| punch.on == body && punch.by != body)
+            .map(|punch| (punch.speed / one_ai::HARD_PUNCH).min(1.0))
+            .sum();
+        let priced = ai
+            .practice
+            .as_ref()
+            .is_some_and(|practice| practice.effort_cost > 0.0);
+        let effort = if priced {
+            self.muscle_effort(body)
+        } else {
+            0.0
+        };
         if let Some(practice) = ai.practice.as_mut() {
             practice.since_blow = if blow {
                 Some(0.0)
@@ -807,6 +837,9 @@ impl World {
                     .since_blow
                     .map(|since| since + self.materials.fixed_dt)
             };
+            practice.taken += taken;
+            practice.effort += effort;
+            practice.effort_steps += 1;
         }
         let fastest = self
             .landed_punches
@@ -873,7 +906,9 @@ impl World {
         let reward = if practice.free {
             // The one AI for all moves: what the move is for, nothing of
             // its recording; how a person moves is judged in training
-            // (`amp` below).
+            // (`amp` below), unless training leaves the judge out; less what
+            // the blows it took and its muscles' work cost, if they cost.
+            let effort = practice.effort / f64::from(practice.effort_steps.max(1));
             one_ai::task_reward(
                 follow.clip,
                 &follow.last_body,
@@ -882,7 +917,8 @@ impl World {
                 practice.hit.then_some(practice.landed_at),
                 practice.landed_after,
                 fist_off.filter(|_| in_reach),
-            )
+            ) - practice.blow_cost * practice.taken
+                - practice.effort_cost * effort
         } else {
             match fist_off {
                 Some(_) if practice.hit => (1.0 - AIM_SHARE) * tracking + AIM_SHARE,
@@ -906,7 +942,7 @@ impl World {
             let up = (fighter.hips.1 - first_body.hips.1) - (wanted.hips.1 - first_pose.hips.1);
             libm::hypot(across, up) * METRES > limit
         });
-        Judged {
+        let judged = Judged {
             reward: if fell || strayed { 0.0 } else { reward },
             fell,
             knocked_out: self.knocked_out(body),
@@ -917,6 +953,46 @@ impl World {
             after: Vec::new(),
             amp,
             blow: practice.since_blow.is_some_and(|since| since <= BLOW_HOLD),
+        };
+        // The next action's blows and work count afresh.
+        practice.taken = 0.0;
+        practice.effort = 0.0;
+        practice.effort_steps = 0;
+        judged
+    }
+
+    /// How hard the muscles of side-view fighter `body` work now: each
+    /// muscle group's working share squared (`MuscleGroup::active`), weighed
+    /// by its joint's strength, as a share of all of them pulling their
+    /// hardest, 0 at rest to 1. The square of activation is the usual
+    /// measure of muscular effort in optimal control (Anderson and Pandy
+    /// 2001), and a bigger muscle's work costs more.
+    pub(crate) fn muscle_effort(&self, body: usize) -> f64 {
+        let (mut worked, mut all) = (0.0, 0.0);
+        for joint in &self.bone_joints {
+            if self.joint_body(joint) != body {
+                continue;
+            }
+            for muscles in joint.drive.muscles.iter().filter(|muscles| muscles.tires()) {
+                worked += joint.drive.max_torque * muscles.active() * muscles.active();
+                all += joint.drive.max_torque;
+            }
+        }
+        if all > 0.0 {
+            worked / all
+        } else {
+            0.0
+        }
+    }
+
+    /// Sets what blows taken and the muscles' work cost each fighter
+    /// training moves (`training::Practice::blow_cost`, `effort_cost`).
+    pub(crate) fn price_the_ais(&mut self, blow_cost: f64, effort_cost: f64) {
+        for state in &mut self.bodies {
+            if let Some(practice) = state.ai.as_mut().and_then(|ai| ai.practice.as_mut()) {
+                practice.blow_cost = blow_cost;
+                practice.effort_cost = effort_cost;
+            }
         }
     }
 
@@ -1908,6 +1984,10 @@ mod tests {
         // Each punch apart, the jab's first: thrown, landed on the head, and
         // those landings' speeds summed.
         let by_punch = std::sync::Mutex::new([[0.0f64; 3]; 2]);
+        // How hard the muscles worked (`World::muscle_effort`) on the steps a
+        // fighter stood, summed and counted, in the guard, stepping, and
+        // punching; and the most.
+        let efforts = std::sync::Mutex::new(([0.0f64; 3], [0u32; 3], 0.0f64));
         let next = std::sync::atomic::AtomicUsize::new(0);
         std::thread::scope(|scope| {
             for _ in 0..std::thread::available_parallelism().map_or(4, |n| n.get()) {
@@ -1924,6 +2004,7 @@ mod tests {
                     let mut fell = Vec::new();
                     let mut leaned = [0u32; 16];
                     let mut punches = [[0.0f64; 3]; 2];
+                    let mut effort = ([0.0f64; 3], [0u32; 3], 0.0f64);
                     let mut stood_at = [0.0f64; 2];
                     let mut clock = 0.0f64;
                     let mut was = [(false, Clip::Stand, 0.0f64); 2];
@@ -1968,6 +2049,18 @@ mod tests {
                             if !world.fighter_fallen(body) {
                                 let tenths = (chest_lean(&world, body).max(0.0) * 10.0) as usize;
                                 leaned[tenths.min(15)] += 1;
+                                let worked = world.muscle_effort(body);
+                                let doing = world.bodies[body].ai.as_ref().map_or(0, |ai| match ai
+                                    .follow
+                                    .clip
+                                {
+                                    Clip::Jab | Clip::Cross => 2,
+                                    Clip::Advance | Clip::Retreat => 1,
+                                    _ => 0,
+                                });
+                                effort.0[doing] += worked;
+                                effort.1[doing] += 1;
+                                effort.2 = effort.2.max(worked);
                             }
                         }
                         for (body, before) in was.iter_mut().enumerate() {
@@ -2024,6 +2117,12 @@ mod tests {
                             *total += value;
                         }
                     }
+                    let mut all = efforts.lock().expect("efforts");
+                    for kind in 0..3 {
+                        all.0[kind] += effort.0[kind];
+                        all.1[kind] += effort.1[kind];
+                    }
+                    all.2 = all.2.max(effort.2);
                 });
             }
         });
@@ -2032,6 +2131,15 @@ mod tests {
         let falls = falls.into_inner().expect("falls");
         let leans = leans.into_inner().expect("leans");
         let by_punch = by_punch.into_inner().expect("punches");
+        let efforts = efforts.into_inner().expect("efforts");
+        let mean = |kind: usize| efforts.0[kind] / f64::from(efforts.1[kind].max(1));
+        println!(
+            "muscle effort (World::muscle_effort), on the steps stood: {:.3} in the guard, {:.3} stepping, {:.3} punching; {:.3} at the most",
+            mean(0),
+            mean(1),
+            mean(2),
+            efforts.2
+        );
         println!(
             "by punch: {}",
             [("jab", by_punch[0]), ("cross", by_punch[1])]

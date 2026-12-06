@@ -196,6 +196,12 @@ impl MuscleGroup {
         1.0 - self.fatigued
     }
 
+    /// The share of their motor units now working: how hard they work, 0 at
+    /// rest to 1 with every unit pulling.
+    pub fn active(&self) -> f64 {
+        self.active
+    }
+
     /// `dt` seconds of pulling with `load`, a share of the fresh strength
     /// held still, while the muscles shorten at `shortening` radians a
     /// second: what is asked of them is the share of them that must work to

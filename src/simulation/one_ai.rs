@@ -443,7 +443,7 @@ pub(crate) fn recorded_speed(clip: Clip) -> f64 {
 /// How fast a punch landing on the head is paid in full, in metres a
 /// second: about the fastest a trained boxer's cross lands (8 to 10 m/s,
 /// Adamec et al. 2021).
-const HARD_PUNCH: f64 = 9.0;
+pub(crate) const HARD_PUNCH: f64 = 9.0;
 
 /// How soon after its key a punch lands for its speed to be paid in full,
 /// and how late for it to be paid nothing, in seconds: a trained boxer's

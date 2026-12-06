@@ -192,6 +192,20 @@ pub struct Practice {
     /// fight going on after one, and two thirds of the AI's falls in random
     /// fights came after a fight's first (run 2 trained on, 2026-12-06).
     pub fight_on: bool,
+    /// For the one AI in pairs, what each blow taken costs an action's
+    /// reward (`ai_fighters::AiPractice::blow_cost`): that times the blow's
+    /// speed over a hard punch's, 9 m/s; 0 for none. A fighter then keeps
+    /// its guard for what it is for, not to look like the recordings.
+    pub blow_cost: f64,
+    /// For the one AI in pairs, what its muscles' work costs an action's
+    /// reward (`World::muscle_effort`): that times how hard its muscles
+    /// worked over the action, 0 at rest to 1 with all of them pulling
+    /// their hardest; 0 for none. People move the cheapest way that does
+    /// the job, which is much of why their motion looks as it does: walking
+    /// learned with no examples came out natural with such a cost (Yu, Turk
+    /// and Liu 2018; energy-optimal musculoskeletal walking, 2023), and the
+    /// user chose it in place of the style judge on 2026-12-06.
+    pub effort_cost: f64,
 }
 
 /// The share of a punch's reward that is for its fist coming to its target
