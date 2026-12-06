@@ -130,7 +130,7 @@ use realistic_physics::training::{
 /// The fighters the learner talks to: each practising alone, or two by two
 /// against each other (`--pairs`).
 enum Envs {
-    Alone(VecEnv),
+    Alone(Box<VecEnv>),
     Pairs(PairVecEnv),
 }
 
@@ -332,9 +332,9 @@ fn main() -> io::Result<()> {
             threads, &clips, assist, &settings, width, practice,
         ))
     } else {
-        Envs::Alone(VecEnv::new(
+        Envs::Alone(Box::new(VecEnv::new(
             count, threads, &clips, assist, &settings, width, practice,
-        ))
+        )))
     };
     let count = envs.len();
     let stdin = io::stdin();
