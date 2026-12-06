@@ -40,7 +40,7 @@ use crate::profile::{self, Hinge, Place, Side, Stance};
 use crate::recorded::Recording;
 
 pub use super::one_ai::{amp_reference, AMP_FEATURES, FREE_OBSERVATION, MOVES};
-pub use super::pairs::{PairEnv, PairVecEnv};
+pub use super::pairs::{PairEnv, PairVecEnv, StepTimes};
 
 /// Joints a pose turns (`Hinge::ALL`), each of which the AI turns past the
 /// recorded pose.

@@ -28,12 +28,14 @@
 //! punching once in reach, as the game's own players do, or one making no
 //! moves at all, as the game's trial's idle player.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use super::ai_fighters::{Judged, TrainedAis};
 use super::follow::{fighter_of, has_toes};
 use super::one_ai::AMP_FEATURES;
-use super::training::{Clip, Ended, Practice, Stepped, ACTION_SIZE, POSE_JOINTS};
+use super::practice_pool::Pool;
+use super::training::{Clip, Ended, Practice, Stepped, ACTION_SIZE, POSE_JOINTS, STEPS_PER_ACTION};
 use super::*;
 
 /// How far apart the fighters' hips stand as a try starts, in body heights,
@@ -155,6 +157,18 @@ pub struct PairEnv {
     tally: Tally,
     /// How many numbers each fighter sees, for one that sees nothing now.
     seen_size: usize,
+    /// The world's seconds played so far of a stretch with both fighters
+    /// down, which the steps play an action's length at a time (`step`);
+    /// and whether they do (`false` plays a stretch in one step, as before,
+    /// for the test that cutting it changes nothing).
+    stretch: Option<f64>,
+    cut: bool,
+    /// The world's steps the last `step` played; and, for `train_env
+    /// --bench` (`StepTimes`), the seconds its start again took by `clock`,
+    /// the clock handed in (`PairVecEnv::time_steps`), if any.
+    played: u32,
+    reset_seconds: f64,
+    clock: Option<PhaseClock>,
 }
 
 /// What a step gave one fighter (`training::Stepped`).
@@ -209,6 +223,11 @@ impl PairEnv {
             one_ai,
             tally: Tally::default(),
             seen_size: 0,
+            stretch: None,
+            cut: true,
+            played: 0,
+            reset_seconds: 0.0,
+            clock: None,
         };
         env.seed(practice.seed);
         env.reset();
@@ -258,6 +277,7 @@ impl PairEnv {
             };
         }
         self.try_seconds = 0.0;
+        self.stretch = None;
         self.hit_at = [f64::NEG_INFINITY; 2];
         self.flung = [false; 2];
         self.hurt = [false; 2];
@@ -344,6 +364,32 @@ impl PairEnv {
         })
     }
 
+    /// What a step that played an action's length of a stretch with both
+    /// fighters down gives each fighter: nothing seen, no reward, no action
+    /// taken, the try going on; what the step that ends the stretch would
+    /// give a fighter not yet to act.
+    fn going_on(&self) -> [FighterStep; 2] {
+        let nothing = vec![0.0; self.seen_size];
+        [0, 1].map(|body| FighterStep {
+            seen: nothing.clone(),
+            after: nothing.clone(),
+            reward: 0.0,
+            ended: None,
+            clip: self.world.ai_clip(body).expect("a fighter the AI moves"),
+            label: self
+                .world
+                .ai_label(body)
+                .map_or(Vec::new(), <[f32]>::to_vec),
+            amp: if self.one_ai {
+                vec![0.0; AMP_FEATURES]
+            } else {
+                Vec::new()
+            },
+            acted: false,
+            blow: false,
+        })
+    }
+
     /// Plays both fighters' actions (`action_size` numbers each, the left
     /// fighter's first) and the world's steps until their next actions'
     /// start, the players telling them their moves on the way: what came of
@@ -367,7 +413,16 @@ impl PairEnv {
             .or(self.practice.fight_on.then_some(FIGHT_ON_TRY));
         let dt = self.world.materials.fixed_dt;
         let mut judged: [Option<Judged>; 2] = [None, None];
-        let mut played = 0.0;
+        // A stretch with both fighters down goes on from where the step
+        // before left it.
+        let stretch = self.stretch.take();
+        let mut played = if acting.iter().any(|&on| on) {
+            0.0
+        } else {
+            stretch.unwrap_or(0.0)
+        };
+        self.played = 0;
+        self.reset_seconds = 0.0;
         loop {
             let waiting = (0..2).any(|body| acting[body] && judged[body].is_none());
             if acting.iter().any(|&on| on) && !waiting {
@@ -381,6 +436,16 @@ impl PairEnv {
             {
                 break;
             }
+            // Neither acting, and an action's length of the world played:
+            // the stretch goes on over the next steps, an action's length
+            // each, so that no other pair waits seconds for this one while
+            // a fighter gets up. The world plays just the steps it would
+            // have played in one go, its seconds carried on unchanged.
+            if self.cut && !acting.iter().any(|&on| on) && self.played as usize >= STEPS_PER_ACTION
+            {
+                self.stretch = Some(played);
+                return self.going_on();
+            }
             let mut input = InputState::default();
             for body in 0..2 {
                 if let Some(made) = self.player_move(body) {
@@ -391,6 +456,7 @@ impl PairEnv {
                 .step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
             self.tally.seconds += dt;
             played += dt;
+            self.played += 1;
             for punch in self.world.landed_punches() {
                 if punch.struck == Struck::Head {
                     self.tally.head_hits += 1;
@@ -467,7 +533,11 @@ impl PairEnv {
             .map(|came| came.as_ref().is_some_and(|came| came.blow));
         let afters = judged.map(|came| came.map_or_else(|| nothing.clone(), |came| came.after));
         let seen: Vec<Vec<f32>> = if over {
+            let began = self.clock.map(|clock| clock());
             let both = self.reset();
+            if let (Some(clock), Some(began)) = (self.clock, began) {
+                self.reset_seconds = clock() - began;
+            }
             let half = both.len() / 2;
             vec![both[..half].to_vec(), both[half..].to_vec()]
         } else {
@@ -549,9 +619,12 @@ fn start_world(
 ) -> World {
     let mut materials = Materials {
         fighters_by_ai: true,
-        // As the game plays it: each substep's soft work worked out once
-        // for its passes, the same to the last bit and faster.
-        reuse_soft_work: true,
+        // Each substep's soft work worked out afresh in every pass, which
+        // plays the same to the last bit as keeping it (as the game does):
+        // with eight pairs stepping at once the kept work's 0.8 MB a pair
+        // overflows the shared cache, and practice gave 776 samples a second
+        // without it against 654 with it (`train_env --bench`, 2026-12-06).
+        reuse_soft_work: false,
         ..Materials::default()
     };
     let settings = crate::parse_settings(settings).unwrap_or_else(|error| panic!("{error}"));
@@ -567,12 +640,124 @@ fn start_world(
     world
 }
 
+/// What one pair's step gave, with the world steps it played and the time
+/// its start again took (`PairEnv::played`, `PairEnv::reset_seconds`).
+struct PairStepped {
+    steps: [FighterStep; 2],
+    played: u32,
+    reset_seconds: f64,
+}
+
+/// A pair's step as the practice threads play it (`practice_pool::Pool`).
+fn play_pair(pair: &mut PairEnv, actions: &[f32]) -> PairStepped {
+    let steps = pair.step(actions);
+    PairStepped {
+        steps,
+        played: pair.played,
+        reset_seconds: pair.reset_seconds,
+    }
+}
+
 /// Many pairs of fighters practising at once, played on all cores, each
 /// fighter one of the learner's (`training::VecEnv`'s counterpart): fighter
-/// `2 * pair + side`, the left fighter of each pair first.
+/// `2 * pair + side`, the left fighter of each pair first. Threads kept for
+/// the whole practice step the pairs, each taking the next pair waiting
+/// (`practice_pool`); pairs handed in together (`start`) are waited for
+/// together (`wait`), apart from any others under way, so that the threads
+/// can go on stepping some pairs while the learner reads what others gave.
 pub struct PairVecEnv {
-    pairs: Vec<PairEnv>,
-    threads: usize,
+    pool: Pool<PairEnv, PairStepped>,
+    /// How many numbers each fighter sees and each fighter's AI turns.
+    observation: usize,
+    action: usize,
+    /// Where its steps' time went, measured by `clock` once one is handed
+    /// in (`time_steps`), and when each pair was last handed in by it.
+    clock: Option<PhaseClock>,
+    times: StepTimes,
+    handed_in: Vec<f64>,
+}
+
+/// Where the time of `PairVecEnv`'s steps went, for `train_env --bench`:
+/// summed over the waits timed since a clock was handed in
+/// (`PairVecEnv::time_steps`), every time in seconds. A wait is for pairs
+/// handed in together (`PairVecEnv::start`), all of them in a step.
+#[derive(Clone, Debug, Default)]
+pub struct StepTimes {
+    /// Waits timed, and their time from the pairs' handing in to the wait's
+    /// return.
+    pub steps: u64,
+    pub wall: f64,
+    /// The threads that step the pairs; the busiest thread's time on each
+    /// wait's pairs, and every thread's; and the time from the handing in
+    /// until the first pair began.
+    pub threads: usize,
+    pub busiest: f64,
+    pub busy: f64,
+    pub first_began: f64,
+    /// Each pair's step: how many were played, all their time, and the
+    /// slowest pair's in each wait.
+    pub pair_steps: u64,
+    pub pair_seconds: f64,
+    pub slowest_pair: f64,
+    /// The world's steps the pairs played, and those of pair-steps longer
+    /// than an action's: how many such pair-steps, their world steps, and
+    /// their time; and pair-steps in which neither fighter took an action
+    /// (both down, `PairEnv::stretch`).
+    pub world_steps: u64,
+    pub long_pair_steps: u64,
+    pub long_world_steps: u64,
+    pub long_seconds: f64,
+    pub idle_pair_steps: u64,
+    /// Tries started again within the steps, and their time.
+    pub resets: u64,
+    pub reset_seconds: f64,
+}
+
+impl StepTimes {
+    /// The pairs of one wait added, handed in at `handed_in` and waited for
+    /// until `now`: each pair's step with the thread that stepped it and
+    /// when that began and ended, of `threads` threads.
+    fn add(
+        &mut self,
+        pairs: &[(PairStepped, usize, f64, f64)],
+        threads: usize,
+        handed_in: f64,
+        now: f64,
+    ) {
+        self.steps += 1;
+        self.wall += now - handed_in;
+        self.threads = threads;
+        let mut busy = vec![0.0; threads];
+        let mut slowest: f64 = 0.0;
+        let mut first = f64::INFINITY;
+        for (stepped, worker, began, ended) in pairs {
+            let seconds = ended - began;
+            busy[*worker] += seconds;
+            first = first.min(*began);
+            slowest = slowest.max(seconds);
+            self.pair_steps += 1;
+            self.pair_seconds += seconds;
+            self.world_steps += u64::from(stepped.played);
+            if stepped.played as usize > super::training::STEPS_PER_ACTION {
+                self.long_pair_steps += 1;
+                self.long_world_steps += u64::from(stepped.played);
+                self.long_seconds += seconds;
+            }
+            if stepped.steps.iter().all(|fighter| !fighter.acted) {
+                self.idle_pair_steps += 1;
+            }
+            if stepped.reset_seconds > 0.0 {
+                self.resets += 1;
+                self.reset_seconds += stepped.reset_seconds;
+            }
+        }
+        self.busiest += busy.iter().copied().fold(0.0, f64::max);
+        self.busy += busy.iter().sum::<f64>();
+        self.slowest_pair += slowest;
+        if first.is_finite() {
+            self.first_began += first - handed_in;
+        }
+    }
 }
 
 impl PairVecEnv {
@@ -606,7 +791,9 @@ impl PairVecEnv {
         teacher: Option<&'static TrainedAis>,
     ) -> PairVecEnv {
         let one = PairEnv::new(settings, practice, one_ai, teacher);
-        let pairs = (0..(fighters / 2).max(1))
+        let observation = one.world.ai_due(0).map_or(0, <[f32]>::len);
+        let action = one.action_size();
+        let pairs: Vec<PairEnv> = (0..(fighters / 2).max(1))
             .map(|index| {
                 let mut env = one.clone();
                 env.seed(practice.seed.wrapping_mul(1_000_003) + index as u64 + 1);
@@ -614,104 +801,142 @@ impl PairVecEnv {
                 env
             })
             .collect();
+        let count = pairs.len();
         PairVecEnv {
-            pairs,
-            threads: threads.max(1),
+            pool: Pool::new(pairs, threads, play_pair),
+            observation,
+            action,
+            clock: None,
+            times: StepTimes::default(),
+            handed_in: vec![0.0; count],
         }
+    }
+
+    /// Times its steps from now on by `clock` (seconds, as
+    /// `World::time_phases` takes one, so that the browser build needs no
+    /// `std::time`), afresh; `None` stops timing them.
+    pub fn time_steps(&mut self, clock: Option<PhaseClock>) {
+        self.clock = clock;
+        self.times = StepTimes::default();
+        self.pool.time_by(clock);
+        self.pool.each(|pair| pair.clock = clock);
+    }
+
+    /// Where its steps' time went since `time_steps` handed it a clock.
+    pub fn step_times(&self) -> &StepTimes {
+        &self.times
     }
 
     /// What the moves' own AIs would do for each fighter's action now, if
     /// the one AI copies them (`one_ai::teacher_action`): `action_size`
     /// numbers a fighter, fighter after fighter; empty otherwise.
     pub fn labels(&self) -> Vec<f32> {
-        self.pairs.iter().flat_map(PairEnv::labels).collect()
+        self.pool.each(|pair| pair.labels()).concat()
     }
 
     /// How many fighters practise: two a pair.
     pub fn len(&self) -> usize {
-        2 * self.pairs.len()
+        2 * self.pool.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.pairs.is_empty()
+        self.pool.len() == 0
+    }
+
+    /// How many pairs practise.
+    pub fn pairs(&self) -> usize {
+        self.pool.len()
     }
 
     /// How many numbers each fighter's AI sees.
     pub fn observation_size(&self) -> usize {
-        self.pairs[0].world.ai_due(0).map_or(0, <[f32]>::len)
+        self.observation
     }
 
     pub fn action_size(&self) -> usize {
-        self.pairs[0].action_size()
+        self.action
     }
 
     /// Every pair back at a try's start; what each fighter sees.
     pub fn reset(&mut self) -> Vec<f32> {
-        self.pairs.iter_mut().flat_map(PairEnv::reset).collect()
+        self.pool.each(PairEnv::reset).concat()
     }
 
     /// Plays each fighter's action (`action_size` numbers each, fighter after
     /// fighter), as `training::VecEnv::step` does for fighters practising
-    /// alone.
+    /// alone: every pair handed in at once and waited for.
     pub fn step(&mut self, actions: &[f32]) -> Stepped {
-        let per_thread = self.pairs.len().div_ceil(self.threads);
-        let size = self.action_size();
-        let mut results: Vec<FighterStep> = Vec::with_capacity(self.len());
-        std::thread::scope(|scope| {
-            let handles: Vec<_> = self
-                .pairs
-                .chunks_mut(per_thread)
-                .zip(actions.chunks(per_thread * 2 * size))
-                .map(|(pairs, actions)| {
-                    scope.spawn(move || {
-                        pairs
-                            .iter_mut()
-                            .zip(actions.chunks(2 * size))
-                            .flat_map(|(pair, actions)| pair.step(actions))
-                            .collect::<Vec<_>>()
-                    })
-                })
-                .collect();
-            for handle in handles {
-                results.extend(handle.join().expect("a practice thread"));
-            }
-        });
+        let all = 0..self.pool.len();
+        self.start(all.clone(), actions);
+        self.wait(all)
+    }
+
+    /// Hands pairs `pairs` in to play their fighters' actions
+    /// (`action_size` numbers each, the pairs' fighters in turn, the left
+    /// fighter of each pair first) on the practice threads, and returns at
+    /// once: `wait` gives what came of them. A pair must be waited for
+    /// before it is handed in again.
+    pub fn start(&mut self, pairs: Range<usize>, actions: &[f32]) {
+        assert_eq!(
+            actions.len(),
+            2 * self.action * pairs.len(),
+            "two fighters' actions a pair"
+        );
+        if let Some(clock) = self.clock {
+            let now = clock();
+            self.handed_in[pairs.clone()].fill(now);
+        }
+        self.pool.start(pairs, actions, 2 * self.action);
+    }
+
+    /// Waits for pairs `pairs`, handed in together by `start`, and gives what
+    /// came of each of their fighters' actions, fighter after fighter, as
+    /// `step` does for all of them.
+    pub fn wait(&mut self, pairs: Range<usize>) -> Stepped {
+        let handed_in = self.handed_in.get(pairs.start).copied().unwrap_or(0.0);
+        let results = self.pool.wait(pairs);
+        if let Some(clock) = self.clock {
+            self.times
+                .add(&results, self.pool.threads(), handed_in, clock());
+        }
+        let count = 2 * results.len();
         let mut stepped = Stepped {
-            seen: Vec::new(),
-            seen_after: Vec::new(),
-            rewards: Vec::with_capacity(results.len()),
-            ended: Vec::with_capacity(results.len()),
-            clips: Vec::with_capacity(results.len()),
+            seen: Vec::with_capacity(count * self.observation),
+            seen_after: Vec::with_capacity(count * self.observation),
+            rewards: Vec::with_capacity(count),
+            ended: Vec::with_capacity(count),
+            clips: Vec::with_capacity(count),
             labels: Vec::new(),
             amp: Vec::new(),
-            acted: Vec::with_capacity(results.len()),
-            blows: Vec::with_capacity(results.len()),
+            acted: Vec::with_capacity(count),
+            blows: Vec::with_capacity(count),
         };
-        for result in results {
-            stepped.seen.extend(result.seen);
-            stepped.seen_after.extend(result.after);
-            stepped.rewards.push(result.reward);
-            stepped.ended.push(result.ended);
-            stepped.clips.push(result.clip);
-            stepped.labels.extend(result.label);
-            stepped.amp.extend(result.amp);
-            stepped.acted.push(result.acted);
-            stepped.blows.push(result.blow);
+        for (result, ..) in results {
+            for fighter in result.steps {
+                stepped.seen.extend(fighter.seen);
+                stepped.seen_after.extend(fighter.after);
+                stepped.rewards.push(fighter.reward);
+                stepped.ended.push(fighter.ended);
+                stepped.clips.push(fighter.clip);
+                stepped.labels.extend(fighter.label);
+                stepped.amp.extend(fighter.amp);
+                stepped.acted.push(fighter.acted);
+                stepped.blows.push(fighter.blow);
+            }
         }
         stepped
     }
 
     /// The move each fighter follows now.
     pub fn clips(&self) -> Vec<Clip> {
-        self.pairs
-            .iter()
-            .flat_map(|pair| [0, 1].map(|body| pair.world.ai_clip(body).expect("an AI's move")))
-            .collect()
+        self.pool
+            .each(|pair| [0, 1].map(|body| pair.world.ai_clip(body).expect("an AI's move")))
+            .concat()
     }
 
     /// The first pair's left fighter's bones (`PairEnv::bones`).
     pub fn bones(&self) -> Vec<[f32; 4]> {
-        self.pairs[0].bones()
+        self.pool.with(0, |pair| pair.bones())
     }
 
     /// What the practice came to since the last look, for training's log:
@@ -721,9 +946,8 @@ impl PairVecEnv {
     /// and within half a second of a punch landing on the fighter's head.
     pub fn practice_line(&mut self) -> String {
         let mut tally = Tally::default();
-        for pair in &mut self.pairs {
-            tally.add(&pair.tally);
-            pair.tally = Tally::default();
+        for taken in self.pool.each(|pair| std::mem::take(&mut pair.tally)) {
+            tally.add(&taken);
         }
         let minutes = (2.0 * tally.seconds / 60.0).max(1e-9);
         format!(
@@ -861,6 +1085,84 @@ mod tests {
         // a second and a half.
         assert!(ends >= 2, "{ends} tries ended");
         println!("{}", envs.practice_line());
+    }
+
+    /// A stretch with both fighters down, played an action's length a step
+    /// (`PairEnv::stretch`), plays the world just as it played in one step:
+    /// two fighters flailing at random fall over and over in a try of four
+    /// seconds, fighting on, and whatever each saw, was rewarded, and how
+    /// its tries ended over its first 40 actions comes out the same to the
+    /// last bit, the try's time running out within a stretch included.
+    #[test]
+    fn cutting_a_stretch_with_both_fighters_down_changes_nothing() {
+        let practice = Practice {
+            max_try: Some(4.0),
+            fight_on: true,
+            seed: 7,
+            ..Practice::default()
+        };
+        let settings = vec![
+            "boxer_stance=true".to_string(),
+            "fighter_toes=false".to_string(),
+        ];
+        let mut whole = PairEnv::new(&settings, practice, true, None);
+        let mut cut = whole.clone();
+        whole.cut = false;
+        let act = whole.action_size();
+        let play = |env: &mut PairEnv| {
+            // Each fighter's own random numbers, taken back for a step it
+            // took no action in, so that each sees the same actions however
+            // its steps are cut.
+            let mut draws = [0x1234_5678_9abc_def1u64, 0x0fed_cba9_8765_4321];
+            let mut taken: [Vec<Vec<u64>>; 2] = [Vec::new(), Vec::new()];
+            let (mut cuts, mut ends) = (0, 0);
+            while taken.iter().any(|actions| actions.len() < 40) {
+                let before = draws;
+                let mut actions = Vec::with_capacity(2 * act);
+                for draw in &mut draws {
+                    for _ in 0..act {
+                        *draw ^= *draw << 13;
+                        *draw ^= *draw >> 7;
+                        *draw ^= *draw << 17;
+                        actions.push((*draw >> 40) as f32 / (1u64 << 23) as f32 - 1.0);
+                    }
+                }
+                let steps = env.step(&actions);
+                cuts += usize::from(env.stretch.is_some());
+                for (body, step) in steps.iter().enumerate() {
+                    ends += usize::from(step.ended.is_some());
+                    if !step.acted {
+                        draws[body] = before[body];
+                        continue;
+                    }
+                    if taken[body].len() < 40 {
+                        let mut bits: Vec<u64> = step
+                            .seen
+                            .iter()
+                            .chain(&step.after)
+                            .map(|&x| u64::from(x.to_bits()))
+                            .collect();
+                        bits.push(u64::from(step.reward.to_bits()));
+                        bits.push(match step.ended {
+                            None => 0,
+                            Some(Ended::Fell) => 1,
+                            Some(Ended::TimeUp) => 2,
+                            Some(Ended::Strayed) => 3,
+                        });
+                        taken[body].push(bits);
+                    }
+                }
+            }
+            (taken, cuts, ends)
+        };
+        let (in_one, _, _) = play(&mut whole);
+        let (in_pieces, cuts, ends) = play(&mut cut);
+        assert!(cuts > 0, "no stretch with both fighters down was cut");
+        assert!(ends > 0, "no try ended");
+        assert!(
+            in_one == in_pieces,
+            "cutting a stretch changed what the fighters saw"
+        );
     }
 
     /// Plays 24 pairs practising as training plays them, each joint's turns
