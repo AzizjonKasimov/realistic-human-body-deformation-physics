@@ -54,8 +54,9 @@ const FIGHTS: u64 = 16;
 struct Thrown {
     /// When it landed on the head, in ms after the key, and how fast.
     landed: Option<(f64, f64)>,
-    /// When the game first counted it a punch (`Punch::marked`), in ms.
-    marked: Option<f64>,
+    /// When its fist set off, 5 cm forward of its guard (`Punch::set_off`),
+    /// in ms.
+    set_off: Option<f64>,
     /// How straight the punching arm got at most (`reach_of`).
     straightest: f64,
     fell: bool,
@@ -170,16 +171,8 @@ fn sees_last_action(world: &World, policy: &Policy) -> bool {
 /// body heights apart, in the practice training uses (`World::practise_ais`),
 /// both fighters moved by `ais`; with `proper`, the check moves the
 /// punching arm itself (`proper_arm`) from the key until the punch lands or
-/// `FORCED_FOR`; with `count_at_key` as well, the punch counts as one from
-/// its key on (`Punch::marked`), not once its fist is 5 cm out at an
-/// action's start, as the game counts the AI's punches (`follow_punch`).
-fn throw(
-    ais: &'static TrainedAis,
-    spacing: f64,
-    clip: Clip,
-    proper: bool,
-    count_at_key: bool,
-) -> Thrown {
+/// `FORCED_FOR`.
+fn throw(ais: &'static TrainedAis, spacing: f64, clip: Clip, proper: bool) -> Thrown {
     let made = if clip == Clip::Jab {
         Move::Jab
     } else {
@@ -225,26 +218,6 @@ fn throw(
         } else {
             Vec::new()
         };
-        if count_at_key {
-            let unmarked = world.bodies[0]
-                .ai
-                .as_ref()
-                .and_then(|ai| ai.punching)
-                .is_some_and(|punch| !punch.marked);
-            if unmarked {
-                let target = world.jaw_ahead(0);
-                if let Some(mover) = world.bodies[0].mover.as_mut() {
-                    mover.strike_driven(side, PUNCH_OUT_MOST, PUNCH_BACK_MOST, target);
-                }
-                if let Some(punch) = world.bodies[0]
-                    .ai
-                    .as_mut()
-                    .and_then(|ai| ai.punching.as_mut())
-                {
-                    punch.marked = true;
-                }
-            }
-        }
         step_world(&mut world, &moves);
         world.practise_ais();
         let ms = (after_key + dt) * 1000.0;
@@ -270,9 +243,9 @@ fn throw(
             .ai
             .as_ref()
             .and_then(|ai| ai.punching)
-            .is_some_and(|punch| punch.marked);
-        if marked && thrown.marked.is_none() {
-            thrown.marked = Some(ms);
+            .is_some_and(|punch| punch.set_off);
+        if marked && thrown.set_off.is_none() {
+            thrown.set_off = Some(ms);
         }
         let rig = world.bodies[0].fighter.clone().expect("a fighter");
         let frame = world.fighter_frame(0).expect("a frame");
@@ -305,34 +278,20 @@ fn throw(
 struct PunchTries {
     clip: Clip,
     own: Vec<Thrown>,
-    /// The check's punch, counted from its key, and counted as the game
-    /// counts the AI's punches.
     proper: Vec<Thrown>,
-    proper_as_game_counts: Vec<Thrown>,
 }
 
 impl PunchTries {
     fn of(ais: &'static TrainedAis, clip: Clip) -> PunchTries {
-        let tries: Vec<(Thrown, Thrown, Thrown)> =
+        let tries: Vec<(Thrown, Thrown)> =
             crate::simulation::on_all_cores::all_in_order(SPACINGS.len(), |index| {
                 (
-                    throw(ais, SPACINGS[index], clip, false, false),
-                    throw(ais, SPACINGS[index], clip, true, true),
-                    throw(ais, SPACINGS[index], clip, true, false),
+                    throw(ais, SPACINGS[index], clip, false),
+                    throw(ais, SPACINGS[index], clip, true),
                 )
             });
-        let mut out = PunchTries {
-            clip,
-            own: Vec::new(),
-            proper: Vec::new(),
-            proper_as_game_counts: Vec::new(),
-        };
-        for (own, proper, as_game) in tries {
-            out.own.push(own);
-            out.proper.push(proper);
-            out.proper_as_game_counts.push(as_game);
-        }
-        out
+        let (own, proper) = tries.into_iter().unzip();
+        PunchTries { clip, own, proper }
     }
 
     fn name(&self) -> &'static str {
@@ -555,14 +514,11 @@ fn outcome(thrown: &Thrown) -> String {
 
 /// What is wrong with one punch, if anything: at each distance, whether the
 /// AI's own punch does what it should (lands that hard, that soon), and if
-/// not, whether the check's proper punch does better, counted as the game
-/// counts the AI's punches. Where it does, the body can do better, and the
-/// pay says which: paid more, the AI has not learned it (training); paid no
-/// more, the scoring is wrong. Where it does better only when counted from
-/// its key, going through the head uncounted as the game counts, the game's
-/// counting stops it. Where it does no better either way, it is a limit: of
-/// the distance, if a farther try did well, or of the body and the punch's
-/// technique.
+/// not, whether the check's proper punch does better. Where it does, the
+/// body can do better, and the pay says which: paid more, the AI has not
+/// learned it (training); paid no more, the scoring is wrong. Where it does
+/// no better either, it is a limit: of the distance, if a farther try did
+/// well, or of the body and the punch's technique.
 fn punch_findings(tries: &PunchTries, minutes: &[(u32, &'static TrainedAis)]) -> Vec<Finding> {
     let name = tries.name();
     let hard = tries.hard();
@@ -582,59 +538,37 @@ fn punch_findings(tries: &PunchTries, minutes: &[(u32, &'static TrainedAis)]) ->
                 }
             }
     };
-    let through = |thrown: &Thrown| {
-        thrown.landed.is_none()
-            && thrown
-                .nearest
-                .is_some_and(|(forward, up)| libm::hypot(forward, up) < 6.0)
-    };
     let by_distance: Vec<String> = (0..SPACINGS.len())
         .map(|index| {
-            let (own, as_game, counted) = (
-                &tries.own[index],
-                &tries.proper_as_game_counts[index],
-                &tries.proper[index],
-            );
+            let (own, proper) = (&tries.own[index], &tries.proper[index]);
             format!(
-                "from {:.2} body heights: the AI's own {} (arm {:.2}); the check's {} (arm {:.2}){}",
+                "from {:.2} body heights: the AI's own {} (arm {:.2}); the check's {} (arm {:.2})",
                 SPACINGS[index],
                 outcome(own),
                 own.straightest,
-                outcome(as_game),
-                as_game.straightest,
-                if through(as_game) && counted.landed.is_some() {
-                    format!(", and counted from its key, {}", outcome(counted))
-                } else {
-                    String::new()
-                }
+                outcome(proper),
+                proper.straightest
             )
         })
         .collect();
-    let (mut scoring, mut learning, mut counting, mut limits) =
-        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut scoring, mut learning, mut limits) = (Vec::new(), Vec::new(), Vec::new());
     for index in 0..SPACINGS.len() {
-        let (own, as_game, counted) = (
-            &tries.own[index],
-            &tries.proper_as_game_counts[index],
-            &tries.proper[index],
-        );
+        let (own, proper) = (&tries.own[index], &tries.proper[index]);
         if good(own) {
             continue;
         }
-        if better(own, as_game) {
-            if as_game.total() > own.total() * 1.05 {
+        if better(own, proper) {
+            if proper.total() > own.total() * 1.05 {
                 learning.push(index);
             } else {
                 scoring.push(index);
             }
-        } else if better(own, counted) && through(as_game) {
-            counting.push(index);
         } else {
             limits.push(index);
         }
     }
     let mut found = Vec::new();
-    let missing = scoring.len() + learning.len() + counting.len() + limits.len();
+    let missing = scoring.len() + learning.len() + limits.len();
     if missing == 0 {
         return found;
     }
@@ -647,7 +581,7 @@ fn punch_findings(tries: &PunchTries, minutes: &[(u32, &'static TrainedAis)]) ->
         SPACINGS.len()
     );
     let pay_line = |index: usize| -> String {
-        let (own, proper) = (&tries.own[index], &tries.proper_as_game_counts[index]);
+        let (own, proper) = (&tries.own[index], &tries.proper[index]);
         let (own_before, own_after, own_count) = own.pay_parts();
         let (proper_before, proper_after, proper_count) = proper.pay_parts();
         format!(
@@ -666,27 +600,12 @@ fn punch_findings(tries: &PunchTries, minutes: &[(u32, &'static TrainedAis)]) ->
             proper_count
         )
     };
-    if !counting.is_empty() {
-        let fastest = counting
-            .iter()
-            .map(|&index| tries.proper[index].speed())
-            .fold(0.0, f64::max);
-        found.push(Finding {
-            weight: weight + 0.3,
-            what: what.clone(),
-            shown: by_distance.clone(),
-            kind: format!(
-                "the game's counting: the body can land this punch at up to {fastest:.1} m/s, but so fast it goes through the head before the game counts it as a punch, so the AI is never paid for it"
-            ),
-            next: "count the AI's punch from its key (see the finding on fast punches going through the head)".to_string(),
-        });
-    }
     if !scoring.is_empty() {
         let mut shown = by_distance.clone();
         shown.extend(scoring.iter().map(|&index| pay_line(index)));
         let index = scoring[0];
         let (own_before, _, _) = tries.own[index].pay_parts();
-        let (_, proper_after, proper_count) = tries.proper_as_game_counts[index].pay_parts();
+        let (_, proper_after, proper_count) = tries.proper[index].pay_parts();
         let why = if tries.own[index].landed.is_none() && own_before >= 0.9 * proper_after.max(1e-9)
         {
             "a punch that does not land, its fist near the head, is paid almost as much as one that lands"
@@ -714,7 +633,7 @@ fn punch_findings(tries: &PunchTries, minutes: &[(u32, &'static TrainedAis)]) ->
             let at = learning[0];
             let values: Vec<(u32, Thrown)> = minutes
                 .iter()
-                .map(|&(minute, ais)| (minute, throw(ais, SPACINGS[at], tries.clip, false, false)))
+                .map(|&(minute, ais)| (minute, throw(ais, SPACINGS[at], tries.clip, false)))
                 .collect();
             lost = values
                 .iter()
@@ -741,13 +660,13 @@ fn punch_findings(tries: &PunchTries, minutes: &[(u32, &'static TrainedAis)]) ->
             },
         });
     }
-    if scoring.is_empty() && learning.is_empty() && counting.is_empty() {
+    if scoring.is_empty() && learning.is_empty() {
         let mut shown = by_distance;
         let all = || {
             tries
                 .own
                 .iter()
-                .chain(&tries.proper_as_game_counts)
+                .chain(&tries.proper)
                 .zip(SPACINGS.iter().chain(&SPACINGS))
         };
         let far_good = all()
@@ -755,9 +674,7 @@ fn punch_findings(tries: &PunchTries, minutes: &[(u32, &'static TrainedAis)]) ->
             .map(|(_, spacing)| *spacing)
             .fold(f64::NAN, f64::max);
         let fastest = all().map(|(thrown, _)| thrown.speed()).fold(0.0, f64::max);
-        let near = tries.own[0]
-            .speed()
-            .max(tries.proper_as_game_counts[0].speed());
+        let near = tries.own[0].speed().max(tries.proper[0].speed());
         let (kind, next) = if far_good.is_finite() {
             (
                 format!("distance: it does well from {far_good:.2} body heights and not from nearer; the fist needs room to speed up"),
@@ -787,41 +704,41 @@ fn punch_findings(tries: &PunchTries, minutes: &[(u32, &'static TrainedAis)]) ->
     found
 }
 
-/// Whether a fast punch can pass through the head without counting: the
-/// check's punch landed when it counted from its key, and went through the
-/// head without landing when counted as the game counts the AI's punches.
-fn counting_findings(tries: &[PunchTries]) -> Vec<Finding> {
+/// Whether a punch went through the head without landing: a fist that came
+/// within 6 cm of the jaw point, which lies inside the head, and landed on
+/// nothing. Before the AI's punches counted from their key, every fast
+/// punch did (`World::choose_move`).
+fn through_findings(tries: &[PunchTries]) -> Vec<Finding> {
     let mut shown = Vec::new();
     for t in tries {
-        for (index, (counted, as_game)) in t.proper.iter().zip(&t.proper_as_game_counts).enumerate()
-        {
-            let through = as_game.landed.is_none()
-                && as_game
-                    .nearest
-                    .is_some_and(|(forward, up)| libm::hypot(forward, up) < 6.0);
-            if counted.landed.is_some() && through {
-                shown.push(format!(
-                    "the check's {} from {:.2} body heights {} counted from its key; counted as the game counts, it went through the head, its fist {:.0} cm from the jaw point, without landing",
-                    t.name(),
-                    SPACINGS[index],
-                    outcome(counted),
-                    as_game.nearest.map_or(0.0, |(forward, up)| libm::hypot(forward, up))
-                ));
+        for (index, (own, proper)) in t.own.iter().zip(&t.proper).enumerate() {
+            for (whose, thrown) in [("the AI's own", own), ("the check's", proper)] {
+                let through = thrown.landed.is_none()
+                    && thrown
+                        .nearest
+                        .is_some_and(|(forward, up)| libm::hypot(forward, up) < 6.0);
+                if through {
+                    shown.push(format!(
+                        "{whose} {} from {:.2} body heights: its fist came {:.0} cm from the jaw point and landed on nothing",
+                        t.name(),
+                        SPACINGS[index],
+                        thrown
+                            .nearest
+                            .map_or(0.0, |(forward, up)| libm::hypot(forward, up))
+                    ));
+                }
             }
         }
     }
     if shown.is_empty() {
         return Vec::new();
     }
-    shown.push("the game counts the AI's punch once its fist is 5 cm out, checked 30 times a second (`follow_punch`); a fist that gets to the head first goes through it uncounted".to_string());
     vec![Finding {
         weight: 0.9,
-        what: "a fast punch can go through the head without counting".to_string(),
+        what: "a punch went through the head without landing".to_string(),
         shown,
-        kind: "the game's rules: the AI's fastest punches would not land, whatever it learns"
-            .to_string(),
-        next: "count the AI's punch from its key, or check every step, so a fast fist lands"
-            .to_string(),
+        kind: "the game's rules: a punch that reaches the head is not counted as landing".to_string(),
+        next: "look at how the game decides a landing (`World::choose_move` starts the strike, `Mover::land_strikes` sweeps the fist)".to_string(),
     }]
 }
 
@@ -1008,7 +925,7 @@ fn print_ai_diagnosis() {
         .iter()
         .flat_map(|t| punch_findings(t, &minutes))
         .collect();
-    found.extend(counting_findings(&tries));
+    found.extend(through_findings(&tries));
     found.extend(fight_findings(&fights, keeping, &tries, trend));
     found.sort_by(|a, b| b.weight.total_cmp(&a.weight));
     println!("Check-up of {}", folder.display());
@@ -1036,12 +953,12 @@ fn print_ai_diagnosis() {
     for t in &tries {
         for (index, (own, proper)) in t.own.iter().zip(&t.proper).enumerate() {
             println!(
-                "   {} from {:.2}: own arm {:.2}, {}, counted a punch {}, paid {:.2}{} | the check's, counted from its key, arm {:.2}, {}, paid {:.2}{}",
+                "   {} from {:.2}: own arm {:.2}, {}, fist set off {}, paid {:.2}{} | the check's arm {:.2}, {}, paid {:.2}{}",
                 t.name(),
                 SPACINGS[index],
                 own.straightest,
                 outcome(own),
-                ms(own.marked),
+                ms(own.set_off),
                 own.total(),
                 if own.fell { ", fell" } else { "" },
                 proper.straightest,

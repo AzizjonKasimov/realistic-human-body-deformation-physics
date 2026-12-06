@@ -26,11 +26,12 @@
 //! What the game reads follows from that: its fist landing on the other
 //! fighter lands as the hand-written punches' fists land (`land_strikes`),
 //! counted in `World::landed_punches` and knocking a fighter out by the
-//! head's turn as any blow does, since its punch is marked as a strike from
-//! the moment its fist really sets off, forward of where it stood in its
-//! guard, until it is back there (`World::follow_punch`), not by its
-//! recording's clock; `World::fighter_doing` reads its punch and its
-//! walking as steps; and `World::fighter_stands` where its feet are.
+//! head's turn as any blow does, since its punch is a strike from its key
+//! until its fist is back at its guard (`World::choose_move`,
+//! `World::follow_punch`), its fist swept for what it meets every step on
+//! the way, however fast it goes; `World::fighter_doing` reads its punch
+//! and its walking as steps; and `World::fighter_stands` where its feet
+//! are.
 //!
 //! While the AI moves a fighter, the hold on its hips is off, as it was
 //! while the AI learned (`World::carry_strength_of`): what keeps it up is
@@ -69,10 +70,8 @@ const WALK_SECONDS: f64 = 0.6;
 /// the next step the game asks for, on the step after this one is over,
 /// carries the walk on without a moment of standing between them.
 const WALK_GRACE: f64 = 0.1;
-/// The longest a punch's fist is taken to go out, and to come back, in
-/// seconds (`Mover::strike_driven`): its fist lands as a punch's only while
-/// it goes out, and the punch ends as its fist is back at its guard however
-/// soon that is, or after both. A boxer's cross takes 0.31 s from the fist
+/// The longest a punch's fist is taken to go out once it has set off, and
+/// to come back, in seconds: a boxer's cross takes 0.31 s from the fist
 /// starting to the impact (Cheraghi et al. 2014).
 const PUNCH_OUT_MOST: f64 = 0.35;
 const PUNCH_BACK_MOST: f64 = 0.5;
@@ -80,6 +79,11 @@ const PUNCH_BACK_MOST: f64 = 0.5;
 /// before the fighter goes back to what is held: an AI that has not thrown
 /// it by then is not throwing it.
 const PUNCH_WAITS: f64 = 1.0;
+/// How long after its key a punch's fist may land as a punch's, at most, in
+/// seconds (`Mover::strike_driven`'s time out): set off as late as a punch
+/// waits and then taking as long as a fist takes out. The punch ends sooner
+/// once its fist is back at its guard (`World::follow_punch`).
+const PUNCH_LANDS_FOR: f64 = PUNCH_WAITS + PUNCH_OUT_MOST;
 
 /// The AIs built into the engine, one for each move a fighter makes,
 /// written by `tools/motion/export_policy.py` into `src/trained/`: those
@@ -241,15 +245,16 @@ fn punching_side(clip: Clip) -> Side {
     }
 }
 
-/// A punch under way (`AiMover::punching`): its hand, where its fist stood
-/// forward of the hips as it was asked for (`World::punch_reach`), whether
-/// its fist has set off and been marked a strike, and how long ago it was
-/// asked for, in seconds.
+/// A punch under way (`AiMover::punching`), a strike from its key
+/// (`Mover::strike_driven`): its hand, where its fist stood forward of the
+/// hips as it was asked for (`World::punch_reach`), whether its fist has set
+/// off (gone `FIST_SET_OFF` forward of that), and how long ago it was asked
+/// for, in seconds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Punch {
     hand: Side,
     guard: f64,
-    marked: bool,
+    set_off: bool,
     age: f64,
 }
 
@@ -1226,11 +1231,24 @@ impl World {
             // (`one_ai::PUNCH_CLOCK_START`).
             ai.move_age = one_ai::move_clock_start(wanted);
             if wanted.is_strike() {
+                // A strike from its key: its fist is swept for what it meets
+                // on every step from now on (`Mover::land_strikes`), so a
+                // fist however fast lands on what it meets. Marked once the
+                // fist was 5 cm out, as the next action began, a fist that
+                // fast reached the head first and went through it uncounted:
+                // moved straight out at the muscles' full speed, the arm
+                // landed a jab or a cross at 8.3 to 8.7 m/s within 50 ms
+                // counted from the key, and not at all counted so
+                // (`tests::diagnosis`, runs hardhit and judge_on).
                 let hand = punching_side(wanted);
+                let target = self.jaw_ahead(body);
+                if let Some(mover) = self.bodies[body].mover.as_mut() {
+                    mover.strike_driven(hand, PUNCH_LANDS_FOR, PUNCH_BACK_MOST, target);
+                }
                 ai.punching = Some(Punch {
                     hand,
                     guard: self.punch_reach(body, hand),
-                    marked: false,
+                    set_off: false,
                     age: 0.0,
                 });
             }
@@ -1251,33 +1269,27 @@ impl World {
     }
 
     /// Follows side-view fighter `body`'s punch under way, at the start of an
-    /// action: once its fist has gone `FIST_SET_OFF` forward of where it stood
-    /// in its guard as the punch was asked for, the punch is marked a strike,
-    /// as the hand-written punches are, so that its fist lands as theirs do
-    /// (`Mover::strike_driven`); once it is back within that of the guard,
-    /// the punch is over and its strike ends. A punch whose fist has not set
-    /// off within `PUNCH_WAITS`, or whose move another key has taken first,
-    /// is not thrown. Before, a punch was marked where its recording's fist
-    /// set off, about 0.37 s into the take, whatever the fighter's own fist
-    /// was doing.
+    /// action: its fist has set off once it has gone `FIST_SET_OFF` forward of
+    /// where it stood in its guard as the punch was asked for, and once it is
+    /// back within that of the guard the punch is over and its strike ends
+    /// (`Mover::end_driven_strike`). A punch whose fist has not set off within
+    /// `PUNCH_WAITS`, or whose move another key has taken first, is not
+    /// thrown, and its strike ends too. The punch is a strike from its key
+    /// (`World::choose_move`); before, it was marked one only here, once its
+    /// fist had set off, and a fast fist reached the head first.
     fn follow_punch(&mut self, body: usize, ai: &mut AiMover) {
         let Some(mut punch) = ai.punching else {
             return;
         };
         punch.age += action_seconds(self);
         let out = self.punch_reach(body, punch.hand) - punch.guard;
-        if !punch.marked {
-            if out > FIST_SET_OFF {
-                let target = self.jaw_ahead(body);
-                if let Some(mover) = self.bodies[body].mover.as_mut() {
-                    mover.strike_driven(punch.hand, PUNCH_OUT_MOST, PUNCH_BACK_MOST, target);
-                }
-                punch.marked = true;
-            } else if punch.age > PUNCH_WAITS || !ai.follow.clip.is_strike() {
-                ai.punching = None;
-                return;
-            }
-        } else if out < FIST_SET_OFF {
+        let over = if punch.set_off {
+            out < FIST_SET_OFF
+        } else {
+            punch.set_off = out > FIST_SET_OFF;
+            !punch.set_off && (punch.age > PUNCH_WAITS || !ai.follow.clip.is_strike())
+        };
+        if over {
             if let Some(mover) = self.bodies[body].mover.as_mut() {
                 mover.end_driven_strike();
             }
@@ -2782,8 +2794,8 @@ mod tests {
     /// gone forward of where it stood in its guard, from the hips, and how
     /// far the hips themselves went, in centimetres; how straight the arm is
     /// (`reach_of`, 1 straight); where the fist is from the other's jaw,
-    /// forward and up, in centimetres; whether the punch is marked a strike
-    /// (`AiMover::punching`); what it landed on; and the punching arm's
+    /// forward and up, in centimetres; whether its fist has set off
+    /// (`Punch::set_off`); what it landed on; and the punching arm's
     /// shoulder, elbow and wrist, each as its AI aims it (`one_ai::free_turns` of
     /// its last action) and as it is turned, in degrees from the stance, to
     /// tell an arm its AI aims slowly from one its muscles cannot keep up
@@ -2822,7 +2834,7 @@ mod tests {
         let mut boundary: Option<Reading> = None;
         let mut rows = String::new();
         println!(
-            "{} from {spacing:.2} body heights: ms, fist out, hips moved, arm straight, fist from jaw (forward, up), shoulder and elbow aimed / turned, marked, landed",
+            "{} from {spacing:.2} body heights: ms, fist out, hips moved, arm straight, fist from jaw (forward, up), shoulder, elbow and wrist aimed / turned, set off, landed",
             clip.name()
         );
         for step in 0..press + 45 {
@@ -2878,7 +2890,10 @@ mod tests {
                 .ai
                 .as_ref()
                 .and_then(|ai| ai.punching)
-                .map_or("-", |punch| if punch.marked { "marked" } else { "waiting" });
+                .map_or(
+                    "-",
+                    |punch| if punch.set_off { "set off" } else { "waiting" },
+                );
             let landed: Vec<String> = world
                 .landed_punches()
                 .iter()
