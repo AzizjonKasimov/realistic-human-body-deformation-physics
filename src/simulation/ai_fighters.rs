@@ -1865,7 +1865,7 @@ mod tests {
         // Each fall: whether a blow had knocked the fighter out, the move it
         // was making, how long since it last stood up (or the fight began),
         // and the fight it was in.
-        let falls = std::sync::Mutex::new(Vec::<(bool, Clip, f64, u64)>::new());
+        let falls = std::sync::Mutex::new(Vec::<(bool, Clip, f64, u64, f64)>::new());
         // How far the chest leaned forward on each step a fighter stood
         // (`chest_lean`), in tenths of a radian: lunging at the other shows as
         // a lean far past a boxer's.
@@ -1937,6 +1937,7 @@ mod tests {
                                     clip,
                                     clock - stood_at[body],
                                     seed,
+                                    clock,
                                 ));
                             }
                             if !down && before.0 {
@@ -2043,6 +2044,27 @@ mod tests {
             }
         }
         per_fight.sort_by(|a, b| b.1.cmp(&a.1));
+        // Each fight's first fall, from the start, and the falls after it.
+        let mut firsts: Vec<f64> = per_fight
+            .iter()
+            .map(|(seed, _)| {
+                falls
+                    .iter()
+                    .filter(|fall| fall.3 == *seed)
+                    .map(|fall| fall.4)
+                    .fold(f64::INFINITY, f64::min)
+            })
+            .collect();
+        firsts.sort_by(f64::total_cmp);
+        println!(
+            "first falls: {} of the {} fights had a fall; the first came {} s in (middle), {} s at the soonest; {} of the {} falls came after a fight's first",
+            firsts.len(),
+            seeds.len(),
+            firsts.get(firsts.len() / 2).map_or("-".to_string(), |t| format!("{t:.1}")),
+            firsts.first().map_or("-".to_string(), |t| format!("{t:.1}")),
+            falls.len() - firsts.len(),
+            falls.len()
+        );
         let stood: u32 = leans.iter().sum();
         let share = |from: usize| {
             100.0 * f64::from(leans[from..].iter().sum::<u32>()) / f64::from(stood.max(1))

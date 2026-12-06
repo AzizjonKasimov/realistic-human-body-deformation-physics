@@ -82,6 +82,7 @@ $move = ""
 foreach ($line in $reaction) {
     if ($line -match "^(jab|cross|step in|step out) \(") { $move = $Matches[1] }
     if ($line -match "first motion:\s+(\d+) / (\d+) / (\d+) ms") { $summary.Add("$move, key to first motion: middle $($Matches[2]) ms (least $($Matches[1]), most $($Matches[3]))") }
+    if ($line -match "first motion:\s+never") { $summary.Add("$move, key to first motion: never moved") }
     if ($line -match "landed:\s+(\d+) / (\d+) / (\d+) ms") { $summary.Add("$move, key to landing: middle $($Matches[2]) ms") }
     if ($line -match "landed:\s+never") { $summary.Add("$move, key to landing: never landed") }
 }

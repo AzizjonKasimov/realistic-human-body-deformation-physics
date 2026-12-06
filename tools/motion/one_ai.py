@@ -383,6 +383,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
     practice_fields(engine)
     style_share = args.style_share
     samples, rounds, owed = 0, 0, 0.0
+    saved_at = 0.0
     window = {"task": [], "style": []}
     started = time.perf_counter()
     mark = (started, 0)
@@ -415,6 +416,15 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         window["style"].append(float(style.mean()))
         obs, numbers = seen, numbers_next
         samples += n
+        # The AI as it stands every --save-every minutes (`minute_K/ais`), to
+        # check how far its results swing from one moment of training to the
+        # next (`check_one_ai.ps1` on each).
+        if args.save_every and time.perf_counter() - started >= saved_at + args.save_every * 60:
+            saved_at += args.save_every * 60
+            snapshot = args.out / f"minute_{saved_at / 60:g}" / "ais"
+            snapshot.mkdir(parents=True, exist_ok=True)
+            (snapshot / "settings.txt").write_text("".join(f"{setting}\n" for setting in args.set), encoding="utf-8")
+            export_policy.write_policy(learner.actor_states()[0], obs_size, act, snapshot / "free.bin")
         if samples // (64 * n) > rounds:
             rounds = samples // (64 * n)
             now = time.perf_counter()

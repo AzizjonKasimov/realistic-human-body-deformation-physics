@@ -1501,6 +1501,7 @@ def main():
     parser.add_argument("--critic-width", type=int, default=512)
     parser.add_argument("--actor-width", type=int, default=256, help="with --one-ai: the actor's layers' width (an AI grown to it by grow_ai.py --actor-width)")
     parser.add_argument("--lcp", type=float, default=0.0, help="with --one-ai: how strongly the played action is kept from changing faster than what the AI sees (a Lipschitz-constrained policy on the action without noise, xqc.py)")
+    parser.add_argument("--save-every", type=float, default=0.0, help="with --one-ai: also save the AI every this many minutes (RUN/minute_K/ais), to see how far it swings")
     parser.add_argument("--last-action", action="store_true", help="with --one-ai: the AI also sees the action it chose last, after all it sees (an --init run that did not takes it in at zero weight)")
     parser.add_argument("--fresh-buffer", action="store_true", help="with --one-ai --init: leave the run's buffer behind (its samples gathered under other rewards or recordings)")
     parser.add_argument("--judge-window", type=int, default=1, help="with --one-ai: how many actions in a row the style judge sees (one cannot show a shake)")
