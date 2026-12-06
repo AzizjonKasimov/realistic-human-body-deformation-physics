@@ -609,13 +609,13 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         and the updates they owe (--utd a sample) queued on the GPU, which
         runs them while the engine steps."""
         nonlocal owed
-        began = time.perf_counter()
+        timed_from = time.perf_counter()
         chosen = learner.act(obs[part], np.zeros(part.stop - part.start, np.int64))
         if bold is not None:
             chosen = bold.apply(obs[part], chosen, part)
         action[part] = chosen
         chose = time.perf_counter()
-        spent["choosing"] += chose - began
+        spent["choosing"] += chose - timed_from
         engine.start(group, np.clip(chosen, -1, 1))
         if learner.ready():
             owed += args.utd * (part.stop - part.start)
@@ -684,14 +684,14 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
             waited = time.perf_counter()
             gpu_time += learner.wait()
             gpu_waited += time.perf_counter() - waited
-            began = time.perf_counter()
+            timed_from = time.perf_counter()
             who = np.nonzero(acted)[0]
             if len(who):
                 mine = obs[part]
                 learner.store(
                     np.zeros(len(who), np.int64), part.start + who, mine[who], action[part][who], reward[who], after[who], fell[who].astype(np.float32)
                 )
-            spent["storing"] += time.perf_counter() - began
+            spent["storing"] += time.perf_counter() - timed_from
             for i in np.nonzero((ended > 0) & acted)[0]:
                 learner.forget_returns(part.start + int(i))
                 windows.end(part.start + int(i))
@@ -703,13 +703,13 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
             # check how far its results swing from one moment of training to the
             # next (`check_one_ai.ps1` on each).
             if args.save_every and time.perf_counter() - started >= saved_at + args.save_every * 60:
-                began = time.perf_counter()
+                timed_from = time.perf_counter()
                 saved_at += args.save_every * 60
                 snapshot = args.out / f"minute_{saved_at / 60:g}" / "ais"
                 snapshot.mkdir(parents=True, exist_ok=True)
                 (snapshot / "settings.txt").write_text("".join(f"{setting}\n" for setting in args.set), encoding="utf-8")
                 export_policy.write_policy(learner.actor_states()[0], obs_size, act, snapshot / "free.bin")
-                spent["saving the AI"] += time.perf_counter() - began
+                spent["saving the AI"] += time.perf_counter() - timed_from
             if samples // (64 * n) > rounds:
                 rounds = samples // (64 * n)
                 now = time.perf_counter()
