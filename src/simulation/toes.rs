@@ -68,6 +68,7 @@ pub(super) fn drive(limb: Limb) -> JointDrive {
         rise: 0.0,
         muscles: Default::default(),
         each_way: None,
+        ..JointDrive::default()
     }
 }
 

@@ -122,7 +122,7 @@ pub const FAST_FATIGUE: f64 = 30.0;
 
 /// How sharply a muscle's strength falls as it shortens faster: Hill's
 /// constant a over the strength held still, about a quarter (Hill 1938).
-const HILL_CURVATURE: f64 = 0.25;
+pub(super) const HILL_CURVATURE: f64 = 0.25;
 
 /// The least share of its held strength a muscle is taken to give however
 /// fast it shortens, so that a small pull at a joint turning past its

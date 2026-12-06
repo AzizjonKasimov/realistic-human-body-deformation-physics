@@ -731,6 +731,7 @@ fn joint_drive(joint: Joint) -> JointDrive {
         // The sandbox's body never tires (`fatigue.rs`).
         muscles: Default::default(),
         each_way: None,
+        ..JointDrive::default()
     }
 }
 

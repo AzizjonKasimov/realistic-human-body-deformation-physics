@@ -77,6 +77,8 @@ named_settings!(
     ankle_lift_range,
     fighter_toes,
     boxer_stance,
+    muscle_activation,
+    muscle_speed_strength,
     feet_rest_flat,
     fighters_by_ai,
     legs_across_hertz,

@@ -25,7 +25,10 @@
 //! It also plays random fights for where punches land from, how close the
 //! fighters stand and why (the presses, the steps' lengths, a fighter
 //! creeping in while it stands), what the falls come after, and how much
-//! each joint group shakes against the recorded person; and plays the same
+//! each joint group shakes against the recorded person; takes a step in and
+//! a step out for whether each foot steps as a person's does (off the floor
+//! once, its way about what it moved, lifted a few centimetres) or jitters,
+//! slides or flings; and plays the same
 //! fights with the run's first saved minute for whether falls and hits got
 //! better or worse (the run's training log if it saved none: practice also
 //! counts what bold punches and the other fighter's learning do).
@@ -56,6 +59,19 @@ const SHAKE_MOST: f64 = 2.0;
 /// The joint groups the shake is read by, as `print_punch_reach_and_shake`
 /// reads it.
 const SHAKE_GROUPS: [&str; 4] = ["arms", "trunk", "neck and head", "legs"];
+
+/// How far a foot must be above the lowest it stood through a step to
+/// count as off the floor, in centimetres (`step_feet`).
+const OFF_THE_FLOOR_CM: f64 = 1.0;
+
+/// What a step should do with each foot (`step_findings`): leave the
+/// floor at most twice, go no more than twice as far as it moved plus 5 cm,
+/// and lift no higher than 30 cm, a person's stepping foot clearing the
+/// floor by a few centimetres.
+const STEP_LIFTS_MOST: u32 = 2;
+const STEP_WAY_MOST: f64 = 2.0;
+const STEP_WAY_SPARE_CM: f64 = 5.0;
+const STEP_LIFT_MOST_CM: f64 = 30.0;
 
 /// Random fights played, 20 s each.
 const FIGHTS: u64 = 16;
@@ -559,6 +575,123 @@ fn distance_keeping(ais: &'static TrainedAis) -> (f64, f64, f64) {
     }
     let creep = (at_first - gap(&world)) / 5.0;
     (forward, back, creep)
+}
+
+/// How a step moved the feet: for each foot, the lead's first, how many
+/// times it left the floor, how high it lifted, how far it went forward and
+/// back in all, and how far it ended from where it began, in centimetres,
+/// from the key until a second on (`step_feet`).
+#[derive(Clone, Copy, Default)]
+struct StepFeet {
+    lifts: [u32; 2],
+    lift: [f64; 2],
+    way: [f64; 2],
+    moved: [f64; 2],
+}
+
+impl StepFeet {
+    /// What is wrong with foot `side`'s part in the step, if anything.
+    fn faults(&self, side: usize) -> Vec<&'static str> {
+        let mut faults = Vec::new();
+        if self.lifts[side] > STEP_LIFTS_MOST {
+            faults.push("left the floor again and again");
+        }
+        if self.way[side] > STEP_WAY_MOST * self.moved[side] + STEP_WAY_SPARE_CM {
+            faults.push("went back and forth far more than it moved");
+        }
+        if self.lift[side] > STEP_LIFT_MOST_CM {
+            faults.push("lifted as high as a kick");
+        }
+        faults
+    }
+
+    fn line(&self) -> String {
+        let foot = |side: usize| {
+            format!(
+                "the {} foot left the floor {} times, lifted {:.0} cm, and went {:.0} cm in all for {:.0} cm moved",
+                if side == 0 { "lead" } else { "rear" },
+                self.lifts[side],
+                self.lift[side],
+                self.way[side],
+                self.moved[side]
+            )
+        };
+        format!("{}; {}", foot(0), foot(1))
+    }
+}
+
+/// One step in and one step out from standing, as `distance_keeping` takes
+/// them, and how each moved the feet (`StepFeet`): a person's stepping foot
+/// leaves the floor once, swings a few centimetres above it, and goes about
+/// as far as it moves, where a fighter shaking its way forward jitters its
+/// feet (run free15, the user's report, 2026-12-06).
+fn step_feet(ais: &'static TrainedAis) -> [StepFeet; 2] {
+    let feet = |world: &World| {
+        read_fighter(world, 0)
+            .feet
+            .map(|(x, y)| (x * METRES * 100.0, y * METRES * 100.0))
+    };
+    [Move::StepIn, Move::StepOut].map(|made| {
+        let mut world = fighters();
+        put_ais(&mut world, ais);
+        for _ in 0..90 {
+            step_world(&mut world, &[]);
+        }
+        let mut track = vec![feet(&world)];
+        for n in 0..60 {
+            let moves = if n == 0 { vec![(0, made)] } else { Vec::new() };
+            step_world(&mut world, &moves);
+            track.push(feet(&world));
+        }
+        let mut found = StepFeet::default();
+        for side in 0..2 {
+            let heights = track.iter().map(|at| at[side].1);
+            let lowest = heights.clone().fold(f64::INFINITY, f64::min);
+            found.lift[side] = heights.fold(f64::NEG_INFINITY, f64::max) - lowest;
+            let off = |at: &[(f64, f64); 2]| at[side].1 > lowest + OFF_THE_FLOOR_CM;
+            for pair in track.windows(2) {
+                found.way[side] += (pair[1][side].0 - pair[0][side].0).abs();
+                found.lifts[side] += u32::from(!off(&pair[0]) && off(&pair[1]));
+            }
+            let (first, last) = (track[0][side].0, track[track.len() - 1][side].0);
+            found.moved[side] = (last - first).abs();
+        }
+        found
+    })
+}
+
+/// Whether the steps are not a person's: either foot of a step in or a step
+/// out leaving the floor again and again, going back and forth far more than
+/// it moved, or lifting as high as a kick (`StepFeet::faults`).
+fn step_findings(steps: &[StepFeet; 2]) -> Vec<Finding> {
+    let mut shown = Vec::new();
+    let mut count = 0;
+    for (name, step) in ["one step in", "one step out"].iter().zip(steps) {
+        let faults: Vec<String> = (0..2)
+            .flat_map(|side| {
+                step.faults(side).into_iter().map(move |fault| {
+                    format!("the {} foot {fault}", if side == 0 { "lead" } else { "rear" })
+                })
+            })
+            .collect();
+        count += faults.len();
+        shown.push(format!("{name}: {}", step.line()));
+        if !faults.is_empty() {
+            shown.push(format!("{name}: {}", faults.join(", ")));
+        }
+    }
+    if count == 0 {
+        return Vec::new();
+    }
+    vec![Finding {
+        weight: 0.3 + 0.1 * count.min(7) as f64,
+        what: format!(
+            "the steps are not a person's (wanted: each foot off the floor at most {STEP_LIFTS_MOST} times, going at most {STEP_WAY_MOST:.0} times as far as it moved and {STEP_WAY_SPARE_CM:.0} cm more, lifted at most {STEP_LIFT_MOST_CM:.0} cm)"
+        ),
+        shown,
+        kind: "the AI's moves: its feet jitter, slide or fling rather than lifting once and swinging".to_string(),
+        next: "film the steps; check what makes jittering the feet cheaper than stepping for this body (the muscles' speed and switching on, their work, the floor's grip)".to_string(),
+    }]
 }
 
 /// The run's training log beside `RP_AIS` (`one_ai_log.csv`): falls and
@@ -1073,6 +1206,7 @@ fn print_ai_diagnosis() {
         .first()
         .map(|&(minute, early)| (minute, play_fights(early)));
     let keeping = distance_keeping(ais);
+    let steps = step_feet(ais);
     let trend = training_trend(&folder);
     let mut found: Vec<Finding> = tries
         .iter()
@@ -1081,6 +1215,7 @@ fn print_ai_diagnosis() {
     found.extend(through_findings(&tries));
     found.extend(fight_findings(&fights, keeping, &tries, trend, first.as_ref()));
     found.extend(shake_findings(&fights));
+    found.extend(step_findings(&steps));
     found.sort_by(|a, b| b.weight.total_cmp(&a.weight));
     println!("Check-up of {}", folder.display());
     println!(
@@ -1101,6 +1236,11 @@ fn print_ai_diagnosis() {
             .map(|(name, time)| format!("{name} {time:.1} times"))
             .collect::<Vec<_>>()
             .join(", ")
+    );
+    println!(
+        "steps from standing: one step in, {}; one step out, {}",
+        steps[0].line(),
+        steps[1].line()
     );
     if found.is_empty() {
         println!("\nNothing found against the targets.");

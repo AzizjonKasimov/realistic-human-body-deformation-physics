@@ -86,9 +86,65 @@ pub struct JointDrive {
     /// `max_torque`: a fighter's ankle with `Materials::ankle_push_strength`
     /// or `ankle_lift_strength` changed. `None` gives `max_torque` each way.
     pub each_way: Option<[f64; 2]>,
+    /// The fastest the muscles turn the joint, in radians a second, past
+    /// which they give nothing (`Materials::muscle_speed_strength`); 0 for
+    /// muscles whose strength does not go with their speed.
+    pub fastest: f64,
+    /// How far each way's muscles are switched on, as shares of their
+    /// strength, in `muscles`' order (`Materials::muscle_activation`): a
+    /// fighter's start switched on, so that it is built holding its guard.
+    pub activation: [f64; 2],
+    /// The impulse the muscles were last asked for, before what they had
+    /// switched on held it back (`World::solve_joint_drives`): what switches
+    /// them on and off (`World::warm_start_joint_drives`).
+    pub wanted: f64,
+}
+
+/// How long a muscle takes to switch on toward what is asked of it, and to
+/// switch off, in seconds (`Materials::muscle_activation`): Thelen (2003)'s
+/// activation and deactivation times, OpenSim's defaults for its muscles.
+const MUSCLE_ON_SECONDS: f64 = 0.015;
+const MUSCLE_OFF_SECONDS: f64 = 0.05;
+
+/// The most a stretched muscle gives, as a share of its strength held
+/// still, and how fast it must be stretched, as a share of its fastest
+/// shortening, to give it (`speed_strength`): between MuJoCo's default for
+/// its muscles (1.2) and an isolated muscle's (about 1.8), reached as
+/// MuJoCo's curve reaches it.
+const STRETCHED_MOST: f64 = 1.4;
+const STRETCHED_AT: f64 = 0.4;
+
+/// A muscle's strength as a share of what it gives held still, shortening
+/// at `v` of its fastest (negative while it is stretched): Hill's hyperbola
+/// shortening (Hill 1938, its curvature `fatigue::HILL_CURVATURE`), to
+/// nothing at its fastest; rising along MuJoCo's curve to `STRETCHED_MOST`
+/// stretched.
+pub(super) fn speed_strength(v: f64) -> f64 {
+    if v >= 1.0 {
+        0.0
+    } else if v >= 0.0 {
+        (1.0 - v) / (1.0 + v / super::fatigue::HILL_CURVATURE)
+    } else {
+        let short = (STRETCHED_AT - (-v).min(STRETCHED_AT)) / STRETCHED_AT;
+        STRETCHED_MOST - (STRETCHED_MOST - 1.0) * short * short
+    }
 }
 
 impl JointDrive {
+    /// The shares of their strength each way's muscles can give now, in
+    /// `muscles`' order: as far as they are switched on (`activation`, with
+    /// `switched`), and, with `by_speed`, as their strength goes with how
+    /// fast they shorten or stretch at the joint's `speed`, in radians a
+    /// second, positive turning it as positive torque does.
+    pub fn can_give(&self, speed: f64, switched: bool, by_speed: bool) -> [f64; 2] {
+        let mut shares = if switched { self.activation } else { [1.0, 1.0] };
+        if by_speed && self.fastest > 0.0 {
+            shares[0] *= speed_strength(speed / self.fastest);
+            shares[1] *= speed_strength(-speed / self.fastest);
+        }
+        shares
+    }
+
     /// The least and most a drive may give, from its whole strength each
     /// way, `limit` (`max_torque`'s): each way only as strong as its muscles
     /// are (`each_way`), and only as much as they have left.
@@ -1650,13 +1706,23 @@ impl World {
             } else {
                 wrap_angle(turn.angle - joint.rest_angle - joint.drive.aim - joint.drive.swing)
             };
-            let speed = turn.speed(&self.bones, h) - joint.drive.swing_speed;
+            let turning = turn.speed(&self.bones, h);
+            let speed = turning - joint.drive.swing_speed;
             // Each way no harder than the muscles turning it that way have
-            // left (`fatigue.rs`).
+            // left (`fatigue.rs`), and, for muscles that take time to switch
+            // on or whose strength goes with their speed, than they can give
+            // now (`JointDrive::can_give`).
             let (least, most) = joint.drive.bounds(limit);
-            let given = joint.drive_impulse.clamp(least, most);
-            let mut total =
-                (given + softness.impulse(mass, speed, angle, given)).clamp(least, most);
+            let (switched, by_speed) =
+                (self.materials.muscle_activation, self.materials.muscle_speed_strength);
+            let [forward, back] = joint.drive.can_give(turning, switched, by_speed);
+            let (least_now, most_now) = (least * back, most * forward);
+            let given = joint.drive_impulse.clamp(least_now, most_now);
+            let wanted = (given + softness.impulse(mass, speed, angle, given)).clamp(least, most);
+            if switched {
+                self.bone_joints[index].drive.wanted = wanted;
+            }
+            let mut total = wanted.clamp(least_now, most_now);
             if joint.drive.rise > 0.0 {
                 // No faster than its muscles build force, over the passes
                 // of this substep.
@@ -1741,6 +1807,34 @@ impl World {
             let joint = self.bone_joints[index];
             let strength = self.muscle_strength(self.joint_body(&joint));
             let (least, most) = joint.drive.bounds(self.drive_limit(&joint) * h * strength);
+            let (switched, by_speed) =
+                (self.materials.muscle_activation, self.materials.muscle_speed_strength);
+            if switched {
+                // Each way's muscles switch on toward what the joint last
+                // asked of them, and off, no faster than muscles do.
+                let wanted = joint.drive.wanted;
+                let asked = [
+                    if most > 0.0 { (wanted / most).clamp(0.0, 1.0) } else { 0.0 },
+                    if least < 0.0 { (wanted / least).clamp(0.0, 1.0) } else { 0.0 },
+                ];
+                let drive = &mut self.bone_joints[index].drive;
+                for (on, asked) in drive.activation.iter_mut().zip(asked) {
+                    let seconds = if asked > *on {
+                        MUSCLE_ON_SECONDS
+                    } else {
+                        MUSCLE_OFF_SECONDS
+                    };
+                    *on += (asked - *on) * (h / seconds).min(1.0);
+                }
+            }
+            let joint = self.bone_joints[index];
+            let (least, most) = if switched || by_speed {
+                let turning = JointTurn::of(&joint, &self.bones).speed(&self.bones, h);
+                let [forward, back] = joint.drive.can_give(turning, switched, by_speed);
+                (least * back, most * forward)
+            } else {
+                (least, most)
+            };
             let given = joint.drive_impulse.clamp(least, most);
             self.bone_joints[index].drive_impulse = given;
             if given != 0.0 {

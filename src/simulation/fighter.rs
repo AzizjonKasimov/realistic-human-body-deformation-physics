@@ -164,6 +164,26 @@ fn tiring_muscles(hinge: Hinge) -> [MuscleGroup; 2] {
     }
 }
 
+/// The fastest the muscles across `hinge` turn it, in radians a second,
+/// past which they give nothing (`JointDrive::fastest`,
+/// `Materials::muscle_speed_strength`): the arm's joints' as they tire
+/// (`fatigue.rs`); the knee 28.4, the lower limb's fastest in the study the
+/// arm's come from (Jessop and Pain 2016); the hip, swinging the whole leg,
+/// 15 and the ankle 20, estimated below the knee; the trunk 10 and the neck
+/// and head 12, estimated below those.
+fn fastest(hinge: Hinge) -> f64 {
+    match hinge {
+        Hinge::Shoulder(_) => fatigue::SHOULDER_FASTEST,
+        Hinge::Elbow(_) => fatigue::ELBOW_FASTEST,
+        Hinge::Wrist(_) => fatigue::WRIST_FASTEST,
+        Hinge::Knee(_) => 28.4,
+        Hinge::Hip(_) => 15.0,
+        Hinge::Ankle(_) => 20.0,
+        Hinge::Back | Hinge::Mid => 10.0,
+        Hinge::Neck | Hinge::Head => 12.0,
+    }
+}
+
 /// How far from its aim a fighter's joint is when its muscles pull their
 /// hardest, in radians (`hinge_drive`; `Materials::punch_full_pull` is the
 /// front-view body's).
@@ -895,6 +915,11 @@ fn add_side_skeleton(
             },
             muscles: tiring_muscles(hinge),
             each_way,
+            fastest: fastest(hinge),
+            // Built holding its guard: its muscles start switched on, and
+            // switch off to what the guard asks of them within a moment.
+            activation: [1.0; 2],
+            ..JointDrive::default()
         }
     };
     let join = |world: &mut World,
@@ -969,6 +994,7 @@ fn add_side_skeleton(
                     rise: 0.0,
                     muscles: Default::default(),
                     each_way: None,
+                    ..JointDrive::default()
                 },
             );
         }

@@ -496,6 +496,27 @@ pub struct Materials {
     /// range; a movement AI's fighter stands in a boxer's, the stance the
     /// recordings it learns from were made in. Read as the fighter is built.
     pub boxer_stance: bool,
+    /// Whether a side-view fighter's muscles take time to pull and to let
+    /// go (`JointDrive::activation`): each way's muscles across a joint are
+    /// switched on toward what the joint asks of them over about 15 ms and
+    /// off over about 50 ms (Thelen 2003's activation and deactivation
+    /// times, OpenSim's defaults), and give no more than they have switched
+    /// on. Muscles that answer at once let the movement AI reverse every
+    /// joint 30 times a second at full strength, and it shook its way
+    /// forward (run free15, the user's report, 2026-12-06). False as built,
+    /// so that the fights play as before; a movement AI's fighter can have
+    /// them (`--set muscle_activation=true`). Read as each substep solves
+    /// the joints.
+    pub muscle_activation: bool,
+    /// Whether a side-view fighter's muscles pull weaker the faster they
+    /// shorten and harder while they are stretched, in what the joint gives
+    /// and not only in how they tire (`JointDrive::fastest`,
+    /// `stance::speed_strength`): Hill's hyperbola shortening (Hill 1938),
+    /// to nothing at the joint's fastest, and up to 1.4 times their held
+    /// strength stretched. False as built; a movement AI's fighter can have
+    /// it (`--set muscle_speed_strength=true`). Read as each substep solves
+    /// the joints.
+    pub muscle_speed_strength: bool,
     /// Whether a side-view fighter's foot standing flat on the floor rests
     /// on its heel as well as its ball. The floor bears both ends of a
     /// foot's bone at one height, the pressed sole under its ball
@@ -854,6 +875,8 @@ impl Default for Materials {
             ankle_lift_range: fighter::ANKLE_LIFT_RANGE,
             fighter_toes: false,
             boxer_stance: false,
+            muscle_activation: false,
+            muscle_speed_strength: false,
             feet_rest_flat: false,
             fighters_by_ai: false,
             legs_across_hertz: 2.0,
