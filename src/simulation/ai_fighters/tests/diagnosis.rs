@@ -170,8 +170,8 @@ fn sees_last_action(world: &World, policy: &Policy) -> bool {
 /// The left fighter's `clip` thrown at a fighter standing still, `spacing`
 /// body heights apart, in the practice training uses (`World::practise_ais`),
 /// both fighters moved by `ais`; with `proper`, the check moves the
-/// punching arm itself (`proper_arm`) from the key until the punch lands or
-/// `FORCED_FOR`.
+/// punching arm itself (`proper_arm`) from the AI's first action after the
+/// key, as the game's punch starts, until the punch lands or `FORCED_FOR`.
 fn throw(ais: &'static TrainedAis, spacing: f64, clip: Clip, proper: bool) -> Thrown {
     let made = if clip == Clip::Jab {
         Move::Jab
@@ -199,9 +199,19 @@ fn throw(ais: &'static TrainedAis, spacing: f64, clip: Clip, proper: bool) -> Th
                 continue;
             };
             let mut action = policy.act(&seen[..policy.inputs().min(seen.len())]);
+            // From the AI's first action that knows the punch, as the game's
+            // punch starts (`World::choose_move`): forced from the action
+            // before, the arm went at full speed a step before the punch
+            // was a punch, and from 0.52 body heights it sank into the head
+            // uncounted (run bold).
+            let punch_known = world.bodies[0]
+                .ai
+                .as_ref()
+                .is_some_and(|ai| ai.punching.is_some());
             let forcing = proper
                 && body == 0
                 && step >= BEFORE_KEY
+                && punch_known
                 && after_key < FORCED_FOR
                 && thrown.landed.is_none();
             if forcing {

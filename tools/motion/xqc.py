@@ -353,10 +353,10 @@ class Learner:
         self.actor_frozen_until = 0
         # How strongly the actors are kept near the actions they actually
         # took, the ones in their buffers (`_step`), when `anchoring` (set
-        # before the first update): a weight on the device, so that it can
-        # change between replays of the recorded updates.
+        # before the first update): a weight for each action on the device,
+        # so that it can change between replays of the recorded updates.
         self.anchoring = False
-        self.anchor = torch.zeros((), device=device)
+        self.anchor = torch.zeros(act, device=device)
         # Each move's running spread of the discounted return, which its
         # rewards are divided by (XQC's reward normalisation), followed per
         # fighter.
@@ -562,7 +562,7 @@ class Learner:
             # fell 40 times a fighter-minute (`one_ai.py`, run one2). Its own
             # actions, which follow it as it learns: no recording's.
             kept = torch.tanh(self.actors(s)[0])
-            actor_loss = actor_loss + self.anchor * ((kept - a) ** 2).sum(-1).mean(-1).sum()
+            actor_loss = actor_loss + (self.anchor * (kept - a) ** 2).sum(-1).mean(-1).sum()
         if self.lcp > 0:
             # A Lipschitz-constrained policy (Chen et al. 2024, "Learning
             # Smooth Humanoid Locomotion through Lipschitz-Constrained

@@ -61,6 +61,87 @@ COPY_LOG_STD = -3.5
 JITTER_WEIGHTS = np.array(
     [3.0, 3.0, 1.0, 1.0, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1], np.float32
 )
+# Where each side's shoulder, elbow and wrist are among the AI's aims
+# (`profile::Hinge::ALL`): the lead's, then the rear's.
+ARM_AIMS = ([4, 5, 6], [10, 11, 12])
+# Where a punch's clock starts as its key is pressed and how long its fist
+# goes out at most, in seconds (`one_ai::PUNCH_CLOCK_START`,
+# `ai_fighters::PUNCH_OUT_MOST`), and the move age the AI's reading of it is
+# a share of (`one_ai::MOVE_AGE_MOST`).
+PUNCH_CLOCK_START, PUNCH_OUT_MOST, MOVE_AGE_MOST = 0.3, 0.35, 2.0
+
+
+class BoldPunches:
+    """Some punches thrown boldly in practice (`--bold-punches`): at a
+    punch's first action, a share of them have the punching arm's shoulder,
+    elbow and wrist aimed anywhere in their ranges, drawn at random and held
+    while the fist goes out (`PUNCH_OUT_MOST`), the AI aiming the rest of the
+    body; it learns from what they do as from its own actions. Its own tries
+    spread 1 to 6% of a joint's range around its aims, fresh every thirtieth
+    of a second, and never came near the punch the body can throw, its elbow
+    70% of the elbow's range away (run counted's buffer: the farthest try a
+    fifth of the way there for the jab, two fifths for the cross), so its
+    critics valued that punch below its own. A random action held for a while
+    explores much farther than fresh noise every step (Dabney et al. 2021,
+    "Temporally-Extended epsilon-Greedy Exploration"; Eberhard et al. 2023,
+    "Pink Noise Is All You Need")."""
+
+    def __init__(self, n: int, obs_size: int, act: int, last_action: bool, share: float, seed: int):
+        # Where the jab's and the cross's flags and the move's age are among
+        # what the AI sees (`one_ai::free_observation`): before where the
+        # other's jaw is (3 numbers) and its own last action, if it sees it.
+        seen = obs_size - (act if last_action else 0)
+        self.jab, self.cross, self.age = seen - 6, seen - 5, seen - 4
+        self.share = share
+        self.rng = np.random.default_rng(seed)
+        self.first = PUNCH_CLOCK_START / MOVE_AGE_MOST
+        self.last = (PUNCH_CLOCK_START + PUNCH_OUT_MOST) / MOVE_AGE_MOST
+        # Each fighter's bold aims and the arm they are for (-1: none), and
+        # the age its punch read at its last action (-1: not punching).
+        self.aims = np.zeros((n, 3), np.float32)
+        self.side = np.full(n, -1)
+        self.before = np.full(n, -1.0, np.float32)
+        self.going_out = np.zeros(n, bool)
+        self.punches, self.bold = 0, 0
+        # The rewards of the actions of punches going out, bold and not.
+        self.paid = {True: [0.0, 0], False: [0.0, 0]}
+
+    def apply(self, obs: np.ndarray, action: np.ndarray) -> np.ndarray:
+        """`action`, the bold punches' arm aims in place of the AI's."""
+        jab, cross = obs[:, self.jab] > 0.5, obs[:, self.cross] > 0.5
+        age = obs[:, self.age]
+        punching = jab | cross
+        new = punching & (age <= self.first + 1e-3) & (np.abs(self.before - age) > 1e-4)
+        self.before = np.where(punching, age, -1.0).astype(np.float32)
+        for i in np.nonzero(new)[0]:
+            self.punches += 1
+            if self.rng.random() < self.share:
+                self.side[i] = int(cross[i])
+                self.aims[i] = self.rng.uniform(-1.0, 1.0, 3)
+                self.bold += 1
+            else:
+                self.side[i] = -1
+        same = np.where(self.side == 1, cross, jab)
+        self.side[~((self.side >= 0) & same & (age < self.last))] = -1
+        self.going_out = punching & (age < self.last)
+        action = action.copy()
+        for i in np.nonzero(self.side >= 0)[0]:
+            action[i, ARM_AIMS[self.side[i]]] = self.aims[i]
+        return action
+
+    def paid_for(self, reward: np.ndarray, acted: np.ndarray) -> None:
+        """Keeps the rewards of the actions of punches going out, bold and not."""
+        for bold in (True, False):
+            who = self.going_out & acted & ((self.side >= 0) == bold)
+            self.paid[bold][0] += float(reward[who].sum())
+            self.paid[bold][1] += int(who.sum())
+
+    def summary(self) -> str:
+        mean = lambda bold: self.paid[bold][0] / max(self.paid[bold][1], 1)
+        return (
+            f"{self.bold:,} of {self.punches:,} punches thrown boldly, the punching arm aimed at random and held while the fist went out; "
+            f"their actions going out paid {mean(True):.3f} on average, the AI's own punches' {mean(False):.3f}."
+        )
 
 
 def windows_of(rows: np.ndarray, moves: np.ndarray, window: int) -> np.ndarray:
@@ -345,6 +426,15 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
     if args.anchor > 0:
         learner.anchoring = True
         learner.anchor.fill_(args.anchor)
+    # The arms' aims kept near those they took more loosely, or more firmly
+    # (`--arm-anchor`), than the rest of the body's: for the slope its
+    # critics gave toward a faster punch, an anchor of 2 let run counted's
+    # arms move at most 0.003 from their tries, where the punch the body can
+    # throw is 1.4 away at the elbow.
+    if args.arm_anchor is not None:
+        learner.anchoring = learner.anchoring or args.arm_anchor > 0
+        for aims in ARM_AIMS:
+            learner.anchor[aims] = args.arm_anchor
     args.out.mkdir(parents=True, exist_ok=True)
     text_log = open(args.out / "one_ai.txt", "w", encoding="utf-8")
     lines = []
@@ -409,8 +499,11 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
     started = time.perf_counter()
     mark = (started, 0)
     rows = []
+    bold = BoldPunches(n, obs_size, act, args.last_action, args.bold_punches, args.seed) if args.bold_punches > 0 else None
     while args.minutes > 0 and time.perf_counter() - started < args.minutes * 60:
         action = learner.act(obs, np.zeros(n, np.int64))
+        if bold is not None:
+            action = bold.apply(obs, action)
         if learner.ready():
             owed += args.utd * n
             queued = int(owed)
@@ -452,6 +545,8 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         reward = (1.0 - style_share) * task + style_share * style
         fell = ended == 1
         reward[fell] = 0.0
+        if bold is not None:
+            bold.paid_for(reward, acted)
         who = np.nonzero(acted)[0]
         if len(who):
             learner.store(np.zeros(len(who), np.int64), who, obs[who], action[who], reward[who], after[who], fell[who].astype(np.float32))
@@ -529,7 +624,12 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         + (f", the muscles' work costing {args.effort_cost:g} by how hard they worked" if args.effort_cost else "")
         + (f" (free for {args.punch_effort_free:g} s after a punch's key)" if args.punch_effort_free else "")
         + (f", a hard, early hit on the head paid up to {args.hard_hit_pay:g} more" if args.hard_hit_pay else "")
+        + (f"; the arms' aims kept near their tries at {args.arm_anchor:g}, the rest at {args.anchor:g}" if args.arm_anchor is not None else "")
         + ".",
+    ]
+    if bold is not None:
+        lines.append(bold.summary())
+    lines += [
         f"First third: {third(rows[:split])}.",
         f"Last third: {third(rows[-split:])}.",
         f"Actions within a moment of a blow, kept from the judge and paid the style before it: {held_all:,} of {taken_all:,} ({100 * held_all / max(taken_all, 1):.1f}%).",
