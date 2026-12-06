@@ -89,9 +89,14 @@ class Windows:
         self.rows = [collections.deque(maxlen=window) for _ in range(fighters)]
         self.moves = [-1] * fighters
 
-    def add(self, rows: np.ndarray, moves: np.ndarray) -> np.ndarray:
-        out = np.empty((len(rows), self.window * rows.shape[1]), np.float32)
+    def add(self, rows: np.ndarray, moves: np.ndarray, acted=None) -> np.ndarray:
+        """Each fighter's last `window` actions with this one added, for
+        those that `acted` (all if None); a fighter that took no action
+        (down, `--fight-on`) keeps its history and gives zeros."""
+        out = np.zeros((len(rows), self.window * rows.shape[1]), np.float32)
         for i, (row, move) in enumerate(zip(rows, moves)):
+            if acted is not None and not acted[i]:
+                continue
             if self.moves[i] != move:
                 self.rows[i].clear()
                 self.moves[i] = int(move)
@@ -304,6 +309,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         one_ai=True,
         teacher=args.teacher,
         last_action=args.last_action,
+        fight_on=args.fight_on,
     )
     n, obs_size, act = engine.envs, engine.obs, engine.act
     move_of = np.array([MOVES.index(clip) if clip in MOVES else 0 for clip in engine.all_clips])
@@ -339,6 +345,13 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         warm_start(learner, args.init, ["all"], obs_size, act)
         if (run / "judge.pt").exists():
             judge.load(torch.load(run / "judge.pt", map_location=device, weights_only=False))
+        if args.discount:
+            # The rewards are scaled by the spread of the discounted return
+            # (XQC's reward normalisation), which a run gone on from
+            # gathered under its own discount: a longer one makes returns
+            # several times larger, so the spread is measured afresh.
+            learner.ret = [[1e-4, 0.0, 0.0] for _ in range(learner.moves)]
+            lines.append(f"Discount {gamma} a step; the return's spread measured afresh.")
         if args.fresh_buffer:
             # Its practice was gathered under other rewards, recordings or
             # clocks: the critics would learn from what no longer holds.
@@ -401,19 +414,25 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         # What each fighter did over the action, under the move it played,
         # scored by the judge, which learns from it too.
         played = move_of[numbers]
-        seen_over = windows.add(engine.amp_seen, played)
-        style = judge.reward(seen_over, played)
-        judge.remember(seen_over, played)
+        # A fighter that took no action (down or getting up, `--fight-on`)
+        # gives nothing to learn from this step.
+        acted = ended != 4
+        seen_over = windows.add(engine.amp_seen, played, acted)
+        style = np.zeros(n, np.float32)
+        style[acted] = judge.reward(seen_over[acted], played[acted])
+        judge.remember(seen_over[acted], played[acted])
         judge.update()
         reward = (1.0 - style_share) * task + style_share * style
         fell = ended == 1
         reward[fell] = 0.0
-        learner.store(np.zeros(n, np.int64), np.arange(n), obs, action, reward, after, fell.astype(np.float32))
-        for i in np.nonzero(ended > 0)[0]:
+        who = np.nonzero(acted)[0]
+        if len(who):
+            learner.store(np.zeros(len(who), np.int64), who, obs[who], action[who], reward[who], after[who], fell[who].astype(np.float32))
+        for i in np.nonzero((ended > 0) & acted)[0]:
             learner.forget_returns(int(i))
             windows.end(int(i))
-        window["task"].append(float(task.mean()))
-        window["style"].append(float(style.mean()))
+        window["task"].append(float(task[acted].mean()) if acted.any() else 0.0)
+        window["style"].append(float(style[acted].mean()) if acted.any() else 0.0)
         obs, numbers = seen, numbers_next
         samples += n
         # The AI as it stands every --save-every minutes (`minute_K/ais`), to

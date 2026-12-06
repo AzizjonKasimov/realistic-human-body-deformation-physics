@@ -31,7 +31,7 @@
 use std::sync::Arc;
 
 use super::ai_fighters::{Judged, TrainedAis};
-use super::follow::{action_seconds, fighter_of, has_toes};
+use super::follow::{fighter_of, has_toes};
 use super::one_ai::AMP_FEATURES;
 use super::training::{Clip, Ended, Practice, Stepped, ACTION_SIZE, POSE_JOINTS};
 use super::*;
@@ -59,6 +59,10 @@ const MOVE_EVERY: u64 = 15;
 /// The same for a player pressing at a person's pace (`Player::Paced`):
 /// about one and a half times a second.
 const PACED_EVERY: u64 = 40;
+/// How long a try of practice that fights on after a fall lasts, in
+/// seconds, without `Practice::max_try`: as long as a random fight
+/// (`ai_fighters::tests::print_ai_fight_punches`).
+const FIGHT_ON_TRY: f64 = 20.0;
 /// How much farther apart than two fighters stand (`NEAREST_STAND`) a
 /// fighter's hips may be from the other's, in body heights, for a pressing
 /// player to take the other as within reach of its punches: 0.62 body
@@ -149,6 +153,8 @@ pub struct PairEnv {
     /// The one AI for all moves learns (`one_ai.rs`).
     one_ai: bool,
     tally: Tally,
+    /// How many numbers each fighter sees, for one that sees nothing now.
+    seen_size: usize,
 }
 
 /// What a step gave one fighter (`training::Stepped`).
@@ -165,6 +171,9 @@ struct FighterStep {
     /// to copy; and what it did over its action, for the one AI's judge.
     label: Vec<f32>,
     amp: Vec<f32>,
+    /// It took the action it was given: not while down or getting up, in
+    /// practice that fights on (`Practice::fight_on`).
+    acted: bool,
 }
 
 impl PairEnv {
@@ -206,6 +215,7 @@ impl PairEnv {
             hurt: [false; 2],
             one_ai,
             tally: Tally::default(),
+            seen_size: 0,
         };
         env.seed(practice.seed);
         env.reset();
@@ -269,6 +279,7 @@ impl PairEnv {
                     .expect("a fighter at its first action's start"),
             );
         }
+        self.seen_size = seen.len() / 2;
         seen
     }
 
@@ -343,18 +354,40 @@ impl PairEnv {
     /// Plays both fighters' actions (`action_size` numbers each, the left
     /// fighter's first) and the world's steps until their next actions'
     /// start, the players telling them their moves on the way: what came of
-    /// them for each fighter. A try that ended for either fighter starts
-    /// again for both, and what each sees then is from the new start.
+    /// them for each fighter. A try that ended starts again for both, and
+    /// what each sees then is from the new start: at either fighter's fall,
+    /// knockout or straying, or, in practice that fights on
+    /// (`Practice::fight_on`), only at the time limit or the world's sides,
+    /// a fighter down or getting up taking no action meanwhile.
     fn step(&mut self, actions: &[f32]) -> [FighterStep; 2] {
         let size = actions.len() / 2;
+        let acting = [0, 1].map(|body| self.world.ai_due(body).is_some());
         for body in 0..2 {
-            self.world
-                .act_for_ai(body, &actions[body * size..(body + 1) * size]);
+            if acting[body] {
+                self.world
+                    .act_for_ai(body, &actions[body * size..(body + 1) * size]);
+            }
         }
+        let most_try = self
+            .practice
+            .max_try
+            .or(self.practice.fight_on.then_some(FIGHT_ON_TRY));
         let dt = self.world.materials.fixed_dt;
         let mut judged: [Option<Judged>; 2] = [None, None];
         let mut played = 0.0;
-        while judged.iter().any(Option::is_none) {
+        loop {
+            let waiting = (0..2).any(|body| acting[body] && judged[body].is_none());
+            if acting.iter().any(|&on| on) && !waiting {
+                break;
+            }
+            // Neither acting (both down): on until one is to act again, or
+            // the try's time is up.
+            if !acting.iter().any(|&on| on)
+                && ((0..2).any(|body| self.world.ai_due(body).is_some())
+                    || most_try.is_some_and(|most| self.try_seconds + played >= most))
+            {
+                break;
+            }
             let mut input = InputState::default();
             for body in 0..2 {
                 if let Some(made) = self.player_move(body) {
@@ -375,19 +408,20 @@ impl PairEnv {
             }
             self.world.practise_ais();
             for (body, slot) in judged.iter_mut().enumerate() {
-                if let Some(came) = self.world.take_judged(body) {
-                    *slot = Some(came);
+                if acting[body] {
+                    if let Some(came) = self.world.take_judged(body) {
+                        *slot = Some(came);
+                    }
                 }
             }
         }
-        let judged = judged.map(|came| came.expect("both fighters' actions judged"));
-        self.try_seconds += action_seconds(&self.world);
+        self.try_seconds += played;
         // A fall is the fighter's own failure; a knockout and straying end
-        // its try too, but as a time limit does. Hurting itself, a joint
-        // slipped out of place or torn apart, ends nothing: it is counted
-        // as it happens (`Tally::injuries`).
+        // its run of actions too, but as a time limit does. Hurting itself,
+        // a joint slipped out of place or torn apart, ends nothing: it is
+        // counted as it happens (`Tally::injuries`).
         let own: [Option<Ended>; 2] = [0, 1].map(|body| {
-            let came = &judged[body];
+            let came = judged[body].as_ref()?;
             if came.knocked_out {
                 Some(Ended::TimeUp)
             } else if came.fell {
@@ -398,15 +432,15 @@ impl PairEnv {
                 None
             }
         });
-        let time_up = self
-            .practice
-            .max_try
-            .is_some_and(|most| self.try_seconds + 1e-9 >= most)
-            || self.near_sides();
-        let over = time_up || own.iter().any(Option::is_some);
+        let time_up =
+            most_try.is_some_and(|most| self.try_seconds + 1e-9 >= most) || self.near_sides();
+        let over = time_up || (!self.practice.fight_on && own.iter().any(Option::is_some));
         // A leg flung out, counted as it is flung, for the log: it ends
-        // nothing.
+        // nothing. Falls, knockouts and strays counted as they come.
         for (body, came) in judged.iter().enumerate() {
+            let Some(came) = came else {
+                continue;
+            };
             if came.flung && !self.flung[body] {
                 self.tally.flings += 1;
                 self.tally.flings_by_move[came.clip.index()] += 1;
@@ -418,28 +452,24 @@ impl PairEnv {
                 self.tally.injuries += 1;
             }
             self.hurt[body] |= came.injured;
+            self.tally.knockouts += u32::from(came.knocked_out);
+            self.tally.falls += u32::from(own[body] == Some(Ended::Fell));
+            self.tally.strays += u32::from(own[body] == Some(Ended::Strayed));
         }
         if over {
             self.tally.tries += 1;
-            for (body, came) in judged.iter().enumerate() {
-                self.tally.knockouts += u32::from(came.knocked_out);
-                self.tally.falls += u32::from(own[body] == Some(Ended::Fell));
-                self.tally.strays += u32::from(own[body] == Some(Ended::Strayed));
-            }
         }
-        let rewards = judged.each_ref().map(|came| came.reward as f32);
         let one_ai = self.one_ai;
-        let amps = judged.each_ref().map(|came| {
-            if one_ai && came.amp.len() == AMP_FEATURES {
-                came.amp.clone()
-            } else if one_ai {
-                vec![0.0; AMP_FEATURES]
-            } else {
-                Vec::new()
-            }
+        let nothing = vec![0.0; self.seen_size];
+        let rewards = judged
+            .each_ref()
+            .map(|came| came.as_ref().map_or(0.0, |came| came.reward as f32));
+        let amps = judged.each_ref().map(|came| match came {
+            Some(came) if one_ai && came.amp.len() == AMP_FEATURES => came.amp.clone(),
+            _ if one_ai => vec![0.0; AMP_FEATURES],
+            _ => Vec::new(),
         });
-        let [left, right] = judged;
-        let afters = [left.after, right.after];
+        let afters = judged.map(|came| came.map_or_else(|| nothing.clone(), |came| came.after));
         let seen: Vec<Vec<f32>> = if over {
             let both = self.reset();
             let half = both.len() / 2;
@@ -449,8 +479,7 @@ impl PairEnv {
                 .map(|body| {
                     self.world
                         .ai_due(body)
-                        .expect("a fighter at its next action's start")
-                        .to_vec()
+                        .map_or_else(|| nothing.clone(), <[f32]>::to_vec)
                 })
                 .collect()
         };
@@ -474,6 +503,7 @@ impl PairEnv {
                 clip: clips[0],
                 label: label_left,
                 amp: amp_left,
+                acted: acting[0],
             },
             FighterStep {
                 seen: seen_right,
@@ -483,6 +513,7 @@ impl PairEnv {
                 clip: clips[1],
                 label: label_right,
                 amp: amp_right,
+                acted: acting[1],
             },
         ]
     }
@@ -652,6 +683,7 @@ impl PairVecEnv {
             clips: Vec::with_capacity(results.len()),
             labels: Vec::new(),
             amp: Vec::new(),
+            acted: Vec::with_capacity(results.len()),
         };
         for result in results {
             stepped.seen.extend(result.seen);
@@ -661,6 +693,7 @@ impl PairVecEnv {
             stepped.clips.push(result.clip);
             stepped.labels.extend(result.label);
             stepped.amp.extend(result.amp);
+            stepped.acted.push(result.acted);
         }
         stepped
     }

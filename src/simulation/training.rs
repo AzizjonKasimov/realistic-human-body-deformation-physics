@@ -183,6 +183,15 @@ pub struct Practice {
     /// al. 2022 and most since): knowing what it last commanded, it can keep
     /// its next command smooth.
     pub last_action: bool,
+    /// Pairs practising fight on after a fall, as the game does
+    /// (`pairs.rs`): the fall ends the fallen fighter's run of actions as a
+    /// failure, the hand-written moves get it up, and the AI takes it again;
+    /// the other fights on; only the time limit (`max_try`, 20 s if none)
+    /// or the world's sides start both again. Practice that started both
+    /// again at every fall never showed the AI a fighter getting up or a
+    /// fight going on after one, and two thirds of the AI's falls in random
+    /// fights came after a fight's first (run 2 trained on, 2026-12-06).
+    pub fight_on: bool,
 }
 
 /// The share of a punch's reward that is for its fist coming to its target
@@ -2085,6 +2094,10 @@ pub struct Stepped {
     /// (`one_ai::amp_features`). Empty otherwise.
     pub labels: Vec<f32>,
     pub amp: Vec<f32>,
+    /// Whether each fighter took the action it was given (`Practice::fight_on`:
+    /// one down or getting up takes none, and nothing of its step is to be
+    /// learned from): empty when every fighter did.
+    pub acted: Vec<bool>,
 }
 
 impl VecEnv {
@@ -2331,6 +2344,7 @@ impl VecEnv {
             clips: Vec::with_capacity(count),
             labels: Vec::new(),
             amp: Vec::new(),
+            acted: Vec::new(),
         };
         let starts = self
             .envs

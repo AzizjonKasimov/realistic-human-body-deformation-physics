@@ -161,6 +161,7 @@ class Engine:
         teacher=None,
         scoring=False,
         last_action=False,
+        fight_on=False,
     ):
         if not EXE.exists():
             sys.exit(f"build it first: cargo build --release --bin train_env ({EXE})")
@@ -186,7 +187,8 @@ class Engine:
             + (["--one-ai"] if one_ai else [])
             + (["--teacher", str(teacher)] if teacher else [])
             + (["--scoring"] if scoring else [])
-            + (["--last-action"] if last_action else []),
+            + (["--last-action"] if last_action else [])
+            + (["--fight-on"] if fight_on else []),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
         )
@@ -416,7 +418,7 @@ def train(args):
         import export_policy
         import one_ai
 
-        return one_ai.train(args, Engine, warm_start, export_policy, GAMMA)
+        return one_ai.train(args, Engine, warm_start, export_policy, args.discount or GAMMA)
     if args.algo == "xqc":
         return train_xqc(args)
     return train_ppo(args)
@@ -1501,6 +1503,8 @@ def main():
     parser.add_argument("--critic-width", type=int, default=512)
     parser.add_argument("--actor-width", type=int, default=256, help="with --one-ai: the actor's layers' width (an AI grown to it by grow_ai.py --actor-width)")
     parser.add_argument("--lcp", type=float, default=0.0, help="with --one-ai: how strongly the played action is kept from changing faster than what the AI sees (a Lipschitz-constrained policy on the action without noise, xqc.py)")
+    parser.add_argument("--fight-on", action="store_true", help="with --one-ai: pairs fight on after a fall, as the game does: the fallen fighter is got up by the hand-written moves and the AI takes it again (tries of --max-try, 20 s if none)")
+    parser.add_argument("--discount", type=float, default=None, help="with --one-ai: the discount a step (GAMMA, 0.975, unless given): how far ahead the AI weighs what comes; the run's return statistics start afresh")
     parser.add_argument("--save-every", type=float, default=0.0, help="with --one-ai: also save the AI every this many minutes (RUN/minute_K/ais), to see how far it swings")
     parser.add_argument("--last-action", action="store_true", help="with --one-ai: the AI also sees the action it chose last, after all it sees (an --init run that did not takes it in at zero weight)")
     parser.add_argument("--fresh-buffer", action="store_true", help="with --one-ai --init: leave the run's buffer behind (its samples gathered under other rewards or recordings)")

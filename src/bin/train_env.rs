@@ -57,7 +57,8 @@
 //! for each fighter's next action, as the one AI's action (N*A f32,
 //! `one_ai::teacher_action`), for the one AI to copy. `--last-action` has
 //! the one AI also see the action it chose last, after all it sees
-//! (`training::Practice::last_action`).
+//! (`training::Practice::last_action`). `--fight-on` has pairs fight on
+//! after a fall, as the game does (`training::Practice::fight_on`).
 //!
 //! `--adaptive-starts` starts more tries just before where tries fail,
 //! `--lookahead` lets the fighters see the target poses further ahead (the
@@ -91,7 +92,8 @@
 //!                move); N*O f32, what each saw as its action ended, in the
 //!                move that played it (`Stepped::seen_after`); N f32
 //!                rewards; N u8 (0 going on, 1 fell, 2 time up, 3 strayed
-//!                from the recording); N u8, the move each follows now
+//!                from the recording, 4 took no action: down or getting up,
+//!                with `--fight-on`); N u8, the move each follows now
 //!   B            the first fighter's bones: u32 count, then count*4 f32
 //!                (each bone's ends, in body heights, facing +x)
 //!   F            what the read-outs found over the first fighter's last
@@ -287,6 +289,7 @@ fn main() -> io::Result<()> {
             .and_then(|v| v.parse().ok())
             .unwrap_or(0.0),
         last_action: flag("--last-action"),
+        fight_on: flag("--fight-on"),
         ..Practice::default()
     };
 
@@ -360,7 +363,9 @@ fn main() -> io::Result<()> {
                 let flags: Vec<u8> = stepped
                     .ended
                     .iter()
-                    .map(|e| match e {
+                    .enumerate()
+                    .map(|(at, e)| match e {
+                        _ if stepped.acted.get(at) == Some(&false) => 4,
                         None => 0,
                         Some(Ended::Fell) => 1,
                         Some(Ended::TimeUp) => 2,
