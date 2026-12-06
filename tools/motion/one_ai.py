@@ -316,6 +316,10 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
     reference, reference_moves = engine.reference()
     judge = Judge(engine.amp, reference, reference_moves, device, window=args.judge_window)
     windows = Windows(n, args.judge_window)
+    # Each fighter's style before a blow, paid through it; about the runs' mean at first.
+    held_style = np.full(n, 0.25, np.float32)
+    # Actions taken, and those held through a blow, for the summary.
+    taken_all, held_all = 0, 0
     learner = xqc.Learner(
         1, obs_size, act, [gamma], 1_000_000, device, args.critic_width, args.critic_depth, args.batch, lcp=args.lcp, actor_width=args.actor_width
     )
@@ -417,10 +421,27 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         # A fighter that took no action (down or getting up, `--fight-on`)
         # gives nothing to learn from this step.
         acted = ended != 4
-        seen_over = windows.add(engine.amp_seen, played, acted)
+        # What a fighter did within a moment of a blow landing, by it or on
+        # it, is not set before the judge (`ai_fighters::BLOW_HOLD`): no
+        # recording shows a fist meeting a head, and the judges scored what a
+        # landing does to the arm (the wrist bent by it) and the head as
+        # unlike a person, so the AIs learned not to land. Such an action is
+        # paid the style the fighter had before the blow, the judge learns
+        # nothing from it, and its window starts afresh after it.
+        blown = engine.blows if engine.blows is not None else np.zeros(n, bool)
+        judged_now = acted & ~blown
+        seen_over = windows.add(engine.amp_seen, played, judged_now)
         style = np.zeros(n, np.float32)
-        style[acted] = judge.reward(seen_over[acted], played[acted])
-        judge.remember(seen_over[acted], played[acted])
+        if judged_now.any():
+            style[judged_now] = judge.reward(seen_over[judged_now], played[judged_now])
+            judge.remember(seen_over[judged_now], played[judged_now])
+        held_now = acted & blown
+        style[held_now] = held_style[held_now]
+        held_style[judged_now] = style[judged_now]
+        for i in np.nonzero(held_now)[0]:
+            windows.end(int(i))
+        taken_all += int(acted.sum())
+        held_all += int(held_now.sum())
         judge.update()
         reward = (1.0 - style_share) * task + style_share * style
         fell = ended == 1
@@ -500,6 +521,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         f"reward half the move's end, half the judge's style ({style_share:g} style).",
         f"First third: {third(rows[:split])}.",
         f"Last third: {third(rows[-split:])}.",
+        f"Actions within a moment of a blow, kept from the judge and paid the style before it: {held_all:,} of {taken_all:,} ({100 * held_all / max(taken_all, 1):.1f}%).",
         f"From start to end {(time.perf_counter() - began) / 60:.1f} minutes (copying {(copied - began) / 60:.1f}).",
         "",
         exported,

@@ -2098,6 +2098,10 @@ pub struct Stepped {
     /// one down or getting up takes none, and nothing of its step is to be
     /// learned from): empty when every fighter did.
     pub acted: Vec<bool>,
+    /// For the one AI: whether a blow landed by each fighter or on it within
+    /// `ai_fighters::BLOW_HOLD` of its action's end, what it did then not
+    /// to be set before the judge. Empty otherwise.
+    pub blows: Vec<bool>,
 }
 
 impl VecEnv {
@@ -2345,6 +2349,7 @@ impl VecEnv {
             labels: Vec::new(),
             amp: Vec::new(),
             acted: Vec::new(),
+            blows: Vec::new(),
         };
         let starts = self
             .envs

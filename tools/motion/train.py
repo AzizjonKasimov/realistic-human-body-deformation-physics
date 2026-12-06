@@ -203,6 +203,10 @@ class Engine:
         self.labelled = sizes.get("labels") == "1"
         self.labels = None
         self.amp_seen = None
+        # Whether a blow landed by each fighter or on it lately, what it did
+        # then not to be judged (`ai_fighters::BLOW_HOLD`).
+        self.has_blows = sizes.get("blows") == "1"
+        self.blows = None
 
     def _read(self, count: int, dtype) -> np.ndarray:
         size = np.dtype(dtype).itemsize * count
@@ -234,6 +238,8 @@ class Engine:
         numbers = self._read(self.envs, "u1")
         if self.amp:
             self.amp_seen = self._read(self.envs * self.amp, "<f4").reshape(self.envs, self.amp).copy()
+            if self.has_blows:
+                self.blows = self._read(self.envs, "u1").astype(bool)
         if self.labelled:
             self.labels = self._read(self.envs * self.act, "<f4").reshape(self.envs, self.act).copy()
         return seen, after, rewards, ended, numbers

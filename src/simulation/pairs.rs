@@ -174,6 +174,8 @@ struct FighterStep {
     /// It took the action it was given: not while down or getting up, in
     /// practice that fights on (`Practice::fight_on`).
     acted: bool,
+    /// A blow landed by it or on it lately (`Judged::blow`).
+    blow: bool,
 }
 
 impl PairEnv {
@@ -300,7 +302,7 @@ impl PairEnv {
         } else {
             MOVE_EVERY
         };
-        if self.next_random() % every != 0 {
+        if !self.next_random().is_multiple_of(every) {
             return None;
         }
         let pick = self.next_random() % 10;
@@ -469,6 +471,9 @@ impl PairEnv {
             _ if one_ai => vec![0.0; AMP_FEATURES],
             _ => Vec::new(),
         });
+        let blows = judged
+            .each_ref()
+            .map(|came| came.as_ref().is_some_and(|came| came.blow));
         let afters = judged.map(|came| came.map_or_else(|| nothing.clone(), |came| came.after));
         let seen: Vec<Vec<f32>> = if over {
             let both = self.reset();
@@ -504,6 +509,7 @@ impl PairEnv {
                 label: label_left,
                 amp: amp_left,
                 acted: acting[0],
+                blow: blows[0],
             },
             FighterStep {
                 seen: seen_right,
@@ -514,6 +520,7 @@ impl PairEnv {
                 label: label_right,
                 amp: amp_right,
                 acted: acting[1],
+                blow: blows[1],
             },
         ]
     }
@@ -684,6 +691,7 @@ impl PairVecEnv {
             labels: Vec::new(),
             amp: Vec::new(),
             acted: Vec::with_capacity(results.len()),
+            blows: Vec::with_capacity(results.len()),
         };
         for result in results {
             stepped.seen.extend(result.seen);
@@ -694,6 +702,7 @@ impl PairVecEnv {
             stepped.labels.extend(result.label);
             stepped.amp.extend(result.amp);
             stepped.acted.push(result.acted);
+            stepped.blows.push(result.blow);
         }
         stepped
     }

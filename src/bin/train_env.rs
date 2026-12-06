@@ -48,11 +48,13 @@
 //! recording: it sees the fighter's own body, the move asked for, how long
 //! ago the move began, and where the other's jaw is (`obs` in the header),
 //! and its actions aim each joint anywhere in its range; there is no stray
-//! limit. The header then says `amp=K`, and every `S` answer ends with what
-//! each fighter did over its action for the judge of how a person moves
-//! (N*K f32, `one_ai::amp_features`); `A` gives the recordings' own (u32
-//! count, count*K f32, then count u8, each one's move by its place in
-//! `MOVES`). `--teacher FOLDER` (a run's `ais/`, an AI for each move) has the
+//! limit. The header then says `amp=K blows=1`, and every `S` answer ends
+//! with what each fighter did over its action for the judge of how a person
+//! moves (N*K f32, `one_ai::amp_features`), then whether a blow landed by
+//! it or on it lately, what it did then not to be judged (N u8,
+//! `ai_fighters::BLOW_HOLD`); `A` gives the recordings' own (u32 count,
+//! count*K f32, then count u8, each one's move by its place in `MOVES`).
+//! `--teacher FOLDER` (a run's `ais/`, an AI for each move) has the
 //! header say `labels=1`, and `R` and `S` end with what those AIs would do
 //! for each fighter's next action, as the one AI's action (N*A f32,
 //! `one_ai::teacher_action`), for the one AI to copy. `--last-action` has
@@ -332,7 +334,11 @@ fn main() -> io::Result<()> {
         names.join(",")
     )?;
     if one_ai {
-        write!(out, " amp={AMP_FEATURES} labels={}", u8::from(labelled))?;
+        write!(
+            out,
+            " amp={AMP_FEATURES} labels={} blows=1",
+            u8::from(labelled)
+        )?;
     }
     writeln!(out)?;
     out.flush()?;
@@ -376,6 +382,10 @@ fn main() -> io::Result<()> {
                 out.write_all(&clip_numbers(&stepped.clips))?;
                 if one_ai {
                     floats(&mut out, &stepped.amp)?;
+                    let blows: Vec<u8> = (0..stepped.rewards.len())
+                        .map(|at| u8::from(stepped.blows.get(at) == Some(&true)))
+                        .collect();
+                    out.write_all(&blows)?;
                 }
                 if labelled {
                     floats(&mut out, &stepped.labels)?;
