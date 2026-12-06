@@ -63,7 +63,10 @@
 //! after a fall, as the game does (`training::Practice::fight_on`).
 //! `--blow-cost W` and `--effort-cost W` take what blows taken and the
 //! muscles' work cost off each action's reward
-//! (`training::Practice::blow_cost`, `effort_cost`).
+//! (`training::Practice::blow_cost`, `effort_cost`); `--punch-effort-free S`
+//! makes the work free for S seconds after a punch's key, and
+//! `--hard-hit-pay W` pays a punch landing on the head up to W once more,
+//! by how hard and how soon (`punch_effort_free`, `hard_hit_pay`).
 //!
 //! `--adaptive-starts` starts more tries just before where tries fail,
 //! `--lookahead` lets the fighters see the target poses further ahead (the
@@ -299,6 +302,12 @@ fn main() -> io::Result<()> {
             .and_then(|v| v.parse().ok())
             .unwrap_or(0.0),
         effort_cost: value("--effort-cost")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0),
+        punch_effort_free: value("--punch-effort-free")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0),
+        hard_hit_pay: value("--hard-hit-pay")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0.0),
         ..Practice::default()

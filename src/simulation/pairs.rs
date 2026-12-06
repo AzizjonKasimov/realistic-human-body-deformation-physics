@@ -563,7 +563,7 @@ fn start_world(
         world.step(dt, &InputState::default(), crate::scenarios::SCENARIO_WIDTH);
     }
     world.hand_the_ais_to_training(stray_limit, one_ai, teacher, practice.last_action);
-    world.price_the_ais(practice.blow_cost, practice.effort_cost);
+    world.price_the_ais(practice);
     world
 }
 

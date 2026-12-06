@@ -164,6 +164,8 @@ class Engine:
         fight_on=False,
         blow_cost=0.0,
         effort_cost=0.0,
+        punch_effort_free=0.0,
+        hard_hit_pay=0.0,
     ):
         if not EXE.exists():
             sys.exit(f"build it first: cargo build --release --bin train_env ({EXE})")
@@ -192,7 +194,9 @@ class Engine:
             + (["--last-action"] if last_action else [])
             + (["--fight-on"] if fight_on else [])
             + (["--blow-cost", str(blow_cost)] if blow_cost else [])
-            + (["--effort-cost", str(effort_cost)] if effort_cost else []),
+            + (["--effort-cost", str(effort_cost)] if effort_cost else [])
+            + (["--punch-effort-free", str(punch_effort_free)] if punch_effort_free else [])
+            + (["--hard-hit-pay", str(hard_hit_pay)] if hard_hit_pay else []),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
         )
@@ -1518,6 +1522,8 @@ def main():
     parser.add_argument("--save-every", type=float, default=0.0, help="with --one-ai: also save the AI every this many minutes (RUN/minute_K/ais), to see how far it swings")
     parser.add_argument("--blow-cost", type=float, default=0.0, help="with --one-ai: what each blow taken costs an action's reward, times its speed over 9 m/s (the guard kept for what it is for)")
     parser.add_argument("--effort-cost", type=float, default=0.0, help="with --one-ai: what the muscles' work costs an action's reward, times how hard they worked, 0 at rest to 1 all pulling their hardest (World::muscle_effort)")
+    parser.add_argument("--punch-effort-free", type=float, default=0.0, help="with --one-ai --effort-cost: the muscles' work costs nothing for this many seconds after a punch's key")
+    parser.add_argument("--hard-hit-pay", type=float, default=0.0, help="with --one-ai: a punch landing on the head is paid up to this once more, by its speed over 9 m/s squared and how soon after its key")
     parser.add_argument("--last-action", action="store_true", help="with --one-ai: the AI also sees the action it chose last, after all it sees (an --init run that did not takes it in at zero weight)")
     parser.add_argument("--fresh-buffer", action="store_true", help="with --one-ai --init: leave the run's buffer behind (its samples gathered under other rewards or recordings)")
     parser.add_argument("--judge-window", type=int, default=1, help="with --one-ai: how many actions in a row the style judge sees (one cannot show a shake)")

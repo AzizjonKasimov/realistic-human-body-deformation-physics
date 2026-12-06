@@ -48,8 +48,8 @@ use super::one_ai::{self, FIST_SET_OFF};
 use super::play::Policy;
 use super::rise::Down;
 use super::training::{
-    Clip, ACTION_SIZE, AIM_APART, AIM_SHARE, FALLEN_HIPS, FALLEN_LEAN, HIT_DISTANCE, METRES,
-    POSE_JOINTS, STEPS_PER_ACTION,
+    Clip, Practice, ACTION_SIZE, AIM_APART, AIM_SHARE, FALLEN_HIPS, FALLEN_LEAN, HIT_DISTANCE,
+    METRES, POSE_JOINTS, STEPS_PER_ACTION,
 };
 use super::*;
 use crate::profile::{self, Place, Side};
@@ -360,6 +360,13 @@ struct AiPractice {
     /// (`training::Practice::effort_cost`, `World::muscle_effort`).
     blow_cost: f64,
     effort_cost: f64,
+    /// How long after a punch's key its muscles' work costs nothing, in
+    /// seconds (`training::Practice::punch_effort_free`); and what a hard,
+    /// early hit is paid once (`training::Practice::hard_hit_pay`), and
+    /// whether the punch under way has been.
+    punch_effort_free: f64,
+    hard_hit_pay: f64,
+    hard_hit_paid: bool,
     /// Since its last action ended: the blows taken, each by its speed over
     /// a hard punch's (at most 1); and its muscles' work summed over the
     /// steps, and the steps.
@@ -820,10 +827,17 @@ impl World {
             .filter(|punch| punch.on == body && punch.by != body)
             .map(|punch| (punch.speed / one_ai::HARD_PUNCH).min(1.0))
             .sum();
-        let priced = ai
-            .practice
-            .as_ref()
-            .is_some_and(|practice| practice.effort_cost > 0.0);
+        // Free for a moment after a punch's key (`punch_effort_free`).
+        let punching_free = ai.punching.as_ref().is_some_and(|punch| {
+            ai.practice
+                .as_ref()
+                .is_some_and(|practice| punch.age < practice.punch_effort_free)
+        });
+        let priced = !punching_free
+            && ai
+                .practice
+                .as_ref()
+                .is_some_and(|practice| practice.effort_cost > 0.0);
         let effort = if priced {
             self.muscle_effort(body)
         } else {
@@ -909,15 +923,26 @@ impl World {
             // (`amp` below), unless training leaves the judge out; less what
             // the blows it took and its muscles' work cost, if they cost.
             let effort = practice.effort / f64::from(practice.effort_steps.max(1));
-            one_ai::task_reward(
-                follow.clip,
-                &follow.last_body,
-                fighter,
-                dt,
-                practice.hit.then_some(practice.landed_at),
-                practice.landed_after,
-                fist_off.filter(|_| in_reach),
-            ) - practice.blow_cost * practice.taken
+            // A hard, early hit on the head, paid once, on the action it
+            // lands (`hard_hit_pay`).
+            let hard_hit = match practice.landed_after {
+                Some(after) if practice.hard_hit_pay > 0.0 && !practice.hard_hit_paid => {
+                    practice.hard_hit_paid = true;
+                    practice.hard_hit_pay * one_ai::hard_hit_share(practice.landed_at, after)
+                }
+                _ => 0.0,
+            };
+            hard_hit
+                + one_ai::task_reward(
+                    follow.clip,
+                    &follow.last_body,
+                    fighter,
+                    dt,
+                    practice.hit.then_some(practice.landed_at),
+                    practice.landed_after,
+                    fist_off.filter(|_| in_reach),
+                )
+                - practice.blow_cost * practice.taken
                 - practice.effort_cost * effort
         } else {
             match fist_off {
@@ -986,12 +1011,17 @@ impl World {
     }
 
     /// Sets what blows taken and the muscles' work cost each fighter
-    /// training moves (`training::Practice::blow_cost`, `effort_cost`).
-    pub(crate) fn price_the_ais(&mut self, blow_cost: f64, effort_cost: f64) {
+    /// training moves, for how long after a punch's key the work is free,
+    /// and what a hard, early hit pays, as `practice` says
+    /// (`training::Practice::blow_cost`, `effort_cost`,
+    /// `punch_effort_free`, `hard_hit_pay`).
+    pub(crate) fn price_the_ais(&mut self, practice: &Practice) {
         for state in &mut self.bodies {
-            if let Some(practice) = state.ai.as_mut().and_then(|ai| ai.practice.as_mut()) {
-                practice.blow_cost = blow_cost;
-                practice.effort_cost = effort_cost;
+            if let Some(own) = state.ai.as_mut().and_then(|ai| ai.practice.as_mut()) {
+                own.blow_cost = practice.blow_cost;
+                own.effort_cost = practice.effort_cost;
+                own.punch_effort_free = practice.punch_effort_free;
+                own.hard_hit_pay = practice.hard_hit_pay;
             }
         }
     }
@@ -1208,6 +1238,7 @@ impl World {
                 practice.hit = false;
                 practice.landed_at = 0.0;
                 practice.landed_after = None;
+                practice.hard_hit_paid = false;
             }
         }
     }

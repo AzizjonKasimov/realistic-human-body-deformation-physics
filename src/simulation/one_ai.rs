@@ -452,6 +452,18 @@ pub(crate) const HARD_PUNCH: f64 = 9.0;
 const PUNCH_SOON: f64 = 0.35;
 const PUNCH_LATE: f64 = 0.7;
 
+/// How much of the pay for a hard hit a punch landing on the head at `speed`
+/// metres a second, `after` seconds after its key, earns
+/// (`training::Practice::hard_hit_pay`): its speed over a hard punch's
+/// (`HARD_PUNCH`), squared, so that a hit twice as fast earns four times
+/// as much, and in full when it lands by `PUNCH_SOON`, nothing from
+/// `PUNCH_LATE`.
+pub(crate) fn hard_hit_share(speed: f64, after: f64) -> f64 {
+    let hard = (speed / HARD_PUNCH).min(1.0);
+    let soon = ((PUNCH_LATE - after) / (PUNCH_LATE - PUNCH_SOON)).clamp(0.0, 1.0);
+    hard * hard * soon
+}
+
 /// What move `clip` is for, rewarded over an action `dt` seconds long after
 /// which the fighter reads `now` and before which it read `before`: in the
 /// guard, its hips still; stepping forward or back, going that way as fast

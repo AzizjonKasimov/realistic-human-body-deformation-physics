@@ -206,6 +206,22 @@ pub struct Practice {
     /// and Liu 2018; energy-optimal musculoskeletal walking, 2023), and the
     /// user chose it in place of the style judge on 2026-12-06.
     pub effort_cost: f64,
+    /// For the one AI in pairs, how long after a punch's key its muscles'
+    /// work costs nothing, in seconds (`effort_cost` priced the punch too,
+    /// and the AI learned to punch late and softly: run effort_only, the
+    /// jab landing 300 ms after its key where it had landed at 167); a fixed
+    /// time from the key, not the punch's whole length, so that holding a
+    /// fist out does not keep the work free. The user's idea, 2026-12-06.
+    pub punch_effort_free: f64,
+    /// For the one AI in pairs, what a punch landing on the head is paid
+    /// once more, on the action it lands, by how hard and how soon
+    /// (`one_ai::hard_hit_share`): a hit at 9 m/s within 0.35 s of its key
+    /// is paid all of it, one at 3 m/s a ninth; 0 for none. Before, a soft
+    /// hit was paid nearly as much as a hard one (0.69 against 0.86 an
+    /// action for 3.4 and 6.5 m/s), and the punches pushed the fist out
+    /// slowly, landing at 3 to 4 m/s. The user's wish, 2026-12-06: punches
+    /// as fast and as strong as they can be.
+    pub hard_hit_pay: f64,
 }
 
 /// The share of a punch's reward that is for its fist coming to its target

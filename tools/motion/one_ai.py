@@ -312,6 +312,8 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         fight_on=args.fight_on,
         blow_cost=args.blow_cost,
         effort_cost=args.effort_cost,
+        punch_effort_free=args.punch_effort_free,
+        hard_hit_pay=args.hard_hit_pay,
     )
     n, obs_size, act = engine.envs, engine.obs, engine.act
     move_of = np.array([MOVES.index(clip) if clip in MOVES else 0 for clip in engine.all_clips])
@@ -525,6 +527,8 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         f"reward {1 - style_share:g} the move's end and {style_share:g} the judge's style"
         + (f", each blow taken costing {args.blow_cost:g} by its speed over 9 m/s" if args.blow_cost else "")
         + (f", the muscles' work costing {args.effort_cost:g} by how hard they worked" if args.effort_cost else "")
+        + (f" (free for {args.punch_effort_free:g} s after a punch's key)" if args.punch_effort_free else "")
+        + (f", a hard, early hit on the head paid up to {args.hard_hit_pay:g} more" if args.hard_hit_pay else "")
         + ".",
         f"First third: {third(rows[:split])}.",
         f"Last third: {third(rows[-split:])}.",
