@@ -540,3 +540,10 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
     (args.out / "summary.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     text_log.close()
     print("\n".join(lines))
+    # The check-up: what is wrong with the AI, what kind of problem each is,
+    # and what to work on (`checkup.py`, RUN/checkup.txt).
+    if not args.no_checkup:
+        from checkup import run_checkup
+
+        print("\nCheck-up (RUN/checkup.txt):")
+        print(run_checkup(args.out))

@@ -1522,6 +1522,7 @@ def main():
     parser.add_argument("--save-every", type=float, default=0.0, help="with --one-ai: also save the AI every this many minutes (RUN/minute_K/ais), to see how far it swings")
     parser.add_argument("--blow-cost", type=float, default=0.0, help="with --one-ai: what each blow taken costs an action's reward, times its speed over 9 m/s (the guard kept for what it is for)")
     parser.add_argument("--effort-cost", type=float, default=0.0, help="with --one-ai: what the muscles' work costs an action's reward, times how hard they worked, 0 at rest to 1 all pulling their hardest (World::muscle_effort)")
+    parser.add_argument("--no-checkup", action="store_true", help="with --one-ai: skip the check-up at the end (checkup.py, RUN/checkup.txt)")
     parser.add_argument("--punch-effort-free", type=float, default=0.0, help="with --one-ai --effort-cost: the muscles' work costs nothing for this many seconds after a punch's key")
     parser.add_argument("--hard-hit-pay", type=float, default=0.0, help="with --one-ai: a punch landing on the head is paid up to this once more, by its speed over 9 m/s squared and how soon after its key")
     parser.add_argument("--last-action", action="store_true", help="with --one-ai: the AI also sees the action it chose last, after all it sees (an --init run that did not takes it in at zero weight)")
