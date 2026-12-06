@@ -328,9 +328,9 @@ fn main() -> io::Result<()> {
             .unwrap_or_else(|error| panic!("--teacher: {error}")),
         )
     } else if flag("--scoring") {
-        Envs::Alone(VecEnv::scoring(
+        Envs::Alone(Box::new(VecEnv::scoring(
             threads, &clips, assist, &settings, width, practice,
-        ))
+        )))
     } else {
         Envs::Alone(Box::new(VecEnv::new(
             count, threads, &clips, assist, &settings, width, practice,
