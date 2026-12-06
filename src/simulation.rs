@@ -30,6 +30,7 @@ mod outline;
 mod pairs;
 mod phases;
 pub mod play;
+mod practice_pool;
 #[cfg(test)]
 mod properties;
 mod punch;

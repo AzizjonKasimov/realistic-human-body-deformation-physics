@@ -119,19 +119,20 @@ class ShakePrice:
         self.sums = np.zeros(4)
         self.counts = np.zeros(4)
 
-    def price(self, obs: np.ndarray, seen: np.ndarray, acted: np.ndarray, ended: np.ndarray) -> np.ndarray:
+    def price(self, obs: np.ndarray, seen: np.ndarray, acted: np.ndarray, ended: np.ndarray, part: slice = slice(None)) -> np.ndarray:
         """Each fighter's price for the action it took at `obs`, its turns
         at the next action's start in `seen`: 0 where the action before was
-        not in the same try, or this one ended it."""
+        not in the same try, or this one ended it. The fighters are those of
+        `part` (a group's, `--groups`; all of them if not given)."""
         now = obs[:, self.turns]
-        second = seen[:, self.turns] - 2.0 * now + self.before
+        second = seen[:, self.turns] - 2.0 * now + self.before[part]
         times = np.abs(second) * self.scale
         weight = np.ones_like(times)
         punching = (obs[:, self.jab] > 0.5) | (obs[:, self.cross] > 0.5)
         free = punching & (obs[:, self.age] < self.free_until)
         for i in np.nonzero(free)[0]:
             weight[i, ARM_AIMS[int(obs[i, self.cross] > 0.5)]] = 0.0
-        valid = acted & self.known & (ended == 0)
+        valid = acted & self.known[part] & (ended == 0)
         shake = (times * weight).sum(1) / weight.sum(1)
         price = np.where(valid, self.cost * shake, 0.0).astype(np.float32)
         for group in range(4):
@@ -141,8 +142,8 @@ class ShakePrice:
             self.counts[group] += float(mask.sum())
         self.taken += float(price.sum())
         self.priced += int(valid.sum())
-        self.before = np.where(acted[:, None], now, self.before)
-        self.known = acted & (ended == 0)
+        self.before[part] = np.where(acted[:, None], now, self.before[part])
+        self.known[part] = acted & (ended == 0)
         return price
 
     def summary(self) -> str:
@@ -189,33 +190,37 @@ class BoldPunches:
         # The rewards of the actions of punches going out, bold and not.
         self.paid = {True: [0.0, 0], False: [0.0, 0]}
 
-    def apply(self, obs: np.ndarray, action: np.ndarray) -> np.ndarray:
-        """`action`, the bold punches' arm aims in place of the AI's."""
+    def apply(self, obs: np.ndarray, action: np.ndarray, part: slice = slice(None)) -> np.ndarray:
+        """`action`, the bold punches' arm aims in place of the AI's, for
+        the fighters of `part` (a group's, `--groups`; all if not given)."""
         jab, cross = obs[:, self.jab] > 0.5, obs[:, self.cross] > 0.5
         age = obs[:, self.age]
         punching = jab | cross
-        new = punching & (age <= self.first + 1e-3) & (np.abs(self.before - age) > 1e-4)
-        self.before = np.where(punching, age, -1.0).astype(np.float32)
+        # Views of the group's rows: what is written to them stays.
+        side, aims = self.side[part], self.aims[part]
+        new = punching & (age <= self.first + 1e-3) & (np.abs(self.before[part] - age) > 1e-4)
+        self.before[part] = np.where(punching, age, -1.0).astype(np.float32)
         for i in np.nonzero(new)[0]:
             self.punches += 1
             if self.rng.random() < self.share:
-                self.side[i] = int(cross[i])
-                self.aims[i] = self.rng.uniform(-1.0, 1.0, 3)
+                side[i] = int(cross[i])
+                aims[i] = self.rng.uniform(-1.0, 1.0, 3)
                 self.bold += 1
             else:
-                self.side[i] = -1
-        same = np.where(self.side == 1, cross, jab)
-        self.side[~((self.side >= 0) & same & (age < self.last))] = -1
-        self.going_out = punching & (age < self.last)
+                side[i] = -1
+        same = np.where(side == 1, cross, jab)
+        side[~((side >= 0) & same & (age < self.last))] = -1
+        self.going_out[part] = punching & (age < self.last)
         action = action.copy()
-        for i in np.nonzero(self.side >= 0)[0]:
-            action[i, ARM_AIMS[self.side[i]]] = self.aims[i]
+        for i in np.nonzero(side >= 0)[0]:
+            action[i, ARM_AIMS[side[i]]] = aims[i]
         return action
 
-    def paid_for(self, reward: np.ndarray, acted: np.ndarray) -> None:
-        """Keeps the rewards of the actions of punches going out, bold and not."""
+    def paid_for(self, reward: np.ndarray, acted: np.ndarray, part: slice = slice(None)) -> None:
+        """Keeps the rewards of the actions of punches going out, bold and
+        not, of the fighters of `part`."""
         for bold in (True, False):
-            who = self.going_out & acted & ((self.side >= 0) == bold)
+            who = self.going_out[part] & acted & ((self.side[part] >= 0) == bold)
             self.paid[bold][0] += float(reward[who].sum())
             self.paid[bold][1] += int(who.sum())
 
@@ -253,19 +258,21 @@ class Windows:
         self.rows = [collections.deque(maxlen=window) for _ in range(fighters)]
         self.moves = [-1] * fighters
 
-    def add(self, rows: np.ndarray, moves: np.ndarray, acted=None) -> np.ndarray:
+    def add(self, rows: np.ndarray, moves: np.ndarray, acted=None, first: int = 0) -> np.ndarray:
         """Each fighter's last `window` actions with this one added, for
         those that `acted` (all if None); a fighter that took no action
-        (down, `--fight-on`) keeps its history and gives zeros."""
+        (down, `--fight-on`) keeps its history and gives zeros. `rows` are
+        the fighters' from `first` on (a group's, `--groups`)."""
         out = np.zeros((len(rows), self.window * rows.shape[1]), np.float32)
         for i, (row, move) in enumerate(zip(rows, moves)):
             if acted is not None and not acted[i]:
                 continue
-            if self.moves[i] != move:
-                self.rows[i].clear()
-                self.moves[i] = int(move)
-            self.rows[i].append(row)
-            seen = list(self.rows[i])
+            fighter = first + i
+            if self.moves[fighter] != move:
+                self.rows[fighter].clear()
+                self.moves[fighter] = int(move)
+            self.rows[fighter].append(row)
+            seen = list(self.rows[fighter])
             out[i] = np.concatenate([seen[0]] * (self.window - len(seen)) + seen)
         return out
 
@@ -478,6 +485,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         effort_cost=args.effort_cost,
         punch_effort_free=args.punch_effort_free,
         hard_hit_pay=args.hard_hit_pay,
+        groups=args.groups,
     )
     n, obs_size, act = engine.envs, engine.obs, engine.act
     move_of = np.array([MOVES.index(clip) if clip in MOVES else 0 for clip in engine.all_clips])
@@ -577,6 +585,8 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         ["round", "minutes", "samples", "samples_per_s", "task_reward", "style_reward", "judge_real", "judge_fake", "falls_a_minute", "knockouts_a_minute", "head_hits_a_minute", "flings_a_minute", "injuries_a_minute"]
     )
     obs, numbers = engine.reset()
+    # Written a group at a time below.
+    obs, numbers = obs.copy(), numbers.copy()
     practice_fields(engine)
     style_share = args.style_share
     samples, rounds, owed = 0, 0, 0.0
@@ -587,98 +597,150 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
     rows = []
     bold = BoldPunches(n, obs_size, act, args.last_action, args.bold_punches, args.seed) if args.bold_punches > 0 else None
     shake = ShakePrice(n, obs_size, act, args.last_action, args.shake_cost) if args.shake_cost > 0 else None
-    while args.minutes > 0 and time.perf_counter() - started < args.minutes * 60:
-        action = learner.act(obs, np.zeros(n, np.int64))
+    # The pairs in groups (`--groups`): the engine steps one group while the
+    # learner reads what another gave, chooses its next actions and queues
+    # its updates, so neither waits for the other; with one group, every
+    # pair at once, as before.
+    groups = [slice(first, end) for first, end in engine.groups]
+    action = np.zeros((n, act), np.float32)
+
+    def hand_in(group: int, part: slice) -> None:
+        """The AI's actions for the group's fighters, handed to the engine,
+        and the updates they owe (--utd a sample) queued on the GPU, which
+        runs them while the engine steps."""
+        nonlocal owed
+        began = time.perf_counter()
+        chosen = learner.act(obs[part], np.zeros(part.stop - part.start, np.int64))
         if bold is not None:
-            action = bold.apply(obs, action)
+            chosen = bold.apply(obs[part], chosen, part)
+        action[part] = chosen
+        chose = time.perf_counter()
+        spent["choosing"] += chose - began
+        engine.start(group, np.clip(chosen, -1, 1))
         if learner.ready():
-            owed += args.utd * n
+            owed += args.utd * (part.stop - part.start)
             queued = int(owed)
             for _ in range(queued):
                 learner.update()
             owed -= queued
-        seen, after, task, ended, numbers_next = engine.step(np.clip(action, -1, 1))
-        learner.wait()
-        # What each fighter did over the action, under the move it played,
-        # scored by the judge, which learns from it too.
-        played = move_of[numbers]
-        # A fighter that took no action (down or getting up, `--fight-on`)
-        # gives nothing to learn from this step.
-        acted = ended != 4
-        # What a fighter did within a moment of a blow landing, by it or on
-        # it, is not set before the judge (`ai_fighters::BLOW_HOLD`): no
-        # recording shows a fist meeting a head, and the judges scored what a
-        # landing does to the arm (the wrist bent by it) and the head as
-        # unlike a person, so the AIs learned not to land. Such an action is
-        # paid the style the fighter had before the blow, the judge learns
-        # nothing from it, and its window starts afresh after it.
-        # With --style-share 0 there is no judge: nothing is scored or learned.
-        style = np.zeros(n, np.float32)
-        taken_all += int(acted.sum())
-        if style_share > 0:
-            blown = engine.blows if engine.blows is not None else np.zeros(n, bool)
-            judged_now = acted & ~blown
-            seen_over = windows.add(engine.amp_seen, played, judged_now)
-            if judged_now.any():
-                style[judged_now] = judge.reward(seen_over[judged_now], played[judged_now])
-                judge.remember(seen_over[judged_now], played[judged_now])
-            held_now = acted & blown
-            style[held_now] = held_style[held_now]
-            held_style[judged_now] = style[judged_now]
-            for i in np.nonzero(held_now)[0]:
-                windows.end(int(i))
-            held_all += int(held_now.sum())
-            judge.update()
-        reward = (1.0 - style_share) * task + style_share * style
-        if shake is not None:
-            reward = reward - shake.price(obs, seen, acted, ended)
-        fell = ended == 1
-        reward[fell] = 0.0
-        if bold is not None:
-            bold.paid_for(reward, acted)
-        who = np.nonzero(acted)[0]
-        if len(who):
-            learner.store(np.zeros(len(who), np.int64), who, obs[who], action[who], reward[who], after[who], fell[who].astype(np.float32))
-        for i in np.nonzero((ended > 0) & acted)[0]:
-            learner.forget_returns(int(i))
-            windows.end(int(i))
-        window["task"].append(float(task[acted].mean()) if acted.any() else 0.0)
-        window["style"].append(float(style[acted].mean()) if acted.any() else 0.0)
-        obs, numbers = seen, numbers_next
-        samples += n
-        # The AI as it stands every --save-every minutes (`minute_K/ais`), to
-        # check how far its results swing from one moment of training to the
-        # next (`check_one_ai.ps1` on each).
-        if args.save_every and time.perf_counter() - started >= saved_at + args.save_every * 60:
-            saved_at += args.save_every * 60
-            snapshot = args.out / f"minute_{saved_at / 60:g}" / "ais"
-            snapshot.mkdir(parents=True, exist_ok=True)
-            (snapshot / "settings.txt").write_text("".join(f"{setting}\n" for setting in args.set), encoding="utf-8")
-            export_policy.write_policy(learner.actor_states()[0], obs_size, act, snapshot / "free.bin")
-        if samples // (64 * n) > rounds:
-            rounds = samples // (64 * n)
-            now = time.perf_counter()
-            went = practice_fields(engine)
-            row = [
-                rounds,
-                round((now - started) / 60, 2),
-                samples,
-                round((samples - mark[1]) / max(now - mark[0], 1e-9)),
-                round(float(np.mean(window["task"])), 4),
-                round(float(np.mean(window["style"])), 4),
-                round(judge.last["real"], 3),
-                round(judge.last["fake"], 3),
-                went["falls_a_minute"],
-                went["knockouts_a_minute"],
-                went["head_hits_a_minute"],
-                went["flings_a_minute"],
-                went["injuries_a_minute"],
-            ]
-            writer.writerow(row)
-            csv_file.flush()
-            rows.append(row)
-            mark = (now, samples)
-            window = {"task": [], "style": []}
+        spent["queueing updates"] += time.perf_counter() - chose
+
+    # How long the loop waited for the engine and for the GPU's updates, and
+    # the GPU's own time on them, and what its own work went to, for the
+    # summary.
+    engine_waited, gpu_waited, gpu_time = 0.0, 0.0, 0.0
+    spent = collections.Counter()
+    practising = args.minutes > 0
+    if practising:
+        for group, part in enumerate(groups):
+            hand_in(group, part)
+    while practising:
+        for group, part in enumerate(groups):
+            waited = time.perf_counter()
+            seen, after, task, ended, numbers_next = engine.wait(group)
+            engine_waited += time.perf_counter() - waited
+            count = part.stop - part.start
+            # What each fighter did over the action, under the move it played,
+            # scored by the judge, which learns from it too.
+            played = move_of[numbers[part]]
+            # A fighter that took no action (down or getting up, `--fight-on`)
+            # gives nothing to learn from this step.
+            acted = ended != 4
+            # What a fighter did within a moment of a blow landing, by it or on
+            # it, is not set before the judge (`ai_fighters::BLOW_HOLD`): no
+            # recording shows a fist meeting a head, and the judges scored what a
+            # landing does to the arm (the wrist bent by it) and the head as
+            # unlike a person, so the AIs learned not to land. Such an action is
+            # paid the style the fighter had before the blow, the judge learns
+            # nothing from it, and its window starts afresh after it.
+            # With --style-share 0 there is no judge: nothing is scored or learned.
+            style = np.zeros(count, np.float32)
+            taken_all += int(acted.sum())
+            if style_share > 0:
+                blown = engine.blows if engine.blows is not None else np.zeros(count, bool)
+                judged_now = acted & ~blown
+                seen_over = windows.add(engine.amp_seen, played, judged_now, part.start)
+                if judged_now.any():
+                    style[judged_now] = judge.reward(seen_over[judged_now], played[judged_now])
+                    judge.remember(seen_over[judged_now], played[judged_now])
+                held_now = acted & blown
+                held_part = held_style[part]
+                style[held_now] = held_part[held_now]
+                held_part[judged_now] = style[judged_now]
+                for i in np.nonzero(held_now)[0]:
+                    windows.end(part.start + int(i))
+                held_all += int(held_now.sum())
+                judge.update()
+            reward = (1.0 - style_share) * task + style_share * style
+            if shake is not None:
+                reward = reward - shake.price(obs[part], seen, acted, ended, part)
+            fell = ended == 1
+            reward[fell] = 0.0
+            if bold is not None:
+                bold.paid_for(reward, acted, part)
+            # The GPU's updates waited for only now, so that it runs them
+            # while the rewards above are worked out (any copy to the GPU
+            # would wait for them too).
+            waited = time.perf_counter()
+            gpu_time += learner.wait()
+            gpu_waited += time.perf_counter() - waited
+            began = time.perf_counter()
+            who = np.nonzero(acted)[0]
+            if len(who):
+                mine = obs[part]
+                learner.store(
+                    np.zeros(len(who), np.int64), part.start + who, mine[who], action[part][who], reward[who], after[who], fell[who].astype(np.float32)
+                )
+            spent["storing"] += time.perf_counter() - began
+            for i in np.nonzero((ended > 0) & acted)[0]:
+                learner.forget_returns(part.start + int(i))
+                windows.end(part.start + int(i))
+            window["task"].append(float(task[acted].mean()) if acted.any() else 0.0)
+            window["style"].append(float(style[acted].mean()) if acted.any() else 0.0)
+            obs[part], numbers[part] = seen, numbers_next
+            samples += count
+            # The AI as it stands every --save-every minutes (`minute_K/ais`), to
+            # check how far its results swing from one moment of training to the
+            # next (`check_one_ai.ps1` on each).
+            if args.save_every and time.perf_counter() - started >= saved_at + args.save_every * 60:
+                began = time.perf_counter()
+                saved_at += args.save_every * 60
+                snapshot = args.out / f"minute_{saved_at / 60:g}" / "ais"
+                snapshot.mkdir(parents=True, exist_ok=True)
+                (snapshot / "settings.txt").write_text("".join(f"{setting}\n" for setting in args.set), encoding="utf-8")
+                export_policy.write_policy(learner.actor_states()[0], obs_size, act, snapshot / "free.bin")
+                spent["saving the AI"] += time.perf_counter() - began
+            if samples // (64 * n) > rounds:
+                rounds = samples // (64 * n)
+                now = time.perf_counter()
+                went = practice_fields(engine)
+                spent["the log"] += time.perf_counter() - now
+                row = [
+                    rounds,
+                    round((now - started) / 60, 2),
+                    samples,
+                    round((samples - mark[1]) / max(now - mark[0], 1e-9)),
+                    round(float(np.mean(window["task"])), 4),
+                    round(float(np.mean(window["style"])), 4),
+                    round(judge.last["real"], 3),
+                    round(judge.last["fake"], 3),
+                    went["falls_a_minute"],
+                    went["knockouts_a_minute"],
+                    went["head_hits_a_minute"],
+                    went["flings_a_minute"],
+                    went["injuries_a_minute"],
+                ]
+                writer.writerow(row)
+                csv_file.flush()
+                rows.append(row)
+                mark = (now, samples)
+                window = {"task": [], "style": []}
+            # The group's next actions, unless the time is up: with one
+            # group, in the order the loop took before groups (2026-12-06).
+            if time.perf_counter() - started >= args.minutes * 60:
+                practising = False
+                break
+            hand_in(group, part)
     training = time.perf_counter() - started
     engine.close()
     csv_file.close()
@@ -707,7 +769,8 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
     split = max(1, len(rows) // 3)
     lines += [
         f"Then practised in pairs by XQC for {training / 60:.1f} minutes: {samples:,} samples, {samples / max(training, 1e-9):.0f} a second "
-        f"({n} fighters, {args.threads} threads), {learner.updates:,} updates, the AI's actions held for the first {freeze:,}; "
+        f"({taken_all:,} of them actions taken, {taken_all / max(training, 1e-9):.0f} a second; "
+        f"{n} fighters, {args.threads} threads, {len(groups)} group{'s' if len(groups) > 1 else ''}), {learner.updates:,} updates, the AI's actions held for the first {freeze:,}; "
         f"reward {1 - style_share:g} the move's end and {style_share:g} the judge's style"
         + (f", each blow taken costing {args.blow_cost:g} by its speed over 9 m/s" if args.blow_cost else "")
         + (f", the muscles' work costing {args.effort_cost:g} by how hard they worked" if args.effort_cost else "")
@@ -717,6 +780,12 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         + f", its learning rate {args.actor_rate:g}, its tries' entropy {args.entropy_per_action:g} an action"
         + ".",
     ]
+    lines.append(
+        f"The practice loop waited {engine_waited / 60:.1f} minutes for the engine and {gpu_waited / 60:.1f} for the GPU's updates "
+        f"(the GPU's own time on them {gpu_time / 60:.1f}); its own work took the other {(training - engine_waited - gpu_waited) / 60:.1f}: "
+        + ", ".join(f"{part} {seconds / 60:.2f}" for part, seconds in spent.most_common())
+        + "."
+    )
     if bold is not None:
         lines.append(bold.summary())
     if shake is not None:

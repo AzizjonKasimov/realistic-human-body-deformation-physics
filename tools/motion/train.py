@@ -166,6 +166,7 @@ class Engine:
         effort_cost=0.0,
         punch_effort_free=0.0,
         hard_hit_pay=0.0,
+        groups=1,
     ):
         if not EXE.exists():
             sys.exit(f"build it first: cargo build --release --bin train_env ({EXE})")
@@ -196,7 +197,8 @@ class Engine:
             + (["--blow-cost", str(blow_cost)] if blow_cost else [])
             + (["--effort-cost", str(effort_cost)] if effort_cost else [])
             + (["--punch-effort-free", str(punch_effort_free)] if punch_effort_free else [])
-            + (["--hard-hit-pay", str(hard_hit_pay)] if hard_hit_pay else []),
+            + (["--hard-hit-pay", str(hard_hit_pay)] if hard_hit_pay else [])
+            + (["--groups", str(groups)] if groups > 1 else []),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
         )
@@ -215,6 +217,10 @@ class Engine:
         # then not to be judged (`ai_fighters::BLOW_HOLD`).
         self.has_blows = sizes.get("blows") == "1"
         self.blows = None
+        # The pairs' groups, each its fighters' (first, end), that can be
+        # under way at once (`--groups`: `start` and `wait`).
+        bounds = [int(part) for part in sizes.get("groups", f"0,{self.envs}").split(",")]
+        self.groups = list(zip(bounds[:-1], bounds[1:]))
 
     def _read(self, count: int, dtype) -> np.ndarray:
         size = np.dtype(dtype).itemsize * count
@@ -239,17 +245,37 @@ class Engine:
         going on, 1 fell, 2 time up, 3 strayed), and each fighter's move now."""
         self.process.stdin.write(b"S" + np.ascontiguousarray(actions, dtype="<f4").tobytes())
         self.process.stdin.flush()
-        seen = self._read(self.envs * self.obs, "<f4").reshape(self.envs, self.obs)
-        after = self._read(self.envs * self.obs, "<f4").reshape(self.envs, self.obs)
-        rewards = self._read(self.envs, "<f4")
-        ended = self._read(self.envs, "u1")
-        numbers = self._read(self.envs, "u1")
+        return self._answer(self.envs)
+
+    def start(self, group: int, actions: np.ndarray):
+        """Hands group `group`'s fighters' actions in (`self.groups`) and
+        returns at once: the engine's threads step its pairs while the
+        learner reads what another group gave. `wait` gives what came of
+        them."""
+        self.process.stdin.write(b"G" + bytes([group]) + np.ascontiguousarray(actions, dtype="<f4").tobytes())
+        self.process.stdin.flush()
+
+    def wait(self, group: int):
+        """What came of group `group`'s actions, handed in by `start`, as
+        `step` gives it for its fighters alone (`amp_seen`, `blows` and
+        `labels` theirs too)."""
+        self.process.stdin.write(b"W" + bytes([group]))
+        self.process.stdin.flush()
+        first, end = self.groups[group]
+        return self._answer(end - first)
+
+    def _answer(self, count: int):
+        seen = self._read(count * self.obs, "<f4").reshape(count, self.obs)
+        after = self._read(count * self.obs, "<f4").reshape(count, self.obs)
+        rewards = self._read(count, "<f4")
+        ended = self._read(count, "u1")
+        numbers = self._read(count, "u1")
         if self.amp:
-            self.amp_seen = self._read(self.envs * self.amp, "<f4").reshape(self.envs, self.amp).copy()
+            self.amp_seen = self._read(count * self.amp, "<f4").reshape(count, self.amp).copy()
             if self.has_blows:
-                self.blows = self._read(self.envs, "u1").astype(bool)
+                self.blows = self._read(count, "u1").astype(bool)
         if self.labelled:
-            self.labels = self._read(self.envs * self.act, "<f4").reshape(self.envs, self.act).copy()
+            self.labels = self._read(count * self.act, "<f4").reshape(count, self.act).copy()
         return seen, after, rewards, ended, numbers
 
     def reference(self):
@@ -1495,6 +1521,7 @@ def main():
         "--pairs", action="store_true", help="the fighters practise two by two against each other in the game's own world, taking real punches (implies --target)"
     )
     parser.add_argument("--one-ai", action="store_true", help="one AI for all five moves, never held to a recording, practising in pairs (one_ai.py)")
+    parser.add_argument("--groups", type=int, default=2, help="with --one-ai: the pairs in this many groups, the engine stepping one while the learner reads what another gave (1: all at once, as before 2026-12-06)")
     parser.add_argument("--teacher", default=None, help="with --one-ai: a run's ais folder, an AI for each move, for the one AI to copy first")
     parser.add_argument("--copy-samples", type=int, default=40_000, help="with --one-ai and --teacher: examples to copy the teachers from")
     parser.add_argument("--copy-rounds", type=int, default=2, help="with --one-ai: rounds of copying, the first with the teachers moving the fighters")
