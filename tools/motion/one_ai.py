@@ -413,8 +413,11 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
     # target (-|A|/2, a spread of about 0.15 before the tanh, 0.2 radians
     # on a knee) shook the copied AI off its feet 15 times a fighter-minute
     # as it began to practise (run one1). Four times lower: a spread of
-    # about 0.03.
-    learner.entropy_target = -2.0 * act
+    # about 0.03, as built (`--entropy-per-action -2`). Held so, the AI never
+    # tried a punch near the one its body can throw (run counted), and the
+    # user's direction is not to restrict it: `--entropy-per-action -0.5`
+    # is XQC's own.
+    learner.entropy_target = args.entropy_per_action * act
     # Its actions learn at a tenth of XQC's rate (3e-5), set before the
     # first update records its graph: practice refines what it copied
     # rather than walking away from it while its critics are still new.
@@ -624,7 +627,8 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         + (f", the muscles' work costing {args.effort_cost:g} by how hard they worked" if args.effort_cost else "")
         + (f" (free for {args.punch_effort_free:g} s after a punch's key)" if args.punch_effort_free else "")
         + (f", a hard, early hit on the head paid up to {args.hard_hit_pay:g} more" if args.hard_hit_pay else "")
-        + (f"; the arms' aims kept near their tries at {args.arm_anchor:g}, the rest at {args.anchor:g}" if args.arm_anchor is not None else "")
+        + (f"; the arms' aims kept near their tries at {args.arm_anchor:g}, the rest at {args.anchor:g}" if args.arm_anchor is not None else f"; its actions kept near their tries at {args.anchor:g}")
+        + f", its learning rate {args.actor_rate:g}, its tries' entropy {args.entropy_per_action:g} an action"
         + ".",
     ]
     if bold is not None:
