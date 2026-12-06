@@ -137,7 +137,11 @@ impl JointDrive {
     /// fast they shorten or stretch at the joint's `speed`, in radians a
     /// second, positive turning it as positive torque does.
     pub fn can_give(&self, speed: f64, switched: bool, by_speed: bool) -> [f64; 2] {
-        let mut shares = if switched { self.activation } else { [1.0, 1.0] };
+        let mut shares = if switched {
+            self.activation
+        } else {
+            [1.0, 1.0]
+        };
         if by_speed && self.fastest > 0.0 {
             shares[0] *= speed_strength(speed / self.fastest);
             shares[1] *= speed_strength(-speed / self.fastest);
@@ -1713,8 +1717,10 @@ impl World {
             // on or whose strength goes with their speed, than they can give
             // now (`JointDrive::can_give`).
             let (least, most) = joint.drive.bounds(limit);
-            let (switched, by_speed) =
-                (self.materials.muscle_activation, self.materials.muscle_speed_strength);
+            let (switched, by_speed) = (
+                self.materials.muscle_activation,
+                self.materials.muscle_speed_strength,
+            );
             let [forward, back] = joint.drive.can_give(turning, switched, by_speed);
             let (least_now, most_now) = (least * back, most * forward);
             let given = joint.drive_impulse.clamp(least_now, most_now);
@@ -1807,15 +1813,25 @@ impl World {
             let joint = self.bone_joints[index];
             let strength = self.muscle_strength(self.joint_body(&joint));
             let (least, most) = joint.drive.bounds(self.drive_limit(&joint) * h * strength);
-            let (switched, by_speed) =
-                (self.materials.muscle_activation, self.materials.muscle_speed_strength);
+            let (switched, by_speed) = (
+                self.materials.muscle_activation,
+                self.materials.muscle_speed_strength,
+            );
             if switched {
                 // Each way's muscles switch on toward what the joint last
                 // asked of them, and off, no faster than muscles do.
                 let wanted = joint.drive.wanted;
                 let asked = [
-                    if most > 0.0 { (wanted / most).clamp(0.0, 1.0) } else { 0.0 },
-                    if least < 0.0 { (wanted / least).clamp(0.0, 1.0) } else { 0.0 },
+                    if most > 0.0 {
+                        (wanted / most).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    },
+                    if least < 0.0 {
+                        (wanted / least).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    },
                 ];
                 let drive = &mut self.bone_joints[index].drive;
                 for (on, asked) in drive.activation.iter_mut().zip(asked) {

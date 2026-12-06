@@ -670,7 +670,10 @@ fn step_findings(steps: &[StepFeet; 2]) -> Vec<Finding> {
         let faults: Vec<String> = (0..2)
             .flat_map(|side| {
                 step.faults(side).into_iter().map(move |fault| {
-                    format!("the {} foot {fault}", if side == 0 { "lead" } else { "rear" })
+                    format!(
+                        "the {} foot {fault}",
+                        if side == 0 { "lead" } else { "rear" }
+                    )
                 })
             })
             .collect();
@@ -1213,7 +1216,13 @@ fn print_ai_diagnosis() {
         .flat_map(|t| punch_findings(t, &minutes))
         .collect();
     found.extend(through_findings(&tries));
-    found.extend(fight_findings(&fights, keeping, &tries, trend, first.as_ref()));
+    found.extend(fight_findings(
+        &fights,
+        keeping,
+        &tries,
+        trend,
+        first.as_ref(),
+    ));
     found.extend(shake_findings(&fights));
     found.extend(step_findings(&steps));
     found.sort_by(|a, b| b.weight.total_cmp(&a.weight));
