@@ -516,22 +516,45 @@ impl World {
             .is_some_and(|state| state.ai.is_some())
     }
 
-    /// How strongly the hold on body `body`'s hips carries them: not at all
-    /// while the AI moves it, as the AI learned to stand (`training::Env`,
-    /// whose world sets `carry_strength` to 0), and as the setting says
-    /// otherwise, the hand-written moves of a fighter getting up included.
-    pub(super) fn carry_strength_of(&self, body: usize) -> f64 {
-        let ai_moving = self.bodies.get(body).is_some_and(|state| {
+    /// Whether the AI moves body `body` now: a fighter the AI moves, but not
+    /// while the hand-written moves get it up.
+    pub(super) fn ai_moving(&self, body: usize) -> bool {
+        self.bodies.get(body).is_some_and(|state| {
             state.ai.is_some()
                 && state
                     .mover
                     .as_ref()
                     .is_some_and(|mover| mover.driven.is_some())
-        });
-        if ai_moving {
+        })
+    }
+
+    /// How strongly the hold on body `body`'s hips carries them: not at all
+    /// while the AI moves it, as the AI learned to stand (`training::Env`,
+    /// whose world sets `carry_strength` to 0), and as the setting says
+    /// otherwise, the hand-written moves of a fighter getting up included.
+    pub(super) fn carry_strength_of(&self, body: usize) -> f64 {
+        if self.ai_moving(body) {
             0.0
         } else {
             self.materials.carry_strength
+        }
+    }
+
+    /// How long the muscles across `joint` take to change how hard they pull
+    /// by their whole strength (`JointDrive::rise`): while the AI moves the
+    /// fighter, no less than `Materials::muscle_rise`. The hand-written moves
+    /// that get a fighter up were made for muscles that answer at once, and
+    /// keep them, as they keep the hold on the hips (`carry_strength_of`):
+    /// with 0.1 s on them too, a fighter getting up fell back again and
+    /// again, and in practice the fighters were down 96% of the time and
+    /// the AI took too few actions to start learning (run rise5,
+    /// 2026-12-07).
+    pub(super) fn muscle_rise_of(&self, joint: &BoneJoint) -> f64 {
+        let rise = joint.drive.rise;
+        if self.materials.muscle_rise > rise && self.ai_moving(self.joint_body(joint)) {
+            self.materials.muscle_rise
+        } else {
+            rise
         }
     }
 
@@ -2147,6 +2170,88 @@ mod tests {
         );
     }
 
+    /// A fighter the AI moves with slower muscles (`Materials::muscle_rise`)
+    /// changes how hard its muscles pull by no more than their whole
+    /// strength over that time: its lead hip aimed far from its stance at
+    /// once, the hip's torque changes from one step to the next by no more
+    /// than the hip's strength times the step over `muscle_rise`, where
+    /// muscles that answer at once change it several times as fast.
+    #[test]
+    fn slower_muscles_change_their_pull_no_faster_than_muscle_rise() {
+        use crate::profile::Hinge;
+        let place = Hinge::ALL
+            .iter()
+            .position(|&joint| joint == Hinge::Hip(Side::Lead))
+            .expect("the lead hip");
+        // The most the lead hip's torque changed from one step to the next
+        // once the AI moved the fighter, and the most `rise` lets it.
+        let fastest = |rise: f64| -> (f64, f64) {
+            let settings = vec![
+                ("boxer_stance".to_string(), "true".to_string()),
+                ("fighter_toes".to_string(), "false".to_string()),
+                ("muscle_rise".to_string(), rise.to_string()),
+            ];
+            let mut materials = Materials {
+                fighters_by_ai: true,
+                ..Materials::default()
+            };
+            crate::apply_settings(&mut materials, &settings).expect("the settings");
+            let mut world = create_side_fighters_with(materials, SIDE_FIGHTER_SPACING, &settings);
+            world.hand_the_ais_to_training(None, true, None, false);
+            world.practise_ais();
+            let hip = world.bodies[0]
+                .fighter
+                .as_ref()
+                .expect("a fighter")
+                .hinge(Hinge::Hip(Side::Lead));
+            // The hip's torque after each step from the AI's first action on
+            // (the AI takes the fighter once it has settled, `SETTLE_STEPS`):
+            // the stance held for six actions, then the lead hip aimed far at
+            // once for six.
+            let mut torques = Vec::new();
+            let mut actions = 0;
+            while actions < 12 {
+                for body in 0..2 {
+                    if world.ai_due(body).is_some() {
+                        let mut turns = [0.0; ACTION_SIZE];
+                        if body == 0 && actions >= 6 {
+                            turns[place] = 0.6;
+                        }
+                        let mut action = one_ai::free_action(&world, body, &turns);
+                        action.resize(one_ai::free_action_size(&world, body), 0.0);
+                        world.act_for_ai(body, &action);
+                        if body == 0 {
+                            actions += 1;
+                        }
+                    }
+                }
+                step_world(&mut world, &[]);
+                world.practise_ais();
+                let _ = (world.take_judged(0), world.take_judged(1));
+                if actions > 0 {
+                    torques.push(world.joint_torque(hip));
+                }
+            }
+            let most = torques
+                .windows(2)
+                .map(|pair| (pair[1] - pair[0]).abs())
+                .fold(0.0, f64::max);
+            let allowed =
+                world.bone_joints[hip].drive.max_torque * world.materials.fixed_dt / rise.max(1e-9);
+            (most, allowed)
+        };
+        let (slow, allowed) = fastest(0.1);
+        assert!(
+            slow <= allowed * 1.001,
+            "the hip's torque changed {slow:.1} N m in a step, more than {allowed:.1}"
+        );
+        let (quick, _) = fastest(0.0);
+        assert!(
+            quick > 1.5 * allowed,
+            "muscles that answer at once changed the hip's torque only {quick:.1} N m in a step, against {allowed:.1}"
+        );
+    }
+
     /// Prints, for each joint of a fighter the AI moves (`RP_AIS`'s body,
     /// `RP_SET`), how stiffly its muscles hold it as built and as the solver
     /// lets them (`World::solve_joint_drives`: no stiffer than its two
@@ -2224,9 +2329,8 @@ mod tests {
     /// lower back's torques, and for its hips and lower back what their
     /// muscles were asked for beside what the joints did), and `RP_JOLTS=1`
     /// prints which of the solver's work jolted its pelvis, lower back and
-    /// hips (`StageJolts`). `RP_RISE=SECONDS` has every muscle of both
-    /// fighters change how hard it pulls by its whole strength no faster
-    /// than in that time, as the neck's do as built (`JointDrive::rise`).
+    /// hips (`StageJolts`). `RP_SET=muscle_rise=SECONDS` gives the AI's
+    /// fighters' muscles that build-up time (`Materials::muscle_rise`).
     /// Found with them (2026-12-07): the muscles carry the pelvis's jolts
     /// (their share 1.7 of them in joints15's fights, the joints' holds
     /// taking 1.3 back, the flesh and the feet next to nothing), and the
@@ -2535,24 +2639,6 @@ mod tests {
             own && policy.is_some_and(|policy| diagnosis::sees_last_action(&world, policy));
         world.hand_the_ais_to_training(None, true, None, last_action);
         world.practise_ais();
-        // With `RP_RISE=SECONDS`, every muscle of both fighters changes how
-        // hard it pulls by its whole strength no faster than in that time
-        // (`JointDrive::rise`), as the neck's do as built.
-        if let Some(rise) = std::env::var("RP_RISE")
-            .ok()
-            .and_then(|value| value.parse::<f64>().ok())
-        {
-            for index in 0..world.bone_joints.len() {
-                let joint = world.bone_joints[index];
-                let fighter = world
-                    .bodies
-                    .get(world.joint_body(&joint))
-                    .is_some_and(|state| state.fighter.is_some());
-                if fighter && joint.drive.stiffness > 0.0 {
-                    world.bone_joints[index].drive.rise = joint.drive.rise.max(rise);
-                }
-            }
-        }
         let mut stages = (record && std::env::var("RP_JOLTS").is_ok()).then(StageJolts::default);
         if stages.is_some() {
             let traced = StageJolts::bones(&world, 0);

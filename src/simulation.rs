@@ -549,6 +549,25 @@ pub struct Materials {
     /// 2026-12-07: give the body a person's limits and let the AI find a
     /// person's ways (`--set ai_sense_delay=1`). Read as the AI senses.
     pub ai_sense_delay: usize,
+    /// How long each muscle of a side-view fighter the AI moves takes to
+    /// change how hard it pulls by its whole strength, building up or
+    /// letting go, in seconds (`JointDrive::rise`, as the neck's and head's
+    /// take `NECK_RISE_SECONDS`, which they keep if it is longer; the
+    /// hand-written moves that get a fighter up keep the muscles they were
+    /// made for, `World::muscle_rise_of`). A person's
+    /// muscles build force over tens of milliseconds and let it go as
+    /// slowly. With muscles whose pull follows what is asked of it at once
+    /// (`muscle_activation` caps it but lets it drop at once and rise within
+    /// 15 ms), the movement AI's hip aims jumping from one action to the
+    /// next jolted the light pelvis between the hips and the lower back,
+    /// and the trunk shook 21 to 25 times the recorded person's
+    /// (`print_still_shake` with `RP_JOLTS`, 2026-12-07: the muscles carried
+    /// the pelvis's jolts, the flesh and the feet next to nothing). 0 as
+    /// built, so that the fights play as before; the user's direction,
+    /// 2026-12-07: give the body a person's limits and let the AI find a
+    /// person's ways (`--set muscle_rise=0.1`). Read as each substep solves
+    /// the joints.
+    pub muscle_rise: f64,
     /// Whether a side-view fighter's foot standing flat on the floor rests
     /// on its heel as well as its ball. The floor bears both ends of a
     /// foot's bone at one height, the pressed sole under its ball
@@ -911,6 +930,7 @@ impl Default for Materials {
             muscle_speed_strength: false,
             joint_floor_passes: 0,
             ai_sense_delay: 0,
+            muscle_rise: 0.0,
             feet_rest_flat: false,
             fighters_by_ai: false,
             legs_across_hertz: 2.0,

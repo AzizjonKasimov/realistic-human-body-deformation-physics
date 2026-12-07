@@ -1729,11 +1729,12 @@ impl World {
                 self.bone_joints[index].drive.wanted = wanted;
             }
             let mut total = wanted.clamp(least_now, most_now);
-            if joint.drive.rise > 0.0 {
-                // No faster than its muscles build force, over the passes
-                // of this substep.
+            // No faster than its muscles build force, over the passes of this
+            // substep (`World::muscle_rise_of`).
+            let rise = self.muscle_rise_of(&joint);
+            if rise > 0.0 {
                 let passes = self.materials.contact_passes.max(1) as f64;
-                let change = limit * h / (joint.drive.rise * passes);
+                let change = limit * h / (rise * passes);
                 total = total.clamp(given - change, given + change);
             }
             self.bone_joints[index].drive_impulse = total;

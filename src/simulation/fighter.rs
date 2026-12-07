@@ -909,6 +909,8 @@ fn add_side_skeleton(
             aim: 0.0,
             swing: 0.0,
             swing_speed: 0.0,
+            // While the AI moves the fighter, every muscle takes at least
+            // `Materials::muscle_rise` (`World::muscle_rise_of`).
             rise: match hinge {
                 Hinge::Neck | Hinge::Head => NECK_RISE_SECONDS,
                 _ => 0.0,
