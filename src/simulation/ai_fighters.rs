@@ -2069,6 +2069,61 @@ mod tests {
 
     /// The recorded person's wobble (`add_wobble`), every move the one AI
     /// learns laid on the game's stance, as its AIs read them.
+    /// Prints how far the recorded person's trunk bends, move by move, as
+    /// the AIs read the recordings (`Clip::readings`): each of the lower
+    /// back's and the mid spine's turns' spread about its mean and its
+    /// range, in degrees, and its shake as the read-outs measure it (`cargo
+    /// test --release --lib print_recorded_trunk -- --ignored --nocapture`),
+    /// to set a fighter's trunk beside (`print_still_shake`'s `RP_SERIES`).
+    #[test]
+    #[ignore = "prints the recorded person's trunk bending; run with --ignored --nocapture"]
+    fn print_recorded_trunk() {
+        use crate::profile::Hinge;
+        let place = |hinge| {
+            Hinge::ALL
+                .iter()
+                .position(|&joint| joint == hinge)
+                .expect("a pose joint")
+        };
+        for clip in [
+            Clip::Stand,
+            Clip::Advance,
+            Clip::Retreat,
+            Clip::Jab,
+            Clip::Cross,
+        ] {
+            let readings = clip.readings(profile::Stance::Classic);
+            let mut line = format!("{clip:?} ({} readings):", readings.len());
+            for (name, hinge) in [("lower back", Hinge::Back), ("mid spine", Hinge::Mid)] {
+                let turns: Vec<f64> = readings
+                    .iter()
+                    .map(|reading| reading.turns[place(hinge)].to_degrees())
+                    .collect();
+                let mean = turns.iter().sum::<f64>() / turns.len() as f64;
+                let spread = (turns.iter().map(|turn| (turn - mean).powi(2)).sum::<f64>()
+                    / turns.len() as f64)
+                    .sqrt();
+                let (low, high) = turns
+                    .iter()
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), &turn| {
+                        (low.min(turn), high.max(turn))
+                    });
+                let jolts: Vec<f64> = turns
+                    .windows(3)
+                    .map(|three| three[2] - 2.0 * three[1] + three[0])
+                    .collect();
+                let shake = (jolts.iter().map(|jolt| jolt * jolt).sum::<f64>()
+                    / jolts.len().max(1) as f64)
+                    .sqrt();
+                line.push_str(&format!(
+                    " {name} spread {spread:.2} deg, range {:.1} deg, shake {shake:.3} deg;",
+                    high - low
+                ));
+            }
+            println!("{line}");
+        }
+    }
+
     fn recorded_wobble() -> [(f64, u32); 4] {
         let mut wobble = [(0.0f64, 0u32); 4];
         for clip in [
@@ -2923,10 +2978,18 @@ mod tests {
             .ok()
             .and_then(|value| value.parse().ok())
             .unwrap_or(1.0);
+        let smooth = std::env::var("RP_WAVE_SMOOTH").is_ok();
         let mut turns = [0.0; ACTION_SIZE];
         for (side, phase) in [(Side::Lead, 0.0), (Side::Rear, std::f64::consts::PI)] {
-            let wave = libm::sin(2.0 * std::f64::consts::PI * hertz * seconds + phase);
-            let up = scale * wave.max(0.0);
+            let angle = 2.0 * std::f64::consts::PI * hertz * seconds + phase;
+            // With `RP_WAVE_SMOOTH=1`, a raised cosine, which turns and
+            // stops turning without a corner, where the half sine's lower
+            // half cut off starts each lift with a jump in its speed.
+            let up = if smooth {
+                scale * 0.5 * (1.0 - libm::cos(angle))
+            } else {
+                scale * libm::sin(angle).max(0.0)
+            };
             for (hinge, turn) in [
                 (Hinge::Hip(side), 0.25 * up),
                 (Hinge::Knee(side), -0.35 * up),
