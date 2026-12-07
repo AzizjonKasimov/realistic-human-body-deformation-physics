@@ -2907,16 +2907,26 @@ mod tests {
     /// The action that steps fighter `body`'s legs in place in a smooth
     /// wave `seconds` into it, its other joints held at the stance's
     /// (`print_still_shake`'s `legs-wave`): each hip, knee and ankle turned
-    /// from its stance's by a sine at 1.5 a second, the legs half a wave
-    /// apart, as far as a slow step in place turns them (hip 0.25 rad, knee
-    /// 0.35, ankle 0.15), the knee bending as the hip comes forward. No AI:
-    /// what shakes the trunk then is the body and its muscles.
+    /// from its stance's by a sine at 1.5 a second (`RP_WAVE_HZ` another),
+    /// the legs half a wave apart, as far as a slow step in place turns them
+    /// (hip 0.25 rad, knee 0.35, ankle 0.15; `RP_WAVE_SCALE` times as far
+    /// with it), the knee bending as the hip
+    /// comes forward. No AI: what shakes the trunk then is the body and its
+    /// muscles.
     fn legs_wave(world: &World, body: usize, seconds: f64) -> Vec<f32> {
         use crate::profile::Hinge;
+        let hertz: f64 = std::env::var("RP_WAVE_HZ")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1.5);
+        let scale: f64 = std::env::var("RP_WAVE_SCALE")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1.0);
         let mut turns = [0.0; ACTION_SIZE];
         for (side, phase) in [(Side::Lead, 0.0), (Side::Rear, std::f64::consts::PI)] {
-            let wave = libm::sin(2.0 * std::f64::consts::PI * 1.5 * seconds + phase);
-            let up = wave.max(0.0);
+            let wave = libm::sin(2.0 * std::f64::consts::PI * hertz * seconds + phase);
+            let up = scale * wave.max(0.0);
             for (hinge, turn) in [
                 (Hinge::Hip(side), 0.25 * up),
                 (Hinge::Knee(side), -0.35 * up),
