@@ -535,6 +535,20 @@ pub struct Materials {
     /// fights play as before; a movement AI's fighter can have them
     /// (`--set joint_floor_passes=2`).
     pub joint_floor_passes: usize,
+    /// How many of its actions late a movement AI senses its fighter's body
+    /// and the other fighter (`World::sensed_late`), where its move, the
+    /// move's age and its own last action reach it at once, as a person's
+    /// intentions do: a person feels their own body late, spinal reflexes
+    /// answering a stretch 20 to 50 ms after it and long-latency responses
+    /// 50 to 100 ms (Pruszynski and Scott 2012), and sees later still. An AI
+    /// sensing the present at every action can correct its joints 30 times
+    /// a second, and the one AI's aims shook its trunk 70 times as much as
+    /// the recorded person's where the body held still shook it once
+    /// (`print_punch_reach_and_shake`, `print_still_shake`, 2026-12-07). 0
+    /// as built; an action is a thirtieth of a second. The user's direction,
+    /// 2026-12-07: give the body a person's limits and let the AI find a
+    /// person's ways (`--set ai_sense_delay=1`). Read as the AI senses.
+    pub ai_sense_delay: usize,
     /// Whether a side-view fighter's foot standing flat on the floor rests
     /// on its heel as well as its ball. The floor bears both ends of a
     /// foot's bone at one height, the pressed sole under its ball
@@ -896,6 +910,7 @@ impl Default for Materials {
             muscle_activation: false,
             muscle_speed_strength: false,
             joint_floor_passes: 0,
+            ai_sense_delay: 0,
             feet_rest_flat: false,
             fighters_by_ai: false,
             legs_across_hertz: 2.0,

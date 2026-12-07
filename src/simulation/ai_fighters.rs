@@ -322,6 +322,10 @@ pub(super) struct AiMover {
     /// a one AI that learned to see it sees of it (`AiPractice::last_action`,
     /// or the built-in AI's inputs).
     last_action: Vec<f32>,
+    /// What its one AI sensed at each of its last actions, as it was then,
+    /// oldest first, at most `Materials::ai_sense_delay` of them; empty as
+    /// its move begins afresh (`World::sensed_late`).
+    sensed: Vec<Vec<f32>>,
 }
 
 /// A fighter training moves in a world of two (`pairs.rs`): what its AI is
@@ -459,6 +463,7 @@ impl AiMover {
             move_age: 0.0,
             previous: None,
             last_action: Vec::new(),
+            sensed: Vec::new(),
         }
     }
 
@@ -671,7 +676,10 @@ impl World {
                 ai.follow.loop_back();
             }
             if let Some(mut judged) = judged {
-                judged.after = self.ai_sees(body, ai);
+                // As its AI will sense it at its next action
+                // (`sensed_late`).
+                let (fresh, base) = self.ai_senses(body, ai);
+                judged.after = self.sensed_late(ai, fresh, base);
                 if let Some(practice) = ai.practice.as_mut() {
                     practice.judged = Some(judged);
                 }
@@ -702,6 +710,7 @@ impl World {
             ai.move_age = 0.0;
             ai.previous = None;
             ai.last_action.clear();
+            ai.sensed.clear();
         }
         // Leaning past where training ended a try as a fall, it falls. (A
         // leg flung out, which ends a try of practice too, is left to the AI:
@@ -721,11 +730,46 @@ impl World {
         }
         self.follow_punch(body, ai);
         self.choose_move(body, ai);
-        let seen = self.ai_sees(body, ai);
+        let (fresh, base) = self.ai_senses(body, ai);
+        let delay = self.materials.ai_sense_delay;
+        let seen = if delay > 0 && ai.free() {
+            let seen = self.sensed_late(ai, fresh.clone(), base);
+            ai.sensed.push(fresh);
+            let over = ai.sensed.len().saturating_sub(delay);
+            ai.sensed.drain(..over);
+            seen
+        } else {
+            fresh
+        };
         if ai.free() {
             ai.previous = Some(read_fighter(self, body));
         }
         Some(seen)
+    }
+
+    /// What fighter `body`'s one AI senses now, `fresh` as it is now, its
+    /// body and the other fighter its first `base` numbers: its body and the
+    /// other fighter as they were `Materials::ai_sense_delay` actions ago
+    /// (`AiMover::sensed`, as soon as it has sensed that long), its move, the
+    /// move's age and its own last action as they are now, as a person's
+    /// intentions reach them at once. `fresh` itself with no delay.
+    fn sensed_late(&self, ai: &AiMover, fresh: Vec<f32>, base: usize) -> Vec<f32> {
+        let delay = self.materials.ai_sense_delay;
+        let Some(then) = ai
+            .sensed
+            .first()
+            .filter(|then| delay > 0 && ai.free() && then.len() == fresh.len())
+        else {
+            return fresh;
+        };
+        let mut late = then.clone();
+        // The move, one number each, and its age (`one_ai::free_observation`,
+        // before the other fighter's three numbers), and its own last action
+        // after them.
+        let intended = base - one_ai::MOVES.len() - 4..base - 3;
+        late[intended.clone()].copy_from_slice(&fresh[intended]);
+        late[base..].copy_from_slice(&fresh[base..]);
+        late
     }
 
     /// Fighter `body`'s action beginning, as its AI chose it (`chosen`,
@@ -776,12 +820,14 @@ impl World {
         });
     }
 
-    /// What fighter `body`'s AI sees (`Follower::observation`), with where
-    /// the other fighter's jaw is for a punch's AI that learned to aim and
-    /// for every fighter training moves (`target_inputs`): the place the
+    /// What fighter `body`'s AI sees now (`Follower::observation`), with
+    /// where the other fighter's jaw is for a punch's AI that learned to aim
+    /// and for every fighter training moves (`target_inputs`): the place the
     /// hand-written punches aim at too. A move that is no punch aims at
-    /// nothing.
-    fn ai_sees(&self, body: usize, ai: &AiMover) -> Vec<f32> {
+    /// nothing. And how many of its first numbers are its body and the
+    /// other fighter, before the one AI's own last action, which it senses
+    /// late (`World::sensed_late`).
+    fn ai_senses(&self, body: usize, ai: &AiMover) -> (Vec<f32>, usize) {
         if ai.free() {
             let mut seen = one_ai::free_observation(
                 self,
@@ -791,6 +837,7 @@ impl World {
                 ai.move_age,
                 self.jaw_ahead(body),
             );
+            let base = seen.len();
             // Its own last action, for an AI that learned to see it: one
             // training teaches so, or one built in that takes more inputs.
             let sees_last = ai.practice.as_ref().map_or_else(
@@ -808,7 +855,7 @@ impl World {
                     (0..size).map(|place| ai.last_action.get(place).copied().unwrap_or(0.0)),
                 );
             }
-            return seen;
+            return (seen, base);
         }
         let mut seen = ai.follow.observation(self, body, false);
         if ai.practice.is_some() || ai.ais.policy(ai.follow.clip).inputs() > seen.len() {
@@ -820,7 +867,8 @@ impl World {
                 .flatten();
             seen.extend(target_inputs(self, body, target));
         }
-        seen
+        let base = seen.len();
+        (seen, base)
     }
 
     /// Where the jaw of the fighter before side-view fighter `body` is, in
@@ -2018,6 +2066,85 @@ mod tests {
             }
         }
         wobble
+    }
+
+    /// A movement AI that senses its fighter late (`Materials::ai_sense_delay`)
+    /// senses, at each of its actions, its body and the other fighter as
+    /// they were at its action before, and its move and the move's age as
+    /// they are now, as a person's intentions reach them at once: given the
+    /// same actions, so that the fighters move alike either way, each thing
+    /// sensed an action late is what the fighter sensing at once sensed an
+    /// action before, and its move is what it senses now.
+    #[test]
+    fn an_ai_senses_its_body_an_action_late() {
+        let sensed = |delay: usize| -> Vec<Vec<f32>> {
+            let settings = vec![
+                ("boxer_stance".to_string(), "true".to_string()),
+                ("fighter_toes".to_string(), "false".to_string()),
+                ("ai_sense_delay".to_string(), delay.to_string()),
+            ];
+            let mut materials = Materials {
+                fighters_by_ai: true,
+                ..Materials::default()
+            };
+            crate::apply_settings(&mut materials, &settings).expect("the settings");
+            let mut world = create_side_fighters_with(materials, SIDE_FIGHTER_SPACING, &settings);
+            world.hand_the_ais_to_training(None, true, None, false);
+            world.practise_ais();
+            let still = {
+                let mut action = one_ai::free_action(&world, 0, &[0.0; ACTION_SIZE]);
+                action.resize(one_ai::free_action_size(&world, 0), 0.0);
+                action
+            };
+            let mut seen = Vec::new();
+            while seen.len() < 6 {
+                for body in 0..2 {
+                    if let Some(now) = world.ai_due(body).map(<[f32]>::to_vec) {
+                        if body == 0 {
+                            seen.push(now);
+                        }
+                        world.act_for_ai(body, &still);
+                    }
+                }
+                // A jab asked for after the second action, so that the move
+                // sensed changes.
+                let moves = if seen.len() == 2 {
+                    vec![(0, Move::Jab)]
+                } else {
+                    Vec::new()
+                };
+                step_world(&mut world, &moves);
+                world.practise_ais();
+                let _ = (world.take_judged(0), world.take_judged(1));
+            }
+            seen
+        };
+        let (now, late) = (sensed(0), sensed(1));
+        let base = now[0].len();
+        let intended = base - one_ai::MOVES.len() - 4..base - 3;
+        assert_eq!(
+            late[0], now[0],
+            "the first action has nothing older to sense"
+        );
+        for action in 1..now.len() {
+            for place in 0..base {
+                let (sensed_late, expected) = if intended.contains(&place) {
+                    (late[action][place], now[action][place])
+                } else {
+                    (late[action][place], now[action - 1][place])
+                };
+                assert_eq!(
+                    sensed_late.to_bits(),
+                    expected.to_bits(),
+                    "action {action}, number {place}: sensed {sensed_late}, expected {expected}"
+                );
+            }
+        }
+        assert!(
+            (1..now.len())
+                .any(|action| now[action][intended.clone()] != now[action - 1][intended.clone()]),
+            "the move sensed never changed: this test shows nothing of the move"
+        );
     }
 
     /// Prints how much the fighters the AI moves shake standing with their

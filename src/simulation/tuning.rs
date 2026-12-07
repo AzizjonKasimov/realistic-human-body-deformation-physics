@@ -80,6 +80,7 @@ named_settings!(
     muscle_activation,
     muscle_speed_strength,
     joint_floor_passes,
+    ai_sense_delay,
     feet_rest_flat,
     fighters_by_ai,
     legs_across_hertz,
