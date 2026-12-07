@@ -588,6 +588,26 @@ pub struct Materials {
     /// as before (`--set muscle_lag=0.05`). Read as each step aims the
     /// fighter's joints.
     pub muscle_lag: f64,
+    /// Whether a side-view fighter's muscles whose strength goes with their
+    /// speed (`muscle_speed_strength`) are, in each pass, as strong as the
+    /// speed the joint turns at once they have pulled lets them
+    /// (`JointDrive::give_at_own_speed`), each substep starting from the
+    /// last one's impulse as the muscles had it, rather than as strong as
+    /// the speed it turned at before they pulled. A muscle's strength falls
+    /// steeply with its speed, a brake far harder than a fighter's light
+    /// pieces take in one pass, and read from the speed before, the cap
+    /// overshot and swung back, pass after pass: the one AI's trunk shook
+    /// 24.4 times the recorded person's at 4 substeps, 15.5 at 8 and 10.1 at
+    /// 32 in the same fights, 27.7 and 13.8 with only this feature of the
+    /// muscles on, where with only their switching on the substeps
+    /// mattered little (2026-12-07). Two tries that failed: holding the
+    /// strength read as the substep began through its passes shook more
+    /// (27.9 at 4 substeps); and capping the warm start too, judged from
+    /// the joint's two pieces alone, left the muscles a fraction of their
+    /// strength each substep and the fighters fell where they stood. False
+    /// as built, so that the fights play as before (`--set
+    /// muscle_speed_implicit=true`). Read as each substep solves the joints.
+    pub muscle_speed_implicit: bool,
     /// Whether a side-view fighter's foot standing flat on the floor rests
     /// on its heel as well as its ball. The floor bears both ends of a
     /// foot's bone at one height, the pressed sole under its ball
@@ -952,6 +972,7 @@ impl Default for Materials {
             ai_sense_delay: 0,
             muscle_rise: 0.0,
             muscle_lag: 0.0,
+            muscle_speed_implicit: false,
             feet_rest_flat: false,
             fighters_by_ai: false,
             legs_across_hertz: 2.0,

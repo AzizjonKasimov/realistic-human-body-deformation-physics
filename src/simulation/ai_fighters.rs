@@ -2705,6 +2705,47 @@ mod tests {
         }
     }
 
+    /// Milliseconds since the first call: the clock `RP_TIMES` times each
+    /// phase of a step by (`World::time_phases`).
+    fn now_ms() -> f64 {
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        START
+            .get_or_init(std::time::Instant::now)
+            .elapsed()
+            .as_secs_f64()
+            * 1000.0
+    }
+
+    /// Prints where a fight's steps' time went (`print_still_shake` with
+    /// `RP_TIMES=1`): the time a step on average, then each phase's time a
+    /// step and share of it, slowest first, the phases of one constraint
+    /// (its warm start and its passes) taken together.
+    fn print_phase_times(times: &PhaseTimes) {
+        let steps = times.steps.max(1) as f64;
+        let mut works: Vec<(String, f64)> = Vec::new();
+        for phase in &times.phases {
+            let name = phase.name.trim_start_matches("warm start: ").to_string();
+            match works.iter_mut().find(|(work, _)| *work == name) {
+                Some((_, ms)) => *ms += phase.total_ms,
+                None => works.push((name, phase.total_ms)),
+            }
+        }
+        works.sort_by(|a, b| b.1.total_cmp(&a.1));
+        println!(
+            "{} steps timed on one thread, {:.3} ms a step on average; by work, ms a step and share:",
+            times.steps,
+            times.total_ms / steps
+        );
+        for (name, ms) in works.iter().take(16) {
+            println!(
+                "  {:<24} {:>7.3} {:>5.1}%",
+                name,
+                ms / steps,
+                100.0 * ms / times.total_ms.max(f64::EPSILON)
+            );
+        }
+    }
+
     /// One fight of `print_still_shake`: its wobble, its trunk's tremor, and
     /// the fighter-steps down; with `record` and `RP_SERIES=FILE`, the left
     /// fighter step by step into FILE (`series_line`), and with `record` and
@@ -2740,6 +2781,11 @@ mod tests {
         if stages.is_some() {
             let traced = StageJolts::bones(&world, 0);
             world.trace(&traced);
+        }
+        // With `RP_TIMES=1`, each phase of the first fight's steps timed.
+        let timed = record && std::env::var("RP_TIMES").is_ok();
+        if timed {
+            world.time_phases(Some(now_ms));
         }
         let still: Vec<Vec<f32>> = (0..2)
             .map(|body| {
@@ -2851,6 +2897,9 @@ mod tests {
         }
         if let Some(stages) = &stages {
             stages.print();
+        }
+        if timed {
+            print_phase_times(world.phase_times());
         }
         (wobble, tremor, down_steps)
     }

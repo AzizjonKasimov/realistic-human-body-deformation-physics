@@ -83,6 +83,7 @@ named_settings!(
     ai_sense_delay,
     muscle_rise,
     muscle_lag,
+    muscle_speed_implicit,
     feet_rest_flat,
     fighters_by_ai,
     legs_across_hertz,

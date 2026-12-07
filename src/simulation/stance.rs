@@ -149,6 +149,63 @@ impl JointDrive {
         shares
     }
 
+    /// The impulse the muscles give in place of `wanted` in a pass, as strong
+    /// each way as `can_give` lets them at the speed the joint turns once
+    /// they have given it, not at the speed it turned at before
+    /// (`Materials::muscle_speed_implicit`): turning at `speed` (radians a
+    /// second, positive as positive torque turns it) with `applied` given
+    /// already this substep, each unit more turning its two pieces `1 /
+    /// mass` faster against each other; within `least` and `most`, their
+    /// whole strength each way over the substep (`bounds`). Found where the
+    /// share of their strength that speed leaves them gives the impulse
+    /// itself, by halving, as an implicit step finds it. Judged from the
+    /// joint's two pieces alone, more impulse turns them faster than the rest
+    /// of the body lets them, so each pass moves the impulse only a little
+    /// from what was given, and never past where the speed it leaves allows:
+    /// it cannot overshoot and swing back pass after pass, as a strength
+    /// read at the speed before the pull did; the passes and the substeps,
+    /// each warm started from the last (`World::warm_start_joint_drives`),
+    /// bring it where the body's speed lets it be.
+    pub fn give_at_own_speed(
+        &self,
+        wanted: f64,
+        applied: f64,
+        speed: f64,
+        mass: f64,
+        (least, most): (f64, f64),
+        switched: bool,
+    ) -> f64 {
+        if mass <= 0.0 {
+            return wanted.clamp(least, most);
+        }
+        let shares =
+            |impulse: f64| self.can_give(speed + (impulse - applied) / mass, switched, true);
+        // How far an impulse is past what the speed it leaves lets each way's
+        // muscles give: rising with the impulse, as giving more turns the
+        // joint faster that way, which leaves the muscles pulling that way
+        // weaker and those pulling the other way stronger.
+        let past_forward = |impulse: f64| impulse - most * shares(impulse)[0];
+        let past_back = |impulse: f64| impulse - least * shares(impulse)[1];
+        let halve = |past: &dyn Fn(f64) -> f64, mut low: f64, mut high: f64| {
+            for _ in 0..40 {
+                let middle = 0.5 * (low + high);
+                if past(middle) > 0.0 {
+                    high = middle;
+                } else {
+                    low = middle;
+                }
+            }
+            0.5 * (low + high)
+        };
+        if wanted > 0.0 && past_forward(wanted) > 0.0 {
+            halve(&past_forward, 0.0, wanted)
+        } else if wanted < 0.0 && past_back(wanted) < 0.0 {
+            halve(&past_back, wanted, 0.0)
+        } else {
+            wanted
+        }
+    }
+
     /// The least and most a drive may give, from its whole strength each
     /// way, `limit` (`max_torque`'s): each way only as strong as its muscles
     /// are (`each_way`), and only as much as they have left.
@@ -1723,12 +1780,27 @@ impl World {
             );
             let [forward, back] = joint.drive.can_give(turning, switched, by_speed);
             let (least_now, most_now) = (least * back, most * forward);
-            let given = joint.drive_impulse.clamp(least_now, most_now);
+            // With `Materials::muscle_speed_implicit`, as strong as the speed
+            // the joint turns at once they have pulled lets them
+            // (`JointDrive::give_at_own_speed`), from all they have given
+            // already this substep.
+            let implicit = by_speed && self.materials.muscle_speed_implicit;
+            let given = if implicit {
+                joint.drive_impulse
+            } else {
+                joint.drive_impulse.clamp(least_now, most_now)
+            };
             let wanted = (given + softness.impulse(mass, speed, angle, given)).clamp(least, most);
             if switched {
                 self.bone_joints[index].drive.wanted = wanted;
             }
-            let mut total = wanted.clamp(least_now, most_now);
+            let mut total = if implicit {
+                joint
+                    .drive
+                    .give_at_own_speed(wanted, given, turning, mass, (least, most), switched)
+            } else {
+                wanted.clamp(least_now, most_now)
+            };
             // No faster than its muscles build force, over the passes of this
             // substep (`World::muscle_rise_of`).
             let rise = self.muscle_rise_of(&joint);
@@ -1845,9 +1917,13 @@ impl World {
                 }
             }
             let joint = self.bone_joints[index];
-            let (least, most) = if switched || by_speed {
+            // With `Materials::muscle_speed_implicit`, the speed's share is
+            // left to the passes (`JointDrive::give_at_own_speed`): the last
+            // substep's impulse starts this one as the muscles had it.
+            let by_speed_now = by_speed && !self.materials.muscle_speed_implicit;
+            let (least, most) = if switched || by_speed_now {
                 let turning = JointTurn::of(&joint, &self.bones).speed(&self.bones, h);
-                let [forward, back] = joint.drive.can_give(turning, switched, by_speed);
+                let [forward, back] = joint.drive.can_give(turning, switched, by_speed_now);
                 (least * back, most * forward)
             } else {
                 (least, most)
@@ -1901,6 +1977,68 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A muscle whose strength goes with its speed gives, in a pass, the
+    /// impulse whose own speed leaves it exactly that strong, or what it is
+    /// asked if less (`JointDrive::give_at_own_speed`): at a joint turning
+    /// either way, pushed either way, switched on fully or partly, the
+    /// impulse never passes what was asked, and where it falls short of it,
+    /// the share of their strength the speed it leaves gives the muscles
+    /// matches it.
+    #[test]
+    fn a_muscle_gives_what_its_own_speed_lets_it() {
+        let drive = JointDrive {
+            stiffness: 800.0,
+            max_torque: 200.0,
+            fastest: 15.0,
+            activation: [0.7, 0.4],
+            ..JointDrive::default()
+        };
+        let (least, most) = (-2.0, 2.0);
+        let mass = 0.5;
+        for &switched in &[false, true] {
+            for &speed in &[-12.0, -3.0, 0.0, 2.0, 9.0, 14.0, 20.0] {
+                for &applied in &[-1.5, 0.0, 0.8] {
+                    for &wanted in &[-2.0, -0.6, 0.0, 0.3, 1.2, 2.0] {
+                        let given = drive.give_at_own_speed(
+                            wanted,
+                            applied,
+                            speed,
+                            mass,
+                            (least, most),
+                            switched,
+                        );
+                        let at = speed + (given - applied) / mass;
+                        let [forward, back] = drive.can_give(at, switched, true);
+                        let case = format!(
+                            "switched {switched}, speed {speed}, applied {applied}, wanted {wanted}: gave {given:.6} at {at:.4} rad/s"
+                        );
+                        if wanted >= 0.0 {
+                            assert!(given <= wanted + 1e-9, "past what was asked; {case}");
+                            assert!(given >= -1e-9, "pulled the other way; {case}");
+                            assert!(given <= most * forward + 1e-6, "past its strength; {case}");
+                            if given < wanted - 1e-6 {
+                                assert!(
+                                    (given - most * forward).abs() < 1e-6,
+                                    "short of what it was asked and of its strength; {case}"
+                                );
+                            }
+                        } else {
+                            assert!(given >= wanted - 1e-9, "past what was asked; {case}");
+                            assert!(given <= 1e-9, "pulled the other way; {case}");
+                            assert!(given >= least * back - 1e-6, "past its strength; {case}");
+                            if given > wanted + 1e-6 {
+                                assert!(
+                                    (given - least * back).abs() < 1e-6,
+                                    "short of what it was asked and of its strength; {case}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     /// However long a new body goes on learning its weight, it stands in the
     /// guard as built: when the hips' hold learned to tilt the pelvis too,
