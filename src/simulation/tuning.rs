@@ -79,6 +79,7 @@ named_settings!(
     boxer_stance,
     muscle_activation,
     muscle_speed_strength,
+    joint_floor_passes,
     feet_rest_flat,
     fighters_by_ai,
     legs_across_hertz,

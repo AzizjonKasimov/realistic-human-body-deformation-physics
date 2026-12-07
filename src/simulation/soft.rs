@@ -455,6 +455,20 @@ impl World {
                 // The flesh inside a skull or a fist moves as part of it,
                 // whatever this pass moved it by (`shaped_bones.rs`).
                 self.timed("bony flesh", Self::carry_bony_flesh);
+                // A side-view fighter's joints hold its bones again against
+                // where the floor has just put them, as many times as
+                // `Materials::joint_floor_passes` asks, the floor last.
+                for _ in 0..self.materials.joint_floor_passes {
+                    self.timed("joints", |world| world.solve_fighters_joints(h));
+                    self.timed("flesh follows", Self::move_flesh_with_sides);
+                    self.timed("bones on the ground", |world| {
+                        world.solve_shaped_bones_on_the_ground(width, floor_y, h)
+                    });
+                    self.timed("world bounds", |world| {
+                        world.constrain_to_world(width, floor_y)
+                    });
+                    self.timed("bony flesh", Self::carry_bony_flesh);
+                }
             }
             debug_assert!(
                 self.points
@@ -938,11 +952,32 @@ impl World {
     /// loosened holds like a slack rope, only once its bones pull past its
     /// slack, and lets them bend further.
     fn solve_soft_joints(&mut self, h: f64) {
+        self.solve_joints_of(h, false);
+    }
+
+    /// Holds the side-view fighters' joints as `solve_soft_joints` holds
+    /// every joint, once more, against where the floor has just put their
+    /// bones (`Materials::joint_floor_passes`).
+    fn solve_fighters_joints(&mut self, h: f64) {
+        self.solve_joints_of(h, true);
+    }
+
+    /// `solve_soft_joints`, of the side-view fighters' joints alone with
+    /// `fighters_only`.
+    fn solve_joints_of(&mut self, h: f64, fighters_only: bool) {
         let cap = 0.25 / h;
         let zeta = self.materials.bone_joint_damping_ratio;
         let sides = std::mem::take(&mut self.joint_sides);
         for index in 0..self.bone_joints.len() {
             let joint = self.bone_joints[index];
+            if fighters_only
+                && !self
+                    .bones
+                    .get(joint.a)
+                    .is_some_and(|bone| self.side_fighter(bone.body as usize))
+            {
+                continue;
+            }
             let Some(hold) = self.joint_hold(&joint) else {
                 continue;
             };

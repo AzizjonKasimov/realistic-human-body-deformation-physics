@@ -60,7 +60,18 @@ struct Tally {
     /// degrees, and the steps it stood [`JOINT_FOLDS_DEG`] or more past it,
     /// in each phase.
     folds: BTreeMap<String, [(f64, u32); 3]>,
+    /// Each whole joint's farthest pull past its rest gap, as a share of
+    /// it (`BoneJoint::stress`, what slips and tears a joint), and the
+    /// steps it was pulled [`NEAR_SLIPPING`] or more, in each phase, until
+    /// it slipped: how near the body came to hurting itself, where the
+    /// injuries are too few to tell two bodies apart.
+    stretches: BTreeMap<String, [(f64, u32); 3]>,
 }
+
+/// How far past its rest gap a joint is pulled near to slipping out of
+/// place, as a share of the gap: it slips at 0.46 under a load and at 0.805
+/// without (`judge_bone_joints`).
+const NEAR_SLIPPING: f64 = 0.3;
 
 /// Whether joint `joint` is a foot's toes' (`toes.rs`): a foot's bone to
 /// its toes'.
@@ -115,6 +126,13 @@ impl Tally {
         for (joint, folds) in other.folds {
             let entry = self.folds.entry(joint).or_default();
             for (into, (most, steps)) in entry.iter_mut().zip(folds) {
+                into.0 = into.0.max(most);
+                into.1 += steps;
+            }
+        }
+        for (joint, stretches) in other.stretches {
+            let entry = self.stretches.entry(joint).or_default();
+            for (into, (most, steps)) in entry.iter_mut().zip(stretches) {
                 into.0 = into.0.max(most);
                 into.1 += steps;
             }
@@ -545,9 +563,10 @@ fn try_once(
                     if tell && !bare_before.get(bare.bone).copied().unwrap_or(false) {
                         say!(
                             told,
-                            "  seed {seed}, {:.2} s (step {step}): bone through whole skin, {}, fighter {body} {}, {:.1} px out",
+                            "  seed {seed}, {:.2} s (step {step}): bone through whole skin, {} (bone {}), fighter {body} {}, {:.1} px out",
                             step as f64 * dt,
                             without_fighter(bone_name(&world, bare.bone)),
+                            bare.bone,
                             PHASES[phases[body]],
                             bare.out
                         );
@@ -613,6 +632,22 @@ fn try_once(
             entry.0 = entry.0.max(degrees);
             entry.1 += u32::from(degrees >= JOINT_FOLDS_DEG);
         }
+        // Whole joints pulled past their rest gaps: not one slipped or torn,
+        // already counted as an injury.
+        for (index, joint) in world.bone_joints.iter().enumerate() {
+            let body = world.bones[joint.a].body as usize;
+            let whole = !(joint.broken
+                || joint.subluxated
+                || joint.post_fracture_limited
+                || joint.fracture_link);
+            if body >= fighters || !whole {
+                continue;
+            }
+            let name = without_fighter(joint_name(&world, index));
+            let entry = &mut tally.stretches.entry(name).or_default()[phases[body]];
+            entry.0 = entry.0.max(joint.stress);
+            entry.1 += u32::from(joint.stress >= NEAR_SLIPPING);
+        }
     }
     (told, tally)
 }
@@ -633,7 +668,8 @@ fn try_once(
 /// and each of the first STEPS steps of every try: each fighter's phase and
 /// the joints standing 5 degrees or more past their ranges. `RP_TELL` also
 /// says what parted each joint and the joint's number, and each time a bone
-/// begins to show through whole skin, when, which, and how far; `RP_JOINT=J`
+/// begins to show through whole skin, when, which (and its number), and how
+/// far; `RP_JOINT=J`
 /// with `RP_JOINT_STEPS=FROM-TO` follows joint J through each phase of
 /// those steps (`inspect::followed_joint`), with what its fighter is doing
 /// down and the joint against its range, its muscles' aim and its stop's
@@ -709,7 +745,65 @@ fn print_self_harm() {
                 up.0, up.1, lying.0, lying.1, rising.0, rising.1
             );
         }
+        println!(
+            "  joints pulled past their rest gaps: the most, in percent of the gap, and steps {:.0}% or more past (up; lying; getting up); a joint slips at 46% under a load, 80% without:",
+            NEAR_SLIPPING * 100.0
+        );
+        let near: [u32; 3] = std::array::from_fn(|phase| {
+            total.stretches.values().map(|phases| phases[phase].1).sum()
+        });
+        for (joint, [up, lying, rising]) in &total.stretches {
+            if up.1 + lying.1 + rising.1 == 0 && up.0.max(lying.0).max(rising.0) < 0.2 {
+                continue;
+            }
+            println!(
+                "    {joint:<34} {:>4.0} {:>5}   {:>4.0} {:>5}   {:>4.0} {:>5}",
+                up.0 * 100.0,
+                up.1,
+                lying.0 * 100.0,
+                lying.1,
+                rising.0 * 100.0,
+                rising.1
+            );
+        }
+        println!(
+            "    {:<34} {:>10}   {:>10}   {:>10}",
+            "all joints, steps", near[0], near[1], near[2]
+        );
     }
+}
+
+/// A fighter the AI moves, falling onto its hand, keeps its wrist
+/// (`Materials::joint_floor_passes`): in pairs try 20, with the muscles that
+/// take time to pull (`muscle_activation`, `muscle_speed_strength`), the
+/// left fighter lands on its rear hand half a second in, and the floor,
+/// putting the hand back after the wrist's hold in each pass, passed only a
+/// tenth of its push on to the forearm and the body behind it: the wrist
+/// was squeezed 89% of its gap open and slipped, inside its range. Held
+/// again against where the floor has put the hand, it stays whole, and so
+/// does every other joint.
+#[test]
+fn a_fighter_landing_on_its_hand_keeps_its_wrist() {
+    let settings = |passes: &str| -> Vec<(String, String)> {
+        [
+            ("boxer_stance", "true"),
+            ("fighter_toes", "false"),
+            ("muscle_activation", "true"),
+            ("muscle_speed_strength", "true"),
+            ("joint_floor_passes", passes),
+        ]
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .to_vec()
+    };
+    let hurt = |passes: &str| {
+        let (_, tally) = try_once(Company::Pair(0.55), &settings(passes), 20, 0.6, false);
+        tally.self_inflicted()
+    };
+    assert!(
+        hurt("0") > 0,
+        "the wrist no longer slips without the joints held again: this test shows nothing"
+    );
+    assert_eq!(hurt("2"), 0, "a joint slipped or tore landing on the hand");
 }
 
 /// Prints how a movement AI's fighter stands in each stance

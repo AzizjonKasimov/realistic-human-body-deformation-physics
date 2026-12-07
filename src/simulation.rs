@@ -518,6 +518,23 @@ pub struct Materials {
     /// it (`--set muscle_speed_strength=true`). Read as each substep solves
     /// the joints.
     pub muscle_speed_strength: bool,
+    /// How many more times, after each of a substep's passes, a side-view
+    /// fighter's joints hold its bones together against where the floor
+    /// has just put them, the floor last (`soft.rs`): as PhysX and Unity
+    /// give a jointed character more solver iterations of its own (PhysX's
+    /// `setSolverIterationCounts`, Unity's `Rigidbody.solverIterations`).
+    /// A joint's hold is a soft constraint, as stiff as
+    /// its two pieces' mass allows, about the light arm's or shin's, and the
+    /// floor puts a sunken bone back after it in each pass: landing on an
+    /// arm or a shin, the floor stopped the light piece and only about a
+    /// tenth of its push reached the heavy trunk through the joint each
+    /// pass, so the joint was squeezed 1 to 2.5 cm open and slipped or tore
+    /// while still inside its range (`self_harm::print_self_harm`, 2026-12-07:
+    /// 7 to 9 joints hurt in 48 tries, the muscles' settings on or off).
+    /// With 2, none, at no cost the check can see. 0 as built, so that the
+    /// fights play as before; a movement AI's fighter can have them
+    /// (`--set joint_floor_passes=2`).
+    pub joint_floor_passes: usize,
     /// Whether a side-view fighter's foot standing flat on the floor rests
     /// on its heel as well as its ball. The floor bears both ends of a
     /// foot's bone at one height, the pressed sole under its ball
@@ -878,6 +895,7 @@ impl Default for Materials {
             boxer_stance: false,
             muscle_activation: false,
             muscle_speed_strength: false,
+            joint_floor_passes: 0,
             feet_rest_flat: false,
             fighters_by_ai: false,
             legs_across_hertz: 2.0,
