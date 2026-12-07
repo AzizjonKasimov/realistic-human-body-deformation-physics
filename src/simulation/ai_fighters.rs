@@ -1029,7 +1029,7 @@ impl World {
                 let mut paid = 0.0;
                 if let (Some(after), None) = (practice.landed_after, practice.landing_paid) {
                     let landing =
-                        practice.landing_pay * one_ai::hard_hit_share(practice.landed_at, after);
+                        practice.landing_pay * one_ai::landing_share(practice.landed_at, after);
                     practice.landing_paid = Some(landing);
                     paid += landing;
                 }

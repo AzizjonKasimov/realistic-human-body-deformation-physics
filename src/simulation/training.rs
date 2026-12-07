@@ -224,10 +224,11 @@ pub struct Practice {
     pub hard_hit_pay: f64,
     /// For the one AI in pairs, a punch paid by what it does: up to this,
     /// once, as it first lands on the head, by how hard and how soon after
-    /// its key (`one_ai::hard_hit_share`), and a quarter of what its landing
-    /// was paid more as its fist comes back to the guard, by how soon after
-    /// the landing (`one_ai::back_share`). While it goes out, until it lands
-    /// and for at most `one_ai::PUNCH_LATE` after its key, each action is
+    /// its key (`one_ai::landing_share`, in full by 0.2 s), and a quarter of
+    /// what its landing was paid more as its fist comes back to the guard,
+    /// by how soon after the landing (`one_ai::back_share`). While it goes
+    /// out, until it lands and for at most `one_ai::PUNCH_LATE` after its
+    /// key, each action is
     /// paid for its fist coming to the jaw as before (which draws the
     /// fighters into reach: without it they kept 0.29 body heights more room
     /// than two fighters stand at, run landpay5); from then on, as standing

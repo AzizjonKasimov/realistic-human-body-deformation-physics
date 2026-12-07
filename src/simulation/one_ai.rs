@@ -464,6 +464,23 @@ pub(crate) fn hard_hit_share(speed: f64, after: f64) -> f64 {
     hard * hard * soon
 }
 
+/// How soon after its key a punch paid as it lands (`training::Practice::
+/// landing_pay`) lands for its pay to be in full, in seconds: paid in full
+/// up to `PUNCH_SOON`, run landpay5b's jab waited about 250 ms after its key
+/// to wind up and still landed within it, at 12 m/s; the user wants the
+/// punches to answer at once, and the muscle body's own fast jab lands 100
+/// ms after its key (run muscles5's check-up).
+const LANDING_SOON: f64 = 0.2;
+
+/// How much of a punch's landing pay it earns, landing on the head at
+/// `speed` metres a second, `after` seconds after its key: as
+/// `hard_hit_share`, but in full only by `LANDING_SOON`.
+pub(crate) fn landing_share(speed: f64, after: f64) -> f64 {
+    let hard = (speed / HARD_PUNCH).min(1.0);
+    let soon = ((PUNCH_LATE - after) / (PUNCH_LATE - LANDING_SOON)).clamp(0.0, 1.0);
+    hard * hard * soon
+}
+
 /// How much of a landed punch's pay its fist earns again by coming back to
 /// the guard (`training::Practice::landing_pay`): a quarter, so that the
 /// landing stays what the punch is for.
