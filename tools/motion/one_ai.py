@@ -460,6 +460,21 @@ def copy_teachers(engine, learner, samples: int, rounds: int, epochs: int, log, 
     return lines
 
 
+def pay_lines(args) -> str:
+    """How the run paid and charged its fighters in practice, a `NAME=VALUE`
+    a line (`RUN/ais/pay.txt`, beside its `settings.txt`): the check-up pays
+    its punch tries the same way (`diagnosis.rs`, `ai_pay`), where it had
+    paid every run the way runs were paid before `--landing-pay`."""
+    pay = {
+        "blow_cost": args.blow_cost,
+        "effort_cost": args.effort_cost,
+        "punch_effort_free": args.punch_effort_free,
+        "hard_hit_pay": args.hard_hit_pay,
+        "landing_pay": args.landing_pay,
+    }
+    return "".join(f"{name}={value:g}\n" for name, value in pay.items())
+
+
 def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
     """Trains the one AI (`train.py --one-ai`): copies the teachers, then
     practises by XQC with the judge's style reward, for --minutes."""
@@ -485,6 +500,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         effort_cost=args.effort_cost,
         punch_effort_free=args.punch_effort_free,
         hard_hit_pay=args.hard_hit_pay,
+        landing_pay=args.landing_pay,
         groups=args.groups,
     )
     n, obs_size, act = engine.envs, engine.obs, engine.act
@@ -708,6 +724,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
                 snapshot = args.out / f"minute_{saved_at / 60:g}" / "ais"
                 snapshot.mkdir(parents=True, exist_ok=True)
                 (snapshot / "settings.txt").write_text("".join(f"{setting}\n" for setting in args.set), encoding="utf-8")
+                (snapshot / "pay.txt").write_text(pay_lines(args), encoding="utf-8")
                 export_policy.write_policy(learner.actor_states()[0], obs_size, act, snapshot / "free.bin")
                 spent["saving the AI"] += time.perf_counter() - timed_from
             if samples // (64 * n) > rounds:
@@ -755,6 +772,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
     folder = args.out / "ais"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "settings.txt").write_text("".join(f"{setting}\n" for setting in args.set), encoding="utf-8")
+    (folder / "pay.txt").write_text(pay_lines(args), encoding="utf-8")
     exported = export_policy.write_policy(state, obs_size, act, folder / "free.bin")
 
     def third(part: list) -> str:
@@ -776,6 +794,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         + (f", the muscles' work costing {args.effort_cost:g} by how hard they worked" if args.effort_cost else "")
         + (f" (free for {args.punch_effort_free:g} s after a punch's key)" if args.punch_effort_free else "")
         + (f", a hard, early hit on the head paid up to {args.hard_hit_pay:g} more" if args.hard_hit_pay else "")
+        + (f", each punch paid as it lands, up to {args.landing_pay:g} by how hard and how soon, and a quarter of that again as its fist comes back soon after, its coming to the jaw paid only while it goes out" if args.landing_pay else "")
         + (f"; the arms' aims kept near their tries at {args.arm_anchor:g}, the rest at {args.anchor:g}" if args.arm_anchor is not None else f"; its actions kept near their tries at {args.anchor:g}")
         + f", its learning rate {args.actor_rate:g}, its tries' entropy {args.entropy_per_action:g} an action"
         + ".",

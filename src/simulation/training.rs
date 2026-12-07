@@ -222,6 +222,25 @@ pub struct Practice {
     /// slowly, landing at 3 to 4 m/s. The user's wish, 2026-12-06: punches
     /// as fast and as strong as they can be.
     pub hard_hit_pay: f64,
+    /// For the one AI in pairs, a punch paid by what it does: up to this,
+    /// once, as it first lands on the head, by how hard and how soon after
+    /// its key (`one_ai::hard_hit_share`), and a quarter of what its landing
+    /// was paid more as its fist comes back to the guard, by how soon after
+    /// the landing (`one_ai::back_share`). While it goes out, until it lands
+    /// and for at most `one_ai::PUNCH_LATE` after its key, each action is
+    /// paid for its fist coming to the jaw as before (which draws the
+    /// fighters into reach: without it they kept 0.29 body heights more room
+    /// than two fighters stand at, run landpay5); from then on, as standing
+    /// in the guard is. 0 pays a punch as before, each action after its
+    /// fist first came within `HIT_DISTANCE` of the jaw, landed or not,
+    /// until the fist came back: the AIs left their fists out and touched
+    /// slowly, which paid half as much as the hardest hit on every action
+    /// (runs free15, shake15, joints15: the jab's fist never back at its
+    /// guard, joints15's landing 467 ms after its key). The user's
+    /// direction, 2026-12-07 ("Yes, fix the pay"), as boxing AIs are paid
+    /// for each hit's damage as it lands (Won, Gopinath and Hodgins 2021;
+    /// Zhu et al. 2023).
+    pub landing_pay: f64,
 }
 
 /// The share of a punch's reward that is for its fist coming to its target

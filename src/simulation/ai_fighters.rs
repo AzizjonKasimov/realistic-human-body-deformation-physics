@@ -372,6 +372,13 @@ struct AiPractice {
     punch_effort_free: f64,
     hard_hit_pay: f64,
     hard_hit_paid: bool,
+    /// What a punch is paid by what it does, once, as it lands and as its
+    /// fist comes back (`training::Practice::landing_pay`; 0 for each
+    /// action's pay as before); what the punch under way was paid for its
+    /// landing, once it was; and whether its coming back has been paid.
+    landing_pay: f64,
+    landing_paid: Option<f64>,
+    back_paid: bool,
     /// Since its last action ended: the blows taken, each by its speed over
     /// a hard punch's (at most 1); and its muscles' work summed over the
     /// steps, and the steps.
@@ -937,8 +944,67 @@ impl World {
                 }
                 _ => 0.0,
             };
-            hard_hit
-                + one_ai::task_reward(
+            // A punch paid by what it does (`landing_pay`): as it first lands
+            // on the head, by how hard and how soon after its key, and as
+            // its fist then comes back to the guard, by how soon after the
+            // landing. While it goes out, until it lands and for at most
+            // `PUNCH_LATE` after its key, each action is paid for its fist
+            // coming to the jaw as before, which draws the punch and its
+            // fighter to the target: paid each action as standing is from
+            // the key, the fighters kept 0.29 body heights more room than
+            // two fighters stand at and landed 21% of their punches against
+            // 64% (run landpay5). From then on each action is paid as
+            // standing in the guard is, so that a fist held out, or one that
+            // touched the jaw without landing, earns nothing more.
+            let task = if practice.landing_pay > 0.0 && follow.clip.is_strike() {
+                let age = ai
+                    .punching
+                    .as_ref()
+                    .map_or(f64::INFINITY, |punch| punch.age + dt);
+                let going_out = practice.landed_after.is_none() && age < one_ai::PUNCH_LATE;
+                let mut paid = 0.0;
+                if let (Some(after), None) = (practice.landed_after, practice.landing_paid) {
+                    let landing =
+                        practice.landing_pay * one_ai::hard_hit_share(practice.landed_at, after);
+                    practice.landing_paid = Some(landing);
+                    paid += landing;
+                }
+                let back = ai.punching.as_ref().filter(|punch| {
+                    punch.set_off && self.punch_reach(body, punch.hand) - punch.guard < FIST_SET_OFF
+                });
+                if let (Some(landing), Some(after), Some(punch)) =
+                    (practice.landing_paid, practice.landed_after, back)
+                {
+                    if !practice.back_paid {
+                        practice.back_paid = true;
+                        paid +=
+                            landing * one_ai::BACK_PAY * one_ai::back_share(punch.age + dt - after);
+                    }
+                }
+                let each = if going_out {
+                    one_ai::task_reward(
+                        follow.clip,
+                        &follow.last_body,
+                        fighter,
+                        dt,
+                        None,
+                        None,
+                        fist_off.filter(|_| in_reach),
+                    )
+                } else {
+                    one_ai::task_reward(
+                        Clip::Stand,
+                        &follow.last_body,
+                        fighter,
+                        dt,
+                        None,
+                        None,
+                        None,
+                    )
+                };
+                paid + each
+            } else {
+                one_ai::task_reward(
                     follow.clip,
                     &follow.last_body,
                     fighter,
@@ -947,8 +1013,8 @@ impl World {
                     practice.landed_after,
                     fist_off.filter(|_| in_reach),
                 )
-                - practice.blow_cost * practice.taken
-                - practice.effort_cost * effort
+            };
+            hard_hit + task - practice.blow_cost * practice.taken - practice.effort_cost * effort
         } else {
             match fist_off {
                 Some(_) if practice.hit => (1.0 - AIM_SHARE) * tracking + AIM_SHARE,
@@ -1017,9 +1083,9 @@ impl World {
 
     /// Sets what blows taken and the muscles' work cost each fighter
     /// training moves, for how long after a punch's key the work is free,
-    /// and what a hard, early hit pays, as `practice` says
-    /// (`training::Practice::blow_cost`, `effort_cost`,
-    /// `punch_effort_free`, `hard_hit_pay`).
+    /// what a hard, early hit pays, and whether a punch is paid only by what
+    /// it does, as `practice` says (`training::Practice::blow_cost`,
+    /// `effort_cost`, `punch_effort_free`, `hard_hit_pay`, `landing_pay`).
     pub(crate) fn price_the_ais(&mut self, practice: &Practice) {
         for state in &mut self.bodies {
             if let Some(own) = state.ai.as_mut().and_then(|ai| ai.practice.as_mut()) {
@@ -1027,6 +1093,7 @@ impl World {
                 own.effort_cost = practice.effort_cost;
                 own.punch_effort_free = practice.punch_effort_free;
                 own.hard_hit_pay = practice.hard_hit_pay;
+                own.landing_pay = practice.landing_pay;
             }
         }
     }
@@ -1257,6 +1324,8 @@ impl World {
                 practice.landed_at = 0.0;
                 practice.landed_after = None;
                 practice.hard_hit_paid = false;
+                practice.landing_paid = None;
+                practice.back_paid = false;
             }
         }
     }
@@ -1400,6 +1469,38 @@ mod tests {
             items.push(set);
         }
         crate::parse_settings(&items).expect("RP_AIS's and RP_SET's settings")
+    }
+
+    /// How the run `RP_AIS` names paid and charged its fighters in practice
+    /// (its `pay.txt`, a `NAME=VALUE` a line, as `train.py` writes it:
+    /// `training::Practice::blow_cost`, `effort_cost`, `punch_effort_free`,
+    /// `hard_hit_pay`, `landing_pay`), for the read-outs that pay what the
+    /// AIs do as training did (`World::price_the_ais`); as runs were paid
+    /// before 2026-12-07 for a run with none.
+    fn ai_pay() -> Practice {
+        let mut practice = Practice::default();
+        let Ok(folder) = std::env::var("RP_AIS") else {
+            return practice;
+        };
+        let file = std::path::Path::new(&folder).join("pay.txt");
+        let Ok(text) = std::fs::read_to_string(file) else {
+            return practice;
+        };
+        for line in text.lines() {
+            let Some((name, value)) = line.split_once('=') else {
+                continue;
+            };
+            let value: f64 = value.trim().parse().expect("a pay is a number");
+            match name.trim() {
+                "blow_cost" => practice.blow_cost = value,
+                "effort_cost" => practice.effort_cost = value,
+                "punch_effort_free" => practice.punch_effort_free = value,
+                "hard_hit_pay" => practice.hard_hit_pay = value,
+                "landing_pay" => practice.landing_pay = value,
+                other => panic!("pay.txt names no pay `{other}`"),
+            }
+        }
+        practice
     }
 
     /// `world`'s fighters moved by the AIs in the folder `RP_AIS` names, if

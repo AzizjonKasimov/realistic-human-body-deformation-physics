@@ -450,7 +450,7 @@ pub(crate) const HARD_PUNCH: f64 = 9.0;
 /// cross takes 0.31 +/- 0.06 s from the fist setting off to landing
 /// (Cheraghi et al. 2014), and a player at the keys wants it at once.
 const PUNCH_SOON: f64 = 0.35;
-const PUNCH_LATE: f64 = 0.7;
+pub(crate) const PUNCH_LATE: f64 = 0.7;
 
 /// How much of the pay for a hard hit a punch landing on the head at `speed`
 /// metres a second, `after` seconds after its key, earns
@@ -462,6 +462,26 @@ pub(crate) fn hard_hit_share(speed: f64, after: f64) -> f64 {
     let hard = (speed / HARD_PUNCH).min(1.0);
     let soon = ((PUNCH_LATE - after) / (PUNCH_LATE - PUNCH_SOON)).clamp(0.0, 1.0);
     hard * hard * soon
+}
+
+/// How much of a landed punch's pay its fist earns again by coming back to
+/// the guard (`training::Practice::landing_pay`): a quarter, so that the
+/// landing stays what the punch is for.
+pub(crate) const BACK_PAY: f64 = 0.25;
+
+/// How soon after a punch lands its fist is back at its guard for its
+/// coming back to be paid in full, and how late for it to be paid nothing,
+/// in seconds: a fist left out is open to a counter, so a boxer brings it
+/// straight back, here given about as long as a trained boxer's straight
+/// punch takes to go out (0.31 s, Cheraghi et al. 2014).
+const BACK_SOON: f64 = 0.3;
+const BACK_LATE: f64 = 0.8;
+
+/// How much of a landed punch's coming-back pay its fist earns, back at its
+/// guard `since` seconds after the punch landed: all of it by `BACK_SOON`,
+/// none from `BACK_LATE`.
+pub(crate) fn back_share(since: f64) -> f64 {
+    ((BACK_LATE - since) / (BACK_LATE - BACK_SOON)).clamp(0.0, 1.0)
 }
 
 /// What move `clip` is for, rewarded over an action `dt` seconds long after

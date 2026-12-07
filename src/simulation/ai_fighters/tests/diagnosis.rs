@@ -213,6 +213,10 @@ fn throw(ais: &'static TrainedAis, spacing: f64, clip: Clip, proper: bool) -> Th
     let policy = ais.free.as_ref().expect("the run's one AI (free.bin)");
     let last_action = sees_last_action(&world, policy);
     world.hand_the_ais_to_training(None, true, None, last_action);
+    // Paid as the run's training paid (`ai_pay`): paid the old way, a run
+    // paid only for its punches' landings was told a missed punch was paid
+    // almost as much as one that landed (run landpay5).
+    world.price_the_ais(&ai_pay());
     world.practise_ais();
     let side = punching_side(clip);
     let arm = arm_places(side);

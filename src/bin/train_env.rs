@@ -68,6 +68,11 @@
 //! makes the work free for S seconds after a punch's key, and
 //! `--hard-hit-pay W` pays a punch landing on the head up to W once more,
 //! by how hard and how soon (`punch_effort_free`, `hard_hit_pay`).
+//! `--landing-pay W` pays a punch by what it does: up to W, once, as it
+//! lands on the head, by how hard and how soon, and part of that again as
+//! its fist comes back to the guard; its fist coming to the jaw is paid only
+//! while the punch goes out, and each action after as standing is
+//! (`landing_pay`).
 //!
 //! With `--pairs`, threads kept for the whole practice step the pairs, each
 //! taking the next pair waiting (`practice_pool.rs`), and `--groups G` splits
@@ -700,6 +705,9 @@ fn main() -> io::Result<()> {
             .and_then(|v| v.parse().ok())
             .unwrap_or(0.0),
         hard_hit_pay: value("--hard-hit-pay")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0),
+        landing_pay: value("--landing-pay")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0.0),
         ..Practice::default()

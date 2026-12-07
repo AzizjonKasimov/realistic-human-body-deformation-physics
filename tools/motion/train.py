@@ -166,6 +166,7 @@ class Engine:
         effort_cost=0.0,
         punch_effort_free=0.0,
         hard_hit_pay=0.0,
+        landing_pay=0.0,
         groups=1,
     ):
         if not EXE.exists():
@@ -198,6 +199,7 @@ class Engine:
             + (["--effort-cost", str(effort_cost)] if effort_cost else [])
             + (["--punch-effort-free", str(punch_effort_free)] if punch_effort_free else [])
             + (["--hard-hit-pay", str(hard_hit_pay)] if hard_hit_pay else [])
+            + (["--landing-pay", str(landing_pay)] if landing_pay else [])
             + (["--groups", str(groups)] if groups > 1 else []),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -1556,6 +1558,7 @@ def main():
     parser.add_argument("--no-checkup", action="store_true", help="with --one-ai: skip the check-up at the end (checkup.py, RUN/checkup.txt)")
     parser.add_argument("--punch-effort-free", type=float, default=0.0, help="with --one-ai --effort-cost: the muscles' work costs nothing for this many seconds after a punch's key")
     parser.add_argument("--hard-hit-pay", type=float, default=0.0, help="with --one-ai: a punch landing on the head is paid up to this once more, by its speed over 9 m/s squared and how soon after its key")
+    parser.add_argument("--landing-pay", type=float, default=0.0, help="with --one-ai: a punch paid by what it does: up to this, once, as it lands on the head, by its speed over 9 m/s squared and how soon after its key, and a quarter of that again as its fist comes back to the guard soon after; its fist coming to the jaw paid only while it goes out (until it lands, at most 0.7 s), each action after paid as standing is (0: each action paid as before, a fist held out or touching the jaw paid on every action)")
     parser.add_argument("--last-action", action="store_true", help="with --one-ai: the AI also sees the action it chose last, after all it sees (an --init run that did not takes it in at zero weight)")
     parser.add_argument("--fresh-buffer", action="store_true", help="with --one-ai --init: leave the run's buffer behind (its samples gathered under other rewards or recordings)")
     parser.add_argument("--judge-window", type=int, default=1, help="with --one-ai: how many actions in a row the style judge sees (one cannot show a shake)")
