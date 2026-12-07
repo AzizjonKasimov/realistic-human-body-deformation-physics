@@ -2147,6 +2147,55 @@ mod tests {
         );
     }
 
+    /// Prints, for each joint of a fighter the AI moves (`RP_AIS`'s body,
+    /// `RP_SET`), how stiffly its muscles hold it as built and as the solver
+    /// lets them (`World::solve_joint_drives`: no stiffer than its two
+    /// pieces' turning mass rings at a quarter of the substep rate), in
+    /// newton metres a radian, and the two pieces' turning masses, in
+    /// kilogram square metres (`cargo test --release --lib print_joint_caps
+    /// -- --ignored --nocapture`). A joint the cap holds far below its
+    /// muscles' stiffness bends far more under a push than its muscles would
+    /// let it.
+    #[test]
+    #[ignore = "prints how the solver caps each joint's muscles; run with --ignored --nocapture"]
+    fn print_joint_caps() {
+        let mut world = fighters();
+        for _ in 0..30 {
+            step_world(&mut world, &[]);
+        }
+        world.measure_bone_pieces();
+        world.measure_joint_sides();
+        let h = world.materials.fixed_dt / world.materials.substeps.max(1) as f64;
+        let cap = 2.0 * std::f64::consts::PI * 0.25 / h;
+        let newton_metres = world.newton_metres();
+        let kg_square_metres = |mass: f64| {
+            let m_per_px = world.mm_per_px() * 0.001;
+            mass * super::super::soft::KG_PER_MASS * m_per_px * m_per_px
+        };
+        println!("joint: muscles' stiffness as built / as the solver lets it, N m a radian (share); the pieces' turning mass, kg m^2");
+        for (index, joint) in world.bone_joints.iter().enumerate() {
+            if world.joint_body(joint) != 0 || joint.drive.stiffness <= 0.0 {
+                continue;
+            }
+            let Some(Some(sides)) = world.joint_sides.get(index) else {
+                continue;
+            };
+            let mass = sides.turning_mass(false);
+            let built = joint.drive.stiffness;
+            let allowed = mass * cap * cap / newton_metres;
+            let [inner, outer] = sides.pieces();
+            println!(
+                "  {:<40} {:>7.0} / {:>7.0} ({:>3.0}%); inner {:.4}, outer {:.4}",
+                crate::inspect::joint_name(&world, index),
+                built,
+                built.min(allowed),
+                100.0 * built.min(allowed) / built,
+                kg_square_metres(inner.inertia),
+                kg_square_metres(outer.inertia),
+            );
+        }
+    }
+
     /// Prints how much the fighters the AI moves shake standing with their
     /// aims held still, against the recorded person's (`cargo test
     /// --release --lib print_still_shake -- --ignored --nocapture`): two
@@ -2164,11 +2213,26 @@ mod tests {
     /// halfway from the last's toward the AI's. With the trunk held, joints15's
     /// trunk shook 25.3 times the recorded person's in fights; moving only
     /// the arms 7.0, only the legs 24.7, the legs smoothed 18.5 (2026-12-07):
-    /// stepping shakes the trunk, through the hips. `RP_KEYS=1` presses
-    /// keys as the random fights do (`RandomMoves`, one fight a seed of
-    /// `RP_SEEDS`, default 1 to 8, 20 s each). Each also prints how much of
-    /// the trunk's turn is tremor, what a moving average over five actions
-    /// (a sixth of a second) leaves, against the recordings'.
+    /// stepping shakes the trunk, through the hips. `RP_STILL=legs-wave`
+    /// steps the legs in place in a smooth wave with no AI (`legs_wave`).
+    /// `RP_KEYS=1` presses keys as the random fights do (`RandomMoves`, one
+    /// fight a seed of `RP_SEEDS`, default 1 to 8, 20 s each). Each also
+    /// prints how much of the trunk's turn is tremor, what a moving average
+    /// over five actions (a sixth of a second) leaves, against the
+    /// recordings'. For the first seed's fight, `RP_SERIES=FILE` writes the
+    /// left fighter step by step (`series_line`: its feet, its legs' and
+    /// lower back's torques, and for its hips and lower back what their
+    /// muscles were asked for beside what the joints did), and `RP_JOLTS=1`
+    /// prints which of the solver's work jolted its pelvis, lower back and
+    /// hips (`StageJolts`). `RP_RISE=SECONDS` has every muscle of both
+    /// fighters change how hard it pulls by its whole strength no faster
+    /// than in that time, as the neck's do as built (`JointDrive::rise`).
+    /// Found with them (2026-12-07): the muscles carry the pelvis's jolts
+    /// (their share 1.7 of them in joints15's fights, the joints' holds
+    /// taking 1.3 back, the flesh and the feet next to nothing), and the
+    /// hips' muscles' torques change 56 to 77 N m a step, mostly as the
+    /// AI's hip aims jump (12 degrees a step at the lead hip), which the
+    /// muscles pass on at once.
     #[test]
     #[ignore = "prints how much a fighter held still shakes; run with --ignored --nocapture"]
     fn print_still_shake() {
@@ -2192,7 +2256,8 @@ mod tests {
         let mut down_steps = 0;
         let mut dt = 0.0;
         for &seed in &seeds {
-            let (fight, fight_tremor, down) = still_fight(&mode, keys, seed, seconds);
+            let (fight, fight_tremor, down) =
+                still_fight(&mode, keys, seed, seconds, seed == seeds[0]);
             for (sum, mine) in wobble.iter_mut().zip(fight) {
                 sum.0 += mine.0;
                 sum.1 += mine.1;
@@ -2212,6 +2277,7 @@ mod tests {
                     "the run's AI choosing its own actions but the trunk's, held at the stance's",
                 "ai-arms" => "the run's AI moving only the arms, the rest held at the stance's",
                 "ai-legs" => "the run's AI moving only the legs, the rest held at the stance's",
+                "legs-wave" => "the legs stepping in place in a smooth wave, no AI, the rest held at the stance's",
                 "ai-legs-smooth" => {
                     "the run's AI moving only the legs, its leg aims smoothed, the rest held at the stance's"
                 }
@@ -2277,14 +2343,183 @@ mod tests {
         tremor
     }
 
+    /// What each kind of the solver's work did to the left fighter's pelvis,
+    /// lower back and hips over the steps of a fight (`print_still_shake`
+    /// with `RP_JOLTS=1`; `World::trace` on its pelvis, its two thighs and
+    /// its lumbar bone): each step's jolt of each, how much its turn over
+    /// the step changed from the step before's (the second difference of its
+    /// angle a step apart), split by which work turned it, the phases of
+    /// one constraint (its warm start and its passes) taken together. A
+    /// work's share of a jolt is how much of the jolt's spread it carries;
+    /// the shares add up to about one, and a negative share takes the jolt
+    /// back.
+    #[derive(Default)]
+    struct StageJolts {
+        /// Each work: its name, its turn over the last step of the pelvis,
+        /// the lower back, the lead hip and the rear hip, and its share of
+        /// each one's jolt so far, added up (`add`).
+        works: Vec<(String, [f64; 4], [f64; 4])>,
+        /// Each one's jolt, squared and added up; the steps counted.
+        jolts: [f64; 4],
+        steps: u32,
+        /// Whether the step before was counted, so that this step's turns
+        /// can be set against its.
+        counted: bool,
+    }
+
+    impl StageJolts {
+        /// The bones traced for fighter `body`: its pelvis, the second bones
+        /// of its lead hip, its rear hip and its lower back, in that order.
+        fn bones(world: &World, body: usize) -> Vec<Traced> {
+            use crate::profile::Hinge;
+            let rig = world.bodies[body].fighter.as_ref().expect("a fighter");
+            let beyond = |hinge| world.bone_joints[rig.hinge(hinge)].b;
+            vec![
+                Traced::Bone(rig.pelvis),
+                Traced::Bone(beyond(Hinge::Hip(Side::Lead))),
+                Traced::Bone(beyond(Hinge::Hip(Side::Rear))),
+                Traced::Bone(beyond(Hinge::Back)),
+            ]
+        }
+
+        /// Adds the last step's traced phases; `standing` is false for a
+        /// step the fighter was down in, which is not counted, nor is the
+        /// step after it set against it.
+        fn add(&mut self, world: &World, standing: bool) {
+            // Each work's turn over the step of the pelvis, the lower back,
+            // the lead hip and the rear hip.
+            let mut turns: Vec<(String, [f64; 4])> = Vec::new();
+            for stage in world.traced_stages() {
+                // The step's prediction is taken back, untraced, as the
+                // solver splits the step into substeps
+                // (`inspect::followed_joint`).
+                if stage.phase == "predict" {
+                    continue;
+                }
+                let name = stage.phase.trim_start_matches("warm start: ").to_string();
+                let index = match turns.iter().position(|(work, _)| *work == name) {
+                    Some(index) => index,
+                    None => {
+                        turns.push((name, [0.0; 4]));
+                        turns.len() - 1
+                    }
+                };
+                let sums = &mut turns[index].1;
+                // The pelvis turns itself and, the other way, each joint it is
+                // the first bone of; the others turn their own joint.
+                match stage.target {
+                    0 => {
+                        sums[0] += stage.turned;
+                        sums[1] -= stage.turned;
+                        sums[2] -= stage.turned;
+                        sums[3] -= stage.turned;
+                    }
+                    1 => sums[2] += stage.turned,
+                    2 => sums[3] += stage.turned,
+                    _ => sums[1] += stage.turned,
+                }
+            }
+            for (name, _) in &turns {
+                if !self.works.iter().any(|(work, _, _)| work == name) {
+                    self.works.push((name.clone(), [0.0; 4], [0.0; 4]));
+                }
+            }
+            let now = |name: &str| {
+                turns
+                    .iter()
+                    .find(|(work, _)| work == name)
+                    .map_or([0.0; 4], |(_, sums)| *sums)
+            };
+            if standing && self.counted {
+                let mut jolt = [0.0; 4];
+                for (name, before, _) in &self.works {
+                    let after = now(name);
+                    for q in 0..4 {
+                        jolt[q] += after[q] - before[q];
+                    }
+                }
+                for q in 0..4 {
+                    self.jolts[q] += jolt[q] * jolt[q];
+                }
+                for work in &mut self.works {
+                    let after = now(&work.0);
+                    for q in 0..4 {
+                        work.2[q] += (after[q] - work.1[q]) * jolt[q];
+                    }
+                }
+                self.steps += 1;
+            }
+            for work in &mut self.works {
+                work.1 = now(&work.0);
+            }
+            self.counted = standing;
+        }
+
+        /// Prints what `add` gathered: each one's jolt, then each work's
+        /// share of each.
+        fn print(&self) {
+            let steps = f64::from(self.steps.max(1));
+            let degrees = |sum: f64| (sum / steps).sqrt().to_degrees();
+            println!(
+                "jolts, deg a step (root mean square over {} steps): pelvis {:.3}, lower back {:.3}, lead hip {:.3}, rear hip {:.3}",
+                self.steps,
+                degrees(self.jolts[0]),
+                degrees(self.jolts[1]),
+                degrees(self.jolts[2]),
+                degrees(self.jolts[3])
+            );
+            println!(
+                "work: share of the jolt of the pelvis, the lower back, the lead hip, the rear hip"
+            );
+            let share = |work: &(String, [f64; 4], [f64; 4]), q: usize| {
+                work.2[q] / self.jolts[q].max(1e-30)
+            };
+            let mut works: Vec<_> = self.works.iter().collect();
+            works.sort_by(|a, b| {
+                let size = |work: &(String, [f64; 4], [f64; 4])| {
+                    (0..4).map(|q| share(work, q).abs()).fold(0.0, f64::max)
+                };
+                size(b).total_cmp(&size(a))
+            });
+            let mut total = [0.0; 4];
+            for work in &works {
+                for (q, sum) in total.iter_mut().enumerate() {
+                    *sum += share(work, q);
+                }
+            }
+            for work in works.iter().take(14) {
+                println!(
+                    "  {:<22} {:+.2} {:+.2} {:+.2} {:+.2}",
+                    work.0,
+                    share(work, 0),
+                    share(work, 1),
+                    share(work, 2),
+                    share(work, 3)
+                );
+            }
+            println!(
+                "  {:<22} {:+.2} {:+.2} {:+.2} {:+.2}",
+                "(all together)", total[0], total[1], total[2], total[3]
+            );
+        }
+    }
+
     /// One fight of `print_still_shake`: its wobble, its trunk's tremor, and
-    /// the fighter-steps down.
+    /// the fighter-steps down; with `record` and `RP_SERIES=FILE`, the left
+    /// fighter step by step into FILE (`series_line`), and with `record` and
+    /// `RP_JOLTS=1`, what each phase of the solver did to its hips and lower
+    /// back over the steps (`StageJolts`).
     fn still_fight(
         mode: &str,
         keys: bool,
         seed: u64,
         seconds: f64,
+        record: bool,
     ) -> ([(f64, u32); 4], (f64, u32), u32) {
+        let mut series = std::env::var("RP_SERIES")
+            .ok()
+            .filter(|_| record)
+            .map(|path| vec![path, SERIES_HEADER.to_string()]);
         let own = mode.starts_with("ai");
         let mut world = fighters();
         // A second in their stances, moved by the run's AI, as the check-up's
@@ -2300,6 +2535,29 @@ mod tests {
             own && policy.is_some_and(|policy| diagnosis::sees_last_action(&world, policy));
         world.hand_the_ais_to_training(None, true, None, last_action);
         world.practise_ais();
+        // With `RP_RISE=SECONDS`, every muscle of both fighters changes how
+        // hard it pulls by its whole strength no faster than in that time
+        // (`JointDrive::rise`), as the neck's do as built.
+        if let Some(rise) = std::env::var("RP_RISE")
+            .ok()
+            .and_then(|value| value.parse::<f64>().ok())
+        {
+            for index in 0..world.bone_joints.len() {
+                let joint = world.bone_joints[index];
+                let fighter = world
+                    .bodies
+                    .get(world.joint_body(&joint))
+                    .is_some_and(|state| state.fighter.is_some());
+                if fighter && joint.drive.stiffness > 0.0 {
+                    world.bone_joints[index].drive.rise = joint.drive.rise.max(rise);
+                }
+            }
+        }
+        let mut stages = (record && std::env::var("RP_JOLTS").is_ok()).then(StageJolts::default);
+        if stages.is_some() {
+            let traced = StageJolts::bones(&world, 0);
+            world.trace(&traced);
+        }
         let still: Vec<Vec<f32>> = (0..2)
             .map(|body| {
                 let mut action = one_ai::free_action(&world, body, &[0.0; ACTION_SIZE]);
@@ -2330,6 +2588,8 @@ mod tests {
             .chain((ACTION_SIZE..ACTION_SIZE + one_ai::TRUNK_AIMS).filter(|_| !moving(1)))
             .collect();
         let steps = (seconds / dt) as usize;
+        // Steps since the moves began, for `legs-wave`.
+        let mut waved = 0.0;
         for _ in 0..steps {
             for body in 0..2 {
                 // At each action's start, as training asks for it: the
@@ -2345,6 +2605,9 @@ mod tests {
                 }
                 let mut action = match (own, policy) {
                     (true, Some(policy)) => policy.act(&seen[..policy.inputs().min(seen.len())]),
+                    _ if mode == "legs-wave" => {
+                        legs_wave(&world, body, waved * world.materials.fixed_dt)
+                    }
                     _ => still[body].clone(),
                 };
                 if mode == "ai-legs-smooth" {
@@ -2378,6 +2641,13 @@ mod tests {
             };
             step_world(&mut world, &pressed);
             world.practise_ais();
+            waved += 1.0;
+            if let Some(lines) = series.as_mut() {
+                lines.push(series_line(&world, 0));
+            }
+            if let Some(stages) = stages.as_mut() {
+                stages.add(&world, !world.fighter_fallen(0));
+            }
             for body in 0..2 {
                 let _ = world.take_judged(body);
                 // Down, it is the hand-written moves', and its turns count
@@ -2392,7 +2662,145 @@ mod tests {
         for row in &turns {
             add_tremor(&mut tremor, row);
         }
+        if let Some(lines) = series {
+            std::fs::write(&lines[0], lines[1..].join("\n") + "\n")
+                .expect("RP_SERIES names a file to write");
+        }
+        if let Some(stages) = &stages {
+            stages.print();
+        }
         (wobble, tremor, down_steps)
+    }
+
+    /// The action that steps fighter `body`'s legs in place in a smooth
+    /// wave `seconds` into it, its other joints held at the stance's
+    /// (`print_still_shake`'s `legs-wave`): each hip, knee and ankle turned
+    /// from its stance's by a sine at 1.5 a second, the legs half a wave
+    /// apart, as far as a slow step in place turns them (hip 0.25 rad, knee
+    /// 0.35, ankle 0.15), the knee bending as the hip comes forward. No AI:
+    /// what shakes the trunk then is the body and its muscles.
+    fn legs_wave(world: &World, body: usize, seconds: f64) -> Vec<f32> {
+        use crate::profile::Hinge;
+        let mut turns = [0.0; ACTION_SIZE];
+        for (side, phase) in [(Side::Lead, 0.0), (Side::Rear, std::f64::consts::PI)] {
+            let wave = libm::sin(2.0 * std::f64::consts::PI * 1.5 * seconds + phase);
+            let up = wave.max(0.0);
+            for (hinge, turn) in [
+                (Hinge::Hip(side), 0.25 * up),
+                (Hinge::Knee(side), -0.35 * up),
+                (Hinge::Ankle(side), 0.15 * up),
+            ] {
+                if let Some(place) = Hinge::ALL.iter().position(|&joint| joint == hinge) {
+                    turns[place] = turn;
+                }
+            }
+        }
+        let mut action = one_ai::free_action(world, body, &turns);
+        action.resize(one_ai::free_action_size(world, body), 0.0);
+        action
+    }
+
+    /// The columns of `series_line`.
+    const SERIES_HEADER: &str = "move,down,back,mid,pelvis,lead_lifted,lead_slip,lead_push,rear_lifted,rear_slip,rear_push,lead_hip,rear_hip,lead_knee,rear_knee,lead_ankle,rear_ankle,back_torque,\
+lead_hip_aim,lead_hip_turn,lead_hip_speed,lead_hip_wanted,lead_hip_on_f,lead_hip_on_b,lead_hip_stop,\
+rear_hip_aim,rear_hip_turn,rear_hip_speed,rear_hip_wanted,rear_hip_on_f,rear_hip_on_b,rear_hip_stop,\
+back_aim,back_turn,back_speed,back_wanted,back_on_f,back_on_b,back_stop";
+
+    /// Side-view fighter `body` as a step left it, for `RP_SERIES`: its
+    /// move, whether it is down, its trunk's two joints' turns and its
+    /// pelvis's angle in degrees; each foot (lead, then rear) by how many of
+    /// its ends are up off the floor, how many are pushed across to their
+    /// grip (slipping), and the floor's hold's push on it, in newtons; its
+    /// legs' and lower back's muscles' torques, in newton metres; and, for
+    /// each hip (lead, then rear) and the lower back, where its muscles aim
+    /// it and where it is from its rest angle, in degrees, how fast it
+    /// turns, in degrees a second, the torque its muscles last wanted
+    /// before what they had switched on held it back, in newton metres, how
+    /// far each way's muscles are switched on (`JointDrive::activation`),
+    /// and its range's stop's torque, in newton metres: what the muscles
+    /// were asked for, set beside what the body did.
+    fn series_line(world: &World, body: usize) -> String {
+        use crate::profile::Hinge;
+        let rig = world.bodies[body].fighter.as_ref().expect("a fighter");
+        let ai = world.bodies[body].ai.as_ref().expect("an AI fighter");
+        let turns = super::super::follow::read_fighter(world, body).turns;
+        let pelvis = world.bones[rig.pelvis];
+        let pelvis_angle = libm::atan2(pelvis.b.y - pelvis.a.y, pelvis.b.x - pelvis.a.x);
+        let substep = world.materials.fixed_dt / world.materials.substeps.max(1) as f64;
+        let newtons = 1.0 / substep / world.newtons();
+        let mut out = vec![
+            format!("{}", ai.follow.clip.index()),
+            format!("{}", u8::from(world.fighter_fallen(body))),
+            format!("{:.4}", turns[0].to_degrees()),
+            format!("{:.4}", turns[1].to_degrees()),
+            format!("{:.4}", pelvis_angle.to_degrees()),
+        ];
+        for side in [Side::Lead, Side::Rear] {
+            let foot = world
+                .foot_holds
+                .iter()
+                .find(|hold| hold.bone == rig.feet[side.index()]);
+            let (lifted, slipping, push) = foot.map_or((2, 0, 0.0), |hold| {
+                let lifted = hold.lifted.iter().filter(|&&up| up).count();
+                // Pushed across as hard as the floor grips it: sliding. The
+                // hold's impulse is the floor's push up as well as across,
+                // and its grip is how hard it may push across.
+                let slipping = (0..2)
+                    .filter(|&end| {
+                        hold.grip[end] > 0.0 && hold.impulse[end].x.abs() >= 0.99 * hold.grip[end]
+                    })
+                    .count();
+                let push: f64 = (0..2)
+                    .map(|end| hypot(hold.impulse[end].x, hold.impulse[end].y))
+                    .sum();
+                (lifted, slipping, push * newtons)
+            });
+            out.push(format!("{lifted}"));
+            out.push(format!("{slipping}"));
+            out.push(format!("{push:.1}"));
+        }
+        for hinge in [
+            Hinge::Hip(Side::Lead),
+            Hinge::Hip(Side::Rear),
+            Hinge::Knee(Side::Lead),
+            Hinge::Knee(Side::Rear),
+            Hinge::Ankle(Side::Lead),
+            Hinge::Ankle(Side::Rear),
+            Hinge::Back,
+        ] {
+            out.push(format!("{:.1}", world.joint_torque(rig.hinge(hinge))));
+        }
+        let newton_metres = 1.0 / substep / world.newton_metres();
+        let direction = |bone: usize| {
+            let bone = world.bones[bone];
+            libm::atan2(bone.b.y - bone.a.y, bone.b.x - bone.a.x)
+        };
+        for hinge in [Hinge::Hip(Side::Lead), Hinge::Hip(Side::Rear), Hinge::Back] {
+            let joint = world.bone_joints[rig.hinge(hinge)];
+            let turn = super::super::soft::JointTurn::of(&joint, &world.bones);
+            out.push(format!(
+                "{:.3}",
+                (joint.drive.aim + joint.drive.swing).to_degrees()
+            ));
+            // Where the bones are now: `JointTurn` reads them where the
+            // substep began, which after a step is a whole step back.
+            out.push(format!(
+                "{:.3}",
+                wrap_angle(direction(joint.b) - direction(joint.a) - joint.rest_angle).to_degrees()
+            ));
+            // After a step, `previous` is a whole step behind, at the
+            // velocity the last substep ended with (`join_substeps`).
+            out.push(format!(
+                "{:.2}",
+                turn.speed(&world.bones, world.materials.fixed_dt)
+                    .to_degrees()
+            ));
+            out.push(format!("{:.1}", joint.drive.wanted * newton_metres));
+            out.push(format!("{:.3}", joint.drive.activation[0]));
+            out.push(format!("{:.3}", joint.drive.activation[1]));
+            out.push(format!("{:.1}", joint.angular_impulse * newton_metres));
+        }
+        out.join(",")
     }
 
     /// Prints how far the punches reach and how much the fighters shake,
