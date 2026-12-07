@@ -471,6 +471,7 @@ def pay_lines(args) -> str:
         "punch_effort_free": args.punch_effort_free,
         "hard_hit_pay": args.hard_hit_pay,
         "landing_pay": args.landing_pay,
+        "force_rate_cost": args.force_rate_cost,
     }
     return "".join(f"{name}={value:g}\n" for name, value in pay.items())
 
@@ -501,6 +502,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         punch_effort_free=args.punch_effort_free,
         hard_hit_pay=args.hard_hit_pay,
         landing_pay=args.landing_pay,
+        force_rate_cost=args.force_rate_cost,
         groups=args.groups,
     )
     n, obs_size, act = engine.envs, engine.obs, engine.act
@@ -791,6 +793,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         f"{n} fighters, {args.threads} threads, {len(groups)} group{'s' if len(groups) > 1 else ''}), {learner.updates:,} updates, the AI's actions held for the first {freeze:,}; "
         f"reward {1 - style_share:g} the move's end and {style_share:g} the judge's style"
         + (f", each blow taken costing {args.blow_cost:g} by its speed over 9 m/s" if args.blow_cost else "")
+        + (f", the muscles' switching on and off costing {args.force_rate_cost:g} by how far they switched" if args.force_rate_cost else "")
         + (f", the muscles' work costing {args.effort_cost:g} by how hard they worked" if args.effort_cost else "")
         + (f" (free for {args.punch_effort_free:g} s after a punch's key)" if args.punch_effort_free else "")
         + (f", a hard, early hit on the head paid up to {args.hard_hit_pay:g} more" if args.hard_hit_pay else "")

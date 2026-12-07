@@ -72,7 +72,10 @@
 //! lands on the head, by how hard and how soon, and part of that again as
 //! its fist comes back to the guard; its fist coming to the jaw is paid only
 //! while the punch goes out, and each action after as standing is
-//! (`landing_pay`).
+//! (`landing_pay`). `--force-rate-cost W` takes off each action's reward W
+//! times how far the muscles changed how hard they are switched on over it,
+//! by their strength, as building force fast costs a person energy
+//! (`force_rate_cost`).
 //!
 //! With `--pairs`, threads kept for the whole practice step the pairs, each
 //! taking the next pair waiting (`practice_pool.rs`), and `--groups G` splits
@@ -708,6 +711,9 @@ fn main() -> io::Result<()> {
             .and_then(|v| v.parse().ok())
             .unwrap_or(0.0),
         landing_pay: value("--landing-pay")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0),
+        force_rate_cost: value("--force-rate-cost")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0.0),
         ..Practice::default()

@@ -241,6 +241,22 @@ pub struct Practice {
     /// for each hit's damage as it lands (Won, Gopinath and Hodgins 2021;
     /// Zhu et al. 2023).
     pub landing_pay: f64,
+    /// For the one AI in pairs, what its muscles switching on and off cost
+    /// each action's reward: this times how far they changed how hard they
+    /// are switched on over the action, step by step, weighed by each
+    /// joint's strength (`World::muscle_force_rate`: 1 for every muscle
+    /// switched fully on or off once), the punching arm's free while its
+    /// punch is under way; 0 for none. Building force fast costs a person
+    /// far more energy than holding it (van der Zee and Kuo 2021: at high
+    /// frequencies, 40% of what cyclic contractions cost, the calcium pumped
+    /// each time a muscle switches on; Doke and Kuo 2007), so people do not
+    /// flick their muscles on and off; the engine's muscles cost nothing to
+    /// switch, and in random fights the one AI's aims shook its trunk 70
+    /// times as much as the recorded person's, the body held still 1
+    /// (`print_punch_reach_and_shake`, `print_still_shake`). The user's
+    /// direction, 2026-12-07: give the body a person's limits and let the AI
+    /// find a person's ways.
+    pub force_rate_cost: f64,
 }
 
 /// The share of a punch's reward that is for its fist coming to its target

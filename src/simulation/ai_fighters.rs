@@ -379,12 +379,20 @@ struct AiPractice {
     landing_pay: f64,
     landing_paid: Option<f64>,
     back_paid: bool,
+    /// What its muscles switching on and off cost an action, by how far
+    /// they switched (`training::Practice::force_rate_cost`), and how far
+    /// each of its joints' two ways' muscles were switched on at the last
+    /// step (`JointDrive::activation`, its joints in their order).
+    force_rate_cost: f64,
+    switched_on: Vec<[f64; 2]>,
     /// Since its last action ended: the blows taken, each by its speed over
-    /// a hard punch's (at most 1); and its muscles' work summed over the
-    /// steps, and the steps.
+    /// a hard punch's (at most 1); its muscles' work summed over the steps,
+    /// and the steps; and how far its muscles switched, summed over the
+    /// steps (`World::muscle_force_rate`).
     taken: f64,
     effort: f64,
     effort_steps: u32,
+    switching: f64,
     /// How far its hips may stray from its recording's path, in metres,
     /// before its try ends (`training::Practice::stray_limit`).
     stray_limit: Option<f64>,
@@ -855,7 +863,15 @@ impl World {
         } else {
             0.0
         };
+        // How far its muscles switched on and off this step, the punching
+        // arm's left out while its punch is under way
+        // (`AiPractice::force_rate_cost`).
+        let punching_arm = ai.punching.as_ref().map(|punch| punch.hand);
         if let Some(practice) = ai.practice.as_mut() {
+            if practice.force_rate_cost > 0.0 {
+                practice.switching +=
+                    self.muscle_force_rate(body, &mut practice.switched_on, punching_arm);
+            }
             practice.since_blow = if blow {
                 Some(0.0)
             } else {
@@ -1014,7 +1030,16 @@ impl World {
                     fist_off.filter(|_| in_reach),
                 )
             };
-            hard_hit + task - practice.blow_cost * practice.taken - practice.effort_cost * effort
+            let earned = hard_hit + task
+                - practice.blow_cost * practice.taken
+                - practice.effort_cost * effort;
+            // Less what its muscles' switching on and off cost
+            // (`force_rate_cost`).
+            if practice.force_rate_cost > 0.0 {
+                earned - practice.force_rate_cost * practice.switching
+            } else {
+                earned
+            }
         } else {
             match fist_off {
                 Some(_) if practice.hit => (1.0 - AIM_SHARE) * tracking + AIM_SHARE,
@@ -1050,11 +1075,68 @@ impl World {
             amp,
             blow: practice.since_blow.is_some_and(|since| since <= BLOW_HOLD),
         };
-        // The next action's blows and work count afresh.
+        // The next action's blows, work and switching count afresh.
         practice.taken = 0.0;
         practice.effort = 0.0;
         practice.effort_steps = 0;
+        practice.switching = 0.0;
         judged
+    }
+
+    /// How far side-view fighter `body`'s muscles changed how hard they are
+    /// switched on since `before` (each of its joints' two ways'
+    /// `JointDrive::activation`, its joints in their order; empty at first,
+    /// which counts nothing), weighed by each joint's strength, as a share of
+    /// all its muscles' strength: 1 for every muscle switched fully on or off
+    /// once; the arm on side `free` left out; and `before` set to now.
+    /// Building force fast is what costs a person energy, where holding it
+    /// costs little (`training::Practice::force_rate_cost`).
+    pub(crate) fn muscle_force_rate(
+        &self,
+        body: usize,
+        before: &mut Vec<[f64; 2]>,
+        free: Option<crate::profile::Side>,
+    ) -> f64 {
+        use crate::profile::Hinge;
+        let free_joints: Vec<usize> = match (
+            self.bodies
+                .get(body)
+                .and_then(|state| state.fighter.as_ref()),
+            free,
+        ) {
+            (Some(rig), Some(side)) => [
+                Hinge::Shoulder(side),
+                Hinge::Elbow(side),
+                Hinge::Wrist(side),
+            ]
+            .map(|hinge| rig.hinge(hinge))
+            .to_vec(),
+            _ => Vec::new(),
+        };
+        let now: Vec<(usize, [f64; 2], f64)> = self
+            .bone_joints
+            .iter()
+            .enumerate()
+            .filter(|(_, joint)| self.joint_body(joint) == body)
+            .map(|(index, joint)| (index, joint.drive.activation, joint.drive.max_torque))
+            .collect();
+        let (mut switched, mut all) = (0.0, 0.0);
+        if before.len() == now.len() {
+            for (&(index, on, strength), was) in now.iter().zip(before.iter()) {
+                if free_joints.contains(&index) {
+                    continue;
+                }
+                switched += strength * ((on[0] - was[0]).abs() + (on[1] - was[1]).abs());
+                all += 2.0 * strength;
+            }
+        }
+        before.clear();
+        before.extend(now.iter().map(|&(_, on, _)| on));
+        if all > 0.0 {
+            switched / all
+        } else {
+            0.0
+        }
     }
 
     /// How hard the muscles of side-view fighter `body` work now: each
@@ -1094,6 +1176,7 @@ impl World {
                 own.punch_effort_free = practice.punch_effort_free;
                 own.hard_hit_pay = practice.hard_hit_pay;
                 own.landing_pay = practice.landing_pay;
+                own.force_rate_cost = practice.force_rate_cost;
             }
         }
     }
@@ -1497,6 +1580,7 @@ mod tests {
                 "punch_effort_free" => practice.punch_effort_free = value,
                 "hard_hit_pay" => practice.hard_hit_pay = value,
                 "landing_pay" => practice.landing_pay = value,
+                "force_rate_cost" => practice.force_rate_cost = value,
                 other => panic!("pay.txt names no pay `{other}`"),
             }
         }
@@ -2097,6 +2181,7 @@ mod tests {
             [(0.0f64, 0u32); 4],
             [[(0.0f64, 0u32); 4]; 4],
             [(0.0f64, 0u32); 4],
+            (0.0f64, 0u32),
         ));
         let next = std::sync::atomic::AtomicUsize::new(0);
         std::thread::scope(|scope| {
@@ -2116,6 +2201,11 @@ mod tests {
                     // joint (`one_ai::free_turns`), beside what the joints did.
                     let mut asked = [(0.0f64, 0u32); 4];
                     let mut aims: [Vec<[f64; ACTION_SIZE]>; 2] = [Vec::new(), Vec::new()];
+                    // How far the muscles switched on and off, step by step,
+                    // and the actions it was summed over
+                    // (`World::muscle_force_rate`).
+                    let mut switched_on: [Vec<[f64; 2]>; 2] = [Vec::new(), Vec::new()];
+                    let mut switching = (0.0f64, 0u32);
                     // Per fighter: the punch under way and its furthest
                     // reach; the last two turns read at an action's start;
                     // how long since a punch landed by it or on it.
@@ -2144,6 +2234,13 @@ mod tests {
                             };
                             let down = world.fighter_fallen(body);
                             let clip = ai.follow.clip;
+                            if !down {
+                                switching.0 += world.muscle_force_rate(
+                                    body,
+                                    &mut switched_on[body],
+                                    ai.punching.as_ref().map(|punch| punch.hand),
+                                );
+                            }
                             let rig = world.bodies[body].fighter.clone().expect("a fighter");
                             let frame = world.fighter_frame(body).expect("a frame");
                             // A punch's reach, each step it is under way.
@@ -2177,6 +2274,7 @@ mod tests {
                             // The wobble, from the turns at each action's start.
                             let starting = ai.action.is_some_and(|action| action.steps == 1);
                             if starting && !down && ai.settling == 0 {
+                                switching.1 += 1;
                                 turns[body]
                                     .push(super::super::follow::read_fighter(&world, body).turns);
                                 aims[body].push(one_ai::free_turns(&world, body, &ai.last_action));
@@ -2217,6 +2315,8 @@ mod tests {
                         sum.0 += mine.0;
                         sum.1 += mine.1;
                     }
+                    all.4 .0 += switching.0;
+                    all.4 .1 += switching.1;
                     for (sum, mine) in all.3.iter_mut().zip(asked) {
                         sum.0 += mine.0;
                         sum.1 += mine.1;
@@ -2230,7 +2330,7 @@ mod tests {
                 });
             }
         });
-        let (reaches, wobble, doing, asked) = found.into_inner().expect("found");
+        let (reaches, wobble, doing, asked, switching) = found.into_inner().expect("found");
         for clip in [Clip::Jab, Clip::Cross] {
             let mut mine: Vec<f64> = reaches
                 .iter()
@@ -2279,6 +2379,10 @@ mod tests {
         println!(
             "what the AI's actions asked of the joints, times the recordings': {}",
             times(&asked)
+        );
+        println!(
+            "the muscles' switching on and off, summed over an action (`World::muscle_force_rate`, the punching arm left out while it punches): {:.3} on average",
+            switching.0 / f64::from(switching.1.max(1))
         );
         // A blow landing jolts the struck fighter's head and trunk, and the
         // puncher's arm, as a person's: that is no shake of the AI's.
