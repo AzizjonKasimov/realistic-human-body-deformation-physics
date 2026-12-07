@@ -2156,15 +2156,136 @@ mod tests {
     /// (default 10); each joint group's wobble as `print_punch_reach_and_shake`
     /// measures it. What shakes then is the body's own, which no price on the
     /// AI's actions can take away. `RP_STILL=ai` gives the run's AI its own
-    /// actions instead (`RP_AIS`), standing with no key pressed.
+    /// actions instead (`RP_AIS`), and `RP_STILL=ai-trunk` its own but for
+    /// the trunk's (its two joints and its turn), held at the stance's:
+    /// what the trunk does then is not its AI's aims; `ai-arms` and
+    /// `ai-legs` move only the arms or only the legs as the AI chooses, the
+    /// rest held, and `ai-legs-smooth` the legs with each action's aims
+    /// halfway from the last's toward the AI's. With the trunk held, joints15's
+    /// trunk shook 25.3 times the recorded person's in fights; moving only
+    /// the arms 7.0, only the legs 24.7, the legs smoothed 18.5 (2026-12-07):
+    /// stepping shakes the trunk, through the hips. `RP_KEYS=1` presses
+    /// keys as the random fights do (`RandomMoves`, one fight a seed of
+    /// `RP_SEEDS`, default 1 to 8, 20 s each). Each also prints how much of
+    /// the trunk's turn is tremor, what a moving average over five actions
+    /// (a sixth of a second) leaves, against the recordings'.
     #[test]
     #[ignore = "prints how much a fighter held still shakes; run with --ignored --nocapture"]
     fn print_still_shake() {
-        let own = std::env::var("RP_STILL").is_ok_and(|value| value == "ai");
+        let mode = std::env::var("RP_STILL").unwrap_or_default();
+        let keys = std::env::var("RP_KEYS").is_ok();
+        let seeds: Vec<u64> = std::env::var("RP_SEEDS").map_or_else(
+            |_| if keys { (1..=8).collect() } else { vec![1] },
+            |seeds| {
+                seeds
+                    .split(',')
+                    .map(|seed| seed.trim().parse().expect("a seed"))
+                    .collect()
+            },
+        );
         let seconds: f64 = std::env::var("RP_SECONDS")
             .ok()
             .and_then(|value| value.parse().ok())
-            .unwrap_or(10.0);
+            .unwrap_or(if keys { 20.0 } else { 10.0 });
+        let mut wobble = [(0.0f64, 0u32); 4];
+        let mut tremor = (0.0f64, 0u32);
+        let mut down_steps = 0;
+        let mut dt = 0.0;
+        for &seed in &seeds {
+            let (fight, fight_tremor, down) = still_fight(&mode, keys, seed, seconds);
+            for (sum, mine) in wobble.iter_mut().zip(fight) {
+                sum.0 += mine.0;
+                sum.1 += mine.1;
+            }
+            tremor.0 += fight_tremor.0;
+            tremor.1 += fight_tremor.1;
+            down_steps += down;
+            dt = Materials::default().fixed_dt;
+        }
+        let recorded = recorded_wobble();
+        let recorded_tremor = recorded_trunk_tremor();
+        println!(
+            "{}, {}, {} fight{} of {seconds:.0} s; {:.1} fighter-seconds down",
+            match mode.as_str() {
+                "ai" => "the run's AI choosing its own actions",
+                "ai-trunk" =>
+                    "the run's AI choosing its own actions but the trunk's, held at the stance's",
+                "ai-arms" => "the run's AI moving only the arms, the rest held at the stance's",
+                "ai-legs" => "the run's AI moving only the legs, the rest held at the stance's",
+                "ai-legs-smooth" => {
+                    "the run's AI moving only the legs, its leg aims smoothed, the rest held at the stance's"
+                }
+                _ => "aims held at the stance's on every action",
+            },
+            if keys {
+                "keys pressed as in the random fights"
+            } else {
+                "no key pressed"
+            },
+            seeds.len(),
+            if seeds.len() == 1 { "" } else { "s" },
+            f64::from(down_steps) * dt
+        );
+        for (index, name) in WOBBLE_GROUPS.iter().enumerate() {
+            println!(
+                "wobble of the {name}: {:.2} deg, the recordings' {:.2} deg ({:.1} times)",
+                wobble_degrees(wobble[index]),
+                wobble_degrees(recorded[index]),
+                wobble_degrees(wobble[index]) / wobble_degrees(recorded[index]).max(1e-9)
+            );
+        }
+        println!(
+            "the trunk's tremor, its turn off its moving average over five actions: {:.2} deg, the recordings' {:.2} deg ({:.1} times)",
+            wobble_degrees(tremor),
+            wobble_degrees(recorded_tremor),
+            wobble_degrees(tremor) / wobble_degrees(recorded_tremor).max(1e-9)
+        );
+    }
+
+    /// The trunk's two joints' turns off their moving average over five
+    /// readings in a row, squared and counted (`print_still_shake`): the
+    /// tremor in a turn read a thirtieth of a second apart.
+    fn add_tremor(tremor: &mut (f64, u32), turns: &[[f64; ACTION_SIZE]]) {
+        for window in turns.windows(5) {
+            for place in (0..POSE_JOINTS).filter(|&place| wobble_group(place) == 1) {
+                let average = window.iter().map(|turns| turns[place]).sum::<f64>() / 5.0;
+                let off = window[2][place] - average;
+                tremor.0 += off * off;
+                tremor.1 += 1;
+            }
+        }
+    }
+
+    /// The recorded person's trunk tremor (`add_tremor`), every move the one
+    /// AI learns, as its AIs read them.
+    fn recorded_trunk_tremor() -> (f64, u32) {
+        let mut tremor = (0.0f64, 0u32);
+        for clip in [
+            Clip::Stand,
+            Clip::Advance,
+            Clip::Retreat,
+            Clip::Jab,
+            Clip::Cross,
+        ] {
+            let turns: Vec<[f64; ACTION_SIZE]> = clip
+                .readings(profile::Stance::Classic)
+                .iter()
+                .map(|reading| reading.turns)
+                .collect();
+            add_tremor(&mut tremor, &turns);
+        }
+        tremor
+    }
+
+    /// One fight of `print_still_shake`: its wobble, its trunk's tremor, and
+    /// the fighter-steps down.
+    fn still_fight(
+        mode: &str,
+        keys: bool,
+        seed: u64,
+        seconds: f64,
+    ) -> ([(f64, u32); 4], (f64, u32), u32) {
+        let own = mode.starts_with("ai");
         let mut world = fighters();
         // A second in their stances, moved by the run's AI, as the check-up's
         // punches begin (`diagnosis::throw`).
@@ -2188,8 +2309,26 @@ mod tests {
             .collect();
         let dt = world.materials.fixed_dt;
         let mut wobble = [(0.0f64, 0u32); 4];
+        let mut tremor = (0.0f64, 0u32);
         let mut turns: [Vec<[f64; ACTION_SIZE]>; 2] = [Vec::new(), Vec::new()];
         let mut down_steps = 0;
+        let mut moves = RandomMoves::new(seed);
+        // The places in the action held at the stance's: the trunk's (its
+        // two joints and its turn) with `ai-trunk`, and all but the arms'
+        // or the legs' with `ai-arms` or `ai-legs`.
+        let moving = |group: usize| match mode {
+            "ai-trunk" => group != 1,
+            "ai-arms" => group == 0,
+            "ai-legs" | "ai-legs-smooth" => group == 3,
+            _ => true,
+        };
+        // With `ai-legs-smooth`, each action's leg aims halfway from the last
+        // action's toward what the AI chose: its legs' commands smoothed.
+        let mut last_legs: [Option<Vec<f32>>; 2] = [None, None];
+        let held: Vec<usize> = (0..POSE_JOINTS)
+            .filter(|&place| !moving(wobble_group(place)))
+            .chain((ACTION_SIZE..ACTION_SIZE + one_ai::TRUNK_AIMS).filter(|_| !moving(1)))
+            .collect();
         let steps = (seconds / dt) as usize;
         for _ in 0..steps {
             for body in 0..2 {
@@ -2204,13 +2343,40 @@ mod tests {
                     let row = &turns[body];
                     add_wobble(&mut wobble, &row[n - 3], &row[n - 2], &row[n - 1]);
                 }
-                let action = match (own, policy) {
+                let mut action = match (own, policy) {
                     (true, Some(policy)) => policy.act(&seen[..policy.inputs().min(seen.len())]),
                     _ => still[body].clone(),
                 };
+                if mode == "ai-legs-smooth" {
+                    if let Some(before) = &last_legs[body] {
+                        for place in (0..POSE_JOINTS).filter(|&place| wobble_group(place) == 3) {
+                            action[place] = 0.5 * before[place] + 0.5 * action[place];
+                        }
+                    }
+                    last_legs[body] = Some(action.clone());
+                }
+                if own {
+                    for &place in &held {
+                        if let (Some(slot), Some(&held)) =
+                            (action.get_mut(place), still[body].get(place))
+                        {
+                            *slot = held;
+                        }
+                    }
+                }
                 world.act_for_ai(body, &action);
             }
-            step_world(&mut world, &[]);
+            let pressed: Vec<(usize, Move)> = if keys {
+                moves
+                    .next_step()
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(body, made)| made.map(|made| (body, made)))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            step_world(&mut world, &pressed);
             world.practise_ais();
             for body in 0..2 {
                 let _ = world.take_judged(body);
@@ -2218,28 +2384,15 @@ mod tests {
                 // afresh once it is up.
                 if world.fighter_fallen(body) {
                     down_steps += 1;
+                    add_tremor(&mut tremor, &turns[body]);
                     turns[body].clear();
                 }
             }
         }
-        let recorded = recorded_wobble();
-        println!(
-            "{} for {seconds:.0} s, two fighters, no key pressed; {:.1} fighter-seconds down",
-            if own {
-                "the run's AI choosing its own actions"
-            } else {
-                "aims held at the stance's on every action"
-            },
-            f64::from(down_steps) * dt
-        );
-        for (index, name) in WOBBLE_GROUPS.iter().enumerate() {
-            println!(
-                "wobble of the {name}: {:.2} deg, the recordings' {:.2} deg ({:.1} times)",
-                wobble_degrees(wobble[index]),
-                wobble_degrees(recorded[index]),
-                wobble_degrees(wobble[index]) / wobble_degrees(recorded[index]).max(1e-9)
-            );
+        for row in &turns {
+            add_tremor(&mut tremor, row);
         }
+        (wobble, tremor, down_steps)
     }
 
     /// Prints how far the punches reach and how much the fighters shake,
