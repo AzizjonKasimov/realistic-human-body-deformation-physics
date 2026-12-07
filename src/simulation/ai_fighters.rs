@@ -2936,7 +2936,9 @@ mod tests {
     const SERIES_HEADER: &str = "move,down,back,mid,pelvis,lead_lifted,lead_slip,lead_push,rear_lifted,rear_slip,rear_push,lead_hip,rear_hip,lead_knee,rear_knee,lead_ankle,rear_ankle,back_torque,\
 lead_hip_aim,lead_hip_turn,lead_hip_speed,lead_hip_wanted,lead_hip_on_f,lead_hip_on_b,lead_hip_stop,\
 rear_hip_aim,rear_hip_turn,rear_hip_speed,rear_hip_wanted,rear_hip_on_f,rear_hip_on_b,rear_hip_stop,\
-back_aim,back_turn,back_speed,back_wanted,back_on_f,back_on_b,back_stop";
+back_aim,back_turn,back_speed,back_wanted,back_on_f,back_on_b,back_stop,\
+lead_foot_x,lead_foot_y,rear_foot_x,rear_foot_y,\
+lead_knee_aim,lead_knee_turn,rear_knee_aim,rear_knee_turn,lead_ankle_aim,lead_ankle_turn,rear_ankle_aim,rear_ankle_turn";
 
     /// Side-view fighter `body` as a step left it, for `RP_SERIES`: its
     /// move, whether it is down, its trunk's two joints' turns and its
@@ -2950,7 +2952,9 @@ back_aim,back_turn,back_speed,back_wanted,back_on_f,back_on_b,back_stop";
     /// before what they had switched on held it back, in newton metres, how
     /// far each way's muscles are switched on (`JointDrive::activation`),
     /// and its range's stop's torque, in newton metres: what the muscles
-    /// were asked for, set beside what the body did.
+    /// were asked for, set beside what the body did; then each foot's place
+    /// and height, in centimetres, and each knee's and ankle's aim and turn,
+    /// in degrees.
     fn series_line(world: &World, body: usize) -> String {
         use crate::profile::Hinge;
         let rig = world.bodies[body].fighter.as_ref().expect("a fighter");
@@ -3032,7 +3036,83 @@ back_aim,back_turn,back_speed,back_wanted,back_on_f,back_on_b,back_stop";
             out.push(format!("{:.3}", joint.drive.activation[1]));
             out.push(format!("{:.1}", joint.angular_impulse * newton_metres));
         }
+        // Each foot where it stands, in centimetres, as the check-up's steps
+        // read it (`diagnosis::step_feet`), then each knee's and ankle's aim
+        // and turn from its rest angle, in degrees.
+        let centimetres = super::super::training::METRES * 100.0;
+        for (x, y) in super::super::follow::read_fighter(world, body).feet {
+            out.push(format!("{:.2}", x * centimetres));
+            out.push(format!("{:.2}", y * centimetres));
+        }
+        for hinge in [
+            Hinge::Knee(Side::Lead),
+            Hinge::Knee(Side::Rear),
+            Hinge::Ankle(Side::Lead),
+            Hinge::Ankle(Side::Rear),
+        ] {
+            let joint = world.bone_joints[rig.hinge(hinge)];
+            out.push(format!(
+                "{:.3}",
+                (joint.drive.aim + joint.drive.swing).to_degrees()
+            ));
+            out.push(format!(
+                "{:.3}",
+                wrap_angle(direction(joint.b) - direction(joint.a) - joint.rest_angle).to_degrees()
+            ));
+        }
         out.join(",")
+    }
+
+    /// Writes one step in or out by the left fighter the run's AI moves
+    /// (`RP_AIS`; `RP_STEP=out` for a step out, in if not), as the check-up's
+    /// step test takes it (`diagnosis::step_feet`): 1.5 s standing, its key,
+    /// and 1.5 s more, step by step into `RP_SERIES=FILE` (`series_line`,
+    /// each foot's place and height among it), and prints each foot's lifts
+    /// off the floor, how far it went and how far it moved (`cargo test
+    /// --release --lib print_step_series -- --ignored --nocapture`).
+    #[test]
+    #[ignore = "writes one step step by step; run with --ignored --nocapture"]
+    fn print_step_series() {
+        let made = if std::env::var("RP_STEP").as_deref() == Ok("out") {
+            Move::StepOut
+        } else {
+            Move::StepIn
+        };
+        let path = std::env::var("RP_SERIES").expect("RP_SERIES names a file to write");
+        let mut world = fighters();
+        for _ in 0..90 {
+            step_world(&mut world, &[]);
+        }
+        let mut lines = vec![SERIES_HEADER.to_string(), series_line(&world, 0)];
+        let mut feet = vec![super::super::follow::read_fighter(&world, 0).feet];
+        for n in 0..90 {
+            let moves = if n == 0 { vec![(0, made)] } else { Vec::new() };
+            step_world(&mut world, &moves);
+            lines.push(series_line(&world, 0));
+            feet.push(super::super::follow::read_fighter(&world, 0).feet);
+        }
+        std::fs::write(&path, lines.join("\n") + "\n").expect("RP_SERIES names a file to write");
+        let centimetres = super::super::training::METRES * 100.0;
+        for (side, name) in [(0, "lead"), (1, "rear")] {
+            let heights: Vec<f64> = feet.iter().map(|at| at[side].1 * centimetres).collect();
+            let lowest = heights.iter().copied().fold(f64::INFINITY, f64::min);
+            let off = |height: f64| height > lowest + 1.0;
+            let lifts = heights
+                .windows(2)
+                .filter(|pair| !off(pair[0]) && off(pair[1]))
+                .count();
+            let way: f64 = feet
+                .windows(2)
+                .map(|pair| (pair[1][side].0 - pair[0][side].0).abs() * centimetres)
+                .sum();
+            let moved = (feet[feet.len() - 1][side].0 - feet[0][side].0).abs() * centimetres;
+            let lift = heights.iter().copied().fold(f64::NEG_INFINITY, f64::max) - lowest;
+            println!(
+                "{:?}: the {name} foot left the floor {lifts} times, lifted {lift:.0} cm, and went {way:.0} cm in all for {moved:.0} cm moved",
+                made
+            );
+        }
+        println!("wrote {path}");
     }
 
     /// Prints how far the punches reach and how much the fighters shake,

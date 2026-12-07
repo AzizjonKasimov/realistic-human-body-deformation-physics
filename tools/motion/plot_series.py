@@ -50,6 +50,9 @@ def main():
         [("lead_hip_aim", "lead hip aim, deg", False), ("lead_hip_turn", "lead hip turn", False),
          ("rear_hip_aim", "rear hip aim", False), ("rear_hip_turn", "rear hip turn", False)],
         [("lead_push", "floor's push on the lead foot, N", False), ("rear_push", "on the rear foot", False)],
+        [("lead_foot_y", "lead foot's height, cm (lowest taken off)", "low"), ("rear_foot_y", "rear foot's height", "low")],
+        [("lead_knee_aim", "lead knee aim, deg", False), ("lead_knee_turn", "lead knee turn", False),
+         ("rear_knee_aim", "rear knee aim", False), ("rear_knee_turn", "rear knee turn", False)],
     ]
     fig, axes = plt.subplots(len(panels), 1, figsize=(12, 2.4 * len(panels)), sharex=True)
     off = (col("lead_lifted") >= 2) | (col("rear_lifted") >= 2)
@@ -60,7 +63,11 @@ def main():
             if key not in rows[0]:
                 continue
             values = col(key)
-            ax.plot(t, values - values.mean() if centred else values, label=label)
+            if centred == "low":
+                values = values - values.min()
+            elif centred:
+                values = values - values.mean()
+            ax.plot(t, values, label=label)
         ax.legend(loc="upper right", fontsize=8)
         ax.grid(alpha=0.3)
     axes[-1].set_xlabel("seconds (shaded: a foot off the floor)")
