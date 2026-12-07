@@ -1878,6 +1878,159 @@ mod tests {
             / (apart(shoulder, elbow) + apart(elbow, wrist) + apart(wrist, knuckles)).max(1e-9)
     }
 
+    /// The joint groups whose shaking the read-outs measure
+    /// (`wobble_group`).
+    const WOBBLE_GROUPS: [&str; 4] = ["arms", "trunk", "neck and head", "legs"];
+
+    /// The group (`WOBBLE_GROUPS`) of the joint at `place` among the AI's
+    /// pose's joints (`Hinge::ALL`).
+    fn wobble_group(place: usize) -> usize {
+        use crate::profile::Hinge;
+        match Hinge::ALL[place] {
+            Hinge::Shoulder(_) | Hinge::Elbow(_) | Hinge::Wrist(_) => 0,
+            Hinge::Back | Hinge::Mid => 1,
+            Hinge::Neck | Hinge::Head => 2,
+            Hinge::Hip(_) | Hinge::Knee(_) | Hinge::Ankle(_) => 3,
+        }
+    }
+
+    /// Adds to `wobble` each joint's turn's second difference across three
+    /// readings in a row, `a`, `b` and `c`, a thirtieth of a second apart,
+    /// squared, by its group (`wobble_group`): the shake the read-outs
+    /// measure.
+    fn add_wobble(wobble: &mut [(f64, u32); 4], a: &[f64], b: &[f64], c: &[f64]) {
+        for place in 0..POSE_JOINTS {
+            let second = c[place] - 2.0 * b[place] + a[place];
+            let entry = &mut wobble[wobble_group(place)];
+            entry.0 += second * second;
+            entry.1 += 1;
+        }
+    }
+
+    /// Each group's wobble (`add_wobble`), the root mean square, in degrees.
+    fn wobble_degrees((sum, count): (f64, u32)) -> f64 {
+        (sum / f64::from(count.max(1))).sqrt().to_degrees()
+    }
+
+    /// The recorded person's wobble (`add_wobble`), every move the one AI
+    /// learns laid on the game's stance, as its AIs read them.
+    fn recorded_wobble() -> [(f64, u32); 4] {
+        let mut wobble = [(0.0f64, 0u32); 4];
+        for clip in [
+            Clip::Stand,
+            Clip::Advance,
+            Clip::Retreat,
+            Clip::Jab,
+            Clip::Cross,
+        ] {
+            let readings = clip.readings(profile::Stance::Classic);
+            for window in readings.windows(3) {
+                add_wobble(
+                    &mut wobble,
+                    &window[0].turns,
+                    &window[1].turns,
+                    &window[2].turns,
+                );
+            }
+        }
+        wobble
+    }
+
+    /// Prints how much the fighters the AI moves shake standing with their
+    /// aims held still, against the recorded person's (`cargo test
+    /// --release --lib print_still_shake -- --ignored --nocapture`): two
+    /// fighters built as `fighters` builds them (`RP_AIS`'s body, `RP_SET`),
+    /// handed to training, and given on every action the action that holds
+    /// each joint at its stance's turn, no key pressed, for `RP_SECONDS`
+    /// (default 10); each joint group's wobble as `print_punch_reach_and_shake`
+    /// measures it. What shakes then is the body's own, which no price on the
+    /// AI's actions can take away. `RP_STILL=ai` gives the run's AI its own
+    /// actions instead (`RP_AIS`), standing with no key pressed.
+    #[test]
+    #[ignore = "prints how much a fighter held still shakes; run with --ignored --nocapture"]
+    fn print_still_shake() {
+        let own = std::env::var("RP_STILL").is_ok_and(|value| value == "ai");
+        let seconds: f64 = std::env::var("RP_SECONDS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(10.0);
+        let mut world = fighters();
+        // A second in their stances, moved by the run's AI, as the check-up's
+        // punches begin (`diagnosis::throw`).
+        for _ in 0..60 {
+            step_world(&mut world, &[]);
+        }
+        let policy = world.bodies[0]
+            .ai
+            .as_ref()
+            .and_then(|ai| ai.ais.free.as_ref());
+        let last_action =
+            own && policy.is_some_and(|policy| diagnosis::sees_last_action(&world, policy));
+        world.hand_the_ais_to_training(None, true, None, last_action);
+        world.practise_ais();
+        let still: Vec<Vec<f32>> = (0..2)
+            .map(|body| {
+                let mut action = one_ai::free_action(&world, body, &[0.0; ACTION_SIZE]);
+                action.resize(one_ai::free_action_size(&world, body), 0.0);
+                action
+            })
+            .collect();
+        let dt = world.materials.fixed_dt;
+        let mut wobble = [(0.0f64, 0u32); 4];
+        let mut turns: [Vec<[f64; ACTION_SIZE]>; 2] = [Vec::new(), Vec::new()];
+        let mut down_steps = 0;
+        let steps = (seconds / dt) as usize;
+        for _ in 0..steps {
+            for body in 0..2 {
+                // At each action's start, as training asks for it: the
+                // turns then, for the wobble.
+                let Some(seen) = world.ai_due(body).map(<[f32]>::to_vec) else {
+                    continue;
+                };
+                turns[body].push(super::super::follow::read_fighter(&world, body).turns);
+                let n = turns[body].len();
+                if n >= 3 {
+                    let row = &turns[body];
+                    add_wobble(&mut wobble, &row[n - 3], &row[n - 2], &row[n - 1]);
+                }
+                let action = match (own, policy) {
+                    (true, Some(policy)) => policy.act(&seen[..policy.inputs().min(seen.len())]),
+                    _ => still[body].clone(),
+                };
+                world.act_for_ai(body, &action);
+            }
+            step_world(&mut world, &[]);
+            world.practise_ais();
+            for body in 0..2 {
+                let _ = world.take_judged(body);
+                // Down, it is the hand-written moves', and its turns count
+                // afresh once it is up.
+                if world.fighter_fallen(body) {
+                    down_steps += 1;
+                    turns[body].clear();
+                }
+            }
+        }
+        let recorded = recorded_wobble();
+        println!(
+            "{} for {seconds:.0} s, two fighters, no key pressed; {:.1} fighter-seconds down",
+            if own {
+                "the run's AI choosing its own actions"
+            } else {
+                "aims held at the stance's on every action"
+            },
+            f64::from(down_steps) * dt
+        );
+        for (index, name) in WOBBLE_GROUPS.iter().enumerate() {
+            println!(
+                "wobble of the {name}: {:.2} deg, the recordings' {:.2} deg ({:.1} times)",
+                wobble_degrees(wobble[index]),
+                wobble_degrees(recorded[index]),
+                wobble_degrees(wobble[index]) / wobble_degrees(recorded[index]).max(1e-9)
+            );
+        }
+    }
+
     /// Prints how far the punches reach and how much the fighters shake,
     /// for the recordings and for the fighters the AI moves in the random
     /// fights `RP_SEEDS` names (1 to 24 if not; `RP_AIS` for a run's AIs):
@@ -1889,83 +2042,62 @@ mod tests {
     #[test]
     #[ignore = "prints punch reach and shaking; run with --ignored --nocapture"]
     fn print_punch_reach_and_shake() {
-        use crate::profile::Hinge;
-        // The joint groups: arms, trunk, neck and head, legs.
-        let group = |place: usize| match Hinge::ALL[place] {
-            Hinge::Shoulder(_) | Hinge::Elbow(_) | Hinge::Wrist(_) => 0,
-            Hinge::Back | Hinge::Mid => 1,
-            Hinge::Neck | Hinge::Head => 2,
-            Hinge::Hip(_) | Hinge::Knee(_) | Hinge::Ankle(_) => 3,
-        };
-        let names = ["arms", "trunk", "neck and head", "legs"];
-        // The recordings: each punch's reach, and every move's wobble.
+        // The recordings: each punch's reach.
         let stance = profile::stance();
-        let mut recorded_wobble = [(0.0f64, 0u32); 4];
-        for clip in [
-            Clip::Stand,
-            Clip::Advance,
-            Clip::Retreat,
-            Clip::Jab,
-            Clip::Cross,
-        ] {
+        for clip in [Clip::Jab, Clip::Cross] {
             let recording = clip.recording();
             let frames: Vec<Joints> = (0..)
                 .map(|frame| f64::from(frame) / 30.0)
                 .take_while(|&seconds| seconds <= recording.duration())
                 .map(|seconds| Joints::of(&recording.pose_at(seconds, &stance)))
                 .collect();
-            if clip.is_strike() {
-                let side = punching_side(clip).index();
-                let reach = |joints: &Joints| {
-                    reach_of(
-                        joints.shoulder[side],
-                        joints.elbow[side],
-                        joints.wrist[side],
-                        joints.knuckles[side],
-                    )
-                };
-                let most = frames.iter().map(reach).fold(0.0, f64::max);
-                // The fist's fastest, laid over the fighter, at sixty
-                // moments a second, in metres a second.
-                let fine: Vec<Joints> = (0..)
-                    .map(|frame| f64::from(frame) / 60.0)
-                    .take_while(|&seconds| seconds <= recording.duration())
-                    .map(|seconds| Joints::of(&recording.pose_at(seconds, &stance)))
-                    .collect();
-                let fastest = fine
-                    .windows(2)
-                    .map(|pair| {
-                        let (a, b) = (pair[0].knuckles[side], pair[1].knuckles[side]);
-                        libm::hypot(b.0 - a.0, b.1 - a.1) * 60.0 * METRES
-                    })
-                    .fold(0.0, f64::max);
-                println!(
-                    "recorded {}: reach in the guard {:.2}, at its furthest {:.2}; fist at {:.1} m/s at the fastest",
-                    clip.name(),
-                    reach(&frames[0]),
-                    most,
-                    fastest
-                );
-            }
-            let readings = clip.readings(profile::Stance::Classic);
-            for window in readings.windows(3) {
-                for place in 0..POSE_JOINTS {
-                    let second = window[2].turns[place] - 2.0 * window[1].turns[place]
-                        + window[0].turns[place];
-                    let entry = &mut recorded_wobble[group(place)];
-                    entry.0 += second * second;
-                    entry.1 += 1;
-                }
-            }
+            let side = punching_side(clip).index();
+            let reach = |joints: &Joints| {
+                reach_of(
+                    joints.shoulder[side],
+                    joints.elbow[side],
+                    joints.wrist[side],
+                    joints.knuckles[side],
+                )
+            };
+            let most = frames.iter().map(reach).fold(0.0, f64::max);
+            // The fist's fastest, laid over the fighter, at sixty moments a
+            // second, in metres a second.
+            let fine: Vec<Joints> = (0..)
+                .map(|frame| f64::from(frame) / 60.0)
+                .take_while(|&seconds| seconds <= recording.duration())
+                .map(|seconds| Joints::of(&recording.pose_at(seconds, &stance)))
+                .collect();
+            let fastest = fine
+                .windows(2)
+                .map(|pair| {
+                    let (a, b) = (pair[0].knuckles[side], pair[1].knuckles[side]);
+                    libm::hypot(b.0 - a.0, b.1 - a.1) * 60.0 * METRES
+                })
+                .fold(0.0, f64::max);
+            println!(
+                "recorded {}: reach in the guard {:.2}, at its furthest {:.2}; fist at {:.1} m/s at the fastest",
+                clip.name(),
+                reach(&frames[0]),
+                most,
+                fastest
+            );
         }
+        let recorded_wobble = recorded_wobble();
         let seeds: Vec<u64> = std::env::var("RP_SEEDS").map_or((1..=24).collect(), |seeds| {
             seeds
                 .split(',')
                 .map(|seed| seed.trim().parse().expect("a seed"))
                 .collect()
         });
-        // Each punch's furthest reach, and the wobble's sums, from all cores.
-        let found = std::sync::Mutex::new((Vec::<(Clip, f64)>::new(), [(0.0f64, 0u32); 4]));
+        // Each punch's furthest reach, and the wobble's sums, all of it and
+        // by what the fighter was doing (`WOBBLE_DOING`), from all cores.
+        let found = std::sync::Mutex::new((
+            Vec::<(Clip, f64)>::new(),
+            [(0.0f64, 0u32); 4],
+            [[(0.0f64, 0u32); 4]; 4],
+            [(0.0f64, 0u32); 4],
+        ));
         let next = std::sync::atomic::AtomicUsize::new(0);
         std::thread::scope(|scope| {
             for _ in 0..std::thread::available_parallelism().map_or(4, |n| n.get()) {
@@ -1979,11 +2111,18 @@ mod tests {
                     let mut moves = RandomMoves::new(seed);
                     let mut reaches = Vec::new();
                     let mut wobble = [(0.0f64, 0u32); 4];
+                    let mut doing = [[(0.0f64, 0u32); 4]; 4];
+                    // The wobble of what the AI's actions asked of each
+                    // joint (`one_ai::free_turns`), beside what the joints did.
+                    let mut asked = [(0.0f64, 0u32); 4];
+                    let mut aims: [Vec<[f64; ACTION_SIZE]>; 2] = [Vec::new(), Vec::new()];
                     // Per fighter: the punch under way and its furthest
-                    // reach; the last two turns read at an action's start.
+                    // reach; the last two turns read at an action's start;
+                    // how long since a punch landed by it or on it.
                     let mut punch: [Option<(Clip, f64)>; 2] = [None, None];
                     let mut age_before = [0.0f64; 2];
                     let mut turns: [Vec<[f64; ACTION_SIZE]>; 2] = [Vec::new(), Vec::new()];
+                    let mut since_blow = [f64::INFINITY; 2];
                     for _ in 0..(20.0 / dt) as usize {
                         let mut input = InputState::default();
                         for (body, made) in moves.next_step().into_iter().enumerate() {
@@ -1992,6 +2131,13 @@ mod tests {
                             }
                         }
                         world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
+                        for (body, since) in since_blow.iter_mut().enumerate() {
+                            let blow = world
+                                .landed_punches()
+                                .iter()
+                                .any(|punch| punch.by == body || punch.on == body);
+                            *since = if blow { 0.0 } else { *since + dt };
+                        }
                         for body in 0..2 {
                             let Some(ai) = world.bodies[body].ai.as_ref() else {
                                 continue;
@@ -2033,22 +2179,35 @@ mod tests {
                             if starting && !down && ai.settling == 0 {
                                 turns[body]
                                     .push(super::super::follow::read_fighter(&world, body).turns);
+                                aims[body].push(one_ai::free_turns(&world, body, &ai.last_action));
+                                if aims[body].len() >= 3 {
+                                    let n = aims[body].len();
+                                    let row = &aims[body];
+                                    add_wobble(&mut asked, &row[n - 3], &row[n - 2], &row[n - 1]);
+                                }
                                 if turns[body].len() >= 3 {
                                     let n = turns[body].len();
-                                    let (a, b, c) = (
-                                        turns[body][n - 3],
-                                        turns[body][n - 2],
-                                        turns[body][n - 1],
+                                    let row = &turns[body];
+                                    add_wobble(&mut wobble, &row[n - 3], &row[n - 2], &row[n - 1]);
+                                    let what = if since_blow[body] <= BLOW_HOLD {
+                                        0
+                                    } else {
+                                        match clip {
+                                            Clip::Stand | Clip::Bounce => 1,
+                                            Clip::Advance | Clip::Retreat => 2,
+                                            Clip::Jab | Clip::Cross => 3,
+                                        }
+                                    };
+                                    add_wobble(
+                                        &mut doing[what],
+                                        &row[n - 3],
+                                        &row[n - 2],
+                                        &row[n - 1],
                                     );
-                                    for place in 0..POSE_JOINTS {
-                                        let second = c[place] - 2.0 * b[place] + a[place];
-                                        let entry = &mut wobble[group(place)];
-                                        entry.0 += second * second;
-                                        entry.1 += 1;
-                                    }
                                 }
                             } else if down {
                                 turns[body].clear();
+                                aims[body].clear();
                             }
                         }
                     }
@@ -2058,10 +2217,20 @@ mod tests {
                         sum.0 += mine.0;
                         sum.1 += mine.1;
                     }
+                    for (sum, mine) in all.3.iter_mut().zip(asked) {
+                        sum.0 += mine.0;
+                        sum.1 += mine.1;
+                    }
+                    for (sums, mine) in all.2.iter_mut().zip(doing) {
+                        for (sum, group) in sums.iter_mut().zip(mine) {
+                            sum.0 += group.0;
+                            sum.1 += group.1;
+                        }
+                    }
                 });
             }
         });
-        let (reaches, wobble) = found.into_inner().expect("found");
+        let (reaches, wobble, doing, asked) = found.into_inner().expect("found");
         for clip in [Clip::Jab, Clip::Cross] {
             let mut mine: Vec<f64> = reaches
                 .iter()
@@ -2083,17 +2252,64 @@ mod tests {
                 at(1.0)
             );
         }
-        for (index, name) in names.iter().enumerate() {
-            let rms =
-                |(sum, count): (f64, u32)| (sum / f64::from(count.max(1))).sqrt().to_degrees();
+        for (index, name) in WOBBLE_GROUPS.iter().enumerate() {
             println!(
                 "wobble of the {name}: the AI's {:.2} deg, the recordings' {:.2} deg ({:.1} times)",
-                rms(wobble[index]),
-                rms(recorded_wobble[index]),
-                rms(wobble[index]) / rms(recorded_wobble[index]).max(1e-9)
+                wobble_degrees(wobble[index]),
+                wobble_degrees(recorded_wobble[index]),
+                wobble_degrees(wobble[index]) / wobble_degrees(recorded_wobble[index]).max(1e-9)
+            );
+        }
+        // What the AI's actions asked of the joints, wobbling as much: the
+        // AI's own aims shake; wobbling less, the body shakes beyond them.
+        let times = |sums: &[(f64, u32); 4]| -> String {
+            WOBBLE_GROUPS
+                .iter()
+                .enumerate()
+                .map(|(index, name)| {
+                    format!(
+                        "{name} {:.1}",
+                        wobble_degrees(sums[index])
+                            / wobble_degrees(recorded_wobble[index]).max(1e-9)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        println!(
+            "what the AI's actions asked of the joints, times the recordings': {}",
+            times(&asked)
+        );
+        // A blow landing jolts the struck fighter's head and trunk, and the
+        // puncher's arm, as a person's: that is no shake of the AI's.
+        println!(
+            "by what the fighter was doing, times the recordings' ({}, then each other move away from blows):",
+            "within 0.3 s of a punch landing by it or on it"
+        );
+        for (what, sums) in WOBBLE_DOING.iter().zip(doing) {
+            let times: Vec<String> = WOBBLE_GROUPS
+                .iter()
+                .enumerate()
+                .map(|(index, name)| {
+                    format!(
+                        "{name} {:.1}",
+                        wobble_degrees(sums[index])
+                            / wobble_degrees(recorded_wobble[index]).max(1e-9)
+                    )
+                })
+                .collect();
+            println!(
+                "  {what:<22} {:>6} actions: {}",
+                sums[0].1 / 6,
+                times.join(", ")
             );
         }
     }
+
+    /// What a fighter was doing as its wobble was read, for
+    /// `print_punch_reach_and_shake`: just after a punch landed by it or on
+    /// it (`BLOW_HOLD`), and else standing, stepping, or punching.
+    const WOBBLE_DOING: [&str; 4] = ["near a blow", "standing", "stepping", "punching"];
 
     /// Prints how the fighters the AI moves punch in the random fights
     /// `RP_SEEDS` names (1 to 40 if not; `RP_AIS` for a run's AIs), played

@@ -181,7 +181,7 @@ fn proper_arm(world: &World, clip: Clip) -> [f32; 3] {
 
 /// Whether `policy` sees its own last action after what the one AI sees
 /// (`training::Practice::last_action`).
-fn sees_last_action(world: &World, policy: &Policy) -> bool {
+pub(super) fn sees_last_action(world: &World, policy: &Policy) -> bool {
     let ai = world.bodies[0].ai.as_ref().expect("an AI fighter");
     let seen = one_ai::free_observation(
         world,
