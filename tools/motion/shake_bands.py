@@ -19,12 +19,18 @@ For each file, over the stretches the fighter stood (two seconds or more):
   stays where it is while the pelvis rocks under it bends a degree a
   degree.
 
+- when that tipping comes: just after an end of a foot lands or lifts (from
+  a step before to 0.1 s after), and while both feet stand, each against the
+  share of the steps it is.
+
 Found with it (2026-12-07, joints15's AI and its 5-minute continuations):
 the trunk's shake is spread from 2 to 30 Hz, a third of it 2 to 6 Hz and a
 third 6 to 15; above 2 to 4 Hz the lower back bends with the pelvis's
-tipping nearly one for one; and muscles that change their pull slower or
+tipping nearly one for one; muscles that change their pull slower or
 follow the AI's aims late (`muscle_rise`, `muscle_lag`) halved the part
-from 15 to 30 Hz and left the rest as it was.
+from 15 to 30 Hz and left the rest as it was; and the pelvis rocks all the
+time, only 1.2 to 1.8 times as hard just after a foot lands or lifts and as
+hard with both feet down, so it is not the feet's landings.
 """
 
 import csv
@@ -107,6 +113,50 @@ def report(path):
         gain = np.abs(pb.sum()) / pp.sum()
         print(f"    {low:>4}-{high:<2} Hz: tipping {np.sqrt((pp * accel[pick]).sum()):8.0f}, bending {np.sqrt((bb * accel[pick]).sum()):8.0f}"
               f" (acceleration, relative units); coherence {coherence:.2f}, {gain:.2f} degrees of bend a degree of tipping")
+    where_it_rocks(pieces)
+
+
+def band_passed(values, low=2.0, high=15.0):
+    """`values` with only its `low` to `high` Hz part kept."""
+    spectrum = np.fft.rfft(values - values.mean())
+    freqs = np.fft.rfftfreq(len(values), STEP)
+    spectrum[(freqs < low) | (freqs > high)] = 0.0
+    return np.fft.irfft(spectrum, len(values))
+
+
+def where_it_rocks(pieces):
+    """When the pelvis's 2 to 15 Hz tipping comes: its acceleration squared
+    from a step before to 0.1 s after an end of a foot comes down onto the
+    floor or lifts off it, and while both feet stand, each against the
+    share of the steps it is."""
+    energy, marks = [], {"just after a foot lands": [], "just after a foot lifts": [], "both feet down": []}
+    seconds, lands, lifts = 0.0, 0, 0
+    for piece in pieces:
+        n = len(piece)
+        seconds += n * STEP
+        pelvis = np.array([row["pelvis"] for row in piece])
+        accel = np.zeros(n)
+        accel[1:-1] = pelvis[2:] - 2 * pelvis[1:-1] + pelvis[:-2]
+        energy.append(band_passed(accel) ** 2)
+        landed, lifted = np.zeros(n, dtype=bool), np.zeros(n, dtype=bool)
+        for side in ["lead", "rear"]:
+            up = np.array([row[f"{side}_lifted"] for row in piece])
+            for i in range(1, n):
+                if up[i] < up[i - 1]:
+                    landed[max(0, i - 1):min(n, i + 6)] = True
+                    lands += 1
+                elif up[i] > up[i - 1]:
+                    lifted[max(0, i - 1):min(n, i + 6)] = True
+                    lifts += 1
+        marks["just after a foot lands"].append(landed)
+        marks["just after a foot lifts"].append(lifted)
+        marks["both feet down"].append(np.array([row["lead_lifted"] < 2 and row["rear_lifted"] < 2 for row in piece]))
+    energy = np.concatenate(energy)
+    print(f"  where the pelvis's 2-15 Hz tipping comes ({lands / seconds:.1f} ends of feet landing and {lifts / seconds:.1f} lifting a second):")
+    for name, parts in marks.items():
+        mark = np.concatenate(parts)
+        print(f"    {name:24} {100 * mark.mean():3.0f}% of the steps, {100 * energy[mark].sum() / energy.sum():3.0f}% of it"
+              f" ({energy[mark].mean() / energy.mean():.2f} times as hard as on average)")
 
 
 if __name__ == "__main__":
