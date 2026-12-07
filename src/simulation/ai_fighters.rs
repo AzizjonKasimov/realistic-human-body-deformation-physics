@@ -2252,6 +2252,103 @@ mod tests {
         );
     }
 
+    /// A fighter the AI moves whose muscles follow it a moment late
+    /// (`Materials::muscle_lag`) has each joint's aim move that share of the
+    /// way toward what the AI asks each step: its lead hip asked at once for
+    /// 0.6 rad more than its stance, the hip's aim moves about
+    /// `1 - exp(-step / lag)` of that in the first step and nearly all of it
+    /// within six actions, where with no lag it is there within the step.
+    #[test]
+    fn muscles_follow_the_ai_a_moment_late_with_muscle_lag() {
+        use crate::profile::Hinge;
+        const ASKED: f64 = 0.6;
+        let place = Hinge::ALL
+            .iter()
+            .position(|&joint| joint == Hinge::Hip(Side::Lead))
+            .expect("the lead hip");
+        // How far the hip's aim moved in the first step after the AI asked
+        // for the turn, and in all the six actions after; and the step.
+        let follows = |lag: f64| -> (f64, f64, f64) {
+            let settings = vec![
+                ("boxer_stance".to_string(), "true".to_string()),
+                ("fighter_toes".to_string(), "false".to_string()),
+                ("muscle_lag".to_string(), lag.to_string()),
+            ];
+            let mut materials = Materials {
+                fighters_by_ai: true,
+                ..Materials::default()
+            };
+            crate::apply_settings(&mut materials, &settings).expect("the settings");
+            let mut world = create_side_fighters_with(materials, SIDE_FIGHTER_SPACING, &settings);
+            world.hand_the_ais_to_training(None, true, None, false);
+            world.practise_ais();
+            let hip = world.bodies[0]
+                .fighter
+                .as_ref()
+                .expect("a fighter")
+                .hinge(Hinge::Hip(Side::Lead));
+            // The hip's aim after each step from the AI's first action on
+            // (the AI takes the fighter once it has settled,
+            // `SETTLE_STEPS`), with how many actions it had taken: the
+            // stance held for six actions, then the turn asked for six.
+            let mut aims: Vec<(u32, f64)> = Vec::new();
+            let mut actions = 0;
+            while actions < 12 {
+                for body in 0..2 {
+                    if world.ai_due(body).is_some() {
+                        let mut turns = [0.0; ACTION_SIZE];
+                        if body == 0 && actions >= 6 {
+                            turns[place] = ASKED;
+                        }
+                        let mut action = one_ai::free_action(&world, body, &turns);
+                        action.resize(one_ai::free_action_size(&world, body), 0.0);
+                        world.act_for_ai(body, &action);
+                        if body == 0 {
+                            actions += 1;
+                        }
+                    }
+                }
+                step_world(&mut world, &[]);
+                world.practise_ais();
+                let _ = (world.take_judged(0), world.take_judged(1));
+                if actions > 0 {
+                    aims.push((actions, world.bone_joints[hip].drive.swing));
+                }
+            }
+            let before = aims
+                .iter()
+                .rev()
+                .find(|(taken, _)| *taken <= 6)
+                .expect("steps before the turn was asked")
+                .1;
+            let after: Vec<f64> = aims
+                .iter()
+                .filter(|(taken, _)| *taken > 6)
+                .map(|&(_, aim)| aim)
+                .collect();
+            (
+                (after[0] - before).abs(),
+                (after[after.len() - 1] - before).abs(),
+                world.materials.fixed_dt,
+            )
+        };
+        let (at_once, _, _) = follows(0.0);
+        assert!(
+            at_once > 0.7 * ASKED,
+            "with no lag the hip's aim moved only {at_once:.3} rad in the first step"
+        );
+        let (first, all, dt) = follows(0.05);
+        let share = ASKED * (1.0 - libm::exp(-dt / 0.05));
+        assert!(
+            first <= share + 0.04 && first >= 0.5 * share,
+            "the hip's aim moved {first:.3} rad in the first step, where the lag moves it about {share:.3}"
+        );
+        assert!(
+            all >= 0.8 * ASKED,
+            "the hip's aim came only {all:.3} rad toward the {ASKED} asked in six actions"
+        );
+    }
+
     /// Prints, for each joint of a fighter the AI moves (`RP_AIS`'s body,
     /// `RP_SET`), how stiffly its muscles hold it as built and as the solver
     /// lets them (`World::solve_joint_drives`: no stiffer than its two

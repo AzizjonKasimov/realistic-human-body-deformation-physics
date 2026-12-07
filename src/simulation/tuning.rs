@@ -82,6 +82,7 @@ named_settings!(
     joint_floor_passes,
     ai_sense_delay,
     muscle_rise,
+    muscle_lag,
     feet_rest_flat,
     fighters_by_ai,
     legs_across_hertz,

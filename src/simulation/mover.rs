@@ -2176,6 +2176,20 @@ impl World {
             if let Some((low, high)) = range {
                 turn = turn.clamp(low, high);
             }
+            // While the AI moves the fighter, its muscles follow what it asks
+            // a moment late (`Materials::muscle_lag`): each step the aim moves
+            // that share of the way from where it was toward the turn asked,
+            // the way round inside the range, and the muscles' damping holds
+            // the joint to the aim's speed as it moves so.
+            let lag = self.materials.muscle_lag;
+            if let (true, Some(last)) = (lag > 0.0 && mover.driven.is_some(), mover.last_turns) {
+                let toward = if range.is_some() {
+                    turn - last[place]
+                } else {
+                    wrap_angle(turn - last[place])
+                };
+                turn = last[place] + toward * (1.0 - libm::exp(-dt / lag));
+            }
             turns[place] = turn;
             let was = mover.last_turns.map_or(turn, |last| last[place]);
             let limb = match hinge {

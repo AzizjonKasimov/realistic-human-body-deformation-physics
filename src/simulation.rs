@@ -568,6 +568,26 @@ pub struct Materials {
     /// person's ways (`--set muscle_rise=0.1`). Read as each substep solves
     /// the joints.
     pub muscle_rise: f64,
+    /// How long, in seconds, the muscles of a side-view fighter the AI moves
+    /// take to follow what it asks of them (`World::aim_joints`): each step
+    /// each joint's aim moves `1 - exp(-step / muscle_lag)` of the way from
+    /// where it was toward the turn the AI asks, where at 0 it is there at
+    /// once, while the muscles' stiffness and damping still answer a push at
+    /// once. A person's muscle switches on some tens of milliseconds after
+    /// it is told to, and its pull builds after that (Thelen 2003's
+    /// activation times, 15 ms on and 50 off; the twitch's rise), so what
+    /// it is asked reaches the joint smoothed. The one AI's hip aims jumped
+    /// by a fresh random 17 degrees every action (a thirtieth of a second),
+    /// each jump reaching the joint whole within a step, its aim's speed
+    /// with it (the muscles' damping holding the joint to it), and the
+    /// pelvis between the hips and the lower back took each as a kick: the
+    /// trunk shook 21 to 26 times the recorded person's, and capping how
+    /// fast the muscles' pull changes (`muscle_rise`) took out only the
+    /// sharpest part (2026-12-07). The hand-written moves that get a fighter
+    /// up follow at once, as before. 0 as built, so that the fights play
+    /// as before (`--set muscle_lag=0.05`). Read as each step aims the
+    /// fighter's joints.
+    pub muscle_lag: f64,
     /// Whether a side-view fighter's foot standing flat on the floor rests
     /// on its heel as well as its ball. The floor bears both ends of a
     /// foot's bone at one height, the pressed sole under its ball
@@ -931,6 +951,7 @@ impl Default for Materials {
             joint_floor_passes: 0,
             ai_sense_delay: 0,
             muscle_rise: 0.0,
+            muscle_lag: 0.0,
             feet_rest_flat: false,
             fighters_by_ai: false,
             legs_across_hertz: 2.0,
