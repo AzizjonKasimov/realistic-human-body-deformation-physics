@@ -686,8 +686,15 @@ mod tests {
             ..Materials::default()
         });
         for body in 0..2 {
+            // The toes' places only on feet that bend at them: the built-in
+            // AI's body has stiff feet since engine v0.23.
+            let joints = if has_toes(&world, body) {
+                ACTION_SIZE
+            } else {
+                POSE_JOINTS
+            };
             let ranges = turn_ranges(&world, body);
-            for (place, &(low, high)) in ranges.iter().enumerate() {
+            for (place, &(low, high)) in ranges.iter().enumerate().take(joints) {
                 assert!(high > low, "joint {place}: {low} to {high}");
                 // The stance stands each joint at no turn.
                 assert!(
@@ -700,7 +707,7 @@ mod tests {
                 .collect();
             let turns = free_turns(&world, body, &action);
             let back = free_action(&world, body, &turns);
-            for (a, b) in action.iter().zip(&back) {
+            for (a, b) in action.iter().zip(&back).take(joints) {
                 assert!((a - b).abs() < 1e-5, "{a} came back as {b}");
             }
         }
