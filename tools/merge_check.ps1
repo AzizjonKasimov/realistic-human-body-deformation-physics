@@ -48,8 +48,9 @@ The round runs these steps, each logged in -Out (output\merge_check):
 A step that passed before on the same working tree, commit, and options is
 not run again, so a round stopped partway, or run again after a fix to a
 failed step's cause outside the code, picks up where it stopped; -Fresh runs
-every step. The whole round takes about 40 minutes, and about 20 more with
-the game's steps, the commit's results cached for the next round against it.
+every step. A first round against a commit takes about an hour, and about 20
+minutes more with the game's steps (80 minutes in all on 2026-12-08: compare
+31, the bouts 16), the commit's results cached for the next round against it.
 The verdict goes to report.txt, and the script exits 1 when a check that
 must hold failed or got clearly worse.
 
