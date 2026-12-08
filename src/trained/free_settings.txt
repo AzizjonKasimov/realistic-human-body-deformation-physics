@@ -1,0 +1,7 @@
+boxer_stance=true
+fighter_toes=false
+muscle_activation=true
+muscle_speed_strength=true
+joint_floor_passes=2
+muscle_speed_implicit=true
+muscle_lag=0
