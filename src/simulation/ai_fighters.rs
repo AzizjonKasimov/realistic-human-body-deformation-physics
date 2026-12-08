@@ -3011,7 +3011,8 @@ lead_hip_aim,lead_hip_turn,lead_hip_speed,lead_hip_wanted,lead_hip_on_f,lead_hip
 rear_hip_aim,rear_hip_turn,rear_hip_speed,rear_hip_wanted,rear_hip_on_f,rear_hip_on_b,rear_hip_stop,\
 back_aim,back_turn,back_speed,back_wanted,back_on_f,back_on_b,back_stop,\
 lead_foot_x,lead_foot_y,rear_foot_x,rear_foot_y,\
-lead_knee_aim,lead_knee_turn,rear_knee_aim,rear_knee_turn,lead_ankle_aim,lead_ankle_turn,rear_ankle_aim,rear_ankle_turn";
+lead_knee_aim,lead_knee_turn,rear_knee_aim,rear_knee_turn,lead_ankle_aim,lead_ankle_turn,rear_ankle_aim,rear_ankle_turn,\
+landed,struck";
 
     /// Side-view fighter `body` as a step left it, for `RP_SERIES`: its
     /// move, whether it is down, its trunk's two joints' turns and its
@@ -3027,7 +3028,8 @@ lead_knee_aim,lead_knee_turn,rear_knee_aim,rear_knee_turn,lead_ankle_aim,lead_an
     /// and its range's stop's torque, in newton metres: what the muscles
     /// were asked for, set beside what the body did; then each foot's place
     /// and height, in centimetres, and each knee's and ankle's aim and turn,
-    /// in degrees.
+    /// in degrees; and how fast a punch it threw, and one thrown at it,
+    /// landed during the step, in metres a second (0 for none).
     fn series_line(world: &World, body: usize) -> String {
         use crate::profile::Hinge;
         let rig = world.bodies[body].fighter.as_ref().expect("a fighter");
@@ -3133,6 +3135,25 @@ lead_knee_aim,lead_knee_turn,rear_knee_aim,rear_knee_turn,lead_ankle_aim,lead_an
                 wrap_angle(direction(joint.b) - direction(joint.a) - joint.rest_angle).to_degrees()
             ));
         }
+        // How fast a punch it threw landed during the step, and one thrown
+        // at it, in metres a second (0 for none), so that the shake can be
+        // split by the moments around blows.
+        let landed = |by_it: bool| {
+            world
+                .landed_punches()
+                .iter()
+                .filter(|punch| {
+                    if by_it {
+                        punch.by == body
+                    } else {
+                        punch.on == body
+                    }
+                })
+                .map(|punch| punch.speed)
+                .fold(0.0, f64::max)
+        };
+        out.push(format!("{:.2}", landed(true)));
+        out.push(format!("{:.2}", landed(false)));
         out.join(",")
     }
 

@@ -1562,7 +1562,7 @@ def main():
         "--aim-smooth-key",
         type=int,
         default=0,
-        help="with --aim-smooth: actions after a key's first on which every joint is free (0: only the first jump; with 2 the AI put its zigzags there, run smooth5j)",
+        help="with --aim-smooth: actions after a key's first on which every joint is free (0: only the first jump; -1: none; with 2 the AI put its zigzags there, run smooth5j)",
     )
     parser.add_argument(
         "--aim-smooth-scale",

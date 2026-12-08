@@ -326,9 +326,14 @@ def aim_smoothing_line(args, moments) -> str:
         if args.aim_smooth_punch_body != 1.0
         else ""
     )
+    keys = (
+        "no joint free after a key"
+        if args.aim_smooth_key < 0
+        else f"every joint free for the first jump after a key and {args.aim_smooth_key} actions more"
+    )
     return (
         f"The AI's own aims taught to be smooth at {args.aim_smooth:g}, the legs at {args.aim_smooth_legs:g} of that: {order}, "
-        f"the punching arm free while it punched{body}, and every joint free for {args.aim_smooth_key} actions after a key{known}."
+        f"the punching arm free while it punched{body}, and {keys}{known}."
     )
 
 
