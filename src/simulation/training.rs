@@ -277,6 +277,28 @@ pub struct Practice {
     /// over the place" standing and walking (2026-12-08): "it's okay if
     /// it's a bit out of place".
     pub guard_cost: f64,
+    /// For the one AI in pairs, what a punch no key asked for costs an
+    /// action's reward: that times how straight each arm stands past
+    /// `ai_fighters::UNASKED_REACH` of its length (0 there, 1 straight)
+    /// while it has no punch of its own under way, or straightens again
+    /// after bending back within its own punch, summed over the arms and
+    /// averaged over the action's steps; 0 for none. The user's rule
+    /// (2026-12-08): "If I click once one punch or one cross, it should
+    /// punch with correlated arm one time"; after one cross key run punch5
+    /// straightened the rear arm twice on 6 of 8 presses, and a step in
+    /// straightened it on 4 of 8.
+    pub unasked_punch_cost: f64,
+    /// For the one AI in pairs, what a proper punch is paid, once: that
+    /// times how fast its fist went and how soon after its key it came to
+    /// full reach or landed (`one_ai::landing_share`), and how level with the
+    /// other's jaw its fist was, whether or not it landed; 0 for none. With
+    /// it, nothing is paid for a punch's fist coming nearer the jaw, which a
+    /// fighter could earn by stepping or lunging in. The user's wish
+    /// (2026-12-08): the AI should land fast, accurate, hard punches, but a
+    /// key pressed out of reach should still throw a proper punch, not
+    /// close the distance by itself: "I want the players to make decision to
+    /// move in for the appropriate distance by themselves".
+    pub proper_punch_pay: f64,
 }
 
 /// The share of a punch's reward that is for its fist coming to its target

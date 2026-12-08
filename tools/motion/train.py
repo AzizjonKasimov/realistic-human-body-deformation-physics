@@ -170,6 +170,8 @@ class Engine:
         force_rate_cost=0.0,
         punch_effort_others=False,
         guard_cost=0.0,
+        unasked_punch_cost=0.0,
+        proper_punch_pay=0.0,
         groups=1,
     ):
         if not EXE.exists():
@@ -206,6 +208,8 @@ class Engine:
             + (["--force-rate-cost", str(force_rate_cost)] if force_rate_cost else [])
             + (["--punch-effort-others"] if punch_effort_others else [])
             + (["--guard-cost", str(guard_cost)] if guard_cost else [])
+            + (["--unasked-punch-cost", str(unasked_punch_cost)] if unasked_punch_cost else [])
+            + (["--proper-punch-pay", str(proper_punch_pay)] if proper_punch_pay else [])
             + (["--groups", str(groups)] if groups > 1 else []),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -1606,6 +1610,18 @@ def main():
         type=float,
         default=0.0,
         help="with --one-ai: what a hand off its guard costs an action, times how far each hand not punching stands from where its guard holds it beyond 0.10 m, in metres (World::guard_off)",
+    )
+    parser.add_argument(
+        "--proper-punch-pay",
+        type=float,
+        default=0.0,
+        help="with --one-ai: what a proper punch is paid once, by its fist's speed, how soon after its key it reached full length or landed, and how level with the jaw, whether or not it landed; with it nothing pays the fist for coming nearer the jaw, so stepping or lunging in earns nothing (the user: the player decides the distance)",
+    )
+    parser.add_argument(
+        "--unasked-punch-cost",
+        type=float,
+        default=0.0,
+        help="with --one-ai: what a punch no key asked for costs an action, times how straight each arm stands past 0.8 of its length with no punch of its own under way, or straightening again within its punch (the user's rule: one key, one punch with that arm)",
     )
     parser.add_argument("--force-rate-cost", type=float, default=0.0, help="with --one-ai: what the muscles switching on and off cost each action's reward, times how far they changed how hard they are switched on over it, weighed by strength (1 for every muscle switched fully once), the punching arm free while its punch is under way: building force fast costs a person energy (van der Zee and Kuo 2021)")
     parser.add_argument("--landing-pay", type=float, default=0.0, help="with --one-ai: a punch paid by what it does: up to this, once, as it lands on the head, by its speed over 9 m/s squared and how soon after its key, and a quarter of that again as its fist comes back to the guard soon after; its fist coming to the jaw paid only while it goes out (until it lands, at most 0.7 s), each action after paid as standing is (0: each action paid as before, a fist held out or touching the jaw paid on every action)")

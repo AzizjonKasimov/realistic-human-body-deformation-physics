@@ -721,6 +721,12 @@ fn main() -> io::Result<()> {
         guard_cost: value("--guard-cost")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0.0),
+        unasked_punch_cost: value("--unasked-punch-cost")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0),
+        proper_punch_pay: value("--proper-punch-pay")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0),
         force_rate_cost: value("--force-rate-cost")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0.0),

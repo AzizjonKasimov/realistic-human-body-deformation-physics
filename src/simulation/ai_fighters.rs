@@ -295,6 +295,23 @@ pub(crate) const BLOW_HOLD: f64 = 0.3;
 /// about a fist's width either way.
 pub(crate) const GUARD_ROOM: f64 = 0.10;
 
+/// How straight an arm may stand, as a share of its length from shoulder
+/// to knuckles (`World::arm_straightness`), before standing straighter
+/// without a key's punch costs (`training::Practice::unasked_punch_cost`):
+/// a guard holds the arm at about half, a punch straightens it past 0.9.
+pub(crate) const UNASKED_REACH: f64 = 0.8;
+/// How far a punching arm bends back, as a share of its length, before
+/// straightening again counts as a second punch from one key.
+const PUNCH_BENT_BACK: f64 = 0.75;
+/// How straight a punching arm stands for its punch to have been thrown.
+const PUNCH_THROWN: f64 = 0.9;
+/// How straight a punching arm stands for a proper punch to be paid
+/// (`training::Practice::proper_punch_pay`): full reach.
+const PROPER_REACH: f64 = 0.95;
+/// How far above or below the jaw's height a proper punch's fist may come,
+/// in metres, for its aim to be paid about a third (exp(-1)); level, all.
+const PROPER_AIM: f64 = 0.15;
+
 /// What moves a side-view fighter by the AI (`BodyState::ai`).
 #[derive(Clone)]
 pub(super) struct AiMover {
@@ -403,6 +420,25 @@ struct AiPractice {
     punch_effort_others: bool,
     guard_cost: f64,
     guard_off: f64,
+    /// What a punch no key asked for costs (`training::Practice::
+    /// unasked_punch_cost`); since its last action ended, how straight its
+    /// arms stood unasked, summed over the steps; and for the punch under
+    /// way, its hand and age when last seen (a new punch starts the count
+    /// afresh), whether its arm has straightened, and whether it has bent
+    /// back since.
+    unasked_punch_cost: f64,
+    unasked: f64,
+    punch_seen: Option<(Side, f64)>,
+    punch_thrown: bool,
+    punch_bent_back: bool,
+    /// What a proper punch is paid, once (`training::Practice::
+    /// proper_punch_pay`); for the punch under way, its fist's fastest so
+    /// far, in metres a second, and whether it has been paid; and the pay
+    /// waiting for the action's end.
+    proper_punch_pay: f64,
+    punch_fastest: f64,
+    proper_done: bool,
+    proper_due: f64,
     /// Since its last action ended: the blows taken, each by its speed over
     /// a hard punch's (at most 1); its muscles' work summed over the steps,
     /// and the steps; and how far its muscles switched, summed over the
@@ -988,8 +1024,88 @@ impl World {
         // How far its muscles switched on and off this step, the punching
         // arm's left out while its punch is under way
         // (`AiPractice::force_rate_cost`).
+        let punch_now = ai.punching.as_ref().map(|punch| (punch.hand, punch.age));
+        // For a proper punch (`AiPractice::proper_punch_pay`): the punch
+        // under way's age, its fist's speed, how straight its arm is,
+        // whether it landed this step, and how near the jaw's height its
+        // fist is, as a share (1 level with it).
+        let proper_inputs = punch_now.and_then(|(hand, age)| {
+            let wanted = ai
+                .practice
+                .as_ref()
+                .is_some_and(|practice| practice.proper_punch_pay > 0.0 && !practice.proper_done);
+            if !wanted {
+                return None;
+            }
+            let rig = self.bodies[body].fighter.as_ref()?;
+            let fist = self.bones[rig.hands[hand.index()]];
+            let speed = libm::hypot(fist.b.x - fist.previous_b.x, fist.b.y - fist.previous_b.y)
+                / self.materials.fixed_dt
+                * self.mm_per_px()
+                * 0.001;
+            let reach = self.arm_straightness(body, hand);
+            let landed = self.landed_punches.iter().any(|punch| punch.by == body);
+            let aim = match (self.jaw_ahead(body), self.fighter_frame(body)) {
+                (Some(jaw), Some(frame)) => {
+                    let off = (frame.own(fist.b).1 - jaw.1) * METRES / PROPER_AIM;
+                    libm::exp(-off * off)
+                }
+                _ => 1.0,
+            };
+            Some((age, speed, reach, landed, aim))
+        });
         if let Some(practice) = ai.practice.as_mut() {
             practice.guard_off += guard_off;
+            // A proper punch, paid once as its arm comes to full reach or
+            // it lands, whichever first: by its fist's fastest so far and
+            // how soon after its key (`one_ai::landing_share`), and by how
+            // level with the jaw its fist was; whether or not it can land,
+            // so that a punch thrown from too far is still worth throwing
+            // well, and nothing is paid for closing the distance itself.
+            if let Some((age, speed, reach, landed, aim)) = proper_inputs {
+                practice.punch_fastest = practice.punch_fastest.max(speed);
+                if landed || reach > PROPER_REACH {
+                    practice.proper_done = true;
+                    practice.proper_due += practice.proper_punch_pay
+                        * one_ai::landing_share(practice.punch_fastest, age)
+                        * aim;
+                }
+            }
+            // A punch no key asked for (`AiPractice::unasked_punch_cost`):
+            // an arm with no punch of its own under way straighter than
+            // `UNASKED_REACH`, or the punching arm straightening again
+            // after bending back within its punch.
+            if practice.unasked_punch_cost > 0.0 {
+                let fresh = match (punch_now, practice.punch_seen) {
+                    (Some((hand, age)), Some((seen_hand, seen_age))) => {
+                        hand != seen_hand || age < seen_age
+                    }
+                    (Some(_), None) => true,
+                    (None, _) => false,
+                };
+                if fresh {
+                    practice.punch_thrown = false;
+                    practice.punch_bent_back = false;
+                }
+                practice.punch_seen = punch_now;
+                let past =
+                    |reach: f64| ((reach - UNASKED_REACH) / (1.0 - UNASKED_REACH)).clamp(0.0, 1.0);
+                for side in [Side::Lead, Side::Rear] {
+                    let reach = self.arm_straightness(body, side);
+                    if punch_now.map(|(hand, _)| hand) == Some(side) {
+                        if !practice.punch_thrown && reach > PUNCH_THROWN {
+                            practice.punch_thrown = true;
+                        } else if practice.punch_thrown && reach < PUNCH_BENT_BACK {
+                            practice.punch_bent_back = true;
+                        }
+                        if practice.punch_bent_back {
+                            practice.unasked += past(reach);
+                        }
+                    } else {
+                        practice.unasked += past(reach);
+                    }
+                }
+            }
             if practice.force_rate_cost > 0.0 {
                 practice.switching +=
                     self.muscle_force_rate(body, &mut practice.switched_on, punching_arm);
@@ -1119,7 +1235,12 @@ impl World {
                             landing * one_ai::BACK_PAY * one_ai::back_share(punch.age + dt - after);
                     }
                 }
-                let each = if going_out {
+                // With the proper punch paid (`proper_punch_pay`), nothing is
+                // paid for the fist coming nearer the jaw, which the fighter
+                // could earn by stepping or lunging in: each action is paid
+                // as standing in the guard is, and the punch once, by how
+                // well it was thrown (`note_hits`).
+                let each = if going_out && practice.proper_punch_pay <= 0.0 {
                     one_ai::task_reward(
                         follow.clip,
                         &follow.last_body,
@@ -1155,10 +1276,17 @@ impl World {
             // A hand off its guard, by how far beyond `GUARD_ROOM`, over the
             // action's steps (`guard_cost`).
             let guard_off = practice.guard_off / f64::from(practice.effort_steps.max(1));
-            let earned = hard_hit + task
+            // A punch no key asked for, over the action's steps
+            // (`unasked_punch_cost`).
+            let unasked = practice.unasked / f64::from(practice.effort_steps.max(1));
+            // A proper punch, paid once on the action it came to full
+            // reach or landed in (`proper_punch_pay`).
+            let proper = std::mem::take(&mut practice.proper_due);
+            let earned = hard_hit + proper + task
                 - practice.blow_cost * practice.taken
                 - practice.effort_cost * effort
-                - practice.guard_cost * guard_off;
+                - practice.guard_cost * guard_off
+                - practice.unasked_punch_cost * unasked;
             // Less what its muscles' switching on and off cost
             // (`force_rate_cost`).
             if practice.force_rate_cost > 0.0 {
@@ -1207,6 +1335,7 @@ impl World {
         practice.effort_steps = 0;
         practice.switching = 0.0;
         practice.guard_off = 0.0;
+        practice.unasked = 0.0;
         judged
     }
 
@@ -1304,6 +1433,19 @@ impl World {
         }
     }
 
+    /// How straight side-view fighter `body`'s arm on `side` stands: its
+    /// knuckles' distance from its shoulder over the arm's whole length
+    /// (upper arm, forearm, hand), 1 straight.
+    pub(crate) fn arm_straightness(&self, body: usize, side: Side) -> f64 {
+        let rig = self.bodies[body].fighter.as_ref().expect("a fighter");
+        let k = side.index();
+        let [upper, fore, hand] =
+            [rig.upper_arms[k], rig.forearms[k], rig.hands[k]].map(|bone| self.bones[bone]);
+        let apart = |a: Vec2, b: Vec2| libm::hypot(a.x - b.x, a.y - b.y);
+        apart(upper.a, hand.b)
+            / (apart(upper.a, upper.b) + apart(fore.a, fore.b) + apart(hand.a, hand.b)).max(1e-9)
+    }
+
     /// How far side-view fighter `body`'s hand on `side` stands from where
     /// its guard holds it, in metres: from its own shoulder, so that a body
     /// leaning or turning does not count, the place the hand would be in if
@@ -1372,6 +1514,8 @@ impl World {
                 own.force_rate_cost = practice.force_rate_cost;
                 own.punch_effort_others = practice.punch_effort_others > 0.5;
                 own.guard_cost = practice.guard_cost;
+                own.unasked_punch_cost = practice.unasked_punch_cost;
+                own.proper_punch_pay = practice.proper_punch_pay;
             }
         }
     }
@@ -1604,6 +1748,8 @@ impl World {
                 practice.hard_hit_paid = false;
                 practice.landing_paid = None;
                 practice.back_paid = false;
+                practice.punch_fastest = 0.0;
+                practice.proper_done = false;
             }
         }
     }
@@ -1778,6 +1924,8 @@ mod tests {
                 "force_rate_cost" => practice.force_rate_cost = value,
                 "punch_effort_others" => practice.punch_effort_others = value,
                 "guard_cost" => practice.guard_cost = value,
+                "unasked_punch_cost" => practice.unasked_punch_cost = value,
+                "proper_punch_pay" => practice.proper_punch_pay = value,
                 other => panic!("pay.txt names no pay `{other}`"),
             }
         }

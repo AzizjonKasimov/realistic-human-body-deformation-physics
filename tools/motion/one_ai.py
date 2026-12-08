@@ -579,6 +579,8 @@ def pay_lines(args) -> str:
         "force_rate_cost": args.force_rate_cost,
         "punch_effort_others": float(args.punch_effort_others),
         "guard_cost": args.guard_cost,
+        "unasked_punch_cost": args.unasked_punch_cost,
+        "proper_punch_pay": args.proper_punch_pay,
     }
     return "".join(f"{name}={value:g}\n" for name, value in pay.items())
 
@@ -612,6 +614,8 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         force_rate_cost=args.force_rate_cost,
         punch_effort_others=args.punch_effort_others,
         guard_cost=args.guard_cost,
+        unasked_punch_cost=args.unasked_punch_cost,
+        proper_punch_pay=args.proper_punch_pay,
         groups=args.groups,
     )
     n, obs_size, act = engine.envs, engine.obs, engine.act
@@ -928,6 +932,8 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         + (f", the muscles' work costing {args.effort_cost:g} by how hard they worked" if args.effort_cost else "")
         + (f" (free for {args.punch_effort_free:g} s after a punch's key" + (", the other arm and the head still paying" if args.punch_effort_others else "") + ")" if args.punch_effort_free else "")
         + (f", a hand off its guard costing {args.guard_cost:g} a metre beyond 0.10 m" if args.guard_cost else "")
+        + (f", a punch no key asked for costing {args.unasked_punch_cost:g} by how straight its arm stood" if args.unasked_punch_cost else "")
+        + (f", a proper punch paid up to {args.proper_punch_pay:g} once by its speed, how soon and how level with the jaw, landed or not, and nothing for its fist coming nearer the jaw" if args.proper_punch_pay else "")
         + (f", a hard, early hit on the head paid up to {args.hard_hit_pay:g} more" if args.hard_hit_pay else "")
         + (f", each punch paid as it lands, up to {args.landing_pay:g} by how hard and how soon, and a quarter of that again as its fist comes back soon after, its coming to the jaw paid only while it goes out" if args.landing_pay else "")
         + (f"; the arms' aims kept near their tries at {args.arm_anchor:g}, the rest at {args.anchor:g}" if args.arm_anchor is not None else f"; its actions kept near their tries at {args.anchor:g}")
