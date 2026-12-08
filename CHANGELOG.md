@@ -7,7 +7,7 @@ What each version of Realistic Physics changed, newest first. The game shows its
 - In the Fight page's AI mode the fighters shake much less, with no delay added to the keys: the AI learned to move its joints smoothly instead of jerking them every moment.
 - One key throws one punch, with that key's arm. A punch pressed from too far away is thrown where the fighter stands, fully stretched out, instead of stepping in to reach: moving in is the player's choice.
 - The AI's fighters keep their hands nearer their guard when they stand and step, and stand side-on in a boxer's stance.
-- Known problems, for the next release: in AI mode the fighters still fall often, mostly when stepping back.
+- Known problems, for the next release: in AI mode the fighters fall often, mostly when stepping back, and now and then a bone shows through the skin.
 
 ## v0.22 (2026-12-04)
 
