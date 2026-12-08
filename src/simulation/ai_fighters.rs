@@ -365,6 +365,11 @@ pub(super) struct AiMover {
     /// one AI for all moves sees of its move and of how fast it moves.
     move_age: f64,
     previous: Option<Reading>,
+    /// How it stood at the last step and at the step before, with
+    /// `Materials::ai_present_speeds`: the one AI sees its speeds as the
+    /// change over the world's last step (`one_ai::present_motion`).
+    stood: Option<one_ai::Stood>,
+    step_ago: Option<one_ai::Stood>,
     /// The action its AI chose last, empty as its move begins afresh: what
     /// a one AI that learned to see it sees of it (`AiPractice::last_action`,
     /// or the built-in AI's inputs).
@@ -536,6 +541,8 @@ impl AiMover {
             practice: None,
             move_age: 0.0,
             previous: None,
+            stood: None,
+            step_ago: None,
             last_action: Vec::new(),
             sensed: Vec::new(),
         }
@@ -731,6 +738,11 @@ impl World {
     /// down, and the move it makes chosen. Gives what the AI sees when it
     /// is to choose how to turn each joint now (`ai_act`).
     fn ai_turn(&mut self, body: usize, ai: &mut AiMover) -> Option<Vec<f32>> {
+        if self.materials.ai_present_speeds && ai.free() {
+            // How it stands at every step, down or settling too, so that at
+            // an action's start the step before is known.
+            ai.step_ago = ai.stood.replace(one_ai::stood(self, body));
+        }
         if ai.settling > 0 {
             ai.settling -= 1;
             return None;
@@ -933,6 +945,7 @@ impl World {
                 ai.follow.clip,
                 ai.move_age,
                 self.jaw_ahead(body),
+                ai.step_ago.as_ref(),
             );
             let base = seen.len();
             // Its own last action, for an AI that learned to see it: one

@@ -51,6 +51,13 @@ pub const FREE_OBSERVATION: usize = 5 + 2 * POSE_JOINTS + 8 + 4 + MOVES.len() + 
 /// fast. They come after its feet and fists, and its toes', if any.
 pub const TRUNK_SEEN: usize = 6;
 
+/// How many more numbers the one AI sees with
+/// `Materials::ai_present_speeds`: how fast its pelvis and its chest lean
+/// (`present_motion`), after its trunk's and before the move, so that what
+/// is read counting from either end keeps its place (the joints' turns
+/// from the start, the move's flags and age from the end, `one_ai.py`).
+pub const PRESENT_SEEN: usize = 2;
+
 /// How many numbers describe what a fighter did over one action, for the
 /// judge of how human it moves (`amp_features`): the joints' turns, the
 /// hips' height, where the feet and fists are from the hips, the hips'
@@ -222,6 +229,58 @@ pub(crate) fn trunk_now(world: &World, body: usize) -> Option<[f64; TRUNK_SEEN]>
     ])
 }
 
+/// How a side-view fighter stood at one step, for the speeds the one AI
+/// sees with `Materials::ai_present_speeds` (`present_motion`): as
+/// `read_fighter` reads it, and how far its pelvis and its chest leaned.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Stood {
+    reading: Reading,
+    leans: [f64; PRESENT_SEEN],
+}
+
+/// How side-view fighter `body` stands now (`Stood`).
+pub(crate) fn stood(world: &World, body: usize) -> Stood {
+    let (rig, frame) = fighter_of(world, body);
+    let pelvis = &world.bones[rig.pelvis];
+    let thorax = &world.bones[rig.thoracic];
+    Stood {
+        reading: read_fighter(world, body),
+        leans: [
+            lean_up(frame.own(pelvis.b), frame.own(pelvis.a)),
+            lean_up(frame.own(thorax.a), frame.own(thorax.b)),
+        ],
+    }
+}
+
+/// How side-view fighter `body` moved over the world's last step, from how
+/// it stood a step before (`step_ago`), in its own frame: its hips' speed,
+/// in body heights a second; each joint's turning speed, in radians a
+/// second, as `read_fighter` turns it; and how fast its pelvis and its
+/// chest lean forward, in radians a second, which the joints' speeds, each
+/// between two bones, do not give (`Materials::ai_present_speeds`). Read
+/// from where the fighter stood, not from its bones' `previous` places: the
+/// engine moves bones after each step's solve, and for a cross a joint's
+/// solver speed came out 0.7 rad/s where it turned 1.75 over the step.
+pub(crate) fn present_motion(
+    world: &World,
+    body: usize,
+    step_ago: &Stood,
+) -> (Place, [f64; POSE_JOINTS], [f64; PRESENT_SEEN]) {
+    let dt = world.materials.fixed_dt;
+    let now = stood(world, body);
+    let (hips, then) = (now.reading.hips, step_ago.reading.hips);
+    let mut joints = [0.0; POSE_JOINTS];
+    for (place, speed) in joints.iter_mut().enumerate() {
+        *speed = wrap_angle(now.reading.turns[place] - step_ago.reading.turns[place]) / dt;
+    }
+    let leans = [0, 1].map(|at| wrap_angle(now.leans[at] - step_ago.leans[at]) / dt);
+    (
+        ((hips.0 - then.0) / dt, (hips.1 - then.1) / dt),
+        joints,
+        leans,
+    )
+}
+
 /// The one AI's action that turns each joint `turns` (`free_turns` the other
 /// way), each held within its joint's range.
 pub(crate) fn free_action(world: &World, body: usize, turns: &[f64; ACTION_SIZE]) -> Vec<f32> {
@@ -246,9 +305,11 @@ pub(crate) fn free_action(world: &World, body: usize, turns: &[f64; ACTION_SIZE]
 /// fighter just begun sees itself still); how its pelvis and chest lean;
 /// each joint's turn and speed; where its feet and fists are from its hips;
 /// its toes' turns and speeds, if its feet bend at them; how far its trunk
-/// is turned and how fast, if it turns (`trunk_now`); the move, one number
-/// each; the move's age; and whether there is another fighter, and where
-/// its jaw is from the hips (`jaw`, in `body`'s own frame).
+/// is turned and how fast, if it turns (`trunk_now`); with
+/// `Materials::ai_present_speeds`, the speeds as the solver carries them on
+/// and how fast its pelvis and chest lean (`present_motion`); the move, one
+/// number each; the move's age; and whether there is another fighter, and
+/// where its jaw is from the hips (`jaw`, in `body`'s own frame).
 pub(crate) fn free_observation(
     world: &World,
     body: usize,
@@ -256,6 +317,7 @@ pub(crate) fn free_observation(
     clip: Clip,
     move_age: f64,
     jaw: Option<Place>,
+    step_ago: Option<&Stood>,
 ) -> Vec<f32> {
     let dt = super::follow::action_seconds(world);
     let fighter = read_fighter(world, body);
@@ -263,17 +325,35 @@ pub(crate) fn free_observation(
     let (rig, frame) = fighter_of(world, body);
     let pelvis = &world.bones[rig.pelvis];
     let thorax = &world.bones[rig.thoracic];
-    let mut out = Vec::with_capacity(FREE_OBSERVATION);
+    let mut out = Vec::with_capacity(FREE_OBSERVATION + TRUNK_SEEN + PRESENT_SEEN);
+    // The speeds over the world's last step, or as the change over the last
+    // action (`Materials::ai_present_speeds`; a fighter with no step behind
+    // it yet, as before).
+    let present_speeds = world.materials.ai_present_speeds;
+    let present = step_ago
+        .filter(|_| present_speeds)
+        .map(|ago| present_motion(world, body, ago));
     out.push(fighter.hips.1 as f32);
-    out.push(((fighter.hips.0 - before.hips.0) / dt) as f32);
-    out.push(((fighter.hips.1 - before.hips.1) / dt) as f32);
+    let hips_speed = match present {
+        Some((hips, _, _)) => hips,
+        None => (
+            (fighter.hips.0 - before.hips.0) / dt,
+            (fighter.hips.1 - before.hips.1) / dt,
+        ),
+    };
+    out.push(hips_speed.0 as f32);
+    out.push(hips_speed.1 as f32);
     out.push(lean_up(frame.own(pelvis.b), frame.own(pelvis.a)) as f32);
     out.push(lean_up(frame.own(thorax.a), frame.own(thorax.b)) as f32);
     for place in 0..POSE_JOINTS {
         out.push(fighter.turns[place] as f32);
     }
     for place in 0..POSE_JOINTS {
-        out.push(((fighter.turns[place] - before.turns[place]) / dt * 0.1) as f32);
+        let speed = match &present {
+            Some((_, joints, _)) => joints[place],
+            None => (fighter.turns[place] - before.turns[place]) / dt,
+        };
+        out.push((speed * 0.1) as f32);
     }
     for side in 0..2 {
         out.push((fighter.feet[side].0 - fighter.hips.0) as f32);
@@ -291,6 +371,10 @@ pub(crate) fn free_observation(
     }
     if let Some(trunk) = trunk_now(world, body) {
         out.extend(trunk.map(|value| value as f32));
+    }
+    if present_speeds {
+        let leans = present.map_or([0.0; PRESENT_SEEN], |(_, _, leans)| leans);
+        out.extend(leans.map(|speed| (speed * 0.1) as f32));
     }
     for &made in &MOVES {
         out.push(if made == clip { 1.0 } else { 0.0 });
@@ -711,6 +795,63 @@ mod tests {
                 assert!((a - b).abs() < 1e-5, "{a} came back as {b}");
             }
         }
+    }
+
+    /// With `Materials::ai_present_speeds` the one AI sees its joints' and
+    /// its hips' speeds as they moved over the world's last step, the same
+    /// as reading the fighter a step apart gives (where it saw the change
+    /// over its last action, two steps), and two numbers more, how fast its
+    /// pelvis and chest lean.
+    #[test]
+    fn present_speeds_are_the_last_steps_motion() {
+        use super::super::mover::Move;
+        // The hand-written fighters, throwing a cross: whatever moves a
+        // fighter, it is read the same way.
+        let mut world = create_side_fighters(Materials {
+            ai_present_speeds: true,
+            ..Materials::default()
+        });
+        let dt = world.materials.fixed_dt;
+        let width = crate::scenarios::SCENARIO_WIDTH;
+        world.command(0, Move::Cross);
+        for _ in 0..6 {
+            world.step(dt, &InputState::default(), width);
+        }
+        let ago = stood(&world, 0);
+        world.step(dt, &InputState::default(), width);
+        let now = read_fighter(&world, 0);
+        let seen = free_observation(&world, 0, None, Clip::Stand, 0.0, None, Some(&ago));
+        // The hips' speeds after their height; each joint's speed after the
+        // two leans and the joints' turns, a tenth of it in radians a second.
+        let hips = (now.hips.0 - ago.reading.hips.0) / dt;
+        assert!(
+            (f64::from(seen[1]) - hips).abs() < 1e-4,
+            "{} against {hips}",
+            seen[1]
+        );
+        let hips = (now.hips.1 - ago.reading.hips.1) / dt;
+        assert!(
+            (f64::from(seen[2]) - hips).abs() < 1e-4,
+            "{} against {hips}",
+            seen[2]
+        );
+        let mut fastest = 0.0_f64;
+        for place in 0..POSE_JOINTS {
+            let speed = 0.1 * wrap_angle(now.turns[place] - ago.reading.turns[place]) / dt;
+            fastest = fastest.max(speed.abs());
+            let shown = f64::from(seen[5 + POSE_JOINTS + place]);
+            assert!(
+                (shown - speed).abs() < 1e-4,
+                "joint {place}: {shown} against {speed}"
+            );
+        }
+        assert!(fastest > 0.01, "nothing moved, so the check shows nothing");
+        // Two numbers more, before the move's flags, its age and the jaw,
+        // which keep their places counted from the end.
+        world.materials.ai_present_speeds = false;
+        let before = free_observation(&world, 0, None, Clip::Stand, 0.0, None, Some(&ago));
+        assert_eq!(seen.len(), before.len() + PRESENT_SEEN);
+        assert_eq!(seen[seen.len() - 9..], before[before.len() - 9..]);
     }
 
     /// The recorded punches begin where the punch begins: the fist sets off

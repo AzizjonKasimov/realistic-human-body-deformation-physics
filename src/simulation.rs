@@ -549,6 +549,17 @@ pub struct Materials {
     /// 2026-12-07: give the body a person's limits and let the AI find a
     /// person's ways (`--set ai_sense_delay=1`). Read as the AI senses.
     pub ai_sense_delay: usize,
+    /// Whether the one AI sees its hips' and joints' speeds as the solver
+    /// carries them on, over the world's last step (`previous` a step
+    /// behind, `soft.rs`), and how fast its pelvis and chest lean, where it
+    /// saw the change over its last action, 33 ms, and no lean's speed
+    /// (`one_ai::free_observation`, `present_motion`): speed feedback damps
+    /// a wobble, and one averaged over 33 ms lags a wobble of 5 to 10 Hz by
+    /// 30 to 60 degrees (the 2026-12-08 review); DeepMimic, AMP and
+    /// legged_gym give the simulator's present velocities, the body's own
+    /// turning speed among them. Off as built, so that the AIs trained
+    /// before see what they learned on; the AI's fighter's setting.
+    pub ai_present_speeds: bool,
     /// How long each muscle of a side-view fighter the AI moves takes to
     /// change how hard it pulls by its whole strength, building up or
     /// letting go, in seconds (`JointDrive::rise`, as the neck's and head's
@@ -970,6 +981,7 @@ impl Default for Materials {
             muscle_speed_strength: false,
             joint_floor_passes: 0,
             ai_sense_delay: 0,
+            ai_present_speeds: false,
             muscle_rise: 0.0,
             muscle_lag: 0.0,
             muscle_speed_implicit: false,

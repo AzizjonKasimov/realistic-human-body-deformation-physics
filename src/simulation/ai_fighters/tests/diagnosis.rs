@@ -190,6 +190,7 @@ pub(super) fn sees_last_action(world: &World, policy: &Policy) -> bool {
         ai.follow.clip,
         ai.move_age,
         world.jaw_ahead(0),
+        ai.step_ago.as_ref(),
     );
     policy.inputs() > seen.len()
 }
