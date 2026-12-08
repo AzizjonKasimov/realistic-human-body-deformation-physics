@@ -302,6 +302,7 @@ class Learner:
         actor_width: int = ACTOR_WIDTH,
         smooth_free=None,
         smooth_second: bool = False,
+        bounded_scale: bool = False,
     ):
         self.moves, self.obs_size, self.act_size, self.device = moves, obs, act, device
         # How strongly the actors are kept from changing what they do faster
@@ -359,10 +360,12 @@ class Learner:
         self.log_alpha = torch.full((moves,), math.log(0.01), device=device, requires_grad=True)
         self.entropy_target = -act / 2.0
         # Adam fused into one kernel per step, and safe to record in a CUDA graph.
-        options = dict(lr=LR, capturable=self.graphs, fused=self.graphs)
-        self.critic_opt = torch.optim.Adam(self.critics.parameters(), **options)
-        self.actor_opt = torch.optim.Adam(self.actors.parameters(), **options)
-        self.alpha_opt = torch.optim.Adam([self.log_alpha], **options)
+        # Learning rates as tensors on the device, which a recorded update
+        # reads when it is replayed, so that they can change during a run
+        # (`set_rates`, XQC's own linear decay to a tenth, `--lr-decay`).
+        self.critic_opt = self._adam(self.critics.parameters())
+        self.actor_opt = self._adam(self.actors.parameters())
+        self.alpha_opt = self._adam([self.log_alpha])
         self.atoms = torch.linspace(V_MIN, V_MAX, ATOMS, device=device)
         self.gamma = torch.as_tensor(np.asarray(gammas, np.float32), device=device).view(moves, 1)
         self.gamma_of = [float(gamma) for gamma in gammas]
@@ -404,10 +407,67 @@ class Learner:
         # fighter.
         self.returns: dict = {}
         self.ret = [[1e-4, 0.0, 0.0] for _ in range(moves)]
+        # With `bounded_scale`, the rewards are also divided by the largest
+        # discounted return seen over the critics' top atom, whichever is
+        # larger (SimbaV2's normaliser, Lee et al. 2025, arXiv 2502.15280:
+        # r / max(sqrt(var G + eps), max|G| / G_max)), so that no target lies
+        # past the critics' scale however large the mean return grows beside
+        # its spread; XQC divides by the spread alone.
+        self.bounded_scale = bounded_scale
+        self.ret_max = [0.0] * moves
 
     def ready(self) -> bool:
         """Every move has its first random samples: learning may start."""
         return min(self.size) >= WARMUP
+
+    def _refresh_scale(self) -> None:
+        """Each move's reward scale from its running return statistics: one
+        over the discounted return's spread (XQC), or with `bounded_scale` one
+        over the larger of that and the largest return over the top atom."""
+        self.scale.copy_(
+            torch.tensor(
+                [
+                    [1.0 / max(math.sqrt(m2 / count + 1e-8), self.ret_max[m] / V_MAX if self.bounded_scale else 0.0)]
+                    for m, (count, _, m2) in enumerate(self.ret)
+                ]
+            )
+        )
+
+    def _adam(self, parameters) -> torch.optim.Adam:
+        """XQC's Adam at `LR`: fused into one kernel, safe to record in a CUDA
+        graph, and its rate a tensor there (`set_rates`)."""
+        if self.graphs:
+            return torch.optim.Adam(parameters, lr=torch.tensor(LR, device=self.device), capturable=True, fused=True)
+        return torch.optim.Adam(parameters, lr=LR)
+
+    def set_rates(self, critic=None, actor=None, alpha=None) -> None:
+        """Sets the learning rates of the critics, the actors and the
+        temperature (those given), in place, so that updates already
+        recorded as CUDA graphs take them at their next replay."""
+        for optimizer, rate in ((self.critic_opt, critic), (self.actor_opt, actor), (self.alpha_opt, alpha)):
+            if rate is None:
+                continue
+            for group in optimizer.param_groups:
+                if torch.is_tensor(group["lr"]):
+                    group["lr"].fill_(float(rate))
+                else:
+                    group["lr"] = float(rate)
+
+    def reset_critics(self) -> None:
+        """New critics, targets and their optimiser, the actors kept: for a run
+        gone on from another whose critics have worn (dormant units, 16 to 36%
+        of the deeper layers' in the long runs, `learner_health.py`), as the
+        resets of Nikishin et al. 2022 renew a network's plasticity. Call it
+        before the first update, which records the graphs."""
+        count = self.critics.body.net[1].weight.shape[0]
+        width = self.critics.body.net[1].weight.shape[1]
+        depth = sum(1 for layer in self.critics.body.net if isinstance(layer, Linears))
+        rate = self.critic_opt.param_groups[0]["lr"]
+        rate = float(rate) if torch.is_tensor(rate) else rate
+        self.critics = Critics(count, self.obs_size + self.act_size, width, depth).to(self.device)
+        self.targets = copy.deepcopy(self.critics)
+        self.critic_opt = self._adam(self.critics.parameters())
+        self.set_rates(critic=rate)
 
     def act(self, obs: np.ndarray, moves: np.ndarray, deterministic=False) -> np.ndarray:
         """An action for each fighter from its move's actor: sampled to
@@ -452,6 +512,7 @@ class Learner:
                 delta = value - stats[1]
                 stats[1] += delta / stats[0]
                 stats[2] += delta * (value - stats[1])
+                self.ret_max[m] = max(self.ret_max[m], abs(value))
         # One copy to the GPU of the samples and one of where they go: each
         # copy from the CPU waits for the GPU to finish what is queued, so
         # copying piece by piece, or before each update, kept the GPU from
@@ -477,7 +538,7 @@ class Learner:
         # What the updates read, refreshed once a step: how full each buffer
         # is, and each move's reward scale.
         self.filled.copy_(torch.tensor([[float(max(size, 1))] for size in self.size]))
-        self.scale.copy_(torch.tensor([[1.0 / math.sqrt(m2 / count + 1e-8)] for count, _, m2 in self.ret]))
+        self._refresh_scale()
 
     def empty_buffers(self) -> None:
         """Every move's buffer emptied, the networks kept: a run gone on
@@ -803,7 +864,7 @@ class Learner:
                     self.size[k] = n
                     self.next[k] = n % self.capacity
             self.filled.copy_(torch.tensor([[float(max(size, 1))] for size in self.size]))
-            self.scale.copy_(torch.tensor([[1.0 / math.sqrt(m2 / count + 1e-8)] for count, _, m2 in self.ret]))
+            self._refresh_scale()
 
     @staticmethod
     def _copy_members(module: nn.Module, saved: dict, mine: list, theirs: list) -> None:

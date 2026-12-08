@@ -639,6 +639,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         args.batch,
         lcp=args.lcp,
         actor_width=args.actor_width,
+        bounded_scale=args.bounded_scale,
         **aim_smoothing(args, obs_size, act),
     )
     # Its actions aim each joint across its whole range, where a move's own
@@ -654,8 +655,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
     # Its actions learn at a tenth of XQC's rate (3e-5), set before the
     # first update records its graph: practice refines what it copied
     # rather than walking away from it while its critics are still new.
-    for group in learner.actor_opt.param_groups:
-        group["lr"] = args.actor_rate
+    learner.set_rates(actor=args.actor_rate)
     # Its actions kept near those it took, so that it changes its moves
     # gradually, toward what it has tried and found better (`xqc.Learner`'s
     # anchor).
@@ -694,6 +694,12 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         else:
             lines.append(f"Went on from {run}: its AI, critics, buffer and judge.")
         freeze = args.actor_freeze if args.actor_freeze is not None else 0
+        if args.fresh_critics:
+            # New critics, the AI kept (`xqc.Learner.reset_critics`): the
+            # ones carried on from run to run had worn, 16 to 36% of their
+            # deeper layers' units dormant (`learner_health.py`).
+            learner.reset_critics()
+            lines.append("Its critics started afresh, the AI kept.")
         if args.teacher and args.copy_rounds > 0 and args.copy_samples > 0:
             # More copying of an AI already copied, the AI moving the
             # fighters from the first round, its jitter taught away if
@@ -888,6 +894,12 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
                 csv_file.flush()
                 rows.append(row)
                 mark = (now, samples)
+                # XQC's learning rates decaying linearly to a tenth over the
+                # run (`--lr-decay`, the official config's `lr_end`), where
+                # they had stayed at full: a run kept drifting late.
+                if args.lr_decay:
+                    left = 1.0 - 0.9 * min(1.0, (now - started) / max(args.minutes * 60, 1e-9))
+                    learner.set_rates(critic=xqc.LR * left, actor=args.actor_rate * left, alpha=xqc.LR * left)
                 window = {"task": [], "style": []}
             # The group's next actions, unless the time is up: with one
             # group, in the order the loop took before groups (2026-12-06).
@@ -952,6 +964,19 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         lines.append(shake.summary())
     if args.aim_smooth:
         lines.append(aim_smoothing_line(args, moments))
+    if args.lr_decay or args.bounded_scale:
+        lines.append(
+            "The learner: "
+            + ", ".join(
+                part
+                for part in (
+                    "its learning rates decaying linearly to a tenth over the run" if args.lr_decay else "",
+                    "rewards also scaled so that no return lies past the critics' top atom" if args.bounded_scale else "",
+                )
+                if part
+            )
+            + "."
+        )
     lines += [
         f"First third: {third(rows[:split])}.",
         f"Last third: {third(rows[-split:])}.",

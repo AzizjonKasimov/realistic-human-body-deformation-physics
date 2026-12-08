@@ -1611,6 +1611,9 @@ def main():
         default=0.0,
         help="with --one-ai: what a hand off its guard costs an action, times how far each hand not punching stands from where its guard holds it beyond 0.10 m, in metres (World::guard_off)",
     )
+    parser.add_argument("--lr-decay", action="store_true", help="with --one-ai: every learning rate decays linearly to a tenth over the run's --minutes, as XQC's own config has it (lr_end)")
+    parser.add_argument("--bounded-scale", action="store_true", help="with --one-ai: rewards also divided by the largest discounted return over the critics' top atom, if larger than its spread (SimbaV2's normaliser), so no target lies past the critics' scale")
+    parser.add_argument("--fresh-critics", action="store_true", help="with --one-ai --init: new critics, the AI kept (the carried-on critics' deeper layers held 16 to 36%% dormant units)")
     parser.add_argument(
         "--proper-punch-pay",
         type=float,
