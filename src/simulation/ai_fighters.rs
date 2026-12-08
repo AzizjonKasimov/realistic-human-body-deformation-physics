@@ -396,6 +396,15 @@ struct AiPractice {
     /// The one AI learning also sees its own last action
     /// (`training::Practice::last_action`).
     last_action: bool,
+    /// What its AI sees for training ends with what only its critics see
+    /// (`training::Practice::critic_inputs`, `World::critic_inputs`), added
+    /// once every fighter's part of the step has played (`practise_ais`), so
+    /// that each sees the other as it is then, not as it was before its own
+    /// turn: whether what it saw as its last action ended (`judged`'s
+    /// `after`) and what it sees for its next (`due`) still lack them.
+    critic_inputs: bool,
+    owed_after: bool,
+    owed_due: bool,
     /// How it stood as its action began, read as a recorded pose reads
     /// (`one_ai::amp_reading`).
     amp_from: Option<Reading>,
@@ -790,6 +799,7 @@ impl World {
                 let (fresh, base) = self.ai_senses(body, ai);
                 judged.after = self.sensed_late(ai, fresh, base);
                 if let Some(practice) = ai.practice.as_mut() {
+                    practice.owed_after = practice.critic_inputs;
                     practice.judged = Some(judged);
                 }
             }
@@ -1553,8 +1563,25 @@ impl World {
                 own.guard_cost = practice.guard_cost;
                 own.unasked_punch_cost = practice.unasked_punch_cost;
                 own.proper_punch_pay = practice.proper_punch_pay;
+                own.critic_inputs = practice.critic_inputs;
             }
         }
+    }
+
+    /// What the one AI's critics see of fighter `body` past what its actor
+    /// sees (`training::Practice::critic_inputs`): the floor's push on its
+    /// feet and where the other fighter is (`one_ai::critic_body_inputs`),
+    /// then the move the other makes and its age, as the AI sees its own
+    /// (`one_ai::move_inputs`).
+    fn critic_inputs(&self, body: usize) -> Vec<f32> {
+        let other = (0..self.bodies.len())
+            .find(|&other| other != body && self.bodies[other].fighter.is_some());
+        let mut seen = one_ai::critic_body_inputs(self, body, other);
+        let made = other
+            .and_then(|other| self.bodies[other].ai.as_ref())
+            .map(|ai| (ai.follow.clip, ai.move_age));
+        seen.extend(one_ai::move_inputs(made));
+        seen
     }
 
     /// Whether a joint of side-view fighter `body` has slipped out of place
@@ -1630,11 +1657,42 @@ impl World {
                     _ => None,
                 };
                 if let Some(practice) = ai.practice.as_mut() {
+                    practice.owed_due = practice.critic_inputs && seen.is_some();
                     practice.due = seen;
                     practice.label = label;
                 }
             }
             self.bodies[body].ai = Some(ai);
+        }
+        // What only the critics see, after all the AI sees, now that every
+        // fighter's part of the step has played
+        // (`training::Practice::critic_inputs`).
+        for body in 0..self.bodies.len() {
+            let owed = self.bodies[body]
+                .ai
+                .as_ref()
+                .and_then(|ai| ai.practice.as_ref())
+                .map_or((false, false), |practice| {
+                    (practice.owed_after, practice.owed_due)
+                });
+            if owed == (false, false) {
+                continue;
+            }
+            let extra = self.critic_inputs(body);
+            if let Some(practice) = self.bodies[body]
+                .ai
+                .as_mut()
+                .and_then(|ai| ai.practice.as_mut())
+            {
+                if let (true, Some(judged)) = (practice.owed_after, practice.judged.as_mut()) {
+                    judged.after.extend_from_slice(&extra);
+                }
+                if let (true, Some(due)) = (practice.owed_due, practice.due.as_mut()) {
+                    due.extend_from_slice(&extra);
+                }
+                practice.owed_after = false;
+                practice.owed_due = false;
+            }
         }
     }
 

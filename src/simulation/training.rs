@@ -39,7 +39,7 @@ use super::*;
 use crate::profile::{self, Hinge, Place, Side, Stance};
 use crate::recorded::Recording;
 
-pub use super::one_ai::{amp_reference, AMP_FEATURES, FREE_OBSERVATION, MOVES};
+pub use super::one_ai::{amp_reference, AMP_FEATURES, CRITIC_INPUTS, FREE_OBSERVATION, MOVES};
 pub use super::pairs::{PairEnv, PairVecEnv, StepTimes};
 
 /// Joints a pose turns (`Hinge::ALL`), each of which the AI turns past the
@@ -183,6 +183,17 @@ pub struct Practice {
     /// al. 2022 and most since): knowing what it last commanded, it can keep
     /// its next command smooth.
     pub last_action: bool,
+    /// The one AI in pairs: its critics also see what its actor does not,
+    /// after all the actor sees (`World::critic_inputs`): how hard the floor
+    /// pushes each foot, and where the other fighter's hips and fists are,
+    /// how far it leans, and the move it makes. Critics that see the whole
+    /// state judge better, while the actor still plays from what it can
+    /// sense (Pinto et al. 2017, "Asymmetric Actor Critic for Image-Based
+    /// Robot Learning", arXiv 1710.06542); the reviews of 2026-12-08 found
+    /// that the critics saw no more than the AI, the other fighter's fists
+    /// and the floor's push on the feet unseen by either. Training alone
+    /// reads them: the game's AI never sees them.
+    pub critic_inputs: bool,
     /// Pairs practising fight on after a fall, as the game does
     /// (`pairs.rs`): the fall ends the fallen fighter's run of actions as a
     /// failure, the hand-written moves get it up, and the AI takes it again;

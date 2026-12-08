@@ -60,7 +60,12 @@
 //! for each fighter's next action, as the one AI's action (N*A f32,
 //! `one_ai::teacher_action`), for the one AI to copy. `--last-action` has
 //! the one AI also see the action it chose last, after all it sees
-//! (`training::Practice::last_action`). `--fight-on` has pairs fight on
+//! (`training::Practice::last_action`). `--critic-inputs` (with `--one-ai`)
+//! ends what each fighter sees with numbers for the learner's critics
+//! alone, the header saying how many (`critic=C`): the floor's push on its
+//! feet and the other fighter's hips, fists, lean and move
+//! (`training::Practice::critic_inputs`); the learner's actor reads all but
+//! those last C. `--fight-on` has pairs fight on
 //! after a fall, as the game does (`training::Practice::fight_on`).
 //! `--blow-cost W` and `--effort-cost W` take what blows taken and the
 //! muscles' work cost off each action's reward
@@ -170,7 +175,7 @@ use std::time::Instant;
 use realistic_physics::play::Policy;
 use realistic_physics::training::{
     ai_materials, amp_reference, Clip, Ended, PairVecEnv, Practice, Stepped, VecEnv, AMP_FEATURES,
-    TRAINING_WIDTH,
+    CRITIC_INPUTS, TRAINING_WIDTH,
 };
 
 /// The fighters the learner talks to: each practising alone, or two by two
@@ -697,6 +702,7 @@ fn main() -> io::Result<()> {
             .and_then(|v| v.parse().ok())
             .unwrap_or(0.0),
         last_action: flag("--last-action"),
+        critic_inputs: flag("--critic-inputs"),
         fight_on: flag("--fight-on"),
         blow_cost: value("--blow-cost")
             .and_then(|v| v.parse().ok())
@@ -809,6 +815,9 @@ fn main() -> io::Result<()> {
             " amp={AMP_FEATURES} labels={} blows=1",
             u8::from(labelled)
         )?;
+        if practice.critic_inputs {
+            write!(out, " critic={CRITIC_INPUTS}")?;
+        }
     }
     if matches!(envs, Envs::Pairs(_)) {
         // Where each group's fighters begin, and where the last ends.

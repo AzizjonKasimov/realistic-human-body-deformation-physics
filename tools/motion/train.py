@@ -162,6 +162,7 @@ class Engine:
         teacher=None,
         scoring=False,
         last_action=False,
+        critic_inputs=False,
         fight_on=False,
         blow_cost=0.0,
         effort_cost=0.0,
@@ -200,6 +201,7 @@ class Engine:
             + (["--teacher", str(teacher)] if teacher else [])
             + (["--scoring"] if scoring else [])
             + (["--last-action"] if last_action else [])
+            + (["--critic-inputs"] if critic_inputs else [])
             + (["--fight-on"] if fight_on else [])
             + (["--blow-cost", str(blow_cost)] if blow_cost else [])
             + (["--effort-cost", str(effort_cost)] if effort_cost else [])
@@ -223,6 +225,9 @@ class Engine:
         # The one AI (`--one-ai`): what each fighter did over its action,
         # for the judge, and what the moves' own AIs would do, to copy.
         self.amp = int(sizes.get("amp", 0))
+        # How many numbers at the end of what each fighter sees are for the
+        # critics alone (`--critic-inputs`): the actor reads all but these.
+        self.critic = int(sizes.get("critic", 0))
         self.labelled = sizes.get("labels") == "1"
         self.labels = None
         self.amp_seen = None
@@ -709,7 +714,7 @@ def score_line(scores: dict, clips: list) -> str:
     return f"score {scores['score']:.3f}: " + "; ".join(parts)
 
 
-def pad_learner_state(state: dict, obs: int, act: int) -> dict:
+def pad_learner_state(state: dict, obs: int, act: int, critic_only: int = 0) -> dict:
     """A saved learner's state (`xqc.Learner.state`) made to see `obs`
     numbers where it saw fewer: the numbers it never saw (a punch's target,
     `train_env --target`, which come after all the others) enter each
@@ -717,36 +722,53 @@ def pad_learner_state(state: dict, obs: int, act: int) -> dict:
     are, and its replay samples read them as 0, no target, as they were. So
     every network acts and judges as it did until it learns to use them;
     XQC's weight normalisation keeps each row's length, which zeros do not
-    change."""
+    change. The last `critic_only` of the `obs` numbers are the critics'
+    alone (`--critic-inputs`): the actor never sees them, and the critics
+    take in those they did not see the same way, at the end of what they
+    see, before the action."""
     old = state["actors"]["body.net.1.weight"].shape[-1]
-    extra = obs - old
-    if extra <= 0:
+    old_seen = state["critics"]["body.net.1.weight"].shape[-1] - act
+    extra = obs - critic_only - old
+    tail = critic_only - (old_seen - old)
+    if extra < 0 or tail < 0:
+        sys.exit(f"the run gone on from sees more than this one: its actor {old} numbers and its critics {old_seen}, against {obs - critic_only} and {obs}")
+    if extra == 0 and tail == 0:
         return state
     state = dict(state)
 
-    def norm_keys(saved: dict, width: int, at: int) -> dict:
+    def norm_keys(saved: dict, width: int, at: int, count: int) -> dict:
         saved = dict(saved)
         for name, fill in (("weight", 1.0), ("bias", 0.0), ("running_mean", 0.0), ("running_var", 1.0)):
             key = f"body.net.0.norm.{name}"
             value = saved[key].view(-1, width)
-            pad = torch.full((value.shape[0], extra), fill, dtype=value.dtype)
+            pad = torch.full((value.shape[0], count), fill, dtype=value.dtype)
             saved[key] = torch.cat([value[:, :at], pad, value[:, at:]], 1).reshape(-1)
         key = "body.net.1.weight"
         value = saved[key]
-        pad = torch.zeros(value.shape[0], value.shape[1], extra, dtype=value.dtype)
+        pad = torch.zeros(value.shape[0], value.shape[1], count, dtype=value.dtype)
         saved[key] = torch.cat([value[..., :at], pad, value[..., at:]], -1)
         return saved
 
-    # The actors see the numbers alone; the critics see them, then the action.
-    state["actors"] = norm_keys(state["actors"], old, old)
-    state["critics"] = norm_keys(state["critics"], old + act, old)
-    state["targets"] = norm_keys(state["targets"], old + act, old)
+    # The actors see the numbers alone; the critics see them, then the
+    # action: the actor's new numbers after its own, the critics' own new
+    # ones after all they saw.
+    if extra:
+        state["actors"] = norm_keys(state["actors"], old, old, extra)
+        for key in ("critics", "targets"):
+            state[key] = norm_keys(state[key], old_seen + act, old, extra)
+    if tail:
+        for key in ("critics", "targets"):
+            state[key] = norm_keys(state[key], old_seen + extra + act, old_seen + extra, tail)
     buffers = []
     for saved in state.get("buffers", []):
         saved = dict(saved)
-        for name in ("s", "s2"):
+        # The moment before each (`s0`) too, which the smoothing reads.
+        for name in ("s", "s2", "s0"):
+            if name not in saved:
+                continue
             value = saved[name]
-            saved[name] = torch.cat([value, torch.zeros(value.shape[0], extra, dtype=value.dtype)], 1)
+            zeros = lambda count: torch.zeros(value.shape[0], count, dtype=value.dtype)
+            saved[name] = torch.cat([value[:, :old], zeros(extra), value[:, old:], zeros(tail)], 1)
         buffers.append(saved)
     if "buffers" in state:
         state["buffers"] = buffers
@@ -772,12 +794,13 @@ def frozen_actors(run: Path, clips: list, act: int, device) -> dict:
     return actors
 
 
-def warm_start(learner, inits: list, clips: list, obs: int, act: int) -> tuple:
+def warm_start(learner, inits: list, clips: list, obs: int, act: int, critic_only: int = 0) -> tuple:
     """Starts the learner from earlier runs (`--init`): `RUN` a run of this
     trainer (its `learner.pt`: actors, critics, temperatures) for every move
     it trained, or `CLIP=RUN[@SAMPLES]` one move's actor from any XQC run
-    (its `policy.pt`, or `policy_<SAMPLES>.pt`). Gives whether every move's
-    actor was started, and whether their critics were too."""
+    (its `policy.pt`, or `policy_<SAMPLES>.pt`), the last `critic_only` of
+    the `obs` numbers the critics' alone. Gives whether every move's actor
+    was started, and whether their critics were too."""
     started, critics = set(), set()
     for init in inits:
         clip, _, spec = init.rpartition("=")
@@ -786,15 +809,15 @@ def warm_start(learner, inits: list, clips: list, obs: int, act: int) -> tuple:
         if not clip and (run / "learner.pt").exists():
             saved = torch.load(run / "learner.pt", map_location="cpu", weights_only=False)
             theirs = saved["clips"]
-            state = pad_learner_state(saved["learner"], obs, act)
+            state = pad_learner_state(saved["learner"], obs, act, critic_only)
             learner.load_state(state, [theirs.index(c) if c in theirs else None for c in clips])
             started |= {c for c in clips if c in theirs}
             critics |= {c for c in clips if c in theirs}
             continue
         name = f"policy_{checkpoint}.pt" if checkpoint else "policy.pt"
         saved = torch.load(run / name, map_location="cpu", weights_only=False)
-        if saved.get("algo") != "xqc" or saved["obs"] != obs or saved["act"] != act:
-            sys.exit(f"{run / name} is not an XQC AI that sees {obs} numbers")
+        if saved.get("algo") != "xqc" or saved["obs"] != obs - critic_only or saved["act"] != act:
+            sys.exit(f"{run / name} is not an XQC AI that sees {obs - critic_only} numbers")
         for c in [clip] if clip else list(saved.get("actors", {})):
             state = saved["actors"][c] if "actors" in saved else saved["actor"]
             learner.actors.load_actor(clips.index(c), state)
@@ -1632,6 +1655,11 @@ def main():
     parser.add_argument("--force-rate-cost", type=float, default=0.0, help="with --one-ai: what the muscles switching on and off cost each action's reward, times how far they changed how hard they are switched on over it, weighed by strength (1 for every muscle switched fully once), the punching arm free while its punch is under way: building force fast costs a person energy (van der Zee and Kuo 2021)")
     parser.add_argument("--landing-pay", type=float, default=0.0, help="with --one-ai: a punch paid by what it does: up to this, once, as it lands on the head, by its speed over 9 m/s squared and how soon after its key, and a quarter of that again as its fist comes back to the guard soon after; its fist coming to the jaw paid only while it goes out (until it lands, at most 0.7 s), each action after paid as standing is (0: each action paid as before, a fist held out or touching the jaw paid on every action)")
     parser.add_argument("--last-action", action="store_true", help="with --one-ai: the AI also sees the action it chose last, after all it sees (an --init run that did not takes it in at zero weight)")
+    parser.add_argument(
+        "--critic-inputs",
+        action="store_true",
+        help="with --one-ai: the critics also see what the AI does not (the floor's push on the feet; the other fighter's hips, fists, lean and move), after all it sees; the AI's own inputs unchanged (asymmetric actor-critic)",
+    )
     parser.add_argument("--fresh-buffer", action="store_true", help="with --one-ai --init: leave the run's buffer behind (its samples gathered under other rewards or recordings)")
     parser.add_argument("--judge-window", type=int, default=1, help="with --one-ai: how many actions in a row the style judge sees (one cannot show a shake)")
     parser.add_argument("--critic-depth", type=int, default=4)

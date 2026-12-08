@@ -181,7 +181,9 @@ def check(run: Path, samples: int, device: torch.device, actions: bool = False, 
     width = state["critics"]["body.net.1.weight"].shape[1]
     depth = sum(1 for key in state["critics"] if key.startswith("body.net.") and key.endswith(".weight") and state["critics"][key].dim() == 3)
     actor_width = state["actors"]["body.net.1.weight"].shape[1]
-    learner = xqc.Learner(1, obs, act, [0.995], 1000, device, width, depth, actor_width=actor_width)
+    # The actor's own inputs: all but what only the critics see (`--critic-inputs`).
+    seen = state["actors"]["body.net.0.norm.running_mean"].shape[0]
+    learner = xqc.Learner(1, obs, act, [0.995], 1000, device, width, depth, actor_width=actor_width, critic_only=obs - seen)
     learner.graphs = False
     learner.load_state({key: value for key, value in state.items() if key != "buffers"}, [0])
     learner.critics.eval()
@@ -207,12 +209,15 @@ def check(run: Path, samples: int, device: torch.device, actions: bool = False, 
         next_value = (F.softmax(learner.targets(x2), dim=-1) * atoms).sum(-1).min(0).values
         target = r * scale + 0.995 * (1.0 - done) * next_value
         past = ((target > xqc.V_MAX) | (target < xqc.V_MIN)).float().mean()
-        actor_outs, last_actor = hidden(learner.actors.body.net, s)
+        actor_outs, last_actor = hidden(learner.actors.body.net, s[..., :seen])
         mean = learner.actors.mean(last_actor)
         log_std = learner.actors.log_std(last_actor)
-        drifts = norm_drift(learner.actors.body.net, s)
+        drifts = norm_drift(learner.actors.body.net, s[..., :seen])
     alpha = float(state["log_alpha"][0].exp())
-    print(f"== {run.name}: {n:,} moments in the buffer, the newest {len(newest):,} read")
+    print(
+        f"== {run.name}: {n:,} moments in the buffer, the newest {len(newest):,} read"
+        + (f"; the critics also see {obs - seen} numbers the AI does not (--critic-inputs)" if obs > seen else "")
+    )
     print(f"  reward scale 1/{1.0 / scale:.1f} (the discounted return's spread), mean return {state['ret'][0][1]:.1f}; temperature {alpha:.2e}")
     print(
         f"  critic values (scale {xqc.V_MIN:g} to {xqc.V_MAX:g}): mean {float(value.mean()):.2f}, 10% {float(value.quantile(0.1)):.2f}, "
@@ -234,7 +239,7 @@ def check(run: Path, samples: int, device: torch.device, actions: bool = False, 
     log_prob = -0.5 * ((u - mean) / std) ** 2 - log_std - 0.5 * math.log(2 * math.pi)
     entropy = -(log_prob - 2.0 * (math.log(2.0) - u - F.softplus(-2.0 * u)))
     names = ACTION_NAMES[:act] if act <= len(ACTION_NAMES) else [f"output {j}" for j in range(act)]
-    seen_names, fight, toes_seen = input_names(obs, act)
+    seen_names, fight, toes_seen = input_names(seen, act)
     dead = [j for j in TOE_OUTPUTS if j < act and not toes_seen]
     names = [f"{name} (unread)" if j in dead else name for j, name in enumerate(names)]
     total = float(entropy.mean(0).sum())
@@ -258,16 +263,16 @@ def check(run: Path, samples: int, device: torch.device, actions: bool = False, 
         with torch.no_grad():
             base = learner.actors.deterministic(s)[0][:, live]
             pulls = []
-            for i in range(obs):
+            for i in range(seen):
                 nudged = s.clone()
                 nudged[..., i] += spread[i]
                 moved = learner.actors.deterministic(nudged)[0][:, live]
                 pulls.append(float(((moved - base) ** 2).mean().sqrt()))
-        order = sorted(range(obs), key=lambda i: -pulls[i])
+        order = sorted(range(seen), key=lambda i: -pulls[i])
         print(f"  inputs moving the actions most (each nudged by its own spread, the RMS change of the {len(live)} outputs read):")
         print("    " + "; ".join(f"{seen_names[i]} {pulls[i]:.3f}" for i in order[:12]))
-        if fight < obs:
-            own = ", ".join(f"{ACTION_NAMES[j] if j < len(ACTION_NAMES) else j} {pulls[fight + j]:.3f}" for j in range(obs - fight))
+        if fight < seen:
+            own = ", ".join(f"{ACTION_NAMES[j] if j < len(ACTION_NAMES) else j} {pulls[fight + j]:.3f}" for j in range(seen - fight))
             print(f"    its own last action: {own}")
 
 

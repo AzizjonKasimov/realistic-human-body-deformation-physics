@@ -70,6 +70,8 @@ def main() -> None:
     actors = dict(learner["actors"])
     obs_old = actors["body.net.0.norm.running_mean"].shape[0]
     act = actors["mean.bias"].shape[-1]
+    if learner["critics"]["body.net.1.weight"].shape[-1] != obs_old + act:
+        raise SystemExit("its critics see more than its AI (--critic-inputs): this tool reshapes only runs without that")
     fight, last_action = seen_without_last_action(obs_old, act)
     at = fight - TAIL
     places = list(range(at)) + [None] * PRESENT_SEEN + list(range(at, obs_old))

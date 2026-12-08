@@ -2,7 +2,8 @@
 2026-12-08 (notes: "Two independent reviews of the one AI's code"): the
 actor's batch-norm statistics moved only by its own loss pass, the moment
 before each sample kept through saving and loading, and the one AI's
-discount and learning-rate decay as XQC's code makes them.
+discount and learning-rate decay as XQC's code makes them; and that what
+only the critics see (`--critic-inputs`) never reaches the actor.
 
 Runs on the CPU in a few seconds, with pytest or alone:
     .venv_motion\\Scripts\\python.exe -I tools\\motion\\test_xqc.py
@@ -151,6 +152,67 @@ def test_the_decay_paces_the_actor_and_temperature_as_xqcs_code() -> None:
     assert abs(rate(learner.actor_opt) - 2.1e-4) < 1e-12
     assert abs(rate(learner.alpha_opt) - 2.1e-4) < 1e-12
     assert learner.decay_done == 1.0
+
+
+def test_the_critics_own_inputs_reach_the_critics_alone() -> None:
+    """With `critic_only`, the last numbers of each state are the critics'
+    (`train.py --critic-inputs`): the actor reads the numbers before them
+    and acts the same whatever they hold, the critics read them all, and a
+    full update runs on states holding them, LCP and smoothing included."""
+    extra = 4
+    torch.manual_seed(0)
+    learner = xqc.Learner(
+        1, OBS + extra, ACT, [0.99], 256, torch.device("cpu"), critic_width=16, critic_depth=2, batch=8,
+        smooth=0.01, lcp=0.01, actor_width=16, smooth_second=True, critic_only=extra,
+    )
+    assert learner.actors.inputs == OBS
+    assert learner.critics.body.net[1].weight.shape[-1] == OBS + extra + ACT
+    rng = np.random.default_rng(1)
+    s = rng.normal(5.0, 0.5, (N, OBS + extra)).astype(np.float32)
+    other = s.copy()
+    other[:, OBS:] = rng.normal(0.0, 3.0, (N, extra))
+    acts = [learner.act(rows, np.zeros(N, np.int64), deterministic=True) for rows in (s, other)]
+    assert np.array_equal(acts[0], acts[1]), "the actor read the critics' own numbers"
+    s2 = s + rng.normal(0.0, 0.1, s.shape).astype(np.float32)
+    a = rng.uniform(-1.0, 1.0, (N, ACT)).astype(np.float32)
+    learner.store(np.zeros(N, np.int64), np.arange(N), s, a, rng.normal(size=N), s2, np.zeros(N), s0=s - 0.1, v0=np.ones(N))
+    full_update(learner)
+    critic_weights = learner.critics.body.net[1].weight.detach()[..., OBS : OBS + extra]
+    assert float(critic_weights.abs().sum()) > 0.0
+
+
+def test_a_learner_gone_on_from_gets_the_critics_own_inputs_at_zero_weight() -> None:
+    """A run without `--critic-inputs` gone on from with them: the actor as
+    it was, the critics taking the new numbers in at zero weight after all
+    they saw, before the action, and the buffer's states (and the moments
+    before them) padded with zeros there."""
+    import train
+
+    extra = 4
+    learner = make()
+    fill(learner)
+    state = train.pad_learner_state(learner.state(), OBS + extra, ACT, critic_only=extra)
+    assert state["actors"]["body.net.1.weight"].shape[-1] == OBS
+    for key in ("critics", "targets"):
+        weight = state[key]["body.net.1.weight"]
+        assert weight.shape[-1] == OBS + extra + ACT
+        assert float(weight[..., OBS : OBS + extra].abs().sum()) == 0.0
+        assert torch.equal(weight[..., OBS + extra :], learner.state()[key]["body.net.1.weight"][..., OBS:])
+    for name in ("s", "s2", "s0"):
+        rows = state["buffers"][0][name]
+        assert rows.shape[1] == OBS + extra and float(rows[:, OBS:].abs().sum()) == 0.0
+    torch.manual_seed(0)
+    wider = xqc.Learner(
+        1, OBS + extra, ACT, [0.99], 256, torch.device("cpu"), critic_width=16, critic_depth=2, batch=8,
+        smooth=0.01, actor_width=16, smooth_second=True, critic_only=extra,
+    )
+    wider.load_state(state, [0])
+    rows = learner.s[0, :N].numpy()
+    padded = np.concatenate([rows, np.zeros((N, extra), np.float32)], 1)
+    assert np.array_equal(
+        learner.act(rows, np.zeros(N, np.int64), deterministic=True),
+        wider.act(padded, np.zeros(N, np.int64), deterministic=True),
+    )
 
 
 if __name__ == "__main__":

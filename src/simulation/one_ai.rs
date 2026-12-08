@@ -58,6 +58,18 @@ pub const TRUNK_SEEN: usize = 6;
 /// from the start, the move's flags and age from the end, `one_ai.py`).
 pub const PRESENT_SEEN: usize = 2;
 
+/// How many numbers the one AI's critics see past all its actor sees, with
+/// `training::Practice::critic_inputs` (`critic_body_inputs`, then the other
+/// fighter's move, `World::critic_inputs`): how hard the floor pushes each
+/// foot up and forward (4); the other fighter's hips (2), its fists (4) and
+/// how far its chest leans (1); and the move it makes, one number each, and
+/// the move's age (6).
+pub const CRITIC_INPUTS: usize = 4 + 2 + 4 + 1 + MOVES.len() + 1;
+
+/// The force the critics read the floor's push in (`critic_body_inputs`):
+/// kilonewtons, a fighter's weight about 0.7 of one.
+const CRITIC_NEWTONS: f64 = 1000.0;
+
 /// How many numbers describe what a fighter did over one action, for the
 /// judge of how human it moves (`amp_features`): the joints' turns, the
 /// hips' height, where the feet and fists are from the hips, the hips'
@@ -376,10 +388,7 @@ pub(crate) fn free_observation(
         let leans = present.map_or([0.0; PRESENT_SEEN], |(_, _, leans)| leans);
         out.extend(leans.map(|speed| (speed * 0.1) as f32));
     }
-    for &made in &MOVES {
-        out.push(if made == clip { 1.0 } else { 0.0 });
-    }
-    out.push((move_age.min(MOVE_AGE_MOST) / MOVE_AGE_MOST) as f32);
+    out.extend(move_inputs(Some((clip, move_age))));
     match jaw {
         Some(jaw) => {
             out.push(1.0);
@@ -387,6 +396,77 @@ pub(crate) fn free_observation(
             out.push((jaw.1 - fighter.hips.1) as f32);
         }
         None => out.extend([0.0; 3]),
+    }
+    out
+}
+
+/// A fighter's move `clip` begun `move_age` seconds ago, as the one AI sees
+/// its own (`free_observation`): one number each of `MOVES`, then the
+/// move's age, counted to `MOVE_AGE_MOST`; zeros for none.
+pub(crate) fn move_inputs(made: Option<(Clip, f64)>) -> [f32; MOVES.len() + 1] {
+    let mut out = [0.0; MOVES.len() + 1];
+    if let Some((clip, move_age)) = made {
+        for (place, &each) in MOVES.iter().enumerate() {
+            out[place] = if each == clip { 1.0 } else { 0.0 };
+        }
+        out[MOVES.len()] = (move_age.min(MOVE_AGE_MOST) / MOVE_AGE_MOST) as f32;
+    }
+    out
+}
+
+/// What the one AI's critics see of side-view fighter `body`'s feet and of
+/// fighter `other` past what its actor sees
+/// (`training::Practice::critic_inputs`), all but the other's move
+/// (`World::critic_inputs` adds it): how hard the floor pushed each foot up
+/// and forward over the last substep, in kilonewtons, the lead's first (as
+/// `feet_on_floor` reads it: the foot's hold and its leg's share of the push
+/// on the hips across; 0 for a foot off the floor or swung by a step); then,
+/// in `body`'s own frame from its hips, in body heights, where `other`'s
+/// hips and its lead and rear fists are, and how far `other`'s chest leans
+/// forward in its own frame. All zeros for `other` when there is none.
+pub(crate) fn critic_body_inputs(world: &World, body: usize, other: Option<usize>) -> Vec<f32> {
+    let mut out = Vec::with_capacity(CRITIC_INPUTS);
+    let (rig, frame) = fighter_of(world, body);
+    let h = world.materials.fixed_dt / world.materials.substeps as f64;
+    let newtons = world.newtons() * h * CRITIC_NEWTONS;
+    for side in 0..2 {
+        let held = world
+            .foot_holds
+            .iter()
+            .position(|hold| hold.bone == rig.feet[side])
+            .filter(|&index| !world.foot_holds[index].swinging);
+        let (up, forward) = held.map_or((0.0, 0.0), |index| {
+            let hold = &world.foot_holds[index];
+            let hips = -world.foot_bearing.get(index).map_or(0.0, |back| back.x);
+            let across = hold.impulse[0].x + hold.impulse[1].x + hips;
+            (
+                -(hold.impulse[0].y + hold.impulse[1].y) / newtons,
+                frame.facing * across / newtons,
+            )
+        });
+        out.push(up as f32);
+        out.push(forward as f32);
+    }
+    let hips = frame.own(world.bones[rig.pelvis].b);
+    match other.filter(|&other| world.bodies[other].fighter.is_some()) {
+        Some(other) => {
+            let (theirs, their_frame) = fighter_of(world, other);
+            let from_hips = |point: Vec2| {
+                let place = frame.own(point);
+                [(place.0 - hips.0) as f32, (place.1 - hips.1) as f32]
+            };
+            out.extend(from_hips(world.bones[theirs.pelvis].b));
+            for &hand in &theirs.hands {
+                let b = &world.bones[hand];
+                out.extend(from_hips(Vec2 {
+                    x: (b.a.x + b.b.x) / 2.0,
+                    y: (b.a.y + b.b.y) / 2.0,
+                }));
+            }
+            let thorax = &world.bones[theirs.thoracic];
+            out.push(lean_up(their_frame.own(thorax.a), their_frame.own(thorax.b)) as f32);
+        }
+        None => out.extend([0.0; 7]),
     }
     out
 }

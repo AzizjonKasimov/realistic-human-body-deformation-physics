@@ -218,6 +218,10 @@ class Actors(nn.Module):
     def __init__(self, count: int, obs: int, act: int, width: int = ACTOR_WIDTH):
         super().__init__()
         self.width = width
+        # What it sees: the first `inputs` numbers of any state given it, so
+        # that states ending with what only the critics see
+        # (`Learner(critic_only=...)`) pass through it unchanged.
+        self.inputs = obs
         self.body = Bodies(count, obs, width, ACTOR_DEPTH)
         self.mean = Linears(count, width, act, bias=True)
         self.log_std = Linears(count, width, act, gain=1.0, bias=True)
@@ -228,7 +232,7 @@ class Actors(nn.Module):
         project_weights(self)
 
     def forward(self, obs: torch.Tensor):
-        hidden = self.body(obs)
+        hidden = self.body(obs[..., : self.inputs])
         return self.mean(hidden), self.log_std(hidden).clamp(-10.0, 2.0)
 
     def sample(self, obs: torch.Tensor):
@@ -330,8 +334,14 @@ class Learner:
         smooth_free=None,
         smooth_second: bool = False,
         bounded_scale: bool = False,
+        critic_only: int = 0,
     ):
         self.moves, self.obs_size, self.act_size, self.device = moves, obs, act, device
+        # The last `critic_only` of the `obs` numbers a state holds are for
+        # the critics alone (`train.py --critic-inputs`, an asymmetric
+        # actor-critic, Pinto et al. 2017): the actors see the numbers before
+        # them, the critics all of them; the buffers keep them all.
+        self.critic_only = critic_only
         # How strongly the actors are kept from changing what they do faster
         # than what they see changes (`_step`, LCP).
         self.lcp = float(lcp)
@@ -383,7 +393,7 @@ class Learner:
         # Network 2k and 2k + 1 are move k's two critics.
         self.critics = Critics(2 * moves, obs + act, critic_width, critic_depth).to(device)
         self.targets = copy.deepcopy(self.critics)
-        self.actors = Actors(moves, obs, act, actor_width).to(device)
+        self.actors = Actors(moves, obs - critic_only, act, actor_width).to(device)
         self.log_alpha = torch.full((moves,), math.log(0.01), device=device, requires_grad=True)
         self.entropy_target = -act / 2.0
         # Adam fused into one kernel per step, and safe to record in a CUDA graph.
@@ -806,7 +816,7 @@ class Learner:
                 # Jacobian of tanh(mean) with respect to the normalised
                 # observation (its first batch norm's output), by one random
                 # projection an update (Hutchinson's estimator), at weight `lcp`.
-                seen = self.actors.body.net[0](s)
+                seen = self.actors.body.net[0](s[..., : self.actors.inputs])
                 hidden = self.actors.body.net[1:](seen)
                 played = torch.tanh(self.actors.mean(hidden))
                 probe = torch.randn_like(played)

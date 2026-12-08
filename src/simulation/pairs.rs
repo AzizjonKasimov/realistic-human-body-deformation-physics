@@ -1087,6 +1087,97 @@ mod tests {
         println!("{}", envs.practice_line());
     }
 
+    /// With `Practice::critic_inputs` each fighter's row ends with
+    /// `CRITIC_INPUTS` numbers for the critics alone, all the AI saw before
+    /// unchanged ahead of them: the floor pushing both feet of fighters
+    /// standing in their stances, the other fighter's hips ahead, its fists
+    /// ahead of its hips, one move flag set, and the two fighters' numbers
+    /// as near mirror images as the fighters themselves.
+    #[test]
+    fn critic_inputs_follow_all_the_ai_sees() {
+        use super::super::one_ai::CRITIC_INPUTS;
+        let settings = vec![
+            "boxer_stance=true".to_string(),
+            "fighter_toes=false".to_string(),
+        ];
+        let practice = Practice {
+            last_action: true,
+            seed: 5,
+            ..Practice::default()
+        };
+        let mut plain = PairEnv::new(&settings, practice, true, None);
+        let mut told = PairEnv::new(
+            &settings,
+            Practice {
+                critic_inputs: true,
+                ..practice
+            },
+            true,
+            None,
+        );
+        let act = plain.action_size();
+        for round in 0..3 {
+            let (a, b) = if round == 0 {
+                (plain.reset(), told.reset())
+            } else {
+                // Each joint aimed at the middle of its range: the feet come
+                // off the floor, which then pushes them no more.
+                let actions = vec![0.0; 2 * act];
+                let (a, b) = (plain.step(&actions), told.step(&actions));
+                for body in 0..2 {
+                    // What each saw as its action ended, for its critics too.
+                    let (plain_after, told_after) = (&a[body].after, &b[body].after);
+                    if !plain_after.is_empty() && plain_after.iter().any(|&x| x != 0.0) {
+                        assert_eq!(told_after.len(), plain_after.len() + CRITIC_INPUTS);
+                        assert_eq!(&told_after[..plain_after.len()], &plain_after[..]);
+                    }
+                }
+                (
+                    [a[0].seen.clone(), a[1].seen.clone()].concat(),
+                    [b[0].seen.clone(), b[1].seen.clone()].concat(),
+                )
+            };
+            let size = a.len() / 2;
+            assert_eq!(b.len() / 2, size + CRITIC_INPUTS);
+            let mut extras = Vec::new();
+            for body in 0..2 {
+                let row = &b[body * (size + CRITIC_INPUTS)..(body + 1) * (size + CRITIC_INPUTS)];
+                assert_eq!(&row[..size], &a[body * size..(body + 1) * size]);
+                if row.iter().all(|&x| x == 0.0) {
+                    // Down, taking no action: nothing seen.
+                    continue;
+                }
+                let extra = row[size..].to_vec();
+                println!("round {round} fighter {body}: {extra:?}");
+                assert!(extra.iter().all(|x| x.is_finite()));
+                if round == 0 {
+                    // Standing in their stances, about 0.26 kN on each foot.
+                    assert!(extra[0] > 0.1 && extra[2] > 0.1, "feet: {extra:?}");
+                }
+                assert!(extra[4] > 0.3, "the other's hips: {extra:?}");
+                assert!(extra[6] > 0.0 && extra[8] > 0.0, "its fists: {extra:?}");
+                let flags = &extra[11..16];
+                assert_eq!(
+                    flags.iter().filter(|&&flag| flag == 1.0).count(),
+                    1,
+                    "{flags:?}"
+                );
+                assert!((0.0..=1.0).contains(&extra[16]));
+                extras.push(extra);
+            }
+            // Each sees the other as it is once both have taken their turn,
+            // the other's move's age included.
+            if extras.len() == 2 {
+                for (left, right) in extras[0].iter().zip(&extras[1]) {
+                    assert!(
+                        (left - right).abs() < 0.02 + 0.05 * left.abs(),
+                        "{extras:?}"
+                    );
+                }
+            }
+        }
+    }
+
     /// A stretch with both fighters down, played an action's length a step
     /// (`PairEnv::stretch`), plays the world just as it played in one step:
     /// two fighters flailing at random fall over and over in a try of four

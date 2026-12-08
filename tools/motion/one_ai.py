@@ -651,6 +651,11 @@ def learner_line(args, gamma: float, decay_done: float) -> str:
             (abs(args.actor_rate - XQC_ACTOR_RATE) > 1e-12, f"actor rate {args.actor_rate:g} (XQC {XQC_ACTOR_RATE:g})"),
             (abs(args.entropy_per_action - XQC_ENTROPY_PER_ACTION) > 1e-9, f"entropy {args.entropy_per_action:g} an action (XQC {XQC_ENTROPY_PER_ACTION:g})"),
             (anchored, "an anchor on its actions (XQC has none)"),
+            (
+                getattr(args, "critic_inputs", False),
+                "the critics also see what the AI does not, the floor's push on its feet and the other fighter's hips, fists, lean and move "
+                "(an asymmetric actor-critic, Pinto et al. 2017; XQC's critics see what its actor sees)",
+            ),
         )
         if wrong
     ]
@@ -682,6 +687,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         one_ai=True,
         teacher=args.teacher,
         last_action=args.last_action,
+        critic_inputs=args.critic_inputs,
         fight_on=args.fight_on,
         blow_cost=args.blow_cost,
         effort_cost=args.effort_cost,
@@ -696,6 +702,10 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         groups=args.groups,
     )
     n, obs_size, act = engine.envs, engine.obs, engine.act
+    # What the AI itself sees: all but the critics' own last numbers
+    # (`--critic-inputs`), which the buffers and the critics keep.
+    critic_only = engine.critic
+    seen_size = obs_size - critic_only
     move_of = np.array([MOVES.index(clip) if clip in MOVES else 0 for clip in engine.all_clips])
     reference, reference_moves = engine.reference()
     judge = Judge(engine.amp, reference, reference_moves, device, window=args.judge_window)
@@ -717,7 +727,8 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         lcp=args.lcp,
         actor_width=args.actor_width,
         bounded_scale=args.bounded_scale,
-        **aim_smoothing(args, obs_size, act),
+        critic_only=critic_only,
+        **aim_smoothing(args, seen_size, act),
     )
     # Its actions aim each joint across its whole range, where a move's own
     # AI's turned it at most 29 degrees past its recording: XQC's entropy
@@ -758,7 +769,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
     lines = []
     if args.init:
         run = Path(args.init[0])
-        warm_start(learner, args.init, ["all"], obs_size, act)
+        warm_start(learner, args.init, ["all"], obs_size, act, critic_only)
         if (run / "judge.pt").exists():
             judge.load(torch.load(run / "judge.pt", map_location=device, weights_only=False))
         # The rewards are scaled by the spread of the discounted return
@@ -799,7 +810,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
             copied_folder = args.out / "copied"
             (copied_folder / "ais").mkdir(parents=True, exist_ok=True)
             torch.save({"clips": ["all"], "learner": learner.state()}, copied_folder / "learner.pt")
-            lines.append(export_policy.write_policy(learner.actor_states()[0], obs_size, act, copied_folder / "ais" / "free.bin"))
+            lines.append(export_policy.write_policy(learner.actor_states()[0], seen_size, act, copied_folder / "ais" / "free.bin"))
     else:
         if not args.teacher:
             raise SystemExit("--one-ai starts from the moves' own AIs (--teacher RUN\\ais) or an earlier one-AI run (--init RUN)")
@@ -809,7 +820,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         copied_folder = args.out / "copied"
         (copied_folder / "ais").mkdir(parents=True, exist_ok=True)
         torch.save({"clips": ["all"], "learner": learner.state()}, copied_folder / "learner.pt")
-        lines.append(export_policy.write_policy(learner.actor_states()[0], obs_size, act, copied_folder / "ais" / "free.bin"))
+        lines.append(export_policy.write_policy(learner.actor_states()[0], seen_size, act, copied_folder / "ais" / "free.bin"))
         # The critics learn the new reward for about 20,000 samples before
         # the AI's actions follow them: one update a sample.
         freeze = args.actor_freeze if args.actor_freeze is not None else 20_000
@@ -839,8 +850,8 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
     started = time.perf_counter()
     mark = (started, 0)
     rows = []
-    bold = BoldPunches(n, obs_size, act, args.last_action, args.bold_punches, args.seed) if args.bold_punches > 0 else None
-    shake = ShakePrice(n, obs_size, act, args.last_action, args.shake_cost) if args.shake_cost > 0 else None
+    bold = BoldPunches(n, seen_size, act, args.last_action, args.bold_punches, args.seed) if args.bold_punches > 0 else None
+    shake = ShakePrice(n, seen_size, act, args.last_action, args.shake_cost) if args.shake_cost > 0 else None
     # Each fighter's moment before, for the smoothing over three (Grad-CAPS).
     moments = Moments(n, obs_size) if learner.smooth_second else None
     # The pairs in groups (`--groups`): the engine steps one group while the
@@ -964,7 +975,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
                 snapshot.mkdir(parents=True, exist_ok=True)
                 (snapshot / "settings.txt").write_text("".join(f"{setting}\n" for setting in args.set), encoding="utf-8")
                 (snapshot / "pay.txt").write_text(pay_lines(args), encoding="utf-8")
-                export_policy.write_policy(learner.actor_states()[0], obs_size, act, snapshot / "free.bin")
+                export_policy.write_policy(learner.actor_states()[0], seen_size, act, snapshot / "free.bin")
                 spent["saving the AI"] += time.perf_counter() - timed_from
             if samples // (64 * n) > rounds:
                 rounds = samples // (64 * n)
@@ -1009,7 +1020,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
 
     state = learner.actor_states()[0]
     torch.save(
-        {"algo": "xqc", "actors": {"all": state}, "obs": obs_size, "act": act, "one_ai": True, "minutes": training / 60, "settings": list(args.set)},
+        {"algo": "xqc", "actors": {"all": state}, "obs": seen_size, "act": act, "one_ai": True, "minutes": training / 60, "settings": list(args.set)},
         args.out / "policy.pt",
     )
     torch.save({"clips": ["all"], "learner": learner.state()}, args.out / "learner.pt")
@@ -1018,7 +1029,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "settings.txt").write_text("".join(f"{setting}\n" for setting in args.set), encoding="utf-8")
     (folder / "pay.txt").write_text(pay_lines(args), encoding="utf-8")
-    exported = export_policy.write_policy(state, obs_size, act, folder / "free.bin")
+    exported = export_policy.write_policy(state, seen_size, act, folder / "free.bin")
 
     def third(part: list) -> str:
         if not part:
