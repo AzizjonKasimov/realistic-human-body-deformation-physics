@@ -55,6 +55,24 @@ function Resolve-Commit([string]$Ref) {
     return $sha.Trim()
 }
 
+# Whether the checkout $Root holds commit $Sha's files in $Paths as they are:
+# no tracked file there changed and no new one.
+function Test-SameFiles([string]$Root, [string]$Sha, [string[]]$Paths) {
+    & git -C $Root diff --quiet $Sha -- @Paths
+    if ($LASTEXITCODE -ne 0) {
+        return $false
+    }
+    return -not @(& git -C $Root ls-files --others --exclude-standard -- @Paths)
+}
+
+# Whether this checkout's code the simulation is built from (src, which holds
+# the trained AIs and recordings too, Cargo.toml, Cargo.lock, vendor) is commit
+# $Sha's: its runs then play as that commit's do, bit for bit, and need not be
+# played twice.
+function Test-SameEngineCode([string]$Sha) {
+    return Test-SameFiles (Get-RepoRoot) $Sha @("src", "Cargo.toml", "Cargo.lock", "vendor")
+}
+
 # A checkout of commit $Sha in a git worktree under target\compare, made once
 # and kept for later runs; compare.ps1 and bench.ps1 build commits there.
 function Get-CommitWorktree([string]$Sha) {
