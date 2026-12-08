@@ -242,6 +242,24 @@ TRUNK_AIMS = [0, 1, 18, 19]
 # How long one of the AI's actions lasts: `training::STEPS_PER_ACTION` (2)
 # steps of a sixtieth of a second.
 ACTION_SECONDS = 1.0 / 30.0
+# How long a try of practice lasts when it fights on after a fall, in
+# seconds, without `--max-try` (`pairs.rs`, `FIGHT_ON_TRY`).
+FIGHT_ON_TRY = 20.0
+# XQC's own values (its code's `conf/agent/base_agent.yaml` and `xqc.yaml`,
+# the paper's Table 1), which a run's summary sets its own beside.
+XQC_ACTOR_RATE = 3e-4
+XQC_ENTROPY_PER_ACTION = -0.5
+
+
+def xqc_discount(max_try: float | None) -> tuple[float, int]:
+    """XQC's discount for the one AI's tries (`xqc/utils.py`,
+    `get_discount`): 1 - 5 / T clipped to 0.95-0.995, T the try's length in
+    actions (20 s at 30 a second: 0.992), with the try's length in
+    actions. The default was 0.975, XQC's for the per-move clips of about
+    200 actions, never brought over to the one AI's 600 (2026-12-08
+    review)."""
+    actions = max(1, round((max_try or FIGHT_ON_TRY) / ACTION_SECONDS))
+    return min(max(1.0 - 5.0 / actions, 0.95), 0.995), actions
 
 
 def aim_smoothing(args, obs_size: int, act: int) -> dict:
@@ -585,6 +603,65 @@ def pay_lines(args) -> str:
     return "".join(f"{name}={value:g}\n" for name, value in pay.items())
 
 
+def run_done(args, seconds: float, samples: int) -> float:
+    """How far through its length a run is, 0 to 1: by `--stop-samples` when
+    given, so that runs on a PC shared with other work learn from the same
+    number of samples and can be set side by side (a run of minutes gathers
+    fewer when the engine waits for the cores), else by `--minutes`."""
+    if args.stop_samples > 0:
+        return min(1.0, samples / args.stop_samples)
+    return min(1.0, seconds / max(args.minutes * 60, 1e-9))
+
+
+def set_decayed_rates(learner: xqc.Learner, actor_rate: float, done: float) -> None:
+    """XQC's linear learning-rate decay to a tenth (its config's `lr_end`),
+    `done` of the way through (0 to 1), kept in the learner so that a later
+    run can go on from it (`--lr-decay-carry`). The critics' rate follows it
+    in full. The actor's and the temperature's optimisers in XQC's code
+    count only the updates they make, every third (`POLICY_DELAY`), so their
+    schedules are a third of the way through when the critics' ends, at
+    0.7 of their rate; ours took them to a tenth (2026-12-08 review)."""
+    import xqc
+
+    learner.decay_done = done
+    critic_left = 1.0 - 0.9 * done
+    actor_left = 1.0 - 0.9 * done / xqc.POLICY_DELAY
+    learner.set_rates(critic=xqc.LR * critic_left, actor=actor_rate * actor_left, alpha=xqc.LR * actor_left)
+
+
+def learner_line(args, gamma: float, decay_done: float) -> str:
+    """The summary's line on the learner: each setting beside XQC's own, and
+    every difference from XQC's recipe named, so that a run that drifts
+    from it shows it (the defaults had kept settings the user removed on
+    2026-12-06, and the discount was the per-move clips', 2026-12-08)."""
+    xqc_gamma, actions = xqc_discount(args.max_try)
+    anchored = args.anchor > 0 or (args.arm_anchor or 0) > 0
+    rates = (
+        f"decaying linearly to a tenth over {'the runs together, ' + format(decay_done, '.0%') + ' of the way by now' if args.lr_decay_carry else 'the run'}, "
+        "the actor's and the temperature's at a third of that pace (XQC's code)"
+        if args.lr_decay
+        else "constant"
+    )
+    differences = [
+        text
+        for wrong, text in (
+            (abs(gamma - xqc_gamma) > 5e-4, f"discount {gamma:g} (XQC's rule gives {xqc_gamma:.3f} for tries of {actions} actions)"),
+            (not args.lr_decay, "no learning-rate decay"),
+            (args.bounded_scale, "SimbaV2's bounded reward scale"),
+            (abs(args.actor_rate - XQC_ACTOR_RATE) > 1e-12, f"actor rate {args.actor_rate:g} (XQC {XQC_ACTOR_RATE:g})"),
+            (abs(args.entropy_per_action - XQC_ENTROPY_PER_ACTION) > 1e-9, f"entropy {args.entropy_per_action:g} an action (XQC {XQC_ENTROPY_PER_ACTION:g})"),
+            (anchored, "an anchor on its actions (XQC has none)"),
+        )
+        if wrong
+    ]
+    return (
+        f"The learner against XQC's recipe: discount {gamma:g}; learning rates {rates}; "
+        f"rewards scaled by {'the larger of the return spread and the largest return over the top atom (SimbaV2)' if args.bounded_scale else 'the return spread (XQC)'}; "
+        f"batch {args.batch} and {args.utd:g} update{'s' if args.utd != 1 else ''} a sample (XQC 256 and 2; 128 learns as well, its Figure 10; one, the user's choice of 2026-12-04). "
+        + (f"Differs from XQC's own: {'; '.join(differences)}." if differences else "Otherwise as XQC's own.")
+    )
+
+
 def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
     """Trains the one AI (`train.py --one-ai`): copies the teachers, then
     practises by XQC with the judge's style reward, for --minutes."""
@@ -646,19 +723,17 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
     # AI's turned it at most 29 degrees past its recording: XQC's entropy
     # target (-|A|/2, a spread of about 0.15 before the tanh, 0.2 radians
     # on a knee) shook the copied AI off its feet 15 times a fighter-minute
-    # as it began to practise (run one1). Four times lower: a spread of
-    # about 0.03, as built (`--entropy-per-action -2`). Held so, the AI never
-    # tried a punch near the one its body can throw (run counted), and the
-    # user's direction is not to restrict it: `--entropy-per-action -0.5`
-    # is XQC's own.
+    # as it began to practise (run one1), so the first runs tried four
+    # times lower (`--entropy-per-action -2`, a spread of about 0.03). Held
+    # so, the AI never tried a punch near the one its body can throw (run
+    # counted), and the user's direction is not to restrict it: XQC's own
+    # -0.5 is the default since 2026-12-08.
     learner.entropy_target = args.entropy_per_action * act
-    # Its actions learn at a tenth of XQC's rate (3e-5), set before the
-    # first update records its graph: practice refines what it copied
-    # rather than walking away from it while its critics are still new.
+    # Its actions' learning rate, set before the first update records its
+    # graph: XQC's 3e-4 by default (the first runs used a tenth of it).
     learner.set_rates(actor=args.actor_rate)
-    # Its actions kept near those it took, so that it changes its moves
-    # gradually, toward what it has tried and found better (`xqc.Learner`'s
-    # anchor).
+    # With `--anchor`, its actions kept near those it took (`xqc.Learner`'s
+    # anchor; none by default, as in XQC).
     if args.anchor > 0:
         learner.anchoring = True
         learner.anchor.fill_(args.anchor)
@@ -672,6 +747,13 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         for aims in ARM_AIMS:
             learner.anchor[aims] = args.arm_anchor
     args.out.mkdir(parents=True, exist_ok=True)
+    # The run's command as given, so that it can be run again exactly: the
+    # notes named runs as "X's command with ...", which took a chain of
+    # earlier runs to rebuild (2026-12-08).
+    import shlex
+    import sys
+
+    (args.out / "command.txt").write_text(shlex.join(["python"] + sys.argv) + "\n", encoding="utf-8")
     text_log = open(args.out / "one_ai.txt", "w", encoding="utf-8")
     lines = []
     if args.init:
@@ -679,13 +761,20 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         warm_start(learner, args.init, ["all"], obs_size, act)
         if (run / "judge.pt").exists():
             judge.load(torch.load(run / "judge.pt", map_location=device, weights_only=False))
-        if args.discount:
-            # The rewards are scaled by the spread of the discounted return
-            # (XQC's reward normalisation), which a run gone on from
-            # gathered under its own discount: a longer one makes returns
-            # several times larger, so the spread is measured afresh.
+        # The rewards are scaled by the spread of the discounted return
+        # (XQC's reward normalisation), which a run gone on from gathered
+        # under its own discount: a longer one makes returns several times
+        # larger, so the spread is measured afresh when the discount
+        # differs (a run saved before the discount was kept with it: when
+        # one is given).
+        saved = learner.saved_gammas
+        differs = abs(float(saved[0]) - gamma) > 1e-9 if saved is not None else bool(args.discount)
+        if differs:
             learner.ret = [[1e-4, 0.0, 0.0] for _ in range(learner.moves)]
-            lines.append(f"Discount {gamma} a step; the return's spread measured afresh.")
+            learner.ret_max = [0.0] * learner.moves
+            lines.append(f"Discount {gamma:g} a step; the return's spread measured afresh.")
+        else:
+            lines.append(f"Discount {gamma:g} a step, as the run gone on from had.")
         if args.fresh_buffer:
             # Its practice was gathered under other rewards, recordings or
             # clocks: the critics would learn from what no longer holds.
@@ -726,6 +815,13 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         freeze = args.actor_freeze if args.actor_freeze is not None else 20_000
     learner.actor_frozen_until = learner.updates + freeze
     copied = time.perf_counter()
+    # Where XQC's learning-rate decay starts (`--lr-decay`): from full rates,
+    # the run being the whole planned training, as each of these runs is;
+    # with `--lr-decay-carry`, from where the run gone on from left it, one
+    # decay over the runs together, as XQC's code makes over its one run.
+    decay_from = learner.decay_done if args.lr_decay_carry else 0.0
+    if args.lr_decay:
+        set_decayed_rates(learner, args.actor_rate, decay_from)
 
     csv_file = open(args.out / "one_ai_log.csv", "w", newline="")
     writer = csv.writer(csv_file)
@@ -780,7 +876,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
     # summary.
     engine_waited, gpu_waited, gpu_time = 0.0, 0.0, 0.0
     spent = collections.Counter()
-    practising = args.minutes > 0
+    practising = args.minutes > 0 or args.stop_samples > 0
     if practising:
         for group, part in enumerate(groups):
             hand_in(group, part)
@@ -898,12 +994,12 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
                 # run (`--lr-decay`, the official config's `lr_end`), where
                 # they had stayed at full: a run kept drifting late.
                 if args.lr_decay:
-                    left = 1.0 - 0.9 * min(1.0, (now - started) / max(args.minutes * 60, 1e-9))
-                    learner.set_rates(critic=xqc.LR * left, actor=args.actor_rate * left, alpha=xqc.LR * left)
+                    elapsed = run_done(args, now - started, samples)
+                    set_decayed_rates(learner, args.actor_rate, decay_from + (1.0 - decay_from) * elapsed)
                 window = {"task": [], "style": []}
             # The group's next actions, unless the time is up: with one
             # group, in the order the loop took before groups (2026-12-06).
-            if time.perf_counter() - started >= args.minutes * 60:
+            if run_done(args, time.perf_counter() - started, samples) >= 1.0:
                 practising = False
                 break
             hand_in(group, part)
@@ -964,19 +1060,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         lines.append(shake.summary())
     if args.aim_smooth:
         lines.append(aim_smoothing_line(args, moments))
-    if args.lr_decay or args.bounded_scale:
-        lines.append(
-            "The learner: "
-            + ", ".join(
-                part
-                for part in (
-                    "its learning rates decaying linearly to a tenth over the run" if args.lr_decay else "",
-                    "rewards also scaled so that no return lies past the critics' top atom" if args.bounded_scale else "",
-                )
-                if part
-            )
-            + "."
-        )
+    lines.append(learner_line(args, gamma, learner.decay_done))
     lines += [
         f"First third: {third(rows[:split])}.",
         f"Last third: {third(rows[-split:])}.",

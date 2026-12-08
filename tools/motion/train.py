@@ -125,8 +125,9 @@ PLAYGROUND_MOVES = ["advance", "retreat", "stand", "jab", "cross"]
 # at the toes turns two more, its toes (`rp::training::ACTION_SIZE`): the
 # engine says how many it turns (`Engine.act`).
 POSE_JOINTS = 16
-# The discount, for every move: XQC's 1 - 5 / T for tries of about 200
-# steps, as the takes' held parts give (the first runs' 0.974 to 0.978).
+# The discount for each move's own AI: XQC's 1 - 5 / T for tries of about
+# 200 steps, as the takes' held parts give (the first runs' 0.974 to 0.978).
+# The one AI's tries are longer: `one_ai.xqc_discount`.
 GAMMA = 0.975
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -470,7 +471,7 @@ def train(args):
         import export_policy
         import one_ai
 
-        return one_ai.train(args, Engine, warm_start, export_policy, args.discount or GAMMA)
+        return one_ai.train(args, Engine, warm_start, export_policy, args.discount or one_ai.xqc_discount(args.max_try)[0])
     if args.algo == "xqc":
         return train_xqc(args)
     return train_ppo(args)
@@ -1540,9 +1541,9 @@ def main():
     parser.add_argument("--copy-epochs", type=int, default=30, help="with --one-ai: passes over the examples each round of copying")
     parser.add_argument("--copy-smooth", type=float, default=0.0, help="with --one-ai: how strongly copying teaches the AI's aims not to jitter (one_ai.JITTER_WEIGHTS)")
     parser.add_argument("--style-share", type=float, default=0.5, help="with --one-ai: the share of the reward for moving as the recordings do")
-    parser.add_argument("--actor-rate", type=float, default=3e-5, help="with --one-ai: the AI's own learning rate in practice (XQC's is 3e-4)")
-    parser.add_argument("--entropy-per-action", type=float, default=-2.0, help="with --one-ai: how widely the AI tries actions around its own, as XQC's entropy target for each action: -2 a spread of about 0.03 before the tanh, XQC's own -0.5 about 0.15")
-    parser.add_argument("--anchor", type=float, default=2.0, help="with --one-ai: how strongly practice keeps the AI's actions near those it took (TD3+BC); 0 for none")
+    parser.add_argument("--actor-rate", type=float, default=3e-4, help="with --one-ai: the AI's own learning rate in practice: XQC's 3e-4 (the default since 2026-12-08; it was 3e-5, which the user's direction of 2026-12-06 set aside)")
+    parser.add_argument("--entropy-per-action", type=float, default=-0.5, help="with --one-ai: how widely the AI tries actions around its own, as XQC's entropy target for each action: XQC's own -0.5, a spread of about 0.15 before the tanh (the default since 2026-12-08); -2 about 0.03")
+    parser.add_argument("--anchor", type=float, default=0.0, help="with --one-ai: how strongly practice keeps the AI's actions near those it took (TD3+BC); 0, none, as XQC (the default since 2026-12-08; it was 2)")
     parser.add_argument("--arm-anchor", type=float, default=None, help="with --one-ai: how strongly practice keeps the arms' aims near those they took, in place of --anchor for them")
     parser.add_argument("--shake-cost", type=float, default=0.0, help="with --one-ai: what shaking costs an action's reward, times how much its joints wobbled over it against the recorded person (the punching arm free while it punches)")
     parser.add_argument("--bold-punches", type=float, default=0.0, help="with --one-ai: the share of punches thrown in practice with the punching arm aimed at random across its range, held while the fist goes out")
@@ -1593,7 +1594,7 @@ def main():
     )
     parser.add_argument("--lcp", type=float, default=0.0, help="with --one-ai: how strongly the played action is kept from changing faster than what the AI sees (a Lipschitz-constrained policy on the action without noise, xqc.py)")
     parser.add_argument("--fight-on", action="store_true", help="with --one-ai: pairs fight on after a fall, as the game does: the fallen fighter is got up by the hand-written moves and the AI takes it again (tries of --max-try, 20 s if none)")
-    parser.add_argument("--discount", type=float, default=None, help="with --one-ai: the discount a step (GAMMA, 0.975, unless given): how far ahead the AI weighs what comes; the run's return statistics start afresh")
+    parser.add_argument("--discount", type=float, default=None, help="with --one-ai: the discount a step: how far ahead the AI weighs what comes; unless given, XQC's rule for the try's length (1 - 5 / T clipped to 0.95-0.995: 0.992 for tries of 20 s); the return statistics start afresh when it differs from the run gone on from")
     parser.add_argument("--save-every", type=float, default=0.0, help="with --one-ai: also save the AI every this many minutes (RUN/minute_K/ais), to see how far it swings")
     parser.add_argument("--blow-cost", type=float, default=0.0, help="with --one-ai: what each blow taken costs an action's reward, times its speed over 9 m/s (the guard kept for what it is for)")
     parser.add_argument("--effort-cost", type=float, default=0.0, help="with --one-ai: what the muscles' work costs an action's reward, times how hard they worked, 0 at rest to 1 all pulling their hardest (World::muscle_effort)")
@@ -1611,7 +1612,9 @@ def main():
         default=0.0,
         help="with --one-ai: what a hand off its guard costs an action, times how far each hand not punching stands from where its guard holds it beyond 0.10 m, in metres (World::guard_off)",
     )
-    parser.add_argument("--lr-decay", action="store_true", help="with --one-ai: every learning rate decays linearly to a tenth over the run's --minutes, as XQC's own config has it (lr_end)")
+    parser.add_argument("--lr-decay", action="store_true", help="with --one-ai: the learning rates decay linearly to a tenth over the run's --minutes, as XQC's own config has it (lr_end), the actor's and the temperature's at a third of that pace as XQC's code counts them")
+    parser.add_argument("--stop-samples", type=int, default=0, help="with --one-ai: end practice at this many samples (and --minutes, if given, whichever comes first), so that runs on a busy PC can be set side by side; the learning-rate decay then follows the samples")
+    parser.add_argument("--lr-decay-carry", action="store_true", help="with --lr-decay and --init: go on with the decay from where the run gone on from left it, one decay over the runs together, rather than from full rates")
     parser.add_argument("--bounded-scale", action="store_true", help="with --one-ai: rewards also divided by the largest discounted return over the critics' top atom, if larger than its spread (SimbaV2's normaliser), so no target lies past the critics' scale")
     parser.add_argument("--fresh-critics", action="store_true", help="with --one-ai --init: new critics, the AI kept (the carried-on critics' deeper layers held 16 to 36%% dormant units)")
     parser.add_argument(

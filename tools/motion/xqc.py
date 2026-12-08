@@ -18,12 +18,15 @@ Followed from the paper and its code (`conf/agent/base_agent.yaml`,
 and momentum 0.01 (flax's 0.99); the
 current and next state-actions pass each critic, and the target critic,
 together, so batch norm sees both; the target critic picks, per sample, the
-one of two with the lower expected value; Polyak 0.005; Adam 3e-4 (the
-paper's constant rate; the code decays it to 3e-5); temperature from 0.01
-toward an entropy of -|A|/2; rewards divided by the running spread of the
-discounted return; discount 1 - 5 / T clipped to 0.95-0.995 for episodes of
-T steps; 5,000 random actions to start. No observation scaling: the input's
-batch norm scales them.
+one of two with the lower expected value; Polyak 0.005; Adam 3e-4, which
+the code decays linearly to 3e-5 over the run, the actor's and
+temperature's schedules counting only the updates they make (`one_ai.py`,
+`--lr-decay`); temperature from 0.01 toward an entropy of -|A|/2; rewards
+divided by the running spread of the discounted return; discount 1 - 5 / T
+clipped to 0.95-0.995 for episodes of T steps (`train.py`); the actor's
+batch-norm statistics moved by its own loss's pass alone, at every update;
+5,000 random actions to start. No observation scaling: the input's batch
+norm scales them.
 
 Several moves learn at once, each with its own actor, critics and
 temperature, all of them updated together as one batch of networks (each
@@ -44,6 +47,7 @@ trials.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import math
 
@@ -96,6 +100,29 @@ def project_weights(module: nn.Module) -> None:
                 grow = growing.unsqueeze(-1)
                 layer.weight.div_(torch.where(grow, length.clamp_min(1.0), length.clamp_min(1e-12)))
                 growing.logical_and_(length.squeeze(-1) < 1.0)
+
+
+@contextlib.contextmanager
+def stats_frozen(module: nn.Module):
+    """Batch norm in `module` normalising each batch by its own statistics,
+    as in training, while the running statistics the AI plays with stay as
+    they are: for the actor's extra passes (its anchor, LCP and smoothing
+    terms). In XQC's code only the actor's own loss pass moves them; ours
+    moved them two to four times an update, on batches a third of which,
+    in the smoothing pass of a run gone on with its buffer, were rows of
+    zeros (the moment before, never saved), so the game's AI read its
+    inputs scaled as it had never learned on (2026-12-08 review). Momentum
+    0 leaves them as they are; read when a CUDA graph is recorded, it
+    holds at every replay."""
+    norms = [layer for layer in module.modules() if isinstance(layer, nn.BatchNorm1d)]
+    kept = [layer.momentum for layer in norms]
+    for layer in norms:
+        layer.momentum = 0.0
+    try:
+        yield
+    finally:
+        for layer, momentum in zip(norms, kept):
+            layer.momentum = momentum
 
 
 class Actor(nn.Module):
@@ -415,6 +442,13 @@ class Learner:
         # its spread; XQC divides by the spread alone.
         self.bounded_scale = bounded_scale
         self.ret_max = [0.0] * moves
+        # How far through XQC's learning-rate decay the learner is, from 0
+        # (full rates) to 1 (a tenth), carried from run to run (`state`), so
+        # that a run gone on from a decayed one does not start again at
+        # full rate (`one_ai.py`, `--lr-decay`).
+        self.decay_done = 0.0
+        # The discounts the returns were measured under, saved with them.
+        self.saved_gammas = None
 
     def ready(self) -> bool:
         """Every move has its first random samples: learning may start."""
@@ -528,7 +562,10 @@ class Learner:
         self.d[where[0], where[1]] = data[:, -1]
         if self.smooth_second:
             if s0 is None:
-                before = torch.zeros((len(moves), o), device=self.device)
+                # No moment before known: the moment itself stands in, as
+                # `one_ai.Moments.before` does, so that batch norm never
+                # sees rows of zeros; `known` keeps it out of the loss.
+                before = data[:, :o]
                 known = torch.zeros(len(moves), device=self.device)
             else:
                 before = torch.as_tensor(np.asarray(s0, np.float32), device=self.device)
@@ -723,6 +760,11 @@ class Learner:
             torch._foreach_mul_(targets, 1.0 - TAU)
             torch._foreach_add_(targets, critics, alpha=TAU)
         if not full:
+            # The actor's batch-norm statistics follow every update's batch,
+            # as in XQC's code, where its loss pass runs at every update and
+            # only its optimiser waits for every third.
+            with torch.no_grad():
+                self.actors(s)
             return
         # The actors and the temperatures, every third update, the critics on
         # their running statistics and out of the gradient.
@@ -733,72 +775,75 @@ class Learner:
         x = torch.cat([s, action], -1).repeat_interleave(2, dim=0)
         q = (F.softmax(self.critics(x), dim=-1) * self.atoms).sum(-1).view(M, 2, B).min(1).values
         actor_loss = (alpha * log_prob - q).mean(-1).sum()
-        if self.anchoring:
-            # Kept near the actions it took, by `anchor` (TD3+BC, Fujimoto
-            # and Gu 2021, "A Minimalist Approach to Offline Reinforcement
-            # Learning"): the one AI, copied and then practising with critics
-            # still new, leapt toward actions those critics wrongly valued and
-            # fell 40 times a fighter-minute (`one_ai.py`, run one2). Its own
-            # actions, which follow it as it learns: no recording's.
-            kept = torch.tanh(self.actors(s)[0])
-            actor_loss = actor_loss + (self.anchor * (kept - a) ** 2).sum(-1).mean(-1).sum()
-        if self.lcp > 0:
-            # A Lipschitz-constrained policy (Chen et al. 2024, "Learning
-            # Smooth Humanoid Locomotion through Lipschitz-Constrained
-            # Policies", arXiv 2410.11825; MimicKit's `lcp_agent.py`,
-            # Apache-2.0): the actor is kept from changing what it does
-            # faster than what it sees changes. They penalise the squared
-            # gradient of the log-probability of the buffer's actions with
-            # respect to the normalised observation, at 0.002, for PPO with
-            # its broad action noise. This actor's noise is far narrower
-            # (a spread of about 0.04 before the tanh), which that gradient
-            # grows with as one over the spread squared: on run retrain1's
-            # actor and buffer it pulled on the actor's weights 160 times as
-            # hard as the actor's own loss (19.6 against 0.12), and in
-            # practice the fighters fell 22 times a fighter-minute within two
-            # minutes (run retrain2). So the same constraint is put on what
-            # the fighter plays, the action without noise: the squared
-            # Jacobian of tanh(mean) with respect to the normalised
-            # observation (its first batch norm's output), by one random
-            # projection an update (Hutchinson's estimator), at weight `lcp`.
-            seen = self.actors.body.net[0](s)
-            hidden = self.actors.body.net[1:](seen)
-            played = torch.tanh(self.actors.mean(hidden))
-            probe = torch.randn_like(played)
-            grad = torch.autograd.grad((played * probe).sum(), seen, create_graph=True)[0]
-            actor_loss = actor_loss + self.lcp * grad.pow(2).sum(-1).mean(-1).sum()
-        if self.smooth:
-            # The aim it plays at a moment and at the next kept close (CAPS's
-            # temporal term, Mysore et al. 2021, "Regularizing Action
-            # Policies for Smooth Control with Reinforcement Learning"),
-            # within a try: the trained AIs changed each joint's aim by 2 to
-            # 5 degrees every thirtieth of a second, and their head, neck,
-            # trunk and arms wobbled 4 to 90 times as much as the recorded
-            # person's (`play_check --joints`).
-            if self.smooth_second:
-                # How each aim's change changes over three moments in a row,
-                # joint by joint, priced by its size, less where the aim goes
-                # far one way over them (Grad-CAPS, Lee et al. 2024,
-                # "Gradient-based Regularization for Action Smoothness in
-                # Robotic Control with Reinforcement Learning", arXiv
-                # 2407.04315, eq. 18, here for each joint apart, since over
-                # the whole action one joint barely moving always made the
-                # discount none): a zigzag costs in full and a quick move one
-                # way little, so a joint may still move as fast as it moves.
-                # The AI's aims jumped by a fresh 25 degrees at the lead hip
-                # each action, half of that change faster than 15 a second,
-                # which the body barely follows and shows as shaking.
-                s0, known = self.s0[rows, index], self.v0[rows, index]
-                three = self.actors.deterministic(torch.cat([s0, s, s2], 1))
-                before, now, after = three[:, :B], three[:, B : 2 * B], three[:, 2 * B :]
-                weights = self.smooth_triple_weights(s0, s, s2)
-                change = (self.zigzag_price(before, now, after) * weights).sum(-1)
-                actor_loss = actor_loss + (change * known * (1.0 - done)).mean(-1).sum()
-            else:
-                both = self.actors.deterministic(torch.cat([s, s2], 1))
-                weights = self.smooth_pair_weights(s, s2)
-                change = (((both[:, :B] - both[:, B:]) ** 2) * weights).sum(-1)
-                actor_loss = actor_loss + self.smooth * (change * (1.0 - done)).mean(-1).sum()
+        # The extra terms read the actor in training mode, as its own loss
+        # does, but only that pass moves its batch-norm statistics.
+        with stats_frozen(self.actors):
+            if self.anchoring:
+                # Kept near the actions it took, by `anchor` (TD3+BC, Fujimoto
+                # and Gu 2021, "A Minimalist Approach to Offline Reinforcement
+                # Learning"): the one AI, copied and then practising with critics
+                # still new, leapt toward actions those critics wrongly valued and
+                # fell 40 times a fighter-minute (`one_ai.py`, run one2). Its own
+                # actions, which follow it as it learns: no recording's.
+                kept = torch.tanh(self.actors(s)[0])
+                actor_loss = actor_loss + (self.anchor * (kept - a) ** 2).sum(-1).mean(-1).sum()
+            if self.lcp > 0:
+                # A Lipschitz-constrained policy (Chen et al. 2024, "Learning
+                # Smooth Humanoid Locomotion through Lipschitz-Constrained
+                # Policies", arXiv 2410.11825; MimicKit's `lcp_agent.py`,
+                # Apache-2.0): the actor is kept from changing what it does
+                # faster than what it sees changes. They penalise the squared
+                # gradient of the log-probability of the buffer's actions with
+                # respect to the normalised observation, at 0.002, for PPO with
+                # its broad action noise. This actor's noise is far narrower
+                # (a spread of about 0.04 before the tanh), which that gradient
+                # grows with as one over the spread squared: on run retrain1's
+                # actor and buffer it pulled on the actor's weights 160 times as
+                # hard as the actor's own loss (19.6 against 0.12), and in
+                # practice the fighters fell 22 times a fighter-minute within two
+                # minutes (run retrain2). So the same constraint is put on what
+                # the fighter plays, the action without noise: the squared
+                # Jacobian of tanh(mean) with respect to the normalised
+                # observation (its first batch norm's output), by one random
+                # projection an update (Hutchinson's estimator), at weight `lcp`.
+                seen = self.actors.body.net[0](s)
+                hidden = self.actors.body.net[1:](seen)
+                played = torch.tanh(self.actors.mean(hidden))
+                probe = torch.randn_like(played)
+                grad = torch.autograd.grad((played * probe).sum(), seen, create_graph=True)[0]
+                actor_loss = actor_loss + self.lcp * grad.pow(2).sum(-1).mean(-1).sum()
+            if self.smooth:
+                # The aim it plays at a moment and at the next kept close (CAPS's
+                # temporal term, Mysore et al. 2021, "Regularizing Action
+                # Policies for Smooth Control with Reinforcement Learning"),
+                # within a try: the trained AIs changed each joint's aim by 2 to
+                # 5 degrees every thirtieth of a second, and their head, neck,
+                # trunk and arms wobbled 4 to 90 times as much as the recorded
+                # person's (`play_check --joints`).
+                if self.smooth_second:
+                    # How each aim's change changes over three moments in a row,
+                    # joint by joint, priced by its size, less where the aim goes
+                    # far one way over them (Grad-CAPS, Lee et al. 2024,
+                    # "Gradient-based Regularization for Action Smoothness in
+                    # Robotic Control with Reinforcement Learning", arXiv
+                    # 2407.04315, eq. 18, here for each joint apart, since over
+                    # the whole action one joint barely moving always made the
+                    # discount none): a zigzag costs in full and a quick move one
+                    # way little, so a joint may still move as fast as it moves.
+                    # The AI's aims jumped by a fresh 25 degrees at the lead hip
+                    # each action, half of that change faster than 15 a second,
+                    # which the body barely follows and shows as shaking.
+                    s0, known = self.s0[rows, index], self.v0[rows, index]
+                    three = self.actors.deterministic(torch.cat([s0, s, s2], 1))
+                    before, now, after = three[:, :B], three[:, B : 2 * B], three[:, 2 * B :]
+                    weights = self.smooth_triple_weights(s0, s, s2)
+                    change = (self.zigzag_price(before, now, after) * weights).sum(-1)
+                    actor_loss = actor_loss + (change * known * (1.0 - done)).mean(-1).sum()
+                else:
+                    both = self.actors.deterministic(torch.cat([s, s2], 1))
+                    weights = self.smooth_pair_weights(s, s2)
+                    change = (((both[:, :B] - both[:, B:]) ** 2) * weights).sum(-1)
+                    actor_loss = actor_loss + self.smooth * (change * (1.0 - done)).mean(-1).sum()
         actor_loss.backward()
         self.actor_opt.step()
         project_weights(self.actors)
@@ -824,22 +869,30 @@ class Learner:
         buffers = []
         for m in range(self.moves):
             n = self.size[m]
-            buffers.append(
-                {
-                    "s": self.s[m, :n].half().cpu(),
-                    "a": self.a[m, :n].half().cpu(),
-                    "r": self.r[m, :n].cpu(),
-                    "s2": self.s2[m, :n].half().cpu(),
-                    "d": self.d[m, :n].cpu(),
-                    "next": self.next[m],
-                }
-            )
+            buffer = {
+                "s": self.s[m, :n].half().cpu(),
+                "a": self.a[m, :n].half().cpu(),
+                "r": self.r[m, :n].cpu(),
+                "s2": self.s2[m, :n].half().cpu(),
+                "d": self.d[m, :n].cpu(),
+                "next": self.next[m],
+            }
+            if self.smooth_second:
+                # The moment before each, which the smoothing reads: lost,
+                # a run gone on with this buffer fed rows of zeros through
+                # the actor's batch norm (2026-12-08 review).
+                buffer["s0"] = self.s0[m, :n].half().cpu()
+                buffer["v0"] = self.v0[m, :n].cpu()
+            buffers.append(buffer)
         return {
             "critics": self.critics.state_dict(),
             "targets": self.targets.state_dict(),
             "actors": self.actors.state_dict(),
             "log_alpha": self.log_alpha.detach().cpu(),
             "ret": [list(stats) for stats in self.ret],
+            "ret_max": list(self.ret_max),
+            "decay_done": self.decay_done,
+            "gammas": list(self.gamma_of),
             "buffers": buffers,
         }
 
@@ -855,14 +908,27 @@ class Learner:
                 self._copy_members(self.actors, state["actors"], [k], [other])
                 self.log_alpha[k] = state["log_alpha"][other].to(self.device)
                 self.ret[k] = list(state["ret"][other])
+                if "ret_max" in state:
+                    self.ret_max[k] = float(state["ret_max"][other])
                 if "buffers" in state:
                     saved = state["buffers"][other]
                     # The newest samples, if the saved buffer is the larger.
                     n = min(len(saved["r"]), self.capacity)
                     for mine, name in ((self.s, "s"), (self.a, "a"), (self.r, "r"), (self.s2, "s2"), (self.d, "d")):
                         mine[k, :n] = saved[name][-n:].to(self.device, torch.float32)
+                    if self.smooth_second:
+                        if "s0" in saved:
+                            self.s0[k, :n] = saved["s0"][-n:].to(self.device, torch.float32)
+                            self.v0[k, :n] = saved["v0"][-n:].to(self.device, torch.float32)
+                        else:
+                            # Saved before the moment before was kept: the
+                            # moment itself stands in, unknown (`store`).
+                            self.s0[k, :n] = self.s[k, :n]
+                            self.v0[k, :n] = 0.0
                     self.size[k] = n
                     self.next[k] = n % self.capacity
+            self.decay_done = float(state.get("decay_done", 0.0))
+            self.saved_gammas = state.get("gammas")
             self.filled.copy_(torch.tensor([[float(max(size, 1))] for size in self.size]))
             self._refresh_scale()
 
