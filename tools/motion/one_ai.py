@@ -232,6 +232,106 @@ class BoldPunches:
         )
 
 
+# Where the legs' and the toes' aims are in the one AI's action
+# (`profile::Hinge::ALL`: lower back, middle back, neck, head, then each
+# side's shoulder, elbow, wrist, hip, knee, ankle, the lead's first; then the
+# toes' two places and the trunk's two turns, `one_ai::free_action_size`).
+LEG_AIMS = [7, 8, 9, 13, 14, 15]
+TOE_AIMS = [16, 17]
+TRUNK_AIMS = [0, 1, 18, 19]
+# How long one of the AI's actions lasts: `training::STEPS_PER_ACTION` (2)
+# steps of a sixtieth of a second.
+ACTION_SECONDS = 1.0 / 30.0
+
+
+def aim_smoothing(args, obs_size: int, act: int) -> dict:
+    """What `xqc.Learner` needs to teach the one AI smooth aims
+    (`--aim-smooth`), as keyword arguments (none without it): each joint's
+    weight, the legs at `--aim-smooth-legs` of it and the toes' unread places
+    none; the punching arm free while its punch is under way and every joint
+    free on the first `--aim-smooth-key` actions after a key, so that a key
+    is answered as fast as without it; and with `--aim-smooth-order 2`
+    (Grad-CAPS) the zigzag over three moments priced, else the change over
+    two (CAPS). It changes only how the AI learns: the game plays the AI's
+    aims as they come, with no filter and no delay. A shaking AI's aims
+    jumped by a fresh 25 degrees at the lead hip each action, half of that
+    change faster than 15 a second, which the body barely follows: the
+    muscles' slowness hid the jumps from the reward rather than costing them
+    (Seyde et al. 2021: Gaussian policies converge to bang-bang control,
+    which the body's slow dynamics filter), so only a price on the aims
+    themselves teaches the AI not to send them."""
+    if not args.aim_smooth:
+        return {}
+    weights = np.full(act, args.aim_smooth, np.float32)
+    weights[LEG_AIMS] *= args.aim_smooth_legs
+    weights[[place for place in TOE_AIMS if place < act]] = 0.0
+    seen = obs_size - (act if args.last_action else 0)
+    free = {
+        "jab": seen - 6,
+        "cross": seen - 5,
+        "age": seen - 4,
+        "free_until": (PUNCH_CLOCK_START + PUNCH_OUT_MOST + PUNCH_BACK_MOST) / MOVE_AGE_MOST,
+        "arms": ARM_AIMS,
+        "punch_start": PUNCH_CLOCK_START / MOVE_AGE_MOST,
+        "key_free": (args.aim_smooth_key + 0.5) * ACTION_SECONDS / MOVE_AGE_MOST,
+        # The trunk (its two joints and its two turns) and the legs, which
+        # drive a punch, at `--aim-smooth-punch-body` of their weight while
+        # the punch goes out (`xqc.Learner.punch_body`).
+        "body": [place for place in TRUNK_AIMS + LEG_AIMS if place < act],
+        "body_share": args.aim_smooth_punch_body,
+        "body_until": (PUNCH_CLOCK_START + PUNCH_OUT_MOST) / MOVE_AGE_MOST,
+        # How far an aim goes one way over three moments before it counts
+        # as a move rather than a zigzag (`xqc.Learner.zigzag_price`).
+        "scale": args.aim_smooth_scale,
+    }
+    return {"smooth": weights, "smooth_free": free, "smooth_second": args.aim_smooth_order == 2}
+
+
+class Moments:
+    """Each fighter's moment before the one it acts from, for the smoothing
+    over three moments in a row (`--aim-smooth-order 2`): the moment it last
+    acted from, known while the moment that action led to is the one it acts
+    from now, so that a fall, a fighter got up, a new try, or an action not
+    taken breaks the chain."""
+
+    def __init__(self, n: int, obs_size: int):
+        self.last = np.zeros((n, obs_size), np.float32)
+        self.led_to = np.full((n, obs_size), np.nan, np.float32)
+        self.known, self.asked = 0, 0
+
+    def before(self, fighters: np.ndarray, now: np.ndarray, after: np.ndarray):
+        """The moment before each of `fighters`, who act from `now` and come
+        to `after`, and 1 where it is known (else `now` itself, unused)."""
+        now = np.asarray(now, np.float32)
+        known = np.all(self.led_to[fighters] == now, axis=1)
+        before = np.where(known[:, None], self.last[fighters], now)
+        self.last[fighters] = now
+        self.led_to[fighters] = np.asarray(after, np.float32)
+        self.known += int(known.sum())
+        self.asked += len(known)
+        return before, known.astype(np.float32)
+
+
+def aim_smoothing_line(args, moments) -> str:
+    """The summary's line for `--aim-smooth` (`moments` the run's `Moments`,
+    None for the change over two)."""
+    order = (
+        f"the zigzag over three moments in a row (Grad-CAPS, a move one way counted from {args.aim_smooth_scale:g} action units)"
+        if moments is not None
+        else "the change over two (CAPS)"
+    )
+    known = f", the moment before known for {moments.known / max(moments.asked, 1):.0%} of samples" if moments is not None else ""
+    body = (
+        f", the trunk and the legs at {args.aim_smooth_punch_body:g} of their weight while a punch went out"
+        if args.aim_smooth_punch_body != 1.0
+        else ""
+    )
+    return (
+        f"The AI's own aims taught to be smooth at {args.aim_smooth:g}, the legs at {args.aim_smooth_legs:g} of that: {order}, "
+        f"the punching arm free while it punched{body}, and every joint free for {args.aim_smooth_key} actions after a key{known}."
+    )
+
+
 def windows_of(rows: np.ndarray, moves: np.ndarray, window: int) -> np.ndarray:
     """Each row of `rows` (what a recording did over a thirtieth of a second,
     `amp_reference`, every move's rows in their order) with the `window - 1`
@@ -515,7 +615,18 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
     # Actions taken, and those held through a blow, for the summary.
     taken_all, held_all = 0, 0
     learner = xqc.Learner(
-        1, obs_size, act, [gamma], 1_000_000, device, args.critic_width, args.critic_depth, args.batch, lcp=args.lcp, actor_width=args.actor_width
+        1,
+        obs_size,
+        act,
+        [gamma],
+        1_000_000,
+        device,
+        args.critic_width,
+        args.critic_depth,
+        args.batch,
+        lcp=args.lcp,
+        actor_width=args.actor_width,
+        **aim_smoothing(args, obs_size, act),
     )
     # Its actions aim each joint across its whole range, where a move's own
     # AI's turned it at most 29 degrees past its recording: XQC's entropy
@@ -615,6 +726,8 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
     rows = []
     bold = BoldPunches(n, obs_size, act, args.last_action, args.bold_punches, args.seed) if args.bold_punches > 0 else None
     shake = ShakePrice(n, obs_size, act, args.last_action, args.shake_cost) if args.shake_cost > 0 else None
+    # Each fighter's moment before, for the smoothing over three (Grad-CAPS).
+    moments = Moments(n, obs_size) if learner.smooth_second else None
     # The pairs in groups (`--groups`): the engine steps one group while the
     # learner reads what another gave, chooses its next actions and queues
     # its updates, so neither waits for the other; with one group, every
@@ -706,8 +819,17 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
             who = np.nonzero(acted)[0]
             if len(who):
                 mine = obs[part]
+                before, known = (None, None) if moments is None else moments.before(part.start + who, mine[who], after[who])
                 learner.store(
-                    np.zeros(len(who), np.int64), part.start + who, mine[who], action[part][who], reward[who], after[who], fell[who].astype(np.float32)
+                    np.zeros(len(who), np.int64),
+                    part.start + who,
+                    mine[who],
+                    action[part][who],
+                    reward[who],
+                    after[who],
+                    fell[who].astype(np.float32),
+                    before,
+                    known,
                 )
             spent["storing"] += time.perf_counter() - timed_from
             for i in np.nonzero((ended > 0) & acted)[0]:
@@ -812,6 +934,8 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         lines.append(bold.summary())
     if shake is not None:
         lines.append(shake.summary())
+    if args.aim_smooth:
+        lines.append(aim_smoothing_line(args, moments))
     lines += [
         f"First third: {third(rows[:split])}.",
         f"Last third: {third(rows[-split:])}.",

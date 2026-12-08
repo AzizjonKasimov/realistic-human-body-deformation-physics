@@ -58,6 +58,9 @@ LR = 3e-4
 POLICY_DELAY = 3
 WARMUP = 5000
 ACTOR_WIDTH, ACTOR_DEPTH = 256, 4
+# Grad-CAPS's small constant under the aim's way over three moments (its
+# paper gives none), in action units (-1 to 1): a zigzag is priced in full.
+SMOOTH_EPSILON = 0.01
 
 
 def _body(inputs: int, width: int, depth: int) -> nn.Sequential:
@@ -297,6 +300,8 @@ class Learner:
         smooth=0.0,
         lcp=0.0,
         actor_width: int = ACTOR_WIDTH,
+        smooth_free=None,
+        smooth_second: bool = False,
     ):
         self.moves, self.obs_size, self.act_size, self.device = moves, obs, act, device
         # How strongly the actors are kept from changing what they do faster
@@ -309,6 +314,40 @@ class Learner:
         weights = np.broadcast_to(np.asarray(smooth, np.float32), (act,))
         self.smooth = float(weights.sum()) > 0.0
         self.smooth_weights = torch.as_tensor(weights.copy(), device=device)
+        # Moments left out of it, joint by joint (`smooth_mask`), for the
+        # one AI: a dict of where the jab's and the cross's flags and the
+        # move's age are in what it sees ("jab", "cross", "age"), the age
+        # until which a punch's arm is free ("free_until"), each punch's
+        # arm's joints ("arms"), the age a punch's clock starts at
+        # ("punch_start"), and how long after a move's start every joint is
+        # free ("key_free", as the move's age counts it), so that the first
+        # actions after a key answer it at once; None for none.
+        self.smooth_free = smooth_free
+        if smooth_free is not None:
+            arms = torch.zeros((2, act), device=device)
+            for k, joints in enumerate(smooth_free["arms"]):
+                arms[k, list(joints)] = 1.0
+            self.smooth_arms = arms
+            # The joints that drive a punch from the floor up (the trunk
+            # and the legs, "body"), counted at "body_share" of their weight
+            # while a punch goes out ("body_until", as the move's age counts
+            # it); 1 for all the time.
+            body = torch.zeros(act, device=device)
+            body[list(smooth_free.get("body", []))] = 1.0
+            self.smooth_body = body
+            self.smooth_body_share = float(smooth_free.get("body_share", 1.0))
+        # How far an aim must go one way over three moments, in action units,
+        # to count as a move rather than a zigzag (`zigzag_price`): the
+        # paper's 1 (its own actions' scale) still priced a move of a whole
+        # unit at 0.76 of a zigzag and half a unit at 0.96, so the AI left
+        # its fists out after punching rather than pay to bring them back
+        # (run smooth15p).
+        self.smooth_scale = float((smooth_free or {}).get("scale", 1.0))
+        # The smoothing on how each aim's change changes, over three moments
+        # in a row (Grad-CAPS, `_step`), in place of on its change over two:
+        # each sample keeps the moment before its own (`s0`, and `v0` 1 where
+        # it was the same fighter's, one action before, in the same try).
+        self.smooth_second = bool(smooth_second) and self.smooth
         self.graphs = device.type == "cuda"
         if self.graphs:
             torch.backends.cuda.matmul.allow_tf32 = True
@@ -339,6 +378,9 @@ class Learner:
         self.r = torch.zeros((moves, capacity), device=device)
         self.s2 = torch.zeros((moves, capacity, obs), device=device)
         self.d = torch.zeros((moves, capacity), device=device)
+        if self.smooth_second:
+            self.s0 = torch.zeros((moves, capacity, obs), device=device)
+            self.v0 = torch.zeros((moves, capacity), device=device)
         self.size = [0] * moves
         self.next = [0] * moves
         self.updates = 0
@@ -381,10 +423,12 @@ class Learner:
         self.actors.train()
         return chosen.cpu().numpy()
 
-    def store(self, moves, fighters, s, a, r, s2, done) -> None:
+    def store(self, moves, fighters, s, a, r, s2, done, s0=None, v0=None) -> None:
         """Each fighter's transition into its move's buffer: `moves` the
         move of each, `fighters` which fighter it is (for its running
-        return)."""
+        return); with `smooth_second`, `s0` the moment before each and `v0`
+        1 where that was the same fighter's, one action before, in the same
+        try (none given: none known)."""
         moves = np.asarray(moves)
         r, done = np.asarray(r, np.float32), np.asarray(done, np.float32)
         # Where each goes: its move's buffer, at that buffer's next slots.
@@ -421,6 +465,15 @@ class Learner:
         self.r[where[0], where[1]] = data[:, o + k]
         self.s2[where[0], where[1]] = data[:, o + k + 1 : 2 * o + k + 1]
         self.d[where[0], where[1]] = data[:, -1]
+        if self.smooth_second:
+            if s0 is None:
+                before = torch.zeros((len(moves), o), device=self.device)
+                known = torch.zeros(len(moves), device=self.device)
+            else:
+                before = torch.as_tensor(np.asarray(s0, np.float32), device=self.device)
+                known = torch.as_tensor(np.asarray(v0, np.float32), device=self.device)
+            self.s0[where[0], where[1]] = before
+            self.v0[where[0], where[1]] = known
         # What the updates read, refreshed once a step: how full each buffer
         # is, and each move's reward scale.
         self.filled.copy_(torch.tensor([[float(max(size, 1))] for size in self.size]))
@@ -474,6 +527,71 @@ class Learner:
         self.queued_to.synchronize()
         self.queued = 0
         return self.queued_from.elapsed_time(self.queued_to) / 1000.0
+
+    def smooth_mask(self, s: torch.Tensor, s2: torch.Tensor) -> torch.Tensor:
+        """Which joints' aims the smoothing counts from moment `s` to the
+        next, `s2` (1 counted, 0 free), [moves, batch, act]: the punching
+        arm is free while its punch is under way, as `one_ai.ShakePrice`
+        frees it, so that a punch goes out as fast as the arm throws it; and
+        every joint is free on the first actions after a key (the move's age
+        at `s2` under "key_free"), so that a key is answered at once. Only
+        arithmetic on the batch, so it can be recorded in a CUDA graph."""
+        free = self.smooth_free
+        punching = (s[..., free["age"]] < free["free_until"]).float()
+        jab = (s[..., free["jab"]] > 0.5).float() * punching
+        cross = (s[..., free["cross"]] > 0.5).float() * punching
+        mask = 1.0 - jab.unsqueeze(-1) * self.smooth_arms[0] - cross.unsqueeze(-1) * self.smooth_arms[1]
+        # A punch's clock starts at "punch_start" (`one_ai::move_clock_start`),
+        # every other move's at 0.
+        struck = ((s2[..., free["jab"]] > 0.5) | (s2[..., free["cross"]] > 0.5)).float()
+        fresh = (s2[..., free["age"]] - free["punch_start"] * struck < free["key_free"]).float()
+        return mask * (1.0 - fresh).unsqueeze(-1)
+
+    def punch_body(self, *states: torch.Tensor) -> torch.Tensor:
+        """Each joint's share of its smoothing while a punch goes out at any
+        of `states` (`smooth_body_share` for the trunk and the legs, which
+        drive a punch from the floor up, 1 for the rest), [moves, batch,
+        act]: priced in full, they made the AI throw its cross with the arm
+        alone, lifting it first, and land 483 ms after the key where it had
+        landed at 150 (run smooth5k). A share, not freed: joints left free
+        after each key took all the AI's zigzags (run smooth5j)."""
+        free = self.smooth_free
+        out = torch.zeros(states[0].shape[:-1], device=states[0].device)
+        for state in states:
+            punching = ((state[..., free["jab"]] > 0.5) | (state[..., free["cross"]] > 0.5)).float()
+            out = torch.maximum(out, punching * (state[..., free["age"]] < free["body_until"]).float())
+        return 1.0 - (1.0 - self.smooth_body_share) * out.unsqueeze(-1) * self.smooth_body
+
+    def zigzag_price(self, before: torch.Tensor, now: torch.Tensor, after: torch.Tensor) -> torch.Tensor:
+        """Each joint's Grad-CAPS price for its aims at three moments in a
+        row: how much the aim's change changed, times tanh(scale / (how far
+        the aim went over the three + epsilon)), so that a zigzag costs in
+        full and a move one way further than `smooth_scale` costs little.
+        The discount is a weight, out of the gradient, so that the AI is not
+        taught to move further to earn it (with the paper's scale its pull
+        that way was a few hundredths of the price's own, at a scale of 0.1
+        several times larger)."""
+        way = (after - before).abs().detach()
+        return (after - 2.0 * now + before).abs() * torch.tanh(self.smooth_scale / (way + SMOOTH_EPSILON))
+
+    def smooth_pair_weights(self, s: torch.Tensor, s2: torch.Tensor) -> torch.Tensor:
+        """Each joint's smoothing weight for the change from `s` to `s2`."""
+        weights = self.smooth_weights
+        if self.smooth_free is not None:
+            weights = weights * self.smooth_mask(s, s2)
+            if self.smooth_body_share != 1.0:
+                weights = weights * self.punch_body(s)
+        return weights
+
+    def smooth_triple_weights(self, s0: torch.Tensor, s: torch.Tensor, s2: torch.Tensor) -> torch.Tensor:
+        """Each joint's smoothing weight for the zigzag over `s0`, `s` and
+        `s2`."""
+        weights = self.smooth_weights
+        if self.smooth_free is not None:
+            weights = weights * self.smooth_mask(s0, s) * self.smooth_mask(s, s2)
+            if self.smooth_body_share != 1.0:
+                weights = weights * self.punch_body(s0, s)
+        return weights
 
     def _capture(self) -> None:
         """Records the two updates, the critics' alone and the whole one, as
@@ -596,9 +714,30 @@ class Learner:
             # 5 degrees every thirtieth of a second, and their head, neck,
             # trunk and arms wobbled 4 to 90 times as much as the recorded
             # person's (`play_check --joints`).
-            both = self.actors.deterministic(torch.cat([s, s2], 1))
-            change = (((both[:, :B] - both[:, B:]) ** 2) * self.smooth_weights).sum(-1)
-            actor_loss = actor_loss + self.smooth * (change * (1.0 - done)).mean(-1).sum()
+            if self.smooth_second:
+                # How each aim's change changes over three moments in a row,
+                # joint by joint, priced by its size, less where the aim goes
+                # far one way over them (Grad-CAPS, Lee et al. 2024,
+                # "Gradient-based Regularization for Action Smoothness in
+                # Robotic Control with Reinforcement Learning", arXiv
+                # 2407.04315, eq. 18, here for each joint apart, since over
+                # the whole action one joint barely moving always made the
+                # discount none): a zigzag costs in full and a quick move one
+                # way little, so a joint may still move as fast as it moves.
+                # The AI's aims jumped by a fresh 25 degrees at the lead hip
+                # each action, half of that change faster than 15 a second,
+                # which the body barely follows and shows as shaking.
+                s0, known = self.s0[rows, index], self.v0[rows, index]
+                three = self.actors.deterministic(torch.cat([s0, s, s2], 1))
+                before, now, after = three[:, :B], three[:, B : 2 * B], three[:, 2 * B :]
+                weights = self.smooth_triple_weights(s0, s, s2)
+                change = (self.zigzag_price(before, now, after) * weights).sum(-1)
+                actor_loss = actor_loss + (change * known * (1.0 - done)).mean(-1).sum()
+            else:
+                both = self.actors.deterministic(torch.cat([s, s2], 1))
+                weights = self.smooth_pair_weights(s, s2)
+                change = (((both[:, :B] - both[:, B:]) ** 2) * weights).sum(-1)
+                actor_loss = actor_loss + self.smooth * (change * (1.0 - done)).mean(-1).sum()
         actor_loss.backward()
         self.actor_opt.step()
         project_weights(self.actors)

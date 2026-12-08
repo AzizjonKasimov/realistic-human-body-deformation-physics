@@ -1551,6 +1551,38 @@ def main():
     parser.add_argument("--smooth", type=float, default=0.0, help="teach the AIs to keep the upper body's aim from jumping between moments (CAPS), this strongly")
     parser.add_argument("--critic-width", type=int, default=512)
     parser.add_argument("--actor-width", type=int, default=256, help="with --one-ai: the actor's layers' width (an AI grown to it by grow_ai.py --actor-width)")
+    parser.add_argument(
+        "--aim-smooth",
+        type=float,
+        default=0.0,
+        help="with --one-ai: how strongly the AI is taught to keep its own aims from zigzagging (one_ai.aim_smoothing; 0 for not at all): the punching arm free while it punches and every joint free on the first actions after a key, so no key is answered later; the game plays the aims as they come, with no filter",
+    )
+    parser.add_argument("--aim-smooth-legs", type=float, default=1.0, help="with --aim-smooth: the legs' share of its weight")
+    parser.add_argument(
+        "--aim-smooth-key",
+        type=int,
+        default=0,
+        help="with --aim-smooth: actions after a key's first on which every joint is free (0: only the first jump; with 2 the AI put its zigzags there, run smooth5j)",
+    )
+    parser.add_argument(
+        "--aim-smooth-scale",
+        type=float,
+        default=0.1,
+        help="with --aim-smooth: how far an aim must go one way over three moments, in action units (2 spans a joint's range), to be priced as a move rather than a zigzag (0.1, run smooth5s; the paper's 1 priced a move of a whole unit at 0.76 of a zigzag and the AI left its fists out, run smooth15p)",
+    )
+    parser.add_argument(
+        "--aim-smooth-punch-body",
+        type=float,
+        default=0.25,
+        help="with --aim-smooth: the trunk's and the legs' share of their weight while a punch goes out (0.25, run smooth5s; in full the AI threw its cross with the arm alone, run smooth5k)",
+    )
+    parser.add_argument(
+        "--aim-smooth-order",
+        type=int,
+        default=2,
+        choices=(1, 2),
+        help="with --aim-smooth: 2 prices the zigzag over three moments in a row (Grad-CAPS), 1 the change over two (CAPS)",
+    )
     parser.add_argument("--lcp", type=float, default=0.0, help="with --one-ai: how strongly the played action is kept from changing faster than what the AI sees (a Lipschitz-constrained policy on the action without noise, xqc.py)")
     parser.add_argument("--fight-on", action="store_true", help="with --one-ai: pairs fight on after a fall, as the game does: the fallen fighter is got up by the hand-written moves and the AI takes it again (tries of --max-try, 20 s if none)")
     parser.add_argument("--discount", type=float, default=None, help="with --one-ai: the discount a step (GAMMA, 0.975, unless given): how far ahead the AI weighs what comes; the run's return statistics start afresh")
