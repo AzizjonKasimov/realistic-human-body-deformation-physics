@@ -289,6 +289,12 @@ struct Action {
 /// `tools/motion/judge_check.py`, run grown0).
 pub(crate) const BLOW_HOLD: f64 = 0.3;
 
+/// How far a hand may stand from where its guard holds it, in metres,
+/// before its being off its guard costs (`training::Practice::guard_cost`,
+/// `World::guard_off`): the user's "it's okay if it's a bit out of place",
+/// about a fist's width either way.
+pub(crate) const GUARD_ROOM: f64 = 0.10;
+
 /// What moves a side-view fighter by the AI (`BodyState::ai`).
 #[derive(Clone)]
 pub(super) struct AiMover {
@@ -389,6 +395,14 @@ struct AiPractice {
     /// step (`JointDrive::activation`, its joints in their order).
     force_rate_cost: f64,
     switched_on: Vec<[f64; 2]>,
+    /// Whether its other arm and head still pay while a punch's work is
+    /// free (`training::Practice::punch_effort_others`), and what a hand
+    /// off its guard costs (`training::Practice::guard_cost`); and since its
+    /// last action ended, how far its hands stood off their guards beyond
+    /// `GUARD_ROOM`, summed over the steps (`World::guard_off`).
+    punch_effort_others: bool,
+    guard_cost: f64,
+    guard_off: f64,
     /// Since its last action ended: the blows taken, each by its speed over
     /// a hard punch's (at most 1); its muscles' work summed over the steps,
     /// and the steps; and how far its muscles switched, summed over the
@@ -924,21 +938,58 @@ impl World {
                 .as_ref()
                 .is_some_and(|practice| punch.age < practice.punch_effort_free)
         });
-        let priced = !punching_free
-            && ai
-                .practice
-                .as_ref()
-                .is_some_and(|practice| practice.effort_cost > 0.0);
-        let effort = if priced {
-            self.muscle_effort(body)
+        let costed = ai
+            .practice
+            .as_ref()
+            .is_some_and(|practice| practice.effort_cost > 0.0);
+        let others_pay = ai
+            .practice
+            .as_ref()
+            .is_some_and(|practice| practice.punch_effort_others);
+        let punching_arm = ai.punching.as_ref().map(|punch| punch.hand);
+        let effort = match (costed, punching_free) {
+            (false, _) => 0.0,
+            (true, false) => self.muscle_effort(body),
+            // While a punch's work is free, its other arm and head still
+            // pay (`AiPractice::punch_effort_others`).
+            (true, true) if others_pay => {
+                let rig = self.bodies[body].fighter.as_ref().expect("a fighter");
+                let other = match punching_arm {
+                    Some(Side::Lead) => Side::Rear,
+                    _ => Side::Lead,
+                };
+                let paying = [
+                    rig.hinge(profile::Hinge::Shoulder(other)),
+                    rig.hinge(profile::Hinge::Elbow(other)),
+                    rig.hinge(profile::Hinge::Wrist(other)),
+                    rig.hinge(profile::Hinge::Neck),
+                    rig.hinge(profile::Hinge::Head),
+                ];
+                self.muscle_effort_of(body, &paying)
+            }
+            (true, true) => 0.0,
+        };
+        // How far its hands stand off their guards beyond `GUARD_ROOM`, the
+        // punching hand left out while its punch is under way
+        // (`AiPractice::guard_cost`).
+        let guard_off = if ai
+            .practice
+            .as_ref()
+            .is_some_and(|practice| practice.guard_cost > 0.0)
+        {
+            [Side::Lead, Side::Rear]
+                .into_iter()
+                .filter(|&side| punching_arm != Some(side))
+                .map(|side| (self.guard_off(body, side) - GUARD_ROOM).max(0.0))
+                .sum()
         } else {
             0.0
         };
         // How far its muscles switched on and off this step, the punching
         // arm's left out while its punch is under way
         // (`AiPractice::force_rate_cost`).
-        let punching_arm = ai.punching.as_ref().map(|punch| punch.hand);
         if let Some(practice) = ai.practice.as_mut() {
+            practice.guard_off += guard_off;
             if practice.force_rate_cost > 0.0 {
                 practice.switching +=
                     self.muscle_force_rate(body, &mut practice.switched_on, punching_arm);
@@ -1101,9 +1152,13 @@ impl World {
                     fist_off.filter(|_| in_reach),
                 )
             };
+            // A hand off its guard, by how far beyond `GUARD_ROOM`, over the
+            // action's steps (`guard_cost`).
+            let guard_off = practice.guard_off / f64::from(practice.effort_steps.max(1));
             let earned = hard_hit + task
                 - practice.blow_cost * practice.taken
-                - practice.effort_cost * effort;
+                - practice.effort_cost * effort
+                - practice.guard_cost * guard_off;
             // Less what its muscles' switching on and off cost
             // (`force_rate_cost`).
             if practice.force_rate_cost > 0.0 {
@@ -1151,6 +1206,7 @@ impl World {
         practice.effort = 0.0;
         practice.effort_steps = 0;
         practice.switching = 0.0;
+        practice.guard_off = 0.0;
         judged
     }
 
@@ -1217,13 +1273,27 @@ impl World {
     /// measure of muscular effort in optimal control (Anderson and Pandy
     /// 2001), and a bigger muscle's work costs more.
     pub(crate) fn muscle_effort(&self, body: usize) -> f64 {
+        self.muscle_effort_where(body, |_| true)
+    }
+
+    /// The share of `muscle_effort` that joints `paying` (indices into
+    /// `bone_joints`) make, still out of all of side-view fighter `body`'s
+    /// muscles' strength, so that it prices their work as the whole body's
+    /// effort would (`AiPractice::punch_effort_others`).
+    pub(crate) fn muscle_effort_of(&self, body: usize, paying: &[usize]) -> f64 {
+        self.muscle_effort_where(body, |index| paying.contains(&index))
+    }
+
+    fn muscle_effort_where(&self, body: usize, counted: impl Fn(usize) -> bool) -> f64 {
         let (mut worked, mut all) = (0.0, 0.0);
-        for joint in &self.bone_joints {
+        for (index, joint) in self.bone_joints.iter().enumerate() {
             if self.joint_body(joint) != body {
                 continue;
             }
             for muscles in joint.drive.muscles.iter().filter(|muscles| muscles.tires()) {
-                worked += joint.drive.max_torque * muscles.active() * muscles.active();
+                if counted(index) {
+                    worked += joint.drive.max_torque * muscles.active() * muscles.active();
+                }
                 all += joint.drive.max_torque;
             }
         }
@@ -1232,6 +1302,58 @@ impl World {
         } else {
             0.0
         }
+    }
+
+    /// How far side-view fighter `body`'s hand on `side` stands from where
+    /// its guard holds it, in metres: from its own shoulder, so that a body
+    /// leaning or turning does not count, the place the hand would be in if
+    /// its shoulder, elbow and wrist stood at the stance's turns (each arm
+    /// bone turned back by its joints' turns from their stance aims), set
+    /// against where it is.
+    pub(crate) fn guard_off(&self, body: usize, side: Side) -> f64 {
+        let rig = self.bodies[body].fighter.as_ref().expect("a fighter");
+        let k = side.index();
+        let bones = [rig.upper_arms[k], rig.forearms[k], rig.hands[k]];
+        let joints = [
+            rig.hinge(profile::Hinge::Shoulder(side)),
+            rig.hinge(profile::Hinge::Elbow(side)),
+            rig.hinge(profile::Hinge::Wrist(side)),
+        ];
+        let rotate = |v: Vec2, angle: f64| {
+            let (sin, cos) = (libm::sin(angle), libm::cos(angle));
+            Vec2 {
+                x: v.x * cos - v.y * sin,
+                y: v.x * sin + v.y * cos,
+            }
+        };
+        let (mut now, mut held) = (Vec2 { x: 0.0, y: 0.0 }, Vec2 { x: 0.0, y: 0.0 });
+        let mut off_stance = 0.0;
+        for (part, (&bone, &hinge)) in bones.iter().zip(&joints).enumerate() {
+            let joint = &self.bone_joints[hinge];
+            off_stance += wrap_angle(
+                bone_angle(self.bones[joint.b])
+                    - bone_angle(self.bones[joint.a])
+                    - joint.rest_angle
+                    - joint.drive.aim,
+            );
+            let b = &self.bones[bone];
+            // The hand to its middle, where `read_fighter` reads a fist.
+            let share = if part == 2 { 0.5 } else { 1.0 };
+            let along = Vec2 {
+                x: (b.b.x - b.a.x) * share,
+                y: (b.b.y - b.a.y) * share,
+            };
+            let back = rotate(along, -off_stance);
+            now = Vec2 {
+                x: now.x + along.x,
+                y: now.y + along.y,
+            };
+            held = Vec2 {
+                x: held.x + back.x,
+                y: held.y + back.y,
+            };
+        }
+        libm::hypot(now.x - held.x, now.y - held.y) * self.mm_per_px() * 0.001
     }
 
     /// Sets what blows taken and the muscles' work cost each fighter
@@ -1248,6 +1370,8 @@ impl World {
                 own.hard_hit_pay = practice.hard_hit_pay;
                 own.landing_pay = practice.landing_pay;
                 own.force_rate_cost = practice.force_rate_cost;
+                own.punch_effort_others = practice.punch_effort_others > 0.5;
+                own.guard_cost = practice.guard_cost;
             }
         }
     }
@@ -1652,6 +1776,8 @@ mod tests {
                 "hard_hit_pay" => practice.hard_hit_pay = value,
                 "landing_pay" => practice.landing_pay = value,
                 "force_rate_cost" => practice.force_rate_cost = value,
+                "punch_effort_others" => practice.punch_effort_others = value,
+                "guard_cost" => practice.guard_cost = value,
                 other => panic!("pay.txt names no pay `{other}`"),
             }
         }
@@ -2489,6 +2615,89 @@ mod tests {
     /// hips' muscles' torques change 56 to 77 N m a step, mostly as the
     /// AI's hip aims jump (12 degrees a step at the lead hip), which the
     /// muscles pass on at once.
+    #[test]
+    #[ignore = "prints how far an AI's hands stand off their guards; run with --ignored --nocapture"]
+    /// Prints how far an AI's fighter's hands stand from where their guards
+    /// hold them (`World::guard_off`), in 8 random fights of 20 s pressed as
+    /// the random fights press keys (`RandomMoves`; `RP_SEEDS`), each
+    /// fighter up and each hand not punching read every step: the median,
+    /// the 90th percentile, and how often past `GUARD_ROOM`, standing,
+    /// stepping, and the other hand while punching (`cargo test --release
+    /// --lib print_ai_guard -- --ignored --nocapture`, `RP_AIS=RUN\ais`).
+    /// The user found the hands "all over the place" standing and walking
+    /// (2026-12-08), where nothing paid for a guard.
+    fn print_ai_guard() {
+        let seeds: Vec<u64> = std::env::var("RP_SEEDS").map_or_else(
+            |_| (1..=8).collect(),
+            |text| {
+                text.split(',')
+                    .map(|seed| seed.trim().parse().expect("a seed"))
+                    .collect()
+            },
+        );
+        let found = crate::simulation::on_all_cores::all_in_order(seeds.len(), |index| {
+            let mut world = fighters();
+            let dt = world.materials.fixed_dt;
+            let mut moves = RandomMoves::new(seeds[index]);
+            let mut off: [Vec<f64>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+            for _ in 0..(20.0 / dt) as usize {
+                let mut input = InputState::default();
+                for (body, made) in moves.next_step().into_iter().enumerate() {
+                    if let Some(made) = made {
+                        input.moves[body] = Some((body, made));
+                    }
+                }
+                world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
+                for body in 0..2 {
+                    let Some(ai) = world.bodies[body].ai.as_ref() else {
+                        continue;
+                    };
+                    if world.fighter_fallen(body) {
+                        continue;
+                    }
+                    let punching = ai.punching.as_ref().map(|punch| punch.hand);
+                    let doing = match ai.follow.clip {
+                        Clip::Advance | Clip::Retreat => 1,
+                        clip if clip.is_strike() => 2,
+                        _ => 0,
+                    };
+                    for side in [Side::Lead, Side::Rear] {
+                        if punching != Some(side) {
+                            off[doing].push(world.guard_off(body, side));
+                        }
+                    }
+                }
+            }
+            off
+        });
+        println!(
+            "hands off their guards in {} random fights (cm; median / 90% / share past {:.0} cm):",
+            seeds.len(),
+            GUARD_ROOM * 100.0
+        );
+        for (doing, name) in ["standing", "stepping", "punching (the other hand)"]
+            .iter()
+            .enumerate()
+        {
+            let mut all: Vec<f64> = found
+                .iter()
+                .flat_map(|off| off[doing].iter().copied())
+                .collect();
+            if all.is_empty() {
+                continue;
+            }
+            all.sort_by(f64::total_cmp);
+            let past = all.iter().filter(|&&off| off > GUARD_ROOM).count();
+            println!(
+                "  {name:>26}: {:5.1} / {:5.1} / {:3.0}% ({} hand-steps)",
+                all[all.len() / 2] * 100.0,
+                all[all.len() * 9 / 10] * 100.0,
+                100.0 * past as f64 / all.len() as f64,
+                all.len()
+            );
+        }
+    }
+
     #[test]
     #[ignore = "prints how much a fighter held still shakes; run with --ignored --nocapture"]
     fn print_still_shake() {
@@ -4166,6 +4375,40 @@ landed,struck";
                 let (mut guard, mut hips_at_press) = (0.0, 0.0);
                 let (mut moved, mut landed, mut back, mut free) = (None, None, None, None);
                 let mut was_out = false;
+                // Each fist's (lead, rear) times out over the second after
+                // the key, from where it stood as the key came: out once 5
+                // cm forward of it (`FIST_SET_OFF`), in again once within
+                // half that; and the punches the fighter landed.
+                let fists_forward = |world: &World| {
+                    let fighter = read_fighter(world, 0);
+                    [0, 1].map(|k| fighter.fists[k].0 - fighter.hips.0)
+                };
+                let mut fists_at_press = [0.0; 2];
+                let mut fist_out = [false; 2];
+                let mut outs = [0usize; 2];
+                // And far out, as a punch goes: three times that (16 cm),
+                // in again within half of it.
+                let mut fist_far = [false; 2];
+                let mut fars = [0usize; 2];
+                // And each arm straightened, as only a punch does: its
+                // reach (`reach_of`) past 0.9 of its length, bent again
+                // under 0.75, so that a body leaning or turning, which
+                // carries the fists forward of the hips, is not counted.
+                let reaches = |world: &World| {
+                    let rig = world.bodies[0].fighter.clone().expect("a fighter");
+                    let frame = world.fighter_frame(0).expect("a frame");
+                    [0, 1].map(|k| {
+                        reach_of(
+                            frame.own(world.bones[rig.upper_arms[k]].a),
+                            frame.own(world.bones[rig.upper_arms[k]].b),
+                            frame.own(world.bones[rig.forearms[k]].b),
+                            frame.own(world.bones[rig.hands[k]].b),
+                        )
+                    })
+                };
+                let mut arm_straight = [false; 2];
+                let mut straightened = [0usize; 2];
+                let mut landings = 0usize;
                 for step in 0..press + 150 {
                     let moves = if step == press {
                         vec![(0, made)]
@@ -4174,12 +4417,45 @@ landed,struck";
                     };
                     if step == press {
                         (guard, hips_at_press) = forward(&world);
+                        fists_at_press = fists_forward(&world);
                     }
                     step_world(&mut world, &moves);
                     if step < press {
                         continue;
                     }
                     let since = step + 1 - press;
+                    if since <= 60 {
+                        let now = fists_forward(&world);
+                        for k in 0..2 {
+                            let ahead = now[k] - fists_at_press[k];
+                            if !fist_out[k] && ahead > FIST_SET_OFF {
+                                fist_out[k] = true;
+                                outs[k] += 1;
+                            } else if fist_out[k] && ahead < 0.5 * FIST_SET_OFF {
+                                fist_out[k] = false;
+                            }
+                            if !fist_far[k] && ahead > 3.0 * FIST_SET_OFF {
+                                fist_far[k] = true;
+                                fars[k] += 1;
+                            } else if fist_far[k] && ahead < 1.5 * FIST_SET_OFF {
+                                fist_far[k] = false;
+                            }
+                        }
+                        let reach = reaches(&world);
+                        for k in 0..2 {
+                            if !arm_straight[k] && reach[k] > 0.9 {
+                                arm_straight[k] = true;
+                                straightened[k] += 1;
+                            } else if arm_straight[k] && reach[k] < 0.75 {
+                                arm_straight[k] = false;
+                            }
+                        }
+                        landings += world
+                            .landed_punches()
+                            .iter()
+                            .filter(|punch| punch.by == 0)
+                            .count();
+                    }
                     let (fist, hips) = forward(&world);
                     let set_off = match made {
                         Move::Jab | Move::Cross => fist - guard > FIST_SET_OFF,
@@ -4204,12 +4480,15 @@ landed,struck";
                         }
                     }
                 }
-                (moved, landed, back, free)
+                (
+                    (moved, landed, back, free),
+                    (outs, fars, straightened, landings),
+                )
             });
             let pick = |which: usize| -> Vec<f64> {
                 results
                     .iter()
-                    .filter_map(|times| [times.0, times.1, times.2, times.3][which])
+                    .filter_map(|(times, _)| [times.0, times.1, times.2, times.3][which])
                     .collect()
             };
             println!("{name} (least / middle / most, and how many of the presses):");
@@ -4219,6 +4498,34 @@ landed,struck";
                 println!("  fist back at its guard:  {}", summary(&pick(2)));
                 println!("  the punch's move over:   {}", summary(&pick(3)));
             }
+            // How many times each fist went out in the second after one key,
+            // press by press: one key should throw at most one punch.
+            let each = |which: usize, k: usize| {
+                results
+                    .iter()
+                    .map(|(_, (outs, fars, straightened, _))| {
+                        [outs, fars, straightened][which][k].to_string()
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            let landings: usize = results.iter().map(|(_, (_, _, _, landed))| landed).sum();
+            println!(
+                "  fists out 5 cm in the second after the key, press by press: lead {}; rear {}",
+                each(0, 0),
+                each(0, 1)
+            );
+            println!(
+                "  fists out 16 cm: lead {}; rear {}",
+                each(1, 0),
+                each(1, 1)
+            );
+            println!(
+                "  arms straightened (0.9 of their length), as only a punch does: lead {}; rear {}; punches landed {} in all",
+                each(2, 0),
+                each(2, 1),
+                landings
+            );
         }
     }
 

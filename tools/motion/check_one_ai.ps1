@@ -73,7 +73,8 @@ $started = Get-Date
 $reaction = Invoke-ReadOut "print_ai_reaction" @{}
 $fights = Invoke-ReadOut "print_ai_fight_punches" @{}
 $shake = Invoke-ReadOut "print_punch_reach_and_shake" @{ RP_SEEDS = "1,2,3,4,5,6,7,8" }
-$checks = @("Checks of $aisPath ($(Get-Date -Format 'yyyy-MM-dd HH:mm'))", "", "Key to motion (print_ai_reaction):") + $reaction + @("", "Random fights (print_ai_fight_punches):") + $fights + @("", "Reach and shake (print_punch_reach_and_shake, fights 1-8):") + $shake
+$guard = Invoke-ReadOut "print_ai_guard" @{ RP_SEEDS = "1,2,3,4,5,6,7,8" }
+$checks = @("Checks of $aisPath ($(Get-Date -Format 'yyyy-MM-dd HH:mm'))", "", "Key to motion (print_ai_reaction):") + $reaction + @("", "Random fights (print_ai_fight_punches):") + $fights + @("", "Reach and shake (print_punch_reach_and_shake, fights 1-8):") + $shake + @("", "Guard (print_ai_guard, fights 1-8):") + $guard
 $checks | Set-Content -Encoding utf8 (Join-Path $Out "checks.txt")
 
 # The few numbers the plan's targets name, a line each.
@@ -85,11 +86,19 @@ foreach ($line in $reaction) {
     if ($line -match "first motion:\s+never") { $summary.Add("$move, key to first motion: never moved") }
     if ($line -match "landed:\s+(\d+) / (\d+) / (\d+) ms") { $summary.Add("$move, key to landing: middle $($Matches[2]) ms") }
     if ($line -match "landed:\s+never") { $summary.Add("$move, key to landing: never landed") }
+    if ($line -match "arms straightened .*: lead ([\d ]+); rear ([\d ]+);") {
+        $lead = ($Matches[1].Trim() -split "\s+" | Measure-Object -Sum).Sum
+        $rear = ($Matches[2].Trim() -split "\s+" | Measure-Object -Sum).Sum
+        $summary.Add("$move, arms straightened in the second after one key, over 8 presses: lead $lead, rear $rear")
+    }
 }
 foreach ($line in $fights) {
     if ($line -match "landed (\d+) \((\d+)%\).*landing at ([\d.]+) m/s.*falls (\d+) \(([\d.]+) a fighter-minute\)") {
         $summary.Add("random fights: $($Matches[2])% of punches landed, at $($Matches[3]) m/s on average; falls $($Matches[4]), $($Matches[5]) a fighter-minute")
     }
+}
+foreach ($line in $guard) {
+    if ($line -match "^\s+(standing|stepping|punching \(the other hand\)): +([\d.]+) / +([\d.]+) / +(\d+)%") { $summary.Add("hands off their guards, $($Matches[1]): median $($Matches[2]) cm, past 10 cm $($Matches[4])% of the time") }
 }
 foreach ($line in $shake) {
     if ($line -match "wobble of the (.+): the AI's .* \(([\d.]+) times\)") { $summary.Add("shake of the $($Matches[1]): $($Matches[2]) times the recorded person's") }
@@ -118,5 +127,5 @@ if ($Film) {
     $rows = @()
     if ($Before) { $rows += @("--row", "$BeforeLabel=$((Resolve-Path $Before).Path)") }
     $rows += @("--row", "$Label=$frames")
-    python (Join-Path $repo "tools\motion\compare_films.py") $movie @rows --crop 330,15,820,640 --still (Join-Path $Out "$run.png") --at 3.5
+    python (Join-Path $repo "tools\motion\compare_films.py") $movie @rows --crop 330,15,820,640 --still (Join-Path $Out "$run.png") --at 3.5 --presses $Presses
 }

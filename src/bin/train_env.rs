@@ -713,6 +713,14 @@ fn main() -> io::Result<()> {
         landing_pay: value("--landing-pay")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0.0),
+        punch_effort_others: if flag("--punch-effort-others") {
+            1.0
+        } else {
+            0.0
+        },
+        guard_cost: value("--guard-cost")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0),
         force_rate_cost: value("--force-rate-cost")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0.0),

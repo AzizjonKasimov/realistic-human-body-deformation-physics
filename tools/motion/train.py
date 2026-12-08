@@ -168,6 +168,8 @@ class Engine:
         hard_hit_pay=0.0,
         landing_pay=0.0,
         force_rate_cost=0.0,
+        punch_effort_others=False,
+        guard_cost=0.0,
         groups=1,
     ):
         if not EXE.exists():
@@ -202,6 +204,8 @@ class Engine:
             + (["--hard-hit-pay", str(hard_hit_pay)] if hard_hit_pay else [])
             + (["--landing-pay", str(landing_pay)] if landing_pay else [])
             + (["--force-rate-cost", str(force_rate_cost)] if force_rate_cost else [])
+            + (["--punch-effort-others"] if punch_effort_others else [])
+            + (["--guard-cost", str(guard_cost)] if guard_cost else [])
             + (["--groups", str(groups)] if groups > 1 else []),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -1592,6 +1596,17 @@ def main():
     parser.add_argument("--no-checkup", action="store_true", help="with --one-ai: skip the check-up at the end (checkup.py, RUN/checkup.txt)")
     parser.add_argument("--punch-effort-free", type=float, default=0.0, help="with --one-ai --effort-cost: the muscles' work costs nothing for this many seconds after a punch's key")
     parser.add_argument("--hard-hit-pay", type=float, default=0.0, help="with --one-ai: a punch landing on the head is paid up to this once more, by its speed over 9 m/s squared and how soon after its key")
+    parser.add_argument(
+        "--punch-effort-others",
+        action="store_true",
+        help="with --one-ai --punch-effort-free: the other arm and the head still pay for their work while a punch's work is free, only the punching arm, the trunk and the legs going free (with the whole body free, one jab key brought the rear hand's punch too in 6 of 8 presses, run smooth5s)",
+    )
+    parser.add_argument(
+        "--guard-cost",
+        type=float,
+        default=0.0,
+        help="with --one-ai: what a hand off its guard costs an action, times how far each hand not punching stands from where its guard holds it beyond 0.10 m, in metres (World::guard_off)",
+    )
     parser.add_argument("--force-rate-cost", type=float, default=0.0, help="with --one-ai: what the muscles switching on and off cost each action's reward, times how far they changed how hard they are switched on over it, weighed by strength (1 for every muscle switched fully once), the punching arm free while its punch is under way: building force fast costs a person energy (van der Zee and Kuo 2021)")
     parser.add_argument("--landing-pay", type=float, default=0.0, help="with --one-ai: a punch paid by what it does: up to this, once, as it lands on the head, by its speed over 9 m/s squared and how soon after its key, and a quarter of that again as its fist comes back to the guard soon after; its fist coming to the jaw paid only while it goes out (until it lands, at most 0.7 s), each action after paid as standing is (0: each action paid as before, a fist held out or touching the jaw paid on every action)")
     parser.add_argument("--last-action", action="store_true", help="with --one-ai: the AI also sees the action it chose last, after all it sees (an --init run that did not takes it in at zero weight)")

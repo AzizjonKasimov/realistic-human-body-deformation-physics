@@ -10,7 +10,11 @@ Each FRAMES_DIR holds the frames `moves --film DIR` saved (`frame-0000.png`,
 Each row is cut to `--crop` (the frame's own pixels; the whole frame without
 it), labelled in its corner, and the rows are stacked in the order given; a
 row that ends early holds its last frame. `--still` also saves the stacked
-picture at `--at` seconds.
+picture at `--at` seconds. `--presses GESTURE` (the gesture the films were
+played with, as `check_one_ai.ps1 -Presses` gives it) shows each key pressed
+over the fighter it was pressed for, for 0.4 s from its press, read by each
+frame's step from its name (`frame-0012.png` is step 12): the user could not
+tell from a film which keys the fighters answered (2026-12-08).
 
 It reads the frames and writes OUT.mp4 through ffmpeg (which must be on the
 PATH), nothing else. Run it from Git Bash, whose Python has Pillow.
@@ -34,6 +38,39 @@ def font(size: int):
     return ImageFont.load_default()
 
 
+# What each key a gesture presses reads as on the film, and how many steps
+# (sixtieths of a second) it stays up after its press.
+KEY_NAMES = {"jab": "JAB", "cross": "CROSS", "step=in": "STEP IN", "step=out": "STEP OUT"}
+KEY_SHOWN = 24
+
+
+def presses_of(gesture: str) -> list:
+    """The keys a gesture (`scenarios::Gesture::parse`) presses for the
+    side-view fighters, as (step, fighter, name): `wait=N` and a move over N
+    steps (`u,v/N`) move time on, every other part takes none; a key with a 2
+    (`jab2`, `step2=in`) is the second fighter's."""
+    out, step = [], 0
+    for part in gesture.split(":")[1:]:
+        part = part.strip()
+        if part.startswith("wait="):
+            step += int(float(part[5:]))
+            continue
+        if "/" in part and "," in part:
+            step += int(float(part.split("/")[1]))
+            continue
+        fighter = 1 if ("2=" in part or part.endswith("2")) else 0
+        key = part.replace("2=", "=").rstrip("2") if fighter else part
+        if key in KEY_NAMES:
+            out.append((step, fighter, KEY_NAMES[key]))
+    return out
+
+
+def step_of(frame: str) -> int:
+    """The step a capture frame was saved at, from its name."""
+    digits = "".join(ch for ch in frame.rsplit("frame-", 1)[-1] if ch.isdigit())
+    return int(digits) if digits else 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("out")
@@ -43,7 +80,9 @@ def main():
     parser.add_argument("--scale", type=float, default=1.0, help="shrink or enlarge the stacked film")
     parser.add_argument("--still", help="also save the stacked picture at --at seconds")
     parser.add_argument("--at", type=float, default=0.0)
+    parser.add_argument("--presses", help="the gesture the films were played with: shows each key over its fighter")
     args = parser.parse_args()
+    presses = presses_of(args.presses) if args.presses else []
 
     rows = []
     for row in args.row:
@@ -82,6 +121,20 @@ def main():
             box = draw.textbbox((12, 8), label, font=label_font)
             draw.rectangle([box[0] - 8, box[1] - 6, box[2] + 8, box[3] + 6], fill=(0, 0, 0))
             draw.text((12, 8), label, fill=(255, 255, 255), font=label_font)
+            # The keys just pressed, the left fighter's on the left and the
+            # right one's on the right, under the label.
+            step = step_of(frames[min(index, len(frames) - 1)])
+            for fighter in (0, 1):
+                shown = [name for at, who, name in presses if who == fighter and at <= step < at + KEY_SHOWN]
+                if not shown:
+                    continue
+                text = "key: " + shown[-1]
+                size = draw.textbbox((0, 0), text, font=label_font)
+                x = 12 if fighter == 0 else image.width - (size[2] - size[0]) - 20
+                y = box[3] + 18
+                key_box = draw.textbbox((x, y), text, font=label_font)
+                draw.rectangle([key_box[0] - 8, key_box[1] - 6, key_box[2] + 8, key_box[3] + 6], fill=(150, 30, 30))
+                draw.text((x, y), text, fill=(255, 255, 255), font=label_font)
             stacked.paste(image, (0, place * height))
         if stacked.size != out_size:
             stacked = stacked.resize(out_size, Image.LANCZOS)

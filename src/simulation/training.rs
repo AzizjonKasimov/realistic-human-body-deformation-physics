@@ -258,6 +258,25 @@ pub struct Practice {
     /// direction, 2026-12-07: give the body a person's limits and let the AI
     /// find a person's ways.
     pub force_rate_cost: f64,
+    /// For the one AI in pairs, whether its other arm and its head still
+    /// pay for their work while a punch's work is free
+    /// (`punch_effort_free`), only the punching arm, the trunk and the legs
+    /// that drive the punch going free (1 for yes, 0 for the whole body
+    /// free, as before). With the whole body free after any punch key, and
+    /// practice's players pressing a punch key about every 0.6 s, the work
+    /// was free half the time or more, and after one jab key the rear hand
+    /// punched too in 6 of 8 presses (run smooth5s, `print_ai_reaction`;
+    /// the user saw both hands strike at one key, 2026-12-08).
+    pub punch_effort_others: f64,
+    /// For the one AI in pairs, what a hand off its guard costs an action's
+    /// reward: that times how far each hand that is not punching stands
+    /// from where its guard holds it beyond `ai_fighters::GUARD_ROOM`, in
+    /// metres, summed over both hands and averaged over the action's steps
+    /// (`World::guard_off`); 0 for none. Nothing paid for a guard and the
+    /// work of holding the hands up cost, and the user found the hands "all
+    /// over the place" standing and walking (2026-12-08): "it's okay if
+    /// it's a bit out of place".
+    pub guard_cost: f64,
 }
 
 /// The share of a punch's reward that is for its fist coming to its target

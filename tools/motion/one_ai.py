@@ -577,6 +577,8 @@ def pay_lines(args) -> str:
         "hard_hit_pay": args.hard_hit_pay,
         "landing_pay": args.landing_pay,
         "force_rate_cost": args.force_rate_cost,
+        "punch_effort_others": float(args.punch_effort_others),
+        "guard_cost": args.guard_cost,
     }
     return "".join(f"{name}={value:g}\n" for name, value in pay.items())
 
@@ -608,6 +610,8 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         hard_hit_pay=args.hard_hit_pay,
         landing_pay=args.landing_pay,
         force_rate_cost=args.force_rate_cost,
+        punch_effort_others=args.punch_effort_others,
+        guard_cost=args.guard_cost,
         groups=args.groups,
     )
     n, obs_size, act = engine.envs, engine.obs, engine.act
@@ -922,7 +926,8 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         + (f", each blow taken costing {args.blow_cost:g} by its speed over 9 m/s" if args.blow_cost else "")
         + (f", the muscles' switching on and off costing {args.force_rate_cost:g} by how far they switched" if args.force_rate_cost else "")
         + (f", the muscles' work costing {args.effort_cost:g} by how hard they worked" if args.effort_cost else "")
-        + (f" (free for {args.punch_effort_free:g} s after a punch's key)" if args.punch_effort_free else "")
+        + (f" (free for {args.punch_effort_free:g} s after a punch's key" + (", the other arm and the head still paying" if args.punch_effort_others else "") + ")" if args.punch_effort_free else "")
+        + (f", a hand off its guard costing {args.guard_cost:g} a metre beyond 0.10 m" if args.guard_cost else "")
         + (f", a hard, early hit on the head paid up to {args.hard_hit_pay:g} more" if args.hard_hit_pay else "")
         + (f", each punch paid as it lands, up to {args.landing_pay:g} by how hard and how soon, and a quarter of that again as its fist comes back soon after, its coming to the jaw paid only while it goes out" if args.landing_pay else "")
         + (f"; the arms' aims kept near their tries at {args.arm_anchor:g}, the rest at {args.anchor:g}" if args.arm_anchor is not None else f"; its actions kept near their tries at {args.anchor:g}")
