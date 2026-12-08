@@ -26,7 +26,23 @@ end) it reads the newest `--samples` moments of the buffer and prints:
   with (the game's AI is exported with them) sit from the newest moments'
   own, layer by layer, in the moments' spreads. Before 2026-12-08 the
   smoothing pass of a run gone on with its buffer fed rows of zeros through
-  it, which this shows as a large shift and a variance ratio far from 1.
+  it, which this shows as a large shift and a variance ratio far from 1;
+- the policy's entropy (minus the mean log-probability of its own sampled
+  actions) against XQC's target of -0.5 an action: at the target the
+  temperature binds, and every output's share of it, a dead output's
+  (the toes' on stiff feet) included, is taken from the others' noise.
+
+With --actions, over the newest moments and the standing ones (the move's
+stand flag), each output's deterministic action (median and 5-95%), its
+share past 0.9, tanh's slope there, its noise before and after the tanh,
+and its entropy: a joint held where tanh is flat (slope near 0) is either
+held at a range's end or aimed past where it stands, as a push. With
+--inputs, how far each input moves the actions: each nudged by its own
+spread on the newest moments, the RMS change of the outputs other than the
+toes', the strongest listed and the AI's own last action's in a line (a
+dead output fed back that moves the others would show there). These three
+read-outs answered whether to build 0 at the guard (2026-12-08, the user's
+"Yes, skip it"; `notes/improving-the-engine.md`).
 
 Read-only: it loads the run's networks and buffer and writes nothing.
 """
@@ -43,6 +59,66 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 import xqc
+
+# The one AI's outputs (`one_ai::free_action_size`): each joint in
+# `profile::Hinge::ALL`'s order, the toes' two places, the trunk's two turns.
+ACTION_NAMES = [
+    "lower back", "middle back", "neck", "head",
+    "lead shoulder", "lead elbow", "lead wrist", "lead hip", "lead knee", "lead ankle",
+    "rear shoulder", "rear elbow", "rear wrist", "rear hip", "rear knee", "rear ankle",
+    "lead toes", "rear toes", "pelvis turn", "chest turn",
+]
+# The toes' two places, which a fighter on stiff feet never reads.
+TOE_OUTPUTS = (16, 17)
+# What the one AI sees (`one_ai::free_observation`): its body; then its
+# toes' (if its feet bend), its trunk's (if it turns), the present lean
+# speeds (`Materials::ai_present_speeds`); then the move and the jaw.
+BODY_NAMES = (
+    ["hips height", "hips speed forward", "hips speed up", "pelvis lean", "chest lean"]
+    + [f"{name} turn" for name in ACTION_NAMES[:16]]
+    + [f"{name} speed" for name in ACTION_NAMES[:16]]
+    + [f"{side} {part} {axis}" for side in ("lead", "rear") for part in ("foot", "fist") for axis in ("forward", "up")]
+)
+TOE_NAMES = ["lead toes turn", "rear toes turn", "lead toes speed", "rear toes speed"]
+TRUNK_NAMES = ["pelvis turned", "lead shoulder slid", "rear shoulder slid", "pelvis turning", "lead shoulder sliding", "rear shoulder sliding"]
+PRESENT_NAMES = ["pelvis lean speed", "chest lean speed"]
+TAIL_NAMES = ["stand", "advance", "retreat", "jab", "cross", "move's age", "other there", "jaw forward", "jaw up"]
+
+
+def input_names(obs: int, act: int) -> tuple[list, int, bool]:
+    """Each number the actor sees, named; how many of them are the fight's
+    (any after them are its own last action, `--last-action`); and whether
+    it sees its toes (its feet bend at them, so it reads their outputs)."""
+    trunk = act == len(ACTION_NAMES)
+    toes_in_action = act >= 18 and not trunk
+    for fight, last in ((obs - act, True), (obs, False)):
+        middle = fight - len(BODY_NAMES) - len(TAIL_NAMES)
+        rest = middle - (len(TRUNK_NAMES) if trunk else 0) - (len(TOE_NAMES) if toes_in_action else 0)
+        if rest not in (0, 2, 4, 6) or (toes_in_action and rest not in (0, 2)):
+            continue
+        toes = toes_in_action or rest >= 4
+        present = rest in (2, 6)
+        names = BODY_NAMES + (TOE_NAMES if toes else []) + (TRUNK_NAMES if trunk else []) + (PRESENT_NAMES if present else [])
+        names += TAIL_NAMES + ([f"its last {name}" for name in ACTION_NAMES[:act]] if last else [])
+        return names, fight, toes
+    return [f"input {i}" for i in range(obs)], obs, True
+
+
+def action_lines(a: torch.Tensor, std: torch.Tensor, entropy: torch.Tensor, names: list) -> list:
+    """Each output's deterministic action `a` (after the tanh), its noise
+    before the tanh `std` and its entropy, over the moments given, a line
+    each."""
+    q = lambda x, p: float(torch.quantile(x, p))
+    slope = 1.0 - a**2
+    lines = []
+    for j, name in enumerate(names):
+        x = a[:, j]
+        lines.append(
+            f"    {name:>14}: {q(x, 0.5):+.2f} [{q(x, 0.05):+.2f}, {q(x, 0.95):+.2f}], past 0.9 {float((x.abs() > 0.9).float().mean()):4.0%}, "
+            f"tanh's slope {q(slope[:, j], 0.5):.2f}; noise {q(std[:, j], 0.5):.3f} before the tanh, "
+            f"{q(slope[:, j] * std[:, j], 0.5):.3f} after; entropy {float(entropy[:, j].mean()):+.2f}"
+        )
+    return lines
 
 
 def hidden(net: nn.Sequential, x: torch.Tensor) -> tuple[list, torch.Tensor]:
@@ -97,7 +173,7 @@ def dormant(outs: list, tau: float = 0.025) -> list:
     return shares
 
 
-def check(run: Path, samples: int, device: torch.device) -> None:
+def check(run: Path, samples: int, device: torch.device, actions: bool = False, inputs: bool = False) -> None:
     state = torch.load(run / "learner.pt", map_location="cpu", weights_only=False)["learner"]
     buffer = state["buffers"][0]
     n, obs = buffer["s"].shape
@@ -150,15 +226,62 @@ def check(run: Path, samples: int, device: torch.device) -> None:
     )
     print(drift_line(drifts))
 
+    # The entropy as the update measures it (`xqc.Actors.sample`), output by
+    # output: each moment's own sampled action's log-probability.
+    mean, log_std = mean[0], log_std[0].clamp(-10.0, 2.0)
+    std = log_std.exp()
+    u = mean + std * torch.randn_like(mean)
+    log_prob = -0.5 * ((u - mean) / std) ** 2 - log_std - 0.5 * math.log(2 * math.pi)
+    entropy = -(log_prob - 2.0 * (math.log(2.0) - u - F.softplus(-2.0 * u)))
+    names = ACTION_NAMES[:act] if act <= len(ACTION_NAMES) else [f"output {j}" for j in range(act)]
+    seen_names, fight, toes_seen = input_names(obs, act)
+    dead = [j for j in TOE_OUTPUTS if j < act and not toes_seen]
+    names = [f"{name} (unread)" if j in dead else name for j, name in enumerate(names)]
+    total = float(entropy.mean(0).sum())
+    dead_share = float(entropy[:, dead].mean(0).sum()) if dead else 0.0
+    print(
+        f"  entropy {total:+.2f} nats against XQC's target {-0.5 * act:+.1f} (-0.5 an action)"
+        + (f"; the toes' two places, which stiff feet never read, {dead_share:+.2f} of it" if dead else "")
+    )
+    if actions:
+        a = torch.tanh(mean)
+        standing = s[0, :, fight - len(TAIL_NAMES)] > 0.5 if fight - len(TAIL_NAMES) >= 0 else torch.zeros(len(a), dtype=torch.bool, device=a.device)
+        for label, rows in (("all moments read", slice(None)), (f"standing ({int(standing.sum()):,} of them)", standing)):
+            if isinstance(rows, torch.Tensor) and not bool(rows.any()):
+                continue
+            print(f"  each output, {label}: deterministic action median [5%, 95%], share past 0.9, tanh's slope there, noise, entropy")
+            for line in action_lines(a[rows].float().cpu(), std[rows].float().cpu(), entropy[rows].float().cpu(), names):
+                print(line)
+    if inputs:
+        live = [j for j in range(act) if j not in dead]
+        spread = s[0].std(0)
+        with torch.no_grad():
+            base = learner.actors.deterministic(s)[0][:, live]
+            pulls = []
+            for i in range(obs):
+                nudged = s.clone()
+                nudged[..., i] += spread[i]
+                moved = learner.actors.deterministic(nudged)[0][:, live]
+                pulls.append(float(((moved - base) ** 2).mean().sqrt()))
+        order = sorted(range(obs), key=lambda i: -pulls[i])
+        print(f"  inputs moving the actions most (each nudged by its own spread, the RMS change of the {len(live)} outputs read):")
+        print("    " + "; ".join(f"{seen_names[i]} {pulls[i]:.3f}" for i in order[:12]))
+        if fight < obs:
+            own = ", ".join(f"{ACTION_NAMES[j] if j < len(ACTION_NAMES) else j} {pulls[fight + j]:.3f}" for j in range(obs - fight))
+            print(f"    its own last action: {own}")
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--run", type=Path, action="append", required=True, help="a one-AI run's folder (repeat for several)")
     parser.add_argument("--samples", type=int, default=4096)
+    parser.add_argument("--actions", action="store_true", help="each output's action, tanh's slope, noise and entropy, standing and in all")
+    parser.add_argument("--inputs", action="store_true", help="how far each input moves the actions")
     args = parser.parse_args()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    torch.manual_seed(0)
     for run in args.run:
-        check(run, args.samples, device)
+        check(run, args.samples, device, args.actions, args.inputs)
 
 
 if __name__ == "__main__":
