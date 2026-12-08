@@ -4557,6 +4557,9 @@ landed,struck";
                 let mut arm_straight = [false; 2];
                 let mut straightened = [0usize; 2];
                 let mut landings = 0usize;
+                // How far its hips went toward the other at most in that
+                // second, in body heights: a punch should not step in.
+                let mut hips_ahead = 0.0f64;
                 for step in 0..press + 150 {
                     let moves = if step == press {
                         vec![(0, made)]
@@ -4603,6 +4606,7 @@ landed,struck";
                             .iter()
                             .filter(|punch| punch.by == 0)
                             .count();
+                        hips_ahead = hips_ahead.max(forward(&world).1 - hips_at_press);
                     }
                     let (fist, hips) = forward(&world);
                     let set_off = match made {
@@ -4630,7 +4634,7 @@ landed,struck";
                 }
                 (
                     (moved, landed, back, free),
-                    (outs, fars, straightened, landings),
+                    (outs, fars, straightened, landings, hips_ahead),
                 )
             });
             let pick = |which: usize| -> Vec<f64> {
@@ -4651,13 +4655,23 @@ landed,struck";
             let each = |which: usize, k: usize| {
                 results
                     .iter()
-                    .map(|(_, (outs, fars, straightened, _))| {
+                    .map(|(_, (outs, fars, straightened, _, _))| {
                         [outs, fars, straightened][which][k].to_string()
                     })
                     .collect::<Vec<_>>()
                     .join(" ")
             };
-            let landings: usize = results.iter().map(|(_, (_, _, _, landed))| landed).sum();
+            let landings: usize = results.iter().map(|(_, (_, _, _, landed, _))| landed).sum();
+            if matches!(made, Move::Jab | Move::Cross) {
+                let hips: Vec<String> = results
+                    .iter()
+                    .map(|(_, (_, _, _, _, ahead))| format!("{:.0}", ahead * METRES * 100.0))
+                    .collect();
+                println!(
+                    "  hips toward the other at most in the second after the key, press by press (cm): {}",
+                    hips.join(" ")
+                );
+            }
             println!(
                 "  fists out 5 cm in the second after the key, press by press: lead {}; rear {}",
                 each(0, 0),
