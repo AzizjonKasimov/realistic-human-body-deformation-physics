@@ -458,6 +458,9 @@ struct AiPractice {
     punch_effort_others: bool,
     guard_cost: f64,
     guard_off: f64,
+    /// How far forward its chest may lean with its move paid in full
+    /// (`training::Practice::upright_lean`; 0 for no limit).
+    upright_lean: f64,
     /// What a punch no key asked for costs (`training::Practice::
     /// unasked_punch_cost`); since its last action ended, how straight its
     /// arms stood unasked, summed over the steps; and for the punch under
@@ -1257,6 +1260,10 @@ impl World {
             // 64% (run landpay5). From then on each action is paid as
             // standing in the guard is, so that a fist held out, or one that
             // touched the jaw without landing, earns nothing more.
+            // What the move is for is paid in full only while the chest
+            // stays near upright (`upright_lean`); a punch's own pay as it
+            // lands is left whole.
+            let upright = one_ai::upright_share(chest_lean(self, body), practice.upright_lean);
             let task = if practice.landing_pay > 0.0 && follow.clip.is_strike() {
                 let age = ai
                     .punching
@@ -1308,9 +1315,9 @@ impl World {
                         None,
                     )
                 };
-                paid + each
+                paid + each * upright
             } else {
-                one_ai::task_reward(
+                let task = one_ai::task_reward(
                     follow.clip,
                     &follow.last_body,
                     fighter,
@@ -1318,7 +1325,12 @@ impl World {
                     practice.hit.then_some(practice.landed_at),
                     practice.landed_after,
                     fist_off.filter(|_| in_reach),
-                )
+                );
+                if follow.clip.is_strike() {
+                    task
+                } else {
+                    task * upright
+                }
             };
             // A hand off its guard, by how far beyond `GUARD_ROOM`, over the
             // action's steps (`guard_cost`).
@@ -1561,6 +1573,7 @@ impl World {
                 own.force_rate_cost = practice.force_rate_cost;
                 own.punch_effort_others = practice.punch_effort_others > 0.5;
                 own.guard_cost = practice.guard_cost;
+                own.upright_lean = practice.upright_lean;
                 own.unasked_punch_cost = practice.unasked_punch_cost;
                 own.proper_punch_pay = practice.proper_punch_pay;
                 own.critic_inputs = practice.critic_inputs;
@@ -2028,6 +2041,7 @@ mod tests {
                 "force_rate_cost" => practice.force_rate_cost = value,
                 "punch_effort_others" => practice.punch_effort_others = value,
                 "guard_cost" => practice.guard_cost = value,
+                "upright_lean" => practice.upright_lean = value,
                 "unasked_punch_cost" => practice.unasked_punch_cost = value,
                 "proper_punch_pay" => practice.proper_punch_pay = value,
                 other => panic!("pay.txt names no pay `{other}`"),

@@ -665,6 +665,30 @@ pub(crate) fn back_share(since: f64) -> f64 {
     ((BACK_LATE - since) / (BACK_LATE - BACK_SOON)).clamp(0.0, 1.0)
 }
 
+/// How many degrees past the lean `training::Practice::upright_lean` allows,
+/// or past upright, a fighter's chest leans when an action's move earns
+/// nothing more: about as far again as the recorded boxer's chest moved
+/// while he stepped (14 to 19 degrees forward).
+pub(crate) const UPRIGHT_FADE: f64 = 15.0;
+
+/// How much of its move's pay an action earns with the fighter's chest
+/// leaning `lean` radians forward from upright (`chest_lean`; back below 0):
+/// all of it from upright to `most` degrees forward, less the further past
+/// either, nothing from `UPRIGHT_FADE` degrees past (`training::Practice::
+/// upright_lean`); all of it with `most` 0, no limit.
+pub(crate) fn upright_share(lean: f64, most: f64) -> f64 {
+    if most <= 0.0 {
+        return 1.0;
+    }
+    let degrees = lean * 180.0 / std::f64::consts::PI;
+    let past = if degrees > most {
+        degrees - most
+    } else {
+        (-degrees).max(0.0)
+    };
+    (1.0 - past / UPRIGHT_FADE).clamp(0.0, 1.0)
+}
+
 /// What move `clip` is for, rewarded over an action `dt` seconds long after
 /// which the fighter reads `now` and before which it read `before`: in the
 /// guard, its hips still; stepping forward or back, going that way as fast
@@ -739,6 +763,24 @@ pub(crate) fn teacher_action(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The upright pay (`upright_share`): whole from upright to the lean
+    /// allowed, half halfway through the fade on either side, none past it,
+    /// and whole everywhere with no limit set.
+    #[test]
+    fn a_move_is_paid_less_the_further_the_chest_leans_past_upright_or_the_limit() {
+        let radians = |degrees: f64| degrees * std::f64::consts::PI / 180.0;
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        assert!(close(upright_share(radians(0.0), 30.0), 1.0));
+        assert!(close(upright_share(radians(17.0), 30.0), 1.0));
+        assert!(close(upright_share(radians(30.0), 30.0), 1.0));
+        assert!(close(upright_share(radians(37.5), 30.0), 0.5));
+        assert!(close(upright_share(radians(45.0), 30.0), 0.0));
+        assert!(close(upright_share(radians(70.0), 30.0), 0.0));
+        assert!(close(upright_share(radians(-7.5), 30.0), 0.5));
+        assert!(close(upright_share(radians(-20.0), 30.0), 0.0));
+        assert!(close(upright_share(radians(70.0), 0.0), 1.0));
+    }
 
     /// Prints, as one JSON object a line, each recording the style judge
     /// learns from laid on the fighter's boxer's stance, as the judge sees

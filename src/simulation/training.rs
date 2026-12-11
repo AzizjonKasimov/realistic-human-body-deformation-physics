@@ -288,6 +288,19 @@ pub struct Practice {
     /// over the place" standing and walking (2026-12-08): "it's okay if
     /// it's a bit out of place".
     pub guard_cost: f64,
+    /// For the one AI in pairs, how far forward its chest may lean, in
+    /// degrees, with what an action's move is for (a step's speed, standing
+    /// still, a punch's actions paid as standing is) paid in full: less the
+    /// further past this or past upright the chest leans, nothing from
+    /// `one_ai::UPRIGHT_FADE` degrees past either (`one_ai::upright_share`);
+    /// 0 for no such limit. A punch's own pay as it lands is left whole.
+    /// The released AI fell 54 of its 92 falls with no knockout stepping
+    /// back, every one forward: it moved its hips back by bending its chest
+    /// forward, 30 degrees a second before the fall and 50 to 60 just
+    /// before, where the recorded boxer stepped back with his chest 15 to
+    /// 19 degrees forward (`print_ai_falls`, 2026-12-11); a step was paid
+    /// for its hips' speed alone.
+    pub upright_lean: f64,
     /// For the one AI in pairs, what a punch no key asked for costs an
     /// action's reward: that times how straight each arm stands past
     /// `ai_fighters::UNASKED_REACH` of its length (0 there, 1 straight)

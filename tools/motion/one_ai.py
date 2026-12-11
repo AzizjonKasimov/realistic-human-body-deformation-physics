@@ -597,6 +597,7 @@ def pay_lines(args) -> str:
         "force_rate_cost": args.force_rate_cost,
         "punch_effort_others": float(args.punch_effort_others),
         "guard_cost": args.guard_cost,
+        "upright_lean": args.upright_lean,
         "unasked_punch_cost": args.unasked_punch_cost,
         "proper_punch_pay": args.proper_punch_pay,
     }
@@ -697,6 +698,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         force_rate_cost=args.force_rate_cost,
         punch_effort_others=args.punch_effort_others,
         guard_cost=args.guard_cost,
+        upright_lean=args.upright_lean,
         unasked_punch_cost=args.unasked_punch_cost,
         proper_punch_pay=args.proper_punch_pay,
         groups=args.groups,
@@ -1051,6 +1053,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         + (f", the muscles' work costing {args.effort_cost:g} by how hard they worked" if args.effort_cost else "")
         + (f" (free for {args.punch_effort_free:g} s after a punch's key" + (", the other arm and the head still paying" if args.punch_effort_others else "") + ")" if args.punch_effort_free else "")
         + (f", a hand off its guard costing {args.guard_cost:g} a metre beyond 0.10 m" if args.guard_cost else "")
+        + (f", each move paid in full only while the chest leaned between upright and {args.upright_lean:g} degrees forward, nothing from 15 past either" if args.upright_lean else "")
         + (f", a punch no key asked for costing {args.unasked_punch_cost:g} by how straight its arm stood" if args.unasked_punch_cost else "")
         + (f", a proper punch paid up to {args.proper_punch_pay:g} once by its speed, how soon and how level with the jaw, landed or not, and nothing for its fist coming nearer the jaw" if args.proper_punch_pay else "")
         + (f", a hard, early hit on the head paid up to {args.hard_hit_pay:g} more" if args.hard_hit_pay else "")
