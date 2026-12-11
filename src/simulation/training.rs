@@ -341,6 +341,14 @@ pub struct Practice {
     /// of a potential leaves which moves are best as they were (Ng, Harada
     /// and Russell 1999), as UniReLo paid its robot's recovery (2026).
     pub rise_progress: f64,
+    /// For the one AI in pairs getting up by itself: above 0.5, going down
+    /// ends the AI's try as a failure, as a fall does when the AI does not
+    /// get itself up, and the AI gets itself up in a new try. Going on
+    /// through a fall, which then cost only `fall_cost`, the AI's balance
+    /// fell apart: every fighter fell, its first fall 2.3 s into the fight
+    /// at the middle where it had been about 10 s (run getup150k,
+    /// 2026-12-11), since a failure costs the pay of all the try to come.
+    pub fall_ends: f64,
     /// For the one AI in pairs, what a punch no key asked for costs an
     /// action's reward: that times how straight each arm stands past
     /// `ai_fighters::UNASKED_REACH` of its length (0 there, 1 straight)

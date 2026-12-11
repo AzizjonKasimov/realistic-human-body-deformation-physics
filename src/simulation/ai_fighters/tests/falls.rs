@@ -952,6 +952,63 @@ fn print_ai_falls() {
         },
         own.iter().filter(|fall| fall.lowest_hips >= ON_THE_FLOOR).count()
     );
+    // The same falls by which way the fighter fell: getting up from the
+    // back is a different task from getting up from the front.
+    let by_way: Vec<String> = [(false, "on its back"), (true, "on its front")]
+        .iter()
+        .map(|&(forward, way)| {
+            let these: Vec<&&&Fall> = floor
+                .iter()
+                .filter(|fall| fall.forward == forward)
+                .collect();
+            let up = these.iter().filter(|fall| fall.up_after.is_some()).count();
+            let soon = these
+                .iter()
+                .filter(|fall| fall.up_after.is_some_and(|seconds| seconds <= 3.0))
+                .count();
+            format!(
+                "{way} {up} of {} stood up again ({:.0}%), {soon} within 3 s ({:.0}%)",
+                these.len(),
+                100.0 * up as f64 / these.len().max(1) as f64,
+                100.0 * soon as f64 / these.len().max(1) as f64
+            )
+        })
+        .collect();
+    println!("  of those, by the way it fell: {}", by_way.join("; "));
+    // How early the fighters first fell, and how soon after standing up
+    // again they fell again: a get-up that ends in a stance the fighter
+    // cannot hold is no getting up.
+    let mut first: Vec<f64> = Vec::new();
+    let mut again = [0usize; 3];
+    for &seed in &seeds {
+        for body in 0..2 {
+            let mut its: Vec<&&Fall> = own
+                .iter()
+                .filter(|fall| fall.seed == seed && fall.body == body)
+                .collect();
+            its.sort_by_key(|fall| fall.step);
+            if let Some(fall) = its.first() {
+                first.push(fall.step as f64 / 60.0);
+            }
+            for pair in its.windows(2) {
+                let stood_at = pair[0].step as f64 / 60.0 + pair[0].up_after.unwrap_or(0.0);
+                let after = pair[1].step as f64 / 60.0 - stood_at;
+                again[usize::from(after >= 1.0) + usize::from(after >= 3.0)] += 1;
+            }
+        }
+    }
+    first.sort_by(f64::total_cmp);
+    println!(
+        "  fighters that fell with no knockout: {} of {}, the first fall {} into the fight at the middle; falls again after standing up: {} within 1 s, {} within 1 to 3 s, {} later",
+        first.len(),
+        seeds.len() * 2,
+        first
+            .get(first.len() / 2)
+            .map_or_else(|| "-".to_string(), |seconds| format!("{seconds:.1} s")),
+        again[0],
+        again[1],
+        again[2]
+    );
     println!(
         "  at full strength while getting up: {} (over {:.1} fighter-minutes down)",
         getting_up.strained(),

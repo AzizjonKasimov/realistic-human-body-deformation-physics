@@ -476,6 +476,9 @@ struct AiPractice {
     /// last action ended (`one_ai::rise_share`).
     rise_progress: f64,
     rise_before: f64,
+    /// Whether going down ends its try as a failure, the AI getting itself
+    /// up in a new one (`training::Practice::fall_ends`).
+    fall_ends: bool,
     /// What a punch no key asked for costs (`training::Practice::
     /// unasked_punch_cost`); since its last action ended, how straight its
     /// arms stood unasked, summed over the steps; and for the punch under
@@ -1487,7 +1490,9 @@ impl World {
             let up = (fighter.hips.1 - first_body.hips.1) - (wanted.hips.1 - first_pose.hips.1);
             libm::hypot(across, up) * METRES > limit
         });
-        let fell = fell && !rises;
+        // Going down ends the try as a failure with `fall_ends`; the
+        // AI goes on from the floor in a new one.
+        let fell = fell && (!rises || (practice.fall_ends && went_down));
         let judged = Judged {
             reward: if fell || strayed { 0.0 } else { reward },
             fell,
@@ -1691,6 +1696,7 @@ impl World {
                 own.fall_cost = practice.fall_cost;
                 own.down_effort = practice.down_effort > 0.5;
                 own.rise_progress = practice.rise_progress;
+                own.fall_ends = practice.fall_ends > 0.5;
                 own.unasked_punch_cost = practice.unasked_punch_cost;
                 own.proper_punch_pay = practice.proper_punch_pay;
                 own.critic_inputs = practice.critic_inputs;
@@ -2164,6 +2170,7 @@ mod tests {
                 "start_down" => practice.start_down = value,
                 "down_effort" => practice.down_effort = value,
                 "rise_progress" => practice.rise_progress = value,
+                "fall_ends" => practice.fall_ends = value,
                 "unasked_punch_cost" => practice.unasked_punch_cost = value,
                 "proper_punch_pay" => practice.proper_punch_pay = value,
                 other => panic!("pay.txt names no pay `{other}`"),
@@ -2658,6 +2665,72 @@ mod tests {
             }
         }
         wobble
+    }
+
+    /// With the AI getting its fighter up (`Materials::ai_gets_up`) and
+    /// `Practice::fall_ends`, going down ends the AI's try once, paid
+    /// nothing, as a fall does without it; the AI goes on acting from the
+    /// floor in a new try, which staying down does not end.
+    #[test]
+    fn going_down_ends_the_try_once_and_the_ai_goes_on_from_the_floor() {
+        let settings = vec![
+            ("boxer_stance".to_string(), "true".to_string()),
+            ("fighter_toes".to_string(), "false".to_string()),
+            ("ai_gets_up".to_string(), "true".to_string()),
+        ];
+        let mut materials = Materials {
+            fighters_by_ai: true,
+            ..Materials::default()
+        };
+        crate::apply_settings(&mut materials, &settings).expect("the settings");
+        let mut world = create_side_fighters_with(materials, SIDE_FIGHTER_SPACING, &settings);
+        world.hand_the_ais_to_training(None, true, None, false);
+        world.price_the_ais(&Practice {
+            fall_ends: 1.0,
+            rise_progress: 10.0,
+            ..Practice::default()
+        });
+        world.practise_ais();
+        let still = {
+            let mut action = one_ai::free_action(&world, 0, &[0.0; ACTION_SIZE]);
+            action.resize(one_ai::free_action_size(&world, 0), 0.0);
+            action
+        };
+        let mut judged = Vec::new();
+        while judged.len() < 12 {
+            for body in 0..2 {
+                if world.ai_due(body).is_some() {
+                    world.act_for_ai(body, &still);
+                }
+            }
+            step_world(&mut world, &[]);
+            world.practise_ais();
+            if let Some(came) = world.take_judged(0) {
+                judged.push(came);
+                // Dropped limp for a second over its third action.
+                if judged.len() == 2 {
+                    world.drop_fighter(0, 1.0, 0.0);
+                }
+            }
+            let _ = world.take_judged(1);
+        }
+        let ends: Vec<(bool, bool)> = judged
+            .iter()
+            .map(|came| (came.fell, came.went_down))
+            .collect();
+        let ended: Vec<usize> = (0..judged.len()).filter(|&at| judged[at].fell).collect();
+        assert_eq!(
+            ended,
+            vec![2],
+            "only going down ends the try (ended, went down): {ends:?}"
+        );
+        assert!(judged[2].went_down, "{ends:?}");
+        assert!(
+            judged[2].reward.abs() < 1e-12,
+            "a failure is paid nothing: {}",
+            judged[2].reward
+        );
+        assert!(world.fighter_fallen(0), "still down, limp for a second");
     }
 
     /// A movement AI that senses its fighter late (`Materials::ai_sense_delay`)
