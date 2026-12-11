@@ -293,14 +293,24 @@ pub struct Practice {
     /// still, a punch's actions paid as standing is) paid in full: less the
     /// further past this or past upright the chest leans, nothing from
     /// `one_ai::UPRIGHT_FADE` degrees past either (`one_ai::upright_share`);
-    /// 0 for no such limit. A punch's own pay as it lands is left whole.
-    /// The released AI fell 54 of its 92 falls with no knockout stepping
-    /// back, every one forward: it moved its hips back by bending its chest
-    /// forward, 30 degrees a second before the fall and 50 to 60 just
-    /// before, where the recorded boxer stepped back with his chest 15 to
-    /// 19 degrees forward (`print_ai_falls`, 2026-12-11); a step was paid
-    /// for its hips' speed alone.
+    /// 0 for no such limit. A punch's own pay as it lands is left whole,
+    /// unless `upright_punches`. The released AI fell 54 of its 92 falls
+    /// with no knockout stepping back, every one forward: it moved its hips
+    /// back by bending its chest forward, 30 degrees a second before the
+    /// fall and 50 to 60 just before, where the recorded boxer stepped back
+    /// with his chest 15 to 19 degrees forward (`print_ai_falls`,
+    /// 2026-12-11); a step was paid for its hips' speed alone.
     pub upright_lean: f64,
+    /// For the one AI in pairs, whether a punch's own pay, the proper punch
+    /// (`proper_punch_pay`) and its landing (`landing_pay`), is held to the
+    /// chest's lean as `upright_lean` holds the moves (1) or left whole (0).
+    /// Paid by the fist's speed over the floor, a punch earned more the
+    /// harder the whole body dived after it: with `upright_lean` alone, the
+    /// AI's commonest fall was punching (11 of 35 and 15 of 37 in the 40
+    /// check fights, runs upright150k and upright150k_s7), the fighter
+    /// diving forward flat, its hips going 0.3 to 1.1 m/s toward the other
+    /// (`print_ai_falls`, 2026-12-11).
+    pub upright_punches: f64,
     /// For the one AI in pairs, what a punch no key asked for costs an
     /// action's reward: that times how straight each arm stands past
     /// `ai_fighters::UNASKED_REACH` of its length (0 there, 1 straight)

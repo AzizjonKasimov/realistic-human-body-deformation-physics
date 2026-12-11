@@ -62,6 +62,20 @@ const FIGHT_SECONDS: f64 = 20.0;
 const HINGES: usize = 16;
 /// The rear ankle's place among them.
 const REAR_ANKLE: usize = 15;
+/// How much room beyond where two fighters stand (`World::hips_room`, in
+/// body heights) ends each band the falls are counted in: within reach of a
+/// punch (0.12, about 1.09 m between the hips, as the pairs' pressing player
+/// takes it, `pairs::IN_REACH`), near, and far. An AI whose fighters keep
+/// apart falls less and lands nothing (run push150k: 1 fall in the 40
+/// fights, 0 of 2,276 punches on the head, 0.64 body heights of room on
+/// average), so falls are set against the time spent at each distance.
+const BANDS: [f64; 2] = [0.12, 0.35];
+const BAND_NAMES: [&str; 3] = ["within reach", "near", "far"];
+
+/// The band room `room` falls in.
+fn band(room: f64) -> usize {
+    BANDS.iter().take_while(|&&end| room > end).count()
+}
 
 /// What one fighter did on one step, kept for the second before a fall.
 #[derive(Clone, Copy)]
@@ -80,8 +94,10 @@ struct Moment {
     /// Whether each joint pulled with all its strength, and which way: -1
     /// the first way, 1 the second, 0 not.
     full: [i8; HINGES],
-    /// The hips' place forward in the fighter's own frame, in body heights.
+    /// The hips' place forward in the fighter's own frame, in body heights,
+    /// and the room beyond where two fighters stand (`World::hips_room`).
     hips: f64,
+    room: f64,
 }
 
 /// What a fighter's feet did over one step: how far each slid standing and
@@ -133,6 +149,7 @@ fn moment(world: &World, body: usize, hit: bool, feet: ([f64; 2], [bool; 2])) ->
         past_deg,
         full,
         hips: frame.own(world.bones[rig.pelvis].b).0,
+        room: world.hips_room(body),
     }
 }
 
@@ -188,6 +205,8 @@ struct Fall {
     lean_deg: f64,
     hips_height: f64,
     crowded: bool,
+    /// The band of room it stood in as it last stood (`BANDS`).
+    band: usize,
     /// How fast its hips moved forward over the tenth of a second before,
     /// in metres a second (back below 0).
     hips_speed: f64,
@@ -244,6 +263,8 @@ impl Fall {
 #[derive(Clone, Copy, Default)]
 struct Sums {
     steps: u32,
+    /// The steps stood in each band of room (`BANDS`).
+    in_band: [u32; 3],
     rear_ankle_past: u32,
     past_grip: u32,
     slid_cm: [f64; 2],
@@ -253,6 +274,9 @@ struct Sums {
 impl Sums {
     fn add_moment(&mut self, moment: &Moment) {
         self.steps += 1;
+        if moment.room.is_finite() {
+            self.in_band[band(moment.room)] += 1;
+        }
         self.rear_ankle_past += u32::from(moment.past_deg[REAR_ANKLE].abs() >= FAR_PAST_DEG);
         self.past_grip += u32::from(moment.past_grip.iter().any(|&past| past));
         for side in 0..2 {
@@ -267,6 +291,9 @@ impl Sums {
 
     fn add(&mut self, other: &Sums) {
         self.steps += other.steps;
+        for at in 0..3 {
+            self.in_band[at] += other.in_band[at];
+        }
         self.rear_ankle_past += other.rear_ankle_past;
         self.past_grip += other.past_grip;
         for side in 0..2 {
@@ -460,6 +487,7 @@ fn fall_of(
         lean_deg: lean * 180.0 / std::f64::consts::PI,
         hips_height: frame.own(world.bones[rig.pelvis].b).1,
         crowded: world.hips_room(body) < 0.0,
+        band: band(last.room.min(f64::MAX)),
         hips_speed,
         slid_cm,
         past_grip,
@@ -784,6 +812,23 @@ fn print_ai_falls() {
         println!("    the second before: {}", before.line());
     }
     println!("  every step the fighters stood: {}", standing.line());
+    let by_band: Vec<String> = (0..3)
+        .map(|at| {
+            let minutes = f64::from(standing.in_band[at]) / 3600.0;
+            let count = own.iter().filter(|fall| fall.band == at).count();
+            format!(
+                "{} {count} falls in {minutes:.1} fighter-minutes ({:.1} a minute)",
+                BAND_NAMES[at],
+                count as f64 / minutes.max(1e-9)
+            )
+        })
+        .collect();
+    println!(
+        "  by how far apart they stood (room beyond where two fighters stand: within reach up to {}, near up to {} body heights, far beyond): {}",
+        BANDS[0],
+        BANDS[1],
+        by_band.join("; ")
+    );
     // Getting up again, by the hand-written moves (`rise.rs`).
     let mut times: Vec<f64> = own.iter().filter_map(|fall| fall.up_after).collect();
     times.sort_by(f64::total_cmp);

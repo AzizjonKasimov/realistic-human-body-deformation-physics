@@ -459,8 +459,10 @@ struct AiPractice {
     guard_cost: f64,
     guard_off: f64,
     /// How far forward its chest may lean with its move paid in full
-    /// (`training::Practice::upright_lean`; 0 for no limit).
+    /// (`training::Practice::upright_lean`; 0 for no limit), and whether a
+    /// punch's own pay is held to it too (`upright_punches`).
     upright_lean: f64,
+    upright_punches: bool,
     /// What a punch no key asked for costs (`training::Practice::
     /// unasked_punch_cost`); since its last action ended, how straight its
     /// arms stood unasked, summed over the steps; and for the punch under
@@ -1102,7 +1104,15 @@ impl World {
                 }
                 _ => 1.0,
             };
-            Some((age, speed, reach, landed, aim))
+            // Thrown with the chest near upright (`upright_punches`).
+            let upright = ai.practice.as_ref().map_or(1.0, |practice| {
+                if practice.upright_punches {
+                    one_ai::upright_share(chest_lean(self, body), practice.upright_lean)
+                } else {
+                    1.0
+                }
+            });
+            Some((age, speed, reach, landed, aim * upright))
         });
         if let Some(practice) = ai.practice.as_mut() {
             practice.guard_off += guard_off;
@@ -1112,6 +1122,10 @@ impl World {
             // level with the jaw its fist was; whether or not it can land,
             // so that a punch thrown from too far is still worth throwing
             // well, and nothing is paid for closing the distance itself.
+            // With `upright_punches`, also by how near upright the chest
+            // stood then (`one_ai::upright_share`): the fist's speed is its
+            // speed over the floor, which the whole body diving forward
+            // adds to.
             if let Some((age, speed, reach, landed, aim)) = proper_inputs {
                 practice.punch_fastest = practice.punch_fastest.max(speed);
                 if landed || reach > PROPER_REACH {
@@ -1262,8 +1276,13 @@ impl World {
             // touched the jaw without landing, earns nothing more.
             // What the move is for is paid in full only while the chest
             // stays near upright (`upright_lean`); a punch's own pay as it
-            // lands is left whole.
+            // lands is held to it too only with `upright_punches`.
             let upright = one_ai::upright_share(chest_lean(self, body), practice.upright_lean);
+            let punch_upright = if practice.upright_punches {
+                upright
+            } else {
+                1.0
+            };
             let task = if practice.landing_pay > 0.0 && follow.clip.is_strike() {
                 let age = ai
                     .punching
@@ -1272,8 +1291,9 @@ impl World {
                 let going_out = practice.landed_after.is_none() && age < one_ai::PUNCH_LATE;
                 let mut paid = 0.0;
                 if let (Some(after), None) = (practice.landed_after, practice.landing_paid) {
-                    let landing =
-                        practice.landing_pay * one_ai::landing_share(practice.landed_at, after);
+                    let landing = practice.landing_pay
+                        * one_ai::landing_share(practice.landed_at, after)
+                        * punch_upright;
                     practice.landing_paid = Some(landing);
                     paid += landing;
                 }
@@ -1574,6 +1594,7 @@ impl World {
                 own.punch_effort_others = practice.punch_effort_others > 0.5;
                 own.guard_cost = practice.guard_cost;
                 own.upright_lean = practice.upright_lean;
+                own.upright_punches = practice.upright_punches > 0.5;
                 own.unasked_punch_cost = practice.unasked_punch_cost;
                 own.proper_punch_pay = practice.proper_punch_pay;
                 own.critic_inputs = practice.critic_inputs;
@@ -2042,6 +2063,7 @@ mod tests {
                 "punch_effort_others" => practice.punch_effort_others = value,
                 "guard_cost" => practice.guard_cost = value,
                 "upright_lean" => practice.upright_lean = value,
+                "upright_punches" => practice.upright_punches = value,
                 "unasked_punch_cost" => practice.unasked_punch_cost = value,
                 "proper_punch_pay" => practice.proper_punch_pay = value,
                 other => panic!("pay.txt names no pay `{other}`"),

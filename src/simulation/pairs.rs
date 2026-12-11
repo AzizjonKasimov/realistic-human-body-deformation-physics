@@ -6,7 +6,8 @@
 //! built in. They walk in, punch, take each other's punches, and step back by
 //! the game's own rules, so the AI learns to stay up under real blows as the
 //! game deals them, not just under the shoves of practising alone
-//! (`training::Practice::pushes`).
+//! (`training::Practice::pushes`); with `pushes` they take those shoves as
+//! well, at random moments, standing and stepping (`PairEnv::shove_due`).
 //!
 //! Each fighter's actions are rewarded as practising alone rewards them
 //! (`World::judge`): for following the move's recording, and a punch also
@@ -152,6 +153,9 @@ pub struct PairEnv {
     /// itself in this try (`World::joint_hurt`).
     flung: [bool; 2],
     hurt: [bool; 2],
+    /// Seconds until each fighter's next shove (`Practice::pushes`), drawn
+    /// anew at each try's start and after each shove; never without pushes.
+    push_left: [f64; 2],
     /// The one AI for all moves learns (`one_ai.rs`).
     one_ai: bool,
     tally: Tally,
@@ -220,6 +224,7 @@ impl PairEnv {
             hit_at: [f64::NEG_INFINITY; 2],
             flung: [false; 2],
             hurt: [false; 2],
+            push_left: [f64::INFINITY; 2],
             one_ai,
             tally: Tally::default(),
             seen_size: 0,
@@ -247,6 +252,57 @@ impl PairEnv {
         self.random ^= self.random >> 7;
         self.random ^= self.random << 17;
         self.random
+    }
+
+    /// A random number from 0 up to 1.
+    fn uniform(&mut self) -> f64 {
+        (self.next_random() >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    /// Seconds until a fighter's next shove, as practising alone draws them
+    /// (`training::Env::next_push`): an exponential wait of
+    /// `Practice::pushes` on average, at least a third of a second; never,
+    /// and no number drawn, without pushes, so that practice without them
+    /// plays as before.
+    fn next_push(&mut self) -> f64 {
+        match self.practice.pushes {
+            Some(mean) => {
+                let uniform = self.uniform();
+                (mean * -libm::log(1.0 - uniform)).max(1.0 / 3.0)
+            }
+            None => f64::INFINITY,
+        }
+    }
+
+    /// A shove for fighter `body` on the step about to be played, `dt`
+    /// seconds long, if its wait is over (`Practice::pushes`), as practising
+    /// alone shoves (`training::Env::push_now`): four in five back, as a
+    /// landed punch shoves, of 10 to 30 newton seconds, one in five forward,
+    /// of 5 to 15; none for a fighter that is down, whose wait starts again.
+    /// Real punches land in pairs too, but not on a fighter stepping back
+    /// alone, standing, or between blows: the released AI fell 92 times in
+    /// the 40 check fights and only 5 within half a second of a blow
+    /// (`print_ai_falls`, 2026-12-11).
+    fn shove_due(&mut self, body: usize, dt: f64) -> Option<Move> {
+        if self.practice.pushes.is_none() {
+            return None;
+        }
+        self.push_left[body] -= dt;
+        if self.push_left[body] > 0.0 {
+            return None;
+        }
+        self.push_left[body] = self.next_push();
+        if self.world.fighter_fallen(body) {
+            return None;
+        }
+        let back = self.uniform() < 0.8;
+        let size = self.uniform();
+        let newton_seconds = if back {
+            10.0 + 20.0 * size
+        } else {
+            -(5.0 + 10.0 * size)
+        };
+        Some(Move::Shoved(libm::round(newton_seconds) as i32))
     }
 
     /// How many numbers each fighter's AI turns: two more for feet that bend
@@ -281,6 +337,7 @@ impl PairEnv {
         self.hit_at = [f64::NEG_INFINITY; 2];
         self.flung = [false; 2];
         self.hurt = [false; 2];
+        self.push_left = [self.next_push(), self.next_push()];
         // The fighters settled with their first action's start next: each
         // AI's part of that step chooses its move and gives what it sees.
         self.world.practise_ais();
@@ -450,6 +507,13 @@ impl PairEnv {
             for body in 0..2 {
                 if let Some(made) = self.player_move(body) {
                     input.moves[body] = Some((body, made));
+                }
+            }
+            // Shoves from outside (`Practice::pushes`), beside the players'
+            // moves.
+            for body in 0..2 {
+                if let Some(shove) = self.shove_due(body, dt) {
+                    input.moves[2 + body] = Some((body, shove));
                 }
             }
             self.world

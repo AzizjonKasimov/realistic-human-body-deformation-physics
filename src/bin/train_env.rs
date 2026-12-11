@@ -730,6 +730,7 @@ fn main() -> io::Result<()> {
         upright_lean: value("--upright-lean")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0.0),
+        upright_punches: if flag("--upright-punches") { 1.0 } else { 0.0 },
         unasked_punch_cost: value("--unasked-punch-cost")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0.0),
