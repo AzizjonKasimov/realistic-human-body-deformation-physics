@@ -331,6 +331,16 @@ pub struct Practice {
     /// free of it, the AI's neck pulled with all its strength on half the
     /// steps it was down (run getup150k).
     pub down_effort: f64,
+    /// For the one AI in pairs getting up by itself: 0 to pay a fighter
+    /// that is down for how far up it is (`one_ai::rise_share`), or, above
+    /// 0, this times how far up it came since its last action, and nothing
+    /// for being low: paid for its height, the AI went down 16 times a
+    /// fighter-minute, often only onto its knees, which keep the hips and
+    /// neck high (runs geffort, geffort_s7, 2026-12-11). Going down from
+    /// standing counts as coming down from a share of 1. A pay by the change
+    /// of a potential leaves which moves are best as they were (Ng, Harada
+    /// and Russell 1999), as UniReLo paid its robot's recovery (2026).
+    pub rise_progress: f64,
     /// For the one AI in pairs, what a punch no key asked for costs an
     /// action's reward: that times how straight each arm stands past
     /// `ai_fighters::UNASKED_REACH` of its length (0 there, 1 straight)

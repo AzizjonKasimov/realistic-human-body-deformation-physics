@@ -602,6 +602,7 @@ def pay_lines(args) -> str:
         "fall_cost": args.fall_cost,
         "start_down": args.start_down,
         "down_effort": float(args.down_effort),
+        "rise_progress": args.rise_progress,
         "unasked_punch_cost": args.unasked_punch_cost,
         "proper_punch_pay": args.proper_punch_pay,
     }
@@ -708,6 +709,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         fall_cost=args.fall_cost,
         start_down=args.start_down,
         down_effort=args.down_effort,
+        rise_progress=args.rise_progress,
         unasked_punch_cost=args.unasked_punch_cost,
         proper_punch_pay=args.proper_punch_pay,
         groups=args.groups,
@@ -1066,6 +1068,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         + (f", a fall costing {args.fall_cost:g} once, the fighter then getting up by itself, paid down for how far up it got" if args.fall_cost else "")
         + (f", {args.start_down:g} of the tries starting each fighter dropped limp to the floor" if args.start_down else "")
         + (", the muscles' work costing while down too" if args.down_effort else "")
+        + (f", down paid {args.rise_progress:g} times how far up it came, not for being low" if args.rise_progress else "")
         + (f", each fighter shoved at random about every {args.pushes:g} s (four in five back, 10 to 30 newton seconds, one in five forward, 5 to 15)" if args.pushes else "")
         + (f", a punch no key asked for costing {args.unasked_punch_cost:g} by how straight its arm stood" if args.unasked_punch_cost else "")
         + (f", a proper punch paid up to {args.proper_punch_pay:g} once by its speed, how soon and how level with the jaw, landed or not, and nothing for its fist coming nearer the jaw" if args.proper_punch_pay else "")

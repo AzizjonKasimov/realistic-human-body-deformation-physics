@@ -737,6 +737,9 @@ fn main() -> io::Result<()> {
             .and_then(|v| v.parse().ok())
             .unwrap_or(0.0),
         down_effort: if flag("--down-effort") { 1.0 } else { 0.0 },
+        rise_progress: value("--rise-progress")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0),
         upright_punches: if flag("--upright-punches") { 1.0 } else { 0.0 },
         unasked_punch_cost: value("--unasked-punch-cost")
             .and_then(|v| v.parse().ok())
