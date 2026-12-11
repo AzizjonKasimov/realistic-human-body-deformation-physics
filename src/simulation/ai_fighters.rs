@@ -463,6 +463,11 @@ struct AiPractice {
     /// punch's own pay is held to it too (`upright_punches`).
     upright_lean: f64,
     upright_punches: bool,
+    /// Getting up by its AI (`Materials::ai_gets_up`): what going down
+    /// costs, once (`training::Practice::fall_cost`), and whether it was
+    /// down as its last action ended.
+    fall_cost: f64,
+    was_down: bool,
     /// What a punch no key asked for costs (`training::Practice::
     /// unasked_punch_cost`); since its last action ended, how straight its
     /// arms stood unasked, summed over the steps; and for the punch under
@@ -505,6 +510,9 @@ struct AiPractice {
 pub(crate) struct Judged {
     pub(crate) reward: f64,
     pub(crate) fell: bool,
+    /// Getting up by its AI (`Materials::ai_gets_up`), it went down over
+    /// the action, which ends nothing (`fell` false), counted for the log.
+    pub(crate) went_down: bool,
     pub(crate) knocked_out: bool,
     pub(crate) strayed: bool,
     pub(crate) flung: bool,
@@ -746,6 +754,29 @@ impl World {
         self.ai_act(body, ai, &chosen);
     }
 
+    /// Whether side-view fighter `body` lies limp, knocked out and not yet
+    /// come to (`rise::Down::limp_now`).
+    fn lying_limp(&self, body: usize) -> bool {
+        self.bodies
+            .get(body)
+            .and_then(|state| state.mover.as_ref())
+            .and_then(|mover| mover.down.as_ref())
+            .is_some_and(|down| down.limp_now())
+    }
+
+    /// Fighter `body`, getting up by its AI (`Materials::ai_gets_up`), has
+    /// just gone down or come to: its move is to stand, from where it lies,
+    /// with no step, punch or key under way until it is up.
+    fn went_down(&self, body: usize, ai: &mut AiMover) {
+        ai.down = true;
+        ai.walk = None;
+        ai.punch = None;
+        ai.punching = None;
+        ai.follow.clip = Clip::Stand;
+        ai.follow.begin_at(self, body, 0.0);
+        ai.move_age = 0.0;
+    }
+
     /// Fighter `body`'s AI's part of a step up to its choice: the step
     /// counted, and at the start of each of its actions, the action before
     /// it ended, the fighter left to the hand-written moves while it is
@@ -772,7 +803,10 @@ impl World {
             self.note_hits(body, ai);
         }
         let down = self.fighter_fallen(body);
-        if down {
+        // Down and getting up by its AI (`Materials::ai_gets_up`): its AI
+        // goes on moving it, unless it lies limp, knocked out.
+        let ai_rises = down && self.materials.ai_gets_up && !self.lying_limp(body);
+        if down && !ai_rises {
             // Down, the hand-written moves get it up, with none of the AI's
             // turns on their aims.
             if let Some(mover) = self.bodies[body].mover.as_mut() {
@@ -809,20 +843,30 @@ impl World {
                 }
             }
         }
-        if down {
-            ai.down = true;
+        if down && !ai_rises {
+            // Getting up by its AI, a knocked-out fighter lies limp: its AI
+            // takes it once it comes to (`went_down`).
+            ai.down = !self.materials.ai_gets_up;
             ai.walk = None;
             ai.punch = None;
             ai.punching = None;
             return None;
         }
-        if ai.down {
-            // Up again: it stands a moment in its stance, its hips held, and
-            // the AI takes it from its guard, standing still.
+        if ai_rises && !ai.down {
+            // Just gone down, or come to: asked to stand, the keys left
+            // alone until it is up (`went_down`).
+            self.went_down(body, ai);
+        }
+        if ai.down && !down {
             ai.down = false;
-            ai.settling = SETTLE_STEPS;
-            ai.fresh = true;
-            return None;
+            if !self.materials.ai_gets_up {
+                // Up again: it stands a moment in its stance, its hips held,
+                // and the AI takes it from its guard, standing still.
+                ai.settling = SETTLE_STEPS;
+                ai.fresh = true;
+                return None;
+            }
+            // Up again by itself: the AI goes on from where it stands.
         }
         if ai.fresh {
             // What the AI sees of how the fighter moves is measured from
@@ -841,19 +885,29 @@ impl World {
         // made to fall then, the fighters went down 157 times in 100 random
         // fights where they had gone down 93, and bone showed through whole
         // skin in 10 of them.)
-        if chest_lean(self, body).abs() > FALLEN_LEAN {
-            if let Some(mover) = self.bodies[body].mover.as_mut() {
-                mover.go_down(Down::fell());
-                mover.driven = None;
+        if !down && chest_lean(self, body).abs() > FALLEN_LEAN {
+            if self.materials.ai_gets_up {
+                // Down for the fight's rules, its AI going on.
+                if let Some(mover) = self.bodies[body].mover.as_mut() {
+                    mover.go_down(Down::fell());
+                }
+                self.went_down(body, ai);
+            } else {
+                if let Some(mover) = self.bodies[body].mover.as_mut() {
+                    mover.go_down(Down::fell());
+                    mover.driven = None;
+                }
+                ai.down = true;
+                ai.walk = None;
+                ai.punch = None;
+                ai.punching = None;
+                return None;
             }
-            ai.down = true;
-            ai.walk = None;
-            ai.punch = None;
-            ai.punching = None;
-            return None;
         }
-        self.follow_punch(body, ai);
-        self.choose_move(body, ai);
+        if !ai.down {
+            self.follow_punch(body, ai);
+            self.choose_move(body, ai);
+        }
         let (fresh, base) = self.ai_senses(body, ai);
         let delay = self.materials.ai_sense_delay;
         let seen = if delay > 0 && ai.free() {
@@ -1390,15 +1444,30 @@ impl World {
         };
         let fell =
             down || fighter.hips.1 < FALLEN_HIPS || chest_lean(self, body).abs() > FALLEN_LEAN;
+        // Getting up by its AI (`Materials::ai_gets_up`), a fall ends
+        // nothing: down, it is paid for how far up it has got
+        // (`one_ai::rise_share`), less `fall_cost` once as it goes down, and
+        // none of the moves' costs, which getting up would pay for
+        // reaching the floor with its hands and pushing with all it has.
+        let rises = self.materials.ai_gets_up;
+        let went_down = rises && fell && !practice.was_down;
+        practice.was_down = rises && fell;
+        let reward = if rises && fell {
+            one_ai::rise_share(self, body) - if went_down { practice.fall_cost } else { 0.0 }
+        } else {
+            reward
+        };
         let (first_body, first_pose) = (follow.first_body, follow.first_pose);
         let strayed = practice.stray_limit.is_some_and(|limit| {
             let across = (fighter.hips.0 - first_body.hips.0) - (wanted.hips.0 - first_pose.hips.0);
             let up = (fighter.hips.1 - first_body.hips.1) - (wanted.hips.1 - first_pose.hips.1);
             libm::hypot(across, up) * METRES > limit
         });
+        let fell = fell && !rises;
         let judged = Judged {
             reward: if fell || strayed { 0.0 } else { reward },
             fell,
+            went_down,
             knocked_out: self.knocked_out(body),
             strayed,
             flung: leg_flung(fighter, wanted),
@@ -1595,6 +1664,7 @@ impl World {
                 own.guard_cost = practice.guard_cost;
                 own.upright_lean = practice.upright_lean;
                 own.upright_punches = practice.upright_punches > 0.5;
+                own.fall_cost = practice.fall_cost;
                 own.unasked_punch_cost = practice.unasked_punch_cost;
                 own.proper_punch_pay = practice.proper_punch_pay;
                 own.critic_inputs = practice.critic_inputs;
@@ -2064,6 +2134,7 @@ mod tests {
                 "guard_cost" => practice.guard_cost = value,
                 "upright_lean" => practice.upright_lean = value,
                 "upright_punches" => practice.upright_punches = value,
+                "fall_cost" => practice.fall_cost = value,
                 "unasked_punch_cost" => practice.unasked_punch_cost = value,
                 "proper_punch_pay" => practice.proper_punch_pay = value,
                 other => panic!("pay.txt names no pay `{other}`"),

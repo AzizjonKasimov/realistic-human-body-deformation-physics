@@ -87,6 +87,7 @@ named_settings!(
     muscle_speed_implicit,
     feet_rest_flat,
     fighters_by_ai,
+    ai_gets_up,
     legs_across_hertz,
     legs_tilt_hertz,
     legs_up_hertz,

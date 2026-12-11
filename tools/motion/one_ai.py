@@ -599,6 +599,7 @@ def pay_lines(args) -> str:
         "guard_cost": args.guard_cost,
         "upright_lean": args.upright_lean,
         "upright_punches": float(args.upright_punches),
+        "fall_cost": args.fall_cost,
         "unasked_punch_cost": args.unasked_punch_cost,
         "proper_punch_pay": args.proper_punch_pay,
     }
@@ -702,6 +703,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         guard_cost=args.guard_cost,
         upright_lean=args.upright_lean,
         upright_punches=args.upright_punches,
+        fall_cost=args.fall_cost,
         unasked_punch_cost=args.unasked_punch_cost,
         proper_punch_pay=args.proper_punch_pay,
         groups=args.groups,
@@ -1057,6 +1059,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         + (f" (free for {args.punch_effort_free:g} s after a punch's key" + (", the other arm and the head still paying" if args.punch_effort_others else "") + ")" if args.punch_effort_free else "")
         + (f", a hand off its guard costing {args.guard_cost:g} a metre beyond 0.10 m" if args.guard_cost else "")
         + (f", each move paid in full only while the chest leaned between upright and {args.upright_lean:g} degrees forward, nothing from 15 past either" + (", a punch's own pay too" if args.upright_punches else "") if args.upright_lean else "")
+        + (f", a fall costing {args.fall_cost:g} once, the fighter then getting up by itself, paid down for how far up it got" if args.fall_cost else "")
         + (f", each fighter shoved at random about every {args.pushes:g} s (four in five back, 10 to 30 newton seconds, one in five forward, 5 to 15)" if args.pushes else "")
         + (f", a punch no key asked for costing {args.unasked_punch_cost:g} by how straight its arm stood" if args.unasked_punch_cost else "")
         + (f", a proper punch paid up to {args.proper_punch_pay:g} once by its speed, how soon and how level with the jaw, landed or not, and nothing for its fist coming nearer the jaw" if args.proper_punch_pay else "")

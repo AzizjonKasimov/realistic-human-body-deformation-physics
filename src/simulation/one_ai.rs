@@ -665,6 +665,22 @@ pub(crate) fn back_share(since: f64) -> f64 {
     ((BACK_LATE - since) / (BACK_LATE - BACK_SOON)).clamp(0.0, 1.0)
 }
 
+/// How far up off the floor side-view fighter `body` has got, from about 0.1
+/// lying to 1 standing in its stance: half by how high its hips stand
+/// against its stance's, half by how high the foot of its neck does. What a
+/// fighter getting up by its AI is paid while down (`Materials::
+/// ai_gets_up`), as HoST paid its robot by its head's and its base's height
+/// and how upright it stood (Huang et al. 2025): sitting up earns about a
+/// third, a crouch about two thirds, standing all of it.
+pub(crate) fn rise_share(world: &World, body: usize) -> f64 {
+    let (rig, frame) = fighter_of(world, body);
+    let stance = crate::profile::Joints::of(&rig.stance.pose());
+    let hips = frame.own(world.bones[rig.pelvis].b).1;
+    let neck = frame.own(world.bones[rig.thoracic].b).1;
+    let share = |now: f64, standing: f64| (now / standing.max(1e-9)).clamp(0.0, 1.0);
+    0.5 * share(hips, stance.hips.1) + 0.5 * share(neck, stance.neck.1)
+}
+
 /// How many degrees past the lean `training::Practice::upright_lean` allows,
 /// or past upright, a fighter's chest leans when an action's move earns
 /// nothing more: about as far again as the recorded boxer's chest moved

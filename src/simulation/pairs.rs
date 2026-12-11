@@ -576,7 +576,7 @@ impl PairEnv {
             }
             self.hurt[body] |= came.injured;
             self.tally.knockouts += u32::from(came.knocked_out);
-            self.tally.falls += u32::from(own[body] == Some(Ended::Fell));
+            self.tally.falls += u32::from(own[body] == Some(Ended::Fell) || came.went_down);
             self.tally.strays += u32::from(own[body] == Some(Ended::Strayed));
         }
         if over {

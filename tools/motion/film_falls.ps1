@@ -23,7 +23,9 @@ Each clip shows both fighters; its label names the one that fell. The fall
 is at -Before steps into the clip (2 s by default), where a fighter counts as
 down: its chest leans past 63 degrees or its hips have sunk. -After films
 that many steps past the fall (45 by default, 0.75 s; 360 shows getting up),
-and the fingerprint is checked only at the default. -Set NAME=VALUE plays
+and the fingerprint is checked only at the default. -GotUp films only falls
+the fighter got up from (a second or more down), each until a second after
+it stood, the longest first. -Set NAME=VALUE plays
 the read-out and the films with a setting changed (`--set`); -SetLater
 NAME=VALUE changes it only from step -SetAt on (60 by default, once the
 game has handed the fighters to their AIs; `RP_SET_LATER`, and the capture
@@ -49,6 +51,7 @@ param(
     [string[]]$Set = @(),
     [string[]]$SetLater = @(),
     [int]$SetAt = 60,
+    [switch]$GotUp,
     [switch]$SkipBuild,
     [switch]$SkipReadOut
 )
@@ -107,6 +110,11 @@ if (-not $SkipReadOut) {
 # Only falls whose film ends before their fight does (20 s, 1200 steps), so
 # that a film of getting up has the time to show it.
 $falls = Import-Csv (Join-Path $Out "falls.csv") | Where-Object { $_.knocked_out -eq "false" -and [int]$_.step + $After -le 1200 }
+# -GotUp: only falls the fighter got up from, a second or more down, each
+# filmed until a second after it stood.
+if ($GotUp) {
+    $falls = $falls | Where-Object { $_.up_after -and [double]$_.up_after -ge 1.0 } | Sort-Object { [double]$_.up_after } -Descending
+}
 $gestures = @{}
 foreach ($line in Get-Content (Join-Path $Out "gestures.txt")) {
     if ($line -match "^seed (\d+): (.+)$") { $gestures[$Matches[1]] = $Matches[2] }
@@ -145,6 +153,7 @@ foreach ($fall in $chosen) {
     $step = [int]$fall.step
     $from = [Math]::Max($Every, $step - $Before)
     $frames = $step + $After
+    if ($GotUp) { $frames = $step + [int]([double]$fall.up_after * 60) + 60 }
     $tag = "{0:D2}_seed{1}_{2}_step{3}" -f $number, $fall.seed, $fall.fighter, $step
     $dir = Join-Path $clipsDir $tag
     New-Item -ItemType Directory -Force $dir | Out-Null
@@ -156,7 +165,7 @@ foreach ($fall in $chosen) {
     }
     $digest = [regex]::Match($printed, "world digest ([0-9a-f]+) after (\d+) steps")
     $same = $digest.Success -and $fall.digest -and $digest.Groups[1].Value -eq $fall.digest
-    $check = if ($After -ne $fingerprintAfter) { "not checked (-After $After)" } elseif (-not $fall.digest) { "no fingerprint (the fight ended first)" } elseif ($same) { "same fight" } else { "NOT THE SAME FIGHT (film $($digest.Groups[1].Value), read-out $($fall.digest))" }
+    $check = if ($After -ne $fingerprintAfter -or $GotUp) { "not checked (-After $After)" } elseif (-not $fall.digest) { "no fingerprint (the fight ended first)" } elseif ($same) { "same fight" } else { "NOT THE SAME FIGHT (film $($digest.Groups[1].Value), read-out $($fall.digest))" }
     $label = "$number. $($fall.kind): seed $($fall.seed), $($fall.fighter) fighter falls $($fall.fell) at $([Math]::Round(($step - $from) / 60.0, 1)) s"
     $clip = Join-Path $clipsDir "$tag.mp4"
     $pattern = Join-Path $dir "frame-*.png"

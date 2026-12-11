@@ -311,6 +311,13 @@ pub struct Practice {
     /// diving forward flat, its hips going 0.3 to 1.1 m/s toward the other
     /// (`print_ai_falls`, 2026-12-11).
     pub upright_punches: f64,
+    /// For the one AI in pairs getting up by itself (`Materials::
+    /// ai_gets_up`), what going down costs, once, as it goes down; down, an
+    /// action is paid for how far up it has got (`one_ai::rise_share`),
+    /// about a tenth lying, and a fall ends nothing. Where a fall ended a
+    /// try as a failure, it cost everything the fighter would have earned
+    /// after it.
+    pub fall_cost: f64,
     /// For the one AI in pairs, what a punch no key asked for costs an
     /// action's reward: that times how straight each arm stands past
     /// `ai_fighters::UNASKED_REACH` of its length (0 there, 1 straight)

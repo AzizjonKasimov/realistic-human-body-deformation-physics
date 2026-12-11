@@ -71,6 +71,11 @@ const REAR_ANKLE: usize = 15;
 /// average), so falls are set against the time spent at each distance.
 const BANDS: [f64; 2] = [0.12, 0.35];
 const BAND_NAMES: [&str; 3] = ["within reach", "near", "far"];
+/// How low a fallen fighter's hips must come, in body heights, for it to
+/// have been on the floor (where its hips count as sunk, `mover::
+/// FALLEN_HIPS`): a fighter that only leaned past where it counts as down
+/// can straighten up again in a moment, which is no getting up.
+const ON_THE_FLOOR: f64 = 0.25;
 
 /// The band room `room` falls in.
 fn band(room: f64) -> usize {
@@ -222,8 +227,12 @@ struct Fall {
     /// The world's fingerprint `AFTER` steps on, if the fight lasted so.
     digest: Option<u64>,
     /// How long it was down, in seconds, if it stood up again before the
-    /// fight ended (getting up by the hand-written moves, `rise.rs`).
+    /// fight ended (getting up by the hand-written moves, `rise.rs`, or by
+    /// its AI, `Materials::ai_gets_up`), and how low its hips came while it
+    /// was down, in body heights: below `ON_THE_FLOOR` it was on the floor,
+    /// above it only leaning past where a fighter counts as down.
     up_after: Option<f64>,
+    lowest_hips: f64,
     /// The moments of the second before, for the sums by kind.
     moments: Vec<Moment>,
 }
@@ -495,6 +504,7 @@ fn fall_of(
         full,
         digest: None,
         up_after: None,
+        lowest_hips: frame.own(world.bones[rig.pelvis].b).1,
         moments,
     }
 }
@@ -507,6 +517,22 @@ struct Fight {
     standing: Sums,
     getting_up: Sums,
     gesture: String,
+    /// With `RP_UNAIDED_STAND`, each time a fighter began standing up out
+    /// of its crouch with no hold on its hips: whether it stood, and how
+    /// long it took or had taken when it sank back; and what it did
+    /// meanwhile.
+    unaided: Vec<(bool, f64)>,
+    unaided_sums: Sums,
+}
+
+/// Whether side-view fighter `body` is standing up out of the crouch or off
+/// the knee the hand-written get-up brought it to (`rise::Down::standing_up`).
+fn standing_up(world: &World, body: usize) -> bool {
+    world.bodies[body]
+        .mover
+        .as_ref()
+        .and_then(|mover| mover.down.as_ref())
+        .is_some_and(|down| down.standing_up())
 }
 
 /// The settings `RP_SET_LATER` names (`NAME=VALUE`, several separated by
@@ -574,7 +600,19 @@ fn falls_in(seed: u64) -> Fight {
     let mut falls: Vec<Fall> = Vec::new();
     let mut sums = Sums::default();
     let mut getting_up = Sums::default();
+    // `RP_UNAIDED_STAND=1`: the hold on the hips taken away while a fighter
+    // stands up out of its crouch, the last stage of the hand-written get-up
+    // (`Mover::stand_up_from`), so that its legs alone must lift it.
+    let unaided_stand = std::env::var("RP_UNAIDED_STAND").is_ok();
+    let carry = world.materials.carry_strength;
+    let mut unaided = Vec::new();
+    let mut unaided_sums = Sums::default();
+    let mut standing_since: [Option<usize>; 2] = [None; 2];
     for index in 0..steps {
+        if unaided_stand {
+            let rising = (0..2).any(|body| standing_up(&world, body));
+            world.materials.carry_strength = if rising { 0.0 } else { carry };
+        }
         if let Some((at, settings)) = &later {
             if index == *at {
                 crate::apply_settings(&mut world.materials, settings)
@@ -619,6 +657,37 @@ fn falls_in(seed: u64) -> Fight {
             if down && !world.knocked_out(body) {
                 getting_up.add_moment(&moment(&world, body, hit[body], ([0.0; 2], [false; 2])));
             }
+            if down {
+                let (rig, frame) = fighter_of(&world, body);
+                let hips = frame.own(world.bones[rig.pelvis].b).1;
+                if let Some(fall) = falls
+                    .iter_mut()
+                    .rev()
+                    .find(|fall| fall.body == body && fall.up_after.is_none())
+                {
+                    fall.lowest_hips = fall.lowest_hips.min(hips);
+                }
+            }
+            if unaided_stand {
+                let rising = standing_up(&world, body);
+                match (standing_since[body], rising) {
+                    (None, true) => standing_since[body] = Some(played),
+                    (Some(_), true) => {
+                        unaided_sums.add_moment(&moment(
+                            &world,
+                            body,
+                            hit[body],
+                            ([0.0; 2], [false; 2]),
+                        ));
+                    }
+                    (Some(from), false) => {
+                        // Up: down no more; else it sank back to the floor.
+                        unaided.push((!down, (played - from) as f64 * dt));
+                        standing_since[body] = None;
+                    }
+                    (None, false) => {}
+                }
+            }
             if !down && was_down[body] {
                 stood_at[body] = clock;
                 history[body].clear();
@@ -643,6 +712,8 @@ fn falls_in(seed: u64) -> Fight {
         standing: sums,
         getting_up,
         gesture: spec,
+        unaided,
+        unaided_sums,
     }
 }
 
@@ -721,11 +792,15 @@ fn print_ai_falls() {
     played.sort_by_key(|(seed, _)| *seed);
     let mut standing = Sums::default();
     let mut getting_up = Sums::default();
+    let mut unaided: Vec<(bool, f64)> = Vec::new();
+    let mut unaided_sums = Sums::default();
     let mut falls: Vec<Fall> = Vec::new();
     let mut gestures = Vec::new();
     for (seed, fight) in played {
         standing.add(&fight.standing);
         getting_up.add(&fight.getting_up);
+        unaided.extend(fight.unaided);
+        unaided_sums.add(&fight.unaided_sums);
         if !fight.falls.is_empty() {
             gestures.push(format!("seed {seed}: {}", fight.gesture));
         }
@@ -829,7 +904,7 @@ fn print_ai_falls() {
         BANDS[1],
         by_band.join("; ")
     );
-    // Getting up again, by the hand-written moves (`rise.rs`).
+    // Getting up again, by the hand-written moves (`rise.rs`) or the AI.
     let mut times: Vec<f64> = own.iter().filter_map(|fall| fall.up_after).collect();
     times.sort_by(f64::total_cmp);
     let still_down = own.iter().filter(|fall| fall.up_after.is_none()).count();
@@ -845,11 +920,56 @@ fn print_ai_falls() {
             times[times.len() - 1]
         );
     }
+    // Off the floor itself, given time to: the falls whose hips came down
+    // to the floor with 10 s or more of their fight left.
+    let fight_steps = (FIGHT_SECONDS * 60.0) as usize;
+    let floor: Vec<&&Fall> = own
+        .iter()
+        .filter(|fall| fall.lowest_hips < ON_THE_FLOOR && fall.step + 600 <= fight_steps)
+        .collect();
+    let mut floor_times: Vec<f64> = floor.iter().filter_map(|fall| fall.up_after).collect();
+    floor_times.sort_by(f64::total_cmp);
+    println!(
+        "  off the floor (hips down below {ON_THE_FLOOR} body heights, 10 s or more of the fight left): {} of {} stood up again{}; {} of the falls only leaned past where a fighter counts as down, its hips never on the floor",
+        floor_times.len(),
+        floor.len(),
+        if floor_times.is_empty() {
+            String::new()
+        } else {
+            format!(
+                ", down {:.1} s at the middle (fastest {:.1}, slowest {:.1})",
+                floor_times[floor_times.len() / 2],
+                floor_times[0],
+                floor_times[floor_times.len() - 1]
+            )
+        },
+        own.iter().filter(|fall| fall.lowest_hips >= ON_THE_FLOOR).count()
+    );
     println!(
         "  at full strength while getting up: {} (over {:.1} fighter-minutes down)",
         getting_up.strained(),
         f64::from(getting_up.steps) / 3600.0
     );
+    if std::env::var("RP_UNAIDED_STAND").is_ok() {
+        let mut stood: Vec<f64> = unaided
+            .iter()
+            .filter(|(up, _)| *up)
+            .map(|(_, seconds)| *seconds)
+            .collect();
+        stood.sort_by(f64::total_cmp);
+        println!(
+            "standing up out of the crouch with no hold on the hips: {} tries, {} stood up{}, {} sank back to the floor; at full strength meanwhile: {}",
+            unaided.len(),
+            stood.len(),
+            if stood.is_empty() {
+                String::new()
+            } else {
+                format!(" ({:.2} s at the middle)", stood[stood.len() / 2])
+            },
+            unaided.len() - stood.len(),
+            unaided_sums.strained()
+        );
+    }
     if let Ok(folder) = std::env::var("RP_FALLS") {
         let folder = std::path::Path::new(&folder);
         std::fs::create_dir_all(folder).expect("RP_FALLS names a folder to write");

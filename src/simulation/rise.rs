@@ -136,6 +136,9 @@ pub(super) struct Down {
     /// out of a duck (`Mover::crouch`), still down until it stands.
     rise: Option<Rise>,
     standing: bool,
+    /// Getting up by its AI (`Materials::ai_gets_up`): seconds since its
+    /// muscles began coming back after a knockout, or since it fell.
+    ai_awake: Option<f64>,
 }
 
 /// A fighter getting up: the way it takes, the stage it is in, and how the
@@ -299,6 +302,7 @@ impl Down {
             knocked_out: true,
             rise: None,
             standing: false,
+            ai_awake: None,
         }
     }
 
@@ -310,6 +314,24 @@ impl Down {
             knocked_out: false,
             rise: None,
             standing: false,
+            ai_awake: None,
+        }
+    }
+
+    /// Whether it lies limp, knocked out and not yet come to: getting up by
+    /// its AI, it is left to lie until then.
+    pub(super) fn limp_now(&self) -> bool {
+        self.knocked_out && self.age < self.out_for
+    }
+
+    /// Getting up by its AI (`Materials::ai_gets_up`), it has been down `dt`
+    /// seconds more: a fallen fighter moves at once, as a person falling
+    /// does, and a knocked-out one's muscles come back once it comes to
+    /// (`strength`).
+    pub(super) fn ai_wakes(&mut self, dt: f64) {
+        self.age += dt;
+        if !self.limp_now() {
+            self.ai_awake = Some(self.ai_awake.map_or(0.0, |awake| awake + dt));
         }
     }
 
@@ -337,6 +359,13 @@ impl Down {
     pub(super) fn strength(&self) -> f64 {
         if self.standing {
             return 1.0;
+        }
+        // Getting up by its AI: as after a knockout below, from when it
+        // came to.
+        if let (Some(awake), true) = (self.ai_awake, self.knocked_out) {
+            let back = (awake / COME_TO_SECONDS).clamp(0.0, 1.0);
+            let left = (1.0 - back) * (1.0 - back);
+            return 1.0 - left * left;
         }
         match &self.rise {
             None if self.knocked_out => 0.0,

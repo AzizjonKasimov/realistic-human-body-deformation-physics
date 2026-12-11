@@ -322,6 +322,15 @@ const SHOVE_SECONDS: f64 = 0.1;
 /// about 0.40, and below this it has fallen.
 const FALLEN_HIPS: f64 = 0.25;
 
+/// A fighter getting up by its AI (`Materials::ai_gets_up`) is up again
+/// once its hips stand within this many body heights of its stance's
+/// height, as the hand-written get-up's standing up ends, and its chest
+/// leans less than this from upright, in radians (29 degrees: the recorded
+/// boxer's chest leans 14 to 19 degrees forward stepping, and a fighter
+/// whose chest leans past 63 is down, `training::FALLEN_LEAN`).
+const AI_UP_HIPS: f64 = 0.06;
+const AI_UP_LEAN: f64 = 0.5;
+
 impl Step {
     fn new(by: f64) -> Self {
         Self {
@@ -2083,6 +2092,30 @@ impl World {
                 }
             }
             let joints = Joints::of(&pose);
+            // Down and getting up by its AI (`Materials::ai_gets_up`): down
+            // for the fight's rules until it stands, its AI's aims moving it
+            // as they do standing, with no hold on its hips; limp only while
+            // knocked out, and its joints let be until its AI first acts.
+            if self.materials.ai_gets_up && self.bodies[body].ai.is_some() {
+                if let Some(down) = mover.down.as_mut() {
+                    down.ai_wakes(dt);
+                    if down.limp_now() || mover.driven.is_none() {
+                        self.let_fallen_joints_be(&rig);
+                        self.bodies[body].mover = Some(mover);
+                        continue;
+                    }
+                    let thorax = &self.bones[rig.thoracic];
+                    let chest = super::follow::lean_up(frame.own(thorax.a), frame.own(thorax.b));
+                    if hips_up > mover.stance.hips.1 - AI_UP_HIPS && chest.abs() < AI_UP_LEAN {
+                        mover.down = None;
+                    }
+                    self.aim_joints(body, &rig, &frame, &mut mover, &joints, None, dt);
+                    self.carry_hips(&rig, &frame, &mut mover, &joints, dt);
+                    self.place_feet(&rig, &frame, &Joints::of(&planned), swinging, loads, dt);
+                    self.bodies[body].mover = Some(mover);
+                    continue;
+                }
+            }
             if mover.down.as_ref().is_some_and(|down| !down.standing_up()) {
                 // Down: it lies, comes to, or gets up (`rise.rs`).
                 self.drive_down(body, &rig, &frame, &mut mover, dt);

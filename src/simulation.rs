@@ -643,6 +643,16 @@ pub struct Materials {
     /// `training::as_the_ais_learned`). False as built, so that the fights
     /// play as before. Read as the fighters are built.
     pub fighters_by_ai: bool,
+    /// Whether a fighter the movement AI moves gets up by its AI when it
+    /// goes down, rather than by the hand-written get-up (`rise.rs`): it is
+    /// down for the fight's rules as before (`World::fighter_fallen`), but
+    /// its AI goes on moving it, asked to stand, with no hold on its hips or
+    /// chest, until its hips are back near its stance's height and its
+    /// chest near upright (`AI_UP_HIPS`, `AI_UP_LEAN`); knocked out, it lies
+    /// limp for its time first, its muscles then coming back as they do.
+    /// The user's plan of 2026-12-11: teach the AI to get up by itself.
+    /// False as built, so that the fights play as before.
+    pub ai_gets_up: bool,
     /// How firmly legs that carry a fighter's hips push them across toward
     /// where its pose puts them over its feet, and keep its pelvis tilted
     /// as the pose has it, in hertz on the body's weight and on its turning
@@ -987,6 +997,7 @@ impl Default for Materials {
             muscle_speed_implicit: false,
             feet_rest_flat: false,
             fighters_by_ai: false,
+            ai_gets_up: false,
             legs_across_hertz: 2.0,
             legs_tilt_hertz: 3.0,
             legs_up_hertz: 0.0,
