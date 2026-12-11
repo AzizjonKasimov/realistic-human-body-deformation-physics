@@ -306,6 +306,14 @@ impl Down {
         }
     }
 
+    /// Dropped to the floor limp for `limp_for` seconds, as practice starts
+    /// a fighter lying (`training::Practice::start_down`): limp as after a
+    /// knockout, its muscles then coming back, but no knockout, which only
+    /// a blow to the head gives (`World::knocked_out`).
+    pub(super) fn dropped(limp_for: f64) -> Self {
+        Self::knocked_out(limp_for)
+    }
+
     /// Fallen, its weight run past its feet or its hips sunk to the floor.
     pub(super) fn fell() -> Self {
         Self {

@@ -25,7 +25,8 @@ down: its chest leans past 63 degrees or its hips have sunk. -After films
 that many steps past the fall (45 by default, 0.75 s; 360 shows getting up),
 and the fingerprint is checked only at the default. -GotUp films only falls
 the fighter got up from (a second or more down), each until a second after
-it stood, the longest first. -Set NAME=VALUE plays
+it stood, the longest first (-Typical: those nearest the middle time
+down first). -Set NAME=VALUE plays
 the read-out and the films with a setting changed (`--set`); -SetLater
 NAME=VALUE changes it only from step -SetAt on (60 by default, once the
 game has handed the fighters to their AIs; `RP_SET_LATER`, and the capture
@@ -52,6 +53,7 @@ param(
     [string[]]$SetLater = @(),
     [int]$SetAt = 60,
     [switch]$GotUp,
+    [switch]$Typical,
     [switch]$SkipBuild,
     [switch]$SkipReadOut
 )
@@ -114,6 +116,12 @@ $falls = Import-Csv (Join-Path $Out "falls.csv") | Where-Object { $_.knocked_out
 # filmed until a second after it stood.
 if ($GotUp) {
     $falls = $falls | Where-Object { $_.up_after -and [double]$_.up_after -ge 1.0 } | Sort-Object { [double]$_.up_after } -Descending
+    if ($Typical) {
+        # The get-ups nearest the middle time down, rather than the longest.
+        $times = $falls | ForEach-Object { [double]$_.up_after } | Sort-Object
+        $middle = $times[[int]($times.Count / 2)]
+        $falls = $falls | Sort-Object { [Math]::Abs([double]$_.up_after - $middle) }
+    }
 }
 $gestures = @{}
 foreach ($line in Get-Content (Join-Path $Out "gestures.txt")) {

@@ -318,6 +318,19 @@ pub struct Practice {
     /// try as a failure, it cost everything the fighter would have earned
     /// after it.
     pub fall_cost: f64,
+    /// For the one AI in pairs getting up by itself, the share of tries in
+    /// which each fighter starts dropped limp to the floor, shoved forward
+    /// or back as it goes, and gets up once its muscles come back
+    /// (`World::drop_fighter`): falls alone gave it little practice at
+    /// getting up, and a seed that met fewer of them learned to get up off
+    /// the floor in 5 of 77 falls where another learned 51 of 123 (runs
+    /// getup150k_s7 and getup150k, 2026-12-11). 0 for none.
+    pub start_down: f64,
+    /// Whether the muscles' work costs while the fighter is down getting up
+    /// by itself as it does standing (`effort_cost`, 1) or nothing (0):
+    /// free of it, the AI's neck pulled with all its strength on half the
+    /// steps it was down (run getup150k).
+    pub down_effort: f64,
     /// For the one AI in pairs, what a punch no key asked for costs an
     /// action's reward: that times how straight each arm stands past
     /// `ai_fighters::UNASKED_REACH` of its length (0 there, 1 straight)

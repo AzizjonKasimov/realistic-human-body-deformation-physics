@@ -175,6 +175,8 @@ class Engine:
         upright_lean=0.0,
         upright_punches=False,
         fall_cost=0.0,
+        start_down=0.0,
+        down_effort=False,
         unasked_punch_cost=0.0,
         proper_punch_pay=0.0,
         groups=1,
@@ -217,6 +219,8 @@ class Engine:
             + (["--upright-lean", str(upright_lean)] if upright_lean else [])
             + (["--upright-punches"] if upright_punches else [])
             + (["--fall-cost", str(fall_cost)] if fall_cost else [])
+            + (["--start-down", str(start_down)] if start_down else [])
+            + (["--down-effort"] if down_effort else [])
             + (["--unasked-punch-cost", str(unasked_punch_cost)] if unasked_punch_cost else [])
             + (["--proper-punch-pay", str(proper_punch_pay)] if proper_punch_pay else [])
             + (["--groups", str(groups)] if groups > 1 else []),
@@ -1648,6 +1652,8 @@ def main():
         help="with --one-ai: how far forward the chest may lean, in degrees, with what each action's move is for (a step's speed, standing still, a punch's actions paid as standing) paid in full; less the further past it or past upright, nothing from 15 degrees past either (one_ai::upright_share); a punch's pay as it lands left whole; 0 for no limit (the released AI stepped back by bending its chest forward and fell, 2026-12-11)",
     )
     parser.add_argument("--fall-cost", type=float, default=0.0, help="with --one-ai and --set ai_gets_up=true (the AI gets its fighter up by itself, the user's plan of 2026-12-11): what going down costs, once; down, each action is paid for how far up it has got (one_ai::rise_share), and a fall ends nothing")
+    parser.add_argument("--start-down", type=float, default=0.0, help="with --one-ai and --set ai_gets_up=true: the share of tries in which each fighter starts dropped limp to the floor, shoved forward or back, to get itself up once its muscles come back (World::drop_fighter): practice at getting up beyond what falls give")
+    parser.add_argument("--down-effort", action="store_true", help="with --one-ai and --set ai_gets_up=true: the muscles' work costs while the fighter is down as it does standing (--effort-cost), rather than nothing")
     parser.add_argument("--upright-punches", action="store_true", help="with --one-ai and --upright-lean: a punch's own pay (--proper-punch-pay, --landing-pay) held to the chest's lean too, as the moves are: paid by the fist's speed over the floor, a punch earned more the harder the whole body dived after it, and diving punches became the commonest fall (2026-12-11)")
     parser.add_argument("--lr-decay", action="store_true", help="with --one-ai: the learning rates decay linearly to a tenth over the run's --minutes, as XQC's own config has it (lr_end), the actor's and the temperature's at a third of that pace as XQC's code counts them")
     parser.add_argument("--stop-samples", type=int, default=0, help="with --one-ai: end practice at this many samples (and --minutes, if given, whichever comes first), so that runs on a busy PC can be set side by side; the learning-rate decay then follows the samples")

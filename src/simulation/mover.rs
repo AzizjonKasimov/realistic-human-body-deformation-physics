@@ -1738,6 +1738,23 @@ impl World {
     /// (`Mover::down`, `rise.rs`). A fighter down makes no moves and the
     /// other throws no punch at it, for a game's own rules about a knockdown
     /// and its count.
+    /// Drops side-view fighter `body` limp to the floor for `limp_for`
+    /// seconds, shoved `newton_seconds` back as it goes (forward below 0),
+    /// so that a try of practice starts with it lying on its back or front
+    /// (`training::Practice::start_down`); its AI gets it up once its
+    /// muscles come back (`Materials::ai_gets_up`).
+    pub(crate) fn drop_fighter(&mut self, body: usize, limp_for: f64, newton_seconds: f64) {
+        if let Some(mover) = self
+            .bodies
+            .get_mut(body)
+            .and_then(|state| state.mover.as_mut())
+        {
+            mover.go_down(Down::dropped(limp_for));
+            mover.driven = None;
+            mover.shoved = Some((newton_seconds, 0.0));
+        }
+    }
+
     pub fn fighter_fallen(&self, body: usize) -> bool {
         self.bodies
             .get(body)

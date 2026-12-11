@@ -468,6 +468,9 @@ struct AiPractice {
     /// down as its last action ended.
     fall_cost: f64,
     was_down: bool,
+    /// Whether the muscles' work costs while it is down
+    /// (`training::Practice::down_effort`).
+    down_effort: bool,
     /// What a punch no key asked for costs (`training::Practice::
     /// unasked_punch_cost`); since its last action ended, how straight its
     /// arms stood unasked, summed over the steps; and for the punch under
@@ -1453,7 +1456,15 @@ impl World {
         let went_down = rises && fell && !practice.was_down;
         practice.was_down = rises && fell;
         let reward = if rises && fell {
-            one_ai::rise_share(self, body) - if went_down { practice.fall_cost } else { 0.0 }
+            // The muscles' work costs as standing, with `down_effort`.
+            let effort = if practice.down_effort {
+                practice.effort_cost * practice.effort / f64::from(practice.effort_steps.max(1))
+            } else {
+                0.0
+            };
+            one_ai::rise_share(self, body)
+                - effort
+                - if went_down { practice.fall_cost } else { 0.0 }
         } else {
             reward
         };
@@ -1665,6 +1676,7 @@ impl World {
                 own.upright_lean = practice.upright_lean;
                 own.upright_punches = practice.upright_punches > 0.5;
                 own.fall_cost = practice.fall_cost;
+                own.down_effort = practice.down_effort > 0.5;
                 own.unasked_punch_cost = practice.unasked_punch_cost;
                 own.proper_punch_pay = practice.proper_punch_pay;
                 own.critic_inputs = practice.critic_inputs;
@@ -2135,6 +2147,8 @@ mod tests {
                 "upright_lean" => practice.upright_lean = value,
                 "upright_punches" => practice.upright_punches = value,
                 "fall_cost" => practice.fall_cost = value,
+                "start_down" => practice.start_down = value,
+                "down_effort" => practice.down_effort = value,
                 "unasked_punch_cost" => practice.unasked_punch_cost = value,
                 "proper_punch_pay" => practice.proper_punch_pay = value,
                 other => panic!("pay.txt names no pay `{other}`"),

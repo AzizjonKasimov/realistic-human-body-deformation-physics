@@ -156,6 +156,9 @@ pub struct PairEnv {
     /// Seconds until each fighter's next shove (`Practice::pushes`), drawn
     /// anew at each try's start and after each shove; never without pushes.
     push_left: [f64; 2],
+    /// Each fighter is to start this try dropped to the floor, on its
+    /// first step (`Practice::start_down`).
+    drop_at_start: [bool; 2],
     /// The one AI for all moves learns (`one_ai.rs`).
     one_ai: bool,
     tally: Tally,
@@ -225,6 +228,7 @@ impl PairEnv {
             flung: [false; 2],
             hurt: [false; 2],
             push_left: [f64::INFINITY; 2],
+            drop_at_start: [false; 2],
             one_ai,
             tally: Tally::default(),
             seen_size: 0,
@@ -338,6 +342,13 @@ impl PairEnv {
         self.flung = [false; 2];
         self.hurt = [false; 2];
         self.push_left = [self.next_push(), self.next_push()];
+        // No number drawn without `start_down`, so that practice without it
+        // plays as before.
+        if self.practice.start_down > 0.0 {
+            for body in 0..2 {
+                self.drop_at_start[body] = self.uniform() < self.practice.start_down;
+            }
+        }
         // The fighters settled with their first action's start next: each
         // AI's part of that step chooses its move and gives what it sees.
         self.world.practise_ais();
@@ -462,6 +473,18 @@ impl PairEnv {
             if acting[body] {
                 self.world
                     .act_for_ai(body, &actions[body * size..(body + 1) * size]);
+            }
+        }
+        // A fighter starting this try on the floor (`Practice::start_down`)
+        // is dropped limp for 0.4 to 1 s, shoved 20 to 50 newton seconds
+        // forward or back as it goes, so that it lies on its front or its
+        // back, and gets itself up (`Materials::ai_gets_up`).
+        for body in 0..2 {
+            if std::mem::take(&mut self.drop_at_start[body]) {
+                let limp_for = 0.4 + 0.6 * self.uniform();
+                let size = 20.0 + 30.0 * self.uniform();
+                let newton_seconds = if self.uniform() < 0.5 { size } else { -size };
+                self.world.drop_fighter(body, limp_for, newton_seconds);
             }
         }
         let most_try = self

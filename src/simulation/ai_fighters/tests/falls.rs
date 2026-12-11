@@ -523,6 +523,8 @@ struct Fight {
     /// meanwhile.
     unaided: Vec<(bool, f64)>,
     unaided_sums: Sums,
+    /// Punches that landed on a head.
+    head_hits: u32,
 }
 
 /// Whether side-view fighter `body` is standing up out of the crouch or off
@@ -608,6 +610,7 @@ fn falls_in(seed: u64) -> Fight {
     let mut unaided = Vec::new();
     let mut unaided_sums = Sums::default();
     let mut standing_since: [Option<usize>; 2] = [None; 2];
+    let mut head_hits = 0;
     for index in 0..steps {
         if unaided_stand {
             let rising = (0..2).any(|body| standing_up(&world, body));
@@ -631,6 +634,7 @@ fn falls_in(seed: u64) -> Fight {
             if let Some(slot) = hit.get_mut(punch.on) {
                 *slot = true;
             }
+            head_hits += u32::from(punch.struck == Struck::Head);
         }
         for body in 0..2 {
             let down = world.fighter_fallen(body);
@@ -714,6 +718,7 @@ fn falls_in(seed: u64) -> Fight {
         gesture: spec,
         unaided,
         unaided_sums,
+        head_hits,
     }
 }
 
@@ -794,6 +799,7 @@ fn print_ai_falls() {
     let mut getting_up = Sums::default();
     let mut unaided: Vec<(bool, f64)> = Vec::new();
     let mut unaided_sums = Sums::default();
+    let mut head_hits = 0;
     let mut falls: Vec<Fall> = Vec::new();
     let mut gestures = Vec::new();
     for (seed, fight) in played {
@@ -801,6 +807,7 @@ fn print_ai_falls() {
         getting_up.add(&fight.getting_up);
         unaided.extend(fight.unaided);
         unaided_sums.add(&fight.unaided_sums);
+        head_hits += fight.head_hits;
         if !fight.falls.is_empty() {
             gestures.push(format!("seed {seed}: {}", fight.gesture));
         }
@@ -949,6 +956,15 @@ fn print_ai_falls() {
         "  at full strength while getting up: {} (over {:.1} fighter-minutes down)",
         getting_up.strained(),
         f64::from(getting_up.steps) / 3600.0
+    );
+    // How much of the fight they spent down, and whether they still fought.
+    println!(
+        "down, not knocked out, {:.1} of the {:.1} fighter-minutes ({:.0}%); punches landed on a head {} ({:.1} a fighter-minute up)",
+        f64::from(getting_up.steps) / 3600.0,
+        minutes,
+        100.0 * f64::from(getting_up.steps) / 3600.0 / minutes.max(1e-9),
+        head_hits,
+        f64::from(head_hits) / (f64::from(standing.steps) / 3600.0).max(1e-9)
     );
     if std::env::var("RP_UNAIDED_STAND").is_ok() {
         let mut stood: Vec<f64> = unaided
