@@ -1946,6 +1946,7 @@ mod tests {
     use crate::profile::Joints;
 
     mod diagnosis;
+    mod falls;
 
     /// Two fighters the AI moves, in the game's world, by the AIs built in
     /// or, with `RP_AIS=FOLDER`, a training run's (`with_ais`), on the body

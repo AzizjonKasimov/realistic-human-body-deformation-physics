@@ -49,7 +49,9 @@
 //! --spacing S                with --fighters, stand them S body heights apart
 //! --side                     play on two side-view fighters facing each other
 //!                            (`rp::create_side_fighters`) rather than the
-//!                            sandbox's front-view bodies
+//!                            sandbox's front-view bodies, the gesture's moves
+//!                            alone and no tool in the world, as the Fight
+//!                            page plays them
 //! --sound FILE               write the game's own sound for the steps played,
 //!                            as a WAV mixed step by step the way the app plays
 //!                            it (`sound::Mixdown`), each step's sounds starting
@@ -342,10 +344,22 @@ pub async fn run(request: CaptureRequest) {
         }
         // The play is in the world, as the scenarios play it; only its
         // pointer ring is drawn through the view.
-        let input = match &request.play {
+        let mut input = match &request.play {
             Some(play) => play.input(frame, dt, world_frame),
             None => rp::InputState::default(),
         };
+        // The Fight page gives its fighters' world their moves and no tool
+        // (`InputState::default()` with the moves), so a side-view play
+        // keeps only its moves: a gesture's tool, held off to the side where
+        // the sandbox's body stands, touched a fighter stepping back in one
+        // random AI fight in 40 and changed the fight (2026-12-11, fight 40
+        // of `print_ai_falls`).
+        if request.side {
+            input = rp::InputState {
+                moves: input.moves,
+                ..rp::InputState::default()
+            };
+        }
         if input.active {
             app.tool = input.tool;
             app.pointer = app.view.to_screen(rp::Vec2 {

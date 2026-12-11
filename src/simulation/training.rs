@@ -1080,7 +1080,7 @@ fn hinge_name(hinge: Hinge) -> String {
 /// The name of the joint at `place` among those the AI turns
 /// (`ACTION_SIZE`): a pose's joints, in `Hinge::ALL`'s order, then the lead
 /// foot's toes and the rear's.
-fn place_name(place: usize) -> String {
+pub(super) fn place_name(place: usize) -> String {
     match Hinge::ALL.get(place) {
         Some(&hinge) => hinge_name(hinge),
         None => format!("{} toes", ["lead", "rear"][(place - POSE_JOINTS).min(1)]),
@@ -1089,7 +1089,7 @@ fn place_name(place: usize) -> String {
 
 /// Which way the joint at `place` turns, in plain words: first the way its
 /// turn is negative, then positive (`hinge_ways`).
-fn place_ways(place: usize) -> [&'static str; 2] {
+pub(super) fn place_ways(place: usize) -> [&'static str; 2] {
     match Hinge::ALL.get(place) {
         Some(&hinge) => hinge_ways(hinge),
         None => ["curled down", "bent up"],
