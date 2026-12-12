@@ -570,6 +570,14 @@ pub struct Materials {
     /// target_pay`). Off as built, so that the AIs trained before see what
     /// they learned on; the AI's fighter's setting.
     pub ai_targets: bool,
+    /// Whether the move list of an AI that follows one (`ai_targets`) waits
+    /// for its body: its punch and its step go on only as fast as the
+    /// fighter's fist and hips keep up, at a quarter of their speed at the
+    /// slowest (`one_ai::list_paces`), a punch at full speed again once its
+    /// fist is within 4 cm of what it aims at. Without it, the AI fell
+    /// behind the hand-written jab's fist, out in 0.11 s, and learned a
+    /// short punch (2026-12-12). Off as built; the AI's fighter's setting.
+    pub ai_list_waits: bool,
     /// How long each muscle of a side-view fighter the AI moves takes to
     /// change how hard it pulls by its whole strength, building up or
     /// letting go, in seconds (`JointDrive::rise`, as the neck's and head's
@@ -993,6 +1001,7 @@ impl Default for Materials {
             ai_sense_delay: 0,
             ai_present_speeds: false,
             ai_targets: false,
+            ai_list_waits: false,
             muscle_rise: 0.0,
             muscle_lag: 0.0,
             muscle_speed_implicit: false,

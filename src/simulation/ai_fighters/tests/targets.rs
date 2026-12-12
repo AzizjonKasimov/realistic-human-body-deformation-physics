@@ -38,8 +38,10 @@ impl Listed {
 
     /// A step of the world, `made` told the left fighter if given, and its
     /// move list on by the step: made from its mover the first time a key
-    /// comes, told the key, taken on, and stood where the fighter's feet
-    /// are unless it is stepping, as the AI's own is (`World::ai_turn`).
+    /// comes, told the key, taken on (waiting for the fighter's fist and hips
+    /// if its run's list did, `Materials::ai_list_waits`), and stood where
+    /// the fighter's feet are unless it is stepping, as the AI's own is
+    /// (`World::ai_turn`).
     fn step(&mut self, made: Option<Move>) {
         if let Some(made) = made {
             let ghost = self.ghost.get_or_insert_with(|| {
@@ -61,8 +63,15 @@ impl Listed {
         let dt = self.world.materials.fixed_dt;
         let duck_most = self.world.duck_most(0);
         let feet = self.world.fighter_feet(0);
+        let fighter = read_fighter(&self.world, 0);
+        let waits = self.world.materials.ai_list_waits;
         if let Some(ghost) = self.ghost.as_mut() {
-            ghost.advance_ghost(dt, duck_most);
+            let paces = if waits {
+                one_ai::list_paces(ghost, &fighter)
+            } else {
+                [1.0; 2]
+            };
+            ghost.advance_ghost(dt, paces, duck_most);
             if let Some(feet) = feet {
                 ghost.anchor_ghost(feet);
             }
@@ -154,38 +163,33 @@ fn punch_reached(made: Move, press: usize, spacing: f64) -> Option<Reached> {
     })
 }
 
-/// How far the left fighter's hips went over 0.8 s after a step `made` was
-/// pressed at step `press`, and how far its move list's went over its step
-/// (over by 0.6 s), in centimetres, forward positive; and how far its hips
-/// were from the list's halfway through the step.
+/// How far the left fighter's hips went over 1.2 s after a step `made` was
+/// pressed at step `press`, and how far its move list's step is to take it
+/// (`Mover::step_length`: a step's length, or the room ahead), in
+/// centimetres, forward positive; and how far its hips were from the list's
+/// 0.3 s into the step.
 fn step_went(made: Move, press: usize, spacing: f64) -> Option<(f64, f64, f64)> {
     let mut fight = Listed::new(spacing);
     let mut from: Option<(f64, f64)> = None;
-    let (mut list_to, mut middle_off) = (0.0, 0.0);
-    for step in 0..press + 48 {
+    let mut middle_off = 0.0;
+    for step in 0..press + 72 {
         fight.step(Some(made).filter(|_| step == press));
         if step < press {
             continue;
         }
-        let listed = one_ai::targets_of(fight.ghost.as_ref()?).hips.0;
-        let hips = read_fighter(&fight.world, 0).hips.0;
         if from.is_none() {
-            from = Some((hips, listed));
-        }
-        // Once its step is over, the list stands again where the fighter's
-        // feet are.
-        if step + 1 - press <= 35 {
-            list_to = listed;
+            let length = fight.ghost.as_ref()?.step_length()?;
+            from = Some((read_fighter(&fight.world, 0).hips.0, length));
         }
         if step + 1 - press == 18 {
             middle_off = fight.off_target()?.1;
         }
     }
-    let (hips_from, list_from) = from?;
+    let (hips_from, length) = from?;
     let hips_to = read_fighter(&fight.world, 0).hips.0;
     Some((
         (hips_to - hips_from) * METRES * 100.0,
-        (list_to - list_from) * METRES * 100.0,
+        length * METRES * 100.0,
         middle_off,
     ))
 }
@@ -259,7 +263,7 @@ fn print_target_following() {
             spread(&landed, "m/s")
         );
     }
-    println!("Steps (hips over 0.8 s after the key, against the move list's):");
+    println!("Steps (hips over 1.2 s after the key, against the move list's step):");
     for (made, name) in [(Move::StepIn, "step in"), (Move::StepOut, "step out")] {
         let results = crate::simulation::on_all_cores::all_in_order(presses.len(), |index| {
             step_went(made, presses[index], spacing)
@@ -274,7 +278,7 @@ fn print_target_following() {
             .map(|r| r.0 / r.1)
             .collect();
         println!(
-            "  {name}: hips went {}, the list asked {}; as a share of what it asked {}; hips off the list's halfway through the step {}",
+            "  {name}: hips went {}, the list asked {}; as a share of what it asked {}; hips off the list's 0.3 s into the step {}",
             spread(&went, "cm"),
             spread(&asked, "cm"),
             spread(&share, ""),
@@ -375,4 +379,47 @@ fn a_move_list_wants_what_the_hand_written_moves_would_do() {
         "a step out took the list's hips back only {:.3} body heights",
         before - least
     );
+}
+
+/// A list that waits for its body (`Materials::ai_list_waits`) holds its
+/// punch back while the fighter's fist stays in its guard, at a quarter of
+/// its speed at the slowest, and goes at full speed once the fist is at
+/// what the punch aims at.
+#[test]
+fn a_list_that_waits_holds_its_punch_for_a_fist_left_behind() {
+    let materials = Materials {
+        fighters_by_ai: true,
+        ai_targets: true,
+        ai_list_waits: true,
+        ..Materials::default()
+    };
+    let world = with_ais(create_side_fighters_with(materials, 0.55, &[]));
+    let dt = world.materials.fixed_dt;
+    let duck_most = world.duck_most(0);
+    let mut ghost = world.bodies[0].mover.as_ref().expect("a mover").ghost_of();
+    let (aims, room, free, paces) = world.move_list_aims(0);
+    ghost.take_move(Move::Jab, aims, room, free, paces);
+    let still = read_fighter(&world, 0);
+    // The fist left in its guard: the list's fist runs ahead, and the list
+    // slows to a quarter of its speed.
+    let mut waited = ghost.clone();
+    let mut slowest = 1.0f64;
+    let mut steps = 0;
+    while waited.punch_aim().is_some() && steps < 200 {
+        let paces = one_ai::list_paces(&waited, &still);
+        slowest = slowest.min(paces[0]);
+        waited.advance_ghost(dt, paces, duck_most);
+        steps += 1;
+    }
+    assert!(
+        (slowest - one_ai::LIST_SLOWEST).abs() < 1e-9,
+        "the list slowed only to {slowest:.2} of its speed"
+    );
+    // At full speed a jab is out, held and back in 0.33 s (20 steps).
+    assert!(steps > 30, "the waiting jab was over in {steps} steps");
+    // The fist at the aim: the list goes at full speed.
+    let (side, aim) = ghost.punch_aim().expect("a jab's aim");
+    let mut there = still;
+    there.fists[side] = aim;
+    assert_eq!(one_ai::list_paces(&ghost, &there)[0], 1.0);
 }
