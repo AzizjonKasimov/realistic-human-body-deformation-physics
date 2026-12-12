@@ -809,14 +809,7 @@ impl World {
             }
         }
         if let Some(ghost) = &mut ai.ghost {
-            // A list that waits for its body goes on as fast as the fist and
-            // the hips keep up (`Materials::ai_list_waits`).
-            let paces = if self.materials.ai_list_waits {
-                one_ai::list_paces(ghost, &read_fighter(self, body))
-            } else {
-                [1.0; 2]
-            };
-            ghost.advance_ghost(dt, paces, self.duck_most(body));
+            ghost.advance_ghost(dt, self.duck_most(body));
         }
         if ai.practice.is_some() {
             self.note_hits(body, ai);

@@ -83,7 +83,6 @@ named_settings!(
     ai_sense_delay,
     ai_present_speeds,
     ai_targets,
-    ai_list_waits,
     muscle_rise,
     muscle_lag,
     muscle_speed_implicit,

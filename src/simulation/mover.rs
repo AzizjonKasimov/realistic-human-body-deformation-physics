@@ -898,16 +898,13 @@ impl Mover {
     /// `World::drive_movers` takes a fighter's on, but by time alone: its
     /// holds ease (a duck no faster than `duck_most`, `World::duck_most`), a
     /// step's feet come down as their swings end, and a punch goes out and
-    /// back over its whole way, as no fist of its own lands. Its punch and
-    /// its step go on at `paces` of their own speed, the punch's first: 1
-    /// as the hand-written moves go, less for a list that waits for its
-    /// body (`one_ai::list_paces`).
-    pub(super) fn advance_ghost(&mut self, dt: f64, paces: [f64; 2], duck_most: f64) {
+    /// back over its whole way, as no fist of its own lands.
+    pub(super) fn advance_ghost(&mut self, dt: f64, duck_most: f64) {
         self.lean.ease(2.4, dt);
         self.duck.ease_at_most(2.4, duck_most, dt);
         self.block.ease(BLOCK_HERTZ, dt);
         if let Some(step) = &mut self.step {
-            step.age += dt * paces[1];
+            step.age += dt;
             for order in 0..2 {
                 if step.lands(order, true, true) {
                     step.down[order] = Some(step.age);
@@ -923,51 +920,11 @@ impl Mover {
             }
         }
         if let Some(strike) = &mut self.strike {
-            strike.age += dt * paces[0];
+            strike.age += dt;
             if strike.done() {
                 self.strike = None;
             }
         }
-    }
-
-    /// How far behind a ghost's punch, on its way out or held at its end,
-    /// the fighter's own fist is (`fists`, the lead's first, in its own
-    /// frame): along the line the punch is thrown along, from where the
-    /// ghost has its fist now, in body heights (behind positive); and how far
-    /// the fist is from what the punch aims at (`punch_aim`). None once the
-    /// punch comes back, or with none thrown.
-    pub(super) fn strike_lag(&self, fists: [Place; 2]) -> Option<(f64, f64)> {
-        let strike = self.strike?;
-        let (out, stay, _) = strike.seconds();
-        if strike.turned.is_some() || strike.age >= out + stay {
-            return None;
-        }
-        let (pose, line) = self.pose_and_strike_line();
-        let (guard, end) = line?;
-        let (_, aim) = self.punch_aim()?;
-        let side = strike.hand.index();
-        let fist = fists[side];
-        let along = (end.0 - guard.0, end.1 - guard.1);
-        let length = libm::hypot(along.0, along.1).max(EPSILON);
-        let wanted = pose.fists[side];
-        let behind = ((wanted.0 - fist.0) * along.0 + (wanted.1 - fist.1) * along.1) / length;
-        Some((behind, libm::hypot(aim.0 - fist.0, aim.1 - fist.1)))
-    }
-
-    /// How far behind a ghost's step the fighter's own hips are (`hips`, in
-    /// its own frame), the way the step goes, in body heights (behind
-    /// positive); None with no step under way.
-    pub(super) fn step_lag(&self, hips: Place) -> Option<f64> {
-        let step = self.step?;
-        Some((self.pose().hips.0 - hips.0) * step.by.signum())
-    }
-
-    /// How far a ghost's step under way is to take it, in body heights,
-    /// forward positive: as far as a step goes, or as far as the room ahead
-    /// let it (`take_move`).
-    #[cfg(test)]
-    pub(super) fn step_length(&self) -> Option<f64> {
-        self.step.map(|step| step.by)
     }
 
     /// A ghost stands where its fighter's feet are, `feet` as `stands_on`
@@ -983,6 +940,7 @@ impl Mover {
     /// where its fist is to reach, in its own frame: what the punch aims at
     /// within the arm's reach, or as far toward it as the arm reaches
     /// (`STRIKE_REACH`), the end of the line it is thrown along.
+    #[cfg(test)]
     pub(super) fn punch_aim(&self) -> Option<(usize, Place)> {
         let strike = self.strike?;
         let (pose, line) = self.pose_and_strike_line();

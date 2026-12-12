@@ -109,7 +109,7 @@ pub(crate) fn targets_seen(ghost: &Mover, hips: Place, dt: f64, duck_most: f64) 
     for &time in &TARGET_TIMES {
         let at = libm::round(time / dt) as usize;
         while steps < at {
-            ahead.advance_ghost(dt, [1.0; 2], duck_most);
+            ahead.advance_ghost(dt, duck_most);
             steps += 1;
         }
         let wanted = targets_of(&ahead);
@@ -120,42 +120,6 @@ pub(crate) fn targets_seen(ghost: &Mover, hips: Place, dt: f64, duck_most: f64) 
         out.push(wanted.chest as f32);
     }
     out
-}
-
-/// How far behind its move list a fighter's fist or hips may fall, in
-/// metres, before the list waits for them (`Materials::ai_list_waits`): at
-/// full speed within `LIST_SLACK`, slower the farther behind, at
-/// `LIST_SLOWEST` of its speed from `LIST_LEASH` on, so that a punch or a
-/// step waits a moment for a body that cannot keep up and never stands
-/// still. The first test (runs tgt150k and tgt150k_s7, 2026-12-12) found the
-/// fist nearest its aim 150 to 183 ms after a jab's key, after the list's
-/// fist had reached its end at 110 ms and turned back at 130: paid at every
-/// moment for keeping up, the AI learned a short punch rather than a full
-/// one arriving late.
-const LIST_SLACK: f64 = 0.04;
-const LIST_LEASH: f64 = 0.12;
-pub(crate) const LIST_SLOWEST: f64 = 0.25;
-
-/// How fast `ghost`'s punch and its step go on, the punch's first, for a
-/// list that waits for side-view fighter `fighter` (`Mover::advance_ghost`):
-/// by how far behind them its punching fist and its hips are
-/// (`Mover::strike_lag`, `step_lag`), a punch at full speed again once the
-/// fist is within `LIST_SLACK` of what it aims at.
-pub(crate) fn list_paces(ghost: &Mover, fighter: &Reading) -> [f64; 2] {
-    let pace = |behind: f64| {
-        ((LIST_LEASH - behind * METRES) / (LIST_LEASH - LIST_SLACK)).clamp(LIST_SLOWEST, 1.0)
-    };
-    let punch = ghost
-        .strike_lag(fighter.fists)
-        .map_or(1.0, |(behind, from_aim)| {
-            if from_aim * METRES <= LIST_SLACK {
-                1.0
-            } else {
-                pace(behind)
-            }
-        });
-    let step = ghost.step_lag(fighter.hips).map_or(1.0, pace);
-    [punch, step]
 }
 
 /// How much each target counts in `target_share`: each fist, the hips, and
