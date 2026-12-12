@@ -3775,7 +3775,12 @@ landed,struck";
     /// wobble, the root mean square of its turn's second difference from
     /// one thirtieth of a second to the next, in degrees, against the
     /// recordings' (`cargo test --release --lib print_punch_reach_and_shake
-    /// -- --ignored --nocapture`).
+    /// -- --ignored --nocapture`). For an AI that follows a move list
+    /// (`Materials::ai_targets`), also what the list asked beside what the
+    /// AI did: each punch's furthest reach, the list's fist's speed as each
+    /// punch landed, and how steady the list's chest lean and hips were
+    /// against the AI's: whether its punches fall short, land soft or shake
+    /// because the list asked it to.
     #[test]
     #[ignore = "prints punch reach and shaking; run with --ignored --nocapture"]
     fn print_punch_reach_and_shake() {
@@ -3836,6 +3841,21 @@ landed,struck";
             [(0.0f64, 0u32); 4],
             (0.0f64, 0u32),
         ));
+        // For an AI that follows a move list (`Materials::ai_targets`), what
+        // the list itself asked beside what the AI did: each punch's
+        // furthest reach (the punch, the AI's, the list's); each punch it
+        // landed (its speed, the list's fist's speed then, and the list's
+        // fastest in that punch until then); and the steadiness sums, by
+        // what the fighter was doing (`WOBBLE_DOING`), of the list's chest
+        // lean, the AI's, the list's hips, the AI's, and the middle of the
+        // AI's feet, where the list is made to stand (`Mover::anchor_ghost`).
+        #[derive(Default)]
+        struct ListAsked {
+            reaches: Vec<(Clip, f64, f64)>,
+            landings: Vec<(f64, f64, f64)>,
+            steady: [[(f64, u32); 5]; 4],
+        }
+        let list_found = std::sync::Mutex::new(ListAsked::default());
         let next = std::sync::atomic::AtomicUsize::new(0);
         std::thread::scope(|scope| {
             for _ in 0..std::thread::available_parallelism().map_or(4, |n| n.get()) {
@@ -3848,6 +3868,16 @@ landed,struck";
                     let dt = world.materials.fixed_dt;
                     let mut moves = RandomMoves::new(seed);
                     let mut reaches = Vec::new();
+                    let mut listed = ListAsked::default();
+                    // Per fighter: the list's furthest reach in the punch
+                    // under way and its fastest fist there; where its fists
+                    // were a step ago; and its chest lean and hips beside
+                    // the AI's at each action's start.
+                    let mut list_punch: [Option<f64>; 2] = [None, None];
+                    let mut list_fastest = [0.0f64; 2];
+                    let mut list_fists_before: [Option<[Place; 2]>; 2] = [None, None];
+                    type Steady = (f64, f64, Place, Place, f64);
+                    let mut steady_rows: [Vec<Steady>; 2] = [Vec::new(), Vec::new()];
                     let mut wobble = [(0.0f64, 0u32); 4];
                     let mut doing = [[(0.0f64, 0u32); 4]; 4];
                     // The wobble of what the AI's actions asked of each
@@ -3896,6 +3926,20 @@ landed,struck";
                             }
                             let rig = world.bodies[body].fighter.clone().expect("a fighter");
                             let frame = world.fighter_frame(body).expect("a frame");
+                            // The list's pose now, and its fists' speeds since
+                            // the last step, in metres a second.
+                            let list_joints =
+                                ai.ghost.as_ref().map(|ghost| Joints::of(&ghost.pose()));
+                            let list_speeds = list_joints.as_ref().and_then(|joints| {
+                                let before = list_fists_before[body].replace(joints.knuckles)?;
+                                Some([0, 1].map(|k| {
+                                    libm::hypot(
+                                        joints.knuckles[k].0 - before[k].0,
+                                        joints.knuckles[k].1 - before[k].1,
+                                    ) / dt
+                                        * METRES
+                                }))
+                            });
                             // A punch's reach, each step it is under way.
                             if clip.is_strike() && !down {
                                 let side = punching_side(clip).index();
@@ -3908,20 +3952,63 @@ landed,struck";
                                     frame.own(fore.b),
                                     frame.own(hand.b),
                                 );
+                                let list_reach = list_joints.as_ref().map(|joints| {
+                                    reach_of(
+                                        joints.shoulder[side],
+                                        joints.elbow[side],
+                                        joints.wrist[side],
+                                        joints.knuckles[side],
+                                    )
+                                });
                                 // A new punch: a punch where there was none
                                 // or another, or its clock gone back.
                                 let fresh = punch[body].is_none_or(|(was, _)| was != clip)
                                     || ai.move_age < age_before[body];
                                 if fresh {
                                     if let Some(done) = punch[body].take() {
+                                        if let Some(asked) = list_punch[body].take() {
+                                            listed.reaches.push((done.0, done.1, asked));
+                                        }
                                         reaches.push(done);
                                     }
                                     punch[body] = Some((clip, reach));
+                                    list_punch[body] = list_reach;
+                                    list_fastest[body] = 0.0;
                                 } else if let Some((_, most)) = punch[body].as_mut() {
                                     *most = most.max(reach);
+                                    if let (Some(asked), Some(now)) =
+                                        (list_punch[body].as_mut(), list_reach)
+                                    {
+                                        *asked = asked.max(now);
+                                    }
+                                }
+                                if let Some(speeds) = list_speeds {
+                                    list_fastest[body] = list_fastest[body].max(speeds[side]);
                                 }
                             } else if let Some(done) = punch[body].take() {
+                                if let Some(asked) = list_punch[body].take() {
+                                    listed.reaches.push((done.0, done.1, asked));
+                                }
                                 reaches.push(done);
+                            }
+                            // The punches it landed this step, with the list's
+                            // fist's speed then.
+                            if let Some(speeds) = list_speeds {
+                                for landed in world
+                                    .landed_punches()
+                                    .iter()
+                                    .filter(|landed| landed.by == body)
+                                {
+                                    let side = match landed.kind {
+                                        super::super::sight::PunchKind::Jab => 0,
+                                        super::super::sight::PunchKind::Cross => 1,
+                                    };
+                                    listed.landings.push((
+                                        landed.speed,
+                                        speeds[side],
+                                        list_fastest[body].max(speeds[side]),
+                                    ));
+                                }
                             }
                             age_before[body] = ai.move_age;
                             // The wobble, from the turns at each action's start.
@@ -3956,9 +4043,54 @@ landed,struck";
                                         &row[n - 1],
                                     );
                                 }
+                                // The list's chest lean and hips beside the
+                                // AI's, whose second differences are read as
+                                // the joints' turns are.
+                                if let Some(ghost) = ai.ghost.as_ref() {
+                                    let wanted = one_ai::targets_of(ghost);
+                                    let reading = super::super::follow::read_fighter(&world, body);
+                                    let feet = world.fighter_feet(body).unwrap_or([0.0; 2]);
+                                    steady_rows[body].push((
+                                        wanted.chest,
+                                        super::super::follow::chest_lean(&world, body),
+                                        wanted.hips,
+                                        reading.hips,
+                                        0.5 * (feet[0] + feet[1]),
+                                    ));
+                                    let n = steady_rows[body].len();
+                                    if n >= 3 {
+                                        let what = if since_blow[body] <= BLOW_HOLD {
+                                            0
+                                        } else {
+                                            match clip {
+                                                Clip::Stand | Clip::Bounce => 1,
+                                                Clip::Advance | Clip::Retreat => 2,
+                                                Clip::Jab | Clip::Cross => 3,
+                                            }
+                                        };
+                                        let row = &steady_rows[body][n - 3..];
+                                        let bend = |a: f64, b: f64, c: f64| a - 2.0 * b + c;
+                                        let moved = |a: Place, b: Place, c: Place| {
+                                            libm::hypot(bend(a.0, b.0, c.0), bend(a.1, b.1, c.1))
+                                        };
+                                        let parts = [
+                                            bend(row[0].0, row[1].0, row[2].0),
+                                            bend(row[0].1, row[1].1, row[2].1),
+                                            moved(row[0].2, row[1].2, row[2].2),
+                                            moved(row[0].3, row[1].3, row[2].3),
+                                            bend(row[0].4, row[1].4, row[2].4),
+                                        ];
+                                        for (sum, part) in listed.steady[what].iter_mut().zip(parts)
+                                        {
+                                            sum.0 += part * part;
+                                            sum.1 += 1;
+                                        }
+                                    }
+                                }
                             } else if down {
                                 turns[body].clear();
                                 aims[body].clear();
+                                steady_rows[body].clear();
                             }
                         }
                     }
@@ -3978,6 +4110,15 @@ landed,struck";
                         for (sum, group) in sums.iter_mut().zip(mine) {
                             sum.0 += group.0;
                             sum.1 += group.1;
+                        }
+                    }
+                    let mut asked_all = list_found.lock().expect("list found");
+                    asked_all.reaches.extend(listed.reaches);
+                    asked_all.landings.extend(listed.landings);
+                    for (sums, mine) in asked_all.steady.iter_mut().zip(listed.steady) {
+                        for (sum, part) in sums.iter_mut().zip(mine) {
+                            sum.0 += part.0;
+                            sum.1 += part.1;
                         }
                     }
                 });
@@ -4060,6 +4201,63 @@ landed,struck";
                 sums[0].1 / 6,
                 times.join(", ")
             );
+        }
+        // What a move list asked, beside what the AI following it did.
+        let listed = list_found.into_inner().expect("list found");
+        if !listed.reaches.is_empty() {
+            let median = |mut values: Vec<f64>| -> f64 {
+                values.sort_by(f64::total_cmp);
+                values.get(values.len() / 2).copied().unwrap_or(f64::NAN)
+            };
+            println!("the move list's own asks, for the AIs that follow one:");
+            for clip in [Clip::Jab, Clip::Cross] {
+                let mine: Vec<&(Clip, f64, f64)> = listed
+                    .reaches
+                    .iter()
+                    .filter(|(made, _, _)| *made == clip)
+                    .collect();
+                if mine.is_empty() {
+                    continue;
+                }
+                let past = |reach: fn(&(Clip, f64, f64)) -> f64| {
+                    100.0 * mine.iter().filter(|r| reach(r) > 0.9).count() as f64
+                        / mine.len() as f64
+                };
+                println!(
+                    "  {}s: {} punches; furthest reach median: the list's {:.2}, the AI's {:.2}; past 0.9 of the arm: the list's {:.0}% of them, the AI's {:.0}%",
+                    clip.name(),
+                    mine.len(),
+                    median(mine.iter().map(|r| r.2).collect()),
+                    median(mine.iter().map(|r| r.1).collect()),
+                    past(|r| r.2),
+                    past(|r| r.1)
+                );
+            }
+            if !listed.landings.is_empty() {
+                println!(
+                    "  punches landed: {}; the AI's fist at landing median {:.1} m/s; the list's fist at that moment median {:.1} m/s, its fastest in that punch until then median {:.1} m/s",
+                    listed.landings.len(),
+                    median(listed.landings.iter().map(|l| l.0).collect()),
+                    median(listed.landings.iter().map(|l| l.1).collect()),
+                    median(listed.landings.iter().map(|l| l.2).collect())
+                );
+            }
+            println!(
+                "  steadiness, the root mean square of the change of the change from one action to the next, the list's against the AI's:"
+            );
+            let centimetres = METRES * 100.0;
+            for (what, sums) in WOBBLE_DOING.iter().zip(listed.steady) {
+                let rms = |k: usize| (sums[k].0 / f64::from(sums[k].1.max(1))).sqrt();
+                println!(
+                    "    {what:<22} {:>6} actions: chest lean {:.2} against {:.2} deg, hips {:.2} against {:.2} cm; the middle of its feet, where the list stands, {:.2} cm",
+                    sums[0].1,
+                    rms(0).to_degrees(),
+                    rms(1).to_degrees(),
+                    rms(2) * centimetres,
+                    rms(3) * centimetres,
+                    rms(4).abs() * centimetres
+                );
+            }
         }
     }
 
