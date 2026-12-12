@@ -334,15 +334,6 @@ pub struct Practice {
     /// 30 cm toward the other after a punch's key, against 0 to 13 without
     /// it (runs proper150k, proper150k_s7, 2026-12-12).
     pub target_hips: f64,
-    /// With `target_pay`, how near a place must come to its target to be
-    /// paid in full, in metres, the chest's lean within about 3 degrees for
-    /// 2.5 cm; one further off is paid as if that much nearer
-    /// (`one_ai::target_share`); 0 for none. Paid for every millimetre, the
-    /// AI kept correcting small misses standing still and pulled back to
-    /// its places after each blow: its trunk shook 2.6 to 16.6 times the
-    /// recorded person's standing with no key pressed, today's recipe's
-    /// AIs 0.4 to 1.9 (`print_punch_reach_and_shake`, 2026-12-12).
-    pub target_zone: f64,
     /// For the one AI in pairs, the players also press lean back, duck and
     /// block, about half of the keys that draw no move, each held 0.4 to 1.2
     /// s (`pairs::PairEnv::player_move`), so that an AI following a move list
