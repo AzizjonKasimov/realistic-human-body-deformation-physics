@@ -327,6 +327,13 @@ pub struct Practice {
     /// and the AI learned not to throw the cross (the punch trace of run
     /// tgt150k, 2026-12-12).
     pub target_tail: f64,
+    /// With `target_pay`, how many times their share the hips' pay counts
+    /// (`one_ai::target_share`); 0 or 1 for as before. A list holding the
+    /// hips firmer, so that a punch's pay does not draw the fighter forward:
+    /// with the proper punch paid (`proper_punch_pay`), the hips went 8 to
+    /// 30 cm toward the other after a punch's key, against 0 to 13 without
+    /// it (runs proper150k, proper150k_s7, 2026-12-12).
+    pub target_hips: f64,
     /// For the one AI in pairs, the players also press lean back, duck and
     /// block, about half of the keys that draw no move, each held 0.4 to 1.2
     /// s (`pairs::PairEnv::player_move`), so that an AI following a move list

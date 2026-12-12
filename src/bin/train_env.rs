@@ -85,7 +85,8 @@
 //! to where its move list, a ghost of the hand-written moves told the same
 //! keys, wants them, in place of what its move is for (`target_pay`,
 //! `one_ai::target_share`); `--target-tail S` has that share of each place's
-//! pay fall off slowly with its distance (`target_tail`). `--hold-keys` has
+//! pay fall off slowly with its distance (`target_tail`), and `--target-hips
+//! H` has the hips count H times their share (`target_hips`). `--hold-keys` has
 //! the pairs' players press lean back, duck and block too (`hold_keys`).
 //!
 //! With `--pairs`, threads kept for the whole practice step the pairs, each
@@ -738,6 +739,9 @@ fn main() -> io::Result<()> {
             .and_then(|v| v.parse().ok())
             .unwrap_or(0.0),
         target_tail: value("--target-tail")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0),
+        target_hips: value("--target-hips")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0.0),
         unasked_punch_cost: value("--unasked-punch-cost")

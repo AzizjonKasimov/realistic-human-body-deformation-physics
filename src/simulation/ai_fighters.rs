@@ -261,6 +261,16 @@ pub(super) fn per_move_ais() -> &'static TrainedAis {
 
 /// The hand a punch is thrown with: the jab's the lead, the cross's the
 /// rear.
+/// How many times their share the hips count in the move list's pay: the
+/// practice's `target_hips`, or 1, as before, where it is unset.
+fn hips_weight(target_hips: f64) -> f64 {
+    if target_hips > 0.0 {
+        target_hips
+    } else {
+        1.0
+    }
+}
+
 fn punching_side(clip: Clip) -> Side {
     if clip == Clip::Cross {
         Side::Rear
@@ -469,6 +479,9 @@ struct AiPractice {
     /// share of that pay that falls off slowly (`target_tail`).
     target_pay: f64,
     target_tail: f64,
+    /// How many times their share the hips count in that pay, 1 if unset
+    /// (`training::Practice::target_hips`).
+    target_hips: f64,
     /// What a punch no key asked for costs (`training::Practice::
     /// unasked_punch_cost`); since its last action ended, how straight its
     /// arms stood unasked, summed over the steps; and for the punch under
@@ -1350,6 +1363,7 @@ impl World {
                         chest_lean(self, body),
                         &wanted,
                         practice.target_tail,
+                        hips_weight(practice.target_hips),
                     )
             } else if practice.landing_pay > 0.0 && follow.clip.is_strike() {
                 let age = ai
@@ -1657,6 +1671,7 @@ impl World {
                 own.guard_cost = practice.guard_cost;
                 own.target_pay = practice.target_pay;
                 own.target_tail = practice.target_tail;
+                own.target_hips = practice.target_hips;
                 own.unasked_punch_cost = practice.unasked_punch_cost;
                 own.proper_punch_pay = practice.proper_punch_pay;
                 own.critic_inputs = practice.critic_inputs;
@@ -2126,6 +2141,7 @@ mod tests {
                 "guard_cost" => practice.guard_cost = value,
                 "target_pay" => practice.target_pay = value,
                 "target_tail" => practice.target_tail = value,
+                "target_hips" => practice.target_hips = value,
                 "unasked_punch_cost" => practice.unasked_punch_cost = value,
                 "proper_punch_pay" => practice.proper_punch_pay = value,
                 other => panic!("pay.txt names no pay `{other}`"),
@@ -5330,8 +5346,10 @@ landed,struck";
                 let chest = chest_lean(&world, 0);
                 // Paid as the run paid (its `pay.txt`).
                 let tail = ai_pay().target_tail;
-                let share = one_ai::target_share(&fighter, chest, &wanted, tail);
-                let fist_part = one_ai::target_share(&fist_only, wanted.chest, &wanted, tail) - 0.7;
+                let hips = hips_weight(ai_pay().target_hips);
+                let share = one_ai::target_share(&fighter, chest, &wanted, tail, hips);
+                let fist_part = one_ai::target_share(&fist_only, wanted.chest, &wanted, tail, hips)
+                    - (one_ai::target_most(hips) - 0.3);
                 Some(format!(
                     "  list: out {:5.1}  off {:5.1}  elbow {:5.0}  paid {:.2} (fist {:.2} of 0.30)",
                     cm(wanted.fists[side].0 - fighter.hips.0 - guard),

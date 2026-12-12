@@ -176,6 +176,7 @@ class Engine:
         proper_punch_pay=0.0,
         target_pay=0.0,
         target_tail=0.0,
+        target_hips=0.0,
         hold_keys=False,
         groups=1,
     ):
@@ -218,6 +219,7 @@ class Engine:
             + (["--proper-punch-pay", str(proper_punch_pay)] if proper_punch_pay else [])
             + (["--target-pay", str(target_pay)] if target_pay else [])
             + (["--target-tail", str(target_tail)] if target_tail else [])
+            + (["--target-hips", str(target_hips)] if target_hips else [])
             + (["--hold-keys"] if hold_keys else [])
             + (["--groups", str(groups)] if groups > 1 else []),
             stdin=subprocess.PIPE,
@@ -1657,6 +1659,12 @@ def main():
         type=float,
         default=0.0,
         help="with --target-pay: the share of each place's pay that falls off slowly with its distance from its target, exp(-d / 0.25 m), in place of exp(-40 d^2), so that a fist far behind a punch's target still earns something for coming nearer (0: none; the punch trace of run tgt150k found the cross's fist paid nothing once 40 cm behind)",
+    )
+    parser.add_argument(
+        "--target-hips",
+        type=float,
+        default=0.0,
+        help="with --target-pay: how many times their share the hips' pay counts (0 or 1: as before), a list holding the hips firmer, so that a punch's pay does not draw the fighter forward (the proper-punch runs proper150k lunged 8 to 30 cm)",
     )
     parser.add_argument(
         "--hold-keys",

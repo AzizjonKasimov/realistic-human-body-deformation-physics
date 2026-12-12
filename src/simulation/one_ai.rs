@@ -152,8 +152,16 @@ const TARGET_TAIL_METRES: f64 = 0.25;
 /// own to place. With `tail` above 0, that share of each place's pay falls
 /// off slowly with the distance instead (`TARGET_TAIL_METRES`), so that a
 /// fist far behind its target still earns something for coming nearer
-/// (`training::Practice::target_tail`).
-pub(crate) fn target_share(fighter: &Reading, chest: f64, wanted: &Targets, tail: f64) -> f64 {
+/// (`training::Practice::target_tail`). The hips count `hips` times their
+/// share (1 as before; `training::Practice::target_hips`), so that most of
+/// all is `target_most(hips)`.
+pub(crate) fn target_share(
+    fighter: &Reading,
+    chest: f64,
+    wanted: &Targets,
+    tail: f64,
+    hips: f64,
+) -> f64 {
     let apart =
         |a: Place, b: Place| ((a.0 - b.0) * METRES).powi(2) + ((a.1 - b.1) * METRES).powi(2);
     let near = |a: Place, b: Place| {
@@ -164,9 +172,16 @@ pub(crate) fn target_share(fighter: &Reading, chest: f64, wanted: &Targets, tail
     let fists: f64 = (0..2)
         .map(|side| FIST_SHARE * near(fighter.fists[side], wanted.fists[side]))
         .sum();
-    let hips = HIPS_SHARE * near(fighter.hips, wanted.hips);
+    let held = hips * HIPS_SHARE * near(fighter.hips, wanted.hips);
     let lean = CHEST_SHARE * libm::exp(-CHEST_SHARPNESS * (chest - wanted.chest).powi(2));
-    fists + hips + lean
+    fists + held + lean
+}
+
+/// The most `target_share` pays, everything where it should be, the hips
+/// counting `hips` times their share.
+#[cfg(test)]
+pub(crate) fn target_most(hips: f64) -> f64 {
+    2.0 * FIST_SHARE + hips * HIPS_SHARE + CHEST_SHARE
 }
 
 /// How many numbers the one AI's critics see past all its actor sees, with
@@ -878,10 +893,15 @@ mod tests {
             ..Reading::zero()
         };
         let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
-        assert!(close(target_share(&at(0.0), 0.2, &wanted, 0.0), 1.0));
-        assert!(close(target_share(&at(0.0), 0.2, &wanted, 0.5), 1.0));
+        assert!(close(target_share(&at(0.0), 0.2, &wanted, 0.0, 1.0), 1.0));
+        assert!(close(target_share(&at(0.0), 0.2, &wanted, 0.5, 1.0), 1.0));
+        assert!(close(
+            target_share(&at(0.0), 0.2, &wanted, 0.5, 4.0),
+            target_most(4.0)
+        ));
         let nearer = |tail: f64| {
-            target_share(&at(0.4), 0.2, &wanted, tail) - target_share(&at(0.5), 0.2, &wanted, tail)
+            target_share(&at(0.4), 0.2, &wanted, tail, 1.0)
+                - target_share(&at(0.5), 0.2, &wanted, tail, 1.0)
         };
         assert!(
             nearer(0.0) < 0.001,
