@@ -111,6 +111,11 @@ struct Reached {
     nearest: f64,
     at_ms: f64,
     landed: Option<f64>,
+    /// How fast the move list's own fist went as it came nearest what the
+    /// punch aims at, and its fastest on the way, in metres a second: what
+    /// a fist following it exactly would land at.
+    list_at_aim: f64,
+    list_fastest: f64,
 }
 
 /// The left fighter's punch `made` pressed at step `press` of a fight
@@ -120,6 +125,8 @@ fn punch_reached(made: Move, press: usize, spacing: f64) -> Option<Reached> {
     let dt = fight.world.materials.fixed_dt;
     let mut aim: Option<(usize, Place)> = None;
     let (mut nearest, mut at_ms, mut landed) = (f64::INFINITY, 0.0, None::<f64>);
+    let mut list_was: Option<Place> = None;
+    let (mut list_nearest, mut list_at_aim, mut list_fastest) = (f64::INFINITY, 0.0, 0.0f64);
     for step in 0..press + 36 {
         fight.step(Some(made).filter(|_| step == press));
         if step < press {
@@ -132,6 +139,24 @@ fn punch_reached(made: Move, press: usize, spacing: f64) -> Option<Reached> {
         let Some((side, at)) = aim else {
             continue;
         };
+        // The list's own fist, its speed over the step, and how near it came.
+        if let Some(ghost) = fight
+            .ghost
+            .as_ref()
+            .filter(|ghost| ghost.punch_aim().is_some())
+        {
+            let listed = one_ai::targets_of(ghost).fists[side];
+            if let Some(was) = list_was {
+                let speed = libm::hypot(listed.0 - was.0, listed.1 - was.1) * METRES / dt;
+                list_fastest = list_fastest.max(speed);
+                let off = libm::hypot(listed.0 - at.0, listed.1 - at.1);
+                if off < list_nearest {
+                    list_nearest = off;
+                    list_at_aim = speed;
+                }
+            }
+            list_was = Some(listed);
+        }
         let fist = read_fighter(&fight.world, 0).fists[side];
         let off = libm::hypot(fist.0 - at.0, fist.1 - at.1) * METRES * 100.0;
         if off < nearest {
@@ -151,6 +176,8 @@ fn punch_reached(made: Move, press: usize, spacing: f64) -> Option<Reached> {
         nearest,
         at_ms,
         landed,
+        list_at_aim,
+        list_fastest,
     })
 }
 
@@ -246,14 +273,18 @@ fn print_target_following() {
         let nearest: Vec<f64> = reached.iter().map(|r| r.nearest).collect();
         let at: Vec<f64> = reached.iter().map(|r| r.at_ms).collect();
         let landed: Vec<f64> = reached.iter().filter_map(|r| r.landed).collect();
+        let list_at_aim: Vec<f64> = reached.iter().map(|r| r.list_at_aim).collect();
+        let list_fastest: Vec<f64> = reached.iter().map(|r| r.list_fastest).collect();
         println!(
-            "  {name}: nearest its aim {}; within {reach_cm:.0} cm in {} of {}; nearest at {}; landed {} times, at {}",
+            "  {name}: nearest its aim {}; within {reach_cm:.0} cm in {} of {}; nearest at {}; landed {} times, at {}; the list's own fist at its aim {}, at its fastest {}",
             spread(&nearest, "cm"),
             nearest.iter().filter(|&&cm| cm <= reach_cm).count(),
             presses.len(),
             spread(&at, "ms"),
             landed.len(),
-            spread(&landed, "m/s")
+            spread(&landed, "m/s"),
+            spread(&list_at_aim, "m/s"),
+            spread(&list_fastest, "m/s")
         );
     }
     println!("Steps (hips over 1.2 s after the key, against the move list's step):");
