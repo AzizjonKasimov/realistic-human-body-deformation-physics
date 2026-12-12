@@ -177,6 +177,7 @@ class Engine:
         target_pay=0.0,
         target_tail=0.0,
         target_hips=0.0,
+        target_zone=0.0,
         hold_keys=False,
         groups=1,
     ):
@@ -220,6 +221,7 @@ class Engine:
             + (["--target-pay", str(target_pay)] if target_pay else [])
             + (["--target-tail", str(target_tail)] if target_tail else [])
             + (["--target-hips", str(target_hips)] if target_hips else [])
+            + (["--target-zone", str(target_zone)] if target_zone else [])
             + (["--hold-keys"] if hold_keys else [])
             + (["--groups", str(groups)] if groups > 1 else []),
             stdin=subprocess.PIPE,
@@ -1665,6 +1667,12 @@ def main():
         type=float,
         default=0.0,
         help="with --target-pay: how many times their share the hips' pay counts (0 or 1: as before), a list holding the hips firmer, so that a punch's pay does not draw the fighter forward (the proper-punch runs proper150k lunged 8 to 30 cm)",
+    )
+    parser.add_argument(
+        "--target-zone",
+        type=float,
+        default=0.0,
+        help="with --target-pay: how near, in metres, a place must come to its target to be paid in full (the chest's lean within about 3 degrees for 2.5 cm), one further off paid as if that much nearer (0: none); paid for every millimetre, the move-list AIs kept twitching standing still",
     )
     parser.add_argument(
         "--hold-keys",

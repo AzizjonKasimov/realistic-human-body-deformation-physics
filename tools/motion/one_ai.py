@@ -602,6 +602,7 @@ def pay_lines(args) -> str:
         "target_pay": args.target_pay,
         "target_tail": args.target_tail,
         "target_hips": args.target_hips,
+        "target_zone": args.target_zone,
     }
     return "".join(f"{name}={value:g}\n" for name, value in pay.items())
 
@@ -705,6 +706,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         target_pay=args.target_pay,
         target_tail=args.target_tail,
         target_hips=args.target_hips,
+        target_zone=args.target_zone,
         hold_keys=args.hold_keys,
         groups=args.groups,
     )
@@ -1078,6 +1080,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         + (f", each action paid up to {args.target_pay:g} for how near its fists, hips and chest were to its move list's targets, in place of the move's end" if args.target_pay else "")
         + (f" ({args.target_tail:g} of each place's pay falling off slowly, exp(-d / 0.25 m))" if args.target_tail else "")
         + (f" (the hips counting {args.target_hips:g} times their share)" if args.target_hips else "")
+        + (f" (each place within {args.target_zone * 100:g} cm of its target paid in full)" if args.target_zone else "")
         + (", the players pressing lean back, duck and block too" if args.hold_keys else "")
         + (f", its actor shown its move and the move's age less and less over the {args.hide_moves_over:,} updates after its first {freeze:,} (none after), its critics throughout" if args.hide_moves_over else "")
         + (f", a hard, early hit on the head paid up to {args.hard_hit_pay:g} more" if args.hard_hit_pay else "")

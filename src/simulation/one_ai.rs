@@ -154,28 +154,48 @@ const TARGET_TAIL_METRES: f64 = 0.25;
 /// fist far behind its target still earns something for coming nearer
 /// (`training::Practice::target_tail`). The hips count `hips` times their
 /// share (1 as before; `training::Practice::target_hips`), so that most of
-/// all is `target_most(hips)`.
+/// all is `target_most(hips)`. With `zone` above 0, each place within that
+/// many metres of its target, and the chest's lean within
+/// `CHEST_ZONE_PER_METRE` times as many radians of its, is paid in full,
+/// and one further off as if it were that much nearer
+/// (`training::Practice::target_zone`).
 pub(crate) fn target_share(
     fighter: &Reading,
     chest: f64,
     wanted: &Targets,
     tail: f64,
     hips: f64,
+    zone: f64,
 ) -> f64 {
     let apart =
         |a: Place, b: Place| ((a.0 - b.0) * METRES).powi(2) + ((a.1 - b.1) * METRES).powi(2);
     let near = |a: Place, b: Place| {
         let squared = apart(a, b);
+        let (squared, off) = if zone > 0.0 {
+            let off = (squared.sqrt() - zone).max(0.0);
+            (off * off, off)
+        } else {
+            (squared, squared.sqrt())
+        };
         (1.0 - tail) * libm::exp(-TARGET_SHARPNESS * squared)
-            + tail * libm::exp(-squared.sqrt() / TARGET_TAIL_METRES)
+            + tail * libm::exp(-off / TARGET_TAIL_METRES)
     };
     let fists: f64 = (0..2)
         .map(|side| FIST_SHARE * near(fighter.fists[side], wanted.fists[side]))
         .sum();
     let held = hips * HIPS_SHARE * near(fighter.hips, wanted.hips);
-    let lean = CHEST_SHARE * libm::exp(-CHEST_SHARPNESS * (chest - wanted.chest).powi(2));
+    let lean_off = if zone > 0.0 {
+        ((chest - wanted.chest).abs() - zone * CHEST_ZONE_PER_METRE).max(0.0)
+    } else {
+        chest - wanted.chest
+    };
+    let lean = CHEST_SHARE * libm::exp(-CHEST_SHARPNESS * lean_off.powi(2));
     fists + held + lean
 }
+
+/// How wide the chest lean's close-enough zone is, in radians, for each
+/// metre of the places' (`target_share`'s `zone`): 3 degrees for 2.5 cm.
+const CHEST_ZONE_PER_METRE: f64 = 2.094;
 
 /// The most `target_share` pays, everything where it should be, the hips
 /// counting `hips` times their share.
@@ -893,15 +913,36 @@ mod tests {
             ..Reading::zero()
         };
         let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
-        assert!(close(target_share(&at(0.0), 0.2, &wanted, 0.0, 1.0), 1.0));
-        assert!(close(target_share(&at(0.0), 0.2, &wanted, 0.5, 1.0), 1.0));
         assert!(close(
-            target_share(&at(0.0), 0.2, &wanted, 0.5, 4.0),
+            target_share(&at(0.0), 0.2, &wanted, 0.0, 1.0, 0.0),
+            1.0
+        ));
+        assert!(close(
+            target_share(&at(0.0), 0.2, &wanted, 0.5, 1.0, 0.0),
+            1.0
+        ));
+        assert!(close(
+            target_share(&at(0.0), 0.2, &wanted, 0.5, 4.0, 0.0),
             target_most(4.0)
         ));
+        // Within the close-enough zone, full pay; beyond it, as if that
+        // much nearer: 2 cm off is a hit with a 2.5 cm zone, and 4 cm off
+        // is paid as 1.5 cm off is without one.
+        assert!(close(
+            target_share(&at(0.02), 0.2, &wanted, 0.5, 1.0, 0.025),
+            1.0
+        ));
+        assert!(close(
+            target_share(&at(0.04), 0.2, &wanted, 0.5, 1.0, 0.025),
+            target_share(&at(0.015), 0.2, &wanted, 0.5, 1.0, 0.0)
+        ));
+        assert!(close(
+            target_share(&at(0.0), 0.2 + 0.05, &wanted, 0.5, 1.0, 0.025),
+            1.0
+        ));
         let nearer = |tail: f64| {
-            target_share(&at(0.4), 0.2, &wanted, tail, 1.0)
-                - target_share(&at(0.5), 0.2, &wanted, tail, 1.0)
+            target_share(&at(0.4), 0.2, &wanted, tail, 1.0, 0.0)
+                - target_share(&at(0.5), 0.2, &wanted, tail, 1.0, 0.0)
         };
         assert!(
             nearer(0.0) < 0.001,

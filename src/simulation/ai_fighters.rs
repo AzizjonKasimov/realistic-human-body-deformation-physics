@@ -482,6 +482,9 @@ struct AiPractice {
     /// How many times their share the hips count in that pay, 1 if unset
     /// (`training::Practice::target_hips`).
     target_hips: f64,
+    /// How near a place must come to its target to be paid in full
+    /// (`training::Practice::target_zone`).
+    target_zone: f64,
     /// What a punch no key asked for costs (`training::Practice::
     /// unasked_punch_cost`); since its last action ended, how straight its
     /// arms stood unasked, summed over the steps; and for the punch under
@@ -1364,6 +1367,7 @@ impl World {
                         &wanted,
                         practice.target_tail,
                         hips_weight(practice.target_hips),
+                        practice.target_zone,
                     )
             } else if practice.landing_pay > 0.0 && follow.clip.is_strike() {
                 let age = ai
@@ -1672,6 +1676,7 @@ impl World {
                 own.target_pay = practice.target_pay;
                 own.target_tail = practice.target_tail;
                 own.target_hips = practice.target_hips;
+                own.target_zone = practice.target_zone;
                 own.unasked_punch_cost = practice.unasked_punch_cost;
                 own.proper_punch_pay = practice.proper_punch_pay;
                 own.critic_inputs = practice.critic_inputs;
@@ -2142,6 +2147,7 @@ mod tests {
                 "target_pay" => practice.target_pay = value,
                 "target_tail" => practice.target_tail = value,
                 "target_hips" => practice.target_hips = value,
+                "target_zone" => practice.target_zone = value,
                 "unasked_punch_cost" => practice.unasked_punch_cost = value,
                 "proper_punch_pay" => practice.proper_punch_pay = value,
                 other => panic!("pay.txt names no pay `{other}`"),
@@ -5371,9 +5377,11 @@ landed,struck";
                 // Paid as the run paid (its `pay.txt`).
                 let tail = ai_pay().target_tail;
                 let hips = hips_weight(ai_pay().target_hips);
-                let share = one_ai::target_share(&fighter, chest, &wanted, tail, hips);
-                let fist_part = one_ai::target_share(&fist_only, wanted.chest, &wanted, tail, hips)
-                    - (one_ai::target_most(hips) - 0.3);
+                let zone = ai_pay().target_zone;
+                let share = one_ai::target_share(&fighter, chest, &wanted, tail, hips, zone);
+                let fist_part =
+                    one_ai::target_share(&fist_only, wanted.chest, &wanted, tail, hips, zone)
+                        - (one_ai::target_most(hips) - 0.3);
                 Some(format!(
                     "  list: out {:5.1}  off {:5.1}  elbow {:5.0}  paid {:.2} (fist {:.2} of 0.30)",
                     cm(wanted.fists[side].0 - fighter.hips.0 - guard),
