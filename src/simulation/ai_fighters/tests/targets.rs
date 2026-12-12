@@ -154,38 +154,35 @@ fn punch_reached(made: Move, press: usize, spacing: f64) -> Option<Reached> {
     })
 }
 
-/// How far the left fighter's hips went over 0.8 s after a step `made` was
-/// pressed at step `press`, and how far its move list's went over its step
-/// (over by 0.6 s), in centimetres, forward positive; and how far its hips
-/// were from the list's halfway through the step.
+/// How far the left fighter's hips went over 1.2 s after a step `made` was
+/// pressed at step `press`, and how far its move list's step is to take it
+/// (`Mover::step_length`: a step's length, or the room ahead), in
+/// centimetres, forward positive; and how far its hips were from the list's
+/// 0.3 s into the step. Over 0.8 s, before a fighter that stepped had come
+/// back, the first move-list AI's steps in read 9.6 cm where over 1.2 s
+/// they read 1.1.
 fn step_went(made: Move, press: usize, spacing: f64) -> Option<(f64, f64, f64)> {
     let mut fight = Listed::new(spacing);
     let mut from: Option<(f64, f64)> = None;
-    let (mut list_to, mut middle_off) = (0.0, 0.0);
-    for step in 0..press + 48 {
+    let mut middle_off = 0.0;
+    for step in 0..press + 72 {
         fight.step(Some(made).filter(|_| step == press));
         if step < press {
             continue;
         }
-        let listed = one_ai::targets_of(fight.ghost.as_ref()?).hips.0;
-        let hips = read_fighter(&fight.world, 0).hips.0;
         if from.is_none() {
-            from = Some((hips, listed));
-        }
-        // Once its step is over, the list stands again where the fighter's
-        // feet are.
-        if step + 1 - press <= 35 {
-            list_to = listed;
+            let length = fight.ghost.as_ref()?.step_length()?;
+            from = Some((read_fighter(&fight.world, 0).hips.0, length));
         }
         if step + 1 - press == 18 {
             middle_off = fight.off_target()?.1;
         }
     }
-    let (hips_from, list_from) = from?;
+    let (hips_from, length) = from?;
     let hips_to = read_fighter(&fight.world, 0).hips.0;
     Some((
         (hips_to - hips_from) * METRES * 100.0,
-        (list_to - list_from) * METRES * 100.0,
+        length * METRES * 100.0,
         middle_off,
     ))
 }
@@ -259,7 +256,7 @@ fn print_target_following() {
             spread(&landed, "m/s")
         );
     }
-    println!("Steps (hips over 0.8 s after the key, against the move list's):");
+    println!("Steps (hips over 1.2 s after the key, against the move list's step):");
     for (made, name) in [(Move::StepIn, "step in"), (Move::StepOut, "step out")] {
         let results = crate::simulation::on_all_cores::all_in_order(presses.len(), |index| {
             step_went(made, presses[index], spacing)
@@ -274,7 +271,7 @@ fn print_target_following() {
             .map(|r| r.0 / r.1)
             .collect();
         println!(
-            "  {name}: hips went {}, the list asked {}; as a share of what it asked {}; hips off the list's halfway through the step {}",
+            "  {name}: hips went {}, the list asked {}; as a share of what it asked {}; hips off the list's 0.3 s into the step {}",
             spread(&went, "cm"),
             spread(&asked, "cm"),
             spread(&share, ""),

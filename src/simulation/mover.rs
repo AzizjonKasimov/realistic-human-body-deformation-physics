@@ -927,6 +927,14 @@ impl Mover {
         }
     }
 
+    /// How far a ghost's step under way is to take it, in body heights,
+    /// forward positive: as far as a step goes, or as far as the room ahead
+    /// let it (`take_move`).
+    #[cfg(test)]
+    pub(super) fn step_length(&self) -> Option<f64> {
+        self.step.map(|step| step.by)
+    }
+
     /// A ghost stands where its fighter's feet are, `feet` as `stands_on`
     /// takes them, unless it is stepping: a step's hips go on from where it
     /// began.
