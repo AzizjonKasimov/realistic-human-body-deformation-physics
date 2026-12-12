@@ -292,7 +292,11 @@ fn print_target_following() {
         let column = |k: usize| rows.iter().map(|row| row[k]).collect::<Vec<_>>();
         println!(
             "  {name}{}: lead {}, rear {}, hips {}, chest {}, share {}",
-            if practised { "" } else { " (never practised)" },
+            if practised {
+                ""
+            } else {
+                " (practised only with --hold-keys)"
+            },
             spread(&column(0), "cm"),
             spread(&column(1), "cm"),
             spread(&column(2), "cm"),
