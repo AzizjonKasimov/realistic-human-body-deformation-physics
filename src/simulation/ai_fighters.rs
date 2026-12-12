@@ -4250,7 +4250,8 @@ landed,struck";
         }
         // What a move list asked, beside what the AI following it did.
         let listed = list_found.into_inner().expect("list found");
-        if !listed.reaches.is_empty() {
+        let steadied = listed.steady.iter().any(|sums| sums[0].1 > 0);
+        if !listed.reaches.is_empty() || steadied {
             let median = |mut values: Vec<f64>| -> f64 {
                 values.sort_by(f64::total_cmp);
                 values.get(values.len() / 2).copied().unwrap_or(f64::NAN)
