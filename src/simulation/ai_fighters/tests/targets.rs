@@ -47,7 +47,8 @@ impl Listed {
                     .mover
                     .as_ref()
                     .expect("a mover")
-                    .ghost_of();
+                    .ghost_of()
+                    .with_punch_delay(self.world.materials.ai_list_punch_delay);
                 if let Some(feet) = self.world.fighter_feet(0) {
                     ghost.anchor_ghost(feet);
                 }
