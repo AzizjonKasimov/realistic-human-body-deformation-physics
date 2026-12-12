@@ -320,6 +320,13 @@ pub struct Practice {
     /// agreed for a body AI under a move list (2026-12-12), each new move
     /// then a new target, not a new pay.
     pub target_pay: f64,
+    /// With `target_pay`, the share of each place's pay that falls off
+    /// slowly with its distance from its target, exp(-d / 0.25 m), in place
+    /// of exp(-40 d^2) (`one_ai::target_share`); 0 for none. With none, a
+    /// fist 40 cm behind a punch's target was paid nothing for coming nearer,
+    /// and the AI learned not to throw the cross (the punch trace of run
+    /// tgt150k, 2026-12-12).
+    pub target_tail: f64,
 }
 
 /// The share of a punch's reward that is for its fist coming to its target

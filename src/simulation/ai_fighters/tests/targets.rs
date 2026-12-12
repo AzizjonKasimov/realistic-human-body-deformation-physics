@@ -82,7 +82,7 @@ impl Listed {
             [0, 1].map(|k| cm(fighter.fists[k], wanted.fists[k])),
             cm(fighter.hips, wanted.hips),
             ((chest - wanted.chest) * 180.0 / std::f64::consts::PI).abs(),
-            one_ai::target_share(&fighter, chest, &wanted),
+            one_ai::target_share(&fighter, chest, &wanted, 0.0),
         ))
     }
 }

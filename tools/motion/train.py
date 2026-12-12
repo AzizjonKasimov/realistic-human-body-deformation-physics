@@ -175,6 +175,7 @@ class Engine:
         unasked_punch_cost=0.0,
         proper_punch_pay=0.0,
         target_pay=0.0,
+        target_tail=0.0,
         groups=1,
     ):
         if not EXE.exists():
@@ -215,6 +216,7 @@ class Engine:
             + (["--unasked-punch-cost", str(unasked_punch_cost)] if unasked_punch_cost else [])
             + (["--proper-punch-pay", str(proper_punch_pay)] if proper_punch_pay else [])
             + (["--target-pay", str(target_pay)] if target_pay else [])
+            + (["--target-tail", str(target_tail)] if target_tail else [])
             + (["--groups", str(groups)] if groups > 1 else []),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -1647,6 +1649,12 @@ def main():
         type=float,
         default=0.0,
         help="with --one-ai and --set ai_targets=true: each action paid up to this for how near the fighter's fists, hips and chest are to where its move list (a ghost of the hand-written moves) wants them, in place of what its move is for (one_ai::target_share); with the other pays and prices at 0, the reward is this less the muscles' work, a fall ending the try (the user's three rules for a body AI under a move list, 2026-12-12)",
+    )
+    parser.add_argument(
+        "--target-tail",
+        type=float,
+        default=0.0,
+        help="with --target-pay: the share of each place's pay that falls off slowly with its distance from its target, exp(-d / 0.25 m), in place of exp(-40 d^2), so that a fist far behind a punch's target still earns something for coming nearer (0: none; the punch trace of run tgt150k found the cross's fist paid nothing once 40 cm behind)",
     )
     parser.add_argument(
         "--hide-moves-over",

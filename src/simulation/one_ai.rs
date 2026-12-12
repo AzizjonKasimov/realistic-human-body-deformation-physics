@@ -136,16 +136,31 @@ const CHEST_SHARE: f64 = 0.15;
 const TARGET_SHARPNESS: f64 = 40.0;
 const CHEST_SHARPNESS: f64 = 10.0;
 
+/// How far a place's slowly falling pay reaches, in metres (`target_share`'s
+/// `tail`): exp(-d / 0.25), about 0.79 at 6 cm, 0.45 at 20, 0.20 at 40 and
+/// 0.09 at 60, where exp(-40 d^2) gives 0.03 at 30 and 0.0005 at 40. The
+/// punch trace of run tgt150k (2026-12-12) found the cross's fist paid
+/// 0.00 for 0.2 s once the list's fist had run 40 to 60 cm ahead of it, so
+/// that throwing it earned no more than not throwing it.
+const TARGET_TAIL_METRES: f64 = 0.25;
+
 /// How near side-view fighter `fighter` is to what its move list wants
 /// (`wanted`), from 0 to 1, its chest leaning `chest` radians forward
 /// (`follow::chest_lean`): each fist and the hips by how far they are from
 /// where they should be, and the chest by how far its lean is from the one
 /// it should have (`training::Practice::target_pay`). The feet are the AI's
-/// own to place.
-pub(crate) fn target_share(fighter: &Reading, chest: f64, wanted: &Targets) -> f64 {
+/// own to place. With `tail` above 0, that share of each place's pay falls
+/// off slowly with the distance instead (`TARGET_TAIL_METRES`), so that a
+/// fist far behind its target still earns something for coming nearer
+/// (`training::Practice::target_tail`).
+pub(crate) fn target_share(fighter: &Reading, chest: f64, wanted: &Targets, tail: f64) -> f64 {
     let apart =
         |a: Place, b: Place| ((a.0 - b.0) * METRES).powi(2) + ((a.1 - b.1) * METRES).powi(2);
-    let near = |a: Place, b: Place| libm::exp(-TARGET_SHARPNESS * apart(a, b));
+    let near = |a: Place, b: Place| {
+        let squared = apart(a, b);
+        (1.0 - tail) * libm::exp(-TARGET_SHARPNESS * squared)
+            + tail * libm::exp(-squared.sqrt() / TARGET_TAIL_METRES)
+    };
     let fists: f64 = (0..2)
         .map(|side| FIST_SHARE * near(fighter.fists[side], wanted.fists[side]))
         .sum();
@@ -845,6 +860,40 @@ pub(crate) fn teacher_action(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The move list's pay (`target_share`): a fist on its target earns its
+    /// whole share; one 40 cm behind earns next to nothing more than one 50
+    /// cm behind, unless part of the pay falls off slowly (`tail`), when
+    /// coming nearer pays.
+    #[test]
+    fn a_fist_far_behind_its_target_is_paid_for_coming_nearer_only_with_a_tail() {
+        let wanted = Targets {
+            fists: [(0.5, 0.8), (0.3, 0.8)],
+            hips: (0.0, 0.5),
+            chest: 0.2,
+        };
+        let at = |lead_off_metres: f64| Reading {
+            fists: [(0.5 - lead_off_metres / METRES, 0.8), (0.3, 0.8)],
+            hips: (0.0, 0.5),
+            ..Reading::zero()
+        };
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        assert!(close(target_share(&at(0.0), 0.2, &wanted, 0.0), 1.0));
+        assert!(close(target_share(&at(0.0), 0.2, &wanted, 0.5), 1.0));
+        let nearer = |tail: f64| {
+            target_share(&at(0.4), 0.2, &wanted, tail) - target_share(&at(0.5), 0.2, &wanted, tail)
+        };
+        assert!(
+            nearer(0.0) < 0.001,
+            "no tail paid {:.4} for 10 cm nearer",
+            nearer(0.0)
+        );
+        assert!(
+            nearer(0.5) > 0.005,
+            "half a tail paid only {:.4} for 10 cm nearer",
+            nearer(0.5)
+        );
+    }
 
     /// Prints, as one JSON object a line, each recording the style judge
     /// learns from laid on the fighter's boxer's stance, as the judge sees
