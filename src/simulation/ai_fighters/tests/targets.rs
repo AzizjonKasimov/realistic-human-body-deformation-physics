@@ -47,7 +47,7 @@ impl Listed {
                     .mover
                     .as_ref()
                     .expect("a mover")
-                    .ghost_of();
+                    .ghost_of(self.world.materials.ai_list_fast_punch);
                 if let Some(feet) = self.world.fighter_feet(0) {
                     ghost.anchor_ghost(feet);
                 }
@@ -361,7 +361,13 @@ fn a_move_list_wants_what_the_hand_written_moves_would_do() {
             .expect("a move list once the AI moves the fighter")
     };
     let standing = one_ai::targets_of(&ghost(&world));
-    let stance = one_ai::targets_of(&world.bodies[0].mover.as_ref().expect("a mover").ghost_of());
+    let stance = one_ai::targets_of(
+        &world.bodies[0]
+            .mover
+            .as_ref()
+            .expect("a mover")
+            .ghost_of(false),
+    );
     for k in 0..2 {
         let off = libm::hypot(
             standing.fists[k].0 - stance.fists[k].0,

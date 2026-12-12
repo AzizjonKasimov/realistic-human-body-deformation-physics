@@ -495,6 +495,30 @@ struct Strike {
     /// movement AI throws (`Mover::strike_driven`), whose fist goes as its
     /// recording has it: the hand-written punches' times otherwise.
     given: Option<(f64, f64, f64)>,
+    /// Thrown by a move list whose punches are fastest near their end
+    /// (`Mover::late_punches`): its way out follows `fastest_late`, not
+    /// `smooth`.
+    late: bool,
+}
+
+/// How far from 0 to 1 a punch's way out has gone at `t` of its time, for a
+/// move list whose punches are fastest near their end
+/// (`Materials::ai_list_fast_punch`): its speed grows as t^2 (1 - t)^0.5,
+/// fastest at 0.8 of its time and 70% of its way, 1.7 times its average
+/// speed at 88% of its way and 1.3 at 95%, slowing only in its last few
+/// centimetres; the smoothest path (`smooth`), fastest halfway, has slowed
+/// to its average speed at 88% and to 0.65 of it at 95%. The jaw lies 70 to
+/// 95% of the way along a punch the other fighter is within reach of, and
+/// a fist following the smoothest path reached it at 3.3 to 4.6 m/s and
+/// landed so (run long484k, 2026-12-12), where a boxer's straight punch
+/// lands at 8 to 10 m/s (Adamec et al. 2021). Its position is the integral
+/// of that speed, closed: 1 - (2/3 u^1.5 - 4/5 u^2.5 + 2/7 u^3.5) / (16/105)
+/// with u = 1 - t.
+fn fastest_late(t: f64) -> f64 {
+    let u = 1.0 - t.clamp(0.0, 1.0);
+    let root = u.sqrt();
+    let left = u * root * (2.0 / 3.0 - u * (4.0 / 5.0 - u * (2.0 / 7.0)));
+    1.0 - left / (16.0 / 105.0)
 }
 
 impl Strike {
@@ -517,7 +541,15 @@ impl Strike {
         let (out, stay, back) = self.seconds();
         match self.turned {
             Some((age, reach, _)) => reach * (1.0 - smooth((self.age - age) / back)),
-            None => smooth(self.age / out) - smooth((self.age - out - stay) / back),
+            None => {
+                let gone = self.age / out;
+                let way = if self.late {
+                    fastest_late(gone)
+                } else {
+                    smooth(gone)
+                };
+                way - smooth((self.age - out - stay) / back)
+            }
         }
     }
 
@@ -639,6 +671,10 @@ pub struct Mover {
     /// controller's (`training.rs`). While it is set, the fighter takes no
     /// catching step of its own, so what keeps it up is the controller's.
     pub(super) driven: Option<Driven>,
+    /// A move list's punches are fastest near their end (`fastest_late`):
+    /// a ghost's (`ghost_of`) with `Materials::ai_list_fast_punch`; never a
+    /// fighter's own.
+    late_punches: bool,
 }
 
 /// A pose and joint turns set from outside (`Mover::driven`).
@@ -711,6 +747,7 @@ impl Mover {
             last_toes: None,
             last_hips: None,
             driven: None,
+            late_punches: false,
         }
     }
 
@@ -780,6 +817,7 @@ impl Mover {
             turned: None,
             pace: 1.0,
             given: Some((out, 0.0, back)),
+            late: false,
         });
     }
 
@@ -845,6 +883,7 @@ impl Mover {
                 turned: None,
                 pace: paces[hand.index()],
                 given: None,
+                late: mover.late_punches,
             }
         };
         match made {
@@ -872,9 +911,12 @@ impl Mover {
     /// decision of 2026-12-12), whose pose (`pose`) says where the AI's
     /// fists, hips and chest should be. It stands where this one stands,
     /// doing nothing, its clock stopped so that its stance does not bounce
-    /// (the user chose standing still over bouncing for the AI, 2026-12-03).
-    pub(super) fn ghost_of(&self) -> Mover {
+    /// (the user chose standing still over bouncing for the AI, 2026-12-03),
+    /// its punches fastest near their end with `late_punches`
+    /// (`Materials::ai_list_fast_punch`).
+    pub(super) fn ghost_of(&self, late_punches: bool) -> Mover {
         Mover {
+            late_punches,
             clock: 0.0,
             step: None,
             down: None,
@@ -3174,6 +3216,48 @@ impl World {
             if in_arm(&point) {
                 self.points[index].position = add(point.position, moved(point.position));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A move list's late-fast punch (`fastest_late`) goes from 0 to 1 and
+    /// never back, and where the jaw lies near its end, 88 and 95% of its way,
+    /// it goes faster than the smoothest path (`smooth`) does there.
+    #[test]
+    fn a_late_fast_punch_is_faster_than_the_smoothest_near_its_end() {
+        assert!(fastest_late(0.0).abs() < 1e-12);
+        assert!((fastest_late(1.0) - 1.0).abs() < 1e-12);
+        let mut was = 0.0;
+        for k in 1..=200 {
+            let now = fastest_late(f64::from(k) / 200.0);
+            assert!(now >= was - 1e-12, "it went back at {k}");
+            was = now;
+        }
+        // Its speed, a share of its way a share of its time, where it has
+        // gone `share` of its way.
+        let speed_at = |way: fn(f64) -> f64, share: f64| {
+            let (mut low, mut high) = (0.0, 1.0);
+            for _ in 0..60 {
+                let middle = 0.5 * (low + high);
+                if way(middle) < share {
+                    low = middle;
+                } else {
+                    high = middle;
+                }
+            }
+            (way(low + 1e-4) - way(low - 1e-4)) / 2e-4
+        };
+        for share in [0.88, 0.95] {
+            let late = speed_at(fastest_late, share);
+            let smoothest = speed_at(smooth, share);
+            assert!(
+                late > 1.25 * smoothest,
+                "at {share} of its way: {late:.2} against the smoothest's {smoothest:.2}"
+            );
         }
     }
 }
