@@ -4995,8 +4995,14 @@ landed,struck";
     /// shoulder, elbow and wrist, each as its AI aims it (`one_ai::free_turns` of
     /// its last action) and as it is turned, in degrees from the stance, to
     /// tell an arm its AI aims slowly from one its muscles cannot keep up
-    /// with. Then the recording's punch laid on the fighter's stance, the
-    /// same way, each thirtieth. With `RP_FEATURES=PATH`, what the fighter
+    /// with. For an AI that follows a move list (`Materials::ai_targets`),
+    /// also where the list wants the fist (how far out from the guard, as the
+    /// fist's own column, and how far the fist is from it), the elbow the
+    /// list's pose bends to put it there (`follow::read_pose` of the ghost's
+    /// pose, in degrees from the stance, as the AI's are), and what the
+    /// action ending there was paid (`one_ai::target_share`, the punching
+    /// fist's part of it after). Then the recording's punch laid on the
+    /// fighter's stance, the same way, each thirtieth. With `RP_FEATURES=PATH`, what the fighter
     /// did over each action from the key on, as the style judge is shown it
     /// (`one_ai::amp_features`), goes to `PATH_ai.csv` (the time, the move's
     /// place in `one_ai::MOVES`, the features), and the judge's examples
@@ -5102,8 +5108,36 @@ landed,struck";
                 .map_or([0.0; ACTION_SIZE], |ai| {
                     one_ai::free_turns(&world, 0, &ai.last_action)
                 });
+            // Where its move list wants the fist, if it follows one.
+            let listed = world.bodies[0].ai.as_ref().and_then(|ai| {
+                let ghost = ai.ghost.as_ref()?;
+                let wanted = one_ai::targets_of(ghost);
+                let turns = super::super::follow::read_pose(&ghost.pose(), ai.follow.stance).turns;
+                let off = libm::hypot(
+                    fighter.fists[side].0 - wanted.fists[side].0,
+                    fighter.fists[side].1 - wanted.fists[side].1,
+                );
+                let mut fist_only = fighter;
+                for k in 0..2 {
+                    if k != side {
+                        fist_only.fists[k] = wanted.fists[k];
+                    }
+                }
+                fist_only.hips = wanted.hips;
+                let chest = chest_lean(&world, 0);
+                let share = one_ai::target_share(&fighter, chest, &wanted);
+                let fist_part = one_ai::target_share(&fist_only, wanted.chest, &wanted) - 0.7;
+                Some(format!(
+                    "  list: out {:5.1}  off {:5.1}  elbow {:5.0}  paid {:.2} (fist {:.2} of 0.30)",
+                    cm(wanted.fists[side].0 - fighter.hips.0 - guard),
+                    cm(off),
+                    turns[elbow].to_degrees(),
+                    share,
+                    fist_part
+                ))
+            });
             println!(
-                "  {:4.0} ms  out {:5.1}  hips {:5.1}  straight {:.2}  from jaw ({:6.1}, {:6.1})  shoulder {:5.0} / {:5.0}  elbow {:5.0} / {:5.0}  wrist {:4.0} / {:4.0}  {marked}  {}",
+                "  {:4.0} ms  out {:5.1}  hips {:5.1}  straight {:.2}  from jaw ({:6.1}, {:6.1})  shoulder {:5.0} / {:5.0}  elbow {:5.0} / {:5.0}  wrist {:4.0} / {:4.0}  {marked}  {}{}",
                 (step + 1 - press) as f64 * world.materials.fixed_dt * 1000.0,
                 cm(fighter.fists[side].0 - fighter.hips.0 - guard),
                 cm(fighter.hips.0 - hips_at),
@@ -5116,7 +5150,8 @@ landed,struck";
                 fighter.turns[elbow].to_degrees(),
                 aimed[wrist].to_degrees(),
                 fighter.turns[wrist].to_degrees(),
-                landed.join(", ")
+                landed.join(", "),
+                listed.unwrap_or_default()
             );
         }
         if let Some(path) = &features_to {
