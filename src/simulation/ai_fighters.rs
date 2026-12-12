@@ -3796,7 +3796,13 @@ landed,struck";
     /// AI did: each punch's furthest reach, the list's fist's speed as each
     /// punch landed, and how steady the list's chest lean and hips were
     /// against the AI's: whether its punches fall short, land soft or shake
-    /// because the list asked it to.
+    /// because the list asked it to. With `RP_NO_KEYS` no key is pressed,
+    /// `RP_SPACING` stands the fighters that many body heights apart (far
+    /// apart, nothing of the other's touches them), and `RP_SECONDS` makes
+    /// each fight that long (20 if not): how much each shakes on its own.
+    /// `RP_KEYS_BODY=N` presses keys for fighter N alone (0 the left) and
+    /// `RP_WOBBLE_BODY=N` reads fighter N's shake alone: a fighter that only
+    /// attacks, or one that only stands and takes the other's punches.
     #[test]
     #[ignore = "prints punch reach and shaking; run with --ignored --nocapture"]
     fn print_punch_reach_and_shake() {
@@ -3872,6 +3878,20 @@ landed,struck";
             steady: [[(f64, u32); 5]; 4],
         }
         let list_found = std::sync::Mutex::new(ListAsked::default());
+        let no_keys = std::env::var("RP_NO_KEYS").is_ok();
+        let keys_body: Option<usize> = std::env::var("RP_KEYS_BODY")
+            .ok()
+            .and_then(|v| v.parse().ok());
+        let wobble_body: Option<usize> = std::env::var("RP_WOBBLE_BODY")
+            .ok()
+            .and_then(|v| v.parse().ok());
+        let spacing: Option<f64> = std::env::var("RP_SPACING")
+            .ok()
+            .and_then(|v| v.parse().ok());
+        let fight_seconds: f64 = std::env::var("RP_SECONDS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(20.0);
         let next = std::sync::atomic::AtomicUsize::new(0);
         std::thread::scope(|scope| {
             for _ in 0..std::thread::available_parallelism().map_or(4, |n| n.get()) {
@@ -3880,7 +3900,7 @@ landed,struck";
                     let Some(&seed) = seeds.get(index) else {
                         break;
                     };
-                    let mut world = fighters();
+                    let mut world = spacing.map_or_else(fighters, fighters_at);
                     let dt = world.materials.fixed_dt;
                     let mut moves = RandomMoves::new(seed);
                     let mut reaches = Vec::new();
@@ -3912,10 +3932,13 @@ landed,struck";
                     let mut age_before = [0.0f64; 2];
                     let mut turns: [Vec<[f64; ACTION_SIZE]>; 2] = [Vec::new(), Vec::new()];
                     let mut since_blow = [f64::INFINITY; 2];
-                    for _ in 0..(20.0 / dt) as usize {
+                    for _ in 0..(fight_seconds / dt) as usize {
                         let mut input = InputState::default();
-                        for (body, made) in moves.next_step().into_iter().enumerate() {
-                            if let Some(made) = made {
+                        let pressed = moves.next_step();
+                        for (body, made) in pressed.into_iter().enumerate() {
+                            if let Some(made) = made
+                                .filter(|_| !no_keys && keys_body.is_none_or(|only| only == body))
+                            {
                                 input.moves[body] = Some((body, made));
                             }
                         }
@@ -4028,7 +4051,8 @@ landed,struck";
                             }
                             age_before[body] = ai.move_age;
                             // The wobble, from the turns at each action's start.
-                            let starting = ai.action.is_some_and(|action| action.steps == 1);
+                            let starting = ai.action.is_some_and(|action| action.steps == 1)
+                                && wobble_body.is_none_or(|only| only == body);
                             if starting && !down && ai.settling == 0 {
                                 switching.1 += 1;
                                 turns[body]
