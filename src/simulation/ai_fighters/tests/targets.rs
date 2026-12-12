@@ -408,3 +408,130 @@ fn a_move_list_wants_what_the_hand_written_moves_would_do() {
         before - least
     );
 }
+
+/// Writes, for one punch pressed after the fighters have stood a while,
+/// where the left fighter's move list wants its body and where its body is,
+/// step by step for 0.6 s from the key, into `RP_SERIES=FILE`: a first line
+/// naming the joints, then one JSON object a step, the time after the key in
+/// ms, the list's joints in the fighter's own frame (`Joints::of`), the
+/// body's bones' ends, and the fists and hips the pay measures, for a picture of what the move list is
+/// (`tools/motion/plot_list_frames.py`). `RP_PUNCH=cross` for a cross;
+/// `RP_SPACING` as `print_target_following` takes it.
+#[test]
+#[ignore = "writes a move list's and a body's joints; run with --ignored --nocapture"]
+fn print_list_frames() {
+    let path = std::env::var("RP_SERIES").expect("RP_SERIES names a file to write");
+    let made = if std::env::var("RP_PUNCH").as_deref() == Ok("cross") {
+        Move::Cross
+    } else {
+        Move::Jab
+    };
+    let spacing = std::env::var("RP_SPACING")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(SIDE_FIGHTER_SPACING);
+    let mut listed = Listed::new(spacing);
+    for _ in 0..90 {
+        listed.step(None);
+    }
+    let names = [
+        "hips",
+        "sacrum",
+        "waist",
+        "neck",
+        "skull_base",
+        "skull_top",
+        "hip0",
+        "knee0",
+        "ankle0",
+        "heel0",
+        "ball0",
+        "hip1",
+        "knee1",
+        "ankle1",
+        "heel1",
+        "ball1",
+        "shoulder0",
+        "elbow0",
+        "wrist0",
+        "knuckles0",
+        "shoulder1",
+        "elbow1",
+        "wrist1",
+        "knuckles1",
+    ];
+    let points = |j: &Joints| -> Vec<Place> {
+        let mut out = vec![j.hips, j.sacrum, j.waist, j.neck, j.skull_base, j.skull_top];
+        for side in 0..2 {
+            out.extend([
+                j.hip[side],
+                j.knee[side],
+                j.ankle[side],
+                j.heel[side],
+                j.ball[side],
+            ]);
+        }
+        for side in 0..2 {
+            out.extend([
+                j.shoulder[side],
+                j.elbow[side],
+                j.wrist[side],
+                j.knuckles[side],
+            ]);
+        }
+        out
+    };
+    let json = |places: &[Place]| -> String {
+        places
+            .iter()
+            .map(|p| format!("[{:.4},{:.4}]", p.0, p.1))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let quoted: Vec<String> = names.iter().map(|name| format!("\"{name}\"")).collect();
+    let mut lines = vec![format!("{{\"names\":[{}]}}", quoted.join(","))];
+    let dt = listed.world.materials.fixed_dt;
+    for n in 0..36 {
+        listed.step((n == 0).then_some(made));
+        let ghost = listed.ghost.as_ref().expect("a move list");
+        let wanted = Joints::of(&ghost.pose());
+        // The body as it is: each bone's two ends, and the fists and hips
+        // the pay measures (`read_fighter`).
+        let rig = listed.world.bodies[0].fighter.clone().expect("a fighter");
+        let frame = listed.world.fighter_frame(0).expect("a frame");
+        let mut bones = vec![
+            rig.pelvis,
+            rig.lumbar,
+            rig.thoracic,
+            rig.cervical,
+            rig.skull,
+        ];
+        for side in 0..2 {
+            bones.extend([
+                rig.upper_arms[side],
+                rig.forearms[side],
+                rig.hands[side],
+                rig.thighs[side],
+                rig.shins[side],
+                rig.feet[side],
+            ]);
+        }
+        let ends: Vec<Place> = bones
+            .iter()
+            .flat_map(|&bone| {
+                let bone = listed.world.bones[bone];
+                [frame.own(bone.a), frame.own(bone.b)]
+            })
+            .collect();
+        let reading = super::super::super::follow::read_fighter(&listed.world, 0);
+        lines.push(format!(
+            "{{\"ms\":{:.1},\"list\":[{}],\"bones\":[{}],\"paid\":[{}]}}",
+            (n as f64 + 1.0) * dt * 1000.0,
+            json(&points(&wanted)),
+            json(&ends),
+            json(&[reading.fists[0], reading.fists[1], reading.hips])
+        ));
+    }
+    std::fs::write(&path, lines.join("\n") + "\n").expect("RP_SERIES names a file to write");
+    println!("wrote {path}");
+}
