@@ -570,12 +570,6 @@ pub struct Materials {
     /// target_pay`). Off as built, so that the AIs trained before see what
     /// they learned on; the AI's fighter's setting.
     pub ai_targets: bool,
-    /// How long after a punch's key the AI's move list sets its fist off,
-    /// in seconds (`Mover::with_punch_delay`): 0, as built, at once, before
-    /// any body can move; about 0.05, when the AI's body can first move, so
-    /// that following the list can pay for a punch's fast part. The
-    /// hand-written fighters' own punches never wait.
-    pub ai_list_punch_delay: f64,
     /// How long each muscle of a side-view fighter the AI moves takes to
     /// change how hard it pulls by its whole strength, building up or
     /// letting go, in seconds (`JointDrive::rise`, as the neck's and head's
@@ -999,7 +993,6 @@ impl Default for Materials {
             ai_sense_delay: 0,
             ai_present_speeds: false,
             ai_targets: false,
-            ai_list_punch_delay: 0.0,
             muscle_rise: 0.0,
             muscle_lag: 0.0,
             muscle_speed_implicit: false,

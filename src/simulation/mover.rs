@@ -610,10 +610,6 @@ pub struct Mover {
     /// and how long ago it began.
     shoved: Option<(f64, f64)>,
     strike: Option<Strike>,
-    /// How long a punch it takes waits before its fist sets off, in
-    /// seconds: 0 but in an AI's move list (`with_punch_delay`,
-    /// `Materials::ai_list_punch_delay`).
-    punch_delay: f64,
     lean: Held,
     duck: Held,
     block: Held,
@@ -705,7 +701,6 @@ impl Mover {
             down: None,
             shoved: None,
             strike: None,
-            punch_delay: 0.0,
             lean: Held::default(),
             duck: Held::default(),
             block: Held::default(),
@@ -843,13 +838,7 @@ impl Mover {
             });
             Strike {
                 hand,
-                // Counted from below 0 in a move list that waits for its
-                // body (`punch_delay`): the fist stays in the guard until 0.
-                age: if mover.punch_delay > 0.0 {
-                    -mover.punch_delay
-                } else {
-                    0.0
-                },
+                age: 0.0,
                 target,
                 body,
                 landed: None,
@@ -903,18 +892,6 @@ impl Mover {
             driven: None,
             ..self.clone()
         }
-    }
-
-    /// This move list with each punch's fist setting off `seconds` after
-    /// its key (`punch_delay`): when the body the AI moves can first move,
-    /// about a twentieth of a second on (its next action, a thirtieth of a
-    /// second, and its muscles building force), so that following the list
-    /// can pay for a punch's fast part. Set off at once, the list's fist
-    /// was 15 to 25 cm ahead of the AI's through it, earning 0.02 to 0.06
-    /// of its 0.3 (runs proper150k, long4rules).
-    pub(super) fn with_punch_delay(mut self, seconds: f64) -> Mover {
-        self.punch_delay = seconds.max(0.0);
-        self
     }
 
     /// A ghost (`ghost_of`) on by a step `dt` long, its moves going on as
@@ -3197,51 +3174,6 @@ impl World {
             if in_arm(&point) {
                 self.points[index].position = add(point.position, moved(point.position));
             }
-        }
-    }
-}
-
-#[cfg(test)]
-mod punch_delay_tests {
-    use super::*;
-
-    /// A move list whose punches wait (`Mover::with_punch_delay`) keeps its
-    /// fist in the guard for that long after the key, then throws it the
-    /// way the list with none does, as fast.
-    #[test]
-    fn a_waiting_list_punch_sets_off_later_and_goes_the_same_way() {
-        let dt = 1.0 / 60.0;
-        let plain = Mover::new(crate::profile::stance()).ghost_of();
-        let waiting = plain.clone().with_punch_delay(3.0 * dt);
-        let fist = |mover: &Mover| Joints::of(&mover.pose()).knuckles[0];
-        let guard = fist(&plain);
-        let mut fists = Vec::new();
-        for mut mover in [plain, waiting] {
-            mover.take_move(Move::Jab, [None, None], 0.0, [true, true], [1.0, 1.0]);
-            let mut path = Vec::new();
-            for _ in 0..30 {
-                mover.advance_ghost(dt, 1.0);
-                path.push(fist(&mover));
-            }
-            fists.push(path);
-        }
-        let (plain, waiting) = (&fists[0], &fists[1]);
-        let off = |a: Place, b: Place| libm::hypot(a.0 - b.0, a.1 - b.1);
-        assert!(
-            off(plain[2], guard) > 1e-3,
-            "the plain list's fist sets off at once"
-        );
-        for at in &waiting[..2] {
-            assert!(
-                off(*at, guard) < 1e-9,
-                "the waiting list's fist stays in the guard"
-            );
-        }
-        for step in 0..27 {
-            assert!(
-                off(waiting[step + 3], plain[step]) < 1e-9,
-                "three steps later, the same way: step {step}"
-            );
         }
     }
 }

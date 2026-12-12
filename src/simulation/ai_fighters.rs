@@ -884,13 +884,7 @@ impl World {
             ai.ghost = self
                 .materials
                 .ai_targets
-                .then(|| {
-                    self.bodies[body].mover.as_ref().map(|mover| {
-                        mover
-                            .ghost_of()
-                            .with_punch_delay(self.materials.ai_list_punch_delay)
-                    })
-                })
+                .then(|| self.bodies[body].mover.as_ref().map(Mover::ghost_of))
                 .flatten();
         }
         // Leaning past where training ended a try as a fall, it falls. (A
