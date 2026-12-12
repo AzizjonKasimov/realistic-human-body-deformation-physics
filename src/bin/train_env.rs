@@ -80,7 +80,11 @@
 //! (`landing_pay`). `--force-rate-cost W` takes off each action's reward W
 //! times how far the muscles changed how hard they are switched on over it,
 //! by their strength, as building force fast costs a person energy
-//! (`force_rate_cost`).
+//! (`force_rate_cost`). `--target-pay W`, with `--set ai_targets=true`, pays
+//! each action up to W for how near the fighter's fists, hips and chest are
+//! to where its move list, a ghost of the hand-written moves told the same
+//! keys, wants them, in place of what its move is for (`target_pay`,
+//! `one_ai::target_share`).
 //!
 //! With `--pairs`, threads kept for the whole practice step the pairs, each
 //! taking the next pair waiting (`practice_pool.rs`), and `--groups G` splits
@@ -725,6 +729,9 @@ fn main() -> io::Result<()> {
             0.0
         },
         guard_cost: value("--guard-cost")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0),
+        target_pay: value("--target-pay")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0.0),
         unasked_punch_cost: value("--unasked-punch-cost")

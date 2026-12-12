@@ -82,6 +82,7 @@ named_settings!(
     joint_floor_passes,
     ai_sense_delay,
     ai_present_speeds,
+    ai_targets,
     muscle_rise,
     muscle_lag,
     muscle_speed_implicit,

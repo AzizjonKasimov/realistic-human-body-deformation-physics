@@ -181,6 +181,33 @@ def test_the_critics_own_inputs_reach_the_critics_alone() -> None:
     assert float(critic_weights.abs().sum()) > 0.0
 
 
+def test_hidden_numbers_reach_the_actor_as_zeros_by_their_share() -> None:
+    """With `Actors.hide` (`one_ai.py --hide-moves-over`), the actor sees
+    the hidden numbers as they are at a share of 0 and as zeros at a share
+    of 1, whatever they hold, and an update runs with them hidden; nothing
+    of the hiding is saved with the actor."""
+    torch.manual_seed(0)
+    learner = xqc.Learner(1, OBS, ACT, [0.99], 256, torch.device("cpu"), critic_width=16, critic_depth=2, batch=8, actor_width=16)
+    hidden = [OBS - 3, OBS - 2]
+    learner.actors.hide(hidden)
+    rng = np.random.default_rng(2)
+    s = rng.normal(5.0, 0.5, (N, OBS)).astype(np.float32)
+    other = s.copy()
+    other[:, hidden] = rng.normal(0.0, 3.0, (N, len(hidden)))
+    zeroed = s.copy()
+    zeroed[:, hidden] = 0.0
+    act = lambda rows: learner.act(rows, np.zeros(N, np.int64), deterministic=True)  # noqa: E731
+    assert not np.array_equal(act(s), act(other)), "at a share of 0 the actor read nothing of them"
+    learner.actors.hide_share.fill_(1.0)
+    assert np.array_equal(act(s), act(other)), "at a share of 1 the actor still read them"
+    assert np.array_equal(act(s), act(zeroed)), "at a share of 1 the actor saw them as something but zeros"
+    s2 = s + rng.normal(0.0, 0.1, s.shape).astype(np.float32)
+    a = rng.uniform(-1.0, 1.0, (N, ACT)).astype(np.float32)
+    learner.store(np.zeros(N, np.int64), np.arange(N), s, a, rng.normal(size=N), s2, np.zeros(N))
+    full_update(learner)
+    assert not any("masked" in key or "hide" in key for key in learner.actors.state_dict())
+
+
 def test_a_learner_gone_on_from_gets_the_critics_own_inputs_at_zero_weight() -> None:
     """A run without `--critic-inputs` gone on from with them: the actor as
     it was, the critics taking the new numbers in at zero weight after all

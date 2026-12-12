@@ -560,6 +560,16 @@ pub struct Materials {
     /// turning speed among them. Off as built, so that the AIs trained
     /// before see what they learned on; the AI's fighter's setting.
     pub ai_present_speeds: bool,
+    /// Whether the one AI follows targets, a body AI under a move list (the
+    /// user's decision, 2026-12-12): a copy of the hand-written moves
+    /// (`mover::Mover`), fed the same keys and moving no body, works out
+    /// where its fists, hips and chest should be (`Mover::pose`), and the AI
+    /// sees those targets now and a moment ahead in place of its move and
+    /// the move's age (`one_ai::TARGETS_SEEN`), which it sees as zeros in
+    /// play; training pays it for being near them (`training::Practice::
+    /// target_pay`). Off as built, so that the AIs trained before see what
+    /// they learned on; the AI's fighter's setting.
+    pub ai_targets: bool,
     /// How long each muscle of a side-view fighter the AI moves takes to
     /// change how hard it pulls by its whole strength, building up or
     /// letting go, in seconds (`JointDrive::rise`, as the neck's and head's
@@ -982,6 +992,7 @@ impl Default for Materials {
             joint_floor_passes: 0,
             ai_sense_delay: 0,
             ai_present_speeds: false,
+            ai_targets: false,
             muscle_rise: 0.0,
             muscle_lag: 0.0,
             muscle_speed_implicit: false,

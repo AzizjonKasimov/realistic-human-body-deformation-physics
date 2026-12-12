@@ -44,7 +44,7 @@ use super::follow::{
     action_seconds, action_turns, chest_lean, driven, fighter_of, has_toes, leg_flung,
     read_fighter, target_inputs, Follower, Reading,
 };
-use super::mover::{Driven, Move};
+use super::mover::{Driven, Move, Mover};
 use super::one_ai::{self, FIST_SET_OFF};
 use super::play::Policy;
 use super::rise::Down;
@@ -378,6 +378,12 @@ pub(super) struct AiMover {
     /// oldest first, at most `Materials::ai_sense_delay` of them; empty as
     /// its move begins afresh (`World::sensed_late`).
     sensed: Vec<Vec<f32>>,
+    /// Its move list, with `Materials::ai_targets`: a ghost of the
+    /// hand-written moves (`Mover::ghost_of`), made as the AI takes the
+    /// fighter afresh, told the same keys, and taken on a step at a time,
+    /// whose pose says where the AI's fists, hips and chest should be
+    /// (`one_ai::targets_of`).
+    ghost: Option<Mover>,
 }
 
 /// A fighter training moves in a world of two (`pairs.rs`): what its AI is
@@ -458,6 +464,9 @@ struct AiPractice {
     punch_effort_others: bool,
     guard_cost: f64,
     guard_off: f64,
+    /// What being where its move list wants it pays an action, in place of
+    /// what its move is for (`training::Practice::target_pay`).
+    target_pay: f64,
     /// What a punch no key asked for costs (`training::Practice::
     /// unasked_punch_cost`); since its last action ended, how straight its
     /// arms stood unasked, summed over the steps; and for the punch under
@@ -554,6 +563,7 @@ impl AiMover {
             step_ago: None,
             last_action: Vec::new(),
             sensed: Vec::new(),
+            ghost: None,
         }
     }
 
@@ -678,12 +688,16 @@ impl World {
             _ => None,
         }
         .filter(|&clip| !others_down && !limp(punching_side(clip)));
+        let listed = self.materials.ai_targets.then(|| self.move_list_aims(body));
         let down = self.fighter_fallen(body);
         let Some(ai) = self.bodies[body].ai.as_mut() else {
             return false;
         };
         if down || ai.settling > 0 {
             return true;
+        }
+        if let (Some(ghost), Some((aims, room, free, paces))) = (ai.ghost.as_mut(), listed) {
+            ghost.take_move(made, aims, room, free, paces);
         }
         match made {
             Move::Jab | Move::Cross => {
@@ -701,6 +715,37 @@ impl World {
             Move::LeanBack(_) | Move::Duck(_) | Move::Block(_) | Move::Shoved(_) => {}
         }
         true
+    }
+
+    /// How the move list of side-view fighter `body` (`AiMover::ghost`)
+    /// takes a key (`Mover::take_move`), as a hand-written fighter takes it
+    /// (`command_with_room`), but a punch asked for again while one is under
+    /// way thrown at once, as the AI is asked it: where the other fighter's
+    /// head and body are in its own frame, the room for a step toward it,
+    /// which hands may throw (none at a fighter who is down, none with a
+    /// limp arm), and how fast each arm punches for the strength it has left.
+    pub(super) fn move_list_aims(
+        &self,
+        body: usize,
+    ) -> ([Option<Place>; 2], f64, [bool; 2], [f64; 2]) {
+        let others: Vec<usize> = (0..self.bodies.len())
+            .filter(|&other| other != body && self.bodies[other].fighter.is_some())
+            .collect();
+        let others_down =
+            !others.is_empty() && others.iter().all(|&other| self.fighter_fallen(other));
+        let frame = self.fighter_frame(body);
+        let own = |at: Option<Vec2>| frame.zip(at).map(|(frame, at)| frame.own(at));
+        let free = [Limb::LeftArm, Limb::RightArm].map(|arm| !others_down && !self.limp(body, arm));
+        (
+            [
+                own(self.opponents_head(body)),
+                own(self.opponents_body(body)),
+            ],
+            self.room_ahead(body),
+            free,
+            self.fighter_stamina(body)
+                .map_or([1.0; 2], |stamina| stamina.arms.map(f64::sqrt)),
+        )
     }
 
     /// The step side-view fighter `body` is taking, if the AI moves it
@@ -762,6 +807,9 @@ impl World {
             if walk.age >= WALK_SECONDS + WALK_GRACE {
                 ai.walk = None;
             }
+        }
+        if let Some(ghost) = &mut ai.ghost {
+            ghost.advance_ghost(dt, self.duck_most(body));
         }
         if ai.practice.is_some() {
             self.note_hits(body, ai);
@@ -830,6 +878,12 @@ impl World {
             ai.previous = None;
             ai.last_action.clear();
             ai.sensed.clear();
+            // Its move list begins afresh too, doing nothing where it stands.
+            ai.ghost = self
+                .materials
+                .ai_targets
+                .then(|| self.bodies[body].mover.as_ref().map(Mover::ghost_of))
+                .flatten();
         }
         // Leaning past where training ended a try as a fall, it falls. (A
         // leg flung out, which ends a try of practice too, is left to the AI:
@@ -846,6 +900,10 @@ impl World {
             ai.punch = None;
             ai.punching = None;
             return None;
+        }
+        // Its move list stands where its feet are, unless it is stepping.
+        if let (Some(ghost), Some(feet)) = (ai.ghost.as_mut(), self.fighter_feet(body)) {
+            ghost.anchor_ghost(feet);
         }
         self.follow_punch(body, ai);
         self.choose_move(body, ai);
@@ -882,10 +940,15 @@ impl World {
             return fresh;
         };
         let mut late = then.clone();
-        // The move, one number each, and its age (`one_ai::free_observation`,
-        // before the other fighter's three numbers), and its own last action
-        // after them.
-        let intended = base - one_ai::MOVES.len() - 4..base - 3;
+        // Where its move list wants it, if it follows one, the move, one
+        // number each, and its age (`one_ai::free_observation`, before the
+        // other fighter's three numbers), and its own last action after them.
+        let targets = if ai.ghost.is_some() {
+            one_ai::TARGETS_SEEN
+        } else {
+            0
+        };
+        let intended = base - one_ai::MOVES.len() - 4 - targets..base - 3;
         late[intended.clone()].copy_from_slice(&fresh[intended]);
         late[base..].copy_from_slice(&fresh[base..]);
         late
@@ -948,6 +1011,17 @@ impl World {
     /// late (`World::sensed_late`).
     fn ai_senses(&self, body: usize, ai: &AiMover) -> (Vec<f32>, usize) {
         if ai.free() {
+            // Where its move list wants it, with `Materials::ai_targets`; its
+            // move and the move's age then zeros in play, as its actor saw
+            // them by the end of training (`one_ai.py`'s `--hide-moves-over`).
+            let targets = ai.ghost.as_ref().map(|ghost| {
+                one_ai::targets_seen(
+                    ghost,
+                    read_fighter(self, body).hips,
+                    self.materials.fixed_dt,
+                    self.duck_most(body),
+                )
+            });
             let mut seen = one_ai::free_observation(
                 self,
                 body,
@@ -956,6 +1030,8 @@ impl World {
                 ai.move_age,
                 self.jaw_ahead(body),
                 ai.step_ago.as_ref(),
+                targets.as_deref(),
+                targets.is_some() && ai.practice.is_none(),
             );
             let base = seen.len();
             // Its own last action, for an AI that learned to see it: one
@@ -1257,7 +1333,22 @@ impl World {
             // 64% (run landpay5). From then on each action is paid as
             // standing in the guard is, so that a fist held out, or one that
             // touched the jaw without landing, earns nothing more.
-            let task = if practice.landing_pay > 0.0 && follow.clip.is_strike() {
+            // Following a move list (`target_pay`), each action is paid for
+            // how near the fighter is to where the list wants it now, in
+            // place of what its move is for.
+            let listed = ai
+                .ghost
+                .as_ref()
+                .filter(|_| practice.target_pay > 0.0)
+                .map(one_ai::targets_of);
+            let task = if let Some(wanted) = listed {
+                practice.target_pay
+                    * one_ai::target_share(
+                        &read_fighter(self, body),
+                        chest_lean(self, body),
+                        &wanted,
+                    )
+            } else if practice.landing_pay > 0.0 && follow.clip.is_strike() {
                 let age = ai
                     .punching
                     .as_ref()
@@ -1561,6 +1652,7 @@ impl World {
                 own.force_rate_cost = practice.force_rate_cost;
                 own.punch_effort_others = practice.punch_effort_others > 0.5;
                 own.guard_cost = practice.guard_cost;
+                own.target_pay = practice.target_pay;
                 own.unasked_punch_cost = practice.unasked_punch_cost;
                 own.proper_punch_pay = practice.proper_punch_pay;
                 own.critic_inputs = practice.critic_inputs;
@@ -1946,6 +2038,7 @@ mod tests {
     use crate::profile::Joints;
 
     mod diagnosis;
+    mod targets;
 
     /// Two fighters the AI moves, in the game's world, by the AIs built in
     /// or, with `RP_AIS=FOLDER`, a training run's (`with_ais`), on the body
@@ -2027,6 +2120,7 @@ mod tests {
                 "force_rate_cost" => practice.force_rate_cost = value,
                 "punch_effort_others" => practice.punch_effort_others = value,
                 "guard_cost" => practice.guard_cost = value,
+                "target_pay" => practice.target_pay = value,
                 "unasked_punch_cost" => practice.unasked_punch_cost = value,
                 "proper_punch_pay" => practice.proper_punch_pay = value,
                 other => panic!("pay.txt names no pay `{other}`"),
@@ -4008,6 +4102,7 @@ landed,struck";
         // fighter stood, summed and counted, in the guard, stepping, and
         // punching; and the most.
         let efforts = std::sync::Mutex::new(([0.0f64; 3], [0u32; 3], 0.0f64));
+        let skip_holds = std::env::var("RP_SKIP_HOLDS").is_ok();
         let next = std::sync::atomic::AtomicUsize::new(0);
         std::thread::scope(|scope| {
             for _ in 0..std::thread::available_parallelism().map_or(4, |n| n.get()) {
@@ -4031,7 +4126,21 @@ landed,struck";
                     for _ in 0..(20.0 / dt) as usize {
                         let mut input = InputState::default();
                         for (body, made) in moves.next_step().into_iter().enumerate() {
-                            if let Some(made) = made {
+                            // With `RP_SKIP_HOLDS`, the lean backs, ducks and
+                            // blocks the players press are left out, as
+                            // training never presses them: an AI with no move
+                            // list takes no notice of them anyway, so its
+                            // fights play the same, while one under a move
+                            // list (`Materials::ai_targets`) would try to
+                            // follow them.
+                            let skipped = |made: &Move| {
+                                skip_holds
+                                    && matches!(
+                                        made,
+                                        Move::LeanBack(_) | Move::Duck(_) | Move::Block(_)
+                                    )
+                            };
+                            if let Some(made) = made.filter(|made| !skipped(made)) {
                                 input.moves[body] = Some((body, made));
                             }
                         }

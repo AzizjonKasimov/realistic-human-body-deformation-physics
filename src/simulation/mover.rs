@@ -807,6 +807,157 @@ impl Mover {
             0.5 * (feet[0] + feet[1]) - 0.5 * (stance.feet[0].ball.0 + stance.feet[1].ball.0);
     }
 
+    /// Move `made` taken ([`World::command`]): a punch at `aims`, the other
+    /// fighter's head and body in its own frame (the head's, then the
+    /// body's; straight ahead if none), with the lead hand and the rear if
+    /// each is `free` to throw and as fast as `paces` says (`Strike::pace`);
+    /// a step toward the other fighter of at most `room` body heights, or
+    /// away; a hold begun or let go; a shove.
+    pub(super) fn take_move(
+        &mut self,
+        made: Move,
+        aims: [Option<Place>; 2],
+        room: f64,
+        free: [bool; 2],
+        paces: [f64; 2],
+    ) {
+        let [head, belly] = aims;
+        let strike = |mover: &Mover, hand: Side| {
+            // A punch thrown while ducking goes to the body: a boxer's level
+            // change. Leaning back too, it goes to the head as ever: a lean
+            // takes the weight back as a body punch carries it up out of the
+            // duck, and a fighter ducking, leaning, and punching to the body
+            // at once fell (random side-view fight 12).
+            let body = mover.duck.held && !mover.lean.held;
+            // At the other fighter's head or body, or straight ahead at the
+            // height of its own.
+            let aimed = if body { belly } else { head };
+            let target = aimed.unwrap_or_else(|| {
+                let own = Joints::of(&mover.pose()).head();
+                (own.0 + 0.45, own.1 - if body { 0.30 } else { 0.02 })
+            });
+            Strike {
+                hand,
+                age: 0.0,
+                target,
+                body,
+                landed: None,
+                turned: None,
+                pace: paces[hand.index()],
+                given: None,
+            }
+        };
+        match made {
+            Move::Jab if free[0] => self.strike = Some(strike(self, Side::Lead)),
+            Move::Cross if free[1] => self.strike = Some(strike(self, Side::Rear)),
+            Move::StepIn if self.step.is_none() => {
+                let by = STEP_LENGTH.min(room);
+                if by >= SHORTEST_STEP {
+                    self.step = Some(Step::new(by));
+                }
+            }
+            Move::StepOut if self.step.is_none() => {
+                self.step = Some(Step::new(-STEP_LENGTH));
+            }
+            Move::LeanBack(held) => self.lean.held = held,
+            Move::Block(held) => self.block.held = held,
+            Move::Duck(held) => self.duck.held = held,
+            Move::Shoved(newton_seconds) => self.shoved = Some((f64::from(newton_seconds), 0.0)),
+            _ => {}
+        }
+    }
+
+    /// A copy of it that takes the keys and moves no body: the move list of
+    /// a fighter the AI moves to targets (`Materials::ai_targets`, the user's
+    /// decision of 2026-12-12), whose pose (`pose`) says where the AI's
+    /// fists, hips and chest should be. It stands where this one stands,
+    /// doing nothing, its clock stopped so that its stance does not bounce
+    /// (the user chose standing still over bouncing for the AI, 2026-12-03).
+    pub(super) fn ghost_of(&self) -> Mover {
+        Mover {
+            clock: 0.0,
+            step: None,
+            down: None,
+            shoved: None,
+            strike: None,
+            lean: Held::default(),
+            duck: Held::default(),
+            block: Held::default(),
+            crouch: Held::default(),
+            crouch_place: 0.0,
+            crowded: 0.0,
+            last_turns: None,
+            last_toes: None,
+            last_hips: None,
+            driven: None,
+            ..self.clone()
+        }
+    }
+
+    /// A ghost (`ghost_of`) on by a step `dt` long, its moves going on as
+    /// `World::drive_movers` takes a fighter's on, but by time alone: its
+    /// holds ease (a duck no faster than `duck_most`, `World::duck_most`), a
+    /// step's feet come down as their swings end, and a punch goes out and
+    /// back over its whole way, as no fist of its own lands.
+    pub(super) fn advance_ghost(&mut self, dt: f64, duck_most: f64) {
+        self.lean.ease(2.4, dt);
+        self.duck.ease_at_most(2.4, duck_most, dt);
+        self.block.ease(BLOCK_HERTZ, dt);
+        if let Some(step) = &mut self.step {
+            step.age += dt;
+            for order in 0..2 {
+                if step.lands(order, true, true) {
+                    step.down[order] = Some(step.age);
+                }
+            }
+            if step.done() {
+                let by = step.by;
+                self.place += by;
+                for foot in &mut self.feet {
+                    *foot += by;
+                }
+                self.step = None;
+            }
+        }
+        if let Some(strike) = &mut self.strike {
+            strike.age += dt;
+            if strike.done() {
+                self.strike = None;
+            }
+        }
+    }
+
+    /// A ghost stands where its fighter's feet are, `feet` as `stands_on`
+    /// takes them, unless it is stepping: a step's hips go on from where it
+    /// began.
+    pub(super) fn anchor_ghost(&mut self, feet: [f64; 2]) {
+        if self.step.is_none() {
+            self.stands_on(feet);
+        }
+    }
+
+    /// The punch it is throwing, if any: the hand's side (the lead's 0) and
+    /// where its fist is to reach, in its own frame: what the punch aims at
+    /// within the arm's reach, or as far toward it as the arm reaches
+    /// (`STRIKE_REACH`), the end of the line it is thrown along.
+    #[cfg(test)]
+    pub(super) fn punch_aim(&self) -> Option<(usize, Place)> {
+        let strike = self.strike?;
+        let (pose, line) = self.pose_and_strike_line();
+        let (_, end) = line?;
+        let side = strike.hand.index();
+        let shoulder = Joints::of(&pose).shoulder[side];
+        let from = |at: Place| libm::hypot(at.0 - shoulder.0, at.1 - shoulder.1);
+        Some((
+            side,
+            if from(strike.target) <= from(end) {
+                strike.target
+            } else {
+                end
+            },
+        ))
+    }
+
     /// Up on its feet after getting up off the floor (`rise.rs`), `crouch`
     /// of the way down into a deep crouch, its feet's balls at `feet`, and
     /// its hips at `hips`, in body heights forward of where it was built: it
@@ -1563,7 +1714,7 @@ impl World {
     /// Where a body punch at the body nearest body `body` aims: under its
     /// ribs, the solar plexus and the liver, `BODY_TARGET` of the way down
     /// its lower back's bone from the chest.
-    fn opponents_body(&self, body: usize) -> Option<Vec2> {
+    pub(super) fn opponents_body(&self, body: usize) -> Option<Vec2> {
         let own = self.midline_of(body)?;
         (0..self.bodies.len())
             .filter(|&other| other != body)
@@ -1825,49 +1976,18 @@ impl World {
         else {
             return;
         };
-        let strike = |mover: &Mover, hand: Side| {
-            // A punch thrown while ducking goes to the body: a boxer's level
-            // change. Leaning back too, it goes to the head as ever: a lean
-            // takes the weight back as a body punch carries it up out of the
-            // duck, and a fighter ducking, leaning, and punching to the body
-            // at once fell (random side-view fight 12).
-            let body = mover.duck.held && !mover.lean.held;
-            // At the other fighter's head or body, or straight ahead at the
-            // height of its own.
-            let aimed = if body { belly } else { head };
-            let target = aimed.unwrap_or_else(|| {
-                let own = Joints::of(&mover.pose()).head();
-                (own.0 + 0.45, own.1 - if body { 0.30 } else { 0.02 })
-            });
-            Strike {
-                hand,
-                age: 0.0,
-                target,
-                body,
-                landed: None,
-                turned: None,
-                pace: paces[hand.index()],
-                given: None,
-            }
+        mover.take_move(made, [head, belly], room, [lead_free, rear_free], paces);
+    }
+
+    /// How fast a duck may set side-view fighter `body`'s hips falling, at
+    /// the most, as a share of how fast things fall a second (`DUCK_FALL`):
+    /// what `drive_movers` eases a duck by.
+    pub(super) fn duck_most(&self, body: usize) -> f64 {
+        let Some(frame) = self.fighter_frame(body) else {
+            return f64::INFINITY;
         };
-        match made {
-            Move::Jab if lead_free => mover.strike = Some(strike(mover, Side::Lead)),
-            Move::Cross if rear_free => mover.strike = Some(strike(mover, Side::Rear)),
-            Move::StepIn if mover.step.is_none() => {
-                let by = STEP_LENGTH.min(room);
-                if by >= SHORTEST_STEP {
-                    mover.step = Some(Step::new(by));
-                }
-            }
-            Move::StepOut if mover.step.is_none() => {
-                mover.step = Some(Step::new(-STEP_LENGTH));
-            }
-            Move::LeanBack(held) => mover.lean.held = held,
-            Move::Block(held) => mover.block.held = held,
-            Move::Duck(held) => mover.duck.held = held,
-            Move::Shoved(newton_seconds) => mover.shoved = Some((f64::from(newton_seconds), 0.0)),
-            _ => {}
-        }
+        let metres = frame.height * self.mm_per_px() * 0.001;
+        DUCK_FALL * self.materials.gravity / (DUCK_DROP * metres)
     }
 
     /// Moves every side-view fighter on by a step `dt` long: its moves go
@@ -1915,12 +2035,7 @@ impl World {
             mover.lean.ease(2.4, dt);
             // A duck drops the hips no faster than legs giving way let the
             // body fall (`DUCK_FALL`).
-            let metres = frame.height * self.mm_per_px() * 0.001;
-            mover.duck.ease_at_most(
-                2.4,
-                DUCK_FALL * self.materials.gravity / (DUCK_DROP * metres),
-                dt,
-            );
+            mover.duck.ease_at_most(2.4, self.duck_most(body), dt);
             mover.block.ease(BLOCK_HERTZ, dt);
             mover.crouch.ease(CROUCH_HERTZ, dt);
             // A shove from outside pushes the trunk, a share each step.

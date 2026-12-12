@@ -310,6 +310,16 @@ pub struct Practice {
     /// close the distance by itself: "I want the players to make decision to
     /// move in for the appropriate distance by themselves".
     pub proper_punch_pay: f64,
+    /// For the one AI in pairs following a move list (`Materials::
+    /// ai_targets`), what being where the list wants it pays each action:
+    /// that times how near its fists, hips and chest are to the list's
+    /// targets at the action's end (`one_ai::target_share`, 0 to 1), in place
+    /// of what its move is for; 0 for none. With the other pays and prices
+    /// at 0, the AI's whole reward is this, less the muscles' work
+    /// (`effort_cost`), a fall ending its try: the three rules the user
+    /// agreed for a body AI under a move list (2026-12-12), each new move
+    /// then a new target, not a new pay.
+    pub target_pay: f64,
 }
 
 /// The share of a punch's reward that is for its fist coming to its target

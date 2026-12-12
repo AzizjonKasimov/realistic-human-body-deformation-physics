@@ -599,6 +599,7 @@ def pay_lines(args) -> str:
         "guard_cost": args.guard_cost,
         "unasked_punch_cost": args.unasked_punch_cost,
         "proper_punch_pay": args.proper_punch_pay,
+        "target_pay": args.target_pay,
     }
     return "".join(f"{name}={value:g}\n" for name, value in pay.items())
 
@@ -699,6 +700,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         guard_cost=args.guard_cost,
         unasked_punch_cost=args.unasked_punch_cost,
         proper_punch_pay=args.proper_punch_pay,
+        target_pay=args.target_pay,
         groups=args.groups,
     )
     n, obs_size, act = engine.envs, engine.obs, engine.act
@@ -825,6 +827,18 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         # the AI's actions follow them: one update a sample.
         freeze = args.actor_freeze if args.actor_freeze is not None else 20_000
     learner.actor_frozen_until = learner.updates + freeze
+    # Following a move list (`--hide-moves-over`, with `--set ai_targets=true`):
+    # its actor shown its move and the move's age (`one_ai::free_observation`:
+    # the five moves' flags and the age, before the other's jaw and its own
+    # last action) less and less once its actions are no longer held, until
+    # it moves by its targets alone, as it plays; the critics see them all
+    # along, and the smoothing reads them from the states as before.
+    hiding = args.hide_moves_over > 0
+    if hiding:
+        if not any(setting.replace(" ", "") == "ai_targets=true" for setting in args.set):
+            raise SystemExit("--hide-moves-over needs --set ai_targets=true: with nothing else to go by, the AI would not know its move")
+        fight = seen_size - (act if args.last_action else 0)
+        learner.actors.hide(range(fight - 9, fight - 3))
     copied = time.perf_counter()
     # Where XQC's learning-rate decay starts (`--lr-decay`): from full rates,
     # the run being the whole planned training, as each of these runs is;
@@ -965,6 +979,9 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
             window["style"].append(float(style[acted].mean()) if acted.any() else 0.0)
             obs[part], numbers[part] = seen, numbers_next
             samples += count
+            if hiding:
+                shown = (learner.updates - learner.actor_frozen_until) / args.hide_moves_over
+                learner.actors.hide_share.fill_(min(1.0, max(0.0, shown)))
             # The AI as it stands every --save-every minutes (`minute_K/ais`), to
             # check how far its results swing from one moment of training to the
             # next (`check_one_ai.ps1` on each).
@@ -1053,6 +1070,8 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         + (f", a hand off its guard costing {args.guard_cost:g} a metre beyond 0.10 m" if args.guard_cost else "")
         + (f", a punch no key asked for costing {args.unasked_punch_cost:g} by how straight its arm stood" if args.unasked_punch_cost else "")
         + (f", a proper punch paid up to {args.proper_punch_pay:g} once by its speed, how soon and how level with the jaw, landed or not, and nothing for its fist coming nearer the jaw" if args.proper_punch_pay else "")
+        + (f", each action paid up to {args.target_pay:g} for how near its fists, hips and chest were to its move list's targets, in place of the move's end" if args.target_pay else "")
+        + (f", its actor shown its move and the move's age less and less over the {args.hide_moves_over:,} updates after its first {freeze:,} (none after), its critics throughout" if args.hide_moves_over else "")
         + (f", a hard, early hit on the head paid up to {args.hard_hit_pay:g} more" if args.hard_hit_pay else "")
         + (f", each punch paid as it lands, up to {args.landing_pay:g} by how hard and how soon, and a quarter of that again as its fist comes back soon after, its coming to the jaw paid only while it goes out" if args.landing_pay else "")
         + (f"; the arms' aims kept near their tries at {args.arm_anchor:g}, the rest at {args.anchor:g}" if args.arm_anchor is not None else f"; its actions kept near their tries at {args.anchor:g}")

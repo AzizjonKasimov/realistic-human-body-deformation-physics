@@ -174,6 +174,7 @@ class Engine:
         guard_cost=0.0,
         unasked_punch_cost=0.0,
         proper_punch_pay=0.0,
+        target_pay=0.0,
         groups=1,
     ):
         if not EXE.exists():
@@ -213,6 +214,7 @@ class Engine:
             + (["--guard-cost", str(guard_cost)] if guard_cost else [])
             + (["--unasked-punch-cost", str(unasked_punch_cost)] if unasked_punch_cost else [])
             + (["--proper-punch-pay", str(proper_punch_pay)] if proper_punch_pay else [])
+            + (["--target-pay", str(target_pay)] if target_pay else [])
             + (["--groups", str(groups)] if groups > 1 else []),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -1640,6 +1642,18 @@ def main():
     parser.add_argument("--lr-decay-carry", action="store_true", help="with --lr-decay and --init: go on with the decay from where the run gone on from left it, one decay over the runs together, rather than from full rates")
     parser.add_argument("--bounded-scale", action="store_true", help="with --one-ai: rewards also divided by the largest discounted return over the critics' top atom, if larger than its spread (SimbaV2's normaliser), so no target lies past the critics' scale")
     parser.add_argument("--fresh-critics", action="store_true", help="with --one-ai --init: new critics, the AI kept (the carried-on critics' deeper layers held 16 to 36%% dormant units)")
+    parser.add_argument(
+        "--target-pay",
+        type=float,
+        default=0.0,
+        help="with --one-ai and --set ai_targets=true: each action paid up to this for how near the fighter's fists, hips and chest are to where its move list (a ghost of the hand-written moves) wants them, in place of what its move is for (one_ai::target_share); with the other pays and prices at 0, the reward is this less the muscles' work, a fall ending the try (the user's three rules for a body AI under a move list, 2026-12-12)",
+    )
+    parser.add_argument(
+        "--hide-moves-over",
+        type=int,
+        default=0,
+        help="with --one-ai and --set ai_targets=true: the AI's actor sees its move and the move's age less and less, each action hidden with a share growing from 0 once its actions are no longer held (--actor-freeze) to all of them this many samples later, so that it learns to move by its targets alone, as it plays (the game shows it zeros for them); its critics see them throughout",
+    )
     parser.add_argument(
         "--proper-punch-pay",
         type=float,

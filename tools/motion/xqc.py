@@ -230,9 +230,32 @@ class Actors(nn.Module):
         for head in (self.mean, self.log_std):
             head.register_buffer("growing", torch.zeros(count, act, dtype=torch.bool))
         project_weights(self)
+        # Numbers it sees that are hidden from it, each state's with the
+        # share `hide_share` (`hide`): none until asked. Kept out of its
+        # saved state, so that a run gone on from, and the exported AI, see
+        # no trace of them.
+        self.masked = None
+        self.hide_share = None
+
+    def hide(self, columns) -> None:
+        """Hides the numbers at `columns` of what it sees, each state's all at
+        once with the share `hide_share` (a tensor on its device, 0 until
+        filled; filled in place, so that updates recorded as CUDA graphs read
+        it at their next replay): the one AI's move and the move's age, taken
+        from it as it learns to move by its targets alone (`one_ai.py`'s
+        `--hide-moves-over`). Asked before the first update, which records
+        the graphs."""
+        device = next(self.parameters()).device
+        self.masked = torch.zeros(self.inputs, device=device)
+        self.masked[list(columns)] = 1.0
+        self.hide_share = torch.zeros((), device=device)
 
     def forward(self, obs: torch.Tensor):
-        hidden = self.body(obs[..., : self.inputs])
+        seen = obs[..., : self.inputs]
+        if self.masked is not None:
+            dropped = (torch.rand(seen.shape[:-1] + (1,), device=seen.device) < self.hide_share).to(seen.dtype)
+            seen = seen * (1.0 - dropped * self.masked)
+        hidden = self.body(seen)
         return self.mean(hidden), self.log_std(hidden).clamp(-10.0, 2.0)
 
     def sample(self, obs: torch.Tensor):

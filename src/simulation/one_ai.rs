@@ -20,7 +20,7 @@
 //! (`teacher_action`), then practises on its own.
 
 use super::follow::{fighter_of, has_toes, lean_up, read_fighter, read_pose, Follower, Reading};
-use super::mover::Trunk;
+use super::mover::{Mover, Trunk};
 use super::training::{Clip, ACTION_SCALE, ACTION_SIZE, METRES, POSE_JOINTS};
 use super::*;
 use crate::profile::Place;
@@ -57,6 +57,102 @@ pub const TRUNK_SEEN: usize = 6;
 /// is read counting from either end keeps its place (the joints' turns
 /// from the start, the move's flags and age from the end, `one_ai.py`).
 pub const PRESENT_SEEN: usize = 2;
+
+/// The moments, in seconds from now, at which the one AI sees where its move
+/// list wants it, with `Materials::ai_targets` (`targets_seen`): now, and a
+/// moment ahead so that it can get ready, as HoloBoxing's controller sees
+/// its targets 20 to 100 ms ahead (Ma, Zhang et al. 2026) and GMT's 2 s
+/// ahead (Chen et al. 2025).
+pub const TARGET_TIMES: [f64; 3] = [0.0, 0.1, 0.2];
+
+/// How many numbers the one AI sees of its targets, with
+/// `Materials::ai_targets`: at each of `TARGET_TIMES`, where its lead fist,
+/// its rear fist and its hips should be from where its hips are (two each)
+/// and how far its chest should lean (one). They come after its present
+/// speeds, if any, and before the move, so that what is read counting from
+/// either end keeps its place.
+pub const TARGETS_SEEN: usize = 7 * TARGET_TIMES.len();
+
+/// What a fighter's move list wants of it at a moment (`targets_of`): where
+/// its knuckles (the lead's first) and the middle of its hips should be, in
+/// body heights in its own frame, and how far its chest should lean
+/// forward from upright, in radians.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Targets {
+    pub(crate) fists: [Place; 2],
+    pub(crate) hips: Place,
+    pub(crate) chest: f64,
+}
+
+/// What the move list, a ghost of the hand-written moves (`Mover::ghost_of`),
+/// wants now: where its pose puts the knuckles and the hips, and the lean of
+/// the line from the waist to the foot of the neck, as `follow::chest_lean`
+/// reads a fighter's thoracic bone, which runs between those two.
+pub(crate) fn targets_of(ghost: &Mover) -> Targets {
+    let joints = crate::profile::Joints::of(&ghost.pose());
+    Targets {
+        fists: joints.knuckles,
+        hips: joints.hips,
+        chest: lean_up(joints.waist, joints.neck),
+    }
+}
+
+/// What the one AI sees of its targets (`TARGETS_SEEN` numbers): the move
+/// list `ghost` taken on by steps `dt` long to each of `TARGET_TIMES` (a duck
+/// no faster than `duck_most`, `World::duck_most`), no key pressed in
+/// between, and at each, where it wants the lead fist, the rear fist and the
+/// hips from `hips`, where the fighter's hips are now, and its chest's lean.
+pub(crate) fn targets_seen(ghost: &Mover, hips: Place, dt: f64, duck_most: f64) -> Vec<f32> {
+    let mut out = Vec::with_capacity(TARGETS_SEEN);
+    let mut ahead = ghost.clone();
+    let mut steps = 0;
+    for &time in &TARGET_TIMES {
+        let at = libm::round(time / dt) as usize;
+        while steps < at {
+            ahead.advance_ghost(dt, duck_most);
+            steps += 1;
+        }
+        let wanted = targets_of(&ahead);
+        for place in [wanted.fists[0], wanted.fists[1], wanted.hips] {
+            out.push((place.0 - hips.0) as f32);
+            out.push((place.1 - hips.1) as f32);
+        }
+        out.push(wanted.chest as f32);
+    }
+    out
+}
+
+/// How much each target counts in `target_share`: each fist, the hips, and
+/// the chest's lean, together 1.
+const FIST_SHARE: f64 = 0.3;
+const HIPS_SHARE: f64 = 0.25;
+const CHEST_SHARE: f64 = 0.15;
+
+/// How fast a target's share falls off with the distance from it: for a
+/// place, exp(-40 d^2) with d in metres, DeepMimic's reward for its
+/// character's hands and feet (Peng et al. 2018), about 0.87 at 6 cm, 0.67
+/// at 10 and 0.2 at 20; for the chest, exp(-10 a^2) with a in radians,
+/// about 0.67 at 0.2 rad (11 degrees) and 0.2 at 0.4.
+const TARGET_SHARPNESS: f64 = 40.0;
+const CHEST_SHARPNESS: f64 = 10.0;
+
+/// How near side-view fighter `fighter` is to what its move list wants
+/// (`wanted`), from 0 to 1, its chest leaning `chest` radians forward
+/// (`follow::chest_lean`): each fist and the hips by how far they are from
+/// where they should be, and the chest by how far its lean is from the one
+/// it should have (`training::Practice::target_pay`). The feet are the AI's
+/// own to place.
+pub(crate) fn target_share(fighter: &Reading, chest: f64, wanted: &Targets) -> f64 {
+    let apart =
+        |a: Place, b: Place| ((a.0 - b.0) * METRES).powi(2) + ((a.1 - b.1) * METRES).powi(2);
+    let near = |a: Place, b: Place| libm::exp(-TARGET_SHARPNESS * apart(a, b));
+    let fists: f64 = (0..2)
+        .map(|side| FIST_SHARE * near(fighter.fists[side], wanted.fists[side]))
+        .sum();
+    let hips = HIPS_SHARE * near(fighter.hips, wanted.hips);
+    let lean = CHEST_SHARE * libm::exp(-CHEST_SHARPNESS * (chest - wanted.chest).powi(2));
+    fists + hips + lean
+}
 
 /// How many numbers the one AI's critics see past all its actor sees, with
 /// `training::Practice::critic_inputs` (`critic_body_inputs`, then the other
@@ -319,9 +415,14 @@ pub(crate) fn free_action(world: &World, body: usize, turns: &[f64; ACTION_SIZE]
 /// its toes' turns and speeds, if its feet bend at them; how far its trunk
 /// is turned and how fast, if it turns (`trunk_now`); with
 /// `Materials::ai_present_speeds`, the speeds as the solver carries them on
-/// and how fast its pelvis and chest lean (`present_motion`); the move, one
-/// number each; the move's age; and whether there is another fighter, and
-/// where its jaw is from the hips (`jaw`, in `body`'s own frame).
+/// and how fast its pelvis and chest lean (`present_motion`); with
+/// `Materials::ai_targets`, where its move list wants it (`targets`,
+/// `targets_seen`); the move, one number each, and the move's age, or zeros
+/// for an AI that follows targets in play (`hide_move`: training shows its
+/// actor less and less of them, `one_ai.py`'s `--hide-moves-over`); and
+/// whether there is another fighter, and where its jaw is from the hips
+/// (`jaw`, in `body`'s own frame).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn free_observation(
     world: &World,
     body: usize,
@@ -330,6 +431,8 @@ pub(crate) fn free_observation(
     move_age: f64,
     jaw: Option<Place>,
     step_ago: Option<&Stood>,
+    targets: Option<&[f32]>,
+    hide_move: bool,
 ) -> Vec<f32> {
     let dt = super::follow::action_seconds(world);
     let fighter = read_fighter(world, body);
@@ -337,7 +440,7 @@ pub(crate) fn free_observation(
     let (rig, frame) = fighter_of(world, body);
     let pelvis = &world.bones[rig.pelvis];
     let thorax = &world.bones[rig.thoracic];
-    let mut out = Vec::with_capacity(FREE_OBSERVATION + TRUNK_SEEN + PRESENT_SEEN);
+    let mut out = Vec::with_capacity(FREE_OBSERVATION + TRUNK_SEEN + PRESENT_SEEN + TARGETS_SEEN);
     // The speeds over the world's last step, or as the change over the last
     // action (`Materials::ai_present_speeds`; a fighter with no step behind
     // it yet, as before).
@@ -388,7 +491,10 @@ pub(crate) fn free_observation(
         let leans = present.map_or([0.0; PRESENT_SEEN], |(_, _, leans)| leans);
         out.extend(leans.map(|speed| (speed * 0.1) as f32));
     }
-    out.extend(move_inputs(Some((clip, move_age))));
+    if let Some(targets) = targets {
+        out.extend_from_slice(targets);
+    }
+    out.extend(move_inputs(Some((clip, move_age)).filter(|_| !hide_move)));
     match jaw {
         Some(jaw) => {
             out.push(1.0);
@@ -900,7 +1006,17 @@ mod tests {
         let ago = stood(&world, 0);
         world.step(dt, &InputState::default(), width);
         let now = read_fighter(&world, 0);
-        let seen = free_observation(&world, 0, None, Clip::Stand, 0.0, None, Some(&ago));
+        let seen = free_observation(
+            &world,
+            0,
+            None,
+            Clip::Stand,
+            0.0,
+            None,
+            Some(&ago),
+            None,
+            false,
+        );
         // The hips' speeds after their height; each joint's speed after the
         // two leans and the joints' turns, a tenth of it in radians a second.
         let hips = (now.hips.0 - ago.reading.hips.0) / dt;
@@ -929,7 +1045,17 @@ mod tests {
         // Two numbers more, before the move's flags, its age and the jaw,
         // which keep their places counted from the end.
         world.materials.ai_present_speeds = false;
-        let before = free_observation(&world, 0, None, Clip::Stand, 0.0, None, Some(&ago));
+        let before = free_observation(
+            &world,
+            0,
+            None,
+            Clip::Stand,
+            0.0,
+            None,
+            Some(&ago),
+            None,
+            false,
+        );
         assert_eq!(seen.len(), before.len() + PRESENT_SEEN);
         assert_eq!(seen[seen.len() - 9..], before[before.len() - 9..]);
     }

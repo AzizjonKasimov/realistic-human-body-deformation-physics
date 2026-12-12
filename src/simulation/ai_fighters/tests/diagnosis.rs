@@ -183,16 +183,9 @@ fn proper_arm(world: &World, clip: Clip) -> [f32; 3] {
 /// (`training::Practice::last_action`).
 pub(super) fn sees_last_action(world: &World, policy: &Policy) -> bool {
     let ai = world.bodies[0].ai.as_ref().expect("an AI fighter");
-    let seen = one_ai::free_observation(
-        world,
-        0,
-        ai.previous.as_ref(),
-        ai.follow.clip,
-        ai.move_age,
-        world.jaw_ahead(0),
-        ai.step_ago.as_ref(),
-    );
-    policy.inputs() > seen.len()
+    // What it sees of its body and the fight, before any last action.
+    let (_, fight) = world.ai_senses(0, ai);
+    policy.inputs() > fight
 }
 
 /// The left fighter's `clip` thrown at a fighter standing still, `spacing`

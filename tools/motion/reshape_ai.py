@@ -16,9 +16,16 @@ both critics at zero weight with a plain batch norm (`grow_ai`'s
 uses them; the reshaped actor is checked against the old one on the run's
 own buffer.
 
+--targets (`Materials::ai_targets`, 2026-12-12, the user's decision of a body
+AI under a move list): the AI sees where its move list wants its fists, hips
+and chest, now and 0.1 and 0.2 s ahead (`one_ai::TARGETS_SEEN`, 21 numbers),
+placed before the move (after the lean speeds, if both are given) so that
+everything read counting from either end keeps its place, entering at zero
+weight as the lean speeds do.
+
 It writes NEW_RUN/learner.pt (its buffer left behind: it was gathered
 seeing the old numbers), judge.pt, policy.pt, and ais/free.bin with the
-run's settings.txt and pay.txt and the new setting added, so that the AI
+run's settings.txt and pay.txt and the new settings added, so that the AI
 can be measured before it practises (`RP_AIS`).
 """
 
@@ -41,6 +48,9 @@ import xqc  # noqa: E402
 # sees of the fight (`one_ai::free_observation`).
 TAIL = grow_ai.TAIL
 PRESENT_SEEN = 2
+# Where its move list wants it (`one_ai::TARGETS_SEEN`): at each of three
+# moments, each fist's and the hips' place and the chest's lean.
+TARGETS_SEEN = 21
 
 
 def seen_without_last_action(obs: int, act: int) -> tuple[int, bool]:
@@ -61,9 +71,12 @@ def main() -> None:
     parser.add_argument("--from", dest="source", type=Path, required=True, help="the one-AI run to reshape (its learner.pt and judge.pt)")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--present-speeds", action="store_true", help="add the two lean speeds of Materials::ai_present_speeds")
+    parser.add_argument("--targets", action="store_true", help="add the move list's 21 targets of Materials::ai_targets")
     args = parser.parse_args()
-    if not args.present_speeds:
-        raise SystemExit("nothing to reshape: give --present-speeds")
+    if not (args.present_speeds or args.targets):
+        raise SystemExit("nothing to reshape: give --present-speeds or --targets")
+    added = (PRESENT_SEEN if args.present_speeds else 0) + (TARGETS_SEEN if args.targets else 0)
+    new_settings = (["ai_present_speeds"] if args.present_speeds else []) + (["ai_targets"] if args.targets else [])
 
     saved = torch.load(args.source / "learner.pt", map_location="cpu", weights_only=False)
     learner = dict(saved["learner"])
@@ -74,7 +87,7 @@ def main() -> None:
         raise SystemExit("its critics see more than its AI (--critic-inputs): this tool reshapes only runs without that")
     fight, last_action = seen_without_last_action(obs_old, act)
     at = fight - TAIL
-    places = list(range(at)) + [None] * PRESENT_SEEN + list(range(at, obs_old))
+    places = list(range(at)) + [None] * added + list(range(at, obs_old))
     obs_new = len(places)
     shifts = np.zeros(obs_new)
 
@@ -98,7 +111,7 @@ def main() -> None:
     xqc.Learner._copy_members(new_actor, actors, [0], [0])
     old_actor.eval()
     new_actor.eval()
-    widened = torch.cat([seen[:, :at], torch.randn(len(seen), PRESENT_SEEN) * 3.0, seen[:, at:]], 1)
+    widened = torch.cat([seen[:, :at], torch.randn(len(seen), added) * 3.0, seen[:, at:]], 1)
     with torch.no_grad():
         before = old_actor.deterministic(seen.unsqueeze(0))[0]
         after = new_actor.deterministic(widened.unsqueeze(0))[0]
@@ -115,7 +128,7 @@ def main() -> None:
     settings = []
     if (args.source / "ais" / "settings.txt").exists():
         settings = [line.strip() for line in (args.source / "ais" / "settings.txt").read_text(encoding="utf-8").splitlines() if line.strip()]
-    settings = [line for line in settings if not line.startswith("ai_present_speeds=")] + ["ai_present_speeds=true"]
+    settings = [line for line in settings if line.split("=")[0] not in new_settings] + [f"{name}=true" for name in new_settings]
     (folder / "settings.txt").write_text("".join(f"{line}\n" for line in settings), encoding="utf-8")
     if (args.source / "ais" / "pay.txt").exists():
         shutil.copyfile(args.source / "ais" / "pay.txt", folder / "pay.txt")
@@ -127,7 +140,7 @@ def main() -> None:
     )
     lines = [
         f"Reshaped from {args.source}: {obs_old} numbers seen ({'with' if last_action else 'without'} its last action) to {obs_new}, "
-        f"the pelvis's and chest's lean speeds entering at zero weight before the move (at {at}).",
+        f"{' and '.join(('the pelvis and chest lean speeds (2)' if name == 'ai_present_speeds' else 'the move list targets (21)') for name in new_settings)} entering at zero weight before the move (at {at}).",
         f"On the run's newest {len(seen):,} moments, the reshaped actor's actions differ from the old one's by at most {difference:.1e}.",
         f"Settings: {', '.join(settings)}.",
         exported,
