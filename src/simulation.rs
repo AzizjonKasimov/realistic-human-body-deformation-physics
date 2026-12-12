@@ -570,13 +570,6 @@ pub struct Materials {
     /// target_pay`). Off as built, so that the AIs trained before see what
     /// they learned on; the AI's fighter's setting.
     pub ai_targets: bool,
-    /// Whether an AI's move list (`ai_targets`) throws its punches on a way
-    /// fastest near its end (`mover::fastest_late`), so that a fist following
-    /// it is fast as it reaches the jaw, where the hand-written punch's
-    /// smoothest way had slowed to 3.3 to 4.6 m/s there (2026-12-12). The
-    /// hand-written fighters' own punches are untouched. Off as built; the
-    /// AI's fighter's setting.
-    pub ai_list_fast_punch: bool,
     /// How long each muscle of a side-view fighter the AI moves takes to
     /// change how hard it pulls by its whole strength, building up or
     /// letting go, in seconds (`JointDrive::rise`, as the neck's and head's
@@ -1000,7 +993,6 @@ impl Default for Materials {
             ai_sense_delay: 0,
             ai_present_speeds: false,
             ai_targets: false,
-            ai_list_fast_punch: false,
             muscle_rise: 0.0,
             muscle_lag: 0.0,
             muscle_speed_implicit: false,
