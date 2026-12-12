@@ -169,6 +169,10 @@ pub struct PairEnv {
     played: u32,
     reset_seconds: f64,
     clock: Option<PhaseClock>,
+    /// The hold each fighter's player is pressing, with `Practice::
+    /// hold_keys`: the key that lets it go, and the steps of the world left
+    /// before it does.
+    held: [Option<(Move, u32)>; 2],
 }
 
 /// What a step gave one fighter (`training::Stepped`).
@@ -228,6 +232,7 @@ impl PairEnv {
             played: 0,
             reset_seconds: 0.0,
             clock: None,
+            held: [None; 2],
         };
         env.seed(practice.seed);
         env.reset();
@@ -281,6 +286,7 @@ impl PairEnv {
         self.hit_at = [f64::NEG_INFINITY; 2];
         self.flung = [false; 2];
         self.hurt = [false; 2];
+        self.held = [None; 2];
         // The fighters settled with their first action's start next: each
         // AI's part of that step chooses its move and gives what it sees.
         self.world.practise_ais();
@@ -317,6 +323,32 @@ impl PairEnv {
             return None;
         }
         let pick = self.next_random() % 10;
+        let made = self.drawn_move(body, pick);
+        // With `Practice::hold_keys`, half the keys a player draws no move
+        // for are a lean back, a duck or a block, held 0.4 to 1.2 s (`step`
+        // lets it go), so that an AI following a move list practises those of
+        // its moves too, with no pay of their own.
+        if made.is_none()
+            && self.practice.hold_keys
+            && self.players[body] != Player::Idle
+            && self.held[body].is_none()
+            && self.next_random().is_multiple_of(2)
+        {
+            let (press, release) = match self.next_random() % 3 {
+                0 => (Move::LeanBack(true), Move::LeanBack(false)),
+                1 => (Move::Duck(true), Move::Duck(false)),
+                _ => (Move::Block(true), Move::Block(false)),
+            };
+            let steps = 24 + (self.next_random() % 49) as u32;
+            self.held[body] = Some((release, steps));
+            return Some(press);
+        }
+        made
+    }
+
+    /// The move `body`'s player draws for its key, `pick` from 0 to 9, if
+    /// any (`player_move`).
+    fn drawn_move(&self, body: usize, pick: u64) -> Option<Move> {
         match self.players[body] {
             Player::Paced => match pick {
                 0..=3 => Some(Move::Jab),
@@ -450,6 +482,15 @@ impl PairEnv {
             for body in 0..2 {
                 if let Some(made) = self.player_move(body) {
                     input.moves[body] = Some((body, made));
+                }
+                // A hold its time is up for let go (`Practice::hold_keys`).
+                if let Some((release, left)) = self.held[body] {
+                    if left <= 1 {
+                        input.moves[2 + body] = Some((body, release));
+                        self.held[body] = None;
+                    } else {
+                        self.held[body] = Some((release, left - 1));
+                    }
                 }
             }
             self.world
@@ -1184,6 +1225,52 @@ mod tests {
     /// seconds, fighting on, and whatever each saw, was rewarded, and how
     /// its tries ended over its first 40 actions comes out the same to the
     /// last bit, the try's time running out within a stretch included.
+    /// With `Practice::hold_keys` the players press lean back, duck and
+    /// block too, each held for 0.4 to 1.2 s and then let go; without it, as
+    /// before, never.
+    #[test]
+    fn practice_presses_and_lets_go_of_the_holds_only_when_asked() {
+        let settings = vec![
+            "boxer_stance=true".to_string(),
+            "fighter_toes=false".to_string(),
+        ];
+        let holds = |made: &Move| {
+            matches!(
+                made,
+                Move::LeanBack(true) | Move::Duck(true) | Move::Block(true)
+            )
+        };
+        for asked in [false, true] {
+            let practice = Practice {
+                hold_keys: asked,
+                seed: 3,
+                ..Practice::default()
+            };
+            let mut env = PairEnv::new(&settings, practice, true, None);
+            env.players = [Player::Random; 2];
+            let mut pressed = 0;
+            for _ in 0..3000 {
+                for body in 0..2 {
+                    if env.player_move(body).is_some_and(|made| holds(&made)) {
+                        pressed += 1;
+                        let (release, steps) = env.held[body].expect("a hold pressed is held");
+                        assert!(matches!(
+                            release,
+                            Move::LeanBack(false) | Move::Duck(false) | Move::Block(false)
+                        ));
+                        assert!((24..=72).contains(&steps), "held {steps} steps");
+                        env.held[body] = None;
+                    }
+                }
+            }
+            if asked {
+                assert!(pressed > 10, "only {pressed} holds pressed in 3000 steps");
+            } else {
+                assert_eq!(pressed, 0, "holds pressed without being asked");
+            }
+        }
+    }
+
     #[test]
     fn cutting_a_stretch_with_both_fighters_down_changes_nothing() {
         let practice = Practice {

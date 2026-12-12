@@ -703,6 +703,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         proper_punch_pay=args.proper_punch_pay,
         target_pay=args.target_pay,
         target_tail=args.target_tail,
+        hold_keys=args.hold_keys,
         groups=args.groups,
     )
     n, obs_size, act = engine.envs, engine.obs, engine.act
@@ -1074,6 +1075,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         + (f", a proper punch paid up to {args.proper_punch_pay:g} once by its speed, how soon and how level with the jaw, landed or not, and nothing for its fist coming nearer the jaw" if args.proper_punch_pay else "")
         + (f", each action paid up to {args.target_pay:g} for how near its fists, hips and chest were to its move list's targets, in place of the move's end" if args.target_pay else "")
         + (f" ({args.target_tail:g} of each place's pay falling off slowly, exp(-d / 0.25 m))" if args.target_tail else "")
+        + (", the players pressing lean back, duck and block too" if args.hold_keys else "")
         + (f", its actor shown its move and the move's age less and less over the {args.hide_moves_over:,} updates after its first {freeze:,} (none after), its critics throughout" if args.hide_moves_over else "")
         + (f", a hard, early hit on the head paid up to {args.hard_hit_pay:g} more" if args.hard_hit_pay else "")
         + (f", each punch paid as it lands, up to {args.landing_pay:g} by how hard and how soon, and a quarter of that again as its fist comes back soon after, its coming to the jaw paid only while it goes out" if args.landing_pay else "")

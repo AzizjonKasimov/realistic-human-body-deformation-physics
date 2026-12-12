@@ -327,6 +327,12 @@ pub struct Practice {
     /// and the AI learned not to throw the cross (the punch trace of run
     /// tgt150k, 2026-12-12).
     pub target_tail: f64,
+    /// For the one AI in pairs, the players also press lean back, duck and
+    /// block, about half of the keys that draw no move, each held 0.4 to 1.2
+    /// s (`pairs::PairEnv::player_move`), so that an AI following a move list
+    /// (`Materials::ai_targets`) practises those moves too, paid as every
+    /// move is, by its targets; off, as before, no player presses them.
+    pub hold_keys: bool,
 }
 
 /// The share of a punch's reward that is for its fist coming to its target
