@@ -511,13 +511,15 @@ class PracticeBatch:
         self.p_on = punch & ~over
         self.move = np.where(ended, self.held, self.move)
         self.age = np.where(ended, 0.0, self.age + A)
-        # The keys.
+        # The keys, as the engine's `World::choose_move` takes them: a new
+        # held move ends a punch under way, a punch's key replaces one.
         self.move_left = self.move_left - A
         punched = np.zeros(n)
         chance = A / fe.PUNCH_EVERY
-        for k in np.flatnonzero(~self.p_on):
+        for k in range(n):
             r = self.rngs[k]
             if self.move_left[k] <= 0.0:
+                self.p_on[k] = False
                 self.held[k] = int(r.choice([0, 0, 1, 2]))
                 self.move_left[k] = r.uniform(0.5, 3.0)
                 self.move[k] = self.held[k]
