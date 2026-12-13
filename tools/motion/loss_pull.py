@@ -16,8 +16,7 @@ state its moment before led to), and prints:
   (`--aim-smooth`, the order 2 default), CAPS's squared change over two
   (`--aim-smooth-order 1`), each with the punching arm and the first actions
   after a key left out as training leaves them out (`one_ai.aim_smoothing`),
-  and LCP's squared Jacobian of the played action (`--lcp`), over everything
-  the AI sees and over its body's readings alone (`--lcp-free-keys`);
+  and LCP's squared Jacobian of the played action (`--lcp`);
 - the weight at which each pulls as hard as the actor's own loss;
 - how much the run's AI zigzags and changes its aims an action now, joint
   group by group, in action units (-1 to 1 spans a joint's range).
@@ -115,18 +114,12 @@ def main() -> None:
     played = torch.tanh(learner.actors.mean(learner.actors.body.net[1:](seen)))
     jacobian = torch.autograd.grad((played * torch.randn_like(played)).sum(), seen, create_graph=True)[0]
     lcp = pull(jacobian.pow(2).sum(-1).mean(-1).sum())
-    # The same on the body's readings alone (`--lcp-free-keys`).
-    free = one_ai.lcp_free_inputs(SimpleNamespace(lcp_free_keys=True, set=[], last_action=not args.no_last_action), obs, act)
-    body_only = torch.ones(jacobian.shape[-1], device=device)
-    body_only[free] = 0.0
-    lcp_body = pull((jacobian * body_only).pow(2).sum(-1).mean(-1).sum())
 
     print(f"pull on the actor's weights (gradient norm): its own loss {own:.4f}")
     for name, flag, value in (
         ("Grad-CAPS, the zigzag over three moments", "--aim-smooth", grad_caps),
         ("CAPS, the squared change over two", "--aim-smooth with --aim-smooth-order 1", caps),
         ("LCP, the squared Jacobian of the played action", "--lcp", lcp),
-        ("LCP on the body's readings alone", "--lcp with --lcp-free-keys", lcp_body),
     ):
         print(f"  {name}, at weight 1: {value:.4f}; as hard as its own loss at {flag} {own / max(value, 1e-12):.4g}")
     with torch.no_grad():

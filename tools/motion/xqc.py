@@ -358,7 +358,6 @@ class Learner:
         smooth_second: bool = False,
         bounded_scale: bool = False,
         critic_only: int = 0,
-        lcp_free=None,
     ):
         self.moves, self.obs_size, self.act_size, self.device = moves, obs, act, device
         # The last `critic_only` of the `obs` numbers a state holds are for
@@ -367,14 +366,8 @@ class Learner:
         # them, the critics all of them; the buffers keep them all.
         self.critic_only = critic_only
         # How strongly the actors are kept from changing what they do faster
-        # than what they see changes (`_step`, LCP), and which of what they
-        # see it leaves out (`lcp_free`, places in the actor's inputs): the
-        # one AI's key, move and the other fighter (`one_ai.lcp_free_inputs`),
-        # so that it still answers a key at once.
+        # than what they see changes (`_step`, LCP).
         self.lcp = float(lcp)
-        self.lcp_mask = torch.ones(obs - critic_only, device=device)
-        if lcp_free is not None:
-            self.lcp_mask[list(lcp_free)] = 0.0
         self.batch = batch
         # How much the actors are taught to keep their aim from jumping
         # between one moment and the next (`_step`, CAPS): one weight for
@@ -850,7 +843,7 @@ class Learner:
                 hidden = self.actors.body.net[1:](seen)
                 played = torch.tanh(self.actors.mean(hidden))
                 probe = torch.randn_like(played)
-                grad = torch.autograd.grad((played * probe).sum(), seen, create_graph=True)[0] * self.lcp_mask
+                grad = torch.autograd.grad((played * probe).sum(), seen, create_graph=True)[0]
                 actor_loss = actor_loss + self.lcp * grad.pow(2).sum(-1).mean(-1).sum()
             if self.smooth:
                 # The aim it plays at a moment and at the next kept close (CAPS's

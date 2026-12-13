@@ -1626,11 +1626,6 @@ def main():
         help="with --aim-smooth: 2 prices the zigzag over three moments in a row (Grad-CAPS), 1 the change over two (CAPS)",
     )
     parser.add_argument("--lcp", type=float, default=0.0, help="with --one-ai: how strongly the played action is kept from changing faster than what the AI sees (a Lipschitz-constrained policy on the action without noise, xqc.py)")
-    parser.add_argument(
-        "--lcp-free-keys",
-        action="store_true",
-        help="with --lcp: its key, its move and the other fighter left out of the price, which then calms only its answers to its own body, so that a key is answered at once (one_ai.lcp_free_inputs)",
-    )
     parser.add_argument("--fight-on", action="store_true", help="with --one-ai: pairs fight on after a fall, as the game does: the fallen fighter is got up by the hand-written moves and the AI takes it again (tries of --max-try, 20 s if none)")
     parser.add_argument("--discount", type=float, default=None, help="with --one-ai: the discount a step: how far ahead the AI weighs what comes; unless given, XQC's rule for the try's length (1 - 5 / T clipped to 0.95-0.995: 0.992 for tries of 20 s); the return statistics start afresh when it differs from the run gone on from")
     parser.add_argument("--save-every", type=float, default=0.0, help="with --one-ai: also save the AI every this many minutes (RUN/minute_K/ais), to see how far it swings")
