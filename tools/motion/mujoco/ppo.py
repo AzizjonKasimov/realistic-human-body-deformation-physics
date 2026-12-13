@@ -1,0 +1,415 @@
+"""Trains the movement AI to stand and step in the MuJoCo copy of the
+fighter, with PPO and many copies practising at once (one process each for
+`--workers`, `--envs` copies in each).
+
+    .venv_mujoco\\Scripts\\python.exe -I tools\\motion\\mujoco\\ppo.py --out output\\mujoco\\runs\\RUN [--minutes 10] [--workers 14] [--envs 16]
+
+The AI is shaped to go straight into the engine (`export_to_engine.py`):
+what it sees normalised by running statistics, as the engine's actor's input
+batch norm does (eps 1e-3, no clipping), then four layers of 256 ReLU units
+and the tanh of the mean (`xqc.Actor`); the numbers the copy never varies
+(the trunk's turn, the jab's and cross's keys, the other fighter, its last
+action's toes and trunk) are masked, so that the engine's values of them
+cannot reach it. Its first actions hold the stance (the output's bias), with
+noise to try others. Its actions are tanh-squashed Gaussians, the pre-tanh
+draw kept so that PPO's ratio needs no squashing term.
+
+PPO as rsl_rl's (MIT) and CleanRL's (MIT) `ppo_continuous_action` do it:
+clipped ratio 0.2, GAE (0.99, 0.95), 5 epochs of 4 minibatches a rollout,
+the learning rate adapted to keep each update's KL near 0.01; a try that runs
+out of time (20 s) is valued on, a fall ends it.
+
+Writes into `--out`: `log.csv` (each update: samples, pay, falls a
+fighter-minute, each move's speed), `policy.pt` (the AI, its normaliser and
+its stats, `export_to_engine.py` reads it; `policy_<minutes>.pt` too with
+`--save-every`), `command.txt` and `summary.txt`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import math
+import multiprocessing as mp
+import shlex
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+import torch.nn as nn
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fighter_env import ACT, JOINTS, OBS  # noqa: E402
+
+# What the copy never varies, masked from the AI (indices of what it sees).
+MASKED = list(range(45, 51)) + [54, 55] + [57, 58, 59] + list(range(60 + 16, 60 + 20))
+NORM_EPS = 1e-3  # as `xqc.Norms`'s batch norm
+WIDTH, DEPTH = 256, 4  # as `xqc.Actor` (ACTOR_WIDTH, ACTOR_DEPTH)
+
+
+# -- the practising copies, one process per worker -------------------------
+
+def worker(remote, folder: str, envs: int, seed: int, vary: bool) -> None:
+    from fighter_env import Practice
+
+    games = [Practice(Path(folder), seed * 1000 + k, vary) for k in range(envs)]
+    stats = {"length": [], "return": [], "fell": []}
+    returns = np.zeros(envs)
+    lengths = np.zeros(envs, dtype=int)
+    while True:
+        command, data = remote.recv()
+        if command == "reset":
+            remote.send(np.stack([g.reset() for g in games]))
+        elif command == "step":
+            obs = np.zeros((envs, OBS), dtype=np.float32)
+            final = np.zeros((envs, OBS), dtype=np.float32)
+            pay = np.zeros(envs, dtype=np.float32)
+            fell = np.zeros(envs, dtype=bool)
+            out = np.zeros(envs, dtype=bool)
+            infos = np.zeros((envs, 7), dtype=np.float32)
+            for k, g in enumerate(games):
+                o, r, f, t, info = g.step(data[k])
+                pay[k], fell[k], out[k] = r, f, t
+                infos[k] = [info["task"], info["effort"], info["guard"], info["jump"], info["speed"], info["move"], 1.0]
+                returns[k] += r
+                lengths[k] += 1
+                if f or t:
+                    final[k] = o
+                    stats["length"].append(lengths[k])
+                    stats["return"].append(returns[k])
+                    stats["fell"].append(bool(f))
+                    returns[k] = 0.0
+                    lengths[k] = 0
+                    o = g.reset()
+                obs[k] = o
+            remote.send((obs, pay, fell, out, final, infos))
+        elif command == "stats":
+            remote.send(stats)
+            stats = {"length": [], "return": [], "fell": []}
+        elif command == "close":
+            remote.close()
+            return
+
+
+class Copies:
+    """`workers` processes of `envs` copies each, stepped together."""
+
+    def __init__(self, folder: str, workers: int, envs: int, seed: int, vary: bool):
+        ctx = mp.get_context("spawn")
+        self.remotes, self.procs = [], []
+        for w in range(workers):
+            here, there = ctx.Pipe()
+            proc = ctx.Process(target=worker, args=(there, folder, envs, seed * 100 + w, vary), daemon=True)
+            proc.start()
+            self.remotes.append(here)
+            self.procs.append(proc)
+        self.envs = envs
+        self.count = workers * envs
+
+    def reset(self) -> np.ndarray:
+        for r in self.remotes:
+            r.send(("reset", None))
+        return np.concatenate([r.recv() for r in self.remotes])
+
+    def step(self, actions: np.ndarray):
+        for w, r in enumerate(self.remotes):
+            r.send(("step", actions[w * self.envs : (w + 1) * self.envs]))
+        parts = [r.recv() for r in self.remotes]
+        return [np.concatenate([p[i] for p in parts]) for i in range(6)]
+
+    def stats(self) -> dict:
+        for r in self.remotes:
+            r.send(("stats", None))
+        merged = {"length": [], "return": [], "fell": []}
+        for r in self.remotes:
+            s = r.recv()
+            for key in merged:
+                merged[key] += s[key]
+        return merged
+
+    def close(self) -> None:
+        for r in self.remotes:
+            r.send(("close", None))
+        for p in self.procs:
+            p.join(timeout=5)
+
+
+# -- the AI ------------------------------------------------------------------
+
+class Normaliser(nn.Module):
+    """Running mean and variance of what the AI sees, as a batch norm in
+    play reads them."""
+
+    def __init__(self, size: int):
+        super().__init__()
+        self.register_buffer("mean", torch.zeros(size))
+        self.register_buffer("var", torch.ones(size))
+        self.register_buffer("count", torch.tensor(1e-4))
+        mask = torch.ones(size)
+        mask[MASKED] = 0.0
+        self.register_buffer("mask", mask)
+
+    @torch.no_grad()
+    def update(self, x: torch.Tensor) -> None:
+        batch_mean, batch_var, n = x.mean(0), x.var(0, unbiased=False), x.shape[0]
+        delta = batch_mean - self.mean
+        total = self.count + n
+        self.mean += delta * n / total
+        self.var = (self.var * self.count + batch_var * n + delta**2 * self.count * n / total) / total
+        self.count = total
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return (x - self.mean) / torch.sqrt(self.var + NORM_EPS) * self.mask
+
+
+class Actor(nn.Module):
+    def __init__(self, stance: np.ndarray):
+        super().__init__()
+        layers, size = [], OBS
+        for _ in range(DEPTH):
+            layers += [nn.Linear(size, WIDTH), nn.ReLU()]
+            size = WIDTH
+        self.body = nn.Sequential(*layers)
+        self.mean = nn.Linear(WIDTH, JOINTS)
+        for layer in self.body:
+            if isinstance(layer, nn.Linear):
+                nn.init.orthogonal_(layer.weight, math.sqrt(2))
+                nn.init.zeros_(layer.bias)
+        nn.init.orthogonal_(self.mean.weight, 0.01)
+        with torch.no_grad():
+            # Its first actions hold the stance: tanh(bias) the stance's action.
+            self.mean.bias.copy_(torch.atanh(torch.as_tensor(np.clip(stance, -0.97, 0.97), dtype=torch.float32)))
+        self.log_std = nn.Parameter(torch.full((JOINTS,), math.log(0.3)))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.mean(self.body(x))
+
+
+class Critic(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(OBS, 512), nn.ELU(), nn.Linear(512, 256), nn.ELU(), nn.Linear(256, 128), nn.ELU(), nn.Linear(128, 1)
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.net(x).squeeze(-1)
+
+
+def stance_action(folder: Path) -> np.ndarray:
+    """The action that aims every joint at the stance (`one_ai::free_action`
+    of turns 0)."""
+    import json
+
+    meta = json.loads((folder / "fighter_meta.json").read_text(encoding="utf-8"))
+    ranges = np.array(meta["turn_ranges"])
+    return (2.0 * (0.0 - ranges[:, 0]) / (ranges[:, 1] - ranges[:, 0]) - 1.0).astype(np.float32)
+
+
+def gaussian_log_prob(u, mean, log_std):
+    return (-0.5 * ((u - mean) / log_std.exp()) ** 2 - log_std - 0.5 * math.log(2 * math.pi)).sum(-1)
+
+
+def save(path: Path, actor: Actor, norm: Normaliser, folder: Path, samples: int, minutes: float) -> None:
+    torch.save(
+        {
+            "actor": {k: v.cpu() for k, v in actor.state_dict().items()},
+            "norm": {k: v.cpu() for k, v in norm.state_dict().items()},
+            "masked": MASKED,
+            "obs": OBS,
+            "act": ACT,
+            "joints": JOINTS,
+            "model_folder": str(folder),
+            "samples": samples,
+            "minutes": minutes,
+        },
+        path,
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--folder", type=Path, default=Path("output/mujoco"))
+    parser.add_argument("--minutes", type=float, default=10.0)
+    parser.add_argument("--workers", type=int, default=14)
+    parser.add_argument("--envs", type=int, default=16)
+    parser.add_argument("--steps", type=int, default=32, help="actions each copy takes per update")
+    parser.add_argument("--epochs", type=int, default=5)
+    parser.add_argument("--minibatches", type=int, default=4)
+    parser.add_argument("--lr", type=float, default=3e-4)
+    parser.add_argument("--kl", type=float, default=0.01, help="the KL each update is kept near")
+    parser.add_argument("--gamma", type=float, default=0.99)
+    parser.add_argument("--lam", type=float, default=0.95)
+    parser.add_argument("--entropy", type=float, default=0.002)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--no-vary", action="store_true", help="practise on the copy as built, nothing varied")
+    parser.add_argument("--save-every", type=float, default=0.0, help="minutes between saved AIs (0: only at the end)")
+    parser.add_argument("--init", type=Path, default=None, help="go on from a saved policy.pt")
+    args = parser.parse_args()
+
+    args.out.mkdir(parents=True, exist_ok=True)
+    (args.out / "command.txt").write_text(shlex.join(["python"] + sys.argv) + "\n", encoding="utf-8")
+    torch.manual_seed(args.seed)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    stance = stance_action(args.folder)
+    actor, critic, norm = Actor(stance).to(device), Critic().to(device), Normaliser(OBS).to(device)
+    if args.init:
+        saved = torch.load(args.init, map_location=device, weights_only=False)
+        actor.load_state_dict(saved["actor"])
+        norm.load_state_dict(saved["norm"])
+    opt = torch.optim.Adam(list(actor.parameters()) + list(critic.parameters()), lr=args.lr, eps=1e-5)
+    lr = args.lr
+
+    copies = Copies(str(args.folder), args.workers, args.envs, args.seed, not args.no_vary)
+    n = copies.count
+    obs = torch.as_tensor(copies.reset(), device=device)
+    T = args.steps
+    pad = torch.zeros(n, ACT - JOINTS, device=device)
+    if not args.init:
+        # The normaliser's first statistics from a rollout of the first AI,
+        # before it learns: from the copies at rest alone, a number that
+        # barely varies there would be scaled up thirty times once it moved.
+        seen = [obs]
+        for _ in range(T):
+            with torch.no_grad():
+                mean = actor(norm(obs))
+                u = mean + actor.log_std.exp() * torch.randn_like(mean)
+            nxt = copies.step(torch.cat([torch.tanh(u), pad], dim=1).cpu().numpy())[0]
+            obs = torch.as_tensor(nxt, device=device)
+            seen.append(obs)
+        norm.update(torch.cat(seen))
+        copies.stats()
+    buf_obs = torch.zeros(T, n, OBS, device=device)
+    buf_u = torch.zeros(T, n, JOINTS, device=device)
+    buf_logp = torch.zeros(T, n, device=device)
+    buf_rew = torch.zeros(T, n, device=device)
+    buf_done = torch.zeros(T, n, device=device)
+    buf_val = torch.zeros(T, n, device=device)
+    buf_mean = torch.zeros(T, n, JOINTS, device=device)
+
+    log = open(args.out / "log.csv", "w", newline="", encoding="utf-8")
+    writer = csv.writer(log)
+    writer.writerow(["update", "minutes", "samples", "samples_per_s", "pay", "try_seconds", "falls_per_min", "task",
+                     "effort", "guard", "jump", "stand_speed", "advance_speed", "retreat_speed", "std", "lr", "kl"])
+    start = time.perf_counter()
+    samples, update = 0, 0
+    next_save = args.save_every if args.save_every > 0 else float("inf")
+    print(f"{n} copies ({args.workers} workers x {args.envs}) on {device}; {T * n:,} samples an update", flush=True)
+    while True:
+        minutes = (time.perf_counter() - start) / 60.0
+        if minutes >= args.minutes:
+            break
+        infos = []
+        began = time.perf_counter()
+        for t in range(T):
+            with torch.no_grad():
+                x = norm(obs)
+                mean = actor(x)
+                u = mean + actor.log_std.exp() * torch.randn_like(mean)
+                logp = gaussian_log_prob(u, mean, actor.log_std)
+                value = critic(x)
+            action = torch.cat([torch.tanh(u), pad], dim=1)
+            nxt, pay, fell, out, final, info = copies.step(action.cpu().numpy())
+            pay_t = torch.as_tensor(pay, device=device)
+            out_t = torch.as_tensor(out & ~fell, device=device)
+            if out_t.any():
+                # A try out of time is valued on from where it stopped.
+                with torch.no_grad():
+                    pay_t = pay_t + args.gamma * critic(norm(torch.as_tensor(final, device=device))) * out_t
+            buf_obs[t], buf_u[t], buf_logp[t], buf_val[t], buf_mean[t] = obs, u, logp, value, mean
+            buf_rew[t] = pay_t
+            buf_done[t] = torch.as_tensor(fell | out, device=device, dtype=torch.float32)
+            obs = torch.as_tensor(nxt, device=device)
+            infos.append(info)
+        samples += T * n
+        with torch.no_grad():
+            last_value = critic(norm(obs))
+            adv = torch.zeros_like(buf_rew)
+            gae = torch.zeros(n, device=device)
+            for t in reversed(range(T)):
+                next_value = last_value if t == T - 1 else buf_val[t + 1]
+                live = 1.0 - buf_done[t]
+                delta = buf_rew[t] + args.gamma * next_value * live - buf_val[t]
+                gae = delta + args.gamma * args.lam * live * gae
+                adv[t] = gae
+            ret = adv + buf_val
+        b_obs, b_u, b_logp = buf_obs.reshape(-1, OBS), buf_u.reshape(-1, JOINTS), buf_logp.reshape(-1)
+        b_mean, old_log_std = buf_mean.reshape(-1, JOINTS), actor.log_std.detach().clone()
+        rolled = time.perf_counter()
+        b_adv, b_ret = adv.reshape(-1), ret.reshape(-1)
+        total = b_obs.shape[0]
+        size = total // args.minibatches
+        kls = []
+        for _ in range(args.epochs):
+            order = torch.randperm(total, device=device)
+            for k in range(args.minibatches):
+                idx = order[k * size : (k + 1) * size]
+                x = norm(b_obs[idx])
+                mean = actor(x)
+                logp = gaussian_log_prob(b_u[idx], mean, actor.log_std)
+                ratio = (logp - b_logp[idx]).exp()
+                a = b_adv[idx]
+                a = (a - a.mean()) / (a.std() + 1e-8)
+                policy_loss = torch.max(-a * ratio, -a * ratio.clamp(1 - 0.2, 1 + 0.2)).mean()
+                value_loss = (critic(x) - b_ret[idx]).pow(2).mean()
+                entropy = actor.log_std.sum()
+                loss = policy_loss + 1.0 * value_loss - args.entropy * entropy
+                opt.zero_grad()
+                loss.backward()
+                nn.utils.clip_grad_norm_(list(actor.parameters()) + list(critic.parameters()), 1.0)
+                opt.step()
+                with torch.no_grad():
+                    # KL(old || new) between the two Gaussians, exactly.
+                    new_std, old_std = actor.log_std.exp(), old_log_std.exp()
+                    kl = (actor.log_std - old_log_std + (old_std**2 + (b_mean[idx] - actor(x)) ** 2) / (2 * new_std**2) - 0.5).sum(-1).mean().item()
+                kls.append(kl)
+                # The learning rate kept so that an update moves the AI about
+                # as far as `--kl` says (rsl_rl's adaptive schedule).
+                if kl > args.kl * 2.0:
+                    lr = max(1e-5, lr / 1.5)
+                elif kl < args.kl / 2.0 and kl > 0.0:
+                    lr = min(1e-2, lr * 1.5)
+                for group in opt.param_groups:
+                    group["lr"] = lr
+        # The normaliser moves only between updates, so that each rollout's
+        # actions and its update read what was seen alike.
+        norm.update(b_obs)
+        timing = (rolled - began, time.perf_counter() - rolled)
+        update += 1
+        info = np.concatenate(infos)
+        st = copies.stats()
+        elapsed = time.perf_counter() - start
+        tries = len(st["length"])
+        falls = sum(st["fell"])
+        fighter_minutes = T * n / 30.0 / 60.0
+        speeds = [float(info[info[:, 5] == m, 4].mean()) if np.any(info[:, 5] == m) else float("nan") for m in range(3)]
+        row = [update, elapsed / 60, samples, samples / elapsed, float(buf_rew.mean()), float(np.mean(st["length"]) / 30) if tries else float("nan"),
+               falls / fighter_minutes, float(info[:, 0].mean()), float(info[:, 1].mean()), float(info[:, 2].mean()),
+               float(info[:, 3].mean()), *speeds, float(actor.log_std.detach().exp().mean()), lr, float(np.mean(kls))]
+        writer.writerow([f"{v:.5g}" if isinstance(v, float) else v for v in row])
+        log.flush()
+        if update % 10 == 1:
+            print(f"{elapsed / 60:5.1f} min, {samples:>10,} samples ({samples / elapsed:,.0f}/s): pay {row[4]:+.3f}, "
+                  f"tries {row[5]:4.1f} s, falls {row[6]:5.2f}/fighter-min, task {row[7]:.2f}, effort {row[8]:.3f}, "
+                  f"speeds stand {speeds[0]:+.2f} advance {speeds[1]:+.2f} retreat {speeds[2]:+.2f} m/s, "
+                  f"noise {row[14]:.2f}, lr {lr:.1e}; rollout {timing[0]:.2f} s, update {timing[1]:.2f} s", flush=True)
+        if elapsed / 60 >= next_save:
+            save(args.out / f"policy_{int(round(next_save))}.pt", actor, norm, args.folder, samples, elapsed / 60)
+            next_save += args.save_every
+    save(args.out / "policy.pt", actor, norm, args.folder, samples, (time.perf_counter() - start) / 60)
+    copies.close()
+    elapsed = time.perf_counter() - start
+    (args.out / "summary.txt").write_text(
+        f"PPO in the MuJoCo copy: {samples:,} samples in {elapsed / 60:.1f} minutes ({samples / elapsed:,.0f} a second), "
+        f"{update} updates, {n} copies ({args.workers} workers x {args.envs}), body varied: {not args.no_vary}.\n",
+        encoding="utf-8",
+    )
+    print(f"done: {samples:,} samples in {elapsed / 60:.1f} min -> {args.out / 'policy.pt'}")
+
+
+if __name__ == "__main__":
+    main()

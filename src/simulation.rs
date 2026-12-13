@@ -43,6 +43,8 @@ mod shaped_bones;
 mod side_fights;
 mod sides;
 mod sight;
+#[cfg(test)]
+mod skeleton_export;
 mod skin_hold;
 mod soft;
 mod stance;

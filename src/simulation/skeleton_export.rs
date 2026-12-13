@@ -1,0 +1,338 @@
+//! A side-view AI fighter's skeleton read out as JSON, for a rigid copy of
+//! it in another simulator: the MuJoCo practice gym of
+//! `tools/motion/mujoco/` (2026-12-13), where a movement AI practises
+//! hundreds of times faster than in this engine before it is tried here.
+//! Read in the fighter's own frame (`mover::Frame`: forward and up, in body
+//! heights): each bone's ends as built and as settled, its length, and its
+//! skin's distance from it; each bone's piece, the bone with its share of
+//! the flesh (`sides.rs`), with its mass, centre and turning mass; each
+//! joint's anchor, rest angle, range, muscles (`JointDrive`) and its turn as
+//! the AI reads it (`follow::read_fighter`), with the strength each way of
+//! the turn; the soles of the feet; and what the AI sees of the fighter as
+//! it stands (`one_ai::free_observation`), to check a copy's readings
+//! against. Tests only.
+
+use super::follow::{fighter_of, read_fighter};
+use super::mover::turn_range;
+use super::training::{ai_materials, Clip, TRAINING_WIDTH};
+use super::*;
+use crate::inspect::joint_name;
+use std::fmt::Write as _;
+
+/// The settings of the best AI so far (`output\movement_ai\fixed20\ais\
+/// settings.txt`), which `RP_SET` replaces.
+const FIXED20_SETTINGS: [&str; 7] = [
+    "boxer_stance=true",
+    "fighter_toes=false",
+    "muscle_activation=true",
+    "muscle_speed_strength=true",
+    "joint_floor_passes=2",
+    "muscle_speed_implicit=true",
+    "muscle_lag=0",
+];
+
+fn pair(place: (f64, f64)) -> String {
+    format!("[{:.6}, {:.6}]", place.0, place.1)
+}
+
+fn numbers(values: &[f64]) -> String {
+    let inner: Vec<String> = values.iter().map(|value| format!("{value:.6}")).collect();
+    format!("[{}]", inner.join(", "))
+}
+
+/// Writes the AI fighter's skeleton as JSON (`cargo test --release --lib
+/// print_skeleton -- --ignored --nocapture`): the fighter built as training
+/// builds it (`training::Env::new`: `ai_materials` with fixed20's settings,
+/// or `RP_SET=a=1,b=2`, settled and stood 60 steps more), to `RP_SKELETON`
+/// (default `output\mujoco\skeleton.json`).
+#[test]
+#[ignore = "writes the AI fighter's skeleton as JSON; run with --ignored --nocapture"]
+fn print_skeleton() {
+    let settings: Vec<String> = std::env::var("RP_SET").map_or_else(
+        |_| FIXED20_SETTINGS.iter().map(|s| s.to_string()).collect(),
+        |text| text.split(',').map(|s| s.trim().to_string()).collect(),
+    );
+    let materials = ai_materials(&settings);
+    // As `training::Env::new` builds a training fighter.
+    let width = TRAINING_WIDTH;
+    let mut frame = crate::world_frame();
+    frame.origin.x += (width - crate::scenarios::SCENARIO_WIDTH) / 2.0;
+    let mut world = fighter::create_side_fighter_in(frame, materials);
+    let dt = world.materials.fixed_dt;
+    for _ in 0..60 {
+        world.step(dt, &InputState::default(), width);
+    }
+    world.measure_bone_pieces();
+    world.measure_joint_sides();
+    let (rig, frame) = fighter_of(&world, 0);
+    let m_per_px = world.mm_per_px() * 0.001;
+    let height_m = frame.height * m_per_px;
+    let kg = |mass: f64| mass * soft::KG_PER_MASS;
+    let kg_m2 = |inertia: f64| inertia * soft::KG_PER_MASS * m_per_px * m_per_px;
+    let own = |at: Vec2| frame.own(at);
+    let reading = read_fighter(&world, 0);
+    let h = world.materials.fixed_dt / world.materials.substeps.max(1) as f64;
+    let cap = 2.0 * std::f64::consts::PI * 0.25 / h;
+    let newton_metres = world.newton_metres();
+
+    let mut out = String::new();
+    let _ = writeln!(out, "{{");
+    let _ = writeln!(out, "  \"settings\": [{}],", {
+        let quoted: Vec<String> = settings.iter().map(|s| format!("\"{s}\"")).collect();
+        quoted.join(", ")
+    });
+    let _ = writeln!(
+        out,
+        "  \"units\": {{\"m_per_px\": {m_per_px:.8}, \"height_px\": {:.4}, \"height_m\": {height_m:.6}, \"facing\": {}, \"stand_px\": {}, \"floor_y_px\": {:.4}}},",
+        frame.height,
+        frame.facing,
+        pair((frame.stand.x, frame.stand.y)),
+        world.floor_y(),
+    );
+    let m = &world.materials;
+    let _ = writeln!(
+        out,
+        "  \"materials\": {{\"fixed_dt\": {:.8}, \"substeps\": {}, \"gravity\": {:.6}, \"floor_grip\": {}, \"floor_friction\": {}, \"feet_grip_by_floor\": {}, \"muscle_activation\": {}, \"muscle_speed_strength\": {}, \"muscle_speed_implicit\": {}, \"muscle_lag\": {}, \"bone_joint_angle_hertz\": {}, \"carry_strength\": {}}},",
+        m.fixed_dt,
+        m.substeps,
+        m.gravity,
+        m.floor_grip,
+        m.floor_friction,
+        m.feet_grip_by_floor,
+        m.muscle_activation,
+        m.muscle_speed_strength,
+        m.muscle_speed_implicit,
+        m.muscle_lag,
+        m.bone_joint_angle_hertz,
+        m.carry_strength,
+    );
+    let _ = writeln!(
+        out,
+        "  \"rig\": {{\"pelvis\": {}, \"lumbar\": {}, \"thoracic\": {}, \"cervical\": {}, \"skull\": {}, \"upper_arms\": [{}, {}], \"forearms\": [{}, {}], \"hands\": [{}, {}], \"thighs\": [{}, {}], \"shins\": [{}, {}], \"feet\": [{}, {}], \"hinges\": [{}], \"stance\": \"{:?}\", \"trunk_turns\": {}}},",
+        rig.pelvis,
+        rig.lumbar,
+        rig.thoracic,
+        rig.cervical,
+        rig.skull,
+        rig.upper_arms[0],
+        rig.upper_arms[1],
+        rig.forearms[0],
+        rig.forearms[1],
+        rig.hands[0],
+        rig.hands[1],
+        rig.thighs[0],
+        rig.thighs[1],
+        rig.shins[0],
+        rig.shins[1],
+        rig.feet[0],
+        rig.feet[1],
+        rig.hinges.map(|j| j.to_string()).join(", "),
+        rig.stance,
+        rig.hip_slide.is_some(),
+    );
+
+    // Each bone of the fighter, with its piece.
+    let _ = writeln!(out, "  \"bones\": [");
+    let bones: Vec<usize> = (0..world.bones.len())
+        .filter(|&index| world.bones[index].body == 0)
+        .collect();
+    for (at, &index) in bones.iter().enumerate() {
+        let bone = &world.bones[index];
+        let piece = world.bone_pieces.get(index).cloned().flatten();
+        let piece_text = piece.map_or("null".to_string(), |piece| {
+            format!(
+                "{{\"mass_kg\": {:.6}, \"centre\": {}, \"inertia_kgm2\": {:.8}}}",
+                kg(piece.mass),
+                pair(own(piece.centre)),
+                kg_m2(piece.inertia),
+            )
+        });
+        let _ = writeln!(
+            out,
+            "    {{\"index\": {index}, \"part\": \"{}\", \"limb\": \"{:?}\", \"home_a\": {}, \"home_b\": {}, \"a\": {}, \"b\": {}, \"length_m\": {:.6}, \"radius_m\": {:.6}, \"flesh_m\": {:.6}, \"flesh_round_m\": {}, \"sole_m\": {:.6}, \"bone_mass_kg\": {:.6}, \"piece\": {piece_text}}}{}",
+            bone.part.name(),
+            bone.limb,
+            pair(own(bone.home_a)),
+            pair(own(bone.home_b)),
+            pair(own(bone.a)),
+            pair(own(bone.b)),
+            distance(bone.a, bone.b) * m_per_px,
+            bone.radius * m_per_px,
+            bone.flesh * m_per_px,
+            numbers(&bone.flesh_round.map(|v| v * m_per_px)),
+            bone.sole * m_per_px,
+            kg(bone.mass),
+            if at + 1 < bones.len() { "," } else { "" },
+        );
+    }
+    let _ = writeln!(out, "  ],");
+
+    // Each joint of the fighter, its muscles' strength each way of the turn
+    // the AI reads (`read_fighter`: minus `facing` times the window's way).
+    let _ = writeln!(out, "  \"joints\": [");
+    let joints: Vec<usize> = (0..world.bone_joints.len())
+        .filter(|&index| world.joint_body(&world.bone_joints[index]) == 0)
+        .collect();
+    for (at, &index) in joints.iter().enumerate() {
+        let joint = world.bone_joints[index];
+        let (a, b) = (world.bones[joint.a], world.bones[joint.b]);
+        let hinge = rig.hinges.iter().position(|&j| j == index);
+        let anchor_a = joint_seat(&joint, &a, a.a, a.b);
+        let anchor_b = lerp(b.a, b.b, joint.t_b);
+        let drive = joint.drive;
+        let (forward, back) = match drive.each_way {
+            Some([forward, back]) => (forward, back),
+            None => (drive.max_torque, drive.max_torque),
+        };
+        // Positive torque in the window turns the joint's second bone the
+        // window's way, which is the turn's way for a fighter facing left.
+        let (up_turn, down_turn) = if frame.facing > 0.0 {
+            (back, forward)
+        } else {
+            (forward, back)
+        };
+        let range = hinge.map_or("null".to_string(), |_| {
+            let (low, high) = turn_range(&joint, frame.facing);
+            numbers(&[low, high])
+        });
+        let turn = hinge.map_or("null".to_string(), |place| {
+            format!("{:.6}", reading.turns[place])
+        });
+        let turning_mass = world
+            .joint_sides
+            .get(index)
+            .and_then(Option::as_ref)
+            .map_or(-1.0, |sides| kg_m2(sides.turning_mass(false)));
+        let allowed = world
+            .joint_sides
+            .get(index)
+            .and_then(Option::as_ref)
+            .map_or(-1.0, |sides| {
+                sides.turning_mass(false) * cap * cap / newton_metres
+            });
+        let _ = writeln!(
+            out,
+            "    {{\"index\": {index}, \"name\": \"{}\", \"hinge\": {}, \"a\": {}, \"b\": {}, \"t_a\": {:.6}, \"t_b\": {:.6}, \"seat_px\": {}, \"rest_gap_m\": {:.6}, \"anchor_a\": {}, \"anchor_b\": {}, \"rest_angle\": {:.6}, \"min_angle\": {:.6}, \"max_angle\": {:.6}, \"angle_now\": {:.6}, \"turn_range\": {range}, \"turn\": {turn}, \"stiffness\": {:.4}, \"damping\": {:.4}, \"max_torque\": {:.4}, \"strength_up_turn\": {:.4}, \"strength_down_turn\": {:.4}, \"aim\": {:.6}, \"swing\": {:.6}, \"fastest\": {:.4}, \"rise\": {:.4}, \"activation\": {}, \"limb\": \"{:?}\", \"turning_mass_kgm2\": {turning_mass:.8}, \"stiffness_allowed\": {allowed:.4}}}{}",
+            joint_name(&world, index),
+            hinge.map_or("null".to_string(), |p| p.to_string()),
+            joint.a,
+            joint.b,
+            joint.t_a,
+            joint.t_b,
+            pair((joint.seat.x, joint.seat.y)),
+            joint.rest * m_per_px,
+            pair(own(anchor_a)),
+            pair(own(anchor_b)),
+            joint.rest_angle,
+            joint.min_angle,
+            joint.max_angle,
+            wrap_angle(bone_angle(b) - bone_angle(a)),
+            drive.stiffness,
+            drive.damping,
+            drive.max_torque,
+            up_turn,
+            down_turn,
+            drive.aim,
+            drive.swing,
+            drive.fastest,
+            drive.rise,
+            numbers(&drive.activation),
+            drive.limb,
+            if at + 1 < joints.len() { "," } else { "" },
+        );
+    }
+    let _ = writeln!(out, "  ],");
+
+    // The soles: the flesh held mostly to each foot's bone, its lowest
+    // points' span along the floor, in the fighter's own frame.
+    let _ = writeln!(out, "  \"feet\": [");
+    for (side, &foot) in rig.feet.iter().enumerate() {
+        let held: Vec<(f64, f64)> = world
+            .points
+            .iter()
+            .zip(&world.point_holds)
+            .filter(|(point, hold)| {
+                !point.is_ghost()
+                    && (0..2).any(|slot| {
+                        hold.posture.bones[slot] == foot && hold.posture.weights[slot] >= 0.7
+                    })
+            })
+            .map(|(point, _)| own(point.position))
+            .collect();
+        let lowest = held.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+        let near: Vec<f64> = held
+            .iter()
+            .filter(|p| p.1 < lowest + 0.004)
+            .map(|p| p.0)
+            .collect();
+        let heel = near.iter().copied().fold(f64::INFINITY, f64::min);
+        let toe = near.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let xs: Vec<f64> = held.iter().map(|p| p.0).collect();
+        let ys: Vec<f64> = held.iter().map(|p| p.1).collect();
+        let _ = writeln!(
+            out,
+            "    {{\"bone\": {foot}, \"points\": {}, \"lowest\": {lowest:.6}, \"sole_span\": {}, \"x_span\": {}, \"y_span\": {}}}{}",
+            held.len(),
+            numbers(&[heel, toe]),
+            numbers(&[
+                xs.iter().copied().fold(f64::INFINITY, f64::min),
+                xs.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+            ]),
+            numbers(&[
+                ys.iter().copied().fold(f64::INFINITY, f64::min),
+                ys.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+            ]),
+            if side == 0 { "," } else { "" },
+        );
+    }
+    let _ = writeln!(out, "  ],");
+
+    // What the one AI sees of the fighter standing, no move begun, no other
+    // fighter (`one_ai::free_observation`), before its own last action.
+    let seen = one_ai::free_observation(&world, 0, None, Clip::Stand, 0.0, None, None, None, false);
+    let seen: Vec<f64> = seen.iter().map(|&v| f64::from(v)).collect();
+    let _ = writeln!(out, "  \"observation\": {},", numbers(&seen));
+    // How fast each step goes, as the move's pay asks (`one_ai::task_reward`),
+    // in metres a second, and how far a hand may stand off its guard before
+    // it costs (`ai_fighters::GUARD_ROOM`, metres).
+    let _ = writeln!(
+        out,
+        "  \"move_speeds\": {{\"stand\": 0.0, \"advance\": {:.6}, \"retreat\": {:.6}}},",
+        one_ai::recorded_speed(Clip::Advance),
+        one_ai::recorded_speed(Clip::Retreat),
+    );
+    let _ = writeln!(out, "  \"guard_room_m\": {},", ai_fighters::GUARD_ROOM);
+    let _ = writeln!(
+        out,
+        "  \"reading\": {{\"hips\": {}, \"fists\": [{}, {}], \"feet\": [{}, {}], \"turns\": {}}}",
+        pair(reading.hips),
+        pair(reading.fists[0]),
+        pair(reading.fists[1]),
+        pair(reading.feet[0]),
+        pair(reading.feet[1]),
+        numbers(&reading.turns),
+    );
+    let _ = writeln!(out, "}}");
+
+    let path =
+        std::env::var("RP_SKELETON").unwrap_or_else(|_| "output/mujoco/skeleton.json".into());
+    if let Some(parent) = std::path::Path::new(&path).parent() {
+        std::fs::create_dir_all(parent).expect("the skeleton's folder");
+    }
+    std::fs::write(&path, &out).expect("the skeleton file");
+    // The fighter as it stands, for `tools/draw_moment.py` to draw beside
+    // the copy (`tools/motion/mujoco/picture.py`).
+    let moment = std::path::Path::new(&path).with_file_name("stance_moment.jsonl");
+    std::fs::write(
+        &moment,
+        super::folded_joints::moment_json(&world, 0, rig.pelvis) + "\n",
+    )
+    .expect("the moment file");
+    println!(
+        "{} bones, {} joints, {} inputs seen -> {path}, {}",
+        bones.len(),
+        joints.len(),
+        seen.len(),
+        moment.display()
+    );
+}

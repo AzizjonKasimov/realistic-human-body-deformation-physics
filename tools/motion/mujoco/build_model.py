@@ -1,0 +1,303 @@
+"""Builds a rigid MuJoCo copy of the movement AI's fighter from the engine's
+skeleton read-out (`print_skeleton`, `output/mujoco/skeleton.json`).
+
+    .venv_mujoco\\Scripts\\python.exe -I tools\\motion\\mujoco\\build_model.py [--skeleton FILE] [--out DIR]
+
+Writes `fighter.xml` (MJCF) and `fighter_meta.json` (what the practice gym,
+`fighter_env.py`, needs to read the copy as the engine reads its fighter)
+into `--out` (default `output/mujoco`).
+
+The copy, seen from the side as the engine's fighter is (planar: the pelvis
+slides forward and up and turns, every joint turns about the same axis):
+- each of the 17 bones the AI moves is a rigid body with its piece's mass,
+  centre and turning mass (the bone with its share of the flesh, `sides.rs`);
+  the four ribs, held to the chest by joints of their own in the engine, are
+  welded to it here;
+- each of the 16 joints the AI turns is a hinge at the point its second bone
+  turns about, counted as the AI counts it (0 at the joint's aim in the
+  stance, `follow::read_fighter`), within the engine's range;
+- the hips' and shoulders' seats stay where the stance holds them: the
+  engine's two trunk turns (the pelvis turned, the shoulders slid across the
+  chest) are pinned for this test, and the AI's two outputs for them held at
+  0 (the stance's own turn);
+- each joint's muscles are a position servo with the engine's stiffness and
+  damping (`JointDrive`), its aim moved toward what the AI asks with one time
+  constant for the muscles switching on (15 ms in the engine, 50 ms off), the
+  damping holding the joint to the aim's speed as the engine's does
+  (`World::aim_joints`'s `swing_speed`), and the whole held within the
+  muscles' strength each way (the joint's `actuatorfrcrange`);
+- the soles are two spheres each, heel and ball, where the flesh of the lead
+  foot's sole meets the floor in the stance, gripping with the AI's floor
+  grip (0.9, `training::as_the_ais_learned`); every other bone is a capsule as
+  thick as its skin lies from it, touching the floor but not each other.
+Not copied: the soft flesh and joints, the muscles' activation each way and
+their strength falling with speed (`muscle_speed_strength`), tiring.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+
+# The hinges the AI turns, in its order (`profile::Hinge::ALL`), with the
+# names its inputs and outputs go by (`learner_health.py`).
+HINGE_NAMES = [
+    "lower_back", "middle_back", "neck", "head",
+    "lead_shoulder", "lead_elbow", "lead_wrist", "lead_hip", "lead_knee", "lead_ankle",
+    "rear_shoulder", "rear_elbow", "rear_wrist", "rear_hip", "rear_knee", "rear_ankle",
+]
+# The muscles' one time constant for switching on, in seconds (the engine:
+# 15 ms on, 50 ms off, `stance.rs`); the gym may change it per try.
+MUSCLE_TIME = 0.02
+# The physics' own step: four for each of the engine's 60 steps a second,
+# as the engine's substeps; 8 for each of the AI's 30 actions a second.
+TIMESTEP = 1.0 / 240.0
+# The sole's spheres: how thick, in metres.
+SOLE_RADIUS = 0.012
+# How stiffly the floor holds the soles: MuJoCo's contact time constant, in
+# seconds (its default, 0.02, let the soles sink 15 to 24 mm under the
+# fighter's weight; it must stay above two of the copy's steps).
+SOLE_CONTACT = 0.01
+# How much harder than the floor's push its friction holds (MuJoCo's
+# impratio, with elliptic cones): at 1, MuJoCo's soft friction let a planted
+# rear foot creep back 45 cm in 3 s at a fifth of its grip.
+IMPRATIO = 10
+# Every capsule at least this thick, in metres.
+THINNEST = 0.02
+
+
+def own_to_world(place, height_m: float) -> np.ndarray:
+    """A place in the fighter's own frame (forward and up, body heights) in
+    the copy's world (metres: x forward, z up, y out of the picture)."""
+    return np.array([place[0] * height_m, 0.0, place[1] * height_m])
+
+
+def angle_of(a: np.ndarray, b: np.ndarray) -> float:
+    """The angle of the line from `a` to `b` in the picture's plane,
+    counterclockwise from forward (x), as the fighter's own frame counts."""
+    return math.atan2(b[2] - a[2], b[0] - a[0])
+
+
+def fmt(v) -> str:
+    return " ".join(f"{float(x):.6g}" for x in np.atleast_1d(v))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--skeleton", type=Path, default=Path("output/mujoco/skeleton.json"))
+    parser.add_argument("--out", type=Path, default=Path("output/mujoco"))
+    args = parser.parse_args()
+
+    s = json.loads(args.skeleton.read_text(encoding="utf-8"))
+    H = s["units"]["height_m"]
+    if s["units"]["facing"] != 1:
+        raise SystemExit("the read-out is of a fighter facing left; build from one facing right")
+    bones = {b["index"]: b for b in s["bones"]}
+    joints = s["joints"]
+    rig = s["rig"]
+    hinges = [next(j for j in joints if j["index"] == index) for index in rig["hinges"]]
+
+    # Each bone's ends in the copy's world as the fighter stands settled.
+    ends = {i: (own_to_world(b["a"], H), own_to_world(b["b"], H)) for i, b in bones.items()}
+
+    # The tree: each hinge's second bone hangs from its first.
+    parent_of = {h["b"]: (h["a"], k) for k, h in enumerate(hinges)}
+    root = rig["pelvis"]
+    ribs = [b["index"] for b in s["bones"] if b["part"] == "rib"]
+    children: dict[int, list[int]] = {}
+    for child, (parent, _) in parent_of.items():
+        children.setdefault(parent, []).append(child)
+
+    # Each body's origin: the root's at the hips (the pelvis's lower end,
+    # where the AI reads its hips), a child's where it turns about its
+    # parent (its joint's anchor on it).
+    origin = {root: ends[root][1].copy()}
+    for child, (parent, k) in parent_of.items():
+        origin[child] = own_to_world(hinges[k]["anchor_b"], H)
+
+    # The pieces' mass, centre and turning mass; the ribs' added to the chest.
+    def inertial(index: int):
+        p = bones[index]["piece"]
+        return p["mass_kg"], own_to_world(p["centre"], H), p["inertia_kgm2"]
+
+    pieces = {i: inertial(i) for i in bones}
+    chest = rig["thoracic"]
+    m, c, inertia = pieces[chest]
+    total = m + sum(pieces[r][0] for r in ribs)
+    centre = (m * c + sum(pieces[r][0] * pieces[r][1] for r in ribs)) / total
+    turning = inertia + m * np.sum((c - centre) ** 2)
+    for r in ribs:
+        mr, cr, ir = pieces[r]
+        turning += ir + mr * np.sum((cr - centre) ** 2)
+    pieces[chest] = (total, centre, turning)
+
+    # The soles: where the lead foot's flesh meets the floor, heel and ball,
+    # in the foot bone's own frame (from its first end, along it), so that
+    # both feet stand on the same soles however the stance pitches them.
+    lead_foot, rear_foot = rig["feet"]
+    sole = next(f for f in s["feet"] if f["bone"] == lead_foot)
+    fa, fb = ends[lead_foot]
+    along = (fb - fa) / np.linalg.norm(fb - fa)
+    up = np.array([-along[2], 0.0, along[0]])
+    sole_points = []
+    for x in sole["sole_span"]:
+        floor_point = np.array([x * H, 0.0, 0.0])
+        # The sphere's centre a radius above the floor point, in the bone's frame.
+        centre_world = floor_point + np.array([0.0, 0.0, SOLE_RADIUS])
+        rel = centre_world - fa
+        sole_points.append((float(rel @ along), float(rel @ up)))
+
+    def sole_world(foot: int):
+        a, b = ends[foot]
+        along = (b - a) / np.linalg.norm(b - a)
+        up = np.array([-along[2], 0.0, along[0]])
+        return [a + u * along + v * up for u, v in sole_points]
+
+    friction_feet = s["materials"]["floor_grip"]
+    friction_rest = s["materials"]["floor_friction"]
+
+    # The turn each hinge reads as the fighter stands settled (`turn`), so
+    # that the copy's joint coordinate is the AI's turn: MuJoCo's `ref` is
+    # the coordinate of the pose the model is written in.
+    lines = []
+    lines.append('<mujoco model="side_fighter">')
+    lines.append(f'  <compiler angle="radian" autolimits="true"/>')
+    lines.append(f'  <option timestep="{TIMESTEP:.8f}" integrator="implicitfast" cone="elliptic" impratio="{IMPRATIO}" gravity="0 0 {-s["materials"]["gravity"]:.5f}"/>')
+    lines.append('  <default>')
+    lines.append('    <geom contype="2" conaffinity="1" condim="3" friction="%.3f 0.005 0.0001" rgba="0.75 0.62 0.52 1"/>' % friction_rest)
+    lines.append('    <joint type="hinge" axis="0 -1 0" limited="true" actuatorfrclimited="true"/>')
+    lines.append('  </default>')
+    lines.append('  <visual><global offwidth="1600" offheight="1200"/></visual>')
+    lines.append('  <worldbody>')
+    lines.append('    <light pos="0 -4 3" dir="0 1 -0.6" diffuse="0.9 0.9 0.9"/>')
+    lines.append(f'    <geom name="floor" type="plane" size="20 2 0.1" contype="1" conaffinity="1" friction="0.1 0.005 0.0001" solref="{SOLE_CONTACT} 1" rgba="0.35 0.35 0.38 1"/>')
+    # A side view drawn flat, as the engine draws its fighters (orthographic,
+    # 2.2 m tall), following the hips.
+    lines.append('    <camera name="side" mode="trackcom" pos="0 -6 0.95" xyaxes="1 0 0 0 0 1" projection="orthographic" fovy="2.2"/>')
+
+    sites = []  # (name, body, local point)
+
+    def bone_sites(index: int, body_origin: np.ndarray, indent: str):
+        a, b = ends[index]
+        out = []
+        for name, point in (("a", a), ("b", b), ("mid", (a + b) / 2)):
+            site = f"bone{index}_{name}"
+            out.append(f'{indent}<site name="{site}" pos="{fmt(point - body_origin)}" size="0.006"/>')
+            sites.append(site)
+        return out
+
+    def capsule(index: int, body_origin: np.ndarray, indent: str, contact: bool = True):
+        a, b = ends[index]
+        radius = max(bones[index]["flesh_m"], THINNEST)
+        extra = "" if contact else ' contype="0" conaffinity="0"'
+        return f'{indent}<geom name="bone{index}" type="capsule" fromto="{fmt(a - body_origin)} {fmt(b - body_origin)}" size="{radius:.4f}"{extra}/>'
+
+    def body_block(index: int, depth: int) -> list[str]:
+        indent = "    " + "  " * depth
+        o = origin[index]
+        if index == root:
+            pos = o
+        else:
+            parent, _ = parent_of[index]
+            pos = o - origin[parent]
+        name = f"bone{index}_{bones[index]['part'].replace(' ', '_')}"
+        out = [f'{indent}<body name="{name}" pos="{fmt(pos)}">']
+        inner = indent + "  "
+        mass, centre, turning = pieces[index]
+        out.append(f'{inner}<inertial pos="{fmt(centre - o)}" mass="{mass:.5f}" diaginertia="{turning:.6g} {turning:.6g} {turning:.6g}"/>')
+        if index == root:
+            out.append(f'{inner}<joint name="root_x" type="slide" axis="1 0 0" limited="false" actuatorfrclimited="false"/>')
+            out.append(f'{inner}<joint name="root_z" type="slide" axis="0 0 1" limited="false" actuatorfrclimited="false"/>')
+            out.append(f'{inner}<joint name="root_turn" type="hinge" axis="0 -1 0" limited="false" actuatorfrclimited="false"/>')
+        else:
+            _, k = parent_of[index]
+            h = hinges[k]
+            low, high = h["turn_range"]
+            out.append(
+                f'{inner}<joint name="{HINGE_NAMES[k]}" ref="{h["turn"]:.6f}" range="{low:.6f} {high:.6f}" '
+                f'actuatorfrcrange="{-h["strength_down_turn"]:.4f} {h["strength_up_turn"]:.4f}"/>'
+            )
+        if index in (lead_foot, rear_foot):
+            out.append(capsule(index, o, inner, contact=False))
+            for at, point in enumerate(sole_world(index)):
+                out.append(
+                    f'{inner}<geom name="sole{index}_{at}" type="sphere" pos="{fmt(point - o)}" size="{SOLE_RADIUS}" '
+                    f'friction="{friction_feet:.3f} 0.005 0.0001" solref="{SOLE_CONTACT} 1" rgba="0.3 0.3 0.3 1"/>'
+                )
+        else:
+            out.append(capsule(index, o, inner))
+        out += bone_sites(index, o, inner)
+        if index == chest:
+            for r in ribs:
+                out.append(capsule(r, o, inner, contact=False))
+        for child in sorted(children.get(index, [])):
+            out += body_block(child, depth + 1)
+        out.append(f"{indent}</body>")
+        return out
+
+    lines += body_block(root, 0)
+    lines.append("  </worldbody>")
+
+    # Each hinge's muscles: a filtered servo and the damping's pull toward
+    # the aim's speed. With the aim a filtered toward what the AI asks (u)
+    # with time constant T, act1 = (K - D/T) a - K q - D q' and act2 = (D/T) u
+    # sum to K (a - q) - D (q' - a'), a' = (u - a) / T: the engine's drive,
+    # held to the aim's speed (`swing_speed`).
+    lines.append("  <actuator>")
+    for k, h in enumerate(hinges):
+        K, D = h["stiffness"], h["damping"]
+        low, high = h["turn_range"]
+        name = HINGE_NAMES[k]
+        lines.append(
+            f'    <general name="{name}_servo" joint="{name}" dyntype="filterexact" dynprm="{MUSCLE_TIME}" '
+            f'gaintype="fixed" gainprm="{K - D / MUSCLE_TIME:.6g}" biastype="affine" biasprm="0 {-K:.6g} {-D:.6g}" '
+            f'ctrlrange="{low:.6f} {high:.6f}"/>'
+        )
+        lines.append(
+            f'    <general name="{name}_speed" joint="{name}" gaintype="fixed" gainprm="{D / MUSCLE_TIME:.6g}" '
+            f'ctrlrange="{low:.6f} {high:.6f}"/>'
+        )
+    lines.append("  </actuator>")
+    lines.append("</mujoco>")
+    args.out.mkdir(parents=True, exist_ok=True)
+    (args.out / "fighter.xml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    # What the gym reads the copy by, as the engine reads its fighter.
+    meta = {
+        "height_m": H,
+        "timestep": TIMESTEP,
+        "muscle_time": MUSCLE_TIME,
+        "hinge_names": HINGE_NAMES,
+        "hinge_bones": [[h["a"], h["b"]] for h in hinges],
+        "turn_ranges": [h["turn_range"] for h in hinges],
+        "turn_now": [h["turn"] for h in hinges],
+        "stiffness": [h["stiffness"] for h in hinges],
+        "damping": [h["damping"] for h in hinges],
+        "strength_up": [h["strength_up_turn"] for h in hinges],
+        "strength_down": [h["strength_down_turn"] for h in hinges],
+        "max_torque": [h["max_torque"] for h in hinges],
+        "fastest": [h["fastest"] for h in hinges],
+        # The angle between each hinge's two bones, as the copy is written,
+        # less the turn the engine read there: turn = angle - this.
+        "rest_own": [
+            angle_of(*ends[h["b"]]) - angle_of(*ends[h["a"]]) - h["turn"] for h in hinges
+        ],
+        "rig": rig,
+        "observation": s["observation"],
+        "move_speeds": s["move_speeds"],
+        "guard_room_m": s["guard_room_m"],
+        "settings": s["settings"],
+    }
+    (args.out / "fighter_meta.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
+
+    total_mass = sum(pieces[i][0] for i in bones if i not in ribs)
+    print(f"{len(bones) - len(ribs)} bodies ({len(ribs)} ribs welded to the chest), {len(hinges)} hinges, "
+          f"{total_mass:.1f} kg -> {args.out / 'fighter.xml'}")
+
+
+if __name__ == "__main__":
+    main()
