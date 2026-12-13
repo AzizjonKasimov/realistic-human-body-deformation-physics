@@ -13,13 +13,23 @@ changes what it learns).
 How it keeps to `Practice` exactly: each copy is a `Practice` (built,
 varied and reset by `Practice`'s own code, with its own random numbers, so
 those draws stay in the same order); `step` does what `Practice.step` does
-for every copy at once, with the same arithmetic in the same order (numpy's
-arrays give the same bits as its scalars and Python's `math` here, but for
-a float's square, which `Practice` takes with `pow` and so does this), and
-the rare events (a key, a push, a punch landing) one copy at a time as
-`Practice` does. What `Practice` reads after a physics step is MuJoCo's
-`site_xpos` as that step left it (the positions it started from), and so is
-what this reads.
+for every copy at once, with the same arithmetic in the same order, and the
+rare events (a key, a push, a punch landing) one copy at a time as
+`Practice` does. Numpy's arrays give the same bits as its scalars and
+Python's `math` here, with two exceptions it keeps to: a float's square,
+which `Practice` takes with `pow` (an array's `** 2` multiplies, which
+rounds differently now and then), and sums of a few numbers, which
+`Practice` adds one by one (`+=`) where numpy's `sum` adds them in another
+order. What `Practice` reads after a physics step is MuJoCo's `site_xpos`
+as that step left it (the positions it started from), and so is what this
+reads.
+
+Where it is not like `Practice`: its copies take their physics steps a
+group at a time (`group`), each group's eight steps in a row so that its
+copies' models and data (about 150 KB each) stay in the CPU's cache, and
+what the engine's steps read after the 4th and 8th physics step is kept and
+read for all the copies at once afterwards. The copies do not touch each
+other, so this changes nothing they do.
 """
 
 from __future__ import annotations
@@ -49,9 +59,11 @@ def _gather(views, out: np.ndarray) -> np.ndarray:
 class PracticeBatch:
     """`len(seeds)` copies practising together, each as its own
     `fighter_env.Practice(folder, seed, vary, punches)` would; `info` names
-    the columns of the info rows `step` gives (`INFO_NAMES`)."""
+    the columns of the info rows `step` gives (`INFO_NAMES`); `group` copies
+    at a time go through their physics steps (0: all)."""
 
-    def __init__(self, folder: Path, seeds, vary: bool = True, punches: bool = True, info=INFO_NAMES):
+    def __init__(self, folder: Path, seeds, vary: bool = True, punches: bool = True, info=INFO_NAMES,
+                 group: int = 0):
         self.games = [fe.Practice(Path(folder), int(s), vary, punches) for s in seeds]
         self.n = n = len(self.games)
         self.vary, self.punches = vary, punches
@@ -97,8 +109,12 @@ class PracticeBatch:
         self.fastest = g0.fastest
         self.move_speeds = np.array(g0.speeds)
         self.ranges = f0.ranges
-        self.trunk_seen = f0.trunk_seen
+        self.trunk_still = f0.trunk_still
         self.max_torque, self.total_strength = f0.max_torque, f0.total_strength
+        # The trunk's turn, if the copy has it (`Fighter.turns_trunk`).
+        self.turns_trunk = f0.turns_trunk
+        self.seat_act = f0.seat_act
+        self.stance_hip_turn = f0.stance_hip_turn
         self.room = f0.meta["guard_room_m"]
         self.hand_geoms, self.head_geom = g0.hand_geoms, g0.head_geom
         # The aims' jump's weights while a punch goes out, by its hand.
@@ -109,10 +125,25 @@ class PracticeBatch:
         self.effort_places = np.array([fe.ARM_PLACES[1 - hand] + fe.NECK_AND_HEAD for hand in range(2)])
         # Room for what is gathered from the copies.
         self.X = np.zeros((n, m0.nsite, 3))
-        self._qv = np.zeros((n, m0.nv))
         self._qp = np.zeros((n, m0.nq))
         self._af = np.zeros((n, m0.nu))
         self.rows = np.arange(n)
+        # The joints the muscles turn as one block of the model's rows (with
+        # the rows between them, such as the trunk's slides, written back as
+        # they were), so that each copy's limits go in, and its joints'
+        # speeds come out, in one slice.
+        if not np.array_equal(self.vadr, self.jids):
+            raise RuntimeError("the hinges' speeds and limits are not in the same rows")
+        first, last = int(self.jids.min()), int(self.jids.max()) + 1
+        self.j_rows, self.j_cols = slice(first, last), self.jids - first
+        self.frc_block = np.repeat(m0.jnt_actfrcrange[first:last][None], n, axis=0)
+        self._v = np.zeros((n, last - first))
+        if self.turns_trunk:
+            seat = np.asarray(self.seat_act)
+            contiguous = np.array_equal(seat, np.arange(seat[0], seat[0] + len(seat)))
+            self.seat_ctrl = slice(int(seat[0]), int(seat[0]) + len(seat)) if contiguous else seat
+        group = group or n
+        self.groups = [slice(a, min(a + group, n)) for a in range(0, n, group)]
         # Each copy's practice, as its `Practice` keeps it.
         z = lambda dtype=float: np.zeros(n, dtype=dtype)  # noqa: E731
         self.time, self.held, self.move, self.move_left, self.age = z(), z(int), z(int), z(), z()
@@ -122,12 +153,15 @@ class PracticeBatch:
         self.gap, self.gap_left, self.partner_x = z(), z(), z()
         self.delay = z(int)
         self.up = np.zeros((n, fe.JOINTS))
-        self.down = np.zeros((n, fe.JOINTS))
+        self.neg_down = np.zeros((n, fe.JOINTS))
         self.knuckles_then = np.zeros((n, 2, 3))
         self.hips_before = np.zeros((n, 2))
         self.turns_before = np.zeros((n, fe.JOINTS))
         self.obs = np.zeros((n, fe.OBS), dtype=np.float32)
         self.phi = z()
+        self.seats = np.zeros((n, 4))
+        self.seat_speeds = np.zeros((n, 4))
+        self.seat_wanted = np.zeros((n, 4))
         # The punch under way (`fighter_env.Punch`), one field an array.
         self.p_on, self.p_hand, self.p_guard, self.p_set_off, self.p_age = z(bool), z(int), z(), z(bool), z()
         self.p_thrown, self.p_bent_back, self.p_fastest, self.p_proper_done = z(bool), z(bool), z(), z(bool)
@@ -149,12 +183,13 @@ class PracticeBatch:
         self.gap[k], self.gap_left[k] = g.gap, g.gap_left
         self.partner_x[k] = self.mocap[k][0, 0]
         self.delay[k] = g.delay
-        self.up[k], self.down[k] = g.up, g.down
+        self.up[k], self.neg_down[k] = g.up, -g.down
         self.knuckles_then[k] = g.knuckles_then
         self.hips_before[k] = g.before["hips"]
         self.turns_before[k] = g.before["turns"]
         self.obs[k] = g.obs
         self.phi[k] = g.phi
+        self.seats[k], self.seat_speeds[k], self.seat_wanted[k] = g.seats, g.seat_speeds, g.seat_wanted
         self.X[k] = self.xpos[k]
         self.p_on[k] = False
 
@@ -185,19 +220,17 @@ class PracticeBatch:
         a, b = X[:, self.arm_a], X[:, self.arm_b]  # (n, side, part, xyz)
         along_x = (b[..., 0] - a[..., 0]) * self.arm_share
         along_z = (b[..., 2] - a[..., 2]) * self.arm_share
-        t = turns[:, self.arm_j]
-        out = np.empty((self.n, 2))
-        for side in range(2):
-            off = 0.0
-            now_x = now_z = held_x = held_z = 0.0
-            for part in range(3):
-                off = off + t[:, side, part]
-                ax, az = along_x[:, side, part], along_z[:, side, part]
-                c, s = np.cos(-off), np.sin(-off)
-                now_x, now_z = now_x + ax, now_z + az
-                held_x, held_z = held_x + (ax * c - az * s), held_z + (ax * s + az * c)
-            out[:, side] = np.hypot(now_x - held_x, now_z - held_z)
-        return out
+        # Each part turned back by its joints' turns so far, both arms at
+        # once; summed part by part in `guard_off`'s order (numpy's `sum`
+        # would add them in another order and round differently).
+        off = np.cumsum(turns[:, self.arm_j], axis=2)
+        c, s = np.cos(-off), np.sin(-off)
+        held_x, held_z = along_x * c - along_z * s, along_x * s + along_z * c
+        now_x = along_x[..., 0] + along_x[..., 1] + along_x[..., 2]
+        now_z = along_z[..., 0] + along_z[..., 1] + along_z[..., 2]
+        back_x = held_x[..., 0] + held_x[..., 1] + held_x[..., 2]
+        back_z = held_z[..., 0] + held_z[..., 1] + held_z[..., 2]
+        return np.hypot(now_x - back_x, now_z - back_z)
 
     def _fist_on_head(self, k: int, hand: int) -> bool:
         """`Practice.fist_on_head` for copy `k`."""
@@ -209,6 +242,89 @@ class PracticeBatch:
             if (g1 == fist and g2 == head) or (g1 == head and g2 == fist):
                 return True
         return False
+
+    def _seat_aims(self, actions: np.ndarray) -> np.ndarray:
+        """`Fighter.seat_aims` of every copy: (n, 4) metres."""
+        hip = np.clip(actions[:, 18], -1.0, 1.0).astype(float)
+        chest = np.clip(actions[:, 19], -1.0, 1.0).astype(float)
+        stance = self.stance_hip_turn
+        hip_turn = np.where(hip >= 0.0, stance + hip * (fe.HIP_TURNS[1] - stance), stance + hip * (stance - fe.HIP_TURNS[0]))
+        slide = np.where(chest[:, None] >= 0.0, fe.CHEST_TURNED_IN * chest[:, None], fe.CHEST_TURNED_OUT * (-chest)[:, None])
+        return np.stack([slide[:, 0], slide[:, 1], hip_turn - stance, -(hip_turn - stance)], axis=1) * self.H
+
+    def _seat_step(self, group: slice) -> None:
+        """`Practice._seat_step` of the copies of `group`."""
+        dt = 4 * self.h
+        speeds = self.seat_speeds[group]
+        step = np.clip(self.seat_wanted[group] - self.seats[group], -fe.SEAT_SPEED * dt, fe.SEAT_SPEED * dt)
+        change = step / dt - speeds
+        most = fe.SEAT_PICKUP * dt
+        too_fast = np.abs(change) > most
+        step = np.where(too_fast, (speeds + np.sign(change) * most) * dt, step)
+        self.seat_speeds[group] = step / dt
+
+    def _physics(self, group: slice, aims, seat_aims, punch, landed_at, seen_x, seen_force) -> None:
+        """`Practice.step`'s eight physics steps for the copies of `group`:
+        the new aims a moment late, the trunk's seats, each joint's muscles
+        no stronger than their speed lets them, a step, a punch landing; and
+        after the 4th and 8th steps what the engine's steps read
+        (`seen_x`, `seen_force`)."""
+        h = self.h
+        ks = range(group.start, group.stop)
+        delayed = [[] for _ in range(fe.STEPS_PER_ACTION)]
+        for k in ks:
+            delayed[self.delay[k]].append(k)
+        watching = [k for k in ks if punch[k] and not self.p_landed[k]]
+        up, neg_down = self.up[group], self.neg_down[group]
+        block = self.frc_block[group]
+        speeds = self._v[group]
+        trunk = self.turns_trunk
+        seats = self.seats[group]
+        j_rows, j_cols, seat_ctrl, fastest = self.j_rows, self.j_cols, getattr(self, "seat_ctrl", None), self.fastest
+        mj_step = mujoco.mj_step
+        # Each copy's arrays and its row in the group, looked up once (the
+        # loops below run eight times a copy).
+        members = [(i, self.qvel[k], self.frc[k], self.ctrl[k], self.models[k], self.datas[k], seats[i], block[i], speeds[i])
+                   for i, k in enumerate(ks)]
+        for sub in range(fe.STEPS_PER_ACTION):
+            for k in delayed[sub]:
+                self.ctrl[k][self.servo] = aims[k]
+                self.ctrl[k][self.speed_act] = aims[k]
+                if trunk:
+                    self.seat_wanted[k] = seat_aims[k]
+            if trunk:
+                if sub % 4 == 0:
+                    self._seat_step(group)
+                seats += self.seat_speeds[group] * h
+                for _, qvel, _, ctrl, _, _, seat, _, speed in members:
+                    ctrl[seat_ctrl] = seat
+                    speed[:] = qvel[j_rows]
+            else:
+                for _, qvel, _, _, _, _, _, _, speed in members:
+                    speed[:] = qvel[j_rows]
+            # Each way's muscles no stronger than their speed lets them.
+            v = speeds[:, j_cols] / fastest
+            shares = fe.speed_strength(np.concatenate([v, -v], axis=1))
+            block[:, j_cols, 1] = up * shares[:, : fe.JOINTS]
+            block[:, j_cols, 0] = neg_down * shares[:, fe.JOINTS :]
+            for _, _, frc, _, model, data, _, rows, _ in members:
+                frc[j_rows] = rows
+                mj_step(model, data)
+            for k in watching[:]:
+                hk = self.p_hand[k]
+                if self._fist_on_head(k, hk):
+                    then = self.knuckles_then[k, hk] if sub < 4 else seen_x[0][k, self.knuckles[hk]]
+                    p = self.xpos[k][self.knuckles[hk]]
+                    self.p_landed_speed[k] = float(np.linalg.norm(p - then)) / (h * (sub % 4 + 1))
+                    self.p_landed_after[k] = self.p_age[k]
+                    self.p_landed[k] = True
+                    landed_at[k] = sub
+                    watching.remove(k)
+            if sub % 4 == 3:
+                at = sub // 4
+                for k in ks:
+                    seen_x[at][k] = self.xpos[k]
+                    seen_force[at][k] = self.force[k]
 
     # -- an action for every copy ------------------------------------------
     def step(self, actions: np.ndarray):
@@ -251,42 +367,29 @@ class PracticeBatch:
                 self.push_force[k] = r.choice([-1.0, 1.0]) * r.uniform(50.0, 250.0)
         for k in np.flatnonzero(self.push_left > 0.0):
             self.xfrc[k][self.chest, 0] = self.push_force[k]
+        seat_aims = self._seat_aims(actions) if self.turns_trunk else None
         punch = self.p_on.copy()
         hand = np.where(punch, self.p_hand, -1)
+        landed_before = self.p_landed.copy()
+        # The physics, a group of copies at a time (each group's eight steps
+        # in a row, so that its copies stay in the CPU's cache), what the
+        # engine's steps read kept as they were after its 4th and 8th step.
+        landed_at = np.full(n, fe.STEPS_PER_ACTION)
+        seen_x = [np.empty_like(self.X) for _ in range(2)]
+        seen_force = [np.empty_like(self._af) for _ in range(2)]
+        for group in self.groups:
+            self._physics(group, aims, seat_aims, punch, landed_at, seen_x, seen_force)
         effort, guard, unasked, proper = np.zeros(n), np.zeros(n), np.zeros(n), np.zeros(n)
         steps = 0
         turns = straight = None
-        for sub in range(fe.STEPS_PER_ACTION):
-            for k in np.flatnonzero(self.delay == sub):
-                self.ctrl[k][self.servo] = aims[k]
-                self.ctrl[k][self.speed_act] = aims[k]
-            # Each way's muscles no stronger than their speed lets them.
-            v = _gather(self.qvel, self._qv)[:, self.vadr] / self.fastest
-            shares = fe.speed_strength(np.concatenate([v, -v], axis=1))
-            high = self.up * shares[:, : fe.JOINTS]
-            low = -self.down * shares[:, fe.JOINTS :]
-            jids = self.jids
-            for k in range(n):
-                frc = self.frc[k]
-                frc[jids, 1] = high[k]
-                frc[jids, 0] = low[k]
-                mujoco.mj_step(self.models[k], self.datas[k])
-            for k in np.flatnonzero(punch & ~self.p_landed):
-                hk = self.p_hand[k]
-                if self._fist_on_head(k, hk):
-                    p = self.xpos[k][self.knuckles[hk]]
-                    self.p_landed_speed[k] = float(np.linalg.norm(p - self.knuckles_then[k, hk])) / (h * (sub % 4 + 1))
-                    self.p_landed_after[k] = self.p_age[k]
-                    self.p_landed[k] = True
-            if sub % 4 != 3:
-                continue
-            # A step of the engine (1/60 s) has played.
+        for at in range(2):
+            # A step of the engine (1/60 s) had played.
             steps += 1
-            X = _gather(self.xpos, np.empty_like(self.X))
+            X = seen_x[at]
             knuckles = X[:, self.knuckles]
             speeds = np.linalg.norm(knuckles - self.knuckles_then, axis=-1) / (4 * h)
-            self.knuckles_then = knuckles.copy()
-            force = _gather(self.force, self._af)
+            self.knuckles_then = knuckles
+            force = seen_force[at]
             torque = force[:, self.servo] + force[:, self.speed_act]
             share = np.clip(np.abs(torque) / self.max_torque, 0.0, 1.0)
             worked = self.max_torque * share * share
@@ -313,10 +416,11 @@ class PracticeBatch:
                 self.p_bent_back |= bent
                 adds = np.where(is_hand, self.p_bent_back, True)
                 unasked = np.where(adds, unasked + past[:, side], unasked)
+            landed = landed_before | (landed_at <= 4 * at + 3)
             for k in np.flatnonzero(punch & ~self.p_proper_done):
                 hk = self.p_hand[k]
                 self.p_fastest[k] = max(self.p_fastest[k], speeds[k, hk])
-                if self.p_landed[k] or straight[k, hk] > fe.PROPER_REACH:
+                if landed[k] or straight[k, hk] > fe.PROPER_REACH:
                     self.p_proper_done[k] = True
                     fist = X[k, self.knuckles[hk], 2] / H
                     aim_off = (fist - X[k, self.jaw_site, 2] / H) * fe.METRES / fe.PROPER_AIM
@@ -420,7 +524,13 @@ class PracticeBatch:
             at = fe.PLACES + 4 * side
             o[:, at : at + 2] = feet[:, side] - hips
             o[:, at + 2 : at + 4] = fists[:, side] - hips
-        o[:, fe.TRUNK : fe.TRUNK + 6] = self.trunk_seen
+        if self.turns_trunk:
+            seats, speeds = self.seats, self.seat_speeds
+            o[:, fe.TRUNK : fe.TRUNK + 6] = np.stack([
+                10.0 * (self.stance_hip_turn + seats[:, 2] / H), 10.0 * seats[:, 0] / H, 10.0 * seats[:, 1] / H,
+                speeds[:, 2] / H, speeds[:, 0] / H, speeds[:, 1] / H], axis=1).astype(np.float32)
+        else:
+            o[:, fe.TRUNK : fe.TRUNK + 6] = self.trunk_still
         o[self.rows, fe.MOVE + self.move] = 1.0
         o[:, fe.AGE] = np.where(fe.MOVE_AGE_MOST < self.age, fe.MOVE_AGE_MOST, self.age) / fe.MOVE_AGE_MOST
         if self.punches:

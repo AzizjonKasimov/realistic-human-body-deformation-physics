@@ -46,6 +46,7 @@ class Actions:
         # Some copies hold still, some move a lot.
         self.noise = np.linspace(0.05, 0.6, copies)[:, None]
         self.held = np.zeros((copies, fe.JOINTS))
+        self.trunk = np.zeros((copies, 2))
 
     def __call__(self, obs: np.ndarray) -> np.ndarray:
         n = obs.shape[0]
@@ -59,16 +60,20 @@ class Actions:
             u[np.ix_(punching, arm)] = self.held[np.ix_(punching, arm)]
         a = np.zeros((n, fe.ACT), dtype=np.float32)
         a[:, : fe.JOINTS] = np.tanh(u)
+        # The trunk's two (the hips' and the chest's turn), held a while.
+        change = (self.rng.random(n) < 0.1) & (self.noise[:, 0] > 0.3)
+        self.trunk[change] = self.rng.uniform(-1.0, 1.0, (int(change.sum()), 2))
+        a[:, 18:20] = self.trunk
         return a
 
 
 def check(folder: Path, seeds, vary: bool = True, punches: bool = True, steps: int = 200, info=INFO_NAMES,
-          quiet: bool = True):
+          quiet: bool = True, group: int = 0):
     """Steps a `PracticeList` and a `PracticeBatch` of the same copies side
     by side; returns (equal, what differed or what was gone through, the
     two's seconds)."""
     ref = PracticeList(folder, seeds, vary, punches, info)
-    fast = PracticeBatch(folder, seeds, vary, punches, info)
+    fast = PracticeBatch(folder, seeds, vary, punches, info, group)
     act = Actions(folder, len(seeds), 12345)
     obs_ref, obs_fast = ref.reset(), fast.reset()
     if not np.array_equal(obs_ref, obs_fast):
@@ -116,10 +121,11 @@ def main():
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--no-vary", action="store_true")
     parser.add_argument("--no-punches", action="store_true")
+    parser.add_argument("--group", type=int, default=0, help="copies at a time through their physics steps (0: all)")
     args = parser.parse_args()
     seeds = [args.seed * 1000 + k for k in range(args.copies)]
     ok, said, (s_ref, s_fast) = check(args.folder, seeds, not args.no_vary, not args.no_punches, args.steps,
-                                      list(INFO_NAMES), quiet=False)
+                                      list(INFO_NAMES), quiet=False, group=args.group)
     samples = args.copies * args.steps
     if not ok:
         print(f"DIFFERENT: {said}")

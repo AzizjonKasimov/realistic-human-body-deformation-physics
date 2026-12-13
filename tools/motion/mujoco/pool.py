@@ -68,7 +68,8 @@ def _rows(w: int, h: int, count: int, workers: int, halves: int) -> slice:
     return slice(start, start + per)
 
 
-def _worker(name, layout, w, folder, envs, seed, vary, punches, info, fast, halves, count, workers, go, done, pipe):
+def _worker(name, layout, w, folder, envs, seed, vary, punches, info, fast, group, halves, count, workers, go, done,
+            pipe):
     from batch_env import PracticeBatch, PracticeList
 
     shm = shared_memory.SharedMemory(name=name)
@@ -76,8 +77,11 @@ def _worker(name, layout, w, folder, envs, seed, vary, punches, info, fast, halv
         arrays = _views(shm.buf, layout)
         per = envs // halves
         seeds = [seed * 1000 + k for k in range(envs)]
-        kind = PracticeBatch if fast else PracticeList
-        groups = [kind(Path(folder), seeds[h * per : (h + 1) * per], vary, punches, info) for h in range(halves)]
+        if fast:
+            groups = [PracticeBatch(Path(folder), seeds[h * per : (h + 1) * per], vary, punches, info, group)
+                      for h in range(halves)]
+        else:
+            groups = [PracticeList(Path(folder), seeds[h * per : (h + 1) * per], vary, punches, info) for h in range(halves)]
         rows = [_rows(w, h, count, workers, halves) for h in range(halves)]
         returns = [np.zeros(per) for _ in range(halves)]
         lengths = [np.zeros(per, dtype=int) for _ in range(halves)]
@@ -128,10 +132,11 @@ class Pool:
     """`workers` processes of `envs` copies each (`ppo.Copies`' arguments),
     `info` the names of the info columns (`ppo.INFO`); `fast` steps them
     with `PracticeBatch` once `check_steps` steps of it matched `Practice`
-    (0: trust it unchecked); `halves` 1 or 2."""
+    (0: trust it unchecked); `group` copies at a time through their physics
+    steps in each worker (`PracticeBatch`; 0: all); `halves` 1 or 2."""
 
     def __init__(self, folder: str, workers: int, envs: int, seed: int, vary: bool, punches: bool, info=None,
-                 fast: bool = True, halves: int = 1, check_steps: int = 120):
+                 fast: bool = True, group: int = 0, halves: int = 1, check_steps: int = 200):
         from batch_env import INFO_NAMES
 
         info = list(info) if info is not None else list(INFO_NAMES)
@@ -145,7 +150,7 @@ class Pool:
             from test_batch import check
 
             try:
-                seeds = [(seed * 100) * 1000 + k for k in range(min(envs, 4))]
+                seeds = [(seed * 100) * 1000 + k for k in range(min(envs, 6))]
                 ok, said, _ = check(Path(folder), seeds, vary, punches, check_steps, info)
             except Exception as e:  # noqa: BLE001 - any failure means: do not trust it
                 ok, said = False, f"it failed: {e!r}"
@@ -167,7 +172,7 @@ class Pool:
         for w in range(workers):
             here, there = ctx.Pipe()
             proc = ctx.Process(target=_worker, daemon=True, args=(
-                self.shm.name, layout, w, folder, envs, seed * 100 + w, vary, punches, info, fast, halves, count,
+                self.shm.name, layout, w, folder, envs, seed * 100 + w, vary, punches, info, fast, group, halves, count,
                 workers, self.go[w], self.done[w], there))
             proc.start()
             self.pipes.append(here)

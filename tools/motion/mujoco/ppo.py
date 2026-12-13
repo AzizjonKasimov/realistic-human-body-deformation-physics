@@ -296,6 +296,8 @@ def main():
     parser.add_argument("--pipes", action="store_true",
                         help="the old copies: plain Practice copies, their arrays pickled through pipes (`Copies`), "
                              "not the shared-memory pool of copies stepped together (`pool.Pool`)")
+    parser.add_argument("--group", type=int, default=0,
+                        help="copies at a time through their physics steps in each worker of the pool (0: all)")
     parser.add_argument("--steps", type=int, default=32, help="actions each copy takes per update")
     parser.add_argument("--epochs", type=int, default=5)
     parser.add_argument("--minibatches", type=int, default=4)
@@ -348,7 +350,8 @@ def main():
     if args.pipes:
         copies = Copies(str(args.folder), args.workers, args.envs, args.seed, not args.no_vary, not args.no_punches)
     else:
-        copies = Pool(str(args.folder), args.workers, args.envs, args.seed, not args.no_vary, not args.no_punches, info=INFO)
+        copies = Pool(str(args.folder), args.workers, args.envs, args.seed, not args.no_vary, not args.no_punches, info=INFO,
+                      group=args.group)
         print("copies stepped together (batch_env.PracticeBatch, checked against Practice: " + copies.check_message + ")"
               if copies.fast else "copies stepped one at a time (Practice)", flush=True)
     n = copies.count

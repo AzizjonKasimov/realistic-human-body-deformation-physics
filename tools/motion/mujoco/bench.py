@@ -14,7 +14,8 @@ a second (`notes/improving-the-engine.md`, the runs table).
 partner and the punches (`--no-punches`: without), but no AI: the pool of
 copies stepped together (`pool.Pool`), `--plain` with plain `Practice`
 copies in it, `--pipes` the old pool (`ppo.Copies`), each worker count with
-`--envs` copies a worker. The actions hold the stance with a little noise
+`--envs` copies a worker (`--group`: that many at a time through their
+physics steps; `--halves 2`: in two halves stepped in turn). The actions hold the stance with a little noise
 and throw a punch key's arm, as `test_batch.py`'s do; it prints the samples
 a second and, for the pool, how long the main process waited on its
 workers.
@@ -91,8 +92,9 @@ def practice(args) -> None:
             kind = "the old pool (pipes, Practice)"
         else:
             pool = Pool(args.folder, count, args.envs, 0, True, not args.no_punches, info=info, fast=not args.plain,
-                        check_steps=0)
-            kind = "the pool, " + ("PracticeBatch" if pool.fast else "Practice")
+                        group=args.group, halves=args.halves, check_steps=0)
+            kind = "the pool, " + (f"PracticeBatch ({args.group or args.envs // args.halves} at a time"
+                                   f"{', two halves' if args.halves == 2 else ''})" if pool.fast else "Practice")
         act = Actions(Path(args.folder), pool.count, 0)
         act.noise[:] = 0.1
         obs = pool.reset()
@@ -122,6 +124,8 @@ def main():
     parser.add_argument("--plain", action="store_true")
     parser.add_argument("--pipes", action="store_true")
     parser.add_argument("--no-punches", action="store_true")
+    parser.add_argument("--group", type=int, default=0, help="copies at a time through their physics steps (0: all)")
+    parser.add_argument("--halves", type=int, default=1)
     args = parser.parse_args()
     if args.practice:
         practice(args)
