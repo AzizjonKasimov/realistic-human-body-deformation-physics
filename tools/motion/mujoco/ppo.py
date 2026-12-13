@@ -61,7 +61,8 @@ def engine_action(a: torch.Tensor) -> torch.Tensor:
     zeros = torch.zeros(a.shape[0], ACT - OUTS, device=a.device, dtype=a.dtype)
     return torch.cat([a[:, :JOINTS], zeros, a[:, JOINTS:]], dim=1)
 JAB_SEEN, CROSS_SEEN, AGE_SEEN = 54, 55, 56
-INFO = ["task", "effort", "guard", "jump", "speed", "move", "proper", "landed", "landing_speed", "punched"]
+INFO = ["task", "effort", "guard", "jump", "speed", "move", "proper", "landed", "landing_speed", "punched",
+        "guard_hit", "guard_hit_speed"]
 NORM_EPS = 1e-3  # as `xqc.Norms`'s batch norm
 WIDTH, DEPTH = 256, 4  # as `xqc.Actor` (ACTOR_WIDTH, ACTOR_DEPTH)
 
@@ -390,7 +391,7 @@ def main():
     writer = csv.writer(log)
     writer.writerow(["update", "minutes", "samples", "samples_per_s", "pay", "try_seconds", "falls_per_min", "task",
                      "effort", "guard", "jump", "stand_speed", "advance_speed", "retreat_speed", "std", "lr", "kl",
-                     "punches_per_min", "landed_share", "landing_speed", "proper_pay"])
+                     "punches_per_min", "landed_share", "landing_speed", "proper_pay", "guard_hit_share", "guard_hit_speed"])
     start = time.perf_counter()
     samples, update = 0, 0
     next_save = args.save_every if args.save_every > 0 else float("inf")
@@ -508,6 +509,8 @@ def main():
         punched, landed = float(info[:, 9].sum()), float(info[:, 7].sum())
         row += [punched / fighter_minutes, landed / punched if punched else float("nan"),
                 float(info[info[:, 7] > 0, 8].mean()) if landed else float("nan"), float(info[:, 6].sum() / max(punched, 1.0))]
+        guarded = float(info[:, 10].sum())
+        row += [guarded / punched if punched else float("nan"), float(info[info[:, 10] > 0, 11].mean()) if guarded else float("nan")]
         writer.writerow([f"{v:.5g}" if isinstance(v, float) else v for v in row])
         log.flush()
         if update % 10 == 1:
@@ -515,6 +518,7 @@ def main():
                   f"tries {row[5]:4.1f} s, falls {row[6]:5.2f}/fighter-min, task {row[7]:.2f}, effort {row[8]:.3f}, "
                   f"speeds stand {speeds[0]:+.2f} advance {speeds[1]:+.2f} retreat {speeds[2]:+.2f} m/s, "
                   f"noise {row[14]:.2f}, lr {lr:.1e}; punches {row[17]:.0f}/min landing {row[18]:.0%} at {row[19]:.1f} m/s, "
+                  f"on the guard {row[21]:.0%} at {row[22]:.1f} m/s, "
                   f"proper {row[20]:.2f}; rollout {timing[0]:.2f} s, update {timing[1]:.2f} s", flush=True)
         if elapsed / 60 >= next_save:
             save(args.out / f"policy_{int(round(next_save))}.pt", actor, norm, args.folder, samples, elapsed / 60)

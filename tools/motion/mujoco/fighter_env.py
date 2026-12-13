@@ -300,6 +300,14 @@ TRY_SECONDS = 20.0
 # punch it pays nothing, and what the best punch is stays the engine's pay's.
 PUNCH_SHAPE = 4.0
 SHAPE_GAMMA = 0.99
+# A hard punch into the partner's guard, paid this share of what the same
+# punch would earn landing on the head (the user's idea, 2026-12-13: "it will
+# get good rewards for punching the guard as well"), by its hardest contact
+# with the guard on its way out (at close range the fists already touch the
+# guard, so the first touch is soft); a punch that then reaches the head
+# earns the rest of a landing's pay, so the head stays worth more. Not in the
+# engine's pay yet.
+GUARD_HIT_SHARE = 0.5
 # The engine's measures of a punch (`one_ai.rs`, `ai_fighters.rs`): how fast
 # a punch landing is paid in full (m/s), how soon after its key (s) for its
 # pay to be in full and how late for none; how soon after landing its fist
@@ -381,6 +389,9 @@ class Punch:
         self.landed_after = None
         self.landing_paid = None
         self.back_paid = False
+        self.guard_speed = None
+        self.guard_share = 0.0
+        self.guard_paid = 0.0
 
 
 class Practice:
@@ -422,6 +433,9 @@ class Practice:
         rig = meta["rig"]
         self.hand_geoms = [m.geom(name).id for name in meta["hands_geoms"]]
         self.head_geom = m.geom("partner_head").id
+        partner_root = m.body("partner").id
+        self.guard_geoms = np.array([g for g in range(m.ngeom) if m.geom(g).name.startswith("partner_bone")
+                                     and m.geom_bodyid[g] != partner_root])
         self.jaw_site = m.site("partner_jaw").id
         self.knuckles = [self.f.site(hand, "b") for hand in rig["hands"]]
         self.shoulders = [self.f.site(upper, "a") for upper in rig["upper_arms"]]
@@ -559,6 +573,16 @@ class Practice:
         fist, head = self.hand_geoms[hand], self.head_geom
         return bool(np.any(((g1 == fist) & (g2 == head)) | ((g1 == head) & (g2 == fist))))
 
+    def fist_on_guard(self, hand: int) -> bool:
+        """Whether the fist touches the partner's guard (its arms)."""
+        d = self.f.data
+        n = d.ncon
+        if n == 0:
+            return False
+        g1, g2 = d.contact.geom1[:n], d.contact.geom2[:n]
+        fist = self.hand_geoms[hand]
+        return bool(np.any(((g1 == fist) & np.isin(g2, self.guard_geoms)) | (np.isin(g1, self.guard_geoms) & (g2 == fist))))
+
     def _move_partner(self) -> None:
         """The partner moves toward the gap it prefers, no faster than
         `PARTNER_SPEED`, and never lets the fighter's hips nearer than
@@ -616,10 +640,18 @@ class Practice:
             m.jnt_actfrcrange[self.jids, 1] = self.up * shares[:JOINTS]
             m.jnt_actfrcrange[self.jids, 0] = -self.down * shares[JOINTS:]
             mujoco.mj_step(m, d)
-            if punch is not None and punch.landed_after is None and self.fist_on_head(punch.hand):
-                p = d.site_xpos[self.knuckles[punch.hand]]
-                punch.landed_speed = float(np.linalg.norm(p - self.knuckles_then[punch.hand])) / (h * (sub % 4 + 1))
-                punch.landed_after = punch.age
+            if punch is not None and punch.landed_after is None:
+                on_head = self.fist_on_head(punch.hand)
+                on_guard = not on_head and not punch.proper_done and self.fist_on_guard(punch.hand)
+                if on_head or on_guard:
+                    p = d.site_xpos[self.knuckles[punch.hand]]
+                    speed_now = float(np.linalg.norm(p - self.knuckles_then[punch.hand])) / (h * (sub % 4 + 1))
+                    if on_head:
+                        punch.landed_speed, punch.landed_after = speed_now, punch.age
+                    else:
+                        share = landing_share(speed_now, punch.age)
+                        if share > punch.guard_share:
+                            punch.guard_share, punch.guard_speed = share, speed_now
             if sub % 4 == 3:
                 # A step of the engine (1/60 s) has played: what its practice
                 # reads each step.
@@ -663,9 +695,15 @@ class Practice:
             # A punch under way: paid as it lands, and as its fist comes back
             # after landing; each action as standing in the guard is.
             paid = 0.0
+            # A hard punch into the guard: half what it would earn on the
+            # head (`GUARD_HIT_SHARE`), by its hardest contact so far.
+            owed = GUARD_HIT_SHARE * LANDING_PAY * punch.guard_share
+            if owed > punch.guard_paid and punch.landing_paid is None:
+                paid += owed - punch.guard_paid
+                punch.guard_paid = owed
             if punch.landed_after is not None and punch.landing_paid is None:
                 punch.landing_paid = LANDING_PAY * landing_share(punch.landed_speed, punch.landed_after)
-                paid += punch.landing_paid
+                paid += max(punch.landing_paid - punch.guard_paid, 0.0)
             out = self.reach(punch.hand) - punch.guard
             if punch.landing_paid is not None and punch.set_off and out < FIST_SET_OFF and not punch.back_paid:
                 punch.back_paid = True
@@ -688,7 +726,12 @@ class Practice:
         fell = f.fallen() or not np.all(np.isfinite(d.qpos))
         self.last = action.copy()
         info = {"task": task, "effort": effort / steps, "guard": guard / steps, "jump": jump, "speed": speed,
-                "move": self.move, "proper": proper, "landed": 0.0, "landing_speed": 0.0, "punched": 0.0}
+                "move": self.move, "proper": proper, "landed": 0.0, "landing_speed": 0.0, "punched": 0.0,
+                "guard_hit": 0.0, "guard_hit_speed": 0.0}
+        if punch is not None and punch.guard_paid > 0.0 and not getattr(punch, "guard_counted", False):
+            punch.guard_counted = True
+            info["guard_hit"] = 1.0
+            info["guard_hit_speed"] = punch.guard_speed
         if punch is not None and punch.landing_paid is not None and not getattr(punch, "counted", False):
             punch.counted = True
             info["landed"] = 1.0
