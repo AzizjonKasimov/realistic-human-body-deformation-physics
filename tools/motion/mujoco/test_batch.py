@@ -7,8 +7,9 @@ be equal bit for bit; and times the two on one core.
     .venv_mujoco\\Scripts\\python.exe -I tools\\motion\\mujoco\\test_batch.py [--copies 8] [--steps 1500] [--no-vary] [--no-punches]
 
 Its actions hold the stance with noise, some copies more than others, and
-now and then throw the arm of a punch key forward hard, so that tries fall,
-run out, punch, land and come back. Prints what the run went through, and
+now and then throw the arm of a punch key forward hard and turn the trunk,
+so that tries fall, run out, punch, land on the head or the guard and come
+back. Prints what the run went through, and
 the first difference if there is one (exit 1). `pool.Pool` runs `check` for
 a moment before it trusts the fast path.
 """
@@ -79,7 +80,8 @@ def check(folder: Path, seeds, vary: bool = True, punches: bool = True, steps: i
     if not np.array_equal(obs_ref, obs_fast):
         return False, "what the copies saw as they began differs", (0.0, 0.0)
     names = list(info)
-    went = {"falls": 0, "tries run out": 0, "punch keys": 0, "landed": 0, "proper pays": 0, "shaping paid": 0}
+    went = {"falls": 0, "tries run out": 0, "punch keys": 0, "landed": 0, "into the guard": 0, "proper pays": 0,
+            "shaping paid": 0}
     seconds = [0.0, 0.0]
     for t in range(steps):
         actions = act(obs_ref)
@@ -104,6 +106,8 @@ def check(folder: Path, seeds, vary: bool = True, punches: bool = True, steps: i
             went["punch keys"] += int(column["punched"].sum())
         if "landed" in column:
             went["landed"] += int(column["landed"].sum())
+        if "guard_hit" in column:
+            went["into the guard"] += int(column["guard_hit"].sum())
         if "proper" in column:
             went["proper pays"] += int((column["proper"] != 0).sum())
         if "shaping" in column:

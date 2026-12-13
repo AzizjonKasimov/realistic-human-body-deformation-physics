@@ -42,7 +42,7 @@ import torch.nn as nn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fighter_env import ACT, JOINTS, OBS  # noqa: E402
-from pool import Pool  # noqa: E402
+from pool import GROUP, Pool  # noqa: E402
 
 # What the copy never varies, masked from the AI (indices of what it sees):
 # its last action's toes (stiff feet); without the punches (`--no-punches`,
@@ -291,12 +291,12 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--folder", type=Path, default=Path("output/mujoco"))
     parser.add_argument("--minutes", type=float, default=10.0)
-    parser.add_argument("--workers", type=int, default=14)
-    parser.add_argument("--envs", type=int, default=16)
+    parser.add_argument("--workers", type=int, default=8, help="processes stepping copies (8, one a core, was the fastest)")
+    parser.add_argument("--envs", type=int, default=30)
     parser.add_argument("--pipes", action="store_true",
                         help="the old copies: plain Practice copies, their arrays pickled through pipes (`Copies`), "
                              "not the shared-memory pool of copies stepped together (`pool.Pool`)")
-    parser.add_argument("--group", type=int, default=0,
+    parser.add_argument("--group", type=int, default=GROUP,
                         help="copies at a time through their physics steps in each worker of the pool (0: all)")
     parser.add_argument("--steps", type=int, default=32, help="actions each copy takes per update")
     parser.add_argument("--epochs", type=int, default=5)

@@ -45,7 +45,7 @@ import fighter_env as fe
 # What `step` can report for each copy, by the names `Practice.step`'s info
 # gives them.
 INFO_NAMES = ("task", "effort", "guard", "jump", "speed", "move", "proper", "landed", "landing_speed", "punched",
-              "shaping")
+              "guard_hit", "guard_hit_speed", "shaping")
 
 
 def _gather(views, out: np.ndarray) -> np.ndarray:
@@ -117,6 +117,7 @@ class PracticeBatch:
         self.stance_hip_turn = f0.stance_hip_turn
         self.room = f0.meta["guard_room_m"]
         self.hand_geoms, self.head_geom = g0.hand_geoms, g0.head_geom
+        self.guard_geoms = {int(g) for g in g0.guard_geoms}
         # The aims' jump's weights while a punch goes out, by its hand.
         self.punch_weights = np.ones((2, fe.JOINTS))
         for hand in range(2):
@@ -167,6 +168,7 @@ class PracticeBatch:
         self.p_thrown, self.p_bent_back, self.p_fastest, self.p_proper_done = z(bool), z(bool), z(), z(bool)
         self.p_landed, self.p_landed_speed, self.p_landed_after = z(bool), z(), z()
         self.p_paid_on, self.p_paid, self.p_back_paid, self.p_counted = z(bool), z(), z(bool), z(bool)
+        self.p_guard_share, self.p_guard_speed, self.p_guard_paid, self.p_guard_counted = z(), z(), z(), z(bool)
         for k in range(n):
             self._pull(k)
 
@@ -198,6 +200,8 @@ class PracticeBatch:
         self.p_thrown[k] = self.p_bent_back[k] = self.p_proper_done[k] = False
         self.p_fastest[k] = 0.0
         self.p_landed[k] = self.p_paid_on[k] = self.p_back_paid[k] = self.p_counted[k] = False
+        self.p_guard_share[k] = self.p_guard_speed[k] = self.p_guard_paid[k] = 0.0
+        self.p_guard_counted[k] = False
 
     def reset(self) -> np.ndarray:
         """Every copy begun again (`Practice.reset`), as the worker's `reset`."""
@@ -232,16 +236,21 @@ class PracticeBatch:
         back_z = held_z[..., 0] + held_z[..., 1] + held_z[..., 2]
         return np.hypot(now_x - back_x, now_z - back_z)
 
-    def _fist_on_head(self, k: int, hand: int) -> bool:
-        """`Practice.fist_on_head` for copy `k`."""
+    def _fist_touches(self, k: int, hand: int) -> tuple[bool, bool]:
+        """`Practice.fist_on_head` and `Practice.fist_on_guard` for copy `k`,
+        from one look at its contacts."""
         d = self.datas[k]
         if d.ncon == 0:
-            return False
-        fist, head = self.hand_geoms[hand], self.head_geom
+            return False, False
+        fist, head, guard = self.hand_geoms[hand], self.head_geom, self.guard_geoms
+        on_head = on_guard = False
         for g1, g2 in d.contact.geom.tolist():
-            if (g1 == fist and g2 == head) or (g1 == head and g2 == fist):
-                return True
-        return False
+            other = g2 if g1 == fist else g1 if g2 == fist else None
+            if other == head:
+                on_head = True
+            elif other in guard:
+                on_guard = True
+        return on_head, on_guard
 
     def _seat_aims(self, actions: np.ndarray) -> np.ndarray:
         """`Fighter.seat_aims` of every copy: (n, 4) metres."""
@@ -263,13 +272,15 @@ class PracticeBatch:
         step = np.where(too_fast, (speeds + np.sign(change) * most) * dt, step)
         self.seat_speeds[group] = step / dt
 
-    def _physics(self, group: slice, aims, seat_aims, punch, landed_at, seen_x, seen_force) -> None:
+    def _physics(self, group: slice, aims, seat_aims, punch, proper, seen_x, seen_force) -> None:
         """`Practice.step`'s eight physics steps for the copies of `group`:
         the new aims a moment late, the trunk's seats, each joint's muscles
-        no stronger than their speed lets them, a step, a punch landing; and
-        after the 4th and 8th steps what the engine's steps read
-        (`seen_x`, `seen_force`)."""
-        h = self.h
+        no stronger than their speed lets them, a step, a punch landing on
+        the head or into the guard; and after the 4th and 8th steps a punch's
+        fastest and whether it is done as a proper punch (`proper` its pay),
+        which the later steps read, and what the rest of the engine's steps
+        read (`seen_x`, `seen_force`), read for all the copies afterwards."""
+        h, H = self.h, self.H
         ks = range(group.start, group.stop)
         delayed = [[] for _ in range(fe.STEPS_PER_ACTION)]
         for k in ks:
@@ -312,19 +323,39 @@ class PracticeBatch:
                 mj_step(model, data)
             for k in watching[:]:
                 hk = self.p_hand[k]
-                if self._fist_on_head(k, hk):
+                on_head, on_guard = self._fist_touches(k, hk)
+                on_guard = not on_head and not self.p_proper_done[k] and on_guard
+                if on_head or on_guard:
                     then = self.knuckles_then[k, hk] if sub < 4 else seen_x[0][k, self.knuckles[hk]]
                     p = self.xpos[k][self.knuckles[hk]]
-                    self.p_landed_speed[k] = float(np.linalg.norm(p - then)) / (h * (sub % 4 + 1))
-                    self.p_landed_after[k] = self.p_age[k]
-                    self.p_landed[k] = True
-                    landed_at[k] = sub
-                    watching.remove(k)
+                    speed_now = float(np.linalg.norm(p - then)) / (h * (sub % 4 + 1))
+                    if on_head:
+                        self.p_landed_speed[k], self.p_landed_after[k] = speed_now, self.p_age[k]
+                        self.p_landed[k] = True
+                        watching.remove(k)
+                    else:
+                        share = fe.landing_share(speed_now, self.p_age[k])
+                        if share > self.p_guard_share[k]:
+                            self.p_guard_share[k], self.p_guard_speed[k] = share, speed_now
             if sub % 4 == 3:
                 at = sub // 4
                 for k in ks:
                     seen_x[at][k] = self.xpos[k]
                     seen_force[at][k] = self.force[k]
+                    if not punch[k] or self.p_proper_done[k]:
+                        continue
+                    # The punch's fastest so far, and whether it is done as
+                    # a proper punch (a guard hit later in this action reads it).
+                    hk = self.p_hand[k]
+                    xp = self.xpos[k]
+                    knuckle = xp[self.knuckles[hk]]
+                    then = self.knuckles_then[k, hk] if at == 0 else seen_x[0][k, self.knuckles[hk]]
+                    self.p_fastest[k] = max(self.p_fastest[k], float(np.linalg.norm(knuckle - then)) / (4 * h))
+                    straight = float(np.linalg.norm(knuckle - xp[self.shoulders[hk]]) / self.arm_length[k, hk])
+                    if self.p_landed[k] or straight > fe.PROPER_REACH:
+                        self.p_proper_done[k] = True
+                        aim_off = (knuckle[2] / H - xp[self.jaw_site][2] / H) * fe.METRES / fe.PROPER_AIM
+                        proper[k] += fe.PROPER_PUNCH_PAY * fe.landing_share(self.p_fastest[k], self.p_age[k]) * math.exp(-aim_off * aim_off)
 
     # -- an action for every copy ------------------------------------------
     def step(self, actions: np.ndarray):
@@ -370,16 +401,14 @@ class PracticeBatch:
         seat_aims = self._seat_aims(actions) if self.turns_trunk else None
         punch = self.p_on.copy()
         hand = np.where(punch, self.p_hand, -1)
-        landed_before = self.p_landed.copy()
         # The physics, a group of copies at a time (each group's eight steps
         # in a row, so that its copies stay in the CPU's cache), what the
         # engine's steps read kept as they were after its 4th and 8th step.
-        landed_at = np.full(n, fe.STEPS_PER_ACTION)
+        effort, guard, unasked, proper = np.zeros(n), np.zeros(n), np.zeros(n), np.zeros(n)
         seen_x = [np.empty_like(self.X) for _ in range(2)]
         seen_force = [np.empty_like(self._af) for _ in range(2)]
         for group in self.groups:
-            self._physics(group, aims, seat_aims, punch, landed_at, seen_x, seen_force)
-        effort, guard, unasked, proper = np.zeros(n), np.zeros(n), np.zeros(n), np.zeros(n)
+            self._physics(group, aims, seat_aims, punch, proper, seen_x, seen_force)
         steps = 0
         turns = straight = None
         for at in range(2):
@@ -387,7 +416,6 @@ class PracticeBatch:
             steps += 1
             X = seen_x[at]
             knuckles = X[:, self.knuckles]
-            speeds = np.linalg.norm(knuckles - self.knuckles_then, axis=-1) / (4 * h)
             self.knuckles_then = knuckles
             force = seen_force[at]
             torque = force[:, self.servo] + force[:, self.speed_act]
@@ -416,15 +444,6 @@ class PracticeBatch:
                 self.p_bent_back |= bent
                 adds = np.where(is_hand, self.p_bent_back, True)
                 unasked = np.where(adds, unasked + past[:, side], unasked)
-            landed = landed_before | (landed_at <= 4 * at + 3)
-            for k in np.flatnonzero(punch & ~self.p_proper_done):
-                hk = self.p_hand[k]
-                self.p_fastest[k] = max(self.p_fastest[k], speeds[k, hk])
-                if landed[k] or straight[k, hk] > fe.PROPER_REACH:
-                    self.p_proper_done[k] = True
-                    fist = X[k, self.knuckles[hk], 2] / H
-                    aim_off = (fist - X[k, self.jaw_site, 2] / H) * fe.METRES / fe.PROPER_AIM
-                    proper[k] += fe.PROPER_PUNCH_PAY * fe.landing_share(self.p_fastest[k], self.p_age[k]) * math.exp(-aim_off * aim_off)
         self.X = X
         pushed = self.push_left > 0.0
         self.push_left = np.where(pushed, self.push_left - A, self.push_left)
@@ -440,10 +459,15 @@ class PracticeBatch:
         hand_row = np.where(punch, self.p_hand, 0)
         for k in np.flatnonzero(punch):
             pk = 0.0
+            # A hard punch into the guard, by its hardest contact so far.
+            owed = fe.GUARD_HIT_SHARE * fe.LANDING_PAY * self.p_guard_share[k]
+            if owed > self.p_guard_paid[k] and not self.p_paid_on[k]:
+                pk += owed - self.p_guard_paid[k]
+                self.p_guard_paid[k] = owed
             if self.p_landed[k] and not self.p_paid_on[k]:
                 self.p_paid_on[k] = True
                 self.p_paid[k] = fe.LANDING_PAY * fe.landing_share(self.p_landed_speed[k], self.p_landed_after[k])
-                pk += self.p_paid[k]
+                pk += max(self.p_paid[k] - self.p_guard_paid[k], 0.0)
             out = reach[k, hand_row[k]] - self.p_guard[k]
             if self.p_paid_on[k] and self.p_set_off[k] and out < fe.FIST_SET_OFF and not self.p_back_paid[k]:
                 self.p_back_paid[k] = True
@@ -469,6 +493,10 @@ class PracticeBatch:
         self.last = actions.copy()
         info = {"task": task, "effort": effort / steps, "guard": guard / steps, "jump": jump, "speed": speed,
                 "move": self.move.astype(float), "proper": proper}
+        guarded = punch & (self.p_guard_paid > 0.0) & ~self.p_guard_counted
+        self.p_guard_counted |= guarded
+        info["guard_hit"] = guarded.astype(float)
+        info["guard_hit_speed"] = np.where(guarded, self.p_guard_speed, 0.0)
         counted = punch & self.p_paid_on & ~self.p_counted
         self.p_counted |= counted
         info["landed"] = counted.astype(float)

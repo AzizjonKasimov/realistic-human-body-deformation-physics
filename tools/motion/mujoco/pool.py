@@ -4,24 +4,21 @@
 - the arrays go through one block of shared memory, each worker woken by a
   semaphore, instead of being pickled through pipes;
 - each worker steps its copies together (`batch_env.PracticeBatch`, read
-  with numpy over all of them at once), after a start-up check that they
-  practise exactly as `fighter_env.Practice` (`test_batch.check`); if they
-  ever differ, as when `Practice` changed and its twin did not, the pool
-  says so and steps plain `Practice` copies instead, slower but the same;
-- with `halves=2`, each worker's copies are split in two halves that step
-  in turn (`send` and `recv`), so that the AI's next actions for one half
-  can be worked out while the other half steps.
+  with numpy over all of them at once, `group` of them at a time through
+  their physics steps), after a start-up check that they practise exactly
+  as `fighter_env.Practice` (`test_batch.check`); if they ever differ, as
+  when `Practice` changed and its twin did not, the pool says so and steps
+  plain `Practice` copies instead, slower but the same.
 
 The copies are the same as `Copies`' (copy `k` of worker `w` seeded
-`(seed * 100 + w) * 1000 + k`); with one half they also lie in the same
-order.
+`(seed * 100 + w) * 1000 + k`) and lie in the same order, so a run gives
+the same numbers with either.
 """
 
 from __future__ import annotations
 
 import multiprocessing as mp
 import sys
-import time
 from multiprocessing import shared_memory
 from pathlib import Path
 
@@ -31,7 +28,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fighter_env import ACT, OBS  # noqa: E402
 
 STEP, RESET, STATS, CLOSE = 1, 2, 3, 4
-RING = 8  # commands a worker may have waiting
+RING = 4  # commands a worker may have waiting
+# Copies at a time through their physics steps: 10 of 30 a worker was the
+# fastest on the laptop (2026-12-13, `bench.py --practice`).
+GROUP = 10
 
 
 def _layout(count: int, workers: int, info: int):
@@ -43,7 +43,7 @@ def _layout(count: int, workers: int, info: int):
         ("fell", (count,), np.bool_),
         ("out", (count,), np.bool_),
         ("infos", (count, info), np.float32),
-        ("ring", (workers, RING, 2), np.int32),
+        ("ring", (workers, RING), np.int32),
     ]
 
 
@@ -60,56 +60,43 @@ def _size(layout) -> int:
     return sum((int(np.prod(shape)) * np.dtype(dtype).itemsize + 63) // 64 * 64 for _, shape, dtype in layout)
 
 
-def _rows(w: int, h: int, count: int, workers: int, halves: int) -> slice:
-    """Worker `w`'s copies of half `h`: each half is a block of the arrays,
-    each worker's share of it a block within."""
-    per = count // workers // halves
-    start = h * (count // halves) + w * per
-    return slice(start, start + per)
-
-
-def _worker(name, layout, w, folder, envs, seed, vary, punches, info, fast, group, halves, count, workers, go, done,
-            pipe):
+def _worker(name, layout, w, folder, envs, seed, vary, punches, info, fast, group, go, done, pipe):
     from batch_env import PracticeBatch, PracticeList
 
     shm = shared_memory.SharedMemory(name=name)
+    arrays = ring = None
     try:
         arrays = _views(shm.buf, layout)
-        per = envs // halves
         seeds = [seed * 1000 + k for k in range(envs)]
         if fast:
-            groups = [PracticeBatch(Path(folder), seeds[h * per : (h + 1) * per], vary, punches, info, group)
-                      for h in range(halves)]
+            copies = PracticeBatch(Path(folder), seeds, vary, punches, info, group)
         else:
-            groups = [PracticeList(Path(folder), seeds[h * per : (h + 1) * per], vary, punches, info) for h in range(halves)]
-        rows = [_rows(w, h, count, workers, halves) for h in range(halves)]
-        returns = [np.zeros(per) for _ in range(halves)]
-        lengths = [np.zeros(per, dtype=int) for _ in range(halves)]
+            copies = PracticeList(Path(folder), seeds, vary, punches, info)
+        rows = slice(w * envs, (w + 1) * envs)
+        returns, lengths = np.zeros(envs), np.zeros(envs, dtype=int)
         stats = {"length": [], "return": [], "fell": []}
         ring = arrays["ring"][w]
         seq = 0
         pipe.send("ready")
         while True:
             go.acquire()
-            code, h = (int(v) for v in ring[seq % RING])
+            code = int(ring[seq % RING])
             seq += 1
             if code == STEP:
-                at = rows[h]
-                obs, pay, fell, out, final, infos = groups[h].step(arrays["actions"][at])
-                arrays["obs"][at], arrays["pay"][at], arrays["fell"][at] = obs, pay, fell
-                arrays["out"][at], arrays["final"][at], arrays["infos"][at] = out, final, infos
-                returns[h] += pay
-                lengths[h] += 1
+                obs, pay, fell, out, final, infos = copies.step(arrays["actions"][rows])
+                arrays["obs"][rows], arrays["pay"][rows], arrays["fell"][rows] = obs, pay, fell
+                arrays["out"][rows], arrays["final"][rows], arrays["infos"][rows] = out, final, infos
+                returns += pay
+                lengths += 1
                 for k in np.flatnonzero(fell | out):
-                    stats["length"].append(int(lengths[h][k]))
-                    stats["return"].append(float(returns[h][k]))
+                    stats["length"].append(int(lengths[k]))
+                    stats["return"].append(float(returns[k]))
                     stats["fell"].append(bool(fell[k]))
-                    returns[h][k] = 0.0
-                    lengths[h][k] = 0
-                done[h].release()
+                    returns[k], lengths[k] = 0.0, 0
+                done.release()
             elif code == RESET:
-                arrays["obs"][rows[h]] = groups[h].reset()
-                done[h].release()
+                arrays["obs"][rows] = copies.reset()
+                done.release()
             elif code == STATS:
                 pipe.send(stats)
                 stats = {"length": [], "return": [], "fell": []}
@@ -131,20 +118,17 @@ def _worker(name, layout, w, folder, envs, seed, vary, punches, info, fast, grou
 class Pool:
     """`workers` processes of `envs` copies each (`ppo.Copies`' arguments),
     `info` the names of the info columns (`ppo.INFO`); `fast` steps them
-    with `PracticeBatch` once `check_steps` steps of it matched `Practice`
-    (0: trust it unchecked); `group` copies at a time through their physics
-    steps in each worker (`PracticeBatch`; 0: all); `halves` 1 or 2."""
+    with `PracticeBatch`, `group` at a time through their physics steps,
+    once `check_steps` steps of it matched `Practice` (0: trust it
+    unchecked)."""
 
     def __init__(self, folder: str, workers: int, envs: int, seed: int, vary: bool, punches: bool, info=None,
-                 fast: bool = True, group: int = 0, halves: int = 1, check_steps: int = 200):
+                 fast: bool = True, group: int = GROUP, check_steps: int = 200):
         from batch_env import INFO_NAMES
 
         info = list(info) if info is not None else list(INFO_NAMES)
-        if envs % halves:
-            raise ValueError(f"{envs} copies a worker do not split into {halves} halves")
-        self.envs, self.workers, self.halves = envs, workers, halves
+        self.envs, self.workers = envs, workers
         self.count = count = workers * envs
-        self.per_half = count // halves
         self.check_message = "not checked"
         if fast and check_steps > 0:
             from test_batch import check
@@ -167,13 +151,13 @@ class Pool:
         self.arrays["ring"][:] = 0
         ctx = mp.get_context("spawn")
         self.go = [ctx.Semaphore(0) for _ in range(workers)]
-        self.done = [[ctx.Semaphore(0) for _ in range(halves)] for _ in range(workers)]
+        self.done = [ctx.Semaphore(0) for _ in range(workers)]
         self.pipes, self.procs, self.seq = [], [], [0] * workers
         for w in range(workers):
             here, there = ctx.Pipe()
             proc = ctx.Process(target=_worker, daemon=True, args=(
-                self.shm.name, layout, w, folder, envs, seed * 100 + w, vary, punches, info, fast, group, halves, count,
-                workers, self.go[w], self.done[w], there))
+                self.shm.name, layout, w, folder, envs, seed * 100 + w, vary, punches, info, fast, group, self.go[w],
+                self.done[w], there))
             proc.start()
             self.pipes.append(here)
             self.procs.append(proc)
@@ -189,52 +173,36 @@ class Pool:
             raise RuntimeError(f"worker {w} said {got!r}")
         return got
 
-    def _command(self, w: int, code: int, h: int = 0) -> None:
-        self.arrays["ring"][w, self.seq[w] % RING] = (code, h)
+    def _command(self, w: int, code: int) -> None:
+        self.arrays["ring"][w, self.seq[w] % RING] = code
         self.seq[w] += 1
         self.go[w].release()
 
-    def _wait(self, w: int, h: int) -> None:
-        while not self.done[w][h].acquire(timeout=5.0):
+    def _wait(self, w: int) -> None:
+        while not self.done[w].acquire(timeout=5.0):
             if self.pipes[w].poll():
                 self._expect(w, None)
             if not self.procs[w].is_alive():
                 raise RuntimeError(f"worker {w} stopped")
 
-    def _half(self, h: int) -> slice:
-        return slice(h * self.per_half, (h + 1) * self.per_half)
-
     # -- the interface ----------------------------------------------------
     def reset(self) -> np.ndarray:
-        for h in range(self.halves):
-            for w in range(self.workers):
-                self._command(w, RESET, h)
-        for h in range(self.halves):
-            for w in range(self.workers):
-                self._wait(w, h)
+        for w in range(self.workers):
+            self._command(w, RESET)
+        for w in range(self.workers):
+            self._wait(w)
         return self.arrays["obs"].copy()
-
-    def send(self, h: int, actions: np.ndarray) -> None:
-        """Half `h`'s copies start an action each (`actions`: its rows)."""
-        self.arrays["actions"][self._half(h)] = actions
-        for w in range(self.workers):
-            self._command(w, STEP, h)
-
-    def recv(self, h: int):
-        """Waits for half `h`'s copies; gives what `step` gives, for its rows."""
-        for w in range(self.workers):
-            self._wait(w, h)
-        at = self._half(h)
-        a = self.arrays
-        return [a["obs"][at].copy(), a["pay"][at].copy(), a["fell"][at].copy(), a["out"][at].copy(),
-                a["final"][at].copy(), a["infos"][at].copy()]
 
     def step(self, actions: np.ndarray):
         """Every copy one action (`Copies.step`)."""
-        for h in range(self.halves):
-            self.send(h, actions[self._half(h)])
-        parts = [self.recv(h) for h in range(self.halves)]
-        return parts[0] if self.halves == 1 else [np.concatenate([p[i] for p in parts]) for i in range(6)]
+        self.arrays["actions"][:] = actions
+        for w in range(self.workers):
+            self._command(w, STEP)
+        for w in range(self.workers):
+            self._wait(w)
+        a = self.arrays
+        return [a["obs"].copy(), a["pay"].copy(), a["fell"].copy(), a["out"].copy(), a["final"].copy(),
+                a["infos"].copy()]
 
     def stats(self) -> dict:
         for w in range(self.workers):
@@ -255,16 +223,3 @@ class Pool:
         self.arrays = None
         self.shm.close()
         self.shm.unlink()
-
-
-def time_pool(pool: Pool, seconds: float, rng=None) -> float:
-    """Steps `pool` with random actions for `seconds`; samples a second."""
-    rng = rng or np.random.default_rng(0)
-    pool.reset()
-    actions = np.zeros((pool.count, ACT), dtype=np.float32)
-    steps, start = 0, time.perf_counter()
-    while time.perf_counter() - start < seconds:
-        actions[:, :16] = np.clip(rng.normal(0.0, 0.3, (pool.count, 16)), -1, 1)
-        pool.step(actions)
-        steps += 1
-    return steps * pool.count / (time.perf_counter() - start)
