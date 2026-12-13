@@ -360,6 +360,30 @@ def back_share(since: float) -> float:
     return min(max((BACK_LATE - since) / (BACK_LATE - BACK_SOON), 0.0), 1.0)
 
 
+# The joints whose muscles weaken with speed in the copy: the arms' alone.
+# On every joint (as the engine has it, `muscle_speed_strength`) the copy's
+# practice stopped learning to step forward: asked to advance, fresh AIs went
+# back at 1 m/s after 3 minutes where they had gone forward at 0.6 without
+# the rule, and the engine's fighter, turning its lead hip on, slid its lead
+# foot 34 cm forward where the copy's stayed (`replay.py`, the hip script's
+# gap 9.12 with the rule on the legs, 5.34 without). On the arms alone, the
+# copy's punches move as the engine's do (the jab's gap 2.66, 6.20 with no
+# rule) and the copy as a whole is nearest the engine (2.74 against 3.10 on
+# every joint and 3.96 on none; 2026-12-13).
+SPEED_STRENGTH_JOINTS = [4, 5, 6, 10, 11, 12]
+
+
+def strength_shares(v: np.ndarray) -> np.ndarray:
+    """Each joint's muscles' shares of their strength held still, turning at
+    `v` of their fastest (the last axis the 16 joints): the 16 pulling one
+    way, then the 16 pulling the other, by `speed_strength` on
+    `SPEED_STRENGTH_JOINTS` and whole on the rest."""
+    on = np.zeros(v.shape[-1], dtype=bool)
+    on[SPEED_STRENGTH_JOINTS] = True
+    v = np.where(on, v, 0.0)
+    return speed_strength(np.concatenate([v, -v], axis=-1))
+
+
 def speed_strength(v: np.ndarray) -> np.ndarray:
     """A muscle's strength as a share of what it gives held still, shortening
     at `v` of its fastest (negative stretched): Hill's hyperbola shortening,
@@ -644,7 +668,7 @@ class Practice:
             # Each way's muscles no stronger than their speed lets them, both
             # ways in one call.
             v = d.qvel[f.vadr] / self.fastest
-            shares = speed_strength(np.concatenate([v, -v]))
+            shares = strength_shares(v)
             m.jnt_actfrcrange[self.jids, 1] = self.up * shares[:JOINTS]
             m.jnt_actfrcrange[self.jids, 0] = -self.down * shares[JOINTS:]
             mujoco.mj_step(m, d)

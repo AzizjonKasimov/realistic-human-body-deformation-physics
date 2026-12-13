@@ -315,7 +315,7 @@ class PracticeBatch:
                     speed[:] = qvel[j_rows]
             # Each way's muscles no stronger than their speed lets them.
             v = speeds[:, j_cols] / fastest
-            shares = fe.speed_strength(np.concatenate([v, -v], axis=1))
+            shares = fe.strength_shares(v)
             block[:, j_cols, 1] = up * shares[:, : fe.JOINTS]
             block[:, j_cols, 0] = neg_down * shares[:, fe.JOINTS :]
             for _, _, frc, _, model, data, _, rows, _ in members:
