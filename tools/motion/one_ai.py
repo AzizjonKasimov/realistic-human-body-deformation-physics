@@ -330,6 +330,27 @@ class Moments:
         return before, known.astype(np.float32)
 
 
+# What the one AI sees last before its own last action
+# (`one_ai::free_observation`): its move (stand, advance, retreat, jab, cross),
+# the move's age, and the other fighter (there, its jaw forward and up).
+KEY_AND_OTHER_SEEN = 9
+
+
+def lcp_free_inputs(args, seen_size: int, act: int):
+    """The places in what the AI sees that `--lcp` leaves out with
+    `--lcp-free-keys`: its key and move and the other fighter, so that the
+    price calms its answers to its own body (the readings that carried 86%
+    of fixed20's biggest zigzags, the key and move 2%, `action_feedback.py`)
+    and it still answers a key at once (`--lcp 0.05` on every input slowed
+    the cross, run lcp_off, 2026-12-06); None without it."""
+    if not args.lcp_free_keys:
+        return None
+    if any(setting.replace(" ", "") == "ai_targets=true" for setting in args.set):
+        raise SystemExit("--lcp-free-keys does not know where a move list's targets sit in what the AI sees")
+    fight = seen_size - (act if args.last_action else 0)
+    return list(range(fight - KEY_AND_OTHER_SEEN, fight))
+
+
 def aim_smoothing_line(args, moments) -> str:
     """The summary's line for `--aim-smooth` (`moments` the run's `Moments`,
     None for the change over two)."""
@@ -737,6 +758,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         actor_width=args.actor_width,
         bounded_scale=args.bounded_scale,
         critic_only=critic_only,
+        lcp_free=lcp_free_inputs(args, seen_size, act),
         **aim_smoothing(args, seen_size, act),
     )
     # Its actions aim each joint across its whole range, where a move's own
@@ -1101,6 +1123,11 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         lines.append(shake.summary())
     if args.aim_smooth:
         lines.append(aim_smoothing_line(args, moments))
+    if args.lcp:
+        lines.append(
+            f"The AI's played aims kept from changing faster than what it sees (LCP) at {args.lcp:g}"
+            + (", its key, move and the other fighter left out." if args.lcp_free_keys else ", over everything it sees.")
+        )
     lines.append(learner_line(args, gamma, learner.decay_done))
     lines += [
         f"First third: {third(rows[:split])}.",
