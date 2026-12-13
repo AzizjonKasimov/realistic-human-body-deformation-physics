@@ -1748,6 +1748,14 @@ impl World {
                 } else {
                     (joint.drive.stiffness, joint.drive.damping)
                 };
+            // A probe's tighter or looser muscles for the fighters the AI
+            // moves (`Materials::ai_joint_stiffness`); as built otherwise.
+            let tight = self.materials.ai_joint_stiffness;
+            let (stiffness, damping) = if tight != 1.0 && self.ai_moving(self.joint_body(&joint)) {
+                (stiffness * tight, damping * tight)
+            } else {
+                (stiffness, damping)
+            };
             let stiffness = (stiffness * strength * newton_metres).min(mass * cap * cap);
             let damping = damping * newton_metres;
             let softness = Softness::of_stiffness(stiffness, damping, mass, h);

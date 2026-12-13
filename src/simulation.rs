@@ -575,6 +575,16 @@ pub struct Materials {
     /// move list, `training::Practice::target_help`); off, they are zeros
     /// in play, as an AI under a move list learned them hidden.
     pub ai_targets_keep_moves: bool,
+    /// How stiffly and how calmly the muscles of a side-view fighter the AI
+    /// moves hold each joint toward its aim, as a share of how they are
+    /// built (`JointDrive::stiffness` and `damping` both; their strength
+    /// unchanged): a probe of whether how tight the AI's joints are moves
+    /// its shake and its punches (2026-12-13, the user's idea that a person
+    /// standing still keeps their muscles squeezed, which the AI cannot).
+    /// The hand-written moves that get a fighter up keep the muscles they
+    /// were made for, as they keep `muscle_rise`'s. 1 as built, so that the
+    /// fights play as before. Read as each substep solves the joints.
+    pub ai_joint_stiffness: f64,
     /// How long each muscle of a side-view fighter the AI moves takes to
     /// change how hard it pulls by its whole strength, building up or
     /// letting go, in seconds (`JointDrive::rise`, as the neck's and head's
@@ -999,6 +1009,7 @@ impl Default for Materials {
             ai_present_speeds: false,
             ai_targets: false,
             ai_targets_keep_moves: false,
+            ai_joint_stiffness: 1.0,
             muscle_rise: 0.0,
             muscle_lag: 0.0,
             muscle_speed_implicit: false,

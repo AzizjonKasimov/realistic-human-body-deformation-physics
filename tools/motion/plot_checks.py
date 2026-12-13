@@ -9,6 +9,15 @@ spread of its checks on other fights as a grey band: how far the check's own
 luck moves a number.
 
     python tools/motion/plot_checks.py OUT.png --start fixed20 --run luck_s0=20.7 --run "luck_s7=17.7=Run 2" --title "..."
+
+With `--bars AI=LABEL` (up to four, split at the last `=`) it draws instead
+one bar per AI on each number, from its latest check on the first set of
+fights, as `checks.tsv` names it (a quick check with `-Set` names it
+`AI [SETTINGS]`): the same AI under other settings, say. A grey band around
+the first bar's value is as wide as a change must move a number to count
+(the change-and-control rule in the project's notes).
+
+    python tools/motion/plot_checks.py OUT.png --bars "fixed20=Today" --bars "fixed20 [ai_joint_stiffness=1.5]=1.5x"
 """
 
 import argparse
@@ -29,19 +38,64 @@ NUMBERS = [
 ]
 COLOURS = ["#9fb8d8", "#f2b48a", "#2a7bde", "#d1462f"]
 INK = "#333333"
+# How far each number must move for a change to count (the change-and-control
+# rule, 2026-12-13): the band drawn around the first bar.
+COUNTS_PAST = {"m/s": 1.0, "falls": 50.0, "jab reach": 0.15, "cross reach": 0.15,
+               "shake in fights": 2.0, "shake standing": 2.0}
+
+
+def draw_bars(rows, args):
+    """One bar per AI in `--bars` on each number, its latest check on the
+    first set of fights, with a grey band around the first AI's value as wide
+    as a change must move it to count."""
+    specs = [spec.rsplit("=", 1) for spec in args.bars]
+    if len(specs) > len(COLOURS) or any(len(spec) != 2 for spec in specs):
+        raise SystemExit(f"--bars takes up to {len(COLOURS)} AI=LABEL")
+    latest = {}
+    for ai, _ in specs:
+        checked = [row for row in rows if row["ai"] == ai and row["seeds"] == "1"]
+        if not checked:
+            raise SystemExit(f"no check of {ai!r} on the first set of fights in {args.checks}")
+        latest[ai] = checked[-1]
+    figure, axes = plt.subplots(2, 3, figsize=(12, 6.4))
+    for ax, (key, label) in zip(axes.flat, NUMBERS):
+        values = [float(latest[ai][key]) for ai, _ in specs]
+        ax.axhspan(values[0] - COUNTS_PAST[key], values[0] + COUNTS_PAST[key], color="#e6e6e6", zorder=0)
+        ax.bar(range(len(values)), values, width=0.6, color=COLOURS[:len(values)], zorder=2)
+        for x, number in enumerate(values):
+            ax.text(x, number, f"{number:g}", ha="center", va="bottom", fontsize=9, color=INK)
+        ax.set_xticks(range(len(values)), [name for _, name in specs], fontsize=9, color=INK)
+        ax.set_ylim(0, max(max(values), values[0] + COUNTS_PAST[key]) * 1.12)
+        ax.set_title(label, fontsize=10.5, color=INK, loc="left")
+        ax.grid(True, axis="y", color="#eeeeee", zorder=1)
+        for side in ("top", "right"):
+            ax.spines[side].set_visible(False)
+        ax.tick_params(labelsize=9, colors=INK)
+    figure.suptitle(args.title, fontsize=12, color=INK, x=0.01, ha="left")
+    figure.text(0.01, 0.01, f"Grey band: {specs[0][1]}'s number, give or take how far a change must move it to count "
+                "(1 m/s, 50 falls, 0.15 of reach, 2 of shake).", fontsize=9, color=INK)
+    figure.tight_layout(rect=(0, 0.03, 1, 0.95))
+    figure.savefig(args.out, dpi=110)
+    print(f"wrote {args.out}")
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("out")
     parser.add_argument("--checks", default="output/ai_retrain/quick/checks.tsv")
-    parser.add_argument("--start", required=True, help="the AI every run started from")
-    parser.add_argument("--run", action="append", required=True, help="RUN=MINUTES[=LABEL], the minutes its last AI trained, and its name on the chart")
+    parser.add_argument("--start", help="the AI every run started from")
+    parser.add_argument("--run", action="append", help="RUN=MINUTES[=LABEL], the minutes its last AI trained, and its name on the chart")
+    parser.add_argument("--bars", action="append", help="AI=LABEL, split at the last =: one bar per AI instead, the first judged against")
     parser.add_argument("--title", default="")
     args = parser.parse_args()
 
     with open(args.checks, encoding="utf-8-sig") as source:
         rows = list(csv.DictReader(source, delimiter="\t"))
+    if args.bars:
+        draw_bars(rows, args)
+        return
+    if not (args.start and args.run):
+        parser.error("give --start and --run, or --bars")
     value = lambda row, key: float(row[key])  # noqa: E731
     start = [row for row in rows if row["ai"] == args.start]
     start_first = next((row for row in start if row["seeds"] == "1"), start[0])

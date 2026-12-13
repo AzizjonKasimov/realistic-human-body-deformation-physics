@@ -28,13 +28,22 @@ and the fixed presses have no luck. Writes one line per AI to -Out
 (output\ai_retrain\quick\checks.tsv unless given, appended) and changes
 nothing else.
 
+-Set NAME=VALUE (several separated by commas) changes settings for every
+read-out, laid over the run's own (`RP_SET`), such as
+`ai_joint_stiffness=1.5` for tighter joints; the line's AI name then ends
+with the settings in brackets.
+
 .EXAMPLE
 .\tools\motion\quick_check.ps1 -Ais output\movement_ai\fixed20\ais, output\movement_ai\hips150k\ais
+
+.EXAMPLE
+.\tools\motion\quick_check.ps1 -Ais output\movement_ai\fixed20\ais -Set ai_joint_stiffness=1.5
 #>
 param(
     [Parameter(Mandatory = $true)][string[]]$Ais,
     [ValidateSet(1, 2)][int]$SeedSet = 1,
     [string]$Out = "",
+    [string]$Set = "",
     [switch]$SkipBuild
 )
 $ErrorActionPreference = "Stop"
@@ -50,11 +59,13 @@ $tests = Join-Path $repo $match.Groups[1].Value
 
 function Invoke-ReadOut([string]$aisPath, [string]$name, [hashtable]$extra) {
     $env:RP_AIS = $aisPath
+    if ($Set) { $env:RP_SET = $Set }
     foreach ($key in $extra.Keys) { Set-Item "env:$key" $extra[$key] }
     try {
         $lines = & $tests $name --ignored --nocapture --exact "simulation::ai_fighters::tests::$name" 2>&1
     } finally {
         Remove-Item env:RP_AIS -ErrorAction SilentlyContinue
+        Remove-Item env:RP_SET -ErrorAction SilentlyContinue
         foreach ($key in $extra.Keys) { Remove-Item "env:$key" -ErrorAction SilentlyContinue }
     }
     $lines | ForEach-Object { "$_" }
@@ -69,6 +80,7 @@ foreach ($folder in $Ais) {
     $aisPath = (Resolve-Path $folder).Path
     $name = Split-Path (Split-Path $aisPath -Parent) -Leaf
     if ($name -like "minute_*") { $name = "$(Split-Path (Split-Path (Split-Path $aisPath -Parent) -Parent) -Leaf)/$name" }
+    if ($Set) { $name = "$name [$Set]" }
     $started = Get-Date
     $fights = Invoke-ReadOut $aisPath "print_ai_fight_punches" @{ RP_SKIP_HOLDS = "1"; RP_SEEDS = $fightSeeds }
     $shake = Invoke-ReadOut $aisPath "print_punch_reach_and_shake" @{ RP_SEEDS = $shakeSeeds }

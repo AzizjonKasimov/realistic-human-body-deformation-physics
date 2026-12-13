@@ -84,6 +84,7 @@ named_settings!(
     ai_present_speeds,
     ai_targets,
     ai_targets_keep_moves,
+    ai_joint_stiffness,
     muscle_rise,
     muscle_lag,
     muscle_speed_implicit,
