@@ -894,6 +894,12 @@ impl Mover {
         }
     }
 
+    /// Whether one of its holds is held now: a block, a duck, or a lean
+    /// back (`Move::Block`, `Move::Duck`, `Move::LeanBack`).
+    pub(super) fn holding(&self) -> bool {
+        self.block.held || self.duck.held || self.lean.held
+    }
+
     /// A ghost (`ghost_of`) on by a step `dt` long, its moves going on as
     /// `World::drive_movers` takes a fighter's on, but by time alone: its
     /// holds ease (a duck no faster than `duck_most`, `World::duck_most`), a
@@ -3174,6 +3180,29 @@ impl World {
             if in_arm(&point) {
                 self.points[index].position = add(point.position, moved(point.position));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod holding_tests {
+    use super::*;
+
+    /// A move list holds while a block, a duck or a lean back is held, and
+    /// not once it is let go (`Mover::holding`, the move list's helper pay).
+    #[test]
+    fn a_move_list_holds_only_while_a_hold_is_held() {
+        let mut list = Mover::new(crate::profile::stance()).ghost_of();
+        assert!(!list.holding());
+        for (held, let_go) in [
+            (Move::Block(true), Move::Block(false)),
+            (Move::Duck(true), Move::Duck(false)),
+            (Move::LeanBack(true), Move::LeanBack(false)),
+        ] {
+            list.take_move(held, [None, None], 0.0, [true, true], [1.0, 1.0]);
+            assert!(list.holding());
+            list.take_move(let_go, [None, None], 0.0, [true, true], [1.0, 1.0]);
+            assert!(!list.holding());
         }
     }
 }

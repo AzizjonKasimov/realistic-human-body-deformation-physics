@@ -162,19 +162,30 @@ pub(crate) fn target_share(
     tail: f64,
     hips: f64,
 ) -> f64 {
-    let apart =
-        |a: Place, b: Place| ((a.0 - b.0) * METRES).powi(2) + ((a.1 - b.1) * METRES).powi(2);
-    let near = |a: Place, b: Place| {
-        let squared = apart(a, b);
-        (1.0 - tail) * libm::exp(-TARGET_SHARPNESS * squared)
-            + tail * libm::exp(-squared.sqrt() / TARGET_TAIL_METRES)
-    };
+    let near = |a: Place, b: Place| place_near(a, b, tail);
     let fists: f64 = (0..2)
         .map(|side| FIST_SHARE * near(fighter.fists[side], wanted.fists[side]))
         .sum();
     let held = hips * HIPS_SHARE * near(fighter.hips, wanted.hips);
     let lean = CHEST_SHARE * libm::exp(-CHEST_SHARPNESS * (chest - wanted.chest).powi(2));
     fists + held + lean
+}
+
+/// How near a place `a` is to where it should be, `b`, from 0 to 1
+/// (`target_share`): exp(-40 d^2) with d in metres, `tail` of it falling
+/// off slowly instead (`TARGET_TAIL_METRES`).
+fn place_near(a: Place, b: Place, tail: f64) -> f64 {
+    let squared = ((a.0 - b.0) * METRES).powi(2) + ((a.1 - b.1) * METRES).powi(2);
+    (1.0 - tail) * libm::exp(-TARGET_SHARPNESS * squared)
+        + tail * libm::exp(-squared.sqrt() / TARGET_TAIL_METRES)
+}
+
+/// How near side-view fighter `fighter`'s hips are to where its move list
+/// wants them, from 0 to 1, as `target_share` reads each place: the balance
+/// the list teaches, paid beside another pay (`training::Practice::
+/// target_help`).
+pub(crate) fn hips_share(fighter: &Reading, wanted: &Targets, tail: f64) -> f64 {
+    place_near(fighter.hips, wanted.hips, tail)
 }
 
 /// The most `target_share` pays, everything where it should be, the hips
@@ -898,6 +909,17 @@ mod tests {
         assert!(close(
             target_share(&at(0.0), 0.2, &wanted, 0.5, 4.0),
             target_most(4.0)
+        ));
+        // The hips alone, for the move list's balance beside another pay:
+        // in full at their target, as `target_share` reads them elsewhere.
+        assert!(close(hips_share(&at(0.3), &wanted, 0.5), 1.0));
+        let off = Reading {
+            hips: (0.1 / METRES, 0.5),
+            ..Reading::zero()
+        };
+        assert!(close(
+            hips_share(&off, &wanted, 0.0),
+            libm::exp(-40.0 * 0.01)
         ));
         let nearer = |tail: f64| {
             target_share(&at(0.4), 0.2, &wanted, tail, 1.0)

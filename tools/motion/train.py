@@ -177,6 +177,7 @@ class Engine:
         target_pay=0.0,
         target_tail=0.0,
         target_hips=0.0,
+        target_help=0.0,
         hold_keys=False,
         groups=1,
     ):
@@ -220,6 +221,7 @@ class Engine:
             + (["--target-pay", str(target_pay)] if target_pay else [])
             + (["--target-tail", str(target_tail)] if target_tail else [])
             + (["--target-hips", str(target_hips)] if target_hips else [])
+            + (["--target-help", str(target_help)] if target_help else [])
             + (["--hold-keys"] if hold_keys else [])
             + (["--groups", str(groups)] if groups > 1 else []),
             stdin=subprocess.PIPE,
@@ -1665,6 +1667,12 @@ def main():
         type=float,
         default=0.0,
         help="with --target-pay: how many times their share the hips' pay counts (0 or 1: as before), a list holding the hips firmer, so that a punch's pay does not draw the fighter forward (the proper-punch runs proper150k lunged 8 to 30 cm)",
+    )
+    parser.add_argument(
+        "--target-help",
+        type=float,
+        default=0.0,
+        help="with --one-ai and --set ai_targets=true (and ai_targets_keep_moves=true), without --target-pay: the move list helps the recipe's own pays: a block, duck or lean back held is paid by how near the fists, hips and chest are to the list's, in place of the move's pay, and otherwise each action up to this for the hips near the list's (balance); 0: none",
     )
     parser.add_argument(
         "--hold-keys",

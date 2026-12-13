@@ -334,6 +334,19 @@ pub struct Practice {
     /// 30 cm toward the other after a punch's key, against 0 to 13 without
     /// it (runs proper150k, proper150k_s7, 2026-12-12).
     pub target_hips: f64,
+    /// For the one AI that learns by another pay, with `Materials::
+    /// ai_targets` (and `ai_targets_keep_moves`), its move list as a helper,
+    /// up to this an action: while a block, a duck or a lean back is held,
+    /// the action is paid for how near the fists, hips and chest are to the
+    /// list's (`one_ai::target_share`, up to 1, the tail `target_tail`) in
+    /// place of what its move is for, which knows no holds; otherwise this
+    /// times how near the hips are to the list's (`one_ai::hips_share`), the
+    /// balance the list teaches, beside the move's own pay. 0 for none. A
+    /// move list on its own (`target_pay`) fell a ninth as often as today's
+    /// recipe and followed the holds, but punched softer and shook more
+    /// (run long4rules, 2026-12-12): the user's choice to add it to today's
+    /// recipe for those two (2026-12-13).
+    pub target_help: f64,
     /// For the one AI in pairs, the players also press lean back, duck and
     /// block, about half of the keys that draw no move, each held 0.4 to 1.2
     /// s (`pairs::PairEnv::player_move`), so that an AI following a move list

@@ -570,6 +570,11 @@ pub struct Materials {
     /// target_pay`). Off as built, so that the AIs trained before see what
     /// they learned on; the AI's fighter's setting.
     pub ai_targets: bool,
+    /// With `ai_targets`, the AI still sees its move and the move's age in
+    /// play, as an AI that learned with them showing does (one helped by a
+    /// move list, `training::Practice::target_help`); off, they are zeros
+    /// in play, as an AI under a move list learned them hidden.
+    pub ai_targets_keep_moves: bool,
     /// How long each muscle of a side-view fighter the AI moves takes to
     /// change how hard it pulls by its whole strength, building up or
     /// letting go, in seconds (`JointDrive::rise`, as the neck's and head's
@@ -993,6 +998,7 @@ impl Default for Materials {
             ai_sense_delay: 0,
             ai_present_speeds: false,
             ai_targets: false,
+            ai_targets_keep_moves: false,
             muscle_rise: 0.0,
             muscle_lag: 0.0,
             muscle_speed_implicit: false,

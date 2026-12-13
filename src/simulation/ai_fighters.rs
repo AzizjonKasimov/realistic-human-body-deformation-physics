@@ -482,6 +482,9 @@ struct AiPractice {
     /// How many times their share the hips count in that pay, 1 if unset
     /// (`training::Practice::target_hips`).
     target_hips: f64,
+    /// The move list as a helper beside the move's own pay
+    /// (`training::Practice::target_help`).
+    target_help: f64,
     /// What a punch no key asked for costs (`training::Practice::
     /// unasked_punch_cost`); since its last action ended, how straight its
     /// arms stood unasked, summed over the steps; and for the punch under
@@ -1046,7 +1049,7 @@ impl World {
                 self.jaw_ahead(body),
                 ai.step_ago.as_ref(),
                 targets.as_deref(),
-                targets.is_some() && ai.practice.is_none(),
+                targets.is_some() && ai.practice.is_none() && !self.materials.ai_targets_keep_moves,
             );
             let base = seen.len();
             // Its own last action, for an AI that learned to see it: one
@@ -1356,6 +1359,13 @@ impl World {
                 .as_ref()
                 .filter(|_| practice.target_pay > 0.0)
                 .map(one_ai::targets_of);
+            // With the move list as a helper (`target_help`), a hold, which
+            // the moves' own pays know nothing of, is paid by the list.
+            let helper = ai
+                .ghost
+                .as_ref()
+                .filter(|_| practice.target_help > 0.0 && practice.target_pay <= 0.0);
+            let holding = helper.is_some_and(|ghost| ghost.holding());
             let task = if let Some(wanted) = listed {
                 practice.target_pay
                     * one_ai::target_share(
@@ -1365,6 +1375,14 @@ impl World {
                         practice.target_tail,
                         hips_weight(practice.target_hips),
                     )
+            } else if let Some(ghost) = helper.filter(|_| holding) {
+                one_ai::target_share(
+                    &read_fighter(self, body),
+                    chest_lean(self, body),
+                    &one_ai::targets_of(ghost),
+                    practice.target_tail,
+                    1.0,
+                )
             } else if practice.landing_pay > 0.0 && follow.clip.is_strike() {
                 let age = ai
                     .punching
@@ -1437,7 +1455,19 @@ impl World {
             // A proper punch, paid once on the action it came to full
             // reach or landed in (`proper_punch_pay`).
             let proper = std::mem::take(&mut practice.proper_due);
-            let earned = hard_hit + proper + task
+            // And otherwise the list's balance beside the move's own pay.
+            let balance = match helper {
+                Some(ghost) if !holding => {
+                    practice.target_help
+                        * one_ai::hips_share(
+                            &read_fighter(self, body),
+                            &one_ai::targets_of(ghost),
+                            practice.target_tail,
+                        )
+                }
+                _ => 0.0,
+            };
+            let earned = hard_hit + proper + task + balance
                 - practice.blow_cost * practice.taken
                 - practice.effort_cost * effort
                 - practice.guard_cost * guard_off
@@ -1672,6 +1702,7 @@ impl World {
                 own.target_pay = practice.target_pay;
                 own.target_tail = practice.target_tail;
                 own.target_hips = practice.target_hips;
+                own.target_help = practice.target_help;
                 own.unasked_punch_cost = practice.unasked_punch_cost;
                 own.proper_punch_pay = practice.proper_punch_pay;
                 own.critic_inputs = practice.critic_inputs;
@@ -2142,6 +2173,7 @@ mod tests {
                 "target_pay" => practice.target_pay = value,
                 "target_tail" => practice.target_tail = value,
                 "target_hips" => practice.target_hips = value,
+                "target_help" => practice.target_help = value,
                 "unasked_punch_cost" => practice.unasked_punch_cost = value,
                 "proper_punch_pay" => practice.proper_punch_pay = value,
                 other => panic!("pay.txt names no pay `{other}`"),
