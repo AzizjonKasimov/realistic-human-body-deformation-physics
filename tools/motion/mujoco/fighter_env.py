@@ -144,9 +144,12 @@ class Fighter:
             out.append(float(np.hypot(*(now - held))))
         return out
 
-    def observation(self, before: dict | None, move: int, age: float, last_action: np.ndarray) -> np.ndarray:
+    def observation(self, before: dict | None, move: int, age: float, last_action: np.ndarray,
+                    jaw: np.ndarray | None = None) -> np.ndarray:
         """What the one AI sees (`one_ai::free_observation`), `before` the
-        reading an action ago (None: a fighter just begun sees itself still)."""
+        reading an action ago (None: a fighter just begun sees itself still),
+        `jaw` where the other fighter's jaw is in the fighter's own frame
+        (body heights), if there is one."""
         now = self.reading()
         before = before or now
         out = np.zeros(OBS, dtype=np.float32)
@@ -162,6 +165,9 @@ class Fighter:
         out[TRUNK : TRUNK + 6] = self.trunk_seen
         out[MOVE + move] = 1.0
         out[AGE] = min(age, MOVE_AGE_MOST) / MOVE_AGE_MOST
+        if jaw is not None:
+            out[OTHER] = 1.0
+            out[OTHER + 1 : OTHER + 3] = jaw - now["hips"]
         out[LAST:] = last_action
         return out
 
@@ -175,13 +181,18 @@ class Fighter:
         self.data.ctrl[self.servo] = aims
         self.data.ctrl[self.speed_act] = aims
 
-    def effort(self) -> float:
+    def effort(self, places=None) -> float:
         """How hard the muscles work now, 0 at rest to 1 with every one
         pulling its hardest (`World::muscle_effort`, each joint's pull over
-        its strength standing for how far its muscles are switched on)."""
+        its strength standing for how far its muscles are switched on); with
+        `places`, those joints' share of it, still out of the whole body's
+        strength (`World::muscle_effort_of`)."""
         torque = self.data.actuator_force[self.servo] + self.data.actuator_force[self.speed_act]
         share = np.clip(np.abs(torque) / self.max_torque, 0.0, 1.0)
-        return float(np.sum(self.max_torque * share * share) / self.total_strength)
+        worked = self.max_torque * share * share
+        if places is not None:
+            worked = worked[places]
+        return float(np.sum(worked) / self.total_strength)
 
     def fallen(self) -> bool:
         hips = self.own(self.pelvis[1])[1]
@@ -208,58 +219,178 @@ class Fighter:
 # and 1.4 (2026-12-13; likely the soft flesh's own pull), laid on the copy's
 # joints so that its muscles carry what the engine's carry.
 EXTRA_LOAD = {"lower_back": -12.9, "middle_back": -11.6, "neck": -22.1, "head": 4.5}
-# The pay (`one_ai::task_reward`, `training::Practice`, fixed20's `pay.txt`):
-# going at the move's speed, less the muscles' work and a hand off its guard.
+# The pay, as the engine's one AI practises (fixed20's `pay.txt`,
+# `one_ai::task_reward`, `ai_fighters::World::note_hits` and `judge`): going
+# at the move's speed, or standing still while a punch goes out; a punch
+# landing on the head, up to `LANDING_PAY` by how hard and how soon after its
+# key, and a quarter of that again as its fist comes back soon; a proper
+# punch, up to `PROPER_PUNCH_PAY` once as its arm reaches full length or it
+# lands, by its fist's fastest, how soon and how level with the jaw, landed
+# or not; less the muscles' work (free for `PUNCH_EFFORT_FREE` after a
+# punch's key but for the other arm and the head), a hand off its guard
+# (the punching hand's left out), and an arm straightened with no punch of
+# its own under way.
 EFFORT_COST = 2.0
 GUARD_COST = 0.33
+LANDING_PAY = 10.0
+PROPER_PUNCH_PAY = 5.0
+UNASKED_PUNCH_COST = 1.0
+PUNCH_EFFORT_FREE = 0.5
+BACK_PAY = 0.25
 # A price on the aims jumping from one action to the next (robot makers'
 # action-rate penalty; not in the engine's recipe, which smooths its actor
-# by Grad-CAPS instead).
+# by Grad-CAPS instead), the punching arm free while it punches, the trunk
+# and the legs at a quarter while it goes out, and every joint free for the
+# first action after a key, as the engine's smoothing frees them.
 AIM_JUMP_COST = 0.5
 TRY_SECONDS = 20.0
+# The engine's measures of a punch (`one_ai.rs`, `ai_fighters.rs`): how fast
+# a punch landing is paid in full (m/s), how soon after its key (s) for its
+# pay to be in full and how late for none; how soon after landing its fist
+# back at its guard is paid in full and how late for none; where the AI's
+# clock of a punch starts (s); how far forward of its guard the fist goes
+# (body heights) for the punch to have set off, and back within for it to be
+# over; how long a punch waits for its fist to set off (s); how straight an
+# arm stands (share of its length) to cost unasked, to have been thrown, to
+# have bent back, and for a proper punch; and how far above or below the
+# jaw's height a proper punch's fist may come for its aim to be paid a third.
+HARD_PUNCH = 9.0
+LANDING_SOON, PUNCH_LATE = 0.2, 0.7
+BACK_SOON, BACK_LATE = 0.3, 0.8
+PUNCH_CLOCK_START = 0.3
+FIST_SET_OFF = 0.03
+PUNCH_WAITS = 1.0
+UNASKED_REACH, PUNCH_THROWN, PUNCH_BENT_BACK, PROPER_REACH = 0.8, 0.9, 0.75, 0.95
+PROPER_AIM = 0.15
+METRES = 1.75
+# The muscles' strength by how fast they shorten, as a share of what they
+# give held still (`stance::speed_strength`, `fatigue::HILL_CURVATURE`).
+HILL_CURVATURE, STRETCHED_MOST, STRETCHED_AT = 0.25, 1.4, 0.4
+# Practice's keys: a punch key on average this often while none is under way
+# (s); and the partner: the gap between the two fighters' hips it prefers (a
+# new one every 1 to 3 s), the nearest it lets the fighter come, and how fast
+# it moves to its preferred gap (m/s).
+PUNCH_EVERY = 1.0
+PARTNER_GAPS = (0.47, 0.80)
+PARTNER_NEAREST = 0.47
+PARTNER_SPEED = 0.5
+# Indices of the joints (`Hinge::ALL`): each arm's, the trunk's, the legs'.
+ARM_PLACES = ([4, 5, 6], [10, 11, 12])
+NECK_AND_HEAD = [2, 3]
+TRUNK_PLACES = [0, 1]
+LEG_PLACES = [7, 8, 9, 13, 14, 15]
+JAB, CROSS = 3, 4
+
+
+def landing_share(speed: float, after: float) -> float:
+    """How much of a punch's pay a fist landing at `speed` m/s, `after` s
+    after its key, earns (`one_ai::landing_share`)."""
+    hard = min(speed / HARD_PUNCH, 1.0)
+    soon = min(max((PUNCH_LATE - after) / (PUNCH_LATE - LANDING_SOON), 0.0), 1.0)
+    return hard * hard * soon
+
+
+def back_share(since: float) -> float:
+    """How much of a landed punch's coming-back pay its fist earns, back at its
+    guard `since` s after landing (`one_ai::back_share`)."""
+    return min(max((BACK_LATE - since) / (BACK_LATE - BACK_SOON), 0.0), 1.0)
+
+
+def speed_strength(v: np.ndarray) -> np.ndarray:
+    """A muscle's strength as a share of what it gives held still, shortening
+    at `v` of its fastest (negative stretched): Hill's hyperbola shortening,
+    rising to `STRETCHED_MOST` stretched (`stance::speed_strength`)."""
+    shortening = np.where(v >= 1.0, 0.0, (1.0 - v) / (1.0 + np.maximum(v, 0.0) / HILL_CURVATURE))
+    short = (STRETCHED_AT - np.minimum(-v, STRETCHED_AT)) / STRETCHED_AT
+    stretched = STRETCHED_MOST - (STRETCHED_MOST - 1.0) * short * short
+    return np.where(v >= 0.0, shortening, stretched)
+
+
+class Punch:
+    """A punch asked for and under way (`ai_fighters::Punch`, and what the
+    practice keeps of it): its hand, how far forward of the hips its fist
+    stood as the key came, whether it has set off, its age since the key,
+    and what its pay has seen."""
+
+    def __init__(self, hand: int, guard: float):
+        self.hand = hand
+        self.guard = guard
+        self.set_off = False
+        self.age = 0.0
+        self.thrown = False
+        self.bent_back = False
+        self.fastest = 0.0
+        self.proper_done = False
+        self.landed_speed = None
+        self.landed_after = None
+        self.landing_paid = None
+        self.back_paid = False
 
 
 class Practice:
-    """One copy practising standing and stepping, as the engine's one AI
-    practises, its body varied a little each try (masses, strength, the
-    muscles' stiffness and speed, the soles' grip, the flesh's load, a
-    moment's delay), as robot makers vary theirs to carry what the AI learns
-    to a real robot; and pushed now and then."""
+    """One copy practising as the engine's one AI practises: standing,
+    stepping forward and back, and the jab and the cross at a sparring
+    partner (`punches`), its body varied a little each try (masses,
+    strength, the muscles' stiffness and speed, the soles' grip, the flesh's
+    load, a moment's delay), as robot makers vary theirs to carry what the AI
+    learns to a real robot, and pushed now and then. Played one physics step
+    at a time, so that each joint's muscles give no more than their speed
+    lets them (`muscle_speed_strength`)."""
 
-    def __init__(self, folder: Path, seed: int, vary: bool = True):
+    def __init__(self, folder: Path, seed: int, vary: bool = True, punches: bool = True):
         self.f = Fighter(folder)
         self.rng = np.random.default_rng(seed)
         self.vary = vary
+        self.punches = punches
         m = self.f.model
+        meta = self.f.meta
         self.base = {
             "body_mass": m.body_mass.copy(),
             "body_inertia": m.body_inertia.copy(),
-            "actfrcrange": m.jnt_actfrcrange.copy(),
             "gainprm": m.actuator_gainprm.copy(),
             "biasprm": m.actuator_biasprm.copy(),
             "dynprm": m.actuator_dynprm.copy(),
             "friction": m.geom_friction.copy(),
         }
+        self.ours = [b for b in range(m.nbody) if m.body(b).name.startswith("bone")]
         self.soles = [g for g in range(m.ngeom) if m.geom(g).name.startswith("sole")]
-        self.extra = np.zeros(JOINTS)
-        for j, name in enumerate(self.f.meta["hinge_names"]):
-            self.extra[j] = EXTRA_LOAD.get(name, 0.0)
-        self.K = np.array(self.f.meta["stiffness"])
-        self.D = np.array(self.f.meta["damping"])
-        self.speeds = [0.0, self.f.meta["move_speeds"]["advance"], self.f.meta["move_speeds"]["retreat"]]
-        self.chest_body = m.body(f"bone{self.f.meta['rig']['thoracic']}_spine").id
+        self.jids = np.array([m.joint(name).id for name in meta["hinge_names"]])
+        self.extra = np.array([EXTRA_LOAD.get(name, 0.0) for name in meta["hinge_names"]])
+        self.K = np.array(meta["stiffness"])
+        self.D = np.array(meta["damping"])
+        self.up0 = np.array(meta["strength_up"])
+        self.down0 = np.array(meta["strength_down"])
+        self.fastest = np.array(meta["fastest"])
+        self.speeds = [0.0, meta["move_speeds"]["advance"], meta["move_speeds"]["retreat"]]
+        self.chest_body = m.body(f"bone{meta['rig']['thoracic']}_spine").id
+        rig = meta["rig"]
+        self.hand_geoms = [m.geom(name).id for name in meta["hands_geoms"]]
+        self.head_geom = m.geom("partner_head").id
+        self.jaw_site = m.site("partner_jaw").id
+        self.knuckles = [self.f.site(hand, "b") for hand in rig["hands"]]
+        self.shoulders = [self.f.site(upper, "a") for upper in rig["upper_arms"]]
+        self.guards = [m.joint(f"partner_{side}_{joint}").id for side in ("lead", "rear") for joint in ("shoulder", "elbow")]
+        self.head_joints = [m.joint("partner_head_x").id, m.joint("partner_head_z").id]
+        self.partner_stand = meta["partner_apart"] * self.f.H
+        self.f.reset_stance()
+        p = self.f.data.site_xpos
+        self.arm_length = []
+        for upper, fore, hand in zip(rig["upper_arms"], rig["forearms"], rig["hands"]):
+            length = sum(np.linalg.norm(p[self.f.site(b, "b")] - p[self.f.site(b, "a")]) for b in (upper, fore, hand))
+            self.arm_length.append(length)
         self.reset()
 
+    # -- the body, varied each try --------------------------------------
     def _vary_body(self) -> None:
         m, b, r = self.f.model, self.base, self.rng
         vary = self.vary
-        scale = r.uniform(0.85, 1.15, m.nbody) if vary else np.ones(m.nbody)
+        scale = np.ones(m.nbody)
+        if vary:
+            scale[self.ours] = r.uniform(0.85, 1.15, len(self.ours))
         m.body_mass[:] = b["body_mass"] * scale
         m.body_inertia[:] = b["body_inertia"] * scale[:, None]
         strength = (r.uniform(0.85, 1.15) * r.uniform(0.9, 1.1, JOINTS)) if vary else np.ones(JOINTS)
-        for j in range(JOINTS):
-            jid = m.joint(self.f.meta["hinge_names"][j]).id
-            m.jnt_actfrcrange[jid] = b["actfrcrange"][jid] * strength[j]
+        self.up, self.down = self.up0 * strength, self.down0 * strength
         tight = r.uniform(0.8, 1.2) if vary else 1.0
         T = r.uniform(0.01, 0.05) if vary else MUSCLE_TIME_DEFAULT
         K, D = self.K * tight, self.D * tight
@@ -276,29 +407,87 @@ class Practice:
             load = load + r.normal(0.0, 3.0, JOINTS)
         self.load = load
         self.delay = int(r.integers(0, 3)) if vary else 0
+        # The partner's guard: its shoulders and elbows held a little
+        # differently each try, so that the jaw is sometimes open.
+        held = r.uniform(-0.35, 0.35, len(self.guards)) if vary else np.zeros(len(self.guards))
+        m.qpos_spring[m.jnt_qposadr[self.guards]] = held
+        self.guard_held = held
 
     def reset(self) -> np.ndarray:
         self._vary_body()
-        f, r = self.f, self.rng
+        f, m, d, r = self.f, self.f.model, self.f.data, self.rng
         f.reset_stance()
         if self.vary:
-            f.data.qpos[f.qadr] += r.normal(0.0, 0.03, JOINTS)
-            mujoco.mj_forward(f.model, f.data)
-        f.data.qfrc_applied[:] = 0.0
-        f.data.qfrc_applied[f.vadr] = self.load
+            d.qpos[f.qadr] += r.normal(0.0, 0.03, JOINTS)
+        d.qpos[m.jnt_qposadr[self.guards]] = self.guard_held
+        self.gap = r.uniform(*PARTNER_GAPS)
+        self.gap_left = r.uniform(1.0, 3.0)
+        hips_x = d.site_xpos[f.pelvis[1]][0]
+        d.mocap_pos[0] = [hips_x + self.gap * f.H, 0.0, 0.0]
+        mujoco.mj_forward(m, d)
+        d.qfrc_applied[:] = 0.0
+        d.qfrc_applied[f.vadr] = self.load
+        d.xfrc_applied[:] = 0.0
         self.time = 0.0
-        self.move = int(r.integers(0, 3))
-        self.move_left = r.uniform(1.0, 4.0)
+        self.held = int(r.choice([0, 0, 1, 2]))
+        self.move = self.held
+        self.move_left = r.uniform(0.5, 3.0)
         self.age = 0.0
-        self.before = None
+        self.punch = None
+        self.first_after_key = False
         self.last = np.zeros(ACT, dtype=np.float32)
-        self.aims = np.zeros(JOINTS)
         self.push_in = r.uniform(1.5, 4.0)
         self.push_left = 0.0
-        self.obs = f.observation(None, self.move, self.age, self.last)
+        self.knuckles_then = [d.site_xpos[s].copy() for s in self.knuckles]
+        self.before = None
+        self.obs = f.observation(None, self.move, self.age, self.last, self.jaw() if self.punches else None)
         self.before = f.reading()
         return self.obs
 
+    # -- what the practice reads ------------------------------------------
+    def jaw(self) -> np.ndarray:
+        """Where the partner's jaw is, in the fighter's own frame."""
+        p = self.f.data.site_xpos[self.jaw_site]
+        return np.array([p[0], p[2]]) / self.f.H
+
+    def reach(self, hand: int) -> float:
+        """How far forward of the hips the fist stands, in body heights
+        (`World::punch_reach`)."""
+        r = self.f.reading()
+        return float(r["fists"][hand][0] - r["hips"][0])
+
+    def straightness(self, hand: int) -> float:
+        """How straight the arm stands, shoulder to knuckles over its length
+        (`World::arm_straightness`)."""
+        p = self.f.data.site_xpos
+        return float(np.linalg.norm(p[self.knuckles[hand]] - p[self.shoulders[hand]]) / self.arm_length[hand])
+
+    def fist_on_head(self, hand: int) -> bool:
+        d = self.f.data
+        n = d.ncon
+        if n == 0:
+            return False
+        g1, g2 = d.contact.geom1[:n], d.contact.geom2[:n]
+        fist, head = self.hand_geoms[hand], self.head_geom
+        return bool(np.any(((g1 == fist) & (g2 == head)) | ((g1 == head) & (g2 == fist))))
+
+    def _move_partner(self) -> None:
+        """The partner moves toward the gap it prefers, no faster than
+        `PARTNER_SPEED`, and never lets the fighter's hips nearer than
+        `PARTNER_NEAREST` body heights."""
+        f, d, r = self.f, self.f.data, self.rng
+        self.gap_left -= ACTION_SECONDS
+        if self.gap_left <= 0.0:
+            self.gap = r.uniform(*PARTNER_GAPS)
+            self.gap_left = r.uniform(1.0, 3.0)
+        hips_x = d.site_xpos[f.pelvis[1]][0]
+        x = d.mocap_pos[0][0]
+        wanted = hips_x + self.gap * f.H
+        step = np.clip(wanted - x, -PARTNER_SPEED * ACTION_SECONDS, PARTNER_SPEED * ACTION_SECONDS)
+        x = max(x + step, hips_x + PARTNER_NEAREST * f.H)
+        d.mocap_pos[0][0] = x
+
+    # -- an action ------------------------------------------------------
     def step(self, action: np.ndarray):
         """Plays one action (20 numbers; the first 16 read); gives what the AI
         sees next, the pay, whether it fell, and whether the try ran out."""
@@ -306,6 +495,8 @@ class Practice:
         action = np.asarray(action, dtype=np.float32)
         aims = f.aims(action)
         hips_before = f.own(f.pelvis[1])
+        if self.punches:
+            self._move_partner()
         # Pushed now and then, at the chest, forward or back.
         self.push_in -= ACTION_SECONDS
         if self.vary and self.push_in <= 0.0:
@@ -314,38 +505,137 @@ class Practice:
             self.push_force = r.choice([-1.0, 1.0]) * r.uniform(50.0, 250.0)
         if self.push_left > 0.0:
             d.xfrc_applied[self.chest_body, 0] = self.push_force
-        # The new aims a moment late (0 to 2 of the copy's steps).
-        if self.delay:
-            mujoco.mj_step(m, d, nstep=self.delay)
-        f.set_aims(aims)
-        mujoco.mj_step(m, d, nstep=STEPS_PER_ACTION - self.delay)
+        punch = self.punch
+        effort = guard = unasked = 0.0
+        proper = 0.0
+        steps = 0
+        h = m.opt.timestep
+        for sub in range(STEPS_PER_ACTION):
+            # The new aims a moment late (0 to 2 of the copy's steps).
+            if sub == self.delay:
+                f.set_aims(aims)
+            # Each way's muscles no stronger than their speed lets them, both
+            # ways in one call.
+            v = d.qvel[f.vadr] / self.fastest
+            shares = speed_strength(np.concatenate([v, -v]))
+            m.jnt_actfrcrange[self.jids, 1] = self.up * shares[:JOINTS]
+            m.jnt_actfrcrange[self.jids, 0] = -self.down * shares[JOINTS:]
+            mujoco.mj_step(m, d)
+            if punch is not None and punch.landed_after is None and self.fist_on_head(punch.hand):
+                p = d.site_xpos[self.knuckles[punch.hand]]
+                punch.landed_speed = float(np.linalg.norm(p - self.knuckles_then[punch.hand])) / (h * (sub % 4 + 1))
+                punch.landed_after = punch.age
+            if sub % 4 == 3:
+                # A step of the engine (1/60 s) has played: what its practice
+                # reads each step.
+                steps += 1
+                speeds = [float(np.linalg.norm(d.site_xpos[s] - then)) / (4 * h) for s, then in zip(self.knuckles, self.knuckles_then)]
+                self.knuckles_then = [d.site_xpos[s].copy() for s in self.knuckles]
+                hand = punch.hand if punch is not None else None
+                if punch is not None and punch.age < PUNCH_EFFORT_FREE:
+                    effort += f.effort(ARM_PLACES[1 - hand] + NECK_AND_HEAD)
+                else:
+                    effort += f.effort()
+                offs = f.guard_off()
+                guard += sum(max(0.0, off - f.meta["guard_room_m"]) for side, off in enumerate(offs) if side != hand)
+                for side in range(2):
+                    straight = self.straightness(side)
+                    past = min(max((straight - UNASKED_REACH) / (1.0 - UNASKED_REACH), 0.0), 1.0)
+                    if side == hand:
+                        if not punch.thrown and straight > PUNCH_THROWN:
+                            punch.thrown = True
+                        elif punch.thrown and straight < PUNCH_BENT_BACK:
+                            punch.bent_back = True
+                        if punch.bent_back:
+                            unasked += past
+                    else:
+                        unasked += past
+                if punch is not None and not punch.proper_done:
+                    punch.fastest = max(punch.fastest, speeds[hand])
+                    if punch.landed_after is not None or self.straightness(hand) > PROPER_REACH:
+                        punch.proper_done = True
+                        fist = d.site_xpos[self.knuckles[hand]][2] / f.H
+                        off = (fist - self.jaw()[1]) * METRES / PROPER_AIM
+                        proper += PROPER_PUNCH_PAY * landing_share(punch.fastest, punch.age) * math.exp(-off * off)
         if self.push_left > 0.0:
             self.push_left -= ACTION_SECONDS
             if self.push_left <= 0.0:
                 d.xfrc_applied[self.chest_body, :] = 0.0
         self.time += ACTION_SECONDS
-        self.age += ACTION_SECONDS
         hips = f.own(f.pelvis[1])
         speed = (hips[0] - hips_before[0]) / ACTION_SECONDS * f.H
-        wanted = self.speeds[self.move]
-        task = math.exp(-4.0 * (speed - wanted) ** 2)
-        guard = sum(max(0.0, off - f.meta["guard_room_m"]) for off in f.guard_off())
-        jump = float(np.mean((action[:JOINTS] - self.last[:JOINTS]) ** 2))
-        effort = f.effort()
-        pay = task - EFFORT_COST * effort - GUARD_COST * guard - AIM_JUMP_COST * jump
+        if punch is not None:
+            # A punch under way: paid as it lands, and as its fist comes back
+            # after landing; each action as standing in the guard is.
+            paid = 0.0
+            if punch.landed_after is not None and punch.landing_paid is None:
+                punch.landing_paid = LANDING_PAY * landing_share(punch.landed_speed, punch.landed_after)
+                paid += punch.landing_paid
+            out = self.reach(punch.hand) - punch.guard
+            if punch.landing_paid is not None and punch.set_off and out < FIST_SET_OFF and not punch.back_paid:
+                punch.back_paid = True
+                paid += punch.landing_paid * BACK_PAY * back_share(punch.age + ACTION_SECONDS - punch.landed_after)
+            task = paid + math.exp(-4.0 * speed**2)
+        else:
+            task = math.exp(-4.0 * (speed - self.speeds[self.held]) ** 2)
+        # The aims' jump, the punching arm free while it punches, the trunk
+        # and legs at a quarter, every joint free just after a key.
+        weights = np.ones(JOINTS)
+        if self.first_after_key:
+            weights[:] = 0.0
+        elif punch is not None:
+            weights[ARM_PLACES[punch.hand]] = 0.0
+            weights[TRUNK_PLACES + LEG_PLACES] = 0.25
+        jump = float(np.mean(weights * (action[:JOINTS] - self.last[:JOINTS]) ** 2))
+        steps = max(steps, 1)
+        pay = (task + proper - EFFORT_COST * effort / steps - GUARD_COST * guard / steps
+               - UNASKED_PUNCH_COST * unasked / steps - AIM_JUMP_COST * jump)
         fell = f.fallen() or not np.all(np.isfinite(d.qpos))
         self.last = action.copy()
-        # The move goes on, or another key is pressed.
+        info = {"task": task, "effort": effort / steps, "guard": guard / steps, "jump": jump, "speed": speed,
+                "move": self.move, "proper": proper, "landed": 0.0, "landing_speed": 0.0, "punched": 0.0}
+        if punch is not None and punch.landing_paid is not None and not getattr(punch, "counted", False):
+            punch.counted = True
+            info["landed"] = 1.0
+            info["landing_speed"] = punch.landed_speed
+        # The punch goes on, or is over (`World::follow_punch`).
+        self.first_after_key = False
+        if punch is not None:
+            punch.age += ACTION_SECONDS
+            out = self.reach(punch.hand) - punch.guard
+            if punch.set_off:
+                over = out < FIST_SET_OFF
+            else:
+                punch.set_off = out > FIST_SET_OFF
+                over = not punch.set_off and punch.age > PUNCH_WAITS
+            if over:
+                self.punch = None
+                self.move = self.held
+                self.age = 0.0
+            else:
+                self.age += ACTION_SECONDS
+        else:
+            self.age += ACTION_SECONDS
+        # The keys: the held move goes on or changes; a punch's key comes
+        # now and then while none is under way.
         self.move_left -= ACTION_SECONDS
-        if self.move_left <= 0.0:
-            self.move = int(r.integers(0, 3))
-            self.move_left = r.uniform(1.0, 4.0)
-            self.age = 0.0
+        if self.punch is None:
+            if self.move_left <= 0.0:
+                self.held = int(r.choice([0, 0, 1, 2]))
+                self.move_left = r.uniform(0.5, 3.0)
+                self.move = self.held
+                self.age = 0.0
+            elif self.punches and r.random() < ACTION_SECONDS / PUNCH_EVERY:
+                hand = int(r.integers(0, 2))
+                self.punch = Punch(hand, self.reach(hand))
+                self.move = JAB if hand == 0 else CROSS
+                self.age = PUNCH_CLOCK_START
+                self.first_after_key = True
+                info["punched"] = 1.0
         out_of_time = self.time >= TRY_SECONDS
         if not fell:
-            self.obs = f.observation(self.before, self.move, self.age, self.last)
+            self.obs = f.observation(self.before, self.move, self.age, self.last, self.jaw() if self.punches else None)
             self.before = f.reading()
-        info = {"task": task, "effort": effort, "guard": guard, "jump": jump, "speed": speed, "move": self.move}
         return self.obs, pay, fell, out_of_time, info
 
 

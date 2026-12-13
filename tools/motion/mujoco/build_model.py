@@ -30,8 +30,15 @@ slides forward and up and turns, every joint turns about the same axis):
   foot's sole meets the floor in the stance, gripping with the AI's floor
   grip (0.9, `training::as_the_ais_learned`); every other bone is a capsule as
   thick as its skin lies from it, touching the floor but not each other.
-Not copied: the soft flesh and joints, the muscles' activation each way and
-their strength falling with speed (`muscle_speed_strength`), tiring.
+- a sparring partner for the punches: the fighter's mirror image standing
+  `OPPONENT_APART` body heights off, facing it (MuJoCo's mocap body, which
+  the gym moves), its trunk fixed, its guard's arms on springy shoulders
+  and elbows, and its head on springs forward and up, which gives as a fist
+  lands; it touches only the fighter's arms (upper arms, forearms, fists),
+  which touch nothing else of it but the floor.
+Not copied: the soft flesh and joints, the muscles' activation each way,
+tiring. Their strength falling with speed (`muscle_speed_strength`) is the
+gym's (`fighter_env.Practice`), step by step.
 """
 
 from __future__ import annotations
@@ -68,6 +75,18 @@ SOLE_CONTACT = 0.01
 IMPRATIO = 10
 # Every capsule at least this thick, in metres.
 THINNEST = 0.02
+# The sparring partner: how far apart the two fighters' stand points are as
+# built, in body heights (the game's, `view::FIGHTER_SPACING`); its head's
+# springs (N/m, N s/m) and mass (kg, a head and a neck); its guard's
+# shoulders' and elbows' springs (N m/rad, N m s/rad); its head's sphere,
+# how far toward the fighter from its skull's middle and how big (metres).
+OPPONENT_APART = 0.52
+HEAD_SPRING, HEAD_DAMPING, HEAD_MASS = 3000.0, 150.0, 5.0
+GUARD_SPRING, GUARD_DAMPING = 300.0, 15.0
+HEAD_FORWARD, HEAD_RADIUS = 0.02, 0.10
+# Collision groups: the floor (1), the fighter (2), its arms (4), the
+# partner (8); each pair that touches: floor and fighter, arms and partner.
+FIGHTER, ARMS, PARTNER = ("2", "1"), ("6", "9"), ("8", "4")
 
 
 def own_to_world(place, height_m: float) -> np.ndarray:
@@ -190,10 +209,17 @@ def main():
             sites.append(site)
         return out
 
+    arm_bones = set(rig["upper_arms"]) | set(rig["forearms"]) | set(rig["hands"])
+
     def capsule(index: int, body_origin: np.ndarray, indent: str, contact: bool = True):
         a, b = ends[index]
         radius = max(bones[index]["flesh_m"], THINNEST)
-        extra = "" if contact else ' contype="0" conaffinity="0"'
+        if not contact:
+            extra = ' contype="0" conaffinity="0"'
+        elif index in arm_bones:
+            extra = f' contype="{ARMS[0]}" conaffinity="{ARMS[1]}"'
+        else:
+            extra = ""
         return f'{indent}<geom name="bone{index}" type="capsule" fromto="{fmt(a - body_origin)} {fmt(b - body_origin)}" size="{radius:.4f}"{extra}/>'
 
     def body_block(index: int, depth: int) -> list[str]:
@@ -239,7 +265,65 @@ def main():
         out.append(f"{indent}</body>")
         return out
 
+    def mirror(point: np.ndarray) -> np.ndarray:
+        """A place on the fighter as it lies on its mirror image, in the
+        partner's own frame (its stand point the origin, facing back)."""
+        return np.array([-point[0], 0.0, point[2]])
+
+    def partner_capsule(index: int, origin_here: np.ndarray, indent: str) -> str:
+        a, b = ends[index]
+        radius = max(bones[index]["flesh_m"], THINNEST)
+        return (f'{indent}<geom name="partner_bone{index}" type="capsule" fromto="{fmt(mirror(a) - origin_here)} '
+                f'{fmt(mirror(b) - origin_here)}" size="{radius:.4f}" contype="{PARTNER[0]}" conaffinity="{PARTNER[1]}" '
+                f'rgba="0.55 0.62 0.75 1"/>')
+
+    def partner_block() -> list[str]:
+        """The sparring partner: the fighter's mirror image, its trunk fixed
+        to a mocap body, its guard's arms and its head on springs."""
+        out = [f'    <body name="partner" mocap="true" pos="{OPPONENT_APART * H:.6g} 0 0">']
+        zero = np.zeros(3)
+        for index in (rig["pelvis"], rig["lumbar"], rig["thoracic"], rig["cervical"]):
+            out.append(partner_capsule(index, zero, "      "))
+        # The head on springs forward and up from where it stands, its
+        # weight held up (gravcomp), the jaw the fighter's punches aim at
+        # (`one_ai`'s jaw: the skull's lower end, `mover::AIM_UP_THE_SKULL`).
+        skull = rig["skull"]
+        sa, sb = ends[skull]
+        neck = mirror(sa)
+        out.append(f'      <body name="partner_head" pos="{fmt(neck)}" gravcomp="1">')
+        out.append(f'        <inertial pos="0 0 0" mass="{HEAD_MASS}" diaginertia="0.02 0.02 0.02"/>')
+        out.append(f'        <joint name="partner_head_x" type="slide" axis="1 0 0" limited="false" actuatorfrclimited="false" stiffness="{HEAD_SPRING}" damping="{HEAD_DAMPING}"/>')
+        out.append(f'        <joint name="partner_head_z" type="slide" axis="0 0 1" limited="false" actuatorfrclimited="false" stiffness="{HEAD_SPRING}" damping="{HEAD_DAMPING}"/>')
+        centre = mirror((sa + sb) / 2) - neck + np.array([-HEAD_FORWARD, 0.0, 0.0])
+        out.append(f'        <geom name="partner_head" type="sphere" pos="{fmt(centre)}" size="{HEAD_RADIUS}" contype="{PARTNER[0]}" conaffinity="{PARTNER[1]}" rgba="0.55 0.62 0.75 1"/>')
+        out.append('        <site name="partner_jaw" pos="0 0 0" size="0.01" rgba="1 0.2 0.2 1"/>')
+        out.append("      </body>")
+        # Its guard: each arm on a springy shoulder and elbow, the hand fixed
+        # to the forearm; the gym sets where the springs hold them each try.
+        for side, (upper, fore, hand) in enumerate(zip(rig["upper_arms"], rig["forearms"], rig["hands"])):
+            name = "lead" if side == 0 else "rear"
+            shoulder_joint = hinges[4 if side == 0 else 10]
+            elbow_joint = hinges[5 if side == 0 else 11]
+            shoulder = mirror(own_to_world(shoulder_joint["anchor_b"], H))
+            elbow = mirror(own_to_world(elbow_joint["anchor_b"], H))
+            out.append(f'      <body name="partner_{name}_upper" pos="{fmt(shoulder)}" gravcomp="1">')
+            mu, cu, iu = pieces[upper]
+            out.append(f'        <inertial pos="{fmt(mirror(cu) - shoulder)}" mass="{mu:.4f}" diaginertia="{iu:.5g} {iu:.5g} {iu:.5g}"/>')
+            out.append(f'        <joint name="partner_{name}_shoulder" type="hinge" axis="0 1 0" range="-1.5 1.5" actuatorfrclimited="false" stiffness="{GUARD_SPRING}" damping="{GUARD_DAMPING}"/>')
+            out.append(partner_capsule(upper, shoulder, "        "))
+            out.append(f'        <body name="partner_{name}_fore" pos="{fmt(elbow - shoulder)}" gravcomp="1">')
+            mf, cf, i_f = pieces[fore]
+            out.append(f'          <inertial pos="{fmt(mirror(cf) - elbow)}" mass="{mf + pieces[hand][0]:.4f}" diaginertia="{i_f:.5g} {i_f:.5g} {i_f:.5g}"/>')
+            out.append(f'          <joint name="partner_{name}_elbow" type="hinge" axis="0 1 0" range="-1.5 1.5" actuatorfrclimited="false" stiffness="{GUARD_SPRING * 0.67:.4g}" damping="{GUARD_DAMPING * 0.67:.4g}"/>')
+            out.append(partner_capsule(fore, elbow, "          "))
+            out.append(partner_capsule(hand, elbow, "          "))
+            out.append("        </body>")
+            out.append("      </body>")
+        out.append("    </body>")
+        return out
+
     lines += body_block(root, 0)
+    lines += partner_block()
     lines.append("  </worldbody>")
 
     # Each hinge's muscles: a filtered servo and the damping's pull toward
@@ -291,6 +375,8 @@ def main():
         "move_speeds": s["move_speeds"],
         "guard_room_m": s["guard_room_m"],
         "settings": s["settings"],
+        "partner_apart": OPPONENT_APART,
+        "hands_geoms": [f"bone{h}" for h in rig["hands"]],
     }
     (args.out / "fighter_meta.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
 

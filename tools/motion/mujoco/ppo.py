@@ -43,18 +43,22 @@ import torch.nn as nn
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fighter_env import ACT, JOINTS, OBS  # noqa: E402
 
-# What the copy never varies, masked from the AI (indices of what it sees).
-MASKED = list(range(45, 51)) + [54, 55] + [57, 58, 59] + list(range(60 + 16, 60 + 20))
+# What the copy never varies, masked from the AI (indices of what it sees):
+# the trunk's turn and its last action's toes and trunk; without the punches
+# (`--no-punches`) also the jab's and cross's keys and the other fighter.
+MASKED = list(range(45, 51)) + list(range(60 + 16, 60 + 20))
+MASKED_NO_PUNCHES = sorted(MASKED + [54, 55, 57, 58, 59])
+INFO = ["task", "effort", "guard", "jump", "speed", "move", "proper", "landed", "landing_speed", "punched"]
 NORM_EPS = 1e-3  # as `xqc.Norms`'s batch norm
 WIDTH, DEPTH = 256, 4  # as `xqc.Actor` (ACTOR_WIDTH, ACTOR_DEPTH)
 
 
 # -- the practising copies, one process per worker -------------------------
 
-def worker(remote, folder: str, envs: int, seed: int, vary: bool) -> None:
+def worker(remote, folder: str, envs: int, seed: int, vary: bool, punches: bool) -> None:
     from fighter_env import Practice
 
-    games = [Practice(Path(folder), seed * 1000 + k, vary) for k in range(envs)]
+    games = [Practice(Path(folder), seed * 1000 + k, vary, punches) for k in range(envs)]
     stats = {"length": [], "return": [], "fell": []}
     returns = np.zeros(envs)
     lengths = np.zeros(envs, dtype=int)
@@ -68,11 +72,11 @@ def worker(remote, folder: str, envs: int, seed: int, vary: bool) -> None:
             pay = np.zeros(envs, dtype=np.float32)
             fell = np.zeros(envs, dtype=bool)
             out = np.zeros(envs, dtype=bool)
-            infos = np.zeros((envs, 7), dtype=np.float32)
+            infos = np.zeros((envs, len(INFO)), dtype=np.float32)
             for k, g in enumerate(games):
                 o, r, f, t, info = g.step(data[k])
                 pay[k], fell[k], out[k] = r, f, t
-                infos[k] = [info["task"], info["effort"], info["guard"], info["jump"], info["speed"], info["move"], 1.0]
+                infos[k] = [info[name] for name in INFO]
                 returns[k] += r
                 lengths[k] += 1
                 if f or t:
@@ -96,12 +100,12 @@ def worker(remote, folder: str, envs: int, seed: int, vary: bool) -> None:
 class Copies:
     """`workers` processes of `envs` copies each, stepped together."""
 
-    def __init__(self, folder: str, workers: int, envs: int, seed: int, vary: bool):
+    def __init__(self, folder: str, workers: int, envs: int, seed: int, vary: bool, punches: bool):
         ctx = mp.get_context("spawn")
         self.remotes, self.procs = [], []
         for w in range(workers):
             here, there = ctx.Pipe()
-            proc = ctx.Process(target=worker, args=(there, folder, envs, seed * 100 + w, vary), daemon=True)
+            proc = ctx.Process(target=worker, args=(there, folder, envs, seed * 100 + w, vary, punches), daemon=True)
             proc.start()
             self.remotes.append(here)
             self.procs.append(proc)
@@ -142,13 +146,13 @@ class Normaliser(nn.Module):
     """Running mean and variance of what the AI sees, as a batch norm in
     play reads them."""
 
-    def __init__(self, size: int):
+    def __init__(self, size: int, masked=MASKED):
         super().__init__()
         self.register_buffer("mean", torch.zeros(size))
         self.register_buffer("var", torch.ones(size))
         self.register_buffer("count", torch.tensor(1e-4))
         mask = torch.ones(size)
-        mask[MASKED] = 0.0
+        mask[list(masked)] = 0.0
         self.register_buffer("mask", mask)
 
     @torch.no_grad()
@@ -217,7 +221,7 @@ def save(path: Path, actor: Actor, norm: Normaliser, folder: Path, samples: int,
         {
             "actor": {k: v.cpu() for k, v in actor.state_dict().items()},
             "norm": {k: v.cpu() for k, v in norm.state_dict().items()},
-            "masked": MASKED,
+            "masked": [i for i in range(OBS) if float(norm.mask[i]) == 0.0],
             "obs": OBS,
             "act": ACT,
             "joints": JOINTS,
@@ -248,6 +252,8 @@ def main():
     parser.add_argument("--no-vary", action="store_true", help="practise on the copy as built, nothing varied")
     parser.add_argument("--save-every", type=float, default=0.0, help="minutes between saved AIs (0: only at the end)")
     parser.add_argument("--init", type=Path, default=None, help="go on from a saved policy.pt")
+    parser.add_argument("--no-punches", action="store_true", help="stand and step only, no partner (as run ppo20)")
+    parser.add_argument("--actor-freeze", type=int, default=0, help="with --init: updates at first that teach the new critic alone")
     args = parser.parse_args()
 
     args.out.mkdir(parents=True, exist_ok=True)
@@ -256,23 +262,35 @@ def main():
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     stance = stance_action(args.folder)
-    actor, critic, norm = Actor(stance).to(device), Critic().to(device), Normaliser(OBS).to(device)
+    masked = MASKED_NO_PUNCHES if args.no_punches else MASKED
+    actor, critic, norm = Actor(stance).to(device), Critic().to(device), Normaliser(OBS, masked).to(device)
+    newly_seen = []
     if args.init:
         saved = torch.load(args.init, map_location=device, weights_only=False)
         actor.load_state_dict(saved["actor"])
+        kept_mask = norm.mask.clone()
         norm.load_state_dict(saved["norm"])
+        norm.mask.copy_(kept_mask)
+        # Numbers the AI gone on from never saw (masked there): their first
+        # layer's weights to zero, so that it acts at first exactly as it did,
+        # and their statistics measured afresh below.
+        newly_seen = [i for i in saved.get("masked", []) if i not in masked]
+        with torch.no_grad():
+            first = next(layer for layer in actor.body if isinstance(layer, nn.Linear))
+            first.weight[:, newly_seen] = 0.0
     opt = torch.optim.Adam(list(actor.parameters()) + list(critic.parameters()), lr=args.lr, eps=1e-5)
     lr = args.lr
 
-    copies = Copies(str(args.folder), args.workers, args.envs, args.seed, not args.no_vary)
+    copies = Copies(str(args.folder), args.workers, args.envs, args.seed, not args.no_vary, not args.no_punches)
     n = copies.count
     obs = torch.as_tensor(copies.reset(), device=device)
     T = args.steps
     pad = torch.zeros(n, ACT - JOINTS, device=device)
-    if not args.init:
+    if not args.init or newly_seen:
         # The normaliser's first statistics from a rollout of the first AI,
         # before it learns: from the copies at rest alone, a number that
         # barely varies there would be scaled up thirty times once it moved.
+        # Going on from an AI, only the numbers it never saw are measured.
         seen = [obs]
         for _ in range(T):
             with torch.no_grad():
@@ -281,7 +299,14 @@ def main():
             nxt = copies.step(torch.cat([torch.tanh(u), pad], dim=1).cpu().numpy())[0]
             obs = torch.as_tensor(nxt, device=device)
             seen.append(obs)
-        norm.update(torch.cat(seen))
+        seen = torch.cat(seen)
+        if not args.init:
+            norm.update(seen)
+        else:
+            with torch.no_grad():
+                norm.mean[newly_seen] = seen[:, newly_seen].mean(0)
+                norm.var[newly_seen] = seen[:, newly_seen].var(0, unbiased=False)
+            print(f"went on from {args.init}: {len(newly_seen)} numbers it never saw, their weights at 0", flush=True)
         copies.stats()
     buf_obs = torch.zeros(T, n, OBS, device=device)
     buf_u = torch.zeros(T, n, JOINTS, device=device)
@@ -294,7 +319,8 @@ def main():
     log = open(args.out / "log.csv", "w", newline="", encoding="utf-8")
     writer = csv.writer(log)
     writer.writerow(["update", "minutes", "samples", "samples_per_s", "pay", "try_seconds", "falls_per_min", "task",
-                     "effort", "guard", "jump", "stand_speed", "advance_speed", "retreat_speed", "std", "lr", "kl"])
+                     "effort", "guard", "jump", "stand_speed", "advance_speed", "retreat_speed", "std", "lr", "kl",
+                     "punches_per_min", "landed_share", "landing_speed", "proper_pay"])
     start = time.perf_counter()
     samples, update = 0, 0
     next_save = args.save_every if args.save_every > 0 else float("inf")
@@ -357,7 +383,10 @@ def main():
                 policy_loss = torch.max(-a * ratio, -a * ratio.clamp(1 - 0.2, 1 + 0.2)).mean()
                 value_loss = (critic(x) - b_ret[idx]).pow(2).mean()
                 entropy = actor.log_std.sum()
-                loss = policy_loss + 1.0 * value_loss - args.entropy * entropy
+                # Going on from an AI with a new critic: the critic alone
+                # learns at first, so that its first guesses move nothing.
+                learning = update >= args.actor_freeze
+                loss = (policy_loss - args.entropy * entropy) * float(learning) + 1.0 * value_loss
                 opt.zero_grad()
                 loss.backward()
                 nn.utils.clip_grad_norm_(list(actor.parameters()) + list(critic.parameters()), 1.0)
@@ -369,9 +398,10 @@ def main():
                 kls.append(kl)
                 # The learning rate kept so that an update moves the AI about
                 # as far as `--kl` says (rsl_rl's adaptive schedule).
-                if kl > args.kl * 2.0:
+                # (Kept as it is while the critic alone learns.)
+                if learning and kl > args.kl * 2.0:
                     lr = max(1e-5, lr / 1.5)
-                elif kl < args.kl / 2.0 and kl > 0.0:
+                elif learning and kl < args.kl / 2.0 and kl > 0.0:
                     lr = min(1e-2, lr * 1.5)
                 for group in opt.param_groups:
                     group["lr"] = lr
@@ -390,13 +420,17 @@ def main():
         row = [update, elapsed / 60, samples, samples / elapsed, float(buf_rew.mean()), float(np.mean(st["length"]) / 30) if tries else float("nan"),
                falls / fighter_minutes, float(info[:, 0].mean()), float(info[:, 1].mean()), float(info[:, 2].mean()),
                float(info[:, 3].mean()), *speeds, float(actor.log_std.detach().exp().mean()), lr, float(np.mean(kls))]
+        punched, landed = float(info[:, 9].sum()), float(info[:, 7].sum())
+        row += [punched / fighter_minutes, landed / punched if punched else float("nan"),
+                float(info[info[:, 7] > 0, 8].mean()) if landed else float("nan"), float(info[:, 6].sum() / max(punched, 1.0))]
         writer.writerow([f"{v:.5g}" if isinstance(v, float) else v for v in row])
         log.flush()
         if update % 10 == 1:
             print(f"{elapsed / 60:5.1f} min, {samples:>10,} samples ({samples / elapsed:,.0f}/s): pay {row[4]:+.3f}, "
                   f"tries {row[5]:4.1f} s, falls {row[6]:5.2f}/fighter-min, task {row[7]:.2f}, effort {row[8]:.3f}, "
                   f"speeds stand {speeds[0]:+.2f} advance {speeds[1]:+.2f} retreat {speeds[2]:+.2f} m/s, "
-                  f"noise {row[14]:.2f}, lr {lr:.1e}; rollout {timing[0]:.2f} s, update {timing[1]:.2f} s", flush=True)
+                  f"noise {row[14]:.2f}, lr {lr:.1e}; punches {row[17]:.0f}/min landing {row[18]:.0%} at {row[19]:.1f} m/s, "
+                  f"proper {row[20]:.2f}; rollout {timing[0]:.2f} s, update {timing[1]:.2f} s", flush=True)
         if elapsed / 60 >= next_save:
             save(args.out / f"policy_{int(round(next_save))}.pt", actor, norm, args.folder, samples, elapsed / 60)
             next_save += args.save_every
