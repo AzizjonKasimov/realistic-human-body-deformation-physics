@@ -5,7 +5,11 @@ change aimed at one kind of jolt can be judged by it.
     cargo test --release --lib print_still_shake -- --ignored --nocapture
         (with RP_AIS=RUN\\ais RP_STILL=ai RP_KEYS=1 RP_SEEDS=K
          RP_SERIES=output\\shake\\RUN_K.csv, one file a fight)
-    python tools\\motion\\shake_moments.py output\\shake\\RUN_*.csv
+    python tools\\motion\\shake_moments.py output\\shake\\RUN_*.csv [--chart OUT.png --title "..."]
+
+`--chart` also draws the split as a picture (the motion venv's Python, for
+matplotlib): each kind of moment's share of the time beside its share of the
+shake, and the lead hip's and the lower back's aims beside what they did.
 
 It reads `print_still_shake`'s step-by-step series (`series_line` in
 `ai_fighters.rs`, which since 2026-12-08 ends with how fast a punch the
@@ -68,9 +72,61 @@ def kinds(rows: list) -> list:
     return out
 
 
+def draw(out: str, title: str, shares: list, joint: dict, joint_count: dict) -> None:
+    """The split as a picture: `shares` as (kind, share of the time, share of
+    the shake), largest shake first; then, by broad moment, what the AI
+    aimed beside what the joint did for the lead hip and the lower back."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    ink, light, strong, aimed = "#333333", "#9fb8d8", "#2a7bde", "#d1462f"
+    figure, (left, right) = plt.subplots(1, 2, figsize=(12, 5.2), gridspec_kw={"width_ratios": [1.25, 1]})
+    rows = range(len(shares))[::-1]
+    height = 0.38
+    left.barh([r + height / 2 for r in rows], [s[1] * 100 for s in shares], height, color=light, label="share of the time")
+    left.barh([r - height / 2 for r in rows], [s[2] * 100 for s in shares], height, color=strong, label="share of the shake")
+    for r, (_, time, shake) in zip(rows, shares):
+        left.text(time * 100 + 0.4, r + height / 2, f"{time:.0%}", va="center", fontsize=8.5, color=ink)
+        left.text(shake * 100 + 0.4, r - height / 2, f"{shake:.0%}", va="center", fontsize=8.5, color=ink)
+    left.set_yticks(list(rows), [s[0] for s in shares], fontsize=9, color=ink)
+    left.set_xlabel("% of the fights' time, % of all the trunk's shake", fontsize=9, color=ink)
+    left.set_title("When the trunk shakes", fontsize=10.5, color=ink, loc="left")
+    left.legend(frameon=False, fontsize=9, loc="lower right")
+
+    moments = [("key", "after\na key"), ("hit", "after\na hit"), ("its", "after its\npunch lands"), ("quiet", "quiet")]
+    width = 0.2
+    for column, (name, label) in enumerate([("lead_hip", "lead hip"), ("back", "lower back")]):
+        for row, kind in enumerate(("aim", "turn")):
+            values = [np.sqrt(joint[broad][f"{name}_{kind}"] / max(joint_count[broad], 1)) for broad, _ in moments]
+            x = [i + (column * 2 + row - 1.5) * width for i in range(len(moments))]
+            colour = aimed if kind == "aim" else strong
+            shade = 1.0 if column == 0 else 0.45
+            bars = right.bar(x, values, width * 0.92, color=colour, alpha=shade,
+                             label=f"{label}: {'what the AI aimed' if kind == 'aim' else 'what the joint did'}")
+            for bar, value in zip(bars, values):
+                right.text(bar.get_x() + bar.get_width() / 2, value + 0.5, f"{value:.0f}", ha="center", fontsize=7.5, color=ink)
+    right.set_xticks(range(len(moments)), [label for _, label in moments], fontsize=9, color=ink)
+    right.set_ylabel("zigzag, degrees (second difference, root mean square)", fontsize=9, color=ink)
+    right.set_title("The AI's aims zigzag far more than the joints move", fontsize=10.5, color=ink, loc="left")
+    right.set_ylim(0, right.get_ylim()[1] * 1.45)
+    right.legend(frameon=False, fontsize=8, ncol=2, loc="upper center")
+    for ax in (left, right):
+        for side in ("top", "right"):
+            ax.spines[side].set_visible(False)
+        ax.tick_params(labelsize=9, colors=ink)
+    figure.suptitle(title, fontsize=12, color=ink, x=0.01, ha="left")
+    figure.tight_layout(rect=(0, 0, 1, 0.94))
+    figure.savefig(out, dpi=110)
+    print(f"wrote {out}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("series", nargs="+", type=Path, help="print_still_shake RP_SERIES files, one a fight")
+    parser.add_argument("--chart", help="also draw the split as a picture, to this PNG")
+    parser.add_argument("--title", default="Where the shake comes from")
     args = parser.parse_args()
     trunk = defaultdict(float)
     trunk_count = defaultdict(int)
@@ -108,6 +164,9 @@ def main() -> None:
         label = "landing" if broad == "its" else broad
         cells = [f"{np.sqrt(joint[broad][name + '_aim'] / count):7.1f} /{np.sqrt(joint[broad][name + '_turn'] / count):5.1f}" for name in JOINTS]
         print(f"{label:>8} " + " ".join(f"{cell:>16}" for cell in cells))
+    if args.chart:
+        shares = [(kind, trunk_count[kind] / moments, trunk[kind] / total) for kind in sorted(trunk, key=lambda k: -trunk[k])]
+        draw(args.chart, args.title, shares, joint, joint_count)
 
 
 if __name__ == "__main__":
