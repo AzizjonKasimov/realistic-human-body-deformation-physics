@@ -42,6 +42,7 @@ import torch.nn as nn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fighter_env import ACT, JOINTS, OBS  # noqa: E402
+from pool import Pool  # noqa: E402
 
 # What the copy never varies, masked from the AI (indices of what it sees):
 # its last action's toes (stiff feet); without the punches (`--no-punches`,
@@ -292,6 +293,9 @@ def main():
     parser.add_argument("--minutes", type=float, default=10.0)
     parser.add_argument("--workers", type=int, default=14)
     parser.add_argument("--envs", type=int, default=16)
+    parser.add_argument("--pipes", action="store_true",
+                        help="the old copies: plain Practice copies, their arrays pickled through pipes (`Copies`), "
+                             "not the shared-memory pool of copies stepped together (`pool.Pool`)")
     parser.add_argument("--steps", type=int, default=32, help="actions each copy takes per update")
     parser.add_argument("--epochs", type=int, default=5)
     parser.add_argument("--minibatches", type=int, default=4)
@@ -341,7 +345,12 @@ def main():
     opt = torch.optim.Adam(list(actor.parameters()) + list(critic.parameters()), lr=args.lr, eps=1e-5)
     lr = args.lr
 
-    copies = Copies(str(args.folder), args.workers, args.envs, args.seed, not args.no_vary, not args.no_punches)
+    if args.pipes:
+        copies = Copies(str(args.folder), args.workers, args.envs, args.seed, not args.no_vary, not args.no_punches)
+    else:
+        copies = Pool(str(args.folder), args.workers, args.envs, args.seed, not args.no_vary, not args.no_punches, info=INFO)
+        print("copies stepped together (batch_env.PracticeBatch, checked against Practice: " + copies.check_message + ")"
+              if copies.fast else "copies stepped one at a time (Practice)", flush=True)
     n = copies.count
     obs = torch.as_tensor(copies.reset(), device=device)
     T = args.steps
