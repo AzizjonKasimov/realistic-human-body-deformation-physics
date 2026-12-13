@@ -8,7 +8,7 @@ given). A starting AI (`--start NAME`) is drawn at 0 for every run, with the
 spread of its checks on other fights as a grey band: how far the check's own
 luck moves a number.
 
-    python tools/motion/plot_checks.py OUT.png --start fixed20 --run luck_s0=20.7 --run luck_s7=17.7 --title "..."
+    python tools/motion/plot_checks.py OUT.png --start fixed20 --run luck_s0=20.7 --run "luck_s7=17.7=Run 2" --title "..."
 """
 
 import argparse
@@ -27,7 +27,7 @@ NUMBERS = [
     ("shake in fights", "Shake in fights (x the person)"),
     ("shake standing", "Shake standing still (x the person)"),
 ]
-COLOURS = ["#2a7bde", "#f07030", "#3a9a5a", "#9a4ac0"]
+COLOURS = ["#9fb8d8", "#f2b48a", "#2a7bde", "#d1462f"]
 INK = "#333333"
 
 
@@ -36,7 +36,7 @@ def main():
     parser.add_argument("out")
     parser.add_argument("--checks", default="output/ai_retrain/quick/checks.tsv")
     parser.add_argument("--start", required=True, help="the AI every run started from")
-    parser.add_argument("--run", action="append", required=True, help="RUN=MINUTES, the minutes its last AI trained")
+    parser.add_argument("--run", action="append", required=True, help="RUN=MINUTES[=LABEL], the minutes its last AI trained, and its name on the chart")
     parser.add_argument("--title", default="")
     args = parser.parse_args()
 
@@ -52,7 +52,7 @@ def main():
         if len(values) > 1:
             ax.axhspan(min(values), max(values), color="#dddddd", zorder=0)
         for index, spec in enumerate(args.run):
-            run, minutes = spec.split("=")
+            run, minutes, *named = spec.split("=")
             points = [(0.0, value(start_first, key))]
             for row in rows:
                 if row["seeds"] != "1":
@@ -63,7 +63,7 @@ def main():
                     points.append((float(minutes), value(row, key)))
             points.sort()
             ax.plot([p[0] for p in points], [p[1] for p in points], color=COLOURS[index], lw=2,
-                    marker="o", ms=5, label=f"run {index + 1}")
+                    marker="o", ms=5, label=named[0] if named else f"run {index + 1}")
         ax.set_title(label, fontsize=10.5, color=INK, loc="left")
         ax.set_xlabel("minutes trained further", fontsize=9, color=INK)
         ax.grid(True, color="#eeeeee")
