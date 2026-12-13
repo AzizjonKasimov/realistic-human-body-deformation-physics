@@ -10,7 +10,10 @@ The script (`teach`): for `out_for` seconds after the key the punching arm's
 shoulder aimed at `shoulder` (-1 to 1 of its range), its elbow straight, the
 chest turned toward the punch (the jab's lead shoulder forward, -1; the
 cross's rear shoulder forward, +1) and, for the cross, the pelvis turned with
-it; then back to the AI's own aims. Found by trying aims and times in the
+it; then for `BACK_FOR` seconds the arm aimed back at its guard and the trunk
+turned as the stance turns it (left to the AI's own aims, a copied jab's fist
+stopped 26 cm short of its guard and its punch never ended); then the AI's
+own aims. Found by trying aims and times in the
 copy at 0.47 to 0.62 body heights from the partner (2026-12-13): the jab's
 fist met the guard at 1.4 to 4.2 m/s and now and then the head, the cross's
 met the guard at 4.3 to 6.5 m/s.
@@ -44,24 +47,31 @@ SCRIPT = {
     1: {"shoulder": 0.25, "out_for": 0.20, "chest": 1.0, "pelvis": 1.0},
 }
 ARMS = ([4, 5, 6], [10, 11, 12])
+BACK_FOR = 0.3
 
 
-def teach(action: np.ndarray, practice: Practice) -> tuple[np.ndarray, bool]:
+def teach(action: np.ndarray, practice: Practice, guard: np.ndarray) -> tuple[np.ndarray, bool]:
     """`action` (the AI's 18) with the script laid over it while a punch goes
-    out; and whether it was."""
+    out and comes back, `guard` the actions that hold the stance; and whether
+    it was."""
     punch = practice.punch
     if punch is None:
         return action, False
     script = SCRIPT[punch.hand]
-    if punch.age >= script["out_for"]:
-        return action, False
     out = action.copy()
-    shoulder, elbow, _ = ARMS[punch.hand]
-    out[shoulder] = script["shoulder"]
-    out[elbow] = -1.0
-    out[JOINTS + 0] = script["pelvis"]
-    out[JOINTS + 1] = script["chest"]
-    return out, True
+    arm = ARMS[punch.hand]
+    if punch.age < script["out_for"]:
+        shoulder, elbow, _ = arm
+        out[shoulder] = script["shoulder"]
+        out[elbow] = -1.0
+        out[JOINTS + 0] = script["pelvis"]
+        out[JOINTS + 1] = script["chest"]
+        return out, True
+    if punch.age < script["out_for"] + BACK_FOR:
+        out[arm] = guard[arm]
+        out[JOINTS:] = 0.0
+        return out, True
+    return action, False
 
 
 def main():
@@ -91,6 +101,7 @@ def main():
         first.weight[:, newly_seen] = 0.0
 
     # Play: the AI's own actions with a little noise, the script's over them.
+    guard = stance_action(args.folder)
     games = [Practice(args.folder, 5000 + k) for k in range(args.copies)]
     obs = np.stack([g.reset() for g in games])
     seen, wanted, punching = [], [], []
@@ -100,7 +111,7 @@ def main():
             mean = torch.tanh(actor(norm(torch.as_tensor(obs)))).numpy()
         for k, g in enumerate(games):
             own = np.clip(mean[k] + rng.normal(0.0, 0.05, OUTS), -1.0, 1.0).astype(np.float32)
-            act, scripted = teach(own, g)
+            act, scripted = teach(own, g, guard)
             label = act if scripted else mean[k]
             seen.append(obs[k].copy())
             wanted.append(label.copy())

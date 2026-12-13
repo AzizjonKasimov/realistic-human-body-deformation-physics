@@ -493,7 +493,11 @@ class Practice:
         self.gap = r.uniform(*PARTNER_GAPS)
         self.gap_left = r.uniform(1.0, 3.0)
         hips_x = d.site_xpos[f.pelvis[1]][0]
-        d.mocap_pos[0] = [hips_x + self.gap * f.H, 0.0, 0.0]
+        # Without the punches the partner stands far off, out of everything's
+        # way: left in front, where nothing moves it on, the stepping
+        # fighter's arms ran into it (found by the speed session, 2026-12-13).
+        far = 0.0 if self.punches else 1000.0
+        d.mocap_pos[0] = [hips_x + self.gap * f.H + far, 0.0, 0.0]
         mujoco.mj_forward(m, d)
         d.qfrc_applied[:] = 0.0
         d.qfrc_applied[f.vadr] = self.load
@@ -754,22 +758,26 @@ class Practice:
                 self.age += ACTION_SECONDS
         else:
             self.age += ACTION_SECONDS
-        # The keys: the held move goes on or changes; a punch's key comes
-        # now and then while none is under way.
+        # The keys: the held move goes on or changes, and a punch's key comes
+        # now and then. As the engine's `World::choose_move` takes them, a new
+        # held move goes before a punch under way, and a punch's key replaces
+        # one under way: kept until its fist came back, a punch whose fist
+        # stopped short of its guard held its move for the rest of the try
+        # (73% of the copied AI's moments, 2026-12-13).
         self.move_left -= ACTION_SECONDS
-        if self.punch is None:
-            if self.move_left <= 0.0:
-                self.held = int(r.choice([0, 0, 1, 2]))
-                self.move_left = r.uniform(0.5, 3.0)
-                self.move = self.held
-                self.age = 0.0
-            elif self.punches and r.random() < ACTION_SECONDS / PUNCH_EVERY:
-                hand = int(r.integers(0, 2))
-                self.punch = Punch(hand, self.reach(hand))
-                self.move = JAB if hand == 0 else CROSS
-                self.age = PUNCH_CLOCK_START
-                self.first_after_key = True
-                info["punched"] = 1.0
+        if self.move_left <= 0.0:
+            self.punch = None
+            self.held = int(r.choice([0, 0, 1, 2]))
+            self.move_left = r.uniform(0.5, 3.0)
+            self.move = self.held
+            self.age = 0.0
+        elif self.punches and r.random() < ACTION_SECONDS / PUNCH_EVERY:
+            hand = int(r.integers(0, 2))
+            self.punch = Punch(hand, self.reach(hand))
+            self.move = JAB if hand == 0 else CROSS
+            self.age = PUNCH_CLOCK_START
+            self.first_after_key = True
+            info["punched"] = 1.0
         out_of_time = self.time >= TRY_SECONDS
         # The punches' shaping, the potential after the action (none after
         # a fall, which ends the try) less the one before.
