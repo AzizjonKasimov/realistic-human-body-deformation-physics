@@ -429,6 +429,10 @@ class Practice:
         self.down0 = np.array(meta["strength_down"])
         self.fastest = np.array(meta["fastest"])
         self.speeds = [0.0, meta["move_speeds"]["advance"], meta["move_speeds"]["retreat"]]
+        # Called after each of the engine's steps (1/60 s) inside an action,
+        # for the tools that read the copy as often as the engine reads its
+        # fighter (`replay.py`); nothing else.
+        self.on_engine_step = None
         self.chest_body = m.body(f"bone{meta['rig']['thoracic']}_spine").id
         rig = meta["rig"]
         self.hand_geoms = [m.geom(name).id for name in meta["hands_geoms"]]
@@ -660,6 +664,8 @@ class Practice:
                 # A step of the engine (1/60 s) has played: what its practice
                 # reads each step.
                 steps += 1
+                if self.on_engine_step is not None:
+                    self.on_engine_step()
                 speeds = [float(np.linalg.norm(d.site_xpos[s] - then)) / (4 * h) for s, then in zip(self.knuckles, self.knuckles_then)]
                 self.knuckles_then = [d.site_xpos[s].copy() for s in self.knuckles]
                 hand = punch.hand if punch is not None else None

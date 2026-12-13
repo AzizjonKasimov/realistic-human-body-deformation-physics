@@ -76,6 +76,17 @@ SOLE_CONTACT = 0.01
 IMPRATIO = 10
 # Every capsule at least this thick, in metres.
 THINNEST = 0.02
+# Turning mass added to each leg joint (MuJoCo's armature, kg m^2). Without
+# it the copy's feet bounced on the floor about ten times a second while it
+# stood still, and each bounce slid the rear foot back: 30 cm in 2 s holding
+# the stance, where the engine's feet stay within 1 cm (`replay.py`,
+# 2026-12-13). Fitted by `fit_copy.py` on the engine's runs of ten scripts:
+# it took the copy's gap to the engine from 5.27 to 3.10 (centimetres and
+# hundredths of a radian), on the scripts kept out of the fit too. Armature
+# on the arms closed a little more but slowed the jab to 4.85 m/s against
+# the engine's 5.73, so the arms have none.
+LEG_ARMATURE = 0.02
+LEG_JOINTS = {"lead_hip", "lead_knee", "lead_ankle", "rear_hip", "rear_knee", "rear_ankle"}
 # The sparring partner: how far apart the two fighters' stand points are as
 # built, in body heights (the game's, `view::FIGHTER_SPACING`); its head's
 # springs (N/m, N s/m) and mass (kg, a head and a neck); its guard's
@@ -256,7 +267,8 @@ def main():
                 out.append(f'{inner}<joint name="{HINGE_NAMES[k]}_seat" type="slide" axis="{fmt(way)}" range="-0.3 0.3" actuatorfrclimited="false"/>')
             out.append(
                 f'{inner}<joint name="{HINGE_NAMES[k]}" ref="{h["turn"]:.6f}" range="{low:.6f} {high:.6f}" '
-                f'actuatorfrcrange="{-h["strength_down_turn"]:.4f} {h["strength_up_turn"]:.4f}"/>'
+                f'actuatorfrcrange="{-h["strength_down_turn"]:.4f} {h["strength_up_turn"]:.4f}"'
+                + (f' armature="{LEG_ARMATURE:g}"' if HINGE_NAMES[k] in LEG_JOINTS else "") + "/>"
             )
         if index in (lead_foot, rear_foot):
             out.append(capsule(index, o, inner, contact=False))

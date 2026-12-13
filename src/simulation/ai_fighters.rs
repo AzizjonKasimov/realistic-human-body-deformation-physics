@@ -2088,6 +2088,7 @@ mod tests {
     use crate::profile::Joints;
 
     mod diagnosis;
+    mod replay;
     mod targets;
     mod walk;
 
