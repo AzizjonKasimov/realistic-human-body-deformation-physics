@@ -16,10 +16,11 @@ slides forward and up and turns, every joint turns about the same axis):
 - each of the 16 joints the AI turns is a hinge at the point its second bone
   turns about, counted as the AI counts it (0 at the joint's aim in the
   stance, `follow::read_fighter`), within the engine's range;
-- the hips' and shoulders' seats stay where the stance holds them: the
-  engine's two trunk turns (the pelvis turned, the shoulders slid across the
-  chest) are pinned for this test, and the AI's two outputs for them held at
-  0 (the stance's own turn);
+- the trunk turns as the engine's does (`one_ai::trunk_turns`,
+  `World::aim_joints`): each shoulder's joint slides forward and back
+  across the chest and each hip's along the pelvis, on slide joints held
+  by stiff servos, the gym moving their aims from the AI's two trunk
+  outputs no faster than the engine's seats move (`fighter_env.Practice`);
 - each joint's muscles are a position servo with the engine's stiffness and
   damping (`JointDrive`), its aim moved toward what the AI asks with one time
   constant for the muscles switching on (15 ms in the engine, 50 ms off), the
@@ -84,6 +85,9 @@ OPPONENT_APART = 0.52
 HEAD_SPRING, HEAD_DAMPING, HEAD_MASS = 3000.0, 150.0, 5.0
 GUARD_SPRING, GUARD_DAMPING = 300.0, 15.0
 HEAD_FORWARD, HEAD_RADIUS = 0.02, 0.10
+# The trunk's slides: their servos' stiffness (N/m) and damping (N s/m),
+# stiff enough to carry an arm or a leg as the engine's seats move them.
+SEAT_SPRING, SEAT_DAMPING, SEAT_FORCE = 40000.0, 900.0, 4000.0
 # Collision groups: the floor (1), the fighter (2), its arms (4), the
 # partner (8); each pair that touches: floor and fighter, arms and partner.
 FIGHTER, ARMS, PARTNER = ("2", "1"), ("6", "9"), ("8", "4")
@@ -243,6 +247,13 @@ def main():
             _, k = parent_of[index]
             h = hinges[k]
             low, high = h["turn_range"]
+            # A shoulder's or hip's joint slides across the chest or along
+            # the pelvis before it turns (the trunk's turn).
+            seat = seat_of.get(h["index"])
+            if seat is not None:
+                way = np.array([seat["way_m_per_px"][0], 0.0, seat["way_m_per_px"][1]])
+                way = way / np.linalg.norm(way)
+                out.append(f'{inner}<joint name="{HINGE_NAMES[k]}_seat" type="slide" axis="{fmt(way)}" range="-0.3 0.3" actuatorfrclimited="false"/>')
             out.append(
                 f'{inner}<joint name="{HINGE_NAMES[k]}" ref="{h["turn"]:.6f}" range="{low:.6f} {high:.6f}" '
                 f'actuatorfrcrange="{-h["strength_down_turn"]:.4f} {h["strength_up_turn"]:.4f}"/>'
@@ -322,6 +333,8 @@ def main():
         out.append("    </body>")
         return out
 
+    trunk = s["trunk"]
+    seat_of = {seat["joint"]: seat for seat in trunk["shoulders"] + trunk["hips"]}
     lines += body_block(root, 0)
     lines += partner_block()
     lines.append("  </worldbody>")
@@ -344,6 +357,11 @@ def main():
         lines.append(
             f'    <general name="{name}_speed" joint="{name}" gaintype="fixed" gainprm="{D / MUSCLE_TIME:.6g}" '
             f'ctrlrange="{low:.6f} {high:.6f}"/>'
+        )
+    for name in ("lead_shoulder", "rear_shoulder", "lead_hip", "rear_hip"):
+        lines.append(
+            f'    <position name="{name}_seat_drive" joint="{name}_seat" kp="{SEAT_SPRING:g}" kv="{SEAT_DAMPING:g}" '
+            f'forcerange="{-SEAT_FORCE:g} {SEAT_FORCE:g}" ctrlrange="-0.3 0.3"/>'
         )
     lines.append("  </actuator>")
     lines.append("</mujoco>")
@@ -376,6 +394,7 @@ def main():
         "guard_room_m": s["guard_room_m"],
         "settings": s["settings"],
         "partner_apart": OPPONENT_APART,
+        "trunk": {"stance_hip_turn": s["trunk"]["stance_hip_turn"], "stance_shoulders": s["trunk"]["stance_shoulders"]},
         "hands_geoms": [f"bone{h}" for h in rig["hands"]],
     }
     (args.out / "fighter_meta.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")

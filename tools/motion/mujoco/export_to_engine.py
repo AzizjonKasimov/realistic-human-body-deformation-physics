@@ -21,7 +21,8 @@ scale and shift set so that it gives back the PPO layer's output with its
 bias; so in training too, where batch norm reads each batch's own
 statistics, the actor computes about what it computes in play. The head
 keeps its rows' lengths (marked growing while under 1, as XQC lets a new
-row grow); the toes' and trunk's four outputs are zero, the stance's.
+row grow); the trunk's two outputs (18, 19) are its own (zero for an AI from
+before the trunk turned: the stance's turn), the toes' two (16, 17) zero.
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ sys.path.insert(0, str(HERE.parent))
 import export_policy  # noqa: E402
 import xqc  # noqa: E402
 from fighter_env import ACT, JOINTS, OBS, Practice  # noqa: E402
+from ppo import OUTS, engine_action, load_actor  # noqa: E402
 from ppo import Actor as PpoActor  # noqa: E402
 from ppo import Normaliser  # noqa: E402
 
@@ -52,14 +54,13 @@ def played_moments(actor: PpoActor, norm: Normaliser, folder: Path, count: int =
     games = [Practice(folder, 9000 + k) for k in range(8)]
     obs = [g.reset() for g in games]
     seen = []
-    pad = np.zeros(ACT - JOINTS, dtype=np.float32)
     while len(seen) < count:
         x = torch.as_tensor(np.stack(obs))
         with torch.no_grad():
-            a = torch.tanh(actor(norm(x))).numpy()
+            a = engine_action(torch.tanh(actor(norm(x)))).numpy()
         for k, g in enumerate(games):
             seen.append(obs[k])
-            o, _, fell, out, _ = g.step(np.concatenate([a[k], pad]))
+            o, _, fell, out, _ = g.step(a[k])
             obs[k] = g.reset() if (fell or out) else o
     return torch.as_tensor(np.stack(seen))
 
@@ -90,10 +91,13 @@ def fold(actor: PpoActor, norm: Normaliser, moments: torch.Tensor, log_std: torc
         state[f"body.{at + 1}.weight"] = (length * torch.sqrt(var + EPS)).float()
         state[f"body.{at + 1}.bias"] = (length * mean + linear.bias.detach().double()).float()
         h = torch.relu(h @ w.T + linear.bias.detach().double())
+    # The AI's 18 outputs into the engine's 20: the joints' 16, the toes'
+    # two at zero, the trunk's two.
+    rows = list(range(JOINTS)) + [ACT - 2, ACT - 1]
     mean_w = torch.zeros(ACT, xqc.ACTOR_WIDTH)
     mean_b = torch.zeros(ACT)
-    mean_w[:JOINTS] = actor.mean.weight.detach()
-    mean_b[:JOINTS] = actor.mean.bias.detach()
+    mean_w[rows] = actor.mean.weight.detach()
+    mean_b[rows] = actor.mean.bias.detach()
     state["mean.weight"], state["mean.bias"] = mean_w, mean_b
     state["log_std.weight"] = torch.zeros(ACT, xqc.ACTOR_WIDTH)
     state["log_std.bias"] = log_std
@@ -108,10 +112,9 @@ def check(state: dict, actor: PpoActor, norm: Normaliser, moments: torch.Tensor)
     random = torch.as_tensor(np.random.default_rng(0).normal(size=(256, OBS)), dtype=torch.float32)
     x = torch.cat([moments[:4000], moments[:4000] + 0.05 * random[:1].expand(4000, -1), random])
     with torch.no_grad():
-        mine = folded.deterministic(x)[:, :JOINTS]
-        theirs = torch.tanh(actor(norm(x)))
-        rest = folded.deterministic(x)[:, JOINTS:].abs().max()
-    return float(max((mine - theirs).abs().max(), rest))
+        mine = folded.deterministic(x)
+        theirs = engine_action(torch.tanh(actor(norm(x))))
+    return float((mine - theirs).abs().max())
 
 
 def learner_with(state: dict | None, base: Path) -> dict:
@@ -153,14 +156,14 @@ def main():
 
     saved = torch.load(args.run / args.policy, map_location="cpu", weights_only=False)
     folder = Path(saved["model_folder"])
-    actor = PpoActor(np.zeros(JOINTS, dtype=np.float32))
-    actor.load_state_dict(saved["actor"])
+    actor = PpoActor(np.zeros(OUTS, dtype=np.float32))
+    load_actor(actor, saved["actor"])
     norm = Normaliser(OBS)
     norm.load_state_dict(saved["norm"])
     actor.eval()
     moments = played_moments(actor, norm, folder)
     log_std = torch.full((ACT,), float(np.log(0.05)))
-    log_std[:JOINTS] = actor.log_std.detach()
+    log_std[list(range(JOINTS)) + [ACT - 2, ACT - 1]] = actor.log_std.detach()
     state = fold(actor, norm, moments, log_std)
     worst = check(state, actor, norm, moments)
     print(f"folded actor within {worst:.1e} of the PPO actor ({len(moments):,} moments played in the copy, and random ones)")

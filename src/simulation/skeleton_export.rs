@@ -131,6 +131,46 @@ fn print_skeleton() {
         rig.hip_slide.is_some(),
     );
 
+    // The trunk's turn (`one_ai::trunk_turns`, `World::aim_joints`): where
+    // each shoulder's and hip's joint sits on the chest and the pelvis as
+    // built, how far that seat moves for each pixel the shoulder or hip
+    // slides, and which way its anchor then moves in the fighter's own
+    // frame, in metres for each pixel; the stance's own turn.
+    let stance_pose = rig.stance.pose();
+    let seat_way = |hinge: crate::profile::Hinge, slide: Vec2| -> String {
+        let index = rig.hinge(hinge);
+        let joint = world.bone_joints[index];
+        let a = world.bones[joint.a];
+        let moved = BoneJoint {
+            seat: add(joint.seat, slide),
+            ..joint
+        };
+        let from = own(joint_seat(&joint, &a, a.a, a.b));
+        let to = own(joint_seat(&moved, &a, a.a, a.b));
+        format!(
+            "{{\"joint\": {index}, \"seat_px\": {}, \"way_m_per_px\": {}}}",
+            pair((joint.seat.x, joint.seat.y)),
+            pair(((to.0 - from.0) * height_m, (to.1 - from.1) * height_m)),
+        )
+    };
+    let hip_slide = rig.hip_slide.unwrap_or_default();
+    let _ = writeln!(
+        out,
+        "  \"trunk\": {{\"stance_hip_turn\": {:.6}, \"stance_shoulders\": {}, \"shoulder_seats_px\": [{}, {}], \"shoulder_slide\": {}, \"hip_seats_px\": [{}, {}], \"hip_slide\": {}, \"shoulders\": [{}, {}], \"hips\": [{}, {}]}},",
+        stance_pose.hip_turn,
+        pair((stance_pose.shoulders[0], stance_pose.shoulders[1])),
+        pair((rig.shoulder_seats[0].x, rig.shoulder_seats[0].y)),
+        pair((rig.shoulder_seats[1].x, rig.shoulder_seats[1].y)),
+        pair((rig.shoulder_slide.x, rig.shoulder_slide.y)),
+        pair((rig.hip_seats[0].x, rig.hip_seats[0].y)),
+        pair((rig.hip_seats[1].x, rig.hip_seats[1].y)),
+        pair((hip_slide.x, hip_slide.y)),
+        seat_way(crate::profile::Hinge::Shoulder(crate::profile::Side::Lead), rig.shoulder_slide),
+        seat_way(crate::profile::Hinge::Shoulder(crate::profile::Side::Rear), rig.shoulder_slide),
+        seat_way(crate::profile::Hinge::Hip(crate::profile::Side::Lead), hip_slide),
+        seat_way(crate::profile::Hinge::Hip(crate::profile::Side::Rear), hip_slide),
+    );
+
     // Each bone of the fighter, with its piece.
     let _ = writeln!(out, "  \"bones\": [");
     let bones: Vec<usize> = (0..world.bones.len())

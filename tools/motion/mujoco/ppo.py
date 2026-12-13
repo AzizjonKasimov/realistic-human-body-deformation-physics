@@ -44,10 +44,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fighter_env import ACT, JOINTS, OBS  # noqa: E402
 
 # What the copy never varies, masked from the AI (indices of what it sees):
-# the trunk's turn and its last action's toes and trunk; without the punches
-# (`--no-punches`) also the jab's and cross's keys and the other fighter.
-MASKED = list(range(45, 51)) + list(range(60 + 16, 60 + 20))
-MASKED_NO_PUNCHES = sorted(MASKED + [54, 55, 57, 58, 59])
+# its last action's toes (stiff feet); without the punches (`--no-punches`,
+# as run ppo20) also the trunk's turn, the jab's and cross's keys and the
+# other fighter, and its last action's trunk.
+MASKED = [60 + 16, 60 + 17]
+MASKED_NO_PUNCHES = sorted(MASKED + list(range(45, 51)) + [54, 55, 57, 58, 59, 60 + 18, 60 + 19])
+# What the AI does: each joint's aim (16), then its pelvis's and chest's
+# turn, the engine's outputs 18 and 19 (its 16 and 17, the toes', zero).
+OUTS = JOINTS + 2
+TRUNK_OUTS = [JOINTS, JOINTS + 1]
+
+
+def engine_action(a: torch.Tensor) -> torch.Tensor:
+    """The AI's 18 actions as the engine's 20 (`one_ai::free_turns`,
+    `trunk_turns`): the toes' two places zero."""
+    zeros = torch.zeros(a.shape[0], ACT - OUTS, device=a.device, dtype=a.dtype)
+    return torch.cat([a[:, :JOINTS], zeros, a[:, JOINTS:]], dim=1)
 JAB_SEEN, CROSS_SEEN, AGE_SEEN = 54, 55, 56
 INFO = ["task", "effort", "guard", "jump", "speed", "move", "proper", "landed", "landing_speed", "punched"]
 NORM_EPS = 1e-3  # as `xqc.Norms`'s batch norm
@@ -177,7 +189,7 @@ class Actor(nn.Module):
             layers += [nn.Linear(size, WIDTH), nn.ReLU()]
             size = WIDTH
         self.body = nn.Sequential(*layers)
-        self.mean = nn.Linear(WIDTH, JOINTS)
+        self.mean = nn.Linear(WIDTH, OUTS)
         for layer in self.body:
             if isinstance(layer, nn.Linear):
                 nn.init.orthogonal_(layer.weight, math.sqrt(2))
@@ -186,7 +198,7 @@ class Actor(nn.Module):
         with torch.no_grad():
             # Its first actions hold the stance: tanh(bias) the stance's action.
             self.mean.bias.copy_(torch.atanh(torch.as_tensor(np.clip(stance, -0.97, 0.97), dtype=torch.float32)))
-        self.log_std = nn.Parameter(torch.full((JOINTS,), math.log(0.3)))
+        self.log_std = nn.Parameter(torch.full((OUTS,), math.log(0.3)))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.mean(self.body(x))
@@ -203,6 +215,24 @@ class Critic(nn.Module):
         return self.net(x).squeeze(-1)
 
 
+def load_actor(actor: Actor, state: dict) -> None:
+    """`actor` set from a saved one; an AI from before the trunk turned (16
+    outputs) gets the trunk's two at zero (the stance's turn), their trial
+    noise as a new AI's."""
+    state = {k: v.clone() for k, v in state.items()}
+    outs = state["mean.weight"].shape[0]
+    if outs < OUTS:
+        device = state["mean.weight"].device
+        weight = torch.zeros(OUTS, WIDTH, device=device)
+        weight[:outs] = state["mean.weight"]
+        bias = torch.zeros(OUTS, device=device)
+        bias[:outs] = state["mean.bias"]
+        log_std = torch.full((OUTS,), math.log(0.3), device=device)
+        log_std[:outs] = state["log_std"]
+        state["mean.weight"], state["mean.bias"], state["log_std"] = weight, bias, log_std
+    actor.load_state_dict(state)
+
+
 def stance_action(folder: Path) -> np.ndarray:
     """The action that aims every joint at the stance (`one_ai::free_action`
     of turns 0)."""
@@ -210,7 +240,26 @@ def stance_action(folder: Path) -> np.ndarray:
 
     meta = json.loads((folder / "fighter_meta.json").read_text(encoding="utf-8"))
     ranges = np.array(meta["turn_ranges"])
-    return (2.0 * (0.0 - ranges[:, 0]) / (ranges[:, 1] - ranges[:, 0]) - 1.0).astype(np.float32)
+    joints = 2.0 * (0.0 - ranges[:, 0]) / (ranges[:, 1] - ranges[:, 0]) - 1.0
+    # The trunk turned as the stance turns it: 0.
+    return np.concatenate([joints, np.zeros(OUTS - JOINTS)]).astype(np.float32)
+
+
+def punch_log_std(log_std: torch.Tensor, obs: torch.Tensor, boost: float) -> torch.Tensor:
+    """The trial noise's log spread for each moment: the AI's own, and while
+    a punch is under way `boost` times wider for its arm and the trunk's turn
+    (a jab's the lead arm, a cross's the rear), as the engine's practice
+    throws punches boldly (`--bold-punches`)."""
+    out = log_std.expand(obs.shape[0], -1)
+    if boost <= 1.0:
+        return out
+    jab = (obs[:, JAB_SEEN] > 0.5).float()[:, None]
+    cross = (obs[:, CROSS_SEEN] > 0.5).float()[:, None]
+    lead = torch.zeros(OUTS, device=obs.device)
+    lead[[4, 5, 6] + TRUNK_OUTS] = 1.0
+    rear = torch.zeros(OUTS, device=obs.device)
+    rear[[10, 11, 12] + TRUNK_OUTS] = 1.0
+    return out + math.log(boost) * (jab * lead + cross * rear)
 
 
 def gaussian_log_prob(u, mean, log_std):
@@ -226,6 +275,7 @@ def save(path: Path, actor: Actor, norm: Normaliser, folder: Path, samples: int,
             "obs": OBS,
             "act": ACT,
             "joints": JOINTS,
+            "outs": OUTS,
             "model_folder": str(folder),
             "samples": samples,
             "minutes": minutes,
@@ -255,7 +305,8 @@ def main():
     parser.add_argument("--init", type=Path, default=None, help="go on from a saved policy.pt")
     parser.add_argument("--no-punches", action="store_true", help="stand and step only, no partner (as run ppo20)")
     parser.add_argument("--actor-freeze", type=int, default=0, help="with --init: updates at first that teach the new critic alone")
-    parser.add_argument("--held-arm-noise", action="store_true", help="hold the arms' trial noise for a whole punch")
+    parser.add_argument("--held-arm-noise", action="store_true", help="hold the arms' and trunk's trial noise for a whole punch")
+    parser.add_argument("--punch-boost", type=float, default=1.0, help="while a punch is under way, its arm's and the trunk's trial noise this many times wider")
     parser.add_argument("--arm-noise", type=float, default=0.0, help="the arms' trial noise to start from (before the tanh), so that an AI that never punched tries punches")
     args = parser.parse_args()
 
@@ -270,7 +321,7 @@ def main():
     newly_seen = []
     if args.init:
         saved = torch.load(args.init, map_location=device, weights_only=False)
-        actor.load_state_dict(saved["actor"])
+        load_actor(actor, saved["actor"])
         kept_mask = norm.mask.clone()
         norm.load_state_dict(saved["norm"])
         norm.mask.copy_(kept_mask)
@@ -292,7 +343,6 @@ def main():
     n = copies.count
     obs = torch.as_tensor(copies.reset(), device=device)
     T = args.steps
-    pad = torch.zeros(n, ACT - JOINTS, device=device)
     if not args.init or newly_seen:
         # The normaliser's first statistics from a rollout of the first AI,
         # before it learns: from the copies at rest alone, a number that
@@ -303,7 +353,7 @@ def main():
             with torch.no_grad():
                 mean = actor(norm(obs))
                 u = mean + actor.log_std.exp() * torch.randn_like(mean)
-            nxt = copies.step(torch.cat([torch.tanh(u), pad], dim=1).cpu().numpy())[0]
+            nxt = copies.step(engine_action(torch.tanh(u)).cpu().numpy())[0]
             obs = torch.as_tensor(nxt, device=device)
             seen.append(obs)
         seen = torch.cat(seen)
@@ -316,15 +366,15 @@ def main():
             print(f"went on from {args.init}: {len(newly_seen)} numbers it never saw, their weights at 0", flush=True)
         copies.stats()
     buf_obs = torch.zeros(T, n, OBS, device=device)
-    buf_u = torch.zeros(T, n, JOINTS, device=device)
+    buf_u = torch.zeros(T, n, OUTS, device=device)
     buf_logp = torch.zeros(T, n, device=device)
     buf_rew = torch.zeros(T, n, device=device)
     buf_done = torch.zeros(T, n, device=device)
     buf_val = torch.zeros(T, n, device=device)
-    buf_mean = torch.zeros(T, n, JOINTS, device=device)
-    arm_columns = torch.zeros(1, JOINTS, dtype=torch.bool, device=device)
-    arm_columns[0, [4, 5, 6, 10, 11, 12]] = True
-    held_eps = torch.zeros(n, JOINTS, device=device)
+    buf_mean = torch.zeros(T, n, OUTS, device=device)
+    arm_columns = torch.zeros(1, OUTS, dtype=torch.bool, device=device)
+    arm_columns[0, [4, 5, 6, 10, 11, 12] + TRUNK_OUTS] = True
+    held_eps = torch.zeros(n, OUTS, device=device)
     was_punching = torch.zeros(n, dtype=torch.bool, device=device)
     age_before = torch.zeros(n, device=device)
 
@@ -358,10 +408,11 @@ def main():
                     same = punching & was_punching & (obs[:, AGE_SEEN] > age_before)
                     eps = torch.where(same[:, None] & arm_columns, held_eps, eps)
                     held_eps, was_punching, age_before = eps, punching, obs[:, AGE_SEEN].clone()
-                u = mean + actor.log_std.exp() * eps
-                logp = gaussian_log_prob(u, mean, actor.log_std)
+                spread = punch_log_std(actor.log_std, obs, args.punch_boost)
+                u = mean + spread.exp() * eps
+                logp = gaussian_log_prob(u, mean, spread)
                 value = critic(x)
-            action = torch.cat([torch.tanh(u), pad], dim=1)
+            action = engine_action(torch.tanh(u))
             nxt, pay, fell, out, final, info = copies.step(action.cpu().numpy())
             pay_t = torch.as_tensor(pay, device=device)
             out_t = torch.as_tensor(out & ~fell, device=device)
@@ -386,8 +437,8 @@ def main():
                 gae = delta + args.gamma * args.lam * live * gae
                 adv[t] = gae
             ret = adv + buf_val
-        b_obs, b_u, b_logp = buf_obs.reshape(-1, OBS), buf_u.reshape(-1, JOINTS), buf_logp.reshape(-1)
-        b_mean, old_log_std = buf_mean.reshape(-1, JOINTS), actor.log_std.detach().clone()
+        b_obs, b_u, b_logp = buf_obs.reshape(-1, OBS), buf_u.reshape(-1, OUTS), buf_logp.reshape(-1)
+        b_mean, old_log_std = buf_mean.reshape(-1, OUTS), actor.log_std.detach().clone()
         rolled = time.perf_counter()
         b_adv, b_ret = adv.reshape(-1), ret.reshape(-1)
         total = b_obs.shape[0]
@@ -399,7 +450,8 @@ def main():
                 idx = order[k * size : (k + 1) * size]
                 x = norm(b_obs[idx])
                 mean = actor(x)
-                logp = gaussian_log_prob(b_u[idx], mean, actor.log_std)
+                spread = punch_log_std(actor.log_std, b_obs[idx], args.punch_boost)
+                logp = gaussian_log_prob(b_u[idx], mean, spread)
                 ratio = (logp - b_logp[idx]).exp()
                 a = b_adv[idx]
                 a = (a - a.mean()) / (a.std() + 1e-8)
@@ -416,8 +468,10 @@ def main():
                 opt.step()
                 with torch.no_grad():
                     # KL(old || new) between the two Gaussians, exactly.
-                    new_std, old_std = actor.log_std.exp(), old_log_std.exp()
-                    kl = (actor.log_std - old_log_std + (old_std**2 + (b_mean[idx] - actor(x)) ** 2) / (2 * new_std**2) - 0.5).sum(-1).mean().item()
+                    new_spread = punch_log_std(actor.log_std, b_obs[idx], args.punch_boost)
+                    old_spread = punch_log_std(old_log_std, b_obs[idx], args.punch_boost)
+                    new_std, old_std = new_spread.exp(), old_spread.exp()
+                    kl = (new_spread - old_spread + (old_std**2 + (b_mean[idx] - actor(x)) ** 2) / (2 * new_std**2) - 0.5).sum(-1).mean().item()
                 kls.append(kl)
                 # The learning rate kept so that an update moves the AI about
                 # as far as `--kl` says (rsl_rl's adaptive schedule).
