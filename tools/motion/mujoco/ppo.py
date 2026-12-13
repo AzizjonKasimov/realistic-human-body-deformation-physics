@@ -306,6 +306,7 @@ def main():
     parser.add_argument("--no-punches", action="store_true", help="stand and step only, no partner (as run ppo20)")
     parser.add_argument("--actor-freeze", type=int, default=0, help="with --init: updates at first that teach the new critic alone")
     parser.add_argument("--held-arm-noise", action="store_true", help="hold the arms' and trunk's trial noise for a whole punch")
+    parser.add_argument("--norm-count", type=float, default=2e5, help="with --init: the count the input statistics go on from (small: they adapt to the new practice)")
     parser.add_argument("--punch-boost", type=float, default=1.0, help="while a punch is under way, its arm's and the trunk's trial noise this many times wider")
     parser.add_argument("--arm-noise", type=float, default=0.0, help="the arms' trial noise to start from (before the tanh), so that an AI that never punched tries punches")
     args = parser.parse_args()
@@ -363,6 +364,13 @@ def main():
             with torch.no_grad():
                 norm.mean[newly_seen] = seen[:, newly_seen].mean(0)
                 norm.var[newly_seen] = seen[:, newly_seen].var(0, unbiased=False)
+                # Its statistics adapt to the new practice within minutes:
+                # kept at the old run's count (8.8 million samples), numbers
+                # that barely moved there, such as the trunk's turn, stayed
+                # scaled up thirty times once they moved, and every step of
+                # learning moved the AI as far as the learning rate's rule
+                # allows, so that the rule held it at its floor.
+                norm.count.fill_(float(args.norm_count))
             print(f"went on from {args.init}: {len(newly_seen)} numbers it never saw, their weights at 0", flush=True)
         copies.stats()
     buf_obs = torch.zeros(T, n, OBS, device=device)

@@ -298,7 +298,7 @@ TRY_SECONDS = 20.0
 # an action less the one before (Ng, Harada and Russell 1999), so that
 # straightening pays at once and bending back takes it back; over a whole
 # punch it pays nothing, and what the best punch is stays the engine's pay's.
-PUNCH_SHAPE = 2.0
+PUNCH_SHAPE = 4.0
 SHAPE_GAMMA = 0.99
 # The engine's measures of a punch (`one_ai.rs`, `ai_fighters.rs`): how fast
 # a punch landing is paid in full (m/s), how soon after its key (s) for its
