@@ -48,6 +48,7 @@ from fighter_env import ACT, JOINTS, OBS  # noqa: E402
 # (`--no-punches`) also the jab's and cross's keys and the other fighter.
 MASKED = list(range(45, 51)) + list(range(60 + 16, 60 + 20))
 MASKED_NO_PUNCHES = sorted(MASKED + [54, 55, 57, 58, 59])
+JAB_SEEN, CROSS_SEEN, AGE_SEEN = 54, 55, 56
 INFO = ["task", "effort", "guard", "jump", "speed", "move", "proper", "landed", "landing_speed", "punched"]
 NORM_EPS = 1e-3  # as `xqc.Norms`'s batch norm
 WIDTH, DEPTH = 256, 4  # as `xqc.Actor` (ACTOR_WIDTH, ACTOR_DEPTH)
@@ -254,6 +255,8 @@ def main():
     parser.add_argument("--init", type=Path, default=None, help="go on from a saved policy.pt")
     parser.add_argument("--no-punches", action="store_true", help="stand and step only, no partner (as run ppo20)")
     parser.add_argument("--actor-freeze", type=int, default=0, help="with --init: updates at first that teach the new critic alone")
+    parser.add_argument("--held-arm-noise", action="store_true", help="hold the arms' trial noise for a whole punch")
+    parser.add_argument("--arm-noise", type=float, default=0.0, help="the arms' trial noise to start from (before the tanh), so that an AI that never punched tries punches")
     args = parser.parse_args()
 
     args.out.mkdir(parents=True, exist_ok=True)
@@ -278,6 +281,10 @@ def main():
         with torch.no_grad():
             first = next(layer for layer in actor.body if isinstance(layer, nn.Linear))
             first.weight[:, newly_seen] = 0.0
+    if args.arm_noise > 0.0:
+        with torch.no_grad():
+            arms = [4, 5, 6, 10, 11, 12]
+            actor.log_std[arms] = torch.maximum(actor.log_std[arms], torch.full((len(arms),), math.log(args.arm_noise), device=device))
     opt = torch.optim.Adam(list(actor.parameters()) + list(critic.parameters()), lr=args.lr, eps=1e-5)
     lr = args.lr
 
@@ -315,6 +322,11 @@ def main():
     buf_done = torch.zeros(T, n, device=device)
     buf_val = torch.zeros(T, n, device=device)
     buf_mean = torch.zeros(T, n, JOINTS, device=device)
+    arm_columns = torch.zeros(1, JOINTS, dtype=torch.bool, device=device)
+    arm_columns[0, [4, 5, 6, 10, 11, 12]] = True
+    held_eps = torch.zeros(n, JOINTS, device=device)
+    was_punching = torch.zeros(n, dtype=torch.bool, device=device)
+    age_before = torch.zeros(n, device=device)
 
     log = open(args.out / "log.csv", "w", newline="", encoding="utf-8")
     writer = csv.writer(log)
@@ -335,7 +347,18 @@ def main():
             with torch.no_grad():
                 x = norm(obs)
                 mean = actor(x)
-                u = mean + actor.log_std.exp() * torch.randn_like(mean)
+                eps = torch.randn_like(mean)
+                if args.held_arm_noise:
+                    # The arms' trial noise held for a whole punch (the same
+                    # punch: its key's flag still on and its clock running
+                    # on), so that a try pushes the arm one way throughout,
+                    # where noise drawn afresh each action only jitters it
+                    # (colored noise for exploration, Eberhard et al. 2023).
+                    punching = (obs[:, JAB_SEEN] > 0.5) | (obs[:, CROSS_SEEN] > 0.5)
+                    same = punching & was_punching & (obs[:, AGE_SEEN] > age_before)
+                    eps = torch.where(same[:, None] & arm_columns, held_eps, eps)
+                    held_eps, was_punching, age_before = eps, punching, obs[:, AGE_SEEN].clone()
+                u = mean + actor.log_std.exp() * eps
                 logp = gaussian_log_prob(u, mean, actor.log_std)
                 value = critic(x)
             action = torch.cat([torch.tanh(u), pad], dim=1)

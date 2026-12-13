@@ -244,6 +244,16 @@ BACK_PAY = 0.25
 # first action after a key, as the engine's smoothing frees them.
 AIM_JUMP_COST = 0.5
 TRY_SECONDS = 20.0
+# Shaping for the punches' discovery, not in the engine's pay (2026-12-13:
+# with white trial noise no punch of an AI that only stood and stepped
+# reached full length or landed in 2.4 minutes): while a punch goes out,
+# before it lands or is paid as proper, a potential of `PUNCH_SHAPE` times
+# its arm's straightness, paid as `SHAPE_GAMMA` times the potential after
+# an action less the one before (Ng, Harada and Russell 1999), so that
+# straightening pays at once and bending back takes it back; over a whole
+# punch it pays nothing, and what the best punch is stays the engine's pay's.
+PUNCH_SHAPE = 2.0
+SHAPE_GAMMA = 0.99
 # The engine's measures of a punch (`one_ai.rs`, `ai_fighters.rs`): how fast
 # a punch landing is paid in full (m/s), how soon after its key (s) for its
 # pay to be in full and how late for none; how soon after landing its fist
@@ -439,6 +449,7 @@ class Practice:
         self.push_in = r.uniform(1.5, 4.0)
         self.push_left = 0.0
         self.knuckles_then = [d.site_xpos[s].copy() for s in self.knuckles]
+        self.phi = self.potential()
         self.before = None
         self.obs = f.observation(None, self.move, self.age, self.last, self.jaw() if self.punches else None)
         self.before = f.reading()
@@ -461,6 +472,13 @@ class Practice:
         (`World::arm_straightness`)."""
         p = self.f.data.site_xpos
         return float(np.linalg.norm(p[self.knuckles[hand]] - p[self.shoulders[hand]]) / self.arm_length[hand])
+
+    def potential(self) -> float:
+        """The punches' shaping potential now (`PUNCH_SHAPE`)."""
+        punch = self.punch
+        if punch is None or punch.proper_done or punch.landed_after is not None:
+            return 0.0
+        return PUNCH_SHAPE * self.straightness(punch.hand)
 
     def fist_on_head(self, hand: int) -> bool:
         d = self.f.data
@@ -633,6 +651,13 @@ class Practice:
                 self.first_after_key = True
                 info["punched"] = 1.0
         out_of_time = self.time >= TRY_SECONDS
+        # The punches' shaping, the potential after the action (none after
+        # a fall, which ends the try) less the one before.
+        phi = 0.0 if fell else self.potential()
+        shaping = SHAPE_GAMMA * phi - self.phi
+        self.phi = phi
+        pay += shaping
+        info["shaping"] = shaping
         if not fell:
             self.obs = f.observation(self.before, self.move, self.age, self.last, self.jaw() if self.punches else None)
             self.before = f.reading()
