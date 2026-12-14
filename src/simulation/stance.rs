@@ -1275,6 +1275,17 @@ impl World {
                 let ends = touching.iter().filter(|&&touches| touches).count().max(1) as f64;
                 (pushed + leg) / ends
             });
+            // A foot that grips by its flesh too (`Materials::feet_grip_by_flesh`):
+            // the floor's push on its flesh by each end, heel and ball, over
+            // the last substep (`World::measure_foot_flesh`).
+            let by_flesh = self.materials.feet_grip_by_flesh
+                && self.materials.feet_grip_by_floor
+                && bears.is_some();
+            let flesh = if by_flesh {
+                self.foot_flesh_push.get(index).copied().unwrap_or([0.0; 2])
+            } else {
+                [0.0; 2]
+            };
             for end in 0..2 {
                 let (weight, friction) = match bears {
                     Some(bears) if touching[end] => (0.0, FOOT_FRICTION * bears),
@@ -1291,7 +1302,11 @@ impl World {
                     )
                 };
                 let planted = hold.planted[end];
-                if previous.y < planted.y - FOOT_LIFT_MARGIN {
+                // Its flesh bearing it by this end, the foot stands where it
+                // stands, though its bone has risen off the hold: a heel
+                // resting on its soft flesh.
+                let borne_by_flesh = by_flesh && flesh[end] > 0.0;
+                if previous.y < planted.y - FOOT_LIFT_MARGIN && !borne_by_flesh {
                     let state = &mut self.foot_holds[index];
                     state.impulse[end] = Vec2::default();
                     state.grip[end] = 0.0;
@@ -1342,7 +1357,13 @@ impl World {
                 // Gripped by how hard the floor bears it now, the floor's
                 // push solved first (`Materials::feet_grip_by_floor`).
                 let friction = if self.materials.feet_grip_by_floor && sole.is_some() {
-                    self.materials.floor_grip * (-up).max(0.0)
+                    if by_flesh {
+                        // By all the floor bears of it here: its hold's
+                        // push and its flesh's.
+                        self.materials.floor_grip * ((-up).max(0.0) + flesh[end])
+                    } else {
+                        self.materials.floor_grip * (-up).max(0.0)
+                    }
                 } else {
                     friction
                 };

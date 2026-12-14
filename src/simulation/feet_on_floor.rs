@@ -279,3 +279,77 @@ impl World {
             .unwrap_or_default()
     }
 }
+
+/// The floor's lifts of the flesh over a substep, for the feet's grip by
+/// their flesh (`Materials::feet_grip_by_flesh`): each point's mass times how
+/// far the floor lifted it, and the points it lifted, each once.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct FleshOnFloor {
+    push: Vec<f64>,
+    lifted: Vec<usize>,
+}
+
+impl FleshOnFloor {
+    /// Notes that the floor lifted point `index` by `amount`, its mass times
+    /// how far.
+    pub(super) fn add(&mut self, index: usize, amount: f64) {
+        if self.push.len() <= index {
+            self.push.resize(index + 1, 0.0);
+        }
+        if self.push[index] == 0.0 {
+            self.lifted.push(index);
+        }
+        self.push[index] += amount;
+    }
+}
+
+impl World {
+    /// Each foot hold's flesh push over the last substep, by its heel and
+    /// ball, as an impulse (`Materials::feet_grip_by_flesh`): the floor's
+    /// lifts of its fighter's flesh lying within its foot's length of its
+    /// bone, heel to ball, each given to the nearer foot and to the half of
+    /// it nearer the heel or the ball, as `print_replay` reads them; then
+    /// notes the next substep's from nothing. Nothing while it is off.
+    pub(super) fn measure_foot_flesh(&mut self, h: f64) {
+        if !self.materials.feet_grip_by_flesh {
+            self.flesh_on_floor = None;
+            self.foot_flesh_push.clear();
+            return;
+        }
+        let mut flesh = self.flesh_on_floor.take().unwrap_or_default();
+        let feet: Vec<(usize, Vec2, Vec2)> = self
+            .foot_holds
+            .iter()
+            .map(|hold| {
+                let bone = self.bones[hold.bone];
+                (bone.body as usize, bone.a, hold.ball(bone.a, bone.b))
+            })
+            .collect();
+        self.foot_flesh_push.clear();
+        self.foot_flesh_push.resize(feet.len(), [0.0; 2]);
+        for &index in &flesh.lifted {
+            let pushed = std::mem::take(&mut flesh.push[index]);
+            let Some(point) = self.points.get(index) else {
+                continue;
+            };
+            let mut nearest = f64::INFINITY;
+            let mut part = None;
+            for (foot, &(body, heel, ball)) in feet.iter().enumerate() {
+                if body != point.body as usize {
+                    continue;
+                }
+                let t = segment_t(point.position, heel, ball);
+                let off = distance(point.position, add(heel, scale(subtract(ball, heel), t)));
+                if off < distance(heel, ball) && off < nearest {
+                    nearest = off;
+                    part = Some((foot, usize::from(t > 0.5)));
+                }
+            }
+            if let Some((foot, end)) = part {
+                self.foot_flesh_push[foot][end] += pushed / h;
+            }
+        }
+        flesh.lifted.clear();
+        self.flesh_on_floor = Some(flesh);
+    }
+}

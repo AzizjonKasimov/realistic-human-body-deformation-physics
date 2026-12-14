@@ -354,6 +354,10 @@ impl World {
             // Points, the outline's hold on them, the cuts' ghosts, then the
             // bones: each a phase of its own, so a trace names which moved
             // what.
+            // Each foot's flesh push over the last substep, for its grip
+            // (`Materials::feet_grip_by_flesh`), before the floor lifts the
+            // flesh anew.
+            self.timed("foot flesh", |world| world.measure_foot_flesh(h));
             self.timed("integrate", |world| {
                 world.integrate_points(h, substeps, floor_y)
             });
@@ -560,6 +564,7 @@ impl World {
         let fall = self.gravity_px() * h * h;
         let floor_keep = libm::pow(self.materials.floor_friction, 1.0 / substeps as f64);
         let mut push = self.floor_push.take();
+        let mut flesh = self.flesh_on_floor.take();
         for (index, point) in self.points.iter_mut().enumerate() {
             if point.pinned {
                 point.position = point.home;
@@ -571,8 +576,12 @@ impl World {
             point.position = add(point.position, travel);
             point.position.y += fall;
             if point.position.y > floor_y {
+                let lifted = point.mass * (point.position.y - floor_y);
                 if let Some(pushed) = push.as_mut().and_then(|push| push.get_mut(index)) {
-                    *pushed += point.mass * (point.position.y - floor_y);
+                    *pushed += lifted;
+                }
+                if let Some(flesh) = flesh.as_mut() {
+                    flesh.add(index, lifted);
                 }
                 point.position.y = floor_y;
                 point.previous.x =
@@ -580,6 +589,7 @@ impl World {
             }
         }
         self.floor_push = push;
+        self.flesh_on_floor = flesh;
     }
 
     /// Moves every bone through one substep at its velocity, under gravity

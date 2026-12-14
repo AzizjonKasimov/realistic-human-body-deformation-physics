@@ -426,6 +426,18 @@ pub struct Materials {
     /// is 1, and about 0.8 is said to grip enough for the most powerful
     /// athletic moves.
     pub floor_grip: f64,
+    /// Whether a foot gripping by the floor's push (`feet_grip_by_floor`)
+    /// grips by all the weight the floor bears of it, the push on its flesh
+    /// lying on the floor by each end, heel and ball, as well as its hold's,
+    /// and stays where it stands while that flesh bears it, though its bone
+    /// has risen off its hold (`World::solve_foot_holds`). A real foot grips
+    /// by all the weight on it; held by its hold's push alone, the AI's
+    /// fighter standing on its lead heel's soft flesh, which bore about 0.2
+    /// of its weight to the hold's 0.06 to 0.1, gripped with a third to a
+    /// fifth of that, and its lead foot slid as it stepped out, its rear
+    /// foot staying down (`print_replay`'s `RP_REPLAY_FEET`, 2026-12-14).
+    /// Off as built, so that the fights play as before.
+    pub feet_grip_by_flesh: bool,
     /// Whether a side-view fighter's skin holds every bone of it in
     /// (`skin_hold.rs`), as it does; false leaves only its closed breaks'
     /// pieces held in, near the skin, as the sandbox's body has them with
@@ -994,6 +1006,7 @@ impl Default for Materials {
             legs_carry: true,
             feet_grip_by_floor: false,
             floor_grip: stance::FOOT_FRICTION,
+            feet_grip_by_flesh: false,
             skin_holds_bones: true,
             skin_holds_front: true,
             floor_lifts_flesh: true,
@@ -2575,6 +2588,12 @@ pub struct World {
     /// floor lifted it, summed over every lift; `None`, and nothing
     /// measured, unless asked.
     floor_push: Option<Vec<f64>>,
+    /// The floor's lifts of the flesh over the substep so far, for the
+    /// feet's grip by their flesh (`Materials::feet_grip_by_flesh`), and
+    /// each foot hold's flesh push by its heel and ball over the last whole
+    /// substep, as an impulse (`World::measure_foot_flesh`).
+    flesh_on_floor: Option<feet_on_floor::FleshOnFloor>,
+    foot_flesh_push: Vec<[f64; 2]>,
     /// Each bone with its share of the flesh held to it, as one piece this
     /// substep (`sides.rs`).
     bone_pieces: Vec<Option<sides::BonePiece>>,
@@ -2702,6 +2721,8 @@ impl World {
             clashes: Vec::new(),
             foot_pieces: Vec::new(),
             floor_push: None,
+            flesh_on_floor: None,
+            foot_flesh_push: Vec::new(),
             bone_pieces: Vec::new(),
             joint_sides: Vec::new(),
             stopped_ends: Vec::new(),
@@ -7556,19 +7577,25 @@ impl World {
             self.lift_sunk_bones_with_flesh(floor_y);
         }
         let mut push = self.floor_push.take();
+        let mut flesh = self.flesh_on_floor.take();
         for (index, point) in self.points.iter_mut().enumerate() {
             if point.pinned {
                 continue;
             }
             point.position.x = point.position.x.clamp(margin, width - margin);
             if point.position.y > floor_y {
+                let lifted = point.mass * (point.position.y - floor_y);
                 if let Some(pushed) = push.as_mut().and_then(|push| push.get_mut(index)) {
-                    *pushed += point.mass * (point.position.y - floor_y);
+                    *pushed += lifted;
+                }
+                if let Some(flesh) = flesh.as_mut() {
+                    flesh.add(index, lifted);
                 }
             }
             point.position.y = point.position.y.min(floor_y);
         }
         self.floor_push = push;
+        self.flesh_on_floor = flesh;
         for index in 0..self.bones.len() {
             let mut bone = self.bones[index];
             if bone.pinned {
@@ -7644,12 +7671,16 @@ impl World {
                 let at = self.points[point].position;
                 let t = segment_t(at, bone.a, bone.b);
                 let lift = sinks[0] * (1.0 - t) + sinks[1] * t;
+                let lifted = self.points[point].mass * lift * share;
                 if let Some(pushed) = self
                     .floor_push
                     .as_mut()
                     .and_then(|push| push.get_mut(point))
                 {
-                    *pushed += self.points[point].mass * lift * share;
+                    *pushed += lifted;
+                }
+                if let Some(flesh) = self.flesh_on_floor.as_mut() {
+                    flesh.add(point, lifted);
                 }
                 self.points[point].position.y -= lift * share;
             }
