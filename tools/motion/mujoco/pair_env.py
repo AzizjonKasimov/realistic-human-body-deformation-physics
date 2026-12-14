@@ -1,0 +1,487 @@
+"""Two copies of the fighter practising against each other in one MuJoCo
+world (`pair.xml`), as the engine's one AI practises (`src/simulation/
+pairs.rs`, `train_env --pairs --one-ai`): both moved by the AI learning,
+their moves told them by players as the engine's are, each paid as the
+engine pays a fighter (the rules of `fighter_env.Practice`), and each taking
+the other's real punches. The user's go (2026-12-14), after the sparring
+partner, a mirror image on springs, stopped every copied punch on its guard
+where the same punch lands in the engine, and stood out of reach for 76% of
+the punch keys.
+
+As the engine's practice:
+- a try starts with the hips one of `START_SPACINGS` body heights apart,
+  both fighters in their stances;
+- each fighter's player is drawn anew each try (`PLAYERS`): random keys,
+  pressing in and punching once in reach, keys at a person's pace, or none;
+  each key comes on a step of the engine (1/60 s) at random, a punch's key
+  starting its punch at the next action and a step's key a walk of
+  `WALK_SECONDS`, which goes before a punch under way;
+- a fall ends the try for the fighter that fell, as a failure, and for the
+  other as a time limit does, and so does the time limit for both;
+- no pushes: the blows push;
+- what touches what follows the engine's side view (`build_model.PAIR_BITS`):
+  an arm meets the other fighter only while its punch is under way, so an
+  arm held in the guard stops nothing, as in the engine, where only an arm
+  closed in a block does, and the practice's players never block. So no
+  punch meets a guard here, and the guard's pay of the practice alone
+  (`GUARD_HIT_SHARE`) has nothing to pay.
+Not here: knockouts, the world's sides, joints hurt (counted only, in the
+engine).
+
+    copies = PairList(folder, seeds)        # 2 rows a world, as `batch_env.PracticeList`
+"""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+import mujoco
+import numpy as np
+
+import fighter_env as fe
+from fighter_env import (ACT, ACTION_SECONDS, ARM_PLACES, CROSS, JAB, JOINTS, LEG_PLACES, NECK_AND_HEAD, OBS,
+                         STEPS_PER_ACTION, TRUNK_PLACES, Fighter, Punch, back_share, landing_share, strength_shares)
+
+# How far apart the hips stand as a try starts, in body heights, one drawn
+# at random (`pairs::START_SPACINGS`).
+START_SPACINGS = (0.45, 0.50, 0.55, 0.62, 0.70, 0.78)
+# A key on a step of the engine at one chance in this many (`MOVE_EVERY`:
+# about four a second; `PACED_EVERY`: one and a half).
+MOVE_EVERY, PACED_EVERY = 15, 40
+# How long a step's key walks (`ai_fighters::WALK_SECONDS`), and how far
+# apart the hips may be, in body heights, for a pressing player to take the
+# other as within reach (`mover::NEAREST_STAND` 0.50 and `pairs::IN_REACH`).
+WALK_SECONDS = 0.6
+IN_REACH = 0.62
+# The players and how often each is drawn (`PairEnv::reset`).
+RANDOM, PRESSING, PACED, IDLE = 0, 1, 2, 3
+PLAYERS = np.array([RANDOM, RANDOM, PRESSING, PRESSING, PACED, PACED, IDLE])
+# Keys: none, the jab, the cross, a step in, a step out.
+NO_KEY, JAB_KEY, CROSS_KEY, IN_KEY, OUT_KEY = 0, 1, 2, 3, 4
+
+
+def drawn_key(player: int, pick: int, apart: float) -> int:
+    """The key `player` draws for `pick` (0 to 9) with the hips `apart` body
+    heights apart (`PairEnv::drawn_move`)."""
+    if player == PACED:
+        return JAB_KEY if pick <= 3 else CROSS_KEY if pick <= 6 else IN_KEY if pick == 7 else OUT_KEY if pick == 8 else NO_KEY
+    if player == RANDOM:
+        return (JAB_KEY, JAB_KEY, CROSS_KEY, CROSS_KEY, IN_KEY, OUT_KEY)[pick] if pick <= 5 else NO_KEY
+    if player == PRESSING:
+        if apart > IN_REACH:
+            return IN_KEY if pick <= 6 else JAB_KEY if pick == 7 else CROSS_KEY if pick == 8 else NO_KEY
+        return JAB_KEY if pick <= 2 else CROSS_KEY if pick <= 5 else IN_KEY if pick == 6 else OUT_KEY if pick == 7 else NO_KEY
+    return NO_KEY
+
+
+class Side:
+    """One fighter of the pair: its reader, what varies with its body, and
+    what its practice keeps between actions."""
+
+    def __init__(self, f: Fighter):
+        self.f = f
+        m, meta, prefix = f.model, f.meta, f.prefix
+        rig = meta["rig"]
+        self.bodies = [b for b in range(m.nbody) if m.body(b).name.startswith(prefix + "bone")]
+        self.soles = [g for g in range(m.ngeom) if m.geom(g).name.startswith(prefix + "sole")]
+        self.hand_geoms = [m.geom(prefix + name).id for name in meta["hands_geoms"]]
+        self.head_geom = m.geom(prefix + meta["pair"]["head_geom"]).id
+        # Each arm's geoms, and what they touch held beside the fighter and
+        # throwing a punch (contype, conaffinity).
+        self.arm_geoms = [np.array([m.geom(prefix + name).id for name in arm]) for arm in meta["pair"]["arm_geoms"]]
+        which = meta["pair"]["prefixes"].index(prefix)
+        self.beside = meta["pair"]["beside"][which]
+        self.striking = meta["pair"]["striking"][which]
+        self.jaw_site = f.site(rig["skull"], "a")
+        self.knuckles = [f.site(hand, "b") for hand in rig["hands"]]
+        self.shoulders = [f.site(upper, "a") for upper in rig["upper_arms"]]
+        self.extra = np.array([fe.EXTRA_LOAD.get(name, 0.0) for name in meta["hinge_names"]])
+
+
+class PairPractice:
+    """Two copies practising against each other (module text): `reset` and
+    `step` give both fighters' rows, the first fighter's first."""
+
+    def __init__(self, folder: Path, seed: int, vary: bool = True, punches: bool = True):
+        if not punches:
+            raise ValueError("the pair practice is for the punches; practise standing and stepping alone (Practice)")
+        self.model = mujoco.MjModel.from_xml_path(str(Path(folder) / "pair.xml"))
+        self.data = mujoco.MjData(self.model)
+        m = self.model
+        prefixes = ("", "b_")
+        self.sides = [Side(Fighter(Path(folder), m, self.data, prefix, facing))
+                      for prefix, facing in zip(prefixes, (1.0, -1.0))]
+        f0 = self.sides[0].f
+        meta = f0.meta
+        self.H = f0.H
+        self.rng = np.random.default_rng(seed)
+        self.vary = vary
+        self.base = {
+            "body_mass": m.body_mass.copy(),
+            "body_inertia": m.body_inertia.copy(),
+            "friction": m.geom_friction.copy(),
+        }
+        self.K = np.array(meta["stiffness"])
+        self.D = np.array(meta["damping"])
+        self.up0 = np.array(meta["strength_up"])
+        self.down0 = np.array(meta["strength_down"])
+        self.fastest = np.array(meta["fastest"])
+        self.speeds = [0.0, meta["move_speeds"]["advance"], meta["move_speeds"]["retreat"]]
+        self.built_apart = meta["pair"]["built_apart"]
+        # Called after each of the engine's steps (1/60 s) inside an action,
+        # for the tools that read the copies as often as the engine reads its
+        # fighters; nothing else.
+        self.on_engine_step = None
+        mujoco.mj_resetData(m, self.data)
+        for s in self.sides:
+            s.f.stand()
+        mujoco.mj_forward(m, self.data)
+        p = self.data.site_xpos
+        rig = meta["rig"]
+        self.arm_length = [sum(np.linalg.norm(p[f0.site(b, "b")] - p[f0.site(b, "a")]) for b in (upper, fore, hand))
+                           for upper, fore, hand in zip(rig["upper_arms"], rig["forearms"], rig["hands"])]
+        self.reset()
+
+    # -- the bodies, varied each try ------------------------------------
+    def _vary_body(self, s: Side) -> None:
+        m, r, vary, f = self.model, self.rng, self.vary, s.f
+        scale = r.uniform(0.85, 1.15, len(s.bodies)) if vary else np.ones(len(s.bodies))
+        m.body_mass[s.bodies] = self.base["body_mass"][s.bodies] * scale
+        m.body_inertia[s.bodies] = self.base["body_inertia"][s.bodies] * scale[:, None]
+        strength = (r.uniform(0.85, 1.15) * r.uniform(0.9, 1.1, JOINTS)) if vary else np.ones(JOINTS)
+        s.up, s.down = self.up0 * strength, self.down0 * strength
+        tight = r.uniform(0.8, 1.2) if vary else 1.0
+        T = r.uniform(0.01, 0.05) if vary else fe.MUSCLE_TIME_DEFAULT
+        K, D = self.K * tight, self.D * tight
+        m.actuator_gainprm[f.servo, 0] = K - D / T
+        m.actuator_biasprm[f.servo, 1] = -K
+        m.actuator_biasprm[f.servo, 2] = -D
+        m.actuator_dynprm[f.servo, 0] = T
+        m.actuator_gainprm[f.speed_act, 0] = D / T
+        m.geom_friction[s.soles, 0] = r.uniform(0.6, 1.1) if vary else self.base["friction"][s.soles[0], 0]
+        load = s.extra * (r.uniform(0.5, 1.5) if vary else 1.0)
+        if vary:
+            load = load + r.normal(0.0, 3.0, JOINTS)
+        s.load = load
+        s.delay = int(r.integers(0, 3)) if vary else 0
+
+    def apart(self) -> float:
+        """How far apart the two fighters' hips stand, in body heights."""
+        p = self.data.site_xpos
+        return float(p[self.sides[1].f.pelvis[1]][0] - p[self.sides[0].f.pelvis[1]][0]) / self.H
+
+    def reset(self) -> np.ndarray:
+        m, d, r = self.model, self.data, self.rng
+        for s in self.sides:
+            self._vary_body(s)
+            for hand in range(2):
+                self.arm_strikes(s, hand, False)
+        mujoco.mj_resetData(m, d)
+        for s in self.sides:
+            s.f.stand()
+            if self.vary:
+                d.qpos[s.f.qadr] += r.normal(0.0, 0.03, JOINTS)
+        # The second fighter slid toward the first, its root's x pointing
+        # back along the world's, to the try's gap.
+        gap = float(r.choice(START_SPACINGS))
+        d.qpos[self.sides[1].f.root_x] = (self.built_apart - gap) * self.H
+        mujoco.mj_forward(m, d)
+        d.qfrc_applied[:] = 0.0
+        for s in self.sides:
+            d.qfrc_applied[s.f.vadr] = s.load
+        self.time = 0.0
+        for s in self.sides:
+            s.player = int(r.choice(PLAYERS))
+            s.move, s.walk_left, s.walk_forward, s.age = fe.STAND, 0.0, True, 0.0
+            s.punch, s.first_after_key = None, False
+            s.keys = []
+            s.last = np.zeros(ACT, dtype=np.float32)
+            s.knuckles_then = [d.site_xpos[k].copy() for k in s.knuckles]
+            s.seats, s.seat_speeds, s.seat_wanted = np.zeros(4), np.zeros(4), np.zeros(4)
+            if s.f.turns_trunk:
+                d.ctrl[s.f.seat_act] = 0.0
+        for s in self.sides:
+            s.phi = self.potential(s)
+        obs = np.stack([self.observe(k, None) for k in range(2)])
+        for s in self.sides:
+            s.before = s.f.reading()
+        return obs
+
+    # -- what the practice reads ------------------------------------------
+    def other(self, k: int) -> Side:
+        return self.sides[1 - k]
+
+    def jaw(self, k: int) -> np.ndarray:
+        """Where the other fighter's jaw is, in fighter `k`'s own frame."""
+        return self.sides[k].f.own(self.other(k).jaw_site)
+
+    def observe(self, k: int, before) -> np.ndarray:
+        s = self.sides[k]
+        trunk = s.f.trunk_seen(s.seats, s.seat_speeds) if s.f.turns_trunk else None
+        return s.f.observation(before, s.move, s.age, s.last, self.jaw(k), trunk)
+
+    def reach(self, s: Side, hand: int) -> float:
+        r = s.f.reading()
+        return float(r["fists"][hand][0] - r["hips"][0])
+
+    def straightness(self, s: Side, hand: int) -> float:
+        p = self.data.site_xpos
+        return float(np.linalg.norm(p[s.knuckles[hand]] - p[s.shoulders[hand]]) / self.arm_length[hand])
+
+    def potential(self, s: Side) -> float:
+        """The punches' shaping potential (`fighter_env.PUNCH_SHAPE`)."""
+        punch = s.punch
+        if punch is None or punch.proper_done or punch.landed_after is not None:
+            return 0.0
+        return fe.PUNCH_SHAPE * self.straightness(s, punch.hand)
+
+    def arm_strikes(self, s: Side, hand: int, striking: bool) -> None:
+        """Arm `hand` of side `s` meets the other fighter (striking) or
+        nothing of it (held beside its fighter)."""
+        contype, conaffinity = s.striking if striking else s.beside
+        self.model.geom_contype[s.arm_geoms[hand]] = contype
+        self.model.geom_conaffinity[s.arm_geoms[hand]] = conaffinity
+
+    def touching(self, geom: int, others) -> bool:
+        d = self.data
+        n = d.ncon
+        if n == 0:
+            return False
+        g1, g2 = d.contact.geom1[:n], d.contact.geom2[:n]
+        return bool(np.any(((g1 == geom) & np.isin(g2, others)) | (np.isin(g1, others) & (g2 == geom))))
+
+    def _seat_step(self, s: Side) -> None:
+        dt = 4 * self.model.opt.timestep
+        step = np.clip(s.seat_wanted - s.seats, -fe.SEAT_SPEED * dt, fe.SEAT_SPEED * dt)
+        change = step / dt - s.seat_speeds
+        most = fe.SEAT_PICKUP * dt
+        too_fast = np.abs(change) > most
+        step = np.where(too_fast, (s.seat_speeds + np.sign(change) * most) * dt, step)
+        s.seat_speeds = step / dt
+
+    # -- an action ------------------------------------------------------
+    def step(self, actions: np.ndarray):
+        """Plays one action of each fighter (`actions`, 2 rows of 20); gives
+        what each sees next, its pay, whether it fell, whether its try ran
+        out (the time limit, or the other's fall), and its info."""
+        m, d = self.model, self.data
+        actions = np.asarray(actions, dtype=np.float32)
+        sides = self.sides
+        aims = [s.f.aims(a) for s, a in zip(sides, actions)]
+        hips_before = [s.f.own(s.f.pelvis[1]) for s in sides]
+        tally = [{"effort": 0.0, "guard": 0.0, "unasked": 0.0, "proper": 0.0} for _ in sides]
+        steps = 0
+        h = m.opt.timestep
+        for sub in range(STEPS_PER_ACTION):
+            for s, a, aim in zip(sides, actions, aims):
+                f = s.f
+                if sub == s.delay:
+                    f.set_aims(aim)
+                    if f.turns_trunk:
+                        s.seat_wanted = f.seat_aims(a)
+                if f.turns_trunk:
+                    if sub % 4 == 0:
+                        self._seat_step(s)
+                    s.seats = s.seats + s.seat_speeds * h
+                    d.ctrl[f.seat_act] = s.seats
+                shares = strength_shares(d.qvel[f.vadr] / self.fastest)
+                m.jnt_actfrcrange[f.jids, 1] = s.up * shares[:JOINTS]
+                m.jnt_actfrcrange[f.jids, 0] = -s.down * shares[JOINTS:]
+            mujoco.mj_step(m, d)
+            for k, s in enumerate(sides):
+                punch = s.punch
+                if punch is None or punch.landed_after is not None:
+                    continue
+                if self.touching(s.hand_geoms[punch.hand], [self.other(k).head_geom]):
+                    p = d.site_xpos[s.knuckles[punch.hand]]
+                    punch.landed_speed = float(np.linalg.norm(p - s.knuckles_then[punch.hand])) / (h * (sub % 4 + 1))
+                    punch.landed_after = punch.age
+            if sub % 4 == 3:
+                # A step of the engine (1/60 s) has played: what its practice
+                # reads each step, and the players' keys.
+                steps += 1
+                if self.on_engine_step is not None:
+                    self.on_engine_step()
+                for k, s in enumerate(sides):
+                    self._engine_step(k, s, tally[k])
+        return self._after(actions, hips_before, tally, max(steps, 1))
+
+    def _engine_step(self, k: int, s: Side, tally: dict) -> None:
+        d, f = self.data, s.f
+        speeds = [float(np.linalg.norm(d.site_xpos[q] - then)) / (4 * self.model.opt.timestep)
+                  for q, then in zip(s.knuckles, s.knuckles_then)]
+        s.knuckles_then = [d.site_xpos[q].copy() for q in s.knuckles]
+        punch = s.punch
+        hand = punch.hand if punch is not None else None
+        if punch is not None and punch.age < fe.PUNCH_EFFORT_FREE:
+            tally["effort"] += f.effort(ARM_PLACES[1 - hand] + NECK_AND_HEAD)
+        else:
+            tally["effort"] += f.effort()
+        offs = f.guard_off()
+        tally["guard"] += sum(max(0.0, off - f.meta["guard_room_m"]) for side, off in enumerate(offs) if side != hand)
+        for side in range(2):
+            straight = self.straightness(s, side)
+            past = min(max((straight - fe.UNASKED_REACH) / (1.0 - fe.UNASKED_REACH), 0.0), 1.0)
+            if side == hand:
+                if not punch.thrown and straight > fe.PUNCH_THROWN:
+                    punch.thrown = True
+                elif punch.thrown and straight < fe.PUNCH_BENT_BACK:
+                    punch.bent_back = True
+                if punch.bent_back:
+                    tally["unasked"] += past
+            else:
+                tally["unasked"] += past
+        if punch is not None and not punch.proper_done:
+            punch.fastest = max(punch.fastest, speeds[hand])
+            if punch.landed_after is not None or self.straightness(s, hand) > fe.PROPER_REACH:
+                punch.proper_done = True
+                fist = d.site_xpos[s.knuckles[hand]][2] / self.H
+                off = (fist - self.jaw(k)[1]) * fe.METRES / fe.PROPER_AIM
+                tally["proper"] += fe.PROPER_PUNCH_PAY * landing_share(punch.fastest, punch.age) * math.exp(-off * off)
+        # The player's key on this step of the engine, if one comes.
+        every = PACED_EVERY if s.player == PACED else MOVE_EVERY
+        if s.player != IDLE and self.rng.integers(every) == 0:
+            key = drawn_key(s.player, int(self.rng.integers(10)), self.apart())
+            if key != NO_KEY:
+                s.keys.append(key)
+
+    def _after(self, actions, hips_before, tally, steps):
+        d = self.data
+        self.time += ACTION_SECONDS
+        fell = [s.f.fallen() or not np.all(np.isfinite(d.qpos)) for s in self.sides]
+        pays, infos = [], []
+        for k, (s, action) in enumerate(zip(self.sides, actions)):
+            hips = s.f.own(s.f.pelvis[1])
+            speed = (hips[0] - hips_before[k][0]) / ACTION_SECONDS * self.H
+            punch = s.punch
+            if punch is not None:
+                paid = 0.0
+                if punch.landed_after is not None and punch.landing_paid is None:
+                    punch.landing_paid = fe.LANDING_PAY * landing_share(punch.landed_speed, punch.landed_after)
+                    paid += punch.landing_paid
+                out = self.reach(s, punch.hand) - punch.guard
+                if punch.landing_paid is not None and punch.set_off and out < fe.FIST_SET_OFF and not punch.back_paid:
+                    punch.back_paid = True
+                    paid += punch.landing_paid * fe.BACK_PAY * back_share(punch.age + ACTION_SECONDS - punch.landed_after)
+                task = paid + math.exp(-4.0 * speed**2)
+            else:
+                task = math.exp(-4.0 * (speed - self.speeds[s.move]) ** 2)
+            weights = np.ones(JOINTS)
+            if s.first_after_key:
+                weights[:] = 0.0
+            elif punch is not None:
+                weights[ARM_PLACES[punch.hand]] = 0.0
+                weights[TRUNK_PLACES + LEG_PLACES] = 0.25
+            jump = float(np.mean(weights * (action[:JOINTS] - s.last[:JOINTS]) ** 2))
+            t = tally[k]
+            pay = (task + t["proper"] - fe.EFFORT_COST * t["effort"] / steps - fe.GUARD_COST * t["guard"] / steps
+                   - fe.UNASKED_PUNCH_COST * t["unasked"] / steps - fe.AIM_JUMP_COST * jump)
+            s.last = action.copy()
+            info = {"task": task, "effort": t["effort"] / steps, "guard": t["guard"] / steps, "jump": jump,
+                    "speed": speed, "move": s.move, "proper": t["proper"], "landed": 0.0, "landing_speed": 0.0,
+                    "punched": 0.0, "guard_hit": 0.0, "guard_hit_speed": 0.0}
+            if punch is not None and punch.landing_paid is not None and not getattr(punch, "counted", False):
+                punch.counted = True
+                info["landed"], info["landing_speed"] = 1.0, punch.landed_speed
+            pays.append(pay)
+            infos.append(info)
+        for s, info in zip(self.sides, infos):
+            self._next_move(s, info)
+        ended = any(fell)
+        ran_out = [(ended and not fell[k]) or self.time >= fe.TRY_SECONDS for k in range(2)]
+        obs = np.zeros((2, OBS), dtype=np.float32)
+        for k, s in enumerate(self.sides):
+            phi = 0.0 if fell[k] else self.potential(s)
+            shaping = fe.SHAPE_GAMMA * phi - s.phi
+            s.phi = phi
+            pays[k] += shaping
+            infos[k]["shaping"] = shaping
+            if not fell[k]:
+                obs[k] = self.observe(k, s.before)
+        if not ended:
+            for s in self.sides:
+                s.before = s.f.reading()
+        return obs, np.array(pays, dtype=np.float32), np.array(fell), np.array(ran_out), infos
+
+    def _next_move(self, s: Side, info: dict) -> None:
+        """The punch under way goes on or is over, and the keys that came over
+        the action take effect, as the engine's AI fighters take them
+        (`World::follow_punch`, `World::choose_move`): a punch's key starts
+        its punch, a step's key a walk, which goes before a punch under way."""
+        s.first_after_key = False
+        punch = s.punch
+        if punch is not None:
+            punch.age += ACTION_SECONDS
+            out = self.reach(s, punch.hand) - punch.guard
+            if punch.set_off:
+                over = out < fe.FIST_SET_OFF
+            else:
+                punch.set_off = out > fe.FIST_SET_OFF
+                over = not punch.set_off and punch.age > fe.PUNCH_WAITS
+            if over:
+                s.punch = None
+                self.arm_strikes(s, punch.hand, False)
+        s.walk_left = max(s.walk_left - ACTION_SECONDS, 0.0)
+        keys, s.keys = s.keys, []
+        punched = [key for key in keys if key in (JAB_KEY, CROSS_KEY)]
+        walked = [key for key in keys if key in (IN_KEY, OUT_KEY)]
+        if walked:
+            s.walk_left, s.walk_forward = WALK_SECONDS, walked[-1] == IN_KEY
+        was = s.move
+        if punched:
+            hand = 0 if punched[-1] == JAB_KEY else 1
+            if s.punch is not None:
+                self.arm_strikes(s, s.punch.hand, False)
+            s.punch = Punch(hand, self.reach(s, hand))
+            self.arm_strikes(s, hand, True)
+            s.move, s.age, s.first_after_key = (JAB if hand == 0 else CROSS), fe.PUNCH_CLOCK_START, True
+            info["punched"] = 1.0
+            return
+        if walked and s.punch is not None:
+            self.arm_strikes(s, s.punch.hand, False)
+            s.punch = None
+        if s.punch is not None:
+            s.age += ACTION_SECONDS
+            return
+        s.move = (fe.ADVANCE if s.walk_forward else fe.RETREAT) if s.walk_left > 0.0 else fe.STAND
+        s.age = 0.0 if s.move != was or walked else s.age + ACTION_SECONDS
+
+
+INFO_NAMES = ("task", "effort", "guard", "jump", "speed", "move", "proper", "landed", "landing_speed", "punched",
+              "guard_hit", "guard_hit_speed", "shaping")
+
+
+class PairList:
+    """`batch_env.PracticeList`'s interface over `PairPractice` worlds, two
+    rows each (the first fighter's, then the second's): `len(seeds)` rows,
+    the world of rows 2k and 2k + 1 seeded by seeds[2k]."""
+
+    def __init__(self, folder: Path, seeds, vary: bool = True, punches: bool = True, info=INFO_NAMES):
+        if len(seeds) % 2:
+            raise ValueError("pairs need an even number of rows (--envs)")
+        self.worlds = [PairPractice(Path(folder), int(seeds[k]), vary, punches) for k in range(0, len(seeds), 2)]
+        self.n = len(seeds)
+        self.info_names = list(info)
+
+    def reset(self) -> np.ndarray:
+        return np.concatenate([w.reset() for w in self.worlds])
+
+    def step(self, actions: np.ndarray):
+        n = self.n
+        obs = np.zeros((n, OBS), dtype=np.float32)
+        final = np.zeros((n, OBS), dtype=np.float32)
+        pay = np.zeros(n, dtype=np.float32)
+        fell = np.zeros(n, dtype=bool)
+        out = np.zeros(n, dtype=bool)
+        infos = np.zeros((n, len(self.info_names)), dtype=np.float32)
+        for w, world in enumerate(self.worlds):
+            rows = slice(2 * w, 2 * w + 2)
+            o, r, f, t, info = world.step(actions[rows])
+            pay[rows], fell[rows], out[rows] = r, f, t
+            infos[rows] = [[i[name] for name in self.info_names] for i in info]
+            if np.any(f | t):
+                final[rows] = o
+                o = world.reset()
+            obs[rows] = o
+        return obs, pay, fell, out, final, infos

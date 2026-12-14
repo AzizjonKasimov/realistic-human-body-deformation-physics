@@ -13,6 +13,11 @@
 The copies are the same as `Copies`' (copy `k` of worker `w` seeded
 `(seed * 100 + w) * 1000 + k`) and lie in the same order, so a run gives
 the same numbers with either.
+
+With the punches, the copies practise in pairs (`pair_env.PairList`, the
+two fighters of a world in two rows next to each other, as the engine's
+practice has them since the user's go of 2026-12-14), stepped one world at
+a time: `PracticeBatch` steps only a fighter alone.
 """
 
 from __future__ import annotations
@@ -68,7 +73,11 @@ def _worker(name, layout, w, folder, envs, seed, vary, punches, info, fast, grou
     try:
         arrays = _views(shm.buf, layout)
         seeds = [seed * 1000 + k for k in range(envs)]
-        if fast:
+        if punches:
+            from pair_env import PairList
+
+            copies = PairList(Path(folder), seeds, vary, punches, info)
+        elif fast:
             copies = PracticeBatch(Path(folder), seeds, vary, punches, info, group)
         else:
             copies = PracticeList(Path(folder), seeds, vary, punches, info)
@@ -130,6 +139,11 @@ class Pool:
         self.envs, self.workers = envs, workers
         self.count = count = workers * envs
         self.check_message = "not checked"
+        if punches:
+            if envs % 2:
+                raise ValueError("the pairs need an even number of copies a worker (--envs)")
+            fast = False
+            self.check_message = "pairs: no fast twin yet"
         if fast and check_steps > 0:
             from test_batch import check
 

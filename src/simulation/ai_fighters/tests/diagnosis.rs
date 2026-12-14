@@ -91,6 +91,11 @@ struct Thrown {
     /// in centimetres (the jaw point lies inside the head, so a landing
     /// fist stops some way short of it).
     nearest: Option<(f64, f64)>,
+    /// How high the fist and the jaw stood then, in centimetres over the
+    /// floor: whether a punch passed under the jaw because it went low or
+    /// because the other stood high (set beside the MuJoCo copy's,
+    /// `tools/motion/mujoco/throw_check.py`).
+    heights: Option<(f64, f64)>,
     /// What training paid each action from the key on: when it ended, in ms
     /// after the key, and the reward.
     pay: Vec<(f64, f64)>,
@@ -303,6 +308,7 @@ fn throw(ais: &'static TrainedAis, spacing: f64, clip: Clip, proper: bool) -> Th
                 .is_none_or(|was| libm::hypot(off.0, off.1) < libm::hypot(was.0, was.1));
             if nearer {
                 thrown.nearest = Some(off);
+                thrown.heights = Some((fist.1 * METRES * 100.0, jaw.1 * METRES * 100.0));
             }
         }
     }
@@ -755,10 +761,13 @@ fn ms(value: Option<f64>) -> String {
 
 /// How a try went, in a few words.
 fn outcome(thrown: &Thrown) -> String {
+    let heights = thrown.heights.map_or(String::new(), |(fist, jaw)| {
+        format!(" (the fist {fist:.0} cm over the floor, the jaw {jaw:.0})")
+    });
     match (thrown.landed, thrown.nearest) {
         (Some((ms, speed)), _) => format!("landed at {speed:.1} m/s, {ms:.0} ms after the key"),
         (None, Some((forward, up))) => format!(
-            "missed, its fist passing {:.0} cm {} and {:.0} cm {} the jaw at its nearest",
+            "missed, its fist passing {:.0} cm {} and {:.0} cm {} the jaw at its nearest{heights}",
             forward.abs(),
             if forward < 0.0 { "short of" } else { "past" },
             up.abs(),

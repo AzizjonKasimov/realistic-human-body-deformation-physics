@@ -102,6 +102,25 @@ SEAT_SPRING, SEAT_DAMPING, SEAT_FORCE = 40000.0, 900.0, 4000.0
 # Collision groups: the floor (1), the fighter (2), its arms (4), the
 # partner (8); each pair that touches: floor and fighter, arms and partner.
 FIGHTER, ARMS, PARTNER = ("2", "1"), ("6", "9"), ("8", "4")
+# Two fighters practising against each other (`pair.xml`, `pair_env.py`), as
+# the engine's practice has them (`pairs.rs`, the user's go of 2026-12-14):
+# the second is the first turned to face it, its names begun with `b_`, built
+# this many body heights apart, hips to hips (the practice sets each try's
+# gap). What of one touches what of the other follows the engine's side view
+# (`mover::stand_in_the_way`, `clash.rs`): an arm held beside its fighter,
+# as an arm in the guard is unless its fighter blocks, meets nothing of the
+# other; an arm throwing a punch meets the other's body (trunk and head) and
+# legs, and passes the other's punching arm; legs pass legs; bodies meet
+# bodies and legs. Each part's (contype, conaffinity), the first fighter's
+# body 2, legs 4 and punching arms 8, the second's 16, 32 and 64, everything
+# touching the floor (1); `striking` is what the practice gives an arm while
+# its punch is under way.
+PAIR_PREFIXES = ("", "b_")
+PAIR_BUILT_APART = 0.52
+PAIR_BITS = (
+    {"body": ("2", "113"), "legs": ("4", "81"), "arms": ("0", "1"), "striking": ("8", "49")},
+    {"body": ("16", "15"), "legs": ("32", "11"), "arms": ("0", "1"), "striking": ("64", "7")},
+)
 
 
 def own_to_world(place, height_m: float) -> np.ndarray:
@@ -213,47 +232,91 @@ def main():
     # 2.2 m tall), following the hips.
     lines.append('    <camera name="side" mode="trackcom" pos="0 -6 0.95" xyaxes="1 0 0 0 0 1" projection="orthographic" fovy="2.2"/>')
 
-    sites = []  # (name, body, local point)
-
-    def bone_sites(index: int, body_origin: np.ndarray, indent: str):
+    def bone_sites(index: int, body_origin: np.ndarray, indent: str, prefix: str):
         a, b = ends[index]
         out = []
         for name, point in (("a", a), ("b", b), ("mid", (a + b) / 2)):
-            site = f"bone{index}_{name}"
-            out.append(f'{indent}<site name="{site}" pos="{fmt(point - body_origin)}" size="0.006"/>')
-            sites.append(site)
+            out.append(f'{indent}<site name="{prefix}bone{index}_{name}" pos="{fmt(point - body_origin)}" size="0.006"/>')
         return out
 
     arm_bones = set(rig["upper_arms"]) | set(rig["forearms"]) | set(rig["hands"])
+    leg_bones = set(rig["thighs"]) | set(rig["shins"]) | set(rig["feet"])
+    # The fighter alone touches the floor with all of it, and the sparring
+    # partner with its arms.
+    alone = {"body": FIGHTER, "arms": ARMS}
 
-    def capsule(index: int, body_origin: np.ndarray, indent: str, contact: bool = True):
+    def flesh_way(index: int, way: float) -> float:
+        """How far bone `index`'s flesh reaches from it `way` eighths of a turn
+        clockwise from beyond its `b` end, as the copy's frame turns (the
+        engine counts them counterclockwise with y down, `clash::flesh_toward`):
+        its flesh that way, between the two nearest ways in proportion, its
+        flesh all round where none lies a way."""
+        bone = bones[index]
+        round_ = bone["flesh_round_m"]
+        below = math.floor(way)
+        share = way - below
+        at = lambda w: round_[int(w) % 8] if round_[int(w) % 8] > 0.0 else bone["flesh_m"]  # noqa: E731
+        return at(below) * (1.0 - share) + at(below + 1) * share
+
+    def head_capsule(index: int, body_origin: np.ndarray, indent: str, prefix: str, bits: dict) -> str:
+        """The head as the engine's flesh shapes it (`flesh_round`): its skull
+        lies nearer the back of the head than the face, so its flesh reaches
+        12 cm toward the face and 7 cm back (the copy's round capsule reached
+        8 cm each way, and the copied cross that lands in the engine from 0.52
+        body heights fell short in the copy). A capsule along the skull, moved
+        toward the face by half the difference and as thick as half their sum,
+        its ends drawn in to the flesh beyond the skull's ends."""
+        a, b = ends[index]
+        along = (b - a) / np.linalg.norm(b - a)
+        face = np.array([along[2], 0.0, -along[0]])  # a quarter turn clockwise: toward the face
+        front, back = flesh_way(index, 2.0), flesh_way(index, 6.0)
+        radius = (front + back) / 2.0
+        shift = face * (front - back) / 2.0
+        top, bottom = flesh_way(index, 0.0), flesh_way(index, 4.0)
+        a2 = a + along * max(radius - bottom, 0.0) + shift
+        b2 = b - along * max(radius - top, 0.0) + shift
+        extra = "" if bits is alone else f' contype="{bits["body"][0]}" conaffinity="{bits["body"][1]}"'
+        return (f'{indent}<geom name="{prefix}bone{index}" type="capsule" fromto="{fmt(a2 - body_origin)} '
+                f'{fmt(b2 - body_origin)}" size="{radius:.4f}"{extra}/>')
+
+    def capsule(index: int, body_origin: np.ndarray, indent: str, prefix: str, bits: dict, contact: bool = True):
+        if index == rig["skull"] and contact:
+            return head_capsule(index, body_origin, indent, prefix, bits)
         a, b = ends[index]
         radius = max(bones[index]["flesh_m"], THINNEST)
         if not contact:
             extra = ' contype="0" conaffinity="0"'
         elif index in arm_bones:
-            extra = f' contype="{ARMS[0]}" conaffinity="{ARMS[1]}"'
-        else:
+            extra = f' contype="{bits["arms"][0]}" conaffinity="{bits["arms"][1]}"'
+        elif bits is alone:
             extra = ""
-        return f'{indent}<geom name="bone{index}" type="capsule" fromto="{fmt(a - body_origin)} {fmt(b - body_origin)}" size="{radius:.4f}"{extra}/>'
+        else:
+            part = "legs" if index in leg_bones else "body"
+            extra = f' contype="{bits[part][0]}" conaffinity="{bits[part][1]}"'
+        return (f'{indent}<geom name="{prefix}bone{index}" type="capsule" fromto="{fmt(a - body_origin)} '
+                f'{fmt(b - body_origin)}" size="{radius:.4f}"{extra}/>')
 
-    def body_block(index: int, depth: int) -> list[str]:
+    def body_block(index: int, depth: int, prefix: str = "", bits: dict = alone, root_at=None,
+                   root_quat: str | None = None) -> list[str]:
+        """The fighter's bodies from bone `index` down; the root at `root_at`
+        (its hips, as built, if None) turned by `root_quat`."""
         indent = "    " + "  " * depth
         o = origin[index]
         if index == root:
-            pos = o
+            pos = o if root_at is None else root_at
         else:
             parent, _ = parent_of[index]
             pos = o - origin[parent]
-        name = f"bone{index}_{bones[index]['part'].replace(' ', '_')}"
-        out = [f'{indent}<body name="{name}" pos="{fmt(pos)}">']
+        name = f"{prefix}bone{index}_{bones[index]['part'].replace(' ', '_')}"
+        turned = f' quat="{root_quat}"' if index == root and root_quat else ""
+        out = [f'{indent}<body name="{name}" pos="{fmt(pos)}"{turned}>']
         inner = indent + "  "
         mass, centre, turning = pieces[index]
         out.append(f'{inner}<inertial pos="{fmt(centre - o)}" mass="{mass:.5f}" diaginertia="{turning:.6g} {turning:.6g} {turning:.6g}"/>')
         if index == root:
-            out.append(f'{inner}<joint name="root_x" type="slide" axis="1 0 0" limited="false" actuatorfrclimited="false"/>')
-            out.append(f'{inner}<joint name="root_z" type="slide" axis="0 0 1" limited="false" actuatorfrclimited="false"/>')
-            out.append(f'{inner}<joint name="root_turn" type="hinge" axis="0 -1 0" limited="false" actuatorfrclimited="false"/>')
+            out.append(f'{inner}<joint name="{prefix}root_x" type="slide" axis="1 0 0" limited="false" actuatorfrclimited="false"/>')
+            out.append(f'{inner}<joint name="{prefix}root_z" type="slide" axis="0 0 1" limited="false" actuatorfrclimited="false"/>')
+            out.append(f'{inner}<joint name="{prefix}root_turn" type="hinge" axis="0 -1 0" limited="false" actuatorfrclimited="false"/>')
         else:
             _, k = parent_of[index]
             h = hinges[k]
@@ -264,27 +327,28 @@ def main():
             if seat is not None:
                 way = np.array([seat["way_m_per_px"][0], 0.0, seat["way_m_per_px"][1]])
                 way = way / np.linalg.norm(way)
-                out.append(f'{inner}<joint name="{HINGE_NAMES[k]}_seat" type="slide" axis="{fmt(way)}" range="-0.3 0.3" actuatorfrclimited="false"/>')
+                out.append(f'{inner}<joint name="{prefix}{HINGE_NAMES[k]}_seat" type="slide" axis="{fmt(way)}" range="-0.3 0.3" actuatorfrclimited="false"/>')
             out.append(
-                f'{inner}<joint name="{HINGE_NAMES[k]}" ref="{h["turn"]:.6f}" range="{low:.6f} {high:.6f}" '
+                f'{inner}<joint name="{prefix}{HINGE_NAMES[k]}" ref="{h["turn"]:.6f}" range="{low:.6f} {high:.6f}" '
                 f'actuatorfrcrange="{-h["strength_down_turn"]:.4f} {h["strength_up_turn"]:.4f}"'
                 + (f' armature="{LEG_ARMATURE:g}"' if HINGE_NAMES[k] in LEG_JOINTS else "") + "/>"
             )
         if index in (lead_foot, rear_foot):
-            out.append(capsule(index, o, inner, contact=False))
+            out.append(capsule(index, o, inner, prefix, bits, contact=False))
+            sole_bits = "" if bits is alone else f' contype="{bits["legs"][0]}" conaffinity="{bits["legs"][1]}"'
             for at, point in enumerate(sole_world(index)):
                 out.append(
-                    f'{inner}<geom name="sole{index}_{at}" type="sphere" pos="{fmt(point - o)}" size="{SOLE_RADIUS}" '
-                    f'friction="{friction_feet:.3f} 0.005 0.0001" solref="{SOLE_CONTACT} 1" rgba="0.3 0.3 0.3 1"/>'
+                    f'{inner}<geom name="{prefix}sole{index}_{at}" type="sphere" pos="{fmt(point - o)}" size="{SOLE_RADIUS}" '
+                    f'friction="{friction_feet:.3f} 0.005 0.0001" solref="{SOLE_CONTACT} 1" rgba="0.3 0.3 0.3 1"{sole_bits}/>'
                 )
         else:
-            out.append(capsule(index, o, inner))
-        out += bone_sites(index, o, inner)
+            out.append(capsule(index, o, inner, prefix, bits))
+        out += bone_sites(index, o, inner, prefix)
         if index == chest:
             for r in ribs:
-                out.append(capsule(r, o, inner, contact=False))
+                out.append(capsule(r, o, inner, prefix, bits, contact=False))
         for child in sorted(children.get(index, [])):
-            out += body_block(child, depth + 1)
+            out += body_block(child, depth + 1, prefix, bits)
         out.append(f"{indent}</body>")
         return out
 
@@ -347,38 +411,60 @@ def main():
 
     trunk = s["trunk"]
     seat_of = {seat["joint"]: seat for seat in trunk["shoulders"] + trunk["hips"]}
-    lines += body_block(root, 0)
-    lines += partner_block()
-    lines.append("  </worldbody>")
+    head = list(lines)
 
     # Each hinge's muscles: a filtered servo and the damping's pull toward
     # the aim's speed. With the aim a filtered toward what the AI asks (u)
     # with time constant T, act1 = (K - D/T) a - K q - D q' and act2 = (D/T) u
     # sum to K (a - q) - D (q' - a'), a' = (u - a) / T: the engine's drive,
     # held to the aim's speed (`swing_speed`).
+    def actuators(prefix: str) -> list[str]:
+        out = []
+        for k, h in enumerate(hinges):
+            K, D = h["stiffness"], h["damping"]
+            low, high = h["turn_range"]
+            name = prefix + HINGE_NAMES[k]
+            out.append(
+                f'    <general name="{name}_servo" joint="{name}" dyntype="filterexact" dynprm="{MUSCLE_TIME}" '
+                f'gaintype="fixed" gainprm="{K - D / MUSCLE_TIME:.6g}" biastype="affine" biasprm="0 {-K:.6g} {-D:.6g}" '
+                f'ctrlrange="{low:.6f} {high:.6f}"/>'
+            )
+            out.append(
+                f'    <general name="{name}_speed" joint="{name}" gaintype="fixed" gainprm="{D / MUSCLE_TIME:.6g}" '
+                f'ctrlrange="{low:.6f} {high:.6f}"/>'
+            )
+        for name in ("lead_shoulder", "rear_shoulder", "lead_hip", "rear_hip"):
+            out.append(
+                f'    <position name="{prefix}{name}_seat_drive" joint="{prefix}{name}_seat" kp="{SEAT_SPRING:g}" '
+                f'kv="{SEAT_DAMPING:g}" forcerange="{-SEAT_FORCE:g} {SEAT_FORCE:g}" ctrlrange="-0.3 0.3"/>'
+            )
+        return out
+
+    lines += body_block(root, 0)
+    lines += partner_block()
+    lines.append("  </worldbody>")
     lines.append("  <actuator>")
-    for k, h in enumerate(hinges):
-        K, D = h["stiffness"], h["damping"]
-        low, high = h["turn_range"]
-        name = HINGE_NAMES[k]
-        lines.append(
-            f'    <general name="{name}_servo" joint="{name}" dyntype="filterexact" dynprm="{MUSCLE_TIME}" '
-            f'gaintype="fixed" gainprm="{K - D / MUSCLE_TIME:.6g}" biastype="affine" biasprm="0 {-K:.6g} {-D:.6g}" '
-            f'ctrlrange="{low:.6f} {high:.6f}"/>'
-        )
-        lines.append(
-            f'    <general name="{name}_speed" joint="{name}" gaintype="fixed" gainprm="{D / MUSCLE_TIME:.6g}" '
-            f'ctrlrange="{low:.6f} {high:.6f}"/>'
-        )
-    for name in ("lead_shoulder", "rear_shoulder", "lead_hip", "rear_hip"):
-        lines.append(
-            f'    <position name="{name}_seat_drive" joint="{name}_seat" kp="{SEAT_SPRING:g}" kv="{SEAT_DAMPING:g}" '
-            f'forcerange="{-SEAT_FORCE:g} {SEAT_FORCE:g}" ctrlrange="-0.3 0.3"/>'
-        )
+    lines += actuators("")
     lines.append("  </actuator>")
     lines.append("</mujoco>")
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "fighter.xml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    # The two fighters face to face: the second turned half round about the
+    # upright (MuJoCo's quaternion 0 0 0 1), its hips `PAIR_BUILT_APART` body
+    # heights ahead of the first's.
+    hips = origin[root]
+    pair = list(head)
+    pair += body_block(root, 0, PAIR_PREFIXES[0], PAIR_BITS[0])
+    pair += body_block(root, 0, PAIR_PREFIXES[1], PAIR_BITS[1], hips + np.array([PAIR_BUILT_APART * H, 0.0, 0.0]),
+                       "0 0 0 1")
+    pair.append("  </worldbody>")
+    pair.append("  <actuator>")
+    for prefix in PAIR_PREFIXES:
+        pair += actuators(prefix)
+    pair.append("  </actuator>")
+    pair.append("</mujoco>")
+    (args.out / "pair.xml").write_text("\n".join(pair) + "\n", encoding="utf-8")
 
     # What the gym reads the copy by, as the engine reads its fighter.
     meta = {
@@ -408,12 +494,23 @@ def main():
         "partner_apart": OPPONENT_APART,
         "trunk": {"stance_hip_turn": s["trunk"]["stance_hip_turn"], "stance_shoulders": s["trunk"]["stance_shoulders"]},
         "hands_geoms": [f"bone{h}" for h in rig["hands"]],
+        # The pair (`pair.xml`): each fighter's names' beginning, how far
+        # apart their hips were built, and each one's head and arms by name
+        # (each begun with its prefix).
+        "pair": {
+            "prefixes": list(PAIR_PREFIXES),
+            "built_apart": PAIR_BUILT_APART,
+            "head_geom": f"bone{rig['skull']}",
+            "arm_geoms": [[f"bone{b}" for b in arm] for arm in zip(rig["upper_arms"], rig["forearms"], rig["hands"])],
+            "beside": [[int(v) for v in bits["arms"]] for bits in PAIR_BITS],
+            "striking": [[int(v) for v in bits["striking"]] for bits in PAIR_BITS],
+        },
     }
     (args.out / "fighter_meta.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
 
     total_mass = sum(pieces[i][0] for i in bones if i not in ribs)
     print(f"{len(bones) - len(ribs)} bodies ({len(ribs)} ribs welded to the chest), {len(hinges)} hinges, "
-          f"{total_mass:.1f} kg -> {args.out / 'fighter.xml'}")
+          f"{total_mass:.1f} kg -> {args.out / 'fighter.xml'}, and two of them face to face -> {args.out / 'pair.xml'}")
 
 
 if __name__ == "__main__":

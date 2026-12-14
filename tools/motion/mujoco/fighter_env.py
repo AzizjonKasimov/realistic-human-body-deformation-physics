@@ -63,23 +63,31 @@ def wrap(angle):
 
 
 class Fighter:
-    """One copy of the fighter in its own world, read and moved as the
-    engine's one AI reads and moves its fighter."""
+    """One copy of the fighter, read and moved as the engine's one AI reads
+    and moves its fighter: alone in its own world (`fighter.xml`), or one of
+    the two in a shared one (`pair.xml`, `pair_env.py`), its names begun with
+    `prefix` and facing `facing` (1 forward along the world's x, -1 back
+    along it, as the second fighter faces the first)."""
 
-    def __init__(self, folder: Path = Path("output/mujoco")):
-        self.model = mujoco.MjModel.from_xml_path(str(folder / "fighter.xml"))
-        self.data = mujoco.MjData(self.model)
+    def __init__(self, folder: Path = Path("output/mujoco"), model=None, data=None, prefix: str = "",
+                 facing: float = 1.0):
+        if model is None:
+            model = mujoco.MjModel.from_xml_path(str(folder / "fighter.xml"))
+            data = mujoco.MjData(model)
+        self.model, self.data = model, data
+        self.prefix, self.facing = prefix, float(facing)
         meta = json.loads((folder / "fighter_meta.json").read_text(encoding="utf-8"))
         self.meta = meta
         self.H = meta["height_m"]
         m = self.model
-        self.qadr = np.array([m.jnt_qposadr[m.joint(name).id] for name in meta["hinge_names"]])
-        self.vadr = np.array([m.jnt_dofadr[m.joint(name).id] for name in meta["hinge_names"]])
+        self.jids = np.array([m.joint(prefix + name).id for name in meta["hinge_names"]])
+        self.qadr = np.array([m.jnt_qposadr[j] for j in self.jids])
+        self.vadr = np.array([m.jnt_dofadr[j] for j in self.jids])
         self.ranges = np.array(meta["turn_ranges"])
         self.rest_own = np.array(meta["rest_own"])
         self.turn_now = np.array(meta["turn_now"])
         rig = meta["rig"]
-        self.site = lambda bone, end: m.site(f"bone{bone}_{end}").id
+        self.site = lambda bone, end: m.site(f"{prefix}bone{bone}_{end}").id
         self.pelvis = (self.site(rig["pelvis"], "a"), self.site(rig["pelvis"], "b"))
         self.thorax = (self.site(rig["thoracic"], "a"), self.site(rig["thoracic"], "b"))
         self.feet = [self.site(b, "mid") for b in rig["feet"]]
@@ -96,29 +104,31 @@ class Fighter:
         self.trunk_still = np.array(meta["observation"][TRUNK:MOVE], dtype=np.float32)
         self.total_strength = float(np.sum(meta["max_torque"])) * 2.0
         self.max_torque = np.array(meta["max_torque"])
-        self.servo = np.arange(0, 2 * JOINTS, 2)
-        self.speed_act = self.servo + 1
+        self.servo = np.array([m.actuator(f"{prefix}{name}_servo").id for name in meta["hinge_names"]])
+        self.speed_act = np.array([m.actuator(f"{prefix}{name}_speed").id for name in meta["hinge_names"]])
         # The trunk's four slides and their servos (`build_model.py`), if the
         # copy has them.
         try:
-            self.seat_act = np.array([m.actuator(f"{name}_drive").id for name in SEATS])
+            self.seat_act = np.array([m.actuator(f"{prefix}{name}_drive").id for name in SEATS])
         except KeyError:
             self.seat_act = None
         self.turns_trunk = self.seat_act is not None
         self.stance_hip_turn = meta.get("trunk", {}).get("stance_hip_turn", 0.0)
-        self.root_z = m.jnt_qposadr[m.joint("root_z").id]
+        self.root_x = m.jnt_qposadr[m.joint(prefix + "root_x").id]
+        self.root_z = m.jnt_qposadr[m.joint(prefix + "root_z").id]
 
     # -- reading -------------------------------------------------------
     def own(self, site: int) -> np.ndarray:
         """A site's place in the fighter's own frame (forward, up), in body
-        heights: the copy's world x and z over its height (it stands at x 0)."""
+        heights: the copy's world x (along the way it faces) and z over its
+        height."""
         p = self.data.site_xpos[site]
-        return np.array([p[0], p[2]]) / self.H
+        return np.array([p[0] * self.facing, p[2]]) / self.H
 
     def bone_angle(self, ends) -> np.ndarray:
         p = self.data.site_xpos
         a, b = p[ends[..., 0]], p[ends[..., 1]]
-        return np.arctan2(b[..., 2] - a[..., 2], b[..., 0] - a[..., 0])
+        return np.arctan2(b[..., 2] - a[..., 2], (b[..., 0] - a[..., 0]) * self.facing)
 
     def turns(self) -> np.ndarray:
         """Each joint's turn as the engine reads it (`read_fighter`): the
@@ -157,7 +167,7 @@ class Fighter:
             for part, ((a, b), j) in enumerate(zip(ends, joints)):
                 off += turns[j]
                 share = 0.5 if part == 2 else 1.0
-                along = np.array([p[b][0] - p[a][0], p[b][2] - p[a][2]]) * share
+                along = np.array([(p[b][0] - p[a][0]) * self.facing, p[b][2] - p[a][2]]) * share
                 c, s = math.cos(-off), math.sin(-off)
                 now += along
                 held += np.array([along[0] * c - along[1] * s, along[0] * s + along[1] * c])
@@ -254,6 +264,14 @@ class Fighter:
         self.data.act[:] = 0.0
         self.set_aims(np.zeros(JOINTS))
         mujoco.mj_forward(self.model, self.data)
+
+    def stand(self) -> None:
+        """This fighter in the stance, its muscles aimed at it, in a world
+        just reset (`mj_resetData`) that holds another (`reset_stance` for a
+        fighter alone)."""
+        self.data.qpos[self.qadr] = self.turn_now
+        self.data.act[self.model.actuator_actadr[self.servo]] = 0.0
+        self.set_aims(np.zeros(JOINTS))
 
 
 # Practice ----------------------------------------------------------------

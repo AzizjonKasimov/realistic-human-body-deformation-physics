@@ -310,7 +310,9 @@ def main():
     parser.add_argument("--no-vary", action="store_true", help="practise on the copy as built, nothing varied")
     parser.add_argument("--save-every", type=float, default=0.0, help="minutes between saved AIs (0: only at the end)")
     parser.add_argument("--init", type=Path, default=None, help="go on from a saved policy.pt")
-    parser.add_argument("--no-punches", action="store_true", help="stand and step only, no partner (as run ppo20)")
+    parser.add_argument("--no-punches", action="store_true",
+                        help="stand and step only, alone (as run ppo20); with the punches two fighters practise "
+                             "against each other (pair_env.py)")
     parser.add_argument("--actor-freeze", type=int, default=0, help="with --init: updates at first that teach the new critic alone")
     parser.add_argument("--held-arm-noise", action="store_true", help="hold the arms' and trunk's trial noise for a whole punch")
     parser.add_argument("--norm-count", type=float, default=2e5, help="with --init: the count the input statistics go on from (small: they adapt to the new practice)")
@@ -348,12 +350,15 @@ def main():
     lr = args.lr
 
     if args.pipes:
+        if not args.no_punches:
+            raise SystemExit("the punches practise in pairs (pair_env.py), which only the pool steps: leave out --pipes")
         copies = Copies(str(args.folder), args.workers, args.envs, args.seed, not args.no_vary, not args.no_punches)
     else:
         copies = Pool(str(args.folder), args.workers, args.envs, args.seed, not args.no_vary, not args.no_punches, info=INFO,
                       group=args.group)
+        alone = "Practice" if args.no_punches else "PairPractice, two fighters a world"
         print("copies stepped together (batch_env.PracticeBatch, checked against Practice: " + copies.check_message + ")"
-              if copies.fast else "copies stepped one at a time (Practice)", flush=True)
+              if copies.fast else f"copies stepped one world at a time ({alone})", flush=True)
     n = copies.count
     obs = torch.as_tensor(copies.reset(), device=device)
     T = args.steps
