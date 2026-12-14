@@ -1,13 +1,21 @@
-"""Where an AI's pay comes from in the MuJoCo practice: its own moves (the
-mean of what it would try, no trial noise) played in several pairs of
-copies (`pair_env.PairPractice`, both fighters moved by it), each
-pay part averaged over the moments a punch is under way and over the
-others, with the punches thrown, landed and met by the guard, and the
-falls. Practice teaches whatever pays more, so a punch worth less a moment
-than standing still is a punch practice will take away (found by hand on
-2026-12-13: the copied punches paid 0.62 a moment against 0.71 standing).
+"""What a punch is worth to an AI in the MuJoCo pair practice, by the pay's
+own parts: its own moves played in several pairs of copies
+(`pair_env.PairPractice`, both fighters moved by it), and each punch
+followed from its key to the next key (at most 1.5 s), its pay parts summed
+and set against as many of the fighter's moments with no punch under way.
+Practice keeps what pays more than standing in the guard; a punch worth less
+than those moments is a punch practice will take away. The shaping
+(`PUNCH_SHAPE`) is left out: paid as a key comes and taken back as the
+punch ends, it moves pay between moments and changes no try's total.
 
-    .venv_mujoco\\Scripts\\python.exe -I tools\\motion\\mujoco\\pay_breakdown.py output\\mujoco\\runs\\copied2\\policy.pt [--copies 16] [--actions 600]
+    .venv_mujoco\\Scripts\\python.exe -I tools\\motion\\mujoco\\pay_breakdown.py RUN\\policy_5.pt RUN\\policy_20.pt [--noisy] [--pairs 8] [--actions 900]
+
+`--noisy` plays the AI with training's own trial noise (its spread, twice as
+wide on the punching arm and the trunk while a punch is under way, held
+through the punch, as `ppo.py --held-arm-noise --punch-boost 2`), the AI
+training actually sees. Found with it (2026-12-14): run pair20c's punches
+were worth +0.37 each at 5 minutes and -0.86 at 20 (+0.80 and +0.30 with
+the noise), so practice was not paying for the punches it wore away.
 
 Read-only.
 """
@@ -23,73 +31,114 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+PARTS = ["pay", "still", "paid", "proper", "effort", "guard", "unasked", "jump"]
+# A punch followed this many actions at most.
+FOLLOWED = 45
 
-PARTS = ["pay", "task", "proper", "effort", "guard", "jump", "shaping"]
+
+def parts_of(pay: float, info: dict) -> dict:
+    """An action's pay and its parts, the shaping left out: standing still
+    (`still`), a punch's landing and coming back (`paid`), the proper punch,
+    the muscles' work, a hand off its guard, an arm straightened unasked and
+    the aims' jump, each with its price."""
+    import fighter_env as fe
+
+    return {"pay": pay - info["shaping"], "still": info["task"] - info["paid"], "paid": info["paid"],
+            "proper": info["proper"], "effort": -fe.EFFORT_COST * info["effort"], "guard": -fe.GUARD_COST * info["guard"],
+            "unasked": -fe.UNASKED_PUNCH_COST * info["unasked"], "jump": -fe.AIM_JUMP_COST * info["jump"]}
+
+
+def ledger(policy: Path, folder: Path, pairs: int, actions: int, noisy: bool) -> None:
+    import torch
+    from pair_env import PairPractice
+    from ppo import (AGE_SEEN, CROSS_SEEN, JAB_SEEN, OBS, OUTS, Actor, Normaliser, engine_action, load_actor,
+                     punch_log_std, stance_action)
+
+    saved = torch.load(policy, map_location="cpu", weights_only=False)
+    actor, norm = Actor(stance_action(folder)), Normaliser(OBS)
+    load_actor(actor, saved["actor"])
+    norm.load_state_dict(saved["norm"])
+    arms = torch.zeros(OUTS, dtype=torch.bool)
+    arms[[4, 5, 6, 10, 11, 12, 16, 17]] = True
+    worlds = [PairPractice(folder, 5000 + k) for k in range(pairs)]
+    obs = np.concatenate([w.reset() for w in worlds])
+    torch.manual_seed(0)
+    held = torch.zeros(len(obs), OUTS)
+    was_punching = torch.zeros(len(obs), dtype=torch.bool)
+    age_before = torch.zeros(len(obs))
+    following = [[None, None] for _ in worlds]
+    done, quiet, quiet_n, falls = [], dict.fromkeys(PARTS, 0.0), 0, 0
+    for _ in range(actions):
+        with torch.no_grad():
+            seen = torch.as_tensor(obs, dtype=torch.float32)
+            mean = actor(norm(seen))
+            if noisy:
+                eps = torch.randn_like(mean)
+                punching = (seen[:, JAB_SEEN] > 0.5) | (seen[:, CROSS_SEEN] > 0.5)
+                same = punching & was_punching & (seen[:, AGE_SEEN] > age_before)
+                eps = torch.where(same[:, None] & arms, held, eps)
+                held, was_punching, age_before = eps, punching, seen[:, AGE_SEEN].clone()
+                mean = mean + punch_log_std(actor.log_std, seen, 2.0).exp() * eps
+            acts = engine_action(torch.tanh(mean)).numpy()
+        for w, world in enumerate(worlds):
+            punching = [s.punch is not None for s in world.sides]
+            o, pay, fell, out, info = world.step(acts[2 * w:2 * w + 2])
+            falls += int(fell.sum())
+            for i in range(2):
+                parts = parts_of(float(pay[i]), info[i])
+                led = following[w][i]
+                if led is not None:
+                    for k in PARTS:
+                        led["sum"][k] += parts[k]
+                    led["n"] += 1
+                    led["landed"] = led["landed"] or info[i]["landed"] > 0
+                    if info[i]["landed"]:
+                        led["speed"] = info[i]["landing_speed"]
+                elif not punching[i]:
+                    for k in PARTS:
+                        quiet[k] += parts[k]
+                    quiet_n += 1
+                if led is not None and (fell[i] or out[i] or info[i]["punched"] or led["n"] >= FOLLOWED):
+                    done.append(led)
+                    following[w][i] = None
+                if info[i]["punched"] and not (fell[i] or out[i]):
+                    following[w][i] = {"sum": dict.fromkeys(PARTS, 0.0), "n": 0, "landed": False, "speed": 0.0}
+            if fell.any() or out.any():
+                o = world.reset()
+                for i in range(2):
+                    if following[w][i] is not None:
+                        done.append(following[w][i])
+                        following[w][i] = None
+            obs[2 * w:2 * w + 2] = o
+    minutes = 2 * pairs * actions / 30.0 / 60.0
+    q = {k: quiet[k] / max(quiet_n, 1) for k in PARTS}
+    landed = [d for d in done if d["landed"]]
+    speeds = [d["speed"] for d in landed]
+    print(f"{policy}{' (with training noise)' if noisy else ''}: {minutes:.1f} fighter-minutes, {len(done)} punches, "
+          f"{len(landed) / max(len(done), 1):.0%} landed" + (f" at {np.mean(speeds):.1f} m/s" if speeds else "")
+          + f", {falls / minutes:.1f} falls a fighter-minute")
+    print("   a moment with no punch: " + ", ".join(f"{k} {q[k]:+.3f}" for k in PARTS))
+    for label, group in (("landed", landed), ("missed", [d for d in done if not d["landed"]])):
+        if group:
+            rel = {k: np.mean([d["sum"][k] - d["n"] * q[k] for d in group]) for k in PARTS}
+            n = np.mean([d["n"] for d in group])
+            print(f"   a punch that {label} ({len(group)}, {n:.0f} moments), against as many moments with no punch: "
+                  + ", ".join(f"{k} {rel[k]:+.2f}" for k in PARTS))
+    if done:
+        worth = np.mean([d["sum"]["pay"] - d["n"] * q["pay"] for d in done])
+        print(f"   a punch's worth on average, against as many moments with no punch: {worth:+.2f}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("policy", type=Path)
+    parser.add_argument("policies", type=Path, nargs="+")
     parser.add_argument("--folder", type=Path, default=Path("output/mujoco"))
-    parser.add_argument("--copies", type=int, default=16, help="fighters (two to a pair)")
-    parser.add_argument("--actions", type=int, default=600)
-    parser.add_argument("--no-vary", action="store_true", help="every copy's body as built, no pushes")
+    parser.add_argument("--pairs", type=int, default=8)
+    parser.add_argument("--actions", type=int, default=900)
+    parser.add_argument("--noisy", action="store_true", help="with training's own trial noise")
     args = parser.parse_args()
-    from pair_env import PairPractice
-    import torch
-    from fighter_env import EFFORT_COST, GUARD_COST, AIM_JUMP_COST
-    from ppo import OBS, Actor, Normaliser, engine_action, load_actor, stance_action
-
-    saved = torch.load(args.policy, map_location="cpu", weights_only=False)
-    actor, norm = Actor(stance_action(args.folder)), Normaliser(OBS)
-    load_actor(actor, saved["actor"])
-    norm.load_state_dict(saved["norm"])
-    sums = {kind: {part: 0.0 for part in PARTS} for kind in ("punching", "not punching")}
-    counts = {"punching": 0, "not punching": 0}
-    punched = landed = guard_hits = falls = 0
-    landing_speeds, guard_speeds = [], []
-    pairs = [PairPractice(args.folder, 1000 + k, vary=not args.no_vary) for k in range(max(args.copies // 2, 1))]
-    obs = np.concatenate([p.reset() for p in pairs])
-    for _ in range(args.actions):
-        with torch.no_grad():
-            mean = torch.tanh(actor(norm(torch.as_tensor(obs, dtype=torch.float32))))
-            actions = engine_action(mean).numpy()
-        for w, p in enumerate(pairs):
-            kinds = ["punching" if s.punch is not None else "not punching" for s in p.sides]
-            o, pay, fell, out, info = p.step(actions[2 * w:2 * w + 2])
-            for i in range(2):
-                parts = {"pay": pay[i], "task": info[i]["task"], "proper": info[i]["proper"],
-                         "effort": -EFFORT_COST * info[i]["effort"], "guard": -GUARD_COST * info[i]["guard"],
-                         "jump": -AIM_JUMP_COST * info[i]["jump"], "shaping": info[i]["shaping"]}
-                for part in PARTS:
-                    sums[kinds[i]][part] += parts[part]
-                counts[kinds[i]] += 1
-                punched += int(info[i]["punched"])
-                if info[i]["landed"]:
-                    landed += 1
-                    landing_speeds.append(info[i]["landing_speed"])
-                if info[i]["guard_hit"]:
-                    guard_hits += 1
-                    guard_speeds.append(info[i]["guard_hit_speed"])
-                falls += int(fell[i])
-            if fell.any() or out.any():
-                o = p.reset()
-            obs[2 * w:2 * w + 2] = o
-    minutes = 2 * len(pairs) * args.actions / 30.0 / 60.0
-    print(f"{args.policy}: {2 * len(pairs)} fighters in pairs x {args.actions} actions ({minutes:.1f} fighter-minutes)")
-    print(f"  punches {punched}, landed on the head {landed}"
-          + (f" at {np.mean(landing_speeds):.1f} m/s" if landing_speeds else "")
-          + f", into the guard {guard_hits}" + (f" at {np.mean(guard_speeds):.1f} m/s" if guard_speeds else "")
-          + f"; falls {falls} ({falls / minutes:.1f} a fighter-minute)")
-    # The shaping is paid as a key comes and taken back as its punch ends
-    # (`PUNCH_SHAPE`), so it moves pay between the two kinds of moment
-    # without changing what a whole try earns: each kind's pay without it
-    # is the one to compare.
-    for kind in ("not punching", "punching"):
-        n = max(counts[kind], 1)
-        print(f"  {kind:12s} ({counts[kind] / max(sum(counts.values()), 1):4.0%} of moments): "
-              f"pay without the shaping {(sums[kind]['pay'] - sums[kind]['shaping']) / n:+.3f}; "
-              + ", ".join(f"{part} {sums[kind][part] / n:+.3f}" for part in PARTS))
+    for policy in args.policies:
+        ledger(policy, args.folder, args.pairs, args.actions, args.noisy)
 
 
 if __name__ == "__main__":

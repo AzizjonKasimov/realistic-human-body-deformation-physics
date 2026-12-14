@@ -373,8 +373,8 @@ class PairPractice:
             hips = s.f.own(s.f.pelvis[1])
             speed = (hips[0] - hips_before[k][0]) / ACTION_SECONDS * self.H
             punch = s.punch
+            paid = 0.0
             if punch is not None:
-                paid = 0.0
                 if punch.landed_after is not None and punch.landing_paid is None:
                     punch.landing_paid = fe.LANDING_PAY * landing_share(punch.landed_speed, punch.landed_after)
                     paid += punch.landing_paid
@@ -396,9 +396,13 @@ class PairPractice:
             pay = (task + t["proper"] - fe.EFFORT_COST * t["effort"] / steps - fe.GUARD_COST * t["guard"] / steps
                    - fe.UNASKED_PUNCH_COST * t["unasked"] / steps - fe.AIM_JUMP_COST * jump)
             s.last = action.copy()
+            # `paid` is the punch's landing and coming-back pay within `task`,
+            # `unasked` the straight arms' cost before its price: for
+            # `pay_breakdown.py`, which weighs a punch's parts.
             info = {"task": task, "effort": t["effort"] / steps, "guard": t["guard"] / steps, "jump": jump,
                     "speed": speed, "move": s.move, "proper": t["proper"], "landed": 0.0, "landing_speed": 0.0,
-                    "punched": 0.0, "guard_hit": 0.0, "guard_hit_speed": 0.0}
+                    "punched": 0.0, "guard_hit": 0.0, "guard_hit_speed": 0.0, "paid": paid,
+                    "unasked": t["unasked"] / steps}
             if punch is not None and punch.landing_paid is not None and not getattr(punch, "counted", False):
                 punch.counted = True
                 info["landed"], info["landing_speed"] = 1.0, punch.landed_speed
