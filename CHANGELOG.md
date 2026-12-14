@@ -2,6 +2,13 @@
 
 What each version of Realistic Physics changed, newest first. The game shows its version on the start screen and in its bottom-left corner, and every Short made from the game shows the version it was made with. Only the newest version is online.
 
+## v0.24 (2026-12-14)
+
+- In the Fight page's AI mode the fighters have a new AI, which practised in MuJoCo, a much faster physics engine, on a copy of the fighter: it falls far less often, steps in faster, and lands more of its punches.
+- The AI's fighters stand on firm heels: only a thin pad under the heel and under the ball of each foot gives way, as in a real foot, so a fighter no longer sinks into its own feet.
+- Their feet grip the floor by all the weight on them, as real feet do, so a front foot no longer slides away as a fighter steps.
+- Known problems, for the next release: the new AI's punches are slower and hit less hard than before, and now and then a bone shows through the skin.
+
 ## v0.23.1 (2026-12-13)
 
 - A shorter start screen: the controls, About, and what is new fold away under Start, one tap each.
