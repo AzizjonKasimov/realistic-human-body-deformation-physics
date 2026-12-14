@@ -27,11 +27,14 @@ slides forward and up and turns, every joint turns about the same axis):
   damping holding the joint to the aim's speed as the engine's does
   (`World::aim_joints`'s `swing_speed`), and the whole held within the
   muscles' strength each way (the joint's `actuatorfrcrange`);
-- the soles are two spheres each, heel and ball, where the flesh of the lead
-  foot's sole meets the floor in the stance, gripping with the AI's floor
-  grip (0.9, `training::as_the_ais_learned`), the heel's touching nothing
-  (`HEEL_TOUCHES`); every other bone is a capsule as thick as its skin lies
-  from it, touching the floor but not each other.
+- the soles are two spheres each, heel and ball, gripping with the AI's
+  floor grip (0.9, `training::as_the_ais_learned`): on firm feet (the
+  export's `rest_m`, `Materials::firm_feet`) round each end of the foot's
+  bone, as wide as the height the engine's hold bears that end from;
+  otherwise where the flesh of the lead foot's sole meets the floor in the
+  stance, the heel's touching nothing (`HEEL_TOUCHES`). Every other bone is
+  a capsule as thick as its skin lies from it, touching the floor but not
+  each other.
 - a sparring partner for the punches: the fighter's mirror image standing
   `OPPONENT_APART` body heights off, facing it (MuJoCo's mocap body, which
   the gym moves), its trunk fixed, its guard's arms on springy shoulders
@@ -249,10 +252,17 @@ def main():
         turning += ir + mr * np.sum((cr - centre) ** 2)
     pieces[chest] = (total, centre, turning)
 
-    # The soles: where the lead foot's flesh meets the floor, heel and ball,
-    # in the foot bone's own frame (from its first end, along it), so that
-    # both feet stand on the same soles however the stance pitches them.
+    # The soles. On firm feet (`Materials::firm_feet`, the export's `rest_m`)
+    # the engine's hold bears each end of a foot's bone, heel and ball, from
+    # its own height above the floor, whatever the foot's pitch: a sphere
+    # round each end, as wide as that height, touches the floor where the
+    # hold begins to bear. Otherwise, where the lead foot's flesh meets the
+    # floor, heel and ball, in the foot bone's own frame (from its first end,
+    # along it), so that both feet stand on the same soles however the
+    # stance pitches them.
     lead_foot, rear_foot = rig["feet"]
+    rests = {f["bone"]: f.get("rest_m") for f in s["feet"]}
+    firm = all(rests.get(foot) for foot in (lead_foot, rear_foot))
     sole = next(f for f in s["feet"] if f["bone"] == lead_foot)
     fa, fb = ends[lead_foot]
     along = (fb - fa) / np.linalg.norm(fb - fa)
@@ -267,9 +277,14 @@ def main():
 
     def sole_world(foot: int):
         a, b = ends[foot]
+        if firm:
+            return [a, b]
         along = (b - a) / np.linalg.norm(b - a)
         up = np.array([-along[2], 0.0, along[0]])
         return [a + u * along + v * up for u, v in sole_points]
+
+    def sole_radius(foot: int, at: int) -> str:
+        return f"{float(rests[foot][at]):.6f}" if firm else f"{SOLE_RADIUS}"
 
     friction_feet = s["materials"]["floor_grip"]
     friction_rest = s["materials"]["floor_friction"]
@@ -406,11 +421,19 @@ def main():
             out.append(capsule(index, o, inner, prefix, bits, contact=False))
             sole_bits = "" if bits is alone else f' contype="{bits["legs"][0]}" conaffinity="{bits["legs"][1]}"'
             for at, point in enumerate(sole_world(index)):
-                # The heel (0) behind the ankle, the ball (1) ahead of it.
-                touch = sole_bits if at == 1 or HEEL_TOUCHES else ' contype="0" conaffinity="0"'
+                # The heel (0) behind the ankle, the ball (1) ahead of it; on
+                # firm feet the heel bears as the engine's does.
+                touch = sole_bits if at == 1 or HEEL_TOUCHES or firm else ' contype="0" conaffinity="0"'
+                # A firm sole's sphere does not roll: the engine holds the
+                # bone's end where it stands, so turning the foot about it
+                # costs the grip times the sphere's reach (MuJoCo's rolling
+                # friction, `condim` 6). Free to roll, the copy's steps in
+                # carried the hips 88 and 108 cm where the engine's went 63
+                # and 62; held so, 60 and 65 (twice as hard, 50 and 44).
+                roll = (f' condim="6"', f"{friction_feet * float(rests[index][at]):.6f}") if firm else ("", "0.0001")
                 out.append(
-                    f'{inner}<geom name="{prefix}sole{index}_{at}" type="sphere" pos="{fmt(point - o)}" size="{SOLE_RADIUS}" '
-                    f'friction="{friction_feet:.3f} 0.005 0.0001" solref="{SOLE_CONTACT} 1" rgba="0.3 0.3 0.3 1"{touch}/>'
+                    f'{inner}<geom name="{prefix}sole{index}_{at}" type="sphere" pos="{fmt(point - o)}" size="{sole_radius(index, at)}" '
+                    f'friction="{friction_feet:.3f} 0.005 {roll[1]}" solref="{SOLE_CONTACT} 1"{roll[0]} rgba="0.3 0.3 0.3 1"{touch}/>'
                 )
         else:
             out.append(capsule(index, o, inner, prefix, bits))
@@ -553,6 +576,7 @@ def main():
         "max_torque": [h["max_torque"] for h in hinges],
         "fastest": [h["fastest"] for h in hinges],
         "speed_strength_joints": SPEED_STRENGTH_JOINTS,
+        "firm_soles": firm,
         "switching_joints": SWITCHING_JOINTS,
         # The angle between each hinge's two bones, as the copy is written,
         # less the turn the engine read there: turn = angle - this.

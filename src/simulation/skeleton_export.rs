@@ -284,7 +284,9 @@ fn print_skeleton() {
     let _ = writeln!(out, "  ],");
 
     // The soles: the flesh held mostly to each foot's bone, its lowest
-    // points' span along the floor, in the fighter's own frame.
+    // points' span along the floor, in the fighter's own frame; and how high
+    // above the floor the foot's hold bears each end of its bone, heel and
+    // ball (`BoneSegment::sole`, `FootHold::heel_rest`), in metres.
     let _ = writeln!(out, "  \"feet\": [");
     for (side, &foot) in rig.feet.iter().enumerate() {
         let held: Vec<(f64, f64)> = world
@@ -311,7 +313,7 @@ fn print_skeleton() {
         let ys: Vec<f64> = held.iter().map(|p| p.1).collect();
         let _ = writeln!(
             out,
-            "    {{\"bone\": {foot}, \"points\": {}, \"lowest\": {lowest:.6}, \"sole_span\": {}, \"x_span\": {}, \"y_span\": {}}}{}",
+            "    {{\"bone\": {foot}, \"points\": {}, \"lowest\": {lowest:.6}, \"sole_span\": {}, \"x_span\": {}, \"y_span\": {}, \"rest_m\": {}}}{}",
             held.len(),
             numbers(&[heel, toe]),
             numbers(&[
@@ -322,6 +324,15 @@ fn print_skeleton() {
                 ys.iter().copied().fold(f64::INFINITY, f64::min),
                 ys.iter().copied().fold(f64::NEG_INFINITY, f64::max)
             ]),
+            numbers(&{
+                let sole = world.bones[foot].sole;
+                let rest = world
+                    .foot_holds
+                    .iter()
+                    .find(|hold| hold.bone == foot)
+                    .map_or(0.0, |hold| hold.heel_rest);
+                [(sole + rest) * m_per_px, sole * m_per_px]
+            }),
             if side == 0 { "," } else { "" },
         );
     }
