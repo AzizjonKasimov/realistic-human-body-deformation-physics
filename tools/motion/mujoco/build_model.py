@@ -37,9 +37,13 @@ slides forward and up and turns, every joint turns about the same axis):
   and elbows, and its head on springs forward and up, which gives as a fist
   lands; it touches only the fighter's arms (upper arms, forearms, fists),
   which touch nothing else of it but the floor.
-Not copied: the soft flesh and joints, the muscles' activation each way,
-tiring. Their strength falling with speed (`muscle_speed_strength`) is the
-gym's (`fighter_env.Practice`), step by step.
+- the soft flesh's hold on the wrists, which leaves the engine's short of
+  their aims, as a spring and a damper (`FLESH_HOLD`), and turning mass on
+  the wrists (`WRIST_ARMATURE`).
+Not copied: the soft flesh and joints otherwise (the neck's and head's hold
+among them), the muscles' activation each way, tiring. Their strength
+falling with speed (`muscle_speed_strength`) is the gym's
+(`fighter_env.Practice`), step by step.
 """
 
 from __future__ import annotations
@@ -87,6 +91,32 @@ THINNEST = 0.02
 # the engine's 5.73, so the arms have none.
 LEG_ARMATURE = 0.02
 LEG_JOINTS = {"lead_hip", "lead_knee", "lead_ankle", "rear_hip", "rear_knee", "rear_ankle"}
+# The flesh's hold on the wrists: a spring (N m/rad) resting where the
+# settled fighter's wrist stands, and a damper (N m s/rad). Given the same
+# aims, the engine's wrists settled at 72 to 83% of the copy's turn, where
+# nothing but their muscles held the copy's (`hold_check.py`, 2026-12-14):
+# most likely the engine's soft flesh round them, which the rigid copy
+# lacks. Fitted with CMA-ES on the engine's holds of each wrist, 0.3 rad up
+# and down for 1.2 s, with the armature below: the copy's gap to them went
+# from 0.137 to 0.012 rad. The engine's neck and head are held so too (35 to
+# 42% and 52 to 63% of the copy's turn), but a spring and damper fitted
+# there (232 and 154 N m/rad, 14.9 and 2.7 N m s/rad) halved how far the
+# AIs' landings turned the struck head, the damage the punches are paid by,
+# and the springs alone doubled how far the scripted jab turned it
+# (`replay.py --blows`): not copied until a hold that matches both is found.
+FLESH_HOLD = {"lead_wrist": (15.9, 1.15), "rear_wrist": (15.9, 1.15)}
+# Turning mass added to each wrist (armature, kg m^2), fitted with the
+# wrists' hold. Without it the hand was so light that one of the copy's steps
+# at the wrist's full strength changed its turning by about 67 rad/s: aimed
+# anew, its pull swung between its full strength each way from step to step
+# and the hand flew past its aim to the end of its range (1.4 to 1.9 times
+# the move, where the engine's settles without swinging past), and while
+# the AIs practised in pairs the wrists' speed swung so on 30 to 39% of the
+# physics steps, the elbows' on 6 to 8% (2026-12-14). With it, 0.4% and
+# 0.2%. The engine's own muscles cannot swing so: they give only what the
+# speed their pull leaves lets them (`JointDrive::give_at_own_speed`).
+WRIST_ARMATURE = 0.0046
+WRIST_JOINTS = {"lead_wrist", "rear_wrist"}
 # The sparring partner: how far apart the two fighters' stand points are as
 # built, in body heights (the game's, `view::FIGHTER_SPACING`); its head's
 # springs (N/m, N s/m) and mass (kg, a head and a neck); its guard's
@@ -328,10 +358,18 @@ def main():
                 way = np.array([seat["way_m_per_px"][0], 0.0, seat["way_m_per_px"][1]])
                 way = way / np.linalg.norm(way)
                 out.append(f'{inner}<joint name="{prefix}{HINGE_NAMES[k]}_seat" type="slide" axis="{fmt(way)}" range="-0.3 0.3" actuatorfrclimited="false"/>')
+            hinge = HINGE_NAMES[k]
+            extra = ""
+            if hinge in LEG_JOINTS:
+                extra += f' armature="{LEG_ARMATURE:g}"'
+            if hinge in WRIST_JOINTS:
+                extra += f' armature="{WRIST_ARMATURE:g}"'
+            if hinge in FLESH_HOLD:
+                spring, damper = FLESH_HOLD[hinge]
+                extra += f' stiffness="{spring:g}" springref="{h["turn"]:.6f}" damping="{damper:g}"'
             out.append(
-                f'{inner}<joint name="{prefix}{HINGE_NAMES[k]}" ref="{h["turn"]:.6f}" range="{low:.6f} {high:.6f}" '
-                f'actuatorfrcrange="{-h["strength_down_turn"]:.4f} {h["strength_up_turn"]:.4f}"'
-                + (f' armature="{LEG_ARMATURE:g}"' if HINGE_NAMES[k] in LEG_JOINTS else "") + "/>"
+                f'{inner}<joint name="{prefix}{hinge}" ref="{h["turn"]:.6f}" range="{low:.6f} {high:.6f}" '
+                f'actuatorfrcrange="{-h["strength_down_turn"]:.4f} {h["strength_up_turn"]:.4f}"{extra}/>'
             )
         if index in (lead_foot, rear_foot):
             out.append(capsule(index, o, inner, prefix, bits, contact=False))
