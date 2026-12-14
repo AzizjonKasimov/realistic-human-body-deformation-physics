@@ -16,7 +16,9 @@
 //! of the world (1/60 s) the left fighter is written as the copy reads its
 //! own: its hips, its pelvis's and chest's lean, each joint's turn, each
 //! fist's knuckles and middle, each foot's middle, its trunk's turn, and
-//! whether it is down.
+//! whether it is down. `RP_REPLAY_FEET=FILE` also writes how hard the floor
+//! bears each of its feet through their holds after every step, heel and
+//! ball (`feet_line`), to see which foot carries the weight as it steps.
 
 use super::*;
 
@@ -54,6 +56,8 @@ fn print_replay() {
     };
     let dt = world.materials.fixed_dt;
     let mut lines = vec![replay_header()];
+    let feet_path = std::env::var("RP_REPLAY_FEET").ok();
+    let mut feet_lines = vec!["time,lead_heel,lead_ball,rear_heel,rear_ball".to_string()];
     let mut next = 0;
     let mut played = 0;
     'steps: loop {
@@ -78,14 +82,42 @@ fn print_replay() {
         }
         played += 1;
         lines.push(replay_line(&world, played as f64 * dt, next));
+        if feet_path.is_some() {
+            feet_lines.push(feet_line(&world, played as f64 * dt));
+        }
     }
     std::fs::write(&out_path, lines.join("\n") + "\n").expect("the replay file");
+    if let Some(path) = &feet_path {
+        std::fs::write(path, feet_lines.join("\n") + "\n").expect("the feet file");
+    }
     println!(
         "{} actions played over {} steps of the world ({:.2} s) -> {out_path}",
         next,
         played,
         played as f64 * dt
     );
+}
+
+/// How hard the floor bore each of the left fighter's feet through its holds
+/// over the last substep, heel then ball, lead foot first, in the body's
+/// weights (`print_foot_grip`'s measure); 0 for a foot not held.
+fn feet_line(world: &World, time: f64) -> String {
+    let (rig, _) = fighter_of(world, 0);
+    let h = world.materials.fixed_dt / world.materials.substeps as f64;
+    let weight =
+        crate::simulation::tissue::BODY_MASS_KG * world.materials.gravity * world.newtons() * h;
+    let mut values = vec![time];
+    for &foot in &rig.feet {
+        let hold = world.foot_holds.iter().find(|hold| hold.bone == foot);
+        for end in 0..2 {
+            values.push(hold.map_or(0.0, |hold| -hold.impulse[end].y / weight));
+        }
+    }
+    values
+        .iter()
+        .map(|v| format!("{v:.4}"))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 fn replay_header() -> String {
