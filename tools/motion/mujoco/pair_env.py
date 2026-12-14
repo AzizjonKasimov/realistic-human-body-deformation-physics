@@ -90,6 +90,9 @@ class Side:
         # Each arm's geoms, and what they touch held beside the fighter and
         # throwing a punch (contype, conaffinity).
         self.arm_geoms = [np.array([m.geom(prefix + name).id for name in arm]) for arm in meta["pair"]["arm_geoms"]]
+        # The bodies those geoms are on, and each such body's geoms.
+        self.arm_bodies = [sorted({int(m.geom_bodyid[g]) for g in arm}) for arm in self.arm_geoms]
+        self.body_geoms = {b: np.flatnonzero(m.geom_bodyid == b) for arm in self.arm_bodies for b in arm}
         which = meta["pair"]["prefixes"].index(prefix)
         self.beside = meta["pair"]["beside"][which]
         self.striking = meta["pair"]["striking"][which]
@@ -241,9 +244,19 @@ class PairPractice:
     def arm_strikes(self, s: Side, hand: int, striking: bool) -> None:
         """Arm `hand` of side `s` meets the other fighter (striking) or
         nothing of it (held beside its fighter)."""
+        m = self.model
         contype, conaffinity = s.striking if striking else s.beside
-        self.model.geom_contype[s.arm_geoms[hand]] = contype
-        self.model.geom_conaffinity[s.arm_geoms[hand]] = conaffinity
+        m.geom_contype[s.arm_geoms[hand]] = contype
+        m.geom_conaffinity[s.arm_geoms[hand]] = conaffinity
+        # MuJoCo passes over two bodies whose geoms, all together, cannot
+        # touch, by what the model set as it loaded (`body_contype`, the OR of
+        # its geoms', and `body_conaffinity`): set only on the geoms, a
+        # punching fist went through the other's head 152 times in 80 s and
+        # never landed (run pair20b, 2026-12-14; the user saw it in the film).
+        for b in s.arm_bodies[hand]:
+            geoms = s.body_geoms[b]
+            m.body_contype[b] = np.bitwise_or.reduce(m.geom_contype[geoms])
+            m.body_conaffinity[b] = np.bitwise_or.reduce(m.geom_conaffinity[geoms])
 
     def touching(self, geom: int, others) -> bool:
         d = self.data

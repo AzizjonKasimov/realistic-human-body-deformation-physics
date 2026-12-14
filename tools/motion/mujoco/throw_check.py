@@ -48,7 +48,8 @@ def throw(act, folder: Path, spacing: float, key: int) -> str:
         obs, pay, fell, out, info = p.step(act(obs))
         punch = s0.punch
         if punch is not None and punch.landed_after is not None:
-            return f"landed at {punch.landed_speed:.1f} m/s, {1000 * (punch.landed_after - 0.3 + 1 / 30):.0f} ms after the key"
+            # The punch's age counts from the action after its key.
+            return f"landed at {punch.landed_speed:.1f} m/s, within {1000 * (punch.landed_after + 1 / 30):.0f} ms of the key"
         k, j = p.data.site_xpos[s0.knuckles[hand]], p.data.site_xpos[s1.jaw_site]
         short, above = (j[0] - k[0]), (k[2] - j[2])
         if np.hypot(short, above) < nearest[0]:
