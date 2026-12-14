@@ -100,6 +100,8 @@ FIST_REACH = 0.022
 # landing above, the same AI's landings on the head turned it 1.88 rad/s for
 # each m/s of the fist in the copy, 8.0 rad/s on average, where the engine's
 # turned it 1.85 and 8.5 (from 0.87 and 4.2 without the three; 2026-12-14).
+# These for a copy whose meta names none; copies built since 2026-12-14 name
+# theirs (`build_model.SWITCHING_JOINTS`, the legs' too).
 SWITCHING_JOINTS = [2, 3]
 
 
@@ -144,6 +146,7 @@ class Side:
         rig = meta["rig"]
         self.bodies = [b for b in range(m.nbody) if m.body(b).name.startswith(prefix + "bone")]
         self.soles = [g for g in range(m.ngeom) if m.geom(g).name.startswith(prefix + "sole")]
+        self.switching = meta.get("switching_joints", SWITCHING_JOINTS)
         self.hand_geoms = [m.geom(prefix + name).id for name in meta["hands_geoms"]]
         self.head_geom = m.geom(prefix + meta["pair"]["head_geom"]).id
         # Each arm's geoms but its hand's, which meet the other fighter while
@@ -401,9 +404,9 @@ class PairPractice:
                         self._seat_step(s)
                     s.seats = s.seats + s.seat_speeds * h
                     d.ctrl[f.seat_act] = s.seats
-                shares = strength_shares(d.qvel[f.vadr] / self.fastest)
+                shares = strength_shares(d.qvel[f.vadr] / self.fastest, f.speed_strength_joints)
                 wanted = d.actuator_force[f.servo] + d.actuator_force[f.speed_act]
-                s.activation = fe.switch_muscles(s.activation, wanted, s.up, s.down, h, SWITCHING_JOINTS)
+                s.activation = fe.switch_muscles(s.activation, wanted, s.up, s.down, h, s.switching)
                 shares = shares * s.activation.reshape(-1)
                 m.jnt_actfrcrange[f.jids, 1] = s.up * shares[:JOINTS]
                 m.jnt_actfrcrange[f.jids, 0] = -s.down * shares[JOINTS:]

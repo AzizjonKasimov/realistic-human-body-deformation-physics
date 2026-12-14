@@ -66,6 +66,7 @@ class PracticeBatch:
                  group: int = 0):
         self.games = [fe.Practice(Path(folder), int(s), vary, punches) for s in seeds]
         self.n = n = len(self.games)
+        self.speed_joints = self.games[0].f.speed_strength_joints
         self.vary, self.punches = vary, punches
         self.info_names = list(info)
         for name in self.info_names:
@@ -315,7 +316,7 @@ class PracticeBatch:
                     speed[:] = qvel[j_rows]
             # Each way's muscles no stronger than their speed lets them.
             v = speeds[:, j_cols] / fastest
-            shares = fe.strength_shares(v)
+            shares = fe.strength_shares(v, self.speed_joints)
             block[:, j_cols, 1] = up * shares[:, : fe.JOINTS]
             block[:, j_cols, 0] = neg_down * shares[:, fe.JOINTS :]
             for _, _, frc, _, model, data, _, rows, _ in members:

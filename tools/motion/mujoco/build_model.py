@@ -29,8 +29,9 @@ slides forward and up and turns, every joint turns about the same axis):
   muscles' strength each way (the joint's `actuatorfrcrange`);
 - the soles are two spheres each, heel and ball, where the flesh of the lead
   foot's sole meets the floor in the stance, gripping with the AI's floor
-  grip (0.9, `training::as_the_ais_learned`); every other bone is a capsule as
-  thick as its skin lies from it, touching the floor but not each other.
+  grip (0.9, `training::as_the_ais_learned`), the heel's touching nothing
+  (`HEEL_TOUCHES`); every other bone is a capsule as thick as its skin lies
+  from it, touching the floor but not each other.
 - a sparring partner for the punches: the fighter's mirror image standing
   `OPPONENT_APART` body heights off, facing it (MuJoCo's mocap body, which
   the gym moves), its trunk fixed, its guard's arms on springy shoulders
@@ -41,9 +42,11 @@ slides forward and up and turns, every joint turns about the same axis):
   their aims, as a spring and a damper (`FLESH_HOLD`), and turning mass on
   the wrists (`WRIST_ARMATURE`).
 Not copied: the soft flesh and joints otherwise (the neck's and head's hold
-among them), the muscles' activation each way, tiring. Their strength
-falling with speed (`muscle_speed_strength`) is the gym's
-(`fighter_env.Practice`), step by step.
+among them), tiring. The muscles' strength falling with speed
+(`muscle_speed_strength`) and, in the pair, their switching on and off
+(`muscle_activation`) are the gym's (`fighter_env`, `pair_env`), step by
+step, on the joints the meta names (`SPEED_STRENGTH_JOINTS`,
+`SWITCHING_JOINTS`).
 """
 
 from __future__ import annotations
@@ -117,6 +120,29 @@ FLESH_HOLD = {"lead_wrist": (15.9, 1.15), "rear_wrist": (15.9, 1.15)}
 # speed their pull leaves lets them (`JointDrive::give_at_own_speed`).
 WRIST_ARMATURE = 0.0046
 WRIST_JOINTS = {"lead_wrist", "rear_wrist"}
+# The joints whose muscles weaken with speed (`muscle_speed_strength`) and,
+# in the pair, switch on and off (`muscle_activation`) as the engine's do,
+# by the AI's order (`fighter_env.strength_shares`, `pair_env`): the arms,
+# the neck and the head as before, and the legs. With neither rule on the
+# legs, the AIs' own leg moves carried the copy's hips about 1.6 times as
+# far as the engine's (a step in, its actions replayed: 0.78 and 0.72 m/s
+# where the engine's went 0.46 and 0.45), and practice past about 2 million
+# samples learned to lean on those long steps, which fall short in the
+# engine (`replay_ai.py`, 2026-12-14). With both: 0.68 and 0.63, the hips
+# dipping as the engine's do and the leg joints turning as its do.
+SPEED_STRENGTH_JOINTS = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+SWITCHING_JOINTS = [2, 3, 7, 8, 9, 13, 14, 15]
+# Whether the heel's sphere touches the floor. The engine's feet stand on
+# the balls alone: its foot holds' heels bear nothing (`heel_rest` 0) and
+# its heels stand 3 to 10 cm up. With a hard heel to rock on, the copy's
+# lead foot stepped 11 cm forward as the 3.4-million-sample AI crossed, its
+# hips going forward, where the engine's foot slid 4 cm back and its hips
+# went back at 0.18 m/s; without it the copy's went back at 0.10
+# (`replay_ai.py`, 2026-12-14). With the leg rules too, the engine's random
+# keys found the longer practice's AI worse in the copy as in the engine
+# (a fighter-minute's head turning 82 to 64 rad/s, the engine's 94 to 41),
+# where the copy without the three had found it no worse (95 to 97).
+HEEL_TOUCHES = False
 # The sparring partner: how far apart the two fighters' stand points are as
 # built, in body heights (the game's, `view::FIGHTER_SPACING`); its head's
 # springs (N/m, N s/m) and mass (kg, a head and a neck); its guard's
@@ -375,9 +401,11 @@ def main():
             out.append(capsule(index, o, inner, prefix, bits, contact=False))
             sole_bits = "" if bits is alone else f' contype="{bits["legs"][0]}" conaffinity="{bits["legs"][1]}"'
             for at, point in enumerate(sole_world(index)):
+                # The heel (0) behind the ankle, the ball (1) ahead of it.
+                touch = sole_bits if at == 1 or HEEL_TOUCHES else ' contype="0" conaffinity="0"'
                 out.append(
                     f'{inner}<geom name="{prefix}sole{index}_{at}" type="sphere" pos="{fmt(point - o)}" size="{SOLE_RADIUS}" '
-                    f'friction="{friction_feet:.3f} 0.005 0.0001" solref="{SOLE_CONTACT} 1" rgba="0.3 0.3 0.3 1"{sole_bits}/>'
+                    f'friction="{friction_feet:.3f} 0.005 0.0001" solref="{SOLE_CONTACT} 1" rgba="0.3 0.3 0.3 1"{touch}/>'
                 )
         else:
             out.append(capsule(index, o, inner, prefix, bits))
@@ -519,6 +547,8 @@ def main():
         "strength_down": [h["strength_down_turn"] for h in hinges],
         "max_torque": [h["max_torque"] for h in hinges],
         "fastest": [h["fastest"] for h in hinges],
+        "speed_strength_joints": SPEED_STRENGTH_JOINTS,
+        "switching_joints": SWITCHING_JOINTS,
         # The angle between each hinge's two bones, as the copy is written,
         # less the turn the engine read there: turn = angle - this.
         "rest_own": [

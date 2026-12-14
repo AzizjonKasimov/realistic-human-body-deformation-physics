@@ -22,7 +22,8 @@ out of time (20 s) is valued on, a fall ends it.
 Writes into `--out`: `log.csv` (each update: samples, pay, falls a
 fighter-minute, each move's speed), `policy.pt` (the AI, its normaliser and
 its stats, `export_to_engine.py` reads it; `policy_<minutes>.pt` too with
-`--save-every`), `command.txt` and `summary.txt`.
+`--save-every`, `policy_<millions>M.pt` with `--save-samples`),
+`command.txt` and `summary.txt`.
 """
 
 from __future__ import annotations
@@ -311,6 +312,9 @@ def main():
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--no-vary", action="store_true", help="practise on the copy as built, nothing varied")
     parser.add_argument("--save-every", type=float, default=0.0, help="minutes between saved AIs (0: only at the end)")
+    parser.add_argument("--save-samples", type=float, nargs="*", default=[],
+                        help="also save the AI once it has practised each of these many samples (policy_<millions>M.pt), "
+                             "so that runs slowed by other work compare at the same practice")
     parser.add_argument("--init", type=Path, default=None, help="go on from a saved policy.pt")
     parser.add_argument("--pay", choices=["damage", "speed"], default="damage",
                         help="the punches paid by how hard they turn the struck head (damage, the user's decision of "
@@ -421,6 +425,7 @@ def main():
     start = time.perf_counter()
     samples, update = 0, 0
     next_save = args.save_every if args.save_every > 0 else float("inf")
+    save_at = sorted(args.save_samples)
     print(f"{n} copies ({args.workers} workers x {args.envs}) on {device}; {T * n:,} samples an update", flush=True)
     while True:
         minutes = (time.perf_counter() - start) / 60.0
@@ -557,6 +562,8 @@ def main():
         if elapsed / 60 >= next_save:
             save(args.out / f"policy_{int(round(next_save))}.pt", actor, norm, args.folder, samples, elapsed / 60)
             next_save += args.save_every
+        while save_at and samples >= save_at[0]:
+            save(args.out / f"policy_{save_at.pop(0) / 1e6:g}M.pt", actor, norm, args.folder, samples, elapsed / 60)
     save(args.out / "policy.pt", actor, norm, args.folder, samples, (time.perf_counter() - start) / 60)
     copies.close()
     elapsed = time.perf_counter() - start

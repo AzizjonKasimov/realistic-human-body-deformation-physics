@@ -114,6 +114,9 @@ class Fighter:
             self.seat_act = None
         self.turns_trunk = self.seat_act is not None
         self.stance_hip_turn = meta.get("trunk", {}).get("stance_hip_turn", 0.0)
+        # The joints whose muscles weaken with speed, as the copy was built
+        # (`build_model.SPEED_STRENGTH_JOINTS`).
+        self.speed_strength_joints = meta.get("speed_strength_joints", SPEED_STRENGTH_JOINTS)
         self.root_x = m.jnt_qposadr[m.joint(prefix + "root_x").id]
         self.root_z = m.jnt_qposadr[m.joint(prefix + "root_z").id]
 
@@ -378,26 +381,23 @@ def back_share(since: float) -> float:
     return min(max((BACK_LATE - since) / (BACK_LATE - BACK_SOON), 0.0), 1.0)
 
 
-# The joints whose muscles weaken with speed in the copy: the arms' alone.
-# On every joint (as the engine has it, `muscle_speed_strength`) the copy's
-# practice stopped learning to step forward: asked to advance, fresh AIs went
-# back at 1 m/s after 3 minutes where they had gone forward at 0.6 without
-# the rule, and the engine's fighter, turning its lead hip on, slid its lead
-# foot 34 cm forward where the copy's stayed (`replay.py`, the hip script's
-# gap 9.12 with the rule on the legs, 5.34 without). On the arms alone, the
-# copy's punches move as the engine's do (the jab's gap 2.66, 6.20 with no
-# rule) and the copy as a whole is nearest the engine (2.74 against 3.10 on
-# every joint and 3.96 on none; 2026-12-13).
+# The joints whose muscles weaken with speed in a copy whose meta names none
+# (built before 2026-12-14): the arms' alone. Copies built since name theirs
+# (`build_model.SPEED_STRENGTH_JOINTS`, the legs' too). On every joint, with
+# the copy's heels still touching the floor, fresh AIs had stopped learning
+# to step forward, and the engine's fighter, turning its lead hip on, slid
+# its lead foot 34 cm forward where the copy's stayed (`replay.py`, the hip
+# script's gap 9.12 with the rule on the legs, 5.34 without; 2026-12-13).
 SPEED_STRENGTH_JOINTS = [4, 5, 6, 10, 11, 12]
 
 
-def strength_shares(v: np.ndarray) -> np.ndarray:
+def strength_shares(v: np.ndarray, joints) -> np.ndarray:
     """Each joint's muscles' shares of their strength held still, turning at
     `v` of their fastest (the last axis the 16 joints): the 16 pulling one
-    way, then the 16 pulling the other, by `speed_strength` on
-    `SPEED_STRENGTH_JOINTS` and whole on the rest."""
+    way, then the 16 pulling the other, by `speed_strength` on `joints`
+    (`Fighter.speed_strength_joints`) and whole on the rest."""
     on = np.zeros(v.shape[-1], dtype=bool)
-    on[SPEED_STRENGTH_JOINTS] = True
+    on[joints] = True
     v = np.where(on, v, 0.0)
     return speed_strength(np.concatenate([v, -v], axis=-1))
 
@@ -406,7 +406,8 @@ def strength_shares(v: np.ndarray) -> np.ndarray:
 # `World::warm_start_joint_drives`): each way's share of its strength follows
 # what the joint last asked of it, rising with a time constant of 15 ms and
 # falling with one of 50 ms (Thelen 2003, OpenSim's defaults). The pair
-# (`pair_env`) switches the neck's and the head's so (`SWITCHING_JOINTS`):
+# (`pair_env`) switches the joints its copy names so (`Side.switching`: the
+# neck's and the head's, and since 2026-12-14 the legs'): without it,
 # holding the head at once with all its strength, the copy's neck let a blow
 # turn the head 2 to 3 times less than the engine's did for the same jab
 # (`replay.py --blows`, 2026-12-14). Every joint switching so, the copy moved
@@ -717,7 +718,7 @@ class Practice:
             # Each way's muscles no stronger than their speed lets them, both
             # ways in one call.
             v = d.qvel[f.vadr] / self.fastest
-            shares = strength_shares(v)
+            shares = strength_shares(v, f.speed_strength_joints)
             m.jnt_actfrcrange[self.jids, 1] = self.up * shares[:JOINTS]
             m.jnt_actfrcrange[self.jids, 0] = -self.down * shares[JOINTS:]
             mujoco.mj_step(m, d)
