@@ -300,9 +300,21 @@ pub async fn run(request: CaptureRequest) {
     if let Some(frame) = request.body_frame {
         app.view = rp::View::fitting(world_frame, frame);
     }
-    let materials = request
+    let mut materials = request
         .play
         .map_or_else(rp::Materials::default, |play| play.materials());
+    // Side-view fighters are built from materials with the `--set`
+    // settings already in them, as the AI fighters' read-outs build them:
+    // `create_side_fighters_at` lays the settings over the AI's body only
+    // when the materials it is given already have the AI move the fighters,
+    // so built from the defaults, `--set fighters_by_ai=true` was left out
+    // and the game's own fighters played (2026-12-14: films of a run's AI
+    // ended to the bit where the game's own fighters' did, the user having
+    // asked whether it was the AI).
+    if request.side {
+        rp::apply_settings(&mut materials, &rp::scenarios::settings_given())
+            .unwrap_or_else(|error| fail(&error));
+    }
     // A training run's AIs move side-view fighters the AI moves
     // (`--set fighters_by_ai=true`) in place of those built in: `RP_AIS`
     // names the run's `ais` folder, as for `strike_scenarios`. Give the
@@ -352,6 +364,9 @@ pub async fn run(request: CaptureRequest) {
         fail("--ai-fight plays side-view fighters: give --side too");
     }
     let mut fight = request.ai_fight.map(rp::RandomMoves::new);
+    // The fight's punches that landed, on the head, the body, an arm and a
+    // leg, to set beside the read-out's count for the same fight.
+    let mut landed = [0u32; 4];
     for frame in 0..frames {
         if let Some((step, settings)) = &request.set_at {
             if frame == *step {
@@ -388,6 +403,16 @@ pub async fn run(request: CaptureRequest) {
         }
         app.pointer_down = input.down;
         step_world(&mut app, &input);
+        if fight.is_some() {
+            for punch in app.world.landed_punches() {
+                landed[match punch.struck {
+                    rp::Struck::Head => 0,
+                    rp::Struck::Body => 1,
+                    rp::Struck::Arm => 2,
+                    rp::Struck::Leg => 3,
+                }] += 1;
+            }
+        }
         if let Some((foley, mix)) = sound.as_mut() {
             mix.step(&foley.hear(&app.world));
         }
@@ -410,6 +435,18 @@ pub async fn run(request: CaptureRequest) {
         "world digest {:016x} after {frames} steps",
         rp::inspect::digest(&app.world)
     );
+    if let (Some(seed), Some(_)) = (request.ai_fight, fight) {
+        let by_ai = app.world.materials().fighters_by_ai;
+        println!(
+            "fight {seed} ({}): {} punches landed: on the head {}, the body {}, an arm {}, a leg {}",
+            if by_ai { "the AI's fighters" } else { "the game's own fighters" },
+            landed.iter().sum::<u32>(),
+            landed[0],
+            landed[1],
+            landed[2],
+            landed[3]
+        );
+    }
     if let Some(mut out) = events {
         out.flush().unwrap_or_else(|error| fail(&error.to_string()));
     }
