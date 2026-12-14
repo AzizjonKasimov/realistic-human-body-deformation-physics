@@ -559,7 +559,8 @@ impl World {
         let keep = 1.0 / (1.0 + h * self.materials.linear_drag);
         let fall = self.gravity_px() * h * h;
         let floor_keep = libm::pow(self.materials.floor_friction, 1.0 / substeps as f64);
-        for point in &mut self.points {
+        let mut push = self.floor_push.take();
+        for (index, point) in self.points.iter_mut().enumerate() {
             if point.pinned {
                 point.position = point.home;
                 point.previous = point.home;
@@ -570,11 +571,15 @@ impl World {
             point.position = add(point.position, travel);
             point.position.y += fall;
             if point.position.y > floor_y {
+                if let Some(pushed) = push.as_mut().and_then(|push| push.get_mut(index)) {
+                    *pushed += point.mass * (point.position.y - floor_y);
+                }
                 point.position.y = floor_y;
                 point.previous.x =
                     point.position.x + (point.previous.x - point.position.x) * floor_keep;
             }
         }
+        self.floor_push = push;
     }
 
     /// Moves every bone through one substep at its velocity, under gravity

@@ -1,18 +1,21 @@
 """Which parts of the fighter the floor bears, and how hard, through a list
 of actions played open loop in both worlds: the engine's feet through their
-holds, heel and ball (`print_replay` with `RP_REPLAY_FEET`), and every part
-of the copy's first fighter touching the floor (MuJoCo's contact forces),
-in the body's weights, read every 1/60 s as `replay_ai.py` reads the moves.
-What the engine's holds do not bear its flesh bears.
+holds and through the flesh lying on the floor, heel and ball, and the rest
+of its flesh (`print_replay` with `RP_REPLAY_FEET`), and every part of the
+copy's first fighter touching the floor (MuJoCo's contact forces), in the
+body's weights, read every 1/60 s as `replay_ai.py` reads the moves; each
+foot's whole load in both, its shin's touching included.
 
     .venv_mujoco\\Scripts\\python.exe -I tools\\motion\\mujoco\\foot_loads.py output\\mujoco\\replay_ai\\LABEL\\step_out.csv [more action files] [--times 0.9,1.0,1.1,1.2] [--folder DIR]
 
 Takes the action files `replay_ai.py` writes (its stretches' 20 numbers a
 line, 30 a second). Found on 2026-12-14: an AI's stance rested on its lead
-heel and its rear foot's ball in both worlds, the engine's heel on its soft
-flesh, and a copy's rear foot bore 38 to 67% of the weight where the
-engine's bore 60% for the same moves, as the copy's heel was hard, gone, or
-caught by the shin; the lighter a rear foot, the sooner it lifts to step.
+heel and its rear foot's ball in both worlds; the engine's lead heel bears
+mostly through its soft flesh (about 0.2 of the weight, its hold 0.06 to
+0.1), its rear foot about 70% in all, and a copy's rear foot 60% with no
+heel, 64% with a hard one, 68% with a soft one (0.03 s). The engine grips a
+foot only by what its hold bears (`feet_grip_by_floor`), so a lead foot
+resting on its flesh slides where the copy's grips.
 
 Writes `OUT/NAME_engine.csv` and `OUT/NAME_feet_engine.csv` (the engine's
 run and its feet), `OUT/NAME_feet_copy.csv` (the copy's, a column a part)
@@ -36,6 +39,24 @@ from replay import REPO  # noqa: E402
 from replay_ai import FAR, PairPlayer, reset_at, test_binary  # noqa: E402
 
 FEET = ["lead_heel", "lead_ball", "rear_heel", "rear_ball"]
+FLESH = ["lh_flesh", "lb_flesh", "rh_flesh", "rb_flesh"]
+# The copy's parts of each foot, its shin's touching included as the
+# engine's flesh near the foot is counted with the foot (`feet_line`).
+COPY_FEET = [{"bone13", "bone14", "sole14_0", "sole14_1"}, {"bone19", "bone20", "sole20_0", "sole20_1"}]
+
+
+def engine_totals(e: np.ndarray) -> np.ndarray:
+    """Each row's lead and rear foot's whole load, holds and flesh, and the
+    flesh's elsewhere, from `print_replay`'s feet file."""
+    return np.stack([e[:, 1] + e[:, 2] + e[:, 5] + e[:, 6], e[:, 3] + e[:, 4] + e[:, 7] + e[:, 8], e[:, 9]], axis=1)
+
+
+def copy_totals(parts: list[str], c: np.ndarray) -> np.ndarray:
+    """Each row's lead and rear foot's whole load and the rest, from
+    `copy_parts`."""
+    feet = [[k + 1 for k, n in enumerate(parts) if n in foot] for foot in COPY_FEET]
+    rest = [k + 1 for k, n in enumerate(parts) if not any(n in foot for foot in COPY_FEET)]
+    return np.stack([c[:, feet[0]].sum(axis=1), c[:, feet[1]].sum(axis=1), c[:, rest].sum(axis=1)], axis=1)
 
 
 def engine_feet(binary: Path, actions: Path, out: Path) -> np.ndarray:
@@ -106,14 +127,18 @@ def main():
         parts, c = copy_parts(player, full)
         np.savetxt(args.out / f"{name}_feet_copy.csv", c, delimiter=",", fmt="%.4f",
                    header=",".join(["time"] + parts), comments="")
-        lines.append(f"{name}: the floor's push in the body's weights; engine: its feet's holds (the rest on its flesh) "
-                     f"| copy ({args.folder}): each part touching the floor")
-        lines.append(f"  time  {'  '.join(f'{n:>9s}' for n in FEET)}  holds | {'  '.join(f'{n:>9s}' for n in parts)}")
+        et, ct = engine_totals(e), copy_totals(parts, c)
+        lines.append(f"{name}: the floor's push in the body's weights; engine: each foot's holds and flesh, heel and ball "
+                     f"| copy ({args.folder}): each part touching the floor | each foot's whole load, engine / copy")
+        lines.append(f"  time  {'  '.join(f'{n:>9s}' for n in FEET)}  {'  '.join(f'{n:>9s}' for n in FLESH)} | "
+                     f"{'  '.join(f'{n:>9s}' for n in parts)} |  lead  rear  other")
         for t in times:
             ke = int(np.argmin(np.abs(e[:, 0] - t)))
             kc = int(np.argmin(np.abs(c[:, 0] - t)))
-            lines.append(f"  {t:4.2f}  {'  '.join(f'{v:9.2f}' for v in e[ke, 1:])}  {e[ke, 1:].sum():5.2f} | "
-                         f"{'  '.join(f'{v:9.2f}' for v in c[kc, 1:])}")
+            lines.append(f"  {t:4.2f}  {'  '.join(f'{v:9.2f}' for v in e[ke, 1:5])}  "
+                         f"{'  '.join(f'{v:9.2f}' for v in e[ke, 5:9])} | "
+                         f"{'  '.join(f'{v:9.2f}' for v in c[kc, 1:])} | "
+                         + "  ".join(f"{et[ke, k]:.2f}/{ct[kc, k]:.2f}" for k in range(3)))
         print("\n".join(lines[-len(times) - 2:]), flush=True)
     (args.out / "report.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
 

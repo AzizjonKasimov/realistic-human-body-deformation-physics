@@ -2570,6 +2570,11 @@ pub struct World {
     /// Each foot hold's foot, bone and flesh, as one piece this substep:
     /// the piece its ankle holds it by (`sides.rs`).
     foot_pieces: Vec<Option<sides::BonePiece>>,
+    /// How hard the floor has pushed each point up since a read-out asked
+    /// (`World::measure_floor_push`): the point's mass times how far the
+    /// floor lifted it, summed over every lift; `None`, and nothing
+    /// measured, unless asked.
+    floor_push: Option<Vec<f64>>,
     /// Each bone with its share of the flesh held to it, as one piece this
     /// substep (`sides.rs`).
     bone_pieces: Vec<Option<sides::BonePiece>>,
@@ -2696,6 +2701,7 @@ impl World {
             foot_holds: Vec::new(),
             clashes: Vec::new(),
             foot_pieces: Vec::new(),
+            floor_push: None,
             bone_pieces: Vec::new(),
             joint_sides: Vec::new(),
             stopped_ends: Vec::new(),
@@ -7549,13 +7555,20 @@ impl World {
         if self.materials.floor_lifts_flesh {
             self.lift_sunk_bones_with_flesh(floor_y);
         }
-        for point in &mut self.points {
+        let mut push = self.floor_push.take();
+        for (index, point) in self.points.iter_mut().enumerate() {
             if point.pinned {
                 continue;
             }
             point.position.x = point.position.x.clamp(margin, width - margin);
+            if point.position.y > floor_y {
+                if let Some(pushed) = push.as_mut().and_then(|push| push.get_mut(index)) {
+                    *pushed += point.mass * (point.position.y - floor_y);
+                }
+            }
             point.position.y = point.position.y.min(floor_y);
         }
+        self.floor_push = push;
         for index in 0..self.bones.len() {
             let mut bone = self.bones[index];
             if bone.pinned {
@@ -7631,6 +7644,13 @@ impl World {
                 let at = self.points[point].position;
                 let t = segment_t(at, bone.a, bone.b);
                 let lift = sinks[0] * (1.0 - t) + sinks[1] * t;
+                if let Some(pushed) = self
+                    .floor_push
+                    .as_mut()
+                    .and_then(|push| push.get_mut(point))
+                {
+                    *pushed += self.points[point].mass * lift * share;
+                }
                 self.points[point].position.y -= lift * share;
             }
             self.bones[index].a.y -= sinks[0];

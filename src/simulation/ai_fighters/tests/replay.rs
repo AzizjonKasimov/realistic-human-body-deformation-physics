@@ -17,8 +17,10 @@
 //! own: its hips, its pelvis's and chest's lean, each joint's turn, each
 //! fist's knuckles and middle, each foot's middle, its trunk's turn, and
 //! whether it is down. `RP_REPLAY_FEET=FILE` also writes how hard the floor
-//! bears each of its feet through their holds after every step, heel and
-//! ball (`feet_line`), to see which foot carries the weight as it steps.
+//! bears each of its feet after every step, through their holds and through
+//! the flesh lying on the floor, heel and ball, and how high each heel and
+//! ball stand (`feet_line`), to see which foot carries the weight as it
+//! steps.
 
 use super::*;
 
@@ -57,7 +59,10 @@ fn print_replay() {
     let dt = world.materials.fixed_dt;
     let mut lines = vec![replay_header()];
     let feet_path = std::env::var("RP_REPLAY_FEET").ok();
-    let mut feet_lines = vec!["time,lead_heel,lead_ball,rear_heel,rear_ball".to_string()];
+    let mut feet_lines = vec![FEET_HEADER.to_string()];
+    if feet_path.is_some() {
+        world.measure_floor_push();
+    }
     let mut next = 0;
     let mut played = 0;
     'steps: loop {
@@ -83,7 +88,8 @@ fn print_replay() {
         played += 1;
         lines.push(replay_line(&world, played as f64 * dt, next));
         if feet_path.is_some() {
-            feet_lines.push(feet_line(&world, played as f64 * dt));
+            let push = world.take_floor_push();
+            feet_lines.push(feet_line(&world, played as f64 * dt, &push));
         }
     }
     std::fs::write(&out_path, lines.join("\n") + "\n").expect("the replay file");
@@ -98,20 +104,65 @@ fn print_replay() {
     );
 }
 
-/// How hard the floor bore each of the left fighter's feet through its holds
-/// over the last substep, heel then ball, lead foot first, in the body's
-/// weights (`print_foot_grip`'s measure); 0 for a foot not held.
-fn feet_line(world: &World, time: f64) -> String {
+/// The feet file's columns (`feet_line`).
+const FEET_HEADER: &str = "time,lead_heel,lead_ball,rear_heel,rear_ball,\
+lead_heel_flesh,lead_ball_flesh,rear_heel_flesh,rear_ball_flesh,flesh_elsewhere,\
+lead_heel_mm,lead_ball_mm,rear_heel_mm,rear_ball_mm";
+
+/// How hard the floor bore each of the left fighter's feet, in the body's
+/// weights, lead foot first: through its holds over the last substep, heel
+/// then ball (`print_foot_grip`'s measure; 0 for a foot not held); then
+/// through the flesh lying on the floor, over the step on average (`push`,
+/// `World::take_floor_push`), the flesh near each foot's bone by the half of
+/// it nearer the heel or the ball, and the rest of the fighter's flesh; then
+/// how high each foot's heel and ball stand above the floor, in mm.
+fn feet_line(world: &World, time: f64, push: &[f64]) -> String {
     let (rig, _) = fighter_of(world, 0);
     let h = world.materials.fixed_dt / world.materials.substeps as f64;
     let weight =
         crate::simulation::tissue::BODY_MASS_KG * world.materials.gravity * world.newtons() * h;
     let mut values = vec![time];
+    let mut ends = Vec::new();
     for &foot in &rig.feet {
         let hold = world.foot_holds.iter().find(|hold| hold.bone == foot);
         for end in 0..2 {
             values.push(hold.map_or(0.0, |hold| -hold.impulse[end].y / weight));
         }
+        let bone = world.bones[foot];
+        let ball = hold.map_or(bone.b, |hold| hold.ball(bone.a, bone.b));
+        ends.push((bone.a, ball));
+    }
+    // Mass times lift, summed over the step's substeps, is the impulse times
+    // the substep's length: over h, and over the substeps for the average.
+    let flesh_unit = weight * h * world.materials.substeps.max(1) as f64;
+    let mut flesh = [0.0; 5];
+    for (index, &pushed) in push.iter().enumerate() {
+        let Some(point) = world.points.get(index) else {
+            continue;
+        };
+        if pushed <= 0.0 || point.body != 0 {
+            continue;
+        }
+        // The nearer foot, if the point lies within the foot's own length of
+        // its bone, heel to ball; else elsewhere.
+        let mut part = 4;
+        let mut nearest = f64::INFINITY;
+        for (foot, &(heel, ball)) in ends.iter().enumerate() {
+            let t = crate::simulation::segment_t(point.position, heel, ball);
+            let on = add(heel, scale(subtract(ball, heel), t));
+            let off = distance(point.position, on);
+            if off < distance(heel, ball) && off < nearest {
+                nearest = off;
+                part = foot * 2 + usize::from(t > 0.5);
+            }
+        }
+        flesh[part] += pushed / flesh_unit;
+    }
+    values.extend(flesh);
+    let mm = world.mm_per_px();
+    for &(heel, ball) in &ends {
+        values.push((world.floor_y - heel.y) * mm);
+        values.push((world.floor_y - ball.y) * mm);
     }
     values
         .iter()

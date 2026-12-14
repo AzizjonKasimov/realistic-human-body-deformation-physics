@@ -255,3 +255,27 @@ fn feet_ends(world: &World) -> [[[(f64, bool); 2]; 2]; 2] {
     }
     ends
 }
+
+impl World {
+    /// Starts measuring how hard the floor pushes each point of flesh up,
+    /// from nothing (`take_floor_push`), for read-outs of which parts the
+    /// floor bears: a foot's holds bear only part of a fighter, its flesh
+    /// lying on the floor the rest (`print_replay`'s `RP_REPLAY_FEET`).
+    /// Measuring moves nothing.
+    pub fn measure_floor_push(&mut self) {
+        self.floor_push = Some(vec![0.0; self.points.len()]);
+    }
+
+    /// How hard the floor pushed each point up since `measure_floor_push`
+    /// or the last take, index for index: the point's mass times how far
+    /// the floor lifted it, summed over every lift (each lift an impulse
+    /// times the substep's length); and goes on measuring from nothing.
+    /// Empty when nothing is measured.
+    pub fn take_floor_push(&mut self) -> Vec<f64> {
+        let points = self.points.len();
+        self.floor_push
+            .as_mut()
+            .map(|push| std::mem::replace(push, vec![0.0; points]))
+            .unwrap_or_default()
+    }
+}

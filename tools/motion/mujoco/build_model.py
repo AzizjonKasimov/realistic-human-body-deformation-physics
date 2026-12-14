@@ -132,16 +132,21 @@ WRIST_JOINTS = {"lead_wrist", "rear_wrist"}
 # dipping as the engine's do and the leg joints turning as its do.
 SPEED_STRENGTH_JOINTS = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
 SWITCHING_JOINTS = [2, 3, 7, 8, 9, 13, 14, 15]
-# Whether the heel's sphere touches the floor. The engine's feet stand on
-# the balls alone: its foot holds' heels bear nothing (`heel_rest` 0) and
-# its heels stand 3 to 10 cm up. With a hard heel to rock on, the copy's
-# lead foot stepped 11 cm forward as the 3.4-million-sample AI crossed, its
-# hips going forward, where the engine's foot slid 4 cm back and its hips
-# went back at 0.18 m/s; without it the copy's went back at 0.10
-# (`replay_ai.py`, 2026-12-14). With the leg rules too, the engine's random
-# keys found the longer practice's AI worse in the copy as in the engine
-# (a fighter-minute's head turning 82 to 64 rad/s, the engine's 94 to 41),
-# where the copy without the three had found it no worse (95 to 97).
+# Whether the heel's sphere touches the floor. With a hard heel to rock on,
+# the copy's lead foot stepped 11 cm forward as the 3.4-million-sample AI
+# crossed, its hips going forward, where the engine's foot slid 4 cm back
+# and its hips went back at 0.18 m/s; without it the copy's went back at
+# 0.10 (`replay_ai.py`, 2026-12-14). With the leg rules too, the engine's
+# random keys found the longer practice's AI worse in the copy as in the
+# engine (a fighter-minute's head turning 82 to 64 rad/s, the engine's 94 to
+# 41), where the copy without the three had found it no worse (95 to 97).
+# The engine's lead heel does bear weight, mostly through its soft flesh
+# (about 0.2 of the body's weight, its hold 0.06 to 0.1; `foot_loads.py`):
+# a heel, hard or soft (a 0.03 s contact), brought the copy's loads nearer
+# (the rear foot's 60% standing to 64 and 68%, the engine's 66%), but made
+# its steps in the AIs' own moves, replayed open loop, longer still than
+# the engine's (the 3.4-million-sample AI's step in 87 and 105 cm against
+# 84 without a heel and the engine's 55), so none is built in.
 HEEL_TOUCHES = False
 # The sparring partner: how far apart the two fighters' stand points are as
 # built, in body heights (the game's, `view::FIGHTER_SPACING`); its head's
