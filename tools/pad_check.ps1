@@ -388,6 +388,20 @@ function Save-Screenshot([string]$Name, $Session = $page) {
     Write-Host "wrote $path"
 }
 
+# The start card's line about the controllers, once it matches `$Pattern`
+# or after 10 s. The card changes on the page's next frame, which a busy PC
+# can hold back for longer than a fixed wait.
+function Wait-PadsLine([string]$Pattern) {
+    $deadline = (Get-Date).AddSeconds(10)
+    while ($true) {
+        $line = Invoke-PageScript $page "return document.getElementById('pads').textContent;"
+        if ($line -match $Pattern -or (Get-Date) -gt $deadline) {
+            return $line
+        }
+        Start-Sleep -Milliseconds 100
+    }
+}
+
 # What the page counted so far (web/analytics.js), by name.
 function Get-Counted {
     return @(Invoke-PageScript $page "return (window.__analytics || []).map(event => event.name);")
@@ -465,7 +479,7 @@ try {
         $problems.Add("Before any controller, the start card said '$before'.")
     }
     Invoke-PageScript $page "window.__fakePads.connect(0, 'DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)'); return true;" | Out-Null
-    Wait-Page 0.5
+    Wait-PadsLine "DualSense connected" | Out-Null
     $card = Invoke-PageScript $page @"
 const card = document.querySelector('#gate .card');
 return {
@@ -485,8 +499,7 @@ return {
     }
     # A controller the browser cannot rumble is named as one.
     Invoke-PageScript $page "window.__fakePads.connect(3, 'Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 09cc)', false); return true;" | Out-Null
-    Wait-Page 0.4
-    $silent = Invoke-PageScript $page "return document.getElementById('pads').textContent;"
+    $silent = Wait-PadsLine "cannot make the DualShock 4 rumble"
     if ($silent -notmatch "cannot make the DualShock 4 rumble") {
         $problems.Add("With a controller the browser cannot rumble, the start card said '$silent'.")
     }
@@ -769,7 +782,10 @@ return await new Promise(done => {
             $padZoom = Invoke-PageScript $phone ($zoomCoverage + "return zoomCoverage('both');")
             Save-Screenshot "phone-$($iphone.Name)-controller.png" $phone
 
-            $phoneLines.Add("  held $held, safe areas $($iphone.Insets -join '/') px: the join screen lets a pinch zoom it on $(Format-Share $joinZoom.pinch); the controller ($($joined.who)) on $(Format-Share $padZoom.pinch), and a double tap on $(Format-Share $padZoom.doubleTap)")
+            # The phone's name for its fighter, without its middle dot, which
+            # a log read through another code page would garble.
+            $who = $joined.who -replace "\s*·\s*", ", "
+            $phoneLines.Add("  held $held, safe areas $($iphone.Insets -join '/') px: the join screen lets a pinch zoom it on $(Format-Share $joinZoom.pinch); the controller ($who) on $(Format-Share $padZoom.pinch), and a double tap on $(Format-Share $padZoom.doubleTap)")
             if ($joinZoom.pinch -gt 0) {
                 $problems.Add("On an iPhone held $held, a pinch could zoom the phone's join screen on $(Format-Share $joinZoom.pinch) of it: $($joinZoom.where -join ', ').")
             }

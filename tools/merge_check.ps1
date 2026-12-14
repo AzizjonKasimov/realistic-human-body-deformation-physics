@@ -35,7 +35,9 @@ The round runs these steps, each logged in -Out (output\merge_check):
   parity   parity.ps1: the browser build simulates as the native one
   bench    bench.ps1: the step time against the commit
   web      the phone checks (touch_check.ps1) upright and sideways, and with
-           -Fight the Fight page's too
+           -Fight the Fight page's too, then its game controllers and the
+           phones' page, which an iPhone must not be able to zoom
+           (pad_check.ps1, which needs the internet)
   game     with -Fight, the game's tests, built on the working tree's engine
            (fight_check.ps1)
   bouts    with -Fight, the game's bout trial in Classic and in AI mode on
@@ -97,7 +99,8 @@ The working tree against main.
 .EXAMPLE
 .\tools\merge_check.ps1 -Ref origin/main -Fight E:\PersonalProjects\realistic_physics_fight
 Against what is live, with the game's side of a release: its tests, its
-bouts in Classic and in AI mode, and the Fight page's phone checks.
+bouts in Classic and in AI mode, the Fight page's phone checks, and its
+controllers and phone page (pad_check.ps1).
 #>
 param(
     [string]$Ref = "main",
@@ -241,6 +244,11 @@ Invoke-Step "web" "$fightState" {
         if ($Fight) {
             Invoke-Tool "touch_check.ps1" @("-Fight", "-Size", $size)
         }
+    }
+    if ($Fight) {
+        # The Fight page's game controllers, and the phones' page, which an
+        # iPhone must not be able to zoom (needs the internet).
+        Invoke-Tool "pad_check.ps1" @()
     }
 }
 
@@ -664,8 +672,13 @@ $randomReport = Join-Path $compareOut "random_diff.txt"
 
 Add-Step $must "The tests and verify.ps1" "verify"
 Add-Step $must "The browser build simulates as the native one" "parity" (Get-Lines (Join-Path $repoRoot "output\parity\report.txt") "scenarios match exactly")
-$phones = Get-Lines (Join-Path $Out "web.log") "^Touch on a "
-Add-Step $must "The browser still runs smoothly (phone checks)" "web" ($phones | ForEach-Object { $_.TrimEnd(":") })
+$webLog = Join-Path $Out "web.log"
+$phones = Get-Lines $webLog "^Touch on a "
+# With -Fight, pad_check.ps1's lines too: how much of the phones' page an
+# iPhone could zoom, held each way, and anything a check found wrong.
+$padLines = Get-Lines $webLog "^\s*(held (sideways|upright) |FAIL: )"
+$webCheck = if ($Fight) { "The browser still runs smoothly (phone checks), and the Fight page's controllers and phone page" } else { "The browser still runs smoothly (phone checks)" }
+Add-Step $must $webCheck "web" (@($phones | ForEach-Object { $_.TrimEnd(":") }) + $padLines)
 $slow = @($phones | Where-Object { $_ -match ", (\d+) fps" -and [int]$Matches[1] -lt 60 })
 if ($slow -and $exits["web"] -eq 0) {
     $rows[$rows.Count - 1].Verdict = "LOOK"
