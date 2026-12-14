@@ -1,5 +1,6 @@
 """Where an AI's pay comes from in the MuJoCo practice: its own moves (the
-mean of what it would try, no trial noise) played in several copies, each
+mean of what it would try, no trial noise) played in several pairs of
+copies (`pair_env.PairPractice`, both fighters moved by it), each
 pay part averaged over the moments a punch is under way and over the
 others, with the punches thrown, landed and met by the guard, and the
 falls. Practice teaches whatever pays more, so a punch worth less a moment
@@ -21,7 +22,7 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from fighter_env import Practice  # noqa: E402
+
 
 PARTS = ["pay", "task", "proper", "effort", "guard", "jump", "shaping"]
 
@@ -30,15 +31,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("policy", type=Path)
     parser.add_argument("--folder", type=Path, default=Path("output/mujoco"))
-    parser.add_argument("--copies", type=int, default=16)
+    parser.add_argument("--copies", type=int, default=16, help="fighters (two to a pair)")
     parser.add_argument("--actions", type=int, default=600)
     parser.add_argument("--no-vary", action="store_true", help="every copy's body as built, no pushes")
-    parser.add_argument("--gaps", default=None, help="the partner's preferred gaps instead, as LOW,HIGH body heights")
     args = parser.parse_args()
-    if args.gaps:
-        import fighter_env
-
-        fighter_env.PARTNER_GAPS = tuple(float(v) for v in args.gaps.split(","))
+    from pair_env import PairPractice
     import torch
     from fighter_env import EFFORT_COST, GUARD_COST, AIM_JUMP_COST
     from ppo import OBS, Actor, Normaliser, engine_action, load_actor, stance_action
@@ -51,34 +48,35 @@ def main():
     counts = {"punching": 0, "not punching": 0}
     punched = landed = guard_hits = falls = 0
     landing_speeds, guard_speeds = [], []
-    copies = [Practice(args.folder, 1000 + k, vary=not args.no_vary, punches=True) for k in range(args.copies)]
-    obs = np.stack([p.reset() for p in copies])
+    pairs = [PairPractice(args.folder, 1000 + k, vary=not args.no_vary) for k in range(max(args.copies // 2, 1))]
+    obs = np.concatenate([p.reset() for p in pairs])
     for _ in range(args.actions):
         with torch.no_grad():
             mean = torch.tanh(actor(norm(torch.as_tensor(obs, dtype=torch.float32))))
             actions = engine_action(mean).numpy()
-        for k, p in enumerate(copies):
-            kind = "punching" if p.punch is not None else "not punching"
-            o, pay, fell, out, info = p.step(actions[k])
-            parts = {"pay": pay, "task": info["task"], "proper": info["proper"],
-                     "effort": -EFFORT_COST * info["effort"], "guard": -GUARD_COST * info["guard"],
-                     "jump": -AIM_JUMP_COST * info["jump"], "shaping": info["shaping"]}
-            for part in PARTS:
-                sums[kind][part] += parts[part]
-            counts[kind] += 1
-            punched += int(info["punched"])
-            if info["landed"]:
-                landed += 1
-                landing_speeds.append(info["landing_speed"])
-            if info["guard_hit"]:
-                guard_hits += 1
-                guard_speeds.append(info["guard_hit_speed"])
-            if fell or out:
-                falls += int(fell)
+        for w, p in enumerate(pairs):
+            kinds = ["punching" if s.punch is not None else "not punching" for s in p.sides]
+            o, pay, fell, out, info = p.step(actions[2 * w:2 * w + 2])
+            for i in range(2):
+                parts = {"pay": pay[i], "task": info[i]["task"], "proper": info[i]["proper"],
+                         "effort": -EFFORT_COST * info[i]["effort"], "guard": -GUARD_COST * info[i]["guard"],
+                         "jump": -AIM_JUMP_COST * info[i]["jump"], "shaping": info[i]["shaping"]}
+                for part in PARTS:
+                    sums[kinds[i]][part] += parts[part]
+                counts[kinds[i]] += 1
+                punched += int(info[i]["punched"])
+                if info[i]["landed"]:
+                    landed += 1
+                    landing_speeds.append(info[i]["landing_speed"])
+                if info[i]["guard_hit"]:
+                    guard_hits += 1
+                    guard_speeds.append(info[i]["guard_hit_speed"])
+                falls += int(fell[i])
+            if fell.any() or out.any():
                 o = p.reset()
-            obs[k] = o
-    minutes = args.copies * args.actions / 30.0 / 60.0
-    print(f"{args.policy}: {args.copies} copies x {args.actions} actions ({minutes:.1f} fighter-minutes)")
+            obs[2 * w:2 * w + 2] = o
+    minutes = 2 * len(pairs) * args.actions / 30.0 / 60.0
+    print(f"{args.policy}: {2 * len(pairs)} fighters in pairs x {args.actions} actions ({minutes:.1f} fighter-minutes)")
     print(f"  punches {punched}, landed on the head {landed}"
           + (f" at {np.mean(landing_speeds):.1f} m/s" if landing_speeds else "")
           + f", into the guard {guard_hits}" + (f" at {np.mean(guard_speeds):.1f} m/s" if guard_speeds else "")
