@@ -408,7 +408,8 @@ def main():
     writer = csv.writer(log)
     writer.writerow(["update", "minutes", "samples", "samples_per_s", "pay", "try_seconds", "falls_per_min", "task",
                      "effort", "guard", "jump", "stand_speed", "advance_speed", "retreat_speed", "std", "lr", "kl",
-                     "punches_per_min", "landed_share", "landing_speed", "proper_pay", "guard_hit_share", "guard_hit_speed"])
+                     "punches_per_min", "landed_share", "landing_speed", "proper_pay", "guard_hit_share", "guard_hit_speed",
+                     "valued_on"])
     start = time.perf_counter()
     samples, update = 0, 0
     next_save = args.save_every if args.save_every > 0 else float("inf")
@@ -418,6 +419,10 @@ def main():
         if minutes >= args.minutes:
             break
         infos = []
+        # The learner's value put on each try out of time, the mean over the
+        # rollout: where it drifts far from what a try earns, the value fed
+        # back on itself (run pair20).
+        valued_on = []
         began = time.perf_counter()
         for t in range(T):
             with torch.no_grad():
@@ -445,7 +450,9 @@ def main():
             if out_t.any():
                 # A try out of time is valued on from where it stopped.
                 with torch.no_grad():
-                    pay_t = pay_t + args.gamma * critic(norm(torch.as_tensor(final, device=device))) * out_t
+                    valued = args.gamma * critic(norm(torch.as_tensor(final, device=device))) * out_t
+                    pay_t = pay_t + valued
+                    valued_on.append(float(valued.sum() / out_t.sum()))
             buf_obs[t], buf_u[t], buf_logp[t], buf_val[t], buf_mean[t] = obs, u, logp, value, mean
             buf_rew[t] = pay_t
             buf_done[t] = torch.as_tensor(fell | out, device=device, dtype=torch.float32)
@@ -528,6 +535,7 @@ def main():
                 float(info[info[:, 7] > 0, 8].mean()) if landed else float("nan"), float(info[:, 6].sum() / max(punched, 1.0))]
         guarded = float(info[:, 10].sum())
         row += [guarded / punched if punched else float("nan"), float(info[info[:, 10] > 0, 11].mean()) if guarded else float("nan")]
+        row += [float(np.mean(valued_on)) if valued_on else float("nan")]
         writer.writerow([f"{v:.5g}" if isinstance(v, float) else v for v in row])
         log.flush()
         if update % 10 == 1:

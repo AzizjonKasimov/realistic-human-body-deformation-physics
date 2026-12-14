@@ -216,10 +216,12 @@ class PairPractice:
         """Where the other fighter's jaw is, in fighter `k`'s own frame."""
         return self.sides[k].f.own(self.other(k).jaw_site)
 
-    def observe(self, k: int, before) -> np.ndarray:
+    def observe(self, k: int, before, jaw: np.ndarray | None = None) -> np.ndarray:
+        """What fighter `k` sees, the other's jaw where it is now, or at
+        `jaw` (in `k`'s own frame)."""
         s = self.sides[k]
         trunk = s.f.trunk_seen(s.seats, s.seat_speeds) if s.f.turns_trunk else None
-        return s.f.observation(before, s.move, s.age, s.last, self.jaw(k), trunk)
+        return s.f.observation(before, s.move, s.age, s.last, self.jaw(k) if jaw is None else jaw, trunk)
 
     def reach(self, s: Side, hand: int) -> float:
         r = s.f.reading()
@@ -268,6 +270,9 @@ class PairPractice:
         m, d = self.model, self.data
         actions = np.asarray(actions, dtype=np.float32)
         sides = self.sides
+        # Where each sees the other's jaw as the action begins: a try that
+        # ends because the other fell ends on this (`_after`).
+        jaws = [self.jaw(k) for k in range(2)]
         aims = [s.f.aims(a) for s, a in zip(sides, actions)]
         hips_before = [s.f.own(s.f.pelvis[1]) for s in sides]
         tally = [{"effort": 0.0, "guard": 0.0, "unasked": 0.0, "proper": 0.0} for _ in sides]
@@ -305,7 +310,7 @@ class PairPractice:
                     self.on_engine_step()
                 for k, s in enumerate(sides):
                     self._engine_step(k, s, tally[k])
-        return self._after(actions, hips_before, tally, max(steps, 1))
+        return self._after(actions, hips_before, tally, max(steps, 1), jaws)
 
     def _engine_step(self, k: int, s: Side, tally: dict) -> None:
         d, f = self.data, s.f
@@ -346,7 +351,7 @@ class PairPractice:
             if key != NO_KEY:
                 s.keys.append(key)
 
-    def _after(self, actions, hips_before, tally, steps):
+    def _after(self, actions, hips_before, tally, steps, jaws):
         d = self.data
         self.time += ACTION_SECONDS
         fell = [s.f.fallen() or not np.all(np.isfinite(d.qpos)) for s in self.sides]
@@ -398,7 +403,14 @@ class PairPractice:
             pays[k] += shaping
             infos[k]["shaping"] = shaping
             if not fell[k]:
-                obs[k] = self.observe(k, s.before)
+                # A try ended by the other's fall is valued on from what this
+                # fighter sees with the other still where it stood as the
+                # action began (the learner values a try out of time from
+                # its last sight): seen down on the floor, the other's jaw
+                # lay where no moment of practice had shown it, the value
+                # put on it drifted, and fed back, it took the pay a moment
+                # to -156 within 7 minutes (run pair20, 2026-12-14).
+                obs[k] = self.observe(k, s.before, jaws[k] if fell[1 - k] else None)
         if not ended:
             for s in self.sides:
                 s.before = s.f.reading()
