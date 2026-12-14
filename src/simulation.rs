@@ -673,6 +673,20 @@ pub struct Materials {
     /// above all standing (the README's Recorded Motion And The Movement
     /// AI); why is not found. Read as the fighter is built.
     pub feet_rest_flat: bool,
+    /// Whether a side-view fighter's foot without toes rests on pads as
+    /// thick as a real foot's: its bone's heel end on a heel pad of 18 mm,
+    /// its ball end on 11 mm of flesh, each pressed to `HEEL_PAD_LOADED` of
+    /// its thickness under the body's weight (`fighter.rs`), the flesh
+    /// further under the bone bearing as the bone it stands for does. The
+    /// figure's foot bone runs high through the foot, from beside the ankle
+    /// to above the ball: taken all for pad, the 3.7 cm of flesh under its
+    /// ball and the 5.8 cm under its heel let the AI's fighter's lead heel
+    /// sink about 4 cm under a third of its weight, where a real heel, its
+    /// bone on a pad about 18 mm thick, sinks about 1 cm under all of it
+    /// (the user's direction of 2026-12-14: an engine realistic in grip,
+    /// friction and weight). False as built, so that the fights play as
+    /// before. Read as the fighter is built.
+    pub firm_feet: bool,
     /// Whether the side-view fighters the engine builds
     /// (`create_side_fighters`) are moved by the movement AI rather than by
     /// the hand-written moves (`ai_fighters.rs`): each stands, steps toward
@@ -1029,6 +1043,7 @@ impl Default for Materials {
             muscle_lag: 0.0,
             muscle_speed_implicit: false,
             feet_rest_flat: false,
+            firm_feet: false,
             fighters_by_ai: false,
             legs_across_hertz: 2.0,
             legs_tilt_hertz: 3.0,

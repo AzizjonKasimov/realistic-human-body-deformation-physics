@@ -791,6 +791,9 @@ fn a_fighter_landing_on_its_hand_keeps_its_wrist() {
             ("muscle_activation", "true"),
             ("muscle_speed_strength", "true"),
             ("joint_floor_passes", passes),
+            // On the feet it was found on: on firm feet (`firm_feet`) try
+            // 20's fighter no longer lands on its hand.
+            ("firm_feet", "false"),
         ]
         .map(|(name, value)| (name.to_string(), value.to_string()))
         .to_vec()

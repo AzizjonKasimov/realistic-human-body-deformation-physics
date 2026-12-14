@@ -90,6 +90,7 @@ named_settings!(
     muscle_lag,
     muscle_speed_implicit,
     feet_rest_flat,
+    firm_feet,
     fighters_by_ai,
     legs_across_hertz,
     legs_tilt_hertz,

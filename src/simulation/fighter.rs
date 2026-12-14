@@ -585,6 +585,10 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
     world.set_floor_y(frame.point(0.0, 1.0).y);
     for (side, foot) in rig.feet.into_iter().enumerate() {
         let Some(toes) = rig.toes else {
+            if materials.firm_feet {
+                world.bones[foot].sole = firm_foot_levels(&world, frame).1;
+                continue;
+            }
             let bone = world.bones[foot];
             let resting = (world.floor_y() - bone.a.y).min(world.floor_y() - bone.b.y);
             world.bones[foot].sole = resting.max(0.0) * HEEL_PAD_LOADED;
@@ -608,7 +612,10 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
             let (ball, _) = profile::toes_above_floor();
             world.plant_toes(foot, toes.bones[side], ball * frame.height);
         }
-        if materials.feet_rest_flat {
+        if materials.firm_feet && rig.toes.is_none() {
+            let (heel, ball) = firm_foot_levels(&world, frame);
+            world.rest_heel(foot, (heel - ball).max(0.0));
+        } else if materials.feet_rest_flat {
             let rise = profile::heel_above_ball(rig.toes.is_some()) * frame.height;
             world.rest_heel(foot, rise);
         }
@@ -639,6 +646,27 @@ fn settle_side_fighter(world: &mut World, frame: BodyFrame, mut watch: impl FnMu
 /// How much of its thickness the flesh of a sole keeps under the body's
 /// weight (`BoneSegment::sole`).
 const HEEL_PAD_LOADED: f64 = 0.55;
+
+/// How thick a real foot's pads are, in mm, under its heel bone and under
+/// the heads of its metatarsals (`Materials::firm_feet`): the heel pad about
+/// 18 mm (12 to 28) in ultrasound studies, pressed to about half under the
+/// body's weight; the soft tissue under the metatarsal heads 8.9 to 13.5 mm,
+/// pressed about 40%.
+const HEEL_PAD_MM: f64 = 18.0;
+const BALL_PAD_MM: f64 = 11.0;
+
+/// How high a foot without toes rests above the floor bearing the body's
+/// weight on firm feet (`Materials::firm_feet`), in pixels: its bone's heel
+/// end and its ball end, each where it stands with the foot flat less what
+/// its real pad gives under that weight.
+fn firm_foot_levels(world: &World, frame: BodyFrame) -> (f64, f64) {
+    let (heel, ball) = profile::foot_ends_above_floor();
+    let give = (1.0 - HEEL_PAD_LOADED) / world.mm_per_px();
+    (
+        heel * frame.height - HEEL_PAD_MM * give,
+        ball * frame.height - BALL_PAD_MM * give,
+    )
+}
 
 /// How many steps a new fighter settles under its own weight, its muscles
 /// learning to carry it all the while, and over how many of those it takes

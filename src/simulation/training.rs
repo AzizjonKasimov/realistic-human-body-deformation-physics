@@ -1162,6 +1162,10 @@ pub(crate) fn as_the_ais_learned(materials: Materials) -> Materials {
         // standing on its heel's soft flesh gripped with a third to a fifth
         // of that, and slid.
         feet_grip_by_flesh: true,
+        // On firm feet, its bones resting on pads as thick as a real foot's
+        // (the same direction): with all the flesh under its foot bone taken
+        // for pad, its lead heel sank about 4 cm under a third of its weight.
+        firm_feet: true,
         // Its feet bend at the toes (`toes.rs`): on stiff feet, the AI
         // stepping forward stood its rear ankle at its toes-up stop on a
         // third of its steps. `fighter_toes=false` builds the game's stiff

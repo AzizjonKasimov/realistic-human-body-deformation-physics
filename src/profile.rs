@@ -372,6 +372,16 @@ pub(crate) fn heel_above_ball(with_toes: bool) -> f64 {
     FOOT_HEEL_END.1 - ball
 }
 
+/// How high a foot's bone's heel end and ball end stand above the floor with
+/// the foot flat on it, in body heights, before the sole is pressed
+/// (`Materials::firm_feet`).
+pub(crate) fn foot_ends_above_floor() -> (f64, f64) {
+    (
+        ANKLE_HEIGHT + FOOT_HEEL_END.1,
+        ANKLE_HEIGHT + FOOT_BALL_END.1,
+    )
+}
+
 /// How high the point the toes turn about, and their bone's end, stand above
 /// the floor with the foot flat on it, in body heights, before the sole is
 /// pressed (`simulation::toes`).
