@@ -30,13 +30,27 @@ checks that:
   once picked, the page drives it over a fake WebHID on Bluetooth: its
   effects reports, their CRC-32s, rumble started and stopped, and its own
   input reports playing the fighter;
-- and the page logs no errors.
+- a phone cannot zoom its page on an iPhone (since Fight v0.11.3): Show the
+  QR code gives a link, which a second tab opens at an iPhone's sizes,
+  sideways (844x390) and upright (390x844), with an iPhone's safe areas put
+  in (desktop browsers report them as 0); on its join screen and, once it
+  has joined, on its controller, the check reads where iPhone Safari would
+  let a touch pinch-zoom or double-tap-zoom the page, by WebKit's own
+  touch-action rules, every 2 px. Safari ignores the viewport's
+  user-scalable=no, and once anything zooms the page, double taps zoom it
+  too, so the controller must allow neither anywhere and the join screen no
+  pinch anywhere. It prints the shares, and its screenshots mark the places
+  (red pinch, orange double tap). The phone joins through PeerJS's public
+  server, so this needs the internet;
+- and neither page logs errors.
 
 Screenshots go to output\pad_check. No agent can press a real controller's
 buttons: this checks the page's and the game's side, not the browser's
 reading of a real controller, its rumble motors, or whether a real press
 starts the sound (Chrome and Edge treat one as a gesture; a fake press is not
-one, so the browser runs here without its autoplay rule).
+one, so the browser runs here without its autoplay rule). Nor is the phone
+an iPhone: the zoom is judged by WebKit's rules read from its source, not by
+Safari itself.
 
 .PARAMETER Size
 The window in CSS pixels, WIDTHxHEIGHT.
@@ -74,6 +88,8 @@ if (-not (Test-Path -LiteralPath (Join-Path $siteDir "fight\index.html"))) {
 
 $problems = [System.Collections.Generic.List[string]]::new()
 $errors = [System.Collections.Generic.List[string]]::new()
+$phoneErrors = [System.Collections.Generic.List[string]]::new()
+$phoneLines = [System.Collections.Generic.List[string]]::new()
 
 # Fake controllers in place of the browser's own, before the page's scripts
 # run: window.__fakePads connects one, presses its buttons (by their place in
@@ -215,6 +231,127 @@ return {
 };
 "@
 
+# An iPhone's screen in CSS pixels, held sideways and upright, with its safe
+# areas (top, right, bottom, left): the strips beside its notch and its home
+# bar, which the phone's page keeps its buttons out of
+# (env(safe-area-inset-*)) and which desktop browsers report as 0.
+$iphones = @(
+    @{ Name = "sideways"; Width = 844; Height = 390; Insets = @(0, 59, 0, 59); Orientation = @{ type = "landscapePrimary"; angle = 90 } },
+    @{ Name = "upright"; Width = 390; Height = 844; Insets = @(59, 0, 34, 0); Orientation = @{ type = "portraitPrimary"; angle = 0 } }
+)
+
+# Where iPhone Safari would let a touch zoom the page, by WebKit's own rules
+# (WebKit main at 469afa6c46be, 2026-12-14): the used touch-action of the
+# element under each point (StyleAdjuster.cpp, computeUsedTouchAction; a box
+# whose overflow is auto or scroll starts again from auto, and Chrome reports
+# overlay as auto too), pinch zoom allowed by auto, manipulation, or
+# pinch-zoom in it (TouchAction.h, touchActionsAllowPinchZoom), and double-tap
+# zoom, which Safari turns on once the page is off its start size
+# (WKWebViewIOS.mm, _allowsDoubleTapGestures), allowed unless it is none or
+# manipulation (TouchAction.h, touchActionAllowsDoubleTapToZoom, checked for
+# each touch by WKTouchActionGestureRecognizer.mm). WebKit also turns double
+# taps off for a tap on a button or link under any touch-action but auto
+# (Element::allowsDoubleTapGesture), which this leaves out: it can count a
+# double tap that Safari would refuse, never miss one it would allow.
+# zoomCoverage("pinch" or "both") counts every 2 px of the window and returns
+# the shares in percent and the places allowing what it judges, which it also
+# marks on the page (#zoom-overlay: red pinch, orange double tap alone) for a
+# screenshot.
+$zoomCoverage = @'
+const zoomCoverage = judge => {
+  const step = 2;
+  const usedOf = new Map();
+  const used = element => {
+    if (!element) {
+      return "auto";
+    }
+    if (usedOf.has(element)) {
+      return usedOf.get(element);
+    }
+    const style = getComputedStyle(element);
+    // A box that scrolls starts again from auto; then a value of its own
+    // narrows what it inherits from its parent.
+    const scrolls = ["auto", "scroll"].includes(style.overflowX) || ["auto", "scroll"].includes(style.overflowY);
+    let value = scrolls ? "auto" : used(element.parentElement);
+    const own = style.touchAction;
+    if (own === "auto") {
+      // Inherited as it is.
+    } else if (value === "none" || own === "none") {
+      value = "none";
+    } else if (value === "auto" || value === "manipulation") {
+      value = own;
+    } else if (own !== "manipulation") {
+      const have = value.split(" ");
+      const shared = own.split(" ").filter(part => have.includes(part));
+      value = shared.length ? shared.join(" ") : "none";
+    }
+    usedOf.set(element, value);
+    return value;
+  };
+  const describe = element => element
+    ? element.tagName.toLowerCase() + (element.id ? "#" + element.id : "") + Array.from(element.classList, name => "." + name).join("")
+    : "(nothing)";
+  const width = innerWidth;
+  const height = innerHeight;
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const marks = canvas.getContext("2d");
+  const places = new Map();
+  let total = 0;
+  let pinch = 0;
+  let doubleTap = 0;
+  for (let y = step / 2; y < height; y += step) {
+    for (let x = step / 2; x < width; x += step) {
+      const element = document.elementFromPoint(x, y);
+      const value = used(element);
+      const pinches = value === "auto" || value === "manipulation" || value.split(" ").includes("pinch-zoom");
+      const taps = value !== "none" && value !== "manipulation";
+      total += 1;
+      pinch += pinches ? 1 : 0;
+      doubleTap += taps ? 1 : 0;
+      if (pinches || (taps && judge === "both")) {
+        const place = describe(element) + " [" + value + "]";
+        places.set(place, (places.get(place) || 0) + 1);
+        marks.fillStyle = pinches ? "rgba(255, 0, 0, 0.55)" : "rgba(255, 150, 0, 0.55)";
+        marks.fillRect(x - step / 2, y - step / 2, step, step);
+      }
+    }
+  }
+  canvas.id = "zoom-overlay";
+  canvas.style.cssText = "position: fixed; left: 0; top: 0; width: " + width + "px; height: " + height + "px; pointer-events: none; z-index: 99999;";
+  document.body.appendChild(canvas);
+  const share = count => 100 * count / total;
+  return {
+    viewport: width + "x" + height,
+    pinch: share(pinch),
+    doubleTap: share(doubleTap),
+    where: Array.from(places.entries()).sort((a, b) => b[1] - a[1]).slice(0, 6)
+      .map(entry => entry[0] + " " + share(entry[1]).toFixed(1) + "%")
+  };
+};
+'@
+
+# The safe areas and window the phone's page sees, to make sure the browser
+# put them in.
+$phoneScreen = @'
+const probe = document.createElement("div");
+probe.style.cssText = "position: fixed; visibility: hidden; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);";
+document.body.appendChild(probe);
+const style = getComputedStyle(probe);
+const insets = [style.paddingTop, style.paddingRight, style.paddingBottom, style.paddingLeft].map(parseFloat);
+probe.remove();
+return { insets: insets, width: innerWidth, height: innerHeight, upright: matchMedia("(orientation: portrait)").matches };
+'@
+
+# A share of the screen as the check prints it.
+function Format-Share([double]$Share) {
+    if ($Share -gt 0 -and $Share -lt 0.05) {
+        return "under 0.1%"
+    }
+    return "{0:0.0}%" -f $Share
+}
+
 # Waits while the page keeps drawing frames.
 function Wait-Page([double]$Seconds) {
     $deadline = (Get-Date).AddSeconds($Seconds)
@@ -224,13 +361,13 @@ function Wait-Page([double]$Seconds) {
     }
 }
 
-# Waits until the page answers `$Script` with true.
-function Wait-Until([string]$Script, [string]$What) {
+# Waits until the page (or the tab `$Session`) answers `$Script` with true.
+function Wait-Until([string]$Script, [string]$What, $Session = $page) {
     $deadline = (Get-Date).AddSeconds(30)
     while ($true) {
         $ready = $false
         try {
-            $ready = Invoke-PageScript $page $Script
+            $ready = Invoke-PageScript $Session $Script
         } catch {
             # The page was still being replaced.
         }
@@ -244,11 +381,25 @@ function Wait-Until([string]$Script, [string]$What) {
     }
 }
 
-function Save-Screenshot([string]$Name) {
-    $shot = Invoke-Cdp $page "Page.captureScreenshot" @{ format = "png" }
+function Save-Screenshot([string]$Name, $Session = $page) {
+    $shot = Invoke-Cdp $Session "Page.captureScreenshot" @{ format = "png" }
     $path = Join-Path $out $Name
     [IO.File]::WriteAllBytes($path, [Convert]::FromBase64String($shot.data))
     Write-Host "wrote $path"
+}
+
+# The start card's line about the controllers, once it matches `$Pattern`
+# or after 10 s. The card changes on the page's next frame, which a busy PC
+# can hold back for longer than a fixed wait.
+function Wait-PadsLine([string]$Pattern) {
+    $deadline = (Get-Date).AddSeconds(10)
+    while ($true) {
+        $line = Invoke-PageScript $page "return document.getElementById('pads').textContent;"
+        if ($line -match $Pattern -or (Get-Date) -gt $deadline) {
+            return $line
+        }
+        Start-Sleep -Milliseconds 100
+    }
 }
 
 # What the page counted so far (web/analytics.js), by name.
@@ -280,6 +431,7 @@ function Get-Pads {
 
 $server = $null
 $page = $null
+$phone = $null
 $fps = 0
 try {
     $server = Start-Process pwsh -PassThru -WindowStyle Hidden -ArgumentList @(
@@ -327,7 +479,7 @@ try {
         $problems.Add("Before any controller, the start card said '$before'.")
     }
     Invoke-PageScript $page "window.__fakePads.connect(0, 'DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)'); return true;" | Out-Null
-    Wait-Page 0.5
+    Wait-PadsLine "DualSense connected" | Out-Null
     $card = Invoke-PageScript $page @"
 const card = document.querySelector('#gate .card');
 return {
@@ -347,8 +499,7 @@ return {
     }
     # A controller the browser cannot rumble is named as one.
     Invoke-PageScript $page "window.__fakePads.connect(3, 'Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 09cc)', false); return true;" | Out-Null
-    Wait-Page 0.4
-    $silent = Invoke-PageScript $page "return document.getElementById('pads').textContent;"
+    $silent = Wait-PadsLine "cannot make the DualShock 4 rumble"
     if ($silent -notmatch "cannot make the DualShock 4 rumble") {
         $problems.Add("With a controller the browser cannot rumble, the start card said '$silent'.")
     }
@@ -562,6 +713,93 @@ return await new Promise(done => {
             }
         }
     }
+
+    # A phone on an iPhone's screen. Show the QR code gives the link a
+    # phone's camera opens; a second tab opens it as an iPhone held sideways,
+    # then upright, and reads where a touch could zoom its join screen and,
+    # once it has joined, its controller. A step of this part that fails
+    # stops this part alone.
+    try {
+        Invoke-Cdp $page "Page.navigate" @{ url = $url + "fight/" } | Out-Null
+        Wait-Until "return document.readyState === 'complete' && !!window.fightPhones && !!document.getElementById('phones-button');" "The Fight page did not load again for the phones"
+        $button = Invoke-PageScript $page "const button = document.getElementById('phones-button'); button.scrollIntoView({ block: 'center' }); const r = button.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 };"
+        foreach ($type in @("mousePressed", "mouseReleased")) {
+            Invoke-Cdp $page "Input.dispatchMouseEvent" @{ type = $type; x = $button.x; y = $button.y; button = "left"; clickCount = 1 } | Out-Null
+        }
+        Wait-Until "return /^https?:/.test(document.getElementById('phones-link').textContent) || !document.getElementById('phones-problem').hidden;" "Show the QR code showed no code"
+        $card = Invoke-PageScript $page "const problem = document.getElementById('phones-problem'); return { link: document.getElementById('phones-link').textContent, problem: problem.hidden ? '' : problem.textContent };"
+        if (-not $card.link) {
+            throw "Show the QR code gave no link, and the start card said '$($card.problem)' (phones need the internet: PeerJS's public server introduces them)."
+        }
+
+        $phone = Open-HeadlessTab $page
+        $phone.OnEvent = {
+            param($message)
+            $params = $message.params
+            if ($message.method -eq "Runtime.exceptionThrown") {
+                $phoneErrors.Add("exception: $($params.exceptionDetails.text) $($params.exceptionDetails.exception.description)")
+            } elseif ($message.method -eq "Runtime.consoleAPICalled" -and $params.type -in @("error", "warning", "assert")) {
+                $phoneErrors.Add("console $($params.type): $(($params.args | ForEach-Object { $_.value ?? $_.description }) -join ' ')")
+            }
+        }
+        Invoke-Cdp $phone "Runtime.enable" | Out-Null
+        Invoke-Cdp $phone "Page.enable" | Out-Null
+        # iPhone Safari has no fullscreen for a page, so there Join neither
+        # goes fullscreen nor locks the screen sideways; here locking it
+        # would turn the emulated screen.
+        Invoke-Cdp $phone "Page.addScriptToEvaluateOnNewDocument" @{ source = "delete Element.prototype.requestFullscreen;" } | Out-Null
+        Invoke-Cdp $phone "Emulation.setTouchEmulationEnabled" @{ enabled = $true; maxTouchPoints = 5 } | Out-Null
+        foreach ($iphone in $iphones) {
+            $held = "$($iphone.Name) ($($iphone.Width)x$($iphone.Height))"
+            Invoke-Cdp $phone "Emulation.setDeviceMetricsOverride" @{
+                width = $iphone.Width; height = $iphone.Height; deviceScaleFactor = 3; mobile = $true; screenOrientation = $iphone.Orientation
+            } | Out-Null
+            $insets = $iphone.Insets
+            Invoke-Cdp $phone "Emulation.setSafeAreaInsetsOverride" @{ insets = @{ top = $insets[0]; right = $insets[1]; bottom = $insets[2]; left = $insets[3] } } | Out-Null
+            Invoke-Cdp $phone "Page.navigate" @{ url = $card.link } | Out-Null
+            Wait-Until "return document.readyState === 'complete' && location.href === $(ConvertTo-Json $card.link) && document.getElementById('join').classList.contains('shown');" "The phone's page did not show its join screen held $held" $phone
+            $screen = Invoke-PageScript $phone $phoneScreen
+            if (($screen.insets -join ",") -ne ($iphone.Insets -join ",") -or $screen.width -ne $iphone.Width -or $screen.height -ne $iphone.Height -or $screen.upright -ne ($iphone.Name -eq "upright")) {
+                throw "The phone's page saw a $($screen.width)x$($screen.height) window with safe areas of $($screen.insets -join '/') px, not an iPhone held $held with $($iphone.Insets -join '/') px (does this browser lack Emulation.setSafeAreaInsetsOverride?)."
+            }
+            $joinZoom = Invoke-PageScript $phone ($zoomCoverage + "return zoomCoverage('pinch');")
+            Save-Screenshot "phone-$($iphone.Name)-join.png" $phone
+            Invoke-PageScript $phone "document.getElementById('zoom-overlay').remove(); return true;" | Out-Null
+
+            # A name, in place of the one the page remembered, then Join,
+            # tapped as a finger does.
+            Invoke-PageScript $phone "const name = document.getElementById('name'); name.value = ''; name.focus(); return true;" | Out-Null
+            Invoke-Cdp $phone "Input.insertText" @{ text = "IPHONE" } | Out-Null
+            $join = Invoke-PageScript $phone "const r = document.getElementById('join-button').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 };"
+            Invoke-Cdp $phone "Input.dispatchTouchEvent" @{ type = "touchStart"; touchPoints = @(@{ x = $join.x; y = $join.y; id = 1; radiusX = 6; radiusY = 6; force = 1 }) } | Out-Null
+            Invoke-Cdp $phone "Input.dispatchTouchEvent" @{ type = "touchEnd"; touchPoints = @() } | Out-Null
+            Wait-Until "return ['pad', 'note'].some(id => document.getElementById(id).classList.contains('shown'));" "The phone held $held did not join" $phone
+            $joined = Invoke-PageScript $phone "return { pad: document.getElementById('pad').classList.contains('shown'), who: document.getElementById('who').textContent, note: document.getElementById('note-title').textContent + ': ' + document.getElementById('note-text').textContent };"
+            if (-not $joined.pad) {
+                throw "The phone held $held did not join: it said '$($joined.note)'."
+            }
+            Start-Sleep -Milliseconds 300
+            $padZoom = Invoke-PageScript $phone ($zoomCoverage + "return zoomCoverage('both');")
+            Save-Screenshot "phone-$($iphone.Name)-controller.png" $phone
+
+            # The phone's name for its fighter, without its middle dot, which
+            # a log read through another code page would garble.
+            $who = $joined.who -replace "\s*·\s*", ", "
+            $phoneLines.Add("  held $held, safe areas $($iphone.Insets -join '/') px: the join screen lets a pinch zoom it on $(Format-Share $joinZoom.pinch); the controller ($who) on $(Format-Share $padZoom.pinch), and a double tap on $(Format-Share $padZoom.doubleTap)")
+            if ($joinZoom.pinch -gt 0) {
+                $problems.Add("On an iPhone held $held, a pinch could zoom the phone's join screen on $(Format-Share $joinZoom.pinch) of it: $($joinZoom.where -join ', ').")
+            }
+            if ($padZoom.pinch -gt 0 -or $padZoom.doubleTap -gt 0) {
+                $problems.Add("On an iPhone held $held, a pinch could zoom the controller on $(Format-Share $padZoom.pinch) of it and a double tap on $(Format-Share $padZoom.doubleTap): $($padZoom.where -join ', ').")
+            }
+        }
+        # Hears what the phone's page logged last.
+        Invoke-PageScript $phone "return true;" | Out-Null
+    } catch {
+        $problems.Add("The phone's part stopped: $($_.Exception.Message)")
+    } finally {
+        Stop-HeadlessBrowser $phone
+    }
 } finally {
     Stop-HeadlessBrowser $page
     if ($server -and -not $server.HasExited) {
@@ -572,10 +810,18 @@ return await new Promise(done => {
 foreach ($line in $errors) {
     $problems.Add("The page logged $line")
 }
+foreach ($line in $phoneErrors) {
+    $problems.Add("The phone's page logged $line")
+}
+if ($phoneLines.Count -gt 0) {
+    Write-Host ""
+    Write-Host "The phone's page on an iPhone, by WebKit's touch-action rules:"
+    $phoneLines | ForEach-Object { Write-Host $_ }
+}
 Write-Host ""
 Write-Host "Fake controllers on the Fight page at $Size, $fps fps:"
 if ($problems.Count -eq 0) {
-    Write-Host "  the start card named the DualSense, showed its buttons, and named a controller it cannot rumble; cross started the fight; the DualSense walked, jabbed (L2 and square), blocked, ducked and leaned back as the left fighter; the Xbox controller crossed (RT) as the right; a clean punch rumbled both (the one hit harder); J brought the keys back, CREATE switched fighters, OPTIONS paused; a DualSense the browser cannot rumble opened the window for picking it on its first press, once a visit, then the start card and a button during the fight offered it, and once picked the page drove it over WebHID (Bluetooth reports with good CRCs, the improved rumble flag, rumble on a punch and stopped after it, its own reports walking and jabbing); and the console stayed clean."
+    Write-Host "  the start card named the DualSense, showed its buttons, and named a controller it cannot rumble; cross started the fight; the DualSense walked, jabbed (L2 and square), blocked, ducked and leaned back as the left fighter; the Xbox controller crossed (RT) as the right; a clean punch rumbled both (the one hit harder); J brought the keys back, CREATE switched fighters, OPTIONS paused; a DualSense the browser cannot rumble opened the window for picking it on its first press, once a visit, then the start card and a button during the fight offered it, and once picked the page drove it over WebHID (Bluetooth reports with good CRCs, the improved rumble flag, rumble on a punch and stopped after it, its own reports walking and jabbing); a phone opened the QR code's link as an iPhone, sideways and upright, and joined, with no pinch zoom anywhere on its join screen and no pinch or double-tap zoom anywhere on its controller; and both consoles stayed clean."
 } else {
     $problems | ForEach-Object { Write-Host "  FAIL: $_" }
     exit 1

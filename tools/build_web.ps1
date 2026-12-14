@@ -5,7 +5,11 @@ param(
     # browser build is served as the site's Fight page, at fight/, and the
     # start screen shows its Fight button. The deploy checks out the version
     # web/fight.version names.
-    [string]$Fight = ""
+    [string]$Fight = "",
+    # Writes only the pages and their own files into the last build's
+    # target/web, in seconds, keeping its wasm, gl.js, and audio.js (and the
+    # game's, with -Fight): for work on the pages alone.
+    [switch]$PageOnly
 )
 
 . "$PSScriptRoot/common.ps1"
@@ -122,22 +126,38 @@ function Get-NewestChanges([string]$Label) {
 $versionLabel = Get-VersionLabel
 $newestChanges = Get-NewestChanges $versionLabel
 
-Invoke-Cargo -Arguments @("build", "--release", "--target", $wasmTarget, "--bin", "realistic_physics") -Label "Build Rust app for the web (wasm32, Release)"
+if ($PageOnly) {
+    # The last build's wasm and crates' scripts stay; only the page and its
+    # own files below are written again.
+    foreach ($name in @("realistic_physics.wasm", "gl.js", "audio.js")) {
+        if (-not (Test-Path -LiteralPath (Join-Path $siteDir $name))) {
+            throw "-PageOnly needs an earlier full build in $siteDir; $name is missing."
+        }
+    }
+    foreach ($folder in @("fight", "icons")) {
+        $path = Join-Path $siteDir $folder
+        if (Test-Path -LiteralPath $path) {
+            Remove-Item -LiteralPath $path -Recurse -Force
+        }
+    }
+} else {
+    Invoke-Cargo -Arguments @("build", "--release", "--target", $wasmTarget, "--bin", "realistic_physics") -Label "Build Rust app for the web (wasm32, Release)"
 
-$wasm = Join-Path $repoRoot "target/$wasmTarget/release/realistic_physics.wasm"
-if (-not (Test-Path -LiteralPath $wasm)) {
-    throw "Expected web build was not produced: $wasm"
-}
+    $wasm = Join-Path $repoRoot "target/$wasmTarget/release/realistic_physics.wasm"
+    if (-not (Test-Path -LiteralPath $wasm)) {
+        throw "Expected web build was not produced: $wasm"
+    }
 
-if (Test-Path -LiteralPath $siteDir) {
-    Remove-Item -LiteralPath $siteDir -Recurse -Force
+    if (Test-Path -LiteralPath $siteDir) {
+        Remove-Item -LiteralPath $siteDir -Recurse -Force
+    }
+    New-Item -ItemType Directory -Force -Path $siteDir | Out-Null
+    Copy-Item -LiteralPath $wasm -Destination $siteDir
+    $crateScripts = Get-CrateScripts
+    Copy-Item -LiteralPath ($crateScripts | ForEach-Object { $_.Path }) -Destination $siteDir
+    $miniquad = $crateScripts | Where-Object { $_.Package -eq "miniquad" }
+    Repair-MiniquadKeys (Join-Path $siteDir "gl.js") $miniquad.Crate $miniquad.Version
 }
-New-Item -ItemType Directory -Force -Path $siteDir | Out-Null
-Copy-Item -LiteralPath $wasm -Destination $siteDir
-$crateScripts = Get-CrateScripts
-Copy-Item -LiteralPath ($crateScripts | ForEach-Object { $_.Path }) -Destination $siteDir
-$miniquad = $crateScripts | Where-Object { $_.Package -eq "miniquad" }
-Repair-MiniquadKeys (Join-Path $siteDir "gl.js") $miniquad.Crate $miniquad.Version
 # The page's own visit counting (web/analytics.js), which sends only from the
 # published site.
 Copy-Item -LiteralPath (Join-Path $repoRoot "web/analytics.js") -Destination $siteDir
@@ -180,7 +200,7 @@ if ($Fight) {
     if (-not (Test-Path -LiteralPath $fightBuild)) {
         throw "$fightRoot has no tools/build_web.ps1; -Fight takes a checkout of the game's repository."
     }
-    Invoke-Checked -Label "Build the Fight page from $fightRoot" -Command { & $fightBuild }
+    Invoke-Checked -Label "Build the Fight page from $fightRoot" -Command { & $fightBuild -PageOnly:$PageOnly }
     $fightSite = Join-Path $siteDir "fight"
     New-Item -ItemType Directory -Force -Path $fightSite | Out-Null
     Copy-Item -Path (Join-Path $fightRoot "target/web/*") -Destination $fightSite -Recurse

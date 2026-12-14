@@ -60,26 +60,29 @@
   /* Opened again as the about card, it lets the paused simulation show through. */
   #gate.paused { background: rgba(15, 15, 17, 0.8); }
   #gate[hidden], #status[hidden], #perf[hidden], #install[hidden], #install-button[hidden] { display: none; }
+  /* The start card shows only what a visitor needs first: what it is, the
+     warning, Start, and the install offer; the rest folds away below. */
   .card {
     width: 100%;
-    max-width: 560px;
+    max-width: 480px;
     margin: auto;
-    padding: 28px;
+    padding: 28px 28px 22px;
     box-sizing: border-box;
     background: var(--panel);
-    border: 1px solid var(--border);
+    border: 1px solid rgba(118, 97, 83, 0.45);
     border-top: 2px solid var(--accent);
   }
-  h1 { margin: 0 0 4px; font-size: 26px; letter-spacing: 0.02em; }
-  h1 .version { margin-left: 4px; font-size: 15px; font-weight: 600; letter-spacing: 0; color: var(--muted); }
-  .tagline { margin: 0 0 16px; color: var(--muted); }
+  h1 { margin: 0; font-size: 28px; line-height: 1.2; letter-spacing: 0.01em; }
+  h1 .version { margin-left: 6px; font-size: 13px; font-weight: 600; letter-spacing: 0; color: var(--muted); }
+  .tagline { margin: 6px 0 14px; color: var(--muted); }
   .warning {
     margin: 0 0 20px;
-    padding: 10px 14px;
-    border-left: 3px solid var(--blood);
-    background: rgba(190, 22, 26, 0.12);
+    padding: 0 0 0 10px;
+    border-left: 2px solid var(--blood);
+    font-size: 13px;
+    color: var(--muted);
   }
-  .warning strong { color: #ff8a80; }
+  .warning strong { color: #ff8a80; font-weight: 600; }
   #start {
     width: 100%;
     padding: 14px;
@@ -109,57 +112,26 @@
   }
   #fight[hidden] { display: none; }
   #fight:hover, #fight:focus-visible { background: rgba(255, 188, 66, 0.12); outline: 2px solid var(--text); outline-offset: 2px; }
-  .controls {
-    display: grid;
-    grid-template-columns: auto 1fr;
-    gap: 4px 14px;
-    margin: 20px 0 0;
-    color: var(--muted);
-  }
-  .controls dt { color: var(--text); font-weight: 600; white-space: nowrap; }
-  .controls dd { margin: 0; }
-  .about {
-    margin: 20px 0 0;
-    padding: 16px 0 0;
-    border-top: 1px solid rgba(118, 97, 83, 0.5);
-  }
-  .about h2 {
-    margin: 0 0 6px;
-    font-size: 13px;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: var(--muted);
-  }
-  .about h2 .version { text-transform: none; }
-  .about p { margin: 0 0 8px; }
-  .about a { color: var(--accent); }
-  .news { margin: 0; padding-left: 20px; }
-  .news li { margin: 0 0 4px; }
-  .links {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px 20px;
-    margin: 12px 0 0;
-    padding: 0;
-    list-style: none;
-    font-weight: 600;
-  }
+  /* The install offer stays in view under Start, as the user asked
+     (notes: install-as-app), in one compact row. */
   .install {
     display: flex;
-    gap: 14px;
-    align-items: flex-start;
-    margin: 14px 0 0;
-    padding: 12px 14px;
-    border: 1px solid rgba(255, 188, 66, 0.6);
-    background: rgba(255, 188, 66, 0.08);
+    gap: 12px;
+    align-items: center;
+    margin: 12px 0 0;
+    padding: 10px 12px;
+    border: 1px solid rgba(255, 188, 66, 0.35);
+    background: rgba(255, 188, 66, 0.06);
   }
-  .install img { flex: none; width: 48px; height: 48px; }
-  .install h2 { margin: 0 0 2px; font-size: 16px; }
-  .install p { margin: 0; font-size: 14px; }
+  .install img { flex: none; width: 36px; height: 36px; }
+  .install div { flex: 1; min-width: 0; }
+  .install h2 { margin: 0; font-size: 15px; }
+  .install p { margin: 0; font-size: 13px; line-height: 1.4; color: var(--muted); }
   #install-button {
-    margin: 8px 0 0;
-    padding: 8px 16px;
+    flex: none;
+    padding: 7px 14px;
     font: inherit;
+    font-size: 14px;
     font-weight: 600;
     color: var(--accent);
     background: transparent;
@@ -167,7 +139,52 @@
     cursor: pointer;
   }
   #install-button:hover, #install-button:focus-visible { background: rgba(255, 188, 66, 0.12); outline: 2px solid var(--text); outline-offset: 2px; }
-  .footer { margin: 18px 0 0; font-size: 13px; color: var(--muted); }
+  /* Controls, About and What's new, each one tap away. */
+  .folds { margin: 22px 0 0; border-top: 1px solid rgba(118, 97, 83, 0.35); }
+  .fold { border-bottom: 1px solid rgba(118, 97, 83, 0.35); }
+  .fold > summary {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 11px 2px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--muted);
+    list-style: none;
+    cursor: pointer;
+  }
+  .fold > summary::-webkit-details-marker { display: none; }
+  .fold > summary::after { content: "+"; font-size: 18px; font-weight: 400; line-height: 1; }
+  .fold[open] > summary::after { content: "\2212"; }
+  .fold > summary:hover, .fold[open] > summary { color: var(--text); }
+  .fold > summary:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+  .fold-body { padding: 0 2px 16px; font-size: 14px; }
+  .fold-body p { margin: 0 0 8px; }
+  .fold-body a { color: var(--accent); }
+  .controls {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 4px 14px;
+    margin: 0;
+    color: var(--muted);
+  }
+  .controls dt { color: var(--text); font-weight: 600; white-space: nowrap; }
+  .controls dd { margin: 0; }
+  .news { margin: 0; padding-left: 18px; }
+  .news li { margin: 0 0 4px; }
+  .links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 18px;
+    margin: 10px 0 0;
+    padding: 0;
+    list-style: none;
+    font-weight: 600;
+  }
+  .fine { margin: 12px 0 0; font-size: 12px; color: var(--muted); }
+  .credit { margin: 16px 0 0; font-size: 13px; color: var(--muted); }
+  .credit a { color: var(--muted); }
+  .credit a:hover, .credit a:focus-visible { color: var(--accent); }
   #status {
     position: fixed;
     left: 50%;
@@ -198,8 +215,8 @@
   <div class="card">
     <!-- tools/build_web.ps1 fills in the version and its changes from Cargo.toml and CHANGELOG.md. -->
     <h1 id="title">Realistic Physics <span class="version"></span></h1>
-    <p class="tagline">A 2D simulation of realistic injuries: skin, muscle and bone stretch, tear, break and bleed through real physics, not canned animations.</p>
-    <p class="warning"><strong>Content warning:</strong> graphic simulated injury, including blood, torn tissue and broken bones.</p>
+    <p class="tagline">Strike a body and watch skin, muscle and bone react through real physics.</p>
+    <p class="warning"><strong>Content warning:</strong> blood, torn tissue and broken bones.</p>
     <div class="actions">
       <button id="start" type="button">Start simulation</button>
       <a id="fight" href="fight/" hidden>Fight</a>
@@ -207,40 +224,53 @@
     <!-- Right under Start, so visitors see that they can install the game
          before they scroll; filled in for their browser by the script below. -->
     <section class="install" id="install" aria-labelledby="install-title" hidden>
-      <img src="icons/icon-192.png" alt="" width="48" height="48">
+      <img src="icons/icon-192.png" alt="" width="36" height="36">
       <div>
         <h2 id="install-title">Play it as an app</h2>
         <p id="install-how"></p>
-        <button id="install-button" type="button" hidden>Install app</button>
       </div>
+      <button id="install-button" type="button" hidden>Install app</button>
     </section>
-    <dl class="controls">
-      <dt>Drag</dt><dd>Swing the tool into the body; hold it there and drag on to press harder</dd>
-      <dt>H / B / S / F</dt><dd>Sledgehammer, bat, knife or bare fist</dd>
-      <dt>&larr; / &rarr;</dt><dd>The body punches with that arm</dd>
-      <dt>Space / R</dt><dd>Pause / reset</dd>
-      <dt>M</dt><dd>Sound on or off</dd>
-      <dt>I</dt><dd>Show this page again</dd>
-      <dt>Touch</dt><dd>Drag a finger to strike; tap the buttons along the bottom</dd>
-    </dl>
-    <section class="about" aria-labelledby="about-title">
-      <h2 id="about-title">About</h2>
-      <p>The injuries are checked against published injury research, so a slow push only bruises and a hard swing can break a bone.</p>
-      <p>Made by <a href="https://azizjonkasimov.github.io/" target="_blank" rel="noopener">Azizjon Kasimov</a> with AI coding agents.</p>
-      <ul class="links">
-        <li><a href="https://azizjonkasimov.github.io/work/body-physics/" target="_blank" rel="noopener">How it was made</a></li>
-        <li><a href="https://www.youtube.com/watch?v=YSuN8D9t4ZI" target="_blank" rel="noopener">Video</a></li>
-        <li><a href="https://github.com/AzizjonKasimov/realistic-human-body-deformation-physics" target="_blank" rel="noopener">Source code</a></li>
-      </ul>
-    </section>
-    <section class="about" aria-labelledby="news-title">
-      <h2 id="news-title">What's new in <span class="version"></span></h2>
-      <ul class="news"></ul>
-      <ul class="links">
-        <li><a href="https://github.com/AzizjonKasimov/realistic-human-body-deformation-physics/blob/main/CHANGELOG.md" target="_blank" rel="noopener">All versions</a></li>
-      </ul>
-    </section>
-    <p class="footer">The simulation runs entirely on your device. Visits are counted anonymously with GoatCounter, without cookies. To count returning visitors, your browser keeps only the time of your first and last visit, for up to 13 months.</p>
+    <div class="folds">
+      <details class="fold">
+        <summary>Controls</summary>
+        <div class="fold-body">
+          <dl class="controls">
+            <dt>Drag</dt><dd>Swing the tool into the body; hold it there and drag on to press harder</dd>
+            <dt>H / B / S / F</dt><dd>Sledgehammer, bat, knife or bare fist</dd>
+            <dt>&larr; / &rarr;</dt><dd>The body punches with that arm</dd>
+            <dt>Space / R</dt><dd>Pause / reset</dd>
+            <dt>M</dt><dd>Sound on or off</dd>
+            <dt>I</dt><dd>Show this page again</dd>
+            <dt>Touch</dt><dd>Drag a finger to strike; tap the buttons along the bottom</dd>
+          </dl>
+        </div>
+      </details>
+      <!-- The app's about button and the I key open the card again with this
+           part unfolded (showAbout, below). -->
+      <details class="fold" id="about">
+        <summary id="about-title">About</summary>
+        <div class="fold-body">
+          <p>The injuries are checked against published injury research, so a slow push only bruises and a hard swing can break a bone.</p>
+          <ul class="links">
+            <li><a href="https://azizjonkasimov.github.io/work/body-physics/" target="_blank" rel="noopener">How it was made</a></li>
+            <li><a href="https://www.youtube.com/watch?v=YSuN8D9t4ZI" target="_blank" rel="noopener">Video</a></li>
+            <li><a href="https://github.com/AzizjonKasimov/realistic-human-body-deformation-physics" target="_blank" rel="noopener">Source code</a></li>
+          </ul>
+          <p class="fine">The simulation runs entirely on your device. Visits are counted anonymously with GoatCounter, without cookies. To count returning visitors, your browser keeps only the time of your first and last visit, for up to 13 months.</p>
+        </div>
+      </details>
+      <details class="fold">
+        <summary><span>What's new in <span class="version"></span></span></summary>
+        <div class="fold-body">
+          <ul class="news"></ul>
+          <ul class="links">
+            <li><a href="https://github.com/AzizjonKasimov/realistic-human-body-deformation-physics/blob/main/CHANGELOG.md" target="_blank" rel="noopener">All versions</a></li>
+          </ul>
+        </div>
+      </details>
+    </div>
+    <p class="credit">Made by <a href="https://azizjonkasimov.github.io/" target="_blank" rel="noopener">Azizjon Kasimov</a> with AI coding agents</p>
   </div>
 </div>
 
@@ -380,15 +410,18 @@
       startButton.click();
     }
 
-    // On a short screen the About section starts below the fold, so it is
-    // scrolled up into view, as little as needed to keep the button in view.
+    // The about card is the start card with its About part unfolded. On a
+    // short screen it starts below the fold, so it is scrolled up into view,
+    // as little as needed to keep the button in view.
     function showAbout() {
       aboutOpen = true;
       gate.classList.add("paused");
       gate.hidden = false;
       gate.scrollTop = 0;
       startButton.focus({ preventScroll: true });
-      document.getElementById("about-title").parentElement.scrollIntoView({ block: "nearest" });
+      const about = document.getElementById("about");
+      about.open = true;
+      about.scrollIntoView({ block: "nearest" });
     }
 
     // gl.js listens for keys and the mouse on the canvas, so the simulation

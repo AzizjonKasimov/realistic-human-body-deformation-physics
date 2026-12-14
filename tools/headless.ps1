@@ -84,6 +84,36 @@ function Start-HeadlessBrowser([string]$Path, [string]$Name, [string[]]$Argument
     }
 }
 
+# Opens another tab in the browser of `$Session` (from Start-HeadlessBrowser)
+# and connects to it, for a check that needs two pages open at once, such as
+# the Fight page and a phone's page joining it (pad_check.ps1). The tab takes
+# the same functions; Stop-HeadlessBrowser on it closes the tab alone.
+function Open-HeadlessTab($Session) {
+    $portFile = Join-Path $Session.ProfileDir "DevToolsActivePort"
+    $devtoolsPort = (Get-Content -LiteralPath $portFile | Select-Object -First 1).Trim()
+    # The browser opens a tab only for a PUT.
+    $target = Invoke-RestMethod -Method Put "http://127.0.0.1:$devtoolsPort/json/new?about:blank"
+    $tab = [pscustomobject]@{
+        Process      = $null
+        ProfileDir   = $null
+        Socket       = $null
+        NextId       = 1
+        OnEvent      = $null
+        Watch        = $null
+        TabId        = $target.id
+        DevToolsPort = $devtoolsPort
+    }
+    try {
+        $tab.Socket = [System.Net.WebSockets.ClientWebSocket]::new()
+        $tab.Socket.Options.KeepAliveInterval = [TimeSpan]::Zero
+        $tab.Socket.ConnectAsync([Uri]$target.webSocketDebuggerUrl, [Threading.CancellationToken]::None).GetAwaiter().GetResult() | Out-Null
+        return $tab
+    } catch {
+        Stop-HeadlessBrowser $tab
+        throw
+    }
+}
+
 # Finds adb, from the PATH or the Android SDK's usual place.
 function Find-Adb {
     $command = Get-Command adb -ErrorAction SilentlyContinue
@@ -220,6 +250,14 @@ function Stop-HeadlessBrowser($Session) {
     }
     if ($Session.Socket) {
         $Session.Socket.Dispose()
+    }
+    if ($Session.PSObject.Properties["TabId"]) {
+        try {
+            Invoke-RestMethod -Method Put "http://127.0.0.1:$($Session.DevToolsPort)/json/close/$($Session.TabId)" -TimeoutSec 3 | Out-Null
+        } catch {
+            # The browser has gone already.
+        }
+        return
     }
     if ($Session.PSObject.Properties["Phone"]) {
         if ($Session.Forwarded) {
