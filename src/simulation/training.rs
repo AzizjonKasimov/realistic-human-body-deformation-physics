@@ -1156,6 +1156,12 @@ pub(crate) fn as_the_ais_learned(materials: Materials) -> Materials {
         // 0.7 m. The game's feet, gripping by the hold on the hips, grip
         // with 0.7 to 0.8 of the floor's push in random fights.
         floor_grip: 0.9,
+        // By all the weight the floor bears of them, their flesh's share too
+        // (the user's direction of 2026-12-14: an engine realistic in grip,
+        // friction and weight): held by its hold's push alone, the lead foot
+        // standing on its heel's soft flesh gripped with a third to a fifth
+        // of that, and slid.
+        feet_grip_by_flesh: true,
         // Its feet bend at the toes (`toes.rs`): on stiff feet, the AI
         // stepping forward stood its rear ankle at its toes-up stop on a
         // third of its steps. `fighter_toes=false` builds the game's stiff

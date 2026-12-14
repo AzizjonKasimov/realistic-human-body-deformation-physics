@@ -107,7 +107,8 @@ fn print_replay() {
 /// The feet file's columns (`feet_line`).
 const FEET_HEADER: &str = "time,lead_heel,lead_ball,rear_heel,rear_ball,\
 lead_heel_flesh,lead_ball_flesh,rear_heel_flesh,rear_ball_flesh,flesh_elsewhere,\
-lead_heel_mm,lead_ball_mm,rear_heel_mm,rear_ball_mm";
+lead_heel_mm,lead_ball_mm,rear_heel_mm,rear_ball_mm,\
+lead_shin_sheet,lead_foot_sheet,rear_shin_sheet,rear_foot_sheet";
 
 /// How hard the floor bore each of the left fighter's feet, in the body's
 /// weights, lead foot first: through its holds over the last substep, heel
@@ -115,7 +116,10 @@ lead_heel_mm,lead_ball_mm,rear_heel_mm,rear_ball_mm";
 /// through the flesh lying on the floor, over the step on average (`push`,
 /// `World::take_floor_push`), the flesh near each foot's bone by the half of
 /// it nearer the heel or the ball, and the rest of the fighter's flesh; then
-/// how high each foot's heel and ball stand above the floor, in mm.
+/// how high each foot's heel and ball stand above the floor, in mm; then the
+/// flesh's push again by the sheet of flesh each point is part of, each
+/// shin's and foot's (`Point::sheet`): the shin's flesh round the ankle, or
+/// the foot's own.
 fn feet_line(world: &World, time: f64, push: &[f64]) -> String {
     let (rig, _) = fighter_of(world, 0);
     let h = world.materials.fixed_dt / world.materials.substeps as f64;
@@ -136,12 +140,24 @@ fn feet_line(world: &World, time: f64, push: &[f64]) -> String {
     // the substep's length: over h, and over the substeps for the average.
     let flesh_unit = weight * h * world.materials.substeps.max(1) as f64;
     let mut flesh = [0.0; 5];
+    let mut sheets = [0.0; 4];
     for (index, &pushed) in push.iter().enumerate() {
         let Some(point) = world.points.get(index) else {
             continue;
         };
         if pushed <= 0.0 || point.body != 0 {
             continue;
+        }
+        use crate::profile::{Part, Side};
+        let sheet = match Part::FAR_TO_NEAR.get(point.sheet as usize) {
+            Some(Part::Shin(Side::Lead)) => Some(0),
+            Some(Part::Foot(Side::Lead)) => Some(1),
+            Some(Part::Shin(Side::Rear)) => Some(2),
+            Some(Part::Foot(Side::Rear)) => Some(3),
+            _ => None,
+        };
+        if let Some(sheet) = sheet {
+            sheets[sheet] += pushed / (weight * h * world.materials.substeps.max(1) as f64);
         }
         // The nearer foot, if the point lies within the foot's own length of
         // its bone, heel to ball; else elsewhere.
@@ -164,6 +180,7 @@ fn feet_line(world: &World, time: f64, push: &[f64]) -> String {
         values.push((world.floor_y - heel.y) * mm);
         values.push((world.floor_y - ball.y) * mm);
     }
+    values.extend(sheets);
     values
         .iter()
         .map(|v| format!("{v:.4}"))
