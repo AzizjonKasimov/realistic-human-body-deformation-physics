@@ -64,6 +64,8 @@ def engine_action(a: torch.Tensor) -> torch.Tensor:
 JAB_SEEN, CROSS_SEEN, AGE_SEEN = 54, 55, 56
 INFO = ["task", "effort", "guard", "jump", "speed", "move", "proper", "landed", "landing_speed", "punched",
         "guard_hit", "guard_hit_speed"]
+# The pairs also give how hard each landing on the head turned it (`pair_env`).
+INFO_PAIRS = INFO + ["head_turn"]
 NORM_EPS = 1e-3  # as `xqc.Norms`'s batch norm
 WIDTH, DEPTH = 256, 4  # as `xqc.Actor` (ACTOR_WIDTH, ACTOR_DEPTH)
 
@@ -310,6 +312,9 @@ def main():
     parser.add_argument("--no-vary", action="store_true", help="practise on the copy as built, nothing varied")
     parser.add_argument("--save-every", type=float, default=0.0, help="minutes between saved AIs (0: only at the end)")
     parser.add_argument("--init", type=Path, default=None, help="go on from a saved policy.pt")
+    parser.add_argument("--pay", choices=["damage", "speed"], default="damage",
+                        help="the punches paid by how hard they turn the struck head (damage, the user's decision of "
+                             "2026-12-14) or, for a control, by the fist's speed and the arm's length (speed)")
     parser.add_argument("--no-punches", action="store_true",
                         help="stand and step only, alone (as run ppo20); with the punches two fighters practise "
                              "against each other (pair_env.py)")
@@ -354,7 +359,8 @@ def main():
             raise SystemExit("the punches practise in pairs (pair_env.py), which only the pool steps: leave out --pipes")
         copies = Copies(str(args.folder), args.workers, args.envs, args.seed, not args.no_vary, not args.no_punches)
     else:
-        copies = Pool(str(args.folder), args.workers, args.envs, args.seed, not args.no_vary, not args.no_punches, info=INFO,
+        copies = Pool(str(args.folder), args.workers, args.envs, args.seed, not args.no_vary, not args.no_punches,
+                      info=INFO if args.no_punches else INFO_PAIRS, pay=args.pay,
                       group=args.group)
         alone = "Practice" if args.no_punches else "PairPractice, two fighters a world"
         print("copies stepped together (batch_env.PracticeBatch, checked against Practice: " + copies.check_message + ")"
@@ -409,7 +415,7 @@ def main():
     writer.writerow(["update", "minutes", "samples", "samples_per_s", "pay", "try_seconds", "falls_per_min", "task",
                      "effort", "guard", "jump", "stand_speed", "advance_speed", "retreat_speed", "std", "lr", "kl",
                      "punches_per_min", "landed_share", "landing_speed", "proper_pay", "guard_hit_share", "guard_hit_speed",
-                     "valued_on"])
+                     "valued_on", "head_turn"])
     start = time.perf_counter()
     samples, update = 0, 0
     next_save = args.save_every if args.save_every > 0 else float("inf")
@@ -536,6 +542,7 @@ def main():
         guarded = float(info[:, 10].sum())
         row += [guarded / punched if punched else float("nan"), float(info[info[:, 10] > 0, 11].mean()) if guarded else float("nan")]
         row += [float(np.mean(valued_on)) if valued_on else float("nan")]
+        row += [float(info[info[:, 7] > 0, 12].mean()) if landed and info.shape[1] > 12 else float("nan")]
         writer.writerow([f"{v:.5g}" if isinstance(v, float) else v for v in row])
         log.flush()
         if update % 10 == 1:
@@ -543,7 +550,7 @@ def main():
                   f"tries {row[5]:4.1f} s, falls {row[6]:5.2f}/fighter-min, task {row[7]:.2f}, effort {row[8]:.3f}, "
                   f"speeds stand {speeds[0]:+.2f} advance {speeds[1]:+.2f} retreat {speeds[2]:+.2f} m/s, "
                   f"noise {row[14]:.2f}, lr {lr:.1e}; punches {row[17]:.0f}/min landing {row[18]:.0%} at {row[19]:.1f} m/s, "
-                  f"on the guard {row[21]:.0%} at {row[22]:.1f} m/s, "
+                  f"on the guard {row[21]:.0%} at {row[22]:.1f} m/s, head turned {row[24]:.1f} rad/s a landing, "
                   f"proper {row[20]:.2f}; rollout {timing[0]:.2f} s, update {timing[1]:.2f} s", flush=True)
         if elapsed / 60 >= next_save:
             save(args.out / f"policy_{int(round(next_save))}.pt", actor, norm, args.folder, samples, elapsed / 60)

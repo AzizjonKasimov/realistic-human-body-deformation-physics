@@ -65,7 +65,7 @@ def _size(layout) -> int:
     return sum((int(np.prod(shape)) * np.dtype(dtype).itemsize + 63) // 64 * 64 for _, shape, dtype in layout)
 
 
-def _worker(name, layout, w, folder, envs, seed, vary, punches, info, fast, group, go, done, pipe):
+def _worker(name, layout, w, folder, envs, seed, vary, punches, info, fast, group, go, done, pipe, pay="damage"):
     from batch_env import PracticeBatch, PracticeList
 
     shm = shared_memory.SharedMemory(name=name)
@@ -76,7 +76,7 @@ def _worker(name, layout, w, folder, envs, seed, vary, punches, info, fast, grou
         if punches:
             from pair_env import PairList
 
-            copies = PairList(Path(folder), seeds, vary, punches, info)
+            copies = PairList(Path(folder), seeds, vary, punches, info, pay)
         elif fast:
             copies = PracticeBatch(Path(folder), seeds, vary, punches, info, group)
         else:
@@ -132,7 +132,7 @@ class Pool:
     unchecked)."""
 
     def __init__(self, folder: str, workers: int, envs: int, seed: int, vary: bool, punches: bool, info=None,
-                 fast: bool = True, group: int = GROUP, check_steps: int = 200):
+                 fast: bool = True, group: int = GROUP, check_steps: int = 200, pay: str = "damage"):
         from batch_env import INFO_NAMES
 
         info = list(info) if info is not None else list(INFO_NAMES)
@@ -171,7 +171,7 @@ class Pool:
             here, there = ctx.Pipe()
             proc = ctx.Process(target=_worker, daemon=True, args=(
                 self.shm.name, layout, w, folder, envs, seed * 100 + w, vary, punches, info, fast, group, self.go[w],
-                self.done[w], there))
+                self.done[w], there, pay))
             proc.start()
             self.pipes.append(here)
             self.procs.append(proc)

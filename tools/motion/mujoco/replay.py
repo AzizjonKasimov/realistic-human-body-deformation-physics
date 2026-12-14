@@ -336,6 +336,85 @@ def compare(name: str, engine: np.ndarray, copy: np.ndarray, out: Path, label: s
     return lines
 
 
+# The blows (`--blows`): where in the jab's and the cross's scripts their
+# punch begins (after 0.3 s of stance), and how many engine steps of the
+# struck head's turning are read from a landing's step on.
+PUNCH_STARTS_AT = 9
+
+
+def blow_engine(name: str, spacing: float, full: np.ndarray, out: Path) -> np.ndarray:
+    """The engine's left fighter throwing `full` (the engine's 20 numbers an
+    action) with the punch's key, at the right standing still `spacing` body
+    heights off (`print_blow`)."""
+    csv = (out / f"blow_{name}_{spacing:.2f}.csv").resolve()
+    written = (out / f"blow_{name}_{spacing:.2f}_engine.csv").resolve()
+    np.savetxt(csv, full, delimiter=",", fmt="%.6f")
+    env = dict(**os.environ, RP_REPLAY_ACTIONS=str(csv), RP_REPLAY_OUT=str(written), RP_SPACING=f"{spacing}",
+               RP_REPLAY_KEY=f"{PUNCH_STARTS_AT}:{name}")
+    done = subprocess.run(
+        ["cargo", "test", "--release", "--lib", "print_blow", "--", "--ignored", "--nocapture", "--exact",
+         "simulation::ai_fighters::tests::replay::print_blow"],
+        cwd=REPO, env=env, capture_output=True, text=True,
+    )
+    if done.returncode != 0:
+        raise SystemExit(done.stdout[-2000:] + done.stderr[-2000:])
+    return np.loadtxt(written, delimiter=",", skiprows=1, ndmin=2)
+
+
+def blow_copy(name: str, spacing: float, full: np.ndarray, folder: Path) -> np.ndarray:
+    """The copy's first fighter throwing `full` with the punch's key at the
+    second standing still `spacing` body heights off, the pair's damage pay
+    and blows (`pair_env`); each engine step written as `print_blow` writes
+    its own."""
+    import pair_env
+    from pair_env import CROSS_KEY, IDLE, JAB_KEY, PairPractice
+
+    kept = pair_env.START_SPACINGS
+    pair_env.START_SPACINGS = (spacing,)
+    try:
+        p = PairPractice(folder, 0, vary=False)  # reset as built, at `spacing`
+    finally:
+        pair_env.START_SPACINGS = kept
+    for s in p.sides:
+        s.player = IDLE
+    s0, s1 = p.sides
+    stance = engine_actions(stance_and_ranges(folder)[0][None])[0]
+    rows, state = [], {"action": 0, "time": 0.0, "landed": None}
+
+    def read():
+        state["time"] += 4 * p.model.opt.timestep
+        knuckles = [s0.f.own(k) for k in s0.knuckles]
+        spins = s1.spins[-4:] if len(s1.spins) >= 4 else [0.0] * 4
+        landed = 0.0
+        punch = s0.punch
+        if punch is not None and punch.landed_after is not None and state["landed"] is not punch:
+            state["landed"], landed = punch, punch.landed_speed
+        rows.append([state["time"], state["action"], *knuckles[0], *knuckles[1], *spins, landed])
+
+    p.on_engine_step = read
+    for k, action in enumerate(full):
+        if k == PUNCH_STARTS_AT - 1:
+            s0.keys.append(JAB_KEY if name == "jab" else CROSS_KEY)
+        state["action"] = k + 1
+        p.step(np.stack([action, stance]))
+    return np.array(rows)
+
+
+def blow_line(name: str, spacing: float, rows: np.ndarray, label: str) -> str:
+    """A blow's landing and the head turning it gave, as a knockout reads it."""
+    from pair_env import blow_turn
+
+    landed = np.flatnonzero(rows[:, -1] > 0.0)
+    if not len(landed):
+        hand = 4 if name == "cross" else 2
+        return f"   {label:7s} {name} from {spacing:.2f}: missed (its knuckles at most {rows[:, hand].max():.3f} body heights forward)"
+    step = int(landed[0])
+    spins = rows[:, 6:10].reshape(-1).tolist()
+    turn = blow_turn(spins + [0.0] * 12, 4 * step)
+    return (f"   {label:7s} {name} from {spacing:.2f}: landed at {rows[step, -1]:.1f} m/s, "
+            f"{1000 * rows[step, 0]:.0f} ms in; the head's turning changed by {turn:.1f} rad/s")
+
+
 def parse_settings(text: str | None) -> dict:
     settings = {}
     for part in (text or "").split(","):
@@ -355,7 +434,18 @@ def main():
     parser.add_argument("--set", default=None, help="copy settings to try, as name=value,...")
     parser.add_argument("--engine-cached", action="store_true",
                         help="use the engine's runs already in --out for scripts whose actions are unchanged")
+    parser.add_argument("--blows", default=None,
+                        help="instead: throw the jab and the cross at the other standing still from these spacings "
+                             "(body heights, comma-separated) in both, and set the struck head's turning side by side")
     args = parser.parse_args()
+    if args.blows:
+        args.out.mkdir(parents=True, exist_ok=True)
+        for name in ("jab", "cross"):
+            full = engine_actions(script_actions(name, args.folder))
+            for spacing in (float(v) for v in args.blows.split(",")):
+                print(blow_line(name, spacing, blow_engine(name, spacing, full, args.out), "engine"), flush=True)
+                print(blow_line(name, spacing, blow_copy(name, spacing, full, args.folder), "MuJoCo"), flush=True)
+        return
     args.out.mkdir(parents=True, exist_ok=True)
     settings = parse_settings(args.set)
     player = CopyPlayer(args.folder)

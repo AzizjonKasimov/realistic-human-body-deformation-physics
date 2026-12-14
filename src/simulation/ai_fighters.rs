@@ -4380,6 +4380,11 @@ landed,struck";
         // fighter stood, summed and counted, in the guard, stepping, and
         // punching; and the most.
         let efforts = std::sync::Mutex::new(([0.0f64; 3], [0u32; 3], 0.0f64));
+        // Each landing on the head: its fist's speed, and how much it changed
+        // the struck head's turning within a blow's time, as a knockout is
+        // measured (`knockout.rs`), in radians a second: the damage the MuJoCo
+        // copy's practice pays for (the user's decision, 2026-12-14).
+        let head_turns = std::sync::Mutex::new(Vec::<(f64, f64)>::new());
         let skip_holds = std::env::var("RP_SKIP_HOLDS").is_ok();
         let next = std::sync::atomic::AtomicUsize::new(0);
         std::thread::scope(|scope| {
@@ -4401,6 +4406,12 @@ landed,struck";
                     let mut stood_at = [0.0f64; 2];
                     let mut clock = 0.0f64;
                     let mut was = [(false, Clip::Stand, 0.0f64); 2];
+                    // Each head's turning over every substep of the fight, and
+                    // each landing on a head: the head, where its step's
+                    // substeps begin in that list, and the fist's speed.
+                    let mut spins: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
+                    let mut blows: Vec<(usize, usize, f64)> = Vec::new();
+                    let substeps = world.materials.substeps;
                     for _ in 0..(20.0 / dt) as usize {
                         let mut input = InputState::default();
                         for (body, made) in moves.next_step().into_iter().enumerate() {
@@ -4424,7 +4435,24 @@ landed,struck";
                         }
                         world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
                         clock += dt;
+                        for (body, list) in spins.iter_mut().enumerate() {
+                            let recent = world.bodies[body].head.recent_spins();
+                            let kept = crate::simulation::knockout::BLOW_SUBSTEPS;
+                            match recent {
+                                Some(recent) if substeps <= kept => {
+                                    list.extend_from_slice(&recent[kept - substeps..])
+                                }
+                                _ => list.extend(std::iter::repeat(0.0).take(substeps)),
+                            }
+                        }
                         for punch in world.landed_punches() {
+                            if punch.struck == Struck::Head && punch.on < 2 {
+                                blows.push((
+                                    punch.on,
+                                    spins[punch.on].len() - substeps,
+                                    punch.speed,
+                                ));
+                            }
                             let place = match punch.struck {
                                 Struck::Head => 1,
                                 Struck::Body => 2,
@@ -4505,6 +4533,24 @@ landed,struck";
                             }
                         }
                     }
+                    // Each blow's change in the struck head's turning within a
+                    // blow's time (`knockout::BLOW_SUBSTEPS`), the most of it
+                    // from the landing's step to two steps after.
+                    let window = crate::simulation::knockout::BLOW_SUBSTEPS;
+                    let mut turns = Vec::new();
+                    for &(on, start, speed) in &blows {
+                        let list = &spins[on];
+                        let end = (start + 3 * substeps).min(list.len());
+                        let most = (start..end.saturating_sub(window - 1))
+                            .map(|i| {
+                                let part = &list[i..i + window];
+                                part.iter().copied().fold(f64::MIN, f64::max)
+                                    - part.iter().copied().fold(f64::MAX, f64::min)
+                            })
+                            .fold(0.0, f64::max);
+                        turns.push((speed, most));
+                    }
+                    head_turns.lock().expect("head turns").extend(turns);
                     let mut all = totals.lock().expect("totals");
                     for (side, values) in all.iter_mut().zip(mine) {
                         for (sum, value) in side.iter_mut().zip(values) {
@@ -4539,6 +4585,38 @@ landed,struck";
         let leans = leans.into_inner().expect("leans");
         let by_punch = by_punch.into_inner().expect("punches");
         let efforts = efforts.into_inner().expect("efforts");
+        let mut head_turns = head_turns.into_inner().expect("head turns");
+        if !head_turns.is_empty() {
+            head_turns.sort_by(|a, b| a.1.total_cmp(&b.1));
+            let n = head_turns.len() as f64;
+            let mean_turn = head_turns.iter().map(|blow| blow.1).sum::<f64>() / n;
+            let mean_speed = head_turns.iter().map(|blow| blow.0).sum::<f64>() / n;
+            let past = |share: f64| {
+                head_turns
+                    .iter()
+                    .filter(|blow| blow.1 >= share * crate::simulation::knockout::KNOCKOUT_TURN)
+                    .count()
+            };
+            println!(
+                "head turning by landings on the head, as a knockout measures it (its turning changed within a blow): {:.1} rad/s on average (middle {:.1}, most {:.1}) for fists landing at {:.2} m/s; {} of {} past half a knockout's {:.0} rad/s, {} past it",
+                mean_turn,
+                head_turns[head_turns.len() / 2].1,
+                head_turns[head_turns.len() - 1].1,
+                mean_speed,
+                past(0.5),
+                head_turns.len(),
+                crate::simulation::knockout::KNOCKOUT_TURN,
+                past(1.0)
+            );
+            if let Ok(path) = std::env::var("RP_HEAD_TURNS") {
+                let lines: Vec<String> = head_turns
+                    .iter()
+                    .map(|(speed, turn)| format!("{speed:.4},{turn:.4}"))
+                    .collect();
+                std::fs::write(&path, format!("speed,turn\n{}\n", lines.join("\n")))
+                    .expect("the head turns' file");
+            }
+        }
         let mean = |kind: usize| efforts.0[kind] / f64::from(efforts.1[kind].max(1));
         println!(
             "muscle effort (World::muscle_effort), on the steps stood: {:.3} in the guard, {:.3} stepping, {:.3} punching; {:.3} at the most",

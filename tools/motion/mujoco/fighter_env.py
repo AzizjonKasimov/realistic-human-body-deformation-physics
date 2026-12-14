@@ -402,6 +402,37 @@ def strength_shares(v: np.ndarray) -> np.ndarray:
     return speed_strength(np.concatenate([v, -v], axis=-1))
 
 
+# Muscles that switch on and off as the engine's do (`Materials::muscle_activation`,
+# `World::warm_start_joint_drives`): each way's share of its strength follows
+# what the joint last asked of it, rising with a time constant of 15 ms and
+# falling with one of 50 ms (Thelen 2003, OpenSim's defaults). The pair
+# (`pair_env`) switches the neck's and the head's so (`SWITCHING_JOINTS`):
+# holding the head at once with all its strength, the copy's neck let a blow
+# turn the head 2 to 3 times less than the engine's did for the same jab
+# (`replay.py --blows`, 2026-12-14). Every joint switching so, the copy moved
+# less like the engine (the replay's gap 2.74 to 4.92, standing 1.78 to 5.01),
+# and the arms' alone did not keep the copy's cross from setting off early.
+MUSCLE_ON_SECONDS, MUSCLE_OFF_SECONDS = 0.015, 0.05
+
+
+def switch_muscles(activation: np.ndarray | None, wanted: np.ndarray, up: np.ndarray, down: np.ndarray,
+                   h: float, joints) -> np.ndarray:
+    """Each way's muscles' share switched on (`activation`, the ways pulling
+    up then down along the second-to-last axis, the joints along the last),
+    moved toward what the joints ask (`wanted`, N m, positive up) over a
+    physics step `h` long, at once given none; the joints not in `joints`
+    switched fully on."""
+    asked = np.stack([np.clip(wanted / up, 0.0, 1.0), np.clip(-wanted / down, 0.0, 1.0)], axis=-2)
+    if activation is None:
+        moved = asked
+    else:
+        rate = np.minimum(h / np.where(asked > activation, MUSCLE_ON_SECONDS, MUSCLE_OFF_SECONDS), 1.0)
+        moved = activation + (asked - activation) * rate
+    off = np.ones(moved.shape[-1], dtype=bool)
+    off[joints] = False
+    return np.where(off, 1.0, moved)
+
+
 def speed_strength(v: np.ndarray) -> np.ndarray:
     """A muscle's strength as a share of what it gives held still, shortening
     at `v` of its fastest (negative stretched): Hill's hyperbola shortening,

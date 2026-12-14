@@ -227,3 +227,134 @@ fn print_foot_grip() {
         }
     }
 }
+
+/// A punch thrown from a file of actions at the other fighter standing still,
+/// the struck head's turning read as a knockout reads it (`cargo test
+/// --release --lib print_blow -- --ignored --nocapture`, with
+/// `RP_REPLAY_ACTIONS`, `RP_REPLAY_OUT`, `RP_SPACING` and `RP_REPLAY_KEY=K:jab`
+/// or `K:cross`, the punch's key pressed so that action K begins it): set
+/// beside the MuJoCo copy throwing the same actions (`replay.py --blows`), so
+/// that a punch paid by the damage it does (the user's decision, 2026-12-14)
+/// does the same damage in both. The left fighter plays the actions, the
+/// right holds its stance; each step of the world (1/60 s) is written as the
+/// left's knuckles (forward and up, body heights, its own frame), the right
+/// head's turning over each substep of the step (rad/s, `HeadSpin`), and the
+/// speed of a punch landing on the right's head on the step (0 for none).
+#[test]
+#[ignore = "throws a punch from a file of actions and writes the struck head's turning; run with --ignored --nocapture"]
+fn print_blow() {
+    let actions_path =
+        std::env::var("RP_REPLAY_ACTIONS").expect("RP_REPLAY_ACTIONS names a file of actions");
+    let out_path = std::env::var("RP_REPLAY_OUT").expect("RP_REPLAY_OUT names the file to write");
+    let spacing = std::env::var("RP_SPACING")
+        .ok()
+        .and_then(|value| value.parse::<f64>().ok())
+        .unwrap_or(0.52);
+    let key = std::env::var("RP_REPLAY_KEY").expect("RP_REPLAY_KEY is K:jab or K:cross");
+    let (at, made) = key.split_once(':').expect("K:jab or K:cross");
+    let at: usize = at.parse().expect("the action the punch begins at");
+    let made = if made == "jab" {
+        Move::Jab
+    } else {
+        Move::Cross
+    };
+    let text = std::fs::read_to_string(&actions_path).expect("the actions file");
+    let actions: Vec<Vec<f32>> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(|line| {
+            line.split(',')
+                .map(|value| value.trim().parse::<f32>().expect("an action is numbers"))
+                .collect()
+        })
+        .collect();
+    let mut world = fighters_at(spacing);
+    for _ in 0..60 {
+        step_world(&mut world, &[]);
+    }
+    world.hand_the_ais_to_training(None, true, None, false);
+    world.practise_ais();
+    let still: Vec<f32> = {
+        let mut action = one_ai::free_action(&world, 1, &[0.0; ACTION_SIZE]);
+        action.resize(one_ai::free_action_size(&world, 1), 0.0);
+        action
+    };
+    let dt = world.materials.fixed_dt;
+    let substeps = world.materials.substeps;
+    let kept = crate::simulation::knockout::BLOW_SUBSTEPS;
+    assert!(
+        substeps <= kept,
+        "a step of more substeps than a blow is read over"
+    );
+    let mut lines = vec![format!(
+        "time,action,lead_knuckles_x,lead_knuckles_y,rear_knuckles_x,rear_knuckles_y,{},landed_speed",
+        (0..substeps).map(|k| format!("spin{k}")).collect::<Vec<_>>().join(",")
+    )];
+    let mut next = 0;
+    let mut played = 0;
+    let mut pressed_yet = false;
+    'steps: loop {
+        for body in 0..2 {
+            if world.ai_due(body).is_none() {
+                continue;
+            }
+            if body == 0 {
+                let Some(action) = actions.get(next) else {
+                    break 'steps;
+                };
+                world.act_for_ai(0, action);
+                next += 1;
+            } else {
+                world.act_for_ai(1, &still);
+            }
+        }
+        // The key on the step the action before the punch's own begins: the
+        // engine takes a key as the next action begins (`World::choose_move`),
+        // here the action numbered `at` (counted from 0).
+        let pressed = if next == at && !pressed_yet {
+            pressed_yet = true;
+            vec![(0, made)]
+        } else {
+            Vec::new()
+        };
+        step_world(&mut world, &pressed);
+        world.practise_ais();
+        for body in 0..2 {
+            let _ = world.take_judged(body);
+        }
+        played += 1;
+        let landed = world
+            .landed_punches()
+            .iter()
+            .find(|punch| punch.by == 0 && punch.on == 1 && punch.struck == Struck::Head)
+            .map_or(0.0, |punch| punch.speed);
+        let (rig, frame) = fighter_of(&world, 0);
+        let knuckles = |side: usize| frame.own(world.bones[rig.hands[side]].b);
+        let spins = world.bodies[1]
+            .head
+            .recent_spins()
+            .map_or(vec![0.0; substeps], |recent| {
+                recent[kept - substeps..].to_vec()
+            });
+        let mut values = vec![
+            played as f64 * dt,
+            next as f64,
+            knuckles(0).0,
+            knuckles(0).1,
+            knuckles(1).0,
+            knuckles(1).1,
+        ];
+        values.extend(spins);
+        values.push(landed);
+        lines.push(
+            values
+                .iter()
+                .map(|v| format!("{v:.6}"))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+    }
+    std::fs::write(&out_path, lines.join("\n") + "\n").expect("the blow file");
+    println!("{played} steps of the world -> {out_path}");
+}

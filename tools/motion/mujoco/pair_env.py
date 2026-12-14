@@ -59,6 +59,65 @@ RANDOM, PRESSING, PACED, IDLE = 0, 1, 2, 3
 PLAYERS = np.array([RANDOM, RANDOM, PRESSING, PRESSING, PACED, PACED, IDLE])
 # Keys: none, the jab, the cross, a step in, a step out.
 NO_KEY, JAB_KEY, CROSS_KEY, IN_KEY, OUT_KEY = 0, 1, 2, 3, 4
+# The punches paid by the damage they do (the user's decision, 2026-12-14:
+# "score it mostly based on the damage it made for the brain"): how much a
+# landing on the head changes how fast the struck head turns within a blow's
+# time, as the engine's knockouts measure it (`knockout.rs`): its turning
+# over each physics step (the engine's substep, 1/240 s), the most it
+# changes within `BLOW_SUBSTEPS` of them (17 ms), over the `BLOW_SPAN` steps
+# from the landing's engine step on. A landing earns `LANDING_PAY` times that
+# over a knockout's (`KNOCKOUT_TURN`, which ends the try as in the engine), by
+# how soon after its key (as `landing_share`), and no pay goes to the fist's
+# speed, the arm's length or its straightening (`pay="speed"`: the pay before,
+# for a control).
+KNOCKOUT_TURN = 34.0
+BLOW_SUBSTEPS = 4
+BLOW_SPAN = 12
+PAYS = ("damage", "speed")
+# A landed punch's blow, as the engine gives it (`World::land_fist_blows`,
+# `measure_fist_blow`): the weight behind the fist, 2.9 kg behind a cross and
+# 0.45 of it behind a jab (Walilko et al. 2005, Smith et al. 2000;
+# `ToolMode::Fist`, `JAB_WEIGHT`), and the head it lands on go on together
+# along the fist's way, as two bodies that meet and do not bounce, less the
+# momentum the touch itself gave; passed as a half sine wave over
+# `BLOW_SECONDS` at the knuckles, and taken from the punching hand. Without
+# it the same AI's landings turned the copy's head 0.87 rad/s for each m/s
+# of the fist, where the engine's turned 1.85 (2026-12-14).
+PUNCH_WEIGHT = (0.45 * 2.9, 2.9)
+BLOW_SECONDS = 0.008
+# A punch lands as the engine's does (`World::land_fist`, `punch::LANDING_SPEED`,
+# `ToolMode::Fist`): its fist meets nothing itself, its knuckles landing
+# once they come within the fist's contact radius (7 px, 2.2 cm) of the
+# head's skin going faster than 2 m/s; "a fist barely moving that touches the
+# other fighter's guard beside it, as a punch begins, has not landed". Met by
+# the whole hand, a punch begun with the guard's hand against the other's
+# face (0.40 body heights apart) was stopped there and counted as landed at
+# 0 m/s, where the engine's same jab landed at 5.5 m/s (2026-12-14).
+LANDING_SPEED = 2.0
+FIST_REACH = 0.022
+# The neck's and the head's muscles switch on as the engine's do
+# (`fighter_env.switch_muscles`): with them, and the blow and the knuckles'
+# landing above, the same AI's landings on the head turned it 1.88 rad/s for
+# each m/s of the fist in the copy, 8.0 rad/s on average, where the engine's
+# turned it 1.85 and 8.5 (from 0.87 and 4.2 without the three; 2026-12-14).
+SWITCHING_JOINTS = [2, 3]
+
+
+def damage_share(turn: float, after: float) -> float:
+    """How much of a punch's pay a landing that changes the struck head's
+    turning by `turn` rad/s, `after` s after its key, earns."""
+    soon = min(max((fe.PUNCH_LATE - after) / (fe.PUNCH_LATE - fe.LANDING_SOON), 0.0), 1.0)
+    return min(turn / KNOCKOUT_TURN, 1.0) * soon
+
+
+def blow_turn(spins: list, start: int) -> float:
+    """The most a head's turning changed within `BLOW_SUBSTEPS` physics steps,
+    over `BLOW_SPAN` of them from `start` (`spins`: rad/s, one a step)."""
+    most = 0.0
+    for i in range(start, start + BLOW_SPAN - BLOW_SUBSTEPS + 1):
+        part = spins[i:i + BLOW_SUBSTEPS]
+        most = max(most, max(part) - min(part))
+    return most
 
 
 def drawn_key(player: int, pick: int, apart: float) -> int:
@@ -87,9 +146,11 @@ class Side:
         self.soles = [g for g in range(m.ngeom) if m.geom(g).name.startswith(prefix + "sole")]
         self.hand_geoms = [m.geom(prefix + name).id for name in meta["hands_geoms"]]
         self.head_geom = m.geom(prefix + meta["pair"]["head_geom"]).id
-        # Each arm's geoms, and what they touch held beside the fighter and
-        # throwing a punch (contype, conaffinity).
-        self.arm_geoms = [np.array([m.geom(prefix + name).id for name in arm]) for arm in meta["pair"]["arm_geoms"]]
+        # Each arm's geoms but its hand's, which meet the other fighter while
+        # its punch is under way (the fist itself meets nothing: its knuckles
+        # land, `LANDING_SPEED`), and what they touch held beside the fighter
+        # and throwing a punch (contype, conaffinity).
+        self.arm_geoms = [np.array([m.geom(prefix + name).id for name in arm[:2]]) for arm in meta["pair"]["arm_geoms"]]
         # The bodies those geoms are on, and each such body's geoms.
         self.arm_bodies = [sorted({int(m.geom_bodyid[g]) for g in arm}) for arm in self.arm_geoms]
         self.body_geoms = {b: np.flatnonzero(m.geom_bodyid == b) for arm in self.arm_bodies for b in arm}
@@ -97,6 +158,9 @@ class Side:
         self.beside = meta["pair"]["beside"][which]
         self.striking = meta["pair"]["striking"][which]
         self.jaw_site = f.site(rig["skull"], "a")
+        self.skull_ends = np.array([[f.site(rig["skull"], "a"), f.site(rig["skull"], "b")]])
+        self.head_body = int(m.geom_bodyid[self.head_geom])
+        self.hand_bodies = [int(m.geom_bodyid[g]) for g in self.hand_geoms]
         self.knuckles = [f.site(hand, "b") for hand in rig["hands"]]
         self.shoulders = [f.site(upper, "a") for upper in rig["upper_arms"]]
         self.extra = np.array([fe.EXTRA_LOAD.get(name, 0.0) for name in meta["hinge_names"]])
@@ -106,9 +170,12 @@ class PairPractice:
     """Two copies practising against each other (module text): `reset` and
     `step` give both fighters' rows, the first fighter's first."""
 
-    def __init__(self, folder: Path, seed: int, vary: bool = True, punches: bool = True):
+    def __init__(self, folder: Path, seed: int, vary: bool = True, punches: bool = True, pay: str = "damage"):
         if not punches:
             raise ValueError("the pair practice is for the punches; practise standing and stepping alone (Practice)")
+        if pay not in PAYS:
+            raise ValueError(f"pay is one of {PAYS}")
+        self.pay = pay
         self.model = mujoco.MjModel.from_xml_path(str(Path(folder) / "pair.xml"))
         self.data = mujoco.MjData(self.model)
         m = self.model
@@ -194,7 +261,17 @@ class PairPractice:
         for s in self.sides:
             d.qfrc_applied[s.f.vadr] = s.load
         self.time = 0.0
+        self.knocked_out = False
         for s in self.sides:
+            # How fast its head turned over each physics step of the try, the
+            # blows on it being measured, and what its own landings have
+            # earned since its last action (`pay="damage"`).
+            s.spins, s.blows, s.owed = [], [], 0.0
+            s.activation = None
+            # Blows being passed on to the other's head: (struck side, its
+            # point, the way, the momentum, the substeps passed).
+            s.pushing = []
+            s.skull_angle = float(s.f.bone_angle(s.skull_ends)[0])
             s.player = int(r.choice(PLAYERS))
             s.move, s.walk_left, s.walk_forward, s.age = fe.STAND, 0.0, True, 0.0
             s.punch, s.first_after_key = None, False
@@ -235,9 +312,10 @@ class PairPractice:
         return float(np.linalg.norm(p[s.knuckles[hand]] - p[s.shoulders[hand]]) / self.arm_length[hand])
 
     def potential(self, s: Side) -> float:
-        """The punches' shaping potential (`fighter_env.PUNCH_SHAPE`)."""
+        """The punches' shaping potential (`fighter_env.PUNCH_SHAPE`), none when
+        punches are paid by their damage."""
         punch = s.punch
-        if punch is None or punch.proper_done or punch.landed_after is not None:
+        if self.pay != "speed" or punch is None or punch.proper_done or punch.landed_after is not None:
             return 0.0
         return fe.PUNCH_SHAPE * self.straightness(s, punch.hand)
 
@@ -257,6 +335,18 @@ class PairPractice:
             geoms = s.body_geoms[b]
             m.body_contype[b] = np.bitwise_or.reduce(m.geom_contype[geoms])
             m.body_conaffinity[b] = np.bitwise_or.reduce(m.geom_conaffinity[geoms])
+
+    def knuckles_reach(self, s: Side, hand: int, o: Side) -> float:
+        """How far side `s`'s knuckles are from side `o`'s head's skin, in
+        metres (the head's capsule)."""
+        m, d = self.model, self.data
+        g = o.head_geom
+        axis = d.geom_xmat[g].reshape(3, 3)[:, 2]
+        half = float(m.geom_size[g][1])
+        a, b = d.geom_xpos[g] - half * axis, d.geom_xpos[g] + half * axis
+        point = d.site_xpos[s.knuckles[hand]]
+        along = float(np.clip((point - a) @ (b - a) / max(float((b - a) @ (b - a)), 1e-12), 0.0, 1.0))
+        return float(np.linalg.norm(point - (a + along * (b - a)))) - float(m.geom_size[g][0])
 
     def touching(self, geom: int, others) -> bool:
         d = self.data
@@ -292,6 +382,7 @@ class PairPractice:
         steps = 0
         h = m.opt.timestep
         for sub in range(STEPS_PER_ACTION):
+            self._push_blows()
             for s, a, aim in zip(sides, actions, aims):
                 f = s.f
                 if sub == s.delay:
@@ -304,17 +395,34 @@ class PairPractice:
                     s.seats = s.seats + s.seat_speeds * h
                     d.ctrl[f.seat_act] = s.seats
                 shares = strength_shares(d.qvel[f.vadr] / self.fastest)
+                wanted = d.actuator_force[f.servo] + d.actuator_force[f.speed_act]
+                s.activation = fe.switch_muscles(s.activation, wanted, s.up, s.down, h, SWITCHING_JOINTS)
+                shares = shares * s.activation.reshape(-1)
                 m.jnt_actfrcrange[f.jids, 1] = s.up * shares[:JOINTS]
                 m.jnt_actfrcrange[f.jids, 0] = -s.down * shares[JOINTS:]
             mujoco.mj_step(m, d)
+            for s in sides:
+                angle = float(s.f.bone_angle(s.skull_ends)[0])
+                s.spins.append(float(fe.wrap(angle - s.skull_angle)) / h)
+                s.skull_angle = angle
             for k, s in enumerate(sides):
                 punch = s.punch
                 if punch is None or punch.landed_after is not None:
                     continue
-                if self.touching(s.hand_geoms[punch.hand], [self.other(k).head_geom]):
+                if self.knuckles_reach(s, punch.hand, self.other(k)) <= FIST_REACH:
                     p = d.site_xpos[s.knuckles[punch.hand]]
-                    punch.landed_speed = float(np.linalg.norm(p - s.knuckles_then[punch.hand])) / (h * (sub % 4 + 1))
+                    speed = float(np.linalg.norm(p - s.knuckles_then[punch.hand])) / (h * (sub % 4 + 1))
+                    if speed <= LANDING_SPEED:
+                        continue
+                    punch.landed_speed = speed
                     punch.landed_after = punch.age
+                    self._start_blow(s, self.other(k), punch, p - s.knuckles_then[punch.hand])
+                    if self.pay == "damage":
+                        # Measured from this engine step's first physics step.
+                        o = self.other(k)
+                        o.blows.append((len(o.spins) - 1 - sub % 4, s, punch))
+            if self.pay == "damage":
+                self._measure_blows()
             if sub % 4 == 3:
                 # A step of the engine (1/60 s) has played: what its practice
                 # reads each step, and the players' keys.
@@ -324,6 +432,81 @@ class PairPractice:
                 for k, s in enumerate(sides):
                     self._engine_step(k, s, tally[k])
         return self._after(actions, hips_before, tally, max(steps, 1), jaws)
+
+    def _start_blow(self, s: Side, o: Side, punch: Punch, moved: np.ndarray) -> None:
+        """The blow of side `s`'s punch landing on side `o`'s head
+        (`PUNCH_WEIGHT`): the momentum that leaves the weight behind the fist
+        and the head going on together along the fist's way, less what the
+        touch gave this physics step, to be passed over `BLOW_SECONDS`."""
+        m, d = self.model, self.data
+        way = np.array([moved[0], 0.0, moved[2]])
+        if np.linalg.norm(way) < 1e-9:
+            return
+        way /= np.linalg.norm(way)
+        at = d.site_xpos[s.knuckles[punch.hand]].copy()
+        head = o.head_body
+        middle = d.xipos[head]
+        velocity = np.zeros(6)
+        mujoco.mj_objectVelocity(m, d, mujoco.mjtObj.mjOBJ_BODY, head, velocity, 0)
+        spin, origin_speed = velocity[:3], velocity[3:]
+        place_speed = origin_speed + np.cross(spin, at - d.xpos[head])
+        closing = punch.landed_speed - float(place_speed @ way)
+        lever = at - middle
+        arm = lever[2] * way[0] - lever[0] * way[2]
+        inertia = float(m.body_inertia[head][1])
+        struck_inverse = 1.0 / float(m.body_mass[head]) + arm * arm / inertia
+        # What the touch already gave the head along the way this step.
+        given = 0.0
+        force = np.zeros(6)
+        for c in range(d.ncon):
+            con = d.contact[c]
+            if {con.geom1, con.geom2} == {s.hand_geoms[punch.hand], o.head_geom}:
+                mujoco.mj_contactForce(m, d, c, force)
+                world = con.frame.reshape(3, 3).T @ force[:3]
+                # The force geom2 feels from geom1, counted on the head.
+                on_head = world if con.geom2 == o.head_geom else -world
+                given += float(on_head @ way) * m.opt.timestep
+        momentum = max(closing, 0.0) / (1.0 / PUNCH_WEIGHT[punch.hand] + struck_inverse) - given
+        if momentum > 0.0:
+            s.pushing.append((o, punch.hand, at, way, momentum, 0))
+
+    def _push_blows(self) -> None:
+        """Each blow under way passes this physics step's share of its
+        momentum to the struck head at the knuckles, along the fist's way, and
+        the same back to the punching hand (`land_fist_blows`)."""
+        m, d = self.model, self.data
+        h = m.opt.timestep
+        d.xfrc_applied[:] = 0.0
+        for s in self.sides:
+            going = []
+            for o, hand, at, way, momentum, done in s.pushing:
+                t0, t1 = done * h, min((done + 1) * h, BLOW_SECONDS)
+                share = 0.5 * (math.cos(math.pi * t0 / BLOW_SECONDS) - math.cos(math.pi * t1 / BLOW_SECONDS))
+                force = way * momentum * share / h
+                for body, push in ((o.head_body, force), (s.hand_bodies[hand], -force)):
+                    d.xfrc_applied[body, :3] += push
+                    d.xfrc_applied[body, 3:] += np.cross(at - d.xipos[body], push)
+                if t1 < BLOW_SECONDS:
+                    going.append((o, hand, at, way, momentum, done + 1))
+            s.pushing = going
+
+    def _measure_blows(self) -> None:
+        """Each blow measured in full (`BLOW_SPAN` physics steps on) is paid to
+        the fighter whose punch it was, by the damage it did; one past a
+        knockout's ends the try (`_after`)."""
+        for o in self.sides:
+            waiting = []
+            for start, s, punch in o.blows:
+                if len(o.spins) < start + BLOW_SPAN:
+                    waiting.append((start, s, punch))
+                    continue
+                turn = blow_turn(o.spins, start)
+                punch.head_turn = turn
+                punch.landing_paid = fe.LANDING_PAY * damage_share(turn, punch.landed_after)
+                s.owed += punch.landing_paid
+                if turn >= KNOCKOUT_TURN:
+                    self.knocked_out = True
+            o.blows = waiting
 
     def _engine_step(self, k: int, s: Side, tally: dict) -> None:
         d, f = self.data, s.f
@@ -354,9 +537,10 @@ class PairPractice:
             punch.fastest = max(punch.fastest, speeds[hand])
             if punch.landed_after is not None or self.straightness(s, hand) > fe.PROPER_REACH:
                 punch.proper_done = True
-                fist = d.site_xpos[s.knuckles[hand]][2] / self.H
-                off = (fist - self.jaw(k)[1]) * fe.METRES / fe.PROPER_AIM
-                tally["proper"] += fe.PROPER_PUNCH_PAY * landing_share(punch.fastest, punch.age) * math.exp(-off * off)
+                if self.pay == "speed":
+                    fist = d.site_xpos[s.knuckles[hand]][2] / self.H
+                    off = (fist - self.jaw(k)[1]) * fe.METRES / fe.PROPER_AIM
+                    tally["proper"] += fe.PROPER_PUNCH_PAY * landing_share(punch.fastest, punch.age) * math.exp(-off * off)
         # The player's key on this step of the engine, if one comes.
         every = PACED_EVERY if s.player == PACED else MOVE_EVERY
         if s.player != IDLE and self.rng.integers(every) == 0:
@@ -373,9 +557,11 @@ class PairPractice:
             hips = s.f.own(s.f.pelvis[1])
             speed = (hips[0] - hips_before[k][0]) / ACTION_SECONDS * self.H
             punch = s.punch
-            paid = 0.0
+            # By the damage, what its landings earned as their blows were
+            # measured (`_measure_blows`), even a punch's that is over.
+            paid, s.owed = s.owed, 0.0
             if punch is not None:
-                if punch.landed_after is not None and punch.landing_paid is None:
+                if self.pay == "speed" and punch.landed_after is not None and punch.landing_paid is None:
                     punch.landing_paid = fe.LANDING_PAY * landing_share(punch.landed_speed, punch.landed_after)
                     paid += punch.landing_paid
                 out = self.reach(s, punch.hand) - punch.guard
@@ -384,7 +570,7 @@ class PairPractice:
                     paid += punch.landing_paid * fe.BACK_PAY * back_share(punch.age + ACTION_SECONDS - punch.landed_after)
                 task = paid + math.exp(-4.0 * speed**2)
             else:
-                task = math.exp(-4.0 * (speed - self.speeds[s.move]) ** 2)
+                task = paid + math.exp(-4.0 * (speed - self.speeds[s.move]) ** 2)
             weights = np.ones(JOINTS)
             if s.first_after_key:
                 weights[:] = 0.0
@@ -402,16 +588,19 @@ class PairPractice:
             info = {"task": task, "effort": t["effort"] / steps, "guard": t["guard"] / steps, "jump": jump,
                     "speed": speed, "move": s.move, "proper": t["proper"], "landed": 0.0, "landing_speed": 0.0,
                     "punched": 0.0, "guard_hit": 0.0, "guard_hit_speed": 0.0, "paid": paid,
-                    "unasked": t["unasked"] / steps}
+                    "unasked": t["unasked"] / steps, "head_turn": 0.0}
             if punch is not None and punch.landing_paid is not None and not getattr(punch, "counted", False):
                 punch.counted = True
                 info["landed"], info["landing_speed"] = 1.0, punch.landed_speed
+                info["head_turn"] = getattr(punch, "head_turn", 0.0)
             pays.append(pay)
             infos.append(info)
         for s, info in zip(self.sides, infos):
             self._next_move(s, info)
+        # A knockout ends the try for both as a time limit does, as the
+        # engine's pairs end it (`pairs.rs`).
         ended = any(fell)
-        ran_out = [(ended and not fell[k]) or self.time >= fe.TRY_SECONDS for k in range(2)]
+        ran_out = [(ended and not fell[k]) or self.knocked_out or self.time >= fe.TRY_SECONDS for k in range(2)]
         obs = np.zeros((2, OBS), dtype=np.float32)
         for k, s in enumerate(self.sides):
             phi = 0.0 if fell[k] else self.potential(s)
@@ -428,7 +617,7 @@ class PairPractice:
                 # put on it drifted, and fed back, it took the pay a moment
                 # to -156 within 7 minutes (run pair20, 2026-12-14).
                 obs[k] = self.observe(k, s.before, jaws[k] if fell[1 - k] else None)
-        if not ended:
+        if not ended and not self.knocked_out:
             for s in self.sides:
                 s.before = s.f.reading()
         return obs, np.array(pays, dtype=np.float32), np.array(fell), np.array(ran_out), infos
@@ -478,7 +667,7 @@ class PairPractice:
 
 
 INFO_NAMES = ("task", "effort", "guard", "jump", "speed", "move", "proper", "landed", "landing_speed", "punched",
-              "guard_hit", "guard_hit_speed", "shaping")
+              "guard_hit", "guard_hit_speed", "shaping", "head_turn")
 
 
 class PairList:
@@ -486,10 +675,10 @@ class PairList:
     rows each (the first fighter's, then the second's): `len(seeds)` rows,
     the world of rows 2k and 2k + 1 seeded by seeds[2k]."""
 
-    def __init__(self, folder: Path, seeds, vary: bool = True, punches: bool = True, info=INFO_NAMES):
+    def __init__(self, folder: Path, seeds, vary: bool = True, punches: bool = True, info=INFO_NAMES, pay: str = "damage"):
         if len(seeds) % 2:
             raise ValueError("pairs need an even number of rows (--envs)")
-        self.worlds = [PairPractice(Path(folder), int(seeds[k]), vary, punches) for k in range(0, len(seeds), 2)]
+        self.worlds = [PairPractice(Path(folder), int(seeds[k]), vary, punches, pay) for k in range(0, len(seeds), 2)]
         self.n = len(seeds)
         self.info_names = list(info)
 

@@ -53,7 +53,7 @@ pub(super) const KNOCKOUT_TURN: f64 = 34.0;
 /// pulls the head back. Over 33 ms the head's swing back counted as well,
 /// and a cross to the jaw seemed to change its turning by 33 rad/s where the
 /// blow itself changed it by 22.
-const BLOW_SUBSTEPS: usize = 4;
+pub(crate) const BLOW_SUBSTEPS: usize = 4;
 
 /// How a side-view fighter's head has turned (`World::watch_heads`), and
 /// whether a blow has knocked it out.
@@ -80,6 +80,15 @@ impl HeadSpin {
         for spin in &mut self.recent {
             *spin = -*spin;
         }
+    }
+
+    /// How fast the head turned over each of the last substeps a blow is
+    /// measured over, in radians a second, oldest first, once that many have
+    /// been watched: for the read-outs that measure each blow as a knockout
+    /// is measured (`print_ai_fight_punches`), and the MuJoCo copy's pay set
+    /// beside it.
+    pub(crate) fn recent_spins(&self) -> Option<[f64; BLOW_SUBSTEPS]> {
+        (self.seen == BLOW_SUBSTEPS).then_some(self.recent)
     }
 
     /// Takes how fast the head turned over the substep `h` long that just
