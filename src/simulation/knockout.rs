@@ -87,6 +87,7 @@ impl HeadSpin {
     /// been watched: for the read-outs that measure each blow as a knockout
     /// is measured (`print_ai_fight_punches`), and the MuJoCo copy's pay set
     /// beside it.
+    #[cfg(test)]
     pub(crate) fn recent_spins(&self) -> Option<[f64; BLOW_SUBSTEPS]> {
         (self.seen == BLOW_SUBSTEPS).then_some(self.recent)
     }

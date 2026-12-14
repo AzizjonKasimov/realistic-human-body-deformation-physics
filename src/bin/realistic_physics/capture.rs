@@ -50,6 +50,14 @@
 //! --side                     play on two side-view fighters facing each other
 //!                            (`rp::create_side_fighters`) rather than the
 //!                            sandbox's front-view bodies
+//! --ai-fight SEED            with --side, press the keys of the engine's random
+//!                            fight SEED (`rp::RandomMoves`) for both fighters,
+//!                            as the AI fighters' read-outs play it
+//!                            (`print_ai_fight_punches`, the quick check's
+//!                            fights), leaning back, ducking and blocking left
+//!                            out as there (`RP_SKIP_HOLDS`): with
+//!                            `--set fighters_by_ai=true` and `RP_AIS`, its
+//!                            fight SEED filmed (`--every 1 --frames 1200`)
 //! --sound FILE               write the game's own sound for the steps played,
 //!                            as a WAV mixed step by step the way the app plays
 //!                            it (`sound::Mixdown`), each step's sounds starting
@@ -98,6 +106,8 @@ pub struct CaptureRequest {
     spacing: Option<f64>,
     /// Play on two side-view fighters facing each other.
     side: bool,
+    /// Press the keys of the engine's random fight with this seed.
+    ai_fight: Option<u64>,
 }
 
 /// The window size asked for with `--size`, when capturing.
@@ -145,6 +155,7 @@ pub fn request() -> Option<CaptureRequest> {
         fighters: false,
         spacing: None,
         side: false,
+        ai_fight: None,
     };
     while let Some(arg) = args.next() {
         let mut value = |name: &str| {
@@ -186,6 +197,13 @@ pub fn request() -> Option<CaptureRequest> {
             "--no-tool" => request.hide_tool = true,
             "--fighters" => request.fighters = true,
             "--side" => request.side = true,
+            "--ai-fight" => {
+                let text = value("--ai-fight");
+                request.ai_fight = Some(
+                    text.parse::<u64>()
+                        .unwrap_or_else(|_| fail(&format!("`{text}` is not a fight's seed"))),
+                );
+            }
             "--spacing" => {
                 let text = value("--spacing");
                 request.spacing = Some(
@@ -330,6 +348,10 @@ pub async fn run(request: CaptureRequest) {
     let mut sound = bank
         .as_ref()
         .map(|bank| (Foley::new(), Mixdown::new(bank, dt)));
+    if request.ai_fight.is_some() && !request.side {
+        fail("--ai-fight plays side-view fighters: give --side too");
+    }
+    let mut fight = request.ai_fight.map(rp::RandomMoves::new);
     for frame in 0..frames {
         if let Some((step, settings)) = &request.set_at {
             if frame == *step {
@@ -342,10 +364,21 @@ pub async fn run(request: CaptureRequest) {
         }
         // The play is in the world, as the scenarios play it; only its
         // pointer ring is drawn through the view.
-        let input = match &request.play {
+        let mut input = match &request.play {
             Some(play) => play.input(frame, dt, world_frame),
             None => rp::InputState::default(),
         };
+        if let Some(moves) = fight.as_mut() {
+            for (body, made) in moves.next_step().into_iter().enumerate() {
+                let held = matches!(
+                    made,
+                    Some(rp::Move::LeanBack(_) | rp::Move::Duck(_) | rp::Move::Block(_))
+                );
+                if let (Some(made), false) = (made, held) {
+                    input.moves[body] = Some((body, made));
+                }
+            }
+        }
         if input.active {
             app.tool = input.tool;
             app.pointer = app.view.to_screen(rp::Vec2 {
