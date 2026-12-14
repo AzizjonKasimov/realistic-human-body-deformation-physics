@@ -8,7 +8,12 @@ than those moments is a punch practice will take away. The shaping
 (`PUNCH_SHAPE`) is left out: paid as a key comes and taken back as the
 punch ends, it moves pay between moments and changes no try's total.
 
-    .venv_mujoco\\Scripts\\python.exe -I tools\\motion\\mujoco\\pay_breakdown.py RUN\\policy_5.pt RUN\\policy_20.pt [--noisy] [--pairs 8] [--actions 900]
+    .venv_mujoco\\Scripts\\python.exe -I tools\\motion\\mujoco\\pay_breakdown.py RUN\\policy_5.pt RUN\\policy_20.pt [--noisy] [--pairs 8] [--actions 900] [--pay damage]
+
+`--pay` weighs the punches by the pay they practised under (`ppo.py
+--pay`): `damage` (the default) by how much each landing turned the struck
+head, which it also reports as a knockout measures it, `speed` by the old
+pay; the pairs move the same either way.
 
 `--noisy` plays the AI with training's own trial noise (its spread, twice as
 wide on the punching arm and the trunk while a punch is under way, held
@@ -48,7 +53,7 @@ def parts_of(pay: float, info: dict) -> dict:
             "unasked": -fe.UNASKED_PUNCH_COST * info["unasked"], "jump": -fe.AIM_JUMP_COST * info["jump"]}
 
 
-def ledger(policy: Path, folder: Path, pairs: int, actions: int, noisy: bool) -> None:
+def ledger(policy: Path, folder: Path, pairs: int, actions: int, noisy: bool, paid_by: str = "damage") -> None:
     import torch
     from pair_env import PairPractice
     from ppo import (AGE_SEEN, CROSS_SEEN, JAB_SEEN, OBS, OUTS, Actor, Normaliser, engine_action, load_actor,
@@ -60,14 +65,14 @@ def ledger(policy: Path, folder: Path, pairs: int, actions: int, noisy: bool) ->
     norm.load_state_dict(saved["norm"])
     arms = torch.zeros(OUTS, dtype=torch.bool)
     arms[[4, 5, 6, 10, 11, 12, 16, 17]] = True
-    worlds = [PairPractice(folder, 5000 + k) for k in range(pairs)]
+    worlds = [PairPractice(folder, 5000 + k, pay=paid_by) for k in range(pairs)]
     obs = np.concatenate([w.reset() for w in worlds])
     torch.manual_seed(0)
     held = torch.zeros(len(obs), OUTS)
     was_punching = torch.zeros(len(obs), dtype=torch.bool)
     age_before = torch.zeros(len(obs))
     following = [[None, None] for _ in worlds]
-    done, quiet, quiet_n, falls = [], dict.fromkeys(PARTS, 0.0), 0, 0
+    done, quiet, quiet_n, falls, turns = [], dict.fromkeys(PARTS, 0.0), 0, 0, []
     for _ in range(actions):
         with torch.no_grad():
             seen = torch.as_tensor(obs, dtype=torch.float32)
@@ -94,6 +99,8 @@ def ledger(policy: Path, folder: Path, pairs: int, actions: int, noisy: bool) ->
                     led["landed"] = led["landed"] or info[i]["landed"] > 0
                     if info[i]["landed"]:
                         led["speed"] = info[i]["landing_speed"]
+                if info[i]["landed"] and paid_by == "damage":
+                    turns.append(info[i]["head_turn"])
                 elif not punching[i]:
                     for k in PARTS:
                         quiet[k] += parts[k]
@@ -117,6 +124,10 @@ def ledger(policy: Path, folder: Path, pairs: int, actions: int, noisy: bool) ->
     print(f"{policy}{' (with training noise)' if noisy else ''}: {minutes:.1f} fighter-minutes, {len(done)} punches, "
           f"{len(landed) / max(len(done), 1):.0%} landed" + (f" at {np.mean(speeds):.1f} m/s" if speeds else "")
           + f", {falls / minutes:.1f} falls a fighter-minute")
+    if turns:
+        print(f"   heads turned {np.mean(turns):.1f} rad/s a landing (middle {np.median(turns):.1f}, most {max(turns):.1f}), "
+              f"{sum(x >= 17 for x in turns)} past half a knockout's 34, {sum(x >= 34 for x in turns)} knockouts; "
+              f"{sum(turns) / minutes:.0f} rad/s of head turning a fighter-minute")
     print("   a moment with no punch: " + ", ".join(f"{k} {q[k]:+.3f}" for k in PARTS))
     for label, group in (("landed", landed), ("missed", [d for d in done if not d["landed"]])):
         if group:
@@ -136,9 +147,10 @@ def main():
     parser.add_argument("--pairs", type=int, default=8)
     parser.add_argument("--actions", type=int, default=900)
     parser.add_argument("--noisy", action="store_true", help="with training's own trial noise")
+    parser.add_argument("--pay", choices=["damage", "speed"], default="damage")
     args = parser.parse_args()
     for policy in args.policies:
-        ledger(policy, args.folder, args.pairs, args.actions, args.noisy)
+        ledger(policy, args.folder, args.pairs, args.actions, args.noisy, args.pay)
 
 
 if __name__ == "__main__":

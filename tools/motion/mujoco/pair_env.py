@@ -313,7 +313,14 @@ class PairPractice:
 
     def potential(self, s: Side) -> float:
         """The punches' shaping potential (`fighter_env.PUNCH_SHAPE`), none when
-        punches are paid by their damage."""
+        punches are paid by their damage. Paid with the damage too (run
+        pay_guide, 2026-12-14), it taught the copy's punches faster, 23% of
+        them landing in pairs and turning heads 187 rad/s a fighter-minute
+        where the damage's alone did 12% and 95, but taught them to the copy:
+        straightened to their full length, as it pays, they turned heads 44
+        rad/s a fighter-minute in the engine, the damage's alone 93 (the
+        copy's arm moves otherwise than the engine's at its full length,
+        `replay.py --blows`)."""
         punch = s.punch
         if self.pay != "speed" or punch is None or punch.proper_done or punch.landed_after is not None:
             return 0.0

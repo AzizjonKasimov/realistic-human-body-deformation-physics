@@ -4597,8 +4597,11 @@ landed,struck";
                     .filter(|blow| blow.1 >= share * crate::simulation::knockout::KNOCKOUT_TURN)
                     .count()
             };
+            // All the head turning the fighters' landings did, a fighter-minute:
+            // what the punches' damage pay (`pair_env.py`) asks for most.
+            let minutes = seeds.len() as f64 * 2.0 * 20.0 / 60.0;
             println!(
-                "head turning by landings on the head, as a knockout measures it (its turning changed within a blow): {:.1} rad/s on average (middle {:.1}, most {:.1}) for fists landing at {:.2} m/s; {} of {} past half a knockout's {:.0} rad/s, {} past it",
+                "head turning by landings on the head, as a knockout measures it (its turning changed within a blow): {:.1} rad/s on average (middle {:.1}, most {:.1}) for fists landing at {:.2} m/s; {} of {} past half a knockout's {:.0} rad/s, {} past it; {:.0} rad/s of head turning a fighter-minute",
                 mean_turn,
                 head_turns[head_turns.len() / 2].1,
                 head_turns[head_turns.len() - 1].1,
@@ -4606,7 +4609,8 @@ landed,struck";
                 past(0.5),
                 head_turns.len(),
                 crate::simulation::knockout::KNOCKOUT_TURN,
-                past(1.0)
+                past(1.0),
+                mean_turn * n / minutes
             );
             if let Ok(path) = std::env::var("RP_HEAD_TURNS") {
                 let lines: Vec<String> = head_turns

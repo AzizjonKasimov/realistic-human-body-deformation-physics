@@ -315,6 +315,8 @@ def main():
     parser.add_argument("--pay", choices=["damage", "speed"], default="damage",
                         help="the punches paid by how hard they turn the struck head (damage, the user's decision of "
                              "2026-12-14) or, for a control, by the fist's speed and the arm's length (speed)")
+    parser.add_argument("--samples", type=float, default=0.0,
+                        help="stop after this many samples (0: at --minutes), so that runs slowed by other work compare")
     parser.add_argument("--no-punches", action="store_true",
                         help="stand and step only, alone (as run ppo20); with the punches two fighters practise "
                              "against each other (pair_env.py)")
@@ -422,7 +424,7 @@ def main():
     print(f"{n} copies ({args.workers} workers x {args.envs}) on {device}; {T * n:,} samples an update", flush=True)
     while True:
         minutes = (time.perf_counter() - start) / 60.0
-        if minutes >= args.minutes:
+        if minutes >= args.minutes or 0 < args.samples <= samples:
             break
         infos = []
         # The learner's value put on each try out of time, the mean over the
