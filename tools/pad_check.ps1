@@ -241,16 +241,22 @@ $iphones = @(
 )
 
 # Where iPhone Safari would let a touch zoom the page, by WebKit's own rules
-# (WebKit main, 2026-12): the used touch-action of the element under each
-# point (StyleAdjuster.cpp, computeUsedTouchActions), pinch zoom allowed by
-# auto, manipulation, or pinch-zoom in it (TouchAction.h), and double-tap
+# (WebKit main at 469afa6c46be, 2026-12-14): the used touch-action of the
+# element under each point (StyleAdjuster.cpp, computeUsedTouchAction; a box
+# whose overflow is auto or scroll starts again from auto, and Chrome reports
+# overlay as auto too), pinch zoom allowed by auto, manipulation, or
+# pinch-zoom in it (TouchAction.h, touchActionsAllowPinchZoom), and double-tap
 # zoom, which Safari turns on once the page is off its start size
 # (WKWebViewIOS.mm, _allowsDoubleTapGestures), allowed unless it is none or
-# manipulation (WKContentViewInteraction.mm and
-# WKTouchActionGestureRecognizer.mm, per touch). zoomCoverage("pinch" or
-# "both") counts every 2 px of the window and returns the shares in percent
-# and the places allowing what it judges, which it also marks on the page
-# (#zoom-overlay: red pinch, orange double tap alone) for a screenshot.
+# manipulation (TouchAction.h, touchActionAllowsDoubleTapToZoom, checked for
+# each touch by WKTouchActionGestureRecognizer.mm). WebKit also turns double
+# taps off for a tap on a button or link under any touch-action but auto
+# (Element::allowsDoubleTapGesture), which this leaves out: it can count a
+# double tap that Safari would refuse, never miss one it would allow.
+# zoomCoverage("pinch" or "both") counts every 2 px of the window and returns
+# the shares in percent and the places allowing what it judges, which it also
+# marks on the page (#zoom-overlay: red pinch, orange double tap alone) for a
+# screenshot.
 $zoomCoverage = @'
 const zoomCoverage = judge => {
   const step = 2;
