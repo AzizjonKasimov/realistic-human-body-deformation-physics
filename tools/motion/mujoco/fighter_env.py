@@ -317,6 +317,13 @@ BACK_PAY = 0.25
 # and the legs at a quarter while it goes out, and every joint free for the
 # first action after a key, as the engine's smoothing frees them.
 AIM_JUMP_COST = 0.5
+# The trunk's and legs' share of that price while a punch goes out
+# (`ppo.py --punch-body-jump`, read from `RP_GYM_PUNCH_BODY_JUMP` so that the
+# workers, fresh processes, see it): every practice from a copied punch with
+# the body behind it softened it (landings from 4.7 m/s to 3.8 to 4.2, rocks
+# expected from 4.0 to 1.4 to 3.7; 2026-12-15), and a punch driven by the
+# trunk and legs is their aims jumping.
+PUNCH_BODY_JUMP = float(os.environ.get("RP_GYM_PUNCH_BODY_JUMP", "0.25"))
 TRY_SECONDS = 20.0
 # Shaping for the punches' discovery, not in the engine's pay (2026-12-13:
 # with white trial noise no punch of an AI that only stood and stepped
@@ -809,7 +816,7 @@ class Practice:
             weights[:] = 0.0
         elif punch is not None:
             weights[ARM_PLACES[punch.hand]] = 0.0
-            weights[TRUNK_PLACES + LEG_PLACES] = 0.25
+            weights[TRUNK_PLACES + LEG_PLACES] = PUNCH_BODY_JUMP
         jump = float(np.mean(weights * (action[:JOINTS] - self.last[:JOINTS]) ** 2))
         steps = max(steps, 1)
         pay = (task + proper - EFFORT_COST * effort / steps - GUARD_COST * guard / steps

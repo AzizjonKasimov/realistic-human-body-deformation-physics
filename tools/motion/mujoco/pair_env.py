@@ -617,7 +617,7 @@ class PairPractice:
                 weights[:] = 0.0
             elif punch is not None:
                 weights[ARM_PLACES[punch.hand]] = 0.0
-                weights[TRUNK_PLACES + LEG_PLACES] = 0.25
+                weights[TRUNK_PLACES + LEG_PLACES] = fe.PUNCH_BODY_JUMP
             jump = float(np.mean(weights * (action[:JOINTS] - s.last[:JOINTS]) ** 2))
             t = tally[k]
             pay = (task + t["proper"] - fe.EFFORT_COST * t["effort"] / steps - fe.GUARD_COST * t["guard"] / steps
