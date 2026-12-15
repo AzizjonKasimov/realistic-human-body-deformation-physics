@@ -17,7 +17,8 @@ over the fighter it was pressed for, for 0.4 s from its press, read by each
 frame's step from its name (`frame-0012.png` is step 12): the user could not
 tell from a film which keys the fighters answered (2026-12-08).
 
-`--landed LABEL=LOG` shows, on the row LABEL, each punch the game counted
+`--landed LABEL=LOG` shows, on the row LABEL, each key the fight pressed
+(as `--presses` does) and each punch the game counted
 over the fighter that threw it, in red on the frame of the step it was
 counted on and in yellow for a fifth of a second of play after: LOG
 is the app's printout for that film (`realistic_physics --capture ...
@@ -60,6 +61,8 @@ KEY_SHOWN = 24
 LANDED_SHOWN = 12
 LANDED_LINE = re.compile(r"landed: the (left|right) fighter's (\w+) on the (\w+) at step (\d+) \(([\d.]+) m/s\)")
 ROCKED_LINE = re.compile(r"rocked: the (left|right) fighter at step (\d+)")
+KEY_LINE = re.compile(r"key: the (left|right) fighter's (\w+) at step (\d+)")
+KEY_WORDS = {"Jab": "JAB", "Cross": "CROSS", "StepIn": "STEP IN", "StepOut": "STEP OUT"}
 ROCKED_SHOWN = 60
 
 
@@ -78,6 +81,10 @@ def landings_of(log: str) -> list:
             if rocked:
                 side, step = rocked.groups()
                 out.append((int(step), 0 if side == "left" else 1, "ROCKED"))
+            key = KEY_LINE.search(line)
+            if key:
+                side, made, step = key.groups()
+                out.append((int(step), 0 if side == "left" else 1, "key: " + KEY_WORDS.get(made, made.upper())))
     return out
 
 
@@ -170,7 +177,8 @@ def main():
             # right one's on the right, under the label.
             step = step_of(frames[min(index, len(frames) - 1)])
             for fighter in (0, 1):
-                shown = [name for at, who, name in presses if who == fighter and at <= step < at + KEY_SHOWN]
+                logged = [(at, who, text[5:]) for at, who, text in landed.get(label, []) if text.startswith("key: ")]
+                shown = [name for at, who, name in presses + logged if who == fighter and at <= step < at + KEY_SHOWN]
                 if not shown:
                     continue
                 text = "key: " + shown[-1]
@@ -186,7 +194,9 @@ def main():
                 shown = [
                     (at, text)
                     for at, who, text in landed.get(label, [])
-                    if who == fighter and at <= step < at + (ROCKED_SHOWN if text == "ROCKED" else LANDED_SHOWN)
+                    if who == fighter
+                    and not text.startswith("key: ")
+                    and at <= step < at + (ROCKED_SHOWN if text == "ROCKED" else LANDED_SHOWN)
                 ]
                 if not shown:
                     continue

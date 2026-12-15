@@ -60,8 +60,10 @@
 //!                            fight SEED filmed (`--every 1 --frames 1200`);
 //!                            prints each punch counted (`landed: the left
 //!                            fighter's Cross on the Head at step 683 (7.4
-//!                            m/s)`), which `tools/motion/compare_films.py
-//!                            --landed` marks on the film
+//!                            m/s)`) and each key it presses (`key: the left
+//!                            fighter's Cross at step 680`), which
+//!                            `tools/motion/compare_films.py --landed` marks
+//!                            on the film
 //! --sound FILE               write the game's own sound for the steps played,
 //!                            as a WAV mixed step by step the way the app plays
 //!                            it (`sound::Mixdown`), each step's sounds starting
@@ -396,6 +398,13 @@ pub async fn run(request: CaptureRequest) {
                 );
                 if let (Some(made), false) = (made, held) {
                     input.moves[body] = Some((body, made));
+                    // Each key the fight presses, to show on a film of it.
+                    println!(
+                        "key: the {} fighter's {:?} at step {}",
+                        if body == 0 { "left" } else { "right" },
+                        made,
+                        frame + 1
+                    );
                 }
             }
         }
