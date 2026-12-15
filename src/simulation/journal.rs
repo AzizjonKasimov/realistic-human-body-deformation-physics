@@ -70,6 +70,9 @@ pub enum EventKind {
     /// A blow turned a fighter's head hard enough to knock it out
     /// (`knockout.rs`).
     KnockedOut,
+    /// A blow to a fighter's head rocked it, concussed but on its feet
+    /// (`rocked.rs`).
+    Rocked,
 }
 
 impl EventKind {
@@ -110,6 +113,7 @@ impl EventKind {
             EventKind::WoundReopened => "wound reopened",
             EventKind::PunchTurnedBack => "punch turned back",
             EventKind::KnockedOut => "knocked out",
+            EventKind::Rocked => "rocked",
         }
     }
 

@@ -53,6 +53,9 @@ pub struct BodyState {
     /// What moves a side-view fighter by the movement AI, if it does
     /// (`ai_fighters.rs`).
     pub(super) ai: Option<super::ai_fighters::AiMover>,
+    /// What blows to its head have done short of a knockout, if a side-view
+    /// fighter the AI moves (`rocked.rs`).
+    pub(super) rocked: super::rocked::Rocked,
 }
 
 impl BodyState {
@@ -71,6 +74,7 @@ impl BodyState {
             mover: None,
             head: Default::default(),
             ai: None,
+            rocked: Default::default(),
         }
     }
 }

@@ -37,6 +37,7 @@ mod punch;
 #[cfg(test)]
 mod punch_form;
 mod rise;
+mod rocked;
 #[cfg(test)]
 mod self_harm;
 mod shaped_bones;
@@ -717,6 +718,19 @@ pub struct Materials {
     /// much longer for each whole limit past it (`rise.rs`).
     pub knockout_seconds: f64,
     pub knockout_more_seconds: f64,
+    /// Whether a punch to the head of a side-view fighter the movement AI
+    /// moves can rock it, concussed but on its feet, with the chance a blow
+    /// that turns the head as hard has of concussing a person (`rocked.rs`).
+    /// False as built, so that the game's own fighters play as before; on
+    /// for the AI's (`training::as_the_ais_learned`).
+    pub rocked_by_blows: bool,
+    /// How much a blow must change how fast the head turns, in radians a
+    /// second, to rock a fighter at even odds (Rowson et al. 2012's 28.3);
+    /// how long a rocked fighter's muscles lose their tone, in seconds; and
+    /// how long it stays dazed (`rocked.rs`).
+    pub rock_even_odds: f64,
+    pub rock_lapse_seconds: f64,
+    pub rock_dazed_seconds: f64,
     /// How many times as fast as holding still the side-view fighters' arm
     /// muscles tire shortening at their fastest, as they do throwing a punch
     /// (`fatigue.rs`): 1 at the rates measured on muscles holding still, and
@@ -1052,6 +1066,10 @@ impl Default for Materials {
             knockout_spin: knockout::KNOCKOUT_SPIN,
             knockout_seconds: rise::KNOCKOUT_SECONDS,
             knockout_more_seconds: rise::KNOCKOUT_MORE_SECONDS,
+            rocked_by_blows: false,
+            rock_even_odds: rocked::ROCK_EVEN_ODDS,
+            rock_lapse_seconds: rocked::ROCK_LAPSE_SECONDS,
+            rock_dazed_seconds: rocked::ROCK_DAZED_SECONDS,
             muscle_fatigue: fatigue::FAST_FATIGUE,
             hip_hold_damping_ratio: 1.0,
             // Living skin's Young's modulus is about 0.5-0.6 MPa at small
@@ -3414,7 +3432,10 @@ impl World {
         }
         // Before any fighter's move changes what its arms are doing.
         self.note_passing_parts();
+        // A rocked fighter takes its keys late (`rocked.rs`).
+        self.run_rocks(dt);
         let moves: Vec<(usize, Move)> = input.moves.into_iter().flatten().collect();
+        let moves = self.take_keys_late(moves);
         if !moves.is_empty() {
             self.command_all(&moves);
         }

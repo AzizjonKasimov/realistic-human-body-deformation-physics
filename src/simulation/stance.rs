@@ -1740,8 +1740,10 @@ impl World {
         for index in 0..self.bone_joints.len() {
             let joint = self.bone_joints[index];
             // A fighter coming to after a knockout has its muscles back only
-            // as far as they have come back (`rise.rs`).
-            let strength = self.muscle_strength(self.joint_body(&joint));
+            // as far as they have come back (`rise.rs`), and a rocked one
+            // only as far as its tone has (`rocked.rs`).
+            let body = self.joint_body(&joint);
+            let strength = self.muscle_strength(body) * self.rock_tone(body);
             let limit = self.drive_limit(&joint) * h * strength;
             if limit <= 0.0 {
                 self.bone_joints[index].drive_impulse = 0.0;
@@ -1913,7 +1915,8 @@ impl World {
                 continue;
             }
             let joint = self.bone_joints[index];
-            let strength = self.muscle_strength(self.joint_body(&joint));
+            let body = self.joint_body(&joint);
+            let strength = self.muscle_strength(body) * self.rock_tone(body);
             let (least, most) = joint.drive.bounds(self.drive_limit(&joint) * h * strength);
             let (switched, by_speed) = (
                 self.materials.muscle_activation,

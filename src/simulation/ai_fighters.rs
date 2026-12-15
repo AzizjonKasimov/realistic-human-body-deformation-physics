@@ -2089,6 +2089,7 @@ mod tests {
 
     mod diagnosis;
     mod replay;
+    mod rocked;
     mod targets;
     mod walk;
 
@@ -4385,6 +4386,9 @@ landed,struck";
         // measured (`knockout.rs`), in radians a second: the damage the MuJoCo
         // copy's practice pays for (the user's decision, 2026-12-14).
         let head_turns = std::sync::Mutex::new(Vec::<(f64, f64)>::new());
+        // Each time a blow rocked a fighter (`rocked.rs`): the fight, when,
+        // which fighter, and whether it went down within 3 s.
+        let rocks = std::sync::Mutex::new(Vec::<(u64, f64, usize, bool)>::new());
         let skip_holds = std::env::var("RP_SKIP_HOLDS").is_ok();
         let next = std::sync::atomic::AtomicUsize::new(0);
         std::thread::scope(|scope| {
@@ -4412,6 +4416,8 @@ landed,struck";
                     let mut spins: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
                     let mut blows: Vec<(usize, usize, f64)> = Vec::new();
                     let substeps = world.materials.substeps;
+                    let mut rocked = Vec::<(u64, f64, usize, bool)>::new();
+                    let mut rocks_seen = [0u32; 2];
                     for _ in 0..(20.0 / dt) as usize {
                         let mut input = InputState::default();
                         for (body, made) in moves.next_step().into_iter().enumerate() {
@@ -4435,6 +4441,20 @@ landed,struck";
                         }
                         world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
                         clock += dt;
+                        for (body, seen) in rocks_seen.iter_mut().enumerate() {
+                            let (times, _) = world.rocked(body);
+                            if times > *seen {
+                                rocked.push((seed, clock, body, false));
+                                *seen = times;
+                            }
+                            if world.fighter_fallen(body) {
+                                for rock in rocked.iter_mut() {
+                                    if rock.2 == body && clock - rock.1 <= 3.0 {
+                                        rock.3 = true;
+                                    }
+                                }
+                            }
+                        }
                         for (body, list) in spins.iter_mut().enumerate() {
                             let recent = world.bodies[body].head.recent_spins();
                             let kept = crate::simulation::knockout::BLOW_SUBSTEPS;
@@ -4551,6 +4571,7 @@ landed,struck";
                         turns.push((speed, most));
                     }
                     head_turns.lock().expect("head turns").extend(turns);
+                    rocks.lock().expect("rocks").extend(rocked);
                     let mut all = totals.lock().expect("totals");
                     for (side, values) in all.iter_mut().zip(mine) {
                         for (sum, value) in side.iter_mut().zip(values) {
@@ -4620,6 +4641,32 @@ landed,struck";
                 std::fs::write(&path, format!("speed,turn\n{}\n", lines.join("\n")))
                     .expect("the head turns' file");
             }
+        }
+        // The rocks (`rocked.rs`): how many came, against the sum of the
+        // landings' chances, and real fights' rate, 0.061 concussions a
+        // fight-minute in 60 professional fights reviewed on video
+        // (doi:10.1080/00913847.2020.1856631).
+        let mut rocks = rocks.into_inner().expect("rocks");
+        rocks.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        let even_odds = fighters().materials.rock_even_odds;
+        let expected: f64 = head_turns
+            .iter()
+            .map(|blow| crate::simulation::rocked::rock_chance(blow.1, even_odds))
+            .sum();
+        let fight_minutes = seeds.len() as f64 * 20.0 / 60.0;
+        println!(
+            "rocked: {} times ({:.1} expected from the landings' chances, {:.2} a fight-minute against real fights' 0.061), down within 3 s after {} of them",
+            rocks.len(),
+            expected,
+            rocks.len() as f64 / fight_minutes,
+            rocks.iter().filter(|rock| rock.3).count()
+        );
+        for (seed, at, body, down) in &rocks {
+            println!(
+                "  fight {seed} at {at:.2} s, the {} fighter{}",
+                if *body == 0 { "left" } else { "right" },
+                if *down { ", down within 3 s" } else { "" }
+            );
         }
         let mean = |kind: usize| efforts.0[kind] / f64::from(efforts.1[kind].max(1));
         println!(

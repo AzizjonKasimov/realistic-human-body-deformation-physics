@@ -367,6 +367,7 @@ pub async fn run(request: CaptureRequest) {
     // The fight's punches that landed, on the head, the body, an arm and a
     // leg, to set beside the read-out's count for the same fight.
     let mut landed = [0u32; 4];
+    let mut rocks_seen = [0u32; 2];
     for frame in 0..frames {
         if let Some((step, settings)) = &request.set_at {
             if frame == *step {
@@ -403,6 +404,19 @@ pub async fn run(request: CaptureRequest) {
         }
         app.pointer_down = input.down;
         step_world(&mut app, &input);
+        // Each time a punch rocks a fighter (`rocked.rs`), to film from.
+        for (body, seen) in rocks_seen.iter_mut().enumerate() {
+            let (times, _) = app.world.rocked(body);
+            if times > *seen {
+                *seen = times;
+                println!(
+                    "rocked: the {} fighter at step {} ({:.2} s)",
+                    if body == 0 { "left" } else { "right" },
+                    frame + 1,
+                    f64::from(frame + 1) * dt
+                );
+            }
+        }
         if fight.is_some() {
             for punch in app.world.landed_punches() {
                 landed[match punch.struck {

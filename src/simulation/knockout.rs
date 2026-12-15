@@ -133,14 +133,15 @@ impl World {
             let spin =
                 wrap_angle(angle(bone.a, bone.b) - angle(bone.previous_a, bone.previous_b)) / h;
             let (jolt, change) = self.bodies[body].head.watch(spin, h);
-            if self.bodies[body].head.knocked_out || self.fighter_fallen(body) {
-                continue;
+            if !self.bodies[body].head.knocked_out && !self.fighter_fallen(body) {
+                if change > turn_limit {
+                    self.knock_out(body, Measure::Turn, change, turn_limit);
+                } else if jolt > spin_limit {
+                    self.knock_out(body, Measure::Spin, jolt, spin_limit);
+                }
             }
-            if change > turn_limit {
-                self.knock_out(body, Measure::Turn, change, turn_limit);
-            } else if jolt > spin_limit {
-                self.knock_out(body, Measure::Spin, jolt, spin_limit);
-            }
+            // Short of a knockout, a punch's blow may rock it (`rocked.rs`).
+            self.watch_rock(body, change);
         }
     }
 

@@ -2808,6 +2808,11 @@ impl World {
                         struck,
                         speed,
                     });
+                    // How hard it turns the head decides whether it rocks
+                    // the fighter (`rocked.rs`).
+                    if struck == Struck::Head {
+                        self.watch_blow(on);
+                    }
                 }
             }
             if let Some(contact) = landing.contact {

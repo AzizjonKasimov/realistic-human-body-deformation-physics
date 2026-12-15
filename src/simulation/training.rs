@@ -1145,6 +1145,10 @@ fn place_ways(place: usize) -> [&'static str; 2] {
 /// of two (`Materials::fighters_by_ai`, `ai_fighters.rs`).
 pub(crate) fn as_the_ais_learned(materials: Materials) -> Materials {
     Materials {
+        // A punch to its head may rock it, concussed but on its feet
+        // (`rocked.rs`; the user's request of 2026-12-15 for punches that
+        // hurt).
+        rocked_by_blows: true,
         // Its feet grip by how hard the floor bears them: with the hold on
         // the hips off, the weight it gives back to the feet, which they
         // grip by otherwise, is none, and they slid.
