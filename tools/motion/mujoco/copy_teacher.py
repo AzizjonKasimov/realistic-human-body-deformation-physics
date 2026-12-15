@@ -29,7 +29,9 @@ how the copy punches.
 With `--script SCRIPT.json` the punches copied are a script `teacher_search.py`
 found (2026-12-15): the trunk and legs driving the punch too, each joint's
 turn and the times as that search chose them, laid over the AI's own as
-`teacher_search.scripted` lays them.
+`teacher_search.scripted` lays them. A punch the script leaves out (`null`)
+stays the AI's own: the search held to a boxer's posture (`search4.json`)
+found a cross and no jab worth copying (2026-12-15).
 """
 
 from __future__ import annotations
@@ -99,14 +101,15 @@ def main():
 
         found = json.loads(args.script.read_text(encoding="utf-8"))
         body = Body(args.folder)
-        by_hand = (found["jab"], found["cross"])
+        # A punch the script leaves out (null) stays the AI's own.
+        by_hand = (found.get("jab"), found.get("cross"))
 
         def lay(action, practice, guard):
             punch = practice.punch
             if punch is None:
                 return action, False
             script = by_hand[punch.hand]
-            if punch.age >= script["out_for"] + 0.3:
+            if script is None or punch.age >= script["out_for"] + 0.3:
                 return action, False
             return scripted(action, punch, script, body), True
     torch.manual_seed(args.seed)
