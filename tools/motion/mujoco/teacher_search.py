@@ -79,15 +79,28 @@ BODY_REACH = 1.0
 ARMS = ([4, 5, 6], [10, 11, 12])
 TRUNK = (0, 1)
 # How far from the stance the back's and the legs' joints may turn (rad;
-# `--trunk-reach`, `--leg-reach`).
-TRUNK_REACH, LEG_REACH = BODY_REACH, BODY_REACH
+# `--trunk-reach`, `--leg-reach`), and the lead leg's apart (`--lead-leg-reach`;
+# None: as the legs'): search 4's cross bent the lead hip 15 and the knee 34
+# degrees, lifting the lead foot, and its AI fell back off its sliding rear
+# foot, the lead leg in the air (2026-12-15); a boxer's cross plants the lead
+# foot and puts the weight on it (Lenetsky et al. 2020; Dinu and Louis 2020).
+TRUNK_REACH, LEG_REACH, LEAD_LEG_REACH = BODY_REACH, BODY_REACH, None
+LEAD_LEG = ("lead_hip", "lead_knee", "lead_ankle")
 # The script's numbers in CMA-ES's order, each with its least and most: the
 # shoulder's aim and the trunk's turns as actions (-1 to 1, as the AI's), the
 # times in seconds, the body's turns in radians from the stance.
+def reach_of(name: str, joint: int) -> float:
+    if joint in TRUNK:
+        return TRUNK_REACH
+    if name in LEAD_LEG and LEAD_LEG_REACH is not None:
+        return LEAD_LEG_REACH
+    return LEG_REACH
+
+
 def params() -> list:
     return [("shoulder", -1.0, 1.0), ("out_for", 0.12, 0.28), ("arm_delay", 0.0, 0.12), ("legs_for", 0.05, 0.30),
             ("chest", -1.0, 1.0), ("pelvis", -1.0, 1.0)] + [
-        (name, -reach, reach) for name, joint in BODY.items() for reach in [TRUNK_REACH if joint in TRUNK else LEG_REACH]]
+        (name, -reach_of(name, joint), reach_of(name, joint)) for name, joint in BODY.items()]
 
 
 PARAMS = params()
@@ -161,10 +174,11 @@ def settle(settings: dict) -> None:
     """Sets the search's settings (`main`'s options) in this process: each
     worker is a fresh process on Windows, which kept the defaults, so
     `--spacings` was thrown at the defaults' distances in the workers."""
-    global SPACINGS, WATCH, RECOVER_LEAN, TRUNK_REACH, LEG_REACH, PARAMS
+    global SPACINGS, WATCH, RECOVER_LEAN, TRUNK_REACH, LEG_REACH, LEAD_LEG_REACH, PARAMS
     SPACINGS = tuple(settings["spacings"])
     WATCH, RECOVER_LEAN = settings["watch"], settings["recover"]
     TRUNK_REACH, LEG_REACH = settings["trunk_reach"], settings["leg_reach"]
+    LEAD_LEG_REACH = settings.get("lead_leg_reach")
     PARAMS = params()
 
 
@@ -290,9 +304,10 @@ def main():
                         help="radians the chest may stand off its lean at the key when the watch ends (0: not checked)")
     parser.add_argument("--trunk-reach", type=float, default=TRUNK_REACH, help="radians the back may turn from the stance")
     parser.add_argument("--leg-reach", type=float, default=LEG_REACH, help="radians the legs may turn from the stance")
+    parser.add_argument("--lead-leg-reach", type=float, help="radians the lead leg may turn (default: as --leg-reach)")
     args = parser.parse_args()
     settings = {"spacings": list(args.spacings or SPACINGS), "watch": args.watch, "recover": args.recover,
-                "trunk_reach": args.trunk_reach, "leg_reach": args.leg_reach}
+                "trunk_reach": args.trunk_reach, "leg_reach": args.leg_reach, "lead_leg_reach": args.lead_leg_reach}
     settle(settings)
     hands = {"jab": [0], "cross": [1], "both": [0, 1]}[args.hand]
     names = ("jab", "cross")
