@@ -316,6 +316,9 @@ def main():
                         help="also save the AI once it has practised each of these many samples (policy_<millions>M.pt), "
                              "so that runs slowed by other work compare at the same practice")
     parser.add_argument("--init", type=Path, default=None, help="go on from a saved policy.pt")
+    parser.add_argument("--grip", type=float, nargs=2, metavar=("LOW", "HIGH"),
+                        help="draw the soles' grip from LOW to HIGH in the varied copies (fighter_env.SOLE_GRIP; "
+                             "0.6 1.1 when left out)")
     parser.add_argument("--pay", choices=["damage", "speed", "rock"], default="damage",
                         help="the punches paid by how hard they turn the struck head (damage, the user's decision of "
                              "2026-12-14), that and their chance to rock the struck fighter (rock, 2026-12-15, "
@@ -361,6 +364,14 @@ def main():
     opt = torch.optim.Adam(list(actor.parameters()) + list(critic.parameters()), lr=args.lr, eps=1e-5)
     lr = args.lr
 
+    if args.grip:
+        # Read by fighter_env as each worker, a fresh process, imports it.
+        import os
+
+        os.environ["RP_GYM_GRIP"] = f"{args.grip[0]},{args.grip[1]}"
+        import fighter_env
+
+        fighter_env.SOLE_GRIP = tuple(args.grip)
     if args.pipes:
         if not args.no_punches:
             raise SystemExit("the punches practise in pairs (pair_env.py), which only the pool steps: leave out --pipes")

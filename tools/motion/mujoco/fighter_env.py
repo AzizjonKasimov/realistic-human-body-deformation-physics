@@ -26,10 +26,17 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from pathlib import Path
 
 import mujoco
 import numpy as np
+
+# The range the soles' grip is drawn from in a varied copy (`ppo.py --grip`,
+# read from `RP_GYM_GRIP` so that the workers, fresh processes, see it): the
+# AIs practised on 0.6 to 1.1 learned to stand on the rear foot, which the
+# engine's floor lets slide where the copy's held it (2026-12-15).
+SOLE_GRIP = tuple(float(v) for v in os.environ.get("RP_GYM_GRIP", "0.6,1.1").split(","))
 
 OBS = 80
 ACT = 20
@@ -548,7 +555,7 @@ class Practice:
         m.actuator_biasprm[servo, 2] = -D
         m.actuator_dynprm[servo, 0] = T
         m.actuator_gainprm[speed, 0] = D / T
-        grip = r.uniform(0.6, 1.1) if vary else self.base["friction"][self.soles[0], 0]
+        grip = r.uniform(*SOLE_GRIP) if vary else self.base["friction"][self.soles[0], 0]
         m.geom_friction[self.soles, 0] = grip
         load = self.extra * (r.uniform(0.5, 1.5) if vary else 1.0)
         if vary:

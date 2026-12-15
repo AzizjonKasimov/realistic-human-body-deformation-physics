@@ -249,7 +249,7 @@ class PairPractice:
         m.actuator_biasprm[f.servo, 2] = -D
         m.actuator_dynprm[f.servo, 0] = T
         m.actuator_gainprm[f.speed_act, 0] = D / T
-        m.geom_friction[s.soles, 0] = r.uniform(0.6, 1.1) if vary else self.base["friction"][s.soles[0], 0]
+        m.geom_friction[s.soles, 0] = r.uniform(*fe.SOLE_GRIP) if vary else self.base["friction"][s.soles[0], 0]
         load = s.extra * (r.uniform(0.5, 1.5) if vary else 1.0)
         if vary:
             load = load + r.normal(0.0, 3.0, JOINTS)
