@@ -319,10 +319,11 @@ def main():
     parser.add_argument("--grip", type=float, nargs=2, metavar=("LOW", "HIGH"),
                         help="draw the soles' grip from LOW to HIGH in the varied copies (fighter_env.SOLE_GRIP; "
                              "0.6 1.1 when left out)")
-    parser.add_argument("--pay", choices=["damage", "speed", "rock"], default="damage",
+    parser.add_argument("--pay", choices=["damage", "speed", "rock", "hard"], default="damage",
                         help="the punches paid by how hard they turn the struck head (damage, the user's decision of "
                              "2026-12-14), that and their chance to rock the struck fighter (rock, 2026-12-15, "
-                             "pair_env.rock_share) or, for a control, by the fist's speed and the arm's length (speed)")
+                             "pair_env.rock_share), the turning paid by its square with that chance (hard, "
+                             "pair_env.hard_share) or, for a control, by the fist's speed and the arm's length (speed)")
     parser.add_argument("--samples", type=float, default=0.0,
                         help="stop after this many samples (0: at --minutes), so that runs slowed by other work compare")
     parser.add_argument("--no-punches", action="store_true",

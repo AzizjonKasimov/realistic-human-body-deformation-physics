@@ -73,7 +73,7 @@ NO_KEY, JAB_KEY, CROSS_KEY, IN_KEY, OUT_KEY = 0, 1, 2, 3, 4
 KNOCKOUT_TURN = 34.0
 BLOW_SUBSTEPS = 4
 BLOW_SPAN = 12
-PAYS = ("damage", "speed", "rock")
+PAYS = ("damage", "speed", "rock", "hard")
 # With `pay="rock"` (2026-12-15, the user's go for punches that hurt), a
 # landing also earns `ROCK_WEIGHT` times its chance to rock the struck
 # fighter, concussed on its feet, as the engine now decides it (`rocked.rs`,
@@ -82,6 +82,11 @@ PAYS = ("damage", "speed", "rock")
 # soft punch still teaches, and a hard one earns several times as much, as
 # its damage in the game is many times a soft one's. Today's pay counted
 # three punches as one punch three times as hard.
+# With `pay="hard"` (2026-12-15, `hard_share`), the head's turning over a
+# knockout's is paid by its square: practised on the rock pay, the AI learned
+# to land more often and softer (163 head landings at 10.8 rad/s against 117
+# at 11.4, rocks 1.7 expected against 3.7), two taps earning what one punch
+# twice as hard did; a concussion's chance rises far faster than the turning.
 ROCK_EVEN_ODDS, ROCK_SLOPE, ROCK_WEIGHT = 28.3, 0.4439, 2.0
 # A landed punch's blow, as the engine gives it (`World::land_fist_blows`,
 # `measure_fist_blow`): the weight behind the fist, 2.9 kg behind a cross and
@@ -127,6 +132,14 @@ def rock_share(turn: float, after: float) -> float:
     soon = damage_share(KNOCKOUT_TURN, after)
     chance = 1.0 / (1.0 + math.exp(-ROCK_SLOPE * (turn - ROCK_EVEN_ODDS)))
     return damage_share(turn, after) + ROCK_WEIGHT * chance * soon
+
+
+def hard_share(turn: float, after: float) -> float:
+    """`rock_share` with the head's turning over a knockout's paid by its
+    square: a punch twice as hard earns four times as much."""
+    soon = damage_share(KNOCKOUT_TURN, after)
+    chance = 1.0 / (1.0 + math.exp(-ROCK_SLOPE * (turn - ROCK_EVEN_ODDS)))
+    return min(turn / KNOCKOUT_TURN, 1.0) ** 2 * soon + ROCK_WEIGHT * chance * soon
 
 
 def blow_turn(spins: list, start: int) -> float:
@@ -444,11 +457,11 @@ class PairPractice:
                     punch.landed_speed = speed
                     punch.landed_after = punch.age
                     self._start_blow(s, self.other(k), punch, p - s.knuckles_then[punch.hand])
-                    if self.pay in ("damage", "rock"):
+                    if self.pay in ("damage", "rock", "hard"):
                         # Measured from this engine step's first physics step.
                         o = self.other(k)
                         o.blows.append((len(o.spins) - 1 - sub % 4, s, punch))
-            if self.pay in ("damage", "rock"):
+            if self.pay in ("damage", "rock", "hard"):
                 self._measure_blows()
             if sub % 4 == 3:
                 # A step of the engine (1/60 s) has played: what its practice
@@ -529,7 +542,7 @@ class PairPractice:
                     continue
                 turn = blow_turn(o.spins, start)
                 punch.head_turn = turn
-                share = rock_share if self.pay == "rock" else damage_share
+                share = {"rock": rock_share, "hard": hard_share}.get(self.pay, damage_share)
                 punch.landing_paid = fe.LANDING_PAY * share(turn, punch.landed_after)
                 s.owed += punch.landing_paid
                 if turn >= KNOCKOUT_TURN:
