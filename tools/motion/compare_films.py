@@ -26,7 +26,8 @@ is the app's printout for that film (`realistic_physics --capture ...
 frames of an `--every 1` capture are named by their step as the Moves
 page's are. Played at `--fps 12`, a film runs five times slower than the
 fight: the user checks there that every punch counted shows the fist on the
-skin (2026-12-15).
+skin (2026-12-15). The same LOG's `rocked: the right fighter at step 273`
+lines mark the fighter rocked (`rocked.rs`) for a second of play, in purple.
 
 It reads the frames and writes OUT.mp4 through ffmpeg (which must be on the
 PATH), nothing else. Run it from Git Bash, whose Python has Pillow.
@@ -58,6 +59,8 @@ KEY_SHOWN = 24
 # How many steps a punch the game counted stays up on the film.
 LANDED_SHOWN = 12
 LANDED_LINE = re.compile(r"landed: the (left|right) fighter's (\w+) on the (\w+) at step (\d+) \(([\d.]+) m/s\)")
+ROCKED_LINE = re.compile(r"rocked: the (left|right) fighter at step (\d+)")
+ROCKED_SHOWN = 60
 
 
 def landings_of(log: str) -> list:
@@ -71,6 +74,10 @@ def landings_of(log: str) -> list:
                 side, kind, part, step, speed = found.groups()
                 text = f"COUNTED: {kind.lower()} on the {part.lower()}, {speed} m/s"
                 out.append((int(step), 0 if side == "left" else 1, text))
+            rocked = ROCKED_LINE.search(line)
+            if rocked:
+                side, step = rocked.groups()
+                out.append((int(step), 0 if side == "left" else 1, "ROCKED"))
     return out
 
 
@@ -176,7 +183,11 @@ def main():
             # The punches the game counted, each over the fighter that threw
             # it, lower down.
             for fighter in (0, 1):
-                shown = [(at, text) for at, who, text in landed.get(label, []) if who == fighter and at <= step < at + LANDED_SHOWN]
+                shown = [
+                    (at, text)
+                    for at, who, text in landed.get(label, [])
+                    if who == fighter and at <= step < at + (ROCKED_SHOWN if text == "ROCKED" else LANDED_SHOWN)
+                ]
                 if not shown:
                     continue
                 at, text = shown[-1]
@@ -186,6 +197,8 @@ def main():
                 y = box[3] + 2 * (box[3] - box[1]) + 40
                 mark_box = draw.textbbox((x, y), text, font=label_font)
                 fill, ink = ((200, 0, 0), (255, 255, 255)) if now else ((240, 200, 0), (0, 0, 0))
+                if text == "ROCKED":
+                    fill, ink = (130, 40, 170), (255, 255, 255)
                 draw.rectangle([mark_box[0] - 8, mark_box[1] - 6, mark_box[2] + 8, mark_box[3] + 6], fill=fill)
                 draw.text((x, y), text, fill=ink, font=label_font)
             stacked.paste(image, (0, place * height))
