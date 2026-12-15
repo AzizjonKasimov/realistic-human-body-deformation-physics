@@ -2543,6 +2543,11 @@ pub struct World {
     /// The fists side-view fighters landed this step, each waiting to share
     /// its momentum with the piece it landed on (`mover.rs`).
     fist_blows: Vec<mover::FistBlow>,
+    /// For the read-outs (`print_landings_seen`): each fist that landed this
+    /// step, where its sweep ran and stopped, and the bone its blow went to
+    /// with how far that bone's skin lay from the knuckles (`mover.rs`).
+    #[cfg(test)]
+    pub(super) landings_traced: Vec<mover::LandingTrace>,
     /// The punches side-view fighters landed on another body this step, and
     /// what each struck, for a game to read (`sight.rs`).
     landed_punches: Vec<LandedPunch>,
@@ -2725,6 +2730,8 @@ impl World {
             blunt_knock: Vec::new(),
             fist_contacts: Vec::new(),
             fist_blows: Vec::new(),
+            #[cfg(test)]
+            landings_traced: Vec::new(),
             landed_punches: Vec::new(),
             passing_parts: Vec::new(),
             flesh: Vec::new(),
@@ -3370,6 +3377,8 @@ impl World {
         // they moved over it.
         let fists = self.punching_fists();
         self.landed_punches.clear();
+        #[cfg(test)]
+        self.landings_traced.clear();
         self.timed("flesh mask", |world| {
             world.refresh_open_skin();
             world.refresh_flesh();

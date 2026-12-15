@@ -2088,6 +2088,7 @@ mod tests {
     use crate::profile::Joints;
 
     mod diagnosis;
+    mod landings;
     mod replay;
     mod rocked;
     mod targets;

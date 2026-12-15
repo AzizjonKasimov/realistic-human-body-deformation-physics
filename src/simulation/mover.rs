@@ -1227,6 +1227,22 @@ pub(super) struct FistBlow {
     passing: Option<(usize, f64, f64)>,
 }
 
+/// What a landed fist met, for the read-outs (`print_landings_seen`): the
+/// fighter that threw it; its knuckles' sweep through the step, from and
+/// to, where they stopped in what they met, and how fast, in metres a
+/// second; and, once its blow is measured, the bone it goes to and how far
+/// that bone's skin lay from the knuckles, in pixels.
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LandingTrace {
+    pub(super) body: usize,
+    pub(super) from: Vec2,
+    pub(super) to: Vec2,
+    pub(super) met: Vec2,
+    pub(super) speed: f64,
+    pub(super) blow: Option<(usize, f64)>,
+}
+
 /// Where the flesh and bones of a blocking arm lay before a fist landed on
 /// it (`World::brace_arm`): each point's place, and each bone's two ends.
 struct ArmBefore {
@@ -2798,6 +2814,15 @@ impl World {
                 {
                     strike.land();
                 }
+                #[cfg(test)]
+                self.landings_traced.push(LandingTrace {
+                    body,
+                    from,
+                    to,
+                    met,
+                    speed,
+                    blow: None,
+                });
                 if let Some((on, struck)) =
                     self.struck_by_fist(body, met, self.fist_spares(body, side))
                 {
@@ -3072,11 +3097,31 @@ impl World {
         }
         let mut blows = std::mem::take(&mut self.fist_blows);
         for blow in &mut blows {
+            #[cfg(test)]
+            let measured_now = blow.passing.is_none();
             let Some((index, total, age)) =
                 blow.passing.or_else(|| self.measure_fist_blow(blow, h))
             else {
                 continue;
             };
+            #[cfg(test)]
+            if measured_now {
+                let bone = self.bones[index];
+                let gap = self
+                    .out_from_shaped_skin(&bone, bone.previous_a, bone.previous_b, blow.at)
+                    .unwrap_or_else(|| {
+                        distance_to_segment(blow.at, bone.previous_a, bone.previous_b) - bone.flesh
+                    });
+                let at = blow.at;
+                if let Some(trace) = self
+                    .landings_traced
+                    .iter_mut()
+                    .rev()
+                    .find(|trace| trace.body == blow.body && trace.to == at)
+                {
+                    trace.blow = Some((index, gap));
+                }
+            }
             // The share of the push that falls in this substep.
             let passed = |t: f64| 0.5 * (1.0 - libm::cos(PI * (t / BLOW_SECONDS).clamp(0.0, 1.0)));
             let impulse = total * (passed(age + h) - passed(age));
