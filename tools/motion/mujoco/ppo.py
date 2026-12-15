@@ -316,9 +316,10 @@ def main():
                         help="also save the AI once it has practised each of these many samples (policy_<millions>M.pt), "
                              "so that runs slowed by other work compare at the same practice")
     parser.add_argument("--init", type=Path, default=None, help="go on from a saved policy.pt")
-    parser.add_argument("--pay", choices=["damage", "speed"], default="damage",
+    parser.add_argument("--pay", choices=["damage", "speed", "rock"], default="damage",
                         help="the punches paid by how hard they turn the struck head (damage, the user's decision of "
-                             "2026-12-14) or, for a control, by the fist's speed and the arm's length (speed)")
+                             "2026-12-14), that and their chance to rock the struck fighter (rock, 2026-12-15, "
+                             "pair_env.rock_share) or, for a control, by the fist's speed and the arm's length (speed)")
     parser.add_argument("--samples", type=float, default=0.0,
                         help="stop after this many samples (0: at --minutes), so that runs slowed by other work compare")
     parser.add_argument("--no-punches", action="store_true",

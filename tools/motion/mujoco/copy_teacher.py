@@ -25,6 +25,11 @@ before the tanh, a punch's moments weighed `--punch-weight` times), keeping
 its input statistics for what it saw before and measuring them for the
 numbers it never saw. Writes RUN2\\policy.pt as ppo.py writes one, and prints
 how the copy punches.
+
+With `--script SCRIPT.json` the punches copied are a script `teacher_search.py`
+found (2026-12-15): the trunk and legs driving the punch too, each joint's
+turn and the times as that search chose them, laid over the AI's own as
+`teacher_search.scripted` lays them.
 """
 
 from __future__ import annotations
@@ -84,7 +89,26 @@ def main():
     parser.add_argument("--punch-weight", type=float, default=5.0)
     parser.add_argument("--epochs", type=int, default=40)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--script", type=Path, help="copy this script (teacher_search.py's JSON) rather than SCRIPT")
     args = parser.parse_args()
+    found = None
+    if args.script:
+        import json
+
+        from teacher_search import Body, scripted
+
+        found = json.loads(args.script.read_text(encoding="utf-8"))
+        body = Body(args.folder)
+        by_hand = (found["jab"], found["cross"])
+
+        def lay(action, practice, guard):
+            punch = practice.punch
+            if punch is None:
+                return action, False
+            script = by_hand[punch.hand]
+            if punch.age >= script["out_for"] + 0.3:
+                return action, False
+            return scripted(action, punch, script, body), True
     torch.manual_seed(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -111,11 +135,11 @@ def main():
             mean = torch.tanh(actor(norm(torch.as_tensor(obs)))).numpy()
         for k, g in enumerate(games):
             own = np.clip(mean[k] + rng.normal(0.0, 0.05, OUTS), -1.0, 1.0).astype(np.float32)
-            act, scripted = teach(own, g, guard)
-            label = act if scripted else mean[k]
+            act, was = lay(own, g, guard) if found else teach(own, g, guard)
+            label = act if was else mean[k]
             seen.append(obs[k].copy())
             wanted.append(label.copy())
-            punching.append(scripted)
+            punching.append(was)
             o, _, fell, out, _ = g.step(engine_action(torch.as_tensor(act[None])).numpy()[0])
             obs[k] = g.reset() if (fell or out) else o
     x = torch.as_tensor(np.stack(seen))

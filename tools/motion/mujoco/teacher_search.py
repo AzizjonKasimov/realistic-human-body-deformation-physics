@@ -1,0 +1,293 @@
+"""Finds a scripted punch with the body behind it, for the MuJoCo gym's AI
+to copy (`copy_teacher.py --script FILE`): the punching arm straightened and
+aimed, the chest and pelvis turned, and the trunk and legs driving the punch,
+as force-plate studies of boxers show (the rear leg pushing and the weight
+going onto the lead foot before the fist lands: Lenetsky et al. 2020,
+`notes/improving-the-engine.md`, Boxing technique). Each part's turn from the
+stance, and when the arm sets off and how long the punch goes out, are found
+by CMA-ES (pycma, as `fit_copy.py` fits the copy) to do the most damage to a
+fighter standing still 0.50, 0.56 and 0.62 body heights off: how hard the
+landing turns its head within a blow, as the engine's knockouts and the
+gym's damage pay measure it, and its chance to rock that fighter (Rowson et
+al. 2012, `rocked.rs`), both by how soon after the key it lands; a miss
+scores how far short it passed, and a fall of the puncher within 1.5 s of
+the key costs more than any landing earns. The base AI (`--base`) moves both
+fighters, the puncher's own aims kept but where the script sets them.
+
+Found on 2026-12-15 (the user's go for punches with the body behind them,
+"Yes, start step 2"): today's AI's punches fell 25 to 84 cm short of the jaw
+from those distances in both worlds (`print_ai_diagnosis`, `throw_check.py`),
+the jab straightening its arm about half way.
+
+    .venv_mujoco\\Scripts\\python.exe -I tools\\motion\\mujoco\\teacher_search.py --base RUN\\policy.pt --folder output\\mujoco_firm --out SCRIPT.json [--evals 480] [--hand cross]
+    .venv_mujoco\\Scripts\\python.exe -I tools\\motion\\mujoco\\teacher_search.py --base RUN\\policy.pt --folder output\\mujoco_firm --show SCRIPT.json
+
+Writes only `--out`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import multiprocessing as mp
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import pair_env  # noqa: E402
+from fighter_env import JOINTS  # noqa: E402
+from pair_env import CROSS_KEY, IDLE, JAB_KEY, KNOCKOUT_TURN, PairPractice, damage_share  # noqa: E402
+
+SPACINGS = (0.48, 0.54, 0.60)
+# Stood still this long before the key, and watched this long after it (s).
+SETTLE, WATCH = 0.5, 1.5
+# The arm aimed back at its guard for this long once the punch has gone out,
+# as `copy_teacher.BACK_FOR`.
+BACK_FOR = 0.3
+# What a fall of the puncher costs, against a landing's few points.
+FALL_COST = 3.0
+# Rowson et al. 2012's concussion curve, as `rocked.rs` has it, and how much
+# a rock's chance weighs beside the head's turning (the gym's `--pay rock`).
+ROCK_EVEN_ODDS, ROCK_SLOPE, ROCK_WEIGHT = 28.3, 0.4439, 2.0
+
+# The joints the script may turn besides the punching arm, by the index of
+# `fighter_meta.json`'s `hinge_names`, with how far from the stance (rad).
+BODY = {"lower_back": 0, "middle_back": 1, "lead_hip": 7, "lead_knee": 8, "lead_ankle": 9,
+        "rear_hip": 13, "rear_knee": 14, "rear_ankle": 15}
+BODY_REACH = 1.0
+ARMS = ([4, 5, 6], [10, 11, 12])
+TRUNK = (0, 1)
+# The script's numbers in CMA-ES's order, each with its least and most: the
+# shoulder's aim and the trunk's turns as actions (-1 to 1, as the AI's), the
+# times in seconds, the body's turns in radians from the stance.
+PARAMS = [("shoulder", -1.0, 1.0), ("out_for", 0.12, 0.28), ("arm_delay", 0.0, 0.12), ("legs_for", 0.05, 0.30),
+          ("chest", -1.0, 1.0), ("pelvis", -1.0, 1.0)] + [(name, -BODY_REACH, BODY_REACH) for name in BODY]
+# A fist landing fast earns this much more for each m/s, beside the damage:
+# without it the search's punches landed as slow shoves of the whole body,
+# 2 to 3 m/s (2026-12-15, the first search).
+SPEED_WEIGHT = 0.1
+
+
+def rock_value(turn: float) -> float:
+    """A landing's damage as the search scores it: the head's turning over a
+    knockout's, and twice its chance to rock."""
+    chance = 1.0 / (1.0 + math.exp(-ROCK_SLOPE * (turn - ROCK_EVEN_ODDS)))
+    return min(turn / KNOCKOUT_TURN, 1.0) + ROCK_WEIGHT * chance
+
+
+def from_coordinates(x) -> dict:
+    return {name: lo + (hi - lo) * float(np.clip(v, 0.0, 1.0)) for (name, lo, hi), v in zip(PARAMS, x)}
+
+
+def to_coordinates(script: dict) -> list:
+    return [(script[name] - lo) / (hi - lo) for name, lo, hi in PARAMS]
+
+
+class Body:
+    """The stance's actions and each joint's range, to turn turns into actions."""
+
+    def __init__(self, folder: Path):
+        from ppo import stance_action
+
+        meta = json.loads((folder / "fighter_meta.json").read_text(encoding="utf-8"))
+        self.ranges = np.array(meta["turn_ranges"])
+        self.stance = stance_action(folder)
+
+    def action_for(self, joint: int, turn: float) -> float:
+        lo, hi = self.ranges[joint]
+        return float(np.clip(2.0 * (turn - lo) / (hi - lo) - 1.0, -1.0, 1.0))
+
+
+def scripted(action: np.ndarray, punch, script: dict, body: Body) -> np.ndarray:
+    """`action` (the AI's 18) with `script` laid over it while `punch` goes
+    out and comes back."""
+    out = action.copy()
+    age = punch.age
+    arm = ARMS[punch.hand]
+    if age < script["out_for"]:
+        if age < script.get("legs_for", script["out_for"]):
+            for name, joint in BODY.items():
+                # A script without legs leaves them to the AI's own aims,
+                # which keep its balance (`"legs": false`).
+                if script.get("legs", True) or joint in TRUNK:
+                    out[joint] = body.action_for(joint, script[name])
+        out[JOINTS + 0] = script["pelvis"]
+        out[JOINTS + 1] = script["chest"]
+        if age >= script["arm_delay"]:
+            out[arm[0]] = script["shoulder"]
+            out[arm[1]] = -1.0
+    elif age < script["out_for"] + BACK_FOR:
+        out[arm] = body.stance[arm]
+        out[JOINTS:] = 0.0
+    return out
+
+
+# Each worker's base AI and body, loaded once.
+_ACT = None
+_BODY = None
+_FOLDER = None
+
+
+def _load(base: str, folder: str) -> None:
+    global _ACT, _BODY, _FOLDER
+    import torch
+
+    torch.set_num_threads(1)
+    from ppo import OBS, Actor, Normaliser, engine_action, load_actor, stance_action
+
+    _FOLDER = Path(folder)
+    saved = torch.load(base, map_location="cpu", weights_only=False)
+    actor, norm = Actor(stance_action(_FOLDER)), Normaliser(OBS)
+    load_actor(actor, saved["actor"])
+    norm.load_state_dict(saved["norm"])
+
+    def act(obs):
+        with torch.no_grad():
+            mean = torch.tanh(actor(norm(torch.as_tensor(obs, dtype=torch.float32)))).numpy()
+        return mean
+
+    def engine(actions):
+        return engine_action(torch.as_tensor(actions)).numpy()
+
+    _ACT = (act, engine)
+    _BODY = Body(_FOLDER)
+
+
+def throw(script: dict, hand: int, spacing: float) -> dict:
+    """The scripted punch of `hand` thrown at the other fighter standing still
+    `spacing` body heights off: what it did."""
+    act, engine = _ACT
+    pair_env.START_SPACINGS = (spacing,)
+    p = PairPractice(_FOLDER, 0, vary=False, pay="damage")
+    obs = p.reset()
+    for s in p.sides:
+        s.player = IDLE
+    s0, s1 = p.sides
+    for _ in range(int(round(SETTLE * 30))):
+        obs, *_ = p.step(engine(act(obs)))
+    s0.keys.append(JAB_KEY if hand == 0 else CROSS_KEY)
+    obs, *_ = p.step(engine(act(obs)))
+    punch = s0.punch
+    nearest = 9.0
+    hips0 = float(s0.f.own(s0.f.pelvis[1])[0])
+    hips_most = 0.0
+    for _ in range(int(round(WATCH * 30))):
+        own = act(obs)
+        if s0.punch is not None:
+            own[0] = scripted(own[0], s0.punch, script, _BODY)
+        obs, pay, fell, out, info = p.step(engine(own))
+        hips_most = max(hips_most, (float(s0.f.own(s0.f.pelvis[1])[0]) - hips0) * p.H)
+        if fell[0]:
+            return {"fell": True, "landed": punch.landed_after is not None,
+                    "turn": getattr(punch, "head_turn", 0.0), "speed": punch.landed_speed or 0.0}
+        if punch.landed_after is None:
+            k, j = p.data.site_xpos[s0.knuckles[hand]], p.data.site_xpos[s1.jaw_site]
+            nearest = min(nearest, float(np.hypot(j[0] - k[0], k[2] - j[2])))
+        if out[0]:
+            break
+    landed = punch.landed_after is not None
+    return {"fell": False, "landed": landed, "turn": float(getattr(punch, "head_turn", 0.0)) if landed else 0.0,
+            "speed": float(punch.landed_speed or 0.0), "after": float(punch.landed_after or 0.0),
+            "miss": 0.0 if landed else nearest, "hips_cm": 100.0 * hips_most}
+
+
+def score(result: dict) -> float:
+    if result["fell"]:
+        return -FALL_COST
+    if result["landed"]:
+        soon = damage_share(KNOCKOUT_TURN, result["after"])
+        return (rock_value(result["turn"]) + SPEED_WEIGHT * result["speed"]) * soon
+    return -result["miss"]
+
+
+def evaluate(job) -> float:
+    x, hand = job
+    script = from_coordinates(x)
+    return float(np.mean([score(throw(script, hand, spacing)) for spacing in SPACINGS]))
+
+
+def show(script: dict, hand: int) -> None:
+    for spacing in SPACINGS:
+        r = throw(script, hand, spacing)
+        if r["fell"]:
+            what = "the puncher fell"
+        elif r["landed"]:
+            what = (f"landed at {r['speed']:.1f} m/s, {1000 * (r['after'] + 1 / 30):.0f} ms after the key, turning the head "
+                    f"{r['turn']:.1f} rad/s (rock chance {rock_value(r['turn']) - min(r['turn'] / KNOCKOUT_TURN, 1.0):.2f} "
+                    f"/ {ROCK_WEIGHT:.0f})")
+        else:
+            what = f"missed by {100 * r['miss']:.0f} cm"
+        print(f"   from {spacing:.2f} body heights: {what}; hips forward {r.get('hips_cm', 0.0):.0f} cm at most")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--base", type=Path, required=True, help="the AI that moves both fighters (a policy.pt)")
+    parser.add_argument("--folder", type=Path, default=Path("output/mujoco"))
+    parser.add_argument("--out", type=Path, help="write the best script per hand here (JSON)")
+    parser.add_argument("--show", type=Path, help="throw a saved script's punches and say what they did")
+    parser.add_argument("--hand", choices=["jab", "cross", "both"], default="both")
+    parser.add_argument("--evals", type=int, default=480, help="tries of the search per hand")
+    parser.add_argument("--workers", type=int, default=8)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--spacings", type=float, nargs="*", help="throw from these distances (body heights)")
+    parser.add_argument("--start", type=Path, help="start the search from a saved script (JSON) rather than the old copied punch")
+    args = parser.parse_args()
+    if args.spacings:
+        global SPACINGS
+        SPACINGS = tuple(args.spacings)
+    hands = {"jab": [0], "cross": [1], "both": [0, 1]}[args.hand]
+    names = ("jab", "cross")
+
+    if args.show:
+        _load(str(args.base), str(args.folder))
+        scripts = json.loads(args.show.read_text(encoding="utf-8"))
+        for hand in hands:
+            print(f"{names[hand]}: {json.dumps(scripts[names[hand]])}")
+            show(scripts[names[hand]], hand)
+        return
+
+    import cma
+
+    # Start where the copied punches began (`copy_teacher.SCRIPT`), the body
+    # in its stance.
+    starts = {0: {"shoulder": 0.40, "out_for": 0.26, "arm_delay": 0.0, "legs_for": 0.2, "chest": -1.0, "pelvis": 0.0},
+              1: {"shoulder": 0.25, "out_for": 0.20, "arm_delay": 0.0, "legs_for": 0.2, "chest": 1.0, "pelvis": 1.0}}
+    saved = json.loads(args.start.read_text(encoding="utf-8")) if args.start else {}
+    found = {}
+    with mp.Pool(args.workers, initializer=_load, initargs=(str(args.base), str(args.folder))) as pool:
+        for hand in hands:
+            start = saved.get(names[hand]) or dict(starts[hand], **{name: 0.0 for name in BODY})
+            es = cma.CMAEvolutionStrategy(to_coordinates(start), 0.1 if args.start else 0.2,
+                                          {"bounds": [0.0, 1.0], "seed": args.seed + 1, "verbose": -9,
+                                           "popsize": 16})
+            began = time.time()
+            done = 0
+            best = (math.inf, None)
+            while done < args.evals:
+                xs = es.ask()
+                losses = [-v for v in pool.map(evaluate, [(x, hand) for x in xs])]
+                es.tell(xs, losses)
+                done += len(xs)
+                i = int(np.argmin(losses))
+                if losses[i] < best[0]:
+                    best = (losses[i], list(xs[i]))
+                print(f"{names[hand]}: {done} tries in {time.time() - began:.0f} s, best score {-best[0]:.3f}", flush=True)
+            found[names[hand]] = from_coordinates(best[1])
+    _load(str(args.base), str(args.folder))
+    for hand in hands:
+        print(f"{names[hand]}: {json.dumps({k: round(v, 3) for k, v in found[names[hand]].items()})}")
+        show(found[names[hand]], hand)
+    if args.out:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(json.dumps(found, indent=1), encoding="utf-8")
+        print(f"wrote {args.out}")
+
+
+if __name__ == "__main__":
+    main()
