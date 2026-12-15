@@ -119,11 +119,13 @@ class PracticeBatch:
         self.room = f0.meta["guard_room_m"]
         self.hand_geoms, self.head_geom = g0.hand_geoms, g0.head_geom
         self.guard_geoms = {int(g) for g in g0.guard_geoms}
-        # The aims' jump's weights while a punch goes out, by its hand.
+        # The aims' jump's weights while a punch goes out, by its hand (the
+        # trunk's and legs' share `fighter_env.PUNCH_BODY_JUMP` where the
+        # practice has it).
         self.punch_weights = np.ones((2, fe.JOINTS))
         for hand in range(2):
             self.punch_weights[hand, fe.ARM_PLACES[hand]] = 0.0
-            self.punch_weights[hand, fe.TRUNK_PLACES + fe.LEG_PLACES] = 0.25
+            self.punch_weights[hand, fe.TRUNK_PLACES + fe.LEG_PLACES] = getattr(fe, "PUNCH_BODY_JUMP", 0.25)
         self.effort_places = np.array([fe.ARM_PLACES[1 - hand] + fe.NECK_AND_HEAD for hand in range(2)])
         # Room for what is gathered from the copies.
         self.X = np.zeros((n, m0.nsite, 3))
