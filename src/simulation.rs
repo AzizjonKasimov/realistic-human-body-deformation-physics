@@ -2573,6 +2573,12 @@ pub struct World {
     /// the knuckles' middle as it was measured, in pixels.
     #[cfg(test)]
     pub(super) blows_traced: Vec<(usize, usize, Option<usize>, f64)>,
+    /// For the read-outs: each fist that touched the skin this step
+    /// (`World::fist_touch`), landed or not: the fighter, the skin point,
+    /// how far through its substep it touched, the momentum its landing's
+    /// sweep gave, its speed in metres a second, and whether it landed.
+    #[cfg(test)]
+    pub(super) touches_traced: Vec<(usize, usize, f64, f64, f64, bool)>,
     /// The punches side-view fighters landed on another body this step, and
     /// what each struck, for a game to read (`sight.rs`).
     landed_punches: Vec<LandedPunch>,
@@ -2760,6 +2766,8 @@ impl World {
             landings_traced: Vec::new(),
             #[cfg(test)]
             blows_traced: Vec::new(),
+            #[cfg(test)]
+            touches_traced: Vec::new(),
             landed_punches: Vec::new(),
             passing_parts: Vec::new(),
             flesh: Vec::new(),
@@ -3410,6 +3418,8 @@ impl World {
         self.landings_traced.clear();
         #[cfg(test)]
         self.blows_traced.clear();
+        #[cfg(test)]
+        self.touches_traced.clear();
         self.timed("flesh mask", |world| {
             world.refresh_open_skin();
             world.refresh_flesh();

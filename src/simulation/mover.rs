@@ -2821,7 +2821,7 @@ impl World {
                     return Some((body, side, hand, from, to, heading, length, None));
                 }
                 let (share, point, at) =
-                    self.fist_touch(body, hand, self.fist_spares(body, side), from, to, heading)?;
+                    self.fist_touch(hand, self.fist_spares(body, side), from, to, heading)?;
                 let bone = self.point_holds[point].posture.bones[0];
                 let touched = (bone != MISSING_BONE).then_some((bone, at, point));
                 first_touch = first_touch.min(share);
@@ -2874,7 +2874,24 @@ impl World {
             });
             let given = hypot(landing.given.x, landing.given.y) > EPSILON;
             let speed = length / dt.max(EPSILON) * self.mm_per_px() * 0.001;
-            let landed = given && speed > LANDING_SPEED;
+            // A fist that touched the skin (`Materials::fist_lands_solved`)
+            // lands on the touch: its sweep's push on the flesh, by the
+            // points within its reach, can be nothing where it touches an
+            // edge between two points, or at the very end of its substep, and
+            // then a punch that turned back next was drawn on the face at
+            // 4.9 m/s and never counted (2026-12-15, `print_landings_seen`).
+            let landed = (given || touched.is_some()) && speed > LANDING_SPEED;
+            #[cfg(test)]
+            if let Some((_, _, point)) = touched {
+                let share = if length > EPSILON {
+                    1.0 - distance(from, to) / length
+                } else {
+                    0.0
+                };
+                let gave = hypot(landing.given.x, landing.given.y);
+                self.touches_traced
+                    .push((body, point, share, gave, speed, landed));
+            }
             if given {
                 self.push_fighter_arm(body, side, scale(landing.given, -1.0), to, dt);
             }

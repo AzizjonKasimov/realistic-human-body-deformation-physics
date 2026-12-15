@@ -1772,8 +1772,8 @@ impl World {
     /// from `from` to `to` going `heading`, first touches the skin of a body
     /// it does not pass (`spares`), as a share of the substep
     /// (`Materials::fist_lands_solved`); `None` where it touches nothing.
-    /// The fist is its hand's own skin as drawn (the skin's edges round
-    /// `hand`, a bone of body `puncher`), and it touches where one of its
+    /// The fist is its hand's own skin as drawn ([`World::fist_skin`] of
+    /// `hand`), and it touches where one of its
     /// edges comes within `FIST_TOUCH_METRES` of an edge of the other skin
     /// (its unbroken skin springs between points of flesh), both moving as
     /// they did through the substep, from where they began (`previous`).
@@ -1790,7 +1790,6 @@ impl World {
     /// contact shape across from it, where its blow is given from.
     pub(super) fn fist_touch(
         &self,
-        puncher: usize,
         hand: usize,
         spares: Spared,
         from: Vec2,
@@ -1837,22 +1836,7 @@ impl World {
         if edges.is_empty() {
             return None;
         }
-        let bone = self.bones.get(hand)?;
-        let near_hand = |index: usize| {
-            let point = &self.points[index];
-            point.body as usize == puncher
-                && point.sheet == bone.sheet
-                && !point.is_ghost()
-                && distance_to_segment(point.position, bone.a, bone.b)
-                    <= bone.flesh + 2.0 * self.materials.fighter_point_spacing
-        };
-        let fist: Vec<(usize, usize)> = self
-            .springs
-            .iter()
-            .filter(|spring| spring.layer == TissueLayer::Skin && !spring.broken)
-            .filter(|spring| near_hand(spring.a) && near_hand(spring.b))
-            .map(|spring| (spring.a, spring.b))
-            .collect();
+        let fist = self.fist_skin(hand);
         if fist.is_empty() {
             return None;
         }
@@ -1891,6 +1875,36 @@ impl World {
             }
         }
         None
+    }
+
+    /// The skin of the fist whose hand bone is `hand`, as drawn: its
+    /// unbroken skin springs between points of the hand's sheet round that
+    /// bone from the wrist on, within the hand's flesh and a fighter's point
+    /// spacing of it (`World::fist_touch`, `print_landings_seen`). Not the
+    /// forearm's: taken within two spacings, the skin of the wrist and the
+    /// forearm below it touched faces while the knuckles struck the guard,
+    /// and a strike counted on the head that way (2026-12-15).
+    pub(super) fn fist_skin(&self, hand: usize) -> Vec<(usize, usize)> {
+        let Some(bone) = self.bones.get(hand) else {
+            return Vec::new();
+        };
+        let along = subtract(bone.b, bone.a);
+        let length = dot(along, along).max(EPSILON);
+        let reach = bone.flesh + self.materials.fighter_point_spacing;
+        let of_fist = |index: usize| {
+            let point = &self.points[index];
+            point.body == bone.body
+                && point.sheet == bone.sheet
+                && !point.is_ghost()
+                && dot(subtract(point.position, bone.a), along) / length >= 0.0
+                && distance_to_segment(point.position, bone.a, bone.b) <= reach
+        };
+        self.springs
+            .iter()
+            .filter(|spring| spring.layer == TissueLayer::Skin && !spring.broken)
+            .filter(|spring| of_fist(spring.a) && of_fist(spring.b))
+            .map(|spring| (spring.a, spring.b))
+            .collect()
     }
 
     /// Bruises the flesh around where a blow of strength `blow` landed, fading
