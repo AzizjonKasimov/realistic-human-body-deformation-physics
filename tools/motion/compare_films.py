@@ -1,9 +1,10 @@
-"""Sets films of the Moves fighter one above the other, as one MP4 at the
-real speed, to compare runs of the movement AI by eye (a before above an
-after).
+"""Sets films of the Moves fighter, or of the app's AI fights, one above the
+other, as one MP4 at the real speed or slowed, to compare runs by eye (a
+before above an after).
 
     python tools/motion/compare_films.py OUT.mp4 --row "LABEL=FRAMES_DIR" [--row ...]
         [--crop X,Y,W,H] [--fps 30] [--scale 1.0] [--still OUT.png --at SECONDS]
+        [--landed "LABEL=LOG"]
 
 Each FRAMES_DIR holds the frames `moves --film DIR` saved (`frame-0000.png`,
 ...), all filmed with the same presses (`--script`, or the same `--seed`).
@@ -16,12 +17,24 @@ over the fighter it was pressed for, for 0.4 s from its press, read by each
 frame's step from its name (`frame-0012.png` is step 12): the user could not
 tell from a film which keys the fighters answered (2026-12-08).
 
+`--landed LABEL=LOG` shows, on the row LABEL, each punch the game counted
+over the fighter that threw it, in red on the frame of the step it was
+counted on and in yellow for a fifth of a second of play after: LOG
+is the app's printout for that film (`realistic_physics --capture ...
+--ai-fight SEED`, whose `landed: the left fighter's Cross on the Head at step
+683 (7.4 m/s)` lines name each one; capture.ps1 films the same way). The
+frames of an `--every 1` capture are named by their step as the Moves
+page's are. Played at `--fps 12`, a film runs five times slower than the
+fight: the user checks there that every punch counted shows the fist on the
+skin (2026-12-15).
+
 It reads the frames and writes OUT.mp4 through ffmpeg (which must be on the
 PATH), nothing else. Run it from Git Bash, whose Python has Pillow.
 """
 
 import argparse
 import glob
+import re
 import subprocess
 import sys
 
@@ -42,6 +55,23 @@ def font(size: int):
 # (sixtieths of a second) it stays up after its press.
 KEY_NAMES = {"jab": "JAB", "cross": "CROSS", "step=in": "STEP IN", "step=out": "STEP OUT"}
 KEY_SHOWN = 24
+# How many steps a punch the game counted stays up on the film.
+LANDED_SHOWN = 12
+LANDED_LINE = re.compile(r"landed: the (left|right) fighter's (\w+) on the (\w+) at step (\d+) \(([\d.]+) m/s\)")
+
+
+def landings_of(log: str) -> list:
+    """The punches the game counted in a capture's printout (`landed: ...`,
+    `capture.rs`), as (step, fighter, text)."""
+    out = []
+    with open(log, encoding="utf-8", errors="replace") as lines:
+        for line in lines:
+            found = LANDED_LINE.search(line)
+            if found:
+                side, kind, part, step, speed = found.groups()
+                text = f"COUNTED: {kind.lower()} on the {part.lower()}, {speed} m/s"
+                out.append((int(step), 0 if side == "left" else 1, text))
+    return out
 
 
 def presses_of(gesture: str) -> list:
@@ -81,8 +111,16 @@ def main():
     parser.add_argument("--still", help="also save the stacked picture at --at seconds")
     parser.add_argument("--at", type=float, default=0.0)
     parser.add_argument("--presses", help="the gesture the films were played with: shows each key over its fighter")
+    parser.add_argument(
+        "--landed", action="append", default=[],
+        help="LABEL=LOG: the app's capture printout for the row LABEL; shows each punch counted",
+    )
     args = parser.parse_args()
     presses = presses_of(args.presses) if args.presses else []
+    landed = {}
+    for item in args.landed:
+        label, _, log = item.partition("=")
+        landed[label] = landings_of(log)
 
     rows = []
     for row in args.row:
@@ -135,6 +173,21 @@ def main():
                 key_box = draw.textbbox((x, y), text, font=label_font)
                 draw.rectangle([key_box[0] - 8, key_box[1] - 6, key_box[2] + 8, key_box[3] + 6], fill=(150, 30, 30))
                 draw.text((x, y), text, fill=(255, 255, 255), font=label_font)
+            # The punches the game counted, each over the fighter that threw
+            # it, lower down.
+            for fighter in (0, 1):
+                shown = [(at, text) for at, who, text in landed.get(label, []) if who == fighter and at <= step < at + LANDED_SHOWN]
+                if not shown:
+                    continue
+                at, text = shown[-1]
+                now = at == step
+                size = draw.textbbox((0, 0), text, font=label_font)
+                x = 12 if fighter == 0 else image.width - (size[2] - size[0]) - 20
+                y = box[3] + 2 * (box[3] - box[1]) + 40
+                mark_box = draw.textbbox((x, y), text, font=label_font)
+                fill, ink = ((200, 0, 0), (255, 255, 255)) if now else ((240, 200, 0), (0, 0, 0))
+                draw.rectangle([mark_box[0] - 8, mark_box[1] - 6, mark_box[2] + 8, mark_box[3] + 6], fill=fill)
+                draw.text((x, y), text, fill=ink, font=label_font)
             stacked.paste(image, (0, place * height))
         if stacked.size != out_size:
             stacked = stacked.resize(out_size, Image.LANCZOS)

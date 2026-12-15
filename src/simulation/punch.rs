@@ -687,6 +687,7 @@ impl World {
                     sweep.to,
                     sweep.heading,
                     dt,
+                    1.0,
                 )
             })
             .collect();

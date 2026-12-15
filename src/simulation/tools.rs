@@ -50,6 +50,11 @@ const BLADE_SLIDE: f64 = 0.5;
 /// Most motion steps one tool step is split into, so a fast swing cannot skip
 /// over a thin limb or fiber between steps.
 const MAX_TOOL_SUBSTEPS: usize = 12;
+
+/// How near the skin of a fist must come to other skin to touch it, in
+/// metres (`World::fist_touch`): a pixel or so on the screen, within the
+/// 0.5 cm that `print_landings_seen` takes for touching.
+const FIST_TOUCH_METRES: f64 = 0.004;
 /// How firmly tissue pushes back out of a blunt tool in each solver pass.
 const TOOL_CONTACT_STIFFNESS: f64 = 0.5;
 /// Share of the tissue's push-back that becomes the tool's rebound velocity.
@@ -448,6 +453,17 @@ struct ToolStrike {
     /// What the strike leaves alone ([`Spared`]): nothing, for a tool in the
     /// hand.
     spares: Spared,
+    /// How much of its pushes on flesh and bone the strike gives at once: 1
+    /// for a strike over a whole step, whose pushes set where the solver
+    /// takes up a step's motion from; a substep's share of the step for a
+    /// fist landing within a substep (`Materials::fist_lands_solved`), so
+    /// that a push gives what moved over a step it gives (a push's momentum
+    /// is its distance over the time it is taken over), and the solver's
+    /// contact (`solve_fist_contacts`) takes up the rest. Given whole in a
+    /// substep, a fist's push on the face counted four times its momentum,
+    /// flung the face's skin 7 cm, and left the blow nothing to give the
+    /// head (2026-12-15, `print_landings_seen`).
+    push_scale: f64,
 }
 
 /// What a fist a figure throws leaves alone as it lands (`land_fist`): the
@@ -504,6 +520,11 @@ pub(super) struct FistLanding {
     /// How it goes on pressing on the flesh it met through the solver's
     /// substeps, as the tool does (`solve_tool_contact`).
     pub contact: Option<ToolSolverContact>,
+    /// For the read-outs (`print_landings_seen`): the momentum it gave
+    /// flesh and bones apart, the points it hit, and each bone it met with
+    /// how far that bone's rod lay from the fist's own outline, in pixels.
+    #[cfg(test)]
+    pub traced: (Vec2, Vec2, Vec<usize>, Vec<(usize, f64)>),
 }
 
 /// A fist a figure threw pressing on another body through the solver's
@@ -854,6 +875,7 @@ impl World {
             mass_kg: tool_mass_kg(input.tool) * input.power / swing_power(input.tool),
             inertia: mass * self.materials.tool_inertia_scale.max(EPSILON),
             spares: Spared::default(),
+            push_scale: 1.0,
         };
         // A hand carries and swings any tool closely, but presses one into the
         // body no harder than an arm can push, whatever the tool weighs.
@@ -1623,6 +1645,7 @@ impl World {
         to: Vec2,
         heading: Vec2,
         dt: f64,
+        push_scale: f64,
     ) -> FistLanding {
         let tool = ToolMode::Fist;
         let profile = tool_profile(tool);
@@ -1636,6 +1659,7 @@ impl World {
             mass_kg: tool_mass_kg(tool) * weight,
             inertia: mass * self.materials.tool_inertia_scale.max(EPSILON),
             spares,
+            push_scale,
         };
         let side = perpendicular(heading);
         let travel = distance(from, to);
@@ -1658,7 +1682,30 @@ impl World {
             let blow = impact * speed / FIRM_SWING_SPEED;
             let tissue = self.shove_tissue(&shape, velocity, blow, strike, dt, sub_dt, &mut hits);
             let fractures_before = self.stats.fractured_bones;
+            #[cfg(test)]
+            let bones_before: Vec<Vec2> = self.bones.iter().map(|bone| bone.a).collect();
             let (bone, bone_blow) = self.shove_bones(&shape, velocity, impact, strike, dt, sub_dt);
+            #[cfg(test)]
+            {
+                landing.traced.0 = add(landing.traced.0, tissue);
+                landing.traced.1 = add(landing.traced.1, bone);
+                for (index, before) in bones_before.iter().enumerate() {
+                    let moved = self.bones.get(index).is_some_and(|now| now.a != *before);
+                    if moved && !landing.traced.3.iter().any(|&(i, _)| i == index) {
+                        let segment = self.bones[index];
+                        let pair = closest_segment_points(
+                            shape.axis_start,
+                            shape.axis_end,
+                            segment.a,
+                            segment.b,
+                        );
+                        landing
+                            .traced
+                            .3
+                            .push((index, pair.distance - shape.radius - segment.radius));
+                    }
+                }
+            }
             let given = add(tissue, bone);
             if hypot(given.x, given.y) > EPSILON {
                 peak_blow = peak_blow.max(blow);
@@ -1683,6 +1730,10 @@ impl World {
                     break;
                 }
             }
+        }
+        #[cfg(test)]
+        {
+            landing.traced.2 = (0..hits.len()).filter(|&i| hits[i].is_some()).collect();
         }
         self.take_blunt_hits(hits, strike);
         if peak_blow > 0.0 {
@@ -1715,6 +1766,131 @@ impl World {
             });
         }
         landing
+    }
+
+    /// How far through the substep just solved a fist, its knuckles swept
+    /// from `from` to `to` going `heading`, first touches the skin of a body
+    /// it does not pass (`spares`), as a share of the substep
+    /// (`Materials::fist_lands_solved`); `None` where it touches nothing.
+    /// The fist is its hand's own skin as drawn (the skin's edges round
+    /// `hand`, a bone of body `puncher`), and it touches where one of its
+    /// edges comes within `FIST_TOUCH_METRES` of an edge of the other skin
+    /// (its unbroken skin springs between points of flesh), both moving as
+    /// they did through the substep, from where they began (`previous`).
+    /// Found 2026-12-15 (`print_landings_seen`): met by the skin's points
+    /// alone, which stand 3.6 cm apart, a fist touched skin it was still a
+    /// few centimetres from, or slipped between two; met by its contact
+    /// shape's rounded face, it touched 0.5 to 2 cm before the drawn fist on
+    /// a fifth of the landings; and taken where the substep ended, a fist
+    /// that grazed a face and slid on was counted on it but drawn off it
+    /// (`World::capture_motion_within_substep`). With the share, the skin
+    /// point at the end of the touched edge nearer where the fist met it
+    /// (each half of an edge is its end point's skin, as
+    /// `print_landings_seen` reckons it), and the place on the fist's
+    /// contact shape across from it, where its blow is given from.
+    pub(super) fn fist_touch(
+        &self,
+        puncher: usize,
+        hand: usize,
+        spares: Spared,
+        from: Vec2,
+        to: Vec2,
+        heading: Vec2,
+    ) -> Option<(f64, usize, Vec2)> {
+        let tool = ToolMode::Fist;
+        let geometry = tool_geometry(tool);
+        let side = perpendicular(heading);
+        let tolerance = FIST_TOUCH_METRES * 1000.0 / self.mm_per_px();
+        let reach =
+            geometry.contact_back.max(geometry.contact_front) + geometry.contact_radius + tolerance;
+        let (low, high) = (
+            Vec2 {
+                x: from.x.min(to.x) - reach,
+                y: from.y.min(to.y) - reach,
+            },
+            Vec2 {
+                x: from.x.max(to.x) + reach,
+                y: from.y.max(to.y) + reach,
+            },
+        );
+        let inside = |index: usize| {
+            let point = &self.points[index];
+            [point.previous, point.position]
+                .iter()
+                .any(|p| p.x >= low.x && p.x <= high.x && p.y >= low.y && p.y <= high.y)
+        };
+        let solid = |index: usize| {
+            let point = &self.points[index];
+            !point.pinned
+                && !point.is_ghost()
+                && !spares.holds(point.body, point.sheet)
+                && is_flesh(&self.flesh, index)
+        };
+        let edges: Vec<(usize, usize)> = self
+            .springs
+            .iter()
+            .filter(|spring| spring.layer == TissueLayer::Skin && !spring.broken)
+            .filter(|spring| solid(spring.a) && solid(spring.b))
+            .filter(|spring| inside(spring.a) || inside(spring.b))
+            .map(|spring| (spring.a, spring.b))
+            .collect();
+        if edges.is_empty() {
+            return None;
+        }
+        let bone = self.bones.get(hand)?;
+        let near_hand = |index: usize| {
+            let point = &self.points[index];
+            point.body as usize == puncher
+                && point.sheet == bone.sheet
+                && !point.is_ghost()
+                && distance_to_segment(point.position, bone.a, bone.b)
+                    <= bone.flesh + 2.0 * self.materials.fighter_point_spacing
+        };
+        let fist: Vec<(usize, usize)> = self
+            .springs
+            .iter()
+            .filter(|spring| spring.layer == TissueLayer::Skin && !spring.broken)
+            .filter(|spring| near_hand(spring.a) && near_hand(spring.b))
+            .map(|spring| (spring.a, spring.b))
+            .collect();
+        if fist.is_empty() {
+            return None;
+        }
+        let travel = distance(from, to);
+        let spacing = (self.materials.point_spacing * 0.25).max(1.0);
+        let steps = ((travel / spacing).ceil() as usize).clamp(1, MAX_TOOL_SUBSTEPS);
+        for k in 0..=steps {
+            let t = k as f64 / steps as f64;
+            let center = lerp(from, to, t);
+            // Where a point of skin stood at this share of the substep.
+            let then =
+                |index: usize| lerp(self.points[index].previous, self.points[index].position, t);
+            let fist_then: Vec<(Vec2, Vec2)> =
+                fist.iter().map(|&(r, s)| (then(r), then(s))).collect();
+            // The nearest edge, and how far along it the fist met it.
+            let touched = edges
+                .iter()
+                .filter_map(|&(a, b)| {
+                    let (p, q) = (then(a), then(b));
+                    let (apart, along) = fist_then
+                        .iter()
+                        .map(|&(r, s)| {
+                            let pair = closest_segment_points(r, s, p, q);
+                            (pair.distance, pair.t_b)
+                        })
+                        .fold((f64::INFINITY, 0.0), |x, y| if y.0 < x.0 { y } else { x });
+                    (apart <= tolerance).then_some((apart, a, b, along))
+                })
+                .min_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+            if let Some((_, a, b, along)) = touched {
+                let (p, q) = (then(a), then(b));
+                let shape = contact_shape(&tool_pose(tool, center, heading, side));
+                let at = closest_segment_points(shape.axis_start, shape.axis_end, p, q).point_a;
+                let point = if along < 0.5 { a } else { b };
+                return Some((t, point, at));
+            }
+        }
+        None
     }
 
     /// Bruises the flesh around where a blow of strength `blow` landed, fading
@@ -1796,10 +1972,13 @@ impl World {
             let depth = shape.influence - point_contact.distance;
             let push = depth * strength * strike.profile.rebound_scale;
             let drag = sub_dt * 0.45 * strength * strike.profile.drag_scale;
-            let moved = Vec2 {
-                x: point_contact.normal.x * push + velocity.x * drag,
-                y: point_contact.normal.y * push + velocity.y * drag,
-            };
+            let moved = scale(
+                Vec2 {
+                    x: point_contact.normal.x * push + velocity.x * drag,
+                    y: point_contact.normal.y * push + velocity.y * drag,
+                },
+                strike.push_scale,
+            );
             point.position = add(point.position, moved);
             let momentum = scale(moved, point.mass / dt);
             given = add(given, momentum);
@@ -1932,12 +2111,23 @@ impl World {
                 let contact_strength = self.materials.bone_direct_contact
                     * strike.profile.bone_push_scale
                     * (0.78 + strike.power * 0.12);
-                let push = Vec2 {
-                    x: normal.x * depth * contact_strength * strike.profile.rebound_scale
-                        + velocity.x * sub_dt * contact_strength * 0.58 * strike.profile.drag_scale,
-                    y: normal.y * depth * contact_strength * strike.profile.rebound_scale
-                        + velocity.y * sub_dt * contact_strength * 0.58 * strike.profile.drag_scale,
-                };
+                let push = scale(
+                    Vec2 {
+                        x: normal.x * depth * contact_strength * strike.profile.rebound_scale
+                            + velocity.x
+                                * sub_dt
+                                * contact_strength
+                                * 0.58
+                                * strike.profile.drag_scale,
+                        y: normal.y * depth * contact_strength * strike.profile.rebound_scale
+                            + velocity.y
+                                * sub_dt
+                                * contact_strength
+                                * 0.58
+                                * strike.profile.drag_scale,
+                    },
+                    strike.push_scale,
+                );
                 // The tool shoves the stretch of bone it presses, so that
                 // stretch moves out of its way: a bat lying along a bone moves
                 // the whole bone, where shoving at the nearest point, one of

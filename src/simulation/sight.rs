@@ -246,7 +246,7 @@ impl World {
     /// neck the head, its arms' bones an arm, its legs' a leg, and the rest
     /// (the spine, the ribs, the hips) the body. A body that is not a
     /// fighter is all body.
-    fn part_of_fighter(&self, body: usize, bone: usize) -> Struck {
+    pub(super) fn part_of_fighter(&self, body: usize, bone: usize) -> Struck {
         let Some(rig) = self
             .bodies
             .get(body)

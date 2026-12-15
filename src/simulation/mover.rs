@@ -1225,6 +1225,9 @@ pub(super) struct FistBlow {
     /// Once the pieces it landed on are measured: the bone struck, the
     /// momentum the fist passes on, and how long it has been passing it.
     passing: Option<(usize, f64, f64)>,
+    /// With `Materials::fist_lands_solved`, the bone under the skin the fist
+    /// touched (`World::fist_touch`), which its blow goes to.
+    touched: Option<usize>,
 }
 
 /// What a landed fist met, for the read-outs (`print_landings_seen`): the
@@ -1241,6 +1244,16 @@ pub(crate) struct LandingTrace {
     pub(super) met: Vec2,
     pub(super) speed: f64,
     pub(super) blow: Option<(usize, f64)>,
+    /// Why its blow passed nothing on, if it did not
+    /// (`World::why_no_blow`): the nearest bone's skin from the knuckles and
+    /// the reach allowed, in pixels, and the impulse left to pass.
+    pub(super) no_blow: Option<(f64, f64, f64)>,
+    /// What its sweep pushed (`FistLanding::traced`).
+    pub(super) pushed: (Vec2, Vec2, Vec<usize>, Vec<(usize, f64)>),
+    /// The skin point the fist touched (`World::fist_touch`), if it did, and
+    /// its hand bone.
+    pub(super) touch: Option<usize>,
+    pub(super) hand: usize,
 }
 
 /// Where the flesh and bones of a blocking arm lay before a fist landed on
@@ -2687,16 +2700,47 @@ impl World {
         }
     }
 
-    /// The body whose punch is nearest landing, if a fighter is throwing
-    /// one: its fist is drawn over the body it reaches for.
+    /// The body whose punch to draw on top, if a fighter is throwing one: the
+    /// one whose fist landed last, while its punch lasts, over the body it
+    /// struck; else the one nearest landing, the youngest. Drawn by the
+    /// youngest punch alone, a fist that landed went under the guard arm of
+    /// a fighter that had just thrown a punch of its own, and seemed to stop
+    /// there while the head it struck was knocked back (2026-12-15, the
+    /// puncher drawn under the other fighter on every frame of 15% of the AI
+    /// fighters' landings on a head, `print_landings_seen`). Of two fists
+    /// landing together, the lead one's: the other, a rear fist, is the
+    /// nearest sheet of its own body, and is drawn over the first body as
+    /// well (`World::fists_drawn_over`) without coming over its own.
     pub fn striking_body(&self) -> Option<usize> {
         (0..self.bodies.len())
             .filter_map(|body| {
                 let strike = self.bodies[body].mover.as_ref()?.strike.as_ref()?;
-                Some((strike.age, body))
+                let since_landing = strike.landed.map(|at| strike.age - at);
+                Some((since_landing, strike.hand == Side::Rear, strike.age, body))
             })
-            .min_by(|p, q| p.0.total_cmp(&q.0))
-            .map(|(_, body)| body)
+            .min_by(|p, q| match (p.0, q.0) {
+                (Some(p_since), Some(q_since)) => p_since.total_cmp(&q_since).then(p.1.cmp(&q.1)),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => p.2.total_cmp(&q.2),
+            })
+            .map(|(_, _, _, body)| body)
+    }
+
+    /// The forearms, each a body and its sheet, drawn over everything else:
+    /// those of fists that landed, while their punches last, of bodies other
+    /// than the one drawn on top ([`World::striking_body`]). Where both
+    /// fighters land, each fist is seen on what it struck.
+    pub fn fists_drawn_over(&self) -> Vec<(u8, u8)> {
+        let on_top = self.striking_body();
+        (0..self.bodies.len())
+            .filter(|&body| Some(body) != on_top)
+            .filter_map(|body| {
+                let strike = self.bodies[body].mover.as_ref()?.strike.as_ref()?;
+                strike.landed?;
+                Some((body as u8, fighter::forearm_sheet(strike.hand)))
+            })
+            .collect()
     }
 
     /// Each fighter's fist on its way out lands on any other body in its
@@ -2704,8 +2748,10 @@ impl World {
     /// body's punch does (`World::land_punches`): what it gives that body
     /// its arm loses, the force it lands with presses its own hand, and it
     /// turns back. Every fist's sweep is worked out before any lands, so
-    /// that no fist lands first.
-    pub(super) fn land_strikes(&mut self, dt: f64) {
+    /// that no fist lands first. Over a step `dt` long (`push_scale` 1), or
+    /// over a substep with `push_scale` its share of the step
+    /// (`Materials::fist_lands_solved`, `ToolStrike::push_scale`).
+    pub(super) fn land_strikes(&mut self, dt: f64, push_scale: f64) {
         if self.bodies.len() < 2 {
             return;
         }
@@ -2752,24 +2798,82 @@ impl World {
             .filter(|&(body, side)| self.blocking_arm(body, side))
             .map(|(body, side)| self.arm_before(body, side))
             .collect();
+        // With `Materials::fist_lands_solved`, a fist lands only once it
+        // touches the skin (`World::fist_touch`), and its landing begins
+        // there: nothing it passes before is pushed. Each sweep keeps its
+        // whole length, for its speed.
+        type Sweep = (
+            usize,
+            Side,
+            usize,
+            Vec2,
+            Vec2,
+            Vec2,
+            f64,
+            Option<(usize, Vec2, usize)>,
+        );
+        let mut first_touch = 1.0_f64;
+        let sweeps: Vec<Sweep> = sweeps
+            .into_iter()
+            .filter_map(|(body, side, hand, from, to, heading)| {
+                let length = distance(from, to);
+                if !self.materials.fist_lands_solved {
+                    return Some((body, side, hand, from, to, heading, length, None));
+                }
+                let (share, point, at) =
+                    self.fist_touch(body, hand, self.fist_spares(body, side), from, to, heading)?;
+                let bone = self.point_holds[point].posture.bones[0];
+                let touched = (bone != MISSING_BONE).then_some((bone, at, point));
+                first_touch = first_touch.min(share);
+                Some((
+                    body,
+                    side,
+                    hand,
+                    lerp(from, to, share),
+                    to,
+                    heading,
+                    length,
+                    touched,
+                ))
+            })
+            .collect();
+        // Where everything stood as a fist touched the skin, before its
+        // landing pushed anything, is what the step's frame shows, the first
+        // time a fist lands in it (`World::blend_motion`).
+        if self.impact.is_none() && sweeps.iter().any(|sweep| sweep.7.is_some()) {
+            let mut moment = super::motion::MotionSnapshot::default();
+            self.capture_motion_within_substep(first_touch, &mut moment);
+            self.impact = Some(moment);
+        }
         let landings: Vec<FistLanding> = sweeps
             .iter()
-            .map(|&(body, side, _, from, to, heading)| {
+            .map(|&(body, side, _, from, to, heading, _, _)| {
                 let spares = self.fist_spares(body, side);
-                self.land_fist(spares, punch_weight(side), sink, from, to, heading, dt)
+                self.land_fist(
+                    spares,
+                    punch_weight(side),
+                    sink,
+                    from,
+                    to,
+                    heading,
+                    dt,
+                    push_scale,
+                )
             })
             .collect();
         for arm in &blocking {
             self.brace_arm(arm);
         }
-        for ((body, side, hand, from, to, heading), landing) in sweeps.into_iter().zip(landings) {
+        for ((body, side, hand, from, to, heading, length, touched), landing) in
+            sweeps.into_iter().zip(landings)
+        {
             // Where the knuckles stopped, in what they met: the sweep's end
             // lies as far on as the fist would have gone through the step.
             let met = landing.contact.as_ref().map_or(to, |contact| {
                 scale(add(contact.shape.axis_start, contact.shape.axis_end), 0.5)
             });
             let given = hypot(landing.given.x, landing.given.y) > EPSILON;
-            let speed = distance(from, to) / dt.max(EPSILON) * self.mm_per_px() * 0.001;
+            let speed = length / dt.max(EPSILON) * self.mm_per_px() * 0.001;
             let landed = given && speed > LANDING_SPEED;
             if given {
                 self.push_fighter_arm(body, side, scale(landing.given, -1.0), to, dt);
@@ -2791,9 +2895,10 @@ impl World {
                     side,
                     hand,
                     passing: None,
-                    at: to,
+                    touched: touched.map(|(bone, _, _)| bone),
+                    at: touched.map_or(to, |(_, at, _)| at),
                     heading: way,
-                    speed: distance(from, to) / dt.max(EPSILON),
+                    speed: length / dt.max(EPSILON),
                     mass: tools::tool_mass_kg(ToolMode::Fist) * punch_weight(side) / KG_PER_MASS,
                     given: dot(landing.given, way),
                     spares: self.fist_spares(body, side),
@@ -2822,10 +2927,22 @@ impl World {
                     met,
                     speed,
                     blow: None,
+                    no_blow: None,
+                    pushed: landing.traced.clone(),
+                    touch: touched.map(|(_, _, point)| point),
+                    hand,
                 });
-                if let Some((on, struck)) =
-                    self.struck_by_fist(body, met, self.fist_spares(body, side))
-                {
+                // A fist that touched the skin (`Materials::fist_lands_solved`)
+                // struck the part under it; otherwise the part nearest where
+                // its knuckles stopped.
+                let struck = match touched {
+                    Some((bone, _, _)) => {
+                        let on = self.bones[bone].body as usize;
+                        Some((on, self.part_of_fighter(on, bone)))
+                    }
+                    None => self.struck_by_fist(body, met, self.fist_spares(body, side)),
+                };
+                if let Some((on, struck)) = struck {
                     self.landed_punches.push(LandedPunch {
                         by: body,
                         kind: punch_kind(side),
@@ -3023,33 +3140,46 @@ impl World {
     /// gave, and how much of it passes each second.
     fn measure_fist_blow(&self, blow: &FistBlow, h: f64) -> Option<(usize, f64, f64)> {
         let reach = tool_geometry(ToolMode::Fist).contact_radius + self.materials.point_spacing;
-        let (gap, index) = (0..self.bones.len())
-            .filter(|&index| {
-                let bone = &self.bones[index];
-                bone.body as usize != blow.body
-                    && !blow.spares.holds(bone.body, bone.sheet)
-                    && !bone.pinned
-                    && !bone.splinter
-                    && bone.flesh > 0.0
-                    && self.bone_pieces.get(index).is_some_and(Option::is_some)
-            })
-            .map(|index| {
-                let bone = &self.bones[index];
-                // A skull or a fist is reached at the skin over its outline
-                // (`shaped_bones.rs`). Reached round its rod, at the middle
-                // distance of its flesh, a skull lay out of reach of
-                // knuckles landing on its face, which no longer gives under
-                // them: a cross that met the face at 7.8 m/s passed nothing
-                // on and did not turn the head (the Fight page's knockdown
-                // test, `knockout_turn` 10).
-                let gap = self
-                    .out_from_shaped_skin(bone, bone.previous_a, bone.previous_b, blow.at)
-                    .unwrap_or_else(|| {
-                        distance_to_segment(blow.at, bone.previous_a, bone.previous_b) - bone.flesh
-                    });
-                (gap, index)
-            })
-            .min_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)))?;
+        let eligible = |index: usize| {
+            let bone = &self.bones[index];
+            bone.body as usize != blow.body
+                && !blow.spares.holds(bone.body, bone.sheet)
+                && !bone.pinned
+                && !bone.splinter
+                && bone.flesh > 0.0
+                && self.bone_pieces.get(index).is_some_and(Option::is_some)
+        };
+        // A fist that touched the skin (`Materials::fist_lands_solved`) gives
+        // its blow to the bone under it, from the place it touched, and to
+        // no other: the bone nearest its knuckles can lie under skin it
+        // never touched.
+        let touched = match blow.touched {
+            Some(bone) => Some(eligible(bone).then_some((0.0, bone))?),
+            None => None,
+        };
+        let nearest = || {
+            (0..self.bones.len())
+                .filter(|&index| eligible(index))
+                .map(|index| {
+                    let bone = &self.bones[index];
+                    // A skull or a fist is reached at the skin over its outline
+                    // (`shaped_bones.rs`). Reached round its rod, at the middle
+                    // distance of its flesh, a skull lay out of reach of
+                    // knuckles landing on its face, which no longer gives under
+                    // them: a cross that met the face at 7.8 m/s passed nothing
+                    // on and did not turn the head (the Fight page's knockdown
+                    // test, `knockout_turn` 10).
+                    let gap = self
+                        .out_from_shaped_skin(bone, bone.previous_a, bone.previous_b, blow.at)
+                        .unwrap_or_else(|| {
+                            distance_to_segment(blow.at, bone.previous_a, bone.previous_b)
+                                - bone.flesh
+                        });
+                    (gap, index)
+                })
+                .min_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)))
+        };
+        let (gap, index) = touched.or_else(nearest)?;
         if gap > reach {
             return None;
         }
@@ -3102,6 +3232,18 @@ impl World {
             let Some((index, total, age)) =
                 blow.passing.or_else(|| self.measure_fist_blow(blow, h))
             else {
+                #[cfg(test)]
+                {
+                    let why = self.why_no_blow(blow, h);
+                    if let Some(trace) = self
+                        .landings_traced
+                        .iter_mut()
+                        .rev()
+                        .find(|trace| trace.body == blow.body)
+                    {
+                        trace.no_blow = Some(why);
+                    }
+                }
                 continue;
             };
             #[cfg(test)]
@@ -3112,12 +3254,13 @@ impl World {
                     .unwrap_or_else(|| {
                         distance_to_segment(blow.at, bone.previous_a, bone.previous_b) - bone.flesh
                     });
-                let at = blow.at;
+                self.blows_traced
+                    .push((blow.body, index, blow.touched, gap));
                 if let Some(trace) = self
                     .landings_traced
                     .iter_mut()
                     .rev()
-                    .find(|trace| trace.body == blow.body && trace.to == at)
+                    .find(|trace| trace.body == blow.body)
                 {
                     trace.blow = Some((index, gap));
                 }
@@ -3138,6 +3281,68 @@ impl World {
         }
         blows.retain(|blow| blow.passing.is_some_and(|(_, _, age)| age < BLOW_SECONDS));
         self.fist_blows = blows;
+    }
+
+    /// Why `measure_fist_blow` passes nothing on for `blow` (`LandingTrace`):
+    /// the skin of the bone it would go to (the one under the skin the fist
+    /// touched, at 0, or else the nearest) from its knuckles and the reach
+    /// allowed, in pixels, infinite where there is none, and the impulse that
+    /// bone would take, less what the landing gave already.
+    #[cfg(test)]
+    fn why_no_blow(&self, blow: &FistBlow, h: f64) -> (f64, f64, f64) {
+        let reach = tool_geometry(ToolMode::Fist).contact_radius + self.materials.point_spacing;
+        let eligible = |index: usize| {
+            let bone = &self.bones[index];
+            bone.body as usize != blow.body
+                && !blow.spares.holds(bone.body, bone.sheet)
+                && !bone.pinned
+                && !bone.splinter
+                && bone.flesh > 0.0
+                && self.bone_pieces.get(index).is_some_and(Option::is_some)
+        };
+        let touched = blow
+            .touched
+            .map(|bone| eligible(bone).then_some((0.0, bone)));
+        let nearest = touched.unwrap_or_else(|| {
+            (0..self.bones.len())
+                .filter(|&index| eligible(index))
+                .map(|index| {
+                    let bone = &self.bones[index];
+                    let gap = self
+                        .out_from_shaped_skin(bone, bone.previous_a, bone.previous_b, blow.at)
+                        .unwrap_or_else(|| {
+                            distance_to_segment(blow.at, bone.previous_a, bone.previous_b)
+                                - bone.flesh
+                        });
+                    (gap, index)
+                })
+                .min_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)))
+        });
+        let Some((gap, index)) = nearest else {
+            return (f64::INFINITY, reach, 0.0);
+        };
+        let impulse = Self::pieces_together(&self.struck_pieces(index)).map_or(
+            0.0,
+            |(mass, middle, inertia)| {
+                let bone = self.bones[index];
+                let (speed_a, speed_b) = (
+                    scale(subtract(bone.a, bone.previous_a), 1.0 / h),
+                    scale(subtract(bone.b, bone.previous_b), 1.0 / h),
+                );
+                let along = subtract(bone.previous_b, bone.previous_a);
+                let spin =
+                    cross(along, subtract(speed_b, speed_a)) / dot(along, along).max(EPSILON);
+                let place_speed = add(
+                    speed_a,
+                    scale(perpendicular(subtract(blow.at, bone.previous_a)), spin),
+                );
+                let closing = blow.speed - dot(place_speed, blow.heading);
+                let arm = cross(subtract(blow.at, middle), blow.heading);
+                let struck_inverse = 1.0 / mass + arm * arm / inertia;
+                closing.max(0.0) / (1.0 / blow.mass + struck_inverse) - blow.given
+            },
+        );
+        (gap, reach, impulse)
     }
 
     /// The arm on `side` of fighter `body`, beyond its shoulder, takes the

@@ -200,7 +200,8 @@ impl Only {
 /// and each body's sheets from the farthest to the nearest. Two fighters
 /// stand in the same plane, so neither is in front: the one throwing a
 /// punch is drawn last, its fist over what it reaches for, and otherwise
-/// the first.
+/// the first; and where both land, the other's landed forearm after it
+/// (`World::fists_drawn_over`).
 pub(crate) fn passes(world: &rp::World, rim: &SkinRim) -> Vec<Only> {
     sheet_passes(world, &rim.sheets)
 }
@@ -212,10 +213,12 @@ pub(crate) fn sheet_passes(world: &rp::World, sheets: &[(u8, u8)]) -> Vec<Only> 
         return vec![Only::All];
     }
     let on_top = world.striking_body().unwrap_or(0) as u8;
+    let over = world.fists_drawn_over();
     let mut sheets = sheets.to_vec();
     sheets.sort_by(|a, b| {
-        (a.0 == on_top)
-            .cmp(&(b.0 == on_top))
+        over.contains(a)
+            .cmp(&over.contains(b))
+            .then((a.0 == on_top).cmp(&(b.0 == on_top)))
             .then(b.0.cmp(&a.0))
             .then(a.1.cmp(&b.1))
     });

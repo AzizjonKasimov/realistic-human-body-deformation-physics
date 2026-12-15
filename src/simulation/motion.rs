@@ -31,6 +31,22 @@ impl World {
             .map(|pose| (pose.center, pose.heading, pose.side));
     }
 
+    /// Records where the tissue and bones stood `share` of the way through
+    /// the substep just solved, between where it began (`previous`) and
+    /// where it ended, and the tool where it is now.
+    pub(super) fn capture_motion_within_substep(&self, share: f64, snapshot: &mut MotionSnapshot) {
+        self.capture_motion(snapshot);
+        for (at, point) in snapshot.points.iter_mut().zip(&self.points) {
+            *at = lerp(point.previous, point.position, share);
+        }
+        for (at, bone) in snapshot.bones.iter_mut().zip(&self.bones) {
+            *at = (
+                lerp(bone.previous_a, bone.a, share),
+                lerp(bone.previous_b, bone.b, share),
+            );
+        }
+    }
+
     /// Moves the tissue, bones, and tool back toward where they were in
     /// `earlier`, leaving them `alpha` of the way from there to where they
     /// are, so they can be drawn between two steps. Where they really are goes
@@ -44,6 +60,23 @@ impl World {
         actual: &mut MotionSnapshot,
     ) {
         self.capture_motion(actual);
+        // The step a fist landed in is drawn at the moment it touched the
+        // skin (`Materials::fist_lands_solved`): its blow parts fist and head
+        // within milliseconds, where a real punch's contact lasts 20 to 30
+        // ms (27 bare-fisted, Adamec et al. 2021) and a film at 60 frames a
+        // second shows it; drawn at the step's end, half the punches that
+        // touched never showed touching (2026-12-15, `print_landings_seen`).
+        if let Some(moment) = self.impact.take() {
+            for (point, &at) in self.points.iter_mut().zip(&moment.points) {
+                point.position = at;
+            }
+            for (bone, &(a, b)) in self.bones.iter_mut().zip(&moment.bones) {
+                bone.a = a;
+                bone.b = b;
+            }
+            self.impact = Some(moment);
+            return;
+        }
         let alpha = alpha.clamp(0.0, 1.0);
         for (point, &before) in self.points.iter_mut().zip(&earlier.points) {
             point.position = lerp(before, point.position, alpha);
@@ -58,6 +91,12 @@ impl World {
                 normalized(lerp(heading, self.tool.heading, alpha), self.tool.heading);
             self.tool.side = normalized(lerp(side, self.tool.side, alpha), self.tool.side);
         }
+    }
+
+    /// Whether the last step had a fist touch the skin, whose moment
+    /// [`World::blend_motion`] draws (`Materials::fist_lands_solved`).
+    pub fn shows_impact(&self) -> bool {
+        self.impact.is_some()
     }
 
     /// Puts the tissue, bones, and tool back where [`World::blend_motion`]

@@ -57,7 +57,11 @@
 //!                            fights), leaning back, ducking and blocking left
 //!                            out as there (`RP_SKIP_HOLDS`): with
 //!                            `--set fighters_by_ai=true` and `RP_AIS`, its
-//!                            fight SEED filmed (`--every 1 --frames 1200`)
+//!                            fight SEED filmed (`--every 1 --frames 1200`);
+//!                            prints each punch counted (`landed: the left
+//!                            fighter's Cross on the Head at step 683 (7.4
+//!                            m/s)`), which `tools/motion/compare_films.py
+//!                            --landed` marks on the film
 //! --sound FILE               write the game's own sound for the steps played,
 //!                            as a WAV mixed step by step the way the app plays
 //!                            it (`sound::Mixdown`), each step's sounds starting
@@ -425,6 +429,15 @@ pub async fn run(request: CaptureRequest) {
                     rp::Struck::Arm => 2,
                     rp::Struck::Leg => 3,
                 }] += 1;
+                // Each punch counted, to mark on a film of the fight.
+                println!(
+                    "landed: the {} fighter's {:?} on the {:?} at step {} ({:.1} m/s)",
+                    if punch.by == 0 { "left" } else { "right" },
+                    punch.kind,
+                    punch.struck,
+                    frame + 1,
+                    punch.speed
+                );
             }
         }
         if let Some((foley, mix)) = sound.as_mut() {
@@ -519,6 +532,21 @@ async fn warm_glyphs() {
 /// Saves each requested view of the app as it is now; `step` names the files
 /// of a capture taken on the way.
 async fn save_views(app: &mut AppState, request: &CaptureRequest, step: Option<i32>) {
+    // A step a fist landed in is drawn at the moment it touched, as the app
+    // draws it (`World::blend_motion`); every other step as it ended.
+    let impact = app.world.shows_impact();
+    if impact {
+        let mut actual = rp::MotionSnapshot::default();
+        app.world.blend_motion(&app.earlier, 1.0, &mut actual);
+        app.actual = actual;
+    }
+    save_view_frames(app, request, step).await;
+    if impact {
+        app.world.restore_motion(&app.actual);
+    }
+}
+
+async fn save_view_frames(app: &mut AppState, request: &CaptureRequest, step: Option<i32>) {
     // Draw every view once before saving any, so text drawn for the first
     // time does not garble the saved frame.
     for &view in &request.views {

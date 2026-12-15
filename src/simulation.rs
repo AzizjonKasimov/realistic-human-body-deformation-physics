@@ -731,6 +731,20 @@ pub struct Materials {
     pub rock_even_odds: f64,
     pub rock_lapse_seconds: f64,
     pub rock_dazed_seconds: f64,
+    /// Whether a side-view fighter's punch counts, and moves or hurts what it
+    /// meets, only where its fist is seen to touch (the user's rule of
+    /// 2026-12-15: "this is unacceptable for me. I don't want this to happen
+    /// again", after about half the punches counted on a head never showed
+    /// the fist on it). Its fist lands in each substep, over the motion the
+    /// solve gave it (`World::land_strikes`), not once a step over the path
+    /// before the solver, which ran up to 12 cm past where the arm held it;
+    /// only once its own skin touches other skin (`World::fist_touch`); its
+    /// blow goes to the bone under the skin it touched and to no other
+    /// (`measure_fist_blow`), and the punch counts on that bone's part; and
+    /// the step is drawn at the moment it touched (`World::blend_motion`).
+    /// False as built, so that the game's own fighters play as before; on
+    /// for the AI's (`training::as_the_ais_learned`).
+    pub fist_lands_solved: bool,
     /// How many times as fast as holding still the side-view fighters' arm
     /// muscles tire shortening at their fastest, as they do throwing a punch
     /// (`fatigue.rs`): 1 at the rates measured on muscles holding still, and
@@ -1070,6 +1084,7 @@ impl Default for Materials {
             rock_even_odds: rocked::ROCK_EVEN_ODDS,
             rock_lapse_seconds: rocked::ROCK_LAPSE_SECONDS,
             rock_dazed_seconds: rocked::ROCK_DAZED_SECONDS,
+            fist_lands_solved: false,
             muscle_fatigue: fatigue::FAST_FATIGUE,
             hip_hold_damping_ratio: 1.0,
             // Living skin's Young's modulus is about 0.5-0.6 MPa at small
@@ -2543,11 +2558,21 @@ pub struct World {
     /// The fists side-view fighters landed this step, each waiting to share
     /// its momentum with the piece it landed on (`mover.rs`).
     fist_blows: Vec<mover::FistBlow>,
+    /// Where the tissue and bones were as the first fist to land this step
+    /// touched the skin, and the tool (`Materials::fist_lands_solved`),
+    /// drawn for the step in place of where it left them
+    /// (`World::blend_motion`).
+    impact: Option<motion::MotionSnapshot>,
     /// For the read-outs (`print_landings_seen`): each fist that landed this
     /// step, where its sweep ran and stopped, and the bone its blow went to
     /// with how far that bone's skin lay from the knuckles (`mover.rs`).
     #[cfg(test)]
     pub(super) landings_traced: Vec<mover::LandingTrace>,
+    /// For the read-outs: each blow passed this step, by the fighter that
+    /// threw it, the bone it went to, and how far that bone's skin lay from
+    /// the knuckles' middle as it was measured, in pixels.
+    #[cfg(test)]
+    pub(super) blows_traced: Vec<(usize, usize, Option<usize>, f64)>,
     /// The punches side-view fighters landed on another body this step, and
     /// what each struck, for a game to read (`sight.rs`).
     landed_punches: Vec<LandedPunch>,
@@ -2730,8 +2755,11 @@ impl World {
             blunt_knock: Vec::new(),
             fist_contacts: Vec::new(),
             fist_blows: Vec::new(),
+            impact: None,
             #[cfg(test)]
             landings_traced: Vec::new(),
+            #[cfg(test)]
+            blows_traced: Vec::new(),
             landed_punches: Vec::new(),
             passing_parts: Vec::new(),
             flesh: Vec::new(),
@@ -3377,8 +3405,11 @@ impl World {
         // they moved over it.
         let fists = self.punching_fists();
         self.landed_punches.clear();
+        self.impact = None;
         #[cfg(test)]
         self.landings_traced.clear();
+        #[cfg(test)]
+        self.blows_traced.clear();
         self.timed("flesh mask", |world| {
             world.refresh_open_skin();
             world.refresh_flesh();
@@ -3454,7 +3485,9 @@ impl World {
         self.timed("moves", |world| world.drive_movers(dt));
         self.acting(Actor::Tool);
         self.timed("punches land", |world| world.land_punches(dt));
-        self.timed("strikes land", |world| world.land_strikes(dt));
+        if !self.materials.fist_lands_solved {
+            self.timed("strikes land", |world| world.land_strikes(dt, 1.0));
+        }
         self.acting(Actor::Tissue);
         self.solve_motion(dt, width, floor_y);
         self.debug.punch_speed = self.punch_speed(&fists, dt);

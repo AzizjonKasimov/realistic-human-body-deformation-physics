@@ -1149,6 +1149,10 @@ pub(crate) fn as_the_ais_learned(materials: Materials) -> Materials {
         // (`rocked.rs`; the user's request of 2026-12-15 for punches that
         // hurt).
         rocked_by_blows: true,
+        // Its fists land where they really reach (`Materials::fist_lands_solved`;
+        // the user's rule of 2026-12-15 that a punch counts only where the
+        // fist touches).
+        fist_lands_solved: true,
         // Its feet grip by how hard the floor bears them: with the hold on
         // the hips off, the weight it gives back to the feet, which they
         // grip by otherwise, is none, and they slid.

@@ -103,6 +103,7 @@ named_settings!(
     rock_even_odds,
     rock_lapse_seconds,
     rock_dazed_seconds,
+    fist_lands_solved,
     muscle_fatigue,
     skin_shear_modulus,
     skin_thickness,

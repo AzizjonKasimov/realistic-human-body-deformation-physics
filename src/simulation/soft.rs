@@ -481,6 +481,15 @@ impl World {
                     .all(|(point, &weighed)| point.inverse_mass().to_bits() == weighed.to_bits()),
                 "a point's weight changed during a substep"
             );
+            // With `Materials::fist_lands_solved`, the fists land over the
+            // motion this substep's solve gave them, where they really are: a
+            // whole step's motion taken before the solver carried a fist up
+            // to 12 cm past where its arm held it, and a substep's, 3 cm,
+            // past a fist its arm was pulling back.
+            if self.materials.fist_lands_solved {
+                let share = 1.0 / substeps as f64;
+                self.timed("strikes land", |world| world.land_strikes(h, share));
+            }
             // The joints' muscles tire by what they pulled this substep, and
             // recover (`fatigue.rs`).
             self.timed("muscles tire", |world| world.tire_muscles(h));
