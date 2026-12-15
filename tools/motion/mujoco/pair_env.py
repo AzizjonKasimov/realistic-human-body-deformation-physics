@@ -28,6 +28,13 @@ As the engine's practice:
 Not here: knockouts, the world's sides, joints hurt (counted only, in the
 engine).
 
+Training steps these worlds through their fast twin, `pair_batch.PairBatch`,
+which gives the same numbers about four times as fast: after changing what
+`PairPractice.step` or `reset` do, bring `PairBatch` in step and check it
+with `test_pair_batch.py` (`pool.Pool` checks it as it starts and steps these
+slower copies when the two differ, so a rule changed here alone never
+changes what the AI learns).
+
     copies = PairList(folder, seeds)        # 2 rows a world, as `batch_env.PracticeList`
 """
 

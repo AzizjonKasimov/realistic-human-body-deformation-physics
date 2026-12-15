@@ -138,12 +138,14 @@ class PairBatch:
         # The head's capsule: its half length and its radius (never varied).
         self.head_half = np.array([float(m0.geom_size[g][1]) for g in self.head_geom])
         self.head_radius = np.array([float(m0.geom_size[g][0]) for g in self.head_geom])
-        # The aims' jump's weights while a punch goes out, by its hand, and
-        # the joints whose work counts while a punch's is free.
+        # The aims' jump's weights while a punch goes out, by its hand (the
+        # trunk's and legs' share `fighter_env.PUNCH_BODY_JUMP` where the
+        # practice has it), and the joints whose work counts while a
+        # punch's is free.
         self.punch_weights = np.ones((2, J))
         for hand in range(2):
             self.punch_weights[hand, fe.ARM_PLACES[hand]] = 0.0
-            self.punch_weights[hand, fe.TRUNK_PLACES + fe.LEG_PLACES] = 0.25
+            self.punch_weights[hand, fe.TRUNK_PLACES + fe.LEG_PLACES] = getattr(fe, "PUNCH_BODY_JUMP", 0.25)
         self.effort_places = np.array([fe.ARM_PLACES[1 - hand] + fe.NECK_AND_HEAD for hand in range(2)])
         # Each world's MuJoCo arrays, held for the whole run (MuJoCo keeps
         # them where they are for as long as the model and data live).
