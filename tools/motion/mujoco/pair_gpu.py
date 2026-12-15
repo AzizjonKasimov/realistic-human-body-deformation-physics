@@ -1,0 +1,1058 @@
+"""The pairs' practice on the GPU: `pair_env.PairPractice`'s rules for every world at once, the
+physics in MuJoCo Warp (MJWarp), stage 1 of the GPU gym (the user's go, 2026-12-15, after
+`mjwarp_bench.py` measured the physics alone at about 16 times today's whole training).
+
+    copies = PairGpu(folder, worlds, seed, pay="rock")   # 2 rows a world, as `pair_batch.PairBatch`
+    obs = copies.reset()                                  # torch tensors on the GPU
+    obs, pay, fell, out, final, infos = copies.step(actions)
+
+Rows, columns and meanings are `PairBatch`'s (and so `PairList`'s): rows 2w and 2w + 1 are world
+w's two fighters, its first fighter's first; a world whose try ended begins again within `step`,
+its fighters' last sight of the old try in `final`. Every rule is `PairPractice`'s:
+- each physics step (a Warp kernel before MJWarp's step, `_pre_step`, and one after, `_post_step`,
+  the eight steps of an action captured in one CUDA graph): the blows under way pushed on, the
+  aims set a moment late, the trunk's seats, each joint's muscles switched on as asked and no
+  stronger than their speed lets them, the step, the heads' turning, a punch landing and its blow
+  begun, and the blows measured and paid;
+- each step of the engine and each action (torch, as `PairBatch` writes them): the effort, guard
+  and unasked tallies, the players' keys, the pay, the punches going on or over and the keys
+  taking effect, what each fighter sees, and the tries ending and beginning, each body varied.
+What differs from the CPU copies:
+- MJWarp computes in single precision (one action from the same state: joints about 3e-8 rad
+  apart at the median, `mjwarp_bench.py --compare`), the random numbers are the GPU's own, and
+  MJWarp's parallel sums do not keep one order (`deterministic`, below): never bit for bit, so
+  `test_pair_gpu.py` checks it one action at a time from `PairPractice`'s own states and by
+  statistics over many tries, not by equality. Where a threshold lies within rounding the two
+  may part: a try's first physics step (the muscles switched on at what they pull, so each
+  joint's strength limit is its force and whether the implicit step damps it is the rounding's
+  to say: PairPractice nudged by 1e-9 rad parts from itself by up to 3e-2 rad there), a sole at
+  exactly no distance from the floor, and an arm's capsule crossing the other fighter's chest
+  capsule, where the contact's direction is undefined and MJWarp and MuJoCo choose differently.
+- The practice's clocks (a punch's age, a walk's time left, the try's time) are in double
+  precision, added to as `PairPractice` adds to them, since single precision lands on their
+  thresholds (a punch's 15th action is 0.49999999999999994 s old there, its effort still free).
+- MJWarp fixes which geoms may touch as it loads a model: the model is loaded with every pair any
+  world may let touch (each arm striking), and a contact filter switches the arms' contacts per
+  world (`_arm_filter`), as `PairPractice.arm_strikes` sets the CPU model's bits.
+- A landing's blow takes the struck point's speed as `_start_blow` does, the head's speed at its
+  centre of mass and its turning about the head's origin (not the point's true speed; see there).
+- Only the pays measured by the blow's damage (`damage`, `rock`, `hard`); the fist's speed pay
+  (`speed`, a control) is not here. The touch's own push in `_start_blow` (`given`) is not here
+  either: this model's hands never touch a head (checked as it loads).
+After changing `PairPractice.step` or `reset`, bring `PairGpu` in step as `PairBatch` is and run
+`test_pair_gpu.py --lockstep` (and `--stats`).
+"""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+import mujoco
+import mujoco_warp as mjw
+import numpy as np
+import torch
+import warp as wp
+
+import fighter_env as fe
+import pair_env as pe
+
+J = fe.JOINTS
+A = fe.ACTION_SECONDS
+# The heads' turning kept for this many physics steps (a blow is measured over `pe.BLOW_SPAN`
+# of them, from at most 4 before its landing), as `PairBatch.RING`.
+RING = 32
+# The pays by their blow's damage, as `_post_step` tells them apart.
+PAY_MODES = {"damage": 0, "rock": 1, "hard": 2}
+# The model's values each world has its own of (`put_model(batch_sizes=...)`).
+BATCHED = ("body_mass", "body_inertia", "actuator_gainprm", "actuator_biasprm", "actuator_dynprm",
+           "geom_friction", "jnt_actfrcrange")
+# What a world's data holds between actions that the next action reads before its first physics
+# step: kept for the worlds not begun again when `forward` runs for the ones that are.
+KEPT = ("site_xpos", "xipos", "actuator_force")
+
+PI = wp.constant(math.pi)
+TWO_PI = wp.constant(2.0 * math.pi)
+BLOW_SECONDS = wp.constant(pe.BLOW_SECONDS)
+BLOW_SPAN = wp.constant(pe.BLOW_SPAN)
+BLOW_SUBSTEPS = wp.constant(pe.BLOW_SUBSTEPS)
+FIST_REACH = wp.constant(pe.FIST_REACH)
+LANDING_SPEED = wp.constant(pe.LANDING_SPEED)
+KNOCKOUT_TURN = wp.constant(pe.KNOCKOUT_TURN)
+LANDING_PAY = wp.constant(fe.LANDING_PAY)
+LANDING_SOON = wp.constant(fe.LANDING_SOON)
+PUNCH_LATE = wp.constant(fe.PUNCH_LATE)
+ROCK_EVEN_ODDS = wp.constant(pe.ROCK_EVEN_ODDS)
+ROCK_SLOPE = wp.constant(pe.ROCK_SLOPE)
+ROCK_WEIGHT = wp.constant(pe.ROCK_WEIGHT)
+MUSCLE_ON = wp.constant(fe.MUSCLE_ON_SECONDS)
+MUSCLE_OFF = wp.constant(fe.MUSCLE_OFF_SECONDS)
+HILL = wp.constant(fe.HILL_CURVATURE)
+STRETCHED_MOST = wp.constant(fe.STRETCHED_MOST)
+STRETCHED_AT = wp.constant(fe.STRETCHED_AT)
+WP_RING = wp.constant(RING)
+
+
+@wp.func
+def _wrap(angle: float) -> float:
+    # `fighter_env.wrap`: into [-pi, pi), as Python's floored modulo does.
+    return angle - TWO_PI * wp.floor((angle + PI) / TWO_PI)
+
+
+@wp.func
+def _speed_strength(v: float) -> float:
+    # `fighter_env.speed_strength`.
+    if v >= 0.0:
+        if v >= 1.0:
+            return 0.0
+        return (1.0 - v) / (1.0 + v / HILL)
+    short = (STRETCHED_AT - wp.min(-v, STRETCHED_AT)) / STRETCHED_AT
+    return STRETCHED_MOST - (STRETCHED_MOST - 1.0) * short * short
+
+
+@wp.func
+def _z_axis(q: wp.quat) -> wp.vec3:
+    # A geom's own z axis in the world (MJWarp's quaternions are MuJoCo's: w, x, y, z), as its
+    # `rot_vec_quat` turns (0, 0, 1): the capsule's axis.
+    s = q[0]
+    u = wp.vec3(q[1], q[2], q[3])
+    up = wp.vec3(0.0, 0.0, 1.0)
+    return 2.0 * u[2] * u + (s * s - wp.dot(u, u)) * up + 2.0 * s * wp.cross(u, up)
+
+
+@wp.func
+def _damage_share(turn: float, after: float) -> float:
+    # `pair_env.damage_share`.
+    soon = wp.clamp((PUNCH_LATE - after) / (PUNCH_LATE - LANDING_SOON), 0.0, 1.0)
+    return wp.min(turn / KNOCKOUT_TURN, 1.0) * soon
+
+
+@wp.func
+def _share(pay_mode: int, turn: float, after: float) -> float:
+    # `pair_env.damage_share`, `rock_share`, `hard_share`.
+    if pay_mode == 0:
+        return _damage_share(turn, after)
+    soon = _damage_share(KNOCKOUT_TURN, after)
+    chance = 1.0 / (1.0 + wp.exp(-ROCK_SLOPE * (turn - ROCK_EVEN_ODDS)))
+    if pay_mode == 1:
+        return _damage_share(turn, after) + ROCK_WEIGHT * chance * soon
+    hard = wp.min(turn / KNOCKOUT_TURN, 1.0)
+    return hard * hard * soon + ROCK_WEIGHT * chance * soon
+
+
+@wp.kernel
+def _pre_step(
+    sub: int, h: float, turns_trunk: int, nbody: int,
+    # The fighters' tables: (fighter, ...).
+    servo: wp.array2d(dtype=int), speed_act: wp.array2d(dtype=int), seat_act: wp.array2d(dtype=int),
+    jid: wp.array2d(dtype=int), vadr: wp.array2d(dtype=int), fastest: wp.array(dtype=float),
+    speed_on: wp.array(dtype=int), switching: wp.array(dtype=int), seat_most: wp.array(dtype=float),
+    seat_pickup: wp.array(dtype=float), head_body: wp.array(dtype=int), hand_body: wp.array2d(dtype=int),
+    # MJWarp's arrays.
+    qvel: wp.array2d(dtype=float), actuator_force: wp.array2d(dtype=float), xipos: wp.array2d(dtype=wp.vec3),
+    ctrl: wp.array2d(dtype=float), xfrc: wp.array2d(dtype=wp.spatial_vector), frcrange: wp.array2d(dtype=wp.vec2),
+    # The practice: (world, fighter, ...).
+    aims: wp.array3d(dtype=float), seat_aims: wp.array3d(dtype=float), delay: wp.array2d(dtype=int),
+    seats: wp.array3d(dtype=float), seat_speeds: wp.array3d(dtype=float), seat_wanted: wp.array3d(dtype=float),
+    up: wp.array3d(dtype=float), down: wp.array3d(dtype=float), act: wp.array4d(dtype=float),
+    act_new: wp.array2d(dtype=int), push_on: wp.array3d(dtype=int), push_hand: wp.array3d(dtype=int),
+    push_at: wp.array3d(dtype=wp.vec3), push_way: wp.array3d(dtype=wp.vec3), push_momentum: wp.array3d(dtype=float),
+    push_done: wp.array3d(dtype=int),
+):
+    """What `PairPractice.step` does before each physics step, one thread a world."""
+    w = wp.tid()
+    # The blows under way pass on this step's share (`_push_blows`, which clears the last push).
+    for b in range(nbody):
+        xfrc[w, b] = wp.spatial_vector()
+    # Two slots a striker: a new punch may land the physics step after the last one did.
+    for k in range(2):
+        for i in range(2):
+            if push_on[w, k, i] != 0:
+                done = push_done[w, k, i]
+                t0 = float(done) * h
+                t1 = wp.min(float(done + 1) * h, BLOW_SECONDS)
+                share = 0.5 * (wp.cos(PI * t0 / BLOW_SECONDS) - wp.cos(PI * t1 / BLOW_SECONDS))
+                force = push_way[w, k, i] * (push_momentum[w, k, i] * share / h)
+                at = push_at[w, k, i]
+                struck = head_body[1 - k]
+                xfrc[w, struck] = xfrc[w, struck] + wp.spatial_vector(force, wp.cross(at - xipos[w, struck], force))
+                fist = hand_body[k, push_hand[w, k, i]]
+                xfrc[w, fist] = xfrc[w, fist] + wp.spatial_vector(-force, wp.cross(at - xipos[w, fist], -force))
+                if t1 < BLOW_SECONDS:
+                    push_done[w, k, i] = done + 1
+                else:
+                    push_on[w, k, i] = 0
+    for k in range(2):
+        # The new aims a moment late (0 to 2 of the copy's steps).
+        if sub == delay[w, k]:
+            for j in range(16):
+                ctrl[w, servo[k, j]] = aims[w, k, j]
+                ctrl[w, speed_act[k, j]] = aims[w, k, j]
+            if turns_trunk != 0:
+                for i in range(4):
+                    seat_wanted[w, k, i] = seat_aims[w, k, i]
+        # The trunk's seats (`_seat_step`, every 4 physics steps, and the slide each step).
+        if turns_trunk != 0:
+            if sub % 4 == 0:
+                dt = 4.0 * h
+                for i in range(4):
+                    reach = seat_most[i] * dt
+                    step = wp.clamp(seat_wanted[w, k, i] - seats[w, k, i], -reach, reach)
+                    change = step / dt - seat_speeds[w, k, i]
+                    most = seat_pickup[i] * dt
+                    if wp.abs(change) > most:
+                        step = (seat_speeds[w, k, i] + wp.sign(change) * most) * dt
+                    seat_speeds[w, k, i] = step / dt
+            for i in range(4):
+                seats[w, k, i] = seats[w, k, i] + seat_speeds[w, k, i] * h
+                ctrl[w, seat_act[k, i]] = seats[w, k, i]
+        # Each way's muscles switched on toward what the joint last asked (`switch_muscles`), and
+        # no stronger than their speed lets them (`strength_shares`).
+        fresh = act_new[w, k]
+        for j in range(16):
+            v = float(0.0)
+            if speed_on[j] != 0:
+                v = qvel[w, vadr[k, j]] / fastest[j]
+            a_up = float(1.0)
+            a_down = float(1.0)
+            if switching[j] != 0:
+                wanted = actuator_force[w, servo[k, j]] + actuator_force[w, speed_act[k, j]]
+                ask_up = wp.clamp(wanted / up[w, k, j], 0.0, 1.0)
+                ask_down = wp.clamp(-wanted / down[w, k, j], 0.0, 1.0)
+                if fresh != 0:
+                    a_up = ask_up
+                    a_down = ask_down
+                else:
+                    a_up = act[w, k, 0, j]
+                    a_down = act[w, k, 1, j]
+                    t_up = MUSCLE_OFF
+                    if ask_up > a_up:
+                        t_up = MUSCLE_ON
+                    t_down = MUSCLE_OFF
+                    if ask_down > a_down:
+                        t_down = MUSCLE_ON
+                    a_up = a_up + (ask_up - a_up) * wp.min(h / t_up, 1.0)
+                    a_down = a_down + (ask_down - a_down) * wp.min(h / t_down, 1.0)
+                act[w, k, 0, j] = a_up
+                act[w, k, 1, j] = a_down
+            frcrange[w, jid[k, j]] = wp.vec2(-down[w, k, j] * _speed_strength(-v) * a_down,
+                                             up[w, k, j] * _speed_strength(v) * a_up)
+        act_new[w, k] = 0
+
+
+@wp.kernel
+def _post_step(
+    sub: int, h: float, pay_mode: int,
+    # The fighters' tables.
+    facing: wp.array(dtype=float), skull_a: wp.array(dtype=int), skull_b: wp.array(dtype=int),
+    head_geom: wp.array(dtype=int), head_body: wp.array(dtype=int), knuckle: wp.array2d(dtype=int),
+    body_rootid: wp.array(dtype=int), punch_weight: wp.array(dtype=float),
+    # MJWarp's arrays.
+    site_xpos: wp.array2d(dtype=wp.vec3), geom_xpos: wp.array2d(dtype=wp.vec3), geom_xquat: wp.array2d(dtype=wp.quat),
+    geom_size: wp.array2d(dtype=wp.vec3), xipos: wp.array2d(dtype=wp.vec3), xpos: wp.array2d(dtype=wp.vec3),
+    cvel: wp.array2d(dtype=wp.spatial_vector),
+    subtree_com: wp.array2d(dtype=wp.vec3), body_mass: wp.array2d(dtype=float), body_inertia: wp.array2d(dtype=wp.vec3),
+    # The practice.
+    skull_angle: wp.array2d(dtype=float), spins: wp.array3d(dtype=float), nspins: wp.array(dtype=int),
+    p_on: wp.array2d(dtype=int), p_hand: wp.array2d(dtype=int), p_landed: wp.array2d(dtype=int),
+    p_landed_sub: wp.array2d(dtype=int), p_landed_speed: wp.array2d(dtype=float),
+    p_landed_after: wp.array2d(dtype=float), p_age: wp.array2d(dtype=float), p_id: wp.array2d(dtype=int),
+    p_paid_on: wp.array2d(dtype=int), p_paid: wp.array2d(dtype=float), p_head_turn: wp.array2d(dtype=float),
+    knuckles_then: wp.array3d(dtype=wp.vec3), blow_on: wp.array3d(dtype=int), blow_start: wp.array3d(dtype=int),
+    blow_punch: wp.array3d(dtype=int), blow_after: wp.array3d(dtype=float), push_on: wp.array3d(dtype=int),
+    push_hand: wp.array3d(dtype=int), push_at: wp.array3d(dtype=wp.vec3), push_way: wp.array3d(dtype=wp.vec3),
+    push_momentum: wp.array3d(dtype=float), push_done: wp.array3d(dtype=int), owed: wp.array2d(dtype=float),
+    knocked_out: wp.array(dtype=int), crowded: wp.array(dtype=int),
+):
+    """What `PairPractice.step` does after each physics step, one thread a world."""
+    w = wp.tid()
+    # How fast each head turned over the step.
+    n = nspins[w]
+    for k in range(2):
+        a = site_xpos[w, skull_a[k]]
+        b = site_xpos[w, skull_b[k]]
+        angle = wp.atan2(b[2] - a[2], (b[0] - a[0]) * facing[k])
+        spins[w, k, n % WP_RING] = _wrap(angle - skull_angle[w, k]) / h
+        skull_angle[w, k] = angle
+    n = n + 1
+    nspins[w] = n
+    # A punch under way landing: its knuckles within the fist's reach of the other's head's
+    # capsule (`knuckles_reach`), faster than `LANDING_SPEED`.
+    for k in range(2):
+        if p_on[w, k] != 0 and p_landed[w, k] == 0:
+            o = 1 - k
+            hand = p_hand[w, k]
+            g = head_geom[o]
+            axis = _z_axis(geom_xquat[w, g])
+            size = geom_size[0, g]
+            centre = geom_xpos[w, g]
+            a = centre - size[1] * axis
+            ba = 2.0 * size[1] * axis
+            point = site_xpos[w, knuckle[k, hand]]
+            along = wp.clamp(wp.dot(point - a, ba) / wp.max(wp.dot(ba, ba), 1e-12), 0.0, 1.0)
+            if wp.length(point - (a + along * ba)) - size[0] <= FIST_REACH:
+                moved = point - knuckles_then[w, k, hand]
+                speed = wp.length(moved) / (h * float(sub % 4 + 1))
+                if speed > LANDING_SPEED:
+                    p_landed[w, k] = 1
+                    p_landed_sub[w, k] = sub
+                    p_landed_speed[w, k] = speed
+                    p_landed_after[w, k] = p_age[w, k]
+                    # The blow (`_start_blow`): the weight behind the fist and the head going on
+                    # together along the fist's way, passed over `BLOW_SECONDS`.
+                    way = wp.vec3(moved[0], 0.0, moved[2])
+                    size_way = wp.length(way)
+                    if size_way >= 1e-9:
+                        way = way / size_way
+                        struck = head_body[o]
+                        # The struck point's speed as `_start_blow` takes it: the head's speed at its
+                        # centre of mass (`mj_objectVelocity` of the body) and its turning about the
+                        # head's origin (`xpos`), which is not where that speed is (about 6 cm off).
+                        motion = cvel[w, struck]
+                        spin = wp.spatial_top(motion)
+                        centre = xipos[w, struck]
+                        centre_speed = wp.spatial_bottom(motion) - wp.cross(centre - subtree_com[w, body_rootid[struck]], spin)
+                        place_speed = centre_speed + wp.cross(spin, point - xpos[w, struck])
+                        closing = speed - wp.dot(place_speed, way)
+                        lever = point - xipos[w, struck]
+                        arm = lever[2] * way[0] - lever[0] * way[2]
+                        struck_inverse = 1.0 / body_mass[w, struck] + arm * arm / body_inertia[w, struck][1]
+                        momentum = wp.max(closing, 0.0) / (1.0 / punch_weight[hand] + struck_inverse)
+                        if momentum > 0.0:
+                            free = int(-1)
+                            for i in range(2):
+                                if free < 0 and push_on[w, k, i] == 0:
+                                    free = i
+                            if free < 0:
+                                crowded[w] = crowded[w] + 1
+                            else:
+                                push_on[w, k, free] = 1
+                                push_hand[w, k, free] = hand
+                                push_at[w, k, free] = point
+                                push_way[w, k, free] = way
+                                push_momentum[w, k, free] = momentum
+                                push_done[w, k, free] = 0
+                    # Measured from this engine step's first physics step.
+                    slot = int(-1)
+                    for i in range(2):
+                        if slot < 0 and blow_on[w, o, i] == 0:
+                            slot = i
+                    if slot < 0:
+                        crowded[w] = crowded[w] + 1
+                    else:
+                        blow_on[w, o, slot] = 1
+                        blow_start[w, o, slot] = n - 1 - sub % 4
+                        blow_punch[w, o, slot] = p_id[w, k]
+                        blow_after[w, o, slot] = p_age[w, k]
+    # Each blow measured in full is paid to its striker by the damage it did (`_measure_blows`).
+    for o in range(2):
+        for i in range(2):
+            if blow_on[w, o, i] != 0:
+                start = blow_start[w, o, i]
+                if n >= start + BLOW_SPAN:
+                    turn = float(0.0)
+                    for s in range(start, start + BLOW_SPAN - BLOW_SUBSTEPS + 1):
+                        hi = spins[w, o, s % WP_RING]
+                        lo = hi
+                        for q in range(1, BLOW_SUBSTEPS):
+                            x = spins[w, o, (s + q) % WP_RING]
+                            hi = wp.max(hi, x)
+                            lo = wp.min(lo, x)
+                        turn = wp.max(turn, hi - lo)
+                    k = 1 - o
+                    paid = LANDING_PAY * _share(pay_mode, turn, blow_after[w, o, i])
+                    if p_on[w, k] != 0 and p_id[w, k] == blow_punch[w, o, i]:
+                        p_head_turn[w, k] = turn
+                        p_paid_on[w, k] = 1
+                        p_paid[w, k] = paid
+                    owed[w, k] = owed[w, k] + paid
+                    if turn >= KNOCKOUT_TURN:
+                        knocked_out[w] = 1
+                    blow_on[w, o, i] = 0
+    # A step of the engine: where the knuckles were, for the next landings' speed.
+    if sub % 4 == 3:
+        for k in range(2):
+            for hand in range(2):
+                knuckles_then[w, k, hand] = site_xpos[w, knuckle[k, hand]]
+
+
+@wp.kernel
+def _arm_filter(nacon: wp.array(dtype=int), geom: wp.array(dtype=wp.vec2i), worldid: wp.array(dtype=int),
+                contype: wp.array2d(dtype=int), conaffinity: wp.array2d(dtype=int), kind: wp.array(dtype=int)):
+    """A contact is solved only where its world's own bits let its two geoms touch, as MuJoCo's
+    own filter reads `PairPractice.arm_strikes`'s bits on the CPU."""
+    c = wp.tid()
+    if c >= nacon[0]:
+        return
+    g = geom[c]
+    w = worldid[c]
+    if (contype[w, g[0]] & conaffinity[w, g[1]]) == 0 and (contype[w, g[1]] & conaffinity[w, g[0]]) == 0:
+        kind[c] = kind[c] & ~1  # off ContactType.CONSTRAINT
+
+
+def _long(x, device) -> torch.Tensor:
+    return torch.as_tensor(np.asarray(x), dtype=torch.long, device=device)
+
+
+def _float(x, device) -> torch.Tensor:
+    return torch.as_tensor(np.asarray(x, dtype=np.float32), device=device)
+
+
+def _wrap_t(angle: torch.Tensor) -> torch.Tensor:
+    return torch.remainder(angle + math.pi, 2.0 * math.pi) - math.pi
+
+
+class PairGpu:
+    """`PairBatch`'s interface for `worlds` pair worlds on the GPU (module text): `reset` and
+    `step` give torch tensors on `device`, rows 2w and 2w + 1 world w's fighters."""
+
+    def __init__(self, folder: Path, worlds: int, seed: int = 0, vary: bool = True, pay: str = "rock",
+                 device: str = "cuda:0", nconmax: int = 24, njmax: int = 96, deterministic: bool = False):
+        if pay not in PAY_MODES:
+            raise ValueError(f"the GPU copies are paid by a blow's damage: one of {tuple(PAY_MODES)}")
+        wp.init()
+        self.folder, self.W, self.n, self.vary, self.pay = Path(folder), worlds, 2 * worlds, vary, pay
+        self.deterministic = deterministic
+        self.dev = torch.device(device)
+        # A blocking stream, made by Warp, with torch's view of it: Warp frees its temporary arrays
+        # on CUDA's legacy stream, which waits for work on blocking streams but not on the
+        # non-blocking ones `torch.cuda.Stream()` makes (on one, MJWarp's step read freed memory
+        # and a world's joints parted from PairPractice's by 0.05 rad in an action, until the GPU
+        # was made to wait after each physics step).
+        self.wp_stream = wp.Stream(str(self.dev))
+        self.stream = wp.stream_to_torch(self.wp_stream)
+        self.gen = torch.Generator(device=self.dev)
+        self.gen.manual_seed(seed)
+        # A CPU world, for every table and the model's own values (`PairPractice` reads its copy).
+        ref = pe.PairPractice(self.folder, seed, vary=False, punches=True, pay="damage")
+        self.ref = ref
+        mjm, sides = ref.model, ref.sides
+        self.mjm = mjm
+        f0 = sides[0].f
+        self.H, self.h = float(ref.H), float(mjm.opt.timestep)
+        dev = self.dev
+        both = lambda get: np.array([get(s) for s in sides])  # noqa: E731
+        self.facing = _float(both(lambda s: s.f.facing), dev)
+        self.ranges = _float(f0.ranges, dev)
+        self.rest_own = _float(f0.rest_own, dev)
+        self.turn_now = _float(f0.turn_now, dev)
+        self.max_torque = _float(f0.max_torque, dev)
+        self.total_strength = float(f0.total_strength)
+        self.trunk_still = _float(f0.trunk_still, dev)
+        self.turns_trunk = bool(f0.turns_trunk)
+        self.stance_hip_turn = float(f0.stance_hip_turn)
+        self.room = float(f0.meta["guard_room_m"])
+        self.built_apart = float(ref.built_apart)
+        self.move_speeds = _float(list(ref.speeds) + [0.0, 0.0], dev)
+        self.arm_length = _float(ref.arm_length, dev)
+        self.pelvis_a, self.pelvis_b = _long(both(lambda s: s.f.pelvis[0]), dev), _long(both(lambda s: s.f.pelvis[1]), dev)
+        self.thorax_a, self.thorax_b = _long(both(lambda s: s.f.thorax[0]), dev), _long(both(lambda s: s.f.thorax[1]), dev)
+        self.feet, self.fists = _long(both(lambda s: s.f.feet), dev), _long(both(lambda s: s.f.fists), dev)
+        self.bone_a, self.bone_b = _long(both(lambda s: s.f.bone_a), dev), _long(both(lambda s: s.f.bone_b), dev)
+        self.arm_a = _long(both(lambda s: [[a for a, _ in ends] for ends, _ in s.f.arms]), dev)
+        self.arm_b = _long(both(lambda s: [[b for _, b in ends] for ends, _ in s.f.arms]), dev)
+        self.arm_j = _long([joints for _, joints in f0.arms], dev)
+        self.arm_share = _float([1.0, 1.0, 0.5], dev)
+        self.knuckles, self.shoulders = _long(both(lambda s: s.knuckles), dev), _long(both(lambda s: s.shoulders), dev)
+        self.jaw_site = _long(both(lambda s: s.jaw_site), dev)
+        self.skull_a = _long(both(lambda s: s.skull_ends[0, 0]), dev)
+        self.skull_b = _long(both(lambda s: s.skull_ends[0, 1]), dev)
+        self.servo, self.speed_act = _long(both(lambda s: s.f.servo), dev), _long(both(lambda s: s.f.speed_act), dev)
+        self.qadr, self.vadr = _long(both(lambda s: s.f.qadr), dev), _long(both(lambda s: s.f.vadr), dev)
+        self.root_x1 = int(sides[1].f.root_x)
+        self.bodies = _long(both(lambda s: s.bodies), dev)
+        self.soles = _long(both(lambda s: s.soles), dev)
+        self.extra = _float(both(lambda s: s.extra), dev)
+        self.arm_geoms = [[_long(arm, dev) for arm in s.arm_geoms] for s in sides]
+        self.beside = [tuple(s.beside) for s in sides]
+        self.striking = [tuple(s.striking) for s in sides]
+        self.up0, self.down0 = _float(ref.up0, dev), _float(ref.down0, dev)
+        self.K0, self.D0 = _float(ref.K, dev), _float(ref.D, dev)
+        self.base_mass = _float(ref.base["body_mass"], dev)
+        self.base_inertia = _float(ref.base["body_inertia"], dev)
+        self.base_grip = float(ref.base["friction"][sides[0].soles[0], 0])
+        self.spacings = _float(pe.START_SPACINGS, dev)
+        self.players = _long(pe.PLAYERS, dev)
+        # The aims' jump's weights while a punch goes out, by its hand, and the joints whose work
+        # counts while a punch's is free (`PairBatch`).
+        weights = np.ones((2, J))
+        places = np.zeros((2, J), dtype=bool)
+        for hand in range(2):
+            weights[hand, fe.ARM_PLACES[hand]] = 0.0
+            weights[hand, fe.TRUNK_PLACES + fe.LEG_PLACES] = getattr(fe, "PUNCH_BODY_JUMP", 0.25)
+            places[hand, fe.ARM_PLACES[1 - hand] + fe.NECK_AND_HEAD] = True
+        self.punch_weights = _float(weights, dev)
+        self.effort_places = torch.as_tensor(places, device=dev)
+        # The players' keys by player and pick (`pair_env.drawn_key`): rows random, pressing near,
+        # pressing far (beyond `IN_REACH`), paced, idle.
+        table = np.zeros((5, 10), dtype=np.int64)
+        for pick in range(10):
+            table[0, pick] = pe.drawn_key(pe.RANDOM, pick, 0.0)
+            table[1, pick] = pe.drawn_key(pe.PRESSING, pick, 0.0)
+            table[2, pick] = pe.drawn_key(pe.PRESSING, pick, pe.IN_REACH + 1.0)
+            table[3, pick] = pe.drawn_key(pe.PACED, pick, 0.0)
+            table[4, pick] = pe.drawn_key(pe.IDLE, pick, 0.0)
+        self.key_table = _long(table, dev)
+        self.key_row = _long([0, 1, 3, 4], dev)  # by player: RANDOM, PRESSING, PACED, IDLE
+        self._load_model(mjm, sides, nconmax, njmax)
+        self._make_state()
+        self._capture()
+        # Whether `step` replays the action's graph (False: launches its kernels one by one).
+        self.use_graph = True
+
+    # -- the model on the GPU --------------------------------------------------
+    def _load_model(self, mjm, sides, nconmax: int, njmax: int) -> None:
+        W, dev = self.W, self.dev
+        gpu = mujoco.MjModel.from_xml_path(str(self.folder / "pair.xml"))
+        # Every pair any world may let touch: each arm's geoms with their striking bits too.
+        for s in sides:
+            for arm in s.arm_geoms:
+                gpu.geom_contype[arm] |= s.striking[0]
+                gpu.geom_conaffinity[arm] |= s.striking[1]
+        for b in range(gpu.nbody):
+            geoms = np.flatnonzero(gpu.geom_bodyid == b)
+            gpu.body_contype[b] = np.bitwise_or.reduce(gpu.geom_contype[geoms]) if len(geoms) else 0
+            gpu.body_conaffinity[b] = np.bitwise_or.reduce(gpu.geom_conaffinity[geoms]) if len(geoms) else 0
+        # The touch's own push on a landing (`_start_blow`'s `given`) is not here: no hand may
+        # touch a head.
+        for s in sides:
+            for o in sides:
+                for hg in s.hand_geoms:
+                    hg2 = o.head_geom
+                    if (gpu.geom_contype[hg] & gpu.geom_conaffinity[hg2]) or (gpu.geom_contype[hg2] & gpu.geom_conaffinity[hg]):
+                        raise NotImplementedError("a hand may touch a head: `_start_blow`'s touch is not on the GPU")
+        with wp.ScopedStream(self.wp_stream):
+            self.m = mjw.put_model(gpu, batch_sizes={name: W for name in BATCHED})
+            # `deterministic`: contacts and constraint rows in a fixed order and sums that do not hang
+            # on the order threads finish in (MJWarp's `DeterminismType.ALL`), so that a state stepped
+            # again gives the same bits. Only for checks with few worlds: at 256 worlds it took 722 ms
+            # an action against 9 and 5.6 GB, and at 2,048 it ran out of memory (the order-free sums;
+            # the orders alone cost 7% but left an arm crossing the other's chest, where the contact's
+            # direction is undefined, stepping 0.05 to 0.07 rad apart from one run to the next).
+            if self.deterministic:
+                self.m.opt.deterministic = mjw.DeterminismType.ALL
+            self.d = mjw.make_data(gpu, nworld=W, nconmax=nconmax, njmax=njmax)
+        self.nbody, self.nsite, self.nu, self.nq, self.nv = gpu.nbody, gpu.nsite, gpu.nu, gpu.nq, gpu.nv
+        t = wp.to_torch
+        m, d = self.m, self.d
+        self.t_mass, self.t_inertia = t(m.body_mass), t(m.body_inertia)
+        self.t_gain, self.t_bias, self.t_dyn = t(m.actuator_gainprm), t(m.actuator_biasprm), t(m.actuator_dynprm)
+        self.t_friction, self.t_frc = t(m.geom_friction), t(m.jnt_actfrcrange)
+        self.t_qpos, self.t_qvel, self.t_act, self.t_ctrl = t(d.qpos), t(d.qvel), t(d.act), t(d.ctrl)
+        self.t_qfrc = t(d.qfrc_applied)
+        self.t_xpos = t(d.site_xpos)
+        self.t_force = t(d.actuator_force)
+        # Each world's own contact bits, as the CPU's model has them (the arms beside their fighter).
+        self.contype = wp.array(np.tile(mjm.geom_contype, (W, 1)).astype(np.int32), device=str(self.dev))
+        self.conaffinity = wp.array(np.tile(mjm.geom_conaffinity, (W, 1)).astype(np.int32), device=str(self.dev))
+        self.t_contype, self.t_conaffinity = t(self.contype), t(self.conaffinity)
+        contype, conaffinity = self.contype, self.conaffinity
+
+        def contactfilter(m_, d_):
+            wp.launch(_arm_filter, dim=d_.naconmax,
+                      inputs=[d_.nacon, d_.contact.geom, d_.contact.worldid, contype, conaffinity, d_.contact.type])
+
+        self.m.callback.contactfilter = contactfilter
+        # The fighters' tables for the kernels.
+        a = lambda x, dtype=wp.int32: wp.array(np.asarray(x), dtype=dtype)  # noqa: E731
+        both = lambda get: np.array([get(s) for s in sides])  # noqa: E731
+        meta = sides[0].f.meta
+        self.k_servo, self.k_speed = a(both(lambda s: s.f.servo)), a(both(lambda s: s.f.speed_act))
+        self.k_seat = a(both(lambda s: s.f.seat_act) if self.turns_trunk else np.zeros((2, 4)))
+        self.k_jid, self.k_vadr = a(both(lambda s: s.f.jids)), a(both(lambda s: s.f.vadr))
+        self.k_fastest = a(self.ref.fastest, wp.float32)
+        speed_joints, switching = sides[0].f.speed_strength_joints, sides[0].switching
+        self.k_speed_on = a([int(j in speed_joints) for j in range(J)])
+        self.k_switching = a([int(j in switching) for j in range(J)])
+        self.k_seat_most, self.k_seat_pickup = a(fe.SEAT_SPEED, wp.float32), a(fe.SEAT_PICKUP, wp.float32)
+        self.k_head_body, self.k_hand_body = a(both(lambda s: s.head_body)), a(both(lambda s: s.hand_bodies))
+        self.k_facing = a(both(lambda s: s.f.facing), wp.float32)
+        self.k_skull_a = a(both(lambda s: s.skull_ends[0, 0]))
+        self.k_skull_b = a(both(lambda s: s.skull_ends[0, 1]))
+        self.k_head_geom, self.k_knuckle = a(both(lambda s: s.head_geom)), a(both(lambda s: s.knuckles))
+        self.k_rootid = a(gpu.body_rootid)
+        self.k_punch_weight = a(pe.PUNCH_WEIGHT, wp.float32)
+        if sorted(speed_joints) != sorted(meta.get("speed_strength_joints", fe.SPEED_STRENGTH_JOINTS)):
+            raise RuntimeError("the fighters read their speed joints differently")
+
+    def _make_state(self) -> None:
+        W, dev = self.W, self.dev
+        f = lambda *shape: wp.zeros((W,) + shape, dtype=wp.float32)  # noqa: E731
+        i = lambda *shape: wp.zeros((W,) + shape, dtype=wp.int32)  # noqa: E731
+        v = lambda *shape: wp.zeros((W,) + shape, dtype=wp.vec3)  # noqa: E731
+        # What the kernels read and write (the practice, (world, fighter, ...)).
+        self.k_state = dict(
+            aims=f(2, J), seat_aims=f(2, 4), delay=i(2), seats=f(2, 4), seat_speeds=f(2, 4), seat_wanted=f(2, 4),
+            up=f(2, J), down=f(2, J), act=f(2, 2, J), act_new=i(2), push_on=i(2, 2), push_hand=i(2, 2),
+            push_at=v(2, 2), push_way=v(2, 2), push_momentum=f(2, 2), push_done=i(2, 2), skull_angle=f(2),
+            spins=f(2, RING), nspins=i(),
+            p_on=i(2), p_hand=i(2), p_landed=i(2), p_landed_sub=i(2), p_landed_speed=f(2), p_landed_after=f(2),
+            p_age=f(2), p_id=i(2), p_paid_on=i(2), p_paid=f(2), p_head_turn=f(2), knuckles_then=v(2, 2),
+            blow_on=i(2, 2), blow_start=i(2, 2), blow_punch=i(2, 2), blow_after=f(2, 2), owed=f(2),
+            knocked_out=i(), crowded=i(),
+        )
+        # Their torch views (the same memory).
+        self.s = {name: wp.to_torch(array) for name, array in self.k_state.items()}
+        z = lambda *shape, dtype=torch.float32: torch.zeros((W, 2) + shape, dtype=dtype, device=dev)  # noqa: E731
+        # What only the per-action rules read (torch).
+        self.p_guard, self.p_set_off, self.p_thrown = z(), z(dtype=torch.bool), z(dtype=torch.bool)
+        self.p_bent_back, self.p_back_paid, self.p_counted = z(dtype=torch.bool), z(dtype=torch.bool), z(dtype=torch.bool)
+        # The practice's clocks in double precision, added to as `PairPractice` adds to them: a
+        # punch's age of 15 actions is 0.49999999999999994 s there (its effort still free) and a
+        # walk's time left after 18 is not quite 0, where single precision lands on the threshold.
+        f64 = torch.float64
+        self.player, self.move, self.age = z(dtype=torch.long), z(dtype=torch.long), z(dtype=f64)
+        self.walk_left, self.walk_forward, self.first = z(dtype=f64), z(dtype=torch.bool), z(dtype=torch.bool)
+        self.p_age, self.p_landed_after = z(dtype=f64), z(dtype=f64)
+        self.punch_key, self.walk_key = z(dtype=torch.long), z(dtype=torch.long)
+        self.last = z(fe.ACT)
+        self.hips_before, self.turns_before = z(2), z(J)
+        self.load = z(J)
+        self.time = torch.zeros(W, dtype=f64, device=dev)
+        self.obs = z(fe.OBS)
+        # Where the sites were and what the muscles pulled after each step of the engine.
+        self.seen_x = [wp.zeros((W, self.nsite), dtype=wp.vec3) for _ in range(2)]
+        self.seen_force = [wp.zeros((W, self.nu), dtype=wp.float32) for _ in range(2)]
+        self.t_seen_x = [wp.to_torch(x) for x in self.seen_x]
+        self.t_seen_force = [wp.to_torch(x) for x in self.seen_force]
+        self.t_xipos = wp.to_torch(self.d.xipos)
+
+    def _kernels(self, sub: int) -> None:
+        m, d, s, h = self.m, self.d, self.k_state, self.h
+        wp.launch(_pre_step, dim=self.W, inputs=[
+            sub, h, int(self.turns_trunk), self.nbody,
+            self.k_servo, self.k_speed, self.k_seat, self.k_jid, self.k_vadr, self.k_fastest, self.k_speed_on,
+            self.k_switching, self.k_seat_most, self.k_seat_pickup, self.k_head_body, self.k_hand_body,
+            d.qvel, d.actuator_force, d.xipos, d.ctrl, d.xfrc_applied, m.jnt_actfrcrange,
+            s["aims"], s["seat_aims"], s["delay"], s["seats"], s["seat_speeds"], s["seat_wanted"], s["up"], s["down"],
+            s["act"], s["act_new"], s["push_on"], s["push_hand"], s["push_at"], s["push_way"], s["push_momentum"],
+            s["push_done"]])
+        mjw.step(m, d)
+        wp.launch(_post_step, dim=self.W, inputs=[
+            sub, h, PAY_MODES[self.pay],
+            self.k_facing, self.k_skull_a, self.k_skull_b, self.k_head_geom, self.k_head_body, self.k_knuckle,
+            self.k_rootid, self.k_punch_weight,
+            d.site_xpos, d.geom_xpos, d.geom_xquat, m.geom_size, d.xipos, d.xpos, d.cvel, d.subtree_com, m.body_mass,
+            m.body_inertia,
+            s["skull_angle"], s["spins"], s["nspins"], s["p_on"], s["p_hand"], s["p_landed"], s["p_landed_sub"],
+            s["p_landed_speed"], s["p_landed_after"], s["p_age"], s["p_id"], s["p_paid_on"], s["p_paid"],
+            s["p_head_turn"], s["knuckles_then"], s["blow_on"], s["blow_start"], s["blow_punch"], s["blow_after"],
+            s["push_on"], s["push_hand"], s["push_at"], s["push_way"], s["push_momentum"], s["push_done"],
+            s["owed"], s["knocked_out"], s["crowded"]])
+        if sub % 4 == 3:
+            wp.copy(self.seen_x[sub // 4], d.site_xpos)
+            wp.copy(self.seen_force[sub // 4], d.actuator_force)
+
+    def _capture(self) -> None:
+        """An action's eight physics steps as one CUDA graph."""
+        with torch.cuda.stream(self.stream), wp.ScopedStream(self.wp_stream):
+            # Compiled and loaded before the capture: an action of worlds just begun (`reset`
+            # begins them all again).
+            self._begin(torch.ones(self.W, dtype=torch.bool, device=self.dev))
+            for sub in range(fe.STEPS_PER_ACTION):
+                self._kernels(sub)
+            with wp.ScopedCapture(stream=self.wp_stream) as capture:
+                for sub in range(fe.STEPS_PER_ACTION):
+                    self._kernels(sub)
+        self.graph = capture.graph
+
+    # -- reading every world at once -----------------------------------------------
+    def _own_x(self, X: torch.Tensor, sites: torch.Tensor) -> torch.Tensor:
+        shape = (1, 2) + (1,) * (sites.dim() - 1)
+        return X[:, sites, 0] * self.facing.view(shape) / self.H
+
+    def _turns(self, X: torch.Tensor) -> torch.Tensor:
+        facing = self.facing.view(1, 2, 1)
+        a, b = X[:, self.bone_a[..., 0]], X[:, self.bone_a[..., 1]]
+        angle_a = torch.atan2(b[..., 2] - a[..., 2], (b[..., 0] - a[..., 0]) * facing)
+        a, b = X[:, self.bone_b[..., 0]], X[:, self.bone_b[..., 1]]
+        angle_b = torch.atan2(b[..., 2] - a[..., 2], (b[..., 0] - a[..., 0]) * facing)
+        return _wrap_t(angle_b - angle_a - self.rest_own)
+
+    def _guard_off(self, X: torch.Tensor, turns: torch.Tensor) -> torch.Tensor:
+        a, b = X[:, self.arm_a], X[:, self.arm_b]  # (W, fighter, arm, part, xyz)
+        along_x = (b[..., 0] - a[..., 0]) * self.facing.view(1, 2, 1, 1) * self.arm_share
+        along_z = (b[..., 2] - a[..., 2]) * self.arm_share
+        off = torch.cumsum(turns[:, :, self.arm_j], dim=-1)
+        c, s = torch.cos(-off), torch.sin(-off)
+        held_x, held_z = along_x * c - along_z * s, along_x * s + along_z * c
+        return torch.hypot(along_x.sum(-1) - held_x.sum(-1), along_z.sum(-1) - held_z.sum(-1))
+
+    def _seat_aims(self, actions: torch.Tensor) -> torch.Tensor:
+        hip = actions[..., 18].clamp(-1.0, 1.0)
+        chest = actions[..., 19].clamp(-1.0, 1.0)[..., None]
+        stance = self.stance_hip_turn
+        hip_turn = torch.where(hip >= 0.0, stance + hip * (fe.HIP_TURNS[1] - stance), stance + hip * (stance - fe.HIP_TURNS[0]))
+        turned_in = torch.as_tensor(fe.CHEST_TURNED_IN, dtype=torch.float32, device=self.dev)
+        turned_out = torch.as_tensor(fe.CHEST_TURNED_OUT, dtype=torch.float32, device=self.dev)
+        slide = torch.where(chest >= 0.0, turned_in * chest, turned_out * (-chest))
+        return torch.stack([slide[..., 0], slide[..., 1], hip_turn - stance, -(hip_turn - stance)], dim=-1) * self.H
+
+    def _observe(self, X, hips_x, hips_z, jaw_x, jaw_z) -> torch.Tensor:
+        """`Fighter.observation` of every fighter against `hips_before` and `turns_before`."""
+        H = self.H
+        turns = self._turns(X)
+        o = torch.zeros((self.W, 2, fe.OBS), device=self.dev)
+        o[..., fe.HIPS] = hips_z
+        o[..., fe.SPEED] = (hips_x - self.hips_before[..., 0]) / A
+        o[..., fe.SPEED + 1] = (hips_z - self.hips_before[..., 1]) / A
+        high_x, high_z = self._own_x(X, self.pelvis_a), X[:, self.pelvis_a, 2] / H
+        o[..., fe.LEANS] = torch.atan2(high_x - hips_x, high_z - hips_z)
+        low_x, low_z = self._own_x(X, self.thorax_a), X[:, self.thorax_a, 2] / H
+        top_x, top_z = self._own_x(X, self.thorax_b), X[:, self.thorax_b, 2] / H
+        o[..., fe.LEANS + 1] = torch.atan2(top_x - low_x, top_z - low_z)
+        o[..., fe.TURNS:fe.TURNS + J] = turns
+        o[..., fe.TURN_SPEEDS:fe.TURN_SPEEDS + J] = _wrap_t(turns - self.turns_before) / A * 0.1
+        feet_x, feet_z = self._own_x(X, self.feet), X[:, self.feet, 2] / H
+        fists_x, fists_z = self._own_x(X, self.fists), X[:, self.fists, 2] / H
+        for side in range(2):
+            at = fe.PLACES + 4 * side
+            o[..., at] = feet_x[..., side] - hips_x
+            o[..., at + 1] = feet_z[..., side] - hips_z
+            o[..., at + 2] = fists_x[..., side] - hips_x
+            o[..., at + 3] = fists_z[..., side] - hips_z
+        if self.turns_trunk:
+            seats, speeds = self.s["seats"], self.s["seat_speeds"]
+            o[..., fe.TRUNK:fe.TRUNK + 6] = torch.stack([
+                10.0 * (self.stance_hip_turn + seats[..., 2] / H), 10.0 * seats[..., 0] / H, 10.0 * seats[..., 1] / H,
+                speeds[..., 2] / H, speeds[..., 0] / H, speeds[..., 1] / H], dim=-1)
+        else:
+            o[..., fe.TRUNK:fe.TRUNK + 6] = self.trunk_still
+        o.scatter_(2, (fe.MOVE + self.move)[..., None], 1.0)
+        o[..., fe.AGE] = (self.age.clamp(max=fe.MOVE_AGE_MOST) / fe.MOVE_AGE_MOST).float()
+        o[..., fe.OTHER] = 1.0
+        o[..., fe.OTHER + 1] = jaw_x - hips_x
+        o[..., fe.OTHER + 2] = jaw_z - hips_z
+        o[..., fe.LAST:] = self.last
+        return o, turns
+
+    def _jaws(self, X):
+        """Where each fighter sees the other's jaw, in its own frame (body heights)."""
+        other = self.jaw_site.flip(0)
+        return X[:, other, 0] * self.facing / self.H, X[:, other, 2] / self.H
+
+    def _arm_strikes(self, mask: torch.Tensor, hand: torch.Tensor, striking: bool) -> None:
+        """`PairPractice.arm_strikes` for the fighters of `mask` (world, fighter), arm `hand`."""
+        for k in range(2):
+            ct, ca = self.striking[k] if striking else self.beside[k]
+            for arm in range(2):
+                rows = (mask[:, k] & (hand[:, k] == arm))[:, None]
+                geoms = self.arm_geoms[k][arm]
+                self.t_contype[:, geoms] = torch.where(rows, ct, self.t_contype[:, geoms])
+                self.t_conaffinity[:, geoms] = torch.where(rows, ca, self.t_conaffinity[:, geoms])
+
+    def _uniform(self, *shape, low=0.0, high=1.0) -> torch.Tensor:
+        return low + (high - low) * torch.rand(shape, device=self.dev, generator=self.gen)
+
+    # -- worlds begun again -------------------------------------------------------
+    def _begin(self, again: torch.Tensor) -> None:
+        """`PairPractice.reset` for the worlds of `again` (bool, (W,)), their sights in `self.obs`."""
+        W, dev, s, H = self.W, self.dev, self.s, self.H
+        r2 = again[:, None].expand(W, 2)
+
+        def put(target, value, index=None):
+            """`target` (or `target[index]`, the worlds along its first axis) set to `value` in the
+            worlds begun again."""
+            old = target if index is None else target[index]
+            new = torch.where(again.view((W,) + (1,) * (old.dim() - 1)), value, old)
+            if index is None:
+                target.copy_(new)
+            else:
+                target[index] = new
+
+        # Each body varied (`_vary_body`).
+        nb = self.bodies.shape[1]
+        if self.vary:
+            scale = self._uniform(W, 2, nb, low=0.85, high=1.15)
+            strength = self._uniform(W, 2, 1, low=0.85, high=1.15) * self._uniform(W, 2, J, low=0.9, high=1.1)
+            tight = self._uniform(W, 2, 1, low=0.8, high=1.2)
+            T = self._uniform(W, 2, 1, low=0.01, high=0.05)
+            grip = self._uniform(W, 2, 1, low=fe.SOLE_GRIP[0], high=fe.SOLE_GRIP[1])
+            load = self.extra * self._uniform(W, 2, 1, low=0.5, high=1.5) \
+                + 3.0 * torch.randn((W, 2, J), device=dev, generator=self.gen)
+            delay = torch.randint(0, 3, (W, 2), device=dev, generator=self.gen)
+        else:
+            scale = torch.ones((W, 2, nb), device=dev)
+            strength, tight = torch.ones((W, 2, J), device=dev), torch.ones((W, 2, 1), device=dev)
+            T = torch.full((W, 2, 1), fe.MUSCLE_TIME_DEFAULT, device=dev)
+            grip = torch.full((W, 2, 1), self.base_grip, device=dev)
+            load = self.extra.expand(W, 2, J).clone()
+            delay = torch.zeros((W, 2), dtype=torch.long, device=dev)
+        every = slice(None)
+        for k in range(2):
+            b = self.bodies[k]
+            put(self.t_mass, self.base_mass[b] * scale[:, k], (every, b))
+            put(self.t_inertia, self.base_inertia[b] * scale[:, k, :, None], (every, b))
+            K, D = self.K0 * tight[:, k], self.D0 * tight[:, k]
+            servo, speed = self.servo[k], self.speed_act[k]
+            put(self.t_gain, K - D / T[:, k], (every, servo, 0))
+            put(self.t_bias, -K, (every, servo, 1))
+            put(self.t_bias, -D, (every, servo, 2))
+            put(self.t_dyn, T[:, k].expand(W, J), (every, servo, 0))
+            put(self.t_gain, D / T[:, k], (every, speed, 0))
+            put(self.t_friction, grip[:, k].expand(W, self.soles.shape[1]), (every, self.soles[k], 0))
+        put(s["up"], self.up0 * strength)
+        put(s["down"], self.down0 * strength)
+        put(self.load, load)
+        put(s["delay"], delay.int())
+        for hand in range(2):
+            self._arm_strikes(r2, torch.full((W, 2), hand, device=dev), False)
+        # The worlds' data begun again, both fighters standing in their stances.
+        keep = {name: wp.to_torch(getattr(self.d, name)).clone() for name in KEPT}
+        mjw.reset_data(self.m, self.d, reset=wp.from_torch(again))
+        stance = self.turn_now.expand(W, 2, J)
+        if self.vary:
+            stance = stance + 0.03 * torch.randn((W, 2, J), device=dev, generator=self.gen)
+        for k in range(2):
+            put(self.t_qpos, stance[:, k], (every, self.qadr[k]))
+        gap = self.spacings[torch.randint(0, len(self.spacings), (W,), device=dev, generator=self.gen)]
+        put(self.t_qpos, (self.built_apart - gap) * H, (every, self.root_x1))
+        for k in range(2):
+            put(self.t_qfrc, self.load[:, k], (every, self.vadr[k]))
+        mjw.forward(self.m, self.d)
+        for name, before in keep.items():
+            now = wp.to_torch(getattr(self.d, name))
+            now.copy_(torch.where(again.view((W,) + (1,) * (now.dim() - 1)), now, before))
+        # The practice begun again.
+        X = self.t_xpos
+        put(self.time, torch.zeros_like(self.time))
+        for name in ("knocked_out", "nspins"):
+            put(s[name], torch.zeros(W, dtype=torch.int32, device=dev))
+        for name in ("blow_on", "push_on", "p_on", "owed", "seats", "seat_speeds", "seat_wanted", "push_done"):
+            put(s[name], torch.zeros_like(s[name]))
+        put(s["act_new"], torch.ones_like(s["act_new"]))
+        a, b = X[:, self.skull_a], X[:, self.skull_b]
+        put(s["skull_angle"], torch.atan2(b[..., 2] - a[..., 2], (b[..., 0] - a[..., 0]) * self.facing))
+        put(s["knuckles_then"], X[:, self.knuckles])
+        put(self.player, self.players[torch.randint(0, len(self.players), (W, 2), device=dev, generator=self.gen)])
+        put(self.move, torch.full((W, 2), fe.STAND, dtype=torch.long, device=dev))
+        for name in ("walk_left", "age", "last", "p_age", "p_landed_after"):
+            put(getattr(self, name), torch.zeros_like(getattr(self, name)))
+        put(self.walk_forward, torch.ones_like(self.walk_forward))
+        for name in ("first", "punch_key", "walk_key"):
+            put(getattr(self, name), torch.zeros_like(getattr(self, name)))
+        # What each sees as it begins (`observe(k, None)`: itself still), then its readings.
+        hips_x, hips_z = self._own_x(X, self.pelvis_b), X[:, self.pelvis_b, 2] / H
+        turns = self._turns(X)
+        put(self.hips_before, torch.stack([hips_x, hips_z], dim=-1))
+        put(self.turns_before, turns)
+        jaw_x, jaw_z = self._jaws(X)
+        o, _ = self._observe(X, hips_x, hips_z, jaw_x, jaw_z)
+        put(self.obs, o)
+
+    def _handed(self, outputs, caller):
+        """`outputs`, made on the copies' stream, handed to the caller's."""
+        caller.wait_stream(self.stream)
+        for t in outputs:
+            t.record_stream(caller)
+        return outputs
+
+    def reset(self) -> torch.Tensor:
+        """Every world begun again."""
+        caller = torch.cuda.current_stream(self.dev)
+        self.stream.wait_stream(caller)
+        with torch.cuda.stream(self.stream), wp.ScopedStream(self.wp_stream):
+            self._begin(torch.ones(self.W, dtype=torch.bool, device=self.dev))
+            out = self.obs.reshape(self.n, fe.OBS).clone()
+        return self._handed((out,), caller)[0]
+
+    # -- an action for every world ------------------------------------------------------
+    def step(self, actions: torch.Tensor, forced_keys=None):
+        """One action for every fighter ((2W, 20)); gives (what each sees next, its pay, whether
+        it fell, whether its try ran out, what it saw as its try ended, its info rows), torch
+        tensors on the GPU. `forced_keys` (whether a key comes, its pick; each (W, 2 steps of the
+        engine, 2 fighters)) takes the place of the GPU's own draws (`test_pair_gpu.py`)."""
+        caller = torch.cuda.current_stream(self.dev)
+        self.stream.wait_stream(caller)
+        with torch.cuda.stream(self.stream), wp.ScopedStream(self.wp_stream):
+            out = self._step(torch.as_tensor(actions, device=self.dev).float(), forced_keys)
+        return self._handed(out, caller)
+
+    def _step(self, actions: torch.Tensor, forced_keys):
+        W, H, s = self.W, self.H, self.s
+        actions = actions.reshape(W, 2, -1)
+        along = (actions[..., :J].clamp(-1.0, 1.0) + 1.0) / 2.0
+        s["aims"].copy_(self.ranges[:, 0] + along * (self.ranges[:, 1] - self.ranges[:, 0]))
+        if self.turns_trunk:
+            s["seat_aims"].copy_(self._seat_aims(actions))
+        X = self.t_xpos
+        jaw_x, jaw_z = self._jaws(X)
+        hips_x_before = self._own_x(X, self.pelvis_b)
+        punch = s["p_on"].bool()
+        hand = torch.where(punch, s["p_hand"].long(), -1)
+        hand_row = torch.where(punch, s["p_hand"].long(), 0)
+        s["p_landed_sub"].fill_(-1)
+        if self.use_graph:
+            wp.capture_launch(self.graph)
+        else:
+            # Step by step, so that a check can look between the physics steps.
+            for sub in range(fe.STEPS_PER_ACTION):
+                self._kernels(sub)
+        # The two steps of the engine (`_engine_step`): effort, guard, arms straightened unasked,
+        # and the players' keys.
+        effort, guard, unasked = (torch.zeros((W, 2), device=self.dev) for _ in range(3))
+        # The landings of this action, timed by the punch's own clock.
+        self.p_landed_after = torch.where(s["p_landed_sub"] >= 0, self.p_age, self.p_landed_after)
+        free = punch & (self.p_age < fe.PUNCH_EFFORT_FREE)
+        places = self.effort_places[hand_row]
+        for at in range(2):
+            Xs, force = self.t_seen_x[at], self.t_seen_force[at]
+            torque = force[:, self.servo] + force[:, self.speed_act]
+            share = (torque.abs() / self.max_torque).clamp(0.0, 1.0)
+            worked = self.max_torque * share * share
+            effort = effort + torch.where(free, (worked * places).sum(-1), worked.sum(-1)) / self.total_strength
+            turns = self._turns(Xs)
+            off = (self._guard_off(Xs, turns) - self.room).clamp(min=0.0)
+            guard = guard + torch.where(hand != 0, off[..., 0], 0.0) + torch.where(hand != 1, off[..., 1], 0.0)
+            knuckles = Xs[:, self.knuckles]
+            straight = (knuckles - Xs[:, self.shoulders]).norm(dim=-1) / self.arm_length
+            past = ((straight - fe.UNASKED_REACH) / (1.0 - fe.UNASKED_REACH)).clamp(0.0, 1.0)
+            for side in range(2):
+                is_hand = hand == side
+                st = straight[..., side]
+                thrown = is_hand & ~self.p_thrown & (st > fe.PUNCH_THROWN)
+                bent = is_hand & self.p_thrown & (st < fe.PUNCH_BENT_BACK)
+                self.p_thrown |= thrown
+                self.p_bent_back |= bent
+                adds = torch.where(is_hand, self.p_bent_back, torch.ones_like(is_hand))
+                unasked = unasked + torch.where(adds, past[..., side], 0.0)
+            apart = (Xs[:, self.pelvis_b[1], 0] - Xs[:, self.pelvis_b[0], 0]) / H
+            if forced_keys is None:
+                every = torch.where(self.player == pe.PACED, pe.PACED_EVERY, pe.MOVE_EVERY)
+                hit = torch.rand((W, 2), device=self.dev, generator=self.gen) * every < 1.0
+                pick = torch.randint(0, 10, (W, 2), device=self.dev, generator=self.gen)
+            else:
+                hit, pick = forced_keys[0][:, at].to(self.dev), forced_keys[1][:, at].to(self.dev).long()
+            row = torch.where(self.player == pe.PRESSING, torch.where(apart[:, None] > pe.IN_REACH, 2, 1),
+                              self.key_row[self.player])
+            key = torch.where(hit & (self.player != pe.IDLE), self.key_table[row, pick], pe.NO_KEY)
+            punched = (key == pe.JAB_KEY) | (key == pe.CROSS_KEY)
+            walked = (key == pe.IN_KEY) | (key == pe.OUT_KEY)
+            self.punch_key = torch.where(punched, key, self.punch_key)
+            self.walk_key = torch.where(walked, key, self.walk_key)
+        return self._after(actions, hips_x_before, jaw_x, jaw_z, punch, hand, hand_row, effort, guard, unasked)
+
+    def _after(self, actions, hips_x_before, jaw_x, jaw_z, punch, hand, hand_row, effort, guard, unasked):
+        """`PairPractice._after` and `_next_move` for every world, then the worlds whose try ended
+        begun again."""
+        W, H, s, dev = self.W, self.H, self.s, self.dev
+        X = self.t_xpos
+        self.time += A
+        finite = torch.isfinite(self.t_qpos).all(dim=1)
+        hips_x, hips_z = self._own_x(X, self.pelvis_b), X[:, self.pelvis_b, 2] / H
+        low_x, low_z = self._own_x(X, self.thorax_a), X[:, self.thorax_a, 2] / H
+        top_x, top_z = self._own_x(X, self.thorax_b), X[:, self.thorax_b, 2] / H
+        lean_chest = torch.atan2(top_x - low_x, top_z - low_z)
+        fell = (hips_z < fe.FALLEN_HIPS) | (lean_chest.abs() > fe.FALLEN_LEAN) | ~finite[:, None]
+        speed = (hips_x - hips_x_before) / A * H
+        reach = self._own_x(X, self.fists) - hips_x[..., None]
+        # The pay: what its landings earned as their blows were measured, its fist back soon.
+        paid = s["owed"].clone()
+        s["owed"].zero_()
+        out = reach.gather(2, hand_row[..., None])[..., 0] - self.p_guard
+        paid_on = s["p_paid_on"].bool()
+        back = punch & paid_on & self.p_set_off & (out < fe.FIST_SET_OFF) & ~self.p_back_paid
+        self.p_back_paid |= back
+        since = self.p_age + A - self.p_landed_after
+        back_share = ((fe.BACK_LATE - since) / (fe.BACK_LATE - fe.BACK_SOON)).clamp(0.0, 1.0).float()
+        paid = paid + torch.where(back, s["p_paid"] * fe.BACK_PAY * back_share, 0.0)
+        wrong = torch.where(punch, speed, speed - self.move_speeds[self.move])
+        task = paid + torch.exp(-4.0 * wrong * wrong)
+        weights = torch.where(self.first[..., None], 0.0,
+                              torch.where(punch[..., None], self.punch_weights[hand_row], 1.0))
+        jump = (weights * (actions[..., :J] - self.last[..., :J]) ** 2).mean(-1)
+        pay = (task - fe.EFFORT_COST * effort / 2 - fe.GUARD_COST * guard / 2
+               - fe.UNASKED_PUNCH_COST * unasked / 2 - fe.AIM_JUMP_COST * jump)
+        self.last = actions.clone()
+        counted = punch & paid_on & ~self.p_counted
+        self.p_counted |= counted
+        zero = torch.zeros((W, 2), device=dev)
+        info = {"task": task, "effort": effort / 2, "guard": guard / 2, "jump": jump, "speed": speed,
+                "move": self.move.float(), "proper": zero, "landed": counted.float(),
+                "landing_speed": torch.where(counted, s["p_landed_speed"], 0.0), "guard_hit": zero,
+                "guard_hit_speed": zero, "head_turn": torch.where(counted, s["p_head_turn"], 0.0), "shaping": zero}
+        info["punched"] = self._next_move(punch, reach, hand_row)
+        # How each try ends: a fall ends it for both, the other as a time limit; a knockout and the
+        # time limit for both.
+        knocked = s["knocked_out"].bool()
+        ended = fell.any(dim=1)
+        ran_out = (ended[:, None] & ~fell) | knocked[:, None] | (self.time >= fe.TRY_SECONDS)[:, None]
+        # What each sees next, but a fighter that fell; one whose other fell sees the other's jaw
+        # where it was as the action began.
+        then = fell.flip(1)
+        now_x, now_z = self._jaws(X)
+        o, turns = self._observe(X, hips_x, hips_z, torch.where(then, jaw_x, now_x), torch.where(then, jaw_z, now_z))
+        o[fell] = 0.0
+        stood = ~(ended | knocked)
+        self.hips_before[stood] = torch.stack([hips_x, hips_z], dim=-1)[stood]
+        self.turns_before[stood] = turns[stood]
+        self.obs = o
+        done = fell | ran_out
+        again = done.any(dim=1)
+        final = torch.where(again[:, None, None], o, 0.0)
+        names = pe.INFO_NAMES
+        infos = torch.stack([info[name] for name in names], dim=-1)
+        if bool(again.any()):
+            self._begin(again)
+        n = self.n
+        return (self.obs.reshape(n, fe.OBS).clone(), pay.reshape(n), fell.reshape(n), ran_out.reshape(n),
+                final.reshape(n, fe.OBS), infos.reshape(n, -1))
+
+    def _next_move(self, punch, reach, hand_row) -> torch.Tensor:
+        """`PairPractice._next_move` for every fighter (as `PairBatch._next_move`); gives whether a
+        punch began."""
+        s = self.s
+        self.first.zero_()
+        age = torch.where(punch, self.p_age + A, self.p_age)
+        self.p_age = age
+        out = reach.gather(2, hand_row[..., None])[..., 0] - self.p_guard
+        over = torch.where(self.p_set_off, out < fe.FIST_SET_OFF, ~(out > fe.FIST_SET_OFF) & (age > fe.PUNCH_WAITS))
+        self.p_set_off = torch.where(punch & ~self.p_set_off, out > fe.FIST_SET_OFF, self.p_set_off)
+        p_hand = s["p_hand"].long()
+        self._arm_strikes(punch & over, p_hand, False)
+        p_on = punch & ~over
+        self.walk_left = (self.walk_left - A).clamp(min=0.0)
+        was = self.move.clone()
+        walked = self.walk_key != pe.NO_KEY
+        self.walk_left = torch.where(walked, pe.WALK_SECONDS, self.walk_left)
+        self.walk_forward = torch.where(walked, self.walk_key == pe.IN_KEY, self.walk_forward)
+        new_hand = torch.where(self.punch_key == pe.JAB_KEY, 0, 1)
+        began = self.punch_key != pe.NO_KEY
+        self._arm_strikes(began & p_on, p_hand, False)
+        # The new punches (`fighter_env.Punch`).
+        guard = reach.gather(2, new_hand[..., None])[..., 0]
+        self.p_guard = torch.where(began, guard, self.p_guard)
+        for name in ("p_set_off", "p_thrown", "p_bent_back", "p_back_paid", "p_counted"):
+            setattr(self, name, getattr(self, name) & ~began)
+        b32 = began.int()
+        s["p_hand"].copy_(torch.where(began, new_hand.int(), s["p_hand"]))
+        for name in ("p_landed", "p_paid_on"):
+            s[name].copy_(s[name] * (1 - b32))
+        for name in ("p_landed_speed", "p_landed_after", "p_paid", "p_head_turn"):
+            s[name].copy_(torch.where(began, 0.0, s[name]))
+        self.p_age = torch.where(began, 0.0, self.p_age)
+        self.p_landed_after = torch.where(began, 0.0, self.p_landed_after)
+        # The kernels' single-precision copy of the punches' clock (landings take it as theirs).
+        s["p_age"].copy_(self.p_age.float())
+        s["p_id"].add_(b32)
+        self._arm_strikes(began, new_hand, True)
+        self.move = torch.where(began, torch.where(new_hand == 0, fe.JAB, fe.CROSS), self.move)
+        self.age = torch.where(began, fe.PUNCH_CLOCK_START, self.age)
+        self.first = began.clone()
+        stopped = walked & ~began & p_on
+        self._arm_strikes(stopped, p_hand, False)
+        p_on = (p_on & ~stopped) | began
+        s["p_on"].copy_(p_on.int())
+        going_on = ~began & p_on
+        rest = ~began & ~p_on
+        move = torch.where(self.walk_left > 0.0, torch.where(self.walk_forward, fe.ADVANCE, fe.RETREAT), fe.STAND)
+        self.move = torch.where(rest, move, self.move)
+        aged = torch.where(rest & ((move != was) | walked), 0.0, self.age + A)
+        self.age = torch.where(going_on | rest, aged, self.age)
+        self.punch_key.zero_()
+        self.walk_key.zero_()
+        return began.float()
+
+    def crowded(self) -> int:
+        """How many times a world had more blows under way than its slots hold (should be 0)."""
+        return int(self.s["crowded"].sum())

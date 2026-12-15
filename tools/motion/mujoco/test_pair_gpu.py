@@ -1,0 +1,433 @@
+"""Checks the pairs' practice on the GPU (`pair_gpu.PairGpu`) against `pair_env.PairPractice`, and
+times it. The GPU computes in single precision and draws its own random numbers, so the check is
+not `test_pair_batch.py`'s equality:
+
+    .venv_mjwarp\\Scripts\\python.exe -I tools\\motion\\mujoco\\test_pair_gpu.py --lockstep --policy RUN\\policy.pt
+        [--folder output\\mujoco_firm] [--worlds 32] [--actions 600] [--pay rock]
+    .venv_mjwarp\\Scripts\\python.exe -I tools\\motion\\mujoco\\test_pair_gpu.py --stats --policy RUN\\policy.pt
+        [--gpu-worlds 256] [--cpu-worlds 64] [--actions 900]
+    .venv_mjwarp\\Scripts\\python.exe -I tools\\motion\\mujoco\\test_pair_gpu.py --time --policy RUN\\policy.pt
+        [--sizes 1024,2048,4096]
+
+- `--lockstep`: `PairPractice` worlds played by the AI; before every action each world's whole
+  state (MuJoCo's, the body's varied values, the arms' contact bits, and the practice's: the punch
+  under way, the blows being passed on and measured, the heads' turning, the muscles, the seats,
+  the players, the keys' moves) is copied into the GPU's worlds, the players' keys for the action
+  are drawn once and given to both, both play the same action, and everything they give is set
+  side by side: what each fighter sees (by block), its pay and info, falls, tries run out, the
+  punch's state and the joints' places. Only single precision and the thresholds it may tip
+  should part them.
+- `--stats`: the GPU's worlds and `PairBatch`'s, played by the same AI, from their own random
+  draws, each try begun and varied on its own: falls, punches, landings, their speed and the
+  head's turning, the pay and its parts, set side by side with how far chance alone might part them.
+- `--time`: samples a second of the practice with the AI acting on the GPU (no learning).
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fighter_env as fe  # noqa: E402
+import pair_env as pe  # noqa: E402
+from pair_gpu import RING, PairGpu  # noqa: E402
+
+BLOCKS = {"hips": (fe.HIPS, fe.SPEED), "speed": (fe.SPEED, fe.LEANS), "leans": (fe.LEANS, fe.TURNS),
+          "turns": (fe.TURNS, fe.TURN_SPEEDS), "turn speeds": (fe.TURN_SPEEDS, fe.PLACES),
+          "places": (fe.PLACES, fe.TRUNK), "trunk": (fe.TRUNK, fe.MOVE), "move": (fe.MOVE, fe.AGE),
+          "age": (fe.AGE, fe.OTHER), "other": (fe.OTHER, fe.LAST), "last": (fe.LAST, fe.OBS)}
+
+
+class GpuPolicy:
+    """`test_pair_batch.PolicyActions` on the GPU: an AI's mean and a little noise."""
+
+    def __init__(self, path: Path, seed: int, noise: float = 0.1, device: str = "cuda:0"):
+        import ppo
+
+        saved = torch.load(path, map_location=device, weights_only=False)
+        self.actor = ppo.Actor(np.zeros(ppo.OUTS, dtype=np.float32)).to(device)
+        ppo.load_actor(self.actor, saved["actor"])
+        self.norm = ppo.Normaliser(ppo.OBS).to(device)
+        self.norm.load_state_dict(saved["norm"])
+        self.ppo, self.noise = ppo, noise
+        self.gen = torch.Generator(device=device)
+        self.gen.manual_seed(seed)
+
+    @torch.no_grad()
+    def __call__(self, obs: torch.Tensor) -> torch.Tensor:
+        mean = self.actor(self.norm(obs))
+        u = mean + self.noise * torch.randn(mean.shape, device=mean.device, generator=self.gen)
+        return self.ppo.engine_action(torch.tanh(u))
+
+
+# -- the lockstep check ------------------------------------------------------------------------
+
+def load_practice(gpu: PairGpu, worlds) -> None:
+    """Each `PairPractice` of `worlds` copied into the GPU's world of the same index, as it stands
+    between two actions."""
+    import warp as wp
+
+    W = gpu.W
+    s = gpu.s
+    t = lambda name: wp.to_torch(getattr(gpu.d, name))  # noqa: E731
+    dev = gpu.dev
+    with torch.cuda.stream(gpu.stream), wp.ScopedStream(gpu.wp_stream):
+        for name in ("qpos", "qvel", "act", "ctrl", "qfrc_applied", "xfrc_applied", "qacc_warmstart", "site_xpos",
+                     "xipos", "actuator_force"):
+            t(name).copy_(torch.as_tensor(np.stack([getattr(w.data, name) for w in worlds]), device=dev))
+        for name, target in (("body_mass", gpu.t_mass), ("body_inertia", gpu.t_inertia),
+                             ("actuator_gainprm", gpu.t_gain), ("actuator_biasprm", gpu.t_bias),
+                             ("actuator_dynprm", gpu.t_dyn), ("geom_friction", gpu.t_friction),
+                             ("jnt_actfrcrange", gpu.t_frc)):
+            target.copy_(torch.as_tensor(np.stack([getattr(w.model, name) for w in worlds]), device=dev))
+        gpu.t_contype.copy_(torch.as_tensor(np.stack([w.model.geom_contype for w in worlds]), device=dev))
+        gpu.t_conaffinity.copy_(torch.as_tensor(np.stack([w.model.geom_conaffinity for w in worlds]), device=dev))
+        host = {name: value.cpu().numpy() for name, value in s.items()}
+        torch_state = {name: getattr(gpu, name).cpu().numpy() for name in (
+            "p_guard", "p_set_off", "p_thrown", "p_bent_back", "p_back_paid", "p_counted", "player", "move", "age",
+            "walk_left", "walk_forward", "first", "punch_key", "walk_key", "last", "hips_before", "turns_before",
+            "load", "time", "p_age", "p_landed_after")}
+        for w, world in enumerate(worlds):
+            host["knocked_out"][w] = world.knocked_out
+            torch_state["time"][w] = world.time
+            n = len(world.sides[0].spins)
+            host["nspins"][w] = n
+            for k, side in enumerate(world.sides):
+                host["up"][w, k], host["down"][w, k] = side.up, side.down
+                torch_state["load"][w, k] = side.load
+                host["delay"][w, k] = side.delay
+                if side.activation is None:
+                    host["act_new"][w, k] = 1
+                else:
+                    host["act_new"][w, k] = 0
+                    host["act"][w, k] = side.activation
+                host["seats"][w, k], host["seat_speeds"][w, k] = side.seats, side.seat_speeds
+                host["seat_wanted"][w, k] = side.seat_wanted
+                host["skull_angle"][w, k] = side.skull_angle
+                for i, spin in enumerate(side.spins[-RING:]):
+                    host["spins"][w, k, (n - min(n, RING) + i) % RING] = spin
+                host["knuckles_then"][w, k] = np.array(side.knuckles_then)
+                punch = side.punch
+                host["p_on"][w, k] = punch is not None
+                host["p_id"][w, k] = 1
+                if punch is not None:
+                    host["p_hand"][w, k] = punch.hand
+                    torch_state["p_guard"][w, k] = punch.guard
+                    torch_state["p_set_off"][w, k] = punch.set_off
+                    host["p_age"][w, k] = torch_state["p_age"][w, k] = punch.age
+                    torch_state["p_thrown"][w, k], torch_state["p_bent_back"][w, k] = punch.thrown, punch.bent_back
+                    host["p_landed"][w, k] = punch.landed_after is not None
+                    host["p_landed_speed"][w, k] = punch.landed_speed or 0.0
+                    host["p_landed_after"][w, k] = torch_state["p_landed_after"][w, k] = punch.landed_after or 0.0
+                    host["p_paid_on"][w, k] = punch.landing_paid is not None
+                    host["p_paid"][w, k] = punch.landing_paid or 0.0
+                    torch_state["p_back_paid"][w, k] = punch.back_paid
+                    torch_state["p_counted"][w, k] = getattr(punch, "counted", False)
+                    host["p_head_turn"][w, k] = getattr(punch, "head_turn", 0.0)
+                # Blows on this fighter waiting to be measured.
+                host["blow_on"][w, k] = 0
+                if len(side.blows) > 2:
+                    raise RuntimeError("more blows waiting than the GPU's two slots")
+                for i, (start, striker, punched) in enumerate(side.blows):
+                    host["blow_on"][w, k, i] = 1
+                    host["blow_start"][w, k, i] = start
+                    host["blow_punch"][w, k, i] = 1 if punched is striker.punch else -1
+                    host["blow_after"][w, k, i] = punched.landed_after
+                # Blows being passed on by this fighter's punches.
+                host["push_on"][w, k] = 0
+                if len(side.pushing) > 2:
+                    raise RuntimeError("more blows passed on at once than the GPU's two slots")
+                for i, (o, hand, at, way, momentum, done) in enumerate(side.pushing):
+                    host["push_on"][w, k, i], host["push_hand"][w, k, i] = 1, hand
+                    host["push_at"][w, k, i], host["push_way"][w, k, i] = at, way
+                    host["push_momentum"][w, k, i], host["push_done"][w, k, i] = momentum, done
+                host["owed"][w, k] = side.owed
+                torch_state["player"][w, k], torch_state["move"][w, k] = side.player, side.move
+                torch_state["age"][w, k], torch_state["walk_left"][w, k] = side.age, side.walk_left
+                torch_state["walk_forward"][w, k], torch_state["first"][w, k] = side.walk_forward, side.first_after_key
+                torch_state["last"][w, k] = side.last
+                torch_state["hips_before"][w, k] = side.before["hips"]
+                torch_state["turns_before"][w, k] = side.before["turns"]
+                if side.keys:
+                    raise RuntimeError("keys waiting between actions")
+        torch_state["punch_key"][:] = 0
+        torch_state["walk_key"][:] = 0
+        for name, value in host.items():
+            s[name].copy_(torch.as_tensor(value, device=dev))
+        for name, value in torch_state.items():
+            getattr(gpu, name).copy_(torch.as_tensor(value, device=dev))
+    torch.cuda.synchronize()
+    if W != len(worlds):
+        raise ValueError("as many GPU worlds as PairPractice worlds")
+
+
+class ScriptedKeys:
+    """Stands for a `PairPractice`'s random numbers over one action: the keys given."""
+
+    def __init__(self, values):
+        self.values = list(values)
+
+    def integers(self, n):
+        return self.values.pop(0)
+
+
+def lockstep(args) -> int:
+    from test_pair_batch import PolicyActions
+
+    W = args.worlds
+    seeds = list(range(500, 500 + 2 * W, 2))
+    worlds = [pe.PairPractice(args.folder, seed, True, True, args.pay) for seed in seeds]
+    # Deterministic, so that a state stepped from the same loading gives the same bits (MJWarp's
+    # order-free sums fit in memory at this size, not at training's).
+    gpu = PairGpu(args.folder, W, seed=3, pay=args.pay, deterministic=True)
+    policy = PolicyActions(args.policy, 2 * W, 77)
+    rng = np.random.default_rng(11)
+    obs = np.concatenate([w.reset() for w in worlds])
+    names = list(pe.INFO_NAMES)
+    # A try's first action apart from the rest: its first physics step switches the muscles on at
+    # exactly what they pull already, so each joint's strength limit equals its force and whether
+    # the implicit step damps it is the rounding's to decide, in PairPractice itself (nudged by
+    # 1e-9 rad it parts from itself by up to about 3e-2 rad there, by 3e-9 a few actions later).
+    groups = ("later", "first")
+    obs_gap = {g: {name: [] for name in BLOCKS} for g in groups}
+    pay_gap, qpos_gap = {g: [] for g in groups}, {g: [] for g in groups}
+    where_gaps = []
+    events = {"compared": 0, "falls": 0, "tries out": 0, "punch keys": 0, "landed": 0, "knockouts": 0}
+    differ = {g: {"fell": 0, "out": 0, "landed": 0, "punched": 0, "move": 0, "punch on": 0} for g in groups}
+    examples = []
+    began = time.perf_counter()
+    for t in range(args.actions):
+        actions = policy(obs).reshape(W, 2, -1)
+        load_practice(gpu, worlds)
+        starting = [world.time == 0.0 for world in worlds]
+        hit = rng.random((W, 2, 2)) < args.key_rate
+        pick = rng.integers(0, 10, (W, 2, 2))
+        cpu = []
+        for w, world in enumerate(worlds):
+            values = []
+            for at in range(2):
+                for k in range(2):
+                    if world.sides[k].player != pe.IDLE:
+                        values.append(0 if hit[w, at, k] else 1)
+                        if hit[w, at, k]:
+                            values.append(int(pick[w, at, k]))
+            real, world.rng = world.rng, ScriptedKeys(values)
+            cpu.append(world.step(actions[w]))
+            world.rng = real
+        g_obs, g_pay, g_fell, g_out, g_final, g_infos = (x.cpu().numpy() for x in gpu.step(
+            torch.as_tensor(actions.reshape(2 * W, -1)), (torch.as_tensor(hit), torch.as_tensor(pick))))
+        g_qpos = gpu.t_qpos.cpu().numpy()
+        g_on = gpu.s["p_on"].cpu().numpy()
+        for w, world in enumerate(worlds):
+            c_obs, c_pay, c_fell, c_out, c_infos = cpu[w]
+            g = groups[int(starting[w])]
+            rows = slice(2 * w, 2 * w + 2)
+            ended = bool(np.any(c_fell | c_out))
+            same_end = bool(np.array_equal(c_fell, g_fell[rows]) and np.array_equal(c_out, g_out[rows]))
+            differ[g]["fell"] += int(np.sum(c_fell != g_fell[rows]))
+            differ[g]["out"] += int(np.sum(c_out != g_out[rows]))
+            c_info = np.array([[i[name] for name in names] for i in c_infos])
+            g_info = g_infos[rows]
+            for name in ("landed", "punched", "move"):
+                differ[g][name] += int(np.sum(c_info[:, names.index(name)] != g_info[:, names.index(name)]))
+            events["compared"] += 2
+            events["falls"] += int(c_fell.sum())
+            events["tries out"] += int((c_out & ~c_fell).sum())
+            events["punch keys"] += int(c_info[:, names.index("punched")].sum())
+            events["landed"] += int(c_info[:, names.index("landed")].sum())
+            events["knockouts"] += int(world.knocked_out)
+            if not same_end:
+                continue
+            got = g_final[rows] if ended else g_obs[rows]
+            for name, (lo, hi) in BLOCKS.items():
+                obs_gap[g][name].append(np.abs(c_obs[:, lo:hi] - got[:, lo:hi]).max(axis=1))
+            gap = np.abs(c_pay - g_pay[rows])
+            pay_gap[g].append(gap)
+            if g == "later" and gap.max() > 1e-2 and len(examples) < 6:
+                k = int(np.argmax(gap))
+                examples.append(f"action {t}, world {w}, fighter {k}: pay {c_pay[k]:.4f} on the CPU, {g_pay[2 * w + k]:.4f} "
+                                f"on the GPU; info " + ", ".join(
+                                    f"{name} {c_info[k, i]:.4g}/{g_info[k, i]:.4g}" for i, name in enumerate(names)
+                                    if abs(c_info[k, i] - g_info[k, i]) > 1e-3))
+            if not ended:
+                differ[g]["punch on"] += int(np.sum(np.array([s.punch is not None for s in world.sides])
+                                                    != g_on[w].astype(bool)))
+                qpos_gap[g].append(np.abs(world.data.qpos - g_qpos[w]).max())
+                if g == "later":
+                    where_gaps.append((float(qpos_gap[g][-1]), float(gap.max()), t, w, float(world.time)))
+        # The CPU worlds go on (a try that ended begun again), the AI seeing what they saw.
+        out_obs = []
+        for w, world in enumerate(worlds):
+            c_obs, _, c_fell, c_out, _ = cpu[w]
+            out_obs.append(world.reset() if np.any(c_fell | c_out) else c_obs)
+        obs = np.concatenate(out_obs)
+    seconds = time.perf_counter() - began
+    print(f"{events['compared']:,} fighter-actions compared from PairPractice's own states in {seconds:.0f} s "
+          f"({W} worlds x {args.actions} actions, pay {args.pay}, keys {args.key_rate:.0%} of the engine's steps)")
+    print("went through: " + ", ".join(f"{name} {count}" for name, count in events.items() if name != "compared"))
+    for g, title in (("later", "every action but a try's first"), ("first", "a try's first action")):
+        p, q = np.concatenate(pay_gap[g] or [np.zeros(0)]), np.array(qpos_gap[g])
+        print(f"{title} ({len(p):,} fighter-actions):")
+        print("  parted: " + ", ".join(f"{name} {count}" for name, count in differ[g].items()))
+        if not len(p):
+            continue
+        print("  what each fighter sees, largest gap a fighter-action (median, 99.9%, most):")
+        for name, gaps in obs_gap[g].items():
+            x = np.concatenate(gaps)
+            print(f"    {name:12s} {np.median(x):.2e}  {np.percentile(x, 99.9):.2e}  {x.max():.2e}")
+        print(f"  pay gap: median {np.median(p):.2e}, 99.9% {np.percentile(p, 99.9):.2e}, most {p.max():.2e}; "
+              f"{int(np.sum(p > 1e-2))} fighter-actions over 0.01")
+        if len(q):
+            print(f"  joints' and roots' places after the action (largest a world): median {np.median(q):.2e}, "
+                  f"99.9% {np.percentile(q, 99.9):.2e}, most {q.max():.2e}")
+    for line in examples:
+        print("  " + line)
+    worst = sorted(where_gaps, reverse=True)[:6]
+    print("largest joint gaps past a try's first action: " + "; ".join(
+        f"{q:.1e} (pay {pg:.1e}) at action {t}, world {w}, {s:.2f} s into its try" for q, pg, t, w, s in worst))
+    p = np.concatenate(pay_gap["later"])
+    discrete = sum(differ["later"].values())
+    bad = discrete > 0.002 * len(p) or np.percentile(p, 99.9) > 0.05
+    print("RESULT:", "the GPU's practice parts from PairPractice's beyond rounding" if bad
+          else "the GPU's practice follows PairPractice's to rounding")
+    return 1 if bad else 0
+
+
+# -- the statistics -------------------------------------------------------------------------------
+
+STATS = ("falls", "tries", "punch keys", "landings", "landing speed", "head turn", "pay", "task", "effort",
+         "guard", "jump", "speed")
+
+
+def collect(step, reset, act, actions: int, worlds: int, to_numpy):
+    """Plays `actions` actions; gives, per world, the counts and sums the statistics need."""
+    names = list(pe.INFO_NAMES)
+    col = {name: names.index(name) for name in names}
+    per = {name: np.zeros(worlds) for name in ("samples", "falls", "tries", "punch keys", "landings", "pay", "task",
+                                               "effort", "guard", "jump", "speed")}
+    speeds, turns = [], []
+    obs = reset()
+    for _ in range(actions):
+        obs, pay, fell, out, _, infos = step(act(obs))
+        pay, fell, out, infos = (to_numpy(x) for x in (pay, fell, out, infos))
+        w = np.arange(len(pay)) // 2
+        np.add.at(per["samples"], w, 1)
+        np.add.at(per["falls"], w, fell)
+        np.add.at(per["tries"], w, fell | out)
+        np.add.at(per["punch keys"], w, infos[:, col["punched"]])
+        landed = infos[:, col["landed"]] > 0
+        np.add.at(per["landings"], w, landed)
+        speeds.append(infos[landed, col["landing_speed"]])
+        turns.append(infos[landed, col["head_turn"]])
+        np.add.at(per["pay"], w, pay)
+        for name in ("task", "effort", "guard", "jump", "speed"):
+            np.add.at(per[name], w, infos[:, col[name]])
+    return per, np.concatenate(speeds), np.concatenate(turns)
+
+
+def summarise(per, speeds, turns):
+    """Each statistic's value and its standard error from the spread between worlds."""
+    minutes = per["samples"] / 1800.0
+    out = {}
+    for name in ("falls", "tries", "punch keys", "landings"):
+        rate = per[name] / minutes
+        out[name] = (per[name].sum() / minutes.sum(), rate.std() / np.sqrt(len(rate)))
+    for name in ("pay", "task", "effort", "guard", "jump", "speed"):
+        mean = per[name] / per["samples"]
+        out[name] = (per[name].sum() / per["samples"].sum(), mean.std() / np.sqrt(len(mean)))
+    for name, values in (("landing speed", speeds), ("head turn", turns)):
+        out[name] = (values.mean() if len(values) else float("nan"),
+                     values.std() / np.sqrt(max(len(values), 1)))
+    return out
+
+
+def stats(args) -> int:
+    from pair_batch import PairBatch
+    from test_pair_batch import PolicyActions
+
+    gpu = PairGpu(args.folder, args.gpu_worlds, seed=21, pay=args.pay)
+    policy = GpuPolicy(args.policy, 5)
+    began = time.perf_counter()
+    g = collect(gpu.step, gpu.reset, policy, args.actions, args.gpu_worlds, lambda x: x.cpu().numpy())
+    g_seconds = time.perf_counter() - began
+    seeds = list(range(9000, 9000 + 2 * args.cpu_worlds))
+    cpu = PairBatch(args.folder, seeds, True, True, pay=args.pay)
+    act = PolicyActions(args.policy, len(seeds), 6)
+    began = time.perf_counter()
+    c = collect(cpu.step, cpu.reset, act, args.actions, args.cpu_worlds, np.asarray)
+    c_seconds = time.perf_counter() - began
+    gs, cs = summarise(*g), summarise(*c)
+    print(f"GPU: {args.gpu_worlds} worlds x {args.actions} actions ({g[0]['samples'].sum() / 1800:.0f} fighter-minutes, "
+          f"{g_seconds:.0f} s); CPU PairBatch: {args.cpu_worlds} worlds ({c[0]['samples'].sum() / 1800:.0f} "
+          f"fighter-minutes, {c_seconds:.0f} s); the same AI ({args.policy}), pay {args.pay}")
+    print(f"{'':22s}{'GPU':>12s}{'CPU':>12s}{'apart, in chance':>18s}")
+    worst = 0.0
+    for name, unit in (("falls", "a fighter-minute"), ("tries", "a fighter-minute"),
+                       ("punch keys", "a fighter-minute"), ("landings", "a fighter-minute"),
+                       ("landing speed", "m/s"), ("head turn", "rad/s"), ("pay", "an action"),
+                       ("task", "an action"), ("effort", "an action"), ("guard", "an action"), ("jump", "an action"),
+                       ("speed", "m/s")):
+        (gv, ge), (cv, ce) = gs[name], cs[name]
+        z = (gv - cv) / max(np.hypot(ge, ce), 1e-12)
+        worst = max(worst, abs(z))
+        print(f"{name + ' (' + unit + ')':40s}{gv:10.4g}{cv:12.4g}{z:+12.1f}")
+    print("(apart, in chance: the gap over its standard error; beyond about 3 chance alone rarely parts them)")
+    return 0
+
+
+# -- the timing -----------------------------------------------------------------------------------
+
+def timing(args) -> int:
+    for worlds in [int(x) for x in args.sizes.split(",")]:
+        gpu = PairGpu(args.folder, worlds, seed=31, pay=args.pay)
+        policy = GpuPolicy(args.policy, 8)
+        obs = gpu.reset()
+        for _ in range(10):
+            obs = gpu.step(policy(obs))[0]
+        torch.cuda.synchronize()
+        began = time.perf_counter()
+        for _ in range(args.actions):
+            obs = gpu.step(policy(obs))[0]
+        torch.cuda.synchronize()
+        seconds = time.perf_counter() - began
+        samples = 2 * worlds * args.actions
+        print(f"{worlds} worlds: {samples / seconds:,.0f} samples a second ({1e3 * seconds / args.actions:.1f} ms an "
+              f"action, the AI acting on the GPU, no learning); blows crowded out: {gpu.crowded()}", flush=True)
+        del gpu
+        torch.cuda.empty_cache()
+    return 0
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    p.add_argument("--folder", type=Path, default=Path("output/mujoco_firm"))
+    p.add_argument("--policy", type=Path, required=True)
+    p.add_argument("--pay", default="rock")
+    p.add_argument("--lockstep", action="store_true")
+    p.add_argument("--stats", action="store_true")
+    p.add_argument("--time", action="store_true")
+    p.add_argument("--worlds", type=int, default=32)
+    p.add_argument("--actions", type=int, default=600)
+    p.add_argument("--key-rate", type=float, default=1 / 15, help="the lockstep's chance of a key on each engine step")
+    p.add_argument("--gpu-worlds", type=int, default=256)
+    p.add_argument("--cpu-worlds", type=int, default=64)
+    p.add_argument("--sizes", default="1024,2048,4096")
+    args = p.parse_args()
+    result = 0
+    if args.lockstep:
+        result |= lockstep(args)
+    if args.stats:
+        result |= stats(args)
+    if args.time:
+        result |= timing(args)
+    sys.exit(result)
+
+
+if __name__ == "__main__":
+    main()
