@@ -43,7 +43,7 @@ import torch.nn as nn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fighter_env import ACT, JOINTS, OBS  # noqa: E402
-from pool import GROUP, Pool  # noqa: E402
+from pool import GROUP, PAIR_GROUP, Pool  # noqa: E402
 
 # What the copy never varies, masked from the AI (indices of what it sees):
 # its last action's toes (stiff feet); without the punches (`--no-punches`,
@@ -299,8 +299,12 @@ def main():
     parser.add_argument("--pipes", action="store_true",
                         help="the old copies: plain Practice copies, their arrays pickled through pipes (`Copies`), "
                              "not the shared-memory pool of copies stepped together (`pool.Pool`)")
-    parser.add_argument("--group", type=int, default=GROUP,
-                        help="copies at a time through their physics steps in each worker of the pool (0: all)")
+    parser.add_argument("--plain", action="store_true",
+                        help="the pool steps plain Practice (PairPractice) copies one at a time, not their fast twins: "
+                             "the same practice, slower, to check the twins against")
+    parser.add_argument("--group", type=int, default=None,
+                        help=f"copies (with the punches, worlds) at a time through their physics steps in each worker "
+                             f"of the pool (0: all; left out, {GROUP}, for the pairs {PAIR_GROUP})")
     parser.add_argument("--steps", type=int, default=32, help="actions each copy takes per update")
     parser.add_argument("--epochs", type=int, default=5)
     parser.add_argument("--minibatches", type=int, default=4)
@@ -380,9 +384,10 @@ def main():
     else:
         copies = Pool(str(args.folder), args.workers, args.envs, args.seed, not args.no_vary, not args.no_punches,
                       info=INFO if args.no_punches else INFO_PAIRS, pay=args.pay,
-                      group=args.group)
-        alone = "Practice" if args.no_punches else "PairPractice, two fighters a world"
-        print("copies stepped together (batch_env.PracticeBatch, checked against Practice: " + copies.check_message + ")"
+                      group=args.group, fast=not args.plain)
+        twin, alone = (("batch_env.PracticeBatch", "Practice") if args.no_punches
+                       else ("pair_batch.PairBatch, two fighters a world", "PairPractice"))
+        print(f"copies stepped together ({twin}, checked against {alone}: {copies.check_message})"
               if copies.fast else f"copies stepped one world at a time ({alone})", flush=True)
     n = copies.count
     obs = torch.as_tensor(copies.reset(), device=device)
@@ -450,6 +455,9 @@ def main():
         # back on itself (run pair20).
         valued_on = []
         began = time.perf_counter()
+        # Of the rollout, the time spent waiting on the copies to step (the
+        # rest is the AI working out its actions and the buffers).
+        waited = 0.0
         for t in range(T):
             with torch.no_grad():
                 x = norm(obs)
@@ -469,8 +477,10 @@ def main():
                 u = mean + spread.exp() * eps
                 logp = gaussian_log_prob(u, mean, spread)
                 value = critic(x)
-            action = engine_action(torch.tanh(u))
-            nxt, pay, fell, out, final, info = copies.step(action.cpu().numpy())
+            action = engine_action(torch.tanh(u)).cpu().numpy()
+            asked = time.perf_counter()
+            nxt, pay, fell, out, final, info = copies.step(action)
+            waited += time.perf_counter() - asked
             pay_t = torch.as_tensor(pay, device=device)
             out_t = torch.as_tensor(out & ~fell, device=device)
             if out_t.any():
@@ -571,7 +581,8 @@ def main():
                   f"speeds stand {speeds[0]:+.2f} advance {speeds[1]:+.2f} retreat {speeds[2]:+.2f} m/s, "
                   f"noise {row[14]:.2f}, lr {lr:.1e}; punches {row[17]:.0f}/min landing {row[18]:.0%} at {row[19]:.1f} m/s, "
                   f"on the guard {row[21]:.0%} at {row[22]:.1f} m/s, head turned {row[24]:.1f} rad/s a landing, "
-                  f"proper {row[20]:.2f}; rollout {timing[0]:.2f} s, update {timing[1]:.2f} s", flush=True)
+                  f"proper {row[20]:.2f}; rollout {timing[0]:.2f} s ({waited:.2f} waiting on the copies), "
+                  f"update {timing[1]:.2f} s", flush=True)
         if elapsed / 60 >= next_save:
             save(args.out / f"policy_{int(round(next_save))}.pt", actor, norm, args.folder, samples, elapsed / 60)
             next_save += args.save_every

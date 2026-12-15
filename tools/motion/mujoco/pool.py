@@ -14,10 +14,12 @@ The copies are the same as `Copies`' (copy `k` of worker `w` seeded
 `(seed * 100 + w) * 1000 + k`) and lie in the same order, so a run gives
 the same numbers with either.
 
-With the punches, the copies practise in pairs (`pair_env.PairList`, the
-two fighters of a world in two rows next to each other, as the engine's
-practice has them since the user's go of 2026-12-14), stepped one world at
-a time: `PracticeBatch` steps only a fighter alone.
+With the punches, the copies practise in pairs (the two fighters of a world
+in two rows next to each other, as the engine's practice has them since the
+user's go of 2026-12-14): each worker steps its worlds together with
+`pair_batch.PairBatch`, after a start-up check that they practise exactly as
+`pair_env.PairPractice` (`test_pair_batch.check`), else one world at a time
+(`pair_env.PairList`), slower but the same.
 """
 
 from __future__ import annotations
@@ -35,8 +37,11 @@ from fighter_env import ACT, OBS  # noqa: E402
 STEP, RESET, STATS, CLOSE = 1, 2, 3, 4
 RING = 4  # commands a worker may have waiting
 # Copies at a time through their physics steps: 10 of 30 a worker was the
-# fastest on the laptop (2026-12-13, `bench.py --practice`).
+# fastest on the laptop (2026-12-13, `bench.py --practice`); for the pairs,
+# worlds at a time, all of a worker's (0) the fastest of 5, 10 and 30 of 30
+# (2026-12-15, `bench.py --profile`).
 GROUP = 10
+PAIR_GROUP = 0
 
 
 def _layout(count: int, workers: int, info: int):
@@ -73,7 +78,11 @@ def _worker(name, layout, w, folder, envs, seed, vary, punches, info, fast, grou
     try:
         arrays = _views(shm.buf, layout)
         seeds = [seed * 1000 + k for k in range(envs)]
-        if punches:
+        if punches and fast:
+            from pair_batch import PairBatch
+
+            copies = PairBatch(Path(folder), seeds, vary, punches, info, pay, group)
+        elif punches:
             from pair_env import PairList
 
             copies = PairList(Path(folder), seeds, vary, punches, info, pay)
@@ -127,36 +136,48 @@ def _worker(name, layout, w, folder, envs, seed, vary, punches, info, fast, grou
 class Pool:
     """`workers` processes of `envs` copies each (`ppo.Copies`' arguments),
     `info` the names of the info columns (`ppo.INFO`); `fast` steps them
-    with `PracticeBatch`, `group` at a time through their physics steps,
-    once `check_steps` steps of it matched `Practice` (0: trust it
-    unchecked)."""
+    with `PracticeBatch` (with the punches, the pairs' `PairBatch`), `group`
+    copies (worlds) at a time through their physics steps (None: `GROUP`,
+    for the pairs `PAIR_GROUP`), once `check_steps` steps of it matched
+    `Practice` (`PairPractice`; 0: trust it unchecked)."""
 
     def __init__(self, folder: str, workers: int, envs: int, seed: int, vary: bool, punches: bool, info=None,
-                 fast: bool = True, group: int = GROUP, check_steps: int = 200, pay: str = "damage"):
-        from batch_env import INFO_NAMES
+                 fast: bool = True, group: int | None = None, check_steps: int = 200, pay: str = "damage"):
+        if punches:
+            from pair_env import INFO_NAMES
+        else:
+            from batch_env import INFO_NAMES
 
         info = list(info) if info is not None else list(INFO_NAMES)
         self.envs, self.workers = envs, workers
         self.count = count = workers * envs
         self.check_message = "not checked"
-        if punches:
-            if envs % 2:
-                raise ValueError("the pairs need an even number of copies a worker (--envs)")
-            fast = False
-            self.check_message = "pairs: no fast twin yet"
+        if punches and envs % 2:
+            raise ValueError("the pairs need an even number of copies a worker (--envs)")
+        if group is None:
+            group = PAIR_GROUP if punches else GROUP
         if fast and check_steps > 0:
-            from test_batch import check
-
+            twin, reference, test = (("pair_batch.PairBatch", "pair_env.PairPractice", "test_pair_batch.py") if punches
+                                     else ("batch_env.PracticeBatch", "fighter_env.Practice", "test_batch.py"))
             try:
-                seeds = [(seed * 100) * 1000 + k for k in range(min(envs, 6))]
-                ok, said, _ = check(Path(folder), seeds, vary, punches, check_steps, info)
+                if punches:
+                    from test_pair_batch import check
+
+                    # Six worlds for 3/4 of the steps: about 5 s.
+                    seeds = [(seed * 100) * 1000 + k for k in range(min(envs, 12))]
+                    ok, said, _ = check(Path(folder), seeds, vary, check_steps * 3 // 4, info, pay)
+                else:
+                    from test_batch import check
+
+                    seeds = [(seed * 100) * 1000 + k for k in range(min(envs, 6))]
+                    ok, said, _ = check(Path(folder), seeds, vary, punches, check_steps, info)
             except Exception as e:  # noqa: BLE001 - any failure means: do not trust it
                 ok, said = False, f"it failed: {e!r}"
             self.check_message = said
             if not ok:
-                print(f"WARNING: the fast copies (batch_env.PracticeBatch) no longer practise as fighter_env.Practice "
-                      f"({said}); stepping Practice copies instead, slower. Bring PracticeBatch in step with "
-                      f"Practice (test_batch.py).", flush=True)
+                print(f"WARNING: the fast copies ({twin}) no longer practise as {reference} ({said}); stepping "
+                      f"{reference.split('.')[1]} copies instead, slower. Bring {twin.split('.')[1]} in step with "
+                      f"{reference.split('.')[1]} ({test}).", flush=True)
                 fast = False
         self.fast = fast
         layout = _layout(count, workers, len(info))
