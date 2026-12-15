@@ -175,13 +175,24 @@ FIGHTER, ARMS, PARTNER = ("2", "1"), ("6", "9"), ("8", "4")
 # as an arm in the guard is unless its fighter blocks, meets nothing of the
 # other; an arm throwing a punch meets the other's body (trunk and head) and
 # legs, and passes the other's punching arm; legs pass legs; bodies meet
-# bodies and legs. Each part's (contype, conaffinity), the first fighter's
-# body 2, legs 4 and punching arms 8, the second's 16, 32 and 64, everything
-# touching the floor (1); `striking` is what the practice gives an arm while
-# its punch is under way.
+# bodies. Each part's (contype, conaffinity), the first fighter's body 2,
+# legs 4 and punching arms 8, the second's 16, 32 and 64, everything touching
+# the floor (1); `striking` is what the practice gives an arm while its punch
+# is under way. Unlike the engine, where a leg meets the other's trunk, here
+# legs pass the other's body too (`--legs-meet-bodies` as the engine has it):
+# practised where a raised leg could shove the other's trunk while the rear
+# sole held, the AIs learned to kick with the front leg, and in the engine,
+# where the shove's push back slid the rear foot, they fell over backward
+# (2026-12-15; the user: "make it the same so that the leg will just pass
+# through").
 PAIR_PREFIXES = ("", "b_")
 PAIR_BUILT_APART = 0.52
 PAIR_BITS = (
+    {"body": ("2", "81"), "legs": ("4", "65"), "arms": ("0", "1"), "striking": ("8", "49")},
+    {"body": ("16", "11"), "legs": ("32", "9"), "arms": ("0", "1"), "striking": ("64", "7")},
+)
+# The bits as the engine has them, legs meeting the other's body.
+PAIR_BITS_LEGS_MEET_BODIES = (
     {"body": ("2", "113"), "legs": ("4", "81"), "arms": ("0", "1"), "striking": ("8", "49")},
     {"body": ("16", "15"), "legs": ("32", "11"), "arms": ("0", "1"), "striking": ("64", "7")},
 )
@@ -207,7 +218,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--skeleton", type=Path, default=Path("output/mujoco/skeleton.json"))
     parser.add_argument("--out", type=Path, default=Path("output/mujoco"))
+    parser.add_argument("--legs-meet-bodies", action="store_true",
+                        help="build the pair with legs meeting the other fighter's body, as the engine has it")
     args = parser.parse_args()
+    global PAIR_BITS
+    if args.legs_meet_bodies:
+        PAIR_BITS = PAIR_BITS_LEGS_MEET_BODIES
 
     s = json.loads(args.skeleton.read_text(encoding="utf-8"))
     H = s["units"]["height_m"]
