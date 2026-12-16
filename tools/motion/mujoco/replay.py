@@ -342,15 +342,17 @@ def compare(name: str, engine: np.ndarray, copy: np.ndarray, out: Path, label: s
 PUNCH_STARTS_AT = 9
 
 
-def blow_engine(name: str, spacing: float, full: np.ndarray, out: Path) -> np.ndarray:
+def blow_engine(name: str, spacing: float, full: np.ndarray, out: Path, starts_at: int = PUNCH_STARTS_AT,
+                label: str = "") -> np.ndarray:
     """The engine's left fighter throwing `full` (the engine's 20 numbers an
-    action) with the punch's key, at the right standing still `spacing` body
-    heights off (`print_blow`)."""
-    csv = (out / f"blow_{name}_{spacing:.2f}.csv").resolve()
-    written = (out / f"blow_{name}_{spacing:.2f}_engine.csv").resolve()
+    action) with the punch's key, so that action `starts_at` (counted from 1)
+    begins it, at the right standing still `spacing` body heights off
+    (`print_blow`)."""
+    csv = (out / f"blow_{label}{name}_{spacing:.2f}.csv").resolve()
+    written = (out / f"blow_{label}{name}_{spacing:.2f}_engine.csv").resolve()
     np.savetxt(csv, full, delimiter=",", fmt="%.6f")
     env = dict(**os.environ, RP_REPLAY_ACTIONS=str(csv), RP_REPLAY_OUT=str(written), RP_SPACING=f"{spacing}",
-               RP_REPLAY_KEY=f"{PUNCH_STARTS_AT}:{name}")
+               RP_REPLAY_KEY=f"{starts_at}:{name}")
     done = subprocess.run(
         ["cargo", "test", "--release", "--lib", "print_blow", "--", "--ignored", "--nocapture", "--exact",
          "simulation::ai_fighters::tests::replay::print_blow"],
@@ -361,11 +363,11 @@ def blow_engine(name: str, spacing: float, full: np.ndarray, out: Path) -> np.nd
     return np.loadtxt(written, delimiter=",", skiprows=1, ndmin=2)
 
 
-def blow_copy(name: str, spacing: float, full: np.ndarray, folder: Path) -> np.ndarray:
-    """The copy's first fighter throwing `full` with the punch's key at the
-    second standing still `spacing` body heights off, the pair's damage pay
-    and blows (`pair_env`); each engine step written as `print_blow` writes
-    its own."""
+def blow_copy(name: str, spacing: float, full: np.ndarray, folder: Path, starts_at: int = PUNCH_STARTS_AT) -> np.ndarray:
+    """The copy's first fighter throwing `full` with the punch's key (action
+    `starts_at`, counted from 1, begins it) at the second standing still
+    `spacing` body heights off, the pair's damage pay and blows (`pair_env`);
+    each engine step written as `print_blow` writes its own."""
     import pair_env
     from pair_env import CROSS_KEY, IDLE, JAB_KEY, PairPractice
 
@@ -393,7 +395,7 @@ def blow_copy(name: str, spacing: float, full: np.ndarray, folder: Path) -> np.n
 
     p.on_engine_step = read
     for k, action in enumerate(full):
-        if k == PUNCH_STARTS_AT - 1:
+        if k == starts_at - 1:
             s0.keys.append(JAB_KEY if name == "jab" else CROSS_KEY)
         state["action"] = k + 1
         p.step(np.stack([action, stance]))

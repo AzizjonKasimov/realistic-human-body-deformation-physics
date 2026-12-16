@@ -26,6 +26,12 @@ test binary, several at once; `--folder` plays a copy built elsewhere
 
 Writes `OUT/LABEL/` (each stretch's actions and both runs, as `replay.py`
 writes them) and `OUT/report.txt`. Read-only for the AIs.
+
+`--blows` (2026-12-16, to find where the practised AIs' punches lose speed in the engine: they
+land at 5.0 m/s in the copy and 4.3 to 4.7 in the engine) throws each AI's jab and cross at the
+other standing still from `--spacings`, closed loop in the copy, then the same actions in both
+worlds at the same spacing (`replay.blow_engine` and `blow_copy`): how fast each lands, the fist's
+fastest on the way, and how far the struck head's turning changes, into `OUT/blows.txt`.
 """
 
 from __future__ import annotations
@@ -252,6 +258,49 @@ def farthest(rows: np.ndarray, hand: str, start: float, length: float) -> tuple[
     return float(reach.max() * 1.75), float(rows[i, COL[f"{hand}_knuckles_y"]] * 1.75), float(t[i])
 
 
+def fist_speed(rows: np.ndarray, name: str, starts_at: int) -> float:
+    """The punching fist's fastest (m/s) from its key until it landed, or 0.5 s on, from rows as
+    `replay.blow_copy` and `print_blow` write them (its knuckles forward and up, body heights)."""
+    col = 4 if name == "cross" else 2
+    v = np.linalg.norm(np.diff(rows[:, col:col + 2], axis=0), axis=1) * 1.75 * 60.0
+    t = rows[1:, 0]
+    key = (starts_at - 1) / 30.0
+    landed = np.flatnonzero(rows[:, -1] > 0.0)
+    end = rows[landed[0], 0] if len(landed) else key + PUNCH_WINDOW
+    w = (t > key) & (t <= end + 1e-9)
+    return float(v[w].max()) if w.any() else float("nan")
+
+
+def blows(args, spacings) -> None:
+    """Each AI's jab and cross thrown in the copy at the other standing still (closed loop), then
+    the same actions thrown in both worlds (open loop, as `replay.py --blows` throws its scripts):
+    whether the same punch lands as fast, and turns the head as far, in the engine."""
+    from replay import blow_copy, blow_engine, blow_line
+
+    report = []
+    for policy in args.policies:
+        label = f"{policy.parent.name}_{policy.stem}"
+        out = args.out / label
+        out.mkdir(parents=True, exist_ok=True)
+        act = load_act(policy, args.folder)
+        lines = [f"{label} ({policy}), the same actions in both worlds:"]
+        for name, key in (("jab", JAB_KEY), ("cross", CROSS_KEY)):
+            for spacing in spacings:
+                full, at, outcome = throw_actions(act, args.folder, spacing, key)
+                starts = at + 1
+                e = blow_engine(name, spacing, full, out, starts_at=starts, label=f"{label}_")
+                c = blow_copy(name, spacing, full, args.folder, starts_at=starts)
+                lines.append(f"   {name} from {spacing:.2f}, thrown by the AI in the copy: {outcome}")
+                for rows, world in ((e, "engine"), (c, "MuJoCo")):
+                    lines.append(blow_line(name, spacing, rows, world)
+                                 + f"; the fist at most {fist_speed(rows, name, starts):.1f} m/s")
+        print("\n".join(lines), flush=True)
+        report += lines
+    args.out.mkdir(parents=True, exist_ok=True)
+    (args.out / "blows.txt").write_text("\n".join(report) + "\n", encoding="utf-8")
+    print(f"-> {args.out / 'blows.txt'}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("policies", type=Path, nargs="+")
@@ -261,10 +310,16 @@ def main():
     parser.add_argument("--plays", type=int, default=0, help="stretches of the pair's practice to play too")
     parser.add_argument("--seconds", type=float, default=2.0)
     parser.add_argument("--jobs", type=int, default=6, help="engine runs at once")
+    parser.add_argument("--blows", action="store_true",
+                        help="instead: each AI's punches thrown at the other standing still from --spacings, and the "
+                             "same actions in both worlds, to see whether the same punch lands as fast in the engine")
     args = parser.parse_args()
+    spacings = [float(v) for v in args.spacings.split(",") if v.strip()]
+    if args.blows:
+        blows(args, spacings)
+        return
     binary = test_binary()
     player = PairPlayer(args.folder)
-    spacings = [float(v) for v in args.spacings.split(",") if v.strip()]
     report = []
     for policy in args.policies:
         label = f"{policy.parent.name}_{policy.stem}"
