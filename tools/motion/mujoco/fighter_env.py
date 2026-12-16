@@ -471,6 +471,7 @@ class Punch:
         self.fastest = 0.0
         self.proper_done = False
         self.landed_speed = None
+        self.landed_weight = None
         self.landed_after = None
         self.landing_paid = None
         self.back_paid = False

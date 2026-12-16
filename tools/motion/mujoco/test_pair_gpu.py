@@ -147,6 +147,7 @@ def load_practice(gpu: PairGpu, worlds) -> None:
                 for i, spin in enumerate(side.spins[-RING:]):
                     host["spins"][w, k, (n - min(n, RING) + i) % RING] = spin
                 host["knuckles_then"][w, k] = np.array(side.knuckles_then)
+                host["arm_then"][w, k] = np.concatenate(side.arm_then)
                 punch = side.punch
                 host["p_on"][w, k] = punch is not None
                 host["p_id"][w, k] = 1
@@ -158,6 +159,7 @@ def load_practice(gpu: PairGpu, worlds) -> None:
                     torch_state["p_thrown"][w, k], torch_state["p_bent_back"][w, k] = punch.thrown, punch.bent_back
                     host["p_landed"][w, k] = punch.landed_after is not None
                     host["p_landed_speed"][w, k] = punch.landed_speed or 0.0
+                    host["p_landed_weight"][w, k] = punch.landed_weight or 0.0
                     host["p_landed_after"][w, k] = torch_state["p_landed_after"][w, k] = punch.landed_after or 0.0
                     host["p_paid_on"][w, k] = punch.landing_paid is not None
                     host["p_paid"][w, k] = punch.landing_paid or 0.0

@@ -66,9 +66,9 @@ def engine_action(a: torch.Tensor) -> torch.Tensor:
     return torch.cat([a[:, :JOINTS], zeros, a[:, JOINTS:]], dim=1)
 JAB_SEEN, CROSS_SEEN, AGE_SEEN = 54, 55, 56
 # The info columns logged (`pair_env.INFO_NAMES`, by name), how hard each landing on the head
-# turned it last.
+# turned it and the weight behind its fist last.
 INFO = ["task", "effort", "guard", "jump", "speed", "move", "proper", "landed", "landing_speed", "punched",
-        "guard_hit", "guard_hit_speed", "head_turn"]
+        "guard_hit", "guard_hit_speed", "head_turn", "landing_weight"]
 NORM_EPS = 1e-3  # as `xqc.Norms`'s batch norm
 WIDTH, DEPTH = 256, 4  # as `xqc.Actor` (ACTOR_WIDTH, ACTOR_DEPTH)
 
@@ -296,6 +296,10 @@ def main():
     parser.add_argument("--norm-count", type=float, default=2e5, help="with --init: the count the input statistics go on from (small: they adapt to the new practice)")
     parser.add_argument("--punch-boost", type=float, default=1.0, help="while a punch is under way, its arm's and the trunk's trial noise this many times wider")
     parser.add_argument("--arm-noise", type=float, default=0.0, help="the arms' trial noise to start from (before the tanh), so that an AI that never punched tries punches")
+    parser.add_argument("--fixed-weight", action="store_true",
+                        help="a boxer's 2.9 kg behind every cross and 1.3 behind every jab (pair_env.PUNCH_WEIGHT), as before "
+                             "2026-12-16, for a control: not the weight the arm carries along the punch (pair_env.ARM_WEIGHT, "
+                             "as the engine's AI fighters')")
     args = parser.parse_args()
 
     args.out.mkdir(parents=True, exist_ok=True)
@@ -336,6 +340,10 @@ def main():
         fighter_env.PUNCH_BODY_JUMP = args.punch_body_jump
     if args.grip:
         fighter_env.SOLE_GRIP = tuple(args.grip)
+    if args.fixed_weight:
+        import pair_env
+
+        pair_env.ARM_WEIGHT = False
     if args.check_actions > 0:
         # The GPU's practice beside PairPractice's, move by move, played by the AI the run starts
         # from: training stops here if a rule differs between them.
@@ -399,7 +407,7 @@ def main():
     writer.writerow(["update", "minutes", "samples", "samples_per_s", "pay", "try_seconds", "falls_per_min", "task",
                      "effort", "guard", "jump", "stand_speed", "advance_speed", "retreat_speed", "std", "lr", "kl",
                      "punches_per_min", "landed_share", "landing_speed", "proper_pay", "guard_hit_share", "guard_hit_speed",
-                     "valued_on", "head_turn"])
+                     "valued_on", "head_turn", "landing_weight"])
     start = time.perf_counter()
     samples, update = 0, 0
     next_save = args.save_every if args.save_every > 0 else float("inf")
@@ -538,6 +546,7 @@ def main():
         row += [guarded / punched if punched else float("nan"), float(info[info[:, 10] > 0, 11].mean()) if guarded else float("nan")]
         row += [float(np.mean(valued_on)) if valued_on else float("nan")]
         row += [float(info[info[:, 7] > 0, 12].mean()) if landed and info.shape[1] > 12 else float("nan")]
+        row += [float(info[info[:, 7] > 0, 13].mean()) if landed and info.shape[1] > 13 else float("nan")]
         writer.writerow([f"{v:.5g}" if isinstance(v, float) else v for v in row])
         log.flush()
         if update % 10 == 1:
@@ -545,7 +554,8 @@ def main():
                   f"tries {row[5]:4.1f} s, falls {row[6]:5.2f}/fighter-min, task {row[7]:.2f}, effort {row[8]:.3f}, "
                   f"speeds stand {speeds[0]:+.2f} advance {speeds[1]:+.2f} retreat {speeds[2]:+.2f} m/s, "
                   f"noise {row[14]:.2f}, lr {lr:.1e}; punches {row[17]:.0f}/min landing {row[18]:.0%} at {row[19]:.1f} m/s, "
-                  f"on the guard {row[21]:.0%} at {row[22]:.1f} m/s, head turned {row[24]:.1f} rad/s a landing, "
+                  f"on the guard {row[21]:.0%} at {row[22]:.1f} m/s, head turned {row[24]:.1f} rad/s a landing "
+                  f"({row[25]:.2f} kg behind the fist), "
                   f"proper {row[20]:.2f}; rollout {timing[0]:.2f} s ({waited:.2f} waiting on the copies), "
                   f"update {timing[1]:.2f} s", flush=True)
         if elapsed / 60 >= next_save:

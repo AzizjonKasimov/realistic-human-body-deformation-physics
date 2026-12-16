@@ -38,7 +38,8 @@ What differs from the CPU copies:
   world may let touch (each arm striking), and a contact filter switches the arms' contacts per
   world (`_arm_filter`), as `PairPractice.arm_strikes` sets the CPU model's bits.
 - A landing's blow takes the struck point's speed as `_start_blow` does, the head's speed at its
-  centre of mass and its turning about the head's origin (not the point's true speed; see there).
+  centre of mass and its turning about the head's origin (not the point's true speed; see there),
+  and the weight behind the fist as `weight_behind_fist` does (`pair_env.ARM_WEIGHT`).
 - Only the pays measured by the blow's damage (`damage`, `rock`, `hard`); the fist's speed pay
   (`speed`, a control) is not here. The touch's own push in `_start_blow` (`given`) is not here
   either: this model's hands never touch a head (checked as it loads).
@@ -256,7 +257,8 @@ def _post_step(
     # The fighters' tables.
     facing: wp.array(dtype=float), skull_a: wp.array(dtype=int), skull_b: wp.array(dtype=int),
     head_geom: wp.array(dtype=int), head_body: wp.array(dtype=int), knuckle: wp.array2d(dtype=int),
-    body_rootid: wp.array(dtype=int), punch_weight: wp.array(dtype=float),
+    body_rootid: wp.array(dtype=int), punch_weight: wp.array(dtype=float), arm_weight: int,
+    arm_body: wp.array2d(dtype=int),
     # MJWarp's arrays.
     site_xpos: wp.array2d(dtype=wp.vec3), geom_xpos: wp.array2d(dtype=wp.vec3), geom_xquat: wp.array2d(dtype=wp.quat),
     geom_size: wp.array2d(dtype=wp.vec3), xipos: wp.array2d(dtype=wp.vec3), xpos: wp.array2d(dtype=wp.vec3),
@@ -268,7 +270,8 @@ def _post_step(
     p_landed_sub: wp.array2d(dtype=int), p_landed_speed: wp.array2d(dtype=float),
     p_landed_after: wp.array2d(dtype=float), p_age: wp.array2d(dtype=float), p_id: wp.array2d(dtype=int),
     p_paid_on: wp.array2d(dtype=int), p_paid: wp.array2d(dtype=float), p_head_turn: wp.array2d(dtype=float),
-    knuckles_then: wp.array3d(dtype=wp.vec3), blow_on: wp.array3d(dtype=int), blow_start: wp.array3d(dtype=int),
+    knuckles_then: wp.array3d(dtype=wp.vec3), arm_then: wp.array3d(dtype=wp.vec3),
+    p_landed_weight: wp.array2d(dtype=float), blow_on: wp.array3d(dtype=int), blow_start: wp.array3d(dtype=int),
     blow_punch: wp.array3d(dtype=int), blow_after: wp.array3d(dtype=float), push_on: wp.array3d(dtype=int),
     push_hand: wp.array3d(dtype=int), push_at: wp.array3d(dtype=wp.vec3), push_way: wp.array3d(dtype=wp.vec3),
     push_momentum: wp.array3d(dtype=float), push_done: wp.array3d(dtype=int), owed: wp.array2d(dtype=float),
@@ -312,8 +315,25 @@ def _post_step(
                     # together along the fist's way, passed over `BLOW_SECONDS`.
                     way = wp.vec3(moved[0], 0.0, moved[2])
                     size_way = wp.length(way)
+                    # The weight behind the fist (`weight_behind_fist`): its upper arm, forearm and
+                    # hand moved along the fist's way since this engine step began, by mass, over the
+                    # knuckles' own move, between the hand's mass and the arm's.
+                    weight = punch_weight[hand]
                     if size_way >= 1e-9:
                         way = way / size_way
+                        if arm_weight != 0:
+                            carried = float(0.0)
+                            whole = float(0.0)
+                            least = float(0.0)
+                            for part in range(3):
+                                part_body = arm_body[k, hand * 3 + part]
+                                mass = body_mass[w, part_body]
+                                carried = carried + mass * wp.dot(xipos[w, part_body] - arm_then[w, k, hand * 3 + part], way)
+                                whole = whole + mass
+                                least = mass
+                            weight = wp.clamp(carried / size_way, least, whole)
+                    p_landed_weight[w, k] = weight
+                    if size_way >= 1e-9:
                         struck = head_body[o]
                         # The struck point's speed as `_start_blow` takes it: the head's speed at its
                         # centre of mass (`mj_objectVelocity` of the body) and its turning about the
@@ -327,7 +347,7 @@ def _post_step(
                         lever = point - xipos[w, struck]
                         arm = lever[2] * way[0] - lever[0] * way[2]
                         struck_inverse = 1.0 / body_mass[w, struck] + arm * arm / body_inertia[w, struck][1]
-                        momentum = wp.max(closing, 0.0) / (1.0 / punch_weight[hand] + struck_inverse)
+                        momentum = wp.max(closing, 0.0) / (1.0 / weight + struck_inverse)
                         if momentum > 0.0:
                             free = int(-1)
                             for i in range(2):
@@ -384,6 +404,8 @@ def _post_step(
         for k in range(2):
             for hand in range(2):
                 knuckles_then[w, k, hand] = site_xpos[w, knuckle[k, hand]]
+                for part in range(3):
+                    arm_then[w, k, hand * 3 + part] = xipos[w, arm_body[k, hand * 3 + part]]
 
 
 @wp.kernel
@@ -469,6 +491,8 @@ class PairGpu:
         self.arm_j = _long([joints for _, joints in f0.arms], dev)
         self.arm_share = _float([1.0, 1.0, 0.5], dev)
         self.knuckles, self.shoulders = _long(both(lambda s: s.knuckles), dev), _long(both(lambda s: s.shoulders), dev)
+        # Each fighter's arms' upper arm, forearm and hand, as bodies, hand by hand (`arm_parts`).
+        self.arm_body = _long(both(lambda s: np.concatenate(s.arm_parts)), dev)
         self.jaw_site = _long(both(lambda s: s.jaw_site), dev)
         self.skull_a = _long(both(lambda s: s.skull_ends[0, 0]), dev)
         self.skull_b = _long(both(lambda s: s.skull_ends[0, 1]), dev)
@@ -610,6 +634,8 @@ class PairGpu:
         self.k_head_geom, self.k_knuckle = a(both(lambda s: s.head_geom)), a(both(lambda s: s.knuckles))
         self.k_rootid = a(gpu.body_rootid)
         self.k_punch_weight = a(pe.PUNCH_WEIGHT, wp.float32)
+        self.k_arm_weight = int(pe.ARM_WEIGHT)
+        self.k_arm_body = a(both(lambda s: np.concatenate(s.arm_parts)))
         if sorted(speed_joints) != sorted(meta.get("speed_strength_joints", fe.SPEED_STRENGTH_JOINTS)):
             raise RuntimeError("the fighters read their speed joints differently")
 
@@ -626,6 +652,7 @@ class PairGpu:
             spins=f(2, RING), nspins=i(),
             p_on=i(2), p_hand=i(2), p_landed=i(2), p_landed_sub=i(2), p_landed_speed=f(2), p_landed_after=f(2),
             p_age=f(2), p_id=i(2), p_paid_on=i(2), p_paid=f(2), p_head_turn=f(2), knuckles_then=v(2, 2),
+            arm_then=v(2, 6), p_landed_weight=f(2),
             blow_on=i(2, 2), blow_start=i(2, 2), blow_punch=i(2, 2), blow_after=f(2, 2), owed=f(2),
             knocked_out=i(), crowded=i(),
         )
@@ -669,12 +696,12 @@ class PairGpu:
         wp.launch(_post_step, dim=self.W, inputs=[
             sub, h, PAY_MODES[self.pay],
             self.k_facing, self.k_skull_a, self.k_skull_b, self.k_head_geom, self.k_head_body, self.k_knuckle,
-            self.k_rootid, self.k_punch_weight,
+            self.k_rootid, self.k_punch_weight, self.k_arm_weight, self.k_arm_body,
             d.site_xpos, d.geom_xpos, d.geom_xquat, m.geom_size, d.xipos, d.xpos, d.cvel, d.subtree_com, m.body_mass,
             m.body_inertia,
             s["skull_angle"], s["spins"], s["nspins"], s["p_on"], s["p_hand"], s["p_landed"], s["p_landed_sub"],
             s["p_landed_speed"], s["p_landed_after"], s["p_age"], s["p_id"], s["p_paid_on"], s["p_paid"],
-            s["p_head_turn"], s["knuckles_then"], s["blow_on"], s["blow_start"], s["blow_punch"], s["blow_after"],
+            s["p_head_turn"], s["knuckles_then"], s["arm_then"], s["p_landed_weight"], s["blow_on"], s["blow_start"], s["blow_punch"], s["blow_after"],
             s["push_on"], s["push_hand"], s["push_at"], s["push_way"], s["push_momentum"], s["push_done"],
             s["owed"], s["knocked_out"], s["crowded"]])
         if sub % 4 == 3:
@@ -873,6 +900,7 @@ class PairGpu:
         a, b = X[:, self.skull_a], X[:, self.skull_b]
         put(s["skull_angle"], torch.atan2(b[..., 2] - a[..., 2], (b[..., 0] - a[..., 0]) * self.facing))
         put(s["knuckles_then"], X[:, self.knuckles])
+        put(s["arm_then"], self.t_xipos[:, self.arm_body])
         put(self.player, self.players[torch.randint(0, len(self.players), (W, 2), device=dev, generator=self.gen)])
         put(self.move, torch.full((W, 2), fe.STAND, dtype=torch.long, device=dev))
         for name in ("walk_left", "age", "last", "p_age", "p_landed_after"):
@@ -1060,7 +1088,8 @@ class PairGpu:
         info = {"task": task, "effort": effort / 2, "guard": guard / 2, "jump": jump, "speed": speed,
                 "move": self.move.float(), "proper": zero, "landed": counted.float(),
                 "landing_speed": torch.where(counted, s["p_landed_speed"], 0.0), "guard_hit": zero,
-                "guard_hit_speed": zero, "head_turn": torch.where(counted, s["p_head_turn"], 0.0), "shaping": zero}
+                "guard_hit_speed": zero, "head_turn": torch.where(counted, s["p_head_turn"], 0.0), "shaping": zero,
+                "landing_weight": torch.where(counted, s["p_landed_weight"], 0.0)}
         self._clock("pay")
         info["punched"] = self._next_move(punch, reach, hand_row)
         self._clock("punches and moves")
@@ -1124,7 +1153,7 @@ class PairGpu:
         s["p_hand"].copy_(torch.where(began, new_hand.int(), s["p_hand"]))
         for name in ("p_landed", "p_paid_on"):
             s[name].copy_(s[name] * (1 - b32))
-        for name in ("p_landed_speed", "p_landed_after", "p_paid", "p_head_turn"):
+        for name in ("p_landed_speed", "p_landed_weight", "p_landed_after", "p_paid", "p_head_turn"):
             s[name].copy_(torch.where(began, 0.0, s[name]))
         self.p_age = torch.where(began, 0.0, self.p_age)
         self.p_landed_after = torch.where(began, 0.0, self.p_landed_after)

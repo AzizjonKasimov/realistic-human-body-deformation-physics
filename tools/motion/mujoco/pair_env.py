@@ -106,6 +106,13 @@ ROCK_EVEN_ODDS, ROCK_SLOPE, ROCK_WEIGHT = 28.3, 0.4439, 2.0
 # it the same AI's landings turned the copy's head 0.87 rad/s for each m/s
 # of the fist, where the engine's turned 1.85 (2026-12-14).
 PUNCH_WEIGHT = (0.45 * 2.9, 2.9)
+# With `ARM_WEIGHT`, as the engine's AI fighters since 2026-12-16
+# (`Materials::fist_weight_from_arm`, `World::weight_behind_fist`), the weight
+# behind a landing fist is instead the momentum its arm carries along the
+# fist's way, over the fist's speed (`PairPractice.weight_behind_fist`): no
+# less than the hand's own mass, no more than the whole arm's. Off
+# (`ppo.py --fixed-weight`), `PUNCH_WEIGHT`, for a control.
+ARM_WEIGHT = True
 BLOW_SECONDS = 0.008
 # A punch lands as the engine's does (`World::land_fist`, `punch::LANDING_SPEED`,
 # `ToolMode::Fist`): its fist meets nothing itself, its knuckles landing
@@ -203,6 +210,9 @@ class Side:
         self.head_body = int(m.geom_bodyid[self.head_geom])
         self.hand_bodies = [int(m.geom_bodyid[g]) for g in self.hand_geoms]
         self.knuckles = [f.site(hand, "b") for hand in rig["hands"]]
+        # Each arm's upper arm, forearm and hand, as bodies (`weight_behind_fist`).
+        self.arm_parts = [np.array([int(m.site_bodyid[f.site(bone, "a")]) for bone in bones])
+                          for bones in zip(rig["upper_arms"], rig["forearms"], rig["hands"])]
         self.shoulders = [f.site(upper, "a") for upper in rig["upper_arms"]]
         self.extra = np.array([fe.EXTRA_LOAD.get(name, 0.0) for name in meta["hinge_names"]])
 
@@ -319,6 +329,7 @@ class PairPractice:
             s.keys = []
             s.last = np.zeros(ACT, dtype=np.float32)
             s.knuckles_then = [d.site_xpos[k].copy() for k in s.knuckles]
+            s.arm_then = [d.xipos[parts].copy() for parts in s.arm_parts]
             s.seats, s.seat_speeds, s.seat_wanted = np.zeros(4), np.zeros(4), np.zeros(4)
             if s.f.turns_trunk:
                 d.ctrl[s.f.seat_act] = 0.0
@@ -464,6 +475,7 @@ class PairPractice:
                         continue
                     punch.landed_speed = speed
                     punch.landed_after = punch.age
+                    punch.landed_weight = self.weight_behind_fist(s, punch.hand, p - s.knuckles_then[punch.hand])
                     self._start_blow(s, self.other(k), punch, p - s.knuckles_then[punch.hand])
                     if self.pay in ("damage", "rock", "hard"):
                         # Measured from this engine step's first physics step.
@@ -481,9 +493,25 @@ class PairPractice:
                     self._engine_step(k, s, tally[k])
         return self._after(actions, hips_before, tally, max(steps, 1), jaws)
 
+    def weight_behind_fist(self, s: Side, hand: int, moved: np.ndarray) -> float:
+        """The weight behind side `s`'s fist of `hand`, its knuckles having
+        moved `moved` since this engine step began (`ARM_WEIGHT`), as the
+        engine's (`World::weight_behind_fist`) over its substep: each of the
+        arm's upper arm, forearm and hand moved through that time along the
+        fist's way, by its mass, over the knuckles' own move that way, no less
+        than the hand's mass and no more than the arm's."""
+        way = np.array([moved[0], 0.0, moved[2]])
+        fist = float(np.linalg.norm(way))
+        if not ARM_WEIGHT or fist < 1e-9:
+            return PUNCH_WEIGHT[hand]
+        parts = s.arm_parts[hand]
+        masses = self.model.body_mass[parts]
+        carried = float(masses @ ((self.data.xipos[parts] - s.arm_then[hand]) @ (way / fist)))
+        return float(np.clip(carried / fist, masses[-1], masses.sum()))
+
     def _start_blow(self, s: Side, o: Side, punch: Punch, moved: np.ndarray) -> None:
         """The blow of side `s`'s punch landing on side `o`'s head
-        (`PUNCH_WEIGHT`): the momentum that leaves the weight behind the fist
+        (`weight_behind_fist`): the momentum that leaves the weight behind the fist
         and the head going on together along the fist's way, less what the
         touch gave this physics step, to be passed over `BLOW_SECONDS`."""
         m, d = self.model, self.data
@@ -514,7 +542,7 @@ class PairPractice:
                 # The force geom2 feels from geom1, counted on the head.
                 on_head = world if con.geom2 == o.head_geom else -world
                 given += float(on_head @ way) * m.opt.timestep
-        momentum = max(closing, 0.0) / (1.0 / PUNCH_WEIGHT[punch.hand] + struck_inverse) - given
+        momentum = max(closing, 0.0) / (1.0 / punch.landed_weight + struck_inverse) - given
         if momentum > 0.0:
             s.pushing.append((o, punch.hand, at, way, momentum, 0))
 
@@ -562,6 +590,7 @@ class PairPractice:
         speeds = [float(np.linalg.norm(d.site_xpos[q] - then)) / (4 * self.model.opt.timestep)
                   for q, then in zip(s.knuckles, s.knuckles_then)]
         s.knuckles_then = [d.site_xpos[q].copy() for q in s.knuckles]
+        s.arm_then = [d.xipos[parts].copy() for parts in s.arm_parts]
         punch = s.punch
         hand = punch.hand if punch is not None else None
         if punch is not None and punch.age < fe.PUNCH_EFFORT_FREE:
@@ -637,11 +666,12 @@ class PairPractice:
             info = {"task": task, "effort": t["effort"] / steps, "guard": t["guard"] / steps, "jump": jump,
                     "speed": speed, "move": s.move, "proper": t["proper"], "landed": 0.0, "landing_speed": 0.0,
                     "punched": 0.0, "guard_hit": 0.0, "guard_hit_speed": 0.0, "paid": paid,
-                    "unasked": t["unasked"] / steps, "head_turn": 0.0}
+                    "unasked": t["unasked"] / steps, "head_turn": 0.0, "landing_weight": 0.0}
             if punch is not None and punch.landing_paid is not None and not getattr(punch, "counted", False):
                 punch.counted = True
                 info["landed"], info["landing_speed"] = 1.0, punch.landed_speed
                 info["head_turn"] = getattr(punch, "head_turn", 0.0)
+                info["landing_weight"] = punch.landed_weight
             pays.append(pay)
             infos.append(info)
         for s, info in zip(self.sides, infos):
@@ -716,7 +746,7 @@ class PairPractice:
 
 
 INFO_NAMES = ("task", "effort", "guard", "jump", "speed", "move", "proper", "landed", "landing_speed", "punched",
-              "guard_hit", "guard_hit_speed", "shaping", "head_turn")
+              "guard_hit", "guard_hit_speed", "shaping", "head_turn", "landing_weight")
 
 
 class PairList:
