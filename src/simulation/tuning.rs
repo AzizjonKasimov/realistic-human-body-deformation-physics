@@ -104,6 +104,7 @@ named_settings!(
     rock_lapse_seconds,
     rock_dazed_seconds,
     fist_lands_solved,
+    fist_weight_from_arm,
     muscle_fatigue,
     skin_shear_modulus,
     skin_thickness,

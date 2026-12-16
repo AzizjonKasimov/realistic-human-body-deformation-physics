@@ -100,6 +100,9 @@ pub struct LandedPunch {
     pub struck: Struck,
     /// How fast the fist was going as it landed, in metres a second.
     pub speed: f64,
+    /// The weight behind the fist as it landed, in kilograms
+    /// (`Materials::fist_weight_from_arm`).
+    pub weight: f64,
 }
 
 /// How much strength a side-view fighter's arms have left

@@ -1153,6 +1153,10 @@ pub(crate) fn as_the_ais_learned(materials: Materials) -> Materials {
         // the user's rule of 2026-12-15 that a punch counts only where the
         // fist touches).
         fist_lands_solved: true,
+        // The weight behind its fists is what its arm carries along the
+        // punch as it lands (`Materials::fist_weight_from_arm`; the user's
+        // request of 2026-12-16 that a slap not land as a punch).
+        fist_weight_from_arm: true,
         // Its feet grip by how hard the floor bears them: with the hold on
         // the hips off, the weight it gives back to the feet, which they
         // grip by otherwise, is none, and they slid.

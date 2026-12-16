@@ -4378,7 +4378,7 @@ landed,struck";
         let leans = std::sync::Mutex::new([0u32; 16]);
         // Each punch apart, the jab's first: thrown, landed on the head, and
         // those landings' speeds summed.
-        let by_punch = std::sync::Mutex::new([[0.0f64; 3]; 2]);
+        let by_punch = std::sync::Mutex::new([[0.0f64; 4]; 2]);
         // How hard the muscles worked (`World::muscle_effort`) on the steps a
         // fighter stood, summed and counted, in the guard, stepping, and
         // punching; and the most.
@@ -4387,7 +4387,7 @@ landed,struck";
         // the struck head's turning within a blow's time, as a knockout is
         // measured (`knockout.rs`), in radians a second: the damage the MuJoCo
         // copy's practice pays for (the user's decision, 2026-12-14).
-        let head_turns = std::sync::Mutex::new(Vec::<(f64, f64)>::new());
+        let head_turns = std::sync::Mutex::new(Vec::<(f64, f64, f64)>::new());
         // Each time a blow rocked a fighter (`rocked.rs`): the fight, when,
         // which fighter, and whether it went down within 3 s.
         let rocks = std::sync::Mutex::new(Vec::<(u64, f64, usize, bool)>::new());
@@ -4407,7 +4407,7 @@ landed,struck";
                     let mut near = [0.0f64; 4];
                     let mut fell = Vec::new();
                     let mut leaned = [0u32; 16];
-                    let mut punches = [[0.0f64; 3]; 2];
+                    let mut punches = [[0.0f64; 4]; 2];
                     let mut effort = ([0.0f64; 3], [0u32; 3], 0.0f64);
                     let mut stood_at = [0.0f64; 2];
                     let mut clock = 0.0f64;
@@ -4416,7 +4416,7 @@ landed,struck";
                     // each landing on a head: the head, where its step's
                     // substeps begin in that list, and the fist's speed.
                     let mut spins: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
-                    let mut blows: Vec<(usize, usize, f64)> = Vec::new();
+                    let mut blows: Vec<(usize, usize, f64, f64)> = Vec::new();
                     let substeps = world.materials.substeps;
                     let mut rocked = Vec::<(u64, f64, usize, bool)>::new();
                     let mut rocks_seen = [0u32; 2];
@@ -4473,6 +4473,7 @@ landed,struck";
                                     punch.on,
                                     spins[punch.on].len() - substeps,
                                     punch.speed,
+                                    punch.weight,
                                 ));
                             }
                             let place = match punch.struck {
@@ -4491,6 +4492,7 @@ landed,struck";
                                 let which = usize::from(clip == Clip::Cross);
                                 punches[which][1] += 1.0;
                                 punches[which][2] += punch.speed;
+                                punches[which][3] += punch.weight;
                             }
                         }
                         // The room beyond where two fighters stand, in body
@@ -4560,7 +4562,7 @@ landed,struck";
                     // from the landing's step to two steps after.
                     let window = crate::simulation::knockout::BLOW_SUBSTEPS;
                     let mut turns = Vec::new();
-                    for &(on, start, speed) in &blows {
+                    for &(on, start, speed, weight) in &blows {
                         let list = &spins[on];
                         let end = (start + 3 * substeps).min(list.len());
                         let most = (start..end.saturating_sub(window - 1))
@@ -4570,7 +4572,7 @@ landed,struck";
                                     - part.iter().copied().fold(f64::MAX, f64::min)
                             })
                             .fold(0.0, f64::max);
-                        turns.push((speed, most));
+                        turns.push((speed, most, weight));
                     }
                     head_turns.lock().expect("head turns").extend(turns);
                     rocks.lock().expect("rocks").extend(rocked);
@@ -4614,6 +4616,7 @@ landed,struck";
             let n = head_turns.len() as f64;
             let mean_turn = head_turns.iter().map(|blow| blow.1).sum::<f64>() / n;
             let mean_speed = head_turns.iter().map(|blow| blow.0).sum::<f64>() / n;
+            let mean_weight = head_turns.iter().map(|blow| blow.2).sum::<f64>() / n;
             let past = |share: f64| {
                 head_turns
                     .iter()
@@ -4624,11 +4627,12 @@ landed,struck";
             // what the punches' damage pay (`pair_env.py`) asks for most.
             let minutes = seeds.len() as f64 * 2.0 * 20.0 / 60.0;
             println!(
-                "head turning by landings on the head, as a knockout measures it (its turning changed within a blow): {:.1} rad/s on average (middle {:.1}, most {:.1}) for fists landing at {:.2} m/s; {} of {} past half a knockout's {:.0} rad/s, {} past it; {:.0} rad/s of head turning a fighter-minute",
+                "head turning by landings on the head, as a knockout measures it (its turning changed within a blow): {:.1} rad/s on average (middle {:.1}, most {:.1}) for fists landing at {:.2} m/s with {:.2} kg behind them; {} of {} past half a knockout's {:.0} rad/s, {} past it; {:.0} rad/s of head turning a fighter-minute",
                 mean_turn,
                 head_turns[head_turns.len() / 2].1,
                 head_turns[head_turns.len() - 1].1,
                 mean_speed,
+                mean_weight,
                 past(0.5),
                 head_turns.len(),
                 crate::simulation::knockout::KNOCKOUT_TURN,
@@ -4638,9 +4642,9 @@ landed,struck";
             if let Ok(path) = std::env::var("RP_HEAD_TURNS") {
                 let lines: Vec<String> = head_turns
                     .iter()
-                    .map(|(speed, turn)| format!("{speed:.4},{turn:.4}"))
+                    .map(|(speed, turn, weight)| format!("{speed:.4},{turn:.4},{weight:.4}"))
                     .collect();
-                std::fs::write(&path, format!("speed,turn\n{}\n", lines.join("\n")))
+                std::fs::write(&path, format!("speed,turn,weight\n{}\n", lines.join("\n")))
                     .expect("the head turns' file");
             }
         }
@@ -4681,10 +4685,11 @@ landed,struck";
         println!(
             "by punch: {}",
             [("jab", by_punch[0]), ("cross", by_punch[1])]
-                .map(|(name, [thrown, head, speed])| format!(
-                    "{name} thrown {thrown:.0}, landed on the head {head:.0} ({:.0}%) at {:.2} m/s",
+                .map(|(name, [thrown, head, speed, weight])| format!(
+                    "{name} thrown {thrown:.0}, landed on the head {head:.0} ({:.0}%) at {:.2} m/s with {:.2} kg behind the fist",
                     100.0 * head / thrown.max(1.0),
-                    speed / head.max(1.0)
+                    speed / head.max(1.0),
+                    weight / head.max(1.0)
                 ))
                 .join("; ")
         );

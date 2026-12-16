@@ -2757,6 +2757,47 @@ mod tests {
         }
     }
 
+    /// Prints the weight behind the game's own fighters' jabs and crosses
+    /// into open hands as their arms carry it (`Materials::fist_weight_from_arm`),
+    /// each fist landing where it touches as the AI's do
+    /// (`Materials::fist_lands_solved`), at three distances apart: the
+    /// weight its arm's momentum along the punch gives, against a boxer's
+    /// 2.9 kg (`cargo test --release --lib print_weight_behind_punches --
+    /// --ignored --nocapture`).
+    #[test]
+    #[ignore = "prints the weight behind the game's own punches; run with --ignored --nocapture"]
+    fn print_weight_behind_punches() {
+        for spacing in [0.6, 0.65, 0.7] {
+            for made in [Move::Jab, Move::Cross] {
+                let mut world = pair(spacing);
+                world.materials.fist_weight_from_arm = true;
+                world.materials.fist_lands_solved = true;
+                let mut landed = Vec::new();
+                for step in 0..45 {
+                    play(&mut world, step..step + 1, &[(5, 0, made)]);
+                    landed.extend_from_slice(world.landed_punches());
+                }
+                let said: Vec<String> = landed
+                    .iter()
+                    .map(|punch| {
+                        format!(
+                            "on the {:?} at {:.2} m/s with {:.2} kg behind the fist",
+                            punch.struck, punch.speed, punch.weight
+                        )
+                    })
+                    .collect();
+                println!(
+                    "{made:?} at {spacing} body heights apart: {}",
+                    if said.is_empty() {
+                        "nothing landed".to_string()
+                    } else {
+                        said.join("; ")
+                    }
+                );
+            }
+        }
+    }
+
     /// What a game can see of the fighters (`sight.rs`): a cross into open
     /// hands is seen on its way out, then reported landed once, on the head,
     /// at the speed it landed; into a block, on an arm, the blocker seen
@@ -2791,6 +2832,7 @@ mod tests {
                 on: 1,
                 struck: Struck::Head,
                 speed,
+                ..
             }] if (7.0..11.5).contains(&speed) => {}
             _ => panic!("a cross into open hands was reported as {landed:?}"),
         }

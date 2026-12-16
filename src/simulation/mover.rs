@@ -2907,6 +2907,15 @@ impl World {
                 // The fist and what it struck go on together, as far as the
                 // weight behind the fist carries them (`land_fist_blows`).
                 let way = normalized(subtract(to, from), heading);
+                let fist_speed = length / dt.max(EPSILON);
+                let mass = self
+                    .materials
+                    .fist_weight_from_arm
+                    .then(|| self.weight_behind_fist(body, side, hand, way, fist_speed, dt))
+                    .flatten()
+                    .unwrap_or_else(|| {
+                        tools::tool_mass_kg(ToolMode::Fist) * punch_weight(side) / KG_PER_MASS
+                    });
                 self.fist_blows.push(FistBlow {
                     body,
                     side,
@@ -2915,8 +2924,8 @@ impl World {
                     touched: touched.map(|(bone, _, _)| bone),
                     at: touched.map_or(to, |(_, at, _)| at),
                     heading: way,
-                    speed: length / dt.max(EPSILON),
-                    mass: tools::tool_mass_kg(ToolMode::Fist) * punch_weight(side) / KG_PER_MASS,
+                    speed: fist_speed,
+                    mass,
                     given: dot(landing.given, way),
                     spares: self.fist_spares(body, side),
                 });
@@ -2966,6 +2975,7 @@ impl World {
                         on,
                         struck,
                         speed,
+                        weight: mass * KG_PER_MASS,
                     });
                     // How hard it turns the head decides whether it rocks
                     // the fighter (`rocked.rs`).
@@ -3004,6 +3014,51 @@ impl World {
                 let s = side.index();
                 vec![rig.upper_arms[s], rig.forearms[s], rig.hands[s]]
             })
+    }
+
+    /// The weight behind the fist of the arm on `side` of fighter `body`,
+    /// whose hand is `hand`, landing at `speed` pixels a second along `way`
+    /// as a substep `h` long ends, in the engine's unit of mass
+    /// (`Materials::fist_weight_from_arm`): the momentum the upper arm, the
+    /// forearm and the hand carry along `way`, each bone with its flesh
+    /// (`bone_pieces`) at the speed its middle went through the substep, over
+    /// the fist's speed. A top boxer's cross into a free target as heavy as
+    /// a head passed it all the arm's momentum so measured (105 +/- 6% of
+    /// it, Nakano et al. 2008), the upper arm giving 40%, the forearm 35%
+    /// and the fist 20% (Nakano et al. 2014); a palm strike lands with half
+    /// a fist's weight behind it, at a faster hand (Adamec et al. 2020). No
+    /// less than the hand's own weight, which lands with the knuckles, and
+    /// no more than the whole arm's.
+    fn weight_behind_fist(
+        &self,
+        body: usize,
+        side: Side,
+        hand: usize,
+        way: Vec2,
+        speed: f64,
+        h: f64,
+    ) -> Option<f64> {
+        let (mut carried, mut whole, mut least) = (0.0, 0.0, 0.0);
+        for index in self.arm_bones(body, side) {
+            let piece = self.bone_pieces.get(index).cloned().flatten()?;
+            let bone = self.bones[index];
+            let (speed_a, speed_b) = (
+                scale(subtract(bone.a, bone.previous_a), 1.0 / h),
+                scale(subtract(bone.b, bone.previous_b), 1.0 / h),
+            );
+            let along = subtract(bone.previous_b, bone.previous_a);
+            let spin = cross(along, subtract(speed_b, speed_a)) / dot(along, along).max(EPSILON);
+            let middle_speed = add(
+                speed_a,
+                scale(perpendicular(subtract(piece.centre, bone.previous_a)), spin),
+            );
+            carried += piece.mass * dot(middle_speed, way);
+            whole += piece.mass;
+            if index == hand {
+                least = piece.mass;
+            }
+        }
+        (speed > EPSILON && whole > EPSILON).then(|| (carried / speed).clamp(least, whole))
     }
 
     /// Where the flesh and bones of the arm on `side` of fighter `body` lie.
@@ -3476,5 +3531,120 @@ mod holding_tests {
             list.take_move(let_go, [None, None], 0.0, [true, true], [1.0, 1.0]);
             assert!(!list.holding());
         }
+    }
+}
+
+#[cfg(test)]
+mod fist_weight_tests {
+    use super::*;
+
+    /// The weight behind a landing fist is its arm's momentum along the
+    /// punch over the fist's speed (`World::weight_behind_fist`): the whole
+    /// arm's when the arm moves as one; the hand's and part of the
+    /// forearm's when the forearm whips round an elbow that stands still,
+    /// as a slap does; and no less than the hand's own when the rest of
+    /// the arm draws back.
+    #[test]
+    fn a_whip_of_the_forearm_lands_lighter_than_the_whole_arm() {
+        let mut world = crate::simulation::create_side_fighters(Materials::default());
+        world.measure_bone_pieces();
+        let side = Side::Rear;
+        let [upper, fore, hand] = world.arm_bones(0, side)[..] else {
+            panic!("the fighter has no rear arm");
+        };
+        let piece = |world: &World, index: usize| {
+            world.bone_pieces[index]
+                .clone()
+                .expect("an arm bone's piece")
+        };
+        let mass = |world: &World, index: usize| piece(world, index).mass;
+        let whole = mass(&world, upper) + mass(&world, fore) + mass(&world, hand);
+        let h = world.materials.fixed_dt / world.materials.substeps.max(1) as f64;
+        let still = world.clone();
+        // Each end of the arm's bones moved by `moved` through the substep.
+        let moved_by = |world: &mut World, moved: &dyn Fn(Vec2) -> Vec2| {
+            for index in [upper, fore, hand] {
+                let bone = &mut world.bones[index];
+                bone.a = add(bone.previous_a, moved(bone.previous_a));
+                bone.b = add(bone.previous_b, moved(bone.previous_b));
+            }
+        };
+        let way = Vec2 { x: 1.0, y: 0.0 };
+        let speed = 2_000.0;
+
+        // The whole arm going on as one: all its weight is behind the fist.
+        let mut as_one = still.clone();
+        moved_by(&mut as_one, &|_| scale(way, speed * h));
+        let weight = as_one
+            .weight_behind_fist(0, side, hand, way, speed, h)
+            .expect("a weight");
+        assert!(
+            (weight - whole).abs() <= 1e-9 * whole,
+            "the arm going on as one had {weight} behind its fist, not its {whole}"
+        );
+
+        // Drawing back, all but the fist: no less than the hand's weight.
+        let mut back = still.clone();
+        moved_by(&mut back, &|_| scale(way, -speed * h));
+        let weight = back
+            .weight_behind_fist(0, side, hand, way, speed, h)
+            .expect("a weight");
+        assert!((weight - mass(&still, hand)).abs() <= 1e-12);
+
+        // The upper arm still, the forearm and hand turning round the elbow.
+        let (fore_bone, upper_bone) = (still.bones[fore], still.bones[upper]);
+        let elbow = if distance(fore_bone.previous_a, upper_bone.previous_b)
+            < distance(fore_bone.previous_b, upper_bone.previous_b)
+        {
+            fore_bone.previous_a
+        } else {
+            fore_bone.previous_b
+        };
+        let fist_out = subtract(piece(&still, hand).centre, elbow);
+        let spin = speed / hypot(fist_out.x, fist_out.y);
+        let whip_way = normalized(perpendicular(fist_out), way);
+        let mut whip = still.clone();
+        moved_by(&mut whip, &|_| Vec2::default());
+        for index in [fore, hand] {
+            let bone = &mut whip.bones[index];
+            for (now, before) in [
+                (&mut bone.a, bone.previous_a),
+                (&mut bone.b, bone.previous_b),
+            ] {
+                *now = add(
+                    before,
+                    scale(perpendicular(subtract(before, elbow)), spin * h),
+                );
+            }
+        }
+        let weight = whip
+            .weight_behind_fist(0, side, hand, whip_way, speed, h)
+            .expect("a weight");
+        // Each piece's middle goes round the elbow: its share of the fist's
+        // speed along the way is how far out along it it lies.
+        let share = |index: usize| {
+            dot(
+                perpendicular(subtract(piece(&still, index).centre, elbow)),
+                whip_way,
+            ) * spin
+                / speed
+        };
+        let expected = mass(&still, hand) * share(hand) + mass(&still, fore) * share(fore);
+        assert!(
+            (weight - expected).abs() <= 1e-6 * expected,
+            "the whip had {weight} behind its fist, not {expected}"
+        );
+        assert!(
+            weight < 0.5 * whole,
+            "the whip had {:.2} kg behind its fist, the whole arm {:.2} kg",
+            weight * KG_PER_MASS,
+            whole * KG_PER_MASS
+        );
+        println!(
+            "behind the fist: the arm as one {:.2} kg, a whip of the forearm {:.2} kg, the hand alone {:.2} kg",
+            whole * KG_PER_MASS,
+            weight * KG_PER_MASS,
+            mass(&still, hand) * KG_PER_MASS
+        );
     }
 }

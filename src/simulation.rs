@@ -745,6 +745,17 @@ pub struct Materials {
     /// False as built, so that the game's own fighters play as before; on
     /// for the AI's (`training::as_the_ais_learned`).
     pub fist_lands_solved: bool,
+    /// Whether the weight behind a side-view fighter's landed fist is the
+    /// momentum its arm carries along the punch, over the fist's speed
+    /// (`World::weight_behind_fist`), rather than a boxer's 2.9 kg behind
+    /// every cross and 0.45 of it behind every jab: a whip of the forearm
+    /// whose upper arm has stopped lands with about the hand's and half the
+    /// forearm's weight, as a slap does, and a punch the shoulder still
+    /// drives with nearly the whole arm's (the user's request of 2026-12-16,
+    /// after the fastest AI's punches "felt more like slaps"). False as
+    /// built, so that the game's own fighters play as before; on for the
+    /// AI's (`training::as_the_ais_learned`).
+    pub fist_weight_from_arm: bool,
     /// How many times as fast as holding still the side-view fighters' arm
     /// muscles tire shortening at their fastest, as they do throwing a punch
     /// (`fatigue.rs`): 1 at the rates measured on muscles holding still, and
@@ -1085,6 +1096,7 @@ impl Default for Materials {
             rock_lapse_seconds: rocked::ROCK_LAPSE_SECONDS,
             rock_dazed_seconds: rocked::ROCK_DAZED_SECONDS,
             fist_lands_solved: false,
+            fist_weight_from_arm: false,
             muscle_fatigue: fatigue::FAST_FATIGUE,
             hip_hold_damping_ratio: 1.0,
             // Living skin's Young's modulus is about 0.5-0.6 MPa at small
