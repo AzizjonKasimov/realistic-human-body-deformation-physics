@@ -771,6 +771,22 @@ pub struct Materials {
     /// al. 2008). False as built, so that the game's own fighters play as
     /// before; on for the AI's (`training::as_the_ais_learned`).
     pub punch_hits_once: bool,
+    /// Whether the flesh round a side-view fighter's head and neck joints
+    /// moves with its nearer bone alone (`World::unshare_neck_flesh`), not
+    /// shared between the skull and the neck's bone, or the neck's and the
+    /// chest's, and moved with both (`sides::share_of`). Shared, that flesh
+    /// held the head to the neck and the neck to the chest almost rigidly
+    /// while a blow landed: given an Olympic boxer's straight punch with no
+    /// fist (16 N s at the jaw), the head kept a third of it after 17 ms, the
+    /// chest and arms 70%, and it was thrown 29 g and turned 1,800 rad/s²,
+    /// where the head, neck and chest as a jointed chain keep 60 to 75% in the
+    /// head and a crash-test dummy's head was thrown 58 g and turned 6,343
+    /// rad/s² (Walilko, Viano and Bir 2005); cutting the flesh's links, its
+    /// ties and the neck's muscles changed little (2026-12-16,
+    /// `print_head_momentum`). False as built, so that the game's own
+    /// fighters play as before; on for the AI's
+    /// (`training::as_the_ais_learned`).
+    pub neck_flesh_unshared: bool,
     /// How many times as fast as holding still the side-view fighters' arm
     /// muscles tire shortening at their fastest, as they do throwing a punch
     /// (`fatigue.rs`): 1 at the rates measured on muscles holding still, and
@@ -1113,6 +1129,7 @@ impl Default for Materials {
             fist_lands_solved: false,
             fist_weight_from_arm: false,
             punch_hits_once: false,
+            neck_flesh_unshared: false,
             muscle_fatigue: fatigue::FAST_FATIGUE,
             hip_hold_damping_ratio: 1.0,
             // Living skin's Young's modulus is about 0.5-0.6 MPa at small

@@ -571,6 +571,11 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
     // The flesh inside the skull and the fists is bone, and the skin over
     // them gives only as far as the flesh between does (`shaped_bones.rs`).
     world.fill_shaped_bones();
+    // The flesh round the head and neck joints, its nearer bone's alone
+    // (`Materials::neck_flesh_unshared`).
+    if materials.neck_flesh_unshared {
+        world.unshare_neck_flesh(&rig);
+    }
     world.measure_bone_flesh();
     world.measure_skull_flesh();
     world.bodies[0].fighter = Some(rig.clone());

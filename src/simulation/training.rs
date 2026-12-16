@@ -1161,6 +1161,10 @@ pub(crate) fn as_the_ais_learned(materials: Materials) -> Materials {
         // (`Materials::punch_hits_once`; the user's "properly fix the
         // physics", 2026-12-16).
         punch_hits_once: true,
+        // The flesh round its head and neck joints moves with its nearer bone
+        // alone (`Materials::neck_flesh_unshared`), so a struck head moves as
+        // a head on a neck does.
+        neck_flesh_unshared: true,
         // Its feet grip by how hard the floor bears them: with the hold on
         // the hips off, the weight it gives back to the feet, which they
         // grip by otherwise, is none, and they slid.

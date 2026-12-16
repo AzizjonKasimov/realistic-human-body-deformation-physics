@@ -106,6 +106,7 @@ named_settings!(
     fist_lands_solved,
     fist_weight_from_arm,
     punch_hits_once,
+    neck_flesh_unshared,
     muscle_fatigue,
     skin_shear_modulus,
     skin_thickness,

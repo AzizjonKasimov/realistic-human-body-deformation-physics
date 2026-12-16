@@ -101,6 +101,30 @@ pub(super) fn share_of(weight: f64) -> f64 {
 }
 
 impl World {
+    /// The flesh a side-view fighter's head and neck joints share between
+    /// their bones, the skull and the neck's or the neck's and the chest's,
+    /// made its nearer bone's alone (`Materials::neck_flesh_unshared`): the
+    /// tissue between them then gives as its springs and triangles let it,
+    /// rather than moving with both bones at once and holding them together.
+    pub(super) fn unshare_neck_flesh(&mut self, rig: &super::fighter::Rig) {
+        let neck = [rig.skull, rig.cervical, rig.thoracic];
+        for hold in &mut self.point_holds {
+            let posture = &mut hold.posture;
+            if posture.bones[0] == posture.bones[1]
+                || !neck.contains(&posture.bones[0])
+                || !neck.contains(&posture.bones[1])
+            {
+                continue;
+            }
+            if posture.weights[1] > posture.weights[0] {
+                posture.bones.swap(0, 1);
+                posture.tau.swap(0, 1);
+                posture.sigma.swap(0, 1);
+            }
+            posture.weights = [1.0, 0.0];
+        }
+    }
+
     /// Whether joint `index` holds its bones with their flesh this substep:
     /// any joint not torn or loosened by a break, slipped out of place or
     /// not, between whole bones that move and that no tool presses
