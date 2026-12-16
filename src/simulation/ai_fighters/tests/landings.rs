@@ -375,7 +375,7 @@ fn print_landings_seen() {
                             episode.5 = true;
                         }
                     }
-                    for &(_, bone, touched, _) in &world.blows_traced {
+                    for &(_, bone, touched, _, _) in &world.blows_traced {
                         my_blows[0] += 1;
                         my_blows[1] += usize::from(touched.is_some());
                         my_blows[2] += usize::from(touched == Some(bone));
@@ -393,8 +393,10 @@ fn print_landings_seen() {
                         let blow_gap_cm = world
                             .blows_traced
                             .iter()
-                            .find(|&&(body, _, touched, _)| body == punch.by && touched.is_none())
-                            .map(|&(_, _, _, gap)| (gap - radius) * world.mm_per_px() / 10.0);
+                            .find(|&&(body, _, touched, _, _)| {
+                                body == punch.by && touched.is_none()
+                            })
+                            .map(|&(_, _, _, gap, _)| (gap - radius) * world.mm_per_px() / 10.0);
                         watching.push((
                             Seen {
                                 seed,

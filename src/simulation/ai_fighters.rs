@@ -2089,6 +2089,7 @@ mod tests {
 
     mod diagnosis;
     mod falls;
+    mod hits;
     mod landings;
     mod replay;
     mod rocked;

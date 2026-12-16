@@ -756,6 +756,21 @@ pub struct Materials {
     /// built, so that the game's own fighters play as before; on for the
     /// AI's (`training::as_the_ais_learned`).
     pub fist_weight_from_arm: bool,
+    /// Whether a side-view fighter's landed punch moves the struck head by
+    /// its blow alone (`World::land_fist_blows`): from the fist's landing
+    /// until its punch is over, its arm does not also meet the struck
+    /// fighter's skull bone on bone (`clash.rs`), the fist's tool contact is
+    /// not left pressing in the solver over the rest of the step
+    /// (`World::press_out_of`), and the dent its knuckles press in the face
+    /// carries no momentum of its own, so the blow is not cut by it
+    /// (`shove_tissue`; the dent took 26 to 40% off a blow and hardly moved
+    /// the head). Each of those pushed the head again for the one hit: with the blow and the arm meeting the skull both on, a
+    /// cross's landing turned the head 15 to 22 rad/s within a blow, with
+    /// either alone 9 to 15 (2026-12-16, `print_hit_anatomy`), where a real
+    /// punch is one hit, the arm's momentum shared with the head (Nakano et
+    /// al. 2008). False as built, so that the game's own fighters play as
+    /// before; on for the AI's (`training::as_the_ais_learned`).
+    pub punch_hits_once: bool,
     /// How many times as fast as holding still the side-view fighters' arm
     /// muscles tire shortening at their fastest, as they do throwing a punch
     /// (`fatigue.rs`): 1 at the rates measured on muscles holding still, and
@@ -1097,6 +1112,7 @@ impl Default for Materials {
             rock_dazed_seconds: rocked::ROCK_DAZED_SECONDS,
             fist_lands_solved: false,
             fist_weight_from_arm: false,
+            punch_hits_once: false,
             muscle_fatigue: fatigue::FAST_FATIGUE,
             hip_hold_damping_ratio: 1.0,
             // Living skin's Young's modulus is about 0.5-0.6 MPa at small
@@ -2584,7 +2600,7 @@ pub struct World {
     /// threw it, the bone it went to, and how far that bone's skin lay from
     /// the knuckles' middle as it was measured, in pixels.
     #[cfg(test)]
-    pub(super) blows_traced: Vec<(usize, usize, Option<usize>, f64)>,
+    pub(super) blows_traced: Vec<(usize, usize, Option<usize>, f64, f64)>,
     /// For the read-outs: each fist that touched the skin this step
     /// (`World::fist_touch`), landed or not: the fighter, the skin point,
     /// how far through its substep it touched, the momentum its landing's

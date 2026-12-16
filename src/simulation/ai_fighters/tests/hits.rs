@@ -1,0 +1,517 @@
+//! What a punch landing on the head does to it, and which of the engine's
+//! phases did it (`print_hit_anatomy`).
+
+use super::*;
+use crate::profile::Hinge;
+use crate::simulation::Traced;
+
+/// The AI's jab and cross thrown at the other fighter standing still, from
+/// a few distances (`RP_SPACINGS=0.52,0.56`, 0.52, 0.56 and 0.60 body
+/// heights if not; `RP_AIS`, `RP_SET` and `RP_TRY` as the other read-outs
+/// take them; `RP_CLASSIC=1` throws the game's own jab and cross instead,
+/// landing as the AI's fists land, `Materials::fist_lands_solved` and
+/// `fist_weight_from_arm`, since the AI's punches fall short of a fighter
+/// standing still), and for each that lands on the head, what the struck head
+/// did, as a punched dummy's head is measured (Walilko, Viano and Bir 2005):
+/// the head's speed along the punch and its turning, substep by substep from
+/// the landing's step; its speed's change over the 25 ms from the landing's
+/// step; its hardest throw (g) and turning (rad/s and rad/s²); the change of
+/// its turning within a blow's 17 ms, as a knockout reads it
+/// (`knockout.rs`); and how much each phase of the engine's steps changed
+/// the skull's speed along the punch and its turning over those 25 ms, the
+/// largest first, so that each way a punch moves the head shows apart
+/// (`cargo test --release --lib print_hit_anatomy -- --ignored --nocapture`).
+#[test]
+#[ignore = "prints what a punch's landing does to the struck head, phase by phase; run with --ignored --nocapture"]
+fn print_hit_anatomy() {
+    let spacings: Vec<f64> = std::env::var("RP_SPACINGS").map_or(vec![0.52, 0.56, 0.60], |list| {
+        list.split(',')
+            .map(|value| value.trim().parse().expect("a spacing"))
+            .collect()
+    });
+    let mut runs = Vec::new();
+    for &spacing in &spacings {
+        for made in [Move::Jab, Move::Cross] {
+            runs.push((spacing, made));
+        }
+    }
+    let lines = crate::simulation::on_all_cores::all_in_order(runs.len(), |index| {
+        let (spacing, made) = runs[index];
+        hit_anatomy(spacing, made)
+    });
+    for line in lines {
+        println!("{line}");
+    }
+}
+
+/// `print_hit_anatomy`'s lines for one punch.
+fn hit_anatomy(spacing: f64, made: Move) -> String {
+    let mut world = hit_world(spacing);
+    let rig = world.bodies[1].fighter.clone().expect("a fighter");
+    let skull = rig.skull;
+    let m_per_px = world.mm_per_px() * 0.001;
+    let dt = world.materials.fixed_dt;
+    let substeps = world.materials.substeps.max(1);
+    let h = dt / substeps as f64;
+    // Each step watched: the skull's stages (`World::trace`), and a landing
+    // on the struck head on it, its speed and the weight behind it.
+    let mut stages: Vec<(usize, crate::simulation::TracedStage)> = Vec::new();
+    let mut landing: Option<(usize, f64, f64)> = None;
+    // The blow the landing passed on (`World::blows_traced`), in newton seconds.
+    let mut blow: Option<(f64, usize)> = None;
+    let newton_seconds = crate::simulation::soft::KG_PER_MASS * m_per_px;
+    for step in 0..170 {
+        let moves = if step == 90 {
+            vec![(0, made)]
+        } else {
+            Vec::new()
+        };
+        let watching = step >= 90;
+        if watching {
+            world.trace(&[Traced::Bone(skull)]);
+        }
+        step_world(&mut world, &moves);
+        if watching {
+            stages.extend(world.traced_stages().iter().map(|stage| (step, *stage)));
+            world.trace(&[]);
+        }
+        if blow.is_none() {
+            blow = world
+                .blows_traced
+                .iter()
+                .find(|traced| traced.0 == 0)
+                .map(|traced| (traced.4 * newton_seconds, traced.1));
+        }
+        if landing.is_none() {
+            if let Some(punch) = world
+                .landed_punches()
+                .iter()
+                .find(|punch| punch.by == 0 && punch.on == 1 && punch.struck == Struck::Head)
+            {
+                landing = Some((step, punch.speed, punch.weight));
+            }
+        }
+    }
+    let name = format!("{made:?} from {spacing:.2} body heights");
+    let Some((landed_on, speed, weight)) = landing else {
+        return format!("{name}: did not land on the head");
+    };
+    let mut out = vec![format!(
+        "{name}: landed at {speed:.2} m/s with {weight:.2} kg behind the fist; its blow {}",
+        blow.map_or("none".to_string(), |(blow, bone)| format!(
+            "{blow:.1} N s to its {}",
+            if bone == skull {
+                "skull".to_string()
+            } else if bone == rig.cervical {
+                "neck".to_string()
+            } else {
+                format!("bone {bone}")
+            }
+        ))
+    )];
+    out.extend(skull_response(&stages, landed_on, m_per_px, h));
+    out.join("\n")
+}
+
+/// The two fighters the hit read-outs play, `spacing` body heights apart:
+/// the AI's (`fighters_at`), or with `RP_CLASSIC=1` the game's own, landing
+/// as the AI's fists land (`Materials::fist_lands_solved`,
+/// `fist_weight_from_arm`), each with `RP_SET`'s settings. `RP_NECK_FLESH=F`
+/// makes the springs and fat ties of the flesh each neck's bone carries F
+/// times as stiff, and with `RP_NECK_AREAS=1` its triangles' hold on their
+/// area too: an open question's probe (2026-12-16), whether the 2D neck's
+/// flesh holds the head harder than a neck does while a punch lands.
+fn hit_world(spacing: f64) -> World {
+    let mut world = hit_world_built(spacing);
+    // EXPERIMENT (`RP_NECK_FLESH=0.1`): the springs and fat ties of the flesh
+    // the neck's bone carries that many times as stiff.
+    if let Some(factor) = std::env::var("RP_NECK_FLESH")
+        .ok()
+        .and_then(|value| value.parse::<f64>().ok())
+    {
+        for body in 0..2 {
+            let neck = world.bodies[body]
+                .fighter
+                .clone()
+                .expect("a fighter")
+                .cervical;
+            let on_neck: Vec<bool> = world
+                .point_holds
+                .iter()
+                .zip(&world.points)
+                .map(|(hold, point)| point.body as usize == body && hold.posture.bones[0] == neck)
+                .collect();
+            for spring in &mut world.springs {
+                if on_neck[spring.a] || on_neck[spring.b] {
+                    spring.stiffness *= factor;
+                }
+            }
+            for tie in &mut world.attachments {
+                if on_neck[tie.skin_point] || on_neck[tie.muscle_point] {
+                    tie.stiffness *= factor;
+                }
+            }
+            // `RP_NECK_AREAS=1` softens the neck flesh's triangles' hold on their area too.
+            if std::env::var("RP_NECK_AREAS").is_ok() {
+                for area in &mut world.areas {
+                    if on_neck[area.a] || on_neck[area.b] || on_neck[area.c] {
+                        area.stiffness *= factor;
+                    }
+                }
+            }
+        }
+    }
+    world
+}
+
+/// `hit_world` as built.
+fn hit_world_built(spacing: f64) -> World {
+    if std::env::var("RP_CLASSIC").is_err() {
+        return fighters_at(spacing);
+    }
+    let mut materials = Materials {
+        reuse_soft_work: true,
+        fist_lands_solved: true,
+        fist_weight_from_arm: true,
+        ..Materials::default()
+    };
+    if let Ok(settings) = std::env::var("RP_SET") {
+        for setting in settings.split(',').filter(|setting| !setting.is_empty()) {
+            let (name, value) = setting.split_once('=').expect("RP_SET takes name=value");
+            materials.set(name, value).expect("a setting");
+        }
+    }
+    crate::simulation::fighter::create_side_fighters_at(materials, spacing)
+}
+
+/// What the traced skull (`stages`, each with the step it ran in) did from
+/// the step `from` on, for the hit read-outs: its speed along the punch and
+/// its turning substep by substep, how they changed over 25 ms, its hardest
+/// throw and turning, the change of its turning within a blow's 17 ms, and
+/// each phase's part in those changes.
+fn skull_response(
+    stages: &[(usize, crate::simulation::TracedStage)],
+    from: usize,
+    m_per_px: f64,
+    h: f64,
+) -> Vec<String> {
+    let landed_on = from;
+    // The skull as each substep began (its "integrate" stage), from the
+    // landing's step on: its speed along the punch (forward, m/s), up, and
+    // its turning (rad/s).
+    let begun: Vec<(f64, f64, f64)> = stages
+        .iter()
+        .filter(|(step, stage)| *step >= landed_on && stage.phase == "integrate")
+        .map(|(_, stage)| {
+            (
+                stage.velocity_before.x * m_per_px,
+                -stage.velocity_before.y * m_per_px,
+                stage.spin_before,
+            )
+        })
+        .collect();
+    let window = 6.min(begun.len().saturating_sub(1));
+    let mut out = Vec::new();
+    if window == 0 {
+        out.push("  (no substeps traced after the landing)".to_string());
+        return out;
+    }
+    out.push(format!(
+        "  the skull, substep by substep ({:.1} ms) from the landing's step: forward m/s {}; turning rad/s {}",
+        h * 1000.0,
+        begun[..=window.min(begun.len() - 1)]
+            .iter()
+            .map(|(forward, _, _)| format!("{forward:+.2}"))
+            .collect::<Vec<_>>()
+            .join(" "),
+        begun[..=window.min(begun.len() - 1)]
+            .iter()
+            .map(|(_, _, spin)| format!("{spin:+.1}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    ));
+    let (mut thrown, mut spun, mut fastest) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for pair in begun[..=window].windows(2) {
+        let ((f0, u0, s0), (f1, u1, s1)) = (pair[0], pair[1]);
+        thrown = thrown.max(hypot(f1 - f0, u1 - u0) / h / STANDARD_GRAVITY);
+        spun = spun.max(((s1 - s0) / h).abs());
+        fastest = fastest.max(s1.abs());
+    }
+    let knockout = begun[..=window]
+        .windows(crate::simulation::knockout::BLOW_SUBSTEPS.min(window + 1))
+        .map(|part| {
+            let spins = part.iter().map(|(_, _, spin)| *spin);
+            spins.clone().fold(f64::MIN, f64::max) - spins.fold(f64::MAX, f64::min)
+        })
+        .fold(0.0_f64, f64::max);
+    out.push(format!(
+        "  over {:.0} ms: speed along the punch changed {:+.2} m/s, up {:+.2}; hardest throw {:.0} g, turning {:.0} rad/s² and {:.1} rad/s; {:.1} rad/s within a blow (a knockout at {:.0})",
+        window as f64 * h * 1000.0,
+        begun[window].0 - begun[0].0,
+        begun[window].1 - begun[0].1,
+        thrown,
+        spun,
+        fastest,
+        knockout,
+        crate::simulation::knockout::KNOCKOUT_TURN
+    ));
+    // Each phase's change of the skull's speed along the punch and of its
+    // turning, over the same substeps.
+    let first_time = stages
+        .iter()
+        .position(|(step, stage)| *step >= landed_on && stage.phase == "integrate")
+        .expect("the landing's step was traced");
+    let integrates: Vec<usize> = stages
+        .iter()
+        .enumerate()
+        .filter(|(_, (step, stage))| *step >= landed_on && stage.phase == "integrate")
+        .map(|(at, _)| at)
+        .collect();
+    let last = integrates.get(window).copied().unwrap_or(stages.len());
+    let mut by_phase: Vec<(&'static str, f64, f64)> = Vec::new();
+    for (_, stage) in &stages[first_time..last] {
+        let forward = (stage.velocity_after.x - stage.velocity_before.x) * m_per_px;
+        let turning = stage.spin_after - stage.spin_before;
+        match by_phase.iter_mut().find(|entry| entry.0 == stage.phase) {
+            Some(entry) => {
+                entry.1 += forward;
+                entry.2 += turning;
+            }
+            None => by_phase.push((stage.phase, forward, turning)),
+        }
+    }
+    by_phase
+        .sort_by(|p, q| (q.1.abs() + q.2.abs() * 0.1).total_cmp(&(p.1.abs() + p.2.abs() * 0.1)));
+    out.push(format!(
+        "  by phase (m/s along the punch, rad/s of turning): {}",
+        by_phase
+            .iter()
+            .filter(|entry| entry.1.abs() >= 0.005 || entry.2.abs() >= 0.05)
+            .map(|(phase, forward, turning)| format!("{phase} {forward:+.2}, {turning:+.1}"))
+            .collect::<Vec<_>>()
+            .join("; ")
+    ));
+    out
+}
+
+/// A blow with no fist behind it, `RP_IMPULSES` newton seconds (8 and 16 if
+/// not: 16 is what an Olympic boxer's straight punch gives a free head, 9.1
+/// m/s with 2.9 kg behind it, Walilko, Viano and Bir 2005), passed to a
+/// fighter standing still at the front of its face at the jaw's height, back
+/// along its facing, as `land_fist_blows` passes a fist's (`World::give_test_blow`);
+/// `RP_CLASSIC`, `RP_SET` and `RP_TRY` as `print_hit_anatomy` takes them. It
+/// prints what the head would do if it were free over the blow's 8 ms (its
+/// piece's speed and turning changed by the blow alone, and the hardest
+/// throw and turning a half-sine blow gives), against what the struck skull
+/// did, as `print_hit_anatomy` reads it: whether the neck holds the head
+/// harder than a real one does while a punch lands (`cargo test --release
+/// --lib print_head_impulse -- --ignored --nocapture`).
+#[test]
+#[ignore = "gives a standing fighter's head a known blow and prints how it moved; run with --ignored --nocapture"]
+fn print_head_impulse() {
+    let impulses: Vec<f64> = std::env::var("RP_IMPULSES").map_or(vec![8.0, 16.0], |list| {
+        list.split(',')
+            .map(|value| value.trim().parse().expect("an impulse in newton seconds"))
+            .collect()
+    });
+    for impulse in impulses {
+        let mut world = hit_world(1.2);
+        for _ in 0..90 {
+            step_world(&mut world, &[]);
+        }
+        let rig = world.bodies[1].fighter.clone().expect("a fighter");
+        let skull = rig.skull;
+        let m_per_px = world.mm_per_px() * 0.001;
+        let dt = world.materials.fixed_dt;
+        let h = dt / world.materials.substeps.max(1) as f64;
+        // Back along the struck fighter's facing: away from the other.
+        let hips = |body: usize| {
+            let rig = world.bodies[body].fighter.clone().expect("a fighter");
+            world.bones[rig.pelvis].b.x
+        };
+        let heading = Vec2 {
+            x: if hips(1) > hips(0) { 1.0 } else { -1.0 },
+            y: 0.0,
+        };
+        // The front of the face at the jaw's height: of the points the skull
+        // carries within 1.5 cm of the jaw's height, the one furthest toward
+        // the other fighter.
+        let jaw = lerp(
+            world.bones[skull].a,
+            world.bones[skull].b,
+            crate::simulation::mover::AIM_UP_THE_SKULL,
+        );
+        let near = 0.015 / m_per_px;
+        let at = world
+            .points
+            .iter()
+            .zip(&world.point_holds)
+            .filter(|(point, hold)| {
+                point.body == 1
+                    && hold.posture.bones[0] == skull
+                    && (point.position.y - jaw.y).abs() <= near
+            })
+            .map(|(point, _)| point.position)
+            .min_by(|p, q| (p.x * heading.x).total_cmp(&(q.x * heading.x)))
+            .expect("the face's points at the jaw's height");
+        // What the blow alone gives the head's piece if nothing else held it.
+        world.measure_bone_pieces();
+        let (mass, middle, inertia) =
+            World::pieces_together(&world.struck_pieces(skull)).expect("the head's piece");
+        let momentum = impulse / (crate::simulation::soft::KG_PER_MASS * m_per_px);
+        let free_speed = momentum / mass * m_per_px;
+        let free_turn = cross(subtract(at, middle), heading) * momentum / inertia;
+        let blow = 0.008;
+        let free_throw = std::f64::consts::FRAC_PI_2 * free_speed / blow / STANDARD_GRAVITY;
+        let free_spun = std::f64::consts::FRAC_PI_2 * free_turn.abs() / blow;
+        world.give_test_blow(skull, at, heading, momentum);
+        let mut stages = Vec::new();
+        // The neck's and the chest's bones as well (targets 1 and 2), to tell a
+        // neck that turns with the head from one that holds it.
+        let mut below: Vec<(usize, crate::simulation::TracedStage)> = Vec::new();
+        let start = 0;
+        // The head's and the neck's joints, step by step: the angle from their
+        // rest, their range, and the impulses that held them (`BoneJoint`).
+        let joints_now = |world: &World| {
+            [(Hinge::Head, "head"), (Hinge::Neck, "neck")]
+                .map(|(hinge, name)| {
+                    let joint = world.bone_joints[rig.hinge(hinge)];
+                    let turn = crate::simulation::soft::JointTurn::of(&joint, &world.bones);
+                    let angle = wrap_angle(turn.angle - joint.rest_angle);
+                    format!(
+                        "{name} {:+.1} deg in {:+.0}..{:+.0}, held {:.0}/{:+.0}/{:+.0}",
+                        angle.to_degrees(),
+                        joint.min_angle.to_degrees(),
+                        joint.max_angle.to_degrees(),
+                        hypot(joint.hold_impulse.x, joint.hold_impulse.y),
+                        joint.angular_impulse,
+                        joint.drive_impulse
+                    )
+                })
+                .join("; ")
+        };
+        println!("  before: {}", joints_now(&world));
+        for step in 0..12 {
+            world.trace(&[
+                Traced::Bone(skull),
+                Traced::Bone(rig.cervical),
+                Traced::Bone(rig.thoracic),
+            ]);
+            step_world(&mut world, &[]);
+            if step < 4 {
+                println!("  step {step}: {}", joints_now(&world));
+            }
+            for stage in world.traced_stages() {
+                if stage.target == 0 {
+                    stages.push((step, *stage));
+                } else {
+                    below.push((step, *stage));
+                }
+            }
+            world.trace(&[]);
+        }
+        for (target, name) in [(1, "neck"), (2, "chest")] {
+            let begun: Vec<(f64, f64)> = below
+                .iter()
+                .filter(|(_, stage)| stage.target == target && stage.phase == "integrate")
+                .map(|(_, stage)| {
+                    (
+                        stage.velocity_before.x * m_per_px * heading.x,
+                        stage.spin_before,
+                    )
+                })
+                .take(7)
+                .collect();
+            println!(
+                "  the {name}'s bone, substep by substep: back m/s {}; turning rad/s {}",
+                begun
+                    .iter()
+                    .map(|(back, _)| format!("{back:+.2}"))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                begun
+                    .iter()
+                    .map(|(_, spin)| format!("{spin:+.1}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            );
+        }
+        println!(
+            "{impulse:.1} N s at the jaw, {:.1} cm in front of the head's middle and {:.1} cm below it ({:.2} kg, the piece it moves): \
+             a free head would go {free_speed:.2} m/s and turn {:.1} rad/s, the hardest throw {free_throw:.0} g and turning {free_spun:.0} rad/s²",
+            (at.x - middle.x).abs() * m_per_px * 100.0,
+            (at.y - middle.y) * m_per_px * 100.0,
+            mass * crate::simulation::soft::KG_PER_MASS,
+            free_turn.abs()
+        );
+        for line in skull_response(&stages, start, m_per_px, h) {
+            println!("{line}");
+        }
+        let torn_springs = world.springs.iter().filter(|spring| spring.broken).count();
+        let torn_ties = world.attachments.iter().filter(|tie| tie.broken).count();
+        println!(
+            "  torn: {torn_springs} fibres, {torn_ties} fat ties, skin {} times, joints {}",
+            world.stats.broken_skin,
+            world.stats.broken_bone_joints + world.stats.bone_joint_subluxations
+        );
+    }
+}
+
+/// The struck fighter's head, neck and chest as built, for a rigid-chain
+/// estimate of the head's answer to a blow (`print_head_chain`): each bone
+/// piece's mass (kg), centre and turning mass (kg m²), and the head's and
+/// the neck's joints, in metres in the fighter's own frame, forward and up
+/// (`cargo test --release --lib print_head_chain -- --ignored --nocapture`).
+#[test]
+#[ignore = "prints the head, neck and chest pieces and joints as built; run with --ignored --nocapture"]
+fn print_head_chain() {
+    let mut world = hit_world(1.2);
+    for _ in 0..90 {
+        step_world(&mut world, &[]);
+    }
+    world.measure_bone_pieces();
+    let rig = world.bodies[1].fighter.clone().expect("a fighter");
+    let m_per_px = world.mm_per_px() * 0.001;
+    let kg = crate::simulation::soft::KG_PER_MASS;
+    // From the struck fighter's hips, toward the other fighter and up, in metres.
+    let hips = world.bones[rig.pelvis].b;
+    let toward = if world.bones[world.bodies[0].fighter.clone().expect("a fighter").pelvis]
+        .b
+        .x
+        < hips.x
+    {
+        -1.0
+    } else {
+        1.0
+    };
+    let own = |at: Vec2| {
+        (
+            (at.x - hips.x) * toward * m_per_px,
+            -(at.y - hips.y) * m_per_px,
+        )
+    };
+    for (name, bone) in [
+        ("head", rig.skull),
+        ("neck", rig.cervical),
+        ("chest", rig.thoracic),
+    ] {
+        let piece = world.bone_pieces[bone].clone().expect("a piece");
+        let at = own(piece.centre);
+        println!(
+            "{name}: {:.3} kg at ({:+.4}, {:+.4}) m, turning mass {:.5} kg m^2",
+            piece.mass * kg,
+            at.0,
+            at.1,
+            piece.inertia * kg * m_per_px * m_per_px
+        );
+    }
+    for (name, hinge) in [("head joint", Hinge::Head), ("neck joint", Hinge::Neck)] {
+        let joint = world.bone_joints[rig.hinge(hinge)];
+        let at = own(lerp(
+            world.bones[joint.b].a,
+            world.bones[joint.b].b,
+            joint.t_b,
+        ));
+        println!("{name}: ({:+.4}, {:+.4}) m", at.0, at.1);
+    }
+}

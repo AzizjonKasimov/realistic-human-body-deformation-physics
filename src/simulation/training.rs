@@ -1157,6 +1157,10 @@ pub(crate) fn as_the_ais_learned(materials: Materials) -> Materials {
         // punch as it lands (`Materials::fist_weight_from_arm`; the user's
         // request of 2026-12-16 that a slap not land as a punch).
         fist_weight_from_arm: true,
+        // Its landed punch moves the struck head by its blow alone
+        // (`Materials::punch_hits_once`; the user's "properly fix the
+        // physics", 2026-12-16).
+        punch_hits_once: true,
         // Its feet grip by how hard the floor bears them: with the hold on
         // the hips off, the weight it gives back to the feet, which they
         // grip by otherwise, is none, and they slid.

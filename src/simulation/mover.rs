@@ -2655,6 +2655,19 @@ impl World {
         }
     }
 
+    /// Whether body `body`'s arm `limb` threw a fighter's punch that has
+    /// landed and is not yet over (`Materials::punch_hits_once`).
+    pub(super) fn punch_landed(&self, body: usize, limb: Limb) -> bool {
+        let Some(side) = side_of(limb) else {
+            return false;
+        };
+        self.bodies
+            .get(body)
+            .and_then(|state| state.mover.as_ref())
+            .and_then(|mover| mover.strike.as_ref())
+            .is_some_and(|strike| strike.hand == side && strike.landed.is_some())
+    }
+
     /// Whether body `body`'s arm `limb` is throwing a fighter's punch, out
     /// or back.
     pub(super) fn striking(&self, body: usize, limb: Limb) -> bool {
@@ -2892,7 +2905,9 @@ impl World {
                 self.touches_traced
                     .push((body, point, share, gave, speed, landed));
             }
-            if given {
+            // With `Materials::punch_hits_once` the dent gave nothing to take
+            // back: the arm gives the struck head its blow alone.
+            if given && !self.materials.punch_hits_once {
                 self.push_fighter_arm(body, side, scale(landing.given, -1.0), to, dt);
             }
             if landing.blow > 0.0 {
@@ -2926,7 +2941,11 @@ impl World {
                     heading: way,
                     speed: fist_speed,
                     mass,
-                    given: dot(landing.given, way),
+                    given: if self.materials.punch_hits_once {
+                        0.0
+                    } else {
+                        dot(landing.given, way)
+                    },
                     spares: self.fist_spares(body, side),
                 });
                 self.note(
@@ -2984,7 +3003,11 @@ impl World {
                     }
                 }
             }
-            if let Some(contact) = landing.contact {
+            // With `Materials::punch_hits_once` the fist's tool contact is not
+            // left pressing in the solver: placed by the whole step's progress,
+            // it stayed near where the fist landed and pushed the face again
+            // through the rest of the step, the arm taking back a quarter of it.
+            if let Some(contact) = landing.contact.filter(|_| !self.materials.punch_hits_once) {
                 self.fist_contacts.push(FistContact {
                     contact,
                     shift: Vec2::default(),
@@ -3327,7 +3350,7 @@ impl World {
                         distance_to_segment(blow.at, bone.previous_a, bone.previous_b) - bone.flesh
                     });
                 self.blows_traced
-                    .push((blow.body, index, blow.touched, gap));
+                    .push((blow.body, index, blow.touched, gap, total));
                 if let Some(trace) = self
                     .landings_traced
                     .iter_mut()
@@ -3353,6 +3376,27 @@ impl World {
         }
         blows.retain(|blow| blow.passing.is_some_and(|(_, _, age)| age < BLOW_SECONDS));
         self.fist_blows = blows;
+    }
+
+    /// A blow with no fist behind it, for the read-outs (`print_head_impulse`):
+    /// `momentum`, in the engine's units, passed to the pieces bone `bone`
+    /// moves (`struck_pieces`) at `at` along `heading`, as `land_fist_blows`
+    /// passes a fist's, from the next substep on, and taken from no arm.
+    #[cfg(test)]
+    pub(super) fn give_test_blow(&mut self, bone: usize, at: Vec2, heading: Vec2, momentum: f64) {
+        self.fist_blows.push(FistBlow {
+            body: usize::MAX,
+            side: Side::Rear,
+            hand: usize::MAX,
+            at,
+            heading,
+            speed: 0.0,
+            mass: 0.0,
+            given: 0.0,
+            spares: Spared::default(),
+            passing: Some((bone, momentum, 0.0)),
+            touched: None,
+        });
     }
 
     /// Why `measure_fist_blow` passes nothing on for `blow` (`LandingTrace`):

@@ -258,6 +258,15 @@ impl World {
         limb_part && bone.flesh > 0.0 && !bone.fractured && !bone.splinter && !bone.pinned
     }
 
+    /// Whether `bone` is of an arm whose fighter's punch has landed and is
+    /// not yet over (`World::punch_landed`).
+    fn landed_arm(&self, bone: &BoneSegment) -> bool {
+        matches!(
+            bone.part,
+            BonePart::UpperArm | BonePart::Forearm | BonePart::Hand
+        ) && self.punch_landed(bone.body as usize, bone.limb)
+    }
+
     /// Whether bone `index` is the fist of a punch still on its way out.
     /// Two such fists meet bone on bone, as two arms do: left both to their
     /// knuckles, crossing punches' fists rode over each other, and one
@@ -290,6 +299,16 @@ impl World {
                     continue;
                 }
                 if self.punching_fist(first) != self.punching_fist(second) {
+                    continue;
+                }
+                // A landed punch hits the head once, by its blow
+                // (`Materials::punch_hits_once`): its arm meeting the skull
+                // as well pushed the head again for the same hit.
+                if self.materials.punch_hits_once
+                    && a.body != b.body
+                    && ((self.landed_arm(&a) && b.part == BonePart::Skull)
+                        || (self.landed_arm(&b) && a.part == BonePart::Skull))
+                {
                     continue;
                 }
                 // A side-view fighter's arm held beside it is out of the

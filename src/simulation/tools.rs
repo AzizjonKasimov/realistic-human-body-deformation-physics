@@ -1969,6 +1969,10 @@ impl World {
         // energy, so a tool pressed in slowly bruises far less than a blow.
         let bruising_share = hypot(velocity.x, velocity.y) / FIRM_SWING_SPEED;
         let base_strength = 0.58 * strike.profile.tissue_push_scale * (0.85 + strike.power * 0.15);
+        // With `Materials::punch_hits_once` the dent carries no momentum of
+        // its own: the fist's blow moves the head with its flesh as one piece
+        // (`World::land_fist_blows`), and the flesh pressed in only gives.
+        let dent_only = self.materials.punch_hits_once;
         for (index, point) in self.points.iter_mut().enumerate() {
             if point.pinned
                 || !is_flesh(&self.flesh, index)
@@ -1994,6 +1998,9 @@ impl World {
                 strike.push_scale,
             );
             point.position = add(point.position, moved);
+            if dent_only {
+                point.previous = add(point.previous, moved);
+            }
             let momentum = scale(moved, point.mass / dt);
             given = add(given, momentum);
             let hit = hits[index].get_or_insert_with(PointHit::default);
@@ -2029,6 +2036,7 @@ impl World {
         let initial_bone_count = self.bones.len();
         for i in 0..initial_bone_count {
             let mut bone = self.bones[i];
+            let (a_before, b_before) = (bone.a, bone.b);
             // The spine lies behind the trunk, out of reach of a blow to the
             // front of the body, and is never drawn.
             if bone.kind == BoneKind::Spine || strike.spares.holds(bone.body, bone.sheet) {
@@ -2184,6 +2192,11 @@ impl World {
                                 * strike.profile.drag_scale,
                     },
                 );
+            }
+            // A dent with no momentum of its own (`shove_tissue`).
+            if self.materials.punch_hits_once {
+                bone.previous_a = add(bone.previous_a, subtract(bone.a, a_before));
+                bone.previous_b = add(bone.previous_b, subtract(bone.b, b_before));
             }
             let should_fracture =
                 self.can_fracture_bone(bone) && bone.break_load > bone.fracture_impulse;

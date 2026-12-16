@@ -105,6 +105,7 @@ named_settings!(
     rock_dazed_seconds,
     fist_lands_solved,
     fist_weight_from_arm,
+    punch_hits_once,
     muscle_fatigue,
     skin_shear_modulus,
     skin_thickness,
