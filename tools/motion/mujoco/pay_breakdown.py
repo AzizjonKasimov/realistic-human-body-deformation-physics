@@ -12,8 +12,14 @@ punch ends, it moves pay between moments and changes no try's total.
 
 `--pay` weighs the punches by the pay they practised under (`ppo.py
 --pay`): `damage` (the default) by how much each landing turned the struck
-head, which it also reports as a knockout measures it, `speed` by the old
-pay; the pairs move the same either way.
+head, which it also reports as a knockout measures it, `rock` and `hard` as
+`ppo.py`'s, `speed` by the old pay; the pairs move the same either way.
+
+The punches that landed are also set out by how fast the fist landed, with
+how far the puncher's hips went forward over the punch and how often it fell
+before the next key (a fall ends a try, which costs far more than one
+punch's pay: practice learns most from what falls), so that what practice
+pays a harder punch, against a softer one, shows part by part.
 
 `--noisy` plays the AI with training's own trial noise (its spread, twice as
 wide on the punching arm and the trunk while a punch is under way, held
@@ -39,6 +45,8 @@ sys.path.insert(0, str(HERE))
 PARTS = ["pay", "still", "paid", "proper", "effort", "guard", "unasked", "jump"]
 # A punch followed this many actions at most.
 FOLLOWED = 45
+# The punches that landed, set out by the fist's speed as it landed (m/s).
+SPEED_BINS = [0.0, 3.5, 4.5, 5.5, 99.0]
 
 
 def parts_of(pay: float, info: dict) -> dict:
@@ -99,7 +107,10 @@ def ledger(policy: Path, folder: Path, pairs: int, actions: int, noisy: bool, pa
                     led["landed"] = led["landed"] or info[i]["landed"] > 0
                     if info[i]["landed"]:
                         led["speed"] = info[i]["landing_speed"]
-                if info[i]["landed"] and paid_by == "damage":
+                    # The hips' way forward over the punch (the action's speed in m/s), and a fall.
+                    led["moved"] += info[i]["speed"] / 30.0
+                    led["fell"] = led["fell"] or bool(fell[i])
+                if info[i]["landed"] and paid_by != "speed":
                     turns.append(info[i]["head_turn"])
                 elif not punching[i]:
                     for k in PARTS:
@@ -109,7 +120,8 @@ def ledger(policy: Path, folder: Path, pairs: int, actions: int, noisy: bool, pa
                     done.append(led)
                     following[w][i] = None
                 if info[i]["punched"] and not (fell[i] or out[i]):
-                    following[w][i] = {"sum": dict.fromkeys(PARTS, 0.0), "n": 0, "landed": False, "speed": 0.0}
+                    following[w][i] = {"sum": dict.fromkeys(PARTS, 0.0), "n": 0, "landed": False, "speed": 0.0,
+                                       "moved": 0.0, "fell": False}
             if fell.any() or out.any():
                 o = world.reset()
                 for i in range(2):
@@ -138,6 +150,21 @@ def ledger(policy: Path, folder: Path, pairs: int, actions: int, noisy: bool, pa
     if done:
         worth = np.mean([d["sum"]["pay"] - d["n"] * q["pay"] for d in done])
         print(f"   a punch's worth on average, against as many moments with no punch: {worth:+.2f}")
+        missed = [d for d in done if not d["landed"]]
+        print(f"   the puncher fell before the next key after {np.mean([d['fell'] for d in landed] or [0]):.1%} of "
+              f"landed punches and {np.mean([d['fell'] for d in missed] or [0]):.1%} of missed ones")
+    if landed:
+        print("   landed punches by the fist's speed as it landed (each part against as many moments with no punch; "
+              "hips: how far they went forward over the punch):")
+        for lo, hi in zip(SPEED_BINS[:-1], SPEED_BINS[1:]):
+            group = [d for d in landed if lo <= d["speed"] < hi]
+            if not group:
+                continue
+            rel = {k: np.mean([d["sum"][k] - d["n"] * q[k] for d in group]) for k in PARTS}
+            span = f"{lo:.1f} to {hi:.1f} m/s" if hi < 50 else f"{lo:.1f} m/s or more"
+            print(f"     {span:15s} {len(group):4d} punches, fell after {np.mean([d['fell'] for d in group]):5.1%}, "
+                  f"hips {100 * np.mean([d['moved'] for d in group]):+5.1f} cm: "
+                  + ", ".join(f"{k} {rel[k]:+.2f}" for k in PARTS))
 
 
 def main():
@@ -147,7 +174,7 @@ def main():
     parser.add_argument("--pairs", type=int, default=8)
     parser.add_argument("--actions", type=int, default=900)
     parser.add_argument("--noisy", action="store_true", help="with training's own trial noise")
-    parser.add_argument("--pay", choices=["damage", "speed"], default="damage")
+    parser.add_argument("--pay", choices=["damage", "rock", "hard", "speed"], default="damage")
     args = parser.parse_args()
     for policy in args.policies:
         ledger(policy, args.folder, args.pairs, args.actions, args.noisy, args.pay)
