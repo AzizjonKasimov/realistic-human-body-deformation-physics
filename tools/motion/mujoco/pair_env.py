@@ -113,6 +113,13 @@ PUNCH_WEIGHT = (0.45 * 2.9, 2.9)
 # less than the hand's own mass, no more than the whole arm's. Off
 # (`ppo.py --fixed-weight`), `PUNCH_WEIGHT`, for a control.
 ARM_WEIGHT = True
+# With `LANDED_ARM_PASSES`, as the engine's AI fighters since 2026-12-16
+# (`Materials::punch_hits_once`), a landed punch hits the head once, by its
+# blow: from the landing until the punch is over its arm meets nothing of the
+# other fighter (`arm_strikes`). Its fist meeting nothing, the forearm behind
+# it pressed on the struck head after 89 of 208 landings, about 6 N s each,
+# as much as the blow (muscles_gpu, 16 fighter-minutes).
+LANDED_ARM_PASSES = True
 BLOW_SECONDS = 0.008
 # A punch lands as the engine's does (`World::land_fist`, `punch::LANDING_SPEED`,
 # `ToolMode::Fist`): its fist meets nothing itself, its knuckles landing
@@ -477,6 +484,8 @@ class PairPractice:
                     punch.landed_after = punch.age
                     punch.landed_weight = self.weight_behind_fist(s, punch.hand, p - s.knuckles_then[punch.hand])
                     self._start_blow(s, self.other(k), punch, p - s.knuckles_then[punch.hand])
+                    if LANDED_ARM_PASSES:
+                        self.arm_strikes(s, punch.hand, False)
                     if self.pay in ("damage", "rock", "hard"):
                         # Measured from this engine step's first physics step.
                         o = self.other(k)

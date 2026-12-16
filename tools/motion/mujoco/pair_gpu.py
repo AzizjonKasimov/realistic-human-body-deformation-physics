@@ -39,7 +39,9 @@ What differs from the CPU copies:
   world (`_arm_filter`), as `PairPractice.arm_strikes` sets the CPU model's bits.
 - A landing's blow takes the struck point's speed as `_start_blow` does, the head's speed at its
   centre of mass and its turning about the head's origin (not the point's true speed; see there),
-  and the weight behind the fist as `weight_behind_fist` does (`pair_env.ARM_WEIGHT`).
+  and the weight behind the fist as `weight_behind_fist` does (`pair_env.ARM_WEIGHT`); from the
+  landing the punching arm meets nothing of the other (`pair_env.LANDED_ARM_PASSES`), its world's
+  contact bits set in the same physics step as `arm_strikes` sets the CPU model's.
 - Only the pays measured by the blow's damage (`damage`, `rock`, `hard`); the fist's speed pay
   (`speed`, a control) is not here. The touch's own push in `_start_blow` (`given`) is not here
   either: this model's hands never touch a head (checked as it loads).
@@ -258,7 +260,8 @@ def _post_step(
     facing: wp.array(dtype=float), skull_a: wp.array(dtype=int), skull_b: wp.array(dtype=int),
     head_geom: wp.array(dtype=int), head_body: wp.array(dtype=int), knuckle: wp.array2d(dtype=int),
     body_rootid: wp.array(dtype=int), punch_weight: wp.array(dtype=float), arm_weight: int,
-    arm_body: wp.array2d(dtype=int),
+    arm_body: wp.array2d(dtype=int), arm_passes: int, arm_geom: wp.array3d(dtype=int),
+    beside_bits: wp.array2d(dtype=int), contype: wp.array2d(dtype=int), conaffinity: wp.array2d(dtype=int),
     # MJWarp's arrays.
     site_xpos: wp.array2d(dtype=wp.vec3), geom_xpos: wp.array2d(dtype=wp.vec3), geom_xquat: wp.array2d(dtype=wp.quat),
     geom_size: wp.array2d(dtype=wp.vec3), xipos: wp.array2d(dtype=wp.vec3), xpos: wp.array2d(dtype=wp.vec3),
@@ -311,6 +314,13 @@ def _post_step(
                     p_landed_sub[w, k] = sub
                     p_landed_speed[w, k] = speed
                     p_landed_after[w, k] = p_age[w, k]
+                    # A landed punch hits once (`LANDED_ARM_PASSES`): its arm meets nothing of the
+                    # other from here, as `arm_strikes` sets the CPU model.
+                    if arm_passes != 0:
+                        for g in range(2):
+                            geom = arm_geom[k, hand, g]
+                            contype[w, geom] = beside_bits[k, 0]
+                            conaffinity[w, geom] = beside_bits[k, 1]
                     # The blow (`_start_blow`): the weight behind the fist and the head going on
                     # together along the fist's way, passed over `BLOW_SECONDS`.
                     way = wp.vec3(moved[0], 0.0, moved[2])
@@ -635,6 +645,9 @@ class PairGpu:
         self.k_rootid = a(gpu.body_rootid)
         self.k_punch_weight = a(pe.PUNCH_WEIGHT, wp.float32)
         self.k_arm_weight = int(pe.ARM_WEIGHT)
+        self.k_arm_passes = int(pe.LANDED_ARM_PASSES)
+        self.k_arm_geom = a(both(lambda s: np.array(s.arm_geoms)))
+        self.k_beside_bits = a(both(lambda s: np.array(s.beside)))
         self.k_arm_body = a(both(lambda s: np.concatenate(s.arm_parts)))
         if sorted(speed_joints) != sorted(meta.get("speed_strength_joints", fe.SPEED_STRENGTH_JOINTS)):
             raise RuntimeError("the fighters read their speed joints differently")
@@ -697,6 +710,7 @@ class PairGpu:
             sub, h, PAY_MODES[self.pay],
             self.k_facing, self.k_skull_a, self.k_skull_b, self.k_head_geom, self.k_head_body, self.k_knuckle,
             self.k_rootid, self.k_punch_weight, self.k_arm_weight, self.k_arm_body,
+            self.k_arm_passes, self.k_arm_geom, self.k_beside_bits, self.contype, self.conaffinity,
             d.site_xpos, d.geom_xpos, d.geom_xquat, m.geom_size, d.xipos, d.xpos, d.cvel, d.subtree_com, m.body_mass,
             m.body_inertia,
             s["skull_angle"], s["spins"], s["nspins"], s["p_on"], s["p_hand"], s["p_landed"], s["p_landed_sub"],

@@ -92,6 +92,8 @@ foreach ($folder in $Ais) {
     $aisPath = (Resolve-Path $folder).Path
     $name = Split-Path (Split-Path $aisPath -Parent) -Leaf
     if ($name -like "minute_*") { $name = "$(Split-Path (Split-Path (Split-Path $aisPath -Parent) -Parent) -Leaf)/$name" }
+    # A MuJoCo run's AI is RUN\engine\ais (`export_to_engine.py`): name it by its run.
+    if ($name -eq "engine") { $name = Split-Path (Split-Path (Split-Path $aisPath -Parent) -Parent) -Leaf }
     if ($Set) { $name = "$name [$Set]" }
     $started = Get-Date
     $fights = Invoke-ReadOut $aisPath "print_ai_fight_punches" @{ RP_SKIP_HOLDS = "1"; RP_SEEDS = $fightSeeds }
