@@ -1,14 +1,16 @@
-"""Checks the pairs' practice on the GPU (`pair_gpu.PairGpu`) against `pair_env.PairPractice`, and
-times it. The GPU computes in single precision and draws its own random numbers, so the check is
-not `test_pair_batch.py`'s equality:
+"""Checks the pairs' practice on the GPU (`pair_gpu.PairGpu`), which training runs on, against
+`pair_env.PairPractice`, the same rules written plainly for one world on the CPU (the checker the
+user chose to keep, 2026-12-16), and times it. The GPU computes in single precision and draws its
+own random numbers, so the check is not one of equality:
 
     .venv_mjwarp\\Scripts\\python.exe -I tools\\motion\\mujoco\\test_pair_gpu.py --lockstep --policy RUN\\policy.pt
         [--folder output\\mujoco_firm] [--worlds 32] [--actions 600] [--pay rock]
     .venv_mjwarp\\Scripts\\python.exe -I tools\\motion\\mujoco\\test_pair_gpu.py --stats --policy RUN\\policy.pt
-        [--gpu-worlds 256] [--cpu-worlds 64] [--actions 900]
+        [--gpu-worlds 256] [--cpu-worlds 64] [--actions 600]
     .venv_mjwarp\\Scripts\\python.exe -I tools\\motion\\mujoco\\test_pair_gpu.py --begin --policy RUN\\policy.pt [--gpu-worlds 256]
+    .venv_mjwarp\\Scripts\\python.exe -I tools\\motion\\mujoco\\test_pair_gpu.py --whole-check --policy RUN\\policy.pt [--gpu-worlds 256]
     .venv_mjwarp\\Scripts\\python.exe -I tools\\motion\\mujoco\\test_pair_gpu.py --time --policy RUN\\policy.pt
-        [--sizes 1024,2048,4096] [--profile]
+        [--sizes 1024,2048,4096] [--profile] [--plain]
 
 - `--lockstep`: `PairPractice` worlds played by the AI; before every action each world's whole
   state (MuJoCo's, the body's varied values, the arms' contact bits, and the practice's: the punch
@@ -17,14 +19,17 @@ not `test_pair_batch.py`'s equality:
   are drawn once and given to both, both play the same action, and everything they give is set
   side by side: what each fighter sees (by block), its pay and info, falls, tries run out, the
   punch's state and the joints' places. Only single precision and the thresholds it may tip
-  should part them.
-- `--stats`: the GPU's worlds and `PairBatch`'s, played by the same AI, from their own random
+  should part them. `ppo.py` runs a short one (`lockstep_check`) as each run starts.
+- `--stats`: the GPU's worlds and `PairPractice`'s, played by the same AI, from their own random
   draws, each try begun and varied on its own: falls, punches, landings, their speed and the
   head's turning, the pay and its parts, set side by side with how far chance alone might part them.
 - `--begin` (`--gpu-worlds`): the worlds begun again read as the whole forward pass would leave
   them, bit for bit (`PairGpu._begin` runs only the parts the next action reads).
+- `--whole-check`: each action as one CUDA graph (`PairGpu(whole=True)`, as training steps) against
+  plain steps, from the same seed and actions, beside two plain ones as the yardstick.
 - `--time`: samples a second of the practice with the AI acting on the GPU (no learning);
-  `--profile` adds how long each part of an action takes (`PairGpu.profile`).
+  `--profile` adds how long each part of an action takes (`PairGpu.profile`); `--plain` (with
+  `--stats` and `--time`) steps plainly, not each action one graph.
 """
 
 from __future__ import annotations
@@ -48,8 +53,33 @@ BLOCKS = {"hips": (fe.HIPS, fe.SPEED), "speed": (fe.SPEED, fe.LEANS), "leans": (
           "age": (fe.AGE, fe.OTHER), "other": (fe.OTHER, fe.LAST), "last": (fe.LAST, fe.OBS)}
 
 
+class PolicyActions:
+    """An AI's own actions on the CPU (the mean of `ppo.py`'s actor), with a little noise so that
+    the two fighters' tries differ; `source` a saved `policy.pt` or a dict of its actor's and
+    normaliser's state (`ppo.py`'s start-of-run check)."""
+
+    def __init__(self, source, seed: int, noise: float = 0.1):
+        import ppo
+
+        saved = source if isinstance(source, dict) else torch.load(source, map_location="cpu", weights_only=False)
+        self.actor = ppo.Actor(np.zeros(ppo.OUTS, dtype=np.float32))
+        ppo.load_actor(self.actor, {k: v.cpu() for k, v in saved["actor"].items()})
+        self.norm = ppo.Normaliser(ppo.OBS)
+        self.norm.load_state_dict({k: v.cpu() for k, v in saved["norm"].items()})
+        self.ppo = ppo
+        self.rng = np.random.default_rng(seed)
+        self.noise = noise
+
+    def __call__(self, obs: np.ndarray) -> np.ndarray:
+        with torch.no_grad():
+            mean = self.actor(self.norm(torch.as_tensor(obs))).numpy()
+        u = mean + self.noise * self.rng.standard_normal(mean.shape)
+        a = self.ppo.engine_action(torch.as_tensor(np.tanh(u), dtype=torch.float32)).numpy()
+        return a.astype(np.float32)
+
+
 class GpuPolicy:
-    """`test_pair_batch.PolicyActions` on the GPU: an AI's mean and a little noise."""
+    """`PolicyActions` on the GPU: an AI's mean and a little noise."""
 
     def __init__(self, path: Path, seed: int, noise: float = 0.1, device: str = "cuda:0"):
         import ppo
@@ -181,16 +211,18 @@ class ScriptedKeys:
         return self.values.pop(0)
 
 
-def lockstep(args) -> int:
-    from test_pair_batch import PolicyActions
-
-    W = args.worlds
+def lockstep_check(folder: Path, policy, worlds: int = 32, moves: int = 600, pay: str = "rock",
+                   key_rate: float = 1 / 15, quiet: bool = True) -> tuple[bool, str]:
+    """`worlds` `PairPractice` worlds and as many GPU worlds, played `moves` actions by `policy`
+    (numpy sights to numpy actions), each GPU world loaded with its CPU world's whole state and
+    both given the same keys before every action; gives (whether they part beyond rounding, a
+    line saying what was compared), and with `quiet` off prints every gap."""
+    W = worlds
     seeds = list(range(500, 500 + 2 * W, 2))
-    worlds = [pe.PairPractice(args.folder, seed, True, True, args.pay) for seed in seeds]
+    worlds = [pe.PairPractice(folder, seed, True, True, pay) for seed in seeds]
     # Deterministic, so that a state stepped from the same loading gives the same bits (MJWarp's
     # order-free sums fit in memory at this size, not at training's).
-    gpu = PairGpu(args.folder, W, seed=3, pay=args.pay, deterministic=True)
-    policy = PolicyActions(args.policy, 2 * W, 77)
+    gpu = PairGpu(folder, W, seed=3, pay=pay, deterministic=True)
     rng = np.random.default_rng(11)
     obs = np.concatenate([w.reset() for w in worlds])
     names = list(pe.INFO_NAMES)
@@ -206,11 +238,11 @@ def lockstep(args) -> int:
     differ = {g: {"fell": 0, "out": 0, "landed": 0, "punched": 0, "move": 0, "punch on": 0} for g in groups}
     examples = []
     began = time.perf_counter()
-    for t in range(args.actions):
+    for t in range(moves):
         actions = policy(obs).reshape(W, 2, -1)
         load_practice(gpu, worlds)
         starting = [world.time == 0.0 for world in worlds]
-        hit = rng.random((W, 2, 2)) < args.key_rate
+        hit = rng.random((W, 2, 2)) < key_rate
         pick = rng.integers(0, 10, (W, 2, 2))
         cpu = []
         for w, world in enumerate(worlds):
@@ -272,9 +304,17 @@ def lockstep(args) -> int:
             out_obs.append(world.reset() if np.any(c_fell | c_out) else c_obs)
         obs = np.concatenate(out_obs)
     seconds = time.perf_counter() - began
+    p = np.concatenate(pay_gap["later"] or [np.zeros(1)])
+    discrete = sum(differ["later"].values())
+    bad = discrete > 0.002 * len(p) or np.percentile(p, 99.9) > 0.05
+    went = ", ".join(f"{name} {count}" for name, count in events.items() if name != "compared")
+    said = (f"{events['compared']:,} fighter-actions of {W} worlds ({went}): {discrete} discrete partings, pay gaps "
+            f"{np.percentile(p, 99.9):.1e} at the 99.9th percentile")
+    if quiet:
+        return bad, said
     print(f"{events['compared']:,} fighter-actions compared from PairPractice's own states in {seconds:.0f} s "
-          f"({W} worlds x {args.actions} actions, pay {args.pay}, keys {args.key_rate:.0%} of the engine's steps)")
-    print("went through: " + ", ".join(f"{name} {count}" for name, count in events.items() if name != "compared"))
+          f"({W} worlds x {moves} actions, pay {pay}, keys {key_rate:.0%} of the engine's steps)")
+    print("went through: " + went)
     for g, title in (("later", "every action but a try's first"), ("first", "a try's first action")):
         p, q = np.concatenate(pay_gap[g] or [np.zeros(0)]), np.array(qpos_gap[g])
         print(f"{title} ({len(p):,} fighter-actions):")
@@ -295,11 +335,14 @@ def lockstep(args) -> int:
     worst = sorted(where_gaps, reverse=True)[:6]
     print("largest joint gaps past a try's first action: " + "; ".join(
         f"{q:.1e} (pay {pg:.1e}) at action {t}, world {w}, {s:.2f} s into its try" for q, pg, t, w, s in worst))
-    p = np.concatenate(pay_gap["later"])
-    discrete = sum(differ["later"].values())
-    bad = discrete > 0.002 * len(p) or np.percentile(p, 99.9) > 0.05
     print("RESULT:", "the GPU's practice parts from PairPractice's beyond rounding" if bad
           else "the GPU's practice follows PairPractice's to rounding")
+    return bad, said
+
+
+def lockstep(args) -> int:
+    bad, _ = lockstep_check(args.folder, PolicyActions(args.policy, 77), args.worlds, args.actions, args.pay,
+                            args.key_rate, quiet=False)
     return 1 if bad else 0
 
 
@@ -352,23 +395,21 @@ def summarise(per, speeds, turns):
 
 
 def stats(args) -> int:
-    from pair_batch import PairBatch
-    from test_pair_batch import PolicyActions
-
+    """The GPU's practice and `PairPractice`'s, the same AI playing both, side by side."""
     gpu = PairGpu(args.folder, args.gpu_worlds, seed=21, pay=args.pay, whole=not args.plain)
     policy = GpuPolicy(args.policy, 5)
     began = time.perf_counter()
     g = collect(gpu.step, gpu.reset, policy, args.actions, args.gpu_worlds, lambda x: x.cpu().numpy())
     g_seconds = time.perf_counter() - began
     seeds = list(range(9000, 9000 + 2 * args.cpu_worlds))
-    cpu = PairBatch(args.folder, seeds, True, True, pay=args.pay)
-    act = PolicyActions(args.policy, len(seeds), 6)
+    cpu = pe.PairList(args.folder, seeds, True, True, pay=args.pay)
+    act = PolicyActions(args.policy, 6)
     began = time.perf_counter()
     c = collect(cpu.step, cpu.reset, act, args.actions, args.cpu_worlds, np.asarray)
     c_seconds = time.perf_counter() - began
     gs, cs = summarise(*g), summarise(*c)
     print(f"GPU: {args.gpu_worlds} worlds x {args.actions} actions ({g[0]['samples'].sum() / 1800:.0f} fighter-minutes, "
-          f"{g_seconds:.0f} s); CPU PairBatch: {args.cpu_worlds} worlds ({c[0]['samples'].sum() / 1800:.0f} "
+          f"{g_seconds:.0f} s); CPU PairPractice: {args.cpu_worlds} worlds ({c[0]['samples'].sum() / 1800:.0f} "
           f"fighter-minutes, {c_seconds:.0f} s); the same AI ({args.policy}), pay {args.pay}")
     print(f"{'':22s}{'GPU':>12s}{'CPU':>12s}{'apart, in chance':>18s}")
     worst = 0.0

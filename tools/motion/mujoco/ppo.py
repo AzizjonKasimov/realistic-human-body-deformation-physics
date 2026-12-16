@@ -1,28 +1,30 @@
-"""Trains the movement AI to stand and step in the MuJoCo copy of the
-fighter, with PPO and many copies practising at once (one process each for
-`--workers`, `--envs` copies in each).
+"""Trains the movement AI in the MuJoCo copy of the fighter with PPO, two
+fighters a world practising against each other by `pair_env.PairPractice`'s
+rules, every world at once on the GPU (`pair_gpu.PairGpu`, MuJoCo Warp; the
+user's decision of 2026-12-16 to train only there), so it runs in
+`.venv_mjwarp`:
 
-    .venv_mujoco\\Scripts\\python.exe -I tools\\motion\\mujoco\\ppo.py --out output\\mujoco\\runs\\RUN [--minutes 10] [--workers 14] [--envs 16]
+    .venv_mjwarp\\Scripts\\python.exe -I tools\\motion\\mujoco\\ppo.py --out output\\mujoco\\runs\\RUN [--minutes 5] [--worlds 2048] [--init RUN0\\policy.pt]
 
-With `--gpu WORLDS` the pairs practise on the GPU instead (`pair_gpu.PairGpu`,
-MuJoCo Warp, in `.venv_mjwarp`: `.venv_mjwarp\\Scripts\\python.exe -I
-tools\\motion\\mujoco\\ppo.py --gpu 2048 ...`), two fighters a world, every
-array staying on the GPU.
+Each run first plays a few seconds of practice on the GPU beside the same
+worlds in `PairPractice` on the CPU, move by move, and stops if the two part
+(`test_pair_gpu.lockstep_check`; `--check-actions 0` skips it): a rule
+changed in `PairPractice` and not in `PairGpu` never trains.
 
 The AI is shaped to go straight into the engine (`export_to_engine.py`):
 what it sees normalised by running statistics, as the engine's actor's input
 batch norm does (eps 1e-3, no clipping), then four layers of 256 ReLU units
 and the tanh of the mean (`xqc.Actor`); the numbers the copy never varies
-(the trunk's turn, the jab's and cross's keys, the other fighter, its last
-action's toes and trunk) are masked, so that the engine's values of them
+(its last action's toes) are masked, so that the engine's values of them
 cannot reach it. Its first actions hold the stance (the output's bias), with
 noise to try others. Its actions are tanh-squashed Gaussians, the pre-tanh
 draw kept so that PPO's ratio needs no squashing term.
 
 PPO as rsl_rl's (MIT) and CleanRL's (MIT) `ppo_continuous_action` do it:
-clipped ratio 0.2, GAE (0.99, 0.95), 5 epochs of 4 minibatches a rollout,
-the learning rate adapted to keep each update's KL near 0.01; a try that runs
-out of time (20 s) is valued on, a fall ends it.
+clipped ratio 0.2, GAE (0.99, 0.95), 5 epochs of 4 minibatches a rollout of
+24 actions (with 2,048 worlds, rsl_rl's 24 steps of 4,096 robots), the
+learning rate adapted to keep each update's KL near 0.01; a try that runs out
+of time (20 s) is valued on, a fall ends it.
 
 Writes into `--out`: `log.csv` (each update: samples, pay, falls a
 fighter-minute, each move's speed), `policy.pt` (the AI, its normaliser and
@@ -36,7 +38,6 @@ from __future__ import annotations
 import argparse
 import csv
 import math
-import multiprocessing as mp
 import shlex
 import sys
 import time
@@ -48,14 +49,10 @@ import torch.nn as nn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fighter_env import ACT, JOINTS, OBS  # noqa: E402
-from pool import GROUP, PAIR_GROUP, GpuPool, Pool  # noqa: E402
 
 # What the copy never varies, masked from the AI (indices of what it sees):
-# its last action's toes (stiff feet); without the punches (`--no-punches`,
-# as run ppo20) also the trunk's turn, the jab's and cross's keys and the
-# other fighter, and its last action's trunk.
+# its last action's toes (stiff feet).
 MASKED = [60 + 16, 60 + 17]
-MASKED_NO_PUNCHES = sorted(MASKED + list(range(45, 51)) + [54, 55, 57, 58, 59, 60 + 18, 60 + 19])
 # What the AI does: each joint's aim (16), then its pelvis's and chest's
 # turn, the engine's outputs 18 and 19 (its 16 and 17, the toes', zero).
 OUTS = JOINTS + 2
@@ -68,99 +65,62 @@ def engine_action(a: torch.Tensor) -> torch.Tensor:
     zeros = torch.zeros(a.shape[0], ACT - OUTS, device=a.device, dtype=a.dtype)
     return torch.cat([a[:, :JOINTS], zeros, a[:, JOINTS:]], dim=1)
 JAB_SEEN, CROSS_SEEN, AGE_SEEN = 54, 55, 56
+# The info columns logged (`pair_env.INFO_NAMES`, by name), how hard each landing on the head
+# turned it last.
 INFO = ["task", "effort", "guard", "jump", "speed", "move", "proper", "landed", "landing_speed", "punched",
-        "guard_hit", "guard_hit_speed"]
-# The pairs also give how hard each landing on the head turned it (`pair_env`).
-INFO_PAIRS = INFO + ["head_turn"]
+        "guard_hit", "guard_hit_speed", "head_turn"]
 NORM_EPS = 1e-3  # as `xqc.Norms`'s batch norm
 WIDTH, DEPTH = 256, 4  # as `xqc.Actor` (ACTOR_WIDTH, ACTOR_DEPTH)
 
 
-# -- the practising copies, one process per worker -------------------------
+# -- the practising worlds, on the GPU ---------------------------------------------------------
 
-def worker(remote, folder: str, envs: int, seed: int, vary: bool, punches: bool) -> None:
-    from fighter_env import Practice
+class GpuCopies:
+    """The pairs' practice on the GPU (`pair_gpu.PairGpu`): `worlds` worlds, rows 2w and 2w + 1
+    world w's fighters; `reset` and `step` give torch tensors on the GPU and `step` takes them,
+    the info columns `info` by name. The tries ended are tallied on the GPU and read by `stats`
+    once an update, so that no action waits on the CPU reading them."""
 
-    games = [Practice(Path(folder), seed * 1000 + k, vary, punches) for k in range(envs)]
-    stats = {"length": [], "return": [], "fell": []}
-    returns = np.zeros(envs)
-    lengths = np.zeros(envs, dtype=int)
-    while True:
-        command, data = remote.recv()
-        if command == "reset":
-            remote.send(np.stack([g.reset() for g in games]))
-        elif command == "step":
-            obs = np.zeros((envs, OBS), dtype=np.float32)
-            final = np.zeros((envs, OBS), dtype=np.float32)
-            pay = np.zeros(envs, dtype=np.float32)
-            fell = np.zeros(envs, dtype=bool)
-            out = np.zeros(envs, dtype=bool)
-            infos = np.zeros((envs, len(INFO)), dtype=np.float32)
-            for k, g in enumerate(games):
-                o, r, f, t, info = g.step(data[k])
-                pay[k], fell[k], out[k] = r, f, t
-                infos[k] = [info[name] for name in INFO]
-                returns[k] += r
-                lengths[k] += 1
-                if f or t:
-                    final[k] = o
-                    stats["length"].append(lengths[k])
-                    stats["return"].append(returns[k])
-                    stats["fell"].append(bool(f))
-                    returns[k] = 0.0
-                    lengths[k] = 0
-                    o = g.reset()
-                obs[k] = o
-            remote.send((obs, pay, fell, out, final, infos))
-        elif command == "stats":
-            remote.send(stats)
-            stats = {"length": [], "return": [], "fell": []}
-        elif command == "close":
-            remote.close()
-            return
+    def __init__(self, folder: Path, worlds: int, seed: int, vary: bool, info, pay: str):
+        import pair_env as pe
+        from pair_gpu import PairGpu
 
+        self.copies = PairGpu(Path(folder), worlds, seed, vary=vary, pay=pay)
+        dev = self.copies.dev
+        names = list(pe.INFO_NAMES)
+        self.columns = torch.as_tensor([names.index(name) for name in info], device=dev)
+        self.count = 2 * worlds
+        self.lengths = torch.zeros(self.count, dtype=torch.long, device=dev)
+        self.returns = torch.zeros(self.count, device=dev)
+        self.ended = []
 
-class Copies:
-    """`workers` processes of `envs` copies each, stepped together."""
+    def reset(self) -> torch.Tensor:
+        self.lengths.zero_()
+        self.returns.zero_()
+        self.ended = []
+        return self.copies.reset()
 
-    def __init__(self, folder: str, workers: int, envs: int, seed: int, vary: bool, punches: bool):
-        ctx = mp.get_context("spawn")
-        self.remotes, self.procs = [], []
-        for w in range(workers):
-            here, there = ctx.Pipe()
-            proc = ctx.Process(target=worker, args=(there, folder, envs, seed * 100 + w, vary, punches), daemon=True)
-            proc.start()
-            self.remotes.append(here)
-            self.procs.append(proc)
-        self.envs = envs
-        self.count = workers * envs
-
-    def reset(self) -> np.ndarray:
-        for r in self.remotes:
-            r.send(("reset", None))
-        return np.concatenate([r.recv() for r in self.remotes])
-
-    def step(self, actions: np.ndarray):
-        for w, r in enumerate(self.remotes):
-            r.send(("step", actions[w * self.envs : (w + 1) * self.envs]))
-        parts = [r.recv() for r in self.remotes]
-        return [np.concatenate([p[i] for p in parts]) for i in range(6)]
+    def step(self, actions: torch.Tensor):
+        """Every fighter one action: (what each sees next, its pay, whether it fell, whether its
+        try ran out, what it saw as its try ended, its info rows)."""
+        obs, pay, fell, out, final, infos = self.copies.step(actions)
+        done = fell | out
+        self.lengths += 1
+        self.returns += pay
+        # Each try ended this action: its length, what it earned, whether it fell (0 elsewhere).
+        self.ended.append((torch.where(done, self.lengths, 0), torch.where(done, self.returns, 0.0), fell & done))
+        self.lengths.masked_fill_(done, 0)
+        self.returns.masked_fill_(done, 0.0)
+        return obs, pay, fell, out, final, infos[:, self.columns]
 
     def stats(self) -> dict:
-        for r in self.remotes:
-            r.send(("stats", None))
-        merged = {"length": [], "return": [], "fell": []}
-        for r in self.remotes:
-            s = r.recv()
-            for key in merged:
-                merged[key] += s[key]
-        return merged
-
-    def close(self) -> None:
-        for r in self.remotes:
-            r.send(("close", None))
-        for p in self.procs:
-            p.join(timeout=5)
+        """The tries ended since the last call: each one's length, what it earned, whether it fell."""
+        if not self.ended:
+            return {"length": [], "return": [], "fell": []}
+        lengths, returns, fell = (torch.stack(parts).flatten() for parts in zip(*self.ended))
+        self.ended = []
+        kept = lengths > 0
+        return {"length": lengths[kept].tolist(), "return": returns[kept].tolist(), "fell": fell[kept].tolist()}
 
 
 # -- the AI ------------------------------------------------------------------
@@ -299,21 +259,11 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--folder", type=Path, default=Path("output/mujoco"))
     parser.add_argument("--minutes", type=float, default=10.0)
-    parser.add_argument("--workers", type=int, default=8, help="processes stepping copies (8, one a core, was the fastest)")
-    parser.add_argument("--envs", type=int, default=30)
-    parser.add_argument("--pipes", action="store_true",
-                        help="the old copies: plain Practice copies, their arrays pickled through pipes (`Copies`), "
-                             "not the shared-memory pool of copies stepped together (`pool.Pool`)")
-    parser.add_argument("--gpu", type=int, default=0, metavar="WORLDS",
-                        help="practise the pairs on the GPU (pair_gpu.PairGpu, MuJoCo Warp; run in .venv_mjwarp) in "
-                             "this many worlds of two fighters, in place of the CPU pool (--workers and --envs unused)")
-    parser.add_argument("--plain", action="store_true",
-                        help="the pool steps plain Practice (PairPractice) copies one at a time, not their fast twins: "
-                             "the same practice, slower, to check the twins against")
-    parser.add_argument("--group", type=int, default=None,
-                        help=f"copies (with the punches, worlds) at a time through their physics steps in each worker "
-                             f"of the pool (0: all; left out, {GROUP}, for the pairs {PAIR_GROUP})")
-    parser.add_argument("--steps", type=int, default=32, help="actions each copy takes per update")
+    parser.add_argument("--worlds", type=int, default=2048,
+                        help="worlds of two fighters practising at once on the GPU (2,048 or more keep it busy)")
+    parser.add_argument("--check-actions", type=int, default=100,
+                        help="actions the start-of-run check plays on the GPU beside PairPractice (0: no check)")
+    parser.add_argument("--steps", type=int, default=24, help="actions each fighter takes per update")
     parser.add_argument("--epochs", type=int, default=5)
     parser.add_argument("--minibatches", type=int, default=4)
     parser.add_argument("--lr", type=float, default=3e-4)
@@ -334,16 +284,13 @@ def main():
     parser.add_argument("--grip", type=float, nargs=2, metavar=("LOW", "HIGH"),
                         help="draw the soles' grip from LOW to HIGH in the varied copies (fighter_env.SOLE_GRIP; "
                              "0.6 1.1 when left out)")
-    parser.add_argument("--pay", choices=["damage", "speed", "rock", "hard"], default="damage",
+    parser.add_argument("--pay", choices=["damage", "rock", "hard"], default="damage",
                         help="the punches paid by how hard they turn the struck head (damage, the user's decision of "
                              "2026-12-14), that and their chance to rock the struck fighter (rock, 2026-12-15, "
-                             "pair_env.rock_share), the turning paid by its square with that chance (hard, "
-                             "pair_env.hard_share) or, for a control, by the fist's speed and the arm's length (speed)")
+                             "pair_env.rock_share), or the turning paid by its square with that chance (hard, "
+                             "pair_env.hard_share)")
     parser.add_argument("--samples", type=float, default=0.0,
                         help="stop after this many samples (0: at --minutes), so that runs slowed by other work compare")
-    parser.add_argument("--no-punches", action="store_true",
-                        help="stand and step only, alone (as run ppo20); with the punches two fighters practise "
-                             "against each other (pair_env.py)")
     parser.add_argument("--actor-freeze", type=int, default=0, help="with --init: updates at first that teach the new critic alone")
     parser.add_argument("--held-arm-noise", action="store_true", help="hold the arms' and trunk's trial noise for a whole punch")
     parser.add_argument("--norm-count", type=float, default=2e5, help="with --init: the count the input statistics go on from (small: they adapt to the new practice)")
@@ -354,10 +301,12 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "command.txt").write_text(shlex.join(["python"] + sys.argv) + "\n", encoding="utf-8")
     torch.manual_seed(args.seed)
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if not torch.cuda.is_available():
+        raise SystemExit("training runs on the GPU (MuJoCo Warp), and PyTorch sees no CUDA GPU")
+    device = torch.device("cuda")
 
     stance = stance_action(args.folder)
-    masked = MASKED_NO_PUNCHES if args.no_punches else MASKED
+    masked = MASKED
     actor, critic, norm = Actor(stance).to(device), Critic().to(device), Normaliser(OBS, masked).to(device)
     newly_seen = []
     if args.init:
@@ -380,47 +329,29 @@ def main():
     opt = torch.optim.Adam(list(actor.parameters()) + list(critic.parameters()), lr=args.lr, eps=1e-5)
     lr = args.lr
 
+    # Read by PairPractice and PairGpu as they are built, in this process.
+    import fighter_env
+
     if args.punch_body_jump is not None:
-        # Read by fighter_env as each worker, a fresh process, imports it.
-        import os
-
-        os.environ["RP_GYM_PUNCH_BODY_JUMP"] = str(args.punch_body_jump)
-        import fighter_env
-
         fighter_env.PUNCH_BODY_JUMP = args.punch_body_jump
     if args.grip:
-        # Read by fighter_env as each worker, a fresh process, imports it.
-        import os
-
-        os.environ["RP_GYM_GRIP"] = f"{args.grip[0]},{args.grip[1]}"
-        import fighter_env
-
         fighter_env.SOLE_GRIP = tuple(args.grip)
-    gpu = args.gpu > 0
-    if gpu:
-        if args.no_punches or args.pipes or args.plain:
-            raise SystemExit("--gpu practises the pairs on the GPU alone: leave out --no-punches, --pipes and --plain")
-        if device.type != "cuda":
-            raise SystemExit("--gpu needs CUDA (PyTorch sees no GPU)")
-        # Built in this process, it reads --punch-body-jump and --grip from fighter_env as set above.
-        copies = GpuPool(str(args.folder), args.gpu, args.seed, not args.no_vary, INFO_PAIRS, args.pay)
-        print(f"the pairs on the GPU, {args.gpu} worlds of two fighters ({copies.check_message})", flush=True)
-    elif args.pipes:
-        if not args.no_punches:
-            raise SystemExit("the punches practise in pairs (pair_env.py), which only the pool steps: leave out --pipes")
-        copies = Copies(str(args.folder), args.workers, args.envs, args.seed, not args.no_vary, not args.no_punches)
-    else:
-        copies = Pool(str(args.folder), args.workers, args.envs, args.seed, not args.no_vary, not args.no_punches,
-                      info=INFO if args.no_punches else INFO_PAIRS, pay=args.pay,
-                      group=args.group, fast=not args.plain)
-        twin, alone = (("batch_env.PracticeBatch", "Practice") if args.no_punches
-                       else ("pair_batch.PairBatch, two fighters a world", "PairPractice"))
-        print(f"copies stepped together ({twin}, checked against {alone}: {copies.check_message})"
-              if copies.fast else f"copies stepped one world at a time ({alone})", flush=True)
+    if args.check_actions > 0:
+        # The GPU's practice beside PairPractice's, move by move, played by the AI the run starts
+        # from: training stops here if a rule differs between them.
+        from test_pair_gpu import PolicyActions, lockstep_check
+
+        began = time.perf_counter()
+        starting = {"actor": actor.state_dict(), "norm": norm.state_dict()}
+        bad, said = lockstep_check(args.folder, PolicyActions(starting, 77), worlds=16, moves=args.check_actions,
+                                   pay=args.pay)
+        if bad:
+            raise SystemExit(f"the GPU's practice no longer follows PairPractice's ({said}): bring pair_gpu.PairGpu in "
+                             f"step with pair_env.PairPractice; `test_pair_gpu.py --lockstep` shows where they part")
+        print(f"start-of-run check ({time.perf_counter() - began:.0f} s): {said}", flush=True)
+    copies = GpuCopies(args.folder, args.worlds, args.seed, not args.no_vary, INFO, args.pay)
     n = copies.count
-    # The actions as the copies take them: torch tensors left on the GPU, numpy arrays for the CPU's.
-    for_copies = (lambda a: a) if gpu else (lambda a: a.cpu().numpy())
-    obs = torch.as_tensor(copies.reset(), device=device)
+    obs = copies.reset()
     T = args.steps
     if not args.init or newly_seen:
         # The normaliser's first statistics from a rollout of the first AI,
@@ -432,8 +363,7 @@ def main():
             with torch.no_grad():
                 mean = actor(norm(obs))
                 u = mean + actor.log_std.exp() * torch.randn_like(mean)
-            nxt = copies.step(for_copies(engine_action(torch.tanh(u))))[0]
-            obs = torch.as_tensor(nxt, device=device)
+            obs = copies.step(engine_action(torch.tanh(u)))[0]
             seen.append(obs)
         seen = torch.cat(seen)
         if not args.init:
@@ -474,8 +404,7 @@ def main():
     samples, update = 0, 0
     next_save = args.save_every if args.save_every > 0 else float("inf")
     save_at = sorted(args.save_samples)
-    where = f"{args.gpu} worlds on the GPU" if gpu else f"{args.workers} workers x {args.envs}"
-    print(f"{n} copies ({where}), the AI on {device}; {T * n:,} samples an update", flush=True)
+    print(f"{args.worlds} worlds of two fighters on the GPU; {T * n:,} samples an update", flush=True)
     while True:
         minutes = (time.perf_counter() - start) / 60.0
         if minutes >= args.minutes or 0 < args.samples <= samples:
@@ -508,35 +437,26 @@ def main():
                 u = mean + spread.exp() * eps
                 logp = gaussian_log_prob(u, mean, spread)
                 value = critic(x)
-            action = for_copies(engine_action(torch.tanh(u)))
-            if gpu:
-                # The GPU's work finished before each clock reading, so that the time waiting on
-                # the copies is theirs alone.
-                torch.cuda.synchronize()
+            action = engine_action(torch.tanh(u))
+            # The GPU's work finished before each clock reading, so that the time waiting on the
+            # copies is theirs alone.
+            torch.cuda.synchronize()
             asked = time.perf_counter()
             nxt, pay, fell, out, final, info = copies.step(action)
-            if gpu:
-                torch.cuda.synchronize()
+            torch.cuda.synchronize()
             waited += time.perf_counter() - asked
-            pay_t = torch.as_tensor(pay, device=device)
-            out_t = torch.as_tensor(out & ~fell, device=device)
-            if gpu:
-                # On the GPU every try is valued on, without first asking whether any ran out
-                # (which would wait on the GPU every action); `final` is zero where none did.
-                with torch.no_grad():
-                    valued = args.gamma * critic(norm(final)) * out_t
-                    pay_t = pay_t + valued
-                    valued_on.append(valued.sum() / out_t.sum())  # nan where none ran out
-            elif out_t.any():
-                # A try out of time is valued on from where it stopped.
-                with torch.no_grad():
-                    valued = args.gamma * critic(norm(torch.as_tensor(final, device=device))) * out_t
-                    pay_t = pay_t + valued
-                    valued_on.append(float(valued.sum() / out_t.sum()))
+            # A try out of time is valued on from where it stopped: every row, without first asking
+            # whether any ran out (which would wait on the GPU every action); `final` is zero where
+            # none did.
+            out_t = out & ~fell
+            with torch.no_grad():
+                valued = args.gamma * critic(norm(final)) * out_t
+                pay_t = pay + valued
+                valued_on.append(valued.sum() / out_t.sum())  # nan where none ran out
             buf_obs[t], buf_u[t], buf_logp[t], buf_val[t], buf_mean[t] = obs, u, logp, value, mean
             buf_rew[t] = pay_t
-            buf_done[t] = torch.as_tensor(fell | out, device=device, dtype=torch.float32)
-            obs = torch.as_tensor(nxt, device=device)
+            buf_done[t] = (fell | out).float()
+            obs = nxt
             infos.append(info)
         samples += T * n
         with torch.no_grad():
@@ -600,11 +520,8 @@ def main():
         norm.update(b_obs)
         timing = (rolled - began, time.perf_counter() - rolled)
         update += 1
-        if gpu:
-            info = torch.cat(infos).cpu().numpy()
-            valued_on = [float(torch.stack(valued_on).nanmean())] if valued_on else []
-        else:
-            info = np.concatenate(infos)
+        info = torch.cat(infos).cpu().numpy()
+        valued_on = [float(torch.stack(valued_on).nanmean())] if valued_on else []
         st = copies.stats()
         elapsed = time.perf_counter() - start
         tries = len(st["length"])
@@ -637,11 +554,10 @@ def main():
         while save_at and samples >= save_at[0]:
             save(args.out / f"policy_{save_at.pop(0) / 1e6:g}M.pt", actor, norm, args.folder, samples, elapsed / 60)
     save(args.out / "policy.pt", actor, norm, args.folder, samples, (time.perf_counter() - start) / 60)
-    copies.close()
     elapsed = time.perf_counter() - start
     (args.out / "summary.txt").write_text(
         f"PPO in the MuJoCo copy: {samples:,} samples in {elapsed / 60:.1f} minutes ({samples / elapsed:,.0f} a second), "
-        f"{update} updates, {n} copies ({where}), body varied: {not args.no_vary}.\n",
+        f"{update} updates, {args.worlds} worlds of two fighters on the GPU, body varied: {not args.no_vary}.\n",
         encoding="utf-8",
     )
     print(f"done: {samples:,} samples in {elapsed / 60:.1f} min -> {args.out / 'policy.pt'}")

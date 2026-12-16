@@ -26,17 +26,15 @@ from __future__ import annotations
 
 import json
 import math
-import os
 from pathlib import Path
 
 import mujoco
 import numpy as np
 
-# The range the soles' grip is drawn from in a varied copy (`ppo.py --grip`,
-# read from `RP_GYM_GRIP` so that the workers, fresh processes, see it): the
-# AIs practised on 0.6 to 1.1 learned to stand on the rear foot, which the
+# The range the soles' grip is drawn from in a varied copy (`ppo.py --grip`
+# sets it): the AIs practised on 0.6 to 1.1 learned to stand on the rear foot, which the
 # engine's floor lets slide where the copy's held it (2026-12-15).
-SOLE_GRIP = tuple(float(v) for v in os.environ.get("RP_GYM_GRIP", "0.6,1.1").split(","))
+SOLE_GRIP = (0.6, 1.1)
 
 OBS = 80
 ACT = 20
@@ -318,12 +316,11 @@ BACK_PAY = 0.25
 # first action after a key, as the engine's smoothing frees them.
 AIM_JUMP_COST = 0.5
 # The trunk's and legs' share of that price while a punch goes out
-# (`ppo.py --punch-body-jump`, read from `RP_GYM_PUNCH_BODY_JUMP` so that the
-# workers, fresh processes, see it): every practice from a copied punch with
+# (`ppo.py --punch-body-jump` sets it): every practice from a copied punch with
 # the body behind it softened it (landings from 4.7 m/s to 3.8 to 4.2, rocks
 # expected from 4.0 to 1.4 to 3.7; 2026-12-15), and a punch driven by the
 # trunk and legs is their aims jumping.
-PUNCH_BODY_JUMP = float(os.environ.get("RP_GYM_PUNCH_BODY_JUMP", "0.25"))
+PUNCH_BODY_JUMP = 0.25
 TRY_SECONDS = 20.0
 # Shaping for the punches' discovery, not in the engine's pay (2026-12-13:
 # with white trial noise no punch of an AI that only stood and stepped

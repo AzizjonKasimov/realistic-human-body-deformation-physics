@@ -1,12 +1,13 @@
 """The pairs' practice on the GPU: `pair_env.PairPractice`'s rules for every world at once, the
-physics in MuJoCo Warp (MJWarp), stage 1 of the GPU gym (the user's go, 2026-12-15, after
-`mjwarp_bench.py` measured the physics alone at about 16 times today's whole training).
+physics in MuJoCo Warp (MJWarp): where the movement AI trains (the user's go of 2026-12-15 to
+build the GPU gym in stages, and of 2026-12-16 to train only here, `pair_env.PairPractice` kept
+as the checker).
 
-    copies = PairGpu(folder, worlds, seed, pay="rock")   # 2 rows a world, as `pair_batch.PairBatch`
+    copies = PairGpu(folder, worlds, seed, pay="rock")   # 2 rows a world, as `pair_env.PairList`
     obs = copies.reset()                                  # torch tensors on the GPU
     obs, pay, fell, out, final, infos = copies.step(actions)
 
-Rows, columns and meanings are `PairBatch`'s (and so `PairList`'s): rows 2w and 2w + 1 are world
+Rows, columns and meanings are `PairList`'s: rows 2w and 2w + 1 are world
 w's two fighters, its first fighter's first; a world whose try ended begins again within `step`,
 its fighters' last sight of the old try in `final`. Every rule is `PairPractice`'s:
 - each physics step (a Warp kernel before MJWarp's step, `_pre_step`, and one after, `_post_step`,
@@ -14,14 +15,14 @@ its fighters' last sight of the old try in `final`. Every rule is `PairPractice`
   aims set a moment late, the trunk's seats, each joint's muscles switched on as asked and no
   stronger than their speed lets them, the step, the heads' turning, a punch landing and its blow
   begun, and the blows measured and paid;
-- each step of the engine and each action (torch, as `PairBatch` writes them): the effort, guard
+- each step of the engine and each action (torch, for every world at once): the effort, guard
   and unasked tallies, the players' keys, the pay, the punches going on or over and the keys
   taking effect, what each fighter sees, and the tries ending and beginning, each body varied.
 With `whole` (the default, 2026-12-16) a whole action, physics and torch together, is one CUDA graph
-replayed at each `step`; `ppo.py --gpu` trains on it through `pool.GpuPool`.
+replayed at each `step`; `ppo.py` trains on it (`ppo.GpuCopies`).
 What differs from the CPU copies:
 - MJWarp computes in single precision (one action from the same state: joints about 3e-8 rad
-  apart at the median, `mjwarp_bench.py --compare`), the random numbers are the GPU's own, and
+  apart at the median, measured on 2026-12-15), the random numbers are the GPU's own, and
   MJWarp's parallel sums do not keep one order (`deterministic`, below): never bit for bit, so
   `test_pair_gpu.py` checks it one action at a time from `PairPractice`'s own states and by
   statistics over many tries, not by equality. Where a threshold lies within rounding the two
@@ -41,7 +42,7 @@ What differs from the CPU copies:
 - Only the pays measured by the blow's damage (`damage`, `rock`, `hard`); the fist's speed pay
   (`speed`, a control) is not here. The touch's own push in `_start_blow` (`given`) is not here
   either: this model's hands never touch a head (checked as it loads).
-After changing `PairPractice.step` or `reset`, bring `PairGpu` in step as `PairBatch` is and run
+After changing `PairPractice.step` or `reset`, bring `PairGpu` in step and run
 `test_pair_gpu.py --lockstep` (and `--stats`).
 """
 
@@ -63,7 +64,7 @@ import pair_env as pe
 J = fe.JOINTS
 A = fe.ACTION_SECONDS
 # The heads' turning kept for this many physics steps (a blow is measured over `pe.BLOW_SPAN`
-# of them, from at most 4 before its landing), as `PairBatch.RING`.
+# of them, from at most 4 before its landing).
 RING = 32
 # The pays by their blow's damage, as `_post_step` tells them apart.
 PAY_MODES = {"damage": 0, "rock": 1, "hard": 2}
@@ -412,7 +413,7 @@ def _wrap_t(angle: torch.Tensor) -> torch.Tensor:
 
 
 class PairGpu:
-    """`PairBatch`'s interface for `worlds` pair worlds on the GPU (module text): `reset` and
+    """`PairList`'s interface for `worlds` pair worlds on the GPU (module text): `reset` and
     `step` give torch tensors on `device`, rows 2w and 2w + 1 world w's fighters."""
 
     def __init__(self, folder: Path, worlds: int, seed: int = 0, vary: bool = True, pay: str = "rock",
@@ -488,7 +489,7 @@ class PairGpu:
         self.spacings = _float(pe.START_SPACINGS, dev)
         self.players = _long(pe.PLAYERS, dev)
         # The aims' jump's weights while a punch goes out, by its hand, and the joints whose work
-        # counts while a punch's is free (`PairBatch`).
+        # counts while a punch's is free (`PairPractice`'s).
         weights = np.ones((2, J))
         places = np.zeros((2, J), dtype=bool)
         for hand in range(2):
@@ -1094,7 +1095,7 @@ class PairGpu:
                 final.reshape(n, fe.OBS), infos.reshape(n, -1))
 
     def _next_move(self, punch, reach, hand_row) -> torch.Tensor:
-        """`PairPractice._next_move` for every fighter (as `PairBatch._next_move`); gives whether a
+        """`PairPractice._next_move` for every fighter; gives whether a
         punch began."""
         s = self.s
         self.first.zero_()

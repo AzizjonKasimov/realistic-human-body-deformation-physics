@@ -28,14 +28,15 @@ As the engine's practice:
 Not here: knockouts, the world's sides, joints hurt (counted only, in the
 engine).
 
-Training steps these worlds through their fast twin, `pair_batch.PairBatch`,
-which gives the same numbers about four times as fast: after changing what
-`PairPractice.step` or `reset` do, bring `PairBatch` in step and check it
-with `test_pair_batch.py` (`pool.Pool` checks it as it starts and steps these
-slower copies when the two differ, so a rule changed here alone never
-changes what the AI learns).
+Training runs these rules on the GPU, every world at once (`pair_gpu.PairGpu`);
+these plain worlds, one at a time on the CPU, are what it is checked against
+(the user's decision of 2026-12-16 to train only on the GPU and keep them as
+the checker): after changing what `PairPractice.step` or `reset` do, bring
+`PairGpu` in step and run `test_pair_gpu.py --lockstep`. `ppo.py` runs a
+short one as each run starts and stops if the two part, so a rule changed
+here alone never trains.
 
-    copies = PairList(folder, seeds)        # 2 rows a world, as `batch_env.PracticeList`
+    copies = PairList(folder, seeds)        # 2 rows a world
 """
 
 from __future__ import annotations
@@ -719,13 +720,14 @@ INFO_NAMES = ("task", "effort", "guard", "jump", "speed", "move", "proper", "lan
 
 
 class PairList:
-    """`batch_env.PracticeList`'s interface over `PairPractice` worlds, two
-    rows each (the first fighter's, then the second's): `len(seeds)` rows,
-    the world of rows 2k and 2k + 1 seeded by seeds[2k]."""
+    """`PairGpu`'s interface over `PairPractice` worlds on the CPU, one at a
+    time (`test_pair_gpu.py --stats`), two rows each (the first fighter's,
+    then the second's): `len(seeds)` rows, the world of rows 2k and 2k + 1
+    seeded by seeds[2k]."""
 
     def __init__(self, folder: Path, seeds, vary: bool = True, punches: bool = True, info=INFO_NAMES, pay: str = "damage"):
         if len(seeds) % 2:
-            raise ValueError("pairs need an even number of rows (--envs)")
+            raise ValueError("pairs need an even number of rows")
         self.worlds = [PairPractice(Path(folder), int(seeds[k]), vary, punches, pay) for k in range(0, len(seeds), 2)]
         self.n = len(seeds)
         self.info_names = list(info)
