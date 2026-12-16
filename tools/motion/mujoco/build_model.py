@@ -132,9 +132,15 @@ WRIST_JOINTS = {"lead_wrist", "rear_wrist"}
 # where the engine's went 0.46 and 0.45), and practice past about 2 million
 # samples learned to lean on those long steps, which fall short in the
 # engine (`replay_ai.py`, 2026-12-14). With both: 0.68 and 0.63, the hips
-# dipping as the engine's do and the leg joints turning as its do.
-SPEED_STRENGTH_JOINTS = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
-SWITCHING_JOINTS = [2, 3, 7, 8, 9, 13, 14, 15]
+# dipping as the engine's do and the leg joints turning as its do. Since
+# 2026-12-16 every joint switches on and off and the back weakens with speed
+# too, as the engine's and real muscles do (Thelen 2003's 15 and 50 ms): with
+# the arms and back switched on at once, the AIs' crosses came out of the
+# copy a fifth faster than out of the engine for the same actions (the fist
+# at most 7.2 to 7.5 m/s against 5.2 to 5.9, `replay_ai.py --blows`), which
+# practice learned to lean on; with them, 4.5 to 6.1 against 5.1 to 5.2.
+SPEED_STRENGTH_JOINTS = [0, 1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+SWITCHING_JOINTS = list(range(16))
 # Whether the heel's sphere touches the floor. With a hard heel to rock on,
 # the copy's lead foot stepped 11 cm forward as the 3.4-million-sample AI
 # crossed, its hips going forward, where the engine's foot slid 4 cm back
