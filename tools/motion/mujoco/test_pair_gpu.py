@@ -6,8 +6,9 @@ not `test_pair_batch.py`'s equality:
         [--folder output\\mujoco_firm] [--worlds 32] [--actions 600] [--pay rock]
     .venv_mjwarp\\Scripts\\python.exe -I tools\\motion\\mujoco\\test_pair_gpu.py --stats --policy RUN\\policy.pt
         [--gpu-worlds 256] [--cpu-worlds 64] [--actions 900]
+    .venv_mjwarp\\Scripts\\python.exe -I tools\\motion\\mujoco\\test_pair_gpu.py --begin --policy RUN\\policy.pt [--gpu-worlds 256]
     .venv_mjwarp\\Scripts\\python.exe -I tools\\motion\\mujoco\\test_pair_gpu.py --time --policy RUN\\policy.pt
-        [--sizes 1024,2048,4096]
+        [--sizes 1024,2048,4096] [--profile]
 
 - `--lockstep`: `PairPractice` worlds played by the AI; before every action each world's whole
   state (MuJoCo's, the body's varied values, the arms' contact bits, and the practice's: the punch
@@ -20,7 +21,10 @@ not `test_pair_batch.py`'s equality:
 - `--stats`: the GPU's worlds and `PairBatch`'s, played by the same AI, from their own random
   draws, each try begun and varied on its own: falls, punches, landings, their speed and the
   head's turning, the pay and its parts, set side by side with how far chance alone might part them.
-- `--time`: samples a second of the practice with the AI acting on the GPU (no learning).
+- `--begin` (`--gpu-worlds`): the worlds begun again read as the whole forward pass would leave
+  them, bit for bit (`PairGpu._begin` runs only the parts the next action reads).
+- `--time`: samples a second of the practice with the AI acting on the GPU (no learning);
+  `--profile` adds how long each part of an action takes (`PairGpu.profile`).
 """
 
 from __future__ import annotations
@@ -351,7 +355,7 @@ def stats(args) -> int:
     from pair_batch import PairBatch
     from test_pair_batch import PolicyActions
 
-    gpu = PairGpu(args.folder, args.gpu_worlds, seed=21, pay=args.pay)
+    gpu = PairGpu(args.folder, args.gpu_worlds, seed=21, pay=args.pay, whole=not args.plain)
     policy = GpuPolicy(args.policy, 5)
     began = time.perf_counter()
     g = collect(gpu.step, gpu.reset, policy, args.actions, args.gpu_worlds, lambda x: x.cpu().numpy())
@@ -381,11 +385,96 @@ def stats(args) -> int:
     return 0
 
 
+# -- the worlds begun again -------------------------------------------------------------------------
+
+def begin_check(args) -> int:
+    """The worlds `PairGpu._begin` begins again read as `mjw.forward` would leave them: it runs only
+    the parts of the forward pass that the next action reads (`KEPT`), so each of those must equal
+    the whole pass's, bit for bit, in every world begun again."""
+    import mujoco_warp as mjw
+    import warp as wp
+
+    from pair_gpu import KEPT
+
+    gpu = PairGpu(args.folder, args.gpu_worlds, seed=41, pay=args.pay)
+    policy = GpuPolicy(args.policy, 9)
+    gen = torch.Generator(device=gpu.dev)
+    gen.manual_seed(3)
+    obs = gpu.reset()
+    worst, begun = {name: 0.0 for name in KEPT}, 0
+    for _ in range(5):
+        for _ in range(30):
+            obs = gpu.step(policy(obs))[0]
+        with torch.cuda.stream(gpu.stream), wp.ScopedStream(gpu.wp_stream):
+            again = torch.rand(gpu.W, device=gpu.dev, generator=gen) < 0.3
+            gpu._begin(again)
+            ours = {name: wp.to_torch(getattr(gpu.d, name))[again].clone() for name in KEPT}
+            mjw.forward(gpu.m, gpu.d)
+            whole = {name: wp.to_torch(getattr(gpu.d, name))[again].clone() for name in KEPT}
+        torch.cuda.synchronize()
+        begun += int(again.sum())
+        for name in KEPT:
+            worst[name] = max(worst[name], float((ours[name] - whole[name]).abs().max()))
+        # The whole pass changed the other worlds' kept values: begin them all again.
+        obs = gpu.reset()
+    print(f"{begun} worlds begun again: the largest gap to the whole forward pass, " +
+          ", ".join(f"{name} {gap:.1e}" for name, gap in worst.items()))
+    same = all(gap == 0.0 for gap in worst.values())
+    print("RESULT:", "the same, bit for bit" if same else "they differ")
+    return 0 if same else 1
+
+
+# -- a whole action as one graph -------------------------------------------------------------------
+
+def twins(args, whole: bool) -> dict:
+    """Two GPU practices built alike from one seed, the second with each action one CUDA graph
+    (`whole`) or not, fed the same actions: how far apart what they give drifts. Two plain ones
+    drift too (MJWarp's parallel sums keep no one order), which is the yardstick."""
+    a = PairGpu(args.folder, args.gpu_worlds, seed=51, pay=args.pay, whole=False)
+    b = PairGpu(args.folder, args.gpu_worlds, seed=51, pay=args.pay, whole=whole)
+    policy = GpuPolicy(args.policy, 10)
+    obs_a, obs_b = a.reset(), b.reset()
+    names = list(pe.INFO_NAMES)
+    events = {name: 0 for name in ("fell", "out", "landed", "punched")}
+    parted = dict(events)
+    gaps = []
+    for t in range(args.actions):
+        act = policy(obs_a)
+        got_a, got_b = a.step(act), b.step(act)
+        obs_a, obs_b = got_a[0], got_b[0]
+        for name, i, col in (("fell", 2, None), ("out", 3, None), ("landed", 5, "landed"), ("punched", 5, "punched")):
+            x, y = got_a[i], got_b[i]
+            if col is not None:
+                x, y = x[:, names.index(col)] > 0, y[:, names.index(col)] > 0
+            events[name] += int(x.sum())
+            parted[name] += int((x != y).sum())
+        gaps.append(float((obs_a - obs_b).abs().max()))
+    gaps = np.array(gaps)
+    return {"events": events, "parted": parted, "gap at 10": gaps[min(9, len(gaps) - 1)],
+            "gap at 50": gaps[min(49, len(gaps) - 1)], "gap at end": gaps[-1]}
+
+
+def whole_check(args) -> int:
+    """A whole action as one CUDA graph (`PairGpu(whole=True)`) against plain steps."""
+    plain = twins(args, whole=False)
+    graphed = twins(args, whole=True)
+    for label, got in (("two plain ones", plain), ("plain and whole-graph", graphed)):
+        print(f"{label}: over {args.actions} actions of {args.gpu_worlds} worlds, events " +
+              ", ".join(f"{name} {got['events'][name]} ({got['parted'][name]} parted)" for name in got["events"]) +
+              f"; what they see, largest gap after 10 actions {got['gap at 10']:.1e}, 50 {got['gap at 50']:.1e}, "
+              f"the end {got['gap at end']:.1e}")
+    # The graph parts from plain steps no faster than plain steps part from each other.
+    worse = sum(graphed["parted"].values()) > 2 * sum(plain["parted"].values()) + 10
+    print("RESULT:", "the whole-action graph parts from plain steps more than they part from each other" if worse
+          else "the whole-action graph steps as plain steps do, to the GPU's own rounding")
+    return 1 if worse else 0
+
+
 # -- the timing -----------------------------------------------------------------------------------
 
 def timing(args) -> int:
     for worlds in [int(x) for x in args.sizes.split(",")]:
-        gpu = PairGpu(args.folder, worlds, seed=31, pay=args.pay)
+        gpu = PairGpu(args.folder, worlds, seed=31, pay=args.pay, whole=not args.plain)
         policy = GpuPolicy(args.policy, 8)
         obs = gpu.reset()
         for _ in range(10):
@@ -399,6 +488,16 @@ def timing(args) -> int:
         samples = 2 * worlds * args.actions
         print(f"{worlds} worlds: {samples / seconds:,.0f} samples a second ({1e3 * seconds / args.actions:.1f} ms an "
               f"action, the AI acting on the GPU, no learning); blows crowded out: {gpu.crowded()}", flush=True)
+        if args.profile:
+            # As many actions again, the GPU finished at each of `step`'s clock readings (so a
+            # little slower in all), to see which part of an action takes the time.
+            gpu.profile = True
+            for _ in range(args.actions):
+                obs = gpu.step(policy(obs))[0]
+            gpu.profile = False
+            parts = "; ".join(f"{part} {1e3 * t / args.actions:.1f}" for part, t in gpu.spent.items())
+            print(f"  an action's parts, ms: {parts}; in all {1e3 * sum(gpu.spent.values()) / args.actions:.1f}",
+                  flush=True)
         del gpu
         torch.cuda.empty_cache()
     return 0
@@ -412,18 +511,29 @@ def main():
     p.add_argument("--lockstep", action="store_true")
     p.add_argument("--stats", action="store_true")
     p.add_argument("--time", action="store_true")
+    p.add_argument("--begin", action="store_true",
+                   help="the worlds begun again as the whole forward pass would leave them, bit for bit")
+    p.add_argument("--whole-check", action="store_true",
+                   help="each action as one CUDA graph (PairGpu whole) against plain steps, from the same seed")
+    p.add_argument("--plain", action="store_true",
+                   help="with --stats and --time: plain steps, not each action one CUDA graph (PairGpu whole)")
     p.add_argument("--worlds", type=int, default=32)
     p.add_argument("--actions", type=int, default=600)
     p.add_argument("--key-rate", type=float, default=1 / 15, help="the lockstep's chance of a key on each engine step")
     p.add_argument("--gpu-worlds", type=int, default=256)
     p.add_argument("--cpu-worlds", type=int, default=64)
     p.add_argument("--sizes", default="1024,2048,4096")
+    p.add_argument("--profile", action="store_true", help="with --time: which part of an action takes the time")
     args = p.parse_args()
     result = 0
     if args.lockstep:
         result |= lockstep(args)
     if args.stats:
         result |= stats(args)
+    if args.begin:
+        result |= begin_check(args)
+    if args.whole_check:
+        result |= whole_check(args)
     if args.time:
         result |= timing(args)
     sys.exit(result)

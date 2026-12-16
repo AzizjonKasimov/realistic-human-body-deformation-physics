@@ -17,6 +17,8 @@ its fighters' last sight of the old try in `final`. Every rule is `PairPractice`
 - each step of the engine and each action (torch, as `PairBatch` writes them): the effort, guard
   and unasked tallies, the players' keys, the pay, the punches going on or over and the keys
   taking effect, what each fighter sees, and the tries ending and beginning, each body varied.
+With `whole` (the default, 2026-12-16) a whole action, physics and torch together, is one CUDA graph
+replayed at each `step`; `ppo.py --gpu` trains on it through `pool.GpuPool`.
 What differs from the CPU copies:
 - MJWarp computes in single precision (one action from the same state: joints about 3e-8 rad
   apart at the median, `mjwarp_bench.py --compare`), the random numbers are the GPU's own, and
@@ -46,6 +48,7 @@ After changing `PairPractice.step` or `reset`, bring `PairGpu` in step as `PairB
 from __future__ import annotations
 
 import math
+import time
 from pathlib import Path
 
 import mujoco
@@ -70,6 +73,12 @@ BATCHED = ("body_mass", "body_inertia", "actuator_gainprm", "actuator_biasprm", 
 # What a world's data holds between actions that the next action reads before its first physics
 # step: kept for the worlds not begun again when `forward` runs for the ones that are.
 KEPT = ("site_xpos", "xipos", "actuator_force")
+# The practice's own torch state between actions (beside the kernels' `s`), which the per-action
+# rules may set anew rather than in place: an action captured whole (`whole`) copies each back
+# into the tensor the next replay reads.
+STATE = ("p_guard", "p_set_off", "p_thrown", "p_bent_back", "p_back_paid", "p_counted", "player", "move", "age",
+         "walk_left", "walk_forward", "first", "p_age", "p_landed_after", "punch_key", "walk_key", "last",
+         "hips_before", "turns_before", "load", "time", "obs")
 
 PI = wp.constant(math.pi)
 TWO_PI = wp.constant(2.0 * math.pi)
@@ -407,7 +416,8 @@ class PairGpu:
     `step` give torch tensors on `device`, rows 2w and 2w + 1 world w's fighters."""
 
     def __init__(self, folder: Path, worlds: int, seed: int = 0, vary: bool = True, pay: str = "rock",
-                 device: str = "cuda:0", nconmax: int = 24, njmax: int = 96, deterministic: bool = False):
+                 device: str = "cuda:0", nconmax: int = 24, njmax: int = 96, deterministic: bool = False,
+                 whole: bool = True):
         if pay not in PAY_MODES:
             raise ValueError(f"the GPU copies are paid by a blow's damage: one of {tuple(PAY_MODES)}")
         wp.init()
@@ -441,11 +451,15 @@ class PairGpu:
         self.trunk_still = _float(f0.trunk_still, dev)
         self.turns_trunk = bool(f0.turns_trunk)
         self.stance_hip_turn = float(f0.stance_hip_turn)
+        self.chest_turned_in, self.chest_turned_out = _float(fe.CHEST_TURNED_IN, dev), _float(fe.CHEST_TURNED_OUT, dev)
         self.room = float(f0.meta["guard_room_m"])
         self.built_apart = float(ref.built_apart)
         self.move_speeds = _float(list(ref.speeds) + [0.0, 0.0], dev)
         self.arm_length = _float(ref.arm_length, dev)
         self.pelvis_a, self.pelvis_b = _long(both(lambda s: s.f.pelvis[0]), dev), _long(both(lambda s: s.f.pelvis[1]), dev)
+        # Each fighter's hips' site as a plain number: indexing by one element of a GPU tensor reads
+        # it back to the CPU, which a graph cannot.
+        self.hips_site = [int(s.f.pelvis[1]) for s in sides]
         self.thorax_a, self.thorax_b = _long(both(lambda s: s.f.thorax[0]), dev), _long(both(lambda s: s.f.thorax[1]), dev)
         self.feet, self.fists = _long(both(lambda s: s.f.feet), dev), _long(both(lambda s: s.f.fists), dev)
         self.bone_a, self.bone_b = _long(both(lambda s: s.f.bone_a), dev), _long(both(lambda s: s.f.bone_b), dev)
@@ -494,11 +508,33 @@ class PairGpu:
             table[4, pick] = pe.drawn_key(pe.IDLE, pick, 0.0)
         self.key_table = _long(table, dev)
         self.key_row = _long([0, 1, 3, 4], dev)  # by player: RANDOM, PRESSING, PACED, IDLE
+        # With `profile`, the seconds `step` spends in each of its parts, the GPU finished before
+        # each clock reading (`spent`; `test_pair_gpu.py --time --profile`).
+        self.profile = False
+        self.spent: dict[str, float] = {}
+        self._clock_at = 0.0
         self._load_model(mjm, sides, nconmax, njmax)
         self._make_state()
         self._capture()
         # Whether `step` replays the action's graph (False: launches its kernels one by one).
         self.use_graph = True
+        # `whole`: each action, its per-action rules too, one CUDA graph (`_capture_action`, made
+        # at the first `step` after a plain one): one launch an action instead of about a thousand
+        # (2026-12-16: 1.5 to 2 times as fast at 1,024 to 2,048 worlds; `test_pair_gpu.py
+        # --whole-check`). Steps given their keys (`forced_keys`) or timed by part (`profile`)
+        # go plain.
+        self.whole = whole
+        self.action_graph = None
+
+    def _clock(self, part: str | None = None) -> None:
+        """With `profile`, the time since the last reading added to `part`."""
+        if not self.profile:
+            return
+        torch.cuda.synchronize(self.dev)
+        now = time.perf_counter()
+        if part is not None:
+            self.spent[part] = self.spent.get(part, 0.0) + now - self._clock_at
+        self._clock_at = now
 
     # -- the model on the GPU --------------------------------------------------
     def _load_model(self, mjm, sides, nconmax: int, njmax: int) -> None:
@@ -542,6 +578,7 @@ class PairGpu:
         self.t_qfrc = t(d.qfrc_applied)
         self.t_xpos = t(d.site_xpos)
         self.t_force = t(d.actuator_force)
+        self.t_actuator_velocity = t(d.actuator_velocity)
         # Each world's own contact bits, as the CPU's model has them (the arms beside their fighter).
         self.contype = wp.array(np.tile(mjm.geom_contype, (W, 1)).astype(np.int32), device=str(self.dev))
         self.conaffinity = wp.array(np.tile(mjm.geom_conaffinity, (W, 1)).astype(np.int32), device=str(self.dev))
@@ -683,9 +720,7 @@ class PairGpu:
         chest = actions[..., 19].clamp(-1.0, 1.0)[..., None]
         stance = self.stance_hip_turn
         hip_turn = torch.where(hip >= 0.0, stance + hip * (fe.HIP_TURNS[1] - stance), stance + hip * (stance - fe.HIP_TURNS[0]))
-        turned_in = torch.as_tensor(fe.CHEST_TURNED_IN, dtype=torch.float32, device=self.dev)
-        turned_out = torch.as_tensor(fe.CHEST_TURNED_OUT, dtype=torch.float32, device=self.dev)
-        slide = torch.where(chest >= 0.0, turned_in * chest, turned_out * (-chest))
+        slide = torch.where(chest >= 0.0, self.chest_turned_in * chest, self.chest_turned_out * (-chest))
         return torch.stack([slide[..., 0], slide[..., 1], hip_turn - stance, -(hip_turn - stance)], dim=-1) * self.H
 
     def _observe(self, X, hips_x, hips_z, jaw_x, jaw_z) -> torch.Tensor:
@@ -797,9 +832,11 @@ class PairGpu:
         put(s["delay"], delay.int())
         for hand in range(2):
             self._arm_strikes(r2, torch.full((W, 2), hand, device=dev), False)
+        self._clock("begun again: bodies varied")
         # The worlds' data begun again, both fighters standing in their stances.
         keep = {name: wp.to_torch(getattr(self.d, name)).clone() for name in KEPT}
         mjw.reset_data(self.m, self.d, reset=wp.from_torch(again))
+        self._clock("begun again: data reset")
         stance = self.turn_now.expand(W, 2, J)
         if self.vary:
             stance = stance + 0.03 * torch.randn((W, 2, J), device=dev, generator=self.gen)
@@ -809,7 +846,18 @@ class PairGpu:
         put(self.t_qpos, (self.built_apart - gap) * H, (every, self.root_x1))
         for k in range(2):
             put(self.t_qfrc, self.load[:, k], (every, self.vadr[k]))
-        mjw.forward(self.m, self.d)
+        self._clock("begun again: stances set")
+        # What the next action reads of the worlds begun again before their first physics step
+        # (`KEPT`, the sites, the bodies' centres and the muscles' pull), as `mj_forward` leaves them:
+        # only the parts of the forward pass those need, the same kernels as `mjw.forward`'s, where
+        # the whole pass for every world took 14 ms an action at 4,096 worlds. Each fighter stands
+        # still, so its muscles' speeds are 0 (`mjw.forward` works them out from qvel = 0).
+        mjw.kinematics(self.m, self.d)
+        mjw.com_pos(self.m, self.d)
+        mjw.transmission(self.m, self.d)
+        self.t_actuator_velocity.masked_fill_(again[:, None], 0.0)
+        mjw.fwd_actuation(self.m, self.d)
+        self._clock("begun again: forward")
         for name, before in keep.items():
             now = wp.to_torch(getattr(self.d, name))
             now.copy_(torch.where(again.view((W,) + (1,) * (now.dim() - 1)), now, before))
@@ -865,11 +913,48 @@ class PairGpu:
         caller = torch.cuda.current_stream(self.dev)
         self.stream.wait_stream(caller)
         with torch.cuda.stream(self.stream), wp.ScopedStream(self.wp_stream):
-            out = self._step(torch.as_tensor(actions, device=self.dev).float(), forced_keys)
+            actions = torch.as_tensor(actions, device=self.dev).float()
+            graphed = self.whole and self.use_graph and forced_keys is None and not self.profile
+            if graphed and self.action_graph is not None:
+                self.actions_in.copy_(actions.reshape(self.actions_in.shape))
+                self.action_graph.replay()
+                # Copies: the graph's own outputs are written again at the next replay.
+                out = tuple(t.clone() for t in self.action_out)
+            else:
+                out = self._step(actions, forced_keys)
+                if graphed:
+                    # After a plain action, so that everything the action uses is made and loaded.
+                    self._capture_action()
         return self._handed(out, caller)
 
-    def _step(self, actions: torch.Tensor, forced_keys):
+    def _capture_action(self) -> None:
+        """A whole action, `_step` of the actions in `actions_in`, as one CUDA graph: torch's
+        operations and Warp's kernels together, Warp told that torch captures (`external`), so
+        that the per-action rules' many small launches go at once. Nothing runs while it is
+        captured; `step` replays it."""
+        self.actions_in = torch.zeros((self.n, fe.ACT), device=self.dev)
+        kept = {name: getattr(self, name) for name in STATE}
+        graph = torch.cuda.CUDAGraph()
+        # The keys, the bodies varied and the stances drawn afresh at each replay.
+        graph.register_generator_state(self.gen)
+        with torch.cuda.graph(graph, stream=self.stream, capture_error_mode="thread_local"):
+            wp.capture_begin(stream=self.wp_stream, external=True, capture_mode=wp.CaptureMode.THREAD_LOCAL)
+            try:
+                out = self._step(self.actions_in, None, whole=True)
+            finally:
+                # Holds what Warp allocated in the capture for as long as the graph is replayed.
+                self._wp_action = wp.capture_end(stream=self.wp_stream)
+            # What the action set anew, copied back where its next replay reads it.
+            for name, tensor in kept.items():
+                now = getattr(self, name)
+                if now is not tensor:
+                    tensor.copy_(now)
+                    setattr(self, name, tensor)
+        self.action_graph, self.action_out = graph, out
+
+    def _step(self, actions: torch.Tensor, forced_keys, whole: bool = False):
         W, H, s = self.W, self.H, self.s
+        self._clock()
         actions = actions.reshape(W, 2, -1)
         along = (actions[..., :J].clamp(-1.0, 1.0) + 1.0) / 2.0
         s["aims"].copy_(self.ranges[:, 0] + along * (self.ranges[:, 1] - self.ranges[:, 0]))
@@ -882,12 +967,15 @@ class PairGpu:
         hand = torch.where(punch, s["p_hand"].long(), -1)
         hand_row = torch.where(punch, s["p_hand"].long(), 0)
         s["p_landed_sub"].fill_(-1)
-        if self.use_graph:
+        self._clock("aims set")
+        if self.use_graph and not whole:
             wp.capture_launch(self.graph)
         else:
-            # Step by step, so that a check can look between the physics steps.
+            # Step by step, so that a check can look between the physics steps; or recorded into
+            # the whole action's graph (`whole`).
             for sub in range(fe.STEPS_PER_ACTION):
                 self._kernels(sub)
+        self._clock("physics steps and their rules")
         # The two steps of the engine (`_engine_step`): effort, guard, arms straightened unasked,
         # and the players' keys.
         effort, guard, unasked = (torch.zeros((W, 2), device=self.dev) for _ in range(3))
@@ -916,7 +1004,7 @@ class PairGpu:
                 self.p_bent_back |= bent
                 adds = torch.where(is_hand, self.p_bent_back, torch.ones_like(is_hand))
                 unasked = unasked + torch.where(adds, past[..., side], 0.0)
-            apart = (Xs[:, self.pelvis_b[1], 0] - Xs[:, self.pelvis_b[0], 0]) / H
+            apart = (Xs[:, self.hips_site[1], 0] - Xs[:, self.hips_site[0], 0]) / H
             if forced_keys is None:
                 every = torch.where(self.player == pe.PACED, pe.PACED_EVERY, pe.MOVE_EVERY)
                 hit = torch.rand((W, 2), device=self.dev, generator=self.gen) * every < 1.0
@@ -930,6 +1018,7 @@ class PairGpu:
             walked = (key == pe.IN_KEY) | (key == pe.OUT_KEY)
             self.punch_key = torch.where(punched, key, self.punch_key)
             self.walk_key = torch.where(walked, key, self.walk_key)
+        self._clock("engine steps' tallies and keys")
         return self._after(actions, hips_x_before, jaw_x, jaw_z, punch, hand, hand_row, effort, guard, unasked)
 
     def _after(self, actions, hips_x_before, jaw_x, jaw_z, punch, hand, hand_row, effort, guard, unasked):
@@ -971,7 +1060,9 @@ class PairGpu:
                 "move": self.move.float(), "proper": zero, "landed": counted.float(),
                 "landing_speed": torch.where(counted, s["p_landed_speed"], 0.0), "guard_hit": zero,
                 "guard_hit_speed": zero, "head_turn": torch.where(counted, s["p_head_turn"], 0.0), "shaping": zero}
+        self._clock("pay")
         info["punched"] = self._next_move(punch, reach, hand_row)
+        self._clock("punches and moves")
         # How each try ends: a fall ends it for both, the other as a time limit; a knockout and the
         # time limit for both.
         knocked = s["knocked_out"].bool()
@@ -982,18 +1073,22 @@ class PairGpu:
         then = fell.flip(1)
         now_x, now_z = self._jaws(X)
         o, turns = self._observe(X, hips_x, hips_z, torch.where(then, jaw_x, now_x), torch.where(then, jaw_z, now_z))
-        o[fell] = 0.0
-        stood = ~(ended | knocked)
-        self.hips_before[stood] = torch.stack([hips_x, hips_z], dim=-1)[stood]
-        self.turns_before[stood] = turns[stood]
+        # (Masks rather than indexing by them, which would wait on the GPU: none in a graph.)
+        o = o.masked_fill(fell[..., None], 0.0)
+        stood = (~(ended | knocked))[:, None]
+        self.hips_before = torch.where(stood[..., None], torch.stack([hips_x, hips_z], dim=-1), self.hips_before)
+        self.turns_before = torch.where(stood[..., None], turns, self.turns_before)
         self.obs = o
         done = fell | ran_out
         again = done.any(dim=1)
         final = torch.where(again[:, None, None], o, 0.0)
         names = pe.INFO_NAMES
         infos = torch.stack([info[name] for name in names], dim=-1)
-        if bool(again.any()):
-            self._begin(again)
+        self._clock("sights and tries' ends")
+        # Every action, whether or not any try ended (those not begun again stay as they are): a
+        # graph cannot ask, and so every action draws the same random numbers either way.
+        self._begin(again)
+        self._clock("begun again: practice and sights")
         n = self.n
         return (self.obs.reshape(n, fe.OBS).clone(), pay.reshape(n), fell.reshape(n), ran_out.reshape(n),
                 final.reshape(n, fe.OBS), infos.reshape(n, -1))

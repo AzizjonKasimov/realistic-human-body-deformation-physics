@@ -4,6 +4,11 @@ fighter, with PPO and many copies practising at once (one process each for
 
     .venv_mujoco\\Scripts\\python.exe -I tools\\motion\\mujoco\\ppo.py --out output\\mujoco\\runs\\RUN [--minutes 10] [--workers 14] [--envs 16]
 
+With `--gpu WORLDS` the pairs practise on the GPU instead (`pair_gpu.PairGpu`,
+MuJoCo Warp, in `.venv_mjwarp`: `.venv_mjwarp\\Scripts\\python.exe -I
+tools\\motion\\mujoco\\ppo.py --gpu 2048 ...`), two fighters a world, every
+array staying on the GPU.
+
 The AI is shaped to go straight into the engine (`export_to_engine.py`):
 what it sees normalised by running statistics, as the engine's actor's input
 batch norm does (eps 1e-3, no clipping), then four layers of 256 ReLU units
@@ -43,7 +48,7 @@ import torch.nn as nn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fighter_env import ACT, JOINTS, OBS  # noqa: E402
-from pool import GROUP, PAIR_GROUP, Pool  # noqa: E402
+from pool import GROUP, PAIR_GROUP, GpuPool, Pool  # noqa: E402
 
 # What the copy never varies, masked from the AI (indices of what it sees):
 # its last action's toes (stiff feet); without the punches (`--no-punches`,
@@ -299,6 +304,9 @@ def main():
     parser.add_argument("--pipes", action="store_true",
                         help="the old copies: plain Practice copies, their arrays pickled through pipes (`Copies`), "
                              "not the shared-memory pool of copies stepped together (`pool.Pool`)")
+    parser.add_argument("--gpu", type=int, default=0, metavar="WORLDS",
+                        help="practise the pairs on the GPU (pair_gpu.PairGpu, MuJoCo Warp; run in .venv_mjwarp) in "
+                             "this many worlds of two fighters, in place of the CPU pool (--workers and --envs unused)")
     parser.add_argument("--plain", action="store_true",
                         help="the pool steps plain Practice (PairPractice) copies one at a time, not their fast twins: "
                              "the same practice, slower, to check the twins against")
@@ -388,7 +396,16 @@ def main():
         import fighter_env
 
         fighter_env.SOLE_GRIP = tuple(args.grip)
-    if args.pipes:
+    gpu = args.gpu > 0
+    if gpu:
+        if args.no_punches or args.pipes or args.plain:
+            raise SystemExit("--gpu practises the pairs on the GPU alone: leave out --no-punches, --pipes and --plain")
+        if device.type != "cuda":
+            raise SystemExit("--gpu needs CUDA (PyTorch sees no GPU)")
+        # Built in this process, it reads --punch-body-jump and --grip from fighter_env as set above.
+        copies = GpuPool(str(args.folder), args.gpu, args.seed, not args.no_vary, INFO_PAIRS, args.pay)
+        print(f"the pairs on the GPU, {args.gpu} worlds of two fighters ({copies.check_message})", flush=True)
+    elif args.pipes:
         if not args.no_punches:
             raise SystemExit("the punches practise in pairs (pair_env.py), which only the pool steps: leave out --pipes")
         copies = Copies(str(args.folder), args.workers, args.envs, args.seed, not args.no_vary, not args.no_punches)
@@ -401,6 +418,8 @@ def main():
         print(f"copies stepped together ({twin}, checked against {alone}: {copies.check_message})"
               if copies.fast else f"copies stepped one world at a time ({alone})", flush=True)
     n = copies.count
+    # The actions as the copies take them: torch tensors left on the GPU, numpy arrays for the CPU's.
+    for_copies = (lambda a: a) if gpu else (lambda a: a.cpu().numpy())
     obs = torch.as_tensor(copies.reset(), device=device)
     T = args.steps
     if not args.init or newly_seen:
@@ -413,7 +432,7 @@ def main():
             with torch.no_grad():
                 mean = actor(norm(obs))
                 u = mean + actor.log_std.exp() * torch.randn_like(mean)
-            nxt = copies.step(engine_action(torch.tanh(u)).cpu().numpy())[0]
+            nxt = copies.step(for_copies(engine_action(torch.tanh(u))))[0]
             obs = torch.as_tensor(nxt, device=device)
             seen.append(obs)
         seen = torch.cat(seen)
@@ -455,7 +474,8 @@ def main():
     samples, update = 0, 0
     next_save = args.save_every if args.save_every > 0 else float("inf")
     save_at = sorted(args.save_samples)
-    print(f"{n} copies ({args.workers} workers x {args.envs}) on {device}; {T * n:,} samples an update", flush=True)
+    where = f"{args.gpu} worlds on the GPU" if gpu else f"{args.workers} workers x {args.envs}"
+    print(f"{n} copies ({where}), the AI on {device}; {T * n:,} samples an update", flush=True)
     while True:
         minutes = (time.perf_counter() - start) / 60.0
         if minutes >= args.minutes or 0 < args.samples <= samples:
@@ -488,13 +508,26 @@ def main():
                 u = mean + spread.exp() * eps
                 logp = gaussian_log_prob(u, mean, spread)
                 value = critic(x)
-            action = engine_action(torch.tanh(u)).cpu().numpy()
+            action = for_copies(engine_action(torch.tanh(u)))
+            if gpu:
+                # The GPU's work finished before each clock reading, so that the time waiting on
+                # the copies is theirs alone.
+                torch.cuda.synchronize()
             asked = time.perf_counter()
             nxt, pay, fell, out, final, info = copies.step(action)
+            if gpu:
+                torch.cuda.synchronize()
             waited += time.perf_counter() - asked
             pay_t = torch.as_tensor(pay, device=device)
             out_t = torch.as_tensor(out & ~fell, device=device)
-            if out_t.any():
+            if gpu:
+                # On the GPU every try is valued on, without first asking whether any ran out
+                # (which would wait on the GPU every action); `final` is zero where none did.
+                with torch.no_grad():
+                    valued = args.gamma * critic(norm(final)) * out_t
+                    pay_t = pay_t + valued
+                    valued_on.append(valued.sum() / out_t.sum())  # nan where none ran out
+            elif out_t.any():
                 # A try out of time is valued on from where it stopped.
                 with torch.no_grad():
                     valued = args.gamma * critic(norm(torch.as_tensor(final, device=device))) * out_t
@@ -567,7 +600,11 @@ def main():
         norm.update(b_obs)
         timing = (rolled - began, time.perf_counter() - rolled)
         update += 1
-        info = np.concatenate(infos)
+        if gpu:
+            info = torch.cat(infos).cpu().numpy()
+            valued_on = [float(torch.stack(valued_on).nanmean())] if valued_on else []
+        else:
+            info = np.concatenate(infos)
         st = copies.stats()
         elapsed = time.perf_counter() - start
         tries = len(st["length"])
@@ -604,7 +641,7 @@ def main():
     elapsed = time.perf_counter() - start
     (args.out / "summary.txt").write_text(
         f"PPO in the MuJoCo copy: {samples:,} samples in {elapsed / 60:.1f} minutes ({samples / elapsed:,.0f} a second), "
-        f"{update} updates, {n} copies ({args.workers} workers x {args.envs}), body varied: {not args.no_vary}.\n",
+        f"{update} updates, {n} copies ({where}), body varied: {not args.no_vary}.\n",
         encoding="utf-8",
     )
     print(f"done: {samples:,} samples in {elapsed / 60:.1f} min -> {args.out / 'policy.pt'}")

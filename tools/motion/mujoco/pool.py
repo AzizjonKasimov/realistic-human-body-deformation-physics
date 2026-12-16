@@ -20,6 +20,10 @@ user's go of 2026-12-14): each worker steps its worlds together with
 `pair_batch.PairBatch`, after a start-up check that they practise exactly as
 `pair_env.PairPractice` (`test_pair_batch.check`), else one world at a time
 (`pair_env.PairList`), slower but the same.
+
+`GpuPool` is the pairs' practice on the GPU (`pair_gpu.PairGpu`, MuJoCo
+Warp; `ppo.py --gpu`) behind the same interface, its arrays torch tensors on
+the GPU.
 """
 
 from __future__ import annotations
@@ -258,3 +262,62 @@ class Pool:
         self.arrays = None
         self.shm.close()
         self.shm.unlink()
+
+
+class GpuPool:
+    """`Pool`'s interface over the pairs' practice on the GPU (`pair_gpu.PairGpu`, in
+    `.venv_mjwarp`): `worlds` worlds, rows 2w and 2w + 1 world w's fighters; `reset` and `step` give
+    torch tensors on the GPU and `step` takes them, the info columns `info` by name (`ppo.INFO_PAIRS`).
+    The tries ended are tallied on the GPU and read by `stats` once an update, so that no action
+    waits on the CPU reading them."""
+
+    def __init__(self, folder: str, worlds: int, seed: int, vary: bool, info, pay: str = "rock",
+                 device: str = "cuda:0"):
+        import torch
+
+        import pair_env as pe
+        from pair_gpu import PairGpu
+
+        self.torch = torch
+        self.copies = PairGpu(Path(folder), worlds, seed, vary=vary, pay=pay, device=device)
+        names = list(pe.INFO_NAMES)
+        dev = self.copies.dev
+        self.columns = torch.as_tensor([names.index(name) for name in info], device=dev)
+        self.count = 2 * worlds
+        self.envs, self.workers, self.fast = self.count, 1, True
+        self.check_message = "the GPU's own (pair_gpu.PairGpu; test_pair_gpu.py --lockstep and --stats check it)"
+        self.lengths = torch.zeros(self.count, dtype=torch.long, device=dev)
+        self.returns = torch.zeros(self.count, device=dev)
+        self.ended = []
+
+    def reset(self):
+        self.lengths.zero_()
+        self.returns.zero_()
+        self.ended = []
+        return self.copies.reset()
+
+    def step(self, actions):
+        """Every fighter one action (`Pool.step`), on the GPU."""
+        torch = self.torch
+        obs, pay, fell, out, final, infos = self.copies.step(actions)
+        done = fell | out
+        self.lengths += 1
+        self.returns += pay
+        # Each try ended this action: its length, what it earned, whether it fell (0 elsewhere).
+        self.ended.append((torch.where(done, self.lengths, 0), torch.where(done, self.returns, 0.0), fell & done))
+        self.lengths.masked_fill_(done, 0)
+        self.returns.masked_fill_(done, 0.0)
+        return obs, pay, fell, out, final, infos[:, self.columns]
+
+    def stats(self) -> dict:
+        """The tries ended since the last call (`Pool.stats`)."""
+        if not self.ended:
+            return {"length": [], "return": [], "fell": []}
+        torch = self.torch
+        lengths, returns, fell = (torch.stack(parts).flatten() for parts in zip(*self.ended))
+        self.ended = []
+        kept = lengths > 0
+        return {"length": lengths[kept].tolist(), "return": returns[kept].tolist(), "fell": fell[kept].tolist()}
+
+    def close(self) -> None:
+        self.ended = []
