@@ -68,7 +68,7 @@ JAB_SEEN, CROSS_SEEN, AGE_SEEN = 54, 55, 56
 # The info columns logged (`pair_env.INFO_NAMES`, by name), how hard each landing on the head
 # turned it and the weight behind its fist last.
 INFO = ["task", "effort", "guard", "jump", "speed", "move", "proper", "landed", "landing_speed", "punched",
-        "guard_hit", "guard_hit_speed", "head_turn", "landing_weight"]
+        "guard_hit", "guard_hit_speed", "head_turn", "landing_weight", "body_speed"]
 NORM_EPS = 1e-3  # as `xqc.Norms`'s batch norm
 WIDTH, DEPTH = 256, 4  # as `xqc.Actor` (ACTOR_WIDTH, ACTOR_DEPTH)
 
@@ -300,6 +300,9 @@ def main():
                         help="a boxer's 2.9 kg behind every cross and 1.3 behind every jab (pair_env.PUNCH_WEIGHT), as before "
                              "2026-12-16, for a control: not the weight the arm carries along the punch (pair_env.ARM_WEIGHT, "
                              "as the engine's AI fighters')")
+    parser.add_argument("--step-pay", choices=["hips", "body"], default="hips",
+                        help="pay a step by how fast the hips go (as before) or the whole body's centre of mass, "
+                             "so that bending forward no longer pays as a step back (pair_env.STEP_PAY)")
     args = parser.parse_args()
 
     args.out.mkdir(parents=True, exist_ok=True)
@@ -340,10 +343,11 @@ def main():
         fighter_env.PUNCH_BODY_JUMP = args.punch_body_jump
     if args.grip:
         fighter_env.SOLE_GRIP = tuple(args.grip)
-    if args.fixed_weight:
-        import pair_env
+    import pair_env
 
+    if args.fixed_weight:
         pair_env.ARM_WEIGHT = False
+    pair_env.STEP_PAY = args.step_pay
     if args.check_actions > 0:
         # The GPU's practice beside PairPractice's, move by move, played by the AI the run starts
         # from: training stops here if a rule differs between them.
@@ -407,7 +411,7 @@ def main():
     writer.writerow(["update", "minutes", "samples", "samples_per_s", "pay", "try_seconds", "falls_per_min", "task",
                      "effort", "guard", "jump", "stand_speed", "advance_speed", "retreat_speed", "std", "lr", "kl",
                      "punches_per_min", "landed_share", "landing_speed", "proper_pay", "guard_hit_share", "guard_hit_speed",
-                     "valued_on", "head_turn", "landing_weight"])
+                     "valued_on", "head_turn", "landing_weight", "advance_body_speed", "retreat_body_speed"])
     start = time.perf_counter()
     samples, update = 0, 0
     next_save = args.save_every if args.save_every > 0 else float("inf")
@@ -547,12 +551,15 @@ def main():
         row += [float(np.mean(valued_on)) if valued_on else float("nan")]
         row += [float(info[info[:, 7] > 0, 12].mean()) if landed and info.shape[1] > 12 else float("nan")]
         row += [float(info[info[:, 7] > 0, 13].mean()) if landed and info.shape[1] > 13 else float("nan")]
+        # How fast the whole body went with each step's key (`body_speed`), whatever pays the step.
+        row += [float(info[info[:, 5] == m, 14].mean()) if np.any(info[:, 5] == m) else float("nan") for m in (1, 2)]
         writer.writerow([f"{v:.5g}" if isinstance(v, float) else v for v in row])
         log.flush()
         if update % 10 == 1:
             print(f"{elapsed / 60:5.1f} min, {samples:>10,} samples ({samples / elapsed:,.0f}/s): pay {row[4]:+.3f}, "
                   f"tries {row[5]:4.1f} s, falls {row[6]:5.2f}/fighter-min, task {row[7]:.2f}, effort {row[8]:.3f}, "
-                  f"speeds stand {speeds[0]:+.2f} advance {speeds[1]:+.2f} retreat {speeds[2]:+.2f} m/s, "
+                  f"speeds stand {speeds[0]:+.2f} advance {speeds[1]:+.2f} retreat {speeds[2]:+.2f} m/s "
+                  f"(the whole body {row[26]:+.2f} and {row[27]:+.2f}), "
                   f"noise {row[14]:.2f}, lr {lr:.1e}; punches {row[17]:.0f}/min landing {row[18]:.0%} at {row[19]:.1f} m/s, "
                   f"on the guard {row[21]:.0%} at {row[22]:.1f} m/s, head turned {row[24]:.1f} rad/s a landing "
                   f"({row[25]:.2f} kg behind the fist), "

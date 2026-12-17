@@ -456,6 +456,8 @@ class PairGpu:
         wp.init()
         self.folder, self.W, self.n, self.vary, self.pay = Path(folder), worlds, 2 * worlds, vary, pay
         self.deterministic = deterministic
+        # A step paid by the hips or the whole body (`pair_env.STEP_PAY`, set before building).
+        self.step_pay = pe.STEP_PAY
         self.dev = torch.device(device)
         # A blocking stream, made by Warp, with torch's view of it: Warp frees its temporary arrays
         # on CUDA's legacy stream, which waits for work on blocking streams but not on the
@@ -1006,6 +1008,7 @@ class PairGpu:
         X = self.t_xpos
         jaw_x, jaw_z = self._jaws(X)
         hips_x_before = self._own_x(X, self.pelvis_b)
+        body_x_before = self._body_x()
         punch = s["p_on"].bool()
         hand = torch.where(punch, s["p_hand"].long(), -1)
         hand_row = torch.where(punch, s["p_hand"].long(), 0)
@@ -1062,9 +1065,18 @@ class PairGpu:
             self.punch_key = torch.where(punched, key, self.punch_key)
             self.walk_key = torch.where(walked, key, self.walk_key)
         self._clock("engine steps' tallies and keys")
-        return self._after(actions, hips_x_before, jaw_x, jaw_z, punch, hand, hand_row, effort, guard, unasked)
+        return self._after(actions, hips_x_before, jaw_x, jaw_z, punch, hand, hand_row, effort, guard, unasked,
+                           body_x_before)
 
-    def _after(self, actions, hips_x_before, jaw_x, jaw_z, punch, hand, hand_row, effort, guard, unasked):
+    def _body_x(self) -> torch.Tensor:
+        """Each fighter's whole body's centre of mass along the way it faces, in body heights
+        (`PairPractice.body_x`): what `pair_env.STEP_PAY` "body" pays a step by."""
+        mass = self.t_mass[:, self.bodies]
+        x = self.t_xipos[:, self.bodies, 0]
+        return (mass * x).sum(-1) / mass.sum(-1) * self.facing.view(1, 2) / self.H
+
+    def _after(self, actions, hips_x_before, jaw_x, jaw_z, punch, hand, hand_row, effort, guard, unasked,
+               body_x_before):
         """`PairPractice._after` and `_next_move` for every world, then the worlds whose try ended
         begun again."""
         W, H, s, dev = self.W, self.H, self.s, self.dev
@@ -1077,6 +1089,7 @@ class PairGpu:
         lean_chest = torch.atan2(top_x - low_x, top_z - low_z)
         fell = (hips_z < fe.FALLEN_HIPS) | (lean_chest.abs() > fe.FALLEN_LEAN) | ~finite[:, None]
         speed = (hips_x - hips_x_before) / A * H
+        body_speed = (self._body_x() - body_x_before) / A * H
         reach = self._own_x(X, self.fists) - hips_x[..., None]
         # The pay: what its landings earned as their blows were measured, its fist back soon.
         paid = s["owed"].clone()
@@ -1088,7 +1101,8 @@ class PairGpu:
         since = self.p_age + A - self.p_landed_after
         back_share = ((fe.BACK_LATE - since) / (fe.BACK_LATE - fe.BACK_SOON)).clamp(0.0, 1.0).float()
         paid = paid + torch.where(back, s["p_paid"] * fe.BACK_PAY * back_share, 0.0)
-        wrong = torch.where(punch, speed, speed - self.move_speeds[self.move])
+        stepped = body_speed if self.step_pay == "body" else speed
+        wrong = torch.where(punch, speed, stepped - self.move_speeds[self.move])
         task = paid + torch.exp(-4.0 * wrong * wrong)
         weights = torch.where(self.first[..., None], 0.0,
                               torch.where(punch[..., None], self.punch_weights[hand_row], 1.0))
@@ -1100,6 +1114,7 @@ class PairGpu:
         self.p_counted |= counted
         zero = torch.zeros((W, 2), device=dev)
         info = {"task": task, "effort": effort / 2, "guard": guard / 2, "jump": jump, "speed": speed,
+                "body_speed": body_speed,
                 "move": self.move.float(), "proper": zero, "landed": counted.float(),
                 "landing_speed": torch.where(counted, s["p_landed_speed"], 0.0), "guard_hit": zero,
                 "guard_hit_speed": zero, "head_turn": torch.where(counted, s["p_head_turn"], 0.0), "shaping": zero,

@@ -79,6 +79,16 @@ NO_KEY, JAB_KEY, CROSS_KEY, IN_KEY, OUT_KEY = 0, 1, 2, 3, 4
 # speed, the arm's length or its straightening (`pay="speed"`: the pay before,
 # for a control).
 KNOCKOUT_TURN = 34.0
+# What a step is paid by (`ppo.py --step-pay`, read as the practice is
+# built): "hips", how fast the hips go the way the key asks, as before; or
+# "body", how fast the whole body's centre of mass goes, so that bending
+# forward, which sends the hips back at once, no longer pays as a step back
+# (2026-12-17, the body check: the AI stepped back at 0.23 m/s bending its
+# chest 44 degrees, where the body steps back at 0.83). A punch's pay for
+# standing still while it goes out stays on the hips, so that leaning into
+# it costs nothing. Every row logs both (`speed`, `body_speed`).
+STEP_PAY = "hips"
+STEP_PAYS = ("hips", "body")
 BLOW_SUBSTEPS = 4
 BLOW_SPAN = 12
 PAYS = ("damage", "speed", "rock", "hard")
@@ -234,6 +244,9 @@ class PairPractice:
         if pay not in PAYS:
             raise ValueError(f"pay is one of {PAYS}")
         self.pay = pay
+        if STEP_PAY not in STEP_PAYS:
+            raise ValueError(f"STEP_PAY is one of {STEP_PAYS}")
+        self.step_pay = STEP_PAY
         self.model = mujoco.MjModel.from_xml_path(str(Path(folder) / "pair.xml"))
         self.data = mujoco.MjData(self.model)
         m = self.model
@@ -447,6 +460,7 @@ class PairPractice:
         jaws = [self.jaw(k) for k in range(2)]
         aims = [s.f.aims(a) for s, a in zip(sides, actions)]
         hips_before = [s.f.own(s.f.pelvis[1]) for s in sides]
+        bodies_before = [self.body_x(k) for k in range(2)]
         tally = [{"effort": 0.0, "guard": 0.0, "unasked": 0.0, "proper": 0.0} for _ in sides]
         steps = 0
         h = m.opt.timestep
@@ -505,7 +519,7 @@ class PairPractice:
                     self.on_engine_step()
                 for k, s in enumerate(sides):
                     self._engine_step(k, s, tally[k])
-        return self._after(actions, hips_before, tally, max(steps, 1), jaws)
+        return self._after(actions, hips_before, tally, max(steps, 1), jaws, bodies_before)
 
     def weight_behind_fist(self, s: Side, hand: int, moved: np.ndarray) -> float:
         """The weight behind side `s`'s fist of `hand`, its knuckles having
@@ -640,7 +654,14 @@ class PairPractice:
             if key != NO_KEY:
                 s.keys.append(key)
 
-    def _after(self, actions, hips_before, tally, steps, jaws):
+    def body_x(self, k: int) -> float:
+        """Fighter `k`'s whole body's centre of mass along the way it faces, in
+        body heights: what `STEP_PAY` "body" pays a step by."""
+        s = self.sides[k]
+        mass = self.model.body_mass[s.bodies]
+        return float(mass @ self.data.xipos[s.bodies, 0] / mass.sum()) * s.f.facing / self.H
+
+    def _after(self, actions, hips_before, tally, steps, jaws, bodies_before):
         d = self.data
         self.time += ACTION_SECONDS
         fell = [s.f.fallen() or not np.all(np.isfinite(d.qpos)) for s in self.sides]
@@ -648,6 +669,7 @@ class PairPractice:
         for k, (s, action) in enumerate(zip(self.sides, actions)):
             hips = s.f.own(s.f.pelvis[1])
             speed = (hips[0] - hips_before[k][0]) / ACTION_SECONDS * self.H
+            body_speed = (self.body_x(k) - bodies_before[k]) / ACTION_SECONDS * self.H
             punch = s.punch
             # By the damage, what its landings earned as their blows were
             # measured (`_measure_blows`), even a punch's that is over.
@@ -662,7 +684,8 @@ class PairPractice:
                     paid += punch.landing_paid * fe.BACK_PAY * back_share(punch.age + ACTION_SECONDS - punch.landed_after)
                 task = paid + math.exp(-4.0 * speed**2)
             else:
-                task = paid + math.exp(-4.0 * (speed - self.speeds[s.move]) ** 2)
+                stepped = body_speed if self.step_pay == "body" else speed
+                task = paid + math.exp(-4.0 * (stepped - self.speeds[s.move]) ** 2)
             weights = np.ones(JOINTS)
             if s.first_after_key:
                 weights[:] = 0.0
@@ -678,7 +701,7 @@ class PairPractice:
             # `unasked` the straight arms' cost before its price: for
             # `pay_breakdown.py`, which weighs a punch's parts.
             info = {"task": task, "effort": t["effort"] / steps, "guard": t["guard"] / steps, "jump": jump,
-                    "speed": speed, "move": s.move, "proper": t["proper"], "landed": 0.0, "landing_speed": 0.0,
+                    "speed": speed, "body_speed": body_speed, "move": s.move, "proper": t["proper"], "landed": 0.0, "landing_speed": 0.0,
                     "punched": 0.0, "guard_hit": 0.0, "guard_hit_speed": 0.0, "paid": paid,
                     "unasked": t["unasked"] / steps, "head_turn": 0.0, "landing_weight": 0.0}
             if punch is not None and punch.landing_paid is not None and not getattr(punch, "counted", False):
@@ -760,7 +783,7 @@ class PairPractice:
 
 
 INFO_NAMES = ("task", "effort", "guard", "jump", "speed", "move", "proper", "landed", "landing_speed", "punched",
-              "guard_hit", "guard_hit_speed", "shaping", "head_turn", "landing_weight")
+              "guard_hit", "guard_hit_speed", "shaping", "head_turn", "landing_weight", "body_speed")
 
 
 class PairList:
