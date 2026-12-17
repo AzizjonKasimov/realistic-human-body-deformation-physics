@@ -130,6 +130,12 @@ MAX_LEAN, MAX_FOOT_LIFT, MAX_FIST_RISE = 0.0, 0.0, 0.0
 # speed, so that a punch asked for half-heartedly tells from one the body
 # held back.
 TRACE = 0.0
+# How a landing's damage scores (`--score`): "rock", the head's turning over a
+# knockout's and twice its chance to rock, as the gym's `--pay rock`; or
+# "hard", the turning over a knockout's squared and the rock chance, as
+# `--pay hard`, the user's choice of 2026-12-17 ("so that the reward will be
+# substantially bigger with more head damage").
+SCORE = "rock"
 FORM_COST, LEAN_SCALE, LIFT_SCALE = 1.5, 10.0, 5.0
 
 
@@ -198,13 +204,14 @@ def settle(settings: dict) -> None:
     worker is a fresh process on Windows, which kept the defaults, so
     `--spacings` was thrown at the defaults' distances in the workers."""
     global SPACINGS, WATCH, RECOVER_LEAN, TRUNK_REACH, LEG_REACH, LEAD_LEG_REACH, PARAMS, MAX_LEAN, MAX_FOOT_LIFT
-    global MAX_FIST_RISE
+    global MAX_FIST_RISE, SCORE
     SPACINGS = tuple(settings["spacings"])
     WATCH, RECOVER_LEAN = settings["watch"], settings["recover"]
     TRUNK_REACH, LEG_REACH = settings["trunk_reach"], settings["leg_reach"]
     LEAD_LEG_REACH = settings.get("lead_leg_reach")
     MAX_LEAN, MAX_FOOT_LIFT = settings.get("max_lean", 0.0), settings.get("max_foot_lift", 0.0)
     MAX_FIST_RISE = settings.get("max_fist_rise", 0.0)
+    SCORE = settings.get("score", "rock")
     PARAMS = params()
 
 
@@ -321,7 +328,11 @@ def score(result: dict) -> float:
         return -FALL_COST
     if result["landed"]:
         soon = damage_share(KNOCKOUT_TURN, result["after"])
-        return (rock_value(result["turn"]) + SPEED_WEIGHT * result["speed"]) * soon - unrecovered(result)
+        turn = result["turn"]
+        value = rock_value(turn)
+        if SCORE == "hard":
+            value += min(turn / KNOCKOUT_TURN, 1.0) ** 2 - min(turn / KNOCKOUT_TURN, 1.0)
+        return (value + SPEED_WEIGHT * result["speed"]) * soon - unrecovered(result)
     return -result["miss"] - unrecovered(result)
 
 
@@ -370,6 +381,8 @@ def main():
                         help="degrees from upright the chest may lean before it costs (0: not checked)")
     parser.add_argument("--max-foot-lift", type=float, default=MAX_FOOT_LIFT,
                         help="cm a foot's middle may rise before it costs (0: not checked)")
+    parser.add_argument("--score", choices=["rock", "hard"], default="rock",
+                        help="a landing's damage scored as the gym's --pay rock, or squared as --pay hard")
     parser.add_argument("--trace", type=float, default=0.0,
                         help="with --show: print each action of this many seconds after the key (the arm's aims, turning, fist speed)")
     parser.add_argument("--max-fist-rise", type=float, default=MAX_FIST_RISE,
@@ -377,7 +390,8 @@ def main():
     args = parser.parse_args()
     settings = {"spacings": list(args.spacings or SPACINGS), "watch": args.watch, "recover": args.recover,
                 "trunk_reach": args.trunk_reach, "leg_reach": args.leg_reach, "lead_leg_reach": args.lead_leg_reach,
-                "max_lean": args.max_lean, "max_foot_lift": args.max_foot_lift, "max_fist_rise": args.max_fist_rise}
+                "max_lean": args.max_lean, "max_foot_lift": args.max_foot_lift, "max_fist_rise": args.max_fist_rise,
+                "score": args.score}
     settle(settings)
     hands = {"jab": [0], "cross": [1], "both": [0, 1]}[args.hand]
     names = ("jab", "cross")
