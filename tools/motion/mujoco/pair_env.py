@@ -261,6 +261,9 @@ class PairPractice:
         # for the tools that read the copies as often as the engine reads its
         # fighters; nothing else.
         self.on_engine_step = None
+        # Called after each physics step (1/240 s), for films in slow motion
+        # (`film_punch.py`); nothing else.
+        self.on_physics_step = None
         mujoco.mj_resetData(m, self.data)
         for s in self.sides:
             s.f.stand()
@@ -467,6 +470,8 @@ class PairPractice:
                 m.jnt_actfrcrange[f.jids, 1] = s.up * shares[:JOINTS]
                 m.jnt_actfrcrange[f.jids, 0] = -s.down * shares[JOINTS:]
             mujoco.mj_step(m, d)
+            if self.on_physics_step is not None:
+                self.on_physics_step()
             for s in sides:
                 angle = float(s.f.bone_angle(s.skull_ends)[0])
                 s.spins.append(float(fe.wrap(angle - s.skull_angle)) / h)

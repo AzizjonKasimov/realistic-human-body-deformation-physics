@@ -108,6 +108,22 @@ PARAMS = params()
 # without it the search's punches landed as slow shoves of the whole body,
 # 2 to 3 m/s (2026-12-15, the first search).
 SPEED_WEIGHT = 0.1
+# A boxer's form (`--max-lean`, `--max-foot-lift`; 0: not checked): the
+# chest leaning further from upright than this (degrees) at any moment from
+# the key to the watch's end, or a foot's middle rising more than this (cm)
+# off where it stood at the key, costs `FORM_COST` for each `LEAN_SCALE`
+# degrees or `LIFT_SCALE` cm past it. Without them the search's best cross on
+# the copy of 2026-12-17 landed at 8.3 m/s by diving: the chest near flat and
+# the rear leg kicked up behind; real boxers lean the chest at most about 23
+# degrees in a jab and 32 in a cross (the recordings) and keep both feet on
+# the floor, the rear heel rising.
+# The same for the punching fist rising more than `MAX_FIST_RISE` (cm) over
+# the struck jaw while the punch is out (`--max-fist-rise`): the cross found
+# with the lean and the feet held landed at 8.1 m/s, then swung on up over
+# the other's head like an uppercut; a straight punch goes out and back along
+# the line to the jaw.
+MAX_LEAN, MAX_FOOT_LIFT, MAX_FIST_RISE = 0.0, 0.0, 0.0
+FORM_COST, LEAN_SCALE, LIFT_SCALE = 1.5, 10.0, 5.0
 
 
 def rock_value(turn: float) -> float:
@@ -174,11 +190,14 @@ def settle(settings: dict) -> None:
     """Sets the search's settings (`main`'s options) in this process: each
     worker is a fresh process on Windows, which kept the defaults, so
     `--spacings` was thrown at the defaults' distances in the workers."""
-    global SPACINGS, WATCH, RECOVER_LEAN, TRUNK_REACH, LEG_REACH, LEAD_LEG_REACH, PARAMS
+    global SPACINGS, WATCH, RECOVER_LEAN, TRUNK_REACH, LEG_REACH, LEAD_LEG_REACH, PARAMS, MAX_LEAN, MAX_FOOT_LIFT
+    global MAX_FIST_RISE
     SPACINGS = tuple(settings["spacings"])
     WATCH, RECOVER_LEAN = settings["watch"], settings["recover"]
     TRUNK_REACH, LEG_REACH = settings["trunk_reach"], settings["leg_reach"]
     LEAD_LEG_REACH = settings.get("lead_leg_reach")
+    MAX_LEAN, MAX_FOOT_LIFT = settings.get("max_lean", 0.0), settings.get("max_foot_lift", 0.0)
+    MAX_FIST_RISE = settings.get("max_fist_rise", 0.0)
     PARAMS = params()
 
 
@@ -210,13 +229,17 @@ def _load(base: str, folder: str, settings: dict | None = None) -> None:
     _BODY = Body(_FOLDER)
 
 
-def throw(script: dict, hand: int, spacing: float) -> dict:
-    """The scripted punch of `hand` thrown at the other fighter standing still
-    `spacing` body heights off: what it did."""
+def throw(script: dict | None, hand: int, spacing: float, on_physics_step=None) -> dict:
+    """The scripted punch of `hand` (the base AI's own with `script` None)
+    thrown at the other fighter standing still `spacing` body heights off:
+    what it did. `on_physics_step(p)` is called after each physics step, for
+    films (`film_punch.py`)."""
     act, engine = _ACT
     pair_env.START_SPACINGS = (spacing,)
     p = PairPractice(_FOLDER, 0, vary=False, pay="damage")
     obs = p.reset()
+    if on_physics_step is not None:
+        p.on_physics_step = lambda: on_physics_step(p)
     for s in p.sides:
         s.player = IDLE
     s0, s1 = p.sides
@@ -229,12 +252,22 @@ def throw(script: dict, hand: int, spacing: float) -> dict:
     hips0 = float(s0.f.own(s0.f.pelvis[1])[0])
     hips_most = 0.0
     lean0 = s0.f.leans()[1]
+    # The form read-outs: the chest's lean from upright at its most (degrees),
+    # and each foot's middle risen at its most off where it stood (cm).
+    feet0 = [float(s0.f.own(foot)[1]) for foot in s0.f.feet]
+    lean_most, lift_most, rise_most = abs(math.degrees(lean0)), 0.0, -100.0
     for _ in range(int(round(WATCH * 30))):
         own = act(obs)
-        if s0.punch is not None:
+        if s0.punch is not None and script is not None:
             own[0] = scripted(own[0], s0.punch, script, _BODY)
         obs, pay, fell, out, info = p.step(engine(own))
         hips_most = max(hips_most, (float(s0.f.own(s0.f.pelvis[1])[0]) - hips0) * p.H)
+        lean_most = max(lean_most, abs(math.degrees(s0.f.leans()[1])))
+        lift_most = max(lift_most, max((float(s0.f.own(foot)[1]) - y0) * p.H * 100.0
+                                       for foot, y0 in zip(s0.f.feet, feet0)))
+        if s0.punch is not None:
+            fist, jaw = p.data.site_xpos[s0.knuckles[hand]], p.data.site_xpos[s1.jaw_site]
+            rise_most = max(rise_most, 100.0 * float(fist[2] - jaw[2]))
         if fell[0]:
             return {"fell": True, "landed": punch.landed_after is not None,
                     "turn": getattr(punch, "head_turn", 0.0), "speed": punch.landed_speed or 0.0}
@@ -247,14 +280,23 @@ def throw(script: dict, hand: int, spacing: float) -> dict:
     return {"fell": False, "landed": landed, "turn": float(getattr(punch, "head_turn", 0.0)) if landed else 0.0,
             "speed": float(punch.landed_speed or 0.0), "after": float(punch.landed_after or 0.0),
             "miss": 0.0 if landed else nearest, "hips_cm": 100.0 * hips_most,
-            "lean_off": abs(float(s0.f.leans()[1]) - float(lean0))}
+            "lean_off": abs(float(s0.f.leans()[1]) - float(lean0)), "lean_most": lean_most,
+            "lift_most": lift_most, "rise_most": rise_most}
 
 
 def unrecovered(result: dict) -> float:
-    """What a puncher still out of its lean as the watch ends costs."""
-    if RECOVER_LEAN <= 0.0:
-        return 0.0
-    return RECOVER_COST * float(np.clip((result["lean_off"] - RECOVER_LEAN) / RECOVER_LEAN, 0.0, 1.0))
+    """What a puncher still out of its lean as the watch ends costs, and a
+    boxer's form broken (`MAX_LEAN`, `MAX_FOOT_LIFT`)."""
+    cost = 0.0
+    if RECOVER_LEAN > 0.0:
+        cost += RECOVER_COST * float(np.clip((result["lean_off"] - RECOVER_LEAN) / RECOVER_LEAN, 0.0, 1.0))
+    if MAX_LEAN > 0.0:
+        cost += FORM_COST * max(result["lean_most"] - MAX_LEAN, 0.0) / LEAN_SCALE
+    if MAX_FOOT_LIFT > 0.0:
+        cost += FORM_COST * max(result["lift_most"] - MAX_FOOT_LIFT, 0.0) / LIFT_SCALE
+    if MAX_FIST_RISE > 0.0:
+        cost += FORM_COST * max(result["rise_most"] - MAX_FIST_RISE, 0.0) / LIFT_SCALE
+    return cost
 
 
 def score(result: dict) -> float:
@@ -284,7 +326,9 @@ def show(script: dict, hand: int) -> None:
         else:
             what = f"missed by {100 * r['miss']:.0f} cm"
         lean = f", the chest {math.degrees(r['lean_off']):.0f} degrees off its lean {WATCH:.1f} s on" if "lean_off" in r else ""
-        print(f"   from {spacing:.2f} body heights: {what}; hips forward {r.get('hips_cm', 0.0):.0f} cm at most{lean}")
+        form = (f"; the chest leant {r['lean_most']:.0f} degrees at most, a foot rose {r['lift_most']:.0f} cm, "
+                f"the fist went {r['rise_most']:.0f} cm over the jaw" if "lean_most" in r else "")
+        print(f"   from {spacing:.2f} body heights: {what}; hips forward {r.get('hips_cm', 0.0):.0f} cm at most{lean}{form}")
 
 
 def main():
@@ -305,9 +349,16 @@ def main():
     parser.add_argument("--trunk-reach", type=float, default=TRUNK_REACH, help="radians the back may turn from the stance")
     parser.add_argument("--leg-reach", type=float, default=LEG_REACH, help="radians the legs may turn from the stance")
     parser.add_argument("--lead-leg-reach", type=float, help="radians the lead leg may turn (default: as --leg-reach)")
+    parser.add_argument("--max-lean", type=float, default=MAX_LEAN,
+                        help="degrees from upright the chest may lean before it costs (0: not checked)")
+    parser.add_argument("--max-foot-lift", type=float, default=MAX_FOOT_LIFT,
+                        help="cm a foot's middle may rise before it costs (0: not checked)")
+    parser.add_argument("--max-fist-rise", type=float, default=MAX_FIST_RISE,
+                        help="cm the punching fist may go over the struck jaw before it costs (0: not checked)")
     args = parser.parse_args()
     settings = {"spacings": list(args.spacings or SPACINGS), "watch": args.watch, "recover": args.recover,
-                "trunk_reach": args.trunk_reach, "leg_reach": args.leg_reach, "lead_leg_reach": args.lead_leg_reach}
+                "trunk_reach": args.trunk_reach, "leg_reach": args.leg_reach, "lead_leg_reach": args.lead_leg_reach,
+                "max_lean": args.max_lean, "max_foot_lift": args.max_foot_lift, "max_fist_rise": args.max_fist_rise}
     settle(settings)
     hands = {"jab": [0], "cross": [1], "both": [0, 1]}[args.hand]
     names = ("jab", "cross")
