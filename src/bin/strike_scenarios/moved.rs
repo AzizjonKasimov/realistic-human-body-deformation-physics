@@ -244,17 +244,182 @@ fn differences(
     found
 }
 
+/// The moved-body tests' report, and the part of it a slice of the
+/// scenarios writes instead (`--part K/N`), for `--join-moved`.
+pub(crate) const MOVED_REPORT: &str = "strike_moved_report.txt";
+pub(crate) const MOVED_PART: &str = "strike_moved_part.txt";
+
+/// What the moved-body tests found in the scenarios played: how many, for
+/// each way the scenarios that differ under 1% and the differences under 5%
+/// and under 1%, the lines saying where they differ, in the scenarios'
+/// order, and the free-body checks. Each scenario's findings come from its
+/// own runs alone, so the parts of the scenarios played apart, on other
+/// machines, join into exactly what one run finds (`join_moved`).
+struct MovedFound {
+    scenarios: usize,
+    tally: Vec<(usize, usize, usize)>,
+    lines: String,
+    free: Vec<String>,
+}
+
+impl MovedFound {
+    /// The report, as one run of every scenario writes it.
+    fn text(&self) -> String {
+        let mut text = String::from(
+            "Moved-body tests: the same blows should hurt the body alike\n(* a difference chance gives under 5% of the time, ** under 1%; read them against the runs aimed a millionth of a pixel off, which differ by chance alone)\n",
+        );
+        for (way, &moved) in Moved::ALL.iter().enumerate().skip(1) {
+            let (scenarios, differences, sure) = self.tally[way];
+            text.push_str(&format!(
+                "  {}: {scenarios} of {} scenarios differ under 1%; {differences} differences under 5%, {sure} under 1%\n",
+                moved.describe(),
+                self.scenarios
+            ));
+        }
+        if !self.lines.is_empty() {
+            text.push_str("Where they differ, over the sweep's runs (as tuned -> moved):\n");
+            text.push_str(&self.lines);
+        }
+        text.push_str("A body free of everything, nothing touching it, for a second:\n");
+        for line in &self.free {
+            text.push_str(&format!("  {line}\n"));
+        }
+        text
+    }
+
+    /// Part `part` of `parts`, written for `join_moved` to read.
+    fn part_text(&self, part: usize, parts: usize) -> String {
+        let mut text = format!(
+            "moved part {part} of {parts}\nscenarios {}\n",
+            self.scenarios
+        );
+        for (way, (scenarios, differences, sure)) in self.tally.iter().enumerate().skip(1) {
+            text.push_str(&format!("tally {way} {scenarios} {differences} {sure}\n"));
+        }
+        for line in &self.free {
+            text.push_str(&format!("free {line}\n"));
+        }
+        text.push_str("lines\n");
+        text.push_str(&self.lines);
+        text
+    }
+
+    /// A part as `part_text` wrote it: its number, how many parts there
+    /// are, and what it found.
+    fn parse_part(text: &str) -> Result<(usize, usize, MovedFound), String> {
+        let (head, lines) = text.split_once("lines\n").ok_or("no `lines` in the part")?;
+        let mut found = MovedFound {
+            scenarios: 0,
+            tally: vec![(0, 0, 0); Moved::ALL.len()],
+            lines: lines.to_string(),
+            free: Vec::new(),
+        };
+        let mut numbered = None;
+        let number = |word: &str| {
+            word.parse::<usize>()
+                .map_err(|_| format!("`{word}` is not a count"))
+        };
+        for line in head.lines() {
+            let words: Vec<&str> = line.split(' ').collect();
+            match words[..] {
+                ["moved", "part", part, "of", parts] => {
+                    numbered = Some((number(part)?, number(parts)?))
+                }
+                ["scenarios", count] => found.scenarios = number(count)?,
+                ["tally", way, scenarios, differences, sure] => {
+                    let way = number(way)?;
+                    if way == 0 || way >= Moved::ALL.len() {
+                        return Err(format!("no way {way} to tally"));
+                    }
+                    found.tally[way] = (number(scenarios)?, number(differences)?, number(sure)?);
+                }
+                _ => match line.strip_prefix("free ") {
+                    Some(free) => found.free.push(free.to_string()),
+                    None => return Err(format!("unknown line `{line}`")),
+                },
+            }
+        }
+        let (part, parts) = numbered.ok_or("no `moved part K of N` line")?;
+        Ok((part, parts, found))
+    }
+}
+
+/// The scenarios of part `part` of `parts` (counted from 1), as even in
+/// number as can be, in their order.
+fn part_of(selected: &[Scenario], part: usize, parts: usize) -> &[Scenario] {
+    let from = (part - 1) * selected.len() / parts;
+    let to = part * selected.len() / parts;
+    &selected[from..to]
+}
+
+/// Joins the parts the `--part K/N` runs wrote in `folders` into the report
+/// one run of every scenario writes, in `output_dir`.
+pub(crate) fn join_moved(folders: &[PathBuf], output_dir: &Path) -> Result<(), String> {
+    let mut parts = Vec::new();
+    for folder in folders {
+        let path = folder.join(MOVED_PART);
+        let text = fs::read_to_string(&path)
+            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        parts.push(
+            MovedFound::parse_part(&text)
+                .map_err(|error| format!("{}: {error}", path.display()))?,
+        );
+    }
+    parts.sort_by_key(|(part, _, _)| *part);
+    let count = parts.len();
+    for (at, (part, of, _)) in parts.iter().enumerate() {
+        if *part != at + 1 || *of != count {
+            return Err(format!(
+                "the parts must be 1 to {count} of {count}, each once; found part {part} of {of}"
+            ));
+        }
+    }
+    let mut joined = MovedFound {
+        scenarios: 0,
+        tally: vec![(0, 0, 0); Moved::ALL.len()],
+        lines: String::new(),
+        free: parts[0].2.free.clone(),
+    };
+    for (_, _, found) in &parts {
+        if found.free != joined.free {
+            return Err(
+                "the parts' free-body checks differ: were they played by one build?".to_string(),
+            );
+        }
+        joined.scenarios += found.scenarios;
+        for (sum, add) in joined.tally.iter_mut().zip(&found.tally) {
+            *sum = (sum.0 + add.0, sum.1 + add.1, sum.2 + add.2);
+        }
+        joined.lines.push_str(&found.lines);
+    }
+    let text = joined.text();
+    let path = output_dir.join(MOVED_REPORT);
+    fs::write(&path, &text).map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+    print!("{text}");
+    println!("wrote {} (joined from {count} parts)", path.display());
+    Ok(())
+}
+
 /// Plays every selected scenario's sweep as tuned and moved each way, on
 /// all cores, and reports where a move changed what the blows did beyond
-/// chance; then lets a body fall and drift free.
-pub(crate) fn moved_body_tests(selected: &[Scenario], output_dir: &Path) {
+/// chance; then lets a body fall and drift free. With `part`, (K, N), only
+/// the Kth of N slices of the scenarios is played, and what it found is
+/// written for `join_moved` instead of the report.
+pub(crate) fn moved_body_tests(
+    selected: &[Scenario],
+    output_dir: &Path,
+    part: Option<(usize, usize)>,
+) {
     // A body alone is moved: two fighters stand where they stand.
     let selected: Vec<Scenario> = selected
         .iter()
         .filter(|scenario| scenario.fight().is_none())
         .copied()
         .collect();
-    let selected = &selected[..];
+    let selected = match part {
+        Some((part, parts)) => part_of(&selected, part, parts),
+        None => &selected[..],
+    };
     let started = Instant::now();
     let mut jobs = Vec::new();
     for (index, _) in selected.iter().enumerate() {
@@ -342,27 +507,18 @@ pub(crate) fn moved_body_tests(selected: &[Scenario], output_dir: &Path) {
             ));
         }
     }
-    let mut text = String::from(
-        "Moved-body tests: the same blows should hurt the body alike\n(* a difference chance gives under 5% of the time, ** under 1%; read them against the runs aimed a millionth of a pixel off, which differ by chance alone)\n",
-    );
-    for (way, &moved) in Moved::ALL.iter().enumerate().skip(1) {
-        let (scenarios, differences, sure) = tally[way];
-        text.push_str(&format!(
-            "  {}: {scenarios} of {} scenarios differ under 1%; {differences} differences under 5%, {sure} under 1%\n",
-            moved.describe(),
-            selected.len()
-        ));
-    }
-    if !report.is_empty() {
-        text.push_str("Where they differ, over the sweep's runs (as tuned -> moved):\n");
-        text.push_str(&report);
-    }
-    text.push_str("A body free of everything, nothing touching it, for a second:\n");
-    for line in free_body_checks() {
-        text.push_str(&format!("  {line}\n"));
-    }
-    let path = output_dir.join("strike_moved_report.txt");
-    fs::write(&path, &text).expect("write moved-body report");
+    let found = MovedFound {
+        scenarios: selected.len(),
+        tally,
+        lines: report,
+        free: free_body_checks(),
+    };
+    let text = found.text();
+    let (path, written) = match part {
+        Some((part, parts)) => (output_dir.join(MOVED_PART), found.part_text(part, parts)),
+        None => (output_dir.join(MOVED_REPORT), text.clone()),
+    };
+    fs::write(&path, &written).expect("write moved-body report");
     print!("{text}");
     println!(
         "wrote {} ({} runs in {:.0} s)",
@@ -476,4 +632,52 @@ fn free_body(name: &str, materials: rp::Materials, velocity: rp::Vec2) -> String
     format!(
         "{name}: {injuries} injuries, flesh slid up to {slid:.1} px on its bones, joints bent up to {bent:.1} degrees; flesh ends at {flesh_speed:.0} px/s and bone at {bone_speed:.0} px/s"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parts_cover_every_scenario_once_in_order() {
+        let all: Vec<Scenario> = scenarios()
+            .into_iter()
+            .filter(|scenario| scenario.fight().is_none())
+            .collect();
+        let names: Vec<&str> = all.iter().map(|scenario| scenario.name).collect();
+        for parts in 1..=9 {
+            let joined: Vec<&str> = (1..=parts)
+                .flat_map(|part| {
+                    part_of(&all, part, parts)
+                        .iter()
+                        .map(|scenario| scenario.name)
+                })
+                .collect();
+            assert_eq!(joined, names, "{parts} parts");
+        }
+    }
+
+    #[test]
+    fn a_part_reads_back_as_it_was_written() {
+        let found = MovedFound {
+            scenarios: 3,
+            tally: vec![
+                (0, 0, 0),
+                (1, 2, 3),
+                (0, 0, 0),
+                (4, 5, 6),
+                (0, 0, 0),
+                (7, 8, 9),
+            ],
+            lines: "  a mirrored left to right: ** x\n  b mirrored left to right: * y\n"
+                .to_string(),
+            free: vec![
+                "falling free: 0 injuries".to_string(),
+                "drifting: 0 injuries".to_string(),
+            ],
+        };
+        let (part, parts, read) = MovedFound::parse_part(&found.part_text(2, 5)).expect("a part");
+        assert_eq!((part, parts), (2, 5));
+        assert_eq!(read.text(), found.text());
+    }
 }

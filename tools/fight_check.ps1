@@ -211,6 +211,13 @@ function Read-Trial([string]$File, [string]$Side, [string]$Mode) {
     $columns = $null
     $rows = @()
     foreach ($line in Get-Content -LiteralPath $File) {
+        if ($line -match "^level\s+player\s+seed\s") {
+            # A printout's bouts begin: the trial played in parts, a level
+            # of the opponent each, one printout after another
+            # (merge_check.ps1 -Cloud), each its bouts, then its summary.
+            $columns = $null
+            continue
+        }
         if ($line.StartsWith($summaryHeader)) {
             $columns = @(
                 if ($line -match "bone through skin") { "bone" }

@@ -96,6 +96,20 @@ Run every step, even those that passed before on this tree.
 .PARAMETER Report
 Run nothing, and print the last round's verdict again from its results.
 
+.PARAMETER Cloud
+Play the long sets on GitHub's runners (tools\cloud_check.ps1, README "Checks
+On GitHub's Computers"): the sets the compare, moved, bouts, and aifights
+steps would play that their code has not kept start on GitHub first, up to 20
+at once, while this PC runs verify, parity, bench, web, and game; then they
+are collected and kept, and those steps find them. The working tree's sets
+play on GitHub only when its engine code is a commit on GitHub (commit and
+push the branch first), and its bouts only when the game's checkout is too;
+anything GitHub does not deliver plays here, as without -Cloud. Needs gh,
+signed in.
+
+.PARAMETER CloudRef
+The branch whose cloud-check.yml GitHub runs (main).
+
 .EXAMPLE
 .\tools\merge_check.ps1
 The working tree against main.
@@ -105,6 +119,11 @@ The working tree against main.
 Against what is live, with the game's side of a release: its tests, its
 bouts in Classic and in AI mode, the Fight page's phone checks, and its
 controllers and phone page (pad_check.ps1).
+
+.EXAMPLE
+.\tools\merge_check.ps1 -Ref origin/main -Fight E:\PersonalProjects\realistic_physics_fight -Cloud
+The same, its long sets played on GitHub's runners while this PC runs the
+rest: commit and push the engine's branch and the game's first.
 #>
 param(
     [string]$Ref = "main",
@@ -117,10 +136,13 @@ param(
     [string[]]$Skip = @(),
     [switch]$Fresh,
     [switch]$Report,
+    [switch]$Cloud,
+    [string]$CloudRef = "main",
     [string]$Out = ""
 )
 
 . "$PSScriptRoot\common.ps1"
+. "$PSScriptRoot\cloud_check.ps1"
 
 $Seeds = @($Seeds -split "," | ForEach-Object { [int]$_.Trim() })
 $Skip = @($Skip -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ })
@@ -223,19 +245,70 @@ $movedOut = Join-Path $Out "moved"
 $benchOut = Join-Path $Out "bench"
 $seedList = $Seeds -join ","
 
+# With -Cloud, the sets the steps below would play that their code has not
+# kept start playing on GitHub's runners now (tools\cloud_check.ps1), while
+# this PC runs the steps that need none of them; they are collected before
+# compare, and compare, moved, bouts, and aifights then find them kept.
+$cloudRun = $null
+$cloudLines = [System.Collections.Generic.List[string]]::new()
+if ($Cloud -and -not $Report) {
+    try {
+        $why = Test-CloudReady
+        $workKey = Get-EngineKey
+        if ($why) {
+            $cloudLines.Add("not played on GitHub: $why")
+        } elseif (-not $workKey) {
+            $cloudLines.Add("not played on GitHub: RP_ settings are in force, so every set plays here and none is kept")
+        } else {
+            $running = @($steps | Where-Object { $Skip -notcontains $_ -and ($Fight -or $_ -notin "game", "bouts") })
+            $head = "$(& git -C $repoRoot rev-parse HEAD)".Trim()
+            $jobs = @()
+            if ((Test-SameFiles $repoRoot $head $EngineCodePaths) -and (Test-OnGitHub $repoRoot $head)) {
+                $gameHead = if ($Fight) { Get-CloudGameCommit $Fight } else { "" }
+                if ($Fight -and -not $gameHead) {
+                    $cloudLines.Add("the game's checkout has changes, or its commit is not on GitHub: the working tree's bouts play here")
+                }
+                $jobs += Get-CloudJobs "w" $head $workKey $gameHead $running
+            } else {
+                $cloudLines.Add("the working tree's engine code is not a commit on GitHub: its sets play here (commit and push the branch to play them on GitHub)")
+            }
+            $refGame = if ($Fight) { Get-CloudRefGame $refSha $Fight } else { "" }
+            $jobs += Get-CloudJobs "r" $refSha (Get-EngineKey $refSha) $refGame @($running | Where-Object { $_ -ne "moved" })
+            if ($jobs) {
+                $cloudRun = Start-CloudRun $jobs $CloudRef
+                $cloudLines.Add("$($jobs.Count) jobs on GitHub: https://github.com/$CloudRepo/actions/runs/$($cloudRun.Run)")
+            } else {
+                $cloudLines.Add("nothing to play on GitHub: every set the steps play is kept")
+            }
+        }
+    } catch {
+        $cloudLines.Add("not played on GitHub: $_")
+        $cloudRun = $null
+    }
+    $cloudLines | ForEach-Object { Write-Host "==> cloud: $_" }
+}
+
 Invoke-Step "verify" "" { Invoke-Tool "verify.ps1" @("-SkipSweep") }
-Invoke-Step "compare" "$refSha $Blows $seedList $Fights $SideFights" {
-    Invoke-Tool "compare.ps1" @("-Ref", $refSha, "-Sweep", "-Fights", $Fights, "-SideFights", $SideFights, "-Random", $Blows, "-RandomSeeds", $seedList, "-Out", $compareOut)
+$compareStep = {
+    Invoke-Step "compare" "$refSha $Blows $seedList $Fights $SideFights" {
+        Invoke-Tool "compare.ps1" @("-Ref", $refSha, "-Sweep", "-Fights", $Fights, "-SideFights", $SideFights, "-Random", $Blows, "-RandomSeeds", $seedList, "-Out", $compareOut)
+    }
 }
 # The moved-body tests, kept by the engine code they played (Get-Results).
-Invoke-Step "moved" "" {
-    Invoke-Cargo -Arguments @("build", "--release", "--bin", "strike_scenarios") -Label "Build the scenario tool (Release)"
-    $null = Get-Results (Get-EngineKey) "moved" $movedOut {
-        & (Join-Path $repoRoot "target\release\strike_scenarios.exe") (Join-Path $movedOut "strike_scenarios.csv") --moved
-        if ($LASTEXITCODE -ne 0) {
-            throw "the moved-body tests failed with exit code $LASTEXITCODE"
-        }
-    } -WorkingTree
+$movedStep = {
+    Invoke-Step "moved" "" {
+        Invoke-Cargo -Arguments @("build", "--release", "--bin", "strike_scenarios") -Label "Build the scenario tool (Release)"
+        $null = Get-Results (Get-EngineKey) "moved" $movedOut {
+            & (Join-Path $repoRoot "target\release\strike_scenarios.exe") (Join-Path $movedOut "strike_scenarios.csv") --moved
+            if ($LASTEXITCODE -ne 0) {
+                throw "the moved-body tests failed with exit code $LASTEXITCODE"
+            }
+        } -WorkingTree
+    }
+}
+if (-not $cloudRun) {
+    & $compareStep
+    & $movedStep
 }
 Invoke-Step "parity" "" { Invoke-Tool "parity.ps1" @() }
 Invoke-Step "bench" $refSha { Invoke-Tool "bench.ps1" @("-Ref", $refSha, "-Out", $benchOut) }
@@ -271,6 +344,29 @@ function Invoke-GameStep([string]$Name, [string]$Key, [scriptblock]$Commands) {
 }
 Invoke-GameStep "game" "$fightState" {
     Invoke-Tool "fight_check.ps1" @("-Fight", $Fight, "-Skip", "classic,ai", "-Out", $fightOut)
+}
+
+# The sets played on GitHub, collected and kept; then the steps that play them.
+if ($cloudRun) {
+    Write-Host "==> cloud: waiting for GitHub's runners (https://github.com/$CloudRepo/actions/runs/$($cloudRun.Run))"
+    try {
+        $view = Wait-CloudRun $cloudRun
+        Invoke-Cargo -Arguments @("build", "--release", "--bin", "strike_scenarios") -Label "Build the scenario tool (Release)"
+        $received = Receive-CloudRun $cloudRun $view (Join-Path $repoRoot "target\release\strike_scenarios.exe") (Join-Path $Out "cloud")
+        foreach ($line in $received) {
+            $cloudLines.Add($line)
+            Write-Host "    $line"
+        }
+        Write-Host ("    collected {0:N0} s after the run started" -f ((Get-Date) - $cloudRun.Started).TotalSeconds)
+    } catch {
+        $cloudLines.Add("the run on GitHub failed, so its sets play here: $_")
+        Write-Host "    the run on GitHub failed, so its sets play here: $_"
+    }
+    & $compareStep
+    & $movedStep
+}
+if ($Cloud -and -not $Report) {
+    $cloudLines | Set-Content -LiteralPath (Join-Path $Out "cloud.log")
 }
 Invoke-GameStep "bouts" "$fightState $refSha" {
     Invoke-Tool "fight_check.ps1" @("-Fight", $Fight, "-Ref", $refSha, "-Skip", "tests", "-Out", $fightOut)
@@ -777,6 +873,16 @@ if ($stale) {
 }
 $verdict.Add("Merge check: the working tree ($((& git -C $repoRoot rev-parse --short HEAD).Trim())$(if ((& git -C $repoRoot status --porcelain) -ne $null) { ' with changes' })) against $Ref ($refShort), $(Get-Date -Format 'yyyy-MM-dd HH:mm')")
 $verdict.Add("Random blows: $Blows from each of seeds $($Seeds -join ', '); random fights: $Fights; random side-view fights: $SideFights, in Classic and in AI mode. * a difference chance gives under 5% of the time, ** under 1%.")
+if ($Cloud -and -not $Report) {
+    $kept = @($cloudLines | Where-Object { $_ -like "kept: *" }).Count
+    $started = @($cloudLines | Where-Object { $_ -match "^(\d+) jobs on GitHub: (\S+)$" }) | Select-Object -First 1
+    if ($started -and $started -match "^(\d+) jobs on GitHub: (\S+)$") {
+        $verdict.Add("GitHub's runners played $kept sets, in $($Matches[1]) jobs ($($Matches[2])); this PC played what they did not.")
+    }
+    foreach ($line in $cloudLines | Where-Object { $_ -notlike "kept: *" -and $_ -notmatch "^\d+ jobs on GitHub: " }) {
+        $verdict.Add("  GitHub: $line")
+    }
+}
 $gameNow = Get-Trial "current" "classic"
 if ($null -eq $gameNow) {
     $gameNow = Get-Trial "current" "ai"

@@ -1,0 +1,145 @@
+# Plays sets of the engine's long checks on GitHub's runners for
+# tools\merge_check.ps1 -Cloud (README, "Checks On GitHub's Computers").
+# Each job of the plan builds one engine commit (and, for the bouts, the game
+# at one commit) and plays one set, or one part of one, then uploads what it
+# wrote. merge_check.ps1 downloads the uploads, joins the parts, and keeps each
+# set by the code that played it (common.ps1, Get-Results), as if the laptop
+# had played it: the runners play the engine bit for bit as the laptop does
+# (2026-12-17: the same SHA-256 of side-view fights, AI-mode fights, and
+# random blows on Linux, Windows, and ARM). Standard runners are free on a
+# public repository, 20 jobs at once on the free plan.
+name: Cloud check
+run-name: Cloud check ${{ inputs.id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      id:
+        description: The check's name, by which merge_check.ps1 finds this run
+        required: true
+      plan:
+        description: The jobs, as JSON (merge_check.ps1 writes it)
+        required: true
+      toolchain:
+        description: The Rust compiler to build with, the laptop's
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      plan: ${{ steps.plan.outputs.plan }}
+    steps:
+      # The plan, checked to be JSON, for the matrix below.
+      - id: plan
+        env:
+          PLAN: ${{ inputs.plan }}
+        run: |
+          echo "plan=$(echo "$PLAN" | jq -c .)" >> "$GITHUB_OUTPUT"
+          echo "$PLAN" | jq -r '.[] | .name' | sed 's/^/job: /'
+
+  play:
+    needs: plan
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.plan) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: The engine
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.engine }}
+          path: engine
+
+      - name: The game
+        if: matrix.kind == 'bouts'
+        uses: actions/checkout@v7
+        with:
+          repository: AzizjonKasimov/realistic-physics-fight
+          ref: ${{ matrix.game }}
+          path: game
+
+      - name: Rust, and ALSA, which quad-snd links
+        env:
+          TOOLCHAIN: ${{ inputs.toolchain }}
+        run: |
+          rustup toolchain install "$TOOLCHAIN" --profile minimal
+          rustup default "$TOOLCHAIN"
+          rustc -V
+          # A package source the image lists may be down for a while (one
+          # answered 403 on 2026-12-17); Ubuntu's own are enough for ALSA.
+          for try in 1 2 3; do sudo apt-get update -q && break; sleep 5; done || true
+          sudo apt-get install -y -q libasound2-dev
+
+      - name: Play
+        env:
+          KIND: ${{ matrix.kind }}
+          ARGS: ${{ matrix.args }}
+          LEVEL: ${{ matrix.level }}
+          MODE: ${{ matrix.mode }}
+          BOUTS: ${{ matrix.bouts }}
+          ROUND: ${{ matrix.round }}
+        run: |
+          set -euo pipefail
+          out="$GITHUB_WORKSPACE/out"
+          engine="$GITHUB_WORKSPACE/engine"
+          mkdir -p "$out"
+          start=$(date +%s)
+          if [ "$KIND" = "bouts" ]; then
+            # The game's bout trial on the engine beside it, built as
+            # tools/fight_build.ps1 builds the game on an unpushed engine: a
+            # cargo --config file patches the engine's repository, as the
+            # game's Cargo.toml names it, and quad-snd to the engine's folder.
+            cd "$GITHUB_WORKSPACE/game"
+            source=$(sed -n 's/^realistic_physics *= *{.*git *= *"\([^"]*\)".*/\1/p' Cargo.toml | head -1)
+            patch="$GITHUB_WORKSPACE/patch.toml"
+            {
+              echo "[patch.\"$source\"]"
+              echo "realistic_physics = { path = \"$engine\" }"
+              if grep -q '^quad-snd *=' Cargo.toml; then
+                echo ""
+                echo "[patch.crates-io]"
+                echo "quad-snd = { path = \"$engine/vendor/quad-snd\" }"
+              fi
+            } > "$patch"
+            cargo update -p realistic_physics --config "$patch"
+            cargo tree --config "$patch" -p realistic_physics --depth 0 --prefix none | grep -F "($engine)"
+            export RP_BARE=1 RP_BOUTS="$BOUTS" RP_ROUND="$ROUND" RP_LEVEL="$LEVEL"
+            if [ "$MODE" = "ai" ]; then export RP_SET=fighters_by_ai=true; fi
+            cargo test --release --config "$patch" print_bouts -- --ignored --nocapture 2>&1 | tee "$out/bouts.txt"
+            grep -q "level   player   player won/lost/drew" "$out/bouts.txt"
+          else
+            cd "$engine"
+            bins="--bin strike_scenarios"
+            if [ "$KIND" = "scenarios" ]; then
+              bins="$bins --bin visual_damage_diagnostics --bin anatomy_diagnostics"
+            fi
+            cargo build --release $bins
+            tool=./target/release/strike_scenarios
+            if [ "$KIND" = "scenarios" ]; then
+              # As compare.ps1 plays them; the diagnostics' exit codes are
+              # results too.
+              $tool "$out/strike_scenarios.csv"
+              ./target/release/visual_damage_diagnostics "$out/damage_visual_debug.svg" > "$out/visual.txt" 2>&1 || true
+              ./target/release/anatomy_diagnostics "$out/anatomy_debug.svg" > "$out/anatomy.txt" 2>&1 || true
+            else
+              $tool "$out/strike_scenarios.csv" $ARGS
+            fi
+          fi
+          echo "PLAYED in $(( $(date +%s) - start )) s"
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: ${{ matrix.name }}
+          path: out
+          retention-days: 3
+          if-no-files-found: error
