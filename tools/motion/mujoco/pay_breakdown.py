@@ -51,7 +51,7 @@ PARTS = ["pay", "still", "paid", "proper", "effort", "guard", "unasked", "jump"]
 # A punch followed this many actions at most.
 FOLLOWED = 45
 # The punches that landed, set out by the fist's speed as it landed (m/s).
-SPEED_BINS = [0.0, 3.5, 4.5, 5.5, 99.0]
+SPEED_BINS = [0.0, 3.5, 4.5, 5.5, 6.5, 99.0]
 
 
 def parts_of(pay: float, info: dict) -> dict:
@@ -114,6 +114,7 @@ def ledger(policy: Path, folder: Path, pairs: int, actions: int, noisy: bool, pa
                     if info[i]["landed"]:
                         led["speed"] = info[i]["landing_speed"]
                         led["weight"] = info[i]["landing_weight"]
+                        led["turn"] = info[i]["head_turn"]
                     # The hips' way forward over the punch (the action's speed in m/s), and a fall.
                     led["moved"] += info[i]["speed"] / 30.0
                     led["fell"] = led["fell"] or bool(fell[i])
@@ -129,7 +130,7 @@ def ledger(policy: Path, folder: Path, pairs: int, actions: int, noisy: bool, pa
                 if info[i]["punched"] and not (fell[i] or out[i]):
                     punch = world.sides[i].punch
                     following[w][i] = {"sum": dict.fromkeys(PARTS, 0.0), "n": 0, "landed": False, "speed": 0.0,
-                                       "moved": 0.0, "fell": False, "weight": 0.0,
+                                       "moved": 0.0, "fell": False, "weight": 0.0, "turn": 0.0,
                                        "hand": punch.hand if punch is not None else None}
             if fell.any() or out.any():
                 o = world.reset()
@@ -180,7 +181,10 @@ def ledger(policy: Path, folder: Path, pairs: int, actions: int, noisy: bool, pa
                 continue
             rel = {k: np.mean([d["sum"][k] - d["n"] * q[k] for d in group]) for k in PARTS}
             span = f"{lo:.1f} to {hi:.1f} m/s" if hi < 50 else f"{lo:.1f} m/s or more"
+            # How hard each turned the struck head and the weight behind its fist (2026-12-17: does
+            # a faster fist do more damage?).
             print(f"     {span:15s} {len(group):4d} punches, fell after {np.mean([d['fell'] for d in group]):5.1%}, "
+                  f"head {np.mean([d['turn'] for d in group]):5.1f} rad/s, {np.mean([d['weight'] for d in group]):.2f} kg, "
                   f"hips {100 * np.mean([d['moved'] for d in group]):+5.1f} cm: "
                   + ", ".join(f"{k} {rel[k]:+.2f}" for k in PARTS))
 
