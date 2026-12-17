@@ -5,9 +5,10 @@ scenario at fixed steps) with the working tree's release build and with the
 commit's, taking turns, and compares their step times and injuries.
 
 .DESCRIPTION
-The commit is built in the cached worktree under target\compare that
-compare.ps1 also uses, with that commit's own Cargo.toml and so its own
-release profile, and its app is kept in target\compare\apps\<commit>. The two
+The commit is built in the cached worktree under the main checkout's
+target\compare that compare.ps1 also uses, with that commit's own Cargo.toml
+and so its own release profile, and its app is kept in
+target\compare\apps\<commit> there, for every worktree. The two
 builds take turns for -Runs rounds, so a change in the machine's load hits both
 alike. The report gives each build's best and median average step and slowest
 step, and the speedup on the best of each, and checks that every scenario's

@@ -50,9 +50,13 @@ The round runs these steps, each logged in -Out (output\merge_check):
 A step that passed before on the same working tree, commit, and options is
 not run again, so a round stopped partway, or run again after a fix to a
 failed step's cause outside the code, picks up where it stopped; -Fresh runs
-every step. A first round against a commit takes about an hour, and about 20
-minutes more with the game's steps (80 minutes in all on 2026-12-08: compare
-31, the bouts 16), the commit's results cached for the next round against it.
+every step. What compare, moved, bouts, and aifights play is kept by the code
+that played it, for every checkout (README, "Results Kept Between Checks"):
+a round plays only what no code alike played before, so the commit's side is
+usually kept already, from an earlier round or from the release check that
+put it on main. Played on both sides, a round takes about an hour, and with
+the game's steps 102 minutes (2026-12-14: compare 32, the bouts 33, the
+AI-mode fights 10), 38 of them the commit's side.
 The verdict goes to report.txt, and the script exits 1 when a check that
 must hold failed or got clearly worse.
 
@@ -223,13 +227,15 @@ Invoke-Step "verify" "" { Invoke-Tool "verify.ps1" @("-SkipSweep") }
 Invoke-Step "compare" "$refSha $Blows $seedList $Fights $SideFights" {
     Invoke-Tool "compare.ps1" @("-Ref", $refSha, "-Sweep", "-Fights", $Fights, "-SideFights", $SideFights, "-Random", $Blows, "-RandomSeeds", $seedList, "-Out", $compareOut)
 }
+# The moved-body tests, kept by the engine code they played (Get-Results).
 Invoke-Step "moved" "" {
     Invoke-Cargo -Arguments @("build", "--release", "--bin", "strike_scenarios") -Label "Build the scenario tool (Release)"
-    New-Item -ItemType Directory -Force $movedOut | Out-Null
-    & (Join-Path $repoRoot "target\release\strike_scenarios.exe") (Join-Path $movedOut "strike_scenarios.csv") --moved
-    if ($LASTEXITCODE -ne 0) {
-        throw "the moved-body tests failed with exit code $LASTEXITCODE"
-    }
+    $null = Get-Results (Get-EngineKey) "moved" $movedOut {
+        & (Join-Path $repoRoot "target\release\strike_scenarios.exe") (Join-Path $movedOut "strike_scenarios.csv") --moved
+        if ($LASTEXITCODE -ne 0) {
+            throw "the moved-body tests failed with exit code $LASTEXITCODE"
+        }
+    } -WorkingTree
 }
 Invoke-Step "parity" "" { Invoke-Tool "parity.ps1" @() }
 Invoke-Step "bench" $refSha { Invoke-Tool "bench.ps1" @("-Ref", $refSha, "-Out", $benchOut) }
@@ -270,45 +276,34 @@ Invoke-GameStep "bouts" "$fightState $refSha" {
     Invoke-Tool "fight_check.ps1" @("-Fight", $Fight, "-Ref", $refSha, "-Skip", "tests", "-Out", $fightOut)
 }
 
-# The random side-view fights in AI mode on both sides, the commit's kept with
-# compare.ps1's results; a commit that cannot play them is noted, not failed.
+# The random side-view fights in AI mode on both sides, each kept by the engine
+# code that played it (Get-Results), so the commit's are played once for every
+# session, and not at all when the working tree's engine code is the commit's;
+# a commit that cannot play them is noted, not failed.
 $aiOut = Join-Path $Out "ai_fights"
 $sideName = "side-fights-$SideFights-1"
-$refAi = Join-Path $repoRoot "target\compare\results\$refShort\$sideName-ai"
+$aiSet = "$sideName-ai"
+$refAi = Join-Path $aiOut "ref"
 $aiMissing = Join-Path $aiOut "ref_missing.txt"
 Invoke-Step "aifights" "$refSha $SideFights" {
     Invoke-Cargo -Arguments @("build", "--release", "--bin", "strike_scenarios") -Label "Build the scenario tool (Release)"
     $scenarios = Join-Path $repoRoot "target\release\strike_scenarios.exe"
     $current = Join-Path $aiOut "current"
-    New-Item -ItemType Directory -Force $current | Out-Null
-    & $scenarios (Join-Path $current "strike_scenarios.csv") --side-fights $SideFights --seed 1 --set fighters_by_ai=true
-    if ($LASTEXITCODE -ne 0) {
-        throw "the working tree's random fights in AI mode failed with exit code $LASTEXITCODE"
-    }
+    $null = Get-Results (Get-EngineKey) $aiSet $current {
+        & $scenarios (Join-Path $current "strike_scenarios.csv") --side-fights $SideFights --seed 1 --set fighters_by_ai=true
+        if ($LASTEXITCODE -ne 0) {
+            throw "the working tree's random fights in AI mode failed with exit code $LASTEXITCODE"
+        }
+    } -WorkingTree
     Remove-Item -LiteralPath $aiMissing -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath (Join-Path $aiOut "side_fights_diff.csv") -ErrorAction SilentlyContinue
     try {
-        if (-not (Test-Path -LiteralPath (Join-Path $refAi "side_fights.csv")) -and (Test-SameEngineCode $refSha)) {
-            # The commit's own code: its fights are the working tree's, bit for
-            # bit, and are not played twice.
-            Write-Host "$Ref ($refShort) has the working tree's engine code: its random fights in AI mode are the working tree's"
-            New-Item -ItemType Directory -Force $refAi | Out-Null
-            Copy-Item -Path (Join-Path $current "*") -Destination $refAi -Force
-            "the commit's fights in AI mode were played by a working tree with its engine code, not twice" |
-                Set-Content -LiteralPath (Join-Path $refAi "note.txt")
-        }
-        if (-not (Test-Path -LiteralPath (Join-Path $refAi "side_fights.csv"))) {
+        $null = Get-Results (Get-EngineKey $refSha) $aiSet $refAi {
             $refScenarios = Get-CommitBinary $refSha "$Ref ($refShort)" "strike_scenarios"
-            $partial = "$refAi.partial"
-            New-Item -ItemType Directory -Force $partial | Out-Null
-            & $refScenarios (Join-Path $partial "strike_scenarios.csv") --side-fights $SideFights --seed 1 --set fighters_by_ai=true
+            & $refScenarios (Join-Path $refAi "strike_scenarios.csv") --side-fights $SideFights --seed 1 --set fighters_by_ai=true
             if ($LASTEXITCODE -ne 0) {
                 throw "its strike_scenarios --side-fights --set fighters_by_ai=true exited with $LASTEXITCODE"
             }
-            if (Test-Path -LiteralPath $refAi) {
-                Remove-Item -LiteralPath $refAi -Recurse -Force
-            }
-            Move-Item -LiteralPath $partial -Destination $refAi
         }
         & $scenarios (Join-Path $aiOut "strike_scenarios.csv") --diff $refAi $current
         if ($LASTEXITCODE -ne 0) {
@@ -698,7 +693,7 @@ if ($exits["compare"] -eq 0 -and $null -eq $sideRows) {
 # No bone through a fighter's unbroken skin in Classic, with no allowance for
 # chance: the compare step's random side-view fights, and the game's bouts.
 $classicNow = if ($exits["compare"] -eq 0) { Read-SideFightTotals (Join-Path $compareOut "current\$sideName") }
-$classicRef = Read-SideFightTotals (Join-Path $repoRoot "target\compare\results\$refShort\$sideName")
+$classicRef = if ($exits["compare"] -eq 0) { Read-SideFightTotals (Join-Path $compareOut "base\$sideName") }
 $classicCheck = "Classic: no bone through unbroken skin, random fights"
 if ($null -eq $classicNow -or -not $classicNow.ContainsKey("boneFights")) {
     Add-Missing $must $classicCheck "compare" $(if ($exits["compare"] -eq 0) { "the compare step left no count of bone through whole skin in the side-view fights" } else { "the compare step did not finish" })
@@ -767,7 +762,7 @@ if ($null -eq $aiNow) {
         Add-Row $drift $aiFightsCheck "not compared" ($headline + "no comparison in $aiOut")
     } else {
         Add-Findings $drift $aiFightsCheck @(Import-Csv -LiteralPath $aiDiff) { $_.holds -eq "must" } (Join-Path $aiOut "side_fights_diff.txt") "counts"
-        $rows[$rows.Count - 1].Details = $headline + @($rows[$rows.Count - 1].Details) + @(Get-Lines (Join-Path $refAi "note.txt") ".")
+        $rows[$rows.Count - 1].Details = $headline + @($rows[$rows.Count - 1].Details)
     }
 }
 Add-Step $drift "The moved-body tests" "moved" (Get-Lines (Join-Path $movedOut "strike_moved_report.txt") "scenarios differ under 1%")

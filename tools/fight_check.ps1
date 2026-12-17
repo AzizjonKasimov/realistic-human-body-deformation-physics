@@ -34,8 +34,12 @@ It runs, in the copy:
 With -Ref COMMIT it also plays both trials with the ref's game: the tag
 web/fight.version names at that commit, which that commit's site serves as
 the Fight page, built the same way on the engine at that commit (the cached
-worktree under target\compare that compare.ps1 uses). Those results are kept
-by commit in target\compare\results for later runs. When the ref has no Fight
+worktree under the main checkout's target\compare that compare.ps1 uses).
+Each side's bouts are kept there by the engine code and the game's commit
+that played them (common.ps1, Get-Results), for every later run in any
+checkout: the ref's are played once for all sessions, and not at all when
+the working tree's engine and game are the ref's; the working tree's are
+kept when the game's checkout holds its commit with no changes. When the ref has no Fight
 page, the game's checkout lacks the tag, or the ref's game does not build or
 play a mode on that engine, the report says so, and those bouts are not set
 side by side.
@@ -283,23 +287,58 @@ function Format-BoneGroups($Rows) {
     return @($shown | ForEach-Object { "$($_.level) $($_.player): P $($_.bone_p), O $($_.bone_o) steps" })
 }
 
+# The commit the checkout $Root holds as it is, with no change and no new file
+# git does not ignore; empty when it has any.
+function Get-CleanCommit([string]$Root) {
+    $head = "$(& git -C $Root rev-parse HEAD)".Trim()
+    if ($LASTEXITCODE -eq 0 -and $head -and (Test-SameFiles $Root $head @("."))) {
+        return $head
+    }
+    return ""
+}
+
+# The bouts of $Mode into $File, kept by the engine code with key $EngineKey
+# (Get-EngineKey -CodeOnly: the trial sets its own RP_ settings) and the game's
+# commit $GameSha (Get-Results), so that the same engine and game play them
+# once for every session and checkout: the ref's side finds the working
+# tree's when both are the same, and a later check finds both. With either
+# empty they are played and not kept. $Play writes the file that $boutsFile,
+# a name of this function, gives it. Returns "kept" or "played".
+function Get-Bouts([string]$EngineKey, [string]$GameSha, [string]$Mode, [string]$File, [scriptblock]$Play, [switch]$WorkingTree) {
+    $key = if ($EngineKey -and $GameSha) { $EngineKey } else { "" }
+    $set = "bouts-{0}-{1}x{2}-{3}" -f $(if ($GameSha) { $GameSha.Substring(0, 10) } else { "changed" }), $Bouts, $Round, $Mode
+    $boutsDir = Join-Path $work "bouts-$Mode"
+    $boutsFile = Join-Path $boutsDir "$Mode.txt"
+    $how = Get-Results $key $set $boutsDir $Play -WorkingTree:$WorkingTree
+    New-Item -ItemType Directory -Force (Split-Path -Parent $File) | Out-Null
+    Copy-Item -LiteralPath $boutsFile -Destination $File -Force
+    return $how
+}
+$keptNote = "played before by the same engine code and game, not again"
+
 $started = Get-Date
 $failures = @()
 $trials = @()
 $boutRows = @()
 
-# The working tree's side: the game's checkout, copied, on this checkout.
+# The working tree's side: the game's checkout, copied, on this checkout. Its
+# bouts are kept (Get-Bouts) when the checkout holds a commit as it is, before
+# and after it is copied.
 $current = Join-Path $work "current"
 $currentPatch = Join-Path $work "patch-current.toml"
 $gameLabel = "the game ($(Get-CheckoutLabel $Fight))"
 $engineLabel = "the engine's working tree ($(Get-CheckoutLabel $repoRoot))"
 $testsLog = Join-Path $Out "tests.log"
 $testsLine = ""
+$gameHead = Get-CleanCommit $Fight
 if ($Skip -notcontains "tests" -or $modes) {
     Write-Host "==> Copy $Fight to $current"
     Sync-CheckoutCopy $Fight $current
     Write-EnginePatch $current $repoRoot $currentPatch
     Initialize-GameBuild $current $currentPatch $repoRoot $gameLabel
+}
+if ($gameHead -and (Get-CleanCommit $Fight) -ne $gameHead) {
+    $gameHead = ""
 }
 if ($Skip -notcontains "tests") {
     $testsExit = Invoke-GameTests $current $currentPatch $testsLog
@@ -315,11 +354,15 @@ if ($Skip -notcontains "tests") {
         $testsLine = "The game's tests: passed ($counts; $testsLog)"
     }
 }
+$currentKey = if ($modes) { Get-EngineKey -CodeOnly } else { "" }
 foreach ($mode in $modes) {
     $file = Join-Path $Out "current\$mode.txt"
-    Invoke-Trial $current $currentPatch $mode $file $gameLabel
+    $how = Get-Bouts $currentKey $gameHead $mode $file {
+        Invoke-Trial $current $currentPatch $mode $boutsFile $gameLabel
+    } -WorkingTree
     $trials += [pscustomobject]@{
-        side = "current"; mode = $mode; played = "yes"; game = $gameLabel; engine = $engineLabel; note = ""
+        side = "current"; mode = $mode; played = "yes"; game = $gameLabel; engine = $engineLabel
+        note = $(if ($how -eq "kept") { $keptNote } else { "" })
         bouts = $Bouts; round = $Round
     }
     $boutRows += Read-Trial $file "current" $mode
@@ -347,59 +390,42 @@ if ($Ref -and $modes) {
     }
     $refGame = if ($gameSha) { "the game $tag ($($gameSha.Substring(0, 10)))" } else { "the game $Ref serves" }
     $refLabel = "$refGame on $refEngine"
-    $cache = if ($gameSha) { Join-Path $repoRoot ("target\compare\results\$refShort\bouts-{0}-{1}x{2}" -f $gameSha.Substring(0, 10), $Bouts, $Round) }
-    # The working tree's side played the ref's own code when the engine's code
-    # is the ref's and the game's checkout its tag's, untouched: its bouts are
-    # the ref's, bit for bit, and are not played twice.
-    $sameCode = $gameSha -and (Test-SameEngineCode $refSha) -and (Test-SameFiles $Fight $gameSha @("."))
-    $ready = $false
+    $refKey = Get-EngineKey $refSha -CodeOnly
+    # The ref's game, built on its engine the first time a mode has to be
+    # played (a table, so that what the first mode set up holds for the next).
+    $refBuild = @{ Ready = $false; Copy = ""; Patch = (Join-Path $work "patch-ref.toml") }
     foreach ($mode in $modes) {
         $modeNote = $note
-        $sameNote = ""
+        $keptLine = ""
         if (-not $modeNote) {
-            $file = Join-Path $cache "$mode.txt"
-            $noteFile = Join-Path $cache "$mode.note.txt"
-            if (Test-Path -LiteralPath $file) {
-                Write-Host "==> $refLabel, $mode bouts: played before ($file)"
-                if (Test-Path -LiteralPath $noteFile) {
-                    $sameNote = (Get-Content -LiteralPath $noteFile -Raw).Trim()
-                }
-            } elseif ($sameCode) {
-                $sameNote = "played by a working tree with the ref's own engine code and game, not twice"
-                Write-Host "==> $refLabel, $mode bouts: $sameNote"
-                New-Item -ItemType Directory -Force $cache | Out-Null
-                Copy-Item -LiteralPath (Join-Path $Out "current\$mode.txt") -Destination $file
-                $sameNote | Set-Content -LiteralPath $noteFile
-            } else {
-                try {
-                    if (-not $ready) {
+            $file = Join-Path $Out "ref\$mode.txt"
+            try {
+                $how = Get-Bouts $refKey $gameSha $mode $file {
+                    if (-not $refBuild.Ready) {
                         $refTree = Get-CommitWorktree $refSha
-                        $refCopy = Join-Path $work ("game-{0}" -f $gameSha.Substring(0, 10))
-                        $refPatch = Join-Path $work "patch-ref.toml"
-                        Write-Host "==> Export $refGame to $refCopy"
-                        Export-GameCommit $gameSha $refCopy
-                        Write-EnginePatch $refCopy $refTree $refPatch
-                        Initialize-GameBuild $refCopy $refPatch $refTree $refGame
-                        $ready = $true
+                        $refBuild.Copy = Join-Path $work ("game-{0}" -f $gameSha.Substring(0, 10))
+                        Write-Host "==> Export $refGame to $($refBuild.Copy)"
+                        Export-GameCommit $gameSha $refBuild.Copy
+                        Write-EnginePatch $refBuild.Copy $refTree $refBuild.Patch
+                        Initialize-GameBuild $refBuild.Copy $refBuild.Patch $refTree $refGame
+                        $refBuild.Ready = $true
                     }
-                    $played = Join-Path $cache "$mode.partial.txt"
-                    Invoke-Trial $refCopy $refPatch $mode $played $refGame
-                    Move-Item -LiteralPath $played -Destination $file -Force
-                } catch {
-                    $modeNote = "could not be played: $_"
-                    Write-Host "    $refLabel, $mode bouts $modeNote"
+                    Invoke-Trial $refBuild.Copy $refBuild.Patch $mode $boutsFile $refGame
                 }
+                if ($how -eq "kept") {
+                    $keptLine = $keptNote
+                }
+            } catch {
+                $modeNote = "could not be played: $_"
+                Write-Host "    $refLabel, $mode bouts $modeNote"
             }
             if (-not $modeNote) {
-                $copy = Join-Path $Out "ref\$mode.txt"
-                New-Item -ItemType Directory -Force (Split-Path -Parent $copy) | Out-Null
-                Copy-Item -LiteralPath $file -Destination $copy -Force
                 $boutRows += Read-Trial $file "ref" $mode
             }
         }
         $trials += [pscustomobject]@{
             side   = "ref"; mode = $mode; played = $(if ($modeNote) { "no" } else { "yes" })
-            game   = $refGame; engine = $refEngine; note = $(if ($modeNote) { $modeNote } else { $sameNote })
+            game   = $refGame; engine = $refEngine; note = $(if ($modeNote) { $modeNote } else { $keptLine })
             bouts  = $Bouts; round = $Round
         }
     }

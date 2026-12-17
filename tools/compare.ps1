@@ -5,9 +5,16 @@ visual damage and anatomy diagnostics on the working tree and on a commit
 (default HEAD, so it shows what uncommitted changes do) and lists what changed.
 
 .DESCRIPTION
-The commit is built in a git worktree under target\compare, and its results
-are cached by commit, so later runs against the same commit only replay the
-working tree. Results and report.txt go to output\compare.
+The commit is built in a git worktree under the main checkout's
+target\compare, which the main checkout and every worktree share. What each
+side plays is kept there by the code it was built from (common.ps1,
+Get-EngineKey: the files of src, tests, Cargo.toml, Cargo.lock, vendor, and
+.cargo, and the Rust compiler), so code that played a set before, as a
+commit or as a working tree, in any checkout, is not played again: its
+results are copied. A later run against main then plays only the working
+tree, a working tree whose engine code is the commit's plays nothing, and
+a release check's own results serve as main's once it is merged. Results and
+report.txt go to output\compare.
 
 .EXAMPLE
 .\tools\compare.ps1
@@ -52,7 +59,8 @@ sheet (both sides need the app's --capture mode).
 
 .EXAMPLE
 .\tools\compare.ps1 -Clean
-Remove the cached commit worktrees and their results.
+Remove the cached commit worktrees and the results kept, which every
+checkout shares: run it only while no other session is checking.
 #>
 param(
     [string]$Ref = "HEAD",
@@ -73,7 +81,7 @@ param(
 . "$PSScriptRoot\common.ps1"
 
 $repoRoot = Get-RepoRoot
-$compareRoot = Join-Path $repoRoot "target\compare"
+$compareRoot = Get-CompareRoot
 if ($Clean) {
     if (Test-Path -LiteralPath $compareRoot) {
         Get-ChildItem -LiteralPath $compareRoot -Directory |
@@ -90,21 +98,45 @@ if ($Clean) {
 }
 $sha = Resolve-Commit $Ref
 $short = $sha.Substring(0, 10)
-$baseTarget = Join-Path $compareRoot "target"
-$baseResults = Join-Path $compareRoot "results\$short"
+$currentTarget = Join-Path $repoRoot "target"
 if (-not $Out) {
     $Out = Join-Path $repoRoot "output\compare"
 }
+# Each side's results as this run uses them, made anew: the commit's in base,
+# the working tree's in current, each set of them copied from what was kept
+# when the same code played it before (Get-Results), else played and kept.
+$baseResults = Join-Path $Out "base"
 $currentResults = Join-Path $Out "current"
-New-Item -ItemType Directory -Force $Out, $currentResults, $baseResults | Out-Null
-
-function Test-SourceHas([string]$Tree, [string]$RelativePath, [string]$Text) {
-    $path = Join-Path $Tree $RelativePath
-    return (Test-Path -LiteralPath $path) -and (Select-String -LiteralPath $path -SimpleMatch $Text -Quiet)
+foreach ($side in $baseResults, $currentResults) {
+    if (Test-Path -LiteralPath $side) {
+        Remove-Item -LiteralPath $side -Recurse -Force
+    }
+}
+New-Item -ItemType Directory -Force $Out, $baseResults, $currentResults | Out-Null
+$baseKey = Get-EngineKey $sha
+$currentKey = Get-EngineKey
+if (-not $currentKey) {
+    Write-Host "RP_ settings are in force: both sides are played, and nothing is kept for later runs."
+} elseif ($currentKey -eq $baseKey) {
+    Write-Host "The working tree's engine code is $short's: each set is played once, for both sides."
 }
 
-# Plays every diagnostic from one tree's release build into $Results.
-function Invoke-Diagnostics([string]$Tree, [string]$TargetDir, [string]$Results, [string]$Label, [bool]$WithSweep) {
+# Whether the commit's file $RelativePath holds $Text, read from git, so that
+# a commit whose results were all kept needs no checkout.
+function Test-SourceHas([string]$RelativePath, [string]$Text) {
+    $content = @(& git -C $repoRoot show "${sha}:$RelativePath" 2>$null)
+    return $LASTEXITCODE -eq 0 -and ($content -join "`n").Contains($Text)
+}
+
+# One of the commit's programs, built from its checkout and kept apart
+# (Get-CommitBinary) the first time a set of its results has to be played: the
+# shared target\compare\target may hold another commit's build a moment later.
+function Get-BaseBinary([string]$Bin) {
+    return Get-CommitBinary $sha "$Ref ($short)" $Bin
+}
+
+# Every program of the tree $Tree, built into $TargetDir.
+function Build-Tree([string]$Tree, [string]$TargetDir, [string]$Label) {
     $cargo = Get-CargoPath
     Invoke-Checked -Label "Build $Label (Release)" -Command {
         Push-Location $Tree
@@ -114,140 +146,146 @@ function Invoke-Diagnostics([string]$Tree, [string]$TargetDir, [string]$Results,
             Pop-Location
         }
     }
-    $bin = Join-Path $TargetDir "release"
+}
+
+# The strike scenarios and the visual damage and anatomy diagnostics, by the
+# programs $Scenarios, $Visual, and $Anatomy, into $Results.
+function Invoke-Diagnostics([string]$Scenarios, [string]$Visual, [string]$Anatomy, [string]$Results, [string]$Label) {
     Invoke-Checked -Label "Strike scenarios ($Label)" -Command {
-        & (Join-Path $bin "strike_scenarios.exe") (Join-Path $Results "strike_scenarios.csv")
+        & $Scenarios (Join-Path $Results "strike_scenarios.csv")
     }
     # The visual diagnostic exits nonzero when its gates fail; that is a result too.
-    $visual = & (Join-Path $bin "visual_damage_diagnostics.exe") (Join-Path $Results "damage_visual_debug.svg") 2>&1
-    $visual | Set-Content -LiteralPath (Join-Path $Results "visual.txt")
-    $anatomy = & (Join-Path $bin "anatomy_diagnostics.exe") (Join-Path $Results "anatomy_debug.svg") 2>&1
-    $anatomy | Set-Content -LiteralPath (Join-Path $Results "anatomy.txt")
-    if ($WithSweep) {
-        Invoke-Checked -Label "Strike sweep ($Label)" -Command {
-            & (Join-Path $bin "strike_scenarios.exe") (Join-Path $Results "strike_scenarios.csv") --sweep
-        }
+    $visualText = & $Visual (Join-Path $Results "damage_visual_debug.svg") 2>&1
+    $visualText | Set-Content -LiteralPath (Join-Path $Results "visual.txt")
+    $anatomyText = & $Anatomy (Join-Path $Results "anatomy_debug.svg") 2>&1
+    $anatomyText | Set-Content -LiteralPath (Join-Path $Results "anatomy.txt")
+}
+
+# The sweep, by the scenario tool $Scenarios, into $Results.
+function Invoke-Sweep([string]$Scenarios, [string]$Results, [string]$Label) {
+    Invoke-Checked -Label "Strike sweep ($Label)" -Command {
+        & $Scenarios (Join-Path $Results "strike_scenarios.csv") --sweep
     }
 }
 
-# The commit's side, built once in a worktree and cached by commit.
-$baseTree = Get-CommitWorktree $sha
-# The scenario tool was one file until it became a folder (d6bddae).
-$baseSweeps = $Sweep -and ((Test-SourceHas $baseTree "src\bin\strike_scenarios.rs" "--sweep") -or
-    (Test-SourceHas $baseTree "src\bin\strike_scenarios\main.rs" "--sweep"))
-$baseDone = Join-Path $baseResults "done.txt"
-$haveBase = (Test-Path -LiteralPath $baseDone) -and
-    ((-not $baseSweeps) -or (Test-Path -LiteralPath (Join-Path $baseResults "strike_sweep.csv")))
-if ($haveBase) {
-    Write-Host "Using cached results for $short"
-} else {
-    Invoke-Diagnostics -Tree $baseTree -TargetDir $baseTarget -Results $baseResults -Label "$Ref ($short)" -WithSweep $baseSweeps
-    Set-Content -LiteralPath $baseDone -Value $sha
+# A set kept in a folder of its own (scenarios, sweep) laid out beside the
+# side's other results, as each side's folder has always held them.
+function Copy-Flat([string]$From, [string]$To) {
+    Get-ChildItem -LiteralPath $From -File | Where-Object { $_.Name -ne "done.txt" } |
+        Copy-Item -Destination $To -Force
 }
-Invoke-Diagnostics -Tree $repoRoot -TargetDir (Join-Path $repoRoot "target") -Results $currentResults -Label "working tree" -WithSweep $Sweep
 
-# Random fights, the same presses on both sides, the commit's cached by what
-# was played. Its build in the shared target\compare\target may be another
-# commit's by now, so it is built again first (a moment when it is not).
+# The working tree's programs: the comparisons below run its scenario tool,
+# even when every set of its results was kept.
+Build-Tree $repoRoot $currentTarget "working tree"
+$currentBin = Join-Path $currentTarget "release"
+$currentScenarios = Join-Path $currentBin "strike_scenarios.exe"
+
+# The scenario tool was one file until it became a folder (d6bddae).
+$baseSweeps = $Sweep -and ((Test-SourceHas "src/bin/strike_scenarios.rs" "--sweep") -or
+    (Test-SourceHas "src/bin/strike_scenarios/main.rs" "--sweep"))
+$set = Join-Path $baseResults "scenarios"
+$null = Get-Results $baseKey "scenarios" $set {
+    Invoke-Diagnostics (Get-BaseBinary "strike_scenarios") (Get-BaseBinary "visual_damage_diagnostics") (Get-BaseBinary "anatomy_diagnostics") $set "$Ref ($short)"
+}
+Copy-Flat $set $baseResults
+$set = Join-Path $currentResults "scenarios"
+$null = Get-Results $currentKey "scenarios" $set {
+    Invoke-Diagnostics $currentScenarios (Join-Path $currentBin "visual_damage_diagnostics.exe") (Join-Path $currentBin "anatomy_diagnostics.exe") $set "working tree"
+} -WorkingTree
+Copy-Flat $set $currentResults
+if ($baseSweeps) {
+    $set = Join-Path $baseResults "sweep"
+    $null = Get-Results $baseKey "sweep" $set {
+        Invoke-Sweep (Get-BaseBinary "strike_scenarios") $set "$Ref ($short)"
+    }
+    Copy-Flat $set $baseResults
+}
+if ($Sweep) {
+    $set = Join-Path $currentResults "sweep"
+    $null = Get-Results $currentKey "sweep" $set {
+        Invoke-Sweep $currentScenarios $set "working tree"
+    } -WorkingTree
+    Copy-Flat $set $currentResults
+}
+
+# Random fights, the same presses on both sides.
 $fightsName = "fights-$Fights-$Seed-$Mix"
 $baseFights = Join-Path $baseResults $fightsName
 $currentFights = Join-Path $currentResults $fightsName
-$baseHasFights = (Test-SourceHas $baseTree "src\bin\strike_scenarios\main.rs" "--fights") -and
-    (($Mix -eq "game") -or (Test-SourceHas $baseTree "src\bin\strike_scenarios\main.rs" "--mix"))
-function Invoke-Fights([string]$Tree, [string]$TargetDir, [string]$Dir, [string]$Label) {
-    $cargo = Get-CargoPath
-    Invoke-Checked -Label "Build $Label's scenario tool (Release)" -Command {
-        Push-Location $Tree
-        try {
-            & $cargo build --release --bin strike_scenarios --target-dir $TargetDir
-        } finally {
-            Pop-Location
-        }
-    }
-    New-Item -ItemType Directory -Force $Dir | Out-Null
+$baseHasFights = (Test-SourceHas "src/bin/strike_scenarios/main.rs" "--fights") -and
+    (($Mix -eq "game") -or (Test-SourceHas "src/bin/strike_scenarios/main.rs" "--mix"))
+function Invoke-Fights([string]$Scenarios, [string]$Dir, [string]$Label) {
     $arguments = @((Join-Path $Dir "strike_scenarios.csv"), "--fights", $Fights, "--seed", $Seed)
     if ($Mix -ne "game") {
         $arguments += @("--mix", $Mix)
     }
     Invoke-Checked -Label "$Fights random fights ($Label)" -Command {
-        & (Join-Path $TargetDir "release\strike_scenarios.exe") @arguments
+        & $Scenarios @arguments
     }
 }
 if ($Fights -gt 0) {
-    if ($baseHasFights -and -not (Test-Path -LiteralPath (Join-Path $baseFights "random_fights.csv"))) {
-        Invoke-Fights -Tree $baseTree -TargetDir $baseTarget -Dir $baseFights -Label "$Ref ($short)"
+    if ($baseHasFights) {
+        $null = Get-Results $baseKey $fightsName $baseFights {
+            Invoke-Fights (Get-BaseBinary "strike_scenarios") $baseFights "$Ref ($short)"
+        }
     }
-    Invoke-Fights -Tree $repoRoot -TargetDir (Join-Path $repoRoot "target") -Dir $currentFights -Label "working tree"
+    $null = Get-Results $currentKey $fightsName $currentFights {
+        Invoke-Fights $currentScenarios $currentFights "working tree"
+    } -WorkingTree
 }
 
-# Random side-view fights, the same moves on both sides, the commit's cached
-# by what was played.
+# Random side-view fights, the same moves on both sides.
 $sideName = "side-fights-$SideFights-$Seed"
 $baseSide = Join-Path $baseResults $sideName
 $currentSide = Join-Path $currentResults $sideName
-$baseHasSide = Test-SourceHas $baseTree "src\bin\strike_scenarios\main.rs" "--side-fights"
-function Invoke-SideFights([string]$Tree, [string]$TargetDir, [string]$Dir, [string]$Label) {
-    $cargo = Get-CargoPath
-    Invoke-Checked -Label "Build $Label's scenario tool (Release)" -Command {
-        Push-Location $Tree
-        try {
-            & $cargo build --release --bin strike_scenarios --target-dir $TargetDir
-        } finally {
-            Pop-Location
-        }
-    }
-    New-Item -ItemType Directory -Force $Dir | Out-Null
+$baseHasSide = Test-SourceHas "src/bin/strike_scenarios/main.rs" "--side-fights"
+function Invoke-SideFights([string]$Scenarios, [string]$Dir, [string]$Label) {
     $arguments = @((Join-Path $Dir "strike_scenarios.csv"), "--side-fights", $SideFights, "--seed", $Seed)
     Invoke-Checked -Label "$SideFights random side-view fights ($Label)" -Command {
-        & (Join-Path $TargetDir "release\strike_scenarios.exe") @arguments
+        & $Scenarios @arguments
     }
 }
 if ($SideFights -gt 0) {
-    if ($baseHasSide -and -not (Test-Path -LiteralPath (Join-Path $baseSide "side_fights.csv"))) {
-        Invoke-SideFights -Tree $baseTree -TargetDir $baseTarget -Dir $baseSide -Label "$Ref ($short)"
+    if ($baseHasSide) {
+        $null = Get-Results $baseKey $sideName $baseSide {
+            Invoke-SideFights (Get-BaseBinary "strike_scenarios") $baseSide "$Ref ($short)"
+        }
     }
-    Invoke-SideFights -Tree $repoRoot -TargetDir (Join-Path $repoRoot "target") -Dir $currentSide -Label "working tree"
+    $null = Get-Results $currentKey $sideName $currentSide {
+        Invoke-SideFights $currentScenarios $currentSide "working tree"
+    } -WorkingTree
 }
 
 # Random blows, a folder for each seed, the same blows on both sides while the
-# body's skin is built alike; the commit's cached by what was played.
+# body's skin is built alike. Each side's folder holds the seeds asked for now
+# alone. (The loop's variable is not $seed: names ignore case, and $Seed is the
+# fights' seed.)
 $seeds = @($RandomSeeds -split "," | ForEach-Object { [int]$_.Trim() })
 $blowsName = "random-$Random"
 $baseBlows = Join-Path $baseResults $blowsName
 $currentBlows = Join-Path $currentResults $blowsName
-$baseHasBlows = Test-SourceHas $baseTree "src\bin\strike_scenarios\main.rs" "--random"
-function Invoke-Blows([string]$Tree, [string]$TargetDir, [string]$Dir, [string]$Label, [bool]$Cached) {
-    $cargo = Get-CargoPath
-    Invoke-Checked -Label "Build $Label's scenario tool (Release)" -Command {
-        Push-Location $Tree
-        try {
-            & $cargo build --release --bin strike_scenarios --target-dir $TargetDir
-        } finally {
-            Pop-Location
-        }
-    }
-    foreach ($seed in $seeds) {
-        $seedDir = Join-Path $Dir "seed-$seed"
-        if ($Cached -and (Test-Path -LiteralPath (Join-Path $seedDir "random_blows.csv"))) {
-            continue
-        }
-        New-Item -ItemType Directory -Force $seedDir | Out-Null
-        Invoke-Checked -Label "$Random random blows from seed $seed ($Label)" -Command {
-            & (Join-Path $TargetDir "release\strike_scenarios.exe") (Join-Path $seedDir "strike_scenarios.csv") --random $Random --seed $seed
-        }
+$baseHasBlows = Test-SourceHas "src/bin/strike_scenarios/main.rs" "--random"
+function Invoke-Blows([string]$Scenarios, [string]$Dir, [int]$BlowSeed, [string]$Label) {
+    Invoke-Checked -Label "$Random random blows from seed $BlowSeed ($Label)" -Command {
+        & $Scenarios (Join-Path $Dir "strike_scenarios.csv") --random $Random --seed $BlowSeed
     }
 }
 if ($Random -gt 0) {
-    if ($baseHasBlows) {
-        Invoke-Blows -Tree $baseTree -TargetDir $baseTarget -Dir $baseBlows -Label "$Ref ($short)" -Cached $true
+    foreach ($blowSeed in $seeds) {
+        $seedSet = "$blowsName\seed-$blowSeed"
+        $baseSeed = Join-Path $baseBlows "seed-$blowSeed"
+        $currentSeed = Join-Path $currentBlows "seed-$blowSeed"
+        if ($baseHasBlows) {
+            $null = Get-Results $baseKey $seedSet $baseSeed {
+                Invoke-Blows (Get-BaseBinary "strike_scenarios") $baseSeed $blowSeed "$Ref ($short)"
+            }
+        }
+        $null = Get-Results $currentKey $seedSet $currentSeed {
+            Invoke-Blows $currentScenarios $currentSeed $blowSeed "working tree"
+        } -WorkingTree
     }
-    # Seeds played before and not asked for now would join the comparison.
-    if (Test-Path -LiteralPath $currentBlows) {
-        Remove-Item -LiteralPath $currentBlows -Recurse -Force
-    }
-    Invoke-Blows -Tree $repoRoot -TargetDir (Join-Path $repoRoot "target") -Dir $currentBlows -Label "working tree" -Cached $false
 }
-Copy-Item -Recurse -Force (Join-Path $baseResults "*") (New-Item -ItemType Directory -Force (Join-Path $Out "base"))
 
 $report = [System.Collections.Generic.List[string]]::new()
 $console = [System.Collections.Generic.List[string]]::new()
@@ -426,16 +464,7 @@ if ($Random -gt 0) {
     if (-not $baseHasBlows) {
         Add-Line "Random blows: $short has no strike_scenarios --random; only the working tree's blows are in $currentBlows" -Headline
     } else {
-        # Only the seeds asked for now, though the commit's cache may hold more.
-        $baseSeeds = Join-Path $Out "base-blows"
-        if (Test-Path -LiteralPath $baseSeeds) {
-            Remove-Item -LiteralPath $baseSeeds -Recurse -Force
-        }
-        foreach ($seed in $seeds) {
-            $to = New-Item -ItemType Directory -Force (Join-Path $baseSeeds "seed-$seed")
-            Copy-Item -LiteralPath (Join-Path $baseBlows "seed-$seed\random_blows.csv") -Destination $to
-        }
-        $diff = & (Join-Path $repoRoot "target\release\strike_scenarios.exe") (Join-Path $Out "strike_scenarios.csv") --diff $baseSeeds $currentBlows 2>&1
+        $diff = & $currentScenarios (Join-Path $Out "strike_scenarios.csv") --diff $baseBlows $currentBlows 2>&1
         Add-Line "Random blows over seeds $($seeds -join ', '), blow against blow with how sure each difference is (random_diff.txt):" -Headline
         foreach ($line in $diff | Where-Object { $_ -notmatch "^wrote " }) {
             Add-Line "  $line" -Headline
@@ -445,12 +474,12 @@ if ($Random -gt 0) {
 
 if ($Capture) {
     Add-Line "" -Headline
-    $baseCaptures = Test-SourceHas $baseTree "src\bin\realistic_physics\capture.rs" "--capture"
+    $baseCaptures = Test-SourceHas "src/bin/realistic_physics/capture.rs" "--capture"
     if (-not $baseCaptures) {
         Add-Line "Capture: $short has no capture mode; only the working tree can be captured" -Headline
     } else {
         $captureDir = Join-Path $Out "captures"
-        & "$PSScriptRoot\capture.ps1" -Scenario $Capture -Name "base-$Capture" -Out $captureDir -Exe (Join-Path $baseTarget "release\realistic_physics.exe") | Out-Null
+        & "$PSScriptRoot\capture.ps1" -Scenario $Capture -Name "base-$Capture" -Out $captureDir -Exe (Get-CommitApp $sha "$Ref ($short)") | Out-Null
         & "$PSScriptRoot\capture.ps1" -Scenario $Capture -Name "current-$Capture" -Out $captureDir -NoBuild | Out-Null
         $images = @("base-$Capture-1280x720-normal", "current-$Capture-1280x720-normal", "base-$Capture-1280x720-anatomy", "current-$Capture-1280x720-anatomy") |
             ForEach-Object { Join-Path $captureDir "$_.png" }
