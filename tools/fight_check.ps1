@@ -97,6 +97,7 @@ param(
 )
 
 . "$PSScriptRoot\common.ps1"
+. "$PSScriptRoot\fight_build.ps1"
 
 $Skip = @($Skip -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $parts = "tests", "classic", "ai"
@@ -124,42 +125,6 @@ $work = Join-Path $repoRoot "target\fight_check"
 $targetDir = Join-Path $work "target"
 $summaryHeader = "level   player   player won/lost/drew"
 
-# A commit and whether the checkout has changes on top, for the report.
-function Get-CheckoutLabel([string]$Root) {
-    $head = (& git -C $Root rev-parse --short=10 HEAD).Trim()
-    $changes = @(& git -C $Root status --porcelain)
-    if ($changes) {
-        return "$head with changes"
-    }
-    return $head
-}
-
-# The game's checkout as it is, its tracked files and the new ones git does not
-# ignore, mirrored into $To, each file with its own time, so that cargo
-# rebuilds only what changed; files gone from the checkout leave the copy too.
-function Sync-GameCopy([string]$From, [string]$To) {
-    $listed = @(& git -C $From -c core.quotepath=off ls-files --cached --others --exclude-standard)
-    if ($LASTEXITCODE -ne 0) {
-        throw "git ls-files failed in $From"
-    }
-    New-Item -ItemType Directory -Force $To | Out-Null
-    $keep = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    foreach ($file in $listed) {
-        $source = Join-Path $From $file
-        # A tracked file deleted in the working tree is gone from the copy too.
-        if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
-            continue
-        }
-        $copy = [IO.Path]::GetFullPath((Join-Path $To $file))
-        [void]$keep.Add($copy)
-        New-Item -ItemType Directory -Force (Split-Path -Parent $copy) | Out-Null
-        Copy-Item -LiteralPath $source -Destination $copy -Force
-    }
-    Get-ChildItem -LiteralPath $To -Recurse -File |
-        Where-Object { -not $keep.Contains($_.FullName) } |
-        Remove-Item -Force
-}
-
 # Commit $Sha of the game in a folder of its own, made once, its Cargo.lock
 # put back as the commit has it before each use.
 function Export-GameCommit([string]$Sha, [string]$To) {
@@ -177,48 +142,6 @@ function Export-GameCommit([string]$Sha, [string]$To) {
         throw "the game's $Sha has no Cargo.lock"
     }
     $lock | Set-Content -LiteralPath (Join-Path $To "Cargo.lock")
-}
-
-# A cargo --config file that builds the game in $Game on the engine in
-# $Engine: the engine's repository, as the game's Cargo.toml names it, patched
-# to the folder, and quad-snd, which the game patches to the pinned commit's
-# vendored copy, to the folder's.
-function Write-EnginePatch([string]$Game, [string]$Engine, [string]$Path) {
-    $manifest = [IO.File]::ReadAllText((Join-Path $Game "Cargo.toml"))
-    $source = [regex]::Match($manifest, '(?m)^realistic_physics\s*=\s*\{[^}\r\n]*\bgit\s*=\s*"([^"]+)"')
-    if (-not $source.Success) {
-        throw "$Game\Cargo.toml names no git source for realistic_physics, so it cannot be patched."
-    }
-    $folder = $Engine -replace "\\", "/"
-    $lines = @(
-        "# Written by tools\fight_check.ps1: the game built on the engine in $folder."
-        "[patch.""$($source.Groups[1].Value)""]"
-        "realistic_physics = { path = ""$folder"" }"
-    )
-    if ($manifest -match '(?m)^quad-snd\s*=' -and (Test-Path -LiteralPath (Join-Path $Engine "vendor\quad-snd\Cargo.toml"))) {
-        $lines += @("", "[patch.crates-io]", "quad-snd = { path = ""$folder/vendor/quad-snd"" }")
-    }
-    New-Item -ItemType Directory -Force (Split-Path -Parent $Path) | Out-Null
-    $lines | Set-Content -LiteralPath $Path
-}
-
-# Moves the lock of the game in $Game to the engine $Patch patches in, and
-# checks that cargo builds the game on that engine, as cargo tree shows it.
-function Initialize-GameBuild([string]$Game, [string]$Patch, [string]$Engine, [string]$Label) {
-    Push-Location $Game
-    try {
-        Invoke-Checked -Label "Lock $Label to the engine in $Engine" -Command {
-            & $cargo update -p realistic_physics --config $Patch
-        }
-        $tree = @(& $cargo tree --config $Patch -p realistic_physics --depth 0 --prefix none 2>&1 | ForEach-Object { "$_" })
-    } finally {
-        Pop-Location
-    }
-    $engineLine = $tree | Where-Object { $_ -like "realistic_physics v*" } | Select-Object -First 1
-    if (-not $engineLine -or $engineLine.IndexOf("($Engine)", [StringComparison]::OrdinalIgnoreCase) -lt 0) {
-        throw "$Label is not built on the engine in $Engine; cargo tree says: $($tree -join ' | ')"
-    }
-    Write-Host "$Label builds on $engineLine"
 }
 
 # The game's tests in $Game, into tests.log; their exit code.
@@ -374,7 +297,7 @@ $testsLog = Join-Path $Out "tests.log"
 $testsLine = ""
 if ($Skip -notcontains "tests" -or $modes) {
     Write-Host "==> Copy $Fight to $current"
-    Sync-GameCopy $Fight $current
+    Sync-CheckoutCopy $Fight $current
     Write-EnginePatch $current $repoRoot $currentPatch
     Initialize-GameBuild $current $currentPatch $repoRoot $gameLabel
 }

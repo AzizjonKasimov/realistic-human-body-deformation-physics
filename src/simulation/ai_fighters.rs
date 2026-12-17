@@ -171,42 +171,85 @@ impl TrainedAis {
     }
 }
 
+/// AIs a tool chose in place of those built in (`use_ais_from`), with the
+/// body they learned on.
+#[cfg(not(target_arch = "wasm32"))]
+struct ChosenAis {
+    ais: TrainedAis,
+    /// Their run's settings (`run_body`), which `built_in_body` gives in
+    /// place of the built-in AI's.
+    body: Vec<(String, String)>,
+}
+
 /// The AIs a tool chose in place of those built in (`use_ais_from`).
 #[cfg(not(target_arch = "wasm32"))]
-static CHOSEN_AIS: std::sync::OnceLock<TrainedAis> = std::sync::OnceLock::new();
+static CHOSEN_AIS: std::sync::OnceLock<ChosenAis> = std::sync::OnceLock::new();
 
 /// Has every fighter the AI moves from now on moved by the AIs in `folder`,
 /// as a training run exports them (`train.py`'s `ais/`), in place of those
-/// built in: for the tools that play a run's AIs in the game's fights before
-/// they are built in (`strike_scenarios --side-fights` with `RP_AIS`). Once
-/// only, before any fighter the AI moves is made.
+/// built in, and built on the body they learned on, the folder's
+/// `settings.txt` (`run_body`), in place of the built-in AI's: for the tools
+/// that play a run's AIs in the game's fights before they are built in
+/// (`RP_AIS`: `strike_scenarios --side-fights`, the app's capture mode, and
+/// the Fight game and its bout trial; `tools\motion\play_ai.ps1`). Once only,
+/// before any fighter the AI moves is made. Until 2026-12-17 chosen AIs
+/// brought no body, so the game, which gives no settings of its own, built
+/// their fighters without their run's (the boxer's stance, stiff feet, the
+/// muscle model), and only the tools that take `--set` could give it back.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn use_ais_from(folder: &std::path::Path) -> Result<(), String> {
-    let ais = TrainedAis::from_folder(folder)?;
+    let chosen = ChosenAis {
+        ais: TrainedAis::from_folder(folder)?,
+        body: run_body(folder)?,
+    };
     CHOSEN_AIS
-        .set(ais)
+        .set(chosen)
         .map_err(|_| "the AIs were chosen already".to_string())
 }
 
-/// The body the AI built into the engine learned on, as `NAME=VALUE`
-/// settings laid over `training::as_the_ais_learned` (its run's
-/// `settings.txt`, `src/trained/free_settings.txt`), for the fighters the
-/// game has it move (`create_side_fighters_at`); none when a tool chose other
-/// AIs (`use_ais_from`), which bring their own. Kept beside the AI so that
-/// the two change together: an AI moving a body it did not learn on moves
-/// it badly, and one whose inputs differ is refused (`Policy::act`). Training
-/// and the read-outs build their fighters with their runs' own settings
-/// (`create_side_fighters_with`), and the Moves page its own AIs' body.
-pub(crate) fn built_in_body() -> Vec<(String, String)> {
-    #[cfg(not(target_arch = "wasm32"))]
-    if CHOSEN_AIS.get().is_some() {
-        return Vec::new();
+/// The settings a training run's fighters learned on, from its `ais`
+/// folder's `settings.txt` (a `NAME=VALUE` a line, as `train.py` and
+/// `export_to_engine.py` write it, Windows line endings or not), each
+/// checked as `--set` checks it; none for a folder without one, whose
+/// fighters learned on the body as the AIs learn
+/// (`training::as_the_ais_learned`).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn run_body(folder: &std::path::Path) -> Result<Vec<(String, String)>, String> {
+    let path = folder.join("settings.txt");
+    if !path.exists() {
+        return Ok(Vec::new());
     }
-    include_str!("../trained/free_settings.txt")
-        .lines()
+    let text =
+        std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let body = settings_in(&text);
+    crate::apply_settings(&mut Materials::default(), &body)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(body)
+}
+
+/// The `NAME=VALUE` lines of a settings file, as `(NAME, VALUE)` pairs.
+fn settings_in(text: &str) -> Vec<(String, String)> {
+    text.lines()
         .filter_map(|line| line.trim().split_once('='))
         .map(|(name, value)| (name.trim().to_string(), value.trim().to_string()))
         .collect()
+}
+
+/// The body the AI moving the game's fighters learned on, as `NAME=VALUE`
+/// settings laid over `training::as_the_ais_learned`, for the fighters the
+/// game has it move (`create_side_fighters_at`): the built-in AI's run's
+/// `settings.txt` (`src/trained/free_settings.txt`), or, when a tool chose
+/// other AIs (`use_ais_from`), theirs. Kept beside the AI so that the two
+/// change together: an AI moving a body it did not learn on moves it badly,
+/// and one whose inputs differ is refused (`Policy::act`). Training and the
+/// read-outs build their fighters with their runs' own settings
+/// (`create_side_fighters_with`), and the Moves page its own AIs' body.
+pub(crate) fn built_in_body() -> Vec<(String, String)> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(chosen) = CHOSEN_AIS.get() {
+        return chosen.body.clone();
+    }
+    settings_in(include_str!("../trained/free_settings.txt"))
 }
 
 /// The AI built into the engine for the game's fighters, read once: the
@@ -222,7 +265,7 @@ pub(crate) fn built_in_body() -> Vec<(String, String)> {
 pub(super) fn trained_ais() -> &'static TrainedAis {
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(chosen) = CHOSEN_AIS.get() {
-        return chosen;
+        return &chosen.ais;
     }
     static AIS: std::sync::OnceLock<TrainedAis> = std::sync::OnceLock::new();
     AIS.get_or_init(|| TrainedAis {
@@ -2113,34 +2156,19 @@ mod tests {
 
     /// The settings the read-outs lay over the body the AIs learned on
     /// (`training::as_the_ais_learned`): those of the run `RP_AIS` names,
-    /// which its fighters learned on (its `settings.txt`, a `NAME=VALUE` a
-    /// line, as `train.py` writes it), then `RP_SET`'s (`NAME=VALUE`, several
-    /// separated by commas).
+    /// which its fighters learned on (its `settings.txt`, `run_body`, as
+    /// `use_ais_from` reads it for the game), then `RP_SET`'s (`NAME=VALUE`,
+    /// several separated by commas).
     fn ai_settings() -> Vec<(String, String)> {
-        let mut items = Vec::new();
         // With no run named, the built-in AI on the body it learned on.
-        if std::env::var("RP_AIS").is_err() {
-            items.extend(
-                built_in_body()
-                    .into_iter()
-                    .map(|(name, value)| format!("{name}={value}")),
-            );
-        }
-        if let Ok(folder) = std::env::var("RP_AIS") {
-            let file = std::path::Path::new(&folder).join("settings.txt");
-            if let Ok(text) = std::fs::read_to_string(file) {
-                items.extend(
-                    text.lines()
-                        .map(str::trim)
-                        .filter(|line| !line.is_empty())
-                        .map(String::from),
-                );
-            }
-        }
+        let mut settings = match std::env::var("RP_AIS") {
+            Ok(folder) => run_body(std::path::Path::new(&folder)).expect("RP_AIS's settings"),
+            Err(_) => built_in_body(),
+        };
         if let Ok(set) = std::env::var("RP_SET") {
-            items.push(set);
+            settings.extend(crate::parse_settings(&[set]).expect("RP_SET's settings"));
         }
-        crate::parse_settings(&items).expect("RP_AIS's and RP_SET's settings")
+        settings
     }
 
     /// How the run `RP_AIS` names paid and charged its fighters in practice

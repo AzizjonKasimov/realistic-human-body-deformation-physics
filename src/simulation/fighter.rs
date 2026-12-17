@@ -1268,8 +1268,9 @@ pub fn create_side_fighters(materials: Materials) -> World {
 /// Two side-view fighters as [`create_side_fighters`] builds them, `spacing`
 /// body heights apart.
 /// With `Materials::fighters_by_ai` on, the fighters are built on the body
-/// the movement AI learned on (the built-in AI's own settings,
-/// `ai_fighters::built_in_body`) and moved by it (`ai_fighters.rs`), the
+/// the movement AI learned on (the built-in AI's own settings, or those of
+/// the AIs a tool chose, `ai_fighters::built_in_body`) and moved by it
+/// (`ai_fighters.rs`), the
 /// settings the tools were given (`scenarios::use_settings`) laid over it,
 /// as [`create_side_fighters_with`] lays them.
 pub fn create_side_fighters_at(materials: Materials, spacing: f64) -> World {
