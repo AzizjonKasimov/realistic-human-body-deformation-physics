@@ -787,6 +787,29 @@ pub struct Materials {
     /// fighters play as before; on for the AI's
     /// (`training::as_the_ais_learned`).
     pub neck_flesh_unshared: bool,
+    /// How stiffly, in hertz, and how damped a side-view fighter's head and
+    /// neck joints hold their bones together (0: as every joint,
+    /// `bone_joint_hertz` and `bone_joint_damping_ratio`). A real neck is a
+    /// column of small joints and soft tissue, through which the head moves
+    /// almost freely for the 10 ms of a punch (a crash-test dummy's head
+    /// thrown 58 g and turned 6,343 rad/s² by Olympic boxers' straight
+    /// punches, about a free head's, Walilko, Viano and Bir 2005); held at
+    /// every joint's 60 Hz, twice critically damped, the engine's head took
+    /// 35 g and 3,705 rad/s² of a 16 N s blow at the jaw, where free it would
+    /// take 76 g and 9,765, the pins carrying most of the blow into the neck
+    /// and the chest (2026-12-17, `print_head_impulse`).
+    pub neck_pin_hertz: f64,
+    pub neck_pin_damping_ratio: f64,
+    /// How far up the skull's bone from its base a side-view fighter's head
+    /// turns on its neck, in millimetres (0: at the base, as built). The
+    /// skull's base stands at the jaw's height, where punches aim
+    /// (`mover::AIM_UP_THE_SKULL`), so a punch at the jaw ran through the
+    /// head's pivot and could hardly turn it; a real head turns on the
+    /// occipital condyles, 27 mm behind and 43 mm below its centre of mass
+    /// (van der Horst 2002, after de Jager 1996), where the engine's head
+    /// joint stood 62 mm below it, so a jaw punch, about 65 mm below the
+    /// centre (Viano et al. 2005), passes about 2 cm under the pivot.
+    pub skull_pivot_raise_mm: f64,
     /// How many times as fast as holding still the side-view fighters' arm
     /// muscles tire shortening at their fastest, as they do throwing a punch
     /// (`fatigue.rs`): 1 at the rates measured on muscles holding still, and
@@ -1130,6 +1153,9 @@ impl Default for Materials {
             fist_weight_from_arm: false,
             punch_hits_once: false,
             neck_flesh_unshared: false,
+            neck_pin_hertz: 0.0,
+            neck_pin_damping_ratio: 0.0,
+            skull_pivot_raise_mm: 0.0,
             muscle_fatigue: fatigue::FAST_FATIGUE,
             hip_hold_damping_ratio: 1.0,
             // Living skin's Young's modulus is about 0.5-0.6 MPa at small

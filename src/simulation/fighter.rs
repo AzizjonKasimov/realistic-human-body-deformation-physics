@@ -1010,10 +1010,19 @@ fn add_side_skeleton(
         Hinge::Neck,
         join(world, (thoracic, 1.0), (cervical, 0.0), Hinge::Neck, none),
     );
-    put(
-        Hinge::Head,
-        join(world, (cervical, 1.0), (skull, 0.0), Hinge::Head, none),
-    );
+    // The head turns on the neck where a real head does, up the skull from
+    // its base, where it is set apart (`Materials::skull_pivot_raise_mm`).
+    let raise = materials.skull_pivot_raise_mm / world.mm_per_px();
+    let head = if raise > 0.0 {
+        let bone = world.bones[skull];
+        let t = raise / distance(bone.a, bone.b).max(EPSILON);
+        let index = join(world, (cervical, 1.0), (skull, t), Hinge::Head, none);
+        seat(world, index, lerp(bone.a, bone.b, t));
+        index
+    } else {
+        join(world, (cervical, 1.0), (skull, 0.0), Hinge::Head, none)
+    };
+    put(Hinge::Head, head);
     for (rib, root_t) in ribs {
         if let Some(index) = world.add_bone_joint(thoracic, root_t, rib, 0.0, -0.40, 0.40) {
             world.drive_bone_joint(

@@ -986,6 +986,29 @@ impl World {
         self.solve_joints_of(h, true);
     }
 
+    /// A side-view fighter's head or neck joint's own hold, where it is set
+    /// apart (`Materials::neck_pin_hertz` and `neck_pin_damping_ratio`, each
+    /// 0 for every joint's): those two settings as they stand, or `None` for
+    /// any other joint or when neither is set.
+    pub(super) fn neck_pin_setting(&self, index: usize) -> Option<(f64, f64)> {
+        let materials = &self.materials;
+        if materials.neck_pin_hertz <= 0.0 && materials.neck_pin_damping_ratio <= 0.0 {
+            return None;
+        }
+        let joint = self.bone_joints.get(index)?;
+        let rig = self
+            .bones
+            .get(joint.a)
+            .and_then(|bone| self.bodies.get(bone.body as usize))
+            .and_then(|body| body.fighter.as_ref())?;
+        if index != rig.hinge(crate::profile::Hinge::Head)
+            && index != rig.hinge(crate::profile::Hinge::Neck)
+        {
+            return None;
+        }
+        Some((materials.neck_pin_hertz, materials.neck_pin_damping_ratio))
+    }
+
     /// `solve_soft_joints`, of the side-view fighters' joints alone with
     /// `fighters_only`.
     fn solve_joints_of(&mut self, h: f64, fighters_only: bool) {
@@ -1016,8 +1039,17 @@ impl World {
                 }
                 let pin = JointPin::of(&joint, &self.bones, hold.reach());
                 if pin.inverse_mass > EPSILON {
-                    let hertz = (self.materials.bone_joint_hertz * hold.loosened).min(cap);
-                    let softness = Softness::new(2.0 * PI * hertz, zeta, h);
+                    let neck = self.neck_pin_setting(index);
+                    let own_hertz = match neck {
+                        Some((hertz, _)) if hertz > 0.0 => hertz,
+                        _ => self.materials.bone_joint_hertz,
+                    };
+                    let own_zeta = match neck {
+                        Some((_, ratio)) if ratio > 0.0 => ratio,
+                        _ => zeta,
+                    };
+                    let hertz = (own_hertz * hold.loosened).min(cap);
+                    let softness = Softness::new(2.0 * PI * hertz, own_zeta, h);
                     let mass = 1.0 / pin.inverse_mass;
                     let speed = pin.speed(&self.bones, h);
                     let given = joint.hold_impulse;

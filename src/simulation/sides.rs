@@ -442,6 +442,25 @@ impl World {
     /// between its two bones with their flesh, each moved as one piece: the
     /// pull along the line between the anchors, through each piece's mass
     /// and its turn about its centre. Returns the impulse it carries on.
+    /// How a joint that holds its bones with their flesh holds them: at
+    /// `SIDE_HOLD_STIFFENING` times every joint's rate
+    /// (`Materials::bone_joint_hertz`, `bone_joint_damping_ratio`), or a
+    /// side-view fighter's head and neck joints at their own, where set
+    /// (`World::neck_pin_setting`).
+    fn side_hold_softness(&self, index: usize, loosened: f64, cap: f64, h: f64) -> Softness {
+        let neck = self.neck_pin_setting(index);
+        let hertz = match neck {
+            Some((hertz, _)) if hertz > 0.0 => hertz * loosened,
+            _ => self.materials.bone_joint_hertz * SIDE_HOLD_STIFFENING * loosened,
+        }
+        .min(cap * SIDE_HOLD_STIFFENING);
+        let ratio = match neck {
+            Some((_, ratio)) if ratio > 0.0 => ratio,
+            _ => self.materials.bone_joint_damping_ratio,
+        };
+        Softness::new(2.0 * PI * hertz, ratio, h)
+    }
+
     pub(super) fn solve_side_link(
         &mut self,
         index: usize,
@@ -478,9 +497,7 @@ impl World {
             self.bone_joints[index].impulse = 0.0;
             return;
         }
-        let hertz = (self.materials.bone_joint_hertz * SIDE_HOLD_STIFFENING * loosened)
-            .min(cap * SIDE_HOLD_STIFFENING);
-        let softness = Softness::new(2.0 * PI * hertz, self.materials.bone_joint_damping_ratio, h);
+        let softness = self.side_hold_softness(index, loosened, cap, h);
         let velocity = |bone: &BoneSegment, t: f64| {
             lerp(
                 scale(subtract(bone.a, bone.previous_a), 1.0 / h),
@@ -560,9 +577,7 @@ impl World {
             self.bone_joints[index].impulse = 0.0;
             return;
         }
-        let hertz = (self.materials.bone_joint_hertz * SIDE_HOLD_STIFFENING * loosened)
-            .min(cap * SIDE_HOLD_STIFFENING);
-        let softness = Softness::new(2.0 * PI * hertz, self.materials.bone_joint_damping_ratio, h);
+        let softness = self.side_hold_softness(index, loosened, cap, h);
         let speed = dot(pin.speed(&self.bones, h), normal);
         // It only pulls the anchor back toward its place.
         let total = (given + softness.impulse(1.0 / inverse, speed, error, given)).min(0.0);
@@ -603,9 +618,7 @@ impl World {
         if determinant.abs() <= EPSILON * EPSILON {
             return;
         }
-        let hertz = (self.materials.bone_joint_hertz * SIDE_HOLD_STIFFENING * hold.loosened)
-            .min(cap * SIDE_HOLD_STIFFENING);
-        let softness = Softness::new(2.0 * PI * hertz, self.materials.bone_joint_damping_ratio, h);
+        let softness = self.side_hold_softness(index, hold.loosened, cap, h);
         let speed = pin.speed(&self.bones, h);
         // The softness's impulse on a unit mass, then that through the
         // inverse of the anchors' mass matrix.
