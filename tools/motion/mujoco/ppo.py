@@ -303,6 +303,9 @@ def main():
     parser.add_argument("--step-pay", choices=["hips", "body"], default="hips",
                         help="pay a step by how fast the hips go (as before) or the whole body's centre of mass, "
                              "so that bending forward no longer pays as a step back (pair_env.STEP_PAY)")
+    parser.add_argument("--damage-pay", type=float, default=1.0,
+                        help="this many times the pay for a punch's damage to the head (fighter_env.LANDING_PAY, "
+                             "read by PairPractice and PairGpu as they are built)")
     args = parser.parse_args()
 
     args.out.mkdir(parents=True, exist_ok=True)
@@ -341,6 +344,11 @@ def main():
 
     if args.punch_body_jump is not None:
         fighter_env.PUNCH_BODY_JUMP = args.punch_body_jump
+    # The user's idea (2026-12-17), punches paid far more for the damage they do: before pair_gpu
+    # is imported, which bakes LANDING_PAY into its kernels as it loads.
+    if "pair_gpu" in sys.modules and args.damage_pay != 1.0:
+        raise SystemExit("--damage-pay must be set before pair_gpu is imported")
+    fighter_env.LANDING_PAY *= args.damage_pay
     if args.grip:
         fighter_env.SOLE_GRIP = tuple(args.grip)
     import pair_env
