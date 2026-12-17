@@ -800,6 +800,14 @@ pub struct Materials {
     /// and the chest (2026-12-17, `print_head_impulse`).
     pub neck_pin_hertz: f64,
     pub neck_pin_damping_ratio: f64,
+    /// `neck_pin_hertz` and `neck_pin_damping_ratio` for the head's joint
+    /// alone, the skull on the neck (0: as `neck_pin_*`). Both neck joints at
+    /// 17 Hz let the struck head move almost as if free, but a fighter the AI
+    /// moved fell twice as often in its fights (95 against 49 in 40, run
+    /// long17, 2026-12-17): its whole neck wobbled on the chest as it moved,
+    /// where a real neck's braced muscles hold it.
+    pub head_pin_hertz: f64,
+    pub head_pin_damping_ratio: f64,
     /// How far up the skull's bone from its base a side-view fighter's head
     /// turns on its neck, in millimetres (0: at the base, as built). The
     /// skull's base stands at the jaw's height, where punches aim
@@ -810,6 +818,17 @@ pub struct Materials {
     /// joint stood 62 mm below it, so a jaw punch, about 65 mm below the
     /// centre (Viano et al. 2005), passes about 2 cm under the pivot.
     pub skull_pivot_raise_mm: f64,
+    /// How many times as stiff as built the flesh a side-view fighter's neck
+    /// bone carries is (0: as built): its springs, the ties of its skin to
+    /// the flesh under it, and its triangles' hold on their area. The 2D
+    /// neck's flesh, light points on stiff springs, held the struck head
+    /// with the chest's weight behind it while a punch landed: it took back
+    /// most of the head's turning through the skull's bony flesh
+    /// (`carry_bony_flesh`; 2026-12-16 and 12-17, `print_head_impulse`),
+    /// where a real neck's tissue lets the head move almost as if free for
+    /// the 10 ms of a punch, the neck carrying about 29% of it (the dummy's
+    /// 994 N of a 3,427 N punch, Walilko, Viano and Bir 2005).
+    pub neck_flesh_give: f64,
     /// How many times as fast as holding still the side-view fighters' arm
     /// muscles tire shortening at their fastest, as they do throwing a punch
     /// (`fatigue.rs`): 1 at the rates measured on muscles holding still, and
@@ -1155,7 +1174,10 @@ impl Default for Materials {
             neck_flesh_unshared: false,
             neck_pin_hertz: 0.0,
             neck_pin_damping_ratio: 0.0,
+            head_pin_hertz: 0.0,
+            head_pin_damping_ratio: 0.0,
             skull_pivot_raise_mm: 0.0,
+            neck_flesh_give: 0.0,
             muscle_fatigue: fatigue::FAST_FATIGUE,
             hip_hold_damping_ratio: 1.0,
             // Living skin's Young's modulus is about 0.5-0.6 MPa at small

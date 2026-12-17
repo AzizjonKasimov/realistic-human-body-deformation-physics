@@ -125,6 +125,35 @@ impl World {
         }
     }
 
+    /// The flesh a side-view fighter's neck bone carries, its springs, its
+    /// skin's ties to the flesh under it and its triangles' hold on their
+    /// area, made `factor` times as stiff (`Materials::neck_flesh_give`).
+    pub(super) fn soften_neck_flesh(&mut self, rig: &super::fighter::Rig, factor: f64) {
+        let neck = rig.cervical;
+        let body = self.bones[neck].body;
+        let on_neck: Vec<bool> = self
+            .points
+            .iter()
+            .zip(&self.point_holds)
+            .map(|(point, hold)| point.body == body && hold.posture.bones[0] == neck)
+            .collect();
+        for spring in &mut self.springs {
+            if on_neck[spring.a] || on_neck[spring.b] {
+                spring.stiffness *= factor;
+            }
+        }
+        for tie in &mut self.attachments {
+            if on_neck[tie.skin_point] || on_neck[tie.muscle_point] {
+                tie.stiffness *= factor;
+            }
+        }
+        for area in &mut self.areas {
+            if on_neck[area.a] || on_neck[area.b] || on_neck[area.c] {
+                area.stiffness *= factor;
+            }
+        }
+    }
+
     /// Whether joint `index` holds its bones with their flesh this substep:
     /// any joint not torn or loosened by a break, slipped out of place or
     /// not, between whole bones that move and that no tool presses

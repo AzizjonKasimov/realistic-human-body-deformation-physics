@@ -992,7 +992,11 @@ impl World {
     /// any other joint or when neither is set.
     pub(super) fn neck_pin_setting(&self, index: usize) -> Option<(f64, f64)> {
         let materials = &self.materials;
-        if materials.neck_pin_hertz <= 0.0 && materials.neck_pin_damping_ratio <= 0.0 {
+        if materials.neck_pin_hertz <= 0.0
+            && materials.neck_pin_damping_ratio <= 0.0
+            && materials.head_pin_hertz <= 0.0
+            && materials.head_pin_damping_ratio <= 0.0
+        {
             return None;
         }
         let joint = self.bone_joints.get(index)?;
@@ -1001,12 +1005,19 @@ impl World {
             .get(joint.a)
             .and_then(|bone| self.bodies.get(bone.body as usize))
             .and_then(|body| body.fighter.as_ref())?;
-        if index != rig.hinge(crate::profile::Hinge::Head)
-            && index != rig.hinge(crate::profile::Hinge::Neck)
-        {
+        let neck = (materials.neck_pin_hertz, materials.neck_pin_damping_ratio);
+        if index == rig.hinge(crate::profile::Hinge::Head) {
+            // The head's joint: its own where set, else the neck's.
+            let own = |head: f64, neck: f64| if head > 0.0 { head } else { neck };
+            return Some((
+                own(materials.head_pin_hertz, neck.0),
+                own(materials.head_pin_damping_ratio, neck.1),
+            ));
+        }
+        if index != rig.hinge(crate::profile::Hinge::Neck) {
             return None;
         }
-        Some((materials.neck_pin_hertz, materials.neck_pin_damping_ratio))
+        Some(neck)
     }
 
     /// `solve_soft_joints`, of the side-view fighters' joints alone with
