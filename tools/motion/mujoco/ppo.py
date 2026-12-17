@@ -303,6 +303,9 @@ def main():
     parser.add_argument("--step-pay", choices=["hips", "body"], default="hips",
                         help="pay a step by how fast the hips go (as before) or the whole body's centre of mass, "
                              "so that bending forward no longer pays as a step back (pair_env.STEP_PAY)")
+    parser.add_argument("--punch-hips-free", action="store_true",
+                        help="no pay for the hips standing still while a punch goes out, so the body may drive "
+                             "or step into it (pair_env.PUNCH_STILL False; the user's decision of 2026-12-17)")
     parser.add_argument("--damage-pay", type=float, default=1.0,
                         help="this many times the pay for a punch's damage to the head (fighter_env.LANDING_PAY, "
                              "read by PairPractice and PairGpu as they are built)")
@@ -356,6 +359,7 @@ def main():
     if args.fixed_weight:
         pair_env.ARM_WEIGHT = False
     pair_env.STEP_PAY = args.step_pay
+    pair_env.PUNCH_STILL = not args.punch_hips_free
     if args.check_actions > 0:
         # The GPU's practice beside PairPractice's, move by move, played by the AI the run starts
         # from: training stops here if a rule differs between them.

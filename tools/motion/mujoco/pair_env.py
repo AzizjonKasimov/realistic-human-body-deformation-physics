@@ -89,6 +89,14 @@ KNOCKOUT_TURN = 34.0
 # it costs nothing. Every row logs both (`speed`, `body_speed`).
 STEP_PAY = "hips"
 STEP_PAYS = ("hips", "body")
+# Whether a punch under way pays the hips for standing still (`exp(-4 v^2)`
+# an action, as before), so that a punch out of reach is not chased (the
+# user's direction of 2026-12-08), or pays as if they stood still whatever
+# they do (`ppo.py --punch-hips-free`): the user lifted it on 2026-12-17 ("I
+# am totally fine to step in for punches because this is usually how strong
+# punches are made"), once the AI's punches were found to carry no weight of
+# the body (the hips -2 to +1.5 cm over a punch, 1.8 kg behind the fist).
+PUNCH_STILL = True
 BLOW_SUBSTEPS = 4
 BLOW_SPAN = 12
 PAYS = ("damage", "speed", "rock", "hard")
@@ -247,6 +255,7 @@ class PairPractice:
         if STEP_PAY not in STEP_PAYS:
             raise ValueError(f"STEP_PAY is one of {STEP_PAYS}")
         self.step_pay = STEP_PAY
+        self.punch_still = PUNCH_STILL
         self.model = mujoco.MjModel.from_xml_path(str(Path(folder) / "pair.xml"))
         self.data = mujoco.MjData(self.model)
         m = self.model
@@ -682,7 +691,7 @@ class PairPractice:
                 if punch.landing_paid is not None and punch.set_off and out < fe.FIST_SET_OFF and not punch.back_paid:
                     punch.back_paid = True
                     paid += punch.landing_paid * fe.BACK_PAY * back_share(punch.age + ACTION_SECONDS - punch.landed_after)
-                task = paid + math.exp(-4.0 * speed**2)
+                task = paid + (math.exp(-4.0 * speed**2) if self.punch_still else 1.0)
             else:
                 stepped = body_speed if self.step_pay == "body" else speed
                 task = paid + math.exp(-4.0 * (stepped - self.speeds[s.move]) ** 2)

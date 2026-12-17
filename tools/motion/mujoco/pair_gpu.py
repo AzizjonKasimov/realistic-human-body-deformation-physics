@@ -458,6 +458,8 @@ class PairGpu:
         self.deterministic = deterministic
         # A step paid by the hips or the whole body (`pair_env.STEP_PAY`, set before building).
         self.step_pay = pe.STEP_PAY
+        # A punch's hips paid for standing still or not (`pair_env.PUNCH_STILL`).
+        self.punch_still = pe.PUNCH_STILL
         self.dev = torch.device(device)
         # A blocking stream, made by Warp, with torch's view of it: Warp frees its temporary arrays
         # on CUDA's legacy stream, which waits for work on blocking streams but not on the
@@ -1102,7 +1104,8 @@ class PairGpu:
         back_share = ((fe.BACK_LATE - since) / (fe.BACK_LATE - fe.BACK_SOON)).clamp(0.0, 1.0).float()
         paid = paid + torch.where(back, s["p_paid"] * fe.BACK_PAY * back_share, 0.0)
         stepped = body_speed if self.step_pay == "body" else speed
-        wrong = torch.where(punch, speed, stepped - self.move_speeds[self.move])
+        wrong = torch.where(punch, speed if self.punch_still else torch.zeros_like(speed),
+                            stepped - self.move_speeds[self.move])
         task = paid + torch.exp(-4.0 * wrong * wrong)
         weights = torch.where(self.first[..., None], 0.0,
                               torch.where(punch[..., None], self.punch_weights[hand_row], 1.0))
