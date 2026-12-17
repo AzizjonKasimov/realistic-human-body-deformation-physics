@@ -32,6 +32,14 @@ turn and the times as that search chose them, laid over the AI's own as
 `teacher_search.scripted` lays them. A punch the script leaves out (`null`)
 stays the AI's own: the search held to a boxer's posture (`search4.json`)
 found a cross and no jab worth copying (2026-12-15).
+
+With `--steps STEPS.json` the steps copied are those `step_search.py` found
+(2026-12-17, the body check: the copy's body stepped in at 0.95 m/s and back
+at 0.83 where the AI stepped at 0.60 and 0.23): while a step forward or back
+is held, its legs' and back's turns laid over the AI's own as
+`step_search.scripted` lays them, over each walk of `pair_env.WALK_SECONDS`
+from the move's start, as a held key steps. Alone, the punches stay the
+AI's own; with `--script` too, both are copied.
 """
 
 from __future__ import annotations
@@ -92,8 +100,22 @@ def main():
     parser.add_argument("--epochs", type=int, default=40)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--script", type=Path, help="copy this script (teacher_search.py's JSON) rather than SCRIPT")
+    parser.add_argument("--steps", type=Path, help="copy these steps (step_search.py's JSON), the punches left the AI's own "
+                                                   "unless --script is given")
     args = parser.parse_args()
     found = None
+    walks = None
+    if args.steps:
+        import json
+
+        from fighter_env import ADVANCE, RETREAT
+        from pair_env import WALK_SECONDS
+        from step_search import scripted as stepped
+        from teacher_search import Body
+
+        steps = json.loads(args.steps.read_text(encoding="utf-8"))
+        walks = {ADVANCE: steps.get("in"), RETREAT: steps.get("out")}
+        step_body = Body(args.folder)
     if args.script:
         import json
 
@@ -138,7 +160,12 @@ def main():
             mean = torch.tanh(actor(norm(torch.as_tensor(obs)))).numpy()
         for k, g in enumerate(games):
             own = np.clip(mean[k] + rng.normal(0.0, 0.05, OUTS), -1.0, 1.0).astype(np.float32)
-            act, was = lay(own, g, guard) if found else teach(own, g, guard)
+            if walks is not None and g.punch is None and walks.get(g.move) is not None:
+                act, was = stepped(own, g.age % WALK_SECONDS, walks[g.move], step_body), True
+            elif walks is not None and not found:
+                act, was = own, False
+            else:
+                act, was = lay(own, g, guard) if found else teach(own, g, guard)
             label = act if was else mean[k]
             seen.append(obs[k].copy())
             wanted.append(label.copy())
@@ -148,7 +175,7 @@ def main():
     x = torch.as_tensor(np.stack(seen))
     y = torch.as_tensor(np.stack(wanted))
     w = torch.where(torch.as_tensor(punching), args.punch_weight, 1.0)
-    print(f"{len(x):,} moments, {int(sum(punching)):,} of them scripted punching", flush=True)
+    print(f"{len(x):,} moments, {int(sum(punching)):,} of them scripted", flush=True)
 
     # The numbers it never saw: their statistics from what was played.
     with torch.no_grad():
@@ -182,11 +209,14 @@ def main():
     obs = np.stack([g.reset() for g in games])
     punches = landed = guarded = falls = 0
     speeds, guard_speeds = [], []
+    walked = {1: [], 2: []}
     for _ in range(900):
         with torch.no_grad():
             act = engine_action(torch.tanh(actor(norm(torch.as_tensor(obs))))).numpy()
         for k, g in enumerate(games):
             o, _, fell, out, info = g.step(act[k])
+            if int(info["move"]) in walked:
+                walked[int(info["move"])].append(info["speed"])
             punches += info["punched"]
             landed += info["landed"]
             guarded += info["guard_hit"]
@@ -199,7 +229,9 @@ def main():
     minutes = 16 * 900 / 30 / 60
     print(f"the copy on its own, {minutes:.0f} fighter-minutes: {punches:.0f} punches, {landed:.0f} landed "
           f"({np.mean(speeds) if speeds else 0:.1f} m/s), {guarded:.0f} met the guard ({np.mean(guard_speeds) if guard_speeds else 0:.1f} m/s), "
-          f"{falls} falls ({falls / minutes:.1f} a fighter-minute) -> {args.out / 'policy.pt'}")
+          f"{falls} falls ({falls / minutes:.1f} a fighter-minute); the hips stepping in at "
+          f"{np.mean(walked[1]) if walked[1] else float('nan'):+.2f} m/s and back at "
+          f"{np.mean(walked[2]) if walked[2] else float('nan'):+.2f} -> {args.out / 'policy.pt'}")
 
 
 if __name__ == "__main__":

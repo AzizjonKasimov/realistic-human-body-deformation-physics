@@ -123,6 +123,13 @@ SPEED_WEIGHT = 0.1
 # the other's head like an uppercut; a straight punch goes out and back along
 # the line to the jaw.
 MAX_LEAN, MAX_FOOT_LIFT, MAX_FIST_RISE = 0.0, 0.0, 0.0
+# `--show --trace S`: each action of the first S seconds after the key,
+# printed (2026-12-17, the user: the AI's punches looked "hard for them to
+# punch", not only slow): the punching arm's aims as sent (-1 to 1 of each
+# joint's range), the elbow's and the shoulder's turning, and the fist's
+# speed, so that a punch asked for half-heartedly tells from one the body
+# held back.
+TRACE = 0.0
 FORM_COST, LEAN_SCALE, LIFT_SCALE = 1.5, 10.0, 5.0
 
 
@@ -256,11 +263,21 @@ def throw(script: dict | None, hand: int, spacing: float, on_physics_step=None) 
     # and each foot's middle risen at its most off where it stood (cm).
     feet0 = [float(s0.f.own(foot)[1]) for foot in s0.f.feet]
     lean_most, lift_most, rise_most = abs(math.degrees(lean0)), 0.0, -100.0
-    for _ in range(int(round(WATCH * 30))):
+    arm = ARMS[hand]
+    fist_then = p.data.site_xpos[s0.knuckles[hand]].copy()
+    if TRACE > 0.0:
+        print(f"      s   shoulder aim  elbow aim  wrist aim | shoulder turns  elbow turns (rad/s) | fist m/s")
+    for i in range(int(round(WATCH * 30))):
         own = act(obs)
         if s0.punch is not None and script is not None:
             own[0] = scripted(own[0], s0.punch, script, _BODY)
         obs, pay, fell, out, info = p.step(engine(own))
+        if TRACE > 0.0 and (i + 1) / 30.0 <= TRACE:
+            fist = p.data.site_xpos[s0.knuckles[hand]].copy()
+            turning = p.data.qvel[s0.f.vadr[arm]]
+            print(f"   {(i + 1) / 30.0:5.3f}  {own[0][arm[0]]:+11.2f}  {own[0][arm[1]]:+9.2f}  {own[0][arm[2]]:+9.2f} | "
+                  f"{turning[0]:+14.1f}  {turning[1]:+11.1f}          | {float(np.linalg.norm(fist - fist_then)) * 30.0:7.2f}")
+            fist_then = fist
         hips_most = max(hips_most, (float(s0.f.own(s0.f.pelvis[1])[0]) - hips0) * p.H)
         lean_most = max(lean_most, abs(math.degrees(s0.f.leans()[1])))
         lift_most = max(lift_most, max((float(s0.f.own(foot)[1]) - y0) * p.H * 100.0
@@ -353,6 +370,8 @@ def main():
                         help="degrees from upright the chest may lean before it costs (0: not checked)")
     parser.add_argument("--max-foot-lift", type=float, default=MAX_FOOT_LIFT,
                         help="cm a foot's middle may rise before it costs (0: not checked)")
+    parser.add_argument("--trace", type=float, default=0.0,
+                        help="with --show: print each action of this many seconds after the key (the arm's aims, turning, fist speed)")
     parser.add_argument("--max-fist-rise", type=float, default=MAX_FIST_RISE,
                         help="cm the punching fist may go over the struck jaw before it costs (0: not checked)")
     args = parser.parse_args()
@@ -364,6 +383,8 @@ def main():
     names = ("jab", "cross")
 
     if args.show:
+        global TRACE
+        TRACE = args.trace
         _load(str(args.base), str(args.folder), settings)
         scripts = json.loads(args.show.read_text(encoding="utf-8"))
         for hand in hands:

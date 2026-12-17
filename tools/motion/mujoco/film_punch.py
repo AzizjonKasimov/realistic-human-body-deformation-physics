@@ -87,10 +87,13 @@ def main():
     parser.add_argument("--before", type=float, default=0.2, help="seconds filmed before the key")
     parser.add_argument("--after", type=float, default=0.8, help="seconds filmed after the key")
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--name", default="the AI's own", help="the first row's title, before the punch's name")
+    parser.add_argument("--other", action="append", default=[],
+                        help="NAME=POLICY: a row for another AI's own punch (a policy.pt), thrown as the base's")
     args = parser.parse_args()
     ts._load(str(args.base), str(args.folder))
     hand = {"jab": 0, "cross": 1}[args.hand]
-    rows = [("the AI's own " + args.hand, None)]
+    rows = [(f"{args.name} {args.hand}", None)]
     for item in args.script:
         name, file = item.split("=", 1)
         rows.append((name, json.loads(Path(file).read_text(encoding="utf-8"))[args.hand]))
@@ -99,6 +102,14 @@ def main():
     for i, (title, script) in enumerate(rows):
         part = args.out.with_name(f"{args.out.stem}_row{i}.mp4")
         print(film_row(script, hand, args.spacing, title, part, args.slow, args.before, args.after), flush=True)
+        parts.append(part)
+    for item in args.other:
+        # Another AI moving both fighters, its own punch thrown as the base's was.
+        name, policy = item.split("=", 1)
+        ts._load(policy, str(args.folder))
+        part = args.out.with_name(f"{args.out.stem}_row{len(parts)}.mp4")
+        print(film_row(None, hand, args.spacing, f"{name} {args.hand}", part, args.slow, args.before, args.after),
+              flush=True)
         parts.append(part)
     if len(parts) == 1:
         parts[0].replace(args.out)
