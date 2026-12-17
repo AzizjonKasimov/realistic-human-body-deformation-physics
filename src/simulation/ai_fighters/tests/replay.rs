@@ -65,6 +65,10 @@ fn print_replay() {
     }
     let mut next = 0;
     let mut played = 0;
+    // A fighter that falls stops asking for moves, and the replay waited on
+    // it for good (2026-12-17, the AI on the real neck stepping in): it stops
+    // after twice the steps its actions take standing, and 2 s more.
+    let most = actions.len() * 2 * STEPS_PER_ACTION + 120;
     'steps: loop {
         for body in 0..2 {
             if world.ai_due(body).is_none() {
@@ -87,6 +91,13 @@ fn print_replay() {
         }
         played += 1;
         lines.push(replay_line(&world, played as f64 * dt, next));
+        if played >= most {
+            println!(
+                "the left fighter stopped asking for moves after {next} of {} actions (fallen?); stopped",
+                actions.len()
+            );
+            break 'steps;
+        }
         if feet_path.is_some() {
             let push = world.take_floor_push();
             feet_lines.push(feet_line(&world, played as f64 * dt, &push));

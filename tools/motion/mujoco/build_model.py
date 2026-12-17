@@ -123,6 +123,10 @@ FLESH_HOLD = {"lead_wrist": (15.9, 1.15), "rear_wrist": (15.9, 1.15)}
 # speed their pull leaves lets them (`JointDrive::give_at_own_speed`).
 WRIST_ARMATURE = 0.0046
 WRIST_JOINTS = {"lead_wrist", "rear_wrist"}
+# How far a soft-pinned joint (the export's `pin`) may part before it stops,
+# in metres: the engine's soft hold has no stop, but its fibres tear long
+# before this.
+PIN_ROOM = 0.05
 # The joints whose muscles weaken with speed (`muscle_speed_strength`) and,
 # in the pair, switch on and off (`muscle_activation`) as the engine's do,
 # by the AI's order (`fighter_env.strength_shares`, `pair_env`): the arms,
@@ -427,6 +431,24 @@ def main():
                 way = way / np.linalg.norm(way)
                 out.append(f'{inner}<joint name="{prefix}{HINGE_NAMES[k]}_seat" type="slide" axis="{fmt(way)}" range="-0.3 0.3" actuatorfrclimited="false"/>')
             hinge = HINGE_NAMES[k]
+            # A head or neck joint the engine holds at its own soft rate
+            # (`Materials::neck_pin_hertz`): two slides at its anchor, along
+            # the main ways of the mass its two pieces put there, each a
+            # spring and damper as stiff as the engine's soft hold stands for
+            # (that mass times the rate squared; twice the damping ratio
+            # times the rate times that mass), so the struck head moves on
+            # its neck as in the engine.
+            pin = h.get("pin")
+            if pin:
+                omega = 2.0 * np.pi * pin["hertz"]
+                masses, ways = np.linalg.eigh(np.array(pin["mass_kg"], dtype=float))
+                for n in range(2):
+                    mass, way = masses[n], ways[:, n]
+                    out.append(
+                        f'{inner}<joint name="{prefix}{hinge}_pin{n}" type="slide" axis="{fmt(np.array([way[0], 0.0, way[1]]))}" '
+                        f'range="{-PIN_ROOM:g} {PIN_ROOM:g}" stiffness="{mass * omega * omega:.6g}" '
+                        f'damping="{2.0 * pin["damping_ratio"] * omega * mass:.6g}" actuatorfrclimited="false"/>'
+                    )
             extra = ""
             if hinge in LEG_JOINTS:
                 extra += f' armature="{LEG_ARMATURE:g}"'

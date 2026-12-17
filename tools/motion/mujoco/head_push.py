@@ -13,7 +13,14 @@ blow the head, the neck and the chest hold 17 ms on, to set beside the
 engine's for the same blow: practice pays for the damage a landing does, so
 the copy's head must answer a blow as the engine's does.
 
-    .venv_mujoco\\Scripts\\python.exe -I tools\\motion\\mujoco\\head_push.py [--folder output\\mujoco_muscles] [--impulse 16]
+    .venv_mujoco\\Scripts\\python.exe -I tools\\motion\\mujoco\\head_push.py [--folder output\\mujoco_muscles] [--impulse 16] [--front 9.9 --below 7.7]
+
+The engine's test lands its blow where its standing fighter's jaw is (its
+first line says how far in front of the head's middle and below it): its
+head, held by no AI, tips over as it stands, so set `--front` and `--below`
+to the engine's to set the two side by side. Both print what a free head
+would do with the same blow, and each turning and throw is best read as a
+share of that.
 
 Read-only.
 """
@@ -35,6 +42,8 @@ def main() -> None:
     parser.add_argument("--folder", type=Path, default=Path("output/mujoco_muscles"))
     parser.add_argument("--impulse", type=float, default=16.0)
     parser.add_argument("--settle", type=int, default=30, help="actions the fighters stand still first")
+    parser.add_argument("--front", type=float, default=9.1, help="cm in front of the head's centre of mass the blow lands")
+    parser.add_argument("--below", type=float, default=4.7, help="cm below the head's centre of mass the blow lands")
     args = parser.parse_args()
 
     import mujoco
@@ -55,7 +64,7 @@ def main() -> None:
     # Back: away from the other fighter, along the floor.
     back = np.sign(d.xipos[head][0] - d.xipos[other.head_body][0])
     way = np.array([back, 0.0, 0.0])
-    at = d.xipos[head] + np.array([-back * 0.091, 0.0, -0.047])
+    at = d.xipos[head] + np.array([-back * args.front / 100.0, 0.0, -args.below / 100.0])
     h = m.opt.timestep
     # Every physics step from the blow on: each body's centre of mass (lagging a
     # step, as MuJoCo leaves them), from which their speeds follow.
@@ -84,12 +93,26 @@ def main() -> None:
     throw = np.max(np.linalg.norm(np.diff(speeds[:, 0, :], axis=0), axis=1)) / h / 9.80665
     spun = np.max(np.abs(np.diff(spins))) / h
     within = pe.blow_turn(spins, 0) if len(spins) >= pe.BLOW_SPAN else max(spins) - min(spins)
-    print(f"{args.impulse:.1f} N s at the jaw of the copy's fighter ({args.folder}); head {masses[0]:.2f} kg, "
+    print(f"{args.impulse:.1f} N s at the jaw of the copy's fighter ({args.folder}), {args.front:.1f} cm in front of "
+          f"the head's centre and {args.below:.1f} cm below it; head {masses[0]:.2f} kg, "
           f"neck {masses[1]:.2f} kg, chest {masses[2]:.2f} kg")
+    # A free head given the same half sine: it goes the blow over its mass,
+    # turns the blow's lever over its turning mass, and is pushed hardest at
+    # the sine's top, pi / 2 times the blow over its time.
+    turning_mass = m.body_inertia[head][1]
+    free_speed = args.impulse / masses[0]
+    free_turn = args.impulse * args.below / 100.0 / turning_mass
+    top = np.pi / 2.0 / pe.BLOW_SECONDS
+    print(f"  a free head would go {free_speed:.2f} m/s and turn {free_turn:.1f} rad/s, the hardest throw "
+          f"{free_speed * top / 9.80665:.0f} g and turning {free_turn * top:.0f} rad/s² (turning mass {turning_mass:.5f} kg m²)")
     print("  the head's turning, physics step by step (rad/s): " + " ".join(f"{spin:+.1f}" for spin in spins[:8]))
     print("  the head's speed back (m/s): " + " ".join(f"{speed * back:+.2f}" for speed in speeds[:8, 0, 0]))
     print(f"  turning within a blow {within:.1f} rad/s (a knockout at {pe.KNOCKOUT_TURN:.0f}); hardest turning "
           f"{spun:.0f} rad/s² and {np.max(np.abs(spins)):.1f} rad/s; hardest throw {throw:.0f} g")
+    print(f"  of a free head's: turning within a blow {within / free_turn:.0%}, hardest turning "
+          f"{spun / (free_turn * top):.0%} and {np.max(np.abs(spins)) / free_turn:.0%}, "
+          f"hardest throw {throw / (free_speed * top / 9.80665):.0%}, head's top speed back "
+          f"{np.max(speeds[:8, 0, 0] * back) / free_speed:.0%}")
     print(f"  after {(at_17 + 1) * h * 1000:.0f} ms the blow's momentum back: head {momentum[0]:+.2f} N s, "
           f"neck {momentum[1]:+.2f}, chest {momentum[2]:+.2f}")
 

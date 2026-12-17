@@ -250,9 +250,42 @@ fn print_skeleton() {
             .map_or(-1.0, |sides| {
                 sides.turning_mass(false) * cap * cap / newton_metres
             });
+        // A head or neck joint held at its own rate (`World::neck_pin_setting`):
+        // how fast its hold rings and how damped, and the mass its two pieces
+        // put on its anchor in the fighter's own frame (`solve_side_pin`'s
+        // matrix, inverted), for a copy to hold it with the spring the
+        // engine's soft hold stands for: this mass times the rate squared.
+        let pin = world
+            .neck_pin_setting(index)
+            .filter(|&(hertz, _)| hertz > 0.0)
+            .zip(world.joint_sides.get(index).and_then(Option::as_ref))
+            .map_or("null".to_string(), |((hertz, ratio), sides)| {
+                let ratio = if ratio > 0.0 {
+                    ratio
+                } else {
+                    world.materials.bone_joint_damping_ratio
+                };
+                let [inner, outer] = sides.pieces();
+                let arm = |centre: Vec2| {
+                    let (at, from) = (own(anchor_a), own(centre));
+                    ((at.0 - from.0) * height_m, (at.1 - from.1) * height_m)
+                };
+                let (ri, ro) = (arm(inner.centre), arm(outer.centre));
+                let (mi, mo) = (1.0 / kg(inner.mass), 1.0 / kg(outer.mass));
+                let (ii, io) = (1.0 / kg_m2(inner.inertia), 1.0 / kg_m2(outer.inertia));
+                let k11 = mi + mo + ri.1 * ri.1 * ii + ro.1 * ro.1 * io;
+                let k12 = -ri.1 * ri.0 * ii - ro.1 * ro.0 * io;
+                let k22 = mi + mo + ri.0 * ri.0 * ii + ro.0 * ro.0 * io;
+                let det = k11 * k22 - k12 * k12;
+                format!(
+                    "{{\"hertz\": {hertz:.4}, \"damping_ratio\": {ratio:.4}, \"mass_kg\": [{}, {}]}}",
+                    numbers(&[k22 / det, -k12 / det]),
+                    numbers(&[-k12 / det, k11 / det]),
+                )
+            });
         let _ = writeln!(
             out,
-            "    {{\"index\": {index}, \"name\": \"{}\", \"hinge\": {}, \"a\": {}, \"b\": {}, \"t_a\": {:.6}, \"t_b\": {:.6}, \"seat_px\": {}, \"rest_gap_m\": {:.6}, \"anchor_a\": {}, \"anchor_b\": {}, \"rest_angle\": {:.6}, \"min_angle\": {:.6}, \"max_angle\": {:.6}, \"angle_now\": {:.6}, \"turn_range\": {range}, \"turn\": {turn}, \"stiffness\": {:.4}, \"damping\": {:.4}, \"max_torque\": {:.4}, \"strength_up_turn\": {:.4}, \"strength_down_turn\": {:.4}, \"aim\": {:.6}, \"swing\": {:.6}, \"fastest\": {:.4}, \"rise\": {:.4}, \"activation\": {}, \"limb\": \"{:?}\", \"turning_mass_kgm2\": {turning_mass:.8}, \"stiffness_allowed\": {allowed:.4}}}{}",
+            "    {{\"index\": {index}, \"name\": \"{}\", \"hinge\": {}, \"a\": {}, \"b\": {}, \"t_a\": {:.6}, \"t_b\": {:.6}, \"seat_px\": {}, \"rest_gap_m\": {:.6}, \"anchor_a\": {}, \"anchor_b\": {}, \"rest_angle\": {:.6}, \"min_angle\": {:.6}, \"max_angle\": {:.6}, \"angle_now\": {:.6}, \"turn_range\": {range}, \"turn\": {turn}, \"stiffness\": {:.4}, \"damping\": {:.4}, \"max_torque\": {:.4}, \"strength_up_turn\": {:.4}, \"strength_down_turn\": {:.4}, \"aim\": {:.6}, \"swing\": {:.6}, \"fastest\": {:.4}, \"rise\": {:.4}, \"activation\": {}, \"limb\": \"{:?}\", \"turning_mass_kgm2\": {turning_mass:.8}, \"stiffness_allowed\": {allowed:.4}, \"pin\": {pin}}}{}",
             joint_name(&world, index),
             hinge.map_or("null".to_string(), |p| p.to_string()),
             joint.a,
