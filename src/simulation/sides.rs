@@ -129,26 +129,36 @@ impl World {
     /// skin's ties to the flesh under it and its triangles' hold on their
     /// area, made `factor` times as stiff (`Materials::neck_flesh_give`).
     pub(super) fn soften_neck_flesh(&mut self, rig: &super::fighter::Rig, factor: f64) {
-        let neck = rig.cervical;
-        let body = self.bones[neck].body;
-        let on_neck: Vec<bool> = self
+        self.soften_flesh_on(&[rig.cervical], factor);
+    }
+
+    /// The flesh the bones `bones` of one side-view fighter carry (held
+    /// first to one of them), its springs, its skin's ties to the flesh under
+    /// it and its triangles' hold on their area, made `factor` times as stiff
+    /// (`Materials::neck_flesh_give`, `back_flesh_give`).
+    pub(super) fn soften_flesh_on(&mut self, bones: &[usize], factor: f64) {
+        let Some(&first) = bones.first() else {
+            return;
+        };
+        let body = self.bones[first].body;
+        let carried: Vec<bool> = self
             .points
             .iter()
             .zip(&self.point_holds)
-            .map(|(point, hold)| point.body == body && hold.posture.bones[0] == neck)
+            .map(|(point, hold)| point.body == body && bones.contains(&hold.posture.bones[0]))
             .collect();
         for spring in &mut self.springs {
-            if on_neck[spring.a] || on_neck[spring.b] {
+            if carried[spring.a] || carried[spring.b] {
                 spring.stiffness *= factor;
             }
         }
         for tie in &mut self.attachments {
-            if on_neck[tie.skin_point] || on_neck[tie.muscle_point] {
+            if carried[tie.skin_point] || carried[tie.muscle_point] {
                 tie.stiffness *= factor;
             }
         }
         for area in &mut self.areas {
-            if on_neck[area.a] || on_neck[area.b] || on_neck[area.c] {
+            if carried[area.a] || carried[area.b] || carried[area.c] {
                 area.stiffness *= factor;
             }
         }

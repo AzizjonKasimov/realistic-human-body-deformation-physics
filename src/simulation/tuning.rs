@@ -113,6 +113,7 @@ named_settings!(
     head_pin_damping_ratio,
     skull_pivot_raise_mm,
     neck_flesh_give,
+    back_flesh_give,
     muscle_fatigue,
     skin_shear_modulus,
     skin_thickness,

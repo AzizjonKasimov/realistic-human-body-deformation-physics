@@ -831,6 +831,15 @@ pub struct Materials {
     /// the 10 ms of a punch, the neck carrying about 29% of it (the dummy's
     /// 994 N of a 3,427 N punch, Walilko, Viano and Bir 2005).
     pub neck_flesh_give: f64,
+    /// How many times as stiff as built the flesh a side-view fighter's
+    /// lower back and chest bones carry is (0: as built), as
+    /// `neck_flesh_give` softens the neck's. For the same aims the engine's
+    /// back bent about a tenth less far than the MuJoCo copy's rigid one,
+    /// and in the AI's standing moves its middle back bent forward 0.12 rad
+    /// where the copy's bent 0.19, the copy's fighter keeping its weight
+    /// over its feet in a boxer's crouch where the engine's tipped back over
+    /// its rear foot (the user's eye, 2026-12-18; `stand_check.py`).
+    pub back_flesh_give: f64,
     /// How many times as fast as holding still the side-view fighters' arm
     /// muscles tire shortening at their fastest, as they do throwing a punch
     /// (`fatigue.rs`): 1 at the rates measured on muscles holding still, and
@@ -1180,6 +1189,7 @@ impl Default for Materials {
             head_pin_damping_ratio: 0.0,
             skull_pivot_raise_mm: 0.0,
             neck_flesh_give: 0.0,
+            back_flesh_give: 0.0,
             muscle_fatigue: fatigue::FAST_FATIGUE,
             hip_hold_damping_ratio: 1.0,
             // Living skin's Young's modulus is about 0.5-0.6 MPa at small

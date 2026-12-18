@@ -580,6 +580,10 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
     if materials.neck_flesh_give > 0.0 && materials.neck_flesh_give != 1.0 {
         world.soften_neck_flesh(&rig, materials.neck_flesh_give);
     }
+    // The back's flesh as soft as it is set (`Materials::back_flesh_give`).
+    if materials.back_flesh_give > 0.0 && materials.back_flesh_give != 1.0 {
+        world.soften_flesh_on(&[rig.lumbar, rig.thoracic], materials.back_flesh_give);
+    }
     world.measure_bone_flesh();
     world.measure_skull_flesh();
     world.bodies[0].fighter = Some(rig.clone());
