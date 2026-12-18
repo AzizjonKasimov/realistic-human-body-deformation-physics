@@ -230,10 +230,19 @@ def main():
     parser.add_argument("--out", type=Path, default=Path("output/mujoco"))
     parser.add_argument("--legs-meet-bodies", action="store_true",
                         help="build the pair with legs meeting the other fighter's body, as the engine has it")
+    parser.add_argument("--flesh-hold", type=Path,
+                        help="a JSON of hinge name: [spring N m/rad, damper N m s/rad] as fit_holds.py writes, "
+                             "laid over FLESH_HOLD (hinges with a spring and a damper of 0 left out)")
     args = parser.parse_args()
     global PAIR_BITS
     if args.legs_meet_bodies:
         PAIR_BITS = PAIR_BITS_LEGS_MEET_BODIES
+    if args.flesh_hold:
+        for name, (spring, damper) in json.loads(args.flesh_hold.read_text(encoding="utf-8")).items():
+            if name not in HINGE_NAMES:
+                raise SystemExit(f"--flesh-hold: no hinge {name}")
+            if spring > 0.0 or damper > 0.0:
+                FLESH_HOLD[name] = (float(spring), float(damper))
 
     s = json.loads(args.skeleton.read_text(encoding="utf-8"))
     H = s["units"]["height_m"]
