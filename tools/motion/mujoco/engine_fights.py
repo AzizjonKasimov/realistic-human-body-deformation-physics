@@ -1,0 +1,194 @@
+"""The engine's random test fights, played in the MuJoCo copy: the same keys
+on the same steps, from the same start, by the same AI, so that how often
+the copy's fighters fall can be set beside how often the engine's do.
+
+The engine's read-outs (`print_ai_fight_punches`, `print_ai_falls`, the
+quick check's 40 fights) press `side_fights::RandomMoves`'s keys: for each
+fighter on each step of the engine (1/60 s), a key at one chance in 15, two
+in five of them a jab, two a cross, one a step in, one a step out, and the
+rest a hold the AI's fighters do nothing with, from fighters standing
+`SIDE_FIGHTER_SPACING` (0.78) body heights apart. Practice draws the same
+random keys for two players in seven, but also presses in, keys at a
+person's pace or none, starts from 0.45 to 0.78 apart and varies the body
+each try (`pair_env`). Here every fight has the engine's keys
+(`RandomMoves` rebuilt bit for bit), the engine's start and the body as
+built (`PairPractice(vary=False)`), its AI acting without trial noise.
+
+A fall ends a try in the copy, where the engine's fighter gets up and fights
+on, so each fight is compared to its first fall: in which fights one came,
+when, and whose. `--engine FALLS.csv` (the file `print_ai_falls` writes with
+`RP_FALLS`) sets the engine's first fall in the same fights beside the
+copy's, fight by fight.
+
+    .venv_mujoco\\Scripts\\python.exe -I tools\\motion\\mujoco\\engine_fights.py RUN\\policy.pt --folder COPY [--seeds 1-40] [--engine FALLS.csv]
+
+The 2026-12-18 question it was built for: the AI falls 2 to 10 times as
+often in the engine's test fights as in practice. Same keys and start in
+both: if the copy falls as often, the test's conditions are what differ; if
+not, the two bodies move differently. Read-only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import sys
+from pathlib import Path
+
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+MASK = (1 << 64) - 1
+# The engine's fights: how long (`FIGHT_SECONDS`), and how far apart the
+# fighters stand as they start (`fighter::SIDE_FIGHTER_SPACING`).
+FIGHT_SECONDS = 20.0
+ENGINE_STEPS = 1200
+SPACING = 0.78
+
+
+class RandomMoves:
+    """`side_fights::RandomMoves`: xorshift64, a key about four times a
+    second for each fighter, the left's first."""
+
+    def __init__(self, seed: int):
+        self.state = ((seed * 0x9E3779B97F4A7C15) & MASK) | 1
+
+    def next(self) -> int:
+        x = self.state
+        x ^= (x << 13) & MASK
+        x ^= x >> 7
+        x ^= (x << 17) & MASK
+        self.state = x
+        return x
+
+    def next_step(self) -> list[str | None]:
+        made = [None, None]
+        for body in range(2):
+            if self.next() % 15 != 0:
+                continue
+            pick = self.next() % 10
+            made[body] = ("jab", "jab", "cross", "cross", "in", "out", "hold", "hold", "hold", "hold")[pick]
+        return made
+
+
+def engine_keys(seed: int) -> list[list[int]]:
+    """Each engine step's key for each fighter, as the pair practice's key
+    numbers (the holds, which the AI's fighters ignore, as none)."""
+    import pair_env as pe
+
+    keys = {"jab": pe.JAB_KEY, "cross": pe.CROSS_KEY, "in": pe.IN_KEY, "out": pe.OUT_KEY}
+    moves = RandomMoves(seed)
+    return [[keys.get(made, pe.NO_KEY) for made in moves.next_step()] for _ in range(ENGINE_STEPS)]
+
+
+def play(policy: Path, folder: Path, seeds: list[int], spacing: float) -> list[dict]:
+    """Plays each fight in the copy to its first fall, a knockout, or its end."""
+    import torch
+    import pair_env as pe
+    from pair_env import PairPractice
+    from ppo import OBS, Actor, Normaliser, engine_action, load_actor, stance_action
+
+    saved = torch.load(policy, map_location="cpu", weights_only=False)
+    actor, norm = Actor(stance_action(folder)), Normaliser(OBS)
+    load_actor(actor, saved["actor"])
+    norm.load_state_dict(saved["norm"])
+    pe.START_SPACINGS = (spacing,)
+    fights = []
+    for seed in seeds:
+        world = PairPractice(folder, seed, vary=False)
+        obs = world.reset()
+        for s in world.sides:
+            s.player = pe.IDLE
+        script = engine_keys(seed)
+        step = [0]
+
+        def press(world=world, script=script, step=step):
+            if step[0] < len(script):
+                for s, key in zip(world.sides, script[step[0]]):
+                    if key != pe.NO_KEY:
+                        s.keys.append(key)
+            step[0] += 1
+
+        world.on_engine_step = press
+        fight = {"seed": seed, "fell": None, "at": None, "knockout": False, "landed": [0, 0], "punches": [0, 0]}
+        while world.time < FIGHT_SECONDS - 1e-9:
+            with torch.no_grad():
+                acts = engine_action(torch.tanh(actor(norm(torch.as_tensor(obs, dtype=torch.float32))))).numpy()
+            obs, _pay, fell, _out, info = world.step(acts)
+            for k in range(2):
+                fight["landed"][k] += int(info[k]["landed"] > 0)
+                fight["punches"][k] += int(info[k]["punched"] > 0)
+            if fell.any():
+                fight["fell"] = [k for k in range(2) if fell[k]]
+                fight["at"] = world.time
+                break
+            if world.knocked_out:
+                fight["knockout"], fight["at"] = True, world.time
+                break
+        fights.append(fight)
+        who = "none" if fight["fell"] is None else "+".join("left right".split()[k] for k in fight["fell"])
+        at = "" if fight["at"] is None else f" at {fight['at']:.2f} s"
+        print(f"  fight {seed}: first fall {who}{at}{', knockout' if fight['knockout'] else ''}; "
+              f"punches {fight['punches']}, landed {fight['landed']}", flush=True)
+    return fights
+
+
+def engine_first_falls(path: Path) -> dict[int, tuple[float, str]]:
+    """The first fall of each fight in `print_ai_falls`'s `falls.csv`: its
+    time in seconds and whose, by seed."""
+    first: dict[int, tuple[float, str]] = {}
+    with open(path, newline="") as f:
+        for row in csv.DictReader(f):
+            seed, step = int(row["seed"]), int(row["step"])
+            at = step / 60.0
+            if seed not in first or at < first[seed][0]:
+                first[seed] = (at, row.get("fighter", row.get("body", "?")))
+    return first
+
+
+def summary(name: str, firsts: dict[int, float | None], seeds: list[int], ended: dict[int, float] | None = None) -> None:
+    """How many fights had a fall within the fight, when, and the fights'
+    first falls a minute of play before them (a fight played to its first
+    fall, or to `ended`'s time, a knockout's, or to its end)."""
+    times = [firsts[s] for s in seeds if firsts.get(s) is not None]
+    ended = ended or {}
+    played = sum(firsts[s] if firsts.get(s) is not None else ended.get(s, FIGHT_SECONDS) for s in seeds)
+    rate = len(times) / (played / 60.0) if played > 0 else 0.0
+    median = float(np.median(times)) if times else float("nan")
+    print(f"{name}: a fall in {len(times)} of {len(seeds)} fights, the first at {median:.1f} s at the middle; "
+          f"{rate:.2f} first falls a minute of play before them")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("policy", type=Path)
+    p.add_argument("--folder", type=Path, required=True, help="the copy the AI practised on")
+    p.add_argument("--seeds", default="1-40", help="fights, as 1-40 or 3,8,12")
+    p.add_argument("--spacing", type=float, default=SPACING, help="body heights apart at the start")
+    p.add_argument("--engine", type=Path, help="print_ai_falls's falls.csv for the same AI and fights")
+    args = p.parse_args()
+    if "-" in args.seeds:
+        a, b = args.seeds.split("-")
+        seeds = list(range(int(a), int(b) + 1))
+    else:
+        seeds = [int(s) for s in args.seeds.split(",")]
+    print(f"{args.policy} in the copy {args.folder}, the engine's fights {args.seeds}:")
+    fights = play(args.policy, args.folder, seeds, args.spacing)
+    copy_firsts = {f["seed"]: (f["at"] if f["fell"] is not None else None) for f in fights}
+    knockouts = {f["seed"]: f["at"] for f in fights if f["knockout"]}
+    summary("the copy", copy_firsts, seeds, knockouts)
+    if knockouts:
+        print(f"  a knockout ended {len(knockouts)} of the copy's fights before any fall")
+    if args.engine:
+        engine = engine_first_falls(args.engine)
+        summary("the engine", {s: engine[s][0] if s in engine else None for s in seeds}, seeds)
+        both = sum(1 for s in seeds if copy_firsts.get(s) is not None and s in engine)
+        print(f"  a fall in both in {both} fights; in the engine only in "
+              f"{sum(1 for s in seeds if s in engine and copy_firsts.get(s) is None)}, "
+              f"in the copy only in {sum(1 for s in seeds if s not in engine and copy_firsts.get(s) is not None)}")
+
+
+if __name__ == "__main__":
+    main()
