@@ -20,7 +20,10 @@
 //! bears each of its feet after every step, through their holds and through
 //! the flesh lying on the floor, heel and ball, and how high each heel and
 //! ball stand (`feet_line`), to see which foot carries the weight as it
-//! steps.
+//! steps. `RP_REPLAY_CENTRE=FILE` writes where its whole centre of mass
+//! stands after every step, flesh and bones together and its bones' alone,
+//! beside its feet's heels and balls (`centre_line`), to set its balance over
+//! its feet beside the copy's.
 
 use super::*;
 
@@ -60,6 +63,8 @@ fn print_replay() {
     let mut lines = vec![replay_header()];
     let feet_path = std::env::var("RP_REPLAY_FEET").ok();
     let mut feet_lines = vec![FEET_HEADER.to_string()];
+    let centre_path = std::env::var("RP_REPLAY_CENTRE").ok();
+    let mut centre_lines = vec![CENTRE_HEADER.to_string()];
     if feet_path.is_some() {
         world.measure_floor_push();
     }
@@ -102,10 +107,16 @@ fn print_replay() {
             let push = world.take_floor_push();
             feet_lines.push(feet_line(&world, played as f64 * dt, &push));
         }
+        if centre_path.is_some() {
+            centre_lines.push(centre_line(&world, played as f64 * dt));
+        }
     }
     std::fs::write(&out_path, lines.join("\n") + "\n").expect("the replay file");
     if let Some(path) = &feet_path {
         std::fs::write(path, feet_lines.join("\n") + "\n").expect("the feet file");
+    }
+    if let Some(path) = &centre_path {
+        std::fs::write(path, centre_lines.join("\n") + "\n").expect("the centre file");
     }
     println!(
         "{} actions played over {} steps of the world ({:.2} s) -> {out_path}",
@@ -113,6 +124,58 @@ fn print_replay() {
         played,
         played as f64 * dt
     );
+}
+
+/// The centre file's columns (`centre_line`), `RP_REPLAY_CENTRE=FILE`.
+const CENTRE_HEADER: &str =
+    "time,centre_x,centre_y,bones_x,bones_y,rear_ball_x,rear_heel_x,lead_heel_x,lead_ball_x";
+
+/// Where the left fighter's whole centre of mass stands, its flesh's points
+/// and its bones together, and its bones' own, in its own frame (body heights
+/// forward and up, as `read_fighter` gives its hips), with how far forward its
+/// rear foot's ball and heel and its lead foot's heel and ball stand: to set
+/// the body's balance over its feet beside the MuJoCo copy's, whose rigid
+/// pieces carry their flesh at fixed places (2026-12-18, the AI's fighters
+/// tipping back over the rear foot where the copy's sprang forward).
+fn centre_line(world: &World, time: f64) -> String {
+    let (rig, frame) = fighter_of(world, 0);
+    let mut all = (0.0, Vec2::default());
+    for point in world.points.iter().filter(|point| point.body == 0) {
+        all.0 += point.mass;
+        all.1 = add(all.1, scale(point.position, point.mass));
+    }
+    let mut bones = (0.0, Vec2::default());
+    for bone in world.bones.iter().filter(|bone| bone.body == 0) {
+        bones.0 += bone.mass;
+        bones.1 = add(bones.1, scale(midpoint(bone.a, bone.b), bone.mass));
+    }
+    let whole = scale(add(all.1, bones.1), 1.0 / (all.0 + bones.0).max(1e-9));
+    let bones_only = scale(bones.1, 1.0 / bones.0.max(1e-9));
+    let mut values = vec![time];
+    for at in [whole, bones_only] {
+        let own = frame.own(at);
+        values.extend([own.0, own.1]);
+    }
+    for (foot, end_b) in [
+        (rig.feet[1], true),
+        (rig.feet[1], false),
+        (rig.feet[0], false),
+        (rig.feet[0], true),
+    ] {
+        let bone = world.bones[foot];
+        let hold = world.foot_holds.iter().find(|hold| hold.bone == foot);
+        let at = if end_b {
+            hold.map_or(bone.b, |hold| hold.ball(bone.a, bone.b))
+        } else {
+            bone.a
+        };
+        values.push(frame.own(at).0);
+    }
+    values
+        .iter()
+        .map(|v| format!("{v:.6}"))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// The feet file's columns (`feet_line`).
