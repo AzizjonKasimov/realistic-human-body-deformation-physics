@@ -797,7 +797,9 @@ pub struct Materials {
     /// every joint's 60 Hz, twice critically damped, the engine's head took
     /// 35 g and 3,705 rad/s² of a 16 N s blow at the jaw, where free it would
     /// take 76 g and 9,765, the pins carrying most of the blow into the neck
-    /// and the chest (2026-12-17, `print_head_impulse`).
+    /// and the chest (2026-12-17, `print_head_impulse`). Held softer than
+    /// every joint, they slip out of place and tear by the load they carry,
+    /// not by how far they give under it (`World::stretch_under_load`).
     pub neck_pin_hertz: f64,
     pub neck_pin_damping_ratio: f64,
     /// `neck_pin_hertz` and `neck_pin_damping_ratio` for the head's joint
@@ -6519,7 +6521,9 @@ impl World {
             if len < EPSILON {
                 continue;
             }
-            let stretch_ratio = len / joint.rest.max(1.0);
+            // By the load its hold carries, not by how far a softer hold
+            // than every joint's gives under it (`stretch_under_load`).
+            let stretch_ratio = self.stretch_under_load(i, len / joint.rest.max(1.0));
             let impulse = a.load.max(b.load);
             joint.stress = (joint.stress * 0.73).max((stretch_ratio - 1.0).max(0.0));
             let relative_angle = wrap_angle(bone_angle(b) - bone_angle(a) - joint.rest_angle);

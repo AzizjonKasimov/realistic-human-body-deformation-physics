@@ -466,30 +466,73 @@ impl World {
         self.push_piece(outer, subtract(outer_at, outer.centre), impulse, h);
     }
 
-    /// Holds joint `index`'s bones' anchors no further apart than `length`,
-    /// as a joint slipped out of place holds them (`solve_soft_joints`), but
-    /// between its two bones with their flesh, each moved as one piece: the
-    /// pull along the line between the anchors, through each piece's mass
-    /// and its turn about its centre. Returns the impulse it carries on.
-    /// How a joint that holds its bones with their flesh holds them: at
-    /// `SIDE_HOLD_STIFFENING` times every joint's rate
-    /// (`Materials::bone_joint_hertz`, `bone_joint_damping_ratio`), or a
+    /// How fast, in hertz, a joint that holds its bones with their flesh
+    /// holds them, `loosened` as a slip loosens it: at `SIDE_HOLD_STIFFENING`
+    /// times every joint's rate (`Materials::bone_joint_hertz`), or a
     /// side-view fighter's head and neck joints at their own, where set
-    /// (`World::neck_pin_setting`).
-    fn side_hold_softness(&self, index: usize, loosened: f64, cap: f64, h: f64) -> Softness {
-        let neck = self.neck_pin_setting(index);
-        let hertz = match neck {
+    /// (`World::neck_pin_setting`); at most `SIDE_HOLD_STIFFENING` times
+    /// `cap`.
+    fn side_hold_hertz(&self, index: usize, loosened: f64, cap: f64) -> f64 {
+        match self.neck_pin_setting(index) {
             Some((hertz, _)) if hertz > 0.0 => hertz * loosened,
             _ => self.materials.bone_joint_hertz * SIDE_HOLD_STIFFENING * loosened,
         }
-        .min(cap * SIDE_HOLD_STIFFENING);
-        let ratio = match neck {
+        .min(cap * SIDE_HOLD_STIFFENING)
+    }
+
+    /// How a joint that holds its bones with their flesh holds them: at
+    /// `side_hold_hertz`, damped as every joint
+    /// (`Materials::bone_joint_damping_ratio`), or as a side-view fighter's
+    /// head and neck joints' own, where set (`World::neck_pin_setting`).
+    fn side_hold_softness(&self, index: usize, loosened: f64, cap: f64, h: f64) -> Softness {
+        let hertz = self.side_hold_hertz(index, loosened, cap);
+        let ratio = match self.neck_pin_setting(index) {
             Some((_, ratio)) if ratio > 0.0 => ratio,
             _ => self.materials.bone_joint_damping_ratio,
         };
         Softness::new(2.0 * PI * hertz, ratio, h)
     }
 
+    /// Joint `index`'s stretch (its anchors' distance apart over its rest
+    /// gap) judged by the load its hold carries there, as the stretch at
+    /// which a joint held as every joint is would carry that load:
+    /// `stretch` as it is for every joint but a side-view fighter's head
+    /// and neck joints held at their own, softer rate
+    /// (`Materials::neck_pin_hertz`, the AI's fighters' real neck). A hold
+    /// is a spring of the mass on its anchor times its rate squared, the
+    /// same mass at any rate, so under the same load a hold at 17 Hz gives
+    /// (120/17)², about 50, times as far as every fighter's joint at 120 Hz.
+    /// Judged by its give, the real neck slipped out of place under its own
+    /// head's weight in a brisk move, 133 times in 40 fights, and then hung
+    /// as a slack rope, where the neck held as every joint never slipped
+    /// (run realneck17, 2026-12-17, `print_neck_hold`). Judged so, it slips
+    /// and tears under the same loads as the neck before it: by the masses
+    /// on its anchors (`print_skeleton`'s `pin`) and the way it is pulled,
+    /// slipping from about 4 kN and tearing from about 5 when pulled alone,
+    /// and from about 2 under a blow that loads its bones, where a real neck
+    /// pulled apart fails at 1.8 to 2.4 kN with its muscles slack and 4.2 kN
+    /// with them braced (Van Ee et al. 2000, PubMed 17458720). Engines break
+    /// joints by the force they carry too (Box2D 3.2's joints'
+    /// `forceThreshold`, Unity's `Joint2D.breakForce`).
+    pub(super) fn stretch_under_load(&self, index: usize, stretch: f64) -> f64 {
+        if self.neck_pin_setting(index).is_none() {
+            return stretch;
+        }
+        let cap = 0.25 * self.materials.substeps.max(1) as f64 / self.materials.fixed_dt;
+        let every = (self.materials.bone_joint_hertz * SIDE_HOLD_STIFFENING)
+            .min(cap * SIDE_HOLD_STIFFENING);
+        let own = self.side_hold_hertz(index, 1.0, cap);
+        if own >= every || every <= 0.0 {
+            return stretch;
+        }
+        1.0 + (stretch - 1.0) * (own / every).powi(2)
+    }
+
+    /// Holds joint `index`'s bones' anchors no further apart than `length`,
+    /// as a joint slipped out of place holds them (`solve_soft_joints`), but
+    /// between its two bones with their flesh, each moved as one piece: the
+    /// pull along the line between the anchors, through each piece's mass
+    /// and its turn about its centre. Returns the impulse it carries on.
     pub(super) fn solve_side_link(
         &mut self,
         index: usize,
@@ -751,6 +794,50 @@ mod tests {
         assert!(
             torn,
             "held by its gap alone, the slipped wrist no longer tears: this test shows nothing"
+        );
+    }
+
+    /// A side-view fighter's neck held at its own, softer rate (the AI's
+    /// fighters' real neck, `Materials::neck_pin_hertz`) slips out of place
+    /// by the load its hold carries, not by how far that hold gives
+    /// (`World::stretch_under_load`): its anchors pulled twice their rest
+    /// gap apart, which slips the neck held as every joint, it holds; pulled
+    /// as far as its hold then carries the load that slips the other, it
+    /// slips too.
+    #[test]
+    fn a_soft_neck_slips_by_its_load_not_by_its_give() {
+        let slipped = |hertz: f64, stretch: f64| {
+            let mut materials = Materials::default();
+            materials.neck_pin_hertz = hertz;
+            // Out of each other's reach.
+            let mut world = create_side_fighters_at(materials, 1.2);
+            let rig = world.bodies[0].fighter.clone().unwrap();
+            let neck = rig.hinge(Hinge::Neck);
+            let joint = world.bone_joints[neck];
+            let (a, b) = (world.bones[joint.a], world.bones[joint.b]);
+            let apart = subtract(bone_point(b, joint.t_b), joint_seat(&joint, &a, a.a, a.b));
+            let now = hypot(apart.x, apart.y);
+            let shift = scale(apart, (stretch * joint.rest - now) / now);
+            let bone = &mut world.bones[joint.b];
+            (bone.a, bone.b) = (add(bone.a, shift), add(bone.b, shift));
+            world.bones[joint.a].load = 0.0;
+            world.bones[joint.b].load = 0.0;
+            world.judge_bone_joints();
+            world.bone_joints[neck].subluxated
+        };
+        assert!(
+            slipped(0.0, 2.0),
+            "the neck held as every joint does not slip at twice its rest gap: this test shows nothing"
+        );
+        assert!(
+            !slipped(17.0, 2.0),
+            "the soft neck slipped by how far its hold gave"
+        );
+        let every = Materials::default().bone_joint_hertz * SIDE_HOLD_STIFFENING;
+        let as_loaded = 1.0 + 1.01 * (every / 17.0).powi(2);
+        assert!(
+            slipped(17.0, as_loaded),
+            "the soft neck did not slip under the load that slips the neck held as every joint"
         );
     }
 }

@@ -337,9 +337,16 @@ fn print_wrists() {
     }
 }
 
+/// The farthest one neck joint's anchors stood apart in the fights: how far
+/// (mm), in which fight, on which step, for which fighter, and how many steps
+/// after a punch last landed on it (`None`: none had in that fight).
+type Farthest = (f64, u64, usize, usize, Option<usize>);
+
 /// Prints how far the neck's and the head's joints part in the random fights
-/// `RP_SEEDS` names (1 to 40 if not), on every step their fighter stood, and
-/// every joint of the AI fighters that slipped out of place, by name.
+/// `RP_SEEDS` names (1 to 40 if not), on every step their fighter stood, with
+/// the fight, step and fighter where each parted farthest and how long after
+/// a punch landed on it, and every joint of the AI fighters that slipped out
+/// of place, by name.
 #[test]
 #[ignore = "prints how the AI fighters' neck joints hold in random fights; run with --ignored --nocapture"]
 fn print_neck_hold() {
@@ -350,10 +357,12 @@ fn print_neck_hold() {
             .collect()
     });
     let held = [Hinge::Neck, Hinge::Head];
+    let none: Farthest = (0.0, 0, 0, 0, None);
     let played = std::sync::Mutex::new((
         [Vec::<f64>::new(), Vec::<f64>::new()],
         std::collections::BTreeMap::<String, u32>::new(),
         0u32,
+        [none; 2],
     ));
     let next = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|scope| {
@@ -369,9 +378,11 @@ fn print_neck_hold() {
                 let skip_holds = std::env::var("RP_SKIP_HOLDS").is_ok();
                 let mut moves = RandomMoves::new(seed);
                 let mut parted = [Vec::new(), Vec::new()];
+                let mut farthest: [Farthest; 2] = [(0.0, seed, 0, 0, None); 2];
+                let mut struck_at = [None::<usize>; 2];
                 let mut slips = std::collections::BTreeMap::<String, u32>::new();
                 let mut was = vec![false; world.bone_joints.len()];
-                for _ in 0..(FIGHT_SECONDS / dt) as usize {
+                for step in 0..(FIGHT_SECONDS / dt) as usize {
                     let mut input = InputState::default();
                     for (body, made) in moves.next_step().into_iter().enumerate() {
                         let skipped = |made: &Move| {
@@ -386,6 +397,11 @@ fn print_neck_hold() {
                         }
                     }
                     world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
+                    for punch in world.landed_punches() {
+                        if let Some(at) = struck_at.get_mut(punch.on) {
+                            *at = Some(step);
+                        }
+                    }
                     for body in 0..2 {
                         if world.fighter_fallen(body) {
                             continue;
@@ -393,14 +409,20 @@ fn print_neck_hold() {
                         let Some(rig) = world.bodies[body].fighter.as_ref() else {
                             continue;
                         };
-                        for (list, hinge) in parted.iter_mut().zip(held) {
+                        for ((list, hinge), most) in
+                            parted.iter_mut().zip(held).zip(farthest.iter_mut())
+                        {
                             let joint = world.bone_joints[rig.hinge(hinge)];
                             let (a, b) = (world.bones[joint.a], world.bones[joint.b]);
                             let apart = subtract(
                                 crate::simulation::bone_point(b, joint.t_b),
                                 crate::simulation::joint_seat(&joint, &a, a.a, a.b),
                             );
-                            list.push(hypot(apart.x, apart.y) * m_per_px * 1000.0);
+                            let mm = hypot(apart.x, apart.y) * m_per_px * 1000.0;
+                            list.push(mm);
+                            if mm > most.0 {
+                                *most = (mm, seed, step, body, struck_at[body].map(|at| step - at));
+                            }
                         }
                     }
                     for (index, joint) in world.bone_joints.iter().enumerate() {
@@ -420,14 +442,23 @@ fn print_neck_hold() {
                     *all.1.entry(name).or_default() += count;
                 }
                 all.2 += 1;
+                for (most, more) in all.3.iter_mut().zip(farthest) {
+                    // The lower seed where two fights part as far, so that
+                    // the threads' order cannot change the line.
+                    if more.0 > most.0 || (more.0 == most.0 && more.1 < most.1) {
+                        *most = more;
+                    }
+                }
             });
         }
     });
-    let (parted, slips, fights) = played.into_inner().expect("the fights played");
+    let (parted, slips, fights, farthest) = played.into_inner().expect("the fights played");
     println!("{fights} fights");
-    for (name, list) in ["neck (chest to neck)", "head (neck to skull)"]
-        .iter()
-        .zip(parted)
+    for ((name, list), (mm, seed, step, body, struck)) in
+        ["neck (chest to neck)", "head (neck to skull)"]
+            .iter()
+            .zip(parted)
+            .zip(farthest)
     {
         let list = sorted(list);
         println!(
@@ -437,6 +468,13 @@ fn print_neck_hold() {
             quantile(&list, 0.99),
             quantile(&list, 0.999),
             quantile(&list, 1.0),
+        );
+        let after = struck.map_or("no punch had landed on it yet".to_string(), |steps| {
+            format!("{steps} steps after a punch last landed on it")
+        });
+        println!(
+            "    the most, {mm:.1} mm: fight {seed}, step {step}, the {} fighter, {after}",
+            if body == 0 { "left" } else { "right" },
         );
     }
     if slips.is_empty() {
