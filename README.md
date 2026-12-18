@@ -356,6 +356,8 @@ cargo test --release --lib print_skeleton -- --ignored --nocapture
 .venv_mujoco\Scripts\python.exe -I tools\motion\mujoco\export_to_engine.py output\mujoco\runs\RUN
 ```
 
+`ppo.py --pushes` (2026-12-18, the user's "Yes, try pushes") shoves each fighter at the chest now and then while it practises, forward or back along the floor, 50 to 250 N for 0.1 s every 1.5 to 4 s (`pair_env.PUSHES`, `SHOVE_*`; the solo practice's pushes), as robot makers push their robots in training so that what is learned stands up to what the simulator lacks; the shoves draw their own random numbers, so the practice without them is as before, and `test_pair_gpu.py --lockstep --pushes` checks the GPU's shoves against the CPU's.
+
 How faithfully the copy moves as the engine's fighter does, and the settings that make it (2026-12-13, when the user made MuJoCo the movement AI's main training place, its gaps to be fixed in the copy):
 
 ```powershell

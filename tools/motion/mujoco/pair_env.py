@@ -18,7 +18,8 @@ As the engine's practice:
   `WALK_SECONDS`, which goes before a punch under way;
 - a fall ends the try for the fighter that fell, as a failure, and for the
   other as a time limit does, and so does the time limit for both;
-- no pushes: the blows push;
+- no pushes but the blows, unless `PUSHES` (`ppo.py --pushes`) shoves each
+  fighter at the chest now and then;
 - what touches what follows the engine's side view (`build_model.PAIR_BITS`):
   an arm meets the other fighter only while its punch is under way, so an
   arm held in the guard stops nothing, as in the engine, where only an arm
@@ -97,6 +98,22 @@ STEP_PAYS = ("hips", "body")
 # punches are made"), once the AI's punches were found to carry no weight of
 # the body (the hips -2 to +1.5 cm over a punch, 1.8 kg behind the fist).
 PUNCH_STILL = True
+# Whether each fighter is shoved now and then while it practises (`ppo.py
+# --pushes`), as the solo practice pushed its fighter (`fighter_env.Practice`)
+# and robot makers push theirs in training so that what is learned stands up
+# to what the simulator lacks (NVIDIA's legged_gym pushes its robots now and
+# then): at the chest, forward or back along the floor, `SHOVE_FORCE` newtons
+# for `SHOVE_ACTIONS` actions, every `SHOVE_EVERY` seconds, with the bodies
+# varied (`vary`) only. The user's go of 2026-12-18 ("Yes, try pushes"), after
+# the AIs practised past hipsfree17b were found to stand in the copy and tip
+# back over the rear foot in the engine, where its legs give a few degrees
+# more under the body's weight (`notes`, Why the AI falls more in the engine).
+# Drawn from their own random numbers (`PairPractice.shove_rng`), so that the
+# practice without them draws as before.
+PUSHES = False
+SHOVE_EVERY = (1.5, 4.0)
+SHOVE_ACTIONS = 3
+SHOVE_FORCE = (50.0, 250.0)
 BLOW_SUBSTEPS = 4
 BLOW_SPAN = 12
 PAYS = ("damage", "speed", "rock", "hard")
@@ -240,6 +257,9 @@ class Side:
                           for bones in zip(rig["upper_arms"], rig["forearms"], rig["hands"])]
         self.shoulders = [f.site(upper, "a") for upper in rig["upper_arms"]]
         self.extra = np.array([fe.EXTRA_LOAD.get(name, 0.0) for name in meta["hinge_names"]])
+        # Where a shove lands (`PUSHES`): the chest, as the solo practice's.
+        self.chest_body = m.body(f"{prefix}bone{rig['thoracic']}_spine").id
+        self.shove_in, self.shove_left, self.shove_force = math.inf, 0, 0.0
 
 
 class PairPractice:
@@ -256,6 +276,9 @@ class PairPractice:
             raise ValueError(f"STEP_PAY is one of {STEP_PAYS}")
         self.step_pay = STEP_PAY
         self.punch_still = PUNCH_STILL
+        self.pushes = PUSHES
+        # The shoves' own random numbers (`PUSHES`), apart from the keys' and the bodies'.
+        self.shove_rng = np.random.default_rng(seed + 7919)
         self.model = mujoco.MjModel.from_xml_path(str(Path(folder) / "pair.xml"))
         self.data = mujoco.MjData(self.model)
         m = self.model
@@ -365,6 +388,10 @@ class PairPractice:
             s.seats, s.seat_speeds, s.seat_wanted = np.zeros(4), np.zeros(4), np.zeros(4)
             if s.f.turns_trunk:
                 d.ctrl[s.f.seat_act] = 0.0
+            # The first shove of the try (`PUSHES`).
+            shoved = self.pushes and self.vary
+            s.shove_in = float(self.shove_rng.uniform(*SHOVE_EVERY)) if shoved else math.inf
+            s.shove_left, s.shove_force = 0, 0.0
         for s in self.sides:
             s.phi = self.potential(s)
         obs = np.stack([self.observe(k, None) for k in range(2)])
@@ -475,6 +502,9 @@ class PairPractice:
         h = m.opt.timestep
         for sub in range(STEPS_PER_ACTION):
             self._push_blows()
+            for s in sides:
+                if s.shove_force != 0.0:
+                    d.xfrc_applied[s.chest_body, 0] += s.shove_force
             for s, a, aim in zip(sides, actions, aims):
                 f = s.f
                 if sub == s.delay:
@@ -528,7 +558,26 @@ class PairPractice:
                     self.on_engine_step()
                 for k, s in enumerate(sides):
                     self._engine_step(k, s, tally[k])
-        return self._after(actions, hips_before, tally, max(steps, 1), jaws, bodies_before)
+        out = self._after(actions, hips_before, tally, max(steps, 1), jaws, bodies_before)
+        self._shoves()
+        return out
+
+    def _shoves(self) -> None:
+        """After an action: a shove under way counts down, and a new one comes
+        when its time does (`PUSHES`), to push through the next actions."""
+        if not (self.pushes and self.vary):
+            return
+        for s in self.sides:
+            if s.shove_left > 0:
+                s.shove_left -= 1
+                if s.shove_left == 0:
+                    s.shove_force = 0.0
+            s.shove_in -= ACTION_SECONDS
+            if s.shove_in <= 0.0:
+                s.shove_in = float(self.shove_rng.uniform(*SHOVE_EVERY))
+                s.shove_left = SHOVE_ACTIONS
+                way = -1.0 if self.shove_rng.random() < 0.5 else 1.0
+                s.shove_force = way * float(self.shove_rng.uniform(*SHOVE_FORCE))
 
     def weight_behind_fist(self, s: Side, hand: int, moved: np.ndarray) -> float:
         """The weight behind side `s`'s fist of `hand`, its knuckles having

@@ -82,7 +82,7 @@ KEPT = ("site_xpos", "xipos", "actuator_force")
 # into the tensor the next replay reads.
 STATE = ("p_guard", "p_set_off", "p_thrown", "p_bent_back", "p_back_paid", "p_counted", "player", "move", "age",
          "walk_left", "walk_forward", "first", "p_age", "p_landed_after", "punch_key", "walk_key", "last",
-         "hips_before", "turns_before", "load", "time", "obs")
+         "hips_before", "turns_before", "load", "time", "obs", "shove_in", "shove_left")
 
 PI = wp.constant(math.pi)
 TWO_PI = wp.constant(2.0 * math.pi)
@@ -161,6 +161,7 @@ def _pre_step(
     jid: wp.array2d(dtype=int), vadr: wp.array2d(dtype=int), fastest: wp.array(dtype=float),
     speed_on: wp.array(dtype=int), switching: wp.array(dtype=int), seat_most: wp.array(dtype=float),
     seat_pickup: wp.array(dtype=float), head_body: wp.array(dtype=int), hand_body: wp.array2d(dtype=int),
+    chest_body: wp.array(dtype=int),
     # MJWarp's arrays.
     qvel: wp.array2d(dtype=float), actuator_force: wp.array2d(dtype=float), xipos: wp.array2d(dtype=wp.vec3),
     ctrl: wp.array2d(dtype=float), xfrc: wp.array2d(dtype=wp.spatial_vector), frcrange: wp.array2d(dtype=wp.vec2),
@@ -170,13 +171,18 @@ def _pre_step(
     up: wp.array3d(dtype=float), down: wp.array3d(dtype=float), act: wp.array4d(dtype=float),
     act_new: wp.array2d(dtype=int), push_on: wp.array3d(dtype=int), push_hand: wp.array3d(dtype=int),
     push_at: wp.array3d(dtype=wp.vec3), push_way: wp.array3d(dtype=wp.vec3), push_momentum: wp.array3d(dtype=float),
-    push_done: wp.array3d(dtype=int),
+    push_done: wp.array3d(dtype=int), shove: wp.array2d(dtype=float),
 ):
     """What `PairPractice.step` does before each physics step, one thread a world."""
     w = wp.tid()
     # The blows under way pass on this step's share (`_push_blows`, which clears the last push).
     for b in range(nbody):
         xfrc[w, b] = wp.spatial_vector()
+    # A shove under way at each fighter's chest (`pair_env.PUSHES`).
+    for k in range(2):
+        if shove[w, k] != 0.0:
+            c = chest_body[k]
+            xfrc[w, c] = xfrc[w, c] + wp.spatial_vector(wp.vec3(shove[w, k], 0.0, 0.0), wp.vec3(0.0, 0.0, 0.0))
     # Two slots a striker: a new punch may land the physics step after the last one did.
     for k in range(2):
         for i in range(2):
@@ -460,6 +466,8 @@ class PairGpu:
         self.step_pay = pe.STEP_PAY
         # A punch's hips paid for standing still or not (`pair_env.PUNCH_STILL`).
         self.punch_still = pe.PUNCH_STILL
+        # Each fighter shoved now and then (`pair_env.PUSHES`).
+        self.pushes = pe.PUSHES
         self.dev = torch.device(device)
         # A blocking stream, made by Warp, with torch's view of it: Warp frees its temporary arrays
         # on CUDA's legacy stream, which waits for work on blocking streams but not on the
@@ -642,6 +650,7 @@ class PairGpu:
         self.k_switching = a([int(j in switching) for j in range(J)])
         self.k_seat_most, self.k_seat_pickup = a(fe.SEAT_SPEED, wp.float32), a(fe.SEAT_PICKUP, wp.float32)
         self.k_head_body, self.k_hand_body = a(both(lambda s: s.head_body)), a(both(lambda s: s.hand_bodies))
+        self.k_chest = a(both(lambda s: s.chest_body))
         self.k_facing = a(both(lambda s: s.f.facing), wp.float32)
         self.k_skull_a = a(both(lambda s: s.skull_ends[0, 0]))
         self.k_skull_b = a(both(lambda s: s.skull_ends[0, 1]))
@@ -671,7 +680,7 @@ class PairGpu:
             p_age=f(2), p_id=i(2), p_paid_on=i(2), p_paid=f(2), p_head_turn=f(2), knuckles_then=v(2, 2),
             arm_then=v(2, 6), p_landed_weight=f(2),
             blow_on=i(2, 2), blow_start=i(2, 2), blow_punch=i(2, 2), blow_after=f(2, 2), owed=f(2),
-            knocked_out=i(), crowded=i(),
+            knocked_out=i(), crowded=i(), shove=f(2),
         )
         # Their torch views (the same memory).
         self.s = {name: wp.to_torch(array) for name, array in self.k_state.items()}
@@ -685,6 +694,8 @@ class PairGpu:
         f64 = torch.float64
         self.player, self.move, self.age = z(dtype=torch.long), z(dtype=torch.long), z(dtype=f64)
         self.walk_left, self.walk_forward, self.first = z(dtype=f64), z(dtype=torch.bool), z(dtype=torch.bool)
+        # The next shove's time and the actions a shove under way has left (`pair_env.PUSHES`).
+        self.shove_in, self.shove_left = z(dtype=f64), z(dtype=torch.long)
         self.p_age, self.p_landed_after = z(dtype=f64), z(dtype=f64)
         self.punch_key, self.walk_key = z(dtype=torch.long), z(dtype=torch.long)
         self.last = z(fe.ACT)
@@ -704,11 +715,11 @@ class PairGpu:
         wp.launch(_pre_step, dim=self.W, inputs=[
             sub, h, int(self.turns_trunk), self.nbody,
             self.k_servo, self.k_speed, self.k_seat, self.k_jid, self.k_vadr, self.k_fastest, self.k_speed_on,
-            self.k_switching, self.k_seat_most, self.k_seat_pickup, self.k_head_body, self.k_hand_body,
+            self.k_switching, self.k_seat_most, self.k_seat_pickup, self.k_head_body, self.k_hand_body, self.k_chest,
             d.qvel, d.actuator_force, d.xipos, d.ctrl, d.xfrc_applied, m.jnt_actfrcrange,
             s["aims"], s["seat_aims"], s["delay"], s["seats"], s["seat_speeds"], s["seat_wanted"], s["up"], s["down"],
             s["act"], s["act_new"], s["push_on"], s["push_hand"], s["push_at"], s["push_way"], s["push_momentum"],
-            s["push_done"]])
+            s["push_done"], s["shove"]])
         mjw.step(m, d)
         wp.launch(_post_step, dim=self.W, inputs=[
             sub, h, PAY_MODES[self.pay],
@@ -926,6 +937,12 @@ class PairGpu:
         put(self.walk_forward, torch.ones_like(self.walk_forward))
         for name in ("first", "punch_key", "walk_key"):
             put(getattr(self, name), torch.zeros_like(getattr(self, name)))
+        # The try's first shove (`pair_env.PUSHES`), drawn only with them, so that the practice
+        # without them draws as before.
+        if self.pushes and self.vary:
+            put(self.shove_in, self._uniform(W, 2, low=pe.SHOVE_EVERY[0], high=pe.SHOVE_EVERY[1]).double())
+            put(self.shove_left, torch.zeros_like(self.shove_left))
+            put(s["shove"], torch.zeros_like(s["shove"]))
         # What each sees as it begins (`observe(k, None)`: itself still), then its readings.
         hips_x, hips_z = self._own_x(X, self.pelvis_b), X[:, self.pelvis_b, 2] / H
         turns = self._turns(X)
@@ -1147,6 +1164,7 @@ class PairGpu:
         names = pe.INFO_NAMES
         infos = torch.stack([info[name] for name in names], dim=-1)
         self._clock("sights and tries' ends")
+        self._shoves()
         # Every action, whether or not any try ended (those not begun again stay as they are): a
         # graph cannot ask, and so every action draws the same random numbers either way.
         self._begin(again)
@@ -1154,6 +1172,24 @@ class PairGpu:
         n = self.n
         return (self.obs.reshape(n, fe.OBS).clone(), pay.reshape(n), fell.reshape(n), ran_out.reshape(n),
                 final.reshape(n, fe.OBS), infos.reshape(n, -1))
+
+    def _shoves(self) -> None:
+        """`PairPractice._shoves` for every fighter: a shove under way counts down, and a new one
+        comes when its time does, drawn for every fighter every action (a graph cannot ask)."""
+        if not (self.pushes and self.vary):
+            return
+        W, s = self.W, self.s
+        on = self.shove_left > 0
+        self.shove_left = torch.where(on, self.shove_left - 1, self.shove_left)
+        s["shove"].copy_(torch.where(on & (self.shove_left == 0), 0.0, s["shove"]))
+        self.shove_in = self.shove_in - A
+        new = self.shove_in <= 0.0
+        every = self._uniform(W, 2, low=pe.SHOVE_EVERY[0], high=pe.SHOVE_EVERY[1]).double()
+        way = torch.where(self._uniform(W, 2) < 0.5, -1.0, 1.0)
+        force = way * self._uniform(W, 2, low=pe.SHOVE_FORCE[0], high=pe.SHOVE_FORCE[1])
+        self.shove_in = torch.where(new, every, self.shove_in)
+        self.shove_left = torch.where(new, pe.SHOVE_ACTIONS, self.shove_left)
+        s["shove"].copy_(torch.where(new, force, s["shove"]))
 
     def _next_move(self, punch, reach, hand_row) -> torch.Tensor:
         """`PairPractice._next_move` for every fighter; gives whether a

@@ -35,6 +35,7 @@ own random numbers, so the check is not one of equality:
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 import time
 from pathlib import Path
@@ -126,7 +127,7 @@ def load_practice(gpu: PairGpu, worlds) -> None:
         torch_state = {name: getattr(gpu, name).cpu().numpy() for name in (
             "p_guard", "p_set_off", "p_thrown", "p_bent_back", "p_back_paid", "p_counted", "player", "move", "age",
             "walk_left", "walk_forward", "first", "punch_key", "walk_key", "last", "hips_before", "turns_before",
-            "load", "time", "p_age", "p_landed_after")}
+            "load", "time", "p_age", "p_landed_after", "shove_in", "shove_left")}
         for w, world in enumerate(worlds):
             host["knocked_out"][w] = world.knocked_out
             torch_state["time"][w] = world.time
@@ -190,6 +191,11 @@ def load_practice(gpu: PairGpu, worlds) -> None:
                 torch_state["last"][w, k] = side.last
                 torch_state["hips_before"][w, k] = side.before["hips"]
                 torch_state["turns_before"][w, k] = side.before["turns"]
+                # The shove under way and the next one's time (`pair_env.PUSHES`): the GPU pushes
+                # with the CPU's, whose draws are its own.
+                host["shove"][w, k] = side.shove_force
+                torch_state["shove_in"][w, k] = side.shove_in if math.isfinite(side.shove_in) else 0.0
+                torch_state["shove_left"][w, k] = side.shove_left
                 if side.keys:
                     raise RuntimeError("keys waiting between actions")
         torch_state["punch_key"][:] = 0
@@ -567,7 +573,9 @@ def main():
     p.add_argument("--cpu-worlds", type=int, default=64)
     p.add_argument("--sizes", default="1024,2048,4096")
     p.add_argument("--profile", action="store_true", help="with --time: which part of an action takes the time")
+    p.add_argument("--pushes", action="store_true", help="the fighters shoved now and then (pair_env.PUSHES)")
     args = p.parse_args()
+    pe.PUSHES = args.pushes
     result = 0
     if args.lockstep:
         result |= lockstep(args)
