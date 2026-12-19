@@ -2087,6 +2087,7 @@ mod tests {
     use super::*;
     use crate::profile::Joints;
 
+    mod back;
     mod diagnosis;
     mod falls;
     mod hits;

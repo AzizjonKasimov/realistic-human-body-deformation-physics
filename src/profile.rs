@@ -53,6 +53,25 @@ const LUMBAR: Place = (-0.012, 0.102);
 const THORACIC: Place = (0.010, 0.148);
 const CERVICAL: Place = (0.018, 0.060);
 const SKULL: Place = (0.008, 0.074);
+/// How far a back of vertebrae (`Joints::back_joints`) bulges forward at the
+/// middle of the lower back and back at the middle of the chest, standing
+/// upright: the height of an arc as long as each turning 50 degrees and 36,
+/// as 626 adults' backs did (Yukawa et al. 2018, doi:10.1007/s00586-016-
+/// 4807-7).
+const LUMBAR_BULGE: f64 = 0.0112;
+const CHEST_BULGE: f64 = 0.0116;
+/// How far forward of where the figure's two rods met at the waist such a
+/// back's joint there sits: straight over the foot of the spine. The middles
+/// of a man's discs lie about 7.5 cm in front of the skin of his back (the
+/// skin there lengthens 4.4 cm as 33 degrees bend under it); the rods ran 2
+/// to 3 cm in front of it.
+const WAIST_FORWARD: f64 = 0.012;
+/// Where the joints between the lower back's five vertebrae lie, as shares
+/// of its length from the sacrum up, and those between the chest's spine's
+/// three blocks (T12 to T10, T9 to T7, and T6 up), from the waist up: by each vertebra's height with
+/// the disc under it (Busscher et al. 2010, doi:10.1007/s00586-010-1326-9).
+const LUMBAR_UP: [f64; 4] = [0.185, 0.392, 0.603, 0.810];
+const CHEST_BLOCKS_UP: [f64; 2] = [0.305, 0.550];
 /// Where a shoulder sits on the chest, from the thoracic spine's lower end,
 /// with the trunk square to the viewer: in the middle of the chest's depth.
 const SHOULDER_SEAT: Place = (0.034, 0.128);
@@ -329,6 +348,32 @@ impl Joints {
     /// place its slide across the chest is measured from.
     pub(crate) fn square_shoulder(&self) -> Place {
         plus(self.waist, leaned(SHOULDER_SEAT, self.leans[2]))
+    }
+
+    /// Where the joints of a back built of vertebrae lie (`simulation::spine`),
+    /// from the sacrum up: the lower back's five and the waist's, the two
+    /// between the three blocks of the chest's spine, and the foot of the neck.
+    /// The back stands in its natural double curve, hollow at the waist and
+    /// round at the chest, between the joints the figure's two rods ran
+    /// between.
+    pub(crate) fn back_joints(&self) -> [Place; 9] {
+        let arc = |from: Place, to: Place, at: f64, bulge: f64, lean: f64| {
+            plus(
+                plus(times(from, 1.0 - at), times(to, at)),
+                leaned((4.0 * bulge * at * (1.0 - at), 0.0), lean),
+            )
+        };
+        let waist = plus(self.waist, leaned((WAIST_FORWARD, 0.0), self.leans[1]));
+        let mut joints = [self.sacrum; 9];
+        for (at, &up) in LUMBAR_UP.iter().enumerate() {
+            joints[1 + at] = arc(self.sacrum, waist, up, LUMBAR_BULGE, self.leans[1]);
+        }
+        joints[5] = waist;
+        for (at, &up) in CHEST_BLOCKS_UP.iter().enumerate() {
+            joints[6 + at] = arc(waist, self.neck, up, -CHEST_BULGE, self.leans[2]);
+        }
+        joints[8] = self.neck;
+        joints
     }
 
     /// The way the chest faces: forward along it, as a shoulder slides.

@@ -809,6 +809,42 @@ fn a_fighter_landing_on_its_hand_keeps_its_wrist() {
     assert_eq!(hurt("2"), 0, "a joint slipped or tore landing on the hand");
 }
 
+/// A fighter with a back of vertebrae (`Materials::fighter_spine`) stays
+/// whole falling and getting up with another: in these three pairs its back
+/// flew apart within a step, every joint of both fighters torn, while the
+/// flesh's hold on its bones (try 2, 9.3 s), the push of its arms on its
+/// chest (try 13, 4.7 s) and the neck's flesh (try 216, 2.5 s) moved a light
+/// bone by itself rather than with its slice of the body (2026-12-19 and
+/// 12-20).
+#[test]
+fn a_back_of_vertebrae_holds_together_getting_up() {
+    let settings: Vec<(String, String)> = [
+        ("boxer_stance", "true"),
+        ("fighter_toes", "false"),
+        ("muscle_activation", "true"),
+        ("muscle_speed_strength", "true"),
+        ("joint_floor_passes", "2"),
+        ("muscle_speed_implicit", "true"),
+        ("muscle_lag", "0"),
+        ("neck_flesh_give", "0.1"),
+        ("skull_pivot_raise_mm", "19"),
+        ("neck_pin_hertz", "17"),
+        ("neck_pin_damping_ratio", "1"),
+        ("fighter_spine", "true"),
+        ("back_flesh_give", "0.3"),
+    ]
+    .map(|(name, value)| (name.to_string(), value.to_string()))
+    .to_vec();
+    for (seed, seconds) in [(2, 10.0), (13, 5.5), (216, 3.5)] {
+        let (_, tally) = try_once(Company::Pair(0.55), &settings, seed, seconds, false);
+        assert_eq!(
+            tally.self_inflicted(),
+            0,
+            "try {seed}: joints slipped or torn, or bones broken"
+        );
+    }
+}
+
 /// Prints how a movement AI's fighter stands in each stance
 /// (`profile::Stance`, `Materials::boxer_stance`), built and settled as the
 /// game builds the AI's fighters, then left two seconds in the hand-written

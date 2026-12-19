@@ -348,6 +348,10 @@ impl World {
     /// fighter's far foot slid 13 px. The trunk's and the arms' ties pull
     /// their bones alone: pulling the spine with the chest's flesh, they
     /// tipped a trunk whose ribs a hammer had broken over the hips.
+    ///
+    /// A back's vertebrae and the neck over them (`spine.rs`) are pulled with
+    /// their slice of the body: a tenth of a kilogram of bone under two of
+    /// flesh, each was moved by whichever tie pulled it last.
     pub(super) fn side_piece(&self, bone: usize) -> Option<BonePiece> {
         let below_back = self.bones.get(bone).is_some_and(|bone| {
             matches!(
@@ -355,10 +359,17 @@ impl World {
                 BonePart::Pelvis | BonePart::Thigh | BonePart::Shin | BonePart::Foot
             )
         });
-        if !below_back || self.side_bones.get(bone) != Some(&true) {
+        if !(below_back || self.vertebra(bone)) || self.side_bones.get(bone) != Some(&true) {
             return None;
         }
         self.bone_pieces.get(bone).cloned().flatten()
+    }
+
+    /// Whether bone `bone` is one of a back's vertebrae, a block of them, or
+    /// the neck's over them, whose back is solved as one this substep
+    /// (`spine.rs`): whatever pushes it pushes its whole slice of the body.
+    pub(super) fn vertebra(&self, bone: usize) -> bool {
+        self.vertebrae.get(bone) == Some(&true)
     }
 
     /// Gives `piece` the impulse `push` at `lever` from its centre of mass,
@@ -494,7 +505,13 @@ impl World {
     /// `side_hold_hertz`, damped as every joint
     /// (`Materials::bone_joint_damping_ratio`), or as a side-view fighter's
     /// head and neck joints' own, where set (`World::neck_pin_setting`).
-    fn side_hold_softness(&self, index: usize, loosened: f64, cap: f64, h: f64) -> Softness {
+    pub(super) fn side_hold_softness(
+        &self,
+        index: usize,
+        loosened: f64,
+        cap: f64,
+        h: f64,
+    ) -> Softness {
         let hertz = self.side_hold_hertz(index, loosened, cap);
         let ratio = match self.neck_pin_setting(index) {
             Some((_, ratio)) if ratio > 0.0 => ratio,

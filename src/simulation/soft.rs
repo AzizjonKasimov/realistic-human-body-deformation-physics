@@ -90,6 +90,17 @@ impl Softness {
         }
     }
 
+    /// The same constraint as a solver of many at once takes it (`spine.rs`):
+    /// the rate it closes its error at, and how much it gives for each unit
+    /// of impulse, as a share of what that impulse moves its effective mass
+    /// by.
+    pub(super) fn as_give(&self) -> (f64, f64) {
+        (
+            self.bias_rate,
+            self.impulse_scale / self.mass_scale.max(1.0e-12),
+        )
+    }
+
     /// The impulse to add to a constraint with effective mass `mass`, moving
     /// at `speed` along it with error `error`, that has given `given` already.
     pub(super) fn impulse(&self, mass: f64, speed: f64, error: f64, given: f64) -> f64 {
@@ -388,6 +399,7 @@ impl World {
             self.timed("limbs meet", |world| world.measure_clashes(h));
             self.timed("foot pieces", Self::measure_feet);
             self.timed("joint sides", Self::measure_joint_sides);
+            self.timed("spines", |world| world.measure_spines(h));
             // Where each side-view fighter's feet stand, which its legs push
             // its hips from (`balance.rs`), before the hold on the hips warm
             // starts and pushes back on them.
@@ -500,6 +512,9 @@ impl World {
         self.foot_pieces.clear();
         self.bone_pieces.clear();
         self.joint_sides.clear();
+        self.spines.clear();
+        self.in_spine.clear();
+        self.vertebrae.clear();
         self.stopped_ends.clear();
         self.side_motion.clear();
         self.loose_skin.clear();
@@ -1025,8 +1040,13 @@ impl World {
     fn solve_joints_of(&mut self, h: f64, fighters_only: bool) {
         let cap = 0.25 / h;
         let zeta = self.materials.bone_joint_damping_ratio;
+        // A back of vertebrae is solved as one, its muscles with it.
+        self.solve_spines(h);
         let sides = std::mem::take(&mut self.joint_sides);
         for index in 0..self.bone_joints.len() {
+            if self.in_spine(index) {
+                continue;
+            }
             let joint = self.bone_joints[index];
             if fighters_only
                 && !self
@@ -1192,6 +1212,9 @@ impl World {
     /// How joint `joint` holds its bones now, or `None` if it holds nothing:
     /// whole, or loose, as a break or an injury left it.
     pub(super) fn joint_hold(&self, joint: &BoneJoint) -> Option<JointHold> {
+        if joint.muscle_only {
+            return None;
+        }
         let (a, b) = (self.bones.get(joint.a)?, self.bones.get(joint.b)?);
         let m = &self.materials;
         if !joint.broken && !joint.post_fracture_limited {

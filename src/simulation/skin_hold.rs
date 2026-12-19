@@ -708,7 +708,25 @@ impl World {
             );
             let speed = dot(subtract(bone_velocity, skin_velocity), hold.normal);
             let end = bone.inverse_end_mass();
-            let bone_give = end * ((1.0 - hold.along).powi(2) + hold.along.powi(2));
+            // A vertebra is pushed with its slice of the trunk (`spine.rs`):
+            // pushed alone, a tenth of a kilogram, it was knocked 6 px out of
+            // its slice and back each step until a back flew apart
+            // (`self_harm::print_self_harm`, pairs, seed 14, 2026-12-19).
+            let slice = self
+                .vertebra(hold.bone)
+                .then(|| self.side_piece(hold.bone))
+                .flatten()
+                .map(|slice| {
+                    let at = lerp(bone.previous_a, bone.previous_b, hold.along);
+                    let lever = subtract(at, slice.centre);
+                    (slice, lever)
+                });
+            let bone_give = match &slice {
+                Some((slice, lever)) => {
+                    1.0 / slice.mass + cross(*lever, hold.normal).powi(2) / slice.inertia
+                }
+                None => end * ((1.0 - hold.along).powi(2) + hold.along.powi(2)),
+            };
             let [give_first, give_second] = hold.gives;
             let skin_give = (1.0 - hold.at).powi(2) * give_first + hold.at.powi(2) * give_second;
             if bone_give + skin_give <= EPSILON {
@@ -728,12 +746,15 @@ impl World {
                 continue;
             }
             let push = scale(hold.normal, applied);
-            speed_up_bone(
-                &mut self.bones[hold.bone],
-                scale(push, end * (1.0 - hold.along)),
-                scale(push, end * hold.along),
-                h,
-            );
+            match &slice {
+                Some((slice, lever)) => self.push_piece(slice, *lever, push, h),
+                None => speed_up_bone(
+                    &mut self.bones[hold.bone],
+                    scale(push, end * (1.0 - hold.along)),
+                    scale(push, end * hold.along),
+                    h,
+                ),
+            }
             self.speed_up_column(first, scale(push, -give_first * (1.0 - hold.at)), h);
             self.speed_up_column(second, scale(push, -give_second * hold.at), h);
             self.debug.skin_held_bones += 1;

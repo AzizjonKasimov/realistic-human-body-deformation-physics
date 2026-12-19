@@ -177,21 +177,16 @@ impl World {
     /// side-view fighter.
     pub fn fighter_low_point(&self, body: usize) -> Option<f64> {
         let rig = self.bodies.get(body)?.fighter.as_ref()?;
-        [
-            rig.pelvis,
-            rig.lumbar,
-            rig.thoracic,
-            rig.cervical,
-            rig.skull,
-        ]
-        .into_iter()
-        .chain(rig.thighs)
-        .chain(rig.upper_arms)
-        .chain(rig.forearms)
-        .chain(rig.hands)
-        .filter_map(|bone| self.bones.get(bone))
-        .map(|bone| bone.a.y.max(bone.b.y) + bone.radius)
-        .reduce(f64::max)
+        [rig.pelvis, rig.cervical, rig.skull]
+            .into_iter()
+            .chain(rig.back_bones())
+            .chain(rig.thighs)
+            .chain(rig.upper_arms)
+            .chain(rig.forearms)
+            .chain(rig.hands)
+            .filter_map(|bone| self.bones.get(bone))
+            .map(|bone| bone.a.y.max(bone.b.y) + bone.radius)
+            .reduce(f64::max)
     }
 
     /// What the knuckles of fighter `puncher`'s fist, their face's middle at

@@ -179,7 +179,7 @@ impl World {
             support(2.0);
         }
         for joint in &self.bone_joints {
-            if joint.broken {
+            if joint.broken || joint.muscle_only {
                 continue;
             }
             if joint.a == index {

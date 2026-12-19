@@ -114,6 +114,9 @@ pub struct CaptureRequest {
     side: bool,
     /// Press the keys of the engine's random fight with this seed.
     ai_fight: Option<u64>,
+    /// Bend the side-view fighters' backs this many degrees forward and then
+    /// back, slowly, over the capture's frames.
+    bend: Option<f64>,
 }
 
 /// The window size asked for with `--size`, when capturing.
@@ -162,6 +165,7 @@ pub fn request() -> Option<CaptureRequest> {
         spacing: None,
         side: false,
         ai_fight: None,
+        bend: None,
     };
     while let Some(arg) = args.next() {
         let mut value = |name: &str| {
@@ -208,6 +212,15 @@ pub fn request() -> Option<CaptureRequest> {
                 request.ai_fight = Some(
                     text.parse::<u64>()
                         .unwrap_or_else(|_| fail(&format!("`{text}` is not a fight's seed"))),
+                );
+            }
+            "--bend" => {
+                let text = value("--bend");
+                request.bend = Some(
+                    text.parse::<f64>()
+                        .ok()
+                        .filter(|degrees| (0.0..=120.0).contains(degrees))
+                        .unwrap_or_else(|| fail(&format!("`{text}` is not a bend in degrees"))),
                 );
             }
             "--spacing" => {
@@ -369,6 +382,9 @@ pub async fn run(request: CaptureRequest) {
     if request.ai_fight.is_some() && !request.side {
         fail("--ai-fight plays side-view fighters: give --side too");
     }
+    if request.bend.is_some() && !request.side {
+        fail("--bend bends side-view fighters' backs: give --side too");
+    }
     let mut fight = request.ai_fight.map(rp::RandomMoves::new);
     // The fight's punches that landed, on the head, the body, an arm and a
     // leg, to set beside the read-out's count for the same fight.
@@ -416,6 +432,19 @@ pub async fn run(request: CaptureRequest) {
             });
         }
         app.pointer_down = input.down;
+        if let Some(degrees) = request.bend {
+            // Forward, held a moment, back through the stance, held, and up
+            // again, as smoothly as a person bends.
+            let at = frame as f64 / frames.max(1) as f64;
+            let ease = |t: f64| {
+                let t = t.clamp(0.0, 1.0);
+                t * t * (3.0 - 2.0 * t)
+            };
+            let bend = ease(at / 0.22) - 2.0 * ease((at - 0.34) / 0.28) + ease((at - 0.74) / 0.22);
+            for body in 0..2 {
+                app.world.bend_back(body, degrees.to_radians() * bend);
+            }
+        }
         step_world(&mut app, &input);
         // Each time a punch rocks a fighter (`rocked.rs`), to film from.
         for (body, seen) in rocks_seen.iter_mut().enumerate() {

@@ -391,12 +391,12 @@ pub(crate) struct Stood {
 pub(crate) fn stood(world: &World, body: usize) -> Stood {
     let (rig, frame) = fighter_of(world, body);
     let pelvis = &world.bones[rig.pelvis];
-    let thorax = &world.bones[rig.thoracic];
+    let (waist, neck) = world.chest_ends(&rig);
     Stood {
         reading: read_fighter(world, body),
         leans: [
             lean_up(frame.own(pelvis.b), frame.own(pelvis.a)),
-            lean_up(frame.own(thorax.a), frame.own(thorax.b)),
+            lean_up(frame.own(waist), frame.own(neck)),
         ],
     }
 }
@@ -480,7 +480,7 @@ pub(crate) fn free_observation(
     let before = previous.copied().unwrap_or(fighter);
     let (rig, frame) = fighter_of(world, body);
     let pelvis = &world.bones[rig.pelvis];
-    let thorax = &world.bones[rig.thoracic];
+    let (waist, neck) = world.chest_ends(&rig);
     let mut out = Vec::with_capacity(FREE_OBSERVATION + TRUNK_SEEN + PRESENT_SEEN + TARGETS_SEEN);
     // The speeds over the world's last step, or as the change over the last
     // action (`Materials::ai_present_speeds`; a fighter with no step behind
@@ -500,7 +500,7 @@ pub(crate) fn free_observation(
     out.push(hips_speed.0 as f32);
     out.push(hips_speed.1 as f32);
     out.push(lean_up(frame.own(pelvis.b), frame.own(pelvis.a)) as f32);
-    out.push(lean_up(frame.own(thorax.a), frame.own(thorax.b)) as f32);
+    out.push(lean_up(frame.own(waist), frame.own(neck)) as f32);
     for place in 0..POSE_JOINTS {
         out.push(fighter.turns[place] as f32);
     }
@@ -610,8 +610,8 @@ pub(crate) fn critic_body_inputs(world: &World, body: usize, other: Option<usize
                     y: (b.a.y + b.b.y) / 2.0,
                 }));
             }
-            let thorax = &world.bones[theirs.thoracic];
-            out.push(lean_up(their_frame.own(thorax.a), their_frame.own(thorax.b)) as f32);
+            let (waist, neck) = world.chest_ends(&theirs);
+            out.push(lean_up(their_frame.own(waist), their_frame.own(neck)) as f32);
         }
         None => out.extend([0.0; 7]),
     }

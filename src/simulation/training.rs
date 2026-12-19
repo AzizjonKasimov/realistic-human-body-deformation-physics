@@ -2155,8 +2155,8 @@ impl Env {
                 .is_some_and(|mover| mover.down.is_some())
             || {
                 let (rig, frame) = self.rig();
-                let thorax = &self.world.bones[rig.thoracic];
-                lean_up(frame.own(thorax.a), frame.own(thorax.b)).abs() > FALLEN_LEAN
+                let (waist, neck) = self.world.chest_ends(&rig);
+                lean_up(frame.own(waist), frame.own(neck)).abs() > FALLEN_LEAN
             };
         // How far the hips are from where the recording puts them, each
         // measured from where it started, in metres.
@@ -2596,15 +2596,15 @@ mod tests {
             let settings = [format!("feet_grip_by_floor={by_floor}")];
             let mut env = Env::new(Clip::Advance, assist, &settings, TRAINING_WIDTH);
             let (rig, frame) = env.rig();
-            let thorax = &env.world.bones[rig.thoracic];
+            let (waist, neck) = env.world.chest_ends(&rig);
             let pelvis = &env.world.bones[rig.pelvis];
             println!(
                 "assist {assist}, feet grip by the floor {by_floor}: hips {:?}, pelvis a {:?} b {:?}, thorax a {:?} b {:?}, down {}",
                 env.follow.first_body.hips,
                 frame.own(pelvis.a),
                 frame.own(pelvis.b),
-                frame.own(thorax.a),
-                frame.own(thorax.b),
+                frame.own(waist),
+                frame.own(neck),
                 env.world.bodies[0].mover.as_ref().is_some_and(|m| m.down.is_some()),
             );
             // The whole recording, a line each half second.

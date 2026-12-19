@@ -227,7 +227,7 @@ impl JointDrive {
 /// relaxed joint is damped a few times less than a tensed one (Bennett et al.
 /// 1992; Gomi and Osu 1998, 0.76 N·m·s/rad at the relaxed elbow against
 /// several at a tensed one).
-const LIMP_DAMPING_SHARE: f64 = 0.25;
+pub(super) const LIMP_DAMPING_SHARE: f64 = 0.25;
 
 /// A limb, on the viewer's left or right, or none for the head and trunk.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -460,6 +460,10 @@ struct PostureHold {
     /// For each bone: its index, its weight, its `tau` and `sigma`, and one
     /// over the mass at each of its ends.
     bones: [(usize, f64, f64, f64, f64); 2],
+    /// For each bone that is a vertebra (`spine.rs`), how far the point's
+    /// place lies from the middle of the mass it carries: the point pulls on
+    /// the vertebra's whole slice of the trunk there.
+    levers: [Option<Vec2>; 2],
 }
 
 impl PostureHold {
@@ -469,12 +473,14 @@ impl PostureHold {
         point_inverse_mass: f64,
         binding: PostureBinding,
         bones: &[BoneSegment],
+        slices: Option<&[Option<sides::BonePiece>]>,
         h: f64,
     ) -> Option<Self> {
         let mut target = Vec2::default();
         let mut velocity = Vec2::default();
         let mut inverse_mass = point_inverse_mass;
         let mut held = [(MISSING_BONE, 0.0, 0.0, 0.0, 0.0); 2];
+        let mut levers = [None; 2];
         let mut total = 0.0;
         for slot in 0..2 {
             let index = binding.bones[slot];
@@ -495,6 +501,21 @@ impl PostureHold {
                 scale(subtract(bone.b, bone.previous_b), 1.0 / h),
             );
             velocity = add(velocity, scale(moving, weight));
+            held[slot] = (index, weight, tau, sigma, 0.0);
+            total += weight;
+            // A vertebra is a short bone of a tenth of a kilogram whose flesh
+            // reaches 20 cm in front of it. Pulling on it alone, the flesh
+            // spun it about in its slice of the trunk, which the joints then
+            // moved with it to put it back, further each step, until the
+            // back flew apart (`self_harm::print_self_harm`, pairs, seed 2,
+            // 2026-12-19): it pulls on the slice.
+            if let Some(slice) = slices.and_then(|slices| slices.get(index)?.as_ref()) {
+                let lever = subtract(anchor(bone.previous_a, bone.previous_b), slice.centre);
+                inverse_mass +=
+                    weight * weight * (1.0 / slice.mass + dot(lever, lever) / slice.inertia);
+                levers[slot] = Some(lever);
+                continue;
+            }
             // A broken piece asleep on the floor stays put.
             let end = if bone.sleeping && free_bone_fragment(*bone) {
                 0.0
@@ -505,14 +526,14 @@ impl PostureHold {
                 * weight
                 * end
                 * ((1.0 - tau) * (1.0 - tau) + tau * tau + 2.0 * sigma * sigma);
-            held[slot] = (index, weight, tau, sigma, end);
-            total += weight;
+            held[slot].4 = end;
         }
         (total > 0.5 && inverse_mass > EPSILON).then_some(Self {
             target,
             velocity,
             inverse_mass,
             bones: held,
+            levers,
         })
     }
 }
@@ -686,6 +707,7 @@ impl World {
             .into_iter()
             .map(|turgor| turgor.max(0.0).sqrt())
             .collect();
+        let slices = self.vertebrae_slices();
         for index in 0..self.points.len() {
             let point = self.points[index];
             // A ghost is not flesh of its own and has no place to keep, and
@@ -710,6 +732,7 @@ impl World {
                 self.inverse_masses[index],
                 point_hold.posture,
                 &self.bones,
+                slices.as_deref(),
                 h,
             ) else {
                 continue;
@@ -740,7 +763,13 @@ impl World {
         let w = self.inverse_masses[index];
         let point = &mut self.points[index];
         point.position = add(point.position, scale(impulse, w * h));
-        for &(bone, weight, tau, sigma, end) in &hold.bones {
+        for (&(bone, weight, tau, sigma, end), lever) in hold.bones.iter().zip(hold.levers) {
+            if let Some(lever) = lever {
+                if let Some(slice) = self.side_piece(bone) {
+                    self.push_piece(&slice, lever, scale(impulse, -weight), h);
+                }
+                continue;
+            }
             if bone == MISSING_BONE || end <= 0.0 {
                 continue;
             }
@@ -754,8 +783,20 @@ impl World {
         }
     }
 
+    /// Each vertebra's slice of the trunk, by its bone, as the joints move it
+    /// this substep (`side_piece`); `None` in a world with no back of
+    /// vertebrae, whose flesh pulls on its bones alone.
+    fn vertebrae_slices(&self) -> Option<Vec<Option<sides::BonePiece>>> {
+        (!self.vertebrae.is_empty()).then(|| {
+            (0..self.bones.len())
+                .map(|bone| self.side_piece(bone).filter(|_| self.vertebra(bone)))
+                .collect()
+        })
+    }
+
     /// Gives every point the impulse that held it in its place last substep.
     pub(super) fn warm_start_posture(&mut self, h: f64) {
+        let slices = self.vertebrae_slices();
         for index in 0..self.points.len() {
             let point = self.points[index];
             let point_hold = self.point_holds[index];
@@ -769,6 +810,7 @@ impl World {
                 self.inverse_masses[index],
                 point_hold.posture,
                 &self.bones,
+                slices.as_deref(),
                 h,
             ) else {
                 continue;
@@ -1646,8 +1688,10 @@ impl World {
                     scale(meant, stretch),
                 )
             };
-            self.bone_joints[index].hold =
-                subtract(joint.hold, scale(subtract(off, meant), LEARN_WEIGHT_RATE));
+            if !joint.muscle_only {
+                self.bone_joints[index].hold =
+                    subtract(joint.hold, scale(subtract(off, meant), LEARN_WEIGHT_RATE));
+            }
             // The toes' spring rests with them straight, whatever the floor
             // bends them to under a foot standing on its ball: taught to
             // hold them straight against it, they would press the floor
@@ -1720,7 +1764,7 @@ impl World {
 
     /// Whether body `body` is a side-view fighter whose muscles keep within
     /// its joints' ranges (`fighter::Rig::aims_within_ranges`).
-    fn aims_within_ranges(&self, body: usize) -> bool {
+    pub(super) fn aims_within_ranges(&self, body: usize) -> bool {
         self.bodies
             .get(body)
             .and_then(|state| state.fighter.as_ref())
@@ -1750,8 +1794,9 @@ impl World {
                 continue;
             }
             // A punch's or a lean's muscles move the whole limb or trunk
-            // (`punch.rs`, `lean.rs`).
-            if self.punch_drives(index) || self.lean_drives(index) {
+            // (`punch.rs`, `lean.rs`), and a back of vertebrae's long ones
+            // are solved with its joints (`spine.rs`).
+            if self.punch_drives(index) || self.lean_drives(index) || self.in_spine(index) {
                 continue;
             }
             let turn = JointTurn::of(&joint, &self.bones);
@@ -1853,7 +1898,10 @@ impl World {
     /// units: none across a broken joint or bone, less the further the joint
     /// has come out of place. A limb hanging from a break only damps.
     pub(super) fn drive_limit(&self, joint: &BoneJoint) -> f64 {
-        if !self.joint_holds(joint) || joint.drive.stiffness <= 0.0 {
+        if !self.joint_holds(joint)
+            || joint.drive.stiffness <= 0.0
+            || self.spans_a_torn_joint(joint)
+        {
             return 0.0;
         }
         joint.drive.max_torque * (1.0 - joint.subluxation).max(0.0) * self.newton_metres()

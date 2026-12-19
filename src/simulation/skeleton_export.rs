@@ -231,13 +231,25 @@ fn print_skeleton() {
         } else {
             (forward, back)
         };
-        let range = hinge.map_or("null".to_string(), |_| {
+        // A joint between two vertebrae (`spine.rs`) turns as the hinges do,
+        // counted from where it was built.
+        let level = rig.spine.is_some_and(|spine| spine.joints.contains(&index));
+        let range = if hinge.is_some() || level {
             let (low, high) = turn_range(&joint, frame.facing);
             numbers(&[low, high])
-        });
-        let turn = hinge.map_or("null".to_string(), |place| {
-            format!("{:.6}", reading.turns[place])
-        });
+        } else {
+            "null".to_string()
+        };
+        let turn = match hinge {
+            Some(place) => format!("{:.6}", reading.turns[place]),
+            None if level => format!(
+                "{:.6}",
+                -frame.facing * world.joint_turn(index).unwrap_or_default()
+            ),
+            None => "null".to_string(),
+        };
+        // What its muscles hold now, up its turn.
+        let held = -frame.facing * world.joint_torque(index);
         let turning_mass = world
             .joint_sides
             .get(index)
@@ -285,7 +297,7 @@ fn print_skeleton() {
             });
         let _ = writeln!(
             out,
-            "    {{\"index\": {index}, \"name\": \"{}\", \"hinge\": {}, \"a\": {}, \"b\": {}, \"t_a\": {:.6}, \"t_b\": {:.6}, \"seat_px\": {}, \"rest_gap_m\": {:.6}, \"anchor_a\": {}, \"anchor_b\": {}, \"rest_angle\": {:.6}, \"min_angle\": {:.6}, \"max_angle\": {:.6}, \"angle_now\": {:.6}, \"turn_range\": {range}, \"turn\": {turn}, \"stiffness\": {:.4}, \"damping\": {:.4}, \"max_torque\": {:.4}, \"strength_up_turn\": {:.4}, \"strength_down_turn\": {:.4}, \"aim\": {:.6}, \"swing\": {:.6}, \"fastest\": {:.4}, \"rise\": {:.4}, \"activation\": {}, \"limb\": \"{:?}\", \"turning_mass_kgm2\": {turning_mass:.8}, \"stiffness_allowed\": {allowed:.4}, \"pin\": {pin}}}{}",
+            "    {{\"index\": {index}, \"name\": \"{}\", \"hinge\": {}, \"a\": {}, \"b\": {}, \"t_a\": {:.6}, \"t_b\": {:.6}, \"seat_px\": {}, \"rest_gap_m\": {:.6}, \"anchor_a\": {}, \"anchor_b\": {}, \"rest_angle\": {:.6}, \"min_angle\": {:.6}, \"max_angle\": {:.6}, \"angle_now\": {:.6}, \"turn_range\": {range}, \"turn\": {turn}, \"stiffness\": {:.4}, \"damping\": {:.4}, \"max_torque\": {:.4}, \"strength_up_turn\": {:.4}, \"strength_down_turn\": {:.4}, \"aim\": {:.6}, \"swing\": {:.6}, \"fastest\": {:.4}, \"rise\": {:.4}, \"muscles_nm\": {held:.4}, \"activation\": {}, \"limb\": \"{:?}\", \"turning_mass_kgm2\": {turning_mass:.8}, \"stiffness_allowed\": {allowed:.4}, \"pin\": {pin}}}{}",
             joint_name(&world, index),
             hinge.map_or("null".to_string(), |p| p.to_string()),
             joint.a,
@@ -315,6 +327,48 @@ fn print_skeleton() {
         );
     }
     let _ = writeln!(out, "  ],");
+
+    // A back of vertebrae (`spine.rs`): its bones from the sacrum up, the
+    // joint under each, how stiffly its discs and ligaments hold it (newton
+    // metres a radian, and a radian a second), the share of a bend it takes,
+    // which of them each long muscle crosses (the lower back's, then the
+    // chest's: the AI's first two hinges), and where the chest's ends lie by
+    // which its lean is read (`World::chest_ends`). Null for a back of rods.
+    let spine_text = rig.spine.map_or("null".to_string(), |back| {
+        let list = |items: &[usize]| {
+            let items: Vec<String> = items.iter().map(usize::to_string).collect();
+            items.join(", ")
+        };
+        let stiffness: Vec<f64> = spine::LEVELS
+            .iter()
+            .map(|level| level.stiffness * world.materials.spine_stiffness)
+            .collect();
+        let damping: Vec<f64> = stiffness
+            .iter()
+            .map(|stiffness| stiffness * spine::LEVEL_DAMPING_TIME)
+            .collect();
+        let share: Vec<f64> = (0..spine::BONES).map(spine::share_of_region).collect();
+        let names: Vec<String> = spine::LEVELS
+            .iter()
+            .map(|level| format!("\"{}\"", level.name))
+            .collect();
+        let (waist, neck) = world.chest_ends(&rig);
+        format!(
+            "{{\"bones\": [{}], \"joints\": [{}], \"names\": [{}], \"stiffness\": {}, \"damping\": {}, \"share\": {}, \"regions\": [{}], \"chest_ends\": [{}, {}]}}",
+            list(&back.bones),
+            list(&back.joints),
+            names.join(", "),
+            numbers(&stiffness),
+            numbers(&damping),
+            numbers(&share),
+            spine::REGIONS
+                .map(|(from, to)| format!("[{from}, {to}]"))
+                .join(", "),
+            pair(own(waist)),
+            pair(own(neck)),
+        )
+    });
+    let _ = writeln!(out, "  \"spine\": {spine_text},");
 
     // The soles: the flesh held mostly to each foot's bone, its lowest
     // points' span along the floor, in the fighter's own frame; and how high

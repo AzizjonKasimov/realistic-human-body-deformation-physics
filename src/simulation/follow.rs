@@ -232,8 +232,8 @@ pub(crate) fn read_fighter(world: &World, body: usize) -> Reading {
 /// radians, in its own frame.
 pub(crate) fn chest_lean(world: &World, body: usize) -> f64 {
     let (rig, frame) = fighter_of(world, body);
-    let thorax = &world.bones[rig.thoracic];
-    lean_up(frame.own(thorax.a), frame.own(thorax.b))
+    let (waist, neck) = world.chest_ends(&rig);
+    lean_up(frame.own(waist), frame.own(neck))
 }
 
 /// A fighter following a recorded move: the move, how far into it, and the
@@ -459,7 +459,7 @@ impl Follower {
         );
         let (rig, frame) = fighter_of(world, body);
         let pelvis = &world.bones[rig.pelvis];
-        let thorax = &world.bones[rig.thoracic];
+        let (waist, neck) = world.chest_ends(&rig);
         let mut out = Vec::with_capacity(size);
         // Nothing here jumps when a held move goes back in its held part
         // (`loop_back`): how far into the recording it was and how far the
@@ -473,7 +473,7 @@ impl Follower {
         // The pelvis runs down from the sacrum (`a`) to the hips (`b`), the
         // chest up from the waist (`a`) to the neck (`b`).
         out.push(lean_up(frame.own(pelvis.b), frame.own(pelvis.a)) as f32);
-        out.push(lean_up(frame.own(thorax.a), frame.own(thorax.b)) as f32);
+        out.push(lean_up(frame.own(waist), frame.own(neck)) as f32);
         for place in 0..POSE_JOINTS {
             out.push(fighter.turns[place] as f32);
         }

@@ -654,9 +654,12 @@ impl World {
                 .map(|support| (support.piece.clone(), support.at))
                 .collect();
             let given = stance.chest_given;
-            let Some(chest) = self.bone_pieces.get(thoracic).cloned().flatten() else {
+            // The whole chest: pushed on the block of vertebrae its arms hang
+            // on alone, that block was shaken out from between them.
+            let Some(slab) = self.chest_slab(rig) else {
                 continue;
             };
+            let chest = slab.whole.clone();
             if hands.is_empty() {
                 continue;
             }
@@ -690,7 +693,7 @@ impl World {
             if let Some(stance) = self.stances.get_mut(body).and_then(Option::as_mut) {
                 stance.chest_given = held;
             }
-            self.push_piece(&chest, lever, change, h);
+            self.push_slab(&slab, lever, change, h);
             let places: Vec<f64> = hands.iter().map(|(_, place)| place.x).collect();
             let shares = weight_shares(&places, at.x);
             for ((hand, place), share) in hands.iter().zip(shares) {
@@ -711,10 +714,11 @@ impl World {
             let bone = self.bones[bone];
             (frame.own(bone.a), frame.own(bone.b))
         };
+        let both = |(low, high): (Vec2, Vec2)| (frame.own(low), frame.own(high));
         let mut pose = profile::measured(&BonePlaces {
             pelvis: ends(rig.pelvis),
-            lumbar: ends(rig.lumbar),
-            thoracic: ends(rig.thoracic),
+            lumbar: both(self.lower_back_ends(rig)),
+            thoracic: both(self.chest_ends(rig)),
             cervical: ends(rig.cervical),
             skull: ends(rig.skull),
             feet: rig.feet.map(ends),
@@ -817,8 +821,8 @@ impl World {
     /// its feet in front, a fighter sitting on its heels tried again and
     /// again and never got its feet out from under it.
     fn way_up(&self, rig: &fighter::Rig, frame: &Frame) -> (Route, usize) {
-        let chest = self.bones[rig.thoracic];
-        let (low, high) = (frame.own(chest.a), frame.own(chest.b));
+        let (waist, neck) = self.chest_ends(rig);
+        let (low, high) = (frame.own(waist), frame.own(neck));
         let lean = libm::atan2(high.0 - low.0, high.1 - low.1);
         let now = self.measured_pose(rig, frame);
         let feet_under = now.feet.iter().all(|foot| foot.ball.0 < now.hips.0);

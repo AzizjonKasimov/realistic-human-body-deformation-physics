@@ -1351,7 +1351,7 @@ pub(super) fn into_range(turn: f64, (low, high): (f64, f64)) -> f64 {
 pub(super) fn round_to_range(angle: f64, (low, high): (f64, f64)) -> f64 {
     let full = 2.0 * PI;
     // The same way round, at or above the low end and less than a turn on.
-    let mut up = angle;
+    let mut up = tame_angle(angle);
     while up < low {
         up += full;
     }
@@ -1763,12 +1763,13 @@ impl World {
             .filter(|&other| other != body)
             .filter_map(|other| {
                 let rig = self.bodies[other].fighter.as_ref()?;
-                let bone = self.bones.get(rig.lumbar)?;
+                self.bones.get(rig.lumbar)?;
+                let (low, high) = self.lower_back_ends(rig);
                 // The world's y runs down: the chest's end is the higher.
-                let (top, bottom) = if bone.a.y < bone.b.y {
-                    (bone.a, bone.b)
+                let (top, bottom) = if low.y < high.y {
+                    (low, high)
                 } else {
-                    (bone.b, bone.a)
+                    (high, low)
                 };
                 Some(lerp(top, bottom, BODY_TARGET))
             })
@@ -1874,13 +1875,8 @@ impl World {
     /// it then travels, since a step begins moving each thing as far as the
     /// last moved it (`split_step_into_substeps`).
     fn shove_trunk(&mut self, body: usize, rig: &fighter::Rig, newton_seconds: f64, dt: f64) {
-        let spine = [
-            rig.pelvis,
-            rig.lumbar,
-            rig.thoracic,
-            rig.cervical,
-            rig.skull,
-        ];
+        let mut spine = vec![rig.pelvis, rig.cervical, rig.skull];
+        spine.extend(rig.back_bones());
         let trunk: Vec<usize> = (0..self.bones.len())
             .filter(|&bone| {
                 spine.contains(&bone)

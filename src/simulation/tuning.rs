@@ -114,6 +114,8 @@ named_settings!(
     skull_pivot_raise_mm,
     neck_flesh_give,
     back_flesh_give,
+    fighter_spine,
+    spine_stiffness,
     muscle_fatigue,
     skin_shear_modulus,
     skin_thickness,

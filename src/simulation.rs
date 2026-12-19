@@ -48,6 +48,7 @@ mod sight;
 mod skeleton_export;
 mod skin_hold;
 mod soft;
+mod spine;
 mod stance;
 mod stopped_ends;
 mod tendons;
@@ -840,6 +841,16 @@ pub struct Materials {
     /// over its feet in a boxer's crouch where the engine's tipped back over
     /// its rear foot (the user's eye, 2026-12-18; `stand_check.py`).
     pub back_flesh_give: f64,
+    /// Whether a side-view fighter's back is built of vertebrae (`spine.rs`):
+    /// five in the lower back and the chest's twelve in three blocks, each
+    /// turning on the next within a real level's range, bent by
+    /// one long muscle across the lower back and one across the chest's. Off
+    /// as built, so that the game's fighters and the AIs trained before it
+    /// keep the two rods they had (2026-12-19).
+    pub fighter_spine: bool,
+    /// How many times as stiff as a real level's the discs and ligaments of
+    /// such a back are (`spine::LEVELS`), for trials.
+    pub spine_stiffness: f64,
     /// How many times as fast as holding still the side-view fighters' arm
     /// muscles tire shortening at their fastest, as they do throwing a punch
     /// (`fatigue.rs`): 1 at the rates measured on muscles holding still, and
@@ -1190,6 +1201,8 @@ impl Default for Materials {
             skull_pivot_raise_mm: 0.0,
             neck_flesh_give: 0.0,
             back_flesh_give: 0.0,
+            fighter_spine: false,
+            spine_stiffness: 1.0,
             muscle_fatigue: fatigue::FAST_FATIGUE,
             hip_hold_damping_ratio: 1.0,
             // Living skin's Young's modulus is about 0.5-0.6 MPa at small
@@ -1962,6 +1975,10 @@ pub struct BoneJoint {
     /// It joins the two pieces of a broken bone at the break: the tissue
     /// round a break keeps its pieces together (`fracture_bone`).
     pub fracture_link: bool,
+    /// It holds no bones together: a long muscle across several joints of a
+    /// back of vertebrae (`spine.rs`), which turns the bones at its two ends
+    /// against each other.
+    pub muscle_only: bool,
 }
 
 impl Default for BoneJoint {
@@ -1992,6 +2009,7 @@ impl Default for BoneJoint {
             drive: JointDrive::default(),
             drive_impulse: 0.0,
             fracture_link: false,
+            muscle_only: false,
         }
     }
 }
@@ -2774,6 +2792,14 @@ pub struct World {
     /// The two pieces each joint that holds its bones with their flesh holds
     /// together this substep (`sides.rs`).
     joint_sides: Vec<Option<sides::JointSides>>,
+    /// Each fighter's back of vertebrae as this substep solves it, and
+    /// whether each joint is one of theirs (`spine.rs`).
+    spines: Vec<spine::Chain>,
+    in_spine: Vec<bool>,
+    /// Whether each bone is a vertebra, a block of them, or the neck's bone
+    /// over them, of a back solved so this substep; empty in a world with
+    /// none.
+    vertebrae: Vec<bool>,
     /// Each hand or foot whose joint stands at its stop this substep, by
     /// its bone (`stopped_ends.rs`).
     stopped_ends: Vec<Option<stopped_ends::StoppedEnd>>,
@@ -2906,6 +2932,9 @@ impl World {
             foot_flesh_push: Vec::new(),
             bone_pieces: Vec::new(),
             joint_sides: Vec::new(),
+            spines: Vec::new(),
+            in_spine: Vec::new(),
+            vertebrae: Vec::new(),
             stopped_ends: Vec::new(),
             foot_floor_shares: Vec::new(),
             side_motion: Vec::new(),
@@ -6517,6 +6546,7 @@ impl World {
             let mut joint = self.bone_joints[i];
             if joint.broken
                 || joint.post_fracture_limited
+                || joint.muscle_only
                 || joint.a >= self.bones.len()
                 || joint.b >= self.bones.len()
             {
@@ -9178,6 +9208,25 @@ mod tests {
         fn move_tool_for_test(&mut self, dt: f64, input: &InputState) {
             self.move_tool(input, dt);
         }
+    }
+
+    /// The wild angle of a body that has blown up is brought within a turn at
+    /// once (`tame_angle`): taken off a turn at a time, it never got smaller
+    /// and the play hung. An ordinary one is counted round as ever.
+    #[test]
+    fn a_wild_angle_is_counted_round_at_once() {
+        for wild in [1.0e18, -3.0e22, f64::INFINITY, f64::NAN] {
+            let wrapped = wrap_angle(wild);
+            assert!(wrapped.is_nan() || wrapped.abs() <= PI, "{wild}: {wrapped}");
+            let round = mover::round_to_range(wild, (-1.0, 2.0));
+            assert!(round.is_nan() || round.abs() <= 3.0 * PI, "{wild}: {round}");
+        }
+        let turns = 7.0 - PI * 2.0;
+        assert_eq!(wrap_angle(7.0).to_bits(), turns.to_bits());
+        assert_eq!(
+            mover::round_to_range(7.0, (-1.0, 2.0)).to_bits(),
+            turns.to_bits()
+        );
     }
 
     /// The floor lifts a side-view fighter's bone that sank below it with
@@ -12568,7 +12617,24 @@ fn lerp(a: Vec2, b: Vec2, t: f64) -> Vec2 {
     }
 }
 
-fn wrap_angle(mut angle: f64) -> f64 {
+/// Past how many radians an angle is wild: no bone or joint of a body in one
+/// piece turns through a thousandth of it in a play.
+const WILD_ANGLE: f64 = 1.0e6;
+
+/// `angle`, or for a wild one the same way round within a turn of nothing. A
+/// body that has blown up turns by 10^18 radians, from which taking a turn off
+/// leaves the same number, so counted round a turn at a time it hung the play
+/// (a fighter pulled apart by a bug, `self_harm::print_self_harm`, 2026-12-19).
+fn tame_angle(angle: f64) -> f64 {
+    if angle.abs() > WILD_ANGLE {
+        angle % (2.0 * PI)
+    } else {
+        angle
+    }
+}
+
+fn wrap_angle(angle: f64) -> f64 {
+    let mut angle = tame_angle(angle);
     while angle > PI {
         angle -= PI * 2.0;
     }

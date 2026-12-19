@@ -163,6 +163,10 @@ pub fn place_name_on(world: &World, at: Vec2, part: Option<(u8, u8)>) -> String 
         return "the body".to_string();
     };
     let bone = &world.bones()[index];
+    if let Some((_, lower)) = world.vertebra_name(index) {
+        let place = if lower { "belly" } else { "chest" };
+        return format!("the {}{place}", whose(world, bone.body));
+    }
     if bone.part == BonePart::Spine {
         // Down the trunk: the chest above the lowest ribs, the belly below.
         let t = {
@@ -182,7 +186,10 @@ pub fn bone_name(world: &World, index: usize) -> String {
     let Some(bone) = world.bones().get(index) else {
         return format!("bone {index}");
     };
-    let whole = format!("{}{}", bone_side(world, bone), bone.part.name());
+    let whole = match world.vertebra_name(index) {
+        Some((name, _)) => format!("{}spine at {name}", whose(world, bone.body)),
+        None => format!("{}{}", bone_side(world, bone), bone.part.name()),
+    };
     if bone.splinter {
         format!("a splinter of the {whole} (bone {index})")
     } else if bone.fractured {
@@ -211,6 +218,9 @@ pub fn joint_name(world: &World, index: usize) -> String {
     };
     if joint.fracture_link {
         return format!("the break in the {side}{}", a.part.name());
+    }
+    if let Some(name) = world.back_joint_name(index) {
+        return format!("the {}{name}", whose(world, b.body));
     }
     use BonePart::*;
     let name = match (a.part, b.part) {
