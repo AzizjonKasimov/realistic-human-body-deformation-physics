@@ -5,9 +5,10 @@ that it stands with its muscles aimed at the stance.
 
 Prints: what the copy's AI would see standing beside what the engine's saw
 (`skeleton.json`'s observation), number by number where they differ; that
-each joint's turn moves with its coordinate one for one; then the copy held
-in the stance for `--seconds`: its hips' height, its leans, its feet's slide,
-and how hard its muscles work, every half second.
+each joint's turn moves with its coordinate one for one; how near the copy's
+muscles are to shaking it (`shakes`), with the joints that would; then the
+copy held in the stance for `--seconds`: its hips' height, its leans, its
+feet's slide, and how hard its muscles work, every half second.
 """
 
 from __future__ import annotations
@@ -28,6 +29,36 @@ NAMES = (
     + ["lead foot x", "lead foot y", "lead fist x", "lead fist y", "rear foot x", "rear foot y", "rear fist x", "rear fist y"]
     + [f"trunk {i}" for i in range(6)] + ["stand", "advance", "retreat", "jab", "cross", "age", "other", "jaw x", "jaw y"]
 )
+
+
+# Over this, muscles at their strength flip their pieces' speed from one step to
+# the next and the copy shakes itself (`shakes`): measured so at 3.2 and more
+# (the back of the copies before 2026-12-20, the neck's 6.1), and not at 1.7.
+SHAKES_OVER = 2.0
+
+
+def shakes(f: Fighter) -> list[tuple[float, list[str]]]:
+    """How near the copy `f`, as it stands, is to its muscles shaking it: for
+    each way its joints can move together, the worst first, half the physics
+    step times the muscles' damping over the turning mass they meet, and the
+    joints that move most in it. MuJoCo damps a muscle within a step only
+    while it pulls under its strength; at its strength it pulls in full all
+    step long, and over 1 that can turn a piece's speed about, so that the
+    next step asks for as much the other way. A little turning mass of the
+    joint's own (`build_model.BACK_ARMATURE`, `NECK_ARMATURE`,
+    `WRIST_ARMATURE`) brings it under."""
+    m, d = f.model, f.data
+    mass = np.zeros((m.nv, m.nv))
+    mujoco.mj_fullM(m, d, mass)
+    turns = np.zeros((JOINTS, m.nv))
+    for j in range(JOINTS):
+        turns[j, f.long[j].vadr if j in f.long else f.vadr[j]] = 1.0
+    damping = -(m.actuator_biasprm[f.servo, 2] + m.actuator_biasprm[f.speed_act, 2])
+    eased = np.linalg.inv(mass + m.opt.timestep * np.diag(m.dof_damping))
+    root = np.sqrt(damping)[:, None]
+    size, ways = np.linalg.eigh(0.5 * m.opt.timestep * root * (turns @ eased @ turns.T) * root.T)
+    names = f.meta["hinge_names"]
+    return [(float(size[k]), [names[j] for j in np.argsort(-np.abs(ways[:, k]))[:2]]) for k in np.argsort(-size)]
 
 
 def main():
@@ -58,6 +89,12 @@ def main():
         mujoco.mj_kinematics(f.model, f.data)
         worst = max(worst, abs(f.turns()[j] - (f.turn_now[j] + 0.1)))
     print(f"A joint's coordinate moved 0.1 rad moves its turn by 0.1 within {worst:.1e} rad")
+
+    f.reset_stance()
+    worst = shakes(f)[:3]
+    print("How near its muscles are to shaking it: " + ", ".join(f"{size:.1f} ({' and '.join(moved)})" for size, moved in worst)
+          + (f"; OVER {SHAKES_OVER:g}: give those joints turning mass (build_model.py)" if worst[0][0] > SHAKES_OVER
+             else f"; under {SHAKES_OVER:g}, it does not"))
 
     # Held in the stance.
     f.reset_stance()
