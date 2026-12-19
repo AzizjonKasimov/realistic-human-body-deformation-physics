@@ -6,8 +6,8 @@ commit's frames above the working tree's, to show how a change alters what the
 body does under a blow.
 
 .DESCRIPTION
-The commit's app is built once and kept as bench.ps1 keeps it
-(target\compare\apps\<commit>). Each side plays in the real app through
+The commit's app is built once and kept as bench.ps1 keeps it (the main
+checkout's target\compare\apps\<commit>). Each side plays in the real app through
 capture.ps1, which saves the screen every -Every steps, so the frames in a
 column show the same moment. Output goes to output\before_after by default:
 each side's frames and NAME-before-after.png.

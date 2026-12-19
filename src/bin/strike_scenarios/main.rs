@@ -282,6 +282,12 @@ struct Options {
     why: Option<rp::inspect::Why>,
     /// The moved-body tests instead of playing.
     moved: bool,
+    /// With `--moved`, the Kth of N slices of the scenarios alone, written
+    /// for `--join-moved` (K counted from 1).
+    part: Option<(usize, usize)>,
+    /// Folders of `--moved --part` runs to join into one report instead of
+    /// playing.
+    join_moved: Vec<PathBuf>,
     /// Twin runs instead of playing: each scenario beside a mirrored or
     /// moved copy, compared phase by phase, explaining this frame.
     twin: Option<twin::TwinWay>,
@@ -397,6 +403,13 @@ fn main() {
         }
         return;
     }
+    if !options.join_moved.is_empty() {
+        if let Err(message) = moved::join_moved(&options.join_moved, &output_dir) {
+            eprintln!("{message}");
+            process::exit(2);
+        }
+        return;
+    }
     if let Some(count) = options.random {
         random_blows(
             count,
@@ -488,7 +501,7 @@ fn main() {
         return;
     }
     if options.moved {
-        moved_body_tests(&selected, &output_dir);
+        moved_body_tests(&selected, &output_dir, options.part);
         return;
     }
     if let Some(way) = options.twin {
@@ -569,6 +582,8 @@ fn parse_options() -> Result<Options, String> {
         watch: Watch::default(),
         why: None,
         moved: false,
+        part: None,
+        join_moved: Vec::new(),
         twin: None,
         twin_frame: None,
         random: None,
@@ -700,6 +715,24 @@ fn parse_options() -> Result<Options, String> {
             }
             "--journal" => options.watch.journal = true,
             "--moved" => options.moved = true,
+            "--part" => {
+                let spec = args.next().ok_or("--part needs K/N")?;
+                let parsed = spec
+                    .split_once('/')
+                    .and_then(|(part, parts)| {
+                        Some((part.parse::<usize>().ok()?, parts.parse::<usize>().ok()?))
+                    })
+                    .filter(|&(part, parts)| part >= 1 && part <= parts);
+                options.part = Some(
+                    parsed.ok_or_else(|| format!("--part takes K/N, 1 <= K <= N, got `{spec}`"))?,
+                );
+            }
+            "--join-moved" => {
+                let folder = args
+                    .next()
+                    .ok_or("--join-moved needs a folder of a --moved --part run")?;
+                options.join_moved.push(PathBuf::from(folder));
+            }
             "--mirrored" => options.mirrored = true,
             "--twin" => {
                 let way = args.next().ok_or("--twin needs mirrored or across")?;
@@ -783,6 +816,9 @@ fn parse_options() -> Result<Options, String> {
     }
     if options.mix.is_some() && options.fights.is_none() {
         return Err("--mix chooses the presses --fights plays".to_string());
+    }
+    if options.part.is_some() && !options.moved {
+        return Err("--part plays a slice of the scenarios' --moved tests".to_string());
     }
     rp::scenarios::use_settings(rp::parse_settings(&options.settings)?);
     if !options.race.is_empty() {

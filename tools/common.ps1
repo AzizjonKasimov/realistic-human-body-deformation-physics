@@ -65,53 +65,238 @@ function Test-SameFiles([string]$Root, [string]$Sha, [string[]]$Paths) {
     return -not @(& git -C $Root ls-files --others --exclude-standard -- @Paths)
 }
 
-# Whether this checkout's code the simulation is built from (src, which holds
-# the trained AIs and recordings too, Cargo.toml, Cargo.lock, vendor) is commit
-# $Sha's: its runs then play as that commit's do, bit for bit, and need not be
-# played twice.
-function Test-SameEngineCode([string]$Sha) {
-    return Test-SameFiles (Get-RepoRoot) $Sha @("src", "Cargo.toml", "Cargo.lock", "vendor")
+# The code the simulation is built from: src (which holds the trained AIs and
+# recordings too), the tests, Cargo.toml, Cargo.lock, vendor, and cargo's
+# settings.
+$EngineCodePaths = @("src", "tests", "Cargo.toml", "Cargo.lock", "vendor", ".cargo")
+
+# The repository's main checkout, whose .git every worktree of it shares.
+function Get-MainCheckout {
+    $common = & git -C (Get-RepoRoot) rev-parse --path-format=absolute --git-common-dir
+    if ($LASTEXITCODE -ne 0 -or -not $common) {
+        throw "git rev-parse --git-common-dir failed in $(Get-RepoRoot)"
+    }
+    return Split-Path -Parent ([IO.Path]::GetFullPath("$common".Trim()))
 }
 
-# A checkout of commit $Sha in a git worktree under target\compare, made once
+# Where the commits that compare.ps1, bench.ps1, fight_check.ps1, and
+# merge_check.ps1 check against are checked out and built, and where what the
+# checks played is kept: the main checkout's target\compare, which the main
+# checkout and every worktree share, so each is built and played once for all
+# sessions.
+function Get-CompareRoot {
+    return Join-Path (Get-MainCheckout) "target\compare"
+}
+
+# The Rust compiler's version, which a key holds: another compiler may build
+# the same code into a program that plays differently.
+function Get-RustcVersion {
+    if (-not $script:rustcVersion) {
+        $rustc = Join-Path (Split-Path -Parent (Get-CargoPath)) "rustc.exe"
+        if (-not (Test-Path -LiteralPath $rustc)) {
+            $rustc = "rustc"
+        }
+        Push-Location (Get-RepoRoot)
+        try {
+            $script:rustcVersion = (& $rustc -vV) -join "`n"
+        } finally {
+            Pop-Location
+        }
+        if ($LASTEXITCODE -ne 0 -or -not $script:rustcVersion) {
+            throw "rustc -vV failed"
+        }
+    }
+    return $script:rustcVersion
+}
+
+# A key for what a run of the simulation is built from: each file of
+# $EngineCodePaths with its content, and the Rust compiler. Two trees with the
+# same key build the same program, whose runs play alike, bit for bit, so
+# their results are kept once under it (Get-Results), as Bazel keeps a test's
+# result under a hash of everything the test reads. With $Sha, the commit's
+# files; without, the working tree's as they are, its changes and the files
+# git does not track yet included. Without -CodeOnly, also the RP_ settings in
+# force, which change what a run plays (RP_AIS, RP_TRY, RP_SET; RP_THREADS
+# only how many play at once): while any is set the key is empty, and runs
+# are played and not kept, since RP_AIS names a folder whose files may change.
+function Get-EngineKey([string]$Sha = "", [switch]$CodeOnly) {
+    if (-not $CodeOnly -and @(Get-ChildItem env: | Where-Object { $_.Name -like "RP_*" -and $_.Name -ne "RP_THREADS" })) {
+        return ""
+    }
+    $root = Get-RepoRoot
+    $lines = [System.Collections.Generic.List[string]]::new()
+    if ($Sha) {
+        $listed = @(& git -C $root -c core.quotepath=off ls-tree -r $Sha -- @EngineCodePaths)
+        if ($LASTEXITCODE -ne 0) {
+            throw "git ls-tree failed for $Sha"
+        }
+        foreach ($line in $listed) {
+            # <mode> blob <hash><tab><path>
+            $at = $line.IndexOf("`t")
+            $lines.Add("$($line.Substring($at + 1)) $(($line.Substring(0, $at) -split ' ')[2])")
+        }
+    } else {
+        $files = @(& git -C $root -c core.quotepath=off ls-files --cached --others --exclude-standard -- @EngineCodePaths |
+                Select-Object -Unique | Where-Object { Test-Path -LiteralPath (Join-Path $root $_) -PathType Leaf })
+        # Hashed as git add would store them, line endings and all.
+        $hashes = @(if ($files) { $files | & git -C $root hash-object --stdin-paths })
+        if ($LASTEXITCODE -ne 0 -or $hashes.Count -ne $files.Count) {
+            throw "git hash-object failed in $root"
+        }
+        for ($at = 0; $at -lt $files.Count; $at++) {
+            $lines.Add("$($files[$at]) $($hashes[$at])")
+        }
+    }
+    $sorted = $lines.ToArray()
+    [Array]::Sort($sorted, [StringComparer]::Ordinal)
+    $text = ($sorted -join "`n") + "`n" + (Get-RustcVersion)
+    $hash = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($text))
+    return [Convert]::ToHexString($hash).Substring(0, 16).ToLowerInvariant()
+}
+
+# Runs $LockedScript while holding the lock $LockName, which every session's
+# tools on this PC share, so that two never build, play, or keep the same
+# thing at once: the second waits for the first, then finds it done. The
+# script block reads its caller's variables, and PowerShell's names ignore
+# case, so this function's and Get-Results' own names are ones no caller uses.
+function Invoke-Locked([string]$LockName, [scriptblock]$LockedScript) {
+    $lockMutex = [Threading.Mutex]::new($false, "realistic_physics-$($LockName -replace '[\\/]', '-')")
+    $lockHeld = $false
+    try {
+        try {
+            $lockHeld = $lockMutex.WaitOne(0)
+            if (-not $lockHeld) {
+                Write-Host "Waiting for another session that is building or playing the same ($LockName) ..."
+                $lockHeld = $lockMutex.WaitOne()
+            }
+        } catch [Threading.AbandonedMutexException] {
+            # Its holder ended without letting go: the lock is this one's now.
+            $lockHeld = $true
+        }
+        & $LockedScript
+    } finally {
+        if ($lockHeld) {
+            $lockMutex.ReleaseMutex()
+        }
+        $lockMutex.Dispose()
+    }
+}
+
+# The folder where what the code with key $Key (Get-EngineKey) played is kept.
+function Get-ResultsCache([string]$Key) {
+    return Join-Path (Get-CompareRoot) "results\$Key"
+}
+
+# Keeps a copy of the finished results in $From as $To, unless they are kept
+# already: copied beside it first and then renamed, so that no one finds half
+# of them.
+function Save-Results([string]$From, [string]$To) {
+    if (Test-Path -LiteralPath (Join-Path $To "done.txt")) {
+        return
+    }
+    $parent = Split-Path -Parent $To
+    $name = Split-Path -Leaf $To
+    New-Item -ItemType Directory -Force $parent | Out-Null
+    # What a stopped run left behind.
+    Get-ChildItem -LiteralPath $parent -Directory -Filter "$name.partial-*" | Remove-Item -Recurse -Force
+    if (Test-Path -LiteralPath $To) {
+        Remove-Item -LiteralPath $To -Recurse -Force
+    }
+    $partial = Join-Path $parent "$name.partial-$PID"
+    Copy-Item -LiteralPath $From -Destination $partial -Recurse
+    Rename-Item -LiteralPath $partial -NewName $name
+}
+
+# The results $ResultsSet (a folder name, such as side-fights-100-1 or
+# random-2000\seed-1) of the code with key $ResultsKey (Get-EngineKey), into
+# the folder $ResultsDir, which is made anew: copied from what is kept when
+# that code played them before, in any checkout or worktree, else played by
+# $ResultsPlay into $ResultsDir and kept for every later run. One session at a
+# time plays a set: another asking for it meanwhile waits, then copies it.
+# With an empty key (RP_ settings in force) they are played and not kept.
+# -WorkingTree: the key is the working tree's, and the results are kept only
+# if its code still has that key once they are played, as another session may
+# have changed it meanwhile. Returns "kept" when they were copied, "played"
+# when played.
+function Get-Results([string]$ResultsKey, [string]$ResultsSet, [string]$ResultsDir, [scriptblock]$ResultsPlay, [switch]$WorkingTree) {
+    $resultsHow = @{ How = "played" }
+    $resultsFill = {
+        if (Test-Path -LiteralPath $ResultsDir) {
+            Remove-Item -LiteralPath $ResultsDir -Recurse -Force
+        }
+        $resultsKept = if ($ResultsKey) { Join-Path (Get-ResultsCache $ResultsKey) $ResultsSet }
+        if ($resultsKept -and (Test-Path -LiteralPath (Join-Path $resultsKept "done.txt"))) {
+            New-Item -ItemType Directory -Force (Split-Path -Parent $ResultsDir) | Out-Null
+            Copy-Item -LiteralPath $resultsKept -Destination $ResultsDir -Recurse
+            $resultsHow.How = "kept"
+            Write-Host ""
+            Write-Host "==> $ResultsSet, played before by the same code: copied from $resultsKept"
+            return
+        }
+        New-Item -ItemType Directory -Force $ResultsDir | Out-Null
+        & $ResultsPlay | Out-Host
+        "played on $(Get-Date -Format 'yyyy-MM-dd HH:mm') in $(Get-RepoRoot)" | Set-Content -LiteralPath (Join-Path $ResultsDir "done.txt")
+        if (-not $resultsKept) {
+            return
+        }
+        if ($WorkingTree -and (Get-EngineKey) -ne $ResultsKey) {
+            Write-Host "The working tree's code changed while $ResultsSet played: not kept for later runs."
+            return
+        }
+        Save-Results $ResultsDir $resultsKept
+    }
+    if ($ResultsKey) {
+        Invoke-Locked "results-$ResultsKey-$ResultsSet" $resultsFill
+    } else {
+        & $resultsFill
+    }
+    return $resultsHow.How
+}
+
+# A checkout of commit $Sha in a git worktree under Get-CompareRoot, made once
 # and kept for later runs; compare.ps1 and bench.ps1 build commits there.
 function Get-CommitWorktree([string]$Sha) {
     $repoRoot = Get-RepoRoot
     $short = $Sha.Substring(0, 10)
-    $tree = Join-Path $repoRoot "target\compare\$short"
-    if (-not (Test-Path -LiteralPath (Join-Path $tree "Cargo.toml"))) {
-        & git -C $repoRoot worktree prune
-        & git -C $repoRoot worktree add --detach $tree $Sha | Out-Null
-        if ($LASTEXITCODE -ne 0) {
-            throw "git worktree add failed for $short"
+    $tree = Join-Path (Get-CompareRoot) $short
+    Invoke-Locked "worktree-$short" {
+        if (-not (Test-Path -LiteralPath (Join-Path $tree "Cargo.toml"))) {
+            & git -C $repoRoot worktree prune
+            & git -C $repoRoot worktree add --detach $tree $Sha 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                throw "git worktree add failed for $short"
+            }
         }
-    }
+    } | Out-Null
     return $tree
 }
 
 # Binary $Bin (such as strike_scenarios) built from commit $Sha
 # (`Resolve-Commit`), built once in the cached worktree that compare.ps1 uses,
-# with that commit's own Cargo.toml, and kept in target\compare\apps\<commit>.
+# with that commit's own Cargo.toml, and kept in Get-CompareRoot's
+# apps\<commit>.
 function Get-CommitBinary([string]$Sha, [string]$Label, [string]$Bin) {
-    $repoRoot = Get-RepoRoot
     $short = $Sha.Substring(0, 10)
-    $exe = Join-Path $repoRoot "target\compare\apps\$short\$Bin.exe"
-    if (Test-Path -LiteralPath $exe) {
-        return $exe
-    }
-    $tree = Get-CommitWorktree $Sha
-    $targetDir = Join-Path $repoRoot "target\compare\target"
-    $cargo = Get-CargoPath
-    Invoke-Checked -Label "Build $Label $Bin (Release)" -Command {
-        Push-Location $tree
-        try {
-            & $cargo build --release --bin $Bin --target-dir $targetDir
-        } finally {
-            Pop-Location
+    $exe = Join-Path (Get-CompareRoot) "apps\$short\$Bin.exe"
+    Invoke-Locked "app-$short-$Bin" {
+        if (Test-Path -LiteralPath $exe) {
+            return
         }
-    }
-    New-Item -ItemType Directory -Force (Split-Path -Parent $exe) | Out-Null
-    Copy-Item -LiteralPath (Join-Path $targetDir "release\$Bin.exe") -Destination $exe
+        $tree = Get-CommitWorktree $Sha
+        $targetDir = Join-Path (Get-CompareRoot) "target"
+        $cargo = Get-CargoPath
+        Invoke-Checked -Label "Build $Label $Bin (Release)" -Command {
+            Push-Location $tree
+            try {
+                & $cargo build --release --bin $Bin --target-dir $targetDir
+            } finally {
+                Pop-Location
+            }
+        }
+        New-Item -ItemType Directory -Force (Split-Path -Parent $exe) | Out-Null
+        Copy-Item -LiteralPath (Join-Path $targetDir "release\$Bin.exe") -Destination "$exe.partial-$PID"
+        Move-Item -LiteralPath "$exe.partial-$PID" -Destination $exe -Force
+    } | Out-Null
     return $exe
 }
 

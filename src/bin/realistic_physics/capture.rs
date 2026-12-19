@@ -336,8 +336,9 @@ pub async fn run(request: CaptureRequest) {
     }
     // A training run's AIs move side-view fighters the AI moves
     // (`--set fighters_by_ai=true`) in place of those built in: `RP_AIS`
-    // names the run's `ais` folder, as for `strike_scenarios`. Give the
-    // body they learned on with `--set` (their `settings.txt`).
+    // names the run's `ais` folder, as for `strike_scenarios`, and they are
+    // built on the body they learned on, the folder's `settings.txt`
+    // (`use_ais_from`), the `--set` settings laid over it.
     if let Ok(folder) = std::env::var("RP_AIS") {
         rp::use_ais_from(std::path::Path::new(&folder))
             .unwrap_or_else(|error| fail(&format!("RP_AIS: {error}")));
