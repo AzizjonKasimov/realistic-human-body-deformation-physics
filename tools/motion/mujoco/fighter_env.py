@@ -67,6 +67,26 @@ def wrap(angle):
     return (angle + np.pi) % (2 * np.pi) - np.pi
 
 
+# The place of a hinge that has no joint of its own, a long muscle of a back
+# of vertebrae: used as an index, it stops the program rather than reading
+# some other joint.
+NO_JOINT = 2**31 - 1
+
+
+class LongMuscle:
+    """A hinge that is a muscle over several joints of a back of vertebrae
+    (`spine.rs`; MuJoCo's fixed tendon): its tendon, its joints' places among
+    the positions and the speeds, the share of its bend each takes, and where
+    each stands settled."""
+
+    def __init__(self, m, prefix: str, name: str, told: dict):
+        self.tendon = m.tendon(prefix + name).id
+        joints = [m.joint(prefix + joint).id for joint in told["joints"]]
+        self.qadr = np.array([m.jnt_qposadr[j] for j in joints])
+        self.vadr = np.array([m.jnt_dofadr[j] for j in joints])
+        self.share, self.now = np.array(told["share"]), np.array(told["now"])
+
+
 class Fighter:
     """One copy of the fighter, read and moved as the engine's one AI reads
     and moves its fighter: alone in its own world (`fighter.xml`), or one of
@@ -85,16 +105,26 @@ class Fighter:
         self.meta = meta
         self.H = meta["height_m"]
         m = self.model
-        self.jids = np.array([m.joint(prefix + name).id for name in meta["hinge_names"]])
-        self.qadr = np.array([m.jnt_qposadr[j] for j in self.jids])
-        self.vadr = np.array([m.jnt_dofadr[j] for j in self.jids])
+        told = meta.get("long_muscles", {})
+        self.long = {k: LongMuscle(m, prefix, name, told[name])
+                     for k, name in enumerate(meta["hinge_names"]) if name in told}
+        # The hinges with a joint of their own: all of them, for a back of rods.
+        self.single = np.array([k for k in range(JOINTS) if k not in self.long])
+        self.jids = np.array([NO_JOINT if k in self.long else m.joint(prefix + name).id
+                              for k, name in enumerate(meta["hinge_names"])])
+        self.qadr = np.array([NO_JOINT if k in self.long else m.jnt_qposadr[j] for k, j in enumerate(self.jids)])
+        self.vadr = np.array([NO_JOINT if k in self.long else m.jnt_dofadr[j] for k, j in enumerate(self.jids)])
         self.ranges = np.array(meta["turn_ranges"])
         self.rest_own = np.array(meta["rest_own"])
         self.turn_now = np.array(meta["turn_now"])
         rig = meta["rig"]
         self.site = lambda bone, end: m.site(f"{prefix}bone{bone}_{end}").id
         self.pelvis = (self.site(rig["pelvis"], "a"), self.site(rig["pelvis"], "b"))
-        self.thorax = (self.site(rig["thoracic"], "a"), self.site(rig["thoracic"], "b"))
+        if "chest_sites" in meta:
+            self.thorax = tuple(m.site(prefix + name).id for name in meta["chest_sites"])
+        else:
+            self.thorax = (self.site(rig["thoracic"], "a"), self.site(rig["thoracic"], "b"))
+        self.skull = (self.site(rig["skull"], "a"), self.site(rig["skull"], "b"))
         self.feet = [self.site(b, "mid") for b in rig["feet"]]
         self.fists = [self.site(b, "mid") for b in rig["hands"]]
         pairs = meta["hinge_bones"]
@@ -155,6 +185,78 @@ class Fighter:
     @staticmethod
     def lean_up(low: np.ndarray, high: np.ndarray) -> float:
         return math.atan2(high[0] - low[0], high[1] - low[1])
+
+    def turn_to(self, noise=None) -> None:
+        """Every hinge where the engine's fighter stood settled, each turned
+        `noise` further, if given (a long muscle's by its joints' shares)."""
+        q = self.data.qpos
+        one = self.single
+        q[self.qadr[one]] = self.turn_now[one]
+        if noise is not None:
+            q[self.qadr[one]] += noise[one]
+        for k, muscle in self.long.items():
+            q[muscle.qadr] = muscle.now if noise is None else muscle.now + noise[k] * muscle.share
+
+    def load(self, load: np.ndarray) -> None:
+        """Lays `load` on the hinges (newton metres up each one's turn): a
+        long muscle's on each joint it crosses, as it pulls on each alike."""
+        applied = self.data.qfrc_applied
+        applied[self.vadr[self.single]] = load[self.single]
+        for k, muscle in self.long.items():
+            applied[muscle.vadr] = load[k]
+
+    def speeds(self) -> np.ndarray:
+        """How fast each hinge turns, up its turn (radians a second)."""
+        v = np.zeros(JOINTS)
+        v[self.single] = self.data.qvel[self.vadr[self.single]]
+        for k, muscle in self.long.items():
+            v[k] = self.data.qvel[muscle.vadr].sum()
+        return v
+
+    def asked(self) -> np.ndarray:
+        """What each hinge's muscles are asked to give, before their strength
+        holds them back, up its turn (newton metres): what switches them on
+        (`switch_muscles`). A joint's as MuJoCo's last step worked it out. A
+        long muscle's worked out here from where it stands now: MuJoCo leaves
+        a joint's actuators' forces whole and limits what reaches the joint,
+        but scales a tendon's own down to its limit, so a long muscle read as
+        asking no more than it was let give and never switched on; the copy's
+        back bent 0.06 rad where it was asked for 0.15 (`hold_check.py`,
+        2026-12-19)."""
+        m, d = self.model, self.data
+        asked = d.actuator_force[self.servo] + d.actuator_force[self.speed_act]
+        for k, muscle in self.long.items():
+            servo, speed = self.servo[k], self.speed_act[k]
+            bias = m.actuator_biasprm[servo]
+            asked[k] = (m.actuator_gainprm[servo, 0] * d.act[m.actuator_actadr[servo]]
+                        + m.actuator_gainprm[speed, 0] * d.ctrl[speed]
+                        + bias[0] + bias[1] * d.qpos[muscle.qadr].sum() + bias[2] * d.qvel[muscle.vadr].sum())
+        return asked
+
+    def set_strength(self, up: np.ndarray, down: np.ndarray) -> None:
+        """The most each hinge's muscles give now, up its turn and down it."""
+        m, one = self.model, self.single
+        m.jnt_actfrcrange[self.jids[one], 1] = up[one]
+        m.jnt_actfrcrange[self.jids[one], 0] = -down[one]
+        for k, muscle in self.long.items():
+            m.tendon_actfrcrange[muscle.tendon] = (-down[k], up[k])
+
+    def eyes_off(self, other: np.ndarray) -> float:
+        """How far the face is turned up or down from the other fighter's, at
+        `other` (its jaw, in this fighter's own frame), past what the eyes
+        themselves turn (`EYES_ROOM`), in radians."""
+        jaw = self.own(self.skull[0])
+        rise = math.atan2(other[1] - jaw[1], max(other[0] - jaw[0], 0.05))
+        off = self.lean_up(jaw, self.own(self.skull[1])) - EYES_LEVEL + rise
+        return max(0.0, abs(off) - EYES_ROOM)
+
+    def past_ends(self) -> float:
+        """How far the joints of the trunk, the neck and the legs stand past
+        nine tenths of the way to their stops, in radians, all together
+        (`SOFT_RANGE`)."""
+        low, high = self.ranges[ENDS_PLACES].T
+        past = np.abs(self.turns()[ENDS_PLACES] - (low + high) / 2.0) - SOFT_RANGE * (high - low) / 2.0
+        return float(np.maximum(past, 0.0).sum())
 
     def leans(self) -> tuple[float, float]:
         pelvis = self.lean_up(self.own(self.pelvis[1]), self.own(self.pelvis[0]))
@@ -267,7 +369,7 @@ class Fighter:
         """Standing in the stance as the engine's fighter stood settled, its
         muscles aimed at the stance."""
         mujoco.mj_resetData(self.model, self.data)
-        self.data.qpos[self.qadr] = self.turn_now
+        self.turn_to()
         # The filtered aims start at the stance's.
         self.data.act[:] = 0.0
         self.set_aims(np.zeros(JOINTS))
@@ -277,7 +379,7 @@ class Fighter:
         """This fighter in the stance, its muscles aimed at it, in a world
         just reset (`mj_resetData`) that holds another (`reset_stance` for a
         fighter alone)."""
-        self.data.qpos[self.qadr] = self.turn_now
+        self.turn_to()
         self.data.act[self.model.actuator_actadr[self.servo]] = 0.0
         self.set_aims(np.zeros(JOINTS))
 
@@ -290,7 +392,25 @@ class Fighter:
 # middle back, neck and head, where the copy's pieces need 44.8, 40.7, 5.3
 # and 1.4 (2026-12-13; likely the soft flesh's own pull), laid on the copy's
 # joints so that its muscles carry what the engine's carry.
+# A copy of a back of vertebrae brings its own (`build_model.py`, the meta's
+# `extra_load`).
 EXTRA_LOAD = {"lower_back": -12.9, "middle_back": -11.6, "neck": -22.1, "head": 4.5}
+
+
+def extra_load(meta: dict) -> np.ndarray:
+    """What each hinge of the copy `meta` tells of carries besides its
+    pieces' weight, by the AI's order."""
+    loads = meta.get("extra_load", EXTRA_LOAD)
+    return np.array([loads.get(name, 0.0) for name in meta["hinge_names"]])
+
+
+# Where the eyes are, for a practice that asks the AI to keep them on the
+# other fighter (`pair_env.EYES`, 2026-12-19): how far the skull leans forward
+# with the face level (the figure's, standing upright looking ahead), and how
+# far up or down from the line to the other's face the face may turn at no
+# cost, since the eyes turn about 25 degrees up or down with ease themselves.
+EYES_LEVEL = math.atan2(0.008, 0.074)
+EYES_ROOM = math.radians(25.0)
 # The pay, as the engine's one AI practises (fixed20's `pay.txt`,
 # `one_ai::task_reward`, `ai_fighters::World::note_hits` and `judge`): going
 # at the move's speed, or standing still while a punch goes out; a punch
@@ -376,6 +496,13 @@ NECK_AND_HEAD = [2, 3]
 TRUNK_PLACES = [0, 1]
 LEG_PLACES = [7, 8, 9, 13, 14, 15]
 JAB, CROSS = 3, 4
+# The joints a practice may charge for resting on the ends of their ranges
+# (`pair_env.ENDS`), the arms' left free (a punch straightens the elbow to its
+# end), and how much of a joint's range, about its middle, costs nothing: nine
+# tenths, as ETH's and NVIDIA's legged_gym gives its robots
+# (`soft_dof_pos_limit`, `_reward_dof_pos_limits`).
+ENDS_PLACES = TRUNK_PLACES + NECK_AND_HEAD + LEG_PLACES
+SOFT_RANGE = 0.9
 
 
 def landing_share(speed: float, after: float) -> float:
@@ -507,8 +634,7 @@ class Practice:
         }
         self.ours = [b for b in range(m.nbody) if m.body(b).name.startswith("bone")]
         self.soles = [g for g in range(m.ngeom) if m.geom(g).name.startswith("sole")]
-        self.jids = np.array([m.joint(name).id for name in meta["hinge_names"]])
-        self.extra = np.array([EXTRA_LOAD.get(name, 0.0) for name in meta["hinge_names"]])
+        self.extra = extra_load(meta)
         self.K = np.array(meta["stiffness"])
         self.D = np.array(meta["damping"])
         self.up0 = np.array(meta["strength_up"])
@@ -578,7 +704,7 @@ class Practice:
         f, m, d, r = self.f, self.f.model, self.f.data, self.rng
         f.reset_stance()
         if self.vary:
-            d.qpos[f.qadr] += r.normal(0.0, 0.03, JOINTS)
+            f.turn_to(r.normal(0.0, 0.03, JOINTS))
         d.qpos[m.jnt_qposadr[self.guards]] = self.guard_held
         self.gap = r.uniform(*PARTNER_GAPS)
         self.gap_left = r.uniform(1.0, 3.0)
@@ -590,7 +716,7 @@ class Practice:
         d.mocap_pos[0] = [hips_x + self.gap * f.H + far, 0.0, 0.0]
         mujoco.mj_forward(m, d)
         d.qfrc_applied[:] = 0.0
-        d.qfrc_applied[f.vadr] = self.load
+        f.load(self.load)
         d.xfrc_applied[:] = 0.0
         self.time = 0.0
         self.held = int(r.choice([0, 0, 1, 2]))
@@ -729,10 +855,9 @@ class Practice:
                 d.ctrl[f.seat_act] = self.seats
             # Each way's muscles no stronger than their speed lets them, both
             # ways in one call.
-            v = d.qvel[f.vadr] / self.fastest
+            v = f.speeds() / self.fastest
             shares = strength_shares(v, f.speed_strength_joints)
-            m.jnt_actfrcrange[self.jids, 1] = self.up * shares[:JOINTS]
-            m.jnt_actfrcrange[self.jids, 0] = -self.down * shares[JOINTS:]
+            f.set_strength(self.up * shares[:JOINTS], self.down * shares[JOINTS:])
             mujoco.mj_step(m, d)
             if punch is not None and punch.landed_after is None:
                 on_head = self.fist_on_head(punch.hand)

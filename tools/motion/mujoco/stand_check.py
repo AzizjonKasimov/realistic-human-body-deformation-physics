@@ -73,8 +73,8 @@ def stand_actions(act, folder: Path, seconds: float, armature: dict[int, float] 
 def engine_play(binary: Path, full: np.ndarray, out: Path, ais: Path) -> np.ndarray:
     csv = out / "stand.csv"
     np.savetxt(csv, full, delimiter=",", fmt="%.6f")
-    env = dict(**os.environ, RP_REPLAY_ACTIONS=str(csv.resolve()), RP_REPLAY_OUT=str((out / "stand_engine.csv").resolve()),
-               RP_SPACING=f"{FAR}", RP_AIS=str(ais.resolve()))
+    env = {**os.environ, "RP_REPLAY_ACTIONS": str(csv.resolve()), "RP_REPLAY_OUT": str((out / "stand_engine.csv").resolve()),
+           "RP_SPACING": f"{FAR}", "RP_AIS": str(ais.resolve())}
     done = subprocess.run([str(binary), "--ignored", "--nocapture", "--exact",
                            "simulation::ai_fighters::tests::replay::print_replay"],
                           cwd=REPO, env=env, capture_output=True, text=True)

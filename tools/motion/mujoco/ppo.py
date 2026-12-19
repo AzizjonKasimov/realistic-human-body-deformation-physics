@@ -68,7 +68,7 @@ JAB_SEEN, CROSS_SEEN, AGE_SEEN = 54, 55, 56
 # The info columns logged (`pair_env.INFO_NAMES`, by name), how hard each landing on the head
 # turned it and the weight behind its fist last.
 INFO = ["task", "effort", "guard", "jump", "speed", "move", "proper", "landed", "landing_speed", "punched",
-        "guard_hit", "guard_hit_speed", "head_turn", "landing_weight", "body_speed"]
+        "guard_hit", "guard_hit_speed", "head_turn", "landing_weight", "body_speed", "eyes", "ends"]
 NORM_EPS = 1e-3  # as `xqc.Norms`'s batch norm
 WIDTH, DEPTH = 256, 4  # as `xqc.Actor` (ACTOR_WIDTH, ACTOR_DEPTH)
 
@@ -236,9 +236,11 @@ def gaussian_log_prob(u, mean, log_std):
     return (-0.5 * ((u - mean) / log_std.exp()) ** 2 - log_std - 0.5 * math.log(2 * math.pi)).sum(-1)
 
 
-def save(path: Path, actor: Actor, norm: Normaliser, folder: Path, samples: int, minutes: float) -> None:
+def save(path: Path, actor: Actor, norm: Normaliser, folder: Path, samples: int, minutes: float, critic=None) -> None:
     torch.save(
         {
+            # The critic, for `--keep-critic` to go on from.
+            **({} if critic is None else {"critic": {k: v.cpu() for k, v in critic.state_dict().items()}}),
             "actor": {k: v.cpu() for k, v in actor.state_dict().items()},
             "norm": {k: v.cpu() for k, v in norm.state_dict().items()},
             "masked": [i for i in range(OBS) if float(norm.mask[i]) == 0.0],
@@ -306,6 +308,15 @@ def main():
     parser.add_argument("--punch-hips-free", action="store_true",
                         help="no pay for the hips standing still while a punch goes out, so the body may drive "
                              "or step into it (pair_env.PUNCH_STILL False; the user's decision of 2026-12-17)")
+    parser.add_argument("--keep-critic", action="store_true",
+                        help="with --init: go on from its critic too, for the same practice going on (no --actor-freeze needed)")
+    parser.add_argument("--eyes", type=float, default=0.0,
+                        help="what turning the face off the other fighter costs, a radian past the 25 degrees the eyes "
+                             "turn themselves, an action (pair_env.EYES; 0: nothing, as before 2026-12-19)")
+    parser.add_argument("--ends", type=float, default=0.0,
+                        help="what resting the trunk, neck and legs on the ends of their ranges costs, a radian past nine "
+                             "tenths of the way, an action (pair_env.ENDS; 0: nothing, as before 2026-12-20; 5 keeps a "
+                             "boxer's stance, 1 changed nothing)")
     parser.add_argument("--pushes", action="store_true",
                         help="shove each fighter at the chest now and then, forward or back, so that its balance "
                              "stands up to what the copy lacks (pair_env.PUSHES; the user's go of 2026-12-18)")
@@ -328,6 +339,10 @@ def main():
     if args.init:
         saved = torch.load(args.init, map_location=device, weights_only=False)
         load_actor(actor, saved["actor"])
+        if args.keep_critic:
+            if "critic" not in saved:
+                raise SystemExit(f"--keep-critic: {args.init} was saved without its critic (before 2026-12-19, or given new outputs since)")
+            critic.load_state_dict(saved["critic"])
         kept_mask = norm.mask.clone()
         norm.load_state_dict(saved["norm"])
         norm.mask.copy_(kept_mask)
@@ -364,6 +379,7 @@ def main():
     pair_env.STEP_PAY = args.step_pay
     pair_env.PUNCH_STILL = not args.punch_hips_free
     pair_env.PUSHES = args.pushes
+    pair_env.EYES, pair_env.ENDS = args.eyes, args.ends
     if args.check_actions > 0:
         # The GPU's practice beside PairPractice's, move by move, played by the AI the run starts
         # from: training stops here if a rule differs between them.
@@ -427,7 +443,8 @@ def main():
     writer.writerow(["update", "minutes", "samples", "samples_per_s", "pay", "try_seconds", "falls_per_min", "task",
                      "effort", "guard", "jump", "stand_speed", "advance_speed", "retreat_speed", "std", "lr", "kl",
                      "punches_per_min", "landed_share", "landing_speed", "proper_pay", "guard_hit_share", "guard_hit_speed",
-                     "valued_on", "head_turn", "landing_weight", "advance_body_speed", "retreat_body_speed"])
+                     "valued_on", "head_turn", "landing_weight", "advance_body_speed", "retreat_body_speed",
+                     "eyes_off", "past_ends"])
     start = time.perf_counter()
     samples, update = 0, 0
     next_save = args.save_every if args.save_every > 0 else float("inf")
@@ -569,6 +586,9 @@ def main():
         row += [float(info[info[:, 7] > 0, 13].mean()) if landed and info.shape[1] > 13 else float("nan")]
         # How fast the whole body went with each step's key (`body_speed`), whatever pays the step.
         row += [float(info[info[:, 5] == m, 14].mean()) if np.any(info[:, 5] == m) else float("nan") for m in (1, 2)]
+        # How far the face was off the other past what the eyes turn, and the trunk, neck and legs
+        # past nine tenths of the way to their stops (radians).
+        row += [float(info[:, 15].mean()), float(info[:, 16].mean())]
         writer.writerow([f"{v:.5g}" if isinstance(v, float) else v for v in row])
         log.flush()
         if update % 10 == 1:
@@ -579,14 +599,14 @@ def main():
                   f"noise {row[14]:.2f}, lr {lr:.1e}; punches {row[17]:.0f}/min landing {row[18]:.0%} at {row[19]:.1f} m/s, "
                   f"on the guard {row[21]:.0%} at {row[22]:.1f} m/s, head turned {row[24]:.1f} rad/s a landing "
                   f"({row[25]:.2f} kg behind the fist), "
-                  f"proper {row[20]:.2f}; rollout {timing[0]:.2f} s ({waited:.2f} waiting on the copies), "
+                  f"proper {row[20]:.2f}, face off {np.degrees(row[28]):.0f} deg, past the joints' ends {row[29]:.2f} rad; rollout {timing[0]:.2f} s ({waited:.2f} waiting on the copies), "
                   f"update {timing[1]:.2f} s", flush=True)
         if elapsed / 60 >= next_save:
-            save(args.out / f"policy_{int(round(next_save))}.pt", actor, norm, args.folder, samples, elapsed / 60)
+            save(args.out / f"policy_{int(round(next_save))}.pt", actor, norm, args.folder, samples, elapsed / 60, critic)
             next_save += args.save_every
         while save_at and samples >= save_at[0]:
-            save(args.out / f"policy_{save_at.pop(0) / 1e6:g}M.pt", actor, norm, args.folder, samples, elapsed / 60)
-    save(args.out / "policy.pt", actor, norm, args.folder, samples, (time.perf_counter() - start) / 60)
+            save(args.out / f"policy_{save_at.pop(0) / 1e6:g}M.pt", actor, norm, args.folder, samples, elapsed / 60, critic)
+    save(args.out / "policy.pt", actor, norm, args.folder, samples, (time.perf_counter() - start) / 60, critic)
     elapsed = time.perf_counter() - start
     (args.out / "summary.txt").write_text(
         f"PPO in the MuJoCo copy: {samples:,} samples in {elapsed / 60:.1f} minutes ({samples / elapsed:,.0f} a second), "

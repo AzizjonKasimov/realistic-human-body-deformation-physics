@@ -43,7 +43,14 @@ slides forward and up and turns, every joint turns about the same axis):
   which touch nothing else of it but the floor.
 - the soft flesh's hold on the wrists, which leaves the engine's short of
   their aims, as a spring and a damper (`FLESH_HOLD`), and turning mass on
-  the wrists (`WRIST_ARMATURE`).
+  the wrists, the back and the neck, whose muscles would otherwise shake
+  them from step to step (`WRIST_ARMATURE`, `BACK_ARMATURE`).
+- a back of vertebrae (`Materials::fighter_spine`, the export's `spine`,
+  2026-12-19): each of its nine joints a hinge with its own range and its
+  discs' and ligaments' spring, and its two long muscles, in the places of
+  the rods' hinges among the AI's 16, MuJoCo's fixed tendons: a servo on the
+  sum of the joints a muscle crosses, pulling each of them alike, as the
+  engine's do (`spine.rs`).
 Not copied: the soft flesh and joints otherwise (the neck's and head's hold
 among them), tiring. The muscles' strength falling with speed
 (`muscle_speed_strength`) and, in the pair, their switching on and off
@@ -123,6 +130,26 @@ FLESH_HOLD = {"lead_wrist": (15.9, 1.15), "rear_wrist": (15.9, 1.15)}
 # speed their pull leaves lets them (`JointDrive::give_at_own_speed`).
 WRIST_ARMATURE = 0.0046
 WRIST_JOINTS = {"lead_wrist", "rear_wrist"}
+# Turning mass added to the back's two bends and to the neck's and head's
+# joints (armature, kg m^2), for the same fault (2026-12-19). MuJoCo damps a
+# muscle over the step itself only while it pulls under its strength; one
+# asked for more pulls its full strength for the whole step, and where the
+# pieces between two muscles are light enough (under half the damping times
+# the step: 0.16 at the back, 0.02 at the neck) that flips their speed, so
+# the next step asks for as much the other way. The middle of the back swung
+# between +20 and -25 rad/s from step to step and folded within 0.3 s of
+# holding the stance, a back of vertebrae worst (its joints went 0.10 rad
+# off the engine's on average over holds of the trunk's and neck's joints,
+# `hold_check.py`; 0.013 with these), and the rods' back swung 93% past an
+# aim that the engine's settles at within 20%. Reckoned through a bend's
+# joints together, 0.1 is a few hundredths of the trunk's own turning mass.
+# The neck's is as little as does it: the scripted jab's landings turn the
+# struck head by 12.3 rad/s on average with 0.01, 15.6 with none, 10.1 with
+# 0.02, and 13.5 in the engine (`replay.py --blows`).
+BACK_ARMATURE = 0.1
+NECK_ARMATURE = 0.01
+BACK_JOINTS = {"lower_back", "middle_back"}
+NECK_JOINTS = {"neck", "head"}
 # How far a soft-pinned joint (the export's `pin`) may part before it stops,
 # in metres: the engine's soft hold has no stop, but its fibres tear long
 # before this.
@@ -256,8 +283,32 @@ def main():
     # Each bone's ends in the copy's world as the fighter stands settled.
     ends = {i: (own_to_world(b["a"], H), own_to_world(b["b"], H)) for i, b in bones.items()}
 
+    # A back of vertebrae: its joints, each a hinge of the copy beside the
+    # AI's, and the two hinges of the AI's that are long muscles over them.
+    # A long muscle's turn is the sum of its joints' (MuJoCo's fixed tendon),
+    # so each joint counts its own turn less an even share of how far the
+    # muscle's aim in the stance lies from where its joints were built.
+    spine = s.get("spine")
+    levels: dict[int, dict] = {}  # the vertebra's bone: its joint
+    long_muscles: dict[int, list[dict]] = {}  # the AI's hinge: its joints
+    if spine:
+        by_index = {j["index"]: j for j in joints}
+        for k, (first, after) in enumerate(spine["regions"]):
+            crossed = []
+            for level in range(first, after):
+                j = by_index[spine["joints"][level]]
+                crossed.append({"name": spine["names"][level].replace("-", "_").lower(), "joint": j,
+                                "stiffness": spine["stiffness"][level], "damping": spine["damping"][level],
+                                "share": spine["share"][level]})
+            off = (sum(c["joint"]["turn"] for c in crossed) - hinges[k]["turn"]) / len(crossed)
+            for c in crossed:
+                c["off"] = off
+                levels[c["joint"]["b"]] = c
+            long_muscles[k] = crossed
+
     # The tree: each hinge's second bone hangs from its first.
-    parent_of = {h["b"]: (h["a"], k) for k, h in enumerate(hinges)}
+    parent_of = {h["b"]: (h["a"], k) for k, h in enumerate(hinges) if k not in long_muscles}
+    parent_of.update({bone: (c["joint"]["a"], None) for bone, c in levels.items()})
     root = rig["pelvis"]
     ribs = [b["index"] for b in s["bones"] if b["part"] == "rib"]
     children: dict[int, list[int]] = {}
@@ -269,7 +320,7 @@ def main():
     # parent (its joint's anchor on it).
     origin = {root: ends[root][1].copy()}
     for child, (parent, k) in parent_of.items():
-        origin[child] = own_to_world(hinges[k]["anchor_b"], H)
+        origin[child] = own_to_world((hinges[k] if k is not None else levels[child]["joint"])["anchor_b"], H)
 
     # The pieces' mass, centre and turning mass; the ribs' added to the chest.
     def inertial(index: int):
@@ -277,15 +328,21 @@ def main():
         return p["mass_kg"], own_to_world(p["centre"], H), p["inertia_kgm2"]
 
     pieces = {i: inertial(i) for i in bones}
-    chest = rig["thoracic"]
-    m, c, inertia = pieces[chest]
-    total = m + sum(pieces[r][0] for r in ribs)
-    centre = (m * c + sum(pieces[r][0] * pieces[r][1] for r in ribs)) / total
-    turning = inertia + m * np.sum((c - centre) ** 2)
-    for r in ribs:
-        mr, cr, ir = pieces[r]
-        turning += ir + mr * np.sum((cr - centre) ** 2)
-    pieces[chest] = (total, centre, turning)
+    # Each rib on the bone it is joined to: the chest's one rod, or the block
+    # of vertebrae it hangs from.
+    ribs_on: dict[int, list[int]] = {}
+    for j in joints:
+        if j["b"] in ribs:
+            ribs_on.setdefault(j["a"], []).append(j["b"])
+    for chest, hung in ribs_on.items():
+        m, c, inertia = pieces[chest]
+        total = m + sum(pieces[r][0] for r in hung)
+        centre = (m * c + sum(pieces[r][0] * pieces[r][1] for r in hung)) / total
+        turning = inertia + m * np.sum((c - centre) ** 2)
+        for r in hung:
+            mr, cr, ir = pieces[r]
+            turning += ir + mr * np.sum((cr - centre) ** 2)
+        pieces[chest] = (total, centre, turning)
 
     # The soles. On firm feet (`Materials::firm_feet`, the export's `rest_m`)
     # the engine's hold bears each end of a foot's bone, heel and ball, from
@@ -350,6 +407,13 @@ def main():
             out.append(f'{indent}<site name="{prefix}bone{index}_{name}" pos="{fmt(point - body_origin)}" size="0.006"/>')
         return out
 
+    # Where the ends of the chest lie on its lowest and its highest block
+    # (`World::chest_ends`), by which its lean is read.
+    chest_sites = {}
+    if spine:
+        first = spine["regions"][1][0]
+        chest_sites = {"chest_low": (spine["bones"][first - 1], spine["chest_ends"][0]),
+                       "chest_high": (spine["bones"][-1], spine["chest_ends"][1])}
     arm_bones = set(rig["upper_arms"]) | set(rig["forearms"]) | set(rig["hands"])
     leg_bones = set(rig["thighs"]) | set(rig["shins"]) | set(rig["feet"])
     # The fighter alone touches the floor with all of it, and the sparring
@@ -430,7 +494,18 @@ def main():
             out.append(f'{inner}<joint name="{prefix}root_turn" type="hinge" axis="0 -1 0" limited="false" actuatorfrclimited="false"/>')
         else:
             _, k = parent_of[index]
-            h = hinges[k]
+            level = levels.get(index)
+            h = hinges[k] if level is None else None
+        if index != root and level is not None:
+            # A joint between two vertebrae: its range and its spring, resting
+            # where the back was built.
+            j, off = level["joint"], level["off"]
+            low, high = j["turn_range"]
+            out.append(
+                f'{inner}<joint name="{prefix}{level["name"]}" ref="{j["turn"] - off:.6f}" range="{low - off:.6f} {high - off:.6f}" '
+                f'stiffness="{level["stiffness"]:.6g}" springref="{-off:.6f}" damping="{level["damping"]:.6g}" actuatorfrclimited="false"/>'
+            )
+        elif index != root:
             low, high = h["turn_range"]
             # A shoulder's or hip's joint slides across the chest or along
             # the pelvis before it turns (the trunk's turn).
@@ -463,6 +538,10 @@ def main():
                 extra += f' armature="{LEG_ARMATURE:g}"'
             if hinge in WRIST_JOINTS:
                 extra += f' armature="{WRIST_ARMATURE:g}"'
+            if hinge in BACK_JOINTS:
+                extra += f' armature="{BACK_ARMATURE:g}"'
+            if hinge in NECK_JOINTS:
+                extra += f' armature="{NECK_ARMATURE:g}"'
             if hinge in FLESH_HOLD:
                 spring, damper = FLESH_HOLD[hinge]
                 extra += f' stiffness="{spring:g}" springref="{h["turn"]:.6f}" damping="{damper:g}"'
@@ -491,9 +570,11 @@ def main():
         else:
             out.append(capsule(index, o, inner, prefix, bits))
         out += bone_sites(index, o, inner, prefix)
-        if index == chest:
-            for r in ribs:
-                out.append(capsule(r, o, inner, prefix, bits, contact=False))
+        for name, (bone, place) in chest_sites.items():
+            if bone == index:
+                out.append(f'{inner}<site name="{prefix}{name}" pos="{fmt(own_to_world(place, H) - o)}" size="0.006"/>')
+        for r in ribs_on.get(index, []):
+            out.append(capsule(r, o, inner, prefix, bits, contact=False))
         for child in sorted(children.get(index, [])):
             out += body_block(child, depth + 1, prefix, bits)
         out.append(f"{indent}</body>")
@@ -516,7 +597,8 @@ def main():
         to a mocap body, its guard's arms and its head on springs."""
         out = [f'    <body name="partner" mocap="true" pos="{OPPONENT_APART * H:.6g} 0 0">']
         zero = np.zeros(3)
-        for index in (rig["pelvis"], rig["lumbar"], rig["thoracic"], rig["cervical"]):
+        back = spine["bones"] if spine else [rig["lumbar"], rig["thoracic"]]
+        for index in (rig["pelvis"], *back, rig["cervical"]):
             out.append(partner_capsule(index, zero, "      "))
         # The head on springs forward and up from where it stands, its
         # weight held up (gravcomp), the jaw the fighter's punches aim at
@@ -571,13 +653,14 @@ def main():
             K, D = h["stiffness"], h["damping"]
             low, high = h["turn_range"]
             name = prefix + HINGE_NAMES[k]
+            on = "tendon" if k in long_muscles else "joint"
             out.append(
-                f'    <general name="{name}_servo" joint="{name}" dyntype="filterexact" dynprm="{MUSCLE_TIME}" '
+                f'    <general name="{name}_servo" {on}="{name}" dyntype="filterexact" dynprm="{MUSCLE_TIME}" '
                 f'gaintype="fixed" gainprm="{K - D / MUSCLE_TIME:.6g}" biastype="affine" biasprm="0 {-K:.6g} {-D:.6g}" '
                 f'ctrlrange="{low:.6f} {high:.6f}"/>'
             )
             out.append(
-                f'    <general name="{name}_speed" joint="{name}" gaintype="fixed" gainprm="{D / MUSCLE_TIME:.6g}" '
+                f'    <general name="{name}_speed" {on}="{name}" gaintype="fixed" gainprm="{D / MUSCLE_TIME:.6g}" '
                 f'ctrlrange="{low:.6f} {high:.6f}"/>'
             )
         for name in ("lead_shoulder", "rear_shoulder", "lead_hip", "rear_hip"):
@@ -587,9 +670,26 @@ def main():
             )
         return out
 
+    def tendons(prefixes) -> list[str]:
+        """The long muscles over a back's joints, each way no stronger than
+        its strength."""
+        if not long_muscles:
+            return []
+        out = ["  <tendon>"]
+        for prefix in prefixes:
+            for k, crossed in long_muscles.items():
+                h = hinges[k]
+                out.append(f'    <fixed name="{prefix}{HINGE_NAMES[k]}" armature="{BACK_ARMATURE:g}" actuatorfrclimited="true" '
+                           f'actuatorfrcrange="{-h["strength_down_turn"]:.4f} {h["strength_up_turn"]:.4f}">')
+                out += [f'      <joint joint="{prefix}{c["name"]}" coef="1"/>' for c in crossed]
+                out.append("    </fixed>")
+        out.append("  </tendon>")
+        return out
+
     lines += body_block(root, 0)
     lines += partner_block()
     lines.append("  </worldbody>")
+    lines += tendons([""])
     lines.append("  <actuator>")
     lines += actuators("")
     lines.append("  </actuator>")
@@ -606,6 +706,7 @@ def main():
     pair += body_block(root, 0, PAIR_PREFIXES[1], PAIR_BITS[1], hips + np.array([PAIR_BUILT_APART * H, 0.0, 0.0]),
                        "0 0 0 1")
     pair.append("  </worldbody>")
+    pair += tendons(PAIR_PREFIXES)
     pair.append("  <actuator>")
     for prefix in PAIR_PREFIXES:
         pair += actuators(prefix)
@@ -656,6 +757,35 @@ def main():
             "striking": [[int(v) for v in bits["striking"]] for bits in PAIR_BITS],
         },
     }
+    if long_muscles:
+        # The joints each long muscle crosses, each one's share of a bend and
+        # where it stands settled, and the sites the chest's lean is read by.
+        meta["long_muscles"] = {
+            HINGE_NAMES[k]: {"joints": [c["name"] for c in crossed], "share": [c["share"] for c in crossed],
+                             "now": [c["joint"]["turn"] - c["off"] for c in crossed]}
+            for k, crossed in long_muscles.items()
+        }
+        meta["chest_sites"] = ["chest_low", "chest_high"]
+        # What the trunk and neck carry less in the copy than in the engine,
+        # standing settled (`fighter_env.EXTRA_LOAD` for the rods): what the
+        # copy's pieces weigh on each hinge, a long muscle's by its joints'
+        # shares, less what the engine's muscles hold there.
+        import mujoco
+
+        model = mujoco.MjModel.from_xml_path(str(args.out / "fighter.xml"))
+        data = mujoco.MjData(model)
+        mujoco.mj_forward(model, data)
+        carried = lambda name: float(data.qfrc_bias[model.jnt_dofadr[model.joint(name).id]])  # noqa: E731
+        extra = {}
+        for k in range(4):
+            if k in long_muscles:
+                weighs = sum(c["share"] * carried(c["name"]) for c in long_muscles[k])
+            else:
+                weighs = carried(HINGE_NAMES[k])
+            extra[HINGE_NAMES[k]] = round(weighs - hinges[k]["muscles_nm"], 2)
+            print(f"  {HINGE_NAMES[k]:12s} the copy's pieces weigh {weighs:+6.1f} N m, the engine's muscles hold "
+                  f"{hinges[k]['muscles_nm']:+6.1f}: load {extra[HINGE_NAMES[k]]:+.1f}")
+        meta["extra_load"] = extra
     (args.out / "fighter_meta.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
 
     total_mass = sum(pieces[i][0] for i in bones if i not in ribs)

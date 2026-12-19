@@ -119,14 +119,15 @@ def load_practice(gpu: PairGpu, worlds) -> None:
         for name, target in (("body_mass", gpu.t_mass), ("body_inertia", gpu.t_inertia),
                              ("actuator_gainprm", gpu.t_gain), ("actuator_biasprm", gpu.t_bias),
                              ("actuator_dynprm", gpu.t_dyn), ("geom_friction", gpu.t_friction),
-                             ("jnt_actfrcrange", gpu.t_frc)):
+                             ("jnt_actfrcrange", gpu.t_frc),
+                             *((("tendon_actfrcrange", gpu.t_ten_frc),) if gpu.long else ())):
             target.copy_(torch.as_tensor(np.stack([getattr(w.model, name) for w in worlds]), device=dev))
         gpu.t_contype.copy_(torch.as_tensor(np.stack([w.model.geom_contype for w in worlds]), device=dev))
         gpu.t_conaffinity.copy_(torch.as_tensor(np.stack([w.model.geom_conaffinity for w in worlds]), device=dev))
         host = {name: value.cpu().numpy() for name, value in s.items()}
         torch_state = {name: getattr(gpu, name).cpu().numpy() for name in (
             "p_guard", "p_set_off", "p_thrown", "p_bent_back", "p_back_paid", "p_counted", "player", "move", "age",
-            "walk_left", "walk_forward", "first", "punch_key", "walk_key", "last", "hips_before", "turns_before",
+            "walk_left", "walk_forward", "first", "punch_key", "walk_key", "last", "hips_before", "turns_before", "jaw_began",
             "load", "time", "p_age", "p_landed_after", "shove_in", "shove_left")}
         for w, world in enumerate(worlds):
             host["knocked_out"][w] = world.knocked_out
@@ -191,6 +192,7 @@ def load_practice(gpu: PairGpu, worlds) -> None:
                 torch_state["last"][w, k] = side.last
                 torch_state["hips_before"][w, k] = side.before["hips"]
                 torch_state["turns_before"][w, k] = side.before["turns"]
+                torch_state["jaw_began"][w, k] = side.jaw_began
                 # The shove under way and the next one's time (`pair_env.PUSHES`): the GPU pushes
                 # with the CPU's, whose draws are its own.
                 host["shove"][w, k] = side.shove_force
@@ -574,8 +576,11 @@ def main():
     p.add_argument("--sizes", default="1024,2048,4096")
     p.add_argument("--profile", action="store_true", help="with --time: which part of an action takes the time")
     p.add_argument("--pushes", action="store_true", help="the fighters shoved now and then (pair_env.PUSHES)")
+    p.add_argument("--eyes", type=float, default=0.0, help="what turning the face off the other costs (pair_env.EYES)")
+    p.add_argument("--ends", type=float, default=0.0, help="what resting on the joints' stops costs (pair_env.ENDS)")
     args = p.parse_args()
     pe.PUSHES = args.pushes
+    pe.EYES, pe.ENDS = args.eyes, args.ends
     result = 0
     if args.lockstep:
         result |= lockstep(args)

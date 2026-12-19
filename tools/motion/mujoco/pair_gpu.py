@@ -65,6 +65,8 @@ import fighter_env as fe
 import pair_env as pe
 
 J = fe.JOINTS
+# MJWarp's actuators' parameters.
+vec10 = mjw._src.types.vec10f
 A = fe.ACTION_SECONDS
 # The heads' turning kept for this many physics steps (a blow is measured over `pe.BLOW_SPAN`
 # of them, from at most 4 before its landing).
@@ -82,7 +84,7 @@ KEPT = ("site_xpos", "xipos", "actuator_force")
 # into the tensor the next replay reads.
 STATE = ("p_guard", "p_set_off", "p_thrown", "p_bent_back", "p_back_paid", "p_counted", "player", "move", "age",
          "walk_left", "walk_forward", "first", "p_age", "p_landed_after", "punch_key", "walk_key", "last",
-         "hips_before", "turns_before", "load", "time", "obs", "shove_in", "shove_left")
+         "hips_before", "turns_before", "jaw_began", "load", "time", "obs", "shove_in", "shove_left")
 
 PI = wp.constant(math.pi)
 TWO_PI = wp.constant(2.0 * math.pi)
@@ -158,13 +160,17 @@ def _pre_step(
     sub: int, h: float, turns_trunk: int, nbody: int,
     # The fighters' tables: (fighter, ...).
     servo: wp.array2d(dtype=int), speed_act: wp.array2d(dtype=int), seat_act: wp.array2d(dtype=int),
-    jid: wp.array2d(dtype=int), vadr: wp.array2d(dtype=int), fastest: wp.array(dtype=float),
+    jid: wp.array2d(dtype=int), vadr: wp.array2d(dtype=int), tendon: wp.array2d(dtype=int),
+    crossed: wp.array3d(dtype=int), crossed_at: wp.array3d(dtype=int), filtered_at: wp.array(dtype=int),
+    fastest: wp.array(dtype=float),
     speed_on: wp.array(dtype=int), switching: wp.array(dtype=int), seat_most: wp.array(dtype=float),
     seat_pickup: wp.array(dtype=float), head_body: wp.array(dtype=int), hand_body: wp.array2d(dtype=int),
     chest_body: wp.array(dtype=int),
     # MJWarp's arrays.
     qvel: wp.array2d(dtype=float), actuator_force: wp.array2d(dtype=float), xipos: wp.array2d(dtype=wp.vec3),
     ctrl: wp.array2d(dtype=float), xfrc: wp.array2d(dtype=wp.spatial_vector), frcrange: wp.array2d(dtype=wp.vec2),
+    ten_frcrange: wp.array2d(dtype=wp.vec2), qpos: wp.array2d(dtype=float), filtered: wp.array2d(dtype=float),
+    gain: wp.array2d(dtype=vec10), bias: wp.array2d(dtype=vec10),
     # The practice: (world, fighter, ...).
     aims: wp.array3d(dtype=float), seat_aims: wp.array3d(dtype=float), delay: wp.array2d(dtype=int),
     seats: wp.array3d(dtype=float), seat_speeds: wp.array3d(dtype=float), seat_wanted: wp.array3d(dtype=float),
@@ -230,12 +236,33 @@ def _pre_step(
         fresh = act_new[w, k]
         for j in range(16):
             v = float(0.0)
+            # A long muscle over several joints (`fighter_env.LongMuscle`) is a tendon, whose speed
+            # is theirs together: added up from their speeds now, as `Fighter.speeds` does, since
+            # MJWarp's own `ten_velocity` is still the one the last step began with.
+            t = tendon[k, j]
+            turning = float(0.0)
+            turned = float(0.0)
+            if t >= 0:
+                for i in range(crossed.shape[2]):
+                    dof = crossed[k, j, i]
+                    if dof >= 0:
+                        turning = turning + qvel[w, dof]
+                        turned = turned + qpos[w, crossed_at[k, j, i]]
             if speed_on[j] != 0:
-                v = qvel[w, vadr[k, j]] / fastest[j]
+                if t >= 0:
+                    v = turning / fastest[j]
+                else:
+                    v = qvel[w, vadr[k, j]] / fastest[j]
             a_up = float(1.0)
             a_down = float(1.0)
             if switching[j] != 0:
                 wanted = actuator_force[w, servo[k, j]] + actuator_force[w, speed_act[k, j]]
+                if t >= 0:
+                    # A long muscle's from where it stands (`Fighter.asked`).
+                    a = servo[k, j]
+                    b = speed_act[k, j]
+                    wanted = (gain[w, a][0] * filtered[w, filtered_at[a]] + gain[w, b][0] * ctrl[w, b]
+                              + bias[w, a][0] + bias[w, a][1] * turned + bias[w, a][2] * turning)
                 ask_up = wp.clamp(wanted / up[w, k, j], 0.0, 1.0)
                 ask_down = wp.clamp(-wanted / down[w, k, j], 0.0, 1.0)
                 if fresh != 0:
@@ -254,8 +281,11 @@ def _pre_step(
                     a_down = a_down + (ask_down - a_down) * wp.min(h / t_down, 1.0)
                 act[w, k, 0, j] = a_up
                 act[w, k, 1, j] = a_down
-            frcrange[w, jid[k, j]] = wp.vec2(-down[w, k, j] * _speed_strength(-v) * a_down,
-                                             up[w, k, j] * _speed_strength(v) * a_up)
+            limits = wp.vec2(-down[w, k, j] * _speed_strength(-v) * a_down, up[w, k, j] * _speed_strength(v) * a_up)
+            if t >= 0:
+                ten_frcrange[w, t] = limits
+            else:
+                frcrange[w, jid[k, j]] = limits
         act_new[w, k] = 0
 
 
@@ -455,7 +485,7 @@ class PairGpu:
     `step` give torch tensors on `device`, rows 2w and 2w + 1 world w's fighters."""
 
     def __init__(self, folder: Path, worlds: int, seed: int = 0, vary: bool = True, pay: str = "rock",
-                 device: str = "cuda:0", nconmax: int = 24, njmax: int = 96, deterministic: bool = False,
+                 device: str = "cuda:0", nconmax: int | None = None, njmax: int | None = None, deterministic: bool = False,
                  whole: bool = True):
         if pay not in PAY_MODES:
             raise ValueError(f"the GPU copies are paid by a blow's damage: one of {tuple(PAY_MODES)}")
@@ -468,6 +498,9 @@ class PairGpu:
         self.punch_still = pe.PUNCH_STILL
         # Each fighter shoved now and then (`pair_env.PUSHES`).
         self.pushes = pe.PUSHES
+        # What turning the face off the other costs, and resting on a joint's stops
+        # (`pair_env.EYES`, `ENDS`).
+        self.eyes, self.ends = pe.EYES, pe.ENDS
         self.dev = torch.device(device)
         # A blocking stream, made by Warp, with torch's view of it: Warp frees its temporary arrays
         # on CUDA's legacy stream, which waits for work on blocking streams but not on the
@@ -489,6 +522,10 @@ class PairGpu:
         both = lambda get: np.array([get(s) for s in sides])  # noqa: E731
         self.facing = _float(both(lambda s: s.f.facing), dev)
         self.ranges = _float(f0.ranges, dev)
+        # The joints `_past_ends` reads, the middle of each one's range and how far about it is free.
+        self.ends_at = torch.as_tensor(fe.ENDS_PLACES, device=dev)
+        low, high = self.ranges[self.ends_at].T
+        self.ends_middle, self.ends_room = (low + high) / 2, fe.SOFT_RANGE * (high - low) / 2
         self.rest_own = _float(f0.rest_own, dev)
         self.turn_now = _float(f0.turn_now, dev)
         self.max_torque = _float(f0.max_torque, dev)
@@ -519,7 +556,16 @@ class PairGpu:
         self.skull_a = _long(both(lambda s: s.skull_ends[0, 0]), dev)
         self.skull_b = _long(both(lambda s: s.skull_ends[0, 1]), dev)
         self.servo, self.speed_act = _long(both(lambda s: s.f.servo), dev), _long(both(lambda s: s.f.speed_act), dev)
-        self.qadr, self.vadr = _long(both(lambda s: s.f.qadr), dev), _long(both(lambda s: s.f.vadr), dev)
+        # The hinges with a joint of their own, and the long muscles of a back of vertebrae: each
+        # one's joints, what share of a bend each takes and where each stands settled.
+        self.single = _long(f0.single, dev)
+        self.qadr = _long(both(lambda s: s.f.qadr[s.f.single]), dev)
+        self.vadr = _long(both(lambda s: s.f.vadr[s.f.single]), dev)
+        self.long = [
+            (j, _long(both(lambda s, j=j: s.f.long[j].qadr), dev), _long(both(lambda s, j=j: s.f.long[j].vadr), dev),
+             _float(muscle.share, dev), _float(muscle.now, dev))
+            for j, muscle in f0.long.items()
+        ]
         self.root_x1 = int(sides[1].f.root_x)
         self.bodies = _long(both(lambda s: s.bodies), dev)
         self.soles = _long(both(lambda s: s.soles), dev)
@@ -560,7 +606,12 @@ class PairGpu:
         self.profile = False
         self.spent: dict[str, float] = {}
         self._clock_at = 0.0
-        self._load_model(mjm, sides, nconmax, njmax)
+        # Room for each world's contacts and constraint rows: past it MJWarp drops some, printing
+        # "overflow", and the GPU's fighters part from the CPU's. A back of vertebrae brings 14 more
+        # joints with ends to their ranges and more pieces to lie on the floor (the most rows a CPU
+        # world had over four worlds' falls, 75 against 40, `--lockstep`, 2026-12-19).
+        more = 2 if f0.long else 1
+        self._load_model(mjm, sides, nconmax or 24 * more, njmax or 96 * more)
         self._make_state()
         self._capture()
         # Whether `step` replays the action's graph (False: launches its kernels one by one).
@@ -605,7 +656,8 @@ class PairGpu:
                     if (gpu.geom_contype[hg] & gpu.geom_conaffinity[hg2]) or (gpu.geom_contype[hg2] & gpu.geom_conaffinity[hg]):
                         raise NotImplementedError("a hand may touch a head: `_start_blow`'s touch is not on the GPU")
         with wp.ScopedStream(self.wp_stream):
-            self.m = mjw.put_model(gpu, batch_sizes={name: W for name in BATCHED})
+            batched = BATCHED + (("tendon_actfrcrange",) if gpu.ntendon else ())
+            self.m = mjw.put_model(gpu, batch_sizes={name: W for name in batched})
             # `deterministic`: contacts and constraint rows in a fixed order and sums that do not hang
             # on the order threads finish in (MJWarp's `DeterminismType.ALL`), so that a state stepped
             # again gives the same bits. Only for checks with few worlds: at 256 worlds it took 722 ms
@@ -643,7 +695,21 @@ class PairGpu:
         meta = sides[0].f.meta
         self.k_servo, self.k_speed = a(both(lambda s: s.f.servo)), a(both(lambda s: s.f.speed_act))
         self.k_seat = a(both(lambda s: s.f.seat_act) if self.turns_trunk else np.zeros((2, 4)))
-        self.k_jid, self.k_vadr = a(both(lambda s: s.f.jids)), a(both(lambda s: s.f.vadr))
+        # (A long muscle's places among the joints are never read, its tendon's are.)
+        none = lambda places: np.where(places == fe.NO_JOINT, 0, places)  # noqa: E731
+        self.k_jid, self.k_vadr = a(both(lambda s: none(s.f.jids))), a(both(lambda s: none(s.f.vadr)))
+        self.k_tendon = a(both(lambda s: [s.f.long[j].tendon if j in s.f.long else -1 for j in range(J)]))
+        # A model with no tendon has none of these to hand the kernel.
+        most = max([len(muscle.vadr) for muscle in sides[0].f.long.values()], default=1)
+        crossed, crossed_at = np.full((2, J, most), -1, dtype=np.int32), np.full((2, J, most), -1, dtype=np.int32)
+        for k, side in enumerate(sides):
+            for j, muscle in side.f.long.items():
+                crossed[k, j, : len(muscle.vadr)] = muscle.vadr
+                crossed_at[k, j, : len(muscle.qadr)] = muscle.qadr
+        self.k_crossed, self.k_crossed_at = a(crossed), a(crossed_at)
+        self.k_filtered_at = a(gpu.actuator_actadr)
+        self.ten_frcrange = m.tendon_actfrcrange if gpu.ntendon else wp.zeros((W, 1), dtype=wp.vec2)
+        self.t_ten_frc = t(self.ten_frcrange)
         self.k_fastest = a(self.ref.fastest, wp.float32)
         speed_joints, switching = sides[0].f.speed_strength_joints, sides[0].switching
         self.k_speed_on = a([int(j in speed_joints) for j in range(J)])
@@ -699,7 +765,7 @@ class PairGpu:
         self.p_age, self.p_landed_after = z(dtype=f64), z(dtype=f64)
         self.punch_key, self.walk_key = z(dtype=torch.long), z(dtype=torch.long)
         self.last = z(fe.ACT)
-        self.hips_before, self.turns_before = z(2), z(J)
+        self.hips_before, self.turns_before, self.jaw_began = z(2), z(J), z(2)
         self.load = z(J)
         self.time = torch.zeros(W, dtype=f64, device=dev)
         self.obs = z(fe.OBS)
@@ -714,9 +780,12 @@ class PairGpu:
         m, d, s, h = self.m, self.d, self.k_state, self.h
         wp.launch(_pre_step, dim=self.W, inputs=[
             sub, h, int(self.turns_trunk), self.nbody,
-            self.k_servo, self.k_speed, self.k_seat, self.k_jid, self.k_vadr, self.k_fastest, self.k_speed_on,
+            self.k_servo, self.k_speed, self.k_seat, self.k_jid, self.k_vadr, self.k_tendon, self.k_crossed,
+            self.k_crossed_at, self.k_filtered_at, self.k_fastest,
+            self.k_speed_on,
             self.k_switching, self.k_seat_most, self.k_seat_pickup, self.k_head_body, self.k_hand_body, self.k_chest,
             d.qvel, d.actuator_force, d.xipos, d.ctrl, d.xfrc_applied, m.jnt_actfrcrange,
+            self.ten_frcrange, d.qpos, d.act, m.actuator_gainprm, m.actuator_biasprm,
             s["aims"], s["seat_aims"], s["delay"], s["seats"], s["seat_speeds"], s["seat_wanted"], s["up"], s["down"],
             s["act"], s["act_new"], s["push_on"], s["push_hand"], s["push_at"], s["push_way"], s["push_momentum"],
             s["push_done"], s["shove"]])
@@ -823,6 +892,20 @@ class PairGpu:
         other = self.jaw_site.flip(0)
         return X[:, other, 0] * self.facing / self.H, X[:, other, 2] / self.H
 
+    def _eyes_off(self, X) -> torch.Tensor:
+        """`Fighter.eyes_off` of every fighter, from the other's jaw as it is now."""
+        jaw_x, jaw_z = self._own_x(X, self.skull_a), X[:, self.skull_a, 2] / self.H
+        top_x, top_z = self._own_x(X, self.skull_b), X[:, self.skull_b, 2] / self.H
+        other_x, other_z = self._jaws(X)
+        rise = torch.atan2(other_z - jaw_z, (other_x - jaw_x).clamp(min=0.05))
+        off = torch.atan2(top_x - jaw_x, top_z - jaw_z) - fe.EYES_LEVEL + rise
+        return (off.abs() - fe.EYES_ROOM).clamp(min=0.0)
+
+    def _past_ends(self, X) -> torch.Tensor:
+        """`Fighter.past_ends` of every fighter."""
+        off = self._turns(X).index_select(-1, self.ends_at) - self.ends_middle
+        return (off.abs() - self.ends_room).clamp(min=0.0).sum(-1)
+
     def _arm_strikes(self, mask: torch.Tensor, hand: torch.Tensor, striking: bool) -> None:
         """`PairPractice.arm_strikes` for the fighters of `mask` (world, fighter), arm `hand`."""
         for k in range(2):
@@ -895,14 +978,21 @@ class PairGpu:
         mjw.reset_data(self.m, self.d, reset=wp.from_torch(again))
         self._clock("begun again: data reset")
         stance = self.turn_now.expand(W, 2, J)
+        noise = None
         if self.vary:
-            stance = stance + 0.03 * torch.randn((W, 2, J), device=dev, generator=self.gen)
+            noise = 0.03 * torch.randn((W, 2, J), device=dev, generator=self.gen)
+            stance = stance + noise
         for k in range(2):
-            put(self.t_qpos, stance[:, k], (every, self.qadr[k]))
+            put(self.t_qpos, stance[:, k, self.single], (every, self.qadr[k]))
+            for j, qadr, _vadr, share, now in self.long:
+                turned = now.expand(W, -1)
+                put(self.t_qpos, turned if noise is None else turned + noise[:, k, j, None] * share, (every, qadr[k]))
         gap = self.spacings[torch.randint(0, len(self.spacings), (W,), device=dev, generator=self.gen)]
         put(self.t_qpos, (self.built_apart - gap) * H, (every, self.root_x1))
         for k in range(2):
-            put(self.t_qfrc, self.load[:, k], (every, self.vadr[k]))
+            put(self.t_qfrc, self.load[:, k, self.single], (every, self.vadr[k]))
+            for j, _qadr, vadr, _share, _now in self.long:
+                put(self.t_qfrc, self.load[:, k, j, None].expand(W, vadr.shape[1]), (every, vadr[k]))
         self._clock("begun again: stances set")
         # What the next action reads of the worlds begun again before their first physics step
         # (`KEPT`, the sites, the bodies' centres and the muscles' pull), as `mj_forward` leaves them:
@@ -911,6 +1001,9 @@ class PairGpu:
         # still, so its muscles' speeds are 0 (`mjw.forward` works them out from qvel = 0).
         mjw.kinematics(self.m, self.d)
         mjw.com_pos(self.m, self.d)
+        if self.long:
+            # How far each long muscle is turned, which its servo reads.
+            mjw.tendon(self.m, self.d)
         mjw.transmission(self.m, self.d)
         self.t_actuator_velocity.masked_fill_(again[:, None], 0.0)
         mjw.fwd_actuation(self.m, self.d)
@@ -949,6 +1042,7 @@ class PairGpu:
         put(self.hips_before, torch.stack([hips_x, hips_z], dim=-1))
         put(self.turns_before, turns)
         jaw_x, jaw_z = self._jaws(X)
+        put(self.jaw_began, torch.stack([jaw_x - hips_x, jaw_z - hips_z], dim=-1))
         o, _ = self._observe(X, hips_x, hips_z, jaw_x, jaw_z)
         put(self.obs, o)
 
@@ -1025,7 +1119,6 @@ class PairGpu:
         if self.turns_trunk:
             s["seat_aims"].copy_(self._seat_aims(actions))
         X = self.t_xpos
-        jaw_x, jaw_z = self._jaws(X)
         hips_x_before = self._own_x(X, self.pelvis_b)
         body_x_before = self._body_x()
         punch = s["p_on"].bool()
@@ -1084,7 +1177,7 @@ class PairGpu:
             self.punch_key = torch.where(punched, key, self.punch_key)
             self.walk_key = torch.where(walked, key, self.walk_key)
         self._clock("engine steps' tallies and keys")
-        return self._after(actions, hips_x_before, jaw_x, jaw_z, punch, hand, hand_row, effort, guard, unasked,
+        return self._after(actions, hips_x_before, punch, hand, hand_row, effort, guard, unasked,
                            body_x_before)
 
     def _body_x(self) -> torch.Tensor:
@@ -1094,7 +1187,7 @@ class PairGpu:
         x = self.t_xipos[:, self.bodies, 0]
         return (mass * x).sum(-1) / mass.sum(-1) * self.facing.view(1, 2) / self.H
 
-    def _after(self, actions, hips_x_before, jaw_x, jaw_z, punch, hand, hand_row, effort, guard, unasked,
+    def _after(self, actions, hips_x_before, punch, hand, hand_row, effort, guard, unasked,
                body_x_before):
         """`PairPractice._after` and `_next_move` for every world, then the worlds whose try ended
         begun again."""
@@ -1127,8 +1220,10 @@ class PairGpu:
         weights = torch.where(self.first[..., None], 0.0,
                               torch.where(punch[..., None], self.punch_weights[hand_row], 1.0))
         jump = (weights * (actions[..., :J] - self.last[..., :J]) ** 2).mean(-1)
+        eyes, ends = self._eyes_off(X), self._past_ends(X)
         pay = (task - fe.EFFORT_COST * effort / 2 - fe.GUARD_COST * guard / 2
-               - fe.UNASKED_PUNCH_COST * unasked / 2 - fe.AIM_JUMP_COST * jump)
+               - fe.UNASKED_PUNCH_COST * unasked / 2 - fe.AIM_JUMP_COST * jump - self.eyes * eyes
+               - self.ends * ends)
         self.last = actions.clone()
         counted = punch & paid_on & ~self.p_counted
         self.p_counted |= counted
@@ -1138,7 +1233,7 @@ class PairGpu:
                 "move": self.move.float(), "proper": zero, "landed": counted.float(),
                 "landing_speed": torch.where(counted, s["p_landed_speed"], 0.0), "guard_hit": zero,
                 "guard_hit_speed": zero, "head_turn": torch.where(counted, s["p_head_turn"], 0.0), "shaping": zero,
-                "landing_weight": torch.where(counted, s["p_landed_weight"], 0.0)}
+                "landing_weight": torch.where(counted, s["p_landed_weight"], 0.0), "eyes": eyes, "ends": ends}
         self._clock("pay")
         info["punched"] = self._next_move(punch, reach, hand_row)
         self._clock("punches and moves")
@@ -1147,11 +1242,12 @@ class PairGpu:
         knocked = s["knocked_out"].bool()
         ended = fell.any(dim=1)
         ran_out = (ended[:, None] & ~fell) | knocked[:, None] | (self.time >= fe.TRY_SECONDS)[:, None]
-        # What each sees next, but a fighter that fell; one whose other fell sees the other's jaw
-        # where it was as the action began.
+        # What each sees next, but a fighter that fell; one whose other fell sees the other standing
+        # as it did when the try began (`PairPractice._after`).
         then = fell.flip(1)
         now_x, now_z = self._jaws(X)
-        o, turns = self._observe(X, hips_x, hips_z, torch.where(then, jaw_x, now_x), torch.where(then, jaw_z, now_z))
+        began_x, began_z = hips_x + self.jaw_began[..., 0], hips_z + self.jaw_began[..., 1]
+        o, turns = self._observe(X, hips_x, hips_z, torch.where(then, began_x, now_x), torch.where(then, began_z, now_z))
         # (Masks rather than indexing by them, which would wait on the GPU: none in a graph.)
         o = o.masked_fill(fell[..., None], 0.0)
         stood = (~(ended | knocked))[:, None]

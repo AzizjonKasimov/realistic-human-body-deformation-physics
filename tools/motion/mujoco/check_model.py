@@ -50,7 +50,11 @@ def main():
     worst = 0.0
     for j in range(JOINTS):
         f.reset_stance()
-        f.data.qpos[f.qadr[j]] += 0.1
+        if j in f.long:
+            # A long muscle turns by its joints, each by its share.
+            f.data.qpos[f.long[j].qadr] += 0.1 * f.long[j].share
+        else:
+            f.data.qpos[f.qadr[j]] += 0.1
         mujoco.mj_kinematics(f.model, f.data)
         worst = max(worst, abs(f.turns()[j] - (f.turn_now[j] + 0.1)))
     print(f"A joint's coordinate moved 0.1 rad moves its turn by 0.1 within {worst:.1e} rad")

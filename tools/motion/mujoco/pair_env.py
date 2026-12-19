@@ -223,6 +223,34 @@ def drawn_key(player: int, pick: int, apart: float) -> int:
     return NO_KEY
 
 
+# What practice charges the AI for turning its face off the other fighter
+# (`Fighter.eyes_off`), for each radian past what its eyes turn themselves, an
+# action: 0 as before, set by `ppo.py --eyes`. Nothing in practice had asked the
+# AI where its face was, and the AIs learned to stand leaning back with the neck
+# at the end of its range and the face to the ceiling (realneck17's neck aimed 36
+# degrees back of the 38 it has, `print_back_standing`, 2026-12-19; the user: "its
+# head is hanging at the back. So I think we should do something about it"). A
+# boxer cannot fight what he does not see. It holds the AI to no pose: the trunk
+# and the neck may go any way that keeps the other in sight.
+EYES = 0.0
+# What practice charges the AI for resting its trunk, neck and legs on the ends
+# of their ranges (`Fighter.past_ends`), for each radian past nine tenths of
+# the way, an action: 0 as before, set by `ppo.py --ends`. A stop costs the
+# muscles nothing, so the AIs practised on learned to hang on theirs, hips
+# forward and chest behind them, as a person slouching hangs on the ligaments
+# in front of the hip: each practice from stepped17 to spine4 stood with its
+# chest further back (+25, +18, +13, +7, -6, -13, then -30 degrees) and worked
+# its muscles less (0.016 of their strength, then 0.010), the rear hip and
+# ankle at their stops (2026-12-20); and the engine's stops give a few degrees
+# more than the copy's, so that is also where the two part. Robot makers charge
+# their robots so (legged_gym: -10 a radian where following the command earns
+# 1.5). Like `EYES`, it holds the AI to no pose. At 1 it changed nothing (14
+# million samples from the same AI left the chest at -7 degrees, -9 without);
+# at 5 the chest stood at +23, the joints off their stops, and after 14 million
+# more at +18 (2026-12-20).
+ENDS = 0.0
+
+
 class Side:
     """One fighter of the pair: its reader, what varies with its body, and
     what its practice keeps between actions."""
@@ -256,7 +284,7 @@ class Side:
         self.arm_parts = [np.array([int(m.site_bodyid[f.site(bone, "a")]) for bone in bones])
                           for bones in zip(rig["upper_arms"], rig["forearms"], rig["hands"])]
         self.shoulders = [f.site(upper, "a") for upper in rig["upper_arms"]]
-        self.extra = np.array([fe.EXTRA_LOAD.get(name, 0.0) for name in meta["hinge_names"]])
+        self.extra = fe.extra_load(meta)
         # Where a shove lands (`PUSHES`): the chest, as the solo practice's.
         self.chest_body = m.body(f"{prefix}bone{rig['thoracic']}_spine").id
         self.shove_in, self.shove_left, self.shove_force = math.inf, 0, 0.0
@@ -277,6 +305,7 @@ class PairPractice:
         self.step_pay = STEP_PAY
         self.punch_still = PUNCH_STILL
         self.pushes = PUSHES
+        self.eyes, self.ends = EYES, ENDS
         # The shoves' own random numbers (`PUSHES`), apart from the keys' and the bodies'.
         self.shove_rng = np.random.default_rng(seed + 7919)
         self.model = mujoco.MjModel.from_xml_path(str(Path(folder) / "pair.xml"))
@@ -357,7 +386,7 @@ class PairPractice:
         for s in self.sides:
             s.f.stand()
             if self.vary:
-                d.qpos[s.f.qadr] += r.normal(0.0, 0.03, JOINTS)
+                s.f.turn_to(r.normal(0.0, 0.03, JOINTS))
         # The second fighter slid toward the first, its root's x pointing
         # back along the world's, to the try's gap.
         gap = float(r.choice(START_SPACINGS))
@@ -365,7 +394,7 @@ class PairPractice:
         mujoco.mj_forward(m, d)
         d.qfrc_applied[:] = 0.0
         for s in self.sides:
-            d.qfrc_applied[s.f.vadr] = s.load
+            s.f.load(s.load)
         self.time = 0.0
         self.knocked_out = False
         for s in self.sides:
@@ -392,8 +421,11 @@ class PairPractice:
             shoved = self.pushes and self.vary
             s.shove_in = float(self.shove_rng.uniform(*SHOVE_EVERY)) if shoved else math.inf
             s.shove_left, s.shove_force = 0, 0.0
-        for s in self.sides:
+        for k, s in enumerate(self.sides):
             s.phi = self.potential(s)
+            # Where it sees the other's jaw from its hips as the try begins
+            # (`_after`, a try the other's fall ends).
+            s.jaw_began = self.jaw(k) - s.f.own(s.f.pelvis[1])
         obs = np.stack([self.observe(k, None) for k in range(2)])
         for s in self.sides:
             s.before = s.f.reading()
@@ -491,9 +523,6 @@ class PairPractice:
         m, d = self.model, self.data
         actions = np.asarray(actions, dtype=np.float32)
         sides = self.sides
-        # Where each sees the other's jaw as the action begins: a try that
-        # ends because the other fell ends on this (`_after`).
-        jaws = [self.jaw(k) for k in range(2)]
         aims = [s.f.aims(a) for s, a in zip(sides, actions)]
         hips_before = [s.f.own(s.f.pelvis[1]) for s in sides]
         bodies_before = [self.body_x(k) for k in range(2)]
@@ -516,12 +545,11 @@ class PairPractice:
                         self._seat_step(s)
                     s.seats = s.seats + s.seat_speeds * h
                     d.ctrl[f.seat_act] = s.seats
-                shares = strength_shares(d.qvel[f.vadr] / self.fastest, f.speed_strength_joints)
-                wanted = d.actuator_force[f.servo] + d.actuator_force[f.speed_act]
+                shares = strength_shares(f.speeds() / self.fastest, f.speed_strength_joints)
+                wanted = f.asked()
                 s.activation = fe.switch_muscles(s.activation, wanted, s.up, s.down, h, s.switching)
                 shares = shares * s.activation.reshape(-1)
-                m.jnt_actfrcrange[f.jids, 1] = s.up * shares[:JOINTS]
-                m.jnt_actfrcrange[f.jids, 0] = -s.down * shares[JOINTS:]
+                f.set_strength(s.up * shares[:JOINTS], s.down * shares[JOINTS:])
             mujoco.mj_step(m, d)
             if self.on_physics_step is not None:
                 self.on_physics_step()
@@ -558,7 +586,7 @@ class PairPractice:
                     self.on_engine_step()
                 for k, s in enumerate(sides):
                     self._engine_step(k, s, tally[k])
-        out = self._after(actions, hips_before, tally, max(steps, 1), jaws, bodies_before)
+        out = self._after(actions, hips_before, tally, max(steps, 1), bodies_before)
         self._shoves()
         return out
 
@@ -719,7 +747,7 @@ class PairPractice:
         mass = self.model.body_mass[s.bodies]
         return float(mass @ self.data.xipos[s.bodies, 0] / mass.sum()) * s.f.facing / self.H
 
-    def _after(self, actions, hips_before, tally, steps, jaws, bodies_before):
+    def _after(self, actions, hips_before, tally, steps, bodies_before):
         d = self.data
         self.time += ACTION_SECONDS
         fell = [s.f.fallen() or not np.all(np.isfinite(d.qpos)) for s in self.sides]
@@ -752,8 +780,12 @@ class PairPractice:
                 weights[TRUNK_PLACES + LEG_PLACES] = fe.PUNCH_BODY_JUMP
             jump = float(np.mean(weights * (action[:JOINTS] - s.last[:JOINTS]) ** 2))
             t = tally[k]
+            # How far its face is off the other's as the action ends (`EYES`).
+            eyes = s.f.eyes_off(self.jaw(k))
+            ends = s.f.past_ends()
             pay = (task + t["proper"] - fe.EFFORT_COST * t["effort"] / steps - fe.GUARD_COST * t["guard"] / steps
-                   - fe.UNASKED_PUNCH_COST * t["unasked"] / steps - fe.AIM_JUMP_COST * jump)
+                   - fe.UNASKED_PUNCH_COST * t["unasked"] / steps - fe.AIM_JUMP_COST * jump - self.eyes * eyes
+                   - self.ends * ends)
             s.last = action.copy()
             # `paid` is the punch's landing and coming-back pay within `task`,
             # `unasked` the straight arms' cost before its price: for
@@ -761,7 +793,7 @@ class PairPractice:
             info = {"task": task, "effort": t["effort"] / steps, "guard": t["guard"] / steps, "jump": jump,
                     "speed": speed, "body_speed": body_speed, "move": s.move, "proper": t["proper"], "landed": 0.0, "landing_speed": 0.0,
                     "punched": 0.0, "guard_hit": 0.0, "guard_hit_speed": 0.0, "paid": paid,
-                    "unasked": t["unasked"] / steps, "head_turn": 0.0, "landing_weight": 0.0}
+                    "unasked": t["unasked"] / steps, "head_turn": 0.0, "landing_weight": 0.0, "eyes": eyes, "ends": ends}
             if punch is not None and punch.landing_paid is not None and not getattr(punch, "counted", False):
                 punch.counted = True
                 info["landed"], info["landing_speed"] = 1.0, punch.landed_speed
@@ -784,13 +816,21 @@ class PairPractice:
             infos[k]["shaping"] = shaping
             if not fell[k]:
                 # A try ended by the other's fall is valued on from what this
-                # fighter sees with the other still where it stood as the
-                # action began (the learner values a try out of time from
-                # its last sight): seen down on the floor, the other's jaw
-                # lay where no moment of practice had shown it, the value
-                # put on it drifted, and fed back, it took the pay a moment
-                # to -156 within 7 minutes (run pair20, 2026-12-14).
-                obs[k] = self.observe(k, s.before, jaws[k] if fell[1 - k] else None)
+                # fighter sees with the other standing as it did when the try
+                # began (the learner values a try out of time from its last
+                # sight), since against one who stands is how it goes on. Seen
+                # down on the floor, the other's jaw lay where no moment of
+                # practice had shown it, the value put on it drifted, and fed
+                # back, it took the pay a moment to -156 within 7 minutes (run
+                # pair20, 2026-12-14). Seen where it was as the action began,
+                # already falling, it did the same more slowly: such a moment
+                # is followed only by itself, so that what is wrong in its
+                # value comes back a hundredfold (`gamma` 0.99), and after 11
+                # million samples the critic put -2,350 on those ends, +40 on
+                # the tries out of time, and the AI stopped learning (runs
+                # spine5_ends and spine5_ctl, 2026-12-20).
+                stands = s.f.own(s.f.pelvis[1]) + s.jaw_began if fell[1 - k] else None
+                obs[k] = self.observe(k, s.before, stands)
         if not ended and not self.knocked_out:
             for s in self.sides:
                 s.before = s.f.reading()
@@ -841,7 +881,7 @@ class PairPractice:
 
 
 INFO_NAMES = ("task", "effort", "guard", "jump", "speed", "move", "proper", "landed", "landing_speed", "punched",
-              "guard_hit", "guard_hit_speed", "shaping", "head_turn", "landing_weight", "body_speed")
+              "guard_hit", "guard_hit_speed", "shaping", "head_turn", "landing_weight", "body_speed", "eyes", "ends")
 
 
 class PairList:
