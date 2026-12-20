@@ -473,7 +473,8 @@ pub async fn run(request: InspectRequest) {
         handle_keys(&mut viewer);
         // A resized window draws the run larger or smaller, as the app does.
         viewer.app.fit_view(screen_width(), screen_height());
-        if viewer.playing {
+        // Behind the other windows, the run waits for somebody to look at it.
+        if !rp::window::waits_behind() && viewer.playing {
             viewer.play_clock += get_frame_time() as f64;
             while viewer.play_clock >= PLAY_FRAME_SECONDS && viewer.playing {
                 viewer.play_clock -= PLAY_FRAME_SECONDS;

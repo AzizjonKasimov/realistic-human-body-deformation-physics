@@ -39,9 +39,20 @@ pub fn open_quietly(alone: bool) {
 /// Whether the window opened behind the others and nobody has brought it to
 /// the front yet. A game that would play on without its player, and be heard,
 /// stands still until then.
+///
+/// Meant to be asked once a frame: a yes takes a tenth of a second, so that a
+/// picture nobody looks at is drawn ten times a second rather than as often
+/// as the screen refreshes. The Fight game, waiting for minutes, used a third
+/// of a processor core on it.
 pub fn waits_behind() -> bool {
     #[cfg(windows)]
-    return sys::waits_behind();
+    {
+        let waits = sys::waits_behind();
+        if waits {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        waits
+    }
     #[cfg(not(windows))]
     false
 }
