@@ -15,8 +15,9 @@ step, and the speedup on the best of each, and checks that every scenario's
 injuries are the same in every run of both, as they must be when a change only
 makes the simulation faster. It goes to output\bench\report.txt.
 
-Each self-test opens the app's window for a few seconds. Other heavy work on
-the machine, such as builds, shows up as noise: compare best runs, and add
+The self-tests play off the screen (src\window.rs); only an app from before
+2026-12-20 shows its window, for a few seconds a run. Other heavy work on the
+machine, such as builds, shows up as noise: compare best runs, and add
 runs when the two sides are close.
 
 With -SideFights N it times the side-view fighters instead, as the Fight page

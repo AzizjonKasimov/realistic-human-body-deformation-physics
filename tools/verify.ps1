@@ -23,7 +23,7 @@ Close a running realistic_physics.exe that would block -BuildApp.
 
 .PARAMETER SoundCheck
 Also check that the root realistic_physics.exe's sound reaches the speakers
-(tools\sound_check.ps1; it briefly opens the app window). Runs after -BuildApp.
+(tools\sound_check.ps1; it opens the app for a few seconds). Runs after -BuildApp.
 
 .PARAMETER Deep
 Also play 2000 random blows, 100 random fights, and the moved-body tests

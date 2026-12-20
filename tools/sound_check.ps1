@@ -5,12 +5,12 @@ plays a control click and a sledgehammer swing in its window, and reads the
 app's own level meter in the Windows mixer.
 
 .DESCRIPTION
-Nobody has to listen. The script opens realistic_physics.exe (its window
-shows for a few seconds), waits for the sound to load, and sends the window
-key presses and a swing as window messages, so the real mouse and keyboard
-are left alone. Meanwhile it samples the peak level of the app's audio
-session (the meter in the Windows volume mixer). It then closes the app and
-reports each phase's loudest peak:
+Nobody has to listen. The script opens realistic_physics.exe for a few
+seconds (behind the other windows when an AI agent's session runs it), waits
+for the sound to load, and sends the window key presses and a swing as window
+messages, so the real mouse and keyboard are left alone. Meanwhile it samples
+the peak level of the app's audio session (the meter in the Windows volume
+mixer). It then closes the app and reports each phase's loudest peak:
 
   idle         nothing happening: silent
   click        the H key: a control's soft click

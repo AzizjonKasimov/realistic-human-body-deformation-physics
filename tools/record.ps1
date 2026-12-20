@@ -37,7 +37,9 @@ Experiments switched on in the code (RP_TRY), comma separated.
 The recording's name; the scenario's name, or "custom", by default.
 
 .PARAMETER NoOpen
-Only record; do not open the viewer.
+Only record; do not open the viewer. Run by an AI agent's session, the script
+never opens it, since its window would come up in front of everything, and
+prints the command that does.
 
 .EXAMPLE
 .\tools\record.ps1 -Scenario shoulder_blunt
@@ -108,6 +110,8 @@ if (-not $NoOpen) {
     $viewer = Get-Command rerun -ErrorAction SilentlyContinue
     if (-not $viewer) {
         Write-Host "Install the viewer to open it: cargo install rerun-cli --version 0.38.1 --locked"
+    } elseif ($env:AI_AGENT -or $env:CLAUDECODE -or $env:CODEX_THREAD_ID) {
+        Write-Host "To open it: rerun `"$recording`""
     } else {
         Start-Process -FilePath $viewer.Source -ArgumentList "`"$recording`""
     }

@@ -1,8 +1,8 @@
 //! Screenshot mode, so the real rendering can be checked without a person at
-//! the keyboard. `realistic_physics --capture OUT.png [options]` opens the
-//! window, plays an optional scripted strike or gesture from
-//! `realistic_physics::scenarios`, saves the screen as a PNG, prints a digest
-//! of the world it left (`world digest ...`), and exits. Native only.
+//! the keyboard. `realistic_physics --capture OUT.png [options]` plays an
+//! optional scripted strike or gesture from `realistic_physics::scenarios` in
+//! a window off the screen (`rp::window`), saves the picture as a PNG, prints
+//! a digest of the world it left (`world digest ...`), and exits. Native only.
 //!
 //! ```text
 //! --size WXH                 window size (default 1280x720)

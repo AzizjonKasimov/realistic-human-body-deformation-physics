@@ -5,10 +5,10 @@ gesture, at one or more window sizes, plus a contact sheet that shows them all
 in one image.
 
 .DESCRIPTION
-Each capture briefly opens the app window, plays the strike or gesture at fixed
-steps, saves the screen, and closes. With -Every N it also saves the screen
-every N steps on the way, as a film strip of how things move. Output goes to
-output\captures by default.
+Each capture plays the strike or gesture at fixed steps in a window off the
+screen (src\window.rs), saves the picture, and closes. With -Every N it also
+saves one every N steps on the way, as a film strip of how things move. Output
+goes to output\captures by default.
 
 The app simulates the body at the scenarios' size in any window and only draws
 it larger or smaller, so a play must hurt it alike at every size: with more
