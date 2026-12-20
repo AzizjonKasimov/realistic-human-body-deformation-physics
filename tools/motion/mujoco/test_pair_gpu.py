@@ -63,17 +63,14 @@ class PolicyActions:
         import ppo
 
         saved = source if isinstance(source, dict) else torch.load(source, map_location="cpu", weights_only=False)
-        self.actor = ppo.Actor(np.zeros(ppo.OUTS, dtype=np.float32))
-        ppo.load_actor(self.actor, {k: v.cpu() for k, v in saved["actor"].items()})
-        self.norm = ppo.Normaliser(ppo.OBS)
-        self.norm.load_state_dict({k: v.cpu() for k, v in saved["norm"].items()})
+        self.player = ppo.Player(saved)
         self.ppo = ppo
         self.rng = np.random.default_rng(seed)
         self.noise = noise
 
     def __call__(self, obs: np.ndarray) -> np.ndarray:
         with torch.no_grad():
-            mean = self.actor(self.norm(torch.as_tensor(obs))).numpy()
+            mean = self.player(torch.as_tensor(obs)).numpy()
         u = mean + self.noise * self.rng.standard_normal(mean.shape)
         a = self.ppo.engine_action(torch.as_tensor(np.tanh(u), dtype=torch.float32)).numpy()
         return a.astype(np.float32)
@@ -85,18 +82,14 @@ class GpuPolicy:
     def __init__(self, path: Path, seed: int, noise: float = 0.1, device: str = "cuda:0"):
         import ppo
 
-        saved = torch.load(path, map_location=device, weights_only=False)
-        self.actor = ppo.Actor(np.zeros(ppo.OUTS, dtype=np.float32)).to(device)
-        ppo.load_actor(self.actor, saved["actor"])
-        self.norm = ppo.Normaliser(ppo.OBS).to(device)
-        self.norm.load_state_dict(saved["norm"])
+        self.player = ppo.Player(torch.load(path, map_location="cpu", weights_only=False)).to(device)
         self.ppo, self.noise = ppo, noise
         self.gen = torch.Generator(device=device)
         self.gen.manual_seed(seed)
 
     @torch.no_grad()
     def __call__(self, obs: torch.Tensor) -> torch.Tensor:
-        mean = self.actor(self.norm(obs))
+        mean = self.player(obs)
         u = mean + self.noise * torch.randn(mean.shape, device=mean.device, generator=self.gen)
         return self.ppo.engine_action(torch.tanh(u))
 
@@ -128,10 +121,10 @@ def load_practice(gpu: PairGpu, worlds) -> None:
         torch_state = {name: getattr(gpu, name).cpu().numpy() for name in (
             "p_guard", "p_set_off", "p_thrown", "p_bent_back", "p_back_paid", "p_counted", "player", "move", "age",
             "walk_left", "walk_forward", "first", "punch_key", "walk_key", "last", "hips_before", "turns_before", "jaw_began",
-            "load", "time", "p_age", "p_landed_after", "shove_in", "shove_left")}
+            "load", "time", "p_age", "p_landed_after", "shove_in", "shove_left", "floored", "up_for", "limit")}
         for w, world in enumerate(worlds):
             host["knocked_out"][w] = world.knocked_out
-            torch_state["time"][w] = world.time
+            torch_state["time"][w], torch_state["limit"][w] = world.time, world.limit
             n = len(world.sides[0].spins)
             host["nspins"][w] = n
             for k, side in enumerate(world.sides):
@@ -198,6 +191,7 @@ def load_practice(gpu: PairGpu, worlds) -> None:
                 host["shove"][w, k] = side.shove_force
                 torch_state["shove_in"][w, k] = side.shove_in if math.isfinite(side.shove_in) else 0.0
                 torch_state["shove_left"][w, k] = side.shove_left
+                torch_state["floored"][w, k], torch_state["up_for"][w, k] = side.floored, side.up_for
                 if side.keys:
                     raise RuntimeError("keys waiting between actions")
         torch_state["punch_key"][:] = 0
@@ -244,8 +238,9 @@ def lockstep_check(folder: Path, policy, worlds: int = 32, moves: int = 600, pay
     obs_gap = {g: {name: [] for name in BLOCKS} for g in groups}
     pay_gap, qpos_gap = {g: [] for g in groups}, {g: [] for g in groups}
     where_gaps = []
-    events = {"compared": 0, "falls": 0, "tries out": 0, "punch keys": 0, "landed": 0, "knockouts": 0}
-    differ = {g: {"fell": 0, "out": 0, "landed": 0, "punched": 0, "move": 0, "punch on": 0} for g in groups}
+    events = {"compared": 0, "falls": 0, "tries out": 0, "punch keys": 0, "landed": 0, "knockouts": 0, "down": 0, "rose": 0}
+    differ = {g: {"fell": 0, "out": 0, "landed": 0, "punched": 0, "move": 0, "down": 0, "rose": 0, "punch on": 0}
+              for g in groups}
     examples = []
     began = time.perf_counter()
     for t in range(moves):
@@ -274,19 +269,20 @@ def lockstep_check(folder: Path, policy, worlds: int = 32, moves: int = 600, pay
             c_obs, c_pay, c_fell, c_out, c_infos = cpu[w]
             g = groups[int(starting[w])]
             rows = slice(2 * w, 2 * w + 2)
-            ended = bool(np.any(c_fell | c_out))
+            ended = world.over
             same_end = bool(np.array_equal(c_fell, g_fell[rows]) and np.array_equal(c_out, g_out[rows]))
             differ[g]["fell"] += int(np.sum(c_fell != g_fell[rows]))
             differ[g]["out"] += int(np.sum(c_out != g_out[rows]))
             c_info = np.array([[i[name] for name in names] for i in c_infos])
             g_info = g_infos[rows]
-            for name in ("landed", "punched", "move"):
+            for name in ("landed", "punched", "move", "down", "rose"):
                 differ[g][name] += int(np.sum(c_info[:, names.index(name)] != g_info[:, names.index(name)]))
             events["compared"] += 2
             events["falls"] += int(c_fell.sum())
             events["tries out"] += int((c_out & ~c_fell).sum())
             events["punch keys"] += int(c_info[:, names.index("punched")].sum())
-            events["landed"] += int(c_info[:, names.index("landed")].sum())
+            for name in ("landed", "down", "rose"):
+                events[name] += int(c_info[:, names.index(name)].sum())
             events["knockouts"] += int(world.knocked_out)
             if not same_end:
                 continue
@@ -311,7 +307,7 @@ def lockstep_check(folder: Path, policy, worlds: int = 32, moves: int = 600, pay
         out_obs = []
         for w, world in enumerate(worlds):
             c_obs, _, c_fell, c_out, _ = cpu[w]
-            out_obs.append(world.reset() if np.any(c_fell | c_out) else c_obs)
+            out_obs.append(world.reset() if world.over else c_obs)
         obs = np.concatenate(out_obs)
     seconds = time.perf_counter() - began
     p = np.concatenate(pay_gap["later"] or [np.zeros(1)])
@@ -578,9 +574,13 @@ def main():
     p.add_argument("--pushes", action="store_true", help="the fighters shoved now and then (pair_env.PUSHES)")
     p.add_argument("--eyes", type=float, default=0.0, help="what turning the face off the other costs (pair_env.EYES)")
     p.add_argument("--ends", type=float, default=0.0, help="what resting on the joints' stops costs (pair_env.ENDS)")
+    p.add_argument("--rises", type=float, metavar="SHARE",
+                   help="practice going on after a fall, this share of fighters beginning on the floor (pair_env.RISES)")
     args = p.parse_args()
     pe.PUSHES = args.pushes
     pe.EYES, pe.ENDS = args.eyes, args.ends
+    if args.rises is not None:
+        pe.RISES, pe.START_DOWN = True, args.rises
     result = 0
     if args.lockstep:
         result |= lockstep(args)

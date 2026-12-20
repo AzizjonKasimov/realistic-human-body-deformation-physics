@@ -15,7 +15,9 @@ of it (capture mode's `--side --ai-fight SEED`); `--stand` the same start
 with no key at all (capture mode's `--side --gesture "hammer:-1.6,0.95:wait=240"`
 in the engine). `--bones` draws each copy's bones over its body, the back's
 and the neck's larger, with every joint of the back a dot: a back of
-vertebrae has eight, one of rods two. Read-only apart from `--out`.
+vertebrae has eight, one of rods two. An AI that gets its fighter up by itself
+(`ppo.py --rises`) goes on after a fall, as in its practice; `--lying` begins
+every try with both fighters on the floor. Read-only apart from `--out`.
 """
 
 from __future__ import annotations
@@ -31,6 +33,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import pair_env as pe  # noqa: E402
 from pair_env import PairPractice  # noqa: E402
 
 MOVES = ["stand", "step in", "step out", "jab", "cross"]
@@ -83,19 +86,18 @@ def main():
     parser.add_argument("--stand", action="store_true",
                         help="no key for either fighter, 0.78 body heights apart, to its first fall")
     parser.add_argument("--bones", action="store_true", help="draw each copy's bones and its back's joints over its body")
+    parser.add_argument("--lying", action="store_true", help="every try begun with both fighters lying on the floor")
     args = parser.parse_args()
     if args.stand:
         # No fight has seed 0's keys: none are pressed.
         args.engine_fight = 0
     import torch
-    from ppo import OBS, Actor, Normaliser, engine_action, load_actor, stance_action
+    from ppo import Player, engine_action
 
     saved = torch.load(args.policy, map_location="cpu", weights_only=False)
-    actor, norm = Actor(stance_action(args.folder)), Normaliser(OBS)
-    load_actor(actor, saved["actor"])
-    norm.load_state_dict(saved["norm"])
+    player = Player(saved)
+    pe.RISES, pe.START_DOWN, pe.START_HALFWAY = "riser" in saved or args.lying, float(args.lying), 0.0
     if args.engine_fight is not None:
-        import pair_env as pe
         from engine_fights import SPACING, engine_keys
 
         pe.START_SPACINGS = (SPACING,)
@@ -127,7 +129,7 @@ def main():
     landed = [0, 0]
     for _ in range(int(round(args.seconds * 30))):
         with torch.no_grad():
-            act = engine_action(torch.tanh(actor(norm(torch.as_tensor(obs, dtype=torch.float32))))).numpy()
+            act = engine_action(torch.tanh(player(torch.as_tensor(obs, dtype=torch.float32)))).numpy()
         obs, pay, fell, out, info = p.step(act)
         for k in range(2):
             landed[k] += int(info[k]["landed"])
@@ -137,15 +139,16 @@ def main():
             draw_bones(frame, renderer, p.model, p.data)
         draw = ImageDraw.Draw(frame)
         for k, x in ((0, 16), (1, WIDTH - 300)):
-            draw.text((x, 12), f"{'left' if k == 0 else 'right'}: {MOVES[int(info[k]['move'])]}", fill=(255, 255, 255), font=font)
+            doing = "down" if p.sides[k].floored else MOVES[int(info[k]["move"])]
+            draw.text((x, 12), f"{'left' if k == 0 else 'right'}: {doing}", fill=(255, 255, 255), font=font)
             draw.text((x, 38), f"landed on the head: {landed[k]}", fill=(255, 255, 255), font=font)
         if fell.any():
-            draw.text((WIDTH // 2 - 60, 12), "a fall: again", fill=(255, 120, 120), font=font)
+            draw.text((WIDTH // 2 - 60, 12), "a fall" if p.rises else "a fall: again", fill=(255, 120, 120), font=font)
         ffmpeg.stdin.write(np.asarray(frame).tobytes())
-        if args.engine_fight is not None and (fell.any() or out.any() or p.knocked_out):
+        if args.engine_fight is not None and ((fell.any() and not p.rises) or p.over):
             # The engine's fight is filmed to its first fall, as compared.
             break
-        if fell.any() or out.any():
+        if p.over:
             obs = p.reset()
     ffmpeg.stdin.close()
     ffmpeg.wait()

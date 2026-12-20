@@ -17,7 +17,9 @@ As the engine's practice:
   starting its punch at the next action and a step's key a walk of
   `WALK_SECONDS`, which goes before a punch under way;
 - a fall ends the try for the fighter that fell, as a failure, and for the
-  other as a time limit does, and so does the time limit for both;
+  other as a time limit does, and so does the time limit for both; with
+  `RISES` (`ppo.py --rises`) only the fighter that fell begins a new one,
+  where it lies, and gets itself up;
 - no pushes but the blows, unless `PUSHES` (`ppo.py --pushes`) shoves each
   fighter at the chest now and then;
 - what touches what follows the engine's side view (`build_model.PAIR_BITS`):
@@ -209,9 +211,13 @@ def blow_turn(spins: list, start: int) -> float:
     return most
 
 
-def drawn_key(player: int, pick: int, apart: float) -> int:
+def drawn_key(player: int, pick: int, apart: float, fallen: bool = False) -> int:
     """The key `player` draws for `pick` (0 to 9) with the hips `apart` body
-    heights apart (`PairEnv::drawn_move`)."""
+    heights apart (`PairEnv::drawn_move`); with the other `fallen`, a pressing
+    player steps away from it, as the game walks the fighter left standing to
+    its corner."""
+    if player == PRESSING and fallen:
+        return OUT_KEY if pick <= 6 else NO_KEY
     if player == PACED:
         return JAB_KEY if pick <= 3 else CROSS_KEY if pick <= 6 else IN_KEY if pick == 7 else OUT_KEY if pick == 8 else NO_KEY
     if player == RANDOM:
@@ -249,6 +255,61 @@ EYES = 0.0
 # at 5 the chest stood at +23, the joints off their stops, and after 14 million
 # more at +18 (2026-12-20).
 ENDS = 0.0
+# Whether practice goes on after a fall, the AI getting its fighter up by itself
+# (`ppo.py --rises`; the user's go of 2026-12-20, "Yes, start"), as the engine's
+# AI fighters do with `Materials::ai_gets_up`. A fall costs what it did: it ends
+# the fighter's try as a failure, all the pay it would have had lost, and a new
+# try begins for it where it lies. The other fighter's goes on, so that it too
+# meets a fighter on the floor. Down, a fighter is asked to stand, its keys
+# left alone, and nobody throws a punch at it (`HIT_THE_FALLEN`), until its hips
+# stand within `UP_HIPS` body heights of the stance's and its chest leans less
+# than `UP_LEAN` radians from upright (the engine's `rise::AI_UP_HIPS`,
+# `AI_UP_LEAN`), or stay there `FEET_SECONDS` with its chest bent over less than
+# `FEET_LEAN`. Sinking back within `STEADY_SECONDS` of standing up ends and
+# costs nothing more: charged as a fall, every try at rising that is not yet
+# sure to last would teach the AI to stay down.
+RISES = False
+# What an action is paid down on the floor: `RISE_PAY` times how far up the
+# fighter is (`PairPractice.rise_share`: 0.1 lying, 1 in the stance), less the
+# muscles' work at `RISE_EFFORT`'s price and the aims' jumps at `RISE_JUMP`'s.
+# Standing pays about 0.95 an action, so that staying down on the knees (0.5)
+# earns less. Paid by the share's square, with the work and the jumps at their
+# prices standing (2.0 and 0.5; run rise2, 2026-12-20), the first steps up off the
+# floor cost more than they earned: the jumps of its trials alone cost a learner
+# 0.32 an action, where lying pays 0.08 and sitting 0.28.
+RISE_PAY = 0.8
+RISE_EFFORT = 0.5
+RISE_JUMP = 0.05
+# How much of how far up it is the hips count for, the rest the foot of the neck:
+# half each (run riser1, 2026-12-20), raising the hips over the head paid as much
+# as kneeling up, and some get-ups went through a headstand.
+RISE_HIPS = 0.25
+UP_HIPS, UP_LEAN = 0.06, 0.5
+# On its feet that long, its hips up there, a fighter bent over is up too, as a
+# referee takes it (the engine's `rise::AI_FEET_LEAN`, `AI_FEET_SECONDS`): told it
+# was down, the AI one2 stood so, at rest or leaning on the other, 8 s and more after
+# 4 falls in 100; up at that lean at once, 8 in 100 fell again within a second, still
+# on their way (2026-12-20).
+FEET_LEAN, FEET_SECONDS = 1.0, 1.0
+STEADY_SECONDS = 1.0
+# The share of fighters that begin a try on the floor (`lying.lying_pool`), how
+# many of those are halfway up rather than lying, how long such a try lasts, and how
+# far apart the hips are (body heights) where both are on the floor or one is
+# halfway up, so that they do not begin inside each other.
+START_DOWN = 0.0
+START_HALFWAY = 0.5
+RISE_TRY_SECONDS = 8.0
+LYING_APART = (1.1, 1.5)
+# Whether a punch may be thrown at a fighter who is down (the user's idea of
+# 2026-12-20, for after the AI gets up by itself): not yet, as in the engine
+# (`World::command_ai`).
+HIT_THE_FALLEN = False
+# Where what the AI sees tells that its fighter is down (1), which chooses the part
+# of the AI that moves it (`ppo.Player`), and, for the learner's value alone, that
+# the other is (1) and how lately its own stood up (0.5 to 0 over
+# `STEADY_SECONDS`, added): its last action's toes' places, which the copy never
+# uses and the AI's network never reads (`ppo.MASKED`).
+DOWN_SEEN, OTHER_DOWN_SEEN = fe.LAST + 16, fe.LAST + 17
 
 
 class Side:
@@ -288,6 +349,11 @@ class Side:
         # Where a shove lands (`PUSHES`): the chest, as the solo practice's.
         self.chest_body = m.body(f"{prefix}bone{rig['thoracic']}_spine").id
         self.shove_in, self.shove_left, self.shove_force = math.inf, 0, 0.0
+        # Whether it is down on the floor, and how long ago it stood up from it (`RISES`; its
+        # muscles' strengths are `up` and `down`).
+        self.floored, self.up_for = False, math.inf
+        # Down, how long it has been on its feet without a break, bent over (`FEET_SECONDS`).
+        self.on_feet = 0.0
 
 
 class PairPractice:
@@ -306,6 +372,9 @@ class PairPractice:
         self.punch_still = PUNCH_STILL
         self.pushes = PUSHES
         self.eyes, self.ends = EYES, ENDS
+        self.rises, self.start_down = RISES, START_DOWN
+        # Their own random numbers too (`START_DOWN`).
+        self.rise_rng = np.random.default_rng(seed + 104729)
         # The shoves' own random numbers (`PUSHES`), apart from the keys' and the bodies'.
         self.shove_rng = np.random.default_rng(seed + 7919)
         self.model = mujoco.MjModel.from_xml_path(str(Path(folder) / "pair.xml"))
@@ -346,6 +415,19 @@ class PairPractice:
         rig = meta["rig"]
         self.arm_length = [sum(np.linalg.norm(p[f0.site(b, "b")] - p[f0.site(b, "a")]) for b in (upper, fore, hand))
                            for upper, fore, hand in zip(rig["upper_arms"], rig["forearms"], rig["hands"])]
+        # How high the hips and the foot of the neck stand in the stance (body
+        # heights), and the ways of lying a try may begin with (`RISES`).
+        self.stance_hips, self.stance_neck = (float(f0.own(site)[1]) for site in (f0.pelvis[1], f0.thorax[1]))
+        self.lying = None
+        if self.rises and self.start_down > 0.0:
+            from lying import fighter_joints, lying_pool
+
+            pool = lying_pool(Path(folder))
+            self.lying, self.halfway = pool["qpos"], pool["halfway"]
+            for s, prefix in zip(self.sides, prefixes):
+                names, s.lying_at = fighter_joints(m, prefix)
+                if names != [str(name) for name in pool["names"]]:
+                    raise RuntimeError(f"{folder}'s ways of lying are another body's: delete lying.npz")
         self.reset()
 
     # -- the bodies, varied each try ------------------------------------
@@ -390,6 +472,24 @@ class PairPractice:
         # The second fighter slid toward the first, its root's x pointing
         # back along the world's, to the try's gap.
         gap = float(r.choice(START_SPACINGS))
+        # Some begin lying on the floor (`START_DOWN`).
+        self.limit = fe.TRY_SECONDS
+        for s in self.sides:
+            s.floored, s.up_for, s.on_feet = False, math.inf, 0.0
+        if self.lying is not None:
+            rising = False
+            for s in self.sides:
+                s.floored = bool(self.rise_rng.random() < self.start_down)
+                if s.floored:
+                    halfway = bool(self.rise_rng.random() < START_HALFWAY)
+                    rising = rising or halfway
+                    ways = self.halfway if halfway else self.lying
+                    d.qpos[s.lying_at] = ways[int(self.rise_rng.integers(len(ways)))]
+            if any(s.floored for s in self.sides):
+                self.limit = RISE_TRY_SECONDS
+            if rising or all(s.floored for s in self.sides):
+                gap = float(self.rise_rng.uniform(*LYING_APART))
+        self.over = False
         d.qpos[self.sides[1].f.root_x] = (self.built_apart - gap) * self.H
         mujoco.mj_forward(m, d)
         d.qfrc_applied[:] = 0.0
@@ -444,7 +544,27 @@ class PairPractice:
         `jaw` (in `k`'s own frame)."""
         s = self.sides[k]
         trunk = s.f.trunk_seen(s.seats, s.seat_speeds) if s.f.turns_trunk else None
-        return s.f.observation(before, s.move, s.age, s.last, self.jaw(k) if jaw is None else jaw, trunk)
+        seen = s.f.observation(before, s.move, s.age, s.last, self.jaw(k) if jaw is None else jaw, trunk)
+        if self.rises:
+            seen[DOWN_SEEN] = float(s.floored)
+            lately = 0.0 if s.floored else 0.5 * max(1.0 - s.up_for / STEADY_SECONDS, 0.0)
+            seen[OTHER_DOWN_SEEN] = float(self.other(k).floored) + lately
+        return seen
+
+    def rise_share(self, s: Side) -> float:
+        """How far up off the floor side `s` is, 0 to 1: by how high the foot
+        of its neck stands against the stance's, and `RISE_HIPS` of it by how
+        high its hips do."""
+        hips, neck = s.f.own(s.f.pelvis[1])[1], s.f.own(s.f.thorax[1])[1]
+        return float(RISE_HIPS * np.clip(hips / self.stance_hips, 0.0, 1.0)
+                     + (1.0 - RISE_HIPS) * np.clip(neck / self.stance_neck, 0.0, 1.0))
+
+    def stands(self, s: Side) -> bool:
+        """Whether side `s`, down, stands again (`RISES`), an action later."""
+        hips_stand, lean = s.f.own(s.f.pelvis[1])[1] > self.stance_hips - UP_HIPS, abs(s.f.leans()[1])
+        s.on_feet = s.on_feet + ACTION_SECONDS if hips_stand and lean < FEET_LEAN else 0.0
+        # (Half an action's slack for the sum's rounding.)
+        return bool(hips_stand and (lean < UP_LEAN or s.on_feet > FEET_SECONDS - 0.5 * ACTION_SECONDS))
 
     def reach(self, s: Side, hand: int) -> float:
         r = s.f.reading()
@@ -736,8 +856,11 @@ class PairPractice:
         # The player's key on this step of the engine, if one comes.
         every = PACED_EVERY if s.player == PACED else MOVE_EVERY
         if s.player != IDLE and self.rng.integers(every) == 0:
-            key = drawn_key(s.player, int(self.rng.integers(10)), self.apart())
-            if key != NO_KEY:
+            fallen = self.other(k).floored
+            key = drawn_key(s.player, int(self.rng.integers(10)), self.apart(), fallen)
+            # (Nothing for a fighter that is down to do but rise, and no punch at one: `RISES`.)
+            spared = fallen and not HIT_THE_FALLEN and key in (JAB_KEY, CROSS_KEY)
+            if key != NO_KEY and not s.floored and not spared:
                 s.keys.append(key)
 
     def body_x(self, k: int) -> float:
@@ -750,7 +873,22 @@ class PairPractice:
     def _after(self, actions, hips_before, tally, steps, bodies_before):
         d = self.data
         self.time += ACTION_SECONDS
-        fell = [s.f.fallen() or not np.all(np.isfinite(d.qpos)) for s in self.sides]
+        broke = not np.all(np.isfinite(d.qpos))
+        fell = [s.f.fallen() or broke for s in self.sides]
+        was_down, rose, went = [s.floored for s in self.sides], [False, False], [False, False]
+        if self.rises:
+            for k, s in enumerate(self.sides):
+                low, fell[k] = fell[k], broke
+                if s.floored:
+                    rose[k] = not broke and self.stands(s)
+                    if rose[k]:
+                        s.floored, s.up_for, s.on_feet = False, 0.0, 0.0
+                else:
+                    s.up_for += ACTION_SECONDS
+                    if low:
+                        # A fall, unless it had only just stood up.
+                        fell[k] = fell[k] or s.up_for >= STEADY_SECONDS
+                        s.floored = went[k] = True
         pays, infos = [], []
         for k, (s, action) in enumerate(zip(self.sides, actions)):
             hips = s.f.own(s.f.pelvis[1])
@@ -786,6 +924,11 @@ class PairPractice:
             pay = (task + t["proper"] - fe.EFFORT_COST * t["effort"] / steps - fe.GUARD_COST * t["guard"] / steps
                    - fe.UNASKED_PUNCH_COST * t["unasked"] / steps - fe.AIM_JUMP_COST * jump - self.eyes * eyes
                    - self.ends * ends)
+            if was_down[k]:
+                # Down, for how far up it is: where its hands, its face and its joints are is its own
+                # business.
+                task = paid + RISE_PAY * self.rise_share(s)
+                pay = task - RISE_EFFORT * t["effort"] / steps - RISE_JUMP * jump
             s.last = action.copy()
             # `paid` is the punch's landing and coming-back pay within `task`,
             # `unasked` the straight arms' cost before its price: for
@@ -793,7 +936,8 @@ class PairPractice:
             info = {"task": task, "effort": t["effort"] / steps, "guard": t["guard"] / steps, "jump": jump,
                     "speed": speed, "body_speed": body_speed, "move": s.move, "proper": t["proper"], "landed": 0.0, "landing_speed": 0.0,
                     "punched": 0.0, "guard_hit": 0.0, "guard_hit_speed": 0.0, "paid": paid,
-                    "unasked": t["unasked"] / steps, "head_turn": 0.0, "landing_weight": 0.0, "eyes": eyes, "ends": ends}
+                    "unasked": t["unasked"] / steps, "head_turn": 0.0, "landing_weight": 0.0, "eyes": eyes, "ends": ends,
+                    "down": float(was_down[k]), "rose": float(rose[k])}
             if punch is not None and punch.landing_paid is not None and not getattr(punch, "counted", False):
                 punch.counted = True
                 info["landed"], info["landing_speed"] = 1.0, punch.landed_speed
@@ -803,10 +947,20 @@ class PairPractice:
             infos.append(info)
         for s, info in zip(self.sides, infos):
             self._next_move(s, info)
+        for s, now in zip(self.sides, went):
+            if s.floored:
+                # Down, it is asked to stand, with no step and no punch under way.
+                if s.punch is not None:
+                    self.arm_strikes(s, s.punch.hand, False)
+                s.punch, s.walk_left, s.move, s.first_after_key = None, 0.0, fe.STAND, False
+                s.age = 0.0 if now else s.age
         # A knockout ends the try for both as a time limit does, as the
         # engine's pairs end it (`pairs.rs`).
-        ended = any(fell)
-        ran_out = [(ended and not fell[k]) or self.knocked_out or self.time >= fe.TRY_SECONDS for k in range(2)]
+        out_of_time = self.knocked_out or self.time >= self.limit
+        ended = broke if self.rises else any(fell)
+        ran_out = [(ended and not fell[k]) or (out_of_time and not (self.rises and fell[k])) for k in range(2)]
+        # Whether both begin again (a fighter's fall alone ends only its own try with `RISES`).
+        self.over = ended or out_of_time
         obs = np.zeros((2, OBS), dtype=np.float32)
         for k, s in enumerate(self.sides):
             phi = 0.0 if fell[k] else self.potential(s)
@@ -814,7 +968,11 @@ class PairPractice:
             s.phi = phi
             pays[k] += shaping
             infos[k]["shaping"] = shaping
-            if not fell[k]:
+            if self.rises:
+                # Fallen too, it goes on from where it lies, and the other is seen where it is.
+                if not broke:
+                    obs[k] = self.observe(k, s.before)
+            elif not fell[k]:
                 # A try ended by the other's fall is valued on from what this
                 # fighter sees with the other standing as it did when the try
                 # began (the learner values a try out of time from its last
@@ -881,7 +1039,8 @@ class PairPractice:
 
 
 INFO_NAMES = ("task", "effort", "guard", "jump", "speed", "move", "proper", "landed", "landing_speed", "punched",
-              "guard_hit", "guard_hit_speed", "shaping", "head_turn", "landing_weight", "body_speed", "eyes", "ends")
+              "guard_hit", "guard_hit_speed", "shaping", "head_turn", "landing_weight", "body_speed", "eyes", "ends",
+              "down", "rose")
 
 
 class PairList:
@@ -913,7 +1072,7 @@ class PairList:
             o, r, f, t, info = world.step(actions[rows])
             pay[rows], fell[rows], out[rows] = r, f, t
             infos[rows] = [[i[name] for name in self.info_names] for i in info]
-            if np.any(f | t):
+            if world.over:
                 final[rows] = o
                 o = world.reset()
             obs[rows] = o

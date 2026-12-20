@@ -847,6 +847,29 @@ impl World {
         self.ai_act(body, ai, &chosen);
     }
 
+    /// Whether side-view fighter `body` lies limp, knocked out and not yet
+    /// come to (`rise::Down::limp_now`).
+    fn lying_limp(&self, body: usize) -> bool {
+        self.bodies
+            .get(body)
+            .and_then(|state| state.mover.as_ref())
+            .and_then(|mover| mover.down.as_ref())
+            .is_some_and(|down| down.limp_now())
+    }
+
+    /// Fighter `body`, getting up by its AI (`Materials::ai_gets_up`), has
+    /// just gone down or come to: its move is to stand, from where it lies,
+    /// with no step, punch or key under way until it is up.
+    fn went_down(&self, body: usize, ai: &mut AiMover) {
+        ai.down = true;
+        ai.walk = None;
+        ai.punch = None;
+        ai.punching = None;
+        ai.follow.clip = Clip::Stand;
+        ai.follow.begin_at(self, body, 0.0);
+        ai.move_age = 0.0;
+    }
+
     /// Fighter `body`'s AI's part of a step up to its choice: the step
     /// counted, and at the start of each of its actions, the action before
     /// it ended, the fighter left to the hand-written moves while it is
@@ -876,7 +899,10 @@ impl World {
             self.note_hits(body, ai);
         }
         let down = self.fighter_fallen(body);
-        if down {
+        // Down and getting up by its AI (`Materials::ai_gets_up`), its AI
+        // goes on moving it, unless it lies limp, knocked out.
+        let ai_rises = down && self.materials.ai_gets_up && !self.lying_limp(body);
+        if down && !ai_rises {
             // Down, the hand-written moves get it up, with none of the AI's
             // turns on their aims.
             if let Some(mover) = self.bodies[body].mover.as_mut() {
@@ -913,20 +939,30 @@ impl World {
                 }
             }
         }
-        if down {
-            ai.down = true;
+        if down && !ai_rises {
+            // (Getting up by its AI, a fighter knocked out is its AI's again
+            // once it comes to: `went_down`.)
+            ai.down = !self.materials.ai_gets_up;
             ai.walk = None;
             ai.punch = None;
             ai.punching = None;
             return None;
         }
-        if ai.down {
-            // Up again: it stands a moment in its stance, its hips held, and
-            // the AI takes it from its guard, standing still.
+        if ai_rises && !ai.down {
+            // Just gone down, or come to: asked to stand, the keys left
+            // alone until it is up.
+            self.went_down(body, ai);
+        }
+        if ai.down && !down {
             ai.down = false;
-            ai.settling = SETTLE_STEPS;
-            ai.fresh = true;
-            return None;
+            if !self.materials.ai_gets_up {
+                // Up again: it stands a moment in its stance, its hips held,
+                // and the AI takes it from its guard, standing still.
+                ai.settling = SETTLE_STEPS;
+                ai.fresh = true;
+                return None;
+            }
+            // Up again by itself: the AI goes on from where it stands.
         }
         if ai.fresh {
             // What the AI sees of how the fighter moves is measured from
@@ -951,23 +987,33 @@ impl World {
         // made to fall then, the fighters went down 157 times in 100 random
         // fights where they had gone down 93, and bone showed through whole
         // skin in 10 of them.)
-        if chest_lean(self, body).abs() > FALLEN_LEAN {
+        if !down && chest_lean(self, body).abs() > FALLEN_LEAN {
+            let by_ai = self.materials.ai_gets_up;
             if let Some(mover) = self.bodies[body].mover.as_mut() {
                 mover.go_down(Down::fell());
-                mover.driven = None;
+                if !by_ai {
+                    mover.driven = None;
+                }
             }
-            ai.down = true;
-            ai.walk = None;
-            ai.punch = None;
-            ai.punching = None;
-            return None;
+            if by_ai {
+                // Down for the fight's rules, its AI going on.
+                self.went_down(body, ai);
+            } else {
+                ai.down = true;
+                ai.walk = None;
+                ai.punch = None;
+                ai.punching = None;
+                return None;
+            }
         }
         // Its move list stands where its feet are, unless it is stepping.
         if let (Some(ghost), Some(feet)) = (ai.ghost.as_mut(), self.fighter_feet(body)) {
             ghost.anchor_ghost(feet);
         }
-        self.follow_punch(body, ai);
-        self.choose_move(body, ai);
+        if !ai.down {
+            self.follow_punch(body, ai);
+            self.choose_move(body, ai);
+        }
         let (fresh, base) = self.ai_senses(body, ai);
         let delay = self.materials.ai_sense_delay;
         let seen = if delay > 0 && ai.free() {
@@ -1111,6 +1157,16 @@ impl World {
                 seen.extend(
                     (0..size).map(|place| ai.last_action.get(place).copied().unwrap_or(0.0)),
                 );
+                // Told that its fighter is down on the floor and its to get
+                // up, as it is told its move, where the first of the toes'
+                // aims stands among its last action's, which stiff feet
+                // leave unused (`ppo.TOLD`, `pair_env.DOWN_SEEN`). An AI
+                // that has not practised getting up never reads that place.
+                if let Some(told) = seen.get_mut(base + POSE_JOINTS) {
+                    if ai.down && self.materials.ai_gets_up {
+                        *told = 1.0;
+                    }
+                }
             }
             return (seen, base);
         }
@@ -2139,6 +2195,7 @@ mod tests {
     mod muscles;
     mod one_leg;
     mod replay;
+    mod rises;
     mod rocked;
     mod targets;
     mod walk;

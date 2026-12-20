@@ -55,6 +55,14 @@ const RECENT: usize = 30;
 /// seconds: its muscles let go for 0.3 s and take 1 s more to come back
 /// (`rocked.rs`), and a body takes about half a second to go down.
 const ROCKED: f64 = 1.8;
+/// How low a fallen fighter's hips must come, in body heights, for it to
+/// have been on the floor (where its hips count as sunk, `mover::
+/// FALLEN_HIPS`): a fighter that only leaned past where it counts as down
+/// can straighten up again in a moment, which is no getting up.
+const ON_THE_FLOOR: f64 = 0.25;
+/// How much of its fight a fall must have left, in steps, to count among
+/// those a fighter had the time to get up from: ten seconds.
+const TIME_TO_RISE: usize = 600;
 /// Steps a film runs on past a fall, and the world's fingerprint is taken
 /// after, so that the film can be checked to show the same fight.
 const AFTER: usize = 45;
@@ -212,8 +220,11 @@ struct Fall {
     /// The world's fingerprint `AFTER` steps on, if the fight lasted so.
     digest: Option<u64>,
     /// How long it was down, in seconds, if it stood up again before the
-    /// fight ended (getting up by the hand-written moves, `rise.rs`).
+    /// fight ended (getting up by the hand-written moves, `rise.rs`, or by
+    /// its AI, `Materials::ai_gets_up`), and how low its hips came while it
+    /// was down, in body heights (`ON_THE_FLOOR`).
     up_after: Option<f64>,
+    lowest_hips: f64,
     /// The moments of the second before, for the sums by kind.
     moments: Vec<Moment>,
 }
@@ -480,6 +491,7 @@ fn fall_of(
         full,
         digest: None,
         up_after: None,
+        lowest_hips: frame.own(world.bones[rig.pelvis].b).1,
         moments,
     }
 }
@@ -492,6 +504,8 @@ struct Fight {
     standing: Sums,
     getting_up: Sums,
     gesture: String,
+    /// Punches that landed on a head.
+    head_hits: u32,
 }
 
 /// The settings `RP_SET_LATER` names (`NAME=VALUE`, several separated by
@@ -559,6 +573,7 @@ fn falls_in(seed: u64) -> Fight {
     let mut falls: Vec<Fall> = Vec::new();
     let mut sums = Sums::default();
     let mut getting_up = Sums::default();
+    let mut head_hits = 0;
     for index in 0..steps {
         if let Some((at, settings)) = &later {
             if index == *at {
@@ -578,6 +593,7 @@ fn falls_in(seed: u64) -> Fight {
             if let Some(slot) = hit.get_mut(punch.on) {
                 *slot = true;
             }
+            head_hits += u32::from(punch.struck == Struck::Head);
         }
         for body in 0..2 {
             let down = world.fighter_fallen(body);
@@ -604,6 +620,15 @@ fn falls_in(seed: u64) -> Fight {
             if down && !world.knocked_out(body) {
                 getting_up.add_moment(&moment(&world, body, hit[body], ([0.0; 2], [false; 2])));
             }
+            if let Some(fall) = falls
+                .iter_mut()
+                .rev()
+                .find(|fall| down && fall.body == body && fall.up_after.is_none())
+            {
+                let (rig, frame) = fighter_of(&world, body);
+                let hips = frame.own(world.bones[rig.pelvis].b).1;
+                fall.lowest_hips = fall.lowest_hips.min(hips);
+            }
             if !down && was_down[body] {
                 stood_at[body] = clock;
                 history[body].clear();
@@ -628,7 +653,70 @@ fn falls_in(seed: u64) -> Fight {
         standing: sums,
         getting_up,
         gesture: spec,
+        head_hits,
     }
+}
+
+/// Prints how surely and how fast the fighters got up again off the floor,
+/// by the way they fell (getting up from the back is another task than from
+/// the front), and how soon they fell again: a get-up that ends in a stance
+/// the fighter cannot hold is no getting up. `rising.py` counts the same of an
+/// AI in its practice.
+fn print_getting_up(own: &[&Fall], fights: usize) {
+    let steps = (FIGHT_SECONDS * 60.0) as usize;
+    let floor: Vec<&&Fall> = own
+        .iter()
+        .filter(|fall| fall.lowest_hips < ON_THE_FLOOR && fall.step + TIME_TO_RISE <= steps)
+        .collect();
+    let line = |these: &[&&Fall]| {
+        let mut times: Vec<f64> = these.iter().filter_map(|fall| fall.up_after).collect();
+        times.sort_by(f64::total_cmp);
+        let soon = times.iter().filter(|&&seconds| seconds <= 3.0).count();
+        format!(
+            "{} of {} stood up again ({:.0}%), {soon} within 3 s{}",
+            times.len(),
+            these.len(),
+            100.0 * times.len() as f64 / these.len().max(1) as f64,
+            times.get(times.len() / 2).map_or(String::new(), |middle| {
+                format!(
+                    ", down {middle:.1} s at the middle (fastest {:.1}, slowest {:.1})",
+                    times[0],
+                    times[times.len() - 1]
+                )
+            })
+        )
+    };
+    println!(
+        "  off the floor (the hips below {ON_THE_FLOOR} body heights, 10 s or more of the fight left): {}; {} of the falls only leaned past where a fighter counts as down",
+        line(&floor),
+        own.iter()
+            .filter(|fall| fall.lowest_hips >= ON_THE_FLOOR)
+            .count()
+    );
+    for (forward, way) in [(false, "back"), (true, "front")] {
+        let these: Vec<&&Fall> = floor
+            .iter()
+            .copied()
+            .filter(|fall| fall.forward == forward)
+            .collect();
+        println!("    fallen on the {way}: {}", line(&these));
+    }
+    let mut again = [0usize; 3];
+    for fall in own {
+        // The falls come fight by fight, each fight's in order of time, its
+        // two fighters' mixed.
+        let next = own
+            .iter()
+            .find(|next| next.seed == fall.seed && next.body == fall.body && next.step > fall.step);
+        if let (Some(up), Some(next)) = (fall.up_after, next) {
+            let after = (next.step - fall.step) as f64 / 60.0 - up;
+            again[usize::from(after >= 1.0) + usize::from(after >= 3.0)] += 1;
+        }
+    }
+    println!(
+        "  falls again after standing up, in {fights} fights: {} within 1 s, {} within 1 to 3 s, {} later",
+        again[0], again[1], again[2]
+    );
 }
 
 /// Prints the world's fingerprint (`inspect::digest`) after each number of
@@ -708,9 +796,11 @@ fn print_ai_falls() {
     let mut getting_up = Sums::default();
     let mut falls: Vec<Fall> = Vec::new();
     let mut gestures = Vec::new();
+    let mut head_hits = 0;
     for (seed, fight) in played {
         standing.add(&fight.standing);
         getting_up.add(&fight.getting_up);
+        head_hits += fight.head_hits;
         if !fight.falls.is_empty() {
             gestures.push(format!("seed {seed}: {}", fight.gesture));
         }
@@ -814,7 +904,7 @@ fn print_ai_falls() {
         println!("    the second before: {}", before.line());
     }
     println!("  every step the fighters stood: {}", standing.line());
-    // Getting up again, by the hand-written moves (`rise.rs`).
+    // Getting up again, by the hand-written moves (`rise.rs`) or the AI.
     let mut times: Vec<f64> = own.iter().filter_map(|fall| fall.up_after).collect();
     times.sort_by(f64::total_cmp);
     let still_down = own.iter().filter(|fall| fall.up_after.is_none()).count();
@@ -830,10 +920,16 @@ fn print_ai_falls() {
             times[times.len() - 1]
         );
     }
+    print_getting_up(&own, seeds.len());
     println!(
         "  at full strength while getting up: {} (over {:.1} fighter-minutes down)",
         getting_up.strained(),
         f64::from(getting_up.steps) / 3600.0
+    );
+    println!(
+        "down, not knocked out, {:.0}% of the {minutes:.1} fighter-minutes; punches landed on a head {head_hits} ({:.1} a fighter-minute up)",
+        100.0 * f64::from(getting_up.steps) / 3600.0 / minutes.max(1e-9),
+        f64::from(head_hits) / (f64::from(standing.steps) / 3600.0).max(1e-9)
     );
     if let Ok(folder) = std::env::var("RP_FALLS") {
         let folder = std::path::Path::new(&folder);

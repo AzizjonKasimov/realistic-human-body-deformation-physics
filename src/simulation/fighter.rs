@@ -730,6 +730,9 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
             world.rest_heel(foot, rise);
         }
     }
+    if materials.firm_joints {
+        world.firm_the_joints(&rig);
+    }
     world.carry_fighter_hips(0);
     world
 }

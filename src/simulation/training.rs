@@ -1195,6 +1195,10 @@ pub(crate) fn as_the_ais_learned(materials: Materials) -> Materials {
         // (the same direction): with all the flesh under its foot bone taken
         // for pad, its lead heel sank about 4 cm under a third of its weight.
         firm_feet: true,
+        // And its knees and elbows bear on the floor on bone: kneeling on
+        // squashed flesh alone, its AI could not get a foot forward under it
+        // (the user's wish of 2026-12-20 that the AI get up by itself).
+        firm_joints: true,
         // Its feet bend at the toes (`toes.rs`): on stiff feet, the AI
         // stepping forward stood its rear ankle at its toes-up stop on a
         // third of its steps. `fighter_toes=false` builds the game's stiff

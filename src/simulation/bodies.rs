@@ -294,6 +294,10 @@ impl World {
             }
             self.foot_holds.push(hold);
         }
+        for mut end in other.bony_ends {
+            end.bone = bone(end.bone);
+            self.bony_ends.push(end);
+        }
         self.open_skin
             .extend(other.open_skin.into_iter().map(spring));
         self.flesh.extend(other.flesh);
@@ -432,6 +436,10 @@ impl World {
                 .x;
                 toes.impulse = motion(toes.impulse);
             }
+        }
+        for end in &mut world.bony_ends {
+            end.stands = end.stands.map(|x| place(Vec2 { x, y: 0.0 }).x);
+            end.impulse = motion(end.impulse);
         }
         world
     }

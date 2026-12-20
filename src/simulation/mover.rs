@@ -1913,6 +1913,24 @@ impl World {
         }
     }
 
+    /// Knocks side-view fighter `body` out for `limp_for` seconds without a
+    /// blow, shoved back by `newton_seconds` as it goes (forward below 0), so
+    /// that it lies on its back or its front, for the tests of getting up
+    /// (`ai_fighters/tests/rises.rs`).
+    #[cfg(test)]
+    pub(crate) fn drop_fighter(&mut self, body: usize, limp_for: f64, newton_seconds: f64) {
+        if let Some(mover) = self
+            .bodies
+            .get_mut(body)
+            .and_then(|state| state.mover.as_mut())
+        {
+            mover.go_down(Down::knocked_out(limp_for));
+            mover.driven = None;
+            mover.shoved = Some((newton_seconds, 0.0));
+            self.bodies[body].head.knocked_out = true;
+        }
+    }
+
     /// Whether side-view fighter `body` is down: fallen, its weight run past
     /// where any step could catch it, or knocked out ([`World::knocked_out`]),
     /// from the moment it goes down until it stands on its feet again
@@ -2237,7 +2255,30 @@ impl World {
                 }
             }
             let joints = Joints::of(&pose);
-            if mover.down.as_ref().is_some_and(|down| !down.standing_up()) {
+            // Down and getting up by its AI (`Materials::ai_gets_up`): down
+            // for the fight's rules until it stands, its AI's aims moving it
+            // as they do standing, with no hold on its hips; limp only while
+            // knocked out, and its joints let be until its AI first acts.
+            let by_ai = self.materials.ai_gets_up && self.bodies[body].ai.is_some();
+            if let Some(down) = mover.down.as_mut().filter(|_| by_ai) {
+                down.ai_wakes(dt);
+                let limp = down.limp_now();
+                if !limp {
+                    // Come to, if it was knocked out: its muscles are its own
+                    // again (`World::knocked_out`).
+                    self.bodies[body].head.knocked_out = false;
+                }
+                if limp || mover.driven.is_none() {
+                    self.let_fallen_joints_be(&rig);
+                    self.bodies[body].mover = Some(mover);
+                    continue;
+                }
+                let (low, high) = self.chest_ends(&rig);
+                let chest = super::follow::lean_up(frame.own(low), frame.own(high));
+                if down.ai_up(mover.stance.hips.1 - hips_up, chest.abs(), dt) {
+                    mover.down = None;
+                }
+            } else if mover.down.as_ref().is_some_and(|down| !down.standing_up()) {
                 // Down: it lies, comes to, or gets up (`rise.rs`).
                 self.drive_down(body, &rig, &frame, &mut mover, dt);
                 self.bodies[body].mover = Some(mover);
@@ -2245,7 +2286,7 @@ impl World {
             }
             // Standing up out of a crouch, it is down until it stands in
             // its stance, and down again should it sink to the floor.
-            if let Some(down) = mover.down.as_mut() {
+            if let Some(down) = mover.down.as_mut().filter(|_| !by_ai) {
                 down.age_by(dt);
                 if hips_up < FALLEN_HIPS * 0.7 {
                     mover.go_down(Down::fell());

@@ -436,6 +436,7 @@ impl World {
                 self.timed("hip hold", |world| world.solve_hip_hold(h));
                 self.timed("chest hold", |world| world.solve_chest_holds(h));
                 self.timed("supports", |world| world.hold_supports_up(h));
+                self.timed("bony ends", |world| world.solve_bony_ends(h));
                 self.timed("foot hold", |world| world.solve_foot_holds(h));
                 self.timed("joint muscles", |world| world.solve_joint_drives(h));
                 self.timed("punch muscles", |world| world.solve_punch_drives(h));
@@ -717,6 +718,9 @@ impl World {
         self.timed("warm start: foot hold", |world| {
             world.warm_start_foot_holds(h)
         });
+        self.timed("warm start: bony ends", |world| {
+            world.warm_start_bony_ends(h)
+        });
         self.timed("warm start: joint muscles", |world| {
             world.warm_start_joint_drives(h)
         });
@@ -884,6 +888,9 @@ impl World {
         for hold in &mut self.foot_holds {
             hold.impulse = [Vec2::default(); 2];
             hold.let_toes_go();
+        }
+        for end in &mut self.bony_ends {
+            end.impulse = Vec2::default();
         }
         for joint in &mut self.bone_joints {
             joint.impulse = 0.0;

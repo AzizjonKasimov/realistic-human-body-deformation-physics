@@ -240,6 +240,13 @@ PAIR_BITS_LEGS_MEET_BODIES = (
 
 # How round the front of the trunk is at most, in metres (`trunk_capsule`).
 TRUNK_ROUND = 0.08
+# How high a knee's joint stands over the floor with the knee on it, in metres:
+# on the front of the bent knee, the kneecap in its groove, about 5 cm from where
+# the joint turns, as the engine's fighters' knees bear on the floor
+# (`bony_ends.rs`). Rounded off as thick as the whole thigh's flesh, the copy
+# knelt 8 cm up, and an AI that had learned to get up off its knees there could not
+# bring a foot forward under the engine's fighter (2026-12-20).
+KNEE_REST = 0.052
 
 
 def own_to_world(place, height_m: float) -> np.ndarray:
@@ -465,7 +472,7 @@ def main():
         """A trunk bone's share of the body's front, as the fighter stands: a
         capsule along the bone, set forward of it so that it reaches the skin
         straight in front (`TRUNK_ROUND` thick at most; what lies behind it
-        meets nothing). Round the bone itself, as thick as its skin lies from
+        meets the floor alone, `trunk_back`). Round the bone itself, as thick as its skin lies from
         it on the whole, the old copies' chests reached 6 cm in front of their
         spines, where the chest reaches 16 to 21, so that two fighters
         practised some 15 cm inside each other and were thrown off each other
@@ -483,6 +490,20 @@ def main():
         return (f'{indent}<geom name="{prefix}bone{index}" type="capsule" fromto="{fmt(a + set_forward)} '
                 f'{fmt(b + set_forward)}" size="{radius:.4f}"{extra}/>')
 
+    def trunk_back(index: int, body_origin: np.ndarray, indent: str, prefix: str) -> str:
+        """The same bone's share of the body's back: a capsule as thick as the
+        front's, set so that it reaches the skin straight behind. It meets the
+        floor alone, so that a fighter can lie on its back (2026-12-20, for
+        practice that goes on after a fall): with the front's alone, the copy
+        dropped on its back lay on its head, an upper arm and a thigh, its
+        trunk touching nothing."""
+        a, b = ends[index]
+        ahead, behind = bones[index]["skin_across_m"]
+        radius = min((ahead + behind) / 2.0, TRUNK_ROUND)
+        set_back = np.array([radius - behind, 0.0, 0.0]) - body_origin
+        return (f'{indent}<geom name="{prefix}back{index}" type="capsule" fromto="{fmt(a + set_back)} '
+                f'{fmt(b + set_back)}" size="{radius:.4f}" contype="0" conaffinity="1"/>')
+
     def capsule(index: int, body_origin: np.ndarray, indent: str, prefix: str, bits: dict, contact: bool = True):
         if index == rig["skull"] and contact:
             return head_capsule(index, body_origin, indent, prefix, bits)
@@ -490,6 +511,8 @@ def main():
             return trunk_capsule(index, body_origin, indent, prefix, bits)
         a, b = ends[index]
         radius = max(bones[index]["flesh_m"], THINNEST)
+        if index in rig["thighs"]:
+            b = b - (b - a) / np.linalg.norm(b - a) * max(radius - KNEE_REST, 0.0)
         if not contact:
             extra = ' contype="0" conaffinity="0"'
         elif index in arm_bones:
@@ -600,6 +623,8 @@ def main():
                 )
         else:
             out.append(capsule(index, o, inner, prefix, bits))
+            if index != rig["skull"] and bones[index].get("skin_across_m"):
+                out.append(trunk_back(index, o, inner, prefix))
         out += bone_sites(index, o, inner, prefix)
         for name, (bone, place) in chest_sites.items():
             if bone == index:

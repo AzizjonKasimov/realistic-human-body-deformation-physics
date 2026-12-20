@@ -26,6 +26,17 @@ clipped ratio 0.2, GAE (0.99, 0.95), 5 epochs of 4 minibatches a rollout of
 learning rate adapted to keep each update's KL near 0.01; a try that runs out
 of time (20 s) is valued on, a fall ends it.
 
+With `--rises SHARE` practice goes on after a fall (`pair_env.RISES`), the AI
+getting its fighter up by itself, and SHARE of the fighters begin their tries on
+the floor: for an AI that already knows how (`riser.py` teaches it from nothing,
+`merge_riser.py` makes one AI of that and of the one that fights). The AI is told
+when it is down, as it is told its move. What keeps the floor from spoiling its
+balance, as it did in the engine's practice of 2026-12-11: a fall still ends its
+try as a failure, at `--fall-cost`; its input statistics stay as they are, since
+statistics that took in the floor shrank the small leans balance turns on 4 to 6
+times; and the moments down have a trial noise of their own (`--down-noise`) and
+are weighed among themselves.
+
 Writes into `--out`: `log.csv` (each update: samples, pay, falls a
 fighter-minute, each move's speed), `policy.pt` (the AI, its normaliser and
 its stats, `export_to_engine.py` reads it; `policy_<minutes>.pt` too with
@@ -51,8 +62,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fighter_env import ACT, JOINTS, OBS  # noqa: E402
 
 # What the copy never varies, masked from the AI (indices of what it sees):
-# its last action's toes (stiff feet).
+# its last action's toes (stiff feet). With `--rises` their places tell it
+# instead that its fighter is down on the floor (the first, which an AI that gets
+# up by itself sees) and, for the learner's value alone, that the other is
+# (`pair_env.DOWN_SEEN`, `OTHER_DOWN_SEEN`).
 MASKED = [60 + 16, 60 + 17]
+TOLD = list(MASKED)
 # What the AI does: each joint's aim (16), then its pelvis's and chest's
 # turn, the engine's outputs 18 and 19 (its 16 and 17, the toes', zero).
 OUTS = JOINTS + 2
@@ -68,9 +83,14 @@ JAB_SEEN, CROSS_SEEN, AGE_SEEN = 54, 55, 56
 # The info columns logged (`pair_env.INFO_NAMES`, by name), how hard each landing on the head
 # turned it and the weight behind its fist last.
 INFO = ["task", "effort", "guard", "jump", "speed", "move", "proper", "landed", "landing_speed", "punched",
-        "guard_hit", "guard_hit_speed", "head_turn", "landing_weight", "body_speed", "eyes", "ends"]
+        "guard_hit", "guard_hit_speed", "head_turn", "landing_weight", "body_speed", "eyes", "ends", "down", "rose"]
 NORM_EPS = 1e-3  # as `xqc.Norms`'s batch norm
 WIDTH, DEPTH = 256, 4  # as `xqc.Actor` (ACTOR_WIDTH, ACTOR_DEPTH)
+
+
+def is_down(obs: torch.Tensor) -> torch.Tensor:
+    """Whether each fighter is down on the floor, by what it is told ((n, 1), bool)."""
+    return obs[:, TOLD[:1]] > 0.5
 
 
 # -- the practising worlds, on the GPU ---------------------------------------------------------
@@ -175,14 +195,28 @@ class Actor(nn.Module):
 
 
 class Critic(nn.Module):
-    def __init__(self):
+    """The learner's value of a moment, from what the AI sees (`x`, normalised)
+    and, with `told`, who is down (`TOLD`, from `obs` as seen)."""
+
+    def __init__(self, told: bool = False):
         super().__init__()
+        self.told = told
         self.net = nn.Sequential(
-            nn.Linear(OBS, 512), nn.ELU(), nn.Linear(512, 256), nn.ELU(), nn.Linear(256, 128), nn.ELU(), nn.Linear(128, 1)
+            nn.Linear(OBS + len(TOLD) * told, 512), nn.ELU(), nn.Linear(512, 256), nn.ELU(), nn.Linear(256, 128),
+            nn.ELU(), nn.Linear(128, 1)
         )
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.net(x).squeeze(-1)
+    def forward(self, x: torch.Tensor, obs: torch.Tensor) -> torch.Tensor:
+        return self.net(torch.cat([x, obs[:, TOLD]], dim=1) if self.told else x).squeeze(-1)
+
+    def load(self, state: dict) -> None:
+        """Set from a saved one's, which may not have been told yet."""
+        state = {k: v.clone() for k, v in state.items()}
+        missing = OBS + len(TOLD) * self.told - state["net.0.weight"].shape[1]
+        if missing < 0:
+            raise SystemExit("--keep-critic: that critic was told who is down (--rises); go on with --rises")
+        state["net.0.weight"] = nn.functional.pad(state["net.0.weight"], (0, missing))
+        self.load_state_dict(state)
 
 
 def load_actor(actor: Actor, state: dict) -> None:
@@ -201,6 +235,33 @@ def load_actor(actor: Actor, state: dict) -> None:
         log_std[:outs] = state["log_std"]
         state["mean.weight"], state["mean.bias"], state["log_std"] = weight, bias, log_std
     actor.load_state_dict(state)
+
+
+class Player(nn.Module):
+    """A saved AI as it plays, without trial noise: what it answers (before the
+    tanh) to what each fighter sees. Of a `riser.py`'s teacher, the fighter's
+    answer on its feet and the teacher's down on the floor."""
+
+    def __init__(self, saved: dict):
+        super().__init__()
+        ai = saved.get("fighter", saved)
+        self.actor, self.norm = Actor(np.zeros(OUTS, dtype=np.float32)), Normaliser(OBS)
+        load_actor(self.actor, {k: v.cpu() for k, v in ai["actor"].items()})
+        self.norm.load_state_dict({k: v.cpu() for k, v in ai["norm"].items()})
+        self.riser = None
+        if "riser" in saved:
+            sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+            from xqc import Actor as RiserActor
+
+            self.riser = RiserActor(OBS, OUTS)
+            self.riser.load_state_dict(saved["riser"])
+        self.eval()
+
+    def forward(self, obs: torch.Tensor) -> torch.Tensor:
+        mean = self.actor(self.norm(obs))
+        if self.riser is None:
+            return mean
+        return torch.where(is_down(obs), self.riser(obs)[0], mean)
 
 
 def stance_action(folder: Path) -> np.ndarray:
@@ -236,9 +297,12 @@ def gaussian_log_prob(u, mean, log_std):
     return (-0.5 * ((u - mean) / log_std.exp()) ** 2 - log_std - 0.5 * math.log(2 * math.pi)).sum(-1)
 
 
-def save(path: Path, actor: Actor, norm: Normaliser, folder: Path, samples: int, minutes: float, critic=None) -> None:
+def save(path: Path, actor: Actor, norm: Normaliser, folder: Path, samples: int, minutes: float, critic=None,
+         down_log_std=None) -> None:
     torch.save(
         {
+            # The trial noise down on the floor (`--rises`).
+            **({} if down_log_std is None else {"down_log_std": down_log_std.detach().cpu()}),
             # The critic, for `--keep-critic` to go on from.
             **({} if critic is None else {"critic": {k: v.cpu() for k, v in critic.state_dict().items()}}),
             "actor": {k: v.cpu() for k, v in actor.state_dict().items()},
@@ -268,7 +332,10 @@ def main():
     parser.add_argument("--steps", type=int, default=24, help="actions each fighter takes per update")
     parser.add_argument("--epochs", type=int, default=5)
     parser.add_argument("--minibatches", type=int, default=4)
-    parser.add_argument("--lr", type=float, default=3e-4)
+    parser.add_argument("--lr", type=float,
+                        help="the learning rate to start from, before its KL sets it: 3e-4 for a new AI, 1e-5 with --init, "
+                             "since at 3e-4 the first update of a run that went on from a quiet AI moved it a thousand "
+                             "times as far as --kl asks (a KL of 11 to 22: price11, price12, rise2, 2026-12-20)")
     parser.add_argument("--kl", type=float, default=0.01, help="the KL each update is kept near")
     parser.add_argument("--gamma", type=float, default=0.99)
     parser.add_argument("--lam", type=float, default=0.95)
@@ -328,6 +395,14 @@ def main():
     parser.add_argument("--fall-cost", type=float, default=0.0,
                         help="what a fall costs the fighter that fell, besides all the pay it would have had after it "
                              "(about 95, a hundred actions' worth; 0: nothing more)")
+    parser.add_argument("--rises", type=float, metavar="SHARE",
+                        help="practice goes on after a fall, the AI getting its fighter up by itself, and this share of the "
+                             "fighters begin their tries on the floor (pair_env.RISES; the user's go of 2026-12-20)")
+    parser.add_argument("--down-noise", type=float, default=0.15,
+                        help="with --rises: the trial noise down on the floor to start from (before the tanh)")
+    parser.add_argument("--critic-lr", type=float, default=3e-4,
+                        help="with --rises: the value's own learning rate, since it has the whole floor to learn (with "
+                             "--actor-freeze, before the AI follows it); without, the value's is the AI's")
     parser.add_argument("--noise-scale", type=float, default=1.0,
                         help="with --init: the trial noise this many times the AI's it goes on from. The game plays an AI "
                              "without any, and the habits it then falls by are ones its trial noise shakes it out of: "
@@ -345,8 +420,11 @@ def main():
     device = torch.device("cuda")
 
     stance = stance_action(args.folder)
-    masked = MASKED
-    actor, critic, norm = Actor(stance).to(device), Critic().to(device), Normaliser(OBS, masked).to(device)
+    rises = args.rises is not None
+    # (An AI that gets up by itself is told when it is down.)
+    masked = [i for i in MASKED if not (rises and i == TOLD[0])]
+    actor, critic, norm = Actor(stance).to(device), Critic(told=rises).to(device), Normaliser(OBS, masked).to(device)
+    down_log_std = nn.Parameter(torch.full((OUTS,), math.log(args.down_noise), device=device))
     newly_seen = []
     if args.init:
         saved = torch.load(args.init, map_location=device, weights_only=False)
@@ -354,7 +432,7 @@ def main():
         if args.keep_critic:
             if "critic" not in saved:
                 raise SystemExit(f"--keep-critic: {args.init} was saved without its critic (before 2026-12-19, or given new outputs since)")
-            critic.load_state_dict(saved["critic"])
+            critic.load(saved["critic"])
         kept_mask = norm.mask.clone()
         norm.load_state_dict(saved["norm"])
         norm.mask.copy_(kept_mask)
@@ -365,6 +443,10 @@ def main():
         with torch.no_grad():
             first = next(layer for layer in actor.body if isinstance(layer, nn.Linear))
             first.weight[:, newly_seen] = 0.0
+            if rises and TOLD[0] in newly_seen:
+                raise SystemExit(f"--rises: {args.init} has not learned to get up; make it one that has (riser.py, merge_riser.py)")
+            if "down_log_std" in saved:
+                down_log_std.copy_(saved["down_log_std"])
     if args.arm_noise > 0.0:
         with torch.no_grad():
             arms = [4, 5, 6, 10, 11, 12]
@@ -372,8 +454,19 @@ def main():
     if args.noise_scale != 1.0:
         with torch.no_grad():
             actor.log_std += math.log(args.noise_scale)
-    opt = torch.optim.Adam(list(actor.parameters()) + list(critic.parameters()), lr=args.lr, eps=1e-5)
-    lr = args.lr
+    learned = list(actor.parameters()) + list(critic.parameters()) + ([down_log_std] if rises else [])
+    lr = args.lr or (1e-5 if args.init else 3e-4)
+    parts = [{"params": learned}]
+    if rises:
+        parts = [{"params": list(actor.parameters()) + [down_log_std]}, {"params": list(critic.parameters()), "lr": args.critic_lr}]
+    opt = torch.optim.Adam(parts, lr=lr, eps=1e-5)
+
+    def spread_of(obs, log_std, down_std):
+        """The trial noise's log spread for each moment: `punch_log_std`'s, and down on the floor
+        its own."""
+        out = punch_log_std(log_std, obs, args.punch_boost)
+        return torch.where(is_down(obs), down_std, out) if rises else out
+
 
     # Read by PairPractice and PairGpu as they are built, in this process.
     import fighter_env
@@ -398,6 +491,10 @@ def main():
     pair_env.PUNCH_STILL = not args.punch_hips_free
     pair_env.PUSHES = args.pushes
     pair_env.EYES, pair_env.ENDS = args.eyes, args.ends
+    if rises:
+        pair_env.RISES, pair_env.START_DOWN = True, args.rises
+        if [pair_env.DOWN_SEEN, pair_env.OTHER_DOWN_SEEN] != TOLD:
+            raise SystemExit("ppo.TOLD is not where the practice tells who is down")
     if args.check_actions > 0:
         # The GPU's practice beside PairPractice's, move by move, played by the AI the run starts
         # from: training stops here if a rule differs between them.
@@ -462,7 +559,8 @@ def main():
                      "effort", "guard", "jump", "stand_speed", "advance_speed", "retreat_speed", "std", "lr", "kl",
                      "punches_per_min", "landed_share", "landing_speed", "proper_pay", "guard_hit_share", "guard_hit_speed",
                      "valued_on", "head_turn", "landing_weight", "advance_body_speed", "retreat_body_speed",
-                     "eyes_off", "past_ends"])
+                     "eyes_off", "past_ends", "down_share", "rises_per_min", "down_noise"])
+    down_std = down_log_std if rises else None
     start = time.perf_counter()
     samples, update = 0, 0
     next_save = args.save_every if args.save_every > 0 else float("inf")
@@ -496,10 +594,10 @@ def main():
                     same = punching & was_punching & (obs[:, AGE_SEEN] > age_before)
                     eps = torch.where(same[:, None] & arm_columns, held_eps, eps)
                     held_eps, was_punching, age_before = eps, punching, obs[:, AGE_SEEN].clone()
-                spread = punch_log_std(actor.log_std, obs, args.punch_boost)
+                spread = spread_of(obs, actor.log_std, down_log_std)
                 u = mean + spread.exp() * eps
                 logp = gaussian_log_prob(u, mean, spread)
-                value = critic(x)
+                value = critic(x, obs)
             action = engine_action(torch.tanh(u))
             # The GPU's work finished before each clock reading, so that the time waiting on the
             # copies is theirs alone.
@@ -515,7 +613,7 @@ def main():
             # none did.
             out_t = out & ~fell
             with torch.no_grad():
-                valued = args.gamma * critic(norm(final)) * out_t
+                valued = args.gamma * critic(norm(final), final) * out_t
                 pay_t = pay + valued
                 valued_on.append(valued.sum() / out_t.sum())  # nan where none ran out
             buf_obs[t], buf_u[t], buf_logp[t], buf_val[t], buf_mean[t] = obs, u, logp, value, mean
@@ -525,7 +623,7 @@ def main():
             infos.append(info)
         samples += T * n
         with torch.no_grad():
-            last_value = critic(norm(obs))
+            last_value = critic(norm(obs), obs)
             adv = torch.zeros_like(buf_rew)
             gae = torch.zeros(n, device=device)
             for t in reversed(range(T)):
@@ -537,6 +635,7 @@ def main():
             ret = adv + buf_val
         b_obs, b_u, b_logp = buf_obs.reshape(-1, OBS), buf_u.reshape(-1, OUTS), buf_logp.reshape(-1)
         b_mean, old_log_std = buf_mean.reshape(-1, OUTS), actor.log_std.detach().clone()
+        old_down_std = down_log_std.detach().clone()
         rolled = time.perf_counter()
         b_adv, b_ret = adv.reshape(-1), ret.reshape(-1)
         total = b_obs.shape[0]
@@ -546,15 +645,28 @@ def main():
             order = torch.randperm(total, device=device)
             for k in range(args.minibatches):
                 idx = order[k * size : (k + 1) * size]
-                x = norm(b_obs[idx])
+                seen = b_obs[idx]
+                x = norm(seen)
                 mean = actor(x)
-                spread = punch_log_std(actor.log_std, b_obs[idx], args.punch_boost)
+                spread = spread_of(seen, actor.log_std, down_log_std)
                 logp = gaussian_log_prob(b_u[idx], mean, spread)
                 ratio = (logp - b_logp[idx]).exp()
                 a = b_adv[idx]
-                a = (a - a.mean()) / (a.std() + 1e-8)
+                if rises:
+                    # The moments down and those up, each weighed among their own: a punch landing
+                    # earns up to a hundred times what coming up off the floor does (as ReLoco
+                    # weighs its robot's two routes, Fu et al. 2026).
+                    down, weighed = is_down(seen)[:, 0].float(), torch.zeros_like(a)
+                    for group in (1.0 - down, down):
+                        many = group.sum().clamp(min=1.0)
+                        middle = (a * group).sum() / many
+                        wide = (((a - middle) ** 2 * group).sum() / many).sqrt()
+                        weighed = weighed + group * (a - middle) / (wide + 1e-8)
+                    a = weighed
+                else:
+                    a = (a - a.mean()) / (a.std() + 1e-8)
                 policy_loss = torch.max(-a * ratio, -a * ratio.clamp(1 - 0.2, 1 + 0.2)).mean()
-                value_loss = (critic(x) - b_ret[idx]).pow(2).mean()
+                value_loss = (critic(x, seen) - b_ret[idx]).pow(2).mean()
                 entropy = actor.log_std.sum()
                 # Going on from an AI with a new critic: the critic alone
                 # learns at first, so that its first guesses move nothing.
@@ -562,12 +674,12 @@ def main():
                 loss = (policy_loss - args.entropy * entropy) * float(learning) + 1.0 * value_loss
                 opt.zero_grad()
                 loss.backward()
-                nn.utils.clip_grad_norm_(list(actor.parameters()) + list(critic.parameters()), 1.0)
+                nn.utils.clip_grad_norm_(learned, 1.0)
                 opt.step()
                 with torch.no_grad():
                     # KL(old || new) between the two Gaussians, exactly.
-                    new_spread = punch_log_std(actor.log_std, b_obs[idx], args.punch_boost)
-                    old_spread = punch_log_std(old_log_std, b_obs[idx], args.punch_boost)
+                    new_spread = spread_of(seen, actor.log_std, down_log_std)
+                    old_spread = spread_of(seen, old_log_std, old_down_std)
                     new_std, old_std = new_spread.exp(), old_spread.exp()
                     kl = (new_spread - old_spread + (old_std**2 + (b_mean[idx] - actor(x)) ** 2) / (2 * new_std**2) - 0.5).sum(-1).mean().item()
                 kls.append(kl)
@@ -578,11 +690,12 @@ def main():
                     lr = max(1e-5, lr / 1.5)
                 elif learning and kl < args.kl / 2.0 and kl > 0.0:
                     lr = min(1e-2, lr * 1.5)
-                for group in opt.param_groups:
-                    group["lr"] = lr
+                opt.param_groups[0]["lr"] = lr
         # The normaliser moves only between updates, so that each rollout's
-        # actions and its update read what was seen alike.
-        norm.update(b_obs)
+        # actions and its update read what was seen alike; not at all with
+        # `--rises` (the module's text).
+        if not rises:
+            norm.update(b_obs)
         timing = (rolled - began, time.perf_counter() - rolled)
         update += 1
         info = torch.cat(infos).cpu().numpy()
@@ -609,6 +722,10 @@ def main():
         # How far the face was off the other past what the eyes turn, and the trunk, neck and legs
         # past nine tenths of the way to their stops (radians).
         row += [float(info[:, 15].mean()), float(info[:, 16].mean())]
+        # How much of their time the fighters were down, how often one stood up again, and the
+        # trial noise down on the floor (`--rises`).
+        row += [float(info[:, 17].mean()), float(info[:, 18].sum()) / fighter_minutes,
+                float(down_log_std.detach().exp().mean()) if rises else float("nan")]
         writer.writerow([f"{v:.5g}" if isinstance(v, float) else v for v in row])
         log.flush()
         if update % 10 == 1:
@@ -620,13 +737,15 @@ def main():
                   f"on the guard {row[21]:.0%} at {row[22]:.1f} m/s, head turned {row[24]:.1f} rad/s a landing "
                   f"({row[25]:.2f} kg behind the fist), "
                   f"proper {row[20]:.2f}, face off {np.degrees(row[28]):.0f} deg, past the joints' ends {row[29]:.2f} rad; rollout {timing[0]:.2f} s ({waited:.2f} waiting on the copies), "
-                  f"update {timing[1]:.2f} s", flush=True)
+                  f"update {timing[1]:.2f} s"
+                  + (f"; down {row[30]:.0%} of the time, up again {row[31]:.1f} times a fighter-minute, noise down "
+                     f"{row[32]:.2f}" if rises else ""), flush=True)
         if elapsed / 60 >= next_save:
-            save(args.out / f"policy_{int(round(next_save))}.pt", actor, norm, args.folder, samples, elapsed / 60, critic)
+            save(args.out / f"policy_{int(round(next_save))}.pt", actor, norm, args.folder, samples, elapsed / 60, critic, down_std)
             next_save += args.save_every
         while save_at and samples >= save_at[0]:
-            save(args.out / f"policy_{save_at.pop(0) / 1e6:g}M.pt", actor, norm, args.folder, samples, elapsed / 60, critic)
-    save(args.out / "policy.pt", actor, norm, args.folder, samples, (time.perf_counter() - start) / 60, critic)
+            save(args.out / f"policy_{save_at.pop(0) / 1e6:g}M.pt", actor, norm, args.folder, samples, elapsed / 60, critic, down_std)
+    save(args.out / "policy.pt", actor, norm, args.folder, samples, (time.perf_counter() - start) / 60, critic, down_std)
     elapsed = time.perf_counter() - start
     (args.out / "summary.txt").write_text(
         f"PPO in the MuJoCo copy: {samples:,} samples in {elapsed / 60:.1f} minutes ({samples / elapsed:,.0f} a second), "

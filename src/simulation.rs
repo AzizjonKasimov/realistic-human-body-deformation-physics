@@ -7,6 +7,7 @@ mod bending;
 mod blood;
 mod bodies;
 mod body;
+mod bony_ends;
 mod bruises;
 mod clash;
 mod cover;
@@ -722,6 +723,14 @@ pub struct Materials {
     /// friction and weight). False as built, so that the fights play as
     /// before. Read as the fighter is built.
     pub firm_feet: bool,
+    /// Whether a side-view fighter's knees and elbows bear on the floor on
+    /// bone, as high as a real knee's and elbow's joints stand over it
+    /// (`bony_ends.rs`), rather than on their flesh alone, which the body's
+    /// weight squashes until the joint meets the floor. On for the AI's
+    /// fighters (`training::as_the_ais_learned`), which get up off their
+    /// knees by themselves. False as built, so that the fights play as
+    /// before. Read as the fighter is built.
+    pub firm_joints: bool,
     /// Whether the side-view fighters the engine builds
     /// (`create_side_fighters`) are moved by the movement AI rather than by
     /// the hand-written moves (`ai_fighters.rs`): each stands, steps toward
@@ -731,6 +740,17 @@ pub struct Materials {
     /// `training::as_the_ais_learned`). False as built, so that the fights
     /// play as before. Read as the fighters are built.
     pub fighters_by_ai: bool,
+    /// Whether a fighter the movement AI moves gets up by its AI when it
+    /// goes down, rather than by the hand-written get-up (`rise.rs`): it is
+    /// down for the fight's rules as before (`World::fighter_fallen`), but
+    /// its AI goes on moving it, asked to stand, with no hold on its hips or
+    /// chest, until it stands on its feet (`rise::Down::ai_up`); knocked out,
+    /// it lies limp for its time first, its muscles then coming back as they
+    /// do. For an AI that has practised it (`riser.py`, `merge_riser.py`; the
+    /// user's go of 2026-12-20, after the first try in the engine's own
+    /// practice on 2026-12-11), by its run's settings. False as built, so
+    /// that the fights play as before.
+    pub ai_gets_up: bool,
     /// How firmly legs that carry a fighter's hips push them across toward
     /// where its pose puts them over its feet, and keep its pelvis tilted
     /// as the pose has it, in hertz on the body's weight and on its turning
@@ -1213,7 +1233,9 @@ impl Default for Materials {
             muscle_speed_implicit: false,
             feet_rest_flat: false,
             firm_feet: false,
+            firm_joints: false,
             fighters_by_ai: false,
+            ai_gets_up: false,
             legs_across_hertz: 2.0,
             legs_tilt_hertz: 3.0,
             legs_up_hertz: 0.0,
@@ -2807,6 +2829,9 @@ pub struct World {
     hip_holds: Vec<HipHold>,
     /// The feet, held where they stand on the floor (`stance.rs`).
     foot_holds: Vec<FootHold>,
+    /// The knees and elbows that bear on the floor on bone
+    /// (`bony_ends.rs`).
+    bony_ends: Vec<bony_ends::BonyEnd>,
     /// Where two bodies' limbs press on each other this substep
     /// (`clash.rs`).
     clashes: Vec<clash::Clash>,
@@ -2964,6 +2989,7 @@ impl World {
             floor_y: f64::INFINITY,
             hip_holds: Vec::new(),
             foot_holds: Vec::new(),
+            bony_ends: Vec::new(),
             clashes: Vec::new(),
             foot_pieces: Vec::new(),
             floor_push: None,

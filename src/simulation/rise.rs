@@ -119,6 +119,25 @@ const CHEST_HERTZ: f64 = 3.0;
 const CHEST_SHARE: f64 = 0.40;
 const ARM_PUSH: f64 = 0.35;
 
+/// A fighter getting up by its AI (`Materials::ai_gets_up`) is up again
+/// once its hips stand within this many body heights of its stance's
+/// height, as the hand-written get-up's standing up ends, and its chest
+/// leans less than this from upright, in radians (29 degrees; a fighter
+/// whose chest leans past 63 is down, `training::FALLEN_LEAN`). Its practice
+/// takes it for up by the same two (`pair_env.UP_HIPS`, `UP_LEAN`).
+const AI_UP_HIPS: f64 = 0.06;
+const AI_UP_LEAN: f64 = 0.5;
+
+/// With its hips up there and its chest bent over less than this, in
+/// radians, for this long, in seconds, it is up too, as a referee takes a
+/// boxer on its feet for up: told that it was down, the AI stood so, at rest
+/// or leaning on the other fighter, 8 s and more after 4 falls in 100, and was
+/// counted out on its feet in the Fight game (2026-12-20). Up at that lean at
+/// once, 8 in 100 fell again within a second, still on their way
+/// (`pair_env.FEET_LEAN`, `FEET_SECONDS`).
+const AI_FEET_LEAN: f64 = 1.0;
+const AI_FEET_SECONDS: f64 = 1.0;
+
 /// A side-view fighter off its feet (`Mover::down`).
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Down {
@@ -136,6 +155,12 @@ pub(super) struct Down {
     /// out of a duck (`Mover::crouch`), still down until it stands.
     rise: Option<Rise>,
     standing: bool,
+    /// Getting up by its AI (`Materials::ai_gets_up`): seconds since its
+    /// muscles began coming back after a knockout, or since it fell.
+    ai_awake: Option<f64>,
+    /// Getting up by its AI: seconds it has been on its feet without a
+    /// break, its chest still bent over (`ai_up`).
+    ai_on_feet: f64,
 }
 
 /// A fighter getting up: the way it takes, the stage it is in, and how the
@@ -299,6 +324,8 @@ impl Down {
             knocked_out: true,
             rise: None,
             standing: false,
+            ai_awake: None,
+            ai_on_feet: 0.0,
         }
     }
 
@@ -310,12 +337,43 @@ impl Down {
             knocked_out: false,
             rise: None,
             standing: false,
+            ai_awake: None,
+            ai_on_feet: 0.0,
         }
+    }
+
+    /// Whether it lies limp, knocked out and not yet come to: getting up by
+    /// its AI (`Materials::ai_gets_up`), it is left to lie until then.
+    pub(super) fn limp_now(&self) -> bool {
+        self.knocked_out && self.age < self.out_for
+    }
+
+    /// Getting up by its AI, it has been down `dt` seconds more: a fallen
+    /// fighter moves at once, as a person falling does, and a knocked-out
+    /// one's muscles come back once it comes to (`strength`).
+    pub(super) fn ai_wakes(&mut self, dt: f64) {
+        self.age += dt;
+        if !self.limp_now() {
+            self.ai_awake = Some(self.ai_awake.map_or(0.0, |awake| awake + dt));
+        }
+    }
+
+    /// Getting up by its AI, whether it is up again after `dt` seconds more
+    /// with its hips `hips_below` body heights below the stance's and its
+    /// chest leaning `lean` radians from upright.
+    pub(super) fn ai_up(&mut self, hips_below: f64, lean: f64, dt: f64) -> bool {
+        let hips_stand = hips_below < AI_UP_HIPS;
+        self.ai_on_feet = if hips_stand && lean < AI_FEET_LEAN {
+            self.ai_on_feet + dt
+        } else {
+            0.0
+        };
+        hips_stand && (lean < AI_UP_LEAN || self.ai_on_feet >= AI_FEET_SECONDS)
     }
 
     /// Whether it is getting up: off the floor, or standing up.
     pub(super) fn getting_up(&self) -> bool {
-        self.rise.is_some() || self.standing
+        self.rise.is_some() || self.standing || self.ai_awake.is_some()
     }
 
     /// Whether it is up on its feet, standing up out of a crouch or off a
@@ -335,18 +393,17 @@ impl Down {
     /// follows its balance, one less the fourth power of what is still to
     /// come; a fallen one's hold as they are.
     pub(super) fn strength(&self) -> f64 {
-        if self.standing {
+        if self.standing || !self.knocked_out {
             return 1.0;
         }
-        match &self.rise {
-            None if self.knocked_out => 0.0,
-            Some(rise) if self.knocked_out => {
-                let back = (rise.awake / COME_TO_SECONDS).clamp(0.0, 1.0);
-                let left = (1.0 - back) * (1.0 - back);
-                1.0 - left * left
-            }
-            _ => 1.0,
-        }
+        // Since its muscles began coming back: by its AI, or through the
+        // hand-written stages.
+        let awake = self.ai_awake.or(self.rise.as_ref().map(|rise| rise.awake));
+        awake.map_or(0.0, |awake| {
+            let back = (awake / COME_TO_SECONDS).clamp(0.0, 1.0);
+            let left = (1.0 - back) * (1.0 - back);
+            1.0 - left * left
+        })
     }
 
     /// The pose it is getting up through now, in its own frame, if it is
@@ -995,6 +1052,33 @@ mod tests {
     /// own limit, until the ankle was 51 degrees past its range and tore
     /// (`let_fallen_joints_be`). Standing in the stacked moves before it
     /// fell, the ankle was already up to 30 degrees past it.
+    /// A fighter its AI gets up is up at once when it stands upright, and
+    /// bent over on its feet only after a second there without a break: one
+    /// the AI held so was counted out on its feet (2026-12-20).
+    #[test]
+    fn a_fighter_bent_over_on_its_feet_is_up_after_a_second() {
+        let dt = 1.0 / 60.0;
+        assert!(Down::fell().ai_up(0.02, 0.3, dt));
+        assert!(!Down::fell().ai_up(0.10, 0.3, dt));
+        // How many steps it takes with its hips and its chest as `at` has
+        // them on each, if it gets up within three seconds.
+        let steps = |at: &dyn Fn(usize) -> (f64, f64)| {
+            let mut down = Down::fell();
+            (0..180).find(|&step| {
+                let (hips_below, lean) = at(step);
+                down.ai_up(hips_below, lean, dt)
+            })
+        };
+        let bent = steps(&|_| (0.02, 0.8)).expect("bent over on its feet, it gets up");
+        assert!((58..=61).contains(&bent), "up after {bent} steps");
+        // Its hips sinking for a moment, it begins again from there.
+        let broken = steps(&|step| (if step == 40 { 0.2 } else { 0.02 }, 0.8));
+        assert!(broken.is_some_and(|step| step >= 98), "{broken:?}");
+        // Folded over or on its knees, it never is.
+        assert_eq!(steps(&|_| (0.02, 1.05)), None);
+        assert_eq!(steps(&|_| (0.2, 0.2)), None);
+    }
+
     #[test]
     fn a_fighter_sunk_onto_its_folded_leg_does_not_hold_its_ankle_past_its_range() {
         let mut world = create_side_fighters(Materials::default());
