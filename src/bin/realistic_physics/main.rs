@@ -282,6 +282,14 @@ fn main() {
         println!("{}", rp::version_label());
         return;
     }
+    // A capture, the self-test, and the viewer's saved frame play by
+    // themselves and exit, so nobody needs to see their window.
+    #[cfg(not(target_arch = "wasm32"))]
+    rp::window::open_quietly(
+        std::env::args()
+            .skip(1)
+            .any(|arg| matches!(arg.as_str(), "--capture" | "--selftest" | "--shot")),
+    );
     // What `#[macroquad::main(window_conf)]` would write.
     macroquad::Window::from_config(window_conf(), run());
 }

@@ -11,6 +11,7 @@ mod sketch;
 pub mod sound;
 mod version;
 mod view;
+pub mod window;
 
 pub use silhouette::silhouette_distance;
 pub use simulation::*;

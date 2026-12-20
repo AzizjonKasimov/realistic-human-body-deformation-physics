@@ -25,7 +25,9 @@ Click a point of flesh or a bone to select it: the panel says what it is, how
 it moves, and what happened to it. Click the timeline to jump there.
 
 With -Shot it saves the frame as it would show, with the overlays and the
-selection asked for, and exits, to look at a run with no one at the keyboard.
+selection asked for, and exits, to look at a run with no one at the keyboard:
+no window shows. Opened by an AI agent's session, the viewer waits behind the
+other windows until it is picked in the taskbar (src\window.rs).
 
 .EXAMPLE
 .\tools\inspect.ps1 -Scenario bat_hard_forearm

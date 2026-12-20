@@ -304,8 +304,15 @@ async fn film(dir: std::path::PathBuf, args: &[String]) {
     println!("wrote {actions} frames to {}", dir.display());
 }
 
-#[macroquad::main(window_conf)]
-async fn main() {
+fn main() {
+    // A film plays by itself and exits, so nobody needs to see its window.
+    #[cfg(not(target_arch = "wasm32"))]
+    rp::window::open_quietly(std::env::args().skip(1).any(|arg| arg == "--film"));
+    // What `#[macroquad::main(window_conf)]` would write.
+    macroquad::Window::from_config(window_conf(), run());
+}
+
+async fn run() {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let args: Vec<String> = std::env::args().collect();

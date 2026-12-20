@@ -9,7 +9,7 @@ background each capture's body encloses (see_through.exe). A hole is
 background showing through flesh nothing drawn covers; a gap between body
 parts that a limb or a piece of bone closes off counts too, so look at the
 capture before calling one a bug. Captures go to output\see_through. Exits 1
-if any capture has a hole. It briefly opens the app window for each capture.
+if any capture has a hole. The captures play off the screen (src\window.rs).
 
 .EXAMPLE
 .\tools\see_through.ps1
