@@ -4,7 +4,8 @@
 //! hundreds of times faster than in this engine before it is tried here.
 //! Read in the fighter's own frame (`mover::Frame`: forward and up, in body
 //! heights): each bone's ends as built and as settled, its length, and its
-//! skin's distance from it; each bone's piece, the bone with its share of
+//! skin's distance from it, for the trunk's bones in front and behind as the
+//! fighter stands; each bone's piece, the bone with its share of
 //! the flesh (`sides.rs`), with its mass, centre and turning mass; each
 //! joint's anchor, rest angle, range, muscles (`JointDrive`) and its turn as
 //! the AI reads it (`follow::read_fighter`), with the strength each way of
@@ -171,6 +172,41 @@ fn print_skeleton() {
         seat_way(crate::profile::Hinge::Hip(crate::profile::Side::Rear), hip_slide),
     );
 
+    // How far the trunk's skin lies straight in front of one of its bones and
+    // straight behind it, as the fighter stands: the middle one of five
+    // places along the bone.
+    let skin_across = |bone: &BoneSegment| -> Option<[f64; 2]> {
+        if !matches!(bone.part, BonePart::Spine | BonePart::Pelvis) {
+            return None;
+        }
+        let mut gaps = [0, 1, 2, 3, 4].map(|part| {
+            let from = lerp(bone.a, bone.b, (f64::from(part) + 0.5) / 5.0);
+            let mut nearest = [f64::INFINITY; 2];
+            for outline in &world.outlines {
+                let points = outline.points();
+                for at in 0..points.len() {
+                    let [p, q] = [at, (at + 1) % points.len()].map(|at| world.points[points[at]]);
+                    if (p.body, p.sheet) != (bone.body, bone.sheet) {
+                        break;
+                    }
+                    let (p, q) = (p.position, q.position);
+                    if (p.y > from.y) == (q.y > from.y) {
+                        continue;
+                    }
+                    let x = p.x + (q.x - p.x) * (from.y - p.y) / (q.y - p.y);
+                    let side = usize::from((x > from.x) != (frame.facing > 0.0));
+                    nearest[side] = nearest[side].min((x - from.x).abs() * m_per_px);
+                }
+            }
+            nearest
+        });
+        let middle = [0, 1].map(|side| {
+            gaps.sort_by(|p, q| p[side].total_cmp(&q[side]));
+            gaps[2][side]
+        });
+        middle.iter().all(|gap| gap.is_finite()).then_some(middle)
+    };
+
     // Each bone of the fighter, with its piece.
     let _ = writeln!(out, "  \"bones\": [");
     let bones: Vec<usize> = (0..world.bones.len())
@@ -189,7 +225,7 @@ fn print_skeleton() {
         });
         let _ = writeln!(
             out,
-            "    {{\"index\": {index}, \"part\": \"{}\", \"limb\": \"{:?}\", \"home_a\": {}, \"home_b\": {}, \"a\": {}, \"b\": {}, \"length_m\": {:.6}, \"radius_m\": {:.6}, \"flesh_m\": {:.6}, \"flesh_round_m\": {}, \"sole_m\": {:.6}, \"bone_mass_kg\": {:.6}, \"piece\": {piece_text}}}{}",
+            "    {{\"index\": {index}, \"part\": \"{}\", \"limb\": \"{:?}\", \"home_a\": {}, \"home_b\": {}, \"a\": {}, \"b\": {}, \"length_m\": {:.6}, \"radius_m\": {:.6}, \"flesh_m\": {:.6}, \"flesh_round_m\": {}, \"skin_across_m\": {}, \"sole_m\": {:.6}, \"bone_mass_kg\": {:.6}, \"piece\": {piece_text}}}{}",
             bone.part.name(),
             bone.limb,
             pair(own(bone.home_a)),
@@ -200,6 +236,7 @@ fn print_skeleton() {
             bone.radius * m_per_px,
             bone.flesh * m_per_px,
             numbers(&bone.flesh_round.map(|v| v * m_per_px)),
+            skin_across(bone).map_or("null".to_string(), |gaps| numbers(&gaps)),
             bone.sole * m_per_px,
             kg(bone.mass),
             if at + 1 < bones.len() { "," } else { "" },

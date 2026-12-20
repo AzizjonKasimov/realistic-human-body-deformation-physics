@@ -439,6 +439,42 @@ impl World {
         }
     }
 
+    /// Takes the flesh round each of `bones`, a back's vertebrae and the neck
+    /// over them, to be as thick as the skin behind it lies from it
+    /// (`BoneSegment::flesh`), as built: the least distance to it from along
+    /// the bone's middle. Measured as other bones' is, by the middle distance
+    /// to the skin held to it (`measure_bone_flesh`), a vertebra, with a
+    /// little skin behind it and a little on the belly, came out 15 to 18 cm
+    /// thick all round and the neck 11, where the rods had 9 and 6 and their
+    /// neck 3, so that an arm beside them counted as inside the other fighter
+    /// (`note_passing_parts`); two sets of 40 fights came out the same with
+    /// it and without (2026-12-20).
+    pub(super) fn measure_back_flesh(&mut self, bones: &[usize]) {
+        for &index in bones {
+            let bone = self.bones[index];
+            let middle = lerp(bone.home_a, bone.home_b, 0.5);
+            // Straight across the bone to either side: the skin behind it is
+            // the nearer, the spine running along the back.
+            let nearest = self
+                .outlines
+                .iter()
+                .flat_map(|outline| {
+                    let points = outline.points();
+                    (0..points.len()).map(move |at| [points[at], points[(at + 1) % points.len()]])
+                })
+                .map(|edge| edge.map(|point| self.points[point]))
+                .filter(|[p, _]| (p.body, p.sheet) == (bone.body, bone.sheet))
+                .map(|[p, q]| (p.home, q.home))
+                .filter(|(p, q)| (p.y > middle.y) != (q.y > middle.y))
+                .map(|(p, q)| p.x + (q.x - p.x) * (middle.y - p.y) / (q.y - p.y))
+                .map(|x| (x - middle.x).abs())
+                .fold(f64::INFINITY, f64::min);
+            if nearest.is_finite() {
+                self.bones[index].flesh = nearest;
+            }
+        }
+    }
+
     /// Whether joint `index` is one a back of vertebrae solves with the rest
     /// of it this substep (`solve_spines`).
     pub(super) fn in_spine(&self, index: usize) -> bool {

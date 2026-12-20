@@ -13,7 +13,9 @@ plays it in the copy (the engine's keys on its steps, both fighters 0.78
 body heights apart, the body as built), to set beside the engine's own film
 of it (capture mode's `--side --ai-fight SEED`); `--stand` the same start
 with no key at all (capture mode's `--side --gesture "hammer:-1.6,0.95:wait=240"`
-in the engine). Read-only apart from `--out`.
+in the engine). `--bones` draws each copy's bones over its body, the back's
+and the neck's larger, with every joint of the back a dot: a back of
+vertebrae has eight, one of rods two. Read-only apart from `--out`.
 """
 
 from __future__ import annotations
@@ -33,6 +35,41 @@ from pair_env import PairPractice  # noqa: E402
 
 MOVES = ["stand", "step in", "step out", "jab", "cross"]
 WIDTH, HEIGHT = 960, 540
+BONE, BACK_BONE, BACK_JOINT = (214, 206, 182), (255, 250, 232), (255, 120, 40)
+
+
+def draw_bones(frame: Image.Image, renderer: mujoco.Renderer, model, data) -> None:
+    """The bones of every copy in the scene `renderer` last drew, over their
+    bodies in `frame`, and the joints of their backs (text above)."""
+    view = renderer.scene.camera[0]
+    scale = frame.height / (view.frustum_top - view.frustum_bottom)
+    # The side camera looks along y, the world's x to the right and z up.
+    at = lambda p: (frame.width / 2 + (p[0] - view.pos[0]) * scale, frame.height / 2 - (p[2] - view.pos[2]) * scale)  # noqa: E731
+    draw = ImageDraw.Draw(frame)
+    thick = max(2, round(0.012 * scale))
+    joints = []
+    for back in (False, True):
+        for body in range(1, model.nbody):
+            name = model.body(body).name
+            if "bone" not in name or name.endswith("_spine") != back:
+                continue
+            own = name[:name.index("bone")] + name[name.index("bone"):].split("_")[0]
+            ends = [at(data.site_xpos[mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, f"{own}_{end}")]) for end in "ab"]
+            if name.endswith("_skull"):
+                (x, y), (u, v) = ends
+                r = 0.095 * scale
+                mx, my = (x + u) / 2, (y + v) / 2
+                draw.ellipse((mx - r, my - r, mx + r, my + r), outline=BONE, width=thick)
+                continue
+            draw.line(ends, fill=BACK_BONE if back else BONE, width=thick * 2 if back else thick)
+            if back:
+                first = model.body_jntadr[body]
+                hinges = [j for j in range(first, first + model.body_jntnum[body]) if model.jnt_type[j] == mujoco.mjtJoint.mjJNT_HINGE]
+                joints += [(at(data.xanchor[j]), "neck" in model.joint(j).name) for j in hinges]
+    for (x, y), neck in joints:
+        if not neck:
+            r = thick * 0.9
+            draw.ellipse((x - r, y - r, x + r, y + r), fill=BACK_JOINT)
 
 
 def main():
@@ -45,6 +82,7 @@ def main():
     parser.add_argument("--engine-fight", type=int, help="film the engine's random test fight of this seed")
     parser.add_argument("--stand", action="store_true",
                         help="no key for either fighter, 0.78 body heights apart, to its first fall")
+    parser.add_argument("--bones", action="store_true", help="draw each copy's bones and its back's joints over its body")
     args = parser.parse_args()
     if args.stand:
         # No fight has seed 0's keys: none are pressed.
@@ -95,6 +133,8 @@ def main():
             landed[k] += int(info[k]["landed"])
         renderer.update_scene(p.data, camera="side")
         frame = Image.fromarray(renderer.render())
+        if args.bones:
+            draw_bones(frame, renderer, p.model, p.data)
         draw = ImageDraw.Draw(frame)
         for k, x in ((0, 16), (1, WIDTH - 300)):
             draw.text((x, 12), f"{'left' if k == 0 else 'right'}: {MOVES[int(info[k]['move'])]}", fill=(255, 255, 255), font=font)

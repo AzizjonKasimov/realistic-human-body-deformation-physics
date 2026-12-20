@@ -32,8 +32,11 @@ slides forward and up and turns, every joint turns about the same axis):
   export's `rest_m`, `Materials::firm_feet`) round each end of the foot's
   bone, as wide as the height the engine's hold bears that end from;
   otherwise where the flesh of the lead foot's sole meets the floor in the
-  stance, the heel's touching nothing (`HEEL_TOUCHES`). Every other bone is
-  a capsule as thick as its skin lies from it, touching the floor but not
+  stance, the heel's touching nothing (`HEEL_TOUCHES`). Each of the trunk's
+  bones is a capsule set forward of it, its front where the skin lies (the
+  export's `skin_across_m`), since the spine runs along the back
+  (`trunk_capsule`); every other bone is a capsule as thick as its skin lies
+  from it. They touch the floor but not
   each other.
 - a sparring partner for the punches: the fighter's mirror image standing
   `OPPONENT_APART` body heights off, facing it (MuJoCo's mocap body, which
@@ -233,6 +236,10 @@ PAIR_BITS_LEGS_MEET_BODIES = (
     {"body": ("2", "113"), "legs": ("4", "81"), "arms": ("0", "1"), "striking": ("8", "49")},
     {"body": ("16", "15"), "legs": ("32", "11"), "arms": ("0", "1"), "striking": ("64", "7")},
 )
+
+
+# How round the front of the trunk is at most, in metres (`trunk_capsule`).
+TRUNK_ROUND = 0.08
 
 
 def own_to_world(place, height_m: float) -> np.ndarray:
@@ -454,9 +461,33 @@ def main():
         return (f'{indent}<geom name="{prefix}bone{index}" type="capsule" fromto="{fmt(a2 - body_origin)} '
                 f'{fmt(b2 - body_origin)}" size="{radius:.4f}"{extra}/>')
 
+    def trunk_capsule(index: int, body_origin: np.ndarray, indent: str, prefix: str, bits: dict) -> str:
+        """A trunk bone's share of the body's front, as the fighter stands: a
+        capsule along the bone, set forward of it so that it reaches the skin
+        straight in front (`TRUNK_ROUND` thick at most; what lies behind it
+        meets nothing). Round the bone itself, as thick as its skin lies from
+        it on the whole, the old copies' chests reached 6 cm in front of their
+        spines, where the chest reaches 16 to 21, so that two fighters
+        practised some 15 cm inside each other and were thrown off each other
+        by the engine's skins; and a vertebra's was a ball 36 cm across, a fat
+        belly and neck that the arms punched into (2026-12-20). Lying across
+        the bone from skin to skin instead, the slices of two fighters pressed
+        together slid between each other like the teeth of two combs and
+        pushed each other up and down (`test_pair_gpu.py --lockstep` parted
+        on it)."""
+        a, b = ends[index]
+        ahead, behind = bones[index]["skin_across_m"]
+        radius = min((ahead + behind) / 2.0, TRUNK_ROUND)
+        set_forward = np.array([ahead - radius, 0.0, 0.0]) - body_origin
+        extra = "" if bits is alone else f' contype="{bits["body"][0]}" conaffinity="{bits["body"][1]}"'
+        return (f'{indent}<geom name="{prefix}bone{index}" type="capsule" fromto="{fmt(a + set_forward)} '
+                f'{fmt(b + set_forward)}" size="{radius:.4f}"{extra}/>')
+
     def capsule(index: int, body_origin: np.ndarray, indent: str, prefix: str, bits: dict, contact: bool = True):
         if index == rig["skull"] and contact:
             return head_capsule(index, body_origin, indent, prefix, bits)
+        if contact and bones[index].get("skin_across_m"):
+            return trunk_capsule(index, body_origin, indent, prefix, bits)
         a, b = ends[index]
         radius = max(bones[index]["flesh_m"], THINNEST)
         if not contact:
