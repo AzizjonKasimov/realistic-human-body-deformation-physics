@@ -2135,6 +2135,7 @@ mod tests {
     mod falls;
     mod hits;
     mod landings;
+    mod one_leg;
     mod replay;
     mod rocked;
     mod targets;

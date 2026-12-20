@@ -408,6 +408,18 @@ pub(super) fn leg_sheet(sheet: u8) -> bool {
     )
 }
 
+/// What sheet `sheet` of a fighter's flesh is, for the read-outs.
+#[cfg(test)]
+pub(super) fn sheet_name(sheet: u8) -> &'static str {
+    match Part::FAR_TO_NEAR.get(sheet as usize) {
+        Some(Part::UpperArm(_) | Part::Forearm(_)) => "arm",
+        Some(Part::Thigh(_)) => "thigh",
+        Some(Part::Shin(_)) => "shin",
+        Some(Part::Foot(_)) => "foot",
+        _ => "trunk or head",
+    }
+}
+
 /// The sheet of a fighter's flesh that is the forearm and hand on `side`.
 pub(super) fn forearm_sheet(side: Side) -> u8 {
     Part::FAR_TO_NEAR

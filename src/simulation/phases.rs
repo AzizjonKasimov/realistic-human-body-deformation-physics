@@ -6,8 +6,13 @@
 //! The same hook can follow points and bones through every phase
 //! ([`World::trace`]), as `strike_scenarios --trace` and `--why` do, to find
 //! which phase throws a piece of tissue or bone, and what moved it.
+//!
+//! And it can add up what each phase pushes each whole body by
+//! ([`World::weigh_pushes`]): a body's muscles, joints and flesh push one
+//! part of it against another and cannot push the whole of it anywhere, so a
+//! phase of theirs that does is a push from nothing.
 
-use super::{midpoint, scale, subtract, BoneSegment, Point, Vec2, World};
+use super::{add, midpoint, scale, subtract, BoneSegment, Point, Vec2, World};
 
 /// Reads a clock, in milliseconds.
 pub type PhaseClock = fn() -> f64;
@@ -133,6 +138,106 @@ pub struct TracedStage {
     pub spin_after: f64,
 }
 
+/// What [`World::weigh_pushes`] has added up since it was last taken.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pushes {
+    /// Each phase, in the order it first pushed, with how much it changed
+    /// each body's momentum, in newton-seconds (across the window, and down
+    /// it).
+    pub phases: Vec<(&'static str, Vec<Vec2>)>,
+    /// Which bones of two bodies pressed on each other through their flesh
+    /// (`clash.rs`), the first with the second, and the push the first took
+    /// from it, in newton-seconds.
+    pub met: Vec<(usize, usize, Vec2)>,
+    /// Which sheets of two bodies' flesh pressed on each other skin to skin
+    /// (`outline.rs`), each a body and its sheet, and the push the first
+    /// took from the second, in newton-seconds.
+    pub skins: Vec<((u8, u8), (u8, u8), Vec2)>,
+    /// What each foot's hold on the floor gave its foot, bone and flesh
+    /// together, in newton-seconds (`stance.rs`), hold for hold. The phase
+    /// that solves it moves the foot's bone alone, and its flesh follows in
+    /// another.
+    pub holds: Vec<Vec2>,
+    /// Whether the phases are weighed too, which takes each body's momentum
+    /// before and after every one of them and makes a step several times as
+    /// long.
+    by_phase: bool,
+}
+
+impl Pushes {
+    /// What the phases `named` pushed body `body` by, together.
+    pub fn of(&self, body: usize, named: &[&str]) -> Vec2 {
+        self.phases
+            .iter()
+            .filter(|(name, _)| named.contains(name))
+            .filter_map(|(_, pushed)| pushed.get(body))
+            .fold(Vec2::default(), |sum, &push| add(sum, push))
+    }
+
+    /// Adds another stretch's pushes to these.
+    pub fn add(&mut self, other: &Pushes) {
+        for (name, pushed) in &other.phases {
+            for (body, &push) in pushed.iter().enumerate() {
+                self.note(name, body, push);
+            }
+        }
+        for &(first, second, push) in &other.met {
+            self.note_met(first, second, push);
+        }
+        for &(first, second, push) in &other.skins {
+            self.note_skin(first, second, push);
+        }
+        self.note_holds(&other.holds);
+    }
+
+    pub(super) fn note_skin(&mut self, first: (u8, u8), second: (u8, u8), push: Vec2) {
+        match self
+            .skins
+            .iter_mut()
+            .find(|(a, b, _)| (*a, *b) == (first, second))
+        {
+            Some((_, _, sum)) => *sum = add(*sum, push),
+            None => self.skins.push((first, second, push)),
+        }
+    }
+
+    fn note_holds(&mut self, holds: &[Vec2]) {
+        if self.holds.len() < holds.len() {
+            self.holds.resize(holds.len(), Vec2::default());
+        }
+        for (sum, &push) in self.holds.iter_mut().zip(holds) {
+            *sum = add(*sum, push);
+        }
+    }
+
+    fn note(&mut self, name: &'static str, body: usize, push: Vec2) {
+        let index = self
+            .phases
+            .iter()
+            .position(|(seen, _)| *seen == name)
+            .unwrap_or_else(|| {
+                self.phases.push((name, Vec::new()));
+                self.phases.len() - 1
+            });
+        let pushed = &mut self.phases[index].1;
+        if pushed.len() <= body {
+            pushed.resize(body + 1, Vec2::default());
+        }
+        pushed[body] = add(pushed[body], push);
+    }
+
+    fn note_met(&mut self, first: usize, second: usize, push: Vec2) {
+        match self
+            .met
+            .iter_mut()
+            .find(|(a, b, _)| (*a, *b) == (first, second))
+        {
+            Some((_, _, sum)) => *sum = add(*sum, push),
+            None => self.met.push((first, second, push)),
+        }
+    }
+}
+
 /// Where a traced point or bone is, and where it was a substep (or step)
 /// ago; a bone's angle now and then.
 #[derive(Clone, Copy)]
@@ -250,6 +355,103 @@ impl World {
         }
     }
 
+    /// Adds up what each phase of every later step pushes each body by, from
+    /// nothing, for [`World::take_pushes`]; `false` stops. Reading them moves
+    /// nothing.
+    pub fn weigh_pushes(&mut self, on: bool) {
+        self.pushes = on.then(|| Pushes {
+            by_phase: true,
+            ..Pushes::default()
+        });
+    }
+
+    /// The same, but for the phases: which bones and skins of two bodies
+    /// pressed on each other, and what the floor's holds gave the feet, at
+    /// next to no cost.
+    pub fn weigh_contacts(&mut self) {
+        self.pushes = Some(Pushes::default());
+    }
+
+    /// What each phase pushed each body by since [`World::weigh_pushes`] or
+    /// the last take, and goes on adding up from nothing. Empty when nothing
+    /// is weighed.
+    pub fn take_pushes(&mut self) -> Pushes {
+        let Some(pushes) = self.pushes.as_mut() else {
+            return Pushes::default();
+        };
+        let goes_on = Pushes {
+            by_phase: pushes.by_phase,
+            ..Pushes::default()
+        };
+        std::mem::replace(pushes, goes_on)
+    }
+
+    /// Each body's momentum as it moves now, in newton-seconds: its flesh's
+    /// and its bones' mass times how far each came over the solver's present
+    /// stretch of time.
+    pub fn momenta(&self) -> Vec<Vec2> {
+        let per_second = 1.0 / (self.solver_dt.max(1.0e-9) * self.newtons());
+        let mut sums = vec![Vec2::default(); self.bodies.len()];
+        for point in &self.points {
+            if point.pinned || point.is_ghost() {
+                continue;
+            }
+            if let Some(sum) = sums.get_mut(point.body as usize) {
+                let travel = subtract(point.position, point.previous);
+                *sum = add(*sum, scale(travel, point.mass * per_second));
+            }
+        }
+        for bone in &self.bones {
+            if bone.pinned {
+                continue;
+            }
+            if let Some(sum) = sums.get_mut(bone.body as usize) {
+                let travel = subtract(
+                    midpoint(bone.a, bone.b),
+                    midpoint(bone.previous_a, bone.previous_b),
+                );
+                *sum = add(*sum, scale(travel, bone.mass * per_second));
+            }
+        }
+        sums
+    }
+
+    /// Notes what phase `name` pushed each body by, from how they moved
+    /// before it.
+    fn record_pushes(&mut self, name: &'static str, before: &[Vec2]) {
+        let after = self.momenta();
+        let Some(pushes) = self.pushes.as_mut() else {
+            return;
+        };
+        for (body, (&before, &after)) in before.iter().zip(&after).enumerate() {
+            let push = subtract(after, before);
+            if push != Vec2::default() {
+                pushes.note(name, body, push);
+            }
+        }
+    }
+
+    /// Notes which bones of two bodies pressed on each other over a substep,
+    /// before they are forgotten, while pushes are added up.
+    pub(super) fn record_met(&mut self) {
+        if self.pushes.is_none() {
+            return;
+        }
+        let met = self.clash_pushes();
+        let newton_seconds = 1.0 / self.newtons();
+        let holds: Vec<Vec2> = self
+            .foot_holds
+            .iter()
+            .map(|hold| scale(add(hold.impulse[0], hold.impulse[1]), newton_seconds))
+            .collect();
+        if let Some(pushes) = self.pushes.as_mut() {
+            for (first, second, push) in met {
+                pushes.note_met(first, second, push);
+            }
+            pushes.note_holds(&holds);
+        }
+    }
+
     /// Marks how far through the step the phases that follow run, for
     /// [`TracedStage::time`].
     pub(super) fn mark_trace_time(&mut self, time: f64) {
@@ -272,6 +474,11 @@ impl World {
     pub(super) fn timed(&mut self, name: &'static str, phase: impl FnOnce(&mut Self)) {
         self.journal_phase(name);
         let traced = (!self.traced.is_empty()).then(|| self.traced_places());
+        let moving = self
+            .pushes
+            .as_ref()
+            .is_some_and(|pushes| pushes.by_phase)
+            .then(|| self.momenta());
         match self.phase_clock {
             Some(clock) => {
                 let started = clock();
@@ -283,6 +490,9 @@ impl World {
         }
         if let Some(before) = traced {
             self.record_traced_stages(name, &before);
+        }
+        if let Some(before) = moving {
+            self.record_pushes(name, &before);
         }
         self.trace_call += 1;
     }

@@ -2259,7 +2259,11 @@ impl World {
             }
             self.aim_joints(body, &rig, &frame, &mut mover, &joints, None, dt);
             self.carry_hips(&rig, &frame, &mut mover, &joints, dt);
-            self.place_feet(&rig, &frame, &Joints::of(&planned), swinging, loads, dt);
+            if mover.driven.is_some() && self.materials.feet_stand_where_put {
+                self.stand_feet_where_put(&rig);
+            } else {
+                self.place_feet(&rig, &frame, &Joints::of(&planned), swinging, loads, dt);
+            }
             self.bodies[body].mover = Some(mover);
         }
     }
@@ -2599,6 +2603,29 @@ impl World {
                 // and falls about it as the pose pitches the foot.
                 hold.planted[1].y = ball.y;
                 hold.planted[0] = add(hold.planted[1], subtract(heel, ball));
+            }
+        }
+    }
+
+    /// Has each end of the feet of a fighter moved from outside stand where
+    /// it came down (`Materials::feet_stand_where_put`): only the height at
+    /// which the floor bears it is kept, its sole's, and where it stands
+    /// along the floor is the floor's hold's alone to change, as it lifts or
+    /// slips (`World::solve_foot_holds`).
+    fn stand_feet_where_put(&mut self, rig: &fighter::Rig) {
+        for hold in &mut self.foot_holds {
+            if !rig.feet.contains(&hold.bone) {
+                continue;
+            }
+            let sole = self.floor_y - self.bones[hold.bone].sole;
+            hold.load = 1.0;
+            hold.swinging = false;
+            hold.swing_impulse = Vec2::default();
+            hold.planted[0].y = sole - hold.heel_rest;
+            // The ball of a foot that bends at its toes rests as high as it
+            // was planted (`toes.rs`).
+            if hold.toes.is_none() {
+                hold.planted[1].y = sole;
             }
         }
     }

@@ -503,7 +503,7 @@ fn settings_later() -> Option<(usize, Vec<(String, String)>)> {
 /// own moves (`fight_input`), as the capture mode replays it
 /// (`film_falls.ps1`), so that the film is the same fight to the last bit and
 /// the world's fingerprint (`inspect::digest`) shows it.
-fn fight_play(seed: u64, steps: usize) -> (Vec<(usize, usize, Move)>, String, Gesture) {
+pub(super) fn fight_play(seed: u64, steps: usize) -> (Vec<(usize, usize, Move)>, String, Gesture) {
     let mut random = RandomMoves::new(seed);
     let mut keys = Vec::new();
     for index in 0..steps {
@@ -524,7 +524,7 @@ fn fight_play(seed: u64, steps: usize) -> (Vec<(usize, usize, Move)>, String, Ge
 /// where the sandbox's body stands) is a body in the world: in fight 40 it
 /// touched a fighter stepping back three times in its first 3 s, and the
 /// fight went on a step apart from the one played without it.
-fn fight_input(play: &Gesture, index: usize) -> InputState {
+pub(super) fn fight_input(play: &Gesture, index: usize) -> InputState {
     InputState {
         moves: play.input(index as i32, crate::world_frame()).moves,
         ..InputState::default()

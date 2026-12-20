@@ -25,7 +25,14 @@ copy's, fight by fight.
 The 2026-12-18 question it was built for: the AI falls 2 to 10 times as
 often in the engine's test fights as in practice. Same keys and start in
 both: if the copy falls as often, the test's conditions are what differ; if
-not, the two bodies move differently. Read-only.
+not, the two bodies move differently.
+
+`--feet` also reads how the copy's fighters stand on one foot and slide on it,
+as the engine's `print_one_leg` does (2026-12-20, the user: "the AI stands on
+one leg and somehow slides forward and pushes the opponent"): the share of the
+steps on one foot, how fast that foot slides, and how hard the floor bears it
+and pushes it along. A foot that slides forward with the body's weight on it
+and no push back from the floor is a fault of the floor. Read-only.
 """
 
 from __future__ import annotations
@@ -33,6 +40,7 @@ from __future__ import annotations
 import argparse
 import csv
 import sys
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -83,7 +91,93 @@ def engine_keys(seed: int) -> list[list[int]]:
     return [[keys.get(made, pe.NO_KEY) for made in moves.next_step()] for _ in range(ENGINE_STEPS)]
 
 
-def play(policy: Path, folder: Path, seeds: list[int], spacing: float) -> list[dict]:
+# As `print_one_leg` reads the engine's: a foot whose heel and ball are both
+# this far off the floor is up (cm), and one moving along it this fast slides
+# (m/s).
+OFF_FLOOR_CM, SLIDING = 3.0, 0.1
+
+
+class Feet:
+    """Reads both fighters' feet in the copy after each of the engine's steps:
+    a row a foot (lead 0, rear 1): the step, the fighter, how high its lower
+    end is (cm), how fast that end goes forward (m/s, none off the floor), and
+    the floor's push on the foot up and forward, in its body's weights."""
+
+    def __init__(self, world):
+        import mujoco
+
+        self.mj, self.world, self.rows, self.steps = mujoco, world, [], 0
+        m = world.model
+        self.floor = m.geom("floor").id
+        self.feet = []
+        for s in world.sides:
+            rig = s.f.meta["rig"]
+            self.feet.append([[m.geom(f"{s.f.prefix}sole{foot}_{at}").id for at in (0, 1)] for foot in rig["feet"]])
+        self.weight = [sum(m.body_mass[b] for b in s.bodies) * float(-m.opt.gravity[2]) for s in world.sides]
+        self.facing = (1.0, -1.0)
+        self.was = self.places()
+
+    def places(self):
+        d, m = self.world.data, self.world.model
+        return [[[(float(d.geom_xpos[g][0]), float(d.geom_xpos[g][2] - m.geom_size[g][0])) for g in foot]
+                 for foot in feet] for feet in self.feet]
+
+    def read(self):
+        d = self.world.data
+        push = {}
+        force = np.zeros(6)
+        for k in range(d.ncon):
+            c = d.contact[k]
+            if self.floor not in (c.geom1, c.geom2):
+                continue
+            part = int(c.geom2 if c.geom1 == self.floor else c.geom1)
+            self.mj.mj_contactForce(self.world.model, d, k, force)
+            # The contact's frame's rows are its normal and its two ways
+            # along the floor; the force is on the second geom.
+            on = c.frame.reshape(3, 3).T @ force[:3] * (1.0 if c.geom2 == part else -1.0)
+            x, z = push.get(part, (0.0, 0.0))
+            push[part] = (x + on[0], z + on[2])
+        now = self.places()
+        for k in range(2):
+            for side in range(2):
+                ends = now[k][side]
+                end = int(ends[1][1] < ends[0][1])
+                low = min(ends[0][1], ends[1][1]) * 100.0
+                speed = float("nan")
+                if low < 1.0 and self.was[k][side][end][1] * 100.0 < 1.0:
+                    speed = (ends[end][0] - self.was[k][side][end][0]) * self.facing[k] * 60.0
+                across = sum(push.get(g, (0.0, 0.0))[0] for g in self.feet[k][side]) * self.facing[k]
+                up = sum(push.get(g, (0.0, 0.0))[1] for g in self.feet[k][side])
+                self.rows.append((self.steps, k, side, low, speed, up / self.weight[k], across / self.weight[k]))
+        self.was = now
+        self.steps += 1
+
+
+def feet_summary(rows: np.ndarray) -> None:
+    """Prints what `print_one_leg` prints of the engine's feet, from rows of
+    the fight's seed and `Feet`'s."""
+    lead, rear = rows[rows[:, 3] == 0], rows[rows[:, 3] == 1]
+    up = np.stack([lead[:, 4], rear[:, 4]], 1) >= OFF_FLOOR_CM
+    on_rear, on_lead = up[:, 0] & ~up[:, 1], up[:, 1] & ~up[:, 0]
+    print(f"  on the rear foot alone {100 * on_rear.mean():.1f}% of the steps, on the lead foot alone "
+          f"{100 * on_lead.mean():.1f}%, both feet up {100 * (up[:, 0] & up[:, 1]).mean():.1f}% "
+          f"({len(up) / 3600:.1f} fighter-minutes)")
+    alone = on_rear | on_lead
+    for name, foot in (("on one foot", np.concatenate([rear[on_rear], lead[on_lead]])),
+                       ("on two feet", np.concatenate([lead[~alone], rear[~alone]]))):
+        foot = foot[foot[:, 4] < 1.0]
+        speed = np.nan_to_num(foot[:, 5])
+        for way, which in (("sliding forward", speed >= SLIDING), ("sliding back", speed <= -SLIDING),
+                           ("still", np.abs(speed) < SLIDING)):
+            if not which.any():
+                print(f"  {name}, the foot {way}: never")
+                continue
+            print(f"  {name}, the foot {way}: {100 * which.mean():.0f}% of the steps, {np.median(speed[which]):.2f} m/s at "
+                  f"the middle; the floor bore it with {np.median(foot[which, 6]):.2f} of the weight at the middle; "
+                  f"pushed it {foot[which, 7].mean():+.2f} of the weight forward on average")
+
+
+def play(policy: Path, folder: Path, seeds: list[int], spacing: float, feet: bool = False) -> list[dict]:
     """Plays each fight in the copy to its first fall, a knockout, or its end."""
     import torch
     import pair_env as pe
@@ -103,8 +197,11 @@ def play(policy: Path, folder: Path, seeds: list[int], spacing: float) -> list[d
             s.player = pe.IDLE
         script = engine_keys(seed)
         step = [0]
+        watch = Feet(world) if feet else None
 
-        def press(world=world, script=script, step=step):
+        def press(world=world, script=script, step=step, watch=watch):
+            if watch is not None:
+                watch.read()
             if step[0] < len(script):
                 for s, key in zip(world.sides, script[step[0]]):
                     if key != pe.NO_KEY:
@@ -127,6 +224,8 @@ def play(policy: Path, folder: Path, seeds: list[int], spacing: float) -> list[d
             if world.knocked_out:
                 fight["knockout"], fight["at"] = True, world.time
                 break
+        if watch is not None:
+            fight["feet"] = np.array([(seed, *row) for row in watch.rows])
         fights.append(fight)
         who = "none" if fight["fell"] is None else "+".join("left right".split()[k] for k in fight["fell"])
         at = "" if fight["at"] is None else f" at {fight['at']:.2f} s"
@@ -168,6 +267,8 @@ def main():
     p.add_argument("--seeds", default="1-40", help="fights, as 1-40 or 3,8,12")
     p.add_argument("--spacing", type=float, default=SPACING, help="body heights apart at the start")
     p.add_argument("--engine", type=Path, help="print_ai_falls's falls.csv for the same AI and fights")
+    p.add_argument("--feet", action="store_true", help="also read how they stand on one foot and slide on it")
+    p.add_argument("--workers", type=int, default=1, help="fights played at once")
     args = p.parse_args()
     if "-" in args.seeds:
         a, b = args.seeds.split("-")
@@ -175,12 +276,20 @@ def main():
     else:
         seeds = [int(s) for s in args.seeds.split(",")]
     print(f"{args.policy} in the copy {args.folder}, the engine's fights {args.seeds}:")
-    fights = play(args.policy, args.folder, seeds, args.spacing)
+    if args.workers > 1:
+        shares = [share for share in (seeds[k::args.workers] for k in range(args.workers)) if share]
+        with ProcessPoolExecutor(len(shares)) as pool:
+            runs = [pool.submit(play, args.policy, args.folder, share, args.spacing, args.feet) for share in shares]
+            fights = sorted((f for run in runs for f in run.result()), key=lambda f: f["seed"])
+    else:
+        fights = play(args.policy, args.folder, seeds, args.spacing, args.feet)
     copy_firsts = {f["seed"]: (f["at"] if f["fell"] is not None else None) for f in fights}
     knockouts = {f["seed"]: f["at"] for f in fights if f["knockout"]}
     summary("the copy", copy_firsts, seeds, knockouts)
     if knockouts:
         print(f"  a knockout ended {len(knockouts)} of the copy's fights before any fall")
+    if args.feet:
+        feet_summary(np.concatenate([f["feet"] for f in fights]))
     if args.engine:
         engine = engine_first_falls(args.engine)
         summary("the engine", {s: engine[s][0] if s in engine else None for s in seeds}, seeds)

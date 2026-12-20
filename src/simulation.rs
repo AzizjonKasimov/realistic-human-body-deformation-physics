@@ -78,7 +78,7 @@ pub use fighter::{
 pub use journal::{Actor, Event, EventKind, Journal, Measure, StepNote, Subject};
 pub use motion::MotionSnapshot;
 pub use mover::{Move, Mover};
-pub use phases::{PhaseClock, PhaseTime, PhaseTimes, Traced, TracedStage};
+pub use phases::{PhaseClock, PhaseTime, PhaseTimes, Pushes, Traced, TracedStage};
 pub use punch::Punch;
 pub use shaped_bones::BoneShape;
 pub use side_fights::{
@@ -440,6 +440,21 @@ pub struct Materials {
     /// foot staying down (`print_replay`'s `RP_REPLAY_FEET`, 2026-12-14).
     /// Off as built, so that the fights play as before.
     pub feet_grip_by_flesh: bool,
+    /// Whether the feet of a fighter moved from outside (a movement AI's,
+    /// `Mover::driven`) stand where they came down, each end of a foot by
+    /// itself, until it lifts or is pushed past its grip
+    /// (`World::place_feet`). The hand-written moves plan where each foot
+    /// stands and how its heel rises, and every step they set the heel's
+    /// place on the floor off the ball's as their pose has the foot. The AI
+    /// keeps no such pose: standing on a heel, its ball bearing next to
+    /// nothing, it had the heel's place set down a couple of centimetres
+    /// ahead of the heel again every step, so the floor pulled the foot on
+    /// like a moving walkway, its grip never used up: a fighter on its rear
+    /// foot alone slid up to 84 cm forward in 1.5 s with its whole weight on
+    /// it (the user, 2026-12-20: "very often the AI stands on one leg and
+    /// somehow slides forward and pushes the opponent"). Off as built, so
+    /// that the fights play as before.
+    pub feet_stand_where_put: bool,
     /// Whether a side-view fighter's skin holds every bone of it in
     /// (`skin_hold.rs`), as it does; false leaves only its closed breaks'
     /// pieces held in, near the skin, as the sandbox's body has them with
@@ -1155,6 +1170,7 @@ impl Default for Materials {
             feet_grip_by_floor: false,
             floor_grip: stance::FOOT_FRICTION,
             feet_grip_by_flesh: false,
+            feet_stand_where_put: false,
             skin_holds_bones: true,
             skin_holds_front: true,
             floor_lifts_flesh: true,
@@ -2738,6 +2754,9 @@ pub struct World {
     traced_clashes: Vec<String>,
     trace_time: f64,
     trace_call: usize,
+    /// What each phase pushed each body by, while that is added up
+    /// ([`World::weigh_pushes`]).
+    pub(super) pushes: Option<Pushes>,
     /// What has happened to the body, when a journal is kept
     /// ([`World::keep_journal`]).
     journal: Option<Journal>,
@@ -2913,6 +2932,7 @@ impl World {
             traced_clashes: Vec::new(),
             trace_time: 0.0,
             trace_call: 0,
+            pushes: None,
             journal: None,
             grid: grid::SpatialGrid::default(),
             inverse_masses: Vec::new(),

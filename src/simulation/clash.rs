@@ -409,6 +409,24 @@ impl World {
             .collect()
     }
 
+    /// The two bones of each pair of limbs of two bodies pressing on each
+    /// other as a substep ends, and the push the first took from the second
+    /// over it, in newton-seconds (`World::weigh_pushes`).
+    pub(super) fn clash_pushes(&self) -> Vec<(usize, usize, Vec2)> {
+        let newton_seconds = 1.0 / self.newtons();
+        self.clashes
+            .iter()
+            .filter(|clash| clash.impulse != 0.0)
+            .map(|clash| {
+                let [first, second] = &clash.sides;
+                // `normal` points from the first to the second.
+                let push = scale(clash.normal, -clash.impulse * newton_seconds);
+                (first.bone, second.bone, push)
+            })
+            .filter(|&(first, second, _)| self.bones[first].body != self.bones[second].body)
+            .collect()
+    }
+
     /// Whether `a` and `b` are the forearm or the hand of a fighter's arm
     /// closed in a block and that fighter's own skull. A body's own parts
     /// pass over each other, but a block stands right in front of the face

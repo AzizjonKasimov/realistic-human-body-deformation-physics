@@ -791,6 +791,14 @@ impl World {
                 ];
                 self.debug.outline_contacts += 1;
                 if crossing {
+                    let newton_seconds = 1.0 / (self.solver_dt.max(1.0e-9) * self.newtons());
+                    if let Some(pushes) = self.pushes.as_mut() {
+                        pushes.note_skin(
+                            (p.body, p.sheet),
+                            (a.body, a.sheet),
+                            scale(normal, push * newton_seconds),
+                        );
+                    }
                     for (point, shift, share) in moves {
                         if self.moves_as_bone(point) {
                             between_pieces.push((point, scale(normal, share)));

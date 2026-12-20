@@ -68,6 +68,7 @@ named_settings!(
     feet_grip_by_floor,
     floor_grip,
     feet_grip_by_flesh,
+    feet_stand_where_put,
     skin_holds_bones,
     skin_holds_front,
     floor_lifts_flesh,

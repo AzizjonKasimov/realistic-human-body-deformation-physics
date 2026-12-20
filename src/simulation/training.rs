@@ -1182,6 +1182,10 @@ pub(crate) fn as_the_ais_learned(materials: Materials) -> Materials {
         // standing on its heel's soft flesh gripped with a third to a fifth
         // of that, and slid.
         feet_grip_by_flesh: true,
+        // And each stands where it came down, not where the hand-written
+        // moves' pose would have its heel (the user's report of 2026-12-20:
+        // the AI "stands on one leg and somehow slides forward").
+        feet_stand_where_put: true,
         // On firm feet, its bones resting on pads as thick as a real foot's
         // (the same direction): with all the flesh under its foot bone taken
         // for pad, its lead heel sank about 4 cm under a third of its weight.
