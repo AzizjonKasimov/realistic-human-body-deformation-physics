@@ -555,7 +555,7 @@ Captures can also become videos: `--every 1 --no-ui --no-label` saves every 60 H
 On Windows, what a script or a work session runs never puts a window in front of what you are doing, and never takes the keyboard from it (`src/window.rs`):
 
 - Captures and films, the self-test that `parity.ps1` and `bench.ps1` play, and the viewer's `-Shot` open their window on a desktop of its own, which the screen never shows. Their pictures are the same, byte for byte, as a window on the screen gives.
-- The app, the viewer, or the Moves page, when an AI agent's session opens it (one that sets `AI_AGENT`, `CLAUDECODE`, or `CODEX_THREAD_ID`), opens behind the other windows. Pick it in the taskbar to use it.
+- The app, the viewer, the Moves page, or the Fight game (`play_ai.ps1`), when an AI agent's session opens it (one that sets `AI_AGENT`, `CLAUDECODE`, or `CODEX_THREAD_ID`), opens behind the other windows. Pick it in the taskbar to use it; a fight stands still, unheard, until you do.
 - Opened by you, each opens in front as ever.
 
 An app built from a commit before 2026-12-20, such as the older side of a comparison, still shows its window. `cargo test` checks that a capture shows none; `cargo test --test window_tests -- --ignored` also opens the app behind the other windows for two seconds and checks that it stays there.
