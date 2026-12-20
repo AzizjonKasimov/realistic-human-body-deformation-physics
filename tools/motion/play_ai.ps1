@@ -10,6 +10,8 @@ training run (-Ais: its ais folder, with free.bin and settings.txt). You play
 the left fighter: A and D step, J jabs, K crosses. The computer plays the
 right one until a friend takes it with the arrow keys (steps), comma (jab)
 and full stop (cross). The script returns once the game's window is open.
+Run by an AI agent's session, the game opens behind the other windows, and
+the fight waits there, still and silent, until you pick it in the taskbar.
 
 With -Film OUT.mp4 it films a round instead, through the game's own
 tools\film.ps1 (-SkipBuild -Set fighters_by_ai=true): -Script plays the left
@@ -235,7 +237,12 @@ try {
             throw "The game stopped at once, exit code $($game.ExitCode): $(Get-Content -LiteralPath $errors -Raw)"
         }
         Write-Host ""
-        Write-Host "The game is open (process $($game.Id)). You play the left fighter: A and D step, J jabs, K crosses. The computer plays the right one until a friend takes it: the arrow keys step, comma jabs, full stop crosses."
+        $where = if ($env:AI_AGENT -or $env:CLAUDECODE -or $env:CODEX_THREAD_ID) {
+            "The game is open behind the other windows (process $($game.Id)): pick it in the taskbar, and the fight starts."
+        } else {
+            "The game is open (process $($game.Id))."
+        }
+        Write-Host "$where You play the left fighter: A and D step, J jabs, K crosses. The computer plays the right one until a friend takes it: the arrow keys step, comma jabs, full stop crosses."
     }
 } finally {
     if ($null -eq $savedAis) {
