@@ -357,7 +357,7 @@ class PairPractice:
         strength = (r.uniform(0.85, 1.15) * r.uniform(0.9, 1.1, JOINTS)) if vary else np.ones(JOINTS)
         s.up, s.down = self.up0 * strength, self.down0 * strength
         tight = r.uniform(0.8, 1.2) if vary else 1.0
-        T = r.uniform(0.01, 0.05) if vary else fe.MUSCLE_TIME_DEFAULT
+        T = r.uniform(*fe.MUSCLE_TIMES) if vary else fe.MUSCLE_TIME_DEFAULT
         K, D = self.K * tight, self.D * tight
         m.actuator_gainprm[f.servo, 0] = K - D / T
         m.actuator_biasprm[f.servo, 1] = -K

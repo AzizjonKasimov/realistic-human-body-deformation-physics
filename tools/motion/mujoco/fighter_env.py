@@ -36,6 +36,14 @@ import numpy as np
 # engine's floor lets slide where the copy's held it (2026-12-15).
 SOLE_GRIP = (0.6, 1.1)
 
+# How long the copy's muscles take to follow what the AI asks, in seconds, on
+# top of switching on (`switch_muscles`): as built, and the range it is drawn
+# from in a varied copy (`ppo.py --muscle-time` sets both). The engine's AI
+# fighters follow at once (`Materials::muscle_lag` 0) and only take the time
+# their muscles need to switch on.
+MUSCLE_TIME_DEFAULT = 0.02
+MUSCLE_TIMES = (0.01, 0.05)
+
 OBS = 80
 ACT = 20
 JOINTS = 16
@@ -678,7 +686,7 @@ class Practice:
         strength = (r.uniform(0.85, 1.15) * r.uniform(0.9, 1.1, JOINTS)) if vary else np.ones(JOINTS)
         self.up, self.down = self.up0 * strength, self.down0 * strength
         tight = r.uniform(0.8, 1.2) if vary else 1.0
-        T = r.uniform(0.01, 0.05) if vary else MUSCLE_TIME_DEFAULT
+        T = r.uniform(*MUSCLE_TIMES) if vary else MUSCLE_TIME_DEFAULT
         K, D = self.K * tight, self.D * tight
         servo, speed = self.f.servo, self.f.speed_act
         m.actuator_gainprm[servo, 0] = K - D / T
@@ -1007,6 +1015,3 @@ class Practice:
             self.obs = f.observation(self.before, self.move, self.age, self.last, self.jaw() if self.punches else None, self.trunk())
             self.before = f.reading()
         return self.obs, pay, fell, out_of_time, info
-
-
-MUSCLE_TIME_DEFAULT = 0.02

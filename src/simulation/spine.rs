@@ -787,12 +787,15 @@ impl World {
         // answered, both together, each no more than it can give.
         let mut left = [0.0; 2];
         let mut speeds = [0.0; 2];
+        // What each is asked for in all, as its ends turn now.
+        let mut asks = [0.0; 2];
         for (region, long) in chain.long.iter().enumerate() {
             let (from, to) = REGIONS[region];
             let now: f64 = turning[from..to].iter().sum();
             let answered = product(&long.moves, &alone);
             let given = self.bone_joints[long.joint].drive_impulse;
             left[region] = -(now + long.bias + long.give * given) - answered;
+            asks[region] = -(now + long.bias) / long.give;
             speeds[region] = now + answered;
         }
         let own = [0, 1].map(|region| chain.across[region][region] + chain.long[region].give);
@@ -823,7 +826,7 @@ impl World {
                 let with_other = speeds[region] + between[region] * change[other];
                 let allowed = self.long_muscle_gives(
                     &chain.long[region],
-                    change[region],
+                    (change[region], asks[region]),
                     with_other,
                     chain.across[region][region],
                 );
@@ -871,11 +874,12 @@ impl World {
     /// asked of it, its ends turning against each other at `speed` without
     /// it and `inverse_mass` faster for each unit of it: no more than its
     /// strength, as far as it is switched on and as its speed leaves it, as
-    /// every joint's muscles give (`World::solve_joint_drives`).
+    /// every joint's muscles give (`World::solve_joint_drives`). Its spring
+    /// and damping ask `asked` of it in all (`Materials::muscles_asked_whole`).
     fn long_muscle_gives(
         &mut self,
         long: &Long,
-        change: f64,
+        (change, asked): (f64, f64),
         speed: f64,
         inverse_mass: f64,
     ) -> f64 {
@@ -889,7 +893,11 @@ impl World {
         let given = joint.drive_impulse;
         let wanted = (given + change).clamp(least, most);
         if switched {
-            joint.drive.wanted = wanted;
+            joint.drive.wanted = if self.materials.muscles_asked_whole {
+                asked.clamp(least, most)
+            } else {
+                wanted
+            };
         }
         let total = if implicit && inverse_mass > 0.0 {
             joint.drive.give_at_own_speed(

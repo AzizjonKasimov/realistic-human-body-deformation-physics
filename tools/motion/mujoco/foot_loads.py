@@ -40,9 +40,15 @@ from replay_ai import FAR, PairPlayer, reset_at, test_binary  # noqa: E402
 
 FEET = ["lead_heel", "lead_ball", "rear_heel", "rear_ball"]
 FLESH = ["lh_flesh", "lb_flesh", "rh_flesh", "rb_flesh"]
-# The copy's parts of each foot, its shin's touching included as the
-# engine's flesh near the foot is counted with the foot (`feet_line`).
-COPY_FEET = [{"bone13", "bone14", "sole14_0", "sole14_1"}, {"bone19", "bone20", "sole20_0", "sole20_1"}]
+
+
+def copy_feet(rig: dict) -> list[set[str]]:
+    """The names of the copy's parts of each foot, the lead's first, its
+    shin's touching included as the engine's flesh near the foot is counted
+    with the foot (`feet_line`); the bones' numbers are the copy's own, a back
+    of vertebrae moving them (`rig`, the copy's meta)."""
+    return [{f"bone{shin}", f"bone{foot}", f"sole{foot}_0", f"sole{foot}_1"}
+            for shin, foot in zip(rig["shins"], rig["feet"])]
 
 
 def engine_totals(e: np.ndarray) -> np.ndarray:
@@ -51,11 +57,12 @@ def engine_totals(e: np.ndarray) -> np.ndarray:
     return np.stack([e[:, 1] + e[:, 2] + e[:, 5] + e[:, 6], e[:, 3] + e[:, 4] + e[:, 7] + e[:, 8], e[:, 9]], axis=1)
 
 
-def copy_totals(parts: list[str], c: np.ndarray) -> np.ndarray:
+def copy_totals(parts: list[str], c: np.ndarray, rig: dict) -> np.ndarray:
     """Each row's lead and rear foot's whole load and the rest, from
     `copy_parts`."""
-    feet = [[k + 1 for k, n in enumerate(parts) if n in foot] for foot in COPY_FEET]
-    rest = [k + 1 for k, n in enumerate(parts) if not any(n in foot for foot in COPY_FEET)]
+    named = copy_feet(rig)
+    feet = [[k + 1 for k, n in enumerate(parts) if n in foot] for foot in named]
+    rest = [k + 1 for k, n in enumerate(parts) if not any(n in foot for foot in named)]
     return np.stack([c[:, feet[0]].sum(axis=1), c[:, feet[1]].sum(axis=1), c[:, rest].sum(axis=1)], axis=1)
 
 
@@ -127,7 +134,7 @@ def main():
         parts, c = copy_parts(player, full)
         np.savetxt(args.out / f"{name}_feet_copy.csv", c, delimiter=",", fmt="%.4f",
                    header=",".join(["time"] + parts), comments="")
-        et, ct = engine_totals(e), copy_totals(parts, c)
+        et, ct = engine_totals(e), copy_totals(parts, c, player.p.sides[0].f.meta["rig"])
         lines.append(f"{name}: the floor's push in the body's weights; engine: each foot's holds and flesh, heel and ball "
                      f"| copy ({args.folder}): each part touching the floor | each foot's whole load, engine / copy")
         lines.append(f"  time  {'  '.join(f'{n:>9s}' for n in FEET)}  {'  '.join(f'{n:>9s}' for n in FLESH)} | "

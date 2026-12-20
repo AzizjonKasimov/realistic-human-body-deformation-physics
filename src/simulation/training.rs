@@ -1186,6 +1186,11 @@ pub(crate) fn as_the_ais_learned(materials: Materials) -> Materials {
         // moves' pose would have its heel (the user's report of 2026-12-20:
         // the AI "stands on one leg and somehow slides forward").
         feet_stand_where_put: true,
+        // Its muscles, where they take time to switch on, switch on as far as
+        // they are asked: its hips and ankles gave half to four fifths of it,
+        // and it fell forward over a foot it had not the strength to bring
+        // along (the user's "too many falls", 2026-12-20).
+        muscles_asked_whole: true,
         // On firm feet, its bones resting on pads as thick as a real foot's
         // (the same direction): with all the flesh under its foot bone taken
         // for pad, its lead heel sank about 4 cm under a third of its weight.

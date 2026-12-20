@@ -184,6 +184,10 @@ def play(policy: Path, folder: Path, seeds: list[int], spacing: float, feet: boo
     from pair_env import PairPractice
     from ppo import OBS, Actor, Normaliser, engine_action, load_actor, stance_action
 
+    # One thread a worker: PyTorch takes every core for this small network
+    # otherwise, and the workers wait on one another (5 fights in 5 minutes
+    # beside the engine's own, 2026-12-20).
+    torch.set_num_threads(1)
     saved = torch.load(policy, map_location="cpu", weights_only=False)
     actor, norm = Actor(stance_action(folder)), Normaliser(OBS)
     load_actor(actor, saved["actor"])

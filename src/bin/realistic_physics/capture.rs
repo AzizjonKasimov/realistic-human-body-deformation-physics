@@ -49,7 +49,9 @@
 //! --spacing S                with --fighters, stand them S body heights apart
 //! --side                     play on two side-view fighters facing each other
 //!                            (`rp::create_side_fighters`) rather than the
-//!                            sandbox's front-view bodies
+//!                            sandbox's front-view bodies, the gesture's moves
+//!                            alone and no tool in the world, as the Fight
+//!                            page plays them
 //! --ai-fight SEED            with --side, press the keys of the engine's random
 //!                            fight SEED (`rp::RandomMoves`) for both fighters,
 //!                            as the AI fighters' read-outs play it
@@ -407,6 +409,18 @@ pub async fn run(request: CaptureRequest) {
             Some(play) => play.input(frame, dt, world_frame),
             None => rp::InputState::default(),
         };
+        // The Fight page gives its fighters' world their moves and no tool
+        // (`InputState::default()` with the moves), so a side-view play
+        // keeps only its moves: a gesture's tool, held off to the side where
+        // the sandbox's body stands, touched a fighter stepping back in one
+        // random AI fight in 40 and changed the fight (2026-12-11, fight 40
+        // of `print_ai_falls`, which plays them without it).
+        if request.side {
+            input = rp::InputState {
+                moves: input.moves,
+                ..rp::InputState::default()
+            };
+        }
         if let Some(moves) = fight.as_mut() {
             for (body, made) in moves.next_step().into_iter().enumerate() {
                 let held = matches!(

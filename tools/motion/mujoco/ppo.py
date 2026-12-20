@@ -320,6 +320,18 @@ def main():
     parser.add_argument("--pushes", action="store_true",
                         help="shove each fighter at the chest now and then, forward or back, so that its balance "
                              "stands up to what the copy lacks (pair_env.PUSHES; the user's go of 2026-12-18)")
+    parser.add_argument("--muscle-time", type=float, nargs=3, metavar=("BUILT", "LOW", "HIGH"),
+                        help="how long the muscles take to follow what the AI asks, in seconds, on top of switching on: "
+                             "as built, and the range the varied copies draw it from (fighter_env.MUSCLE_TIME_DEFAULT "
+                             "and MUSCLE_TIMES; 0.02 0.01 0.05 when left out). The engine's follow at once; at 0.005 "
+                             "the copy's legs move most like them (same_start.py, 2026-12-20)")
+    parser.add_argument("--fall-cost", type=float, default=0.0,
+                        help="what a fall costs the fighter that fell, besides all the pay it would have had after it "
+                             "(about 95, a hundred actions' worth; 0: nothing more)")
+    parser.add_argument("--noise-scale", type=float, default=1.0,
+                        help="with --init: the trial noise this many times the AI's it goes on from. The game plays an AI "
+                             "without any, and the habits it then falls by are ones its trial noise shakes it out of: "
+                             "spine9 fell 0.70 times a fighter-minute without, 0.49 with 0.1 of it (2026-12-20)")
     parser.add_argument("--damage-pay", type=float, default=1.0,
                         help="this many times the pay for a punch's damage to the head (fighter_env.LANDING_PAY, "
                              "read by PairPractice and PairGpu as they are built)")
@@ -357,6 +369,9 @@ def main():
         with torch.no_grad():
             arms = [4, 5, 6, 10, 11, 12]
             actor.log_std[arms] = torch.maximum(actor.log_std[arms], torch.full((len(arms),), math.log(args.arm_noise), device=device))
+    if args.noise_scale != 1.0:
+        with torch.no_grad():
+            actor.log_std += math.log(args.noise_scale)
     opt = torch.optim.Adam(list(actor.parameters()) + list(critic.parameters()), lr=args.lr, eps=1e-5)
     lr = args.lr
 
@@ -372,6 +387,9 @@ def main():
     fighter_env.LANDING_PAY *= args.damage_pay
     if args.grip:
         fighter_env.SOLE_GRIP = tuple(args.grip)
+    if args.muscle_time:
+        fighter_env.MUSCLE_TIME_DEFAULT, *times = args.muscle_time
+        fighter_env.MUSCLE_TIMES = tuple(times)
     import pair_env
 
     if args.fixed_weight:
@@ -490,6 +508,8 @@ def main():
             nxt, pay, fell, out, final, info = copies.step(action)
             torch.cuda.synchronize()
             waited += time.perf_counter() - asked
+            if args.fall_cost != 0.0:
+                pay = pay - args.fall_cost * fell.float()
             # A try out of time is valued on from where it stopped: every row, without first asking
             # whether any ran out (which would wait on the GPU every action); `final` is zero where
             # none did.

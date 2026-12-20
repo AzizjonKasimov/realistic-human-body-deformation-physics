@@ -95,8 +95,9 @@ pub struct JointDrive {
     /// fighter's start switched on, so that it is built holding its guard.
     pub activation: [f64; 2],
     /// The impulse the muscles were last asked for, before what they had
-    /// switched on held it back (`World::solve_joint_drives`): what switches
-    /// them on and off (`World::warm_start_joint_drives`).
+    /// switched on held it back (`World::solve_joint_drives`,
+    /// `Materials::muscles_asked_whole`): what switches them on and off
+    /// (`World::warm_start_joint_drives`).
     pub wanted: f64,
 }
 
@@ -1868,7 +1869,14 @@ impl World {
             };
             let wanted = (given + softness.impulse(mass, speed, angle, given)).clamp(least, most);
             if switched {
-                self.bone_joints[index].drive.wanted = wanted;
+                self.bone_joints[index].drive.wanted = if self.materials.muscles_asked_whole {
+                    // What the spring and the damping ask as the joint turns
+                    // now, whatever the muscles give of it yet.
+                    let asked = (damping + h * stiffness) * speed + stiffness * angle;
+                    (-h * asked).clamp(least, most)
+                } else {
+                    wanted
+                };
             }
             let mut total = if implicit {
                 joint

@@ -80,6 +80,7 @@ named_settings!(
     fighter_toes,
     boxer_stance,
     muscle_activation,
+    muscles_asked_whole,
     muscle_speed_strength,
     joint_floor_passes,
     ai_sense_delay,

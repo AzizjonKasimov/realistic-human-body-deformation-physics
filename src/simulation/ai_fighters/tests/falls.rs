@@ -12,9 +12,12 @@
 //! it learned on (`RP_AIS` a training run's; `RP_SET` settings changed, and
 //! `RP_SET_LATER` with `RP_SET_AT` settings changed from a step on,
 //! `settings_later`). For each fall it prints when
-//! and who, what kind of fall it was (after a blow landed on the fighter in
-//! the half second before, or else the move it made over most of that half
-//! second), the keys pressed for it in the second before, which way it fell,
+//! and who, what kind of fall it was (rocked by a punch to its head in the
+//! `ROCKED` seconds before, its legs giving as they are meant to, `rocked.rs`;
+//! or after a blow landed on the fighter in the half second before; or else
+//! the move it made over most of that half second), whether the other fighter
+//! lay on the floor already, the keys pressed for it in the second before,
+//! which way it fell,
 //! and what its body did over that second: how far each foot slid while it
 //! stood on it and on how many steps the floor's grip held it where a dry
 //! floor would have let it slide (`feet_on_floor.rs`), the joints that stood
@@ -48,6 +51,10 @@ const LOOK_BACK: usize = 60;
 /// How recent a blow or a move must be to be what a fall came after: half a
 /// second.
 const RECENT: usize = 30;
+/// How long after a punch rocks a fighter its fall is that punch's, in
+/// seconds: its muscles let go for 0.3 s and take 1 s more to come back
+/// (`rocked.rs`), and a body takes about half a second to go down.
+const ROCKED: f64 = 1.8;
 /// Steps a film runs on past a fall, and the world's fingerprint is taken
 /// after, so that the film can be checked to show the same fight.
 const AFTER: usize = 45;
@@ -188,6 +195,8 @@ struct Fall {
     lean_deg: f64,
     hips_height: f64,
     crowded: bool,
+    /// The other fighter was down already.
+    other_down: bool,
     /// How fast its hips moved forward over the tenth of a second before,
     /// in metres a second (back below 0).
     hips_speed: f64,
@@ -366,6 +375,8 @@ fn fall_of(
     let knocked_out = world.knocked_out(body);
     let kind = if knocked_out {
         "knocked out"
+    } else if world.rocked(body).1.is_some_and(|since| since < ROCKED) {
+        "rocked by a punch"
     } else if recent.iter().any(|moment| moment.hit) {
         "after a blow"
     } else {
@@ -460,6 +471,8 @@ fn fall_of(
         lean_deg: lean * 180.0 / std::f64::consts::PI,
         hips_height: frame.own(world.bones[rig.pelvis].b).1,
         crowded: world.hips_room(body) < 0.0,
+        other_down: (0..world.bodies.len())
+            .any(|other| other != body && world.fighter_fallen(other)),
         hips_speed,
         slid_cm,
         past_grip,
@@ -706,7 +719,7 @@ fn print_ai_falls() {
     let minutes = seeds.len() as f64 * FIGHT_SECONDS / 60.0 * 2.0;
     for fall in &falls {
         println!(
-            "seed {}, {} fighter, {:.2} s (step {}): {}, fell {} (chest {:+.0} degrees, hips {:.2} high){}, hips {:+.2} m/s, {:.1} s since it stood up",
+            "seed {}, {} fighter, {:.2} s (step {}): {}, fell {} (chest {:+.0} degrees, hips {:.2} high){}{}, hips {:+.2} m/s, {:.1} s since it stood up",
             fall.seed,
             fall.who(),
             fall.step as f64 / 60.0,
@@ -716,6 +729,11 @@ fn print_ai_falls() {
             fall.lean_deg,
             fall.hips_height,
             if fall.crowded { ", crowded" } else { "" },
+            if fall.other_down {
+                ", the other down already"
+            } else {
+                ""
+            },
             fall.hips_speed,
             fall.since_up
         );
@@ -754,6 +772,18 @@ fn print_ai_falls() {
         seeds.len(),
         own.len() as f64 / minutes.max(1e-9),
         falls.len() - own.len()
+    );
+    let punched = own
+        .iter()
+        .filter(|fall| fall.kind == "rocked by a punch")
+        .count();
+    let beside = own
+        .iter()
+        .filter(|fall| fall.kind != "rocked by a punch" && fall.other_down)
+        .count();
+    println!(
+        "  {punched} of them knocked down by a punch that rocked them; of the {} they fell by themselves, {beside} with the other down already",
+        own.len() - punched
     );
     let mut kinds: Vec<&'static str> = Vec::new();
     for fall in &own {
@@ -809,12 +839,12 @@ fn print_ai_falls() {
         let folder = std::path::Path::new(&folder);
         std::fs::create_dir_all(folder).expect("RP_FALLS names a folder to write");
         let mut csv = String::from(
-            "seed,fighter,step,seconds,knocked_out,kind,fell,lean_deg,hips_height,crowded,hips_speed,since_up,up_after,lead_slid_cm,rear_slid_cm,lead_past_grip,rear_past_grip,folds,full_strength,moves,keys,digest_step,digest\n",
+            "seed,fighter,step,seconds,knocked_out,kind,fell,lean_deg,hips_height,crowded,other_down,hips_speed,since_up,up_after,lead_slid_cm,rear_slid_cm,lead_past_grip,rear_past_grip,folds,full_strength,moves,keys,digest_step,digest\n",
         );
         for fall in &falls {
             let _ = writeln!(
                 csv,
-                "{},{},{},{:.2},{},{},{},{:.0},{:.3},{},{:.2},{:.2},{},{:.1},{:.1},{},{},\"{}\",\"{}\",\"{}\",\"{}\",{},{}",
+                "{},{},{},{:.2},{},{},{},{:.0},{:.3},{},{},{:.2},{:.2},{},{:.1},{:.1},{},{},\"{}\",\"{}\",\"{}\",\"{}\",{},{}",
                 fall.seed,
                 fall.who(),
                 fall.step,
@@ -825,6 +855,7 @@ fn print_ai_falls() {
                 fall.lean_deg,
                 fall.hips_height,
                 fall.crowded,
+                fall.other_down,
                 fall.hips_speed,
                 fall.since_up,
                 fall.up_after.map_or(String::new(), |seconds| format!("{seconds:.2}")),

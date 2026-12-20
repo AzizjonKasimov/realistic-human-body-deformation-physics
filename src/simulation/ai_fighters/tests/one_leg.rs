@@ -443,9 +443,14 @@ fn median(mut values: Vec<f64>) -> f64 {
     values.get(values.len() / 2).copied().unwrap_or(0.0)
 }
 
+/// How many steps in a row a foot must slide for free to be carried along: one
+/// coming down still moves while the weight comes onto it, within a step or
+/// two.
+const CARRIED_STEPS: usize = 3;
+
 /// A foot of a fighter the AI moves, with weight on it, slides only against
 /// the floor's grip: over 12.5 s of check fight 25, the feet slide for free
-/// ([`LOADED`]) next to nowhere. With the hand-written moves setting the
+/// ([`LOADED`]) for `CARRIED_STEPS` or longer next to nowhere. With the hand-written moves setting the
 /// heels' places on the floor (`Materials::feet_stand_where_put` off), the
 /// floor carried the left fighter's rear foot half a metre forward there, the
 /// user's "the AI stands on one leg and somehow slides forward" (2026-12-20).
@@ -455,13 +460,26 @@ fn an_ais_foot_with_weight_on_it_slides_only_against_its_grip() {
         let mut world = fighters();
         world.materials.feet_stand_where_put = stand;
         world.weigh_contacts();
-        play(world, 25, 12.5)
-            .steps
-            .iter()
-            .flatten()
-            .filter(|step| step.up)
-            .map(|step| step.free_cm.iter().sum::<f64>())
-            .sum()
+        let fight = play(world, 25, 12.5);
+        let mut carried = 0.0;
+        for own in &fight.steps {
+            for side in 0..2 {
+                // Each stretch of steps the foot slid for free without a
+                // break, and how far it went over it.
+                let mut stretch = (0, 0.0);
+                for step in own.iter().chain(std::iter::once(&Step::default())) {
+                    if step.up && step.free_cm[side] > 0.0 {
+                        stretch = (stretch.0 + 1, stretch.1 + step.free_cm[side]);
+                        continue;
+                    }
+                    if stretch.0 >= CARRIED_STEPS {
+                        carried += stretch.1;
+                    }
+                    stretch = (0, 0.0);
+                }
+            }
+        }
+        carried
     };
     let (now, carried) = (free(true), free(false));
     println!(

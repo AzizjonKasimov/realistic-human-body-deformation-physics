@@ -2,14 +2,16 @@
 engine's actor (`xqc.Actor`) and writes it as the engine plays it, with a
 run folder that `train.py --one-ai --init` goes on from.
 
-    .venv_mujoco\\Scripts\\python.exe -I tools\\motion\\mujoco\\export_to_engine.py RUN [--policy policy.pt] [--base FIXED20] [--fresh]
+    .venv_mujoco\\Scripts\\python.exe -I tools\\motion\\mujoco\\export_to_engine.py RUN [--policy policy.pt] [--base FIXED20] [--fresh] [--set NAME=VALUE]
 
 Writes `RUN\\engine\\`: `ais\\free.bin` (the engine's AI file, `export_policy.py`),
 `ais\\settings.txt` and `ais\\pay.txt` (the body and pay of `--base`, the
 best AI so far, so that the engine builds the body the copy was made from;
 the body is the settings the copy was built from instead, its
 `fighter_meta.json`'s, where they are not `--base`'s, as a copy with the real
-neck's are, 2026-12-17),
+neck's are, 2026-12-17; `--set NAME=VALUE` lays a setting over them, such as
+`muscle_lag=0.02` for an AI practised on muscles that follow a command over
+that long),
 and `learner.pt`: `--base`'s learner with this actor in place of its own and
 no practice memory, for `train.py --one-ai --init RUN\\engine --fresh-critics
 --fresh-buffer`. `--fresh` writes the control instead, into `RUN\\fresh\\`: a new
@@ -145,6 +147,8 @@ def main():
     parser.add_argument("--policy", default="policy.pt")
     parser.add_argument("--base", type=Path, default=FIXED20)
     parser.add_argument("--fresh", action="store_true", help="write the control: a new actor in the same learner")
+    parser.add_argument("--set", action="append", default=[], metavar="NAME=VALUE",
+                        help="an engine setting laid over the body's, in the AI's settings.txt")
     args = parser.parse_args()
 
     out = args.run / ("fresh" if args.fresh else "engine")
@@ -164,6 +168,11 @@ def main():
     base_body = (args.base / "ais" / "settings.txt").read_text(encoding="utf-8").split()
     if built and built != base_body:
         (out / "ais" / "settings.txt").write_bytes(("\n".join(built) + "\n").encode("utf-8"))
+    if args.set:
+        path = out / "ais" / "settings.txt"
+        laid = dict(line.split("=", 1) for line in path.read_text(encoding="utf-8").split())
+        laid.update(item.split("=", 1) for item in args.set)
+        path.write_bytes(("\n".join(f"{name}={value}" for name, value in laid.items()) + "\n").encode("utf-8"))
         print(f"the body the copy was built from ({folder}): {', '.join(s for s in built if s not in base_body)} besides --base's")
     actor = PpoActor(np.zeros(OUTS, dtype=np.float32))
     load_actor(actor, saved["actor"])

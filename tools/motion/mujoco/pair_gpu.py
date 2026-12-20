@@ -941,7 +941,7 @@ class PairGpu:
             scale = self._uniform(W, 2, nb, low=0.85, high=1.15)
             strength = self._uniform(W, 2, 1, low=0.85, high=1.15) * self._uniform(W, 2, J, low=0.9, high=1.1)
             tight = self._uniform(W, 2, 1, low=0.8, high=1.2)
-            T = self._uniform(W, 2, 1, low=0.01, high=0.05)
+            T = self._uniform(W, 2, 1, low=fe.MUSCLE_TIMES[0], high=fe.MUSCLE_TIMES[1])
             grip = self._uniform(W, 2, 1, low=fe.SOLE_GRIP[0], high=fe.SOLE_GRIP[1])
             load = self.extra * self._uniform(W, 2, 1, low=0.5, high=1.5) \
                 + 3.0 * torch.randn((W, 2, J), device=dev, generator=self.gen)

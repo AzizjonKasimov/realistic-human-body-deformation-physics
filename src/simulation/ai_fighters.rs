@@ -2135,6 +2135,8 @@ mod tests {
     mod falls;
     mod hits;
     mod landings;
+    mod leaning;
+    mod muscles;
     mod one_leg;
     mod replay;
     mod rocked;

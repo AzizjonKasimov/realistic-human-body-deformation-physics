@@ -540,6 +540,24 @@ pub struct Materials {
     /// them (`--set muscle_activation=true`). Read as each substep solves
     /// the joints.
     pub muscle_activation: bool,
+    /// Whether the muscles switch on as far as their joint asks of them, its
+    /// spring and its damping as it turns now (`JointDrive::wanted`), rather
+    /// than as far as one more round of the solver would bring them. A round
+    /// judges a joint by the two pieces it joins, and adds to what the
+    /// muscles give only the little those two, loose, would let them: about a
+    /// ninth of what is missing at a hip and a twentieth at an ankle. Taken
+    /// for what was asked, it left them switched on hardly past what they
+    /// gave already, so whatever their speed cost them they did not make up,
+    /// and that loss came back 9 to 17 times over: standing or stepping, the
+    /// hips gave 72 to 80% of what their aims asked, the ankles 51 to 62, the
+    /// arms about 60 and the neck 48, where the knees, between two heavy
+    /// pieces, gave 95 and the MuJoCo copy's legs 95 to 102. The AI's fighters
+    /// stepped 14 cm with the lead foot where the copy's, begun from the same
+    /// posture with the same commands, stepped 26, and fell forward over it
+    /// (2026-12-20, the user: "there are too many falls"). False as built; on
+    /// for every fighter the AI moves (`training::as_the_ais_learned`). Read
+    /// as each substep solves the joints.
+    pub muscles_asked_whole: bool,
     /// Whether a side-view fighter's muscles pull weaker the faster they
     /// shorten and harder while they are stretched, in what the joint gives
     /// and not only in how they tire (`JointDrive::fastest`,
@@ -1182,6 +1200,7 @@ impl Default for Materials {
             fighter_toes: false,
             boxer_stance: false,
             muscle_activation: false,
+            muscles_asked_whole: false,
             muscle_speed_strength: false,
             joint_floor_passes: 0,
             ai_sense_delay: 0,
