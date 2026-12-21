@@ -2984,6 +2984,9 @@ impl World {
         for ((body, side, hand, from, to, heading, sweep, touched), landing) in
             sweeps.into_iter().zip(landings)
         {
+            // Where it touched is for the read-outs (`LandingTrace`).
+            #[cfg(not(test))]
+            let _ = from;
             let length = hypot(sweep.x, sweep.y);
             // Where the knuckles stopped, in what they met: the sweep's end
             // lies as far on as the fist would have gone through the step.
