@@ -368,11 +368,11 @@ fn a_fighter_down_stays_with_its_ai_only_with_the_setting() {
 
 /// Let go limp onto its knees and its front, a fighter with
 /// `Materials::firm_joints` never has a knee's joint sink to the floor, as
-/// its flesh alone lets it (`bony_ends.rs`): it lands with the knee 31 mm up
-/// at the least, and rests with it higher.
+/// its flesh alone lets it (`bony_ends.rs`), however hard it tips over: it
+/// lands with the knee 29 mm up at the least, and rests with it higher.
 #[test]
 fn a_knee_on_the_floor_bears_on_bone() {
-    let lowest = |firm: bool| {
+    let lowest = |firm: bool, tipped: f64| {
         let mut settings = ai_settings();
         settings.push(("firm_joints".to_string(), firm.to_string()));
         let mut materials = Materials {
@@ -384,7 +384,7 @@ fn a_knee_on_the_floor_bears_on_bone() {
         for _ in 0..LET_GO {
             step_world(&mut world, &[]);
         }
-        world.drop_fighter(0, 10.0, -20.0);
+        world.drop_fighter(0, 10.0, tipped);
         let (rig, _) = crate::simulation::follow::fighter_of(&world, 0);
         let mut lowest = f64::INFINITY;
         for _ in 0..150 {
@@ -396,7 +396,13 @@ fn a_knee_on_the_floor_bears_on_bone() {
         }
         lowest
     };
-    let (soft, firm) = (lowest(false), lowest(true));
+    let falls = [-10.0, -20.0, -30.0, -40.0];
+    let both = falls.map(|tipped| (lowest(false, tipped), lowest(true, tipped)));
+    println!(
+        "a knee's joint over the floor at the lowest, mm, on flesh alone and on bone: {both:.0?}"
+    );
+    let soft = both.iter().map(|fall| fall.0).fold(f64::INFINITY, f64::min);
+    let firm = both.iter().map(|fall| fall.1).fold(f64::INFINITY, f64::min);
     assert!(
         soft < 10.0 && firm > 25.0,
         "a knee's joint came down to {soft:.0} mm over the floor on flesh alone, {firm:.0} on bone"

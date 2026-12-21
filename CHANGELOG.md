@@ -2,6 +2,15 @@
 
 What each version of Realistic Physics changed, newest first. The game shows its version on the start screen and in its bottom-left corner, and every Short made from the game shows the version it was made with. Only the newest version is online.
 
+## v0.25 (2026-12-21)
+
+- In the Fight page's AI mode the punches hurt: the AI drives its shoulder and hips into them, and a hard punch to the head can rock a fighter, whose legs give for a moment, knock it down, or knock it out.
+- A fighter who goes down gets up by itself. The AI does it with the fighter's own muscles and balance, with no recorded or scripted movement.
+- The AI sees the other fighter's whole body, steps back when you tell it to, takes longer steps forward, and no longer stands pressed against the other fighter.
+- The AI's fighters have a back made of vertebrae and a neck that gives as a real one does, so the back bends and a punch moves the head as it should.
+- In AI mode a punch counts only where you can see the fist touch.
+- Known problems, for the next release: in AI mode the arms tire fast, so the punches are soft by the third round, and now and then a bone shows through the skin.
+
 ## v0.24 (2026-12-14)
 
 - In the Fight page's AI mode the fighters have a new AI, which practised in MuJoCo, a much faster physics engine, on a copy of the fighter: it falls far less often, steps in faster, and lands more of its punches.

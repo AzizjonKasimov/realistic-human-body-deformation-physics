@@ -14,10 +14,12 @@ fn part(name: &str) -> usize {
 }
 
 /// Two fighters in the middle of a fight, their AIs shown each other's body
-/// or not, `steps` steps in: both walking in, then punching at each other.
-fn fight(sees_body: bool, steps: usize) -> World {
+/// and told of no place of their own, `steps` steps in: both walking in, then
+/// punching at each other.
+fn fight(steps: usize) -> World {
     let mut world = fighters_at(0.6);
-    world.materials.ai_sees_body = sees_body;
+    world.materials.ai_sees_body = true;
+    world.materials.ai_keeps_place = false;
     for step in 0..steps {
         let moves: &[(usize, Move)] = match step {
             70 | 150 => &[(0, Move::Jab)],
@@ -51,7 +53,7 @@ fn sees(world: &World, body: usize) -> (Vec<f64>, Vec<f64>) {
 #[test]
 fn an_ai_sees_the_whole_of_the_others_body() {
     for steps in [75, 101, 125, 158, 204, 217] {
-        let world = fight(true, steps);
+        let world = fight(steps);
         let both = [sees(&world, 0), sees(&world, 1)];
         for body in 0..2 {
             let (own, theirs) = &both[body];
@@ -154,7 +156,7 @@ fn a_steps_key_moves_an_ais_place() {
 fn a_step_asked_for_again_begins_again() {
     for places in [false, true] {
         let mut world = fighters_at(1.2);
-        world.materials.ai_sees_body = places;
+        world.materials.ai_sees_body = true;
         world.materials.ai_keeps_place = places;
         let clock = |world: &World| world.bodies[0].ai.as_ref().expect("its AI").move_age;
         for step in 0..150 {
@@ -180,16 +182,26 @@ fn a_step_asked_for_again_begins_again() {
     }
 }
 
-/// An AI that learned before it was shown the other's body fights exactly as
-/// it did: the numbers come after all it reads.
+/// An AI that learned before it was shown the other's body goes on seeing
+/// exactly what it did: the numbers come after all it reads, and it is given
+/// no more than it takes (`World::ai_turn`). (Until engine v0.25 the built-in
+/// AI was such a one, and the test had it fight both ways.)
 #[test]
-fn an_ai_not_taught_the_sight_fights_as_before() {
-    let (shown, not_shown) = (fight(true, 260), fight(false, 260));
-    for (index, (a, b)) in shown.bones.iter().zip(&not_shown.bones).enumerate() {
-        for (p, q) in [(a.a, b.a), (a.b, b.b)] {
+fn what_an_ai_saw_before_the_sight_comes_first() {
+    for steps in [75, 101, 158, 217] {
+        let mut world = fight(steps);
+        for body in 0..2 {
+            let mut senses = |sees_body: bool| {
+                world.materials.ai_sees_body = sees_body;
+                let ai = world.bodies[body].ai.as_ref().expect("its AI");
+                world.ai_senses(body, ai).0
+            };
+            let (with, without) = (senses(true), senses(false));
+            assert_eq!(with.len(), without.len() + one_ai::BODY_SEEN + 1);
+            let alike = with.iter().zip(&without);
             assert!(
-                p.x.to_bits() == q.x.to_bits() && p.y.to_bits() == q.y.to_bits(),
-                "bone {index} parted"
+                alike.clone().all(|(a, b)| a.to_bits() == b.to_bits()),
+                "step {steps}, fighter {body}: the other's body moved what an AI saw before it"
             );
         }
     }

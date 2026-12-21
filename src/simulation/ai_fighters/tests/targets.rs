@@ -348,7 +348,9 @@ fn a_move_list_wants_what_the_hand_written_moves_would_do() {
         ai_targets: true,
         ..Materials::default()
     };
-    let mut world = with_ais(create_side_fighters_with(materials, 0.55, &[]));
+    // On the AI's own body, which its inputs were made for.
+    let world = create_side_fighters_with(materials, 0.55, &ai_settings());
+    let mut world = with_ais(world);
     // Settled and handed to the AI, its list made afresh.
     for _ in 0..SETTLE_STEPS + 2 * STEPS_PER_ACTION as u32 {
         step_world(&mut world, &[]);

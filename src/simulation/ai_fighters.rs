@@ -261,10 +261,9 @@ pub(crate) fn built_in_body() -> Vec<(String, String)> {
 
 /// The AI built into the engine for the game's fighters, read once: the
 /// one AI for all moves (`src/trained/free.bin`, `one_ai.rs`; since engine
-/// v0.23 run learner15, 2026-12-08: 15 minutes of practice in pairs on the
-/// boxer's body, `built_in_body`, its own aims taught to be smooth,
-/// punches paid for good form whether or not they land, an unasked punch
-/// and a hand off its guard priced), or the AIs a tool chose
+/// v0.25 run drive_aim, 2026-12-21: practised in pairs in the MuJoCo copy of
+/// its body, `built_in_body`, its punches paid by what they do to the head,
+/// its fighter got up off the floor by itself), or the AIs a tool chose
 /// (`use_ais_from`). Only a world whose fighters it moves reaches it, so a
 /// build that never makes one, such as the sandbox's page, leaves it out;
 /// the moves' own AIs in `src/trained/` are the Moves page's
