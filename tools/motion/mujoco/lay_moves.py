@@ -4,7 +4,8 @@ in the practice fights themselves, keeping all else it does: a step found by
 guard, or going back to its place unasked.
 
     .venv_mjwarp\\Scripts\\python.exe -I tools\\motion\\mujoco\\lay_moves.py --init RUN\\policy.pt --out RUN2
-        [--steps STEPS.json] [--punches PUNCHES.json] [--still-arms] [--returns] [--minutes 2]
+        [--steps STEPS.json] [--punches PUNCHES.json] [--added ADDED.txt] [--still-arms] [--returns]
+        [--minutes 2]
         [--folder COPY]
         [--tired-arms 0.4] [--near-starts]
 
@@ -25,6 +26,11 @@ guard, or going back to its place unasked.
   restricted to punch"): the fist sent straight at the other's jaw and back, the body
   behind it (`punch_search.Straight`), in place of an arm told to straighten and to bend
   by turns until it touched something.
+- `--added` (the same day, the user: "Even with full power, the AIs cannot deliver good
+  punches"): what the game itself showed that its punches lack, added to its own answers
+  over a punch's first actions (`punch_search.py --added`; the engine's own search,
+  `print_punch_ceiling`): the shoulder driven at the other, where the AI aimed it just ahead
+  of where it was and its muscles braked it.
 - `--returns` (the same day, the user: "I would like to fix the pressing against each
   other"): a fighter whose place is well behind it steps back to it, and one that stands
   steps in to a place well ahead, as it does when a step's key is pressed, with no key.
@@ -63,7 +69,7 @@ import torch.nn as nn
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fighter_env as fe  # noqa: E402
 import pair_env as pe  # noqa: E402
-from punch_search import Straight, standing_aims  # noqa: E402
+from punch_search import Added, Straight, standing_aims  # noqa: E402
 from ppo import AGE_SEEN, CROSS_SEEN, JAB_SEEN, OBS, OUTS, TOLD, MASKED, Actor, Normaliser, Player, engine_action, is_down, load_actor, save  # noqa: E402
 from step_search import BACK, LEGS  # noqa: E402
 
@@ -155,6 +161,7 @@ def main():
     parser.add_argument("--init", type=Path, required=True, help="the AI to teach (a policy.pt)")
     parser.add_argument("--steps", type=Path, help="step_search.py's JSON")
     parser.add_argument("--punches", type=Path, help="punch_search.py's JSON")
+    parser.add_argument("--added", type=Path, help="what the engine's print_punch_ceiling found to add to its punches")
     parser.add_argument("--still-arms", action="store_true", help="hold each arm that is not punching still in its guard")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--returns", action="store_true", help="step back to its place, and in to it standing, with no key")
@@ -202,6 +209,8 @@ def main():
         scripts.append(StillArms(guard))
     if args.punches:
         scripts.append(Straight.read(args.punches, guard))
+    if args.added:
+        scripts.append(Added.read(args.added, device))
 
     def scripted(obs):
         answers = base(obs)

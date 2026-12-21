@@ -1230,6 +1230,23 @@ pub(super) struct FistBlow {
     touched: Option<usize>,
 }
 
+/// How a landed fist met what it struck (`World::measure_fist_blow`), in the
+/// engine's units: the bone struck and the momentum passed on to the pieces it
+/// moves; and for the read-outs (`print_blow_ledger`), the weight behind the
+/// fist, how fast the two closed, how far the blow's line passes from those
+/// pieces' middle, the fist's way, and how hard the pieces are to turn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct BlowMet {
+    pub(super) struck: usize,
+    pub(super) impulse: f64,
+    pub(super) weight: f64,
+    pub(super) closing: f64,
+    pub(super) lever: f64,
+    pub(super) heading: Vec2,
+    pub(super) inertia: f64,
+}
+
 /// What a landed fist met, for the read-outs (`print_landings_seen`): the
 /// fighter that threw it; its knuckles' sweep through the step, from and
 /// to, where they stopped in what they met, and how fast, in metres a
@@ -3129,10 +3146,10 @@ impl World {
     /// (`Materials::fist_weight_from_arm`): the momentum the upper arm, the
     /// forearm and the hand carry along `way`, each bone with its flesh
     /// (`bone_pieces`) at the speed its middle went through the substep, over
-    /// the fist's speed. A top boxer's cross into a free target as heavy as
-    /// a head passed it all the arm's momentum so measured (105 +/- 6% of
-    /// it, Nakano et al. 2008), the upper arm giving 40%, the forearm 35%
-    /// and the fist 20% (Nakano et al. 2014); a palm strike lands with half
+    /// the fist's speed. A top boxer's cross gave a free target as heavy as
+    /// a head 18.6 N s and the arm alone lost it, 19.5 N s (Nakano et al.
+    /// 2008), the upper arm 40% of it, the forearm 35% and the fist 20%
+    /// (Nakano et al. 2014); a palm strike lands with half
     /// a fist's weight behind it, at a faster hand (Adamec et al. 2020). No
     /// less than the hand's own weight, which lands with the knuckles, and
     /// no more than the whole arm's.
@@ -3317,7 +3334,7 @@ impl World {
     /// fist and the pieces that bone moves (`struck_pieces`) going on
     /// together along the fist's way, less what the landing itself already
     /// gave, and how much of it passes each second.
-    fn measure_fist_blow(&self, blow: &FistBlow, h: f64) -> Option<(usize, f64, f64)> {
+    fn measure_fist_blow(&self, blow: &FistBlow, h: f64) -> Option<BlowMet> {
         let reach = tool_geometry(ToolMode::Fist).contact_radius + self.materials.point_spacing;
         let eligible = |index: usize| {
             let bone = &self.bones[index];
@@ -3380,7 +3397,15 @@ impl World {
         let arm = cross(subtract(blow.at, middle), blow.heading);
         let struck_inverse = 1.0 / mass + arm * arm / inertia;
         let impulse = closing.max(0.0) / (1.0 / blow.mass + struck_inverse) - blow.given;
-        (impulse > 0.0).then_some((index, impulse, 0.0))
+        (impulse > 0.0).then_some(BlowMet {
+            struck: index,
+            weight: blow.mass,
+            closing,
+            impulse,
+            lever: arm,
+            heading: blow.heading,
+            inertia,
+        })
     }
 
     /// Each fist a fighter has landed shares its momentum with what it
@@ -3408,9 +3433,10 @@ impl World {
         for blow in &mut blows {
             #[cfg(test)]
             let measured_now = blow.passing.is_none();
-            let Some((index, total, age)) =
-                blow.passing.or_else(|| self.measure_fist_blow(blow, h))
-            else {
+            let Some((index, total, age)) = blow.passing.or_else(|| {
+                self.measure_fist_blow(blow, h)
+                    .map(|met| (met.struck, met.impulse, 0.0))
+            }) else {
                 #[cfg(test)]
                 {
                     let why = self.why_no_blow(blow, h);
@@ -3427,6 +3453,8 @@ impl World {
             };
             #[cfg(test)]
             if measured_now {
+                let met = self.measure_fist_blow(blow, h);
+                self.blows_met.extend(met);
                 let bone = self.bones[index];
                 let gap = self
                     .out_from_shaped_skin(&bone, bone.previous_a, bone.previous_b, blow.at)

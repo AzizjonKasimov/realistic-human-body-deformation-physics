@@ -698,3 +698,177 @@ fn print_head_still() {
         step_world(&mut world, &[]);
     }
 }
+
+/// One punch on a head, for `print_blow_ledger`: the momentum the arm brought
+/// and the head was given, in newton seconds; how far the blow's line passed
+/// under the head's middle, in centimetres; how fast a head held by nothing
+/// would have turned from it, and how fast the engine's turned, in radians a
+/// second; and the fist's speed, the weight behind it and how far the punch
+/// went downward, in degrees.
+#[derive(Clone, Copy, Debug)]
+struct HeadBlow {
+    brought: f64,
+    given: f64,
+    lever: f64,
+    free: f64,
+    turned: f64,
+    speed: f64,
+    weight: f64,
+    down: f64,
+}
+
+/// A fight of `seconds` in which both throw whenever they can, stepping in
+/// when out of reach: every punch on a head.
+fn head_blows_of(seed: u64, seconds: usize) -> Vec<HeadBlow> {
+    let mut world = fighters_at(0.60);
+    let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut chance = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let height = crate::world_frame().height;
+    let m_per_px = world.mm_per_px() * 0.001;
+    let newton_seconds = crate::simulation::soft::KG_PER_MASS * m_per_px;
+    let mut blows = Vec::new();
+    let mut waiting: [Option<HeadBlow>; 2] = [None; 2];
+    let mut measured = [0, 1].map(|body| world.head_blows(body).0);
+    for step in 0..seconds * 60 {
+        let stands = |body| world.fighter_stands(body).unwrap_or(0.0);
+        let apart = (stands(1) - stands(0)).abs() / height;
+        let doing = [0, 1].map(|body| world.fighter_doing(body).unwrap_or_default());
+        let mut keys = Vec::new();
+        for body in [0, 1] {
+            let me = &doing[body];
+            if step < 30 || me.punch.is_some() || me.fallen || doing[1 - body].fallen {
+                continue;
+            }
+            if apart > 0.60 {
+                if me.step.is_none() {
+                    keys.push((body, Move::StepIn));
+                }
+            } else if chance() < 1.0 / 20.0 {
+                let made = if chance() < 0.5 {
+                    Move::Jab
+                } else {
+                    Move::Cross
+                };
+                keys.push((body, made));
+            }
+        }
+        step_world(&mut world, &keys);
+        for blow in world.blows_met.clone() {
+            let on = world.bones[blow.struck].body as usize;
+            let rig = world.bodies[on].fighter.clone().expect("a fighter");
+            if blow.struck != rig.skull {
+                continue;
+            }
+            let given = blow.impulse.max(0.0) * newton_seconds;
+            waiting[on] = Some(HeadBlow {
+                brought: blow.weight * blow.closing * newton_seconds,
+                given,
+                // Under the middle turns the face up, whichever way it looks.
+                lever: blow.lever
+                    * m_per_px
+                    * 100.0
+                    * if blow.heading.x > 0.0 { -1.0 } else { 1.0 },
+                free: (blow.lever * blow.impulse.max(0.0) / blow.inertia).abs(),
+                turned: 0.0,
+                speed: blow.closing * m_per_px,
+                weight: blow.weight * crate::simulation::soft::KG_PER_MASS,
+                down: libm::atan2(blow.heading.y, blow.heading.x.abs()).to_degrees(),
+            });
+        }
+        for body in [0, 1] {
+            let (count, turn) = world.head_blows(body);
+            if count != measured[body] {
+                measured[body] = count;
+                if let Some(blow) = waiting[body].take() {
+                    blows.push(HeadBlow {
+                        turned: turn,
+                        ..blow
+                    });
+                }
+            }
+        }
+    }
+    blows
+}
+
+/// Where a punch's push goes on its way to the head's turning, over the
+/// punches two fighters land on each other's heads (2026-12-21, the user:
+/// "maybe the way we calculate head damage is incorrect ... the programming
+/// behind how it is calculated"): what the arm brought, what the head was
+/// given, how far under the head's middle it struck, how fast a free head
+/// would have turned from it and how fast this one did (`RP_AIS`, `RP_SET`,
+/// `RP_SEEDS`; `cargo test --release --lib print_blow_ledger -- --ignored
+/// --nocapture`, about 40 s). Beside it, measured: top boxers' crosses into a
+/// free target as heavy as a head gave it 18.6 N s, the arm losing 19.5
+/// (Nakano et al. 2008), and Olympic boxers' punches ran 65 mm from the
+/// dummy's head's middle (Viano et al. 2005).
+#[test]
+#[ignore = "prints where a punch's push goes on its way to the head; run with --ignored --nocapture"]
+fn print_blow_ledger() {
+    let seeds: Vec<u64> = std::env::var("RP_SEEDS").map_or((1..=12).collect(), |seeds| {
+        seeds
+            .split(',')
+            .map(|seed| seed.trim().parse().expect("a seed"))
+            .collect()
+    });
+    let blows: Vec<HeadBlow> = crate::simulation::on_all_cores::all_in_order(seeds.len(), |at| {
+        head_blows_of(seeds[at], 30)
+    })
+    .into_iter()
+    .flatten()
+    .collect();
+    let n = blows.len().max(1) as f64;
+    let mean = |of: fn(&HeadBlow) -> f64| blows.iter().map(of).sum::<f64>() / n;
+    println!(
+        "{} punches on heads: at {:.2} m/s with {:.2} kg behind them; the arm brought {:.1} N s, the head was given {:.1} ({:.0}% of it)",
+        blows.len(),
+        mean(|blow| blow.speed),
+        mean(|blow| blow.weight),
+        mean(|blow| blow.brought),
+        mean(|blow| blow.given),
+        100.0 * mean(|blow| blow.given) / mean(|blow| blow.brought),
+    );
+    println!(
+        "  the blow's line {:.1} cm under the head's middle on average ({:.1} either way), {:.0} degrees downward; a free head would turn {:.1} rad/s, this one turned {:.1}",
+        mean(|blow| blow.lever),
+        mean(|blow| blow.lever.abs()),
+        mean(|blow| blow.down),
+        mean(|blow| blow.free),
+        mean(|blow| blow.turned),
+    );
+    for (low, high) in [
+        (-20.0, -2.0),
+        (-2.0, 0.0),
+        (0.0, 2.0),
+        (2.0, 4.0),
+        (4.0, 6.0),
+        (6.0, 20.0),
+    ] {
+        let mine: Vec<&HeadBlow> = blows
+            .iter()
+            .filter(|blow| blow.lever >= low && blow.lever < high)
+            .collect();
+        let m = mine.len().max(1) as f64;
+        println!(
+            "  {low:+.0} to {high:+.0} cm under: {:3.0}% of them, brought {:.1}, given {:.1} N s, free {:.1}, turned {:.1} rad/s",
+            100.0 * mine.len() as f64 / n,
+            mine.iter().map(|blow| blow.brought).sum::<f64>() / m,
+            mine.iter().map(|blow| blow.given).sum::<f64>() / m,
+            mine.iter().map(|blow| blow.free).sum::<f64>() / m,
+            mine.iter().map(|blow| blow.turned).sum::<f64>() / m,
+        );
+    }
+    let past =
+        |line: f64| 100.0 * blows.iter().filter(|blow| blow.turned > line).count() as f64 / n;
+    println!(
+        "  turned past 20: {:.0}%, past 28 (a rock at even odds): {:.1}%, past 34 (a knockout): {:.1}%",
+        past(20.0),
+        past(28.0),
+        past(34.0)
+    );
+}

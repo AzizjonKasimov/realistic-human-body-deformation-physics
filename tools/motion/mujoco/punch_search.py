@@ -31,6 +31,16 @@ a punch is worth the square of how hard it turned the head, whenever it landed a
 fast, and a fall of its fighter within the second costs `FALL`.
 
 Writes the numbers as JSON, for `lay_moves.py --punches` to teach the AI.
+
+With `--added` it searches instead for what to add to the AI's own answers over a punch's first
+actions, for its arm, its trunk's turn and its back (`Added`; `--out` is then a text file, for
+`lay_moves.py --added`). Made the same day, the user: "Even with full power, the AIs cannot deliver
+good punches". In the game, a search of the same numbers (`print_punch_ceiling`) had the same body
+turn the head of a fighter standing still by 32.6 rad/s with a cross and 27.1 with a jab where the
+AI's own did 21.7 and 18.0: its shoulder drove at the other first, where `Straight`'s keeps the fist
+on its line and so is braked by its own muscles. The game is slow to search and this copy quick, but
+its arm is quicker too: `--slow-muscles` has them switch on as late as makes up for it. What it finds
+is to be tried in the game (`print_punch_ceiling` with `RP_ROUNDS=0 RP_FROM=FILE`).
 """
 
 from __future__ import annotations
@@ -76,11 +86,51 @@ THROUGH = 0.04
 # What a fall costs against a landing's pay, 100 at a knockout's turning, and what each unit
 # of a number's square costs, so that what does nothing stays as it was.
 FALL, WEIGHT = 30.0, 0.005
+# The same for what `Added` adds, each number a share of a joint's whole way.
+ADDED_WEIGHT = 0.1
 KEPT = 0.2
 # Where the search begins, in radians from the stance: the rear leg straightening behind the punch
 # and the back leaning into it, about as `teacher_search.py` found them for one fighter at a
 # partner standing still (2026-12-17).
 DRIVE = {13: 0.40, 14: 0.40, 15: 0.15, 0: 0.05, 1: 0.10}
+
+
+# A punch's first actions that `Added` adds to, and what it adds to: the punching arm's three joints,
+# the pelvis's turn and the chest's, the lower back and the middle back, as shares of the way from
+# the middle to the end of their ranges.
+ADDED_ACTIONS = 5
+ADDED_PLACES = [list(arm) + [fe.JOINTS, fe.JOINTS + 1] + list(fe.TRUNK_PLACES) for arm in fe.ARM_PLACES]
+ADDED = ADDED_ACTIONS * len(ADDED_PLACES[0])
+
+
+class Added:
+    """What to add to the AI's own answers over a punch's first actions. `numbers`: ((fighters or 1,
+    2 hands, `ADDED`)), an action after another. Its file is the engine's too (`print_punch_ceiling`):
+    a line a punch, its name and its numbers."""
+
+    def __init__(self, numbers: torch.Tensor):
+        self.numbers, self.places = numbers, torch.tensor(ADDED_PLACES, device=numbers.device)
+
+    @classmethod
+    def read(cls, path: Path, device) -> "Added":
+        lines = dict(line.split(maxsplit=1) for line in path.read_text(encoding="utf-8").splitlines() if line.strip())
+        return cls(torch.tensor([[[float(value) for value in lines[name].split()] for name in ("jab", "cross")]], device=device))
+
+    @staticmethod
+    def write(path: Path, middle: np.ndarray) -> None:
+        path.write_text("".join(f"{name} {' '.join(f'{value:.3f}' for value in row)}\n" for name, row in zip(("jab", "cross"), middle)),
+                        encoding="utf-8")
+
+    def over(self, obs: torch.Tensor, answers: torch.Tensor, copies) -> torch.Tensor:
+        n = len(answers)
+        rows = torch.arange(n, device=answers.device)
+        punching, hand = copies.s["p_on"].bool().reshape(-1), copies.s["p_hand"].long().reshape(-1)
+        action = (copies.p_age.reshape(-1) / pe.ACTION_SECONDS).round().long()
+        more = self.numbers.expand(n, -1, -1)[rows, hand].reshape(n, ADDED_ACTIONS, -1)[rows, action.clamp(0, ADDED_ACTIONS - 1)]
+        places = self.places[hand]
+        told = torch.atanh((torch.tanh(answers.gather(1, places)) + more).clamp(-0.985, 0.985))
+        now = (punching & (action < ADDED_ACTIONS))[:, None]
+        return answers.scatter(1, places, torch.where(now, told, answers.gather(1, places)))
 
 
 class Straight:
@@ -266,6 +316,44 @@ def said(name: str, sums: dict) -> None:
               f"falls {1000 * t['falls'] / thrown:.1f} a thousand", flush=True)
 
 
+def search_added(args, copies, answer, whole: int) -> None:
+    """The search for what to add (`Added`), as `main`'s for `Straight`'s numbers."""
+    device, n, steps = copies.dev, copies.n, int(round(args.seconds * 30))
+    rng = np.random.default_rng(args.seed)
+    middle = Added.read(args.start, "cpu").numbers[0].numpy() if args.start else np.zeros((2, ADDED))
+    # The arm and the trunk's turn are looked for farther than the back, which carries the balance.
+    wide = np.tile([1.0] * 5 + [0.4] * 2, ADDED_ACTIONS)
+    spread = np.tile(args.spread * wide, (2, 1))
+    who = torch.randperm(n, device=device) % args.candidates
+    keep = max(int(round(args.candidates * KEPT)), 2)
+    began = time.perf_counter()
+    for generation in range(args.generations):
+        drawn = middle[:, None] + spread[:, None] * rng.standard_normal((2, args.candidates, ADDED))
+        drawn[:, 0] = middle
+        numbers = torch.tensor(drawn, dtype=torch.float32, device=device).permute(1, 0, 2)
+        sums = play(copies, answer, Added(numbers[who]), steps)
+        score = np.zeros((2, args.candidates))
+        for hand in (0, 1):
+            total = {key: torch.zeros(args.candidates, device=device).index_add_(0, who, sums[key][:, hand]).cpu().numpy()
+                     for key in ("thrown", "pay", "falls")}
+            score[hand] = (total["pay"] - FALL * total["falls"]) / np.maximum(total["thrown"], 1.0) - ADDED_WEIGHT * (drawn[hand] ** 2).sum(-1)
+            best = drawn[hand, np.argsort(-score[hand])[:keep]]
+            middle[hand] = 0.3 * middle[hand] + 0.7 * best.mean(0)
+            spread[hand] = np.maximum(0.3 * spread[hand] + 0.7 * best.std(0), 0.03 * wide)
+        print(f"{(time.perf_counter() - began) / 60:4.1f} min, generation {generation + 1}: pay a punch, the best fifth's and everyone's, the jab "
+              f"{np.sort(score[0])[-keep:].mean():.2f} and {score[0].mean():.2f}, the cross {np.sort(score[1])[-keep:].mean():.2f} and "
+              f"{score[1].mean():.2f}; spread {spread.mean():.2f}", flush=True)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    Added.write(args.out, middle)
+    for hand, kind in enumerate(("jab", "cross")):
+        for action, row in enumerate(middle[hand].reshape(ADDED_ACTIONS, -1)):
+            print(f"  {kind:5} {1000 * action / 30:3.0f} ms: " + "  ".join(
+                f"{name} {value:+.2f}" for name, value in zip(("shoulder", "elbow", "wrist", "pelvis", "chest", "back", "mid"), row)))
+    said("its own     ", play(copies, answer, None, whole))
+    said("with it     ", play(copies, answer, Added.read(args.out, device), whole))
+    print(f"-> {args.out}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--init", type=Path, required=True, help="the AI the punches are for (a policy.pt)")
@@ -279,6 +367,8 @@ def main():
     parser.add_argument("--spread", type=float, default=0.6, help="how far the first candidates are drawn")
     parser.add_argument("--start", type=Path, help="begin from punches found before (JSON)")
     parser.add_argument("--tired-arms", type=float, default=0.4)
+    parser.add_argument("--added", action="store_true", help="search for what to add to its own answers (`Added`)")
+    parser.add_argument("--slow-muscles", type=float, default=0.0, help="how much later the muscles switch on, in seconds")
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
     if not (args.out or args.show):
@@ -286,7 +376,8 @@ def main():
     device = torch.device("cuda")
     saved = torch.load(args.init, map_location="cpu", weights_only=False)
     folder = args.folder or Path(saved["model_folder"])
-    fe.MUSCLE_TIME_DEFAULT, fe.MUSCLE_TIMES = 0.015, (0.004, 0.03)
+    late = args.slow_muscles
+    fe.MUSCLE_TIME_DEFAULT, fe.MUSCLE_TIMES = 0.015 + late, (0.004 + late, 0.03 + late)
     pe.practise_as(saved)
     pe.RISES, pe.START_DOWN, pe.TIRED_ARMS = True, 0.0, args.tired_arms
     # Everyone punches, so that each candidate is judged by many.
@@ -305,7 +396,11 @@ def main():
     whole = int(6 * 30)
     if args.show:
         said("its own     ", play(copies, answer, None, whole))
-        said("straight    ", play(copies, answer, Straight.read(args.show, guard), whole))
+        shown = Added.read(args.show, device) if args.added else Straight.read(args.show, guard)
+        said("with it     " if args.added else "straight    ", play(copies, answer, shown, whole))
+        return
+    if args.added:
+        search_added(args, copies, answer, whole)
         return
     n, steps = copies.n, int(round(args.seconds * 30))
     rng = np.random.default_rng(args.seed)
