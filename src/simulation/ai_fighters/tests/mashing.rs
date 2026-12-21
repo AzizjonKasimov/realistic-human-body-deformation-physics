@@ -9,6 +9,9 @@
 //! game's opponent with the ropes behind it, never steps, and punches now and
 //! then. Read for `RP_AIS`'s AI, `RP_SET`'s settings and `RP_SEEDS`'s fights
 //! (`cargo test --release --lib print_ai_mashing -- --ignored --nocapture`).
+//! With `RP_BURST=5` the player punches for 5 s and rests for 5 s by turns, as
+//! the elite boxers the arms' tiring was set from did (`fatigue.rs`), whose
+//! punches slowed from the sixth burst on.
 
 use super::*;
 
@@ -27,6 +30,12 @@ struct Second {
     ahead: [f64; 2],
     arms: [f64; 2],
     down: bool,
+    /// The masher's punches in it: thrown, landed on the other with their
+    /// speeds added up, and those that turned its head with their turns
+    /// added up.
+    thrown: u32,
+    landed: (u32, f64),
+    turned: (u32, f64),
 }
 
 /// A fight, a second a row, and the share of its steps on which the two stood
@@ -46,19 +55,24 @@ fn mashed(seed: u64) -> (Vec<Second>, f64, u32) {
     // comes for a punch already asked for and about to begin.
     let pause = std::env::var("RP_PAUSE").map_or(1, |steps| steps.parse().expect("steps"));
     let mut keyed = 0usize;
+    let burst: usize = std::env::var("RP_BURST").map_or(0, |s| s.parse().expect("seconds"));
+    let (mut threw, mut landed, mut turned) = (0u32, (0u32, 0.0), (0u32, 0.0));
+    let mut measured = world.head_blows(1).0;
     for step in 0..FIGHT * 60 {
+        let bursting = burst == 0 || (step / 60) % (2 * burst) < burst;
         let stands = |body| world.fighter_stands(body).unwrap_or(0.0);
         let apart = (stands(1) - stands(0)).abs() / height;
         let doing = |body| world.fighter_doing(body).unwrap_or_default();
         let (player, other) = (doing(0), doing(1));
         let mut keys = Vec::new();
-        if step >= 30 && player.punch.is_none() && !player.fallen {
+        if step >= 30 && bursting && player.punch.is_none() && !player.fallen {
             if apart > REACH {
                 if player.step.is_none() {
                     keys.push((0, Move::StepIn));
                 }
             } else if !other.fallen && step >= keyed + pause {
                 thrown += 1;
+                threw += 1;
                 keyed = step;
                 keys.push((
                     0,
@@ -81,6 +95,14 @@ fn mashed(seed: u64) -> (Vec<Second>, f64, u32) {
             ));
         }
         step_world(&mut world, &keys);
+        for punch in world.landed_punches().iter().filter(|punch| punch.by == 0) {
+            landed = (landed.0 + 1, landed.1 + punch.speed);
+        }
+        let (blows, turn) = world.head_blows(1);
+        if blows != measured {
+            turned = (turned.0 + 1, turned.1 + turn);
+            measured = blows;
+        }
         pressed += u32::from(apart < PRESSED && !player.fallen && !other.fallen);
         if step % 60 == 59 {
             let ahead = [0, 1].map(|body| {
@@ -95,6 +117,9 @@ fn mashed(seed: u64) -> (Vec<Second>, f64, u32) {
                 arms: [0, 1]
                     .map(|body| world.fighter_stamina(body).map_or(1.0, |left| left.both())),
                 down: player.fallen || other.fallen,
+                thrown: std::mem::take(&mut threw),
+                landed: std::mem::take(&mut landed),
+                turned: std::mem::take(&mut turned),
             });
         }
     }
@@ -134,6 +159,34 @@ fn print_ai_mashing() {
                 if second.down { "  (one down)" } else { "" }
             );
         }
+    }
+    println!("the masher's punches, all fights, 10 s at a time: thrown a fight, landed at, turning the head, its arms' strength left");
+    for tens in 0..FIGHT / 10 {
+        let rows: Vec<&Second> = fights
+            .iter()
+            .flat_map(|fight| &fight.0[tens * 10..tens * 10 + 10])
+            .collect();
+        let sum = |of: fn(&Second) -> (u32, f64)| {
+            rows.iter().fold((0u32, 0.0), |all, second| {
+                let (count, value) = of(second);
+                (all.0 + count, all.1 + value)
+            })
+        };
+        let (landed, turned) = (sum(|second| second.landed), sum(|second| second.turned));
+        let left = fights
+            .iter()
+            .map(|fight| fight.0[tens * 10 + 9].arms[0])
+            .sum::<f64>()
+            / fights.len() as f64;
+        println!(
+            "   to {:3} s: {:4.0}  {:.2} m/s x{}  {:.1} rad/s x{}  {left:.2}",
+            tens * 10 + 10,
+            f64::from(rows.iter().map(|second| second.thrown).sum::<u32>()) / fights.len() as f64,
+            landed.1 / f64::from(landed.0.max(1)),
+            landed.0,
+            turned.1 / f64::from(turned.0.max(1)),
+            turned.0,
+        );
     }
     let all: f64 = fights.iter().map(|fight| fight.1).sum::<f64>() / fights.len() as f64;
     println!(
