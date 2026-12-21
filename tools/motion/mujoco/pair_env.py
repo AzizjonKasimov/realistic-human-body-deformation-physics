@@ -82,6 +82,11 @@ PLAYERS = np.array([RANDOM, RANDOM, PRESSING, PRESSING, PACED, PACED, IDLE])
 # to chest (the game's bout trial, its "presser").
 MASHING, MASH_EVERY = 4, 4
 PLAYERS_MASHING = np.array([RANDOM, MASHING, MASHING, PRESSING, PACED, PACED, IDLE])
+# How long a punch goes out undisturbed, in seconds from its key: the next punch's key waits so
+# long for it (the engine's `ai_fighters::PUNCH_GOES_OUT`). Taken at once, as before 2026-12-21,
+# it cut the punch before it off half way, so that of a player's keys in quick succession, or of
+# this practice's random ones, about half the punches never arrived.
+PUNCH_GOES_OUT = 0.2
 # Keys: none, the jab, the cross, a step in, a step out.
 NO_KEY, JAB_KEY, CROSS_KEY, IN_KEY, OUT_KEY = 0, 1, 2, 3, 4
 # The punches paid by the damage they do (the user's decision, 2026-12-14:
@@ -360,18 +365,22 @@ CROWDING_ROOM = 0.45
 # second and came 5 forward again, a step in went 26 and stayed (`gaps.py`), and
 # in the engine 1.4 s of either went 24 cm back and 87 forward (`print_ai_walk`);
 # and nothing brought a fighter back after a jab, which left it 5 cm nearer each
-# time. A key moves the place `STEP_PLACE` body heights (30 cm) from where the
-# fighter stands, as far one way as the other, in no nearer the other fighter
+# time. A key moves the place `STEP_PLACE` body heights (30 cm) back or
+# `STEP_IN_PLACE` in (44 cm; at 30 the user found a step in "a bit too short")
+# from where the fighter stands, in no nearer the other fighter
 # than `CROWDING_ROOM` (as the hand-written step stops at `NEAREST_STAND`), and
-# never more than `PLACE_MOST` off, so that keys pressed in a row do not pile up
+# never more than `PLACE_MOST` off (a little more than a step in, whose fighter
+# leans back as it sets off), so that keys pressed in a row do not pile up
 # and a fighter pushed far off does not walk all the way back. Where it stands is
 # its hips and its two feet on average: the feet must go, not the weight alone.
 # Standing up off the floor, its place is where it stands. This is how robots are
 # taught to get somewhere rather than to keep a speed (Rudin et al. 2022, whose
 # robots are paid 1 / (1 + d^2) for where they end up).
 PLACES = False
-STEP_PLACE = 0.17
-PLACE_MOST = 0.25
+# Sent 44 cm in, the AI went 30, its one stride, and stood there for the rest of the
+# walk: a walk that goes on past `WALK_SECONDS` begins its stride again.
+STEP_PLACE, STEP_IN_PLACE = 0.17, 0.25
+PLACE_MOST = 0.30
 # How far off its place a fighter may stand at no cost, standing and stepping and
 # while a punch goes out (14 cm, so that the body may step into a punch and must
 # come back), and how fast the pay falls off past that: half at `PLACE_WIDTH`.
@@ -697,7 +706,7 @@ class PairPractice:
         s, at = self.sides[k], self.stands_at(k)
         walked = [key for key in s.keys if key in (IN_KEY, OUT_KEY)]
         if walked and walked[-1] == IN_KEY:
-            s.place = max(s.place, at) + STEP_PLACE
+            s.place = max(s.place, at) + STEP_IN_PLACE
         elif walked:
             s.place = min(s.place, at) - STEP_PLACE
         # (Past each other, neither is in the other's way.)
@@ -1223,6 +1232,9 @@ class PairPractice:
         keys, s.keys = s.keys, []
         punched = [key for key in keys if key in (JAB_KEY, CROSS_KEY)]
         walked = [key for key in keys if key in (IN_KEY, OUT_KEY)]
+        if punched and s.punch is not None and s.punch.age < PUNCH_GOES_OUT - 1e-6:
+            # The next punch waits for the one going out.
+            s.keys, punched = punched[-1:], []
         if walked:
             s.walk_left = PLACE_WALK_SECONDS if self.places else WALK_SECONDS
             s.walk_forward = walked[-1] == IN_KEY
@@ -1247,7 +1259,9 @@ class PairPractice:
             s.age += ACTION_SECONDS
             return
         s.move = (fe.ADVANCE if s.walk_forward else fe.RETREAT) if s.walk_left > 0.0 else fe.STAND
-        s.age = 0.0 if s.move != was or walked else s.age + ACTION_SECONDS
+        # (A walk still short of its place after one stride begins another: `STEP_IN_PLACE`.)
+        again = s.walk_left > 0.0 and s.age + ACTION_SECONDS >= WALK_SECONDS - 1e-6
+        s.age = 0.0 if s.move != was or walked or again else s.age + ACTION_SECONDS
 
 
 INFO_NAMES = ("task", "effort", "guard", "jump", "speed", "move", "proper", "landed", "landing_speed", "punched",

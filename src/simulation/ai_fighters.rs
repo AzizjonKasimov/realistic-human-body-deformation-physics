@@ -79,6 +79,13 @@ const PUNCH_BACK_MOST: f64 = 0.5;
 /// before the fighter goes back to what is held: an AI that has not thrown
 /// it by then is not throwing it.
 const PUNCH_WAITS: f64 = 1.0;
+/// How long a punch goes out undisturbed, in seconds from its key: the key of
+/// the next punch waits so long for it (`pair_env.PUNCH_GOES_OUT`). Every key
+/// taken at once, as before 2026-12-21, it cut the punch before it off half
+/// way, and of a player's keys in quick succession about half the punches
+/// never arrived (the user: "the AI's were looking really hesitant or
+/// restricted to punch").
+const PUNCH_GOES_OUT: f64 = 0.2;
 /// How long after its key a punch's fist may land as a punch's, at most, in
 /// seconds (`Mover::strike_driven`'s time out): set off as late as a punch
 /// waits and then taking as long as a fist takes out. The punch ends sooner
@@ -1132,6 +1139,10 @@ impl World {
     /// joint turned that far past the move's recorded pose for the action's
     /// end (`action_turns`).
     fn ai_act(&mut self, body: usize, ai: &mut AiMover, chosen: &[f32]) {
+        #[cfg(test)]
+        let tried = tests::timing::tried(ai.punching.map(|punch| (punch.hand, punch.age)), chosen);
+        #[cfg(test)]
+        let chosen: &[f32] = tried.as_deref().unwrap_or(chosen);
         let toes = has_toes(self, body);
         let free = ai.free();
         // The one AI for all moves turns each joint anywhere in its range,
@@ -2094,7 +2105,7 @@ impl World {
 
     /// The move side-view fighter `body` makes from this action on, every key
     /// straight to the AI: a punch asked for, at once, whatever it is doing,
-    /// the punch it is throwing included; while a punch is under way and no
+    /// or, while a punch is on its way out, right after (`PUNCH_GOES_OUT`); while a punch is under way and no
     /// key comes, that punch, until its fist is back at its guard
     /// (`follow_punch`); a walk asked for, toward the other fighter or away,
     /// at once, and on for as long as its key is held; and otherwise it
@@ -2109,7 +2120,11 @@ impl World {
         // A walk pressed since the last action, which goes before a punch
         // under way.
         let walked = ai.walk.is_some_and(|walk| self.just_pressed(&walk));
-        let asked = ai.punch.take();
+        // The next punch waits for the one going out (`PUNCH_GOES_OUT`).
+        let going_out = ai
+            .punching
+            .is_some_and(|punch| punch.age < PUNCH_GOES_OUT - 1e-6);
+        let asked = if going_out { None } else { ai.punch.take() };
         let wanted = if let Some(punch) = asked {
             punch
         } else if ai.punching() && !walked {
@@ -2161,13 +2176,19 @@ impl World {
                 practice.punch_fastest = 0.0;
                 practice.proper_done = false;
             }
-        } else if walked {
+        } else if walked
+            || (self.materials.ai_keeps_place
+                && ai.walk.is_some()
+                && ai.move_age >= WALK_SECONDS - 1e-6)
+        {
             // The step's key again before the last step was done: another
             // step, whose clock starts again, as in practice
             // (`pair_env.PairPractice._next_move`). It ran on instead until
             // 2026-12-21, past any step the AI had practised, and a fighter
             // whose player kept pressing a step came to stand still, leaning
-            // over its front foot, for as long as it was pressed.
+            // over its front foot, for as long as it was pressed. And a walk
+            // still short of its place after one stride takes another: sent
+            // 44 cm in (`one_ai::STEP_IN_PLACE`), the AI went 30 and stood.
             ai.move_age = 0.0;
         }
     }
@@ -2282,6 +2303,7 @@ mod tests {
     mod rocked;
     mod sees_body;
     mod targets;
+    pub(crate) mod timing;
     mod walk;
     mod wrists;
 
@@ -5580,7 +5602,9 @@ landed,struck";
     /// far the hips themselves went, in centimetres; how straight the arm is
     /// (`reach_of`, 1 straight); where the fist is from the other's jaw,
     /// forward and up, in centimetres; whether its fist has set off
-    /// (`Punch::set_off`); what it landed on; and the punching arm's
+    /// (`Punch::set_off`); what it landed on, with the weight behind it; how
+    /// fast the hips and the arm's joints go forward, to tell a punch the
+    /// body drives from one the arm alone throws; and the punching arm's
     /// shoulder, elbow and wrist, each as its AI aims it (`one_ai::free_turns` of
     /// its last action) and as it is turned, in degrees from the stance, to
     /// tell an arm its AI aims slowly from one its muscles cannot keep up
@@ -5625,9 +5649,11 @@ landed,struck";
         let mut boundary: Option<Reading> = None;
         let mut rows = String::new();
         println!(
-            "{} from {spacing:.2} body heights: ms, fist out, hips moved, arm straight, fist from jaw (forward, up), shoulder, elbow and wrist aimed / turned, set off, landed",
+            "{} from {spacing:.2} body heights: ms, fist out, hips moved, arm straight, fist from jaw (forward, up), shoulder, elbow and wrist aimed / turned, the hips', the punching shoulder's, elbow's and fist's speeds forward (m/s), set off, landed",
             clip.name()
         );
+        // Where the hips and the punching arm's joints were a step ago.
+        let mut arm_then: Option<[Place; 4]> = None;
         for step in 0..press + 45 {
             let moves = if step == press {
                 vec![(0, made)]
@@ -5676,6 +5702,16 @@ landed,struck";
                 frame.own(world.bones[rig.hands[side]].b),
             );
             let fist = frame.own(world.bones[rig.hands[side]].b);
+            let arm_now = [
+                fighter.hips,
+                frame.own(world.bones[rig.upper_arms[side]].a),
+                frame.own(world.bones[rig.forearms[side]].a),
+                fist,
+            ];
+            let going = arm_then.map_or([0.0; 4], |then| {
+                [0, 1, 2, 3].map(|k| (arm_now[k].0 - then[k].0) * METRES / world.materials.fixed_dt)
+            });
+            arm_then = Some(arm_now);
             let jaw = world.jaw_ahead(0).unwrap_or((0.0, 0.0));
             let marked = world.bodies[0]
                 .ai
@@ -5689,7 +5725,12 @@ landed,struck";
                 .landed_punches()
                 .iter()
                 .filter(|punch| punch.by == 0)
-                .map(|punch| format!("{:?} at {:.1} m/s", punch.struck, punch.speed))
+                .map(|punch| {
+                    format!(
+                        "{:?} at {:.1} m/s, {:.2} kg",
+                        punch.struck, punch.speed, punch.weight
+                    )
+                })
                 .collect();
             let aimed = world.bodies[0]
                 .ai
@@ -5730,7 +5771,7 @@ landed,struck";
                 ))
             });
             println!(
-                "  {:4.0} ms  out {:5.1}  hips {:5.1}  straight {:.2}  from jaw ({:6.1}, {:6.1})  shoulder {:5.0} / {:5.0}  elbow {:5.0} / {:5.0}  wrist {:4.0} / {:4.0}  {marked}  {}{}",
+                "  {:4.0} ms  out {:5.1}  hips {:5.1}  straight {:.2}  from jaw ({:6.1}, {:6.1})  shoulder {:5.0} / {:5.0}  elbow {:5.0} / {:5.0}  wrist {:4.0} / {:4.0}  going {:+.1} {:+.1} {:+.1} {:+.1}  {marked}  {}{}",
                 (step + 1 - press) as f64 * world.materials.fixed_dt * 1000.0,
                 cm(fighter.fists[side].0 - fighter.hips.0 - guard),
                 cm(fighter.hips.0 - hips_at),
@@ -5743,6 +5784,10 @@ landed,struck";
                 fighter.turns[elbow].to_degrees(),
                 aimed[wrist].to_degrees(),
                 fighter.turns[wrist].to_degrees(),
+                going[0],
+                going[1],
+                going[2],
+                going[3],
                 landed.join(", "),
                 listed.unwrap_or_default()
             );

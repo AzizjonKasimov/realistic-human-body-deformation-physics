@@ -117,6 +117,9 @@ pub struct Rocked {
     /// watch it, and the most it has changed the head's turning within a
     /// blow's time so far, in radians a second.
     watch: Option<(usize, f64)>,
+    /// How many such punches have been measured, and how hard the last one
+    /// turned the head, in radians a second ([`World::head_blows`]).
+    blows: (u32, f64),
     /// How long ago it was last rocked, in seconds, and how near a knockout
     /// that blow came, as a share of `Materials::knockout_turn`.
     since: Option<f64>,
@@ -185,6 +188,7 @@ impl World {
             return;
         }
         state.rocked.watch = None;
+        state.rocked.blows = (state.rocked.blows.0 + 1, most);
         // A fighter knocked out, or down, is past being rocked.
         if self.knocked_out(body) || self.fighter_fallen(body) {
             return;
@@ -238,6 +242,17 @@ impl World {
         self.bodies
             .get(body)
             .map_or((0, None), |state| (state.rocked.times, state.rocked.since))
+    }
+
+    /// How many punches on the head of body `body`, a fighter the movement AI
+    /// moves, have been measured, and the most the last one changed the
+    /// head's turning within a blow's time, in radians a second, as a
+    /// knockout is measured (`knockout.rs`): what the game's trial tells of
+    /// how hard its punches land.
+    pub fn head_blows(&self, body: usize) -> (u32, f64) {
+        self.bodies
+            .get(body)
+            .map_or((0, 0.0), |state| state.rocked.blows)
     }
 
     /// The share of their tone body `body`'s muscles have, rocked: all of

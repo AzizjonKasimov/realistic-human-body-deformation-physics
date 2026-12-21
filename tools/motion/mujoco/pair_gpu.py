@@ -968,7 +968,7 @@ class PairGpu:
         stepped_in, stepped_out = self.walk_key == pe.IN_KEY, self.walk_key == pe.OUT_KEY
         apart = (X[:, self.hips_site[1], 0] - X[:, self.hips_site[0], 0])[:, None] / self.H
         room = torch.where(apart > 0.0, apart - self.crowding_room, math.inf)
-        inward = torch.maximum(self.place, at) + pe.STEP_PLACE
+        inward = torch.maximum(self.place, at) + pe.STEP_IN_PLACE
         outward = torch.minimum(self.place, at) - pe.STEP_PLACE
         place = torch.where(stepped_in, inward, torch.where(stepped_out, outward, self.place))
         place = torch.minimum(place, at + room)
@@ -1504,7 +1504,8 @@ class PairGpu:
             arrived = torch.where(self.walk_forward, place_off < pe.PLACE_NEAR, place_off > -pe.PLACE_NEAR)
             self.walk_left = torch.where(arrived, 0.0, self.walk_left)
         new_hand = torch.where(self.punch_key == pe.JAB_KEY, 0, 1)
-        began = self.punch_key != pe.NO_KEY
+        waits = p_on & (self.p_age < pe.PUNCH_GOES_OUT - 1e-6)
+        began = (self.punch_key != pe.NO_KEY) & ~waits
         self._arm_strikes(began & p_on, p_hand, False)
         # The new punches (`fighter_env.Punch`).
         guard = reach.gather(2, new_hand[..., None])[..., 0]
@@ -1535,9 +1536,10 @@ class PairGpu:
         rest = ~began & ~p_on
         move = torch.where(self.walk_left > 0.0, torch.where(self.walk_forward, fe.ADVANCE, fe.RETREAT), fe.STAND)
         self.move = torch.where(rest, move, self.move)
-        aged = torch.where(rest & ((move != was) | walked), 0.0, self.age + A)
+        again = (self.walk_left > 0.0) & (self.age + A >= pe.WALK_SECONDS - 1e-6)
+        aged = torch.where(rest & ((move != was) | walked | again), 0.0, self.age + A)
         self.age = torch.where(going_on | rest, aged, self.age)
-        self.punch_key.zero_()
+        self.punch_key = torch.where(waits, self.punch_key, pe.NO_KEY)
         self.walk_key.zero_()
         return began.float()
 

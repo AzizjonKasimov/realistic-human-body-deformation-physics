@@ -2901,16 +2901,16 @@ impl World {
             Vec2,
             Vec2,
             Vec2,
-            f64,
+            Vec2,
             Option<(usize, Vec2, usize)>,
         );
         let mut first_touch = 1.0_f64;
         let sweeps: Vec<Sweep> = sweeps
             .into_iter()
             .filter_map(|(body, side, hand, from, to, heading)| {
-                let length = distance(from, to);
+                let sweep = subtract(to, from);
                 if !self.materials.fist_lands_solved {
-                    return Some((body, side, hand, from, to, heading, length, None));
+                    return Some((body, side, hand, from, to, heading, sweep, None));
                 }
                 let (share, point, at) =
                     self.fist_touch(hand, self.fist_spares(body, side), from, to, heading)?;
@@ -2924,7 +2924,7 @@ impl World {
                     lerp(from, to, share),
                     to,
                     heading,
-                    length,
+                    sweep,
                     touched,
                 ))
             })
@@ -2956,9 +2956,10 @@ impl World {
         for arm in &blocking {
             self.brace_arm(arm);
         }
-        for ((body, side, hand, from, to, heading, length, touched), landing) in
+        for ((body, side, hand, from, to, heading, sweep, touched), landing) in
             sweeps.into_iter().zip(landings)
         {
+            let length = hypot(sweep.x, sweep.y);
             // Where the knuckles stopped, in what they met: the sweep's end
             // lies as far on as the fist would have gone through the step.
             let met = landing.contact.as_ref().map_or(to, |contact| {
@@ -3000,7 +3001,11 @@ impl World {
             if landed && first {
                 // The fist and what it struck go on together, as far as the
                 // weight behind the fist carries them (`land_fist_blows`).
-                let way = normalized(subtract(to, from), heading);
+                // Along its whole sweep: what is left of it from where it touched the skin is
+                // nothing at the very end of a substep, and the way was then the way the hand
+                // points, 28 degrees off its flight on average in 4 landings of 10 and 50 and more
+                // in some, with half the arm's momentum lost to it (2026-12-21).
+                let way = normalized(sweep, heading);
                 let fist_speed = length / dt.max(EPSILON);
                 let mass = self
                     .materials

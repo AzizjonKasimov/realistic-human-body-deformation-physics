@@ -195,3 +195,113 @@ fn print_ai_parting() {
         }
     }
 }
+
+/// What an arm's going up over its own head came after, in
+/// `print_ai_arms_over_heads`: how many times, and for how long in all, in
+/// steps.
+#[derive(Default, Clone, Copy)]
+struct Strays {
+    times: u32,
+    steps: u32,
+    /// Of the times: its own punch had just landed; it had just been hit; the
+    /// other was punching too.
+    landed: u32,
+    hit: u32,
+    both: u32,
+}
+
+/// How often a fighter's elbow goes up over its own head, where a boxer's
+/// never does, between two players who both mash the punch buttons 0.52 body
+/// heights apart (`cargo test --release --lib print_ai_arms_over_heads --
+/// --ignored --nocapture`, `RP_AIS`). Made on 2026-12-21, a film of the first
+/// straight punches showing an arm thrown up over its head for half a second
+/// after two crosses landed at once.
+#[test]
+#[ignore = "prints how often an arm goes up over its own head; run with --ignored --nocapture"]
+fn print_ai_arms_over_heads() {
+    const SECONDS: usize = 20;
+    let fights = crate::simulation::on_all_cores::all_in_order(28, |seed| {
+        let mut world = fighters_at(0.52);
+        let mut state = (seed as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut chance = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut strays = [Strays::default(); 2];
+        let (mut over, mut since_landed, mut since_hit) = ([0u32; 2], [99u32; 2], [99u32; 2]);
+        let (mut thrown, mut standing) = (0u32, 0u32);
+        for step in 0..SECONDS * 60 {
+            let mut keys = Vec::new();
+            for body in 0..2 {
+                if step >= 30 && chance() < 1.0 / 20.0 {
+                    thrown += 1;
+                    keys.push((
+                        body,
+                        if chance() < 0.5 {
+                            Move::Jab
+                        } else {
+                            Move::Cross
+                        },
+                    ));
+                }
+            }
+            step_world(&mut world, &keys);
+            for body in 0..2 {
+                since_landed[body] += 1;
+                since_hit[body] += 1;
+            }
+            for punch in world.landed_punches() {
+                since_landed[punch.by] = 0;
+                since_hit[1 - punch.by] = 0;
+            }
+            for body in 0..2 {
+                if world.fighter_fallen(body) {
+                    over[body] = 0;
+                    continue;
+                }
+                standing += 1;
+                let rig = world.bodies[body].fighter.clone().expect("a fighter");
+                let frame = world.fighter_frame(body).expect("a frame");
+                let crown = frame.own(world.bones[rig.skull].b).1;
+                let up = [0, 1]
+                    .into_iter()
+                    .any(|side| frame.own(world.bones[rig.forearms[side]].a).1 > crown);
+                over[body] = if up { over[body] + 1 } else { 0 };
+                strays[body].steps += u32::from(up);
+                if over[body] == 3 {
+                    let other = world.fighter_doing(1 - body).unwrap_or_default();
+                    strays[body].times += 1;
+                    strays[body].landed += u32::from(since_landed[body] < 20);
+                    strays[body].hit += u32::from(since_hit[body] < 20);
+                    strays[body].both += u32::from(other.punch.is_some());
+                }
+            }
+        }
+        (strays, thrown, standing)
+    });
+    let mut all = Strays::default();
+    let (mut thrown, mut standing) = (0, 0);
+    for (strays, punches, stood) in &fights {
+        for one in strays {
+            all.times += one.times;
+            all.steps += one.steps;
+            all.landed += one.landed;
+            all.hit += one.hit;
+            all.both += one.both;
+        }
+        thrown += punches;
+        standing += stood;
+    }
+    println!(
+        "{thrown} punches asked for in {:.0} fighter-seconds on their feet: an elbow over its own head {} times ({:.1} in a hundred punches), {:.1}% of the time; after its own punch landed {}, after it was hit {}, the other punching too {}",
+        f64::from(standing) / 60.0,
+        all.times,
+        100.0 * f64::from(all.times) / f64::from(thrown.max(1)),
+        100.0 * f64::from(all.steps) / f64::from(standing.max(1)),
+        all.landed,
+        all.hit,
+        all.both,
+    );
+}

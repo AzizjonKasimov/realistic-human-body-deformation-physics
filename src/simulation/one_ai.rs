@@ -112,12 +112,14 @@ pub(crate) type BodyPlaces = [Place; BODY_PARTS.len()];
 pub const BODY_SEEN: usize = 4 * BODY_PARTS.len();
 
 /// How far a step's key moves the place of the one AI's fighter, in body
-/// heights (30 cm), and how far off it that place may lie at most, with
-/// `Materials::ai_keeps_place`; and how near the other fighter's hips a step
-/// in may take its own: the practice's (`pair_env.STEP_PLACE`, `PLACE_MOST`,
-/// `CROWDING_ROOM`).
+/// heights, back (30 cm) and in (44 cm: at 30, the user, 2026-12-21: "now step
+/// in is a bit too short"), and how far off it that place may lie at most,
+/// with `Materials::ai_keeps_place`; and how near the other fighter's hips a
+/// step in may take its own: the practice's (`pair_env.STEP_PLACE`,
+/// `STEP_IN_PLACE`, `PLACE_MOST`, `CROWDING_ROOM`).
 pub(crate) const STEP_PLACE: f64 = 0.17;
-const PLACE_MOST: f64 = 0.25;
+pub(crate) const STEP_IN_PLACE: f64 = 0.25;
+const PLACE_MOST: f64 = 0.30;
 pub(crate) const PLACE_ROOM: f64 = 0.45;
 
 /// How near its place, in body heights, a fighter must stand for a step to
@@ -148,7 +150,7 @@ pub(crate) fn stands_at(fighter: &Reading) -> f64 {
 pub(crate) fn place_kept(place: Option<f64>, at: f64, stepped: Option<bool>, room: f64) -> f64 {
     let place = place.unwrap_or(at);
     let moved = match stepped {
-        Some(true) => place.max(at) + STEP_PLACE,
+        Some(true) => place.max(at) + STEP_IN_PLACE,
         Some(false) => place.min(at) - STEP_PLACE,
         None => place,
     };

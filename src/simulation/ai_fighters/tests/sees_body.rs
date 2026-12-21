@@ -100,11 +100,11 @@ fn an_ai_sees_the_whole_of_the_others_body() {
     }
 }
 
-/// A step's key moves an AI's place as far back as in, from where its fighter
-/// stands, in no nearer the other than there is room, and the place then stays
-/// where it is while the fighter moves (`Materials::ai_keeps_place`).
+/// A step's key moves an AI's place back or in, from where its fighter stands,
+/// in no nearer the other than there is room, and the place then stays where
+/// it is while the fighter moves (`Materials::ai_keeps_place`).
 #[test]
-fn a_steps_key_moves_an_ais_place_as_far_back_as_in() {
+fn a_steps_key_moves_an_ais_place() {
     let place_off = |world: &World| {
         let ai = world.bodies[0].ai.as_ref().expect("its AI");
         f64::from(*world.ai_senses(0, ai).0.last().expect("what it sees"))
@@ -112,7 +112,7 @@ fn a_steps_key_moves_an_ais_place_as_far_back_as_in() {
     let at = |world: &World| one_ai::stands_at(&read_fighter(world, 0));
     for (spacing, made, wanted) in [
         (0.9, Move::StepOut, -one_ai::STEP_PLACE),
-        (0.9, Move::StepIn, one_ai::STEP_PLACE),
+        (0.9, Move::StepIn, one_ai::STEP_IN_PLACE),
         (0.55, Move::StepIn, 0.10),
     ] {
         let mut world = fighters_at(spacing);

@@ -198,9 +198,10 @@ def load_practice(gpu: PairGpu, worlds) -> None:
                 torch_state["shove_in"][w, k] = side.shove_in if math.isfinite(side.shove_in) else 0.0
                 torch_state["shove_left"][w, k] = side.shove_left
                 torch_state["floored"][w, k], torch_state["up_for"][w, k] = side.floored, side.up_for
-                if side.keys:
-                    raise RuntimeError("keys waiting between actions")
-        torch_state["punch_key"][:] = 0
+                # A punch's key waiting for the punch going out (`pair_env.PUNCH_GOES_OUT`).
+                if [key for key in side.keys if key not in (pe.JAB_KEY, pe.CROSS_KEY)]:
+                    raise RuntimeError("a step's key waiting between actions")
+                torch_state["punch_key"][w, k] = side.keys[-1] if side.keys else pe.NO_KEY
         torch_state["walk_key"][:] = 0
         for name, value in host.items():
             s[name].copy_(torch.as_tensor(value, device=dev))

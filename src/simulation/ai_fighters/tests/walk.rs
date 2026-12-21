@@ -18,7 +18,7 @@
 //! `World::fighter_fallen`), the share of steps down, how far the hands
 //! stood off their guards (`World::guard_off`), and each joint group's
 //! wobble against the recorded person's (`print_punch_reach_and_shake`'s
-//! measure). A first check that an AI stands and steps at all; the falls in
+//! measure); and how far one press carries the hips, up to 1.5 s after it. A first check that an AI stands and steps at all; the falls in
 //! the random fights (`quick_check.ps1`) are the fuller one.
 
 use super::*;
@@ -37,6 +37,9 @@ const SCRIPT: [(Option<Move>, f64); 9] = [
     (None, 2.0),
 ];
 const PART_NAMES: [&str; 3] = ["stand", "step in", "step out"];
+/// How long after a step's key its fighter's hips are looked at, in seconds:
+/// a step goes on after the 0.7 s its part lasts.
+const MOMENTS: [f64; 5] = [0.25, 0.5, 0.75, 1.0, 1.5];
 
 /// Which of `PART_NAMES` a part of the script is.
 fn kind(made: Option<Move>) -> usize {
@@ -57,6 +60,10 @@ struct Part {
     guard: f64,
     guard_steps: u32,
     wobble: [(f64, u32); 4],
+    /// How far the hips had gone at each of `MOMENTS` after a key, in metres,
+    /// summed over the keys, and how many keys.
+    went: [f64; MOMENTS.len()],
+    keys: u32,
 }
 
 #[test]
@@ -77,11 +84,15 @@ fn print_ai_walk() {
         let mut parts = vec![Part::default(); PART_NAMES.len()];
         let mut was_down = world.fighter_fallen(0);
         let mut turns: Vec<[f64; ACTION_SIZE]> = Vec::new();
-        for (at, &(made, seconds)) in SCRIPT.iter().enumerate() {
-            let _ = at;
+        // The last step's key: which way, where the hips were, and how long ago.
+        let mut key = (0, 0.0, f64::INFINITY);
+        for &(made, seconds) in &SCRIPT {
+            if made.is_some() {
+                key = (kind(made), read_fighter(&world, 0).hips.0, 0.0);
+                parts[key.0].keys += 1;
+            }
             let steps = (seconds / dt).round() as usize;
             let from = read_fighter(&world, 0).hips.0;
-            let part = &mut parts[kind(made)];
             turns.clear();
             for step in 0..steps {
                 let pressed: Vec<(usize, Move)> = match made {
@@ -89,6 +100,14 @@ fn print_ai_walk() {
                     _ => Vec::new(),
                 };
                 step_world(&mut world, &pressed);
+                for (at, moment) in MOMENTS.iter().enumerate() {
+                    if key.2 < *moment && key.2 + dt >= *moment {
+                        let gone = read_fighter(&world, 0).hips.0 - key.1;
+                        parts[key.0].went[at] += gone * metres;
+                    }
+                }
+                key.2 += dt;
+                let part = &mut parts[kind(made)];
                 let down = world.fighter_fallen(0);
                 if down && !was_down {
                     part.falls += 1;
@@ -118,6 +137,7 @@ fn print_ai_walk() {
                     }
                 }
             }
+            let part = &mut parts[kind(made)];
             part.metres += (read_fighter(&world, 0).hips.0 - from) * metres;
             part.seconds += steps as f64 * dt;
         }
@@ -163,5 +183,19 @@ fn print_ai_walk() {
             times(2),
             times(3),
         );
+        let keys: u32 = each.iter().map(|p| p.keys).sum();
+        if keys > 0 {
+            let gone: Vec<String> = (0..MOMENTS.len())
+                .map(|at| {
+                    let sum: f64 = each.iter().map(|p| p.went[at]).sum();
+                    format!(
+                        "{:+.0} cm at {} s",
+                        100.0 * sum / f64::from(keys),
+                        MOMENTS[at]
+                    )
+                })
+                .collect();
+            println!("           one press: {}", gone.join(", "));
+        }
     }
 }

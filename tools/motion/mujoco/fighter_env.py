@@ -511,7 +511,11 @@ GUARD_HIT_SHARE = 0.5
 # have bent back, and for a proper punch; and how far above or below the
 # jaw's height a proper punch's fist may come for its aim to be paid a third.
 HARD_PUNCH = 9.0
-LANDING_SOON, PUNCH_LATE = 0.2, 0.7
+# (A landing earns the same up to half a second after its key: paid more the sooner it came, in
+# full to 0.2 s, as before 2026-12-21, the AI learned to flick a bent arm out at once and shake it
+# by the other's head. The user: "we should not reward AIs for punch speed because I think they
+# find some loophole".)
+LANDING_SOON, PUNCH_LATE = 0.5, 0.7
 BACK_SOON, BACK_LATE = 0.3, 0.8
 PUNCH_CLOCK_START = 0.3
 FIST_SET_OFF = 0.03
