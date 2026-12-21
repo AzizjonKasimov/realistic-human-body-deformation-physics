@@ -73,6 +73,150 @@ pub const TARGET_TIMES: [f64; 3] = [0.0, 0.1, 0.2];
 /// either end keeps its place.
 pub const TARGETS_SEEN: usize = 7 * TARGET_TIMES.len();
 
+/// The parts of the other fighter's body the one AI sees with
+/// `Materials::ai_sees_body`, in the order it sees them (`body_places`): the
+/// ends of its trunk's bones and its head, then each limb's joints, the
+/// lead side's before the rear's. The practice in MuJoCo shows the same
+/// (`fighter_env.BODY_PARTS`). Others who taught humanoids to box show them
+/// the opponent's hands and trunk, or its hips, hands and feet
+/// (RoboStriker, Yin et al. 2026; HoloBoxing, Ma, Zhang et al. 2026; X-Box,
+/// Liu et al. 2026); here the whole body, and its speeds, which none of
+/// them give.
+pub const BODY_PARTS: [&str; 17] = [
+    "hips",
+    "waist",
+    "neck",
+    "jaw",
+    "crown",
+    "lead shoulder",
+    "rear shoulder",
+    "lead elbow",
+    "rear elbow",
+    "lead fist",
+    "rear fist",
+    "lead knee",
+    "rear knee",
+    "lead heel",
+    "rear heel",
+    "lead ball",
+    "rear ball",
+];
+
+/// Where each of `BODY_PARTS` is, in body heights in a fighter's own frame.
+pub(crate) type BodyPlaces = [Place; BODY_PARTS.len()];
+
+/// How many numbers the one AI sees of the other fighter's body, with
+/// `Materials::ai_sees_body`: each part's place from the AI's own hips and
+/// its speed, two each (`body_seen`). They come last, after its own last
+/// action, so that what is read counting from the start keeps its place.
+pub const BODY_SEEN: usize = 4 * BODY_PARTS.len();
+
+/// How far a step's key moves the place of the one AI's fighter, in body
+/// heights (30 cm), and how far off it that place may lie at most, with
+/// `Materials::ai_keeps_place`; and how near the other fighter's hips a step
+/// in may take its own: the practice's (`pair_env.STEP_PLACE`, `PLACE_MOST`,
+/// `CROWDING_ROOM`).
+pub(crate) const STEP_PLACE: f64 = 0.17;
+const PLACE_MOST: f64 = 0.25;
+pub(crate) const PLACE_ROOM: f64 = 0.45;
+
+/// How near its place, in body heights, a fighter must stand for a step to
+/// end there, and how long after its key a step ends at the latest, in
+/// seconds, in place of `ai_fighters::WALK_SECONDS`: told to stand after that,
+/// wherever it had got to, the AI, whose step back was slow, never got there
+/// (`pair_env.PLACE_NEAR`, `PLACE_WALK_SECONDS`).
+pub(crate) const PLACE_NEAR: f64 = 0.03;
+pub(crate) const PLACE_WALK_SECONDS: f64 = 1.5;
+
+/// Where a fighter stands along the way it faces, in body heights in its own
+/// frame: its hips and the middles of its two feet on average, so that a step
+/// must take the feet, not the weight alone (`pair_env.stands_at`).
+pub(crate) fn stands_at(fighter: &Reading) -> f64 {
+    (fighter.hips.0 + fighter.feet[0].0 + fighter.feet[1].0) / 3.0
+}
+
+/// The place of the one AI's fighter for its next action, with
+/// `Materials::ai_keeps_place`: `place` (none: a fighter just begun, or down,
+/// is at its place) as the step's key that came since its last action moves it
+/// (`stepped`, whether in), from where the fighter stands, `at`, or beyond;
+/// never nearer the other fighter than `PLACE_ROOM`, whatever brought it
+/// there, the `room` to there less than none where it stands too near; and
+/// never more than `PLACE_MOST` off (`pair_env.PairPractice.keep_place`).
+/// Kept so only from a step's key, as first built (2026-12-21), the place of a
+/// fighter that got up against the other, or crept up to it over a run of
+/// punches, was where it stood: two fighters 0.22 apart stayed so for good.
+pub(crate) fn place_kept(place: Option<f64>, at: f64, stepped: Option<bool>, room: f64) -> f64 {
+    let place = place.unwrap_or(at);
+    let moved = match stepped {
+        Some(true) => place.max(at) + STEP_PLACE,
+        Some(false) => place.min(at) - STEP_PLACE,
+        None => place,
+    };
+    moved.min(at + room).clamp(at - PLACE_MOST, at + PLACE_MOST)
+}
+
+/// Where each of `BODY_PARTS` of side-view fighter `other` is, in fighter
+/// `body`'s own frame: its fists by the middles of its hands and its chest by
+/// its two ends, as a fighter reads its own (`read_fighter`, `chest_ends`),
+/// its jaw where punches aim (`World::opponents_head`).
+pub(crate) fn body_places(world: &World, body: usize, other: usize) -> BodyPlaces {
+    let (_, frame) = fighter_of(world, body);
+    let (rig, _) = fighter_of(world, other);
+    let bone = |index: usize| &world.bones[index];
+    let fist = |side: usize| {
+        let hand = bone(rig.hands[side]);
+        lerp(hand.a, hand.b, 0.5)
+    };
+    let (waist, neck) = world.chest_ends(&rig);
+    let skull = bone(rig.skull);
+    [
+        bone(rig.pelvis).b,
+        waist,
+        neck,
+        lerp(skull.a, skull.b, super::mover::AIM_UP_THE_SKULL),
+        skull.b,
+        bone(rig.upper_arms[0]).a,
+        bone(rig.upper_arms[1]).a,
+        bone(rig.forearms[0]).a,
+        bone(rig.forearms[1]).a,
+        fist(0),
+        fist(1),
+        bone(rig.shins[0]).a,
+        bone(rig.shins[1]).a,
+        bone(rig.feet[0]).a,
+        bone(rig.feet[1]).a,
+        bone(rig.feet[0]).b,
+        bone(rig.feet[1]).b,
+    ]
+    .map(|place| frame.own(place))
+}
+
+/// What the one AI sees of the other fighter's body (`BODY_SEEN` numbers),
+/// its parts at `now` in the AI's fighter's own frame and at `before` an
+/// action ago, `dt` seconds (none: a fighter just begun sees it still), its
+/// own hips at `hips`: for each part, how far forward and up it is from
+/// those hips, in body heights, then how fast it moved forward and up over
+/// the action, in body heights a second. All zeros with no other fighter.
+pub(crate) fn body_seen(
+    now: Option<&BodyPlaces>,
+    before: Option<&BodyPlaces>,
+    hips: Place,
+    dt: f64,
+) -> [f32; BODY_SEEN] {
+    let mut out = [0.0; BODY_SEEN];
+    let Some(now) = now else {
+        return out;
+    };
+    let before = before.unwrap_or(now);
+    for ((seen, now), before) in out.chunks_exact_mut(4).zip(now).zip(before) {
+        seen[0] = (now.0 - hips.0) as f32;
+        seen[1] = (now.1 - hips.1) as f32;
+        seen[2] = ((now.0 - before.0) / dt) as f32;
+        seen[3] = ((now.1 - before.1) / dt) as f32;
+    }
+    out
+}
+
 /// What a fighter's move list wants of it at a moment (`targets_of`): where
 /// its knuckles (the lead's first) and the middle of its hips should be, in
 /// body heights in its own frame, and how far its chest should lean

@@ -625,6 +625,27 @@ pub struct Materials {
     /// move list, `training::Practice::target_help`); off, they are zeros
     /// in play, as an AI under a move list learned them hidden.
     pub ai_targets_keep_moves: bool,
+    /// Whether the one AI sees the other fighter's whole body: where each
+    /// part of it is from the AI's own hips and how fast it moves
+    /// (`one_ai::BODY_PARTS`, `body_seen`), after its own last action, and
+    /// last of all how far off its place it stands (`ai_keeps_place`). Until
+    /// 2026-12-21 it saw only where the other's jaw is, so it could not see
+    /// a punch coming or where a fallen fighter lies; the user's decision of
+    /// that day, for what the AI is to learn next. Off as built, so that the
+    /// AIs trained before see what they learned on; the AI's fighter's
+    /// setting, in the `settings.txt` of every AI exported since
+    /// (`export_to_engine.py`).
+    pub ai_sees_body: bool,
+    /// Whether the one AI's fighter has a place of its own, where its steps'
+    /// keys send it and each step lasts until it stands (`one_ai::
+    /// place_kept`), for an AI that sees how far off it is (`ai_sees_body`):
+    /// practice pays it for standing there (`pair_env.PLACES`), so that a
+    /// step's key takes it as far back as in and it comes back after a punch.
+    /// The user, 2026-12-21: "the AI would not want to step back almost never
+    /// when I would press the button"; paid by its hips' speed, it leaned
+    /// back instead. Off as built, for the AIs that did not learn with it; in
+    /// the `settings.txt` of those that did (`export_to_engine.py`).
+    pub ai_keeps_place: bool,
     /// How stiffly and how calmly the muscles of a side-view fighter the AI
     /// moves hold each joint toward its aim, as a share of how they are
     /// built (`JointDrive::stiffness` and `damping` both; their strength
@@ -1227,6 +1248,8 @@ impl Default for Materials {
             ai_present_speeds: false,
             ai_targets: false,
             ai_targets_keep_moves: false,
+            ai_sees_body: false,
+            ai_keeps_place: false,
             ai_joint_stiffness: 1.0,
             muscle_rise: 0.0,
             muscle_lag: 0.0,

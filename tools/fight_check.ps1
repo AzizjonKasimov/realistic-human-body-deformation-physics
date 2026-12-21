@@ -223,6 +223,7 @@ function Read-Trial([string]$File, [string]$Side, [string]$Mode) {
                 if ($line -match "bone through skin") { "bone" }
                 if ($line -match "joints folded") { "folded" }
                 if ($line -match "joints out or torn") { "out" }
+                if ($line -match "pressed together") { "pressed" }
             )
             continue
         }
@@ -247,9 +248,16 @@ function Read-Trial([string]$File, [string]$Side, [string]$Mode) {
             bouts = [int]$outcomes[0] + [int]$outcomes[1] + [int]$outcomes[2]
             won = $outcomes[0]; lost = $outcomes[1]; drew = $outcomes[2]
             bone_p = ""; bone_o = ""; folded_p = ""; folded_o = ""; out_p = ""; out_o = ""
+            pressed_s = ""; pressed_longest = ""
         }
         for ($at = 0; $at -lt $columns.Count -and 5 + $at -lt $fields.Count; $at++) {
             $pair = $fields[5 + $at].Split("/")
+            if ($columns[$at] -eq "pressed") {
+                # Of the two together: the seconds in all, and the longest on end.
+                $row.pressed_s = $pair[0]
+                $row.pressed_longest = $pair[1]
+                continue
+            }
             $row["$($columns[$at])_p"] = $pair[0]
             $row["$($columns[$at])_o"] = $pair[1]
         }
@@ -282,6 +290,10 @@ function Format-Trial($Rows) {
     }
     if (& $counted "out_p") {
         $parts += "$((& $sum 'out_p') + (& $sum 'out_o')) joints left out or torn (P $(& $sum 'out_p'), O $(& $sum 'out_o'))"
+    }
+    if (& $counted "pressed_s") {
+        $longest = ($Rows | Measure-Object -Property pressed_longest -Maximum).Maximum
+        $parts += "the two stood pressed together for $(& $sum 'pressed_s') s of the $bouts bouts, $longest s on end at most"
     }
     $parts += "a fighter went down in $(& $sum 'fell') of $bouts bouts"
     return $parts -join "; "

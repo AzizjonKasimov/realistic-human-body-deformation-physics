@@ -12,7 +12,8 @@ As the engine's practice:
 - a try starts with the hips one of `START_SPACINGS` body heights apart,
   both fighters in their stances;
 - each fighter's player is drawn anew each try (`PLAYERS`): random keys,
-  pressing in and punching once in reach, keys at a person's pace, or none;
+  pressing in and punching once in reach, keys at a person's pace, or none
+  (and mashing the punches, with `PLAYERS_MASHING`);
   each key comes on a step of the engine (1/60 s) at random, a punch's key
   starting its punch at the next action and a step's key a walk of
   `WALK_SECONDS`, which goes before a punch under way;
@@ -57,6 +58,10 @@ from fighter_env import (ACT, ACTION_SECONDS, ARM_PLACES, CROSS, JAB, JOINTS, LE
 # How far apart the hips stand as a try starts, in body heights, one drawn
 # at random (`pairs::START_SPACINGS`).
 START_SPACINGS = (0.45, 0.50, 0.55, 0.62, 0.70, 0.78)
+# The same with a third of the tries begun too near (`ppo.py --near-starts`), as the
+# game leaves two fighters after a knockdown: nearly none of practice was so near, and
+# an AI that found itself there stayed (2026-12-21, `lay_moves.py --returns`).
+NEAR_SPACINGS = (0.22, 0.30, 0.38, 0.45, 0.50, 0.55, 0.62, 0.70, 0.78)
 # A key on a step of the engine at one chance in this many (`MOVE_EVERY`:
 # about four a second; `PACED_EVERY`: one and a half).
 MOVE_EVERY, PACED_EVERY = 15, 40
@@ -68,6 +73,15 @@ IN_REACH = 0.62
 # The players and how often each is drawn (`PairEnv::reset`).
 RANDOM, PRESSING, PACED, IDLE = 0, 1, 2, 3
 PLAYERS = np.array([RANDOM, RANDOM, PRESSING, PRESSING, PACED, PACED, IDLE])
+# One more, with `ppo.py --mashers` (2026-12-21): a player who mashes the punch
+# buttons, a punch as soon as the last is over, one of two, and never a step back;
+# out of reach it steps in, a key as soon as the last step is `WALK_SECONDS` old,
+# as the game asks for a held step. A pressing player steps back every 2.5 s, and
+# against the fighter that never does, the game's one at the ropes, an AI that had
+# practised with no other came nearer with every punch until the two stood chest
+# to chest (the game's bout trial, its "presser").
+MASHING, MASH_EVERY = 4, 4
+PLAYERS_MASHING = np.array([RANDOM, MASHING, MASHING, PRESSING, PACED, PACED, IDLE])
 # Keys: none, the jab, the cross, a step in, a step out.
 NO_KEY, JAB_KEY, CROSS_KEY, IN_KEY, OUT_KEY = 0, 1, 2, 3, 4
 # The punches paid by the damage they do (the user's decision, 2026-12-14:
@@ -118,7 +132,7 @@ SHOVE_ACTIONS = 3
 SHOVE_FORCE = (50.0, 250.0)
 BLOW_SUBSTEPS = 4
 BLOW_SPAN = 12
-PAYS = ("damage", "speed", "rock", "hard")
+PAYS = ("damage", "speed", "rock", "hard", "cube")
 # With `pay="rock"` (2026-12-15, the user's go for punches that hurt), a
 # landing also earns `ROCK_WEIGHT` times its chance to rock the struck
 # fighter, concussed on its feet, as the engine now decides it (`rocked.rs`,
@@ -132,7 +146,12 @@ PAYS = ("damage", "speed", "rock", "hard")
 # to land more often and softer (163 head landings at 10.8 rad/s against 117
 # at 11.4, rocks 1.7 expected against 3.7), two taps earning what one punch
 # twice as hard did; a concussion's chance rises far faster than the turning.
+# With `pay="cube"` (2026-12-21, `cube_share`, the user: "increase the punching
+# damage ... a bit more"), by its cube: a landing that turns the head a quarter as
+# hard as a knockout (8.5 rad/s, about the middle one then) earns what it did by the
+# square, one half as hard twice that, and a tap of 5 rad/s about half.
 ROCK_EVEN_ODDS, ROCK_SLOPE, ROCK_WEIGHT = 28.3, 0.4439, 2.0
+CUBE_SCALE = 4.0
 # A landed punch's blow, as the engine gives it (`World::land_fist_blows`,
 # `measure_fist_blow`): the weight behind the fist, 2.9 kg behind a cross and
 # 0.45 of it behind a jab (Walilko et al. 2005, Smith et al. 2000;
@@ -178,6 +197,60 @@ FIST_REACH = 0.022
 SWITCHING_JOINTS = [2, 3]
 
 
+# What tiring its arms costs the AI (`ppo.py --tiring`), an action, for each share
+# a second of their muscles' motor units it tires, both arms' shoulders, elbows and
+# wrists together, as the engine tires them (`src/simulation/fatigue.rs`): an
+# active unit tires `FAST_FATIGUE` times as fast in a muscle shortening at its
+# fastest as in one holding still, and a muscle pulling while it shortens needs
+# more of its units for the same pull. The punching arm is left free for
+# `PUNCH_TIRES_FREE` seconds from its key: a punch is worth its strength. And how
+# weak an arm may begin a try (`--tired-arms`: each arm's strength left, drawn
+# from this to 1).
+#
+# The copy's arms never tired, and nothing told the AI what it spent
+# (2026-12-21): in the game's one-minute bouts its arms lost two to three times
+# what the hand-written fighters' did over as many punches, down to 40% of their
+# strength, 85% of it not in the punch but in the other arm, the way back, the
+# steps and the stance. Its crosses, 6.5 m/s fresh, then landed at 4.3; and with
+# tired arms, which it had never practised, the two came to stand chest to chest.
+# With muscles that never tire (`muscle_fatigue=0`) the same AI's crosses landed
+# at 6.6 m/s on average, not 5.3, and the two were pressed together a quarter as
+# long.
+TIRING, TIRED_ARMS = 0.0, 1.0
+PUNCH_TIRES_FREE = 0.2
+TIRES = ARM_PLACES[0] + ARM_PLACES[1]
+TIRE_RATES = np.array([0.0182, 0.0129, 0.01238] * 2)
+TIRE_FASTEST = np.array([20.0, 30.0, 50.0] * 2)
+FAST_FATIGUE, LEAST_STRENGTH, CALLED_UP = 30.0, 0.05, 10.0
+
+
+def practise_as(saved: dict, places: bool = False) -> None:
+    """Sets the practice about to be built to show a saved AI (`ppo.save`) what it
+    learned on: its place, if it learned with one (or with `places`, for a file
+    that does not say)."""
+    global PLACES
+    PLACES = bool(saved.get("places", False) or places)
+
+
+# How far each of a fighter's punches leaves it ahead of its place, in body heights,
+# besides what the copy's own body does (`ppo.py --punch-creep MOST`: each fighter's,
+# drawn from 0 to this for each try): its place goes back so far as a punch begins.
+# The engine's soft soles stay on the floor where the copy's hard ones let the lead
+# foot drift back, 2 cm over a jab from the same posture with the same commands
+# (`same_start.py`, 2026-12-21, whatever the grip): an AI that had learned to be
+# carried back so crept forward in the engine, 0.53 to 0.16 body heights from a
+# fighter who never moved in 45 s of mashed punches (`print_ai_mashing`), where the
+# copy's stayed at 0.50.
+PUNCH_CREEP = 0.0
+
+
+def place_share(off: float, punching: bool) -> float:
+    """What standing `off` body heights from its place pays a fighter each
+    action, 1 at the most (`PLACES`)."""
+    miss = max(abs(off) - (PLACE_FREE_PUNCHING if punching else PLACE_FREE), 0.0)
+    return 1.0 / (1.0 + (miss / PLACE_WIDTH) ** 2)
+
+
 def damage_share(turn: float, after: float) -> float:
     """How much of a punch's pay a landing that changes the struck head's
     turning by `turn` rad/s, `after` s after its key, earns."""
@@ -201,6 +274,13 @@ def hard_share(turn: float, after: float) -> float:
     return min(turn / KNOCKOUT_TURN, 1.0) ** 2 * soon + ROCK_WEIGHT * chance * soon
 
 
+def cube_share(turn: float, after: float) -> float:
+    """`hard_share` by the cube of the head's turning (`CUBE_SCALE`)."""
+    soon = damage_share(KNOCKOUT_TURN, after)
+    chance = 1.0 / (1.0 + math.exp(-ROCK_SLOPE * (turn - ROCK_EVEN_ODDS)))
+    return CUBE_SCALE * min(turn / KNOCKOUT_TURN, 1.0) ** 3 * soon + ROCK_WEIGHT * chance * soon
+
+
 def blow_turn(spins: list, start: int) -> float:
     """The most a head's turning changed within `BLOW_SUBSTEPS` physics steps,
     over `BLOW_SPAN` of them from `start` (`spins`: rad/s, one a step)."""
@@ -216,7 +296,7 @@ def drawn_key(player: int, pick: int, apart: float, fallen: bool = False) -> int
     heights apart (`PairEnv::drawn_move`); with the other `fallen`, a pressing
     player steps away from it, as the game walks the fighter left standing to
     its corner."""
-    if player == PRESSING and fallen:
+    if player in (PRESSING, MASHING) and fallen:
         return OUT_KEY if pick <= 6 else NO_KEY
     if player == PACED:
         return JAB_KEY if pick <= 3 else CROSS_KEY if pick <= 6 else IN_KEY if pick == 7 else OUT_KEY if pick == 8 else NO_KEY
@@ -226,6 +306,8 @@ def drawn_key(player: int, pick: int, apart: float, fallen: bool = False) -> int
         if apart > IN_REACH:
             return IN_KEY if pick <= 6 else JAB_KEY if pick == 7 else CROSS_KEY if pick == 8 else NO_KEY
         return JAB_KEY if pick <= 2 else CROSS_KEY if pick <= 5 else IN_KEY if pick == 6 else OUT_KEY if pick == 7 else NO_KEY
+    if player == MASHING:
+        return IN_KEY if apart > IN_REACH else JAB_KEY if pick <= 4 else CROSS_KEY
     return NO_KEY
 
 
@@ -255,6 +337,51 @@ EYES = 0.0
 # at 5 the chest stood at +23, the joints off their stops, and after 14 million
 # more at +18 (2026-12-20).
 ENDS = 0.0
+# What practice charges each of two standing fighters for being nearer the other
+# than `CROWDING_ROOM` (their hips, in body heights), for each body height nearer,
+# an action: 0 as before, set by `ppo.py --crowding`. Nothing held the AI's
+# fighters to any distance, where the hand-written ones never step nearer than
+# 0.50 (`mover::NEAREST_STAND`), and a step in carries them 26 cm but a step back
+# 11, and a jab 5 more: in the game's bouts they stood pressed together, under
+# 0.30, 42% of the time (2026-12-21, the user: "I would like to fix the pressing
+# against each other first"). Punches thrown from there are weaker too, 3.8 m/s
+# and 7.2 rad/s of head turning each against 5.3 and 8.8 from 0.40 to 0.60
+# (`gaps.py`). X-Box charges its boxing robots so: 60 for each metre nearer than
+# 0.75, where keeping their range earns 5 (Liu et al. 2026). A fighter may still
+# dip in to land a punch, for a price; stepping in when the player says is still
+# paid, up to where the room ends.
+CROWDING = 0.0
+CROWDING_ROOM = 0.45
+# Whether each fighter has a place of its own, where its steps' keys send it
+# (`PairPractice.keep_place`), and every moment pays for standing there in place
+# of going at the key's speed (`ppo.py --places`, 2026-12-21, the user: "the AI
+# would not want to step back almost never when I would press the button"). Paid
+# by the hips' speed, a step back was a lean: the hips went 16 cm back in half a
+# second and came 5 forward again, a step in went 26 and stayed (`gaps.py`), and
+# in the engine 1.4 s of either went 24 cm back and 87 forward (`print_ai_walk`);
+# and nothing brought a fighter back after a jab, which left it 5 cm nearer each
+# time. A key moves the place `STEP_PLACE` body heights (30 cm) from where the
+# fighter stands, as far one way as the other, in no nearer the other fighter
+# than `CROWDING_ROOM` (as the hand-written step stops at `NEAREST_STAND`), and
+# never more than `PLACE_MOST` off, so that keys pressed in a row do not pile up
+# and a fighter pushed far off does not walk all the way back. Where it stands is
+# its hips and its two feet on average: the feet must go, not the weight alone.
+# Standing up off the floor, its place is where it stands. This is how robots are
+# taught to get somewhere rather than to keep a speed (Rudin et al. 2022, whose
+# robots are paid 1 / (1 + d^2) for where they end up).
+PLACES = False
+STEP_PLACE = 0.17
+PLACE_MOST = 0.25
+# How far off its place a fighter may stand at no cost, standing and stepping and
+# while a punch goes out (14 cm, so that the body may step into a punch and must
+# come back), and how fast the pay falls off past that: half at `PLACE_WIDTH`.
+PLACE_FREE, PLACE_FREE_PUNCHING, PLACE_WIDTH = 0.015, 0.08, 0.06
+# With places, a step's move lasts until the fighter stands within this of its
+# place the way it was sent, `PLACE_WALK_SECONDS` after its key at the latest, in
+# place of `WALK_SECONDS`: told to stand after 0.6 s wherever it had got to, the
+# AI, whose step back was slow, never got there, and 5 million samples of the pay
+# alone had not taught it to (run place1, 2026-12-21).
+PLACE_NEAR, PLACE_WALK_SECONDS = 0.03, 1.5
 # Whether practice goes on after a fall, the AI getting its fighter up by itself
 # (`ppo.py --rises`; the user's go of 2026-12-20, "Yes, start"), as the engine's
 # AI fighters do with `Materials::ai_gets_up`. A fall costs what it did: it ends
@@ -372,6 +499,11 @@ class PairPractice:
         self.punch_still = PUNCH_STILL
         self.pushes = PUSHES
         self.eyes, self.ends = EYES, ENDS
+        # What standing too near the other costs (`CROWDING`).
+        self.crowding, self.crowding_room = CROWDING, CROWDING_ROOM
+        # Each fighter's place, where its steps' keys send it (`PLACES`).
+        self.places = PLACES
+        self.tiring, self.tired_arms, self.punch_creep = TIRING, TIRED_ARMS, PUNCH_CREEP
         self.rises, self.start_down = RISES, START_DOWN
         # Their own random numbers too (`START_DOWN`).
         self.rise_rng = np.random.default_rng(seed + 104729)
@@ -437,6 +569,9 @@ class PairPractice:
         m.body_mass[s.bodies] = self.base["body_mass"][s.bodies] * scale
         m.body_inertia[s.bodies] = self.base["body_inertia"][s.bodies] * scale[:, None]
         strength = (r.uniform(0.85, 1.15) * r.uniform(0.9, 1.1, JOINTS)) if vary else np.ones(JOINTS)
+        if vary and self.tired_arms < 1.0:
+            for arm in ARM_PLACES:
+                strength[arm] *= r.uniform(self.tired_arms, 1.0)
         s.up, s.down = self.up0 * strength, self.down0 * strength
         tight = r.uniform(0.8, 1.2) if vary else 1.0
         T = r.uniform(*fe.MUSCLE_TIMES) if vary else fe.MUSCLE_TIME_DEFAULT
@@ -526,9 +661,13 @@ class PairPractice:
             # Where it sees the other's jaw from its hips as the try begins
             # (`_after`, a try the other's fall ends).
             s.jaw_began = self.jaw(k) - s.f.own(s.f.pelvis[1])
+            s.others_before, s.others_began = None, self.others(k) - s.f.own(s.f.pelvis[1])
+            s.place = self.stands_at(k)
+            s.called = np.zeros((len(TIRES), 2))
+            s.creep = r.uniform(0.0, self.punch_creep) if self.punch_creep > 0.0 else 0.0
         obs = np.stack([self.observe(k, None) for k in range(2)])
-        for s in self.sides:
-            s.before = s.f.reading()
+        for k, s in enumerate(self.sides):
+            s.before, s.others_before = s.f.reading(), self.others(k)
         return obs
 
     # -- what the practice reads ------------------------------------------
@@ -539,12 +678,50 @@ class PairPractice:
         """Where the other fighter's jaw is, in fighter `k`'s own frame."""
         return self.sides[k].f.own(self.other(k).jaw_site)
 
-    def observe(self, k: int, before, jaw: np.ndarray | None = None) -> np.ndarray:
-        """What fighter `k` sees, the other's jaw where it is now, or at
-        `jaw` (in `k`'s own frame)."""
+    def others(self, k: int) -> np.ndarray:
+        """Where each of the other fighter's `fighter_env.BODY_PARTS` is, in
+        fighter `k`'s own frame, a row each."""
+        return self.sides[k].f.places(self.other(k).f.parts)
+
+    def stands_at(self, k: int) -> float:
+        """Where fighter `k` stands along the way it faces, in body heights: its
+        hips and the middles of its two feet on average (`PLACES`)."""
+        f = self.sides[k].f
+        return float((f.own(f.pelvis[1])[0] + f.own(f.feet[0])[0] + f.own(f.feet[1])[0]) / 3.0)
+
+    def keep_place(self, k: int) -> None:
+        """Fighter `k`'s place for its next action: moved by the last step's key
+        that came over the last one, if any, kept `CROWDING_ROOM` from the other's
+        hips, whatever brought it nearer, and within `PLACE_MOST` of where it
+        stands; down, where it lies."""
+        s, at = self.sides[k], self.stands_at(k)
+        walked = [key for key in s.keys if key in (IN_KEY, OUT_KEY)]
+        if walked and walked[-1] == IN_KEY:
+            s.place = max(s.place, at) + STEP_PLACE
+        elif walked:
+            s.place = min(s.place, at) - STEP_PLACE
+        # (Past each other, neither is in the other's way.)
+        apart = self.apart()
+        room = apart - self.crowding_room if apart > 0.0 else math.inf
+        s.place = at if s.floored else min(max(min(s.place, at + room), at - PLACE_MOST), at + PLACE_MOST)
+
+    def arrived(self, k: int) -> tuple[bool, bool]:
+        """Whether fighter `k` stands as far in as its place, or as far back
+        (within `PLACE_NEAR`), where a step in, or out, ends."""
+        off = self.sides[k].place - self.stands_at(k)
+        return off < PLACE_NEAR, off > -PLACE_NEAR
+
+    def observe(self, k: int, before, as_began: bool = False) -> np.ndarray:
+        """What fighter `k` sees, the other where it is now, or, `as_began`,
+        standing still as it stood from `k`'s hips when the try began."""
         s = self.sides[k]
         trunk = s.f.trunk_seen(s.seats, s.seat_speeds) if s.f.turns_trunk else None
-        seen = s.f.observation(before, s.move, s.age, s.last, self.jaw(k) if jaw is None else jaw, trunk)
+        jaw, others, others_before = self.jaw(k), self.others(k), s.others_before
+        if as_began:
+            hips = s.f.own(s.f.pelvis[1])
+            jaw, others, others_before = hips + s.jaw_began, hips + s.others_began, None
+        place_off = s.place - self.stands_at(k) if self.places else 0.0
+        seen = s.f.observation(before, s.move, s.age, s.last, jaw, trunk, others, others_before, place_off)
         if self.rises:
             seen[DOWN_SEEN] = float(s.floored)
             lately = 0.0 if s.floored else 0.5 * max(1.0 - s.up_for / STEADY_SECONDS, 0.0)
@@ -646,7 +823,7 @@ class PairPractice:
         aims = [s.f.aims(a) for s, a in zip(sides, actions)]
         hips_before = [s.f.own(s.f.pelvis[1]) for s in sides]
         bodies_before = [self.body_x(k) for k in range(2)]
-        tally = [{"effort": 0.0, "guard": 0.0, "unasked": 0.0, "proper": 0.0} for _ in sides]
+        tally = [{"effort": 0.0, "guard": 0.0, "unasked": 0.0, "proper": 0.0, "tiring": 0.0} for _ in sides]
         steps = 0
         h = m.opt.timestep
         for sub in range(STEPS_PER_ACTION):
@@ -692,11 +869,11 @@ class PairPractice:
                     self._start_blow(s, self.other(k), punch, p - s.knuckles_then[punch.hand])
                     if LANDED_ARM_PASSES:
                         self.arm_strikes(s, punch.hand, False)
-                    if self.pay in ("damage", "rock", "hard"):
+                    if self.pay in ("damage", "rock", "hard", "cube"):
                         # Measured from this engine step's first physics step.
                         o = self.other(k)
                         o.blows.append((len(o.spins) - 1 - sub % 4, s, punch))
-            if self.pay in ("damage", "rock", "hard"):
+            if self.pay in ("damage", "rock", "hard", "cube"):
                 self._measure_blows()
             if sub % 4 == 3:
                 # A step of the engine (1/60 s) has played: what its practice
@@ -812,12 +989,29 @@ class PairPractice:
                     continue
                 turn = blow_turn(o.spins, start)
                 punch.head_turn = turn
-                share = {"rock": rock_share, "hard": hard_share}.get(self.pay, damage_share)
+                share = {"rock": rock_share, "hard": hard_share, "cube": cube_share}.get(self.pay, damage_share)
                 punch.landing_paid = fe.LANDING_PAY * share(turn, punch.landed_after)
                 s.owed += punch.landing_paid
                 if turn >= KNOCKOUT_TURN:
                     self.knocked_out = True
             o.blows = waiting
+
+    def tire(self, s: Side, free: int | None) -> float:
+        """How much of its arms' muscles a fighter tires a second now, the arm
+        `free` left out, and their units called up over a step of the engine
+        (`TIRING`; `MuscleGroup::work`, whose units already tired it leaves
+        out)."""
+        f = s.f
+        torque = (self.data.actuator_force[f.servo] + self.data.actuator_force[f.speed_act])[TIRES] / f.max_torque[TIRES]
+        speed = f.speeds()[TIRES] / TIRE_FASTEST
+        ways = np.clip(np.stack([speed, -speed], axis=-1), 0.0, 1.0)
+        strength = np.maximum((1.0 - ways) / (1.0 + ways / fe.HILL_CURVATURE), LEAST_STRENGTH)
+        load = np.minimum(np.maximum(np.stack([torque, -torque], axis=-1), 0.0) / strength, 1.0)
+        tiring = (TIRE_RATES[:, None] * (1.0 + (FAST_FATIGUE - 1.0) * ways) * s.called).sum(-1)
+        s.called = s.called + CALLED_UP * (load - s.called) / 60.0
+        if free is not None:
+            tiring = np.delete(tiring, slice(3 * free, 3 * free + 3))
+        return float(tiring.sum())
 
     def _engine_step(self, k: int, s: Side, tally: dict) -> None:
         d, f = self.data, s.f
@@ -831,6 +1025,7 @@ class PairPractice:
             tally["effort"] += f.effort(ARM_PLACES[1 - hand] + NECK_AND_HEAD)
         else:
             tally["effort"] += f.effort()
+        tally["tiring"] += self.tire(s, hand if punch is not None and punch.age < PUNCH_TIRES_FREE else None)
         offs = f.guard_off()
         tally["guard"] += sum(max(0.0, off - f.meta["guard_room_m"]) for side, off in enumerate(offs) if side != hand)
         for side in range(2):
@@ -854,10 +1049,15 @@ class PairPractice:
                     off = (fist - self.jaw(k)[1]) * fe.METRES / fe.PROPER_AIM
                     tally["proper"] += fe.PROPER_PUNCH_PAY * landing_share(punch.fastest, punch.age) * math.exp(-off * off)
         # The player's key on this step of the engine, if one comes.
-        every = PACED_EVERY if s.player == PACED else MOVE_EVERY
+        every = {PACED: PACED_EVERY, MASHING: MASH_EVERY}.get(s.player, MOVE_EVERY)
         if s.player != IDLE and self.rng.integers(every) == 0:
             fallen = self.other(k).floored
             key = drawn_key(s.player, int(self.rng.integers(10)), self.apart(), fallen)
+            if s.player == MASHING:
+                # Not before the last is over.
+                stepping = s.walk_left > (PLACE_WALK_SECONDS - WALK_SECONDS if self.places else 0.0)
+                if stepping if key in (IN_KEY, OUT_KEY) else s.punch is not None:
+                    key = NO_KEY
             # (Nothing for a fighter that is down to do but rise, and no punch at one: `RISES`.)
             spared = fallen and not HIT_THE_FALLEN and key in (JAB_KEY, CROSS_KEY)
             if key != NO_KEY and not s.floored and not spared:
@@ -890,6 +1090,8 @@ class PairPractice:
                         fell[k] = fell[k] or s.up_for >= STEADY_SECONDS
                         s.floored = went[k] = True
         pays, infos = [], []
+        # How much nearer than `CROWDING_ROOM` the two stand, both on their feet.
+        crowd = 0.0 if any(was_down) else max(0.0, self.crowding_room - self.apart())
         for k, (s, action) in enumerate(zip(self.sides, actions)):
             hips = s.f.own(s.f.pelvis[1])
             speed = (hips[0] - hips_before[k][0]) / ACTION_SECONDS * self.H
@@ -910,6 +1112,9 @@ class PairPractice:
             else:
                 stepped = body_speed if self.step_pay == "body" else speed
                 task = paid + math.exp(-4.0 * (stepped - self.speeds[s.move]) ** 2)
+            off = s.place - self.stands_at(k)
+            if self.places:
+                task = paid + place_share(off, punch is not None)
             weights = np.ones(JOINTS)
             if s.first_after_key:
                 weights[:] = 0.0
@@ -923,7 +1128,7 @@ class PairPractice:
             ends = s.f.past_ends()
             pay = (task + t["proper"] - fe.EFFORT_COST * t["effort"] / steps - fe.GUARD_COST * t["guard"] / steps
                    - fe.UNASKED_PUNCH_COST * t["unasked"] / steps - fe.AIM_JUMP_COST * jump - self.eyes * eyes
-                   - self.ends * ends)
+                   - self.ends * ends - self.crowding * crowd - self.tiring * t["tiring"] / steps)
             if was_down[k]:
                 # Down, for how far up it is: where its hands, its face and its joints are is its own
                 # business.
@@ -937,7 +1142,8 @@ class PairPractice:
                     "speed": speed, "body_speed": body_speed, "move": s.move, "proper": t["proper"], "landed": 0.0, "landing_speed": 0.0,
                     "punched": 0.0, "guard_hit": 0.0, "guard_hit_speed": 0.0, "paid": paid,
                     "unasked": t["unasked"] / steps, "head_turn": 0.0, "landing_weight": 0.0, "eyes": eyes, "ends": ends,
-                    "down": float(was_down[k]), "rose": float(rose[k])}
+                    "down": float(was_down[k]), "rose": float(rose[k]), "crowd": crowd,
+                    "place_off": abs(off) if self.places else 0.0, "tiring": t["tiring"] / steps}
             if punch is not None and punch.landing_paid is not None and not getattr(punch, "counted", False):
                 punch.counted = True
                 info["landed"], info["landing_speed"] = 1.0, punch.landed_speed
@@ -945,8 +1151,9 @@ class PairPractice:
                 info["landing_weight"] = punch.landed_weight
             pays.append(pay)
             infos.append(info)
-        for s, info in zip(self.sides, infos):
-            self._next_move(s, info)
+        for k, (s, info) in enumerate(zip(self.sides, infos)):
+            self.keep_place(k)
+            self._next_move(s, info, self.arrived(k))
         for s, now in zip(self.sides, went):
             if s.floored:
                 # Down, it is asked to stand, with no step and no punch under way.
@@ -987,18 +1194,18 @@ class PairPractice:
                 # million samples the critic put -2,350 on those ends, +40 on
                 # the tries out of time, and the AI stopped learning (runs
                 # spine5_ends and spine5_ctl, 2026-12-20).
-                stands = s.f.own(s.f.pelvis[1]) + s.jaw_began if fell[1 - k] else None
-                obs[k] = self.observe(k, s.before, stands)
+                obs[k] = self.observe(k, s.before, as_began=fell[1 - k])
         if not ended and not self.knocked_out:
-            for s in self.sides:
-                s.before = s.f.reading()
+            for k, s in enumerate(self.sides):
+                s.before, s.others_before = s.f.reading(), self.others(k)
         return obs, np.array(pays, dtype=np.float32), np.array(fell), np.array(ran_out), infos
 
-    def _next_move(self, s: Side, info: dict) -> None:
+    def _next_move(self, s: Side, info: dict, arrived: tuple[bool, bool]) -> None:
         """The punch under way goes on or is over, and the keys that came over
         the action take effect, as the engine's AI fighters take them
         (`World::follow_punch`, `World::choose_move`): a punch's key starts
-        its punch, a step's key a walk, which goes before a punch under way."""
+        its punch, a step's key a walk, which goes before a punch under way
+        and, with places, ends as the fighter has `arrived`."""
         s.first_after_key = False
         punch = s.punch
         if punch is not None:
@@ -1017,7 +1224,10 @@ class PairPractice:
         punched = [key for key in keys if key in (JAB_KEY, CROSS_KEY)]
         walked = [key for key in keys if key in (IN_KEY, OUT_KEY)]
         if walked:
-            s.walk_left, s.walk_forward = WALK_SECONDS, walked[-1] == IN_KEY
+            s.walk_left = PLACE_WALK_SECONDS if self.places else WALK_SECONDS
+            s.walk_forward = walked[-1] == IN_KEY
+        if self.places and arrived[0 if s.walk_forward else 1]:
+            s.walk_left = 0.0
         was = s.move
         if punched:
             hand = 0 if punched[-1] == JAB_KEY else 1
@@ -1025,10 +1235,12 @@ class PairPractice:
                 self.arm_strikes(s, s.punch.hand, False)
             s.punch = Punch(hand, self.reach(s, hand))
             self.arm_strikes(s, hand, True)
+            s.place -= s.creep
             s.move, s.age, s.first_after_key = (JAB if hand == 0 else CROSS), fe.PUNCH_CLOCK_START, True
             info["punched"] = 1.0
             return
-        if walked and s.punch is not None:
+        # (With places, a step in with no room to go leaves a punch alone.)
+        if walked and s.punch is not None and s.walk_left > 0.0:
             self.arm_strikes(s, s.punch.hand, False)
             s.punch = None
         if s.punch is not None:
@@ -1040,7 +1252,7 @@ class PairPractice:
 
 INFO_NAMES = ("task", "effort", "guard", "jump", "speed", "move", "proper", "landed", "landing_speed", "punched",
               "guard_hit", "guard_hit_speed", "shaping", "head_turn", "landing_weight", "body_speed", "eyes", "ends",
-              "down", "rose")
+              "down", "rose", "crowd", "place_off", "tiring")
 
 
 class PairList:

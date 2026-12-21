@@ -1,0 +1,296 @@
+"""Teaches the one AI a movement its body can make but it has not found by trying,
+in the practice fights themselves, keeping all else it does: a step found by
+`step_search.py`, arms that rest in their guard, or going back to its place unasked.
+
+    .venv_mjwarp\\Scripts\\python.exe -I tools\\motion\\mujoco\\lay_moves.py --init RUN\\policy.pt --out RUN2
+        [--steps STEPS.json] [--still-arms] [--returns] [--minutes 2] [--folder COPY]
+        [--tired-arms 0.4] [--near-starts]
+
+- `--steps` (2026-12-21, the user: "the AI would not want to step back almost never
+  when I would press the button"): the AI's step back was no step but its weight
+  shifted onto the rear foot, 15 cm and no farther, where the same body steps back at
+  0.70 m/s by a script found in half a minute (the AI's own 0.21). Paid for getting to
+  its place (`pair_env.PLACES`) it did not find the step by trying, in 5 million samples
+  with small trials nor with trials twice as wide (runs step1, step2): moving both feet
+  in turn is far from leaning, and every try between the two earns less.
+- `--still-arms` (the same day): an arm that is not punching is held where the AI itself
+  holds it on average, standing. Its arms tired two to three times as fast in the game as
+  the hand-written fighters', mostly by moving about while they had nothing to do
+  (`pair_env.TIRING`), so that its punches landed ever softer; held still, they tire half
+  as fast, and it lands its punches as before.
+
+- `--returns` (the same day, the user: "I would like to fix the pressing against each
+  other"): a fighter whose place is well behind it steps back to it, and one that stands
+  steps in to a place well ahead, as it does when a step's key is pressed, with no key.
+  Its place is never nearer the other than `pair_env.CROWDING_ROOM`, but it had learned to
+  go back to it only with the key: two fighters who got up, or began, chest to chest stood
+  so for good (0.24 body heights apart after 20 s from 0.25), and each believed itself at
+  its place. The steps are the AI's own, its legs' alone while it punches.
+
+Shown the movement once, practice goes on from there (`ppo.py --init RUN2\\policy.pt`),
+free to change it. Neither comes from a recording.
+
+As `merge_riser.py` puts two AIs into one: in the pairs' practice, with places and
+falls, the AI learns moment by moment to answer as it did with the script laid over
+that; half the fights are played by the two together and half by the learner itself, so
+that it also learns what to do where its own mistakes take it (DAgger: Ross, Gordon and
+Bagnell 2011). `copy_teacher.py` does this for a fighter alone, which sees no other
+fighter and never lies down, and would teach an AI that fights and gets up to forget both.
+
+Writes `RUN2\\policy.pt`, with the critic it began with, and prints how near it came,
+how fast it steps back and how fast its arms tire. `gaps.py` says more.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import shlex
+import sys
+import time
+from pathlib import Path
+
+import torch
+import torch.nn as nn
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fighter_env as fe  # noqa: E402
+import pair_env as pe  # noqa: E402
+from ppo import AGE_SEEN, CROSS_SEEN, JAB_SEEN, OBS, OUTS, TOLD, MASKED, Actor, Normaliser, Player, engine_action, is_down, load_actor, save  # noqa: E402
+from step_search import BACK, LEGS  # noqa: E402
+
+# An answer past this (before the tanh) is as good as it: an aim at the end of its
+# range. The size of error that counts as one, as the fighter's trial noise is.
+FARTHEST, ERROR = 2.5, 0.1
+
+
+class Steps:
+    """The steps of `step_search.py`'s JSON, laid over every fighter's answers."""
+
+    def __init__(self, path: Path, copies):
+        found, ranges, dev = json.loads(path.read_text(encoding="utf-8")), copies.ranges, copies.dev
+        self.walks = []
+        for move, name in ((fe.ADVANCE, "in"), (fe.RETREAT, "out")):
+            step = found.get(name)
+            if step is None:
+                continue
+            columns = torch.zeros(OUTS, dtype=torch.bool, device=dev)
+            aims = torch.zeros((2, OUTS), device=dev)
+            for part, prefix in enumerate(("push_", "swing_")):
+                for joint_name, joint in [(prefix + n, j) for n, j in LEGS.items()] + list(BACK.items()):
+                    low, high = ranges[joint].tolist()
+                    along = min(max(2.0 * (step[joint_name] - low) / (high - low) - 1.0, -0.985), 0.985)
+                    aims[part, joint], columns[joint] = math.atanh(along), True
+            self.walks.append((move, step["push_for"], step["step_for"], aims, columns))
+
+    def over(self, obs: torch.Tensor, answers: torch.Tensor, copies) -> torch.Tensor:
+        """`answers` (before the tanh) with the script laid over those of the fighters taking one of
+        its steps now."""
+        move, age = copies.move.reshape(-1), (copies.age.reshape(-1) % pe.WALK_SECONDS).float()
+        for which, push_for, step_for, aims, columns in self.walks:
+            now = (move == which) & (age < step_for)
+            aim = torch.where((age < push_for)[:, None], aims[0], aims[1])
+            answers = torch.where(now[:, None] & columns, aim, answers)
+        return answers
+
+
+class StillArms:
+    """Each arm that is not punching held where the AI holds it on average, standing (`aims`, before
+    the tanh)."""
+
+    def __init__(self, aims: torch.Tensor):
+        self.aims, self.arms = aims, torch.tensor(fe.ARM_PLACES, device=aims.device)
+
+    def over(self, obs: torch.Tensor, answers: torch.Tensor, copies) -> torch.Tensor:
+        punching, hand = copies.s["p_on"].bool().reshape(-1), copies.s["p_hand"].long().reshape(-1)
+        up, answers = ~copies.floored.reshape(-1), answers.clone()
+        for arm, joints in enumerate(self.arms):
+            held = up & ~(punching & (hand == arm))
+            answers[:, joints] = torch.where(held[:, None], self.aims[joints], answers[:, joints])
+        return answers
+
+
+class Returns:
+    """A fighter whose place is well behind it steps back to it, and one that stands steps in to one
+    well ahead, answering as `base` does told to step, with no key; while it punches, its legs alone,
+    and back alone (stepping in as well cost its punches a twentieth of their speed)."""
+
+    # How far off its place a return begins, and ends, in body heights; how long one lasts at most.
+    FAR, NEAR = 0.08, pe.PLACE_NEAR
+
+    def __init__(self, base, n: int, device):
+        self.base, self.legs = base, torch.tensor(fe.LEG_PLACES, device=device)
+        self.way, self.clock = torch.zeros(n, device=device), torch.zeros(n, device=device)
+
+    def over(self, obs: torch.Tensor, answers: torch.Tensor, copies) -> torch.Tensor:
+        off, move, down = obs[:, fe.PLACE], copies.move.reshape(-1), copies.floored.reshape(-1)
+        stepping = (move == fe.ADVANCE) | (move == fe.RETREAT)
+        begins = (self.way == 0) & (off.abs() > self.FAR) & ~stepping & ~down
+        self.way = torch.where(begins, torch.sign(off), self.way)
+        self.clock = torch.where(begins, 0.0, self.clock + pe.ACTION_SECONDS)
+        over = stepping | down | (self.way * off < self.NEAR) | (self.clock > pe.PLACE_WALK_SECONDS)
+        self.way = torch.where(over, 0.0, self.way)
+        told = obs.clone()
+        told[:, JAB_SEEN - fe.JAB:CROSS_SEEN + 1] = 0.0
+        told[:, JAB_SEEN - fe.JAB + fe.ADVANCE] = (self.way > 0).float()
+        told[:, JAB_SEEN - fe.JAB + fe.RETREAT] = (self.way <= 0).float()
+        told[:, AGE_SEEN] = self.clock.float() / fe.MOVE_AGE_MOST
+        step, punching = self.base(told), move >= fe.JAB
+        legs = answers.clone()
+        legs[:, self.legs] = step[:, self.legs]
+        answers = torch.where(((self.way != 0) & ~punching)[:, None], step, answers)
+        return torch.where(((self.way < 0) & punching)[:, None], legs, answers)
+
+
+def standing_aims(answers: list, copies_moves: list) -> torch.Tensor:
+    """The AI's own answers on average, over the moments it had stood for half a second."""
+    answers, still = torch.cat(answers), torch.cat(copies_moves)
+    return answers[still].mean(0)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--init", type=Path, required=True, help="the AI to teach (a policy.pt)")
+    parser.add_argument("--steps", type=Path, help="step_search.py's JSON")
+    parser.add_argument("--still-arms", action="store_true", help="hold each arm that is not punching still in its guard")
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--returns", action="store_true", help="step back to its place, and in to it standing, with no key")
+    parser.add_argument("--near-starts", action="store_true", help="as `ppo.py --near-starts`, tries that begin too near")
+    parser.add_argument("--folder", type=Path, help="the copy to practise on (default: the AI's own)")
+    parser.add_argument("--minutes", type=float, default=2.0)
+    parser.add_argument("--worlds", type=int, default=1024)
+    parser.add_argument("--updates", type=int, default=16, help="learning updates an action of every fighter")
+    parser.add_argument("--batch", type=int, default=8192)
+    parser.add_argument("--memory", type=int, default=1_000_000)
+    parser.add_argument("--start-down", type=float, default=0.35)
+    parser.add_argument("--tired-arms", type=float, default=1.0, help="as `ppo.py --tired-arms`, how weak an arm may begin")
+    parser.add_argument("--noise", type=float, default=0.05, help="noise the fights are played with, for variety")
+    parser.add_argument("--seed", type=int, default=0)
+    args = parser.parse_args()
+    args.out.mkdir(parents=True, exist_ok=True)
+    (args.out / "command.txt").write_text(shlex.join(["python"] + sys.argv) + "\n", encoding="utf-8")
+    torch.manual_seed(args.seed)
+    device = torch.device("cuda")
+
+    saved = torch.load(args.init, map_location="cpu", weights_only=False)
+    folder = args.folder or Path(saved["model_folder"])
+    base = Player(saved).to(device)
+    one = Actor(torch.zeros(OUTS).numpy()).to(device)
+    load_actor(one, {k: v.to(device) for k, v in saved["actor"].items()})
+    norm = Normaliser(OBS, [i for i in MASKED if i != TOLD[0]]).to(device)
+    kept = norm.mask.clone()
+    norm.load_state_dict(saved["norm"])
+    norm.mask.copy_(kept)
+
+    fe.MUSCLE_TIME_DEFAULT, fe.MUSCLE_TIMES = 0.015, (0.004, 0.03)
+    pe.RISES, pe.START_DOWN, pe.PLACES = True, args.start_down, True
+    pe.PLAYERS, pe.TIRED_ARMS = pe.PLAYERS_MASHING, args.tired_arms
+    if args.near_starts:
+        pe.START_SPACINGS = pe.NEAR_SPACINGS
+    from pair_gpu import PairGpu
+
+    copies = PairGpu(folder, args.worlds, args.seed, vary=True, pay="hard")
+    scripts = [Steps(args.steps, copies)] if args.steps else []
+    if args.returns:
+        scripts.append(Returns(base, 2 * args.worlds, device))
+
+    def scripted(obs):
+        answers = base(obs)
+        for script in scripts:
+            answers = script.over(obs, answers, copies)
+        return answers
+
+    n = 2 * args.worlds
+    seen, told = torch.zeros((args.memory, OBS), device=device), torch.zeros((args.memory, OUTS), device=device)
+    kind = torch.zeros(args.memory, dtype=torch.long, device=device)
+    filled, at = 0, 0
+    learned = [p for name, p in one.named_parameters() if name != "log_std"]
+    opt = torch.optim.Adam(learned, lr=3e-4, eps=1e-8)
+    obs = copies.reset()
+    # What the AI never saw measured first (its place is new to one that learned without).
+    newly_seen = list(range(saved["actor"]["body.0.weight"].shape[1], OBS))
+    if not saved.get("places"):
+        newly_seen = sorted(set(newly_seen) | {fe.PLACE})
+    first, own, stood = [obs], [], []
+    for _ in range(60):
+        with torch.no_grad():
+            still = (copies.move == fe.STAND) & (copies.age > 0.5) & ~copies.floored
+            own.append(base(obs))
+            stood.append(still.reshape(-1))
+            obs = copies.step(engine_action(torch.tanh(scripted(obs))))[0]
+        first.append(obs)
+    if args.still_arms:
+        scripts.append(StillArms(standing_aims(own, stood)))
+    first = torch.cat(first)
+    with torch.no_grad():
+        if newly_seen:
+            norm.mean[newly_seen], norm.var[newly_seen] = first[:, newly_seen].mean(0), first[:, newly_seen].var(0)
+            one.body[0].weight[:, newly_seen] = 0.0
+    # The first half of the worlds' fighters moved by the AI and the script, the rest by the learner.
+    by_both = (torch.arange(n, device=device) < n // 2)[:, None]
+    began, said = time.perf_counter(), 0.5
+    falls, minutes_up = torch.zeros(2, device=device), torch.zeros(2, device=device)
+    back, backs, tired = (torch.zeros(2, device=device) for _ in range(3))
+    speed_at, tiring_at = (list(pe.INFO_NAMES).index(name) for name in ("speed", "tiring"))
+    while (gone := (time.perf_counter() - began) / 60.0) < args.minutes:
+        with torch.no_grad():
+            theirs = scripted(obs).clamp(-FARTHEST, FARTHEST)
+            mine = one(norm(obs))
+            where = (torch.arange(n, device=device) + at) % args.memory
+            down = is_down(obs)[:, 0]
+            seen[where], told[where] = obs, theirs
+            stepping = (copies.move == fe.ADVANCE) | (copies.move == fe.RETREAT)
+            kind[where] = torch.where(down, 2, stepping.reshape(-1).long())
+            at, filled = (at + n) % args.memory, min(filled + n, args.memory)
+            u = torch.where(by_both, theirs, mine) + args.noise * torch.randn_like(mine)
+            retreating = (copies.move.reshape(-1) == fe.RETREAT) & ~down
+            obs, _pay, fell, _out, _final, info = copies.step(engine_action(torch.tanh(u)))
+            for k, who in enumerate((by_both[:, 0], ~by_both[:, 0])):
+                falls[k] += (fell & who).sum()
+                minutes_up[k] += (~down & who).sum() / 1800.0
+                tired[k] += info[~down & who, tiring_at].sum() / 30.0
+                back[k] += info[retreating & who, speed_at].sum()
+                backs[k] += (retreating & who).sum()
+        for group in opt.param_groups:
+            group["lr"] = 3e-4 * (0.5 + 0.5 * math.cos(math.pi * gone / args.minutes)) + 1e-5
+        for _ in range(args.updates):
+            idx = (torch.rand(args.batch, device=device) * filled).long()
+            off = (((one(norm(seen[idx])) - told[idx]) / ERROR) ** 2).mean(1)
+            # Each kind of moment (on its feet, in a step, down) weighs alike.
+            loss = sum((off * (kind[idx] == k)).sum() / (kind[idx] == k).sum().clamp(min=1) for k in range(3))
+            opt.zero_grad()
+            loss.backward()
+            nn.utils.clip_grad_norm_(learned, 1.0)
+            opt.step()
+        if gone >= said:
+            said += 0.5
+            with torch.no_grad():
+                idx = (torch.rand(100_000, device=device) * filled).long()
+                off = (one(norm(seen[idx])) - told[idx]).abs().mean(1)
+                shares = [float(off[kind[idx] == k].mean()) for k in range(3)]
+            f, m, b = falls.cpu().numpy(), minutes_up.cpu().numpy(), (back / backs.clamp(min=1)).cpu().numpy()
+            w = tired.cpu().numpy()
+            for tally in (falls, minutes_up, back, backs, tired):
+                tally.zero_()
+            print(f"{gone:4.1f} min, {filled:,} moments kept: off by {shares[0]:.3f} on its feet, {shares[1]:.3f} in a step, "
+                  f"{shares[2]:.3f} down (before the tanh); " + "; ".join(
+                      f"{name} {f[k] / max(m[k], 1e-9):.2f} falls a fighter-minute, the hips stepping back at {b[k]:+.2f} m/s, "
+                      f"the arms tiring {w[k] / max(m[k], 1e-9):.1f} a minute"
+                      for k, name in ((1, "by itself"), (0, "the AI and the script"))), flush=True)
+    path = args.out / "policy.pt"
+    save(path, one, norm, folder, 0, args.minutes, None, saved.get("down_log_std", torch.full((OUTS,), math.log(0.15))))
+    if "critic" in saved:
+        # The value it had, for `ppo.py --keep-critic` to go on from (with --actor-freeze: the pay is
+        # another), widened as it is loaded.
+        from ppo import Critic
+
+        critic = Critic(told=True)
+        critic.load(saved)
+        made = torch.load(path, map_location="cpu", weights_only=False)
+        torch.save({**made, "critic": critic.state_dict()}, path)
+    print(f"-> {path}")
+
+
+if __name__ == "__main__":
+    main()

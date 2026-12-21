@@ -14,7 +14,8 @@ cross) the copy's first fighter is set as the engine's stood `--before` actions
 before it took effect, joints, speeds and all, its lowest sole as far off the
 floor, the other fighter out of reach, and given the engine's actions from
 there. It prints how far the hips and each foot then went in both, and how far
-each joint of the legs was behind in the copy or ahead.
+each joint of the legs was behind in the copy or ahead; for a punch, how far
+and how fast its fist went, and how the arm and the trunk that carry it turned.
 
 Built on 2026-12-20, when the engine's fighters were found to fall forward
 over a lead foot that did not step: 0.6 s after a step-in key it had gone 25 to
@@ -41,6 +42,9 @@ from replay_ai import reset_at  # noqa: E402
 
 MOVES = {"stand": 0, "in": 1, "out": 2, "jab": 3, "cross": 4}
 LEGS = [7, 8, 9, 13, 14, 15]
+# What carries the lead fist (the jab's) and the rear one's: the shoulder, the
+# elbow and the wrist, and the two joints of the back.
+ARMS = {"jab": (0, fe.ARM_PLACES[0]), "cross": (1, fe.ARM_PLACES[1])}
 
 
 def table(path: Path) -> tuple[dict[str, int], np.ndarray]:
@@ -111,6 +115,16 @@ class Copy:
         return np.array([hips[0] * 100, *(x.flatten() * 100), *(off * 100), f.leans()[0], *f.turns(), hips[1] * 100,
                          *self.pulls()])
 
+    def fists(self) -> np.ndarray:
+        """How far forward of the hips each fist's knuckles are, then how far
+        over them, and each shoulder forward of them, in centimetres."""
+        d, s = self.p.data, self.p.sides[0]
+        f = s.f
+        hips = f.own(f.pelvis[1])
+        fists = [(f.own(k) - hips) * f.H * 100 for k in s.knuckles]
+        shoulders = [(f.own(k)[0] - hips[0]) * f.H * 100 for k in s.shoulders]
+        return np.array([fists[0][0], fists[1][0], fists[0][1], fists[1][1], *shoulders])
+
     def pulls(self) -> np.ndarray:
         """How hard each joint's muscles pull, as a share of their fresh
         strength (a long muscle's left at 0)."""
@@ -123,6 +137,38 @@ class Copy:
         out[one] = np.clip(torque[one], low, high) / f.max_torque[one]
         return out
 
+    def pose(self, row: np.ndarray, then: np.ndarray, c: dict[str, int]) -> None:
+        """The first fighter's joints as the engine's stood on `row`, its hips as
+        far forward as they had gone since `then`."""
+        p = self.p
+        m, d, s = p.model, p.data, p.sides[0]
+        f = s.f
+        f.turn_to(row[c["turn0"]:c["turn0"] + fe.JOINTS] - f.turn_now)
+        slid = np.array([row[c["trunk1"]], row[c["trunk2"]], 0.0, 0.0]) / 10.0 * f.H
+        slid[2] = (row[c["trunk0"]] / 10.0 - f.stance_hip_turn) * f.H
+        slid[3] = -slid[2]
+        d.qpos[[m.jnt_qposadr[j] for j in self.seats]] = slid
+        s.seats = slid
+        # The pelvis's lean by the root's turn, whose way round is measured.
+        d.qpos[self.turn] = 0.0
+        mujoco.mj_kinematics(m, d)
+        straight = f.leans()[0]
+        d.qpos[self.turn] = 0.1
+        mujoco.mj_kinematics(m, d)
+        way = np.sign(f.leans()[0] - straight)
+        d.qpos[self.turn] = way * (row[c["pelvis"]] - straight)
+        mujoco.mj_kinematics(m, d)
+        d.qpos[f.root_x] += (row[c["hips_x"]] - then[c["hips_x"]]) * f.H - (f.own(f.pelvis[1])[0] * f.H)
+
+    def engine_fists(self, rows: np.ndarray, c: dict[str, int]) -> np.ndarray:
+        """`fists` with the joints as the engine's stood on each of `rows`."""
+        out = []
+        for row in rows:
+            self.pose(row, row, c)
+            mujoco.mj_kinematics(self.p.model, self.p.data)
+            out.append(self.fists())
+        return np.array(out)
+
     def set(self, now: np.ndarray, then: np.ndarray, off_cm: float, c: dict[str, int]) -> None:
         """The first fighter as the engine's stood on row `now`, moving as it
         had from the row `then`, a step before."""
@@ -130,30 +176,10 @@ class Copy:
         reset_at(p, 1.3)
         m, d, s = p.model, p.data, p.sides[0]
         f = s.f
-        joints = slice(c["turn0"], c["turn0"] + fe.JOINTS)
         dt = 1.0 / 60.0
-
-        def pose(row: np.ndarray) -> None:
-            f.turn_to(row[joints] - f.turn_now)
-            slid = np.array([row[c["trunk1"]], row[c["trunk2"]], 0.0, 0.0]) / 10.0 * f.H
-            slid[2] = (row[c["trunk0"]] / 10.0 - f.stance_hip_turn) * f.H
-            slid[3] = -slid[2]
-            d.qpos[[m.jnt_qposadr[j] for j in self.seats]] = slid
-            s.seats = slid
-            # The pelvis's lean by the root's turn, whose way round is measured.
-            d.qpos[self.turn] = 0.0
-            mujoco.mj_kinematics(m, d)
-            straight = f.leans()[0]
-            d.qpos[self.turn] = 0.1
-            mujoco.mj_kinematics(m, d)
-            way = np.sign(f.leans()[0] - straight)
-            d.qpos[self.turn] = way * (row[c["pelvis"]] - straight)
-            mujoco.mj_kinematics(m, d)
-            d.qpos[f.root_x] += (row[c["hips_x"]] - then[c["hips_x"]]) * f.H - (f.own(f.pelvis[1])[0] * f.H)
-
-        pose(then)
+        self.pose(then, then, c)
         before = d.qpos.copy()
-        pose(now)
+        self.pose(now, then, c)
         # The feet as far off the floor as the engine's lower foot.
         low = float((d.geom_xpos[self.ends, 2] - m.geom_size[self.ends, 0]).min())
         d.qpos[f.root_z] += off_cm / 100.0 - low
@@ -175,8 +201,9 @@ class Copy:
         # The muscles' aims as they had settled on the action before.
         aims = f.aims(held)
         p.data.act[p.model.actuator_actadr[f.servo]] = aims
-        rows = [self.places()]
-        p.on_engine_step = lambda: rows.append(self.places())
+        read = lambda: np.concatenate([self.places(), self.fists()])  # noqa: E731
+        rows = [read()]
+        p.on_engine_step = lambda: rows.append(read())
         for action in actions:
             p.step(np.stack([action, self.still]).astype(np.float32))
         p.on_engine_step = None
@@ -234,7 +261,8 @@ def main():
         own = np.concatenate([rows[first:first + n][:, place], moves[first:first + n][:, [mc["pelvis"]]],
                               moves[first:first + n][:, mc["turn0"]:mc["turn0"] + fe.JOINTS],
                               rows[first:first + n][:, [rc["hips_y"]]],
-                              moves[first:first + n][:, mc["pull0"]:mc["pull0"] + fe.JOINTS]], axis=1)
+                              moves[first:first + n][:, mc["pull0"]:mc["pull0"] + fe.JOINTS],
+                              copy.engine_fists(moves[first:first + n], mc)], axis=1)
         engine.append(own)
         copied.append(path[:n])
         kept.append((rows[first, rc["seed"]], rows[first, rc["step"]], rows[first, rc["body"]]))
@@ -265,6 +293,25 @@ def main():
         for j in LEGS:
             line += f" {100 * np.mean(e[:, k, 25 + j]):+4.0f}/{100 * np.mean(c[:, k, 25 + j]):+4.0f}"
         print(line)
+    if args.move in ARMS:
+        hand, arm = ARMS[args.move]
+        fist = e.shape[2] - 6 + hand
+        gone = lambda w: w[:, :, fist] + w[:, :, 0]  # noqa: E731  (forward in the world: over the hips, and the hips)
+        print("  the punching fist, engine / copy: seconds after the key | how far it went forward, cm | how fast, m/s | its shoulder forward "
+              "of the hips, cm | the shoulder, elbow and wrist, and the two joints of the back, degrees | how hard the shoulder and elbow pull, %")
+        for k in range(start, e.shape[1]):
+            line = f"  {(k - start) / 60:+.3f} |"
+            line += f" {np.mean(gone(e)[:, k] - gone(e)[:, start]):+5.1f}/{np.mean(gone(c)[:, k] - gone(c)[:, start]):+5.1f} |"
+            line += f" {np.mean(gone(e)[:, k] - gone(e)[:, k - 1]) * 0.6:+5.2f}/{np.mean(gone(c)[:, k] - gone(c)[:, k - 1]) * 0.6:+5.2f} |"
+            line += f" {np.mean(e[:, k, fist + 4]):+5.1f}/{np.mean(c[:, k, fist + 4]):+5.1f} |"
+            for j in (*arm, *fe.TRUNK_PLACES):
+                line += f" {deg(np.mean(e[:, k, 8 + j])):+5.0f}/{deg(np.mean(c[:, k, 8 + j])):+5.0f}"
+            line += " |"
+            for j in arm[:2]:
+                line += f" {100 * np.mean(e[:, k, 25 + j]):+4.0f}/{100 * np.mean(c[:, k, 25 + j]):+4.0f}"
+            print(line)
+        most = [np.max(np.diff(gone(w)[:, start:], axis=1), axis=1) * 0.6 for w in (e, c)]
+        print(f"  the fist's fastest forward: engine {np.mean(most[0]):.2f} m/s, copy {np.mean(most[1]):.2f}")
     if args.paths:
         np.savez(args.paths, engine=e, copy=c, kept=np.array(kept), start=start)
     # One number for how far the two part: the feet (cm) and the legs' joints

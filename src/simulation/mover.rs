@@ -1753,7 +1753,6 @@ impl World {
         })
     }
 
-    /// Where the middle of the head of the body nearest body `body` is.
     /// Where a body punch at the body nearest body `body` aims: under its
     /// ribs, the solar plexus and the liver, `BODY_TARGET` of the way down
     /// its lower back's bone from the chest.
@@ -1776,16 +1775,32 @@ impl World {
             .min_by(|p, q| (p.x - own).abs().total_cmp(&(q.x - own).abs()))
     }
 
-    pub(super) fn opponents_head(&self, body: usize) -> Option<Vec2> {
+    /// The skull of the body nearest body `body`, by where punches aim at it.
+    fn opponents_skull(&self, body: usize) -> Option<&BoneSegment> {
         let own = self.midline_of(body)?;
         let skull = |bone: &BoneSegment| {
             bone.part == BonePart::Skull && bone.body as usize != body && !bone.splinter
         };
+        let away = |bone: &BoneSegment| (lerp(bone.a, bone.b, AIM_UP_THE_SKULL).x - own).abs();
         self.bones
             .iter()
             .filter(|bone| skull(bone))
-            .map(|bone| lerp(bone.a, bone.b, AIM_UP_THE_SKULL))
-            .min_by(|p, q| (p.x - own).abs().total_cmp(&(q.x - own).abs()))
+            .min_by(|p, q| away(p).total_cmp(&away(q)))
+    }
+
+    /// Where a punch at the head of the body nearest body `body` aims, its
+    /// jaw.
+    pub(super) fn opponents_head(&self, body: usize) -> Option<Vec2> {
+        self.opponents_skull(body)
+            .map(|skull| lerp(skull.a, skull.b, AIM_UP_THE_SKULL))
+    }
+
+    /// The side-view fighter nearest body `body`, whose head its punches aim
+    /// at (`opponents_head`) and whose body its AI sees
+    /// (`Materials::ai_sees_body`).
+    pub(super) fn opponent_of(&self, body: usize) -> Option<usize> {
+        let other = self.opponents_skull(body)?.body as usize;
+        self.bodies[other].fighter.is_some().then_some(other)
     }
 
     /// How far side-view fighter `body` can still step toward the fighter

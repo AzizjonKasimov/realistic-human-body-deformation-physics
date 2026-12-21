@@ -14,6 +14,7 @@ feet's slide, and how hard its muscles work, every half second.
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -21,7 +22,7 @@ import mujoco
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fighter_env import FIGHT, JOINTS, STEPS_PER_ACTION, Fighter  # noqa: E402
+from fighter_env import BODY_PARTS, FIGHT, JOINTS, STEPS_PER_ACTION, Fighter  # noqa: E402
 
 NAMES = (
     ["hips height", "hips fwd", "hips up", "pelvis lean", "chest lean"]
@@ -65,6 +66,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--folder", type=Path, default=Path("output/mujoco"))
     parser.add_argument("--seconds", type=float, default=3.0)
+    parser.add_argument("--skeleton", type=Path,
+                        help="the engine's fighter as `print_skeleton` writes it now, for where each part of the body the "
+                             "other fighter's AI sees stands (fighter_env.BODY_PARTS): a copy built before 2026-12-21 "
+                             "does not hold it (default: the copy's own skeleton.json)")
     args = parser.parse_args()
 
     f = Fighter(args.folder)
@@ -76,6 +81,16 @@ def main():
     for i in np.argsort(-diff)[:5]:
         if diff[i] > 1e-4:
             print(f"  {NAMES[i]:>12}: copy {seen[i]:+.5f}, engine {engine[i]:+.5f}")
+
+    # Where each part of its body stands from its hips, as the other's AI sees it.
+    skeleton = json.loads((args.skeleton or args.folder / "skeleton.json").read_text(encoding="utf-8"))
+    if "body_places" in skeleton:
+        if skeleton["body_parts"] != BODY_PARTS:
+            raise SystemExit("the engine and the practice show the other's body in another order (one_ai::BODY_PARTS)")
+        places = (f.places(f.parts) - f.own(f.pelvis[1])).reshape(-1)
+        off = np.abs(places - np.array(skeleton["body_places"])).reshape(-1, 2).max(axis=1)
+        print(f"Its body's parts, as the other's AI sees them, against the engine's: at most {off.max() * f.H * 1000:.2f} mm "
+              f"off ({BODY_PARTS[int(off.argmax())]})")
 
     # Each joint's turn against its coordinate.
     worst = 0.0

@@ -51,7 +51,8 @@ from pair_gpu import RING, PairGpu  # noqa: E402
 BLOCKS = {"hips": (fe.HIPS, fe.SPEED), "speed": (fe.SPEED, fe.LEANS), "leans": (fe.LEANS, fe.TURNS),
           "turns": (fe.TURNS, fe.TURN_SPEEDS), "turn speeds": (fe.TURN_SPEEDS, fe.PLACES),
           "places": (fe.PLACES, fe.TRUNK), "trunk": (fe.TRUNK, fe.MOVE), "move": (fe.MOVE, fe.AGE),
-          "age": (fe.AGE, fe.OTHER), "other": (fe.OTHER, fe.LAST), "last": (fe.LAST, fe.OBS)}
+          "age": (fe.AGE, fe.OTHER), "other": (fe.OTHER, fe.LAST), "last": (fe.LAST, fe.BODY),
+          "the other's body": (fe.BODY, fe.PLACE), "its place": (fe.PLACE, fe.OBS)}
 
 
 class PolicyActions:
@@ -121,7 +122,7 @@ def load_practice(gpu: PairGpu, worlds) -> None:
         torch_state = {name: getattr(gpu, name).cpu().numpy() for name in (
             "p_guard", "p_set_off", "p_thrown", "p_bent_back", "p_back_paid", "p_counted", "player", "move", "age",
             "walk_left", "walk_forward", "first", "punch_key", "walk_key", "last", "hips_before", "turns_before", "jaw_began",
-            "load", "time", "p_age", "p_landed_after", "shove_in", "shove_left", "floored", "up_for", "limit")}
+            "others_before", "others_began", "place", "called", "creep", "load", "time", "p_age", "p_landed_after", "shove_in", "shove_left", "floored", "up_for", "limit")}
         for w, world in enumerate(worlds):
             host["knocked_out"][w] = world.knocked_out
             torch_state["time"][w], torch_state["limit"][w] = world.time, world.limit
@@ -186,6 +187,11 @@ def load_practice(gpu: PairGpu, worlds) -> None:
                 torch_state["hips_before"][w, k] = side.before["hips"]
                 torch_state["turns_before"][w, k] = side.before["turns"]
                 torch_state["jaw_began"][w, k] = side.jaw_began
+                torch_state["others_before"][w, k] = side.others_before
+                torch_state["others_began"][w, k] = side.others_began
+                torch_state["place"][w, k] = side.place
+                torch_state["called"][w, k] = side.called
+                torch_state["creep"][w, k] = side.creep
                 # The shove under way and the next one's time (`pair_env.PUSHES`): the GPU pushes
                 # with the CPU's, whose draws are its own.
                 host["shove"][w, k] = side.shove_force
@@ -574,11 +580,21 @@ def main():
     p.add_argument("--pushes", action="store_true", help="the fighters shoved now and then (pair_env.PUSHES)")
     p.add_argument("--eyes", type=float, default=0.0, help="what turning the face off the other costs (pair_env.EYES)")
     p.add_argument("--ends", type=float, default=0.0, help="what resting on the joints' stops costs (pair_env.ENDS)")
+    p.add_argument("--crowding", type=float, default=0.0, help="what standing too near the other costs (pair_env.CROWDING)")
+    p.add_argument("--places", action="store_true", help="each fighter paid for standing at its place (pair_env.PLACES)")
+    p.add_argument("--tiring", type=float, default=0.0, help="what tiring its arms costs (pair_env.TIRING)")
+    p.add_argument("--tired-arms", type=float, default=1.0, help="how weak an arm may begin (pair_env.TIRED_ARMS)")
+    p.add_argument("--punch-creep", type=float, default=0.0, help="how far a punch leaves a fighter ahead of its place (pair_env.PUNCH_CREEP)")
+    p.add_argument("--mashers", action="store_true", help="players among them who mash the punches (pair_env.PLAYERS_MASHING)")
     p.add_argument("--rises", type=float, metavar="SHARE",
                    help="practice going on after a fall, this share of fighters beginning on the floor (pair_env.RISES)")
     args = p.parse_args()
     pe.PUSHES = args.pushes
     pe.EYES, pe.ENDS = args.eyes, args.ends
+    pe.CROWDING, pe.PLACES = args.crowding, args.places
+    pe.TIRING, pe.TIRED_ARMS, pe.PUNCH_CREEP = args.tiring, args.tired_arms, args.punch_creep
+    if args.mashers:
+        pe.PLAYERS = pe.PLAYERS_MASHING
     if args.rises is not None:
         pe.RISES, pe.START_DOWN = True, args.rises
     result = 0

@@ -418,6 +418,14 @@ pub(super) struct AiMover {
     /// one AI for all moves sees of its move and of how fast it moves.
     move_age: f64,
     previous: Option<Reading>,
+    /// Where the other fighter's body was at the start of the action before,
+    /// in its own frame, with `Materials::ai_sees_body`: what it sees of how
+    /// fast the other moves (`one_ai::body_seen`).
+    other_before: Option<one_ai::BodyPlaces>,
+    /// Its place along the way it faces, in its own frame, where its steps'
+    /// keys send it, with `Materials::ai_keeps_place` (`World::keep_place`);
+    /// none before its first action, and while it is down.
+    place: Option<f64>,
     /// How it stood at the last step and at the step before, with
     /// `Materials::ai_present_speeds`: the one AI sees its speeds as the
     /// change over the world's last step (`one_ai::present_motion`).
@@ -620,6 +628,8 @@ impl AiMover {
             practice: None,
             move_age: 0.0,
             previous: None,
+            other_before: None,
+            place: None,
             stood: None,
             step_ago: None,
             last_action: Vec::new(),
@@ -888,7 +898,12 @@ impl World {
         let dt = self.materials.fixed_dt;
         if let Some(walk) = &mut ai.walk {
             walk.age += dt;
-            if walk.age >= WALK_SECONDS + WALK_GRACE {
+            let most = if self.materials.ai_keeps_place {
+                one_ai::PLACE_WALK_SECONDS
+            } else {
+                WALK_SECONDS + WALK_GRACE
+            };
+            if walk.age >= most {
                 ai.walk = None;
             }
         }
@@ -973,6 +988,8 @@ impl World {
             ai.follow.begin_at(self, body, 0.0);
             ai.move_age = 0.0;
             ai.previous = None;
+            ai.other_before = None;
+            ai.place = None;
             ai.last_action.clear();
             ai.sensed.clear();
             // Its move list begins afresh too, doing nothing where it stands.
@@ -1010,6 +1027,7 @@ impl World {
         if let (Some(ghost), Some(feet)) = (ai.ghost.as_mut(), self.fighter_feet(body)) {
             ghost.anchor_ghost(feet);
         }
+        self.keep_place(body, ai);
         if !ai.down {
             self.follow_punch(body, ai);
             self.choose_move(body, ai);
@@ -1027,8 +1045,47 @@ impl World {
         };
         if ai.free() {
             ai.previous = Some(read_fighter(self, body));
+            ai.other_before = self.others_body(body);
         }
         Some(seen)
+    }
+
+    /// The place of fighter `body`, moved by its AI, for the action it now
+    /// begins, with `Materials::ai_keeps_place` (`one_ai::place_kept`). A step
+    /// ends once its fighter stands there, or past it
+    /// (`one_ai::PLACE_NEAR`).
+    fn keep_place(&self, body: usize, ai: &mut AiMover) {
+        if !self.materials.ai_keeps_place || !ai.free() {
+            return;
+        }
+        if ai.down {
+            ai.place = None;
+            return;
+        }
+        let stepped = ai.walk.filter(|walk| self.just_pressed(walk));
+        let room = self.hips_room(body) + super::mover::NEAREST_STAND - one_ai::PLACE_ROOM;
+        let at = one_ai::stands_at(&read_fighter(self, body));
+        let place = one_ai::place_kept(ai.place, at, stepped.map(|walk| walk.forward), room);
+        ai.place = Some(place);
+        let left = |walk: Walk| if walk.forward { place - at } else { at - place };
+        if ai.walk.is_some_and(|walk| left(walk) < one_ai::PLACE_NEAR) {
+            ai.walk = None;
+        }
+    }
+
+    /// Whether a step's key came since the AI's last action.
+    fn just_pressed(&self, walk: &Walk) -> bool {
+        walk.age <= action_seconds(self) + 1e-9
+    }
+
+    /// Where each part of the body of the fighter in front of side-view
+    /// fighter `body` is, in `body`'s own frame, with
+    /// `Materials::ai_sees_body` (`one_ai::body_places`).
+    fn others_body(&self, body: usize) -> Option<one_ai::BodyPlaces> {
+        if !self.materials.ai_sees_body {
+            return None;
+        }
+        Some(one_ai::body_places(self, body, self.opponent_of(body)?))
     }
 
     /// What fighter `body`'s one AI senses now, `fresh` as it is now, its
@@ -1057,7 +1114,16 @@ impl World {
         };
         let intended = base - one_ai::MOVES.len() - 4 - targets..base - 3;
         late[intended.clone()].copy_from_slice(&fresh[intended]);
-        late[base..].copy_from_slice(&fresh[base..]);
+        // The other's body, seen after them, reaches it late as its jaw does;
+        // where its own place is, last of all, does not.
+        if self.materials.ai_sees_body {
+            let place = fresh.len() - 1;
+            let body = place - one_ai::BODY_SEEN;
+            late[base..body].copy_from_slice(&fresh[base..body]);
+            late[place] = fresh[place];
+        } else {
+            late[base..].copy_from_slice(&fresh[base..]);
+        }
         late
     }
 
@@ -1114,8 +1180,9 @@ impl World {
     /// and for every fighter training moves (`target_inputs`): the place the
     /// hand-written punches aim at too. A move that is no punch aims at
     /// nothing. And how many of its first numbers are its body and the
-    /// other fighter, before the one AI's own last action, which it senses
-    /// late (`World::sensed_late`).
+    /// other fighter's jaw, before the one AI's own last action and, with
+    /// `Materials::ai_sees_body`, the other fighter's whole body, which it
+    /// senses late (`World::sensed_late`).
     fn ai_senses(&self, body: usize, ai: &AiMover) -> (Vec<f32>, usize) {
         if ai.free() {
             // Where its move list wants it, with `Materials::ai_targets`; its
@@ -1167,6 +1234,16 @@ impl World {
                         *told = 1.0;
                     }
                 }
+            }
+            if self.materials.ai_sees_body {
+                seen.extend(one_ai::body_seen(
+                    self.others_body(body).as_ref(),
+                    ai.other_before.as_ref(),
+                    read_fighter(self, body).hips,
+                    action_seconds(self),
+                ));
+                let at = one_ai::stands_at(&read_fighter(self, body));
+                seen.push(ai.place.map_or(0.0, |place| place - at) as f32);
             }
             return (seen, base);
         }
@@ -2031,10 +2108,7 @@ impl World {
     fn choose_move(&mut self, body: usize, ai: &mut AiMover) {
         // A walk pressed since the last action, which goes before a punch
         // under way.
-        let walked = ai
-            .walk
-            .filter(|walk| walk.age <= action_seconds(self) + 1e-9)
-            .is_some();
+        let walked = ai.walk.is_some_and(|walk| self.just_pressed(&walk));
         let asked = ai.punch.take();
         let wanted = if let Some(punch) = asked {
             punch
@@ -2087,6 +2161,14 @@ impl World {
                 practice.punch_fastest = 0.0;
                 practice.proper_done = false;
             }
+        } else if walked {
+            // The step's key again before the last step was done: another
+            // step, whose clock starts again, as in practice
+            // (`pair_env.PairPractice._next_move`). It ran on instead until
+            // 2026-12-21, past any step the AI had practised, and a fighter
+            // whose player kept pressing a step came to stand still, leaning
+            // over its front foot, for as long as it was pressed.
+            ai.move_age = 0.0;
         }
     }
 
@@ -2192,11 +2274,13 @@ mod tests {
     mod hits;
     mod landings;
     mod leaning;
+    mod mashing;
     mod muscles;
     mod one_leg;
     mod replay;
     mod rises;
     mod rocked;
+    mod sees_body;
     mod targets;
     mod walk;
     mod wrists;

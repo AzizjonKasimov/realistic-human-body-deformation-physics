@@ -467,6 +467,19 @@ fn print_skeleton() {
     let seen = one_ai::free_observation(&world, 0, None, Clip::Stand, 0.0, None, None, None, false);
     let seen: Vec<f64> = seen.iter().map(|&v| f64::from(v)).collect();
     let _ = writeln!(out, "  \"observation\": {},", numbers(&seen));
+    // Where each part of its body is from its hips, as another fighter's AI
+    // sees it (`one_ai::body_places`), for `check_model.py` to set the copy's
+    // beside.
+    let places: Vec<f64> = one_ai::body_places(&world, 0, 0)
+        .iter()
+        .flat_map(|place| [place.0 - reading.hips.0, place.1 - reading.hips.1])
+        .collect();
+    let names: Vec<String> = one_ai::BODY_PARTS
+        .iter()
+        .map(|name| format!("\"{name}\""))
+        .collect();
+    let _ = writeln!(out, "  \"body_parts\": [{}],", names.join(", "));
+    let _ = writeln!(out, "  \"body_places\": {},", numbers(&places));
     // How fast each step goes, as the move's pay asks (`one_ai::task_reward`),
     // in metres a second, and how far a hand may stand off its guard before
     // it costs (`ai_fighters::GUARD_ROOM`, metres).

@@ -631,6 +631,21 @@ function Get-GroupCounts($Trial, [string]$Count) {
     }
     return $byGroup
 }
+# For how many seconds the two fighters stood pressed together in a trial's
+# bouts, chest to chest (the game's trial.rs, PRESSED), by group, or nothing
+# when its game did not count it: the AI's fighters did for 42% of the time
+# before 2026-12-21, which no check had shown.
+function Get-Pressed($Trial) {
+    $counted = @($Trial.Groups | Where-Object { "$($_.pressed_s)" -ne "" })
+    if (-not $counted) {
+        return $null
+    }
+    $byGroup = @{}
+    foreach ($group in $counted) {
+        $byGroup["$($group.level) $($group.player)"] = [int]$group.pressed_s
+    }
+    return $byGroup
+}
 # A trial's bouts in which a fighter went down, each by its level, player,
 # and seed.
 function Get-Falls($Trial) {
@@ -704,6 +719,7 @@ function Add-BoutDrift([string]$Check, [string]$Mode) {
         @{ Name = "bouts in which a fighter went down"; Of = " of $bouts"; Now = Get-Falls $now; Ref = $(if ($compared) { Get-Falls $ref }) }
         @{ Name = "joints left out of place or torn"; Of = ""; Now = Get-GroupCounts $now "out"; Ref = $(if ($compared) { Get-GroupCounts $ref "out" }) }
         @{ Name = "steps a fallen fighter's joint stood folded past its range"; Of = ""; Now = Get-GroupCounts $now "folded"; Ref = $(if ($compared) { Get-GroupCounts $ref "folded" }) }
+        @{ Name = "seconds the two stood pressed together"; Of = " of $([int]($bouts * $now.Round))"; Now = Get-Pressed $now; Ref = $(if ($compared) { Get-Pressed $ref }) }
     )
     # Pairs only of the groups both sides played.
     $bothGroups =[System.Collections.Generic.HashSet[string]]::new([string[]]@($now.Groups | ForEach-Object { "$($_.level) $($_.player)" }))

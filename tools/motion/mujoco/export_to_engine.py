@@ -9,9 +9,12 @@ Writes `RUN\\engine\\`: `ais\\free.bin` (the engine's AI file, `export_policy.py
 best AI so far, so that the engine builds the body the copy was made from;
 the body is the settings the copy was built from instead, its
 `fighter_meta.json`'s, where they are not `--base`'s, as a copy with the real
-neck's are, 2026-12-17; `--set NAME=VALUE` lays a setting over them, such as
-`muscle_lag=0.02` for an AI practised on muscles that follow a command over
-that long),
+neck's are, 2026-12-17; `ai_sees_body=true` always, since the AI takes the
+other's whole body in, one from before it saw that with no weight on it, and
+`ai_keeps_place=true` for one that practised with places, `ppo.py --places`;
+`--set
+NAME=VALUE` lays a setting over them, such as `muscle_lag=0.02` for an AI
+practised on muscles that follow a command over that long),
 and `learner.pt`: `--base`'s learner with this actor in place of its own and
 no practice memory, for `train.py --one-ai --init RUN\\engine --fresh-critics
 --fresh-buffer`. `--fresh` writes the control instead, into `RUN\\fresh\\`: a new
@@ -168,11 +171,12 @@ def main():
     base_body = (args.base / "ais" / "settings.txt").read_text(encoding="utf-8").split()
     if built and built != base_body:
         (out / "ais" / "settings.txt").write_bytes(("\n".join(built) + "\n").encode("utf-8"))
-    if args.set:
-        path = out / "ais" / "settings.txt"
-        laid = dict(line.split("=", 1) for line in path.read_text(encoding="utf-8").split())
-        laid.update(item.split("=", 1) for item in args.set)
-        path.write_bytes(("\n".join(f"{name}={value}" for name, value in laid.items()) + "\n").encode("utf-8"))
+    path = out / "ais" / "settings.txt"
+    laid = dict(line.split("=", 1) for line in path.read_text(encoding="utf-8").split())
+    learned = ["ai_sees_body=true"] + (["ai_keeps_place=true"] if saved.get("places") else [])
+    laid.update(item.split("=", 1) for item in learned + args.set)
+    path.write_bytes(("\n".join(f"{name}={value}" for name, value in laid.items()) + "\n").encode("utf-8"))
+    if built and built != base_body:
         print(f"the body the copy was built from ({folder}): {', '.join(s for s in built if s not in base_body)} besides --base's")
     actor = PpoActor(np.zeros(OUTS, dtype=np.float32))
     load_actor(actor, saved["actor"])

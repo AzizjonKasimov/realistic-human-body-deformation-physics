@@ -1,8 +1,8 @@
 """The MuJoCo practice gym's fighter: the rigid copy `build_model.py` writes,
 read as the engine reads its fighter, so that an AI trained here sees and
 acts exactly as the engine's one AI does (`one_ai::free_observation`,
-`one_ai::free_turns`, `--last-action`): 80 numbers in, 20 out, 30 times a
-second.
+`one_ai::free_turns`, `--last-action`, `ai_sees_body`, `ai_keeps_place`): 149
+numbers in, 20 out, 30 times a second.
 
 What it sees, in order (`learner_health.py`'s names):
   0      hips height (the pelvis's lower end over the floor, body heights)
@@ -16,6 +16,13 @@ What it sees, in order (`learner_health.py`'s names):
   56     the move's age over 2 s, at most 1
   57-59  whether there is another fighter, and its jaw from the hips (none here)
   60-79  its own last action
+  80-147 the other fighter's whole body (`one_ai::body_seen`, the user's decision
+         of 2026-12-21; before it, 80 numbers): for each of `BODY_PARTS`, its
+         place forward and up from the hips, then its speed forward and up over
+         the last action (body heights a second), all 0 with no other fighter
+  148    how far forward of where it stands its place is, where its steps' keys
+         have sent it (`pair_env.PLACES`, `one_ai::PlaceKept`; body heights), 0
+         in a practice without places
 What it does: 20 numbers in [-1, 1], each of the first 16 a joint's aim from
 the low end of its range (-1) to the high (1); the toes' two (16, 17) are not
 read (stiff feet), and the trunk's two (18, 19) turn the pelvis and the
@@ -44,10 +51,17 @@ SOLE_GRIP = (0.6, 1.1)
 MUSCLE_TIME_DEFAULT = 0.02
 MUSCLE_TIMES = (0.01, 0.05)
 
-OBS = 80
 ACT = 20
 JOINTS = 16
 FIGHT = 60  # what it sees of the fight, before its own last action
+# The parts of the other fighter's body it sees, in the engine's order
+# (`one_ai::BODY_PARTS`), after its own last action, four numbers each; and how
+# many numbers an AI from before it saw them takes (`ppo.load_actor` widens it).
+BODY_PARTS = ["hips", "waist", "neck", "jaw", "crown", "lead shoulder", "rear shoulder", "lead elbow", "rear elbow",
+              "lead fist", "rear fist", "lead knee", "rear knee", "lead heel", "rear heel", "lead ball", "rear ball"]
+BODY = FIGHT + ACT
+PLACE = BODY + 4 * len(BODY_PARTS)
+OBS = PLACE + 1
 STEPS_PER_ACTION = 8  # 1/30 s at the copy's 1/240 s step
 ACTION_SECONDS = 1.0 / 30.0
 MOVE_AGE_MOST = 2.0
@@ -135,6 +149,11 @@ class Fighter:
         self.skull = (self.site(rig["skull"], "a"), self.site(rig["skull"], "b"))
         self.feet = [self.site(b, "mid") for b in rig["feet"]]
         self.fists = [self.site(b, "mid") for b in rig["hands"]]
+        # `BODY_PARTS`, as the other fighter's AI sees them (`one_ai::body_places`).
+        self.parts = np.array(
+            [self.pelvis[1], *self.thorax, *self.skull]
+            + [self.site(b, "a") for name in ("upper_arms", "forearms") for b in rig[name]] + self.fists
+            + [self.site(b, "a") for name in ("shins", "feet") for b in rig[name]] + [self.site(b, "b") for b in rig["feet"]])
         pairs = meta["hinge_bones"]
         self.bone_a = np.array([[self.site(a, "a"), self.site(a, "b")] for a, _ in pairs])
         self.bone_b = np.array([[self.site(b, "a"), self.site(b, "b")] for _, b in pairs])
@@ -170,6 +189,11 @@ class Fighter:
         height."""
         p = self.data.site_xpos[site]
         return np.array([p[0] * self.facing, p[2]]) / self.H
+
+    def places(self, sites: np.ndarray) -> np.ndarray:
+        """Many sites' places in the fighter's own frame, a row each (`own`)."""
+        p = self.data.site_xpos[sites]
+        return np.stack([p[:, 0] * self.facing, p[:, 2]], axis=1) / self.H
 
     def bone_angle(self, ends) -> np.ndarray:
         p = self.data.site_xpos
@@ -305,11 +329,15 @@ class Fighter:
         ], dtype=np.float32)
 
     def observation(self, before: dict | None, move: int, age: float, last_action: np.ndarray,
-                    jaw: np.ndarray | None = None, trunk: np.ndarray | None = None) -> np.ndarray:
+                    jaw: np.ndarray | None = None, trunk: np.ndarray | None = None,
+                    others: np.ndarray | None = None, others_before: np.ndarray | None = None,
+                    place_off: float = 0.0) -> np.ndarray:
         """What the one AI sees (`one_ai::free_observation`), `before` the
         reading an action ago (None: a fighter just begun sees itself still),
         `jaw` where the other fighter's jaw is in the fighter's own frame
-        (body heights), if there is one."""
+        (body heights), if there is one, `others` where each of its
+        `BODY_PARTS` is there and `others_before` an action ago (None: seen
+        still), `place_off` how far forward of it its place is."""
         now = self.reading()
         before = before or now
         out = np.zeros(OBS, dtype=np.float32)
@@ -328,7 +356,11 @@ class Fighter:
         if jaw is not None:
             out[OTHER] = 1.0
             out[OTHER + 1 : OTHER + 3] = jaw - now["hips"]
-        out[LAST:] = last_action
+        out[LAST : LAST + ACT] = last_action
+        if others is not None:
+            speeds = (others - (others if others_before is None else others_before)) / ACTION_SECONDS
+            out[BODY:PLACE] = np.concatenate([others - now["hips"], speeds], axis=1).reshape(-1)
+        out[PLACE] = place_off
         return out
 
     # -- acting --------------------------------------------------------

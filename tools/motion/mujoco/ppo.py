@@ -59,7 +59,7 @@ import torch
 import torch.nn as nn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fighter_env import ACT, JOINTS, OBS  # noqa: E402
+from fighter_env import ACT, JOINTS, LEG_PLACES, OBS, PLACE  # noqa: E402
 
 # What the copy never varies, masked from the AI (indices of what it sees):
 # its last action's toes (stiff feet). With `--rises` their places tell it
@@ -83,9 +83,16 @@ JAB_SEEN, CROSS_SEEN, AGE_SEEN = 54, 55, 56
 # The info columns logged (`pair_env.INFO_NAMES`, by name), how hard each landing on the head
 # turned it and the weight behind its fist last.
 INFO = ["task", "effort", "guard", "jump", "speed", "move", "proper", "landed", "landing_speed", "punched",
-        "guard_hit", "guard_hit_speed", "head_turn", "landing_weight", "body_speed", "eyes", "ends", "down", "rose"]
+        "guard_hit", "guard_hit_speed", "head_turn", "landing_weight", "body_speed", "eyes", "ends", "down", "rose", "crowd",
+        "place_off", "tiring"]
 NORM_EPS = 1e-3  # as `xqc.Norms`'s batch norm
 WIDTH, DEPTH = 256, 4  # as `xqc.Actor` (ACTOR_WIDTH, ACTOR_DEPTH)
+
+
+def widened(weight: torch.Tensor, size: int = OBS) -> torch.Tensor:
+    """A saved first layer's weights ((outputs, inputs)), of an AI that saw fewer numbers, with the
+    ones it never saw at 0: they came last (`fighter_env.BODY_PARTS`), so it answers as it did."""
+    return nn.functional.pad(weight, (0, size - weight.shape[1]))
 
 
 def is_down(obs: torch.Tensor) -> torch.Tensor:
@@ -158,6 +165,14 @@ class Normaliser(nn.Module):
         mask[list(masked)] = 0.0
         self.register_buffer("mask", mask)
 
+    def _load_from_state_dict(self, state, prefix, *rest):
+        """Set from a saved one, which may be an AI's that saw fewer numbers (`widened`): the rest at
+        mean 0 and variance 1 until they are measured."""
+        for name, unseen in (("mean", 0.0), ("var", 1.0), ("mask", 1.0)):
+            kept = state[prefix + name]
+            state[prefix + name] = nn.functional.pad(kept, (0, len(self.mean) - len(kept)), value=unseen)
+        super()._load_from_state_dict(state, prefix, *rest)
+
     @torch.no_grad()
     def update(self, x: torch.Tensor) -> None:
         batch_mean, batch_var, n = x.mean(0), x.var(0, unbiased=False), x.shape[0]
@@ -209,21 +224,26 @@ class Critic(nn.Module):
     def forward(self, x: torch.Tensor, obs: torch.Tensor) -> torch.Tensor:
         return self.net(torch.cat([x, obs[:, TOLD]], dim=1) if self.told else x).squeeze(-1)
 
-    def load(self, state: dict) -> None:
-        """Set from a saved one's, which may not have been told yet."""
-        state = {k: v.clone() for k, v in state.items()}
-        missing = OBS + len(TOLD) * self.told - state["net.0.weight"].shape[1]
-        if missing < 0:
+    def load(self, saved: dict) -> None:
+        """Set from a saved AI's (`save`), which may not have been told yet, or may be of an AI that
+        saw fewer numbers (`widened`)."""
+        state = {k: v.clone() for k, v in saved["critic"].items()}
+        first, seen = state["net.0.weight"], saved["obs"]
+        # (What it was told came after all the AI saw: the numbers it sees since go between.)
+        if first.shape[1] - seen > len(TOLD) * self.told:
             raise SystemExit("--keep-critic: that critic was told who is down (--rises); go on with --rises")
-        state["net.0.weight"] = nn.functional.pad(state["net.0.weight"], (0, missing))
+        first = torch.cat([widened(first[:, :seen]), first[:, seen:]], dim=1)
+        state["net.0.weight"] = widened(first, OBS + len(TOLD) * self.told)
         self.load_state_dict(state)
 
 
 def load_actor(actor: Actor, state: dict) -> None:
     """`actor` set from a saved one; an AI from before the trunk turned (16
     outputs) gets the trunk's two at zero (the stance's turn), their trial
-    noise as a new AI's."""
+    noise as a new AI's, and one from before it saw the other's body
+    (`fighter_env.BODY_PARTS`) no weight on it (`widened`)."""
     state = {k: v.clone() for k, v in state.items()}
+    state["body.0.weight"] = widened(state["body.0.weight"])
     outs = state["mean.weight"].shape[0]
     if outs < OUTS:
         device = state["mean.weight"].device
@@ -254,7 +274,14 @@ class Player(nn.Module):
             from xqc import Actor as RiserActor
 
             self.riser = RiserActor(OBS, OUTS)
-            self.riser.load_state_dict(saved["riser"])
+            riser = {k: v.clone() for k, v in saved["riser"].items()}
+            # A teacher from before the AI saw the other's body: no weight on it (`widened`), its
+            # batch norm's statistics of it as a new one's.
+            riser["body.1.weight"] = widened(riser["body.1.weight"])
+            for name, unseen in (("weight", 1.0), ("bias", 0.0), ("running_mean", 0.0), ("running_var", 1.0)):
+                kept = riser[f"body.0.{name}"]
+                riser[f"body.0.{name}"] = nn.functional.pad(kept, (0, OBS - len(kept)), value=unseen)
+            self.riser.load_state_dict(riser)
         self.eval()
 
     def forward(self, obs: torch.Tensor) -> torch.Tensor:
@@ -274,6 +301,23 @@ def stance_action(folder: Path) -> np.ndarray:
     joints = 2.0 * (0.0 - ranges[:, 0]) / (ranges[:, 1] - ranges[:, 0]) - 1.0
     # The trunk turned as the stance turns it: 0.
     return np.concatenate([joints, np.zeros(OUTS - JOINTS)]).astype(np.float32)
+
+
+def walk_log_std(log_std: torch.Tensor, obs: torch.Tensor, boost: float) -> torch.Tensor:
+    """The trial noise's log spread for each moment (`log_std`, a row each), the legs' `boost`
+    times wider while the fighter is on its way to its place (`pair_env.PLACES`): a step back is
+    a new way of moving the feet, which small trials around a lean never find."""
+    if boost <= 1.0:
+        return log_std
+    legs = torch.zeros(OUTS, device=obs.device)
+    legs[LEG_PLACES] = math.log(boost)
+    return log_std + (obs[:, PLACE].abs() > pair_near()).float()[:, None] * legs
+
+
+def pair_near() -> float:
+    import pair_env
+
+    return pair_env.PLACE_NEAR
 
 
 def punch_log_std(log_std: torch.Tensor, obs: torch.Tensor, boost: float) -> torch.Tensor:
@@ -299,8 +343,13 @@ def gaussian_log_prob(u, mean, log_std):
 
 def save(path: Path, actor: Actor, norm: Normaliser, folder: Path, samples: int, minutes: float, critic=None,
          down_log_std=None) -> None:
+    import pair_env
+
     torch.save(
         {
+            # Whether it learned with a place of its own (`--places`), which its sights then tell it
+            # (`pair_env.practise_as`).
+            "places": pair_env.PLACES,
             # The trial noise down on the floor (`--rises`).
             **({} if down_log_std is None else {"down_log_std": down_log_std.detach().cpu()}),
             # The critic, for `--keep-critic` to go on from.
@@ -353,17 +402,23 @@ def main():
     parser.add_argument("--grip", type=float, nargs=2, metavar=("LOW", "HIGH"),
                         help="draw the soles' grip from LOW to HIGH in the varied copies (fighter_env.SOLE_GRIP; "
                              "0.6 1.1 when left out)")
-    parser.add_argument("--pay", choices=["damage", "rock", "hard"], default="damage",
+    parser.add_argument("--pay", choices=["damage", "rock", "hard", "cube"], default="damage",
                         help="the punches paid by how hard they turn the struck head (damage, the user's decision of "
                              "2026-12-14), that and their chance to rock the struck fighter (rock, 2026-12-15, "
                              "pair_env.rock_share), or the turning paid by its square with that chance (hard, "
-                             "pair_env.hard_share)")
+                             "pair_env.hard_share) or by its cube (cube, 2026-12-21, pair_env.cube_share)")
     parser.add_argument("--samples", type=float, default=0.0,
                         help="stop after this many samples (0: at --minutes), so that runs slowed by other work compare")
     parser.add_argument("--actor-freeze", type=int, default=0, help="with --init: updates at first that teach the new critic alone")
     parser.add_argument("--held-arm-noise", action="store_true", help="hold the arms' and trunk's trial noise for a whole punch")
     parser.add_argument("--norm-count", type=float, default=2e5, help="with --init: the count the input statistics go on from (small: they adapt to the new practice)")
     parser.add_argument("--punch-boost", type=float, default=1.0, help="while a punch is under way, its arm's and the trunk's trial noise this many times wider")
+    parser.add_argument("--walk-boost", type=float, default=1.0,
+                        help="with --places: the legs' trial noise this many times wider while a fighter is on its way to its place")
+    parser.add_argument("--held-leg-noise", type=int, default=0, metavar="ACTIONS",
+                        help="with --places: hold the legs' trial noise for this many actions at a time while a fighter is on "
+                             "its way to its place, so that a try swings a leg one way rather than trembling (as "
+                             "--held-arm-noise for a punch); 0: drawn afresh each action")
     parser.add_argument("--arm-noise", type=float, default=0.0, help="the arms' trial noise to start from (before the tanh), so that an AI that never punched tries punches")
     parser.add_argument("--fixed-weight", action="store_true",
                         help="a boxer's 2.9 kg behind every cross and 1.3 behind every jab (pair_env.PUNCH_WEIGHT), as before "
@@ -384,6 +439,27 @@ def main():
                         help="what resting the trunk, neck and legs on the ends of their ranges costs, a radian past nine "
                              "tenths of the way, an action (pair_env.ENDS; 0: nothing, as before 2026-12-20; 5 keeps a "
                              "boxer's stance, 1 changed nothing)")
+    parser.add_argument("--crowding", type=float, default=0.0,
+                        help="what standing nearer the other than --crowding-room costs, a body height nearer, an action "
+                             "(pair_env.CROWDING; 0: nothing, as before 2026-12-21)")
+    parser.add_argument("--crowding-room", type=float, help="how far apart the hips are left free of it, in body heights "
+                                                            "(pair_env.CROWDING_ROOM; 0.45 when left out)")
+    parser.add_argument("--places", action="store_true",
+                        help="give each fighter a place of its own, which its steps' keys move as far back as in, and pay "
+                             "every moment for standing there, in place of the key's speed (pair_env.PLACES)")
+    parser.add_argument("--tiring", type=float, default=0.0,
+                        help="what tiring its arms costs, a whole muscle's strength a second, an action, the punching arm "
+                             "free for its first 0.2 s (pair_env.TIRING; 0: nothing, as before 2026-12-21)")
+    parser.add_argument("--tired-arms", type=float, default=1.0, metavar="LEAST",
+                        help="how weak an arm may begin a try, as a share of its strength (pair_env.TIRED_ARMS; 1: fresh)")
+    parser.add_argument("--punch-creep", type=float, default=0.0, metavar="MOST",
+                        help="how far each punch leaves a fighter ahead of its place, at most, in body heights, as the engine's "
+                             "do past the copy's (pair_env.PUNCH_CREEP; 0: no more than the copy's own)")
+    parser.add_argument("--near-starts", action="store_true",
+                        help="begin a third of the tries with the two too near each other (pair_env.NEAR_SPACINGS)")
+    parser.add_argument("--mashers", action="store_true",
+                        help="two of the seven players a try draws from mash the punches, one as soon as the last is over, "
+                             "and never step back (pair_env.PLAYERS_MASHING)")
     parser.add_argument("--pushes", action="store_true",
                         help="shove each fighter at the chest now and then, forward or back, so that its balance "
                              "stands up to what the copy lacks (pair_env.PUSHES; the user's go of 2026-12-18)")
@@ -432,7 +508,7 @@ def main():
         if args.keep_critic:
             if "critic" not in saved:
                 raise SystemExit(f"--keep-critic: {args.init} was saved without its critic (before 2026-12-19, or given new outputs since)")
-            critic.load(saved["critic"])
+            critic.load(saved)
         kept_mask = norm.mask.clone()
         norm.load_state_dict(saved["norm"])
         norm.mask.copy_(kept_mask)
@@ -440,6 +516,9 @@ def main():
         # layer's weights to zero, so that it acts at first exactly as it did,
         # and their statistics measured afresh below.
         newly_seen = [i for i in saved.get("masked", []) if i not in masked]
+        # The other's body, or its place, for an AI from before it saw them (`load_actor` gave them no
+        # weight).
+        newly_seen += list(range(saved["actor"]["body.0.weight"].shape[1], OBS))
         with torch.no_grad():
             first = next(layer for layer in actor.body if isinstance(layer, nn.Linear))
             first.weight[:, newly_seen] = 0.0
@@ -464,7 +543,7 @@ def main():
     def spread_of(obs, log_std, down_std):
         """The trial noise's log spread for each moment: `punch_log_std`'s, and down on the floor
         its own."""
-        out = punch_log_std(log_std, obs, args.punch_boost)
+        out = walk_log_std(punch_log_std(log_std, obs, args.punch_boost), obs, args.walk_boost)
         return torch.where(is_down(obs), down_std, out) if rises else out
 
 
@@ -491,6 +570,14 @@ def main():
     pair_env.PUNCH_STILL = not args.punch_hips_free
     pair_env.PUSHES = args.pushes
     pair_env.EYES, pair_env.ENDS = args.eyes, args.ends
+    pair_env.CROWDING, pair_env.PLACES = args.crowding, args.places
+    pair_env.TIRING, pair_env.TIRED_ARMS, pair_env.PUNCH_CREEP = args.tiring, args.tired_arms, args.punch_creep
+    if args.near_starts:
+        pair_env.START_SPACINGS = pair_env.NEAR_SPACINGS
+    if args.mashers:
+        pair_env.PLAYERS = pair_env.PLAYERS_MASHING
+    if args.crowding_room is not None:
+        pair_env.CROWDING_ROOM = args.crowding_room
     if rises:
         pair_env.RISES, pair_env.START_DOWN = True, args.rises
         if [pair_env.DOWN_SEEN, pair_env.OTHER_DOWN_SEEN] != TOLD:
@@ -552,6 +639,11 @@ def main():
     held_eps = torch.zeros(n, OUTS, device=device)
     was_punching = torch.zeros(n, dtype=torch.bool, device=device)
     age_before = torch.zeros(n, device=device)
+    leg_columns = torch.zeros(1, OUTS, dtype=torch.bool, device=device)
+    leg_columns[0, LEG_PLACES] = True
+    held_legs = torch.zeros(n, OUTS, device=device)
+    was_walking = torch.zeros(n, dtype=torch.bool, device=device)
+    acted = 0
 
     log = open(args.out / "log.csv", "w", newline="", encoding="utf-8")
     writer = csv.writer(log)
@@ -559,7 +651,8 @@ def main():
                      "effort", "guard", "jump", "stand_speed", "advance_speed", "retreat_speed", "std", "lr", "kl",
                      "punches_per_min", "landed_share", "landing_speed", "proper_pay", "guard_hit_share", "guard_hit_speed",
                      "valued_on", "head_turn", "landing_weight", "advance_body_speed", "retreat_body_speed",
-                     "eyes_off", "past_ends", "down_share", "rises_per_min", "down_noise"])
+                     "eyes_off", "past_ends", "down_share", "rises_per_min", "down_noise", "crowd_cm",
+                     "place_off_cm", "tiring"])
     down_std = down_log_std if rises else None
     start = time.perf_counter()
     samples, update = 0, 0
@@ -594,6 +687,11 @@ def main():
                     same = punching & was_punching & (obs[:, AGE_SEEN] > age_before)
                     eps = torch.where(same[:, None] & arm_columns, held_eps, eps)
                     held_eps, was_punching, age_before = eps, punching, obs[:, AGE_SEEN].clone()
+                if args.held_leg_noise:
+                    walking = obs[:, PLACE].abs() > pair_near()
+                    same = walking & was_walking & (acted % args.held_leg_noise != 0)
+                    eps = torch.where(same[:, None] & leg_columns, held_legs, eps)
+                    held_legs, was_walking, acted = eps, walking, acted + 1
                 spread = spread_of(obs, actor.log_std, down_log_std)
                 u = mean + spread.exp() * eps
                 logp = gaussian_log_prob(u, mean, spread)
@@ -726,6 +824,12 @@ def main():
         # trial noise down on the floor (`--rises`).
         row += [float(info[:, 17].mean()), float(info[:, 18].sum()) / fighter_minutes,
                 float(down_log_std.detach().exp().mean()) if rises else float("nan")]
+        # How much nearer than `pair_env.CROWDING_ROOM` the fighters stood, on average (centimetres).
+        row += [float(info[:, 19].mean()) * 175.0]
+        # And how far off its place each stood, up on its feet (`pair_env.PLACES`).
+        row += [float(info[info[:, 17] < 0.5, 20].mean()) * 175.0]
+        # And how fast its arms tired (`pair_env.TIRING`).
+        row += [float(info[info[:, 17] < 0.5, 21].mean())]
         writer.writerow([f"{v:.5g}" if isinstance(v, float) else v for v in row])
         log.flush()
         if update % 10 == 1:
@@ -736,7 +840,7 @@ def main():
                   f"noise {row[14]:.2f}, lr {lr:.1e}; punches {row[17]:.0f}/min landing {row[18]:.0%} at {row[19]:.1f} m/s, "
                   f"on the guard {row[21]:.0%} at {row[22]:.1f} m/s, head turned {row[24]:.1f} rad/s a landing "
                   f"({row[25]:.2f} kg behind the fist), "
-                  f"proper {row[20]:.2f}, face off {np.degrees(row[28]):.0f} deg, past the joints' ends {row[29]:.2f} rad; rollout {timing[0]:.2f} s ({waited:.2f} waiting on the copies), "
+                  f"proper {row[20]:.2f}, face off {np.degrees(row[28]):.0f} deg, past the joints' ends {row[29]:.2f} rad, too near by {row[33]:.1f} cm, off its place by {row[34]:.1f} cm, arms tiring {row[35]:.3f}; rollout {timing[0]:.2f} s ({waited:.2f} waiting on the copies), "
                   f"update {timing[1]:.2f} s"
                   + (f"; down {row[30]:.0%} of the time, up again {row[31]:.1f} times a fighter-minute, noise down "
                      f"{row[32]:.2f}" if rises else ""), flush=True)
