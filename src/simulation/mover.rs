@@ -2921,7 +2921,7 @@ impl World {
             Vec2,
             Option<(usize, Vec2, usize)>,
         );
-        let mut first_touch = 1.0_f64;
+        let mut touches: Vec<f64> = Vec::new();
         let sweeps: Vec<Sweep> = sweeps
             .into_iter()
             .filter_map(|(body, side, hand, from, to, heading)| {
@@ -2933,7 +2933,7 @@ impl World {
                     self.fist_touch(hand, self.fist_spares(body, side), from, to, heading)?;
                 let bone = self.point_holds[point].posture.bones[0];
                 let touched = (bone != MISSING_BONE).then_some((bone, at, point));
-                first_touch = first_touch.min(share);
+                touches.extend(touched.map(|_| share));
                 Some((
                     body,
                     side,
@@ -2947,12 +2947,20 @@ impl World {
             })
             .collect();
         // Where everything stood as a fist touched the skin, before its
-        // landing pushed anything, is what the step's frame shows, the first
-        // time a fist lands in it (`World::blend_motion`).
-        if self.impact.is_none() && sweeps.iter().any(|sweep| sweep.7.is_some()) {
+        // landing pushed anything, is what the step's frame shows
+        // (`World::blend_motion`). When both fighters' fists land in one step,
+        // the later touch is the next step's frame: shown the first alone, 2
+        // punches in 219 were drawn no nearer than 0.8 cm from the face they
+        // hit (2026-12-21, `print_landings_seen`).
+        touches.sort_by(f64::total_cmp);
+        for share in touches {
             let mut moment = super::motion::MotionSnapshot::default();
-            self.capture_motion_within_substep(first_touch, &mut moment);
-            self.impact = Some(moment);
+            self.capture_motion_within_substep(share, &mut moment);
+            if self.impact.is_none() {
+                self.impact = Some(moment);
+            } else {
+                self.impact_next = Some(moment);
+            }
         }
         let landings: Vec<FistLanding> = sweeps
             .iter()

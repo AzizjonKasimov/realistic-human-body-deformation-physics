@@ -66,6 +66,8 @@ impl World {
         // ms (27 bare-fisted, Adamec et al. 2021) and a film at 60 frames a
         // second shows it; drawn at the step's end, half the punches that
         // touched never showed touching (2026-12-15, `print_landings_seen`).
+        // A second fist's touch in the same step is drawn for the next one
+        // (`World::impact_next`).
         if let Some(moment) = self.impact.take() {
             for (point, &at) in self.points.iter_mut().zip(&moment.points) {
                 point.position = at;
@@ -120,6 +122,44 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// When two fists touch in one step, the first touch is that step's frame
+    /// and the other's the next step's; then the frames go on as before, and
+    /// the world itself is never moved by them.
+    #[test]
+    fn a_second_fists_touch_is_the_next_frame() {
+        let width = 1280.0;
+        let mut world = create_layered_body(width, 720.0, Materials::default());
+        let dt = world.materials.fixed_dt;
+        let still = InputState::default();
+        world.step(dt, &still, width);
+        let mut moments = [MotionSnapshot::default(), MotionSnapshot::default()];
+        for (moment, shift) in moments.iter_mut().zip([5.0, 9.0]) {
+            world.capture_motion(moment);
+            moment.points[0].x += shift;
+        }
+        let shown = moments.clone().map(|moment| moment.points[0].x);
+        let [first, second] = moments;
+        (world.impact, world.impact_next) = (Some(first), Some(second));
+        for (frame, wanted) in [Some(shown[0]), Some(shown[1]), None]
+            .into_iter()
+            .enumerate()
+        {
+            let mut earlier = MotionSnapshot::default();
+            world.capture_motion(&mut earlier);
+            if frame > 0 {
+                world.step(dt, &still, width);
+            }
+            assert_eq!(world.shows_impact(), wanted.is_some(), "frame {frame}");
+            let real = world.points[0].position;
+            let mut actual = MotionSnapshot::default();
+            world.blend_motion(&earlier, 1.0, &mut actual);
+            let drawn = world.points[0].position.x;
+            assert_eq!(drawn, wanted.unwrap_or(real.x), "frame {frame}");
+            world.restore_motion(&actual);
+            assert_eq!(world.points[0].position.x, real.x, "frame {frame}");
+        }
+    }
 
     #[test]
     fn blending_draws_between_steps_and_restores_the_world() {

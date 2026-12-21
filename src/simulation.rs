@@ -2766,6 +2766,9 @@ pub struct World {
     /// drawn for the step in place of where it left them
     /// (`World::blend_motion`).
     impact: Option<motion::MotionSnapshot>,
+    /// The same as another fist touched, when one step has two: drawn for the
+    /// next step, or that fist would never be seen to touch.
+    impact_next: Option<motion::MotionSnapshot>,
     /// For the read-outs (`print_landings_seen`): each fist that landed this
     /// step, where its sweep ran and stopped, and the bone its blow went to
     /// with how far that bone's skin lay from the knuckles (`mover.rs`).
@@ -2983,6 +2986,7 @@ impl World {
             fist_contacts: Vec::new(),
             fist_blows: Vec::new(),
             impact: None,
+            impact_next: None,
             #[cfg(test)]
             landings_traced: Vec::new(),
             #[cfg(test)]
@@ -3641,7 +3645,7 @@ impl World {
         // they moved over it.
         let fists = self.punching_fists();
         self.landed_punches.clear();
-        self.impact = None;
+        self.impact = self.impact_next.take();
         #[cfg(test)]
         self.landings_traced.clear();
         #[cfg(test)]
