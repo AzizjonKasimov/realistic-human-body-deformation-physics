@@ -20,6 +20,7 @@ mod folded_joints;
 mod follow;
 mod grid;
 mod journal;
+pub(crate) mod kept;
 mod knockout;
 mod lean;
 mod motion;
@@ -343,7 +344,7 @@ impl Default for InputState {
 /// The Earth's standard gravity, in metres per second squared (CGPM 1901).
 pub const STANDARD_GRAVITY: f64 = 9.80665;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Materials {
     pub fixed_dt: f64,
     /// Substeps each step is solved in (`soft.rs`), and passes of the body's

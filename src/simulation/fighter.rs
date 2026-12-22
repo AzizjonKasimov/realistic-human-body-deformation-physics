@@ -25,6 +25,7 @@ use super::body::{
     bone_strength, build_sheet_mesh, reaches_through_flesh, DRIVE_DAMPING_TIME, MUSCLE_INSET_SCALE,
 };
 use super::fatigue;
+use super::kept::KeptBodies;
 use super::soft::KG_PER_MASS;
 use super::spine::{self, Spine};
 use super::toes::{self, Toes};
@@ -1512,6 +1513,8 @@ pub const SIDE_FIGHTER_SPACING: f64 = 0.78;
 /// Two side-view fighters facing each other, the viewer's left one first:
 /// one fighter built where the scenarios stand a body and moved to its
 /// place, and its mirror image opposite it, so the two are solved alike.
+/// The one fighter is built the first time these settings are asked for,
+/// and kept: a fight after that begins in about a millisecond.
 pub fn create_side_fighters(materials: Materials) -> World {
     create_side_fighters_at(materials, SIDE_FIGHTER_SPACING)
 }
@@ -1554,14 +1557,26 @@ pub fn create_side_fighters_with(
     } else {
         materials
     };
-    let mut world = side_fighters_from(
-        &create_side_fighter_in(crate::world_frame(), materials),
-        spacing,
-    );
+    let mut world = side_fighters_from(kept_side_fighter(materials), spacing);
     if by_ai {
         world.hand_fighters_to_the_ais();
     }
     world
+}
+
+/// The side-view fighter [`create_side_fighter_in`] builds from `materials`
+/// where the scenarios stand a body, kept from the first time it was built
+/// from them (`kept.rs`). Every fight's two fighters are made from it
+/// ([`side_fighters_from`]), so that only the first fight has to wait while
+/// it settles: the Fight page stood still for 0.6 s at every new fight on a
+/// fast PC, and for 3 to 5 s with its processor slowed four times
+/// (2026-12-22). Kept as one fighter rather than as the finished two, it
+/// holds half the memory and serves fighters any distance apart.
+fn kept_side_fighter(materials: Materials) -> &'static World {
+    static FIGHTERS: KeptBodies<Materials> = KeptBodies::new();
+    FIGHTERS.get(materials, || {
+        create_side_fighter_in(crate::world_frame(), materials)
+    })
 }
 
 /// Two side-view fighters made of `body`, one fighter built at
@@ -3884,6 +3899,76 @@ mod tests {
             }
         }
         (told, feet)
+    }
+
+    /// Where two texts first differ, with what stands around it in both.
+    fn first_difference(a: &str, b: &str) -> Option<String> {
+        let at =
+            (0..a.len().max(b.len())).find(|&at| a.as_bytes().get(at) != b.as_bytes().get(at))?;
+        let around = |text: &str| -> String {
+            text.chars()
+                .skip(at.saturating_sub(200))
+                .take(260)
+                .collect()
+        };
+        Some(format!("{}\n  against\n{}", around(a), around(b)))
+    }
+
+    /// A fight between fighters made from the kept one (`kept_side_fighter`),
+    /// as every fight after a game's first is, is to the last bit a fight
+    /// between fighters built afresh, in Classic and in AI mode: everything
+    /// the two worlds hold is the same as it begins and after punches have
+    /// landed. Printed whole, two numbers that differ in their last bit read
+    /// differently.
+    #[test]
+    fn fighters_from_the_kept_one_fight_as_ones_built_afresh() {
+        // In reach of each other, once the AI has taken its fighters (a
+        // second in).
+        let spacing = 0.58;
+        let made = [
+            (70, 0, Move::Cross),
+            (74, 1, Move::Jab),
+            (110, 1, Move::Cross),
+            (114, 0, Move::Jab),
+            (140, 0, Move::StepOut),
+            (150, 1, Move::Cross),
+        ];
+        all_in_order(2, |mode| {
+            let materials = Materials {
+                fighters_by_ai: mode == 1,
+                // As the game plays them.
+                reuse_soft_work: true,
+                ..Materials::default()
+            };
+            // The first of these settings may have built the kept fighter.
+            let _first = create_side_fighters_at(materials, spacing);
+            let mut kept = create_side_fighters_at(materials, spacing);
+            let body = create_side_fighter_in(crate::world_frame(), kept.materials);
+            let mut fresh = side_fighters_from(&body, spacing);
+            if materials.fighters_by_ai {
+                fresh.hand_fighters_to_the_ais();
+            }
+            let alike = |kept: &World, fresh: &World, when: &str| {
+                let differ = first_difference(&format!("{kept:?}"), &format!("{fresh:?}"));
+                assert!(differ.is_none(), "mode {mode}, {when}: {}", differ.unwrap());
+            };
+            alike(&kept, &fresh, "as the fight begins");
+            let mut landed = 0;
+            for step in 0..180 {
+                let mut input = InputState::default();
+                for (slot, &(_, body, made)) in
+                    made.iter().filter(|made| made.0 == step).enumerate()
+                {
+                    input.moves[slot] = Some((body, made));
+                }
+                for world in [&mut kept, &mut fresh] {
+                    world.step(materials.fixed_dt, &input, crate::scenarios::SCENARIO_WIDTH);
+                }
+                landed += kept.landed_punches().len();
+            }
+            assert!(landed > 0, "mode {mode}: no punch landed");
+            alike(&kept, &fresh, "after the fight");
+        });
     }
 
     /// Two fighters stand as mirror images of each other.

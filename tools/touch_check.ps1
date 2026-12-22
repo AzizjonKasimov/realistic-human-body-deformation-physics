@@ -46,7 +46,12 @@ then tap STEP IN, hold BLOCK and tap JAB with a second finger while it is
 held, tap CROSS, then hold DUCK and LEAN BACK in turn. It checks the steps,
 that the page counted each kind of move (fight-step, fight-punch,
 fight-block, fight-duck, fight-lean), and that it logged no errors, and
-prints the frame cost the page measured (?stats).
+prints the frame cost the page measured (?stats). Last it starts three new
+fights with R, as FIGHT AGAIN and another opponent do, and prints the longest
+the page stood still between two frames at each, beside the longest while
+fighting: over 0.2 s at all three (more with -Slowdown) fails, since a new
+fight's fighters are copied, not built again (before 2026-12-22 they were, and
+the page stood still for 0.6 s on this PC and 3 to 5 s with -Slowdown 4).
 The game tells the page where its buttons are (window.__fightButtons) and
 where each fighter stands (window.__fightStands, since Fight v0.8.2).
 
@@ -204,6 +209,37 @@ function Wait-Page([double]$Seconds) {
 # What the page counted so far (web/analytics.js), by name.
 function Get-Counted {
     return @(Invoke-PageScript $page "return (window.__analytics || []).map(event => event.name);")
+}
+
+# Starts three new fights with R, and returns the longest the page stood still
+# between two frames at each (Starts) and in the second before them (Fighting),
+# in milliseconds.
+function Measure-NewFights {
+    Invoke-PageScript $page @"
+let last = performance.now();
+window.__gaps = [];
+const frame = () => {
+  if (!window.__gaps) { return; }
+  const now = performance.now();
+  window.__gaps.push(now - last);
+  last = now;
+  requestAnimationFrame(frame);
+};
+requestAnimationFrame(frame);
+return true;
+"@ | Out-Null
+    # Read two frames on, so that the frame that ended a freeze is counted.
+    $longest = "await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))); return Math.max(...window.__gaps.splice(0));"
+    Wait-Page 1
+    $fighting = [double](Invoke-PageScript $page $longest)
+    $starts = foreach ($fight in 1..3) {
+        Send-Key "keyDown" "r" "KeyR" 82
+        Send-Key "keyUp" "r" "KeyR" 82
+        Wait-Page 0.8
+        [double](Invoke-PageScript $page $longest)
+    }
+    Invoke-PageScript $page "window.__gaps = null; return true;" | Out-Null
+    return @{ Fighting = $fighting; Starts = @($starts) }
 }
 
 # -Minutes: plays the Fight page's left fighter as a busy player does for that
@@ -735,6 +771,15 @@ return await new Promise(done => {
                 $frameCost += "; a step {0:N1} ms, drawing {1:N1} ms" -f `
                     ($stepped | Measure-Object -Property stepMs -Average).Average, ($stepped | Measure-Object -Property drawMs -Average).Average
             }
+        }
+        $new = Measure-NewFights
+        $stood = "a new fight stands still for {0} ms at most, against {1:N0} while fighting" -f `
+            (($new.Starts | ForEach-Object { "{0:N0}" -f $_ }) -join ", "), $new.Fighting
+        $frameCost = @($frameCost, $stood | Where-Object { $_ }) -join "; "
+        if ((Get-Counted) -notcontains "fight-restart") {
+            $problems.Add("R did not start a new fight (the page did not count fight-restart).")
+        } elseif (($new.Starts | Measure-Object -Minimum).Minimum -gt 200 * [Math]::Max(1, $Slowdown)) {
+            $problems.Add("The page froze at every new fight: $stood. Its fighters are copied from the one kept since the first fight (kept_side_fighter in src/simulation/fighter.rs), which takes about a millisecond; built again they take over half a second.")
         }
         if ($Minutes -gt 0) {
             $longPlay = Invoke-LongPlay
