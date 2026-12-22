@@ -24,6 +24,14 @@ the same two counts must read 0 before the next release that touches the
 fighters: they are a group of their own, which says whether such a release
 is ready without blocking a merge.
 
+In that group stands the other rule with no allowance for chance (AGENTS.md,
+Working Style, 2026-12-15): in AI mode a punch counts only where the fist is
+seen to touch. In 40 random fights, every counted punch touches the head or
+the body it struck, on a frame that draws the puncher on top; no blow goes to
+another bone than the one touched; and no fist touches at 2 m/s or faster
+without counting. Anything else, or a count the test did not print, fails the
+round (tools\landings_seen.ps1).
+
 The round runs these steps, each logged in -Out (output\merge_check):
 
   verify   verify.ps1 -SkipSweep (compare plays the sweep)
@@ -46,19 +54,23 @@ The round runs these steps, each logged in -Out (output\merge_check):
   aifights the random side-view fights in AI mode on both sides
            (strike_scenarios --side-fights --set fighters_by_ai=true), set
            fight against fight
+  landings whether the fist is seen to touch in every punch that counts, in 40
+           random fights in AI mode on the working tree (the engine's test
+           print_landings_seen)
 
 A step that passed before on the same working tree, commit, and options is
 not run again, so a round stopped partway, or run again after a fix to a
 failed step's cause outside the code, picks up where it stopped; -Fresh runs
-every step. What compare, moved, bouts, and aifights play is kept by the code
-that played it, for every checkout (README, "Results Kept Between Checks"):
+every step. What compare, moved, bouts, aifights, and landings play is kept by
+the code that played it, for every checkout (README, "Results Kept Between Checks"):
 a round plays only what no code alike played before, so the commit's side is
 usually kept already, from an earlier round or from the release check that
 put it on main. Played here on both sides, a round takes about an hour, and
 with the game's steps 102 minutes (2026-12-14); with -Cloud, GitHub's
 computers run nearly all of it side by side, in about 7 minutes (2026-12-22).
 The verdict goes to report.txt, and the script exits 1 when a check that
-must hold failed or got clearly worse.
+must hold failed or got clearly worse, or when a punch counted without the
+fist seen to touch.
 
 .PARAMETER Ref
 The commit to compare against; main by default.
@@ -99,8 +111,8 @@ Run nothing, and print the last round's verdict again from its results.
 .PARAMETER Cloud
 Have GitHub's computers run what needs no screen of this PC, up to 20 jobs at
 once (tools\cloud_check.ps1, README "Checks On GitHub's Computers"): the sets
-the compare, moved, bouts, and aifights steps would play that their code has
-not kept, the engine's and the game's tests, the web build, the browser build
+the compare, moved, bouts, aifights, and landings steps would play that their
+code has not kept, the engine's and the game's tests, the web build, the browser build
 beside the native one, and the step's time against the commit. This PC
 meanwhile runs what only it can (verify.ps1 -ThisPC), then plays the web build
 GitHub made as a phone, and at the end collects the rest. Commit and push the
@@ -145,11 +157,12 @@ param(
 
 . "$PSScriptRoot\common.ps1"
 . "$PSScriptRoot\cloud_check.ps1"
+. "$PSScriptRoot\landings_seen.ps1"
 
 $roundClock = [Diagnostics.Stopwatch]::StartNew()
 $Seeds = @($Seeds -split "," | ForEach-Object { [int]$_.Trim() })
 $Skip = @($Skip -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-$steps = "verify", "compare", "moved", "parity", "bench", "web", "game", "bouts", "aifights"
+$steps = "verify", "compare", "moved", "parity", "bench", "web", "game", "bouts", "aifights", "landings"
 foreach ($name in $Skip) {
     if ($steps -notcontains $name) {
         throw "-Skip takes $($steps -join ', '); got $name"
@@ -254,6 +267,8 @@ $compareOut = Join-Path $Out "compare"
 $movedOut = Join-Path $Out "moved"
 $benchOut = Join-Path $Out "bench"
 $seedList = $Seeds -join ","
+$landingsOut = Join-Path $Out "landings"
+$landingsSet = "landings-$LandingsFights-ai"
 
 # With -Cloud, what needs no screen of this PC starts on GitHub's computers
 # now (tools\cloud_check.ps1), while this PC runs what only it can: the tests
@@ -315,6 +330,9 @@ if ($Cloud -and -not $Report) {
                     Steps = @($running | Where-Object { $_ -ne "moved" })
                 }
             )
+            if (($cloudSides | Where-Object { $_.Letter -eq "w" }) -and $running -contains "landings" -and -not (Test-Kept $workKey $landingsSet)) {
+                $jobs += New-CloudJob "landings" "landings" $head
+            }
             foreach ($side in $cloudSides) {
                 $side.Wanted = Get-CloudSets $side.Engine $side.Key $side.Steps
                 $side.Sets = @($side.Wanted.Sets)
@@ -492,6 +510,16 @@ if ($cloudRun) {
             Write-Host "    the run on GitHub failed, so its sets play here: $_"
         }
     }
+    # Kept by the code that played them, for the landings step to find.
+    if (Test-Cloud "landings") {
+        $folder = Join-Path $fromCloud "landings"
+        if (Receive-CloudJob $cloudRun "landings" $folder) {
+            Save-CloudSet $workKey $landingsSet $folder (Get-CloudNote $cloudRun)
+            $cloudLines.Add("kept: the working tree's $landingsSet")
+        } else {
+            $cloudLines.Add("not delivered, played here instead: the working tree's $landingsSet")
+        }
+    }
     & $compareStep
     & $movedStep
     # The tests last, as they take in what the diagnostics said, which the
@@ -564,6 +592,14 @@ Invoke-Step "aifights" "$refSha $SideFights" {
         "$Ref ($refShort) played no random fights in AI mode to compare with: $_" | Set-Content -LiteralPath $aiMissing
         Get-Content -LiteralPath $aiMissing
     }
+}
+
+# Whether the fist is seen to touch in every punch that counts, on the working
+# tree in AI mode, kept by the engine code that played it (Get-Results).
+Invoke-Step "landings" "" {
+    $null = Get-Results (Get-EngineKey) $landingsSet $landingsOut {
+        Invoke-LandingsSeen (Join-Path $landingsOut "landings.txt")
+    } -WorkingTree
 }
 
 # The verdict. Each check is ok (passed, the same, or better), LOOK (for a
@@ -917,9 +953,10 @@ function Add-BoutDrift([string]$Check, [string]$Mode) {
 }
 
 $must = "Must hold"
-$release = "Must read 0 before the next release that touches the fighters"
+$release = "Must hold before the next release that touches the fighters"
 $drift = "May drift, reported"
 $boneFix = "find and fix its cause (print_bare_bones, the bout trial's RP_BARE_BONE with RP_BARE_TRACE, notes/bones-and-fractures.md); never retarget it or call it chance"
+$landingsFix = "find and fix its cause: RP_LANDING=SEED:STEP (the fight and step above, several with commas) with cargo test --release --lib print_landings_seen -- --ignored --nocapture tells what a punch met; never retarget it or call it chance"
 # The game's bouts as fight_check.ps1 left them, when the bouts step finished.
 $boutsFile = Join-Path $fightOut "bouts.csv"
 $trialsFile = Join-Path $fightOut "trials.csv"
@@ -1004,6 +1041,22 @@ if ($null -eq $aiNow -or -not $aiNow.ContainsKey("boneFights")) {
     )
     $rows[$rows.Count - 1] | Add-Member Summary "bone showed through whole skin in $($aiNow.boneFights) of $SideFights random fights, on $($aiNow.boneSteps) steps"
 }
+
+# A punch counts only where the fist is seen to touch, with no allowance for
+# chance (the user's rule of 2026-12-15).
+$landingsCheck = "AI mode: a punch counts only where the fist is seen to touch"
+if ($exits["landings"] -ne 0) {
+    Add-Missing $release $landingsCheck "landings"
+} else {
+    $landings = Read-LandingsSeen (Join-Path $landingsOut "landings.txt")
+    Add-Row $release $landingsCheck $(if ($landings.Wrong) { "FAILED" } else { "holds" }) @(
+        $landings.Counts
+        $landings.Wrong
+        if ($landings.Wrong) { $landingsFix }
+    )
+    $rows[$rows.Count - 1] | Add-Member Summary "the rule that a punch counts only where the fist is seen to touch does not hold ($(@($landings.Wrong)[0]))"
+}
+$landingsRow = $rows[$rows.Count - 1]
 
 Add-Findings $drift "The other watchdogs, in the sweep" $sweep { $_.holds -eq "drift" -and $_.section -eq "watchdog" } "" "watchdogs"
 Add-Findings $drift "The other watchdogs and flung flesh, in random blows" $blowFindings { $_.holds -eq "drift" -and $_.section -ne "Injuries" } $randomReport "watchdogs and rules"
@@ -1100,18 +1153,20 @@ if ($blocking) {
 }
 # Whether AI mode lets a release that touches the fighters go out.
 $gate = @($rows | Where-Object { $_.Group -eq $release })
-$notZero = @($gate | Where-Object { $_.Verdict -eq "NOT 0" })
-$unread = @($gate | Where-Object { $_.Verdict -notin "reads 0", "NOT 0" })
-if ($notZero) {
-    $line = "Not ready to release a change that touches the fighters: in AI mode $(($notZero | ForEach-Object { $_.Summary }) -join ', and ')"
+# A row with counts that break its rule says so in its Summary; a FAILED one
+# without was not played to its end.
+$broken = @($gate | Where-Object { $_.Verdict -in "NOT 0", "FAILED" -and $_.Summary })
+$unread = @($gate | Where-Object { $_.Verdict -notin "reads 0", "holds" -and $_ -notin $broken })
+if ($broken) {
+    $line = "Not ready to release a change that touches the fighters: in AI mode $(($broken | ForEach-Object { $_.Summary }) -join ', and ')"
     if ($unread) {
         $line += "; not read: $(($unread | ForEach-Object { "$($_.Check) ($($_.Verdict))" }) -join ', ')"
     }
-    $verdict.Add("$line. In AI mode the game's bouts and the random fights must both read 0 before the next such release (AGENTS.md, When a change is good enough).")
+    $verdict.Add("$line. All of these must hold before the next such release (AGENTS.md, Working Style).")
 } elseif ($unread) {
     $verdict.Add("AI mode is not read for a release that touches the fighters: $(($unread | ForEach-Object { "$($_.Check) $($_.Verdict)" }) -join '; ').")
 } elseif ($gate) {
-    $verdict.Add("AI mode reads 0 in the game's bouts and in the random fights, as a release that touches the fighters needs.")
+    $verdict.Add("AI mode shows no bone in the game's bouts or the random fights, and every punch that counts is seen to touch, as a release that touches the fighters needs.")
 }
 if (-not $Report) {
     $verdict.Add(("The check took {0:N1} minutes." -f $roundClock.Elapsed.TotalMinutes))
@@ -1122,6 +1177,6 @@ Write-Host ""
 $verdict | ForEach-Object { Write-Host $_ }
 Write-Host ""
 Write-Host "Report: $reportPath"
-if ($blocking) {
+if ($blocking -or $landingsRow.Verdict -eq "FAILED") {
     exit 1
 }

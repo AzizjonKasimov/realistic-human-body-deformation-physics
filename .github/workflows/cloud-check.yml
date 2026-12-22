@@ -9,6 +9,8 @@
 #   bouts      the game's bout trial, a level of the opponent; also for
 #              tools\cloud_bouts.ps1, which names the seeds to play (seeds)
 #              and the engine's settings (set)
+#   landings   whether the fist is seen to touch in every punch that counts
+#              (the engine's test print_landings_seen)
 #   tests      the engine's tests
 #   gametests  the game's tests, on this engine
 #   site       the web build, which the PC then plays as a phone, and whether
@@ -196,6 +198,16 @@ jobs:
             cat "$out/played.txt" >> "$out/bouts.txt"
             rm "$out/played.txt"
           done
+
+      - name: Whether the fist is seen to touch
+        if: matrix.kind == 'landings'
+        run: |
+          set -euo pipefail
+          out="$GITHUB_WORKSPACE/out"
+          cd "$GITHUB_WORKSPACE/engine"
+          # Played whole or not at all: the PC keeps what comes of this job.
+          cargo test --release --lib print_landings_seen -- --ignored --nocapture 2>&1 | tee "$out/landings.txt"
+          grep -qE '^[0-9]+ fights of the ' "$out/landings.txt"
 
       - name: The tests
         if: matrix.kind == 'tests' || matrix.kind == 'gametests'

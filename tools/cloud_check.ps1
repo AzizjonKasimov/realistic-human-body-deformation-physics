@@ -15,6 +15,8 @@
 #                   set writes, to the last byte. PREFIX is w, the working
 #                   tree, or r, the commit it is set against.
 #   PREFIX-bouts-…  the game's bouts, a level of the opponent each (RP_LEVEL)
+#   landings        whether the fist is seen to touch in every punch that
+#                   counts (landings_seen.ps1), on the working tree's engine
 #   tests           the engine's tests
 #   gametests       the game's tests on this engine
 #   site            the web build, which the PC plays as a phone as soon as it
@@ -329,6 +331,11 @@ function Read-CloudExit([string]$Folder) {
     return [int]$text
 }
 
+# Where and when the run's sets were played, for their done.txt.
+function Get-CloudNote($Run) {
+    return "played on GitHub's computers (run $($Run.Run), Cloud check $($Run.Id)) on $(Get-Date -Format 'yyyy-MM-dd HH:mm')"
+}
+
 # Keeps $Folder, a set as played, by the code with key $Key, unless kept.
 function Save-CloudSet([string]$Key, [string]$Set, [string]$Folder, [string]$Note) {
     "$Note" | Set-Content -LiteralPath (Join-Path $Folder "done.txt")
@@ -357,7 +364,7 @@ function Receive-CloudSets($Run, $Sides, [string]$Scenarios, [string]$Folder) {
             Start-Sleep -Seconds 2
         }
     }
-    $note = "played on GitHub's computers (run $($Run.Run), Cloud check $($Run.Id)) on $(Get-Date -Format 'yyyy-MM-dd HH:mm')"
+    $note = Get-CloudNote $Run
     $lines = @()
     foreach ($side in $Sides) {
         $who = if ($side.Letter -eq "w") { "the working tree" } else { "the commit" }
