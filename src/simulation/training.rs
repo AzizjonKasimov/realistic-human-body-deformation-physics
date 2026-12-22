@@ -1165,6 +1165,9 @@ pub(crate) fn as_the_ais_learned(materials: Materials) -> Materials {
         // (`Materials::slow_fists_press`; the user's rule of 2026-11-22 that
         // no bone may show through whole skin).
         slow_fists_press: true,
+        // The world's sides hold its limbs off by their flesh
+        // (`Materials::sides_hold_flesh`; the same rule).
+        sides_hold_flesh: true,
         // The flesh round its head and neck joints moves with its nearer bone
         // alone (`Materials::neck_flesh_unshared`), so a struck head moves as
         // a head on a neck does.

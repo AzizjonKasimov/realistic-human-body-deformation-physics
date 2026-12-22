@@ -861,6 +861,18 @@ pub struct Materials {
     /// game's own fighters play as before; on for the AI's
     /// (`training::as_the_ais_learned`).
     pub slow_fists_press: bool,
+    /// Whether the world's sides hold a side-view fighter's limbs off by the
+    /// flesh round their bones, each bone pushed back with its flesh as one
+    /// piece (`World::hold_limbs_off_the_sides`), as `floor_lifts_flesh` has
+    /// the floor lift one with its flesh. Each point of flesh and each end of
+    /// a bone stopped at the side by itself, a heel against it was pressed
+    /// flat and its bone came out of the foot, up to 12 px for a frame or
+    /// two: at the edge of the picture, where the ring of the game's
+    /// hand-written fighters keeps them from going and the AI's, whose steps
+    /// are longer, does not (2026-12-22). False as built, so that the game's
+    /// own fighters play as before; on for the AI's
+    /// (`training::as_the_ais_learned`).
+    pub sides_hold_flesh: bool,
     /// Whether the flesh round a side-view fighter's head and neck joints
     /// moves with its nearer bone alone (`World::unshare_neck_flesh`), not
     /// shared between the skull and the neck's bone, or the neck's and the
@@ -1290,6 +1302,7 @@ impl Default for Materials {
             fist_weight_from_arm: false,
             punch_hits_once: false,
             slow_fists_press: false,
+            sides_hold_flesh: false,
             neck_flesh_unshared: false,
             neck_pin_hertz: 0.0,
             neck_pin_damping_ratio: 0.0,
@@ -7918,6 +7931,9 @@ impl World {
         if self.materials.floor_lifts_flesh {
             self.lift_sunk_bones_with_flesh(floor_y);
         }
+        if self.materials.sides_hold_flesh {
+            self.hold_limbs_off_the_sides(width);
+        }
         let mut push = self.floor_push.take();
         let mut flesh = self.flesh_on_floor.take();
         for (index, point) in self.points.iter_mut().enumerate() {
@@ -8028,6 +8044,57 @@ impl World {
             }
             self.bones[index].a.y -= sinks[0];
             self.bones[index].b.y -= sinks[1];
+        }
+    }
+
+    /// Holds each bone of a side-view fighter's arms and legs off the world's
+    /// sides by the flesh round it (`sides_hold_flesh`): an end that came
+    /// nearer is pushed back out, the bone and its flesh moving and turning
+    /// as one piece as the joints and the clash move them (`sides.rs`). A
+    /// skull and a fist meet the sides at their own outlines
+    /// (`shaped_bones.rs`); the trunk is stopped point by point.
+    fn hold_limbs_off_the_sides(&mut self, width: f64) {
+        let mut pushed = false;
+        for index in 0..self.bones.len() {
+            let bone = self.bones[index];
+            let limb = matches!(
+                bone.part,
+                BonePart::UpperArm
+                    | BonePart::Forearm
+                    | BonePart::Thigh
+                    | BonePart::Shin
+                    | BonePart::Foot
+            );
+            if !limb
+                || bone.pinned
+                || bone.shape > 0
+                || free_bone_fragment(bone)
+                || !self.side_fighter(bone.body as usize)
+            {
+                continue;
+            }
+            let Some(piece) = self.bone_pieces.get(index).cloned().flatten() else {
+                continue;
+            };
+            let keeps = WORLD_SIDE_MARGIN + bone.flesh;
+            for (end, was) in [(0, bone.previous_a), (1, bone.previous_b)] {
+                let x = [self.bones[index].a.x, self.bones[index].b.x][end];
+                let back = x.max(keeps).min(width - keeps) - x;
+                if back == 0.0 {
+                    continue;
+                }
+                // How much of the way back is the piece moving, and how much
+                // its turning about its middle, pushed at that end.
+                let lever = subtract(was, piece.centre);
+                let (moves, turns) = (1.0 / piece.mass, lever.y * lever.y / piece.inertia);
+                let shift = back * moves / (moves + turns);
+                let turn = -lever.y * back / piece.inertia / (moves + turns);
+                self.move_piece(&piece, Vec2 { x: shift, y: 0.0 }, turn);
+                pushed = true;
+            }
+        }
+        if pushed {
+            self.move_flesh_with_sides();
         }
     }
 
@@ -9346,6 +9413,49 @@ mod tests {
         );
     }
 
+    /// A side-view fighter of `materials` with the bone `which` names moved
+    /// `by` and its flesh with it by its share, then taken back by the floor
+    /// and the world's sides: the world, the bone, and how much further, on
+    /// average, the ties of the flesh held wholly to it slipped off their
+    /// places on it. Flesh shared with the bone beyond its joint follows that
+    /// one too, and is left out.
+    fn slip_taken_back(
+        materials: Materials,
+        which: fn(&fighter::Rig) -> usize,
+        by: impl Fn(&World, &BoneSegment) -> Vec2,
+    ) -> (World, usize, f64) {
+        let mut world = fighter::create_side_fighters(materials);
+        world.measure_bone_pieces();
+        let index = which(world.bodies[0].fighter.as_ref().expect("a fighter"));
+        let bone = world.bones[index];
+        let by = by(&world, &bone);
+        let flesh = world.side_flesh[index].clone();
+        let own: Vec<usize> = flesh
+            .iter()
+            .filter(|&&(_, share)| share >= 1.0)
+            .map(|&(point, _)| point)
+            .collect();
+        let slip = |world: &World| {
+            let slips: Vec<f64> = world
+                .bone_attachments
+                .iter()
+                .filter(|tie| tie.bone == index && !tie.broken && own.contains(&tie.point))
+                .map(|tie| world.bone_tie_slip(tie))
+                .collect();
+            slips.iter().sum::<f64>() / slips.len().max(1) as f64
+        };
+        for &(point, share) in &flesh {
+            let at = world.points[point].position;
+            world.points[point].position = add(at, scale(by, share));
+        }
+        world.bones[index].a = add(bone.a, by);
+        world.bones[index].b = add(bone.b, by);
+        let before = slip(&world);
+        world.constrain_to_world(crate::scenarios::SCENARIO_WIDTH, world.floor_y());
+        let slipped = slip(&world) - before;
+        (world, index, slipped)
+    }
+
     /// The floor lifts a side-view fighter's bone that sank below it with
     /// the flesh held to it (`lift_sunk_bones_with_flesh`): a shin pushed
     /// into the floor with its flesh, as a knee forced past its range turns
@@ -9355,54 +9465,65 @@ mod tests {
     #[test]
     fn the_floor_lifts_a_fighter_s_sunken_bone_with_its_flesh() {
         let sink = 10.0;
-        let mut slips = Vec::new();
-        for lifts in [true, false] {
-            let mut materials = Materials::default();
-            materials.floor_lifts_flesh = lifts;
-            let mut world = fighter::create_side_fighters(materials);
-            world.measure_bone_pieces();
-            let shin = world.bodies[0].fighter.as_ref().expect("a fighter").shins[1];
-            // Pushed down until its lower end lies `sink` below the floor,
-            // its flesh with it by its share.
+        let slips = [true, false].map(|floor_lifts_flesh| {
+            let materials = Materials {
+                floor_lifts_flesh,
+                ..Materials::default()
+            };
+            // Down until its lower end lies `sink` below the floor.
+            let (world, shin, slipped) = slip_taken_back(
+                materials,
+                |rig| rig.shins[1],
+                |world, bone| Vec2 {
+                    x: 0.0,
+                    y: world.floor_y() + sink - bone.a.y.max(bone.b.y),
+                },
+            );
             let bone = world.bones[shin];
-            let floor = world.floor_y();
-            let down = floor + sink - bone.a.y.max(bone.b.y);
-            let turned = |at: Vec2| Vec2 {
-                x: at.x,
-                y: at.y + down,
-            };
-            // How far the ties of the flesh held wholly to it are off their
-            // places on it, on average; flesh shared with the foot or the
-            // thigh follows them too.
-            let flesh = world.side_flesh[shin].clone();
-            let own: Vec<usize> = flesh
-                .iter()
-                .filter(|&&(_, share)| share >= 1.0)
-                .map(|&(point, _)| point)
-                .collect();
-            let slip = |world: &World| {
-                let slips: Vec<f64> = world
-                    .bone_attachments
-                    .iter()
-                    .filter(|tie| tie.bone == shin && !tie.broken && own.contains(&tie.point))
-                    .map(|tie| world.bone_tie_slip(tie))
-                    .collect();
-                slips.iter().sum::<f64>() / slips.len().max(1) as f64
-            };
-            for &(point, share) in &flesh {
-                let at = world.points[point].position;
-                world.points[point].position = lerp(at, turned(at), share);
-            }
-            world.bones[shin].a = turned(bone.a);
-            world.bones[shin].b = turned(bone.b);
-            let before = slip(&world);
-            world.constrain_to_world(crate::scenarios::SCENARIO_WIDTH, floor);
-            assert!(world.bones[shin].a.y.max(world.bones[shin].b.y) <= floor);
-            slips.push(slip(&world) - before);
-        }
+            assert!(bone.a.y.max(bone.b.y) <= world.floor_y());
+            slipped
+        });
         assert!(
             slips[0] < 0.2 * sink && slips[1] > 2.0 * slips[0],
             "the shin's ties slipped {:.2} px further on average lifted with its flesh, {:.2} lifted alone",
+            slips[0],
+            slips[1]
+        );
+    }
+
+    /// The world's sides hold a side-view fighter's foot off by its flesh and
+    /// push it back with it (`hold_limbs_off_the_sides`): pushed past the
+    /// left side, it comes back as long as it was, its flesh where it was on
+    /// it; each stopped at the side alone (`sides_hold_flesh` false), the
+    /// foot's bone came out of its flattened heel.
+    #[test]
+    fn the_sides_hold_a_fighter_s_foot_off_with_its_flesh() {
+        let past = 20.0;
+        let slips = [true, false].map(|sides_hold_flesh| {
+            let materials = Materials {
+                sides_hold_flesh,
+                ..Materials::default()
+            };
+            let (world, foot, slipped) = slip_taken_back(
+                materials,
+                |rig| rig.feet[1],
+                |_, bone| Vec2 {
+                    x: WORLD_SIDE_MARGIN - past - bone.a.x.min(bone.b.x),
+                    y: 0.0,
+                },
+            );
+            let bone = world.bones[foot];
+            if sides_hold_flesh {
+                let nearest = bone.a.x.min(bone.b.x) - WORLD_SIDE_MARGIN;
+                assert!(nearest > bone.flesh - 0.5, "the foot {nearest:.1} px off");
+                let shorter = 1.0 - distance(bone.a, bone.b) / distance(bone.home_a, bone.home_b);
+                assert!(shorter.abs() < 0.05, "the foot's bone {shorter:.3} shorter");
+            }
+            slipped
+        });
+        assert!(
+            slips[0] < 0.2 * past && slips[1] > 2.0 * slips[0],
+            "the foot's ties slipped {:.2} px further on average moved back with its flesh, {:.2} alone",
             slips[0],
             slips[1]
         );
