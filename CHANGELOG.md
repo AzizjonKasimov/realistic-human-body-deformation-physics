@@ -2,6 +2,10 @@
 
 What each version of Realistic Physics changed, newest first. The game shows its version on the start screen and in its bottom-left corner, and every Short made from the game shows the version it was made with. Only the newest version is online.
 
+## v0.27.1 (2026-12-22)
+
+- In the Fight page the next fight begins right away when you press FIGHT AGAIN, change the opponent, or restart. Before, the page froze for over half a second, and longer on a phone, while it built new fighters.
+
 ## v0.27 (2026-12-22)
 
 - In the Fight page the boxers wear shorts, hand wraps and boots: the left one blue, the right one red, so you can tell them apart at a glance. Only their look changed, not how they fight.
