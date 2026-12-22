@@ -1,30 +1,50 @@
-# The long sets of a merge check played on GitHub's runners, for
-# merge_check.ps1 -Cloud (README, "Checks On GitHub's Computers"). Dot-sourced
-# by merge_check.ps1, after common.ps1.
+# The parts of a merge check that GitHub's computers run, for
+# merge_check.ps1 -Cloud and cloud_bouts.ps1 (README, "Checks On GitHub's
+# Computers"). Dot-sourced after common.ps1.
 #
-# The sets the round's steps would play (compare.ps1's scenarios, sweep,
-# random fights, side-view fights, and random blows on both sides; the
-# moved-body tests; the AI-mode fights on both sides; the game's bouts on both
-# sides), less those kept already (Get-Results), become the jobs of one run of
-# .github/workflows/cloud-check.yml, each on a runner of its own: the
-# moved-body tests in four parts of the scenarios (strike_scenarios --moved
-# --part K/4), and each mode's bouts in three, a level of the opponent each
-# (the game's RP_LEVEL). While they play, the laptop runs the round's other
-# steps; then their uploads are downloaded, the parts joined, and each set kept
-# by the code that played it, as if the laptop had played it (the runners
-# play the engine bit for bit as the laptop does). The round's steps then find
-# every set kept. A set the runners could not play is left to its step, which
-# plays it on the laptop as before.
+# A round becomes one run of .github/workflows/cloud-check.yml, up to 20 jobs
+# at once, each on a computer of its own:
+#
+#   PREFIX-play-K   a part of every long set the round's steps would play that
+#                   its code has not kept (Get-Results): the scenarios, the
+#                   sweep, the random fights, side-view fights, and blows, the
+#                   AI-mode fights, and the moved-body tests. Each computer
+#                   plays every Nth run of each (strike_scenarios --part K/N),
+#                   so all take about as long, however many there are; the PC
+#                   joins the parts (--join) into what one run of the whole
+#                   set writes, to the last byte. PREFIX is w, the working
+#                   tree, or r, the commit it is set against.
+#   PREFIX-bouts-…  the game's bouts, a level of the opponent each (RP_LEVEL)
+#   tests           the engine's tests
+#   gametests       the game's tests on this engine
+#   site            the web build, which the PC plays as a phone as soon as it
+#                   is there, then whether the browser plays as the native app
+#   bench           the time a step takes against the commit
+#
+# What was played is kept by the code that played it, as if the PC had played
+# it: the computers play the engine bit for bit as the PC does. What GitHub
+# does not deliver is run there once more, and then left to its step, which
+# runs it on the PC as without -Cloud.
 
 $CloudRepo = "AzizjonKasimov/realistic-human-body-deformation-physics"
 $CloudWorkflow = "cloud-check.yml"
-$CloudMovedParts = 4
+# Four real cores, all alike and as fast as the best of the others, of which
+# many are 1.7 times slower (2026-12-22: 12 side-view fights in 36 to 37 s on
+# each of four, against 35 to 62 s on x64 ones).
+$CloudComputer = "ubuntu-24.04-arm"
+# The browsers come with the x64 ones alone.
+$CloudBrowserComputer = "ubuntu-latest"
+# As many jobs as the free plan runs at once.
+$CloudAtOnce = 20
+# About how long a computer should play its part of the sets, in seconds: as
+# long as the longest of the other jobs, whose times no split shortens.
+$CloudPlaySeconds = 200
 $CloudLevels = @("easy", "normal", "hard")
 # The bouts as the release rule plays them, as fight_check.ps1 does by default.
 $CloudBouts = 3
 $CloudRound = 60
 
-# Whether the gh command is here and signed in to GitHub.
+# Why GitHub cannot be asked, or nothing when it can.
 function Test-CloudReady {
     if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
         return "the gh command is not installed (winget install GitHub.cli)"
@@ -37,7 +57,7 @@ function Test-CloudReady {
 }
 
 # Whether commit $Sha of the checkout $Root is on its GitHub repository, in a
-# branch or a tag there, so that a runner can check it out.
+# branch or a tag there, so that a computer there can check it out.
 function Test-OnGitHub([string]$Root, [string]$Sha) {
     & git -C $Root fetch -q --tags origin 2>$null
     if (@(& git -C $Root branch -r --contains $Sha 2>$null)) {
@@ -52,7 +72,25 @@ function Test-OnGitHub([string]$Root, [string]$Sha) {
     return $false
 }
 
-# The Rust compiler's version number, which the runners build with.
+# The branch whose cloud-check.yml GitHub should run: one that holds the file
+# this checkout has, whose jobs these tools plan. Main, unless the checkout
+# changes the file.
+function Get-CloudRef {
+    $root = Get-RepoRoot
+    $file = ".github/workflows/$CloudWorkflow"
+    & git -C $root fetch -q origin 2>$null
+    $mine = "$(& git -C $root hash-object -- $file)".Trim()
+    $branches = @("main") + @(& git -C $root branch -r --contains HEAD --format "%(refname:lstrip=3)" 2>$null | Where-Object { $_ -and $_ -notin "main", "HEAD" })
+    foreach ($branch in $branches) {
+        $there = "$(@(& git -C $root rev-parse --verify --quiet "origin/${branch}:$file" 2>$null) | Select-Object -First 1)".Trim()
+        if ($there -eq $mine) {
+            return $branch
+        }
+    }
+    throw "this checkout's $file is on no branch on GitHub: commit it and push the branch first"
+}
+
+# The Rust compiler's version number, which GitHub builds with.
 function Get-RustcNumber {
     $version = (Get-RustcVersion) -split "`n" | Where-Object { $_ -like "release: *" } | Select-Object -First 1
     if (-not $version) {
@@ -61,22 +99,19 @@ function Get-RustcNumber {
     return $version.Substring("release: ".Length).Trim()
 }
 
-# A job of the plan, every field there, as the workflow's matrix reads it;
-# with what the laptop needs to keep its upload (not sent).
-function New-CloudJob([string]$Name, [string]$Key, [string]$Set, [string]$Engine, [string]$Kind, [string]$Arguments = "",
-    [string]$Game = "", [string]$Level = "", [string]$Mode = "", [int]$Part = 0, [int]$Parts = 0) {
-    [pscustomobject]@{
-        Job   = [ordered]@{
-            name = $Name; engine = $Engine; game = $Game; kind = $Kind; args = $Arguments; level = $Level; mode = $Mode
-            bouts = $(if ($Kind -eq "bouts") { "$CloudBouts" } else { "" }); round = $(if ($Kind -eq "bouts") { "$CloudRound" } else { "" })
-        }
-        Key   = $Key
-        Set   = $Set
-        Part  = $Part
-        Parts = $Parts
-        Level = $Level
-        Mode  = $Mode
+# A job of the plan, as the workflow reads it: its name, the kind of work, the
+# engine commit it builds, and what else that kind needs ($More).
+function New-CloudJob([string]$Name, [string]$Kind, [string]$Engine, [hashtable]$More = @{}) {
+    $job = [ordered]@{
+        name = $Name
+        on = $(if ($Kind -eq "site") { $CloudBrowserComputer } else { $CloudComputer })
+        kind = $Kind
+        engine = $Engine
     }
+    foreach ($field in $More.Keys | Sort-Object) {
+        $job[$field] = $More[$field]
+    }
+    return $job
 }
 
 # Whether the code with key $Key kept set $Set.
@@ -84,96 +119,214 @@ function Test-Kept([string]$Key, [string]$Set) {
     return [bool]$Key -and (Test-Path -LiteralPath (Join-Path (Get-ResultsCache $Key) "$Set\done.txt"))
 }
 
-# The jobs for the sets a side's steps would play that its code has not kept:
-# $Side "w" (the working tree) or "r" (the commit), its engine commit and key,
-# and the game commit its bouts play ("" for none).
-function Get-CloudJobs([string]$Side, [string]$Engine, [string]$Key, [string]$GameSha, [string[]]$Steps) {
-    $jobs = [System.Collections.Generic.List[object]]::new()
+# The long sets that $Steps would play with the engine of commit $Engine and
+# that its code, with key $Key, has not kept, those of the longest runs first,
+# each with the scenario tool's options and about how many seconds one
+# computer takes over all of it (2026-12-22), by which they are shared out.
+# With whether that commit's tool plays a part of a set (it does since v0.26).
+function Get-CloudSets([string]$Engine, [string]$Key, [string[]]$Steps) {
     $tool = @(& git -C (Get-RepoRoot) show "${Engine}:src/bin/strike_scenarios/main.rs" 2>$null) -join "`n"
+    $sets = [System.Collections.Generic.List[object]]::new()
     $add = {
-        param([string]$Set, [string]$Kind, [string]$Arguments)
-        if (-not (Test-Kept $Key $Set)) {
-            $jobs.Add((New-CloudJob "$Side-$($Set -replace '\\', '-')" $Key $Set $Engine $Kind $Arguments))
+        param([string]$Set, [string]$Arguments, [double]$Seconds, [string]$Option)
+        if ((-not $Option -or $tool.Contains($Option)) -and -not (Test-Kept $Key $Set)) {
+            $sets.Add([pscustomobject]@{ Set = $Set; Arguments = $Arguments; Seconds = $Seconds })
         }
+    }
+    if ($Steps -contains "aifights") {
+        & $add "side-fights-$SideFights-1-ai" "--side-fights $SideFights --seed 1 --set fighters_by_ai=true" ($SideFights * 3.4) "--side-fights"
     }
     if ($Steps -contains "compare") {
-        & $add "scenarios" "scenarios" ""
-        if ($tool.Contains("--sweep")) {
-            & $add "sweep" "sweep" "--sweep"
-        }
-        if ($tool.Contains("--fights")) {
-            & $add "fights-$Fights-1-game" "fights" "--fights $Fights --seed 1"
-        }
-        if ($tool.Contains("--side-fights")) {
-            & $add "side-fights-$SideFights-1" "side" "--side-fights $SideFights --seed 1"
-        }
-        if ($tool.Contains("--random")) {
-            foreach ($seed in $Seeds) {
-                & $add "random-$Blows\seed-$seed" "blows" "--random $Blows --seed $seed"
-            }
+        & $add "side-fights-$SideFights-1" "--side-fights $SideFights --seed 1" ($SideFights * 3.1) "--side-fights"
+        & $add "fights-$Fights-1-game" "--fights $Fights --seed 1" ($Fights * 0.7) "--fights"
+        & $add "scenarios" "" 15 ""
+        & $add "sweep" "--sweep" 300 "--sweep"
+        foreach ($seed in $Seeds) {
+            & $add "random-$Blows\seed-$seed" "--random $Blows --seed $seed" ($Blows * 0.1) "--random"
         }
     }
-    if ($Steps -contains "aifights" -and $tool.Contains("--side-fights")) {
-        & $add "side-fights-$SideFights-1-ai" "side" "--side-fights $SideFights --seed 1 --set fighters_by_ai=true"
+    if ($Steps -contains "moved") {
+        & $add "moved" "--moved" 850 "--moved"
     }
-    if ($Side -eq "w" -and $Steps -contains "moved" -and -not (Test-Kept $Key "moved")) {
-        for ($part = 1; $part -le $CloudMovedParts; $part++) {
-            $jobs.Add((New-CloudJob "w-moved-$part" $Key "moved" $Engine "moved" "--moved --part $part/$CloudMovedParts" -Part $part -Parts $CloudMovedParts))
+    return [pscustomobject]@{ Sets = $sets; Shares = $tool.Contains("--join FOLDER") }
+}
+
+# The jobs that play $Side's sets on at most $Most computers. A tool that
+# plays no parts, an older commit's, plays each set whole.
+function Get-CloudPlays([string]$Side, [string]$Engine, [string]$Key, $Wanted, [int]$Most) {
+    $lines = { param($Sets) ($Sets | ForEach-Object { "$($_.Set -replace '\\', '/')`t$($_.Arguments)" }) -join "`n" }
+    $jobs = @()
+    $sets = @($Wanted.Sets)
+    if (-not $sets) {
+        return , $jobs
+    }
+    if (-not $Wanted.Shares) {
+        foreach ($set in $sets) {
+            $jobs += New-CloudJob "$Side-play-$($set.Set -replace '\\', '-')" "play" $Engine @{ sets = & $lines @($set); part = "" }
+        }
+        return , $jobs
+    }
+    $seconds = ($sets | Measure-Object -Property Seconds -Sum).Sum
+    $computers = [Math]::Max(1, [Math]::Min($Most, [Math]::Ceiling($seconds / $CloudPlaySeconds)))
+    for ($part = 1; $part -le $computers; $part++) {
+        # The scenarios are one run after another, for one computer alone.
+        $mine = @($sets | Where-Object { $_.Set -ne "scenarios" -or $part -eq 1 })
+        if ($mine) {
+            $jobs += New-CloudJob "$Side-play-$part" "play" $Engine @{ sets = & $lines $mine; part = "$part/$computers" }
         }
     }
-    if ($Steps -contains "bouts" -and $GameSha) {
-        foreach ($mode in "classic", "ai") {
-            $set = "bouts-{0}-{1}x{2}-{3}" -f $GameSha.Substring(0, 10), $CloudBouts, $CloudRound, $mode
-            if (-not (Test-Kept $Key $set)) {
-                foreach ($level in $CloudLevels) {
-                    $jobs.Add((New-CloudJob "$Side-$set-$level" $Key $set $Engine "bouts" -Game $GameSha -Level $level -Mode $mode))
+    return , $jobs
+}
+
+# The jobs that play $Side's bouts of the game's commit $GameSha that its code
+# has not kept.
+function Get-CloudBoutJobs([string]$Side, [string]$Engine, [string]$Key, [string]$GameSha) {
+    $jobs = @()
+    foreach ($mode in "classic", "ai") {
+        $set = "bouts-{0}-{1}x{2}-{3}" -f $GameSha.Substring(0, 10), $CloudBouts, $CloudRound, $mode
+        if (-not (Test-Kept $Key $set)) {
+            foreach ($level in $CloudLevels) {
+                $jobs += New-CloudJob "$Side-$set-$level" "bouts" $Engine @{
+                    game = $GameSha; level = $level; mode = $mode; bouts = "$CloudBouts"; round = "$CloudRound"
                 }
             }
         }
     }
-    return , @($jobs)
+    return , $jobs
 }
 
-# Starts the run of $Jobs on GitHub, with the workflow as it is on branch
-# $WorkflowRef (main, where it must be for GitHub to start it this way); its
-# id, run number, and jobs.
-function Start-CloudRun($Jobs, [string]$WorkflowRef = "main") {
+# Starts the run of $Jobs on GitHub with the workflow of branch $WorkflowRef;
+# its id, run number, and jobs.
+function Start-CloudRun($Jobs, [string]$WorkflowRef = "") {
+    if (-not $WorkflowRef) {
+        $WorkflowRef = Get-CloudRef
+    }
     $id = "{0}-{1}" -f (Get-Date -Format "yyyyMMdd-HHmmss"), ([guid]::NewGuid().ToString("N").Substring(0, 6))
     $inputs = [ordered]@{
         id        = $id
-        plan      = (ConvertTo-Json -InputObject @($Jobs | ForEach-Object { $_.Job }) -Compress -Depth 4)
+        plan      = (ConvertTo-Json -InputObject @($Jobs) -Compress -Depth 4)
         toolchain = Get-RustcNumber
     }
     # The inputs as JSON on its input, so that no quotes are lost on the way.
-    $inputs | ConvertTo-Json -Compress | & gh workflow run $CloudWorkflow --repo $CloudRepo --ref $WorkflowRef --json
+    $inputs | ConvertTo-Json -Compress | & gh workflow run $CloudWorkflow --repo $CloudRepo --ref $WorkflowRef --json | Out-Host
     if ($LASTEXITCODE -ne 0) {
         throw "gh workflow run $CloudWorkflow failed"
     }
-    for ($try = 0; $try -lt 40; $try++) {
-        Start-Sleep -Seconds 3
+    for ($try = 0; $try -lt 60; $try++) {
+        Start-Sleep -Seconds 2
         $runs = @(& gh run list --repo $CloudRepo --workflow $CloudWorkflow --limit 20 --json databaseId,displayTitle | ConvertFrom-Json)
         $run = $runs | Where-Object { $_.displayTitle -eq "Cloud check $id" } | Select-Object -First 1
         if ($run) {
-            return [pscustomobject]@{ Id = $id; Run = $run.databaseId; Jobs = $Jobs; Started = Get-Date }
+            return [pscustomobject]@{
+                Id = $id; Run = $run.databaseId; Url = "https://github.com/$CloudRepo/actions/runs/$($run.databaseId)"
+                Jobs = @($Jobs); Names = @($Jobs | ForEach-Object { $_.name }); Started = Get-Date
+                # What is known of it: its jobs by name, whether it has ended,
+                # and whether its lost jobs were given another try.
+                State = @{}; Ended = $false; Again = $false
+            }
         }
     }
     throw "the run of $CloudWorkflow named Cloud check $id did not appear on GitHub"
 }
 
-# Waits for the run to end; its jobs, each with its conclusion.
-function Wait-CloudRun($Run, [int]$Minutes = 60) {
-    $until = $Run.Started.AddMinutes($Minutes)
-    while ($true) {
-        $view = & gh run view $Run.Run --repo $CloudRepo --json status,conclusion,jobs | ConvertFrom-Json
-        if ($view.status -eq "completed") {
-            return $view
+# Asks GitHub how the run is, says which jobs ended since the last time, and,
+# once all have, has those that did not succeed (a computer lost, a download
+# refused) run once more.
+function Update-CloudRun($Run) {
+    $view = $null
+    try {
+        $view = & gh run view $Run.Run --repo $CloudRepo --json status,jobs 2>$null | ConvertFrom-Json
+    } catch {
+        # GitHub gave no answer this time.
+    }
+    if (-not $view) {
+        return
+    }
+    foreach ($job in $view.jobs) {
+        $before = $Run.State[$job.name]
+        $Run.State[$job.name] = $job
+        if ($job.status -eq "completed" -and -not ($before -and $before.status -eq "completed")) {
+            $took = (New-TimeSpan $job.startedAt $job.completedAt).TotalSeconds
+            Write-Host ("    GitHub: {0} {1} in {2:N0} s, {3:N0} s after the start" -f $job.name, $(if ($job.conclusion -eq "success") { "done" } else { $job.conclusion.ToUpper() }), $took, ((Get-Date) - $Run.Started).TotalSeconds)
         }
-        if ((Get-Date) -gt $until) {
+    }
+    if ($view.status -ne "completed") {
+        return
+    }
+    $lost = @($view.jobs | Where-Object { $_.conclusion -ne "success" })
+    if ($lost -and -not $Run.Again) {
+        $Run.Again = $true
+        Write-Host "    GitHub: run again: $(($lost | ForEach-Object { $_.name }) -join ', ')"
+        & gh run rerun $Run.Run --repo $CloudRepo --failed 2>&1 | Out-Host
+        foreach ($job in $lost) {
+            $Run.State.Remove($job.name)
+        }
+        # GitHub takes a moment to count the run as going again.
+        Start-Sleep -Seconds 15
+        return
+    }
+    $Run.Ended = $true
+}
+
+# Waits until the run has ended, at most $Minutes from its start.
+function Wait-CloudRun($Run, [int]$Minutes = 60) {
+    while (-not $Run.Ended) {
+        Update-CloudRun $Run
+        if ($Run.Ended) {
+            break
+        }
+        if ((Get-Date) -gt $Run.Started.AddMinutes($Minutes)) {
             & gh run cancel $Run.Run --repo $CloudRepo *> $null
             throw "the run on GitHub took over $Minutes minutes; cancelled"
         }
-        Start-Sleep -Seconds 20
+        Start-Sleep -Seconds 8
     }
+}
+
+# Waits until job $Name of the run has uploaded $Artifact (its own name, unless
+# given) and puts it in the folder $To, made anew. Whether it came.
+function Receive-CloudJob($Run, [string]$Name, [string]$To, [string]$Artifact = "") {
+    if (-not $Artifact) {
+        $Artifact = $Name
+    }
+    while ($true) {
+        $there = @(& gh api "repos/$CloudRepo/actions/runs/$($Run.Run)/artifacts?per_page=100" --jq ".artifacts[].name" 2>$null)
+        if ($there -contains $Artifact) {
+            break
+        }
+        # Asked only after the uploads, so that one made in between is seen.
+        if ($Run.Ended) {
+            return $false
+        }
+        Update-CloudRun $Run
+        if (-not $Run.Ended) {
+            Start-Sleep -Seconds 5
+        }
+        if ((Get-Date) -gt $Run.Started.AddMinutes(60)) {
+            return $false
+        }
+    }
+    if (Test-Path -LiteralPath $To) {
+        Remove-Item -LiteralPath $To -Recurse -Force
+    }
+    for ($try = 0; $try -lt 3; $try++) {
+        & gh run download $Run.Run --repo $CloudRepo --name $Artifact --dir $To 2>&1 | Out-Host
+        if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $To)) {
+            return $true
+        }
+        Start-Sleep -Seconds 3
+    }
+    return $false
+}
+
+# The exit code of what a job of tests or a comparison ran, from what it
+# uploaded into $Folder.
+function Read-CloudExit([string]$Folder) {
+    $text = "$(Get-Content -LiteralPath (Join-Path $Folder "exit.txt") -ErrorAction SilentlyContinue | Select-Object -First 1)".Trim()
+    if ($text -notmatch "^\d+$") {
+        throw "GitHub said nothing of how it ended ($Folder)"
+    }
+    return [int]$text
 }
 
 # Keeps $Folder, a set as played, by the code with key $Key, unless kept.
@@ -182,68 +335,88 @@ function Save-CloudSet([string]$Key, [string]$Set, [string]$Folder, [string]$Not
     Invoke-Locked "results-$Key-$Set" { Save-Results $Folder (Join-Path (Get-ResultsCache $Key) $Set) }
 }
 
-# Downloads what the run's jobs uploaded, joins the parts, and keeps each set
-# by its code. The moved-body tests' parts are joined by $Scenarios, the
-# working tree's scenario tool, whose code played them. Returns the sets kept
-# and those the runners did not deliver, as lines.
-function Receive-CloudRun($Run, $View, [string]$Scenarios, [string]$Folder) {
+# Fetches what the run's jobs of the sides $Sides played into $Folder, joins
+# the parts, and keeps each set by its code. A side says its Letter, Engine
+# commit, Key, the Sets asked for, and the Game's commit; the parts are joined
+# by the working tree's scenario tool, $Scenarios, or, when they are an older
+# build's it cannot read, by that commit's own. Returns the sets kept and
+# those GitHub did not deliver, as lines.
+function Receive-CloudSets($Run, $Sides, [string]$Scenarios, [string]$Folder) {
     if (Test-Path -LiteralPath $Folder) {
         Remove-Item -LiteralPath $Folder -Recurse -Force
     }
     New-Item -ItemType Directory -Force $Folder | Out-Null
-    & gh run download $Run.Run --repo $CloudRepo --dir $Folder 2>&1 | Out-Host
-    $note = "played on GitHub's runners (run $($Run.Run), Cloud check $($Run.Id)) on $(Get-Date -Format 'yyyy-MM-dd HH:mm')"
-    $ok = @{}
-    foreach ($job in $View.jobs) {
-        $ok[$job.name] = $job.conclusion -eq "success"
-    }
+    & gh run download $Run.Run --repo $CloudRepo --dir $Folder --pattern "[rw]-*" 2>&1 | Out-Host
+    $note = "played on GitHub's computers (run $($Run.Run), Cloud check $($Run.Id)) on $(Get-Date -Format 'yyyy-MM-dd HH:mm')"
     $lines = @()
-    foreach ($group in $Run.Jobs | Group-Object { "$($_.Key)|$($_.Set)" }) {
-        $first = $group.Group[0]
-        $names = @($group.Group | ForEach-Object { $_.Job.name })
-        $missing = @($names | Where-Object { -not $ok[$_] -or -not (Test-Path -LiteralPath (Join-Path $Folder $_)) })
-        $side = if ($names[0].StartsWith("w-")) { "the working tree" } else { "the commit" }
-        if ($missing) {
-            $lines += "not delivered, played here instead: $side's $($first.Set) (jobs $($missing -join ', '))"
-            continue
-        }
-        try {
-            $set = Join-Path $Folder "set-$($names[0])"
-            if ($first.Set -eq "moved") {
-                $parts = @($group.Group | Sort-Object Part | ForEach-Object { Join-Path $Folder $_.Job.name })
-                $arguments = @((Join-Path $set "strike_scenarios.csv")) + @($parts | ForEach-Object { "--join-moved", $_ })
-                & $Scenarios @arguments | Out-Null
-                if ($LASTEXITCODE -ne 0) {
-                    throw "strike_scenarios --join-moved exited with $LASTEXITCODE"
+    foreach ($side in $Sides) {
+        $who = if ($side.Letter -eq "w") { "the working tree" } else { "the commit" }
+        $plays = @($Run.Jobs | Where-Object { $_.kind -eq "play" -and $_.name.StartsWith("$($side.Letter)-") })
+        foreach ($set in $side.Sets) {
+            $under = $set.Set -replace "\\", "/"
+            $parts = @($plays | Where-Object { @($_.sets -split "`n" | ForEach-Object { ($_ -split "`t")[0] }) -contains $under } |
+                    ForEach-Object { [pscustomobject]@{ Name = $_.name; Folder = Join-Path $Folder "$($_.name)\$($set.Set)"; Part = $_.part } })
+            $missing = @($parts | Where-Object { -not (Test-Path -LiteralPath $_.Folder) })
+            if (-not $parts -or $missing) {
+                $lines += "not delivered, played here instead: $who's $($set.Set) (jobs $(($missing | ForEach-Object { $_.Name }) -join ', '))"
+                continue
+            }
+            try {
+                $whole = Join-Path $Folder "set-$($side.Letter)\$($set.Set)"
+                if (-not $parts[0].Part -or $set.Set -eq "scenarios") {
+                    New-Item -ItemType Directory -Force (Split-Path -Parent $whole) | Out-Null
+                    Copy-Item -LiteralPath $parts[0].Folder -Destination $whole -Recurse
+                } else {
+                    $arguments = @((Join-Path $whole "strike_scenarios.csv")) + @($set.Arguments -split " " | Where-Object { $_ }) +
+                        @($parts | ForEach-Object { "--join", $_.Folder })
+                    $said = & $Scenarios @arguments 2>&1
+                    if ($LASTEXITCODE -ne 0 -and $side.Letter -eq "r") {
+                        $said = & (Get-CommitBinary $side.Engine "the commit's" "strike_scenarios") @arguments 2>&1
+                    }
+                    if ($LASTEXITCODE -ne 0) {
+                        throw "strike_scenarios --join: $(@($said) | Select-Object -Last 1)"
+                    }
                 }
-            } elseif ($first.Job.kind -eq "bouts") {
-                # Each level's printout in turn: fight_check.ps1 reads the
-                # bouts and summary of each.
-                New-Item -ItemType Directory -Force $set | Out-Null
+                Save-CloudSet $side.Key $set.Set $whole $note
+                $lines += "kept: $who's $($set.Set)"
+            } catch {
+                $lines += "not kept, played here instead: $who's $($set.Set): $_"
+            }
+        }
+        # Each mode's bouts, its levels' printouts one after another, as
+        # fight_check.ps1 reads them.
+        $bouts = @($Run.Jobs | Where-Object { $_.kind -eq "bouts" -and $_.name.StartsWith("$($side.Letter)-") })
+        foreach ($mode in $bouts | Group-Object { $_.mode }) {
+            $first = $mode.Group[0]
+            $setName = $first.name.Substring(2, $first.name.Length - 3 - $first.level.Length)
+            try {
                 $text = foreach ($level in $CloudLevels) {
-                    $job = $group.Group | Where-Object { $_.Level -eq $level }
-                    $printed = @(Get-Content -LiteralPath (Join-Path $Folder "$($job.Job.name)\bouts.txt"))
-                    $others = @($printed | Where-Object { $_ -match "^(easy|normal|hard)\s" -and $_ -notmatch "^$level\s" })
-                    if ($others) {
+                    $job = $mode.Group | Where-Object { $_.level -eq $level }
+                    $file = Join-Path $Folder "$($job.name)\bouts.txt"
+                    if (-not (Test-Path -LiteralPath $file)) {
+                        throw "GitHub did not deliver $($job.name)"
+                    }
+                    $printed = @(Get-Content -LiteralPath $file)
+                    if (@($printed | Where-Object { $_ -match "^(easy|normal|hard)\s" -and $_ -notmatch "^$level\s" })) {
                         throw "the $level part played other levels too: this game's trial takes no RP_LEVEL"
                     }
                     $printed
                 }
-                $text | Set-Content -LiteralPath (Join-Path $set "$($first.Mode).txt")
-            } else {
-                Copy-Item -LiteralPath (Join-Path $Folder $names[0]) -Destination $set -Recurse
+                $whole = Join-Path $Folder "set-$($side.Letter)\$setName"
+                New-Item -ItemType Directory -Force $whole | Out-Null
+                $text | Set-Content -LiteralPath (Join-Path $whole "$($mode.Name).txt")
+                Save-CloudSet $side.Key $setName $whole $note
+                $lines += "kept: $who's $setName"
+            } catch {
+                $lines += "not kept, played here instead: $who's ${setName}: $_"
             }
-            Save-CloudSet $first.Key $first.Set $set $note
-            $lines += "kept: $side's $($first.Set)"
-        } catch {
-            $lines += "not kept, played here instead: $side's $($first.Set): $_"
         }
     }
     return $lines
 }
 
 # The commit the game's checkout $Root holds with no changes, when that commit
-# is on GitHub; else empty, and its bouts are played here.
+# is on GitHub; else empty, and what needs it runs here.
 function Get-CloudGameCommit([string]$Root) {
     $head = "$(& git -C $Root rev-parse HEAD)".Trim()
     if ($head -and (Test-SameFiles $Root $head @(".")) -and (Test-OnGitHub $Root $head)) {

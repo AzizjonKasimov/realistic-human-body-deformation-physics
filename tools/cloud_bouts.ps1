@@ -48,7 +48,8 @@ ai or classic.
 Seconds a bout lasts.
 
 .PARAMETER WorkflowRef
-The branch whose cloud-check.yml GitHub runs (main).
+The branch whose cloud-check.yml GitHub runs: the one that holds this
+checkout's file, unless given.
 
 .EXAMPLE
 .\tools\cloud_bouts.ps1 -AgainstEngine origin/main -Seeds 4-12
@@ -68,7 +69,7 @@ param(
     [string]$Game = "",
     [ValidateSet("ai", "classic")][string]$Mode = "ai",
     [int]$Round = 60,
-    [string]$WorkflowRef = "main",
+    [string]$WorkflowRef = "",
     [string]$Out = ""
 )
 
@@ -133,21 +134,17 @@ $jobs = foreach ($side in $sides) {
     foreach ($level in $CloudLevels) {
         for ($at = 0; $at -lt $numbers.Count; $at += 2) {
             $these = @($numbers[$at..([Math]::Min($at + 1, $numbers.Count - 1))])
-            [pscustomobject]@{
-                Side = $side.Letter
-                Job  = [ordered]@{
-                    name = "$($side.Letter)-$level-$($these -join '-')"; engine = $side.Engine; game = $Game; kind = "bouts"; args = ""
-                    level = $level; mode = $Mode; bouts = "$($these[-1])"; round = "$Round"; seeds = $these -join " "; set = $side.Set
-                }
+            New-CloudJob "$($side.Letter)-$level-$($these -join '-')" "bouts" $side.Engine @{
+                game = $Game; level = $level; mode = $Mode; bouts = "$($these[-1])"; round = "$Round"; seeds = $these -join " "; set = $side.Set
             }
         }
     }
 }
 $run = Start-CloudRun @($jobs) $WorkflowRef
-Write-Host "==> $(@($jobs).Count) jobs on GitHub: https://github.com/$CloudRepo/actions/runs/$($run.Run)"
-$view = Wait-CloudRun $run
+Write-Host "==> $(@($jobs).Count) jobs on GitHub: $($run.Url)"
+Wait-CloudRun $run
 Write-Host ("    ended {0:N0} s after it started" -f ((Get-Date) - $run.Started).TotalSeconds)
-$lost = @($view.jobs | Where-Object { $_.name -match "^[ab]-" -and $_.conclusion -ne "success" })
+$lost = @($run.State.Values | Where-Object { $_.conclusion -ne "success" })
 foreach ($job in $lost) {
     Write-Warning "the job $($job.name) ended with $($job.conclusion): its bouts are missing below"
 }

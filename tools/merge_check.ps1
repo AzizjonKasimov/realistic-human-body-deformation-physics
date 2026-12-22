@@ -54,9 +54,9 @@ every step. What compare, moved, bouts, and aifights play is kept by the code
 that played it, for every checkout (README, "Results Kept Between Checks"):
 a round plays only what no code alike played before, so the commit's side is
 usually kept already, from an earlier round or from the release check that
-put it on main. Played on both sides, a round takes about an hour, and with
-the game's steps 102 minutes (2026-12-14: compare 32, the bouts 33, the
-AI-mode fights 10), 38 of them the commit's side.
+put it on main. Played here on both sides, a round takes about an hour, and
+with the game's steps 102 minutes (2026-12-14); with -Cloud, GitHub's
+computers run most of it side by side, in WORDS_TIME.
 The verdict goes to report.txt, and the script exits 1 when a check that
 must hold failed or got clearly worse.
 
@@ -97,18 +97,20 @@ Run every step, even those that passed before on this tree.
 Run nothing, and print the last round's verdict again from its results.
 
 .PARAMETER Cloud
-Play the long sets on GitHub's runners (tools\cloud_check.ps1, README "Checks
-On GitHub's Computers"): the sets the compare, moved, bouts, and aifights
-steps would play that their code has not kept start on GitHub first, up to 20
-at once, while this PC runs verify, parity, bench, web, and game; then they
-are collected and kept, and those steps find them. The working tree's sets
-play on GitHub only when its engine code is a commit on GitHub (commit and
-push the branch first), and its bouts only when the game's checkout is too;
-anything GitHub does not deliver plays here, as without -Cloud. Needs gh,
-signed in.
+Have GitHub's computers run what needs no screen of this PC, up to 20 jobs at
+once (tools\cloud_check.ps1, README "Checks On GitHub's Computers"): the sets
+the compare, moved, bouts, and aifights steps would play that their code has
+not kept, the engine's and the game's tests, the web build, the browser build
+beside the native one, and the step's time against the commit. This PC
+meanwhile runs what only it can (verify.ps1 -ThisPC), then plays the web build
+GitHub made as a phone, and at the end collects the rest. Commit and push the
+engine's branch, and the game's for its part, first: what is not a commit on
+GitHub with no changes runs here, as without -Cloud, and so does what GitHub
+does not deliver when asked twice. Needs gh, signed in.
 
 .PARAMETER CloudRef
-The branch whose cloud-check.yml GitHub runs (main).
+The branch whose cloud-check.yml GitHub runs: the one that holds this
+checkout's file, unless given.
 
 .EXAMPLE
 .\tools\merge_check.ps1
@@ -122,8 +124,8 @@ controllers and phone page (pad_check.ps1).
 
 .EXAMPLE
 .\tools\merge_check.ps1 -Ref origin/main -Fight E:\PersonalProjects\realistic_physics_fight -Cloud
-The same, its long sets played on GitHub's runners while this PC runs the
-rest: commit and push the engine's branch and the game's first.
+The same, most of it on GitHub's computers: commit and push the engine's
+branch and the game's first.
 #>
 param(
     [string]$Ref = "main",
@@ -137,13 +139,14 @@ param(
     [switch]$Fresh,
     [switch]$Report,
     [switch]$Cloud,
-    [string]$CloudRef = "main",
+    [string]$CloudRef = "",
     [string]$Out = ""
 )
 
 . "$PSScriptRoot\common.ps1"
 . "$PSScriptRoot\cloud_check.ps1"
 
+$roundClock = [Diagnostics.Stopwatch]::StartNew()
 $Seeds = @($Seeds -split "," | ForEach-Object { [int]$_.Trim() })
 $Skip = @($Skip -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $steps = "verify", "compare", "moved", "parity", "bench", "web", "game", "bouts", "aifights"
@@ -186,6 +189,13 @@ $exits = @{}
 # With -Report, the steps whose last run was on another tree or commit.
 $stale = @()
 
+# Whether step $Name passed before on the same tree, commit, and options
+# ($Key), so that it is not run again.
+function Test-StepPassed([string]$Name, [string]$Key) {
+    $before = $progress | Where-Object { $_.step -eq $Name } | Select-Object -Last 1
+    return -not $Fresh -and $before -and $before.state -eq "$tree $Key" -and $before.exit -eq "0"
+}
+
 # Runs one step's commands into its log, unless it passed before on the same
 # tree, commit, and options ($Key).
 function Invoke-Step([string]$Name, [string]$Key, [scriptblock]$Commands) {
@@ -205,7 +215,7 @@ function Invoke-Step([string]$Name, [string]$Key, [scriptblock]$Commands) {
         }
         return
     }
-    if (-not $Fresh -and $before -and $before.state -eq $state -and $before.exit -eq "0") {
+    if (Test-StepPassed $Name $Key) {
         Write-Host "==> ${Name}: passed on this tree at $($before.when), not run again"
         $exits[$Name] = 0
         return
@@ -245,12 +255,17 @@ $movedOut = Join-Path $Out "moved"
 $benchOut = Join-Path $Out "bench"
 $seedList = $Seeds -join ","
 
-# With -Cloud, the sets the steps below would play that their code has not
-# kept start playing on GitHub's runners now (tools\cloud_check.ps1), while
-# this PC runs the steps that need none of them; they are collected before
-# compare, and compare, moved, bouts, and aifights then find them kept.
+# With -Cloud, what needs no screen of this PC starts on GitHub's computers
+# now (tools\cloud_check.ps1), while this PC runs what only it can: the tests
+# of the app's windows, and the web build played as a phone. The rest is
+# collected after that, each step's as soon as it is there.
 $cloudRun = $null
+$cloudSides = @()
 $cloudLines = [System.Collections.Generic.List[string]]::new()
+# Whether GitHub was asked to run job $Name.
+function Test-Cloud([string]$Name) {
+    return $null -ne $cloudRun -and $cloudRun.Names -contains $Name
+}
 if ($Cloud -and -not $Report) {
     try {
         $why = Test-CloudReady
@@ -262,23 +277,68 @@ if ($Cloud -and -not $Report) {
         } else {
             $running = @($steps | Where-Object { $Skip -notcontains $_ -and ($Fight -or $_ -notin "game", "bouts") })
             $head = "$(& git -C $repoRoot rev-parse HEAD)".Trim()
-            $jobs = @()
-            if ((Test-SameFiles $repoRoot $head $EngineCodePaths) -and (Test-OnGitHub $repoRoot $head)) {
-                $gameHead = if ($Fight) { Get-CloudGameCommit $Fight } else { "" }
-                if ($Fight -and -not $gameHead) {
-                    $cloudLines.Add("the game's checkout has changes, or its commit is not on GitHub: the working tree's bouts play here")
-                }
-                $jobs += Get-CloudJobs "w" $head $workKey $gameHead $running
-            } else {
-                $cloudLines.Add("the working tree's engine code is not a commit on GitHub: its sets play here (commit and push the branch to play them on GitHub)")
+            $onGitHub = Test-OnGitHub $repoRoot $head
+            $gameHead = if ($Fight) { Get-CloudGameCommit $Fight } else { "" }
+            if ($Fight -and -not $gameHead) {
+                $cloudLines.Add("the game's checkout has changes, or its commit is not on GitHub: its tests, its page, and the working tree's bouts run here")
             }
-            $refGame = if ($Fight) { Get-CloudRefGame $refSha $Fight } else { "" }
-            $jobs += Get-CloudJobs "r" $refSha (Get-EngineKey $refSha) $refGame @($running | Where-Object { $_ -ne "moved" })
+            $jobs = @()
+            # What reads more of the checkout than the engine's code, such as
+            # the change log or the web page, needs all of it as committed.
+            if ($onGitHub -and (Test-SameFiles $repoRoot $head @("."))) {
+                if ($running -contains "verify" -and -not (Test-StepPassed "verify" "")) {
+                    $jobs += New-CloudJob "tests" "tests" $head
+                }
+                if ($running -contains "game" -and $gameHead -and -not (Test-StepPassed "game" "$fightState")) {
+                    $jobs += New-CloudJob "gametests" "gametests" $head @{ game = $gameHead }
+                }
+                if (($gameHead -or -not $Fight) -and
+                    (($running -contains "web" -and -not (Test-StepPassed "web" "$fightState")) -or
+                    ($running -contains "parity" -and -not (Test-StepPassed "parity" "")))) {
+                    $jobs += New-CloudJob "site" "site" $head @{ game = $gameHead }
+                }
+                if ($running -contains "bench" -and -not (Test-StepPassed "bench" $refSha)) {
+                    $jobs += New-CloudJob "bench" "bench" $head @{ base = $refSha }
+                }
+            } else {
+                $cloudLines.Add("the working tree is not a commit on GitHub: its tests, web build, and speed check run here (commit and push the branch)")
+            }
+            $cloudSides = @(
+                if ($onGitHub -and (Test-SameFiles $repoRoot $head $EngineCodePaths)) {
+                    @{ Letter = "w"; Engine = $head; Key = $workKey; Game = $gameHead; Steps = $running }
+                } else {
+                    $cloudLines.Add("the working tree's engine code is not a commit on GitHub: its sets play here")
+                }
+                @{
+                    Letter = "r"; Engine = $refSha; Key = (Get-EngineKey $refSha)
+                    Game = $(if ($Fight) { Get-CloudRefGame $refSha $Fight } else { "" })
+                    Steps = @($running | Where-Object { $_ -ne "moved" })
+                }
+            )
+            foreach ($side in $cloudSides) {
+                $side.Wanted = Get-CloudSets $side.Engine $side.Key $side.Steps
+                $side.Sets = @($side.Wanted.Sets)
+                if ($side.Steps -contains "bouts" -and $side.Game) {
+                    $jobs += Get-CloudBoutJobs $side.Letter $side.Engine $side.Key $side.Game
+                }
+            }
+            # The sets share the computers that are left, each side by how
+            # much it has to play.
+            $free = [Math]::Max(4, $CloudAtOnce - $jobs.Count)
+            $seconds = @{}
+            foreach ($side in $cloudSides) {
+                $seconds[$side.Letter] = [double]($side.Sets | Measure-Object -Property Seconds -Sum).Sum
+            }
+            $all = ($seconds.Values | Measure-Object -Sum).Sum
+            foreach ($side in $cloudSides | Where-Object { $_.Sets }) {
+                $most = [Math]::Max(1, [int][Math]::Round($free * $seconds[$side.Letter] / $all))
+                $jobs += Get-CloudPlays $side.Letter $side.Engine $side.Key $side.Wanted $most
+            }
             if ($jobs) {
                 $cloudRun = Start-CloudRun $jobs $CloudRef
-                $cloudLines.Add("$($jobs.Count) jobs on GitHub: https://github.com/$CloudRepo/actions/runs/$($cloudRun.Run)")
+                $cloudLines.Add("$($jobs.Count) jobs on GitHub: $($cloudRun.Url)")
             } else {
-                $cloudLines.Add("nothing to play on GitHub: every set the steps play is kept")
+                $cloudLines.Add("nothing to run on GitHub: all of it passed or was kept before")
             }
         }
     } catch {
@@ -288,7 +348,14 @@ if ($Cloud -and -not $Report) {
     $cloudLines | ForEach-Object { Write-Host "==> cloud: $_" }
 }
 
-Invoke-Step "verify" "" { Invoke-Tool "verify.ps1" @("-SkipSweep") }
+$verifyStep = { Invoke-Step "verify" "" { Invoke-Tool "verify.ps1" @("-SkipSweep") } }
+if (Test-Cloud "tests") {
+    # What only this PC can check; it also builds the programs that join and
+    # compare what GitHub's computers play.
+    Invoke-Step "this_pc" "" { Invoke-Tool "verify.ps1" @("-ThisPC") }
+} else {
+    & $verifyStep
+}
 $compareStep = {
     Invoke-Step "compare" "$refSha $Blows $seedList $Fights $SideFights" {
         Invoke-Tool "compare.ps1" @("-Ref", $refSha, "-Sweep", "-Fights", $Fights, "-SideFights", $SideFights, "-Random", $Blows, "-RandomSeeds", $seedList, "-Out", $compareOut)
@@ -310,10 +377,24 @@ if (-not $cloudRun) {
     & $compareStep
     & $movedStep
 }
-Invoke-Step "parity" "" { Invoke-Tool "parity.ps1" @() }
-Invoke-Step "bench" $refSha { Invoke-Tool "bench.ps1" @("-Ref", $refSha, "-Out", $benchOut) }
+$parityStep = { Invoke-Step "parity" "" { Invoke-Tool "parity.ps1" @() } }
+$benchStep = { Invoke-Step "bench" $refSha { Invoke-Tool "bench.ps1" @("-Ref", $refSha, "-Out", $benchOut) } }
+if (-not (Test-Cloud "site")) {
+    & $parityStep
+}
+if (-not (Test-Cloud "bench")) {
+    & $benchStep
+}
+# The web build GitHub makes, as soon as it is there.
+$siteCame = $false
+if ((Test-Cloud "site") -and $Skip -notcontains "web" -and -not (Test-StepPassed "web" "$fightState")) {
+    Write-Host "==> cloud: waiting for the web build ($($cloudRun.Url))"
+    $siteCame = Receive-CloudJob $cloudRun "site" (Join-Path $repoRoot "target\web")
+}
 Invoke-Step "web" "$fightState" {
-    if ($Fight) {
+    if ($siteCame) {
+        Write-Host "The web build GitHub's computer made is in target\web."
+    } elseif ($Fight) {
         Invoke-Tool "build_web.ps1" @("-Fight", $Fight)
     } else {
         Invoke-Tool "build_web.ps1" @()
@@ -342,28 +423,102 @@ function Invoke-GameStep([string]$Name, [string]$Key, [scriptblock]$Commands) {
     }
     Invoke-Step $Name $Key $Commands
 }
-Invoke-GameStep "game" "$fightState" {
-    Invoke-Tool "fight_check.ps1" @("-Fight", $Fight, "-Skip", "classic,ai", "-Out", $fightOut)
+$gameStep = {
+    Invoke-GameStep "game" "$fightState" {
+        Invoke-Tool "fight_check.ps1" @("-Fight", $Fight, "-Skip", "classic,ai", "-Out", $fightOut)
+    }
+}
+if (-not (Test-Cloud "gametests")) {
+    & $gameStep
 }
 
-# The sets played on GitHub, collected and kept; then the steps that play them.
+# What GitHub's computers ran, each as soon as it is there: the tests and the
+# comparisons, which say how they ended, then the sets, which are kept for the
+# steps that play them. What did not come runs here after all.
 if ($cloudRun) {
-    Write-Host "==> cloud: waiting for GitHub's runners (https://github.com/$CloudRepo/actions/runs/$($cloudRun.Run))"
-    try {
-        $view = Wait-CloudRun $cloudRun
-        Invoke-Cargo -Arguments @("build", "--release", "--bin", "strike_scenarios") -Label "Build the scenario tool (Release)"
-        $received = Receive-CloudRun $cloudRun $view (Join-Path $repoRoot "target\release\strike_scenarios.exe") (Join-Path $Out "cloud")
-        foreach ($line in $received) {
-            $cloudLines.Add($line)
-            Write-Host "    $line"
+    $fromCloud = Join-Path $Out "cloud"
+    Write-Host "==> cloud: waiting for GitHub's computers ($($cloudRun.Url))"
+    # A step GitHub's job $Job ran: what it uploaded as $Artifact, handed to
+    # $Use, which throws when it did not pass; or $Here, when none came.
+    function Invoke-CloudStep([string]$Name, [string]$Key, [string]$Job, [string]$Artifact, [scriptblock]$Use, [scriptblock]$Here) {
+        if (-not (Test-Cloud $Job) -or (Test-StepPassed $Name $Key)) {
+            return
         }
-        Write-Host ("    collected {0:N0} s after the run started" -f ((Get-Date) - $cloudRun.Started).TotalSeconds)
-    } catch {
-        $cloudLines.Add("the run on GitHub failed, so its sets play here: $_")
-        Write-Host "    the run on GitHub failed, so its sets play here: $_"
+        $folder = Join-Path $fromCloud $Artifact
+        if (Receive-CloudJob $cloudRun $Job $folder $Artifact) {
+            Invoke-Step $Name $Key { & $Use $folder }
+        } else {
+            $script:cloudLines.Add("not delivered, run here instead: $Name")
+            & $Here
+        }
+    }
+    if ($Skip -notcontains "bench") {
+        Invoke-CloudStep "bench" $refSha "bench" "bench" {
+            param($Folder)
+            New-Item -ItemType Directory -Force $benchOut | Out-Null
+            Get-Content -LiteralPath (Join-Path $Folder "report.txt") | Tee-Object -FilePath (Join-Path $benchOut "report.txt")
+            if (Read-CloudExit $Folder) { throw "bench.ps1 failed on GitHub's computer ($($cloudRun.Url))" }
+        } $benchStep
+    }
+    Invoke-CloudStep "game" "$fightState" "gametests" "gametests" {
+        param($Folder)
+        New-Item -ItemType Directory -Force $fightOut | Out-Null
+        Get-Content -LiteralPath (Join-Path $Folder "tests.txt") | Tee-Object -FilePath (Join-Path $fightOut "tests.log")
+        if (Read-CloudExit $Folder) { throw "the game's tests failed on GitHub's computer ($($cloudRun.Url))" }
+    } $gameStep
+    if ($Skip -notcontains "parity") {
+        Invoke-CloudStep "parity" "" "site" "site-parity" {
+            param($Folder)
+            $parityOut = Join-Path $repoRoot "output\parity"
+            New-Item -ItemType Directory -Force $parityOut | Out-Null
+            Copy-Item -Path (Join-Path $Folder "*") -Destination $parityOut -Force
+            Get-Content -LiteralPath (Join-Path $Folder "report.txt")
+            if (Read-CloudExit $Folder) { throw "the browser build does not simulate as the native one ($($cloudRun.Url))" }
+        } $parityStep
+    }
+    $sidesWanted = @($cloudSides | Where-Object { $_.Sets -or ($_.Steps -contains "bouts" -and $_.Game) })
+    if ($sidesWanted) {
+        try {
+            Wait-CloudRun $cloudRun
+            Invoke-Cargo -Arguments @("build", "--release", "--bin", "strike_scenarios") -Label "Build the scenario tool (Release)"
+            $received = Receive-CloudSets $cloudRun $sidesWanted (Join-Path $repoRoot "target\release\strike_scenarios.exe") (Join-Path $fromCloud "sets")
+            foreach ($line in $received) {
+                $cloudLines.Add($line)
+                Write-Host "    $line"
+            }
+            Write-Host ("    collected {0:N0} s after the run started" -f ((Get-Date) - $cloudRun.Started).TotalSeconds)
+        } catch {
+            $cloudLines.Add("the run on GitHub failed, so its sets play here: $_")
+            Write-Host "    the run on GitHub failed, so its sets play here: $_"
+        }
     }
     & $compareStep
     & $movedStep
+    # The tests last, as they take in what the diagnostics said, which the
+    # compare step's sets hold.
+    Invoke-CloudStep "verify" "" "tests" "tests" {
+        param($Folder)
+        Get-Content -LiteralPath (Join-Path $Folder "tests.txt")
+        $wrong = @()
+        if ($exits["this_pc"] -ne 0) {
+            $wrong += "this PC's own part failed (see $(Join-Path $Out 'this_pc.log'))"
+        }
+        if (Read-CloudExit $Folder) {
+            $wrong += "tests failed on GitHub's computer ($($cloudRun.Url))"
+        }
+        $diagnostics = Join-Path (Get-ResultsCache (Get-EngineKey)) "scenarios"
+        if (-not (Test-Path -LiteralPath (Join-Path $diagnostics "done.txt"))) {
+            Invoke-Tool "verify.ps1" @("-Diagnostics")
+        } else {
+            if (-not (Select-String -LiteralPath (Join-Path $diagnostics "visual.txt") -Pattern "^PASS: visual damage" -Quiet)) {
+                $wrong += "the visual damage diagnostics found something wrong (see $(Join-Path $diagnostics 'visual.txt'))"
+            }
+            if (-not (Select-String -LiteralPath (Join-Path $diagnostics "anatomy.txt") -Pattern " bone_samples_outside_skin=0 " -Quiet)) {
+                $wrong += "the anatomy diagnostics found bone outside the skin (see $(Join-Path $diagnostics 'anatomy.txt'))"
+            }
+        }
+        if ($wrong) { throw ($wrong -join "; ") }
+    } $verifyStep
 }
 if ($Cloud -and -not $Report) {
     $cloudLines | Set-Content -LiteralPath (Join-Path $Out "cloud.log")
@@ -777,7 +932,13 @@ $fightRows = Read-Findings "fights"
 $sideRows = Read-Findings "side_fights"
 $randomReport = Join-Path $compareOut "random_diff.txt"
 
-Add-Step $must "The tests and verify.ps1" "verify"
+$verifyLog = Join-Path $Out "verify.log"
+$testResults = @(Get-Lines $verifyLog "^test result: ")
+$countOf = { param($Lines, $Word) [int](($Lines | ForEach-Object { if ($_ -match "(\d+) $Word") { [int]$Matches[1] } } | Measure-Object -Sum).Sum) }
+Add-Step $must "The tests and verify.ps1" "verify" @(
+    if ($testResults) { "$(& $countOf $testResults 'passed') passed, $(& $countOf $testResults 'failed') failed, $(& $countOf $testResults 'ignored') ignored" }
+    if ($exits["verify"] -ne 0) { @(Get-Lines $verifyLog "^test .* FAILED") | Select-Object -First 10 }
+)
 Add-Step $must "The browser build simulates as the native one" "parity" (Get-Lines (Join-Path $repoRoot "output\parity\report.txt") "scenarios match exactly")
 $webLog = Join-Path $Out "web.log"
 $phones = Get-Lines $webLog "^Touch on a "
@@ -817,9 +978,12 @@ if ($null -eq $classicNow -or -not $classicNow.ContainsKey("boneFights")) {
 }
 $testsCheck = "The game's tests"
 if ($exits.ContainsKey("game")) {
-    $results = @(Get-Lines (Join-Path $fightOut "tests.log") "^test result: ")
-    $sum = { param($Word) [int](($results | ForEach-Object { if ($_ -match "(\d+) $Word") { [int]$Matches[1] } } | Measure-Object -Sum).Sum) }
-    Add-Step $must $testsCheck "game" @(if ($results) { "$(& $sum 'passed') passed, $(& $sum 'failed') failed, $(& $sum 'ignored') ignored, on the working tree's engine" })
+    $gameLog = Join-Path $fightOut "tests.log"
+    $results = @(Get-Lines $gameLog "^test result: ")
+    Add-Step $must $testsCheck "game" @(
+        if ($results) { "$(& $countOf $results 'passed') passed, $(& $countOf $results 'failed') failed, $(& $countOf $results 'ignored') ignored, on the working tree's engine" }
+        if ($exits["game"] -ne 0) { @(Get-Lines $gameLog "^test .* FAILED") | Select-Object -First 10 }
+    )
 } else {
     Add-Missing $must $testsCheck "game"
 }
@@ -893,7 +1057,7 @@ if ($Cloud -and -not $Report) {
     $kept = @($cloudLines | Where-Object { $_ -like "kept: *" }).Count
     $started = @($cloudLines | Where-Object { $_ -match "^(\d+) jobs on GitHub: (\S+)$" }) | Select-Object -First 1
     if ($started -and $started -match "^(\d+) jobs on GitHub: (\S+)$") {
-        $verdict.Add("GitHub's runners played $kept sets, in $($Matches[1]) jobs ($($Matches[2])); this PC played what they did not.")
+        $verdict.Add("GitHub's computers ran $($Matches[1]) jobs ($($Matches[2])) and played $kept sets; this PC ran the rest.")
     }
     foreach ($line in $cloudLines | Where-Object { $_ -notlike "kept: *" -and $_ -notmatch "^\d+ jobs on GitHub: " }) {
         $verdict.Add("  GitHub: $line")
@@ -948,6 +1112,9 @@ if ($notZero) {
     $verdict.Add("AI mode is not read for a release that touches the fighters: $(($unread | ForEach-Object { "$($_.Check) $($_.Verdict)" }) -join '; ').")
 } elseif ($gate) {
     $verdict.Add("AI mode reads 0 in the game's bouts and in the random fights, as a release that touches the fighters needs.")
+}
+if (-not $Report) {
+    $verdict.Add(("The check took {0:N1} minutes." -f $roundClock.Elapsed.TotalMinutes))
 }
 $reportPath = Join-Path $Out "report.txt"
 $verdict | Set-Content -LiteralPath $reportPath
