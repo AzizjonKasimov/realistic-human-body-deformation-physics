@@ -268,6 +268,21 @@ function Stop-HeadlessBrowser($Session) {
         }
         return
     }
+    # Every process of this browser, found by its profile, which is this
+    # check's alone. The one Start-Process gave has often ended by now: Edge
+    # hands over to another, and stopping only that one left the browser
+    # playing its page for hours, four of them taking a third of the PC
+    # (2026-12-22: parity.ps1 took 8 minutes instead of 2). On Linux, where
+    # these checks run on GitHub's computers, the one started is the browser.
+    for ($attempt = 0; $IsWindows -and $attempt -lt 10; $attempt++) {
+        $left = @(Get-CimInstance Win32_Process -Filter "Name='msedge.exe' OR Name='chrome.exe'" |
+                Where-Object { $_.CommandLine -and $_.CommandLine.Contains($Session.ProfileDir) })
+        if (-not $left) {
+            break
+        }
+        $left | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        Start-Sleep -Milliseconds 200
+    }
     if ($Session.Process -and -not $Session.Process.HasExited) {
         Stop-Process -Id $Session.Process.Id -Force -ErrorAction SilentlyContinue
     }

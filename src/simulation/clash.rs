@@ -281,6 +281,16 @@ impl World {
         })
     }
 
+    /// Whether the fighter's fist on hand `index` goes too slowly over this
+    /// substep, `h` long, to land on what it meets, and so presses on it as
+    /// any limb does (`Materials::slow_fists_press`).
+    fn fist_too_slow(&self, index: usize, h: f64) -> bool {
+        self.materials.slow_fists_press
+            && self.bones.get(index).is_some_and(|hand| {
+                self.fist_in_flight(hand.body as usize, hand.limb) && self.too_slow_to_land(hand, h)
+            })
+    }
+
     /// Finds, as this substep begins, the bones of different bodies whose
     /// flesh overlaps or may overlap before it ends, and how hard each side
     /// is to move there.
@@ -298,7 +308,12 @@ impl World {
                 if a.body == b.body && !self.guard_meets_own_head(&a, &b) {
                     continue;
                 }
-                if self.punching_fist(first) != self.punching_fist(second) {
+                // A fist on its way out is left to its knuckles, which land
+                // on what it meets, unless it goes too slowly to land.
+                let fists = [self.punching_fist(first), self.punching_fist(second)];
+                if fists[0] != fists[1]
+                    && !self.fist_too_slow(if fists[0] { first } else { second }, h)
+                {
                     continue;
                 }
                 // A landed punch hits the head once, by its blow
@@ -851,5 +866,133 @@ mod tests {
             apart < 1.0e-3,
             "punching together, the fighters stood {apart:.2e} px off mirror images"
         );
+    }
+
+    /// Two fighters landing their punches as the AI's do, the first's cross on
+    /// its way out with its fist pressed a centimetre into the other's face,
+    /// going `speed` metres a second over the substep just solved, nothing
+    /// else moving: the world, the fist's bone, the skull, and how long the
+    /// substep is.
+    fn fist_on_a_face(speed: f64, slow_fists_press: bool) -> (World, usize, usize, f64) {
+        let mut world = create_side_fighters(Materials {
+            fist_lands_solved: true,
+            fist_weight_from_arm: true,
+            punch_hits_once: true,
+            slow_fists_press,
+            ..Materials::default()
+        });
+        let dt = world.materials.fixed_dt;
+        let h = dt / world.materials.substeps.max(1) as f64;
+        for step in 0..8 {
+            let mut input = InputState::default();
+            if step == 0 {
+                input.moves[0] = Some((0, Move::Cross));
+            }
+            world.step(dt, &input, SCENARIO_WIDTH);
+        }
+        let fighter = |body: usize| world.bodies[body].fighter.clone().expect("a fighter");
+        let hand = fighter(0).hands[crate::profile::Side::Rear.index()];
+        let skull = fighter(1).skull;
+        // The other fighter as it stands, brought to where its face is on
+        // the fist: its head to the fist's height, then across by what still
+        // parts them, again and again, and a centimetre on.
+        let fist = world.fist_skin(hand);
+        let head = world.bones[skull].sheet;
+        let face: Vec<(usize, usize)> = world
+            .springs
+            .iter()
+            .filter(|spring| spring.layer == TissueLayer::Skin)
+            .filter(|spring| {
+                let point = world.points[spring.a];
+                point.body == 1 && point.sheet == head
+            })
+            .map(|spring| (spring.a, spring.b))
+            .collect();
+        let bring = |world: &mut World, x: f64, y: f64| {
+            let by = Vec2 { x, y };
+            for point in world.points.iter_mut().filter(|point| point.body == 1) {
+                point.position = add(point.position, by);
+            }
+            for bone in world.bones.iter_mut().filter(|bone| bone.body == 1) {
+                (bone.a, bone.b) = (add(bone.a, by), add(bone.b, by));
+            }
+        };
+        let height =
+            world.bones[hand].b.y - (world.bones[skull].a.y + world.bones[skull].b.y) / 2.0;
+        bring(&mut world, 0.0, height);
+        loop {
+            let at = |point: usize| world.points[point].position;
+            let apart = fist
+                .iter()
+                .flat_map(|&(a, b)| face.iter().map(move |&(c, d)| (a, b, c, d)))
+                .map(|(a, b, c, d)| closest_segment_points(at(a), at(b), at(c), at(d)).distance)
+                .fold(f64::INFINITY, f64::min);
+            if apart < 0.2 {
+                break;
+            }
+            bring(&mut world, -apart, 0.0);
+        }
+        let centimetre = 10.0 / world.mm_per_px();
+        bring(&mut world, -centimetre, 0.0);
+        // Everything still, but for the fist, which came along its own way.
+        for point in &mut world.points {
+            point.previous = point.position;
+        }
+        for bone in &mut world.bones {
+            (bone.previous_a, bone.previous_b) = (bone.a, bone.b);
+        }
+        let bone = world.bones[hand];
+        let way = normalized(subtract(bone.b, bone.a), Vec2 { x: 1.0, y: 0.0 });
+        let came = scale(way, speed * 1000.0 / world.mm_per_px() * h);
+        world.bones[hand].previous_a = subtract(bone.a, came);
+        world.bones[hand].previous_b = subtract(bone.b, came);
+        for (a, b) in fist {
+            for point in [a, b] {
+                world.points[point].previous = subtract(world.points[point].position, came);
+            }
+        }
+        world.measure_bone_pieces();
+        (world, hand, skull, h)
+    }
+
+    /// A fist on its way out that goes too slowly to land presses on the face
+    /// it touches as any limb does, bone on bone, and dents nothing, with
+    /// `Materials::slow_fists_press`; one going fast enough lands, and leaves
+    /// the bones alone. Without the setting the slow fist's bones passed the
+    /// skull's while its knuckles pressed the skin in again on every substep,
+    /// until the skull showed through it.
+    #[test]
+    fn a_fist_too_slow_to_land_presses_on_the_skull() {
+        for (speed, slow_fists_press, meets, dents, lands) in [
+            (1.0, true, true, false, false),
+            (1.0, false, false, true, false),
+            (6.0, true, false, true, true),
+        ] {
+            let (mut world, hand, skull, h) = fist_on_a_face(speed, slow_fists_press);
+            let case = format!("a fist at {speed} m/s, slow fists pressing {slow_fists_press}");
+            let limb = world.bones[hand].limb;
+            assert!(world.fist_in_flight(0, limb), "{case}: not on its way out");
+            world.measure_clashes(h);
+            let met = world.clashes.iter().any(|clash| {
+                let bones = [clash.sides[0].bone, clash.sides[1].bone];
+                bones.contains(&hand) && bones.contains(&skull)
+            });
+            assert_eq!(met, meets, "{case}: whether its bones meet the skull's");
+            let before: Vec<Vec2> = world.points.iter().map(|point| point.position).collect();
+            world.land_strikes(h, 0.25);
+            let dent = world
+                .points
+                .iter()
+                .zip(&before)
+                .filter(|(point, _)| point.body == 1)
+                .map(|(point, &before)| distance(point.position, before))
+                .fold(0.0, f64::max);
+            assert_eq!(dent > 0.0, dents, "{case}: the face dented {dent:.3} px");
+            assert_eq!(
+                !world.fist_in_flight(0, limb),
+                lands,
+                "{case}: whether it landed"
+            );
+        }
     }
 }

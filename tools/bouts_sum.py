@@ -1,0 +1,143 @@
+"""Sums up the Fight game's bout trial's printouts (`print_bouts` in the game's
+src/trial.rs), one side or two side by side, with how likely chance alone is to
+part them that much: tools\\cloud_bouts.ps1 runs it on what GitHub's computers
+played, and it reads any printout by hand.
+
+py -3 tools\\bouts_sum.py NAME=FILE[;FILE...] [NAME=FILE[;FILE...]]
+
+P is the scripted player, O the computer's fighter. Only reads the files.
+"""
+
+import math
+import re
+import sys
+
+BOUT = re.compile(
+    r"^(easy|normal|hard)\s+(\w+)\s+(\d+)\s+(\d+)/(\d+)\s+(\d+)/(\d+)\s+(\d+)/(\d+)\s+(\d+)/(\d+)\s+([\d.]+)/([\d.]+)\s"
+)
+GROUP = re.compile(
+    r"^(easy|normal|hard)\s+(\w+)\s+\d+/\d+/\d+\s+[\d.]+/[\d.]+\s+[\d.]+/[\d.]+\s+(\d+)/(\d+)\s+(\d+)/(\d+)\s+(\d+)/(\d+)\s"
+)
+BONE = re.compile(r"^(easy|normal|hard) (\w+) seed (\d+):\s+([\d.]+)s fighter \d+ bone \d+ out [\d.]+ px")
+
+
+def read(files):
+    """The bouts in `files`, the bones shown, and each group's counts."""
+    bouts, bones, groups = [], [], []
+    for path in files:
+        for line in open(path, encoding="utf-8", errors="replace"):
+            if BONE.match(line):
+                bones.append(line.strip().split("; Doing")[0])
+                continue
+            found = BOUT.match(line)
+            if found and "pressed together" in line:
+                g = found.groups()
+                ended = re.search(r"(KnockedOut|Stopped) \{ down: (\d)", line)
+                won = re.search(r"winner: Some\((\d)\)", line)
+                loser = int(ended.group(2)) if ended else (1 - int(won.group(1)) if won else None)
+                bouts.append(
+                    {
+                        "bout": (g[0], g[1], int(g[2])),
+                        "thrown": (int(g[3]), int(g[4])),
+                        "clean": (int(g[5]), int(g[6])),
+                        "counted": (int(g[7]), int(g[8])),
+                        "speed": (float(g[11]), float(g[12])),
+                        "early": bool(ended),
+                        "winner": None if loser is None else 1 - loser,
+                        "fell": "FELL" in line,
+                    }
+                )
+                continue
+            found = GROUP.match(line)
+            if found:
+                groups.append(tuple(int(value) for value in found.groups()[2:]))
+    return bouts, bones, groups
+
+
+def two_shares(a, n, b, m):
+    """How often chance alone parts a of n and b of m at least this far
+    (Fisher's exact test, two-sided)."""
+    whole, hits = n + m, a + b
+    ways = lambda k: math.comb(hits, k) * math.comb(whole - hits, n - k)
+    seen = ways(a)
+    low, high = max(0, n - (whole - hits)), min(n, hits)
+    return sum(w for w in map(ways, range(low, high + 1)) if w <= seen) / math.comb(whole, n)
+
+
+def two_means(first, second):
+    """How often chance alone parts the means of two sets of bouts at least
+    this far (a normal approximation, for some dozens of bouts or more)."""
+    def spread(values):
+        mean = sum(values) / len(values)
+        return mean, sum((value - mean) ** 2 for value in values) / max(1, len(values) - 1) / len(values)
+
+    (a, va), (b, vb) = spread(first), spread(second)
+    error = math.sqrt(va + vb)
+    return 1.0 if error == 0.0 else math.erfc(abs(a - b) / error / math.sqrt(2.0))
+
+
+def chance(p):
+    return "" if p is None else f"   chance alone: {100 * p:.0f} times in 100" if p >= 0.01 else "   chance alone: under 1 time in 100"
+
+
+def main(sides):
+    played = []
+    for side in sides:
+        name, files = side.split("=", 1)
+        bouts, bones, groups = read(files.split(";"))
+        if not bouts:
+            sys.exit(f"{name}: no bout in {files}")
+        played.append((name, bouts, bones, groups))
+    if len(played) == 2:
+        # Only bouts both sides played, so that a lost job does not tilt it.
+        both = {bout["bout"] for bout in played[0][1]} & {bout["bout"] for bout in played[1][1]}
+        for index, (name, bouts, bones, groups) in enumerate(played):
+            if len(bouts) != len(both):
+                print(f"{name}: {len(bouts)} bouts played, {len(both)} of them on both sides and set side by side")
+            played[index] = (name, [bout for bout in bouts if bout["bout"] in both], bones, groups)
+        order = lambda bouts: sorted(bouts, key=lambda bout: bout["bout"])
+        if order(played[0][1]) == order(played[1][1]):
+            print("Both sides played every bout alike: what sets them apart did not reach the fighters.")
+    names = [name for name, *_ in played]
+    print(f"{'':38}" + "".join(f"{name:>22}" for name in names))
+    print(f"{'bouts':38}" + "".join(f"{len(bouts):>22}" for _, bouts, *_ in played))
+
+    def row(title, told, p=None):
+        print(f"{title:38}" + "".join(f"{text:>22}" for text in told) + chance(p))
+
+    def share(title, test):
+        hits = [sum(map(test, bouts)) for _, bouts, *_ in played]
+        counts = [len(bouts) for _, bouts, *_ in played]
+        p = two_shares(hits[0], counts[0], hits[1], counts[1]) if len(played) == 2 else None
+        row(title, [f"{hit} ({100 * hit / count:.0f}%)" for hit, count in zip(hits, counts)], p)
+
+    for fighter, who in enumerate(["P", "O"]):
+        for key, title in [("thrown", "punches thrown a bout"), ("clean", "landed clean a bout"), ("counted", "landed and counted a bout")]:
+            values = [[bout[key][fighter] for bout in bouts] for _, bouts, *_ in played]
+            p = two_means(*values) if len(played) == 2 else None
+            row(f"{who} {title}", [f"{sum(v) / len(v):.1f}" for v in values], p)
+        hits = [
+            100 * sum(bout["clean"][fighter] for bout in bouts) / max(1, sum(bout["thrown"][fighter] for bout in bouts))
+            for _, bouts, *_ in played
+        ]
+        row(f"{who} landed of those thrown", [f"{hit:.1f}%" for hit in hits])
+        speeds = [[bout["speed"][fighter] for bout in bouts if bout["clean"][fighter]] for _, bouts, *_ in played]
+        p = two_means(*speeds) if len(played) == 2 and all(speeds) else None
+        row(f"{who} speed of a clean punch, m/s", [f"{sum(v) / max(1, len(v)):.2f}" for v in speeds], p)
+    share("P won", lambda bout: bout["winner"] == 0)
+    share("O won", lambda bout: bout["winner"] == 1)
+    share("ended before the bell", lambda bout: bout["early"])
+    share("somebody went down", lambda bout: bout["fell"])
+    counts = [[sum(group[index] for group in groups) for index in range(6)] for *_, groups in played]
+    row("steps bone showed through whole skin", [f"{count[0]}/{count[1]} (P/O)" for count in counts])
+    row("steps a fallen fighter's joint folded", [f"{count[2]}/{count[3]} (P/O)" for count in counts])
+    row("joints left out or torn", [f"{count[4]}/{count[5]} (P/O)" for count in counts])
+    for name, _, bones, _ in played:
+        for line in bones:
+            print(f"{name}: {line}")
+
+
+if __name__ == "__main__":
+    if not 2 <= len(sys.argv) <= 3 or any("=" not in side for side in sys.argv[1:]):
+        sys.exit(__doc__)
+    main(sys.argv[1:])

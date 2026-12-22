@@ -80,6 +80,13 @@ pub struct GetUp {
     pub began_again: u32,
 }
 
+crate::words_of!(GetUp {
+    knocked_out,
+    down,
+    rising,
+    began_again,
+});
+
 /// What a random side-view fight did, fighter by fighter, the left's first.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SideFight {
@@ -153,6 +160,35 @@ pub struct SideFight {
     /// Every move made: the step, the fighter, and the move.
     pub moves: Vec<(usize, usize, Move)>,
 }
+
+// No report lists the moves: the seed gives them again.
+crate::words_of!(SideFight {
+    seed,
+    torn_joints,
+    slipped_joints,
+    bones_broken,
+    skin_torn,
+    muscle_torn,
+    knocked_out,
+    fell,
+    downs,
+    got_up,
+    longest_down,
+    get_ups,
+    head_off,
+    fastest,
+    bone_shown,
+    bone_shown_px,
+    bone_in_wounds,
+    bone_shown_at_sides,
+    joints_folded,
+    joint_folded_deg,
+    joint_folded_most,
+    joints_folded_standing,
+    joints_overdriven,
+    head_up_knocked_out,
+    feet,
+} without { moves: Vec::new() });
 
 /// How far out of the flesh drawn over it, in pixels (about a centimetre),
 /// bone counts as showing in a fight ([`SideFight::bone_shown`]).
@@ -516,18 +552,37 @@ mod bare_tests {
         text.join(", ")
     }
 
+    /// What a traced step follows with a bone: the flesh tied to it, or the
+    /// skin over it (`RP_BARE_SKIN=1`).
+    enum Followed {
+        Flesh(Vec<usize>),
+        Skin(Vec<[usize; 2]>),
+    }
+
     /// What each phase did over the last step to `bone` and, on average, to
-    /// the flesh tied to it (`inspect::followed_phases`): `RP_BARE_MIN=0.05`
-    /// prints phases that moved either that far, in pixels, rather than half
-    /// a pixel, and `RP_BARE_RUNS=1` each run of a phase on its own line.
-    /// What it prints goes into `told`.
-    fn print_traced(told: &mut String, world: &World, step: usize, bone: usize, flesh: &[usize]) {
-        let least: f64 = std::env::var("RP_BARE_MIN")
+    /// the flesh tied to it (`inspect::followed_phases`), or to the skin over
+    /// it (`inspect::followed_skin`): `RP_BARE_MIN=0.05` prints phases that
+    /// moved either that far, in pixels, rather than half a pixel (a fifth,
+    /// for the skin), and `RP_BARE_RUNS=1` each run of a phase on its own
+    /// line. What it prints goes into `told`.
+    fn print_traced(told: &mut String, world: &World, step: usize, bone: usize, traced: &Followed) {
+        let least: Option<f64> = std::env::var("RP_BARE_MIN")
             .ok()
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(0.5);
+            .and_then(|value| value.parse().ok());
         let each_run = std::env::var("RP_BARE_RUNS").is_ok();
-        let lines = crate::inspect::followed_phases(world, bone, flesh, least, each_run);
+        let lines = match traced {
+            Followed::Flesh(flesh) => {
+                crate::inspect::followed_phases(world, bone, flesh, least.unwrap_or(0.5), each_run)
+            }
+            Followed::Skin(skin) => crate::inspect::followed_skin(
+                world,
+                bone,
+                skin,
+                None,
+                least.unwrap_or(0.2),
+                each_run,
+            ),
+        };
         let Some((first, phases)) = lines.split_first() else {
             return;
         };
@@ -677,12 +732,18 @@ mod bare_tests {
             // and the flesh tied to it through those steps, phase by
             // phase.
             let traced = trace_bone.filter(|_| trace_steps.contains(&step));
-            let flesh: Vec<usize> = traced.map_or(Vec::new(), |bone| {
-                crate::inspect::follow_bone(&mut world, bone)
+            // `RP_BARE_SKIN=1`: the skin over it instead, where it lies
+            // nearest out.
+            let followed = traced.map(|bone| {
+                if std::env::var("RP_BARE_SKIN").is_ok() {
+                    Followed::Skin(crate::inspect::follow_skin(&mut world, bone))
+                } else {
+                    Followed::Flesh(crate::inspect::follow_bone(&mut world, bone))
+                }
             });
             world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
-            if let Some(bone) = traced {
-                print_traced(&mut told, &world, step, bone, &flesh);
+            if let (Some(bone), Some(followed)) = (traced, &followed) {
+                print_traced(&mut told, &world, step, bone, followed);
                 world.trace(&[]);
             }
             if world.stats.fractured_bones > fractured {

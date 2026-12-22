@@ -25,6 +25,15 @@ Close a running realistic_physics.exe that would block -BuildApp.
 Also check that the root realistic_physics.exe's sound reaches the speakers
 (tools\sound_check.ps1; it opens the app for a few seconds). Runs after -BuildApp.
 
+.PARAMETER ThisPC
+Only what GitHub's computers cannot check for this PC, when they run the rest
+(merge_check.ps1 -Cloud): the line endings and the formatting, the patched
+quad-snd's tests on Windows' own sound, and the tests of the app's windows
+(tests\window_tests.rs), which build the release programs the comparisons use.
+
+.PARAMETER Diagnostics
+Only the strike scenarios and the anatomy and visual damage diagnostics.
+
 .PARAMETER Deep
 Also play 2000 random blows, 100 random fights, and the moved-body tests
 (strike_scenarios --random, --fights, and --moved), which find what the
@@ -38,6 +47,8 @@ param(
     [switch]$BuildApp,
     [switch]$StopRunningApp,
     [switch]$SoundCheck,
+    [switch]$ThisPC,
+    [switch]$Diagnostics,
     [switch]$Deep
 )
 
@@ -51,13 +62,24 @@ function Measure-Step([string]$Name, [scriptblock]$Step) {
     $timings.Add(("{0,-30} {1,6:N1} s" -f $Name, $watch.Elapsed.TotalSeconds))
 }
 
-# A checkout made before .gitattributes kept LF still holds CRLF files, which
-# rustfmt.toml's Unix line endings would fail the format check on.
-Measure-Step "Line endings" { & "$PSScriptRoot\line_endings.ps1" }
-Measure-Step "Formatting" { Invoke-Cargo -Arguments @("fmt", "--check") -Label "Check Rust formatting" }
-Measure-Step "Tests" { Invoke-Cargo -Arguments @("test") -Label "Run Rust simulation tests" }
-# The patched sound backend is a separate crate, so its mixer tests run on their own.
-Measure-Step "quad-snd tests" { Invoke-Cargo -Arguments @("test", "--manifest-path", "vendor\quad-snd\Cargo.toml", "--target-dir", "target\vendor") -Label "Run the patched quad-snd's tests" }
+if (-not $Diagnostics) {
+    # A checkout made before .gitattributes kept LF still holds CRLF files, which
+    # rustfmt.toml's Unix line endings would fail the format check on.
+    Measure-Step "Line endings" { & "$PSScriptRoot\line_endings.ps1" }
+    Measure-Step "Formatting" { Invoke-Cargo -Arguments @("fmt", "--check") -Label "Check Rust formatting" }
+    if (-not $ThisPC) {
+        Measure-Step "Tests" { Invoke-Cargo -Arguments @("test") -Label "Run Rust simulation tests" }
+    }
+    # The patched sound backend is a separate crate, so its mixer tests run on their own.
+    Measure-Step "quad-snd tests" { Invoke-Cargo -Arguments @("test", "--manifest-path", "vendor\quad-snd\Cargo.toml", "--target-dir", "target\vendor") -Label "Run the patched quad-snd's tests" }
+}
+if ($ThisPC) {
+    Measure-Step "Window tests" { Invoke-Cargo -Arguments @("test", "--release", "--test", "window_tests") -Label "Run the tests of the app's windows (Release)" }
+    Write-Host ""
+    Write-Host "This PC's part of the verification complete."
+    $timings | ForEach-Object { Write-Host "  $_" }
+    return
+}
 # The scenario and diagnostic binaries run in release: the same results as a
 # debug build, several times faster.
 Measure-Step "Strike scenarios" { Invoke-Cargo -Arguments @("run", "--release", "--bin", "strike_scenarios", "--", "output\strike_scenarios.csv") -Label "Run Rust strike scenarios" }

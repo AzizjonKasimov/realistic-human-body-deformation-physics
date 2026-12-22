@@ -21,6 +21,7 @@ pub(crate) const SWEEP_STRENGTH: [f64; 3] = [0.8, 1.0, 1.25];
 
 /// One run of a sweep: which scenario, aimed how and on bones how strong,
 /// and what it did.
+#[derive(Clone, Debug)]
 pub(crate) struct SweepRun {
     pub(crate) scenario: usize,
     pub(crate) along: f64,
@@ -36,6 +37,17 @@ pub(crate) struct SweepRun {
     /// (`Watchdogs::farthest_piece`).
     pub(crate) farthest_piece: f64,
 }
+
+rp::words_of!(SweepRun {
+    scenario,
+    along,
+    across,
+    strength,
+    result,
+    violations,
+    flagged,
+    farthest_piece,
+});
 
 impl SweepRun {
     /// Plays `scenario`, scenario number `index` of those played, as the
@@ -157,16 +169,30 @@ pub(crate) fn sweep_variants(quick: bool) -> Vec<(f64, f64, f64)> {
 }
 
 /// Replays each scenario as each of [`sweep_variants`] plays it, on all
-/// cores, and reports the spread.
-pub(crate) fn sweep(selected: &[Scenario], output_dir: &Path, custom: bool, quick: bool) {
+/// cores, and reports the spread; or, as `share` says, plays a part of the
+/// runs, or reports parts played before.
+pub(crate) fn sweep(
+    selected: &[Scenario],
+    output_dir: &Path,
+    custom: bool,
+    quick: bool,
+    share: &Share,
+) {
     let variants = sweep_variants(quick);
     let jobs: Vec<(usize, (f64, f64, f64))> = (0..selected.len())
         .flat_map(|index| variants.iter().map(move |&variant| (index, variant)))
         .collect();
     let base = rp::scenarios::set_materials();
-    let runs = on_all_cores(&jobs, |&(index, variant)| {
+    let set = format!(
+        "a {}sweep of {}",
+        if quick { "quick " } else { "" },
+        named(selected)
+    );
+    let Some(runs) = share.results(&set, &jobs, output_dir, |&(index, variant)| {
         SweepRun::play(index, &selected[index], variant, base)
-    });
+    }) else {
+        return;
+    };
 
     let csv_path = output_dir.join("strike_sweep.csv");
     let mut csv = BufWriter::new(File::create(&csv_path).expect("create sweep CSV"));

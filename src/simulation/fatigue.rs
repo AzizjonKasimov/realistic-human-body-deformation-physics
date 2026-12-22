@@ -39,7 +39,10 @@
 //! punches landed at 8.1 m/s in the first burst, 7.8 in the fifth, 7.5 in
 //! the sixth, and 6.9 in the eleventh, its arms down to 77% and 70% of
 //! their strength. Holding the guard up, still, tires the shoulders at the
-//! measured rates: 1% of their strength a minute.
+//! measured rates: 1% of their strength a minute. The fighters the movement
+//! AI moves tire at half that number, so that a player's punches still hurt
+//! in the last round: a game's choice, not a boxer's measure
+//! (`training::as_the_ais_learned`).
 //!
 //! The rates are those fitted to measured endurance, joint by joint, for men,
 //! per second. The model's rest multiplier applies to a muscle at rest; a
@@ -240,6 +243,17 @@ impl MuscleGroup {
         self.active = (self.active + (drive - tiring) * dt).clamp(0.0, 1.0);
         self.fatigued = (self.fatigued + (tiring - recovering) * dt).clamp(0.0, 1.0 - self.active);
     }
+
+    /// `seconds` of rest with nothing asked of them and their blood flowing
+    /// freely, all at once: their tired units recover as `work` has them
+    /// recover at rest, and with no end of it (`f64::INFINITY`) they are
+    /// fresh.
+    pub fn rest(&mut self, seconds: f64) {
+        let Some(rates) = self.rates else {
+            return;
+        };
+        self.fatigued *= libm::exp(-rates.recovery * rates.rest * seconds.max(0.0));
+    }
 }
 
 impl World {
@@ -269,6 +283,23 @@ impl World {
             let muscles = &mut self.bone_joints[index].drive.muscles;
             muscles[0].work(load, speed, h, scale);
             muscles[1].work(-load, -speed, h, scale);
+        }
+    }
+
+    /// Side-view fighter `body`'s arms rest for `seconds` between two steps of
+    /// the world, as they would hanging at a boxer's sides on the stool: for a
+    /// game whose break between rounds is shorter than the minute it stands
+    /// for, and, with no end of it (`f64::INFINITY`), for arms as fresh as
+    /// they were built. The fighter itself does not move, and what it is
+    /// doing goes on.
+    pub fn rest_arms(&mut self, body: usize, seconds: f64) {
+        for index in 0..self.bone_joints.len() {
+            if self.joint_body(&self.bone_joints[index]) != body {
+                continue;
+            }
+            for muscles in &mut self.bone_joints[index].drive.muscles {
+                muscles.rest(seconds);
+            }
         }
     }
 }
@@ -519,6 +550,84 @@ mod tests {
         let flurry = flurry(Materials::default(), 0.78, 0.0, 0.0, 0.0, 30.0);
         let arms = flurry.seconds[29].arms;
         assert!(arms.iter().all(|&left| left > 0.98), "{arms:?}");
+    }
+
+    /// Rested all at once, tired muscles come back as far as they do resting
+    /// step by step once their blood flows; rested with no end of it they are
+    /// fresh, and muscles that never tire stay as they are.
+    #[test]
+    fn a_rest_all_at_once_is_a_rest_step_by_step() {
+        for (rates, fastest) in [
+            (SHOULDER, SHOULDER_FASTEST),
+            (ELBOW_FLEXORS, ELBOW_FASTEST),
+            (ELBOW_EXTENSORS, ELBOW_FASTEST),
+            (GRIP, WRIST_FASTEST),
+        ] {
+            let mut muscle = MuscleGroup::tiring(rates, fastest);
+            hold(&mut muscle, 1.0, 40.0);
+            // Its units let go and its blood back.
+            let tired = hold(&mut muscle, 0.0, 4.0);
+            let mut at_once = muscle;
+            at_once.rest(50.0);
+            let step_by_step = hold(&mut muscle, 0.0, 50.0);
+            assert!(
+                at_once.capacity() > tired + 0.05
+                    && (at_once.capacity() - step_by_step).abs() < 1.0e-3,
+                "from {tired:.3}: at once {:.4}, step by step {step_by_step:.4}",
+                at_once.capacity()
+            );
+            at_once.rest(f64::INFINITY);
+            assert_eq!(at_once.capacity(), 1.0);
+        }
+        let mut untiring = MuscleGroup::default();
+        untiring.rest(10.0);
+        assert_eq!(untiring, MuscleGroup::default());
+    }
+
+    /// One fighter's arms rested, the other's stay as tired as they were.
+    #[test]
+    fn one_fighters_arms_rest_alone() {
+        let mut world = create_side_fighters_at(Materials::default(), 0.78);
+        for joint in &mut world.bone_joints {
+            for muscles in joint.drive.muscles.iter_mut().filter(|each| each.tires()) {
+                hold(muscles, 1.0, 20.0);
+            }
+        }
+        let left = |world: &World, body| world.fighter_stamina(body).unwrap().both();
+        let tired = [left(&world, 0), left(&world, 1)];
+        assert!(tired.iter().all(|&left| left < 0.9), "{tired:?}");
+        world.rest_arms(0, 60.0);
+        let rested = left(&world, 0);
+        assert!(
+            rested > tired[0] + 0.05 && rested < 1.0,
+            "a minute's rest brought {:.3} back to {rested:.3}",
+            tired[0]
+        );
+        world.rest_arms(0, f64::INFINITY);
+        assert_eq!(left(&world, 0), 1.0);
+        assert_eq!(left(&world, 1), tired[1]);
+    }
+
+    /// The fighters the movement AI moves tire half as fast as the
+    /// hand-written ones, whose rate is the boxers'; in either world the rate
+    /// can still be set to none while they fight, as a game whose arms no
+    /// longer tire sets it.
+    #[test]
+    fn the_ais_fighters_tire_half_as_fast() {
+        let built = |fighters_by_ai: bool| {
+            let materials = Materials {
+                fighters_by_ai,
+                ..Materials::default()
+            };
+            create_side_fighters_at(materials, 0.78)
+        };
+        let (mut by_hand, mut by_ai) = (built(false), built(true));
+        assert_eq!(by_hand.materials.muscle_fatigue, FAST_FATIGUE);
+        assert_eq!(by_ai.materials.muscle_fatigue, 0.5 * FAST_FATIGUE);
+        for world in [&mut by_hand, &mut by_ai] {
+            world.set_setting("muscle_fatigue", "0").unwrap();
+            assert_eq!(world.materials.muscle_fatigue, 0.0);
+        }
     }
 
     /// Fresh muscles give their whole strength; muscles with no rates never

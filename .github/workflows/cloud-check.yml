@@ -1,13 +1,30 @@
-# Plays sets of the engine's long checks on GitHub's runners for
-# tools\merge_check.ps1 -Cloud (README, "Checks On GitHub's Computers").
-# Each job of the plan builds one engine commit (and, for the bouts, the game
-# at one commit) and plays one set, or one part of one, then uploads what it
-# wrote. merge_check.ps1 downloads the uploads, joins the parts, and keeps each
-# set by the code that played it (common.ps1, Get-Results), as if the laptop
-# had played it: the runners play the engine bit for bit as the laptop does
-# (2026-12-17: the same SHA-256 of side-view fights, AI-mode fights, and
-# random blows on Linux, Windows, and ARM). Standard runners are free on a
-# public repository, 20 jobs at once on the free plan.
+# Runs the parts of a check that need no screen of this project's PC on
+# GitHub's computers, side by side, for tools\merge_check.ps1 -Cloud (README,
+# "Checks On GitHub's Computers"): each job of the plan does one of these and
+# uploads what came of it, which the PC downloads.
+#
+#   play       a part of each long set of runs (strike_scenarios --part K/N):
+#              the PC joins the parts and keeps each set by the code that
+#              played it (common.ps1, Get-Results), as if it had played it
+#   bouts      the game's bout trial, a level of the opponent; also for
+#              tools\cloud_bouts.ps1, which names the seeds to play (seeds)
+#              and the engine's settings (set)
+#   tests      the engine's tests
+#   gametests  the game's tests, on this engine
+#   site       the web build, which the PC then plays as a phone, and whether
+#              the browser build plays as the native one (tools\parity.ps1)
+#   bench      the time a step takes against another commit (tools\bench.ps1)
+#
+# A job of tests that ran to their end succeeds even when some failed, and
+# says so in exit.txt: a job that fails is one GitHub did not finish, and the
+# PC has it run again.
+#
+# The computers play the engine bit for bit as the PC does (2026-12-17 and
+# 2026-12-22: the same SHA-256 of side-view fights, AI-mode fights, and random
+# blows on Linux x64 and ARM and on Windows). The ARM ones (ubuntu-24.04-arm)
+# have four real cores and all run alike; of the x64 ones many are 1.7 times
+# slower. Standard ones are free on a public repository, 20 jobs at once on
+# the free plan.
 name: Cloud check
 run-name: Cloud check ${{ inputs.id }}
 
@@ -15,40 +32,31 @@ on:
   workflow_dispatch:
     inputs:
       id:
-        description: The check's name, by which merge_check.ps1 finds this run
+        description: The check's name, by which the PC finds this run
         required: true
       plan:
-        description: The jobs, as JSON (merge_check.ps1 writes it)
+        description: The jobs, as JSON (tools\cloud_check.ps1 writes it)
         required: true
       toolchain:
-        description: The Rust compiler to build with, the laptop's
+        description: The Rust compiler to build with, the PC's
         required: true
 
 permissions:
   contents: read
 
-jobs:
-  plan:
-    runs-on: ubuntu-latest
-    outputs:
-      plan: ${{ steps.plan.outputs.plan }}
-    steps:
-      # The plan, checked to be JSON, for the matrix below.
-      - id: plan
-        env:
-          PLAN: ${{ inputs.plan }}
-        run: |
-          echo "plan=$(echo "$PLAN" | jq -c .)" >> "$GITHUB_OUTPUT"
-          echo "$PLAN" | jq -r '.[] | .name' | sed 's/^/job: /'
+env:
+  CARGO_TERM_COLOR: never
+  # A build made once needs nothing for a next one.
+  CARGO_INCREMENTAL: "0"
 
-  play:
-    needs: plan
+jobs:
+  check:
     name: ${{ matrix.name }}
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.plan.outputs.plan) }}
-    runs-on: ubuntu-latest
+        include: ${{ fromJSON(inputs.plan) }}
+    runs-on: ${{ matrix.on }}
     timeout-minutes: 45
     defaults:
       run:
@@ -60,8 +68,15 @@ jobs:
           ref: ${{ matrix.engine }}
           path: engine
 
+      - name: The engine to time it against
+        if: matrix.kind == 'bench'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.base }}
+          path: base
+
       - name: The game
-        if: matrix.kind == 'bouts'
+        if: matrix.game
         uses: actions/checkout@v7
         with:
           repository: AzizjonKasimov/realistic-physics-fight
@@ -71,75 +86,190 @@ jobs:
       - name: Rust, and ALSA, which quad-snd links
         env:
           TOOLCHAIN: ${{ inputs.toolchain }}
+          KIND: ${{ matrix.kind }}
         run: |
           rustup toolchain install "$TOOLCHAIN" --profile minimal
           rustup default "$TOOLCHAIN"
+          if [ "$KIND" = site ]; then rustup target add wasm32-unknown-unknown; fi
           rustc -V
-          # A package source the image lists may be down for a while (one
-          # answered 403 on 2026-12-17); Ubuntu's own are enough for ALSA.
-          for try in 1 2 3; do sudo apt-get update -q && break; sleep 5; done || true
-          sudo apt-get install -y -q libasound2-dev
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          # The computers hold ALSA itself, and a build only asks for it by
+          # another name; if one day they do not, Ubuntu has it, whose package
+          # source may be down for a while (one answered 403 on 2026-12-17).
+          alsa=$(ls /usr/lib/*/libasound.so.2 2>/dev/null | head -1 || true)
+          if [ -n "$alsa" ]; then
+            sudo ln -sf "$alsa" "$(dirname "$alsa")/libasound.so"
+          else
+            for try in 1 2 3; do sudo apt-get update -q && break; sleep 5; done || true
+            sudo apt-get install -y -q libasound2-dev
+          fi
 
-      - name: Play
+      - name: Play a part of the long sets
+        if: matrix.kind == 'play'
         env:
-          KIND: ${{ matrix.kind }}
-          ARGS: ${{ matrix.args }}
+          # A line each: the set's folder, a tab, and strike_scenarios' options.
+          SETS: ${{ matrix.sets }}
+          PART: ${{ matrix.part }}
+        run: |
+          set +e -uo pipefail
+          out="$GITHUB_WORKSPACE/out"
+          logs="$GITHUB_WORKSPACE/logs"
+          cd "$GITHUB_WORKSPACE/engine"
+          bins="--bin strike_scenarios"
+          if grep -q '^scenarios' <<< "$SETS"; then
+            bins="$bins --bin visual_damage_diagnostics --bin anatomy_diagnostics"
+          fi
+          cargo build --release $bins || exit 1
+          play() {
+            local set=$1 args=$2 dir="$out/$1" start=$(date +%s)
+            if [ "$set" = scenarios ]; then
+              # As compare.ps1 plays them; the diagnostics' exit codes are
+              # results too, which their text tells.
+              ./target/release/strike_scenarios "$dir/strike_scenarios.csv" || return 1
+              ./target/release/visual_damage_diagnostics "$dir/damage_visual_debug.svg" > "$dir/visual.txt" 2>&1
+              ./target/release/anatomy_diagnostics "$dir/anatomy_debug.svg" > "$dir/anatomy.txt" 2>&1
+            else
+              ./target/release/strike_scenarios "$dir/strike_scenarios.csv" $args ${PART:+--part "$PART"} || return 1
+            fi
+            echo "PLAYED $set in $(( $(date +%s) - start )) s"
+          }
+          # Two sets at a time, so that no core waits for a set's last run.
+          failed="$GITHUB_WORKSPACE/failed.txt"
+          while IFS=$'\t' read -r set args; do
+            if [ -z "$set" ]; then continue; fi
+            while [ "$(jobs -rp | wc -l)" -ge 2 ]; do wait -n; done
+            mkdir -p "$out/$set" "$logs/$(dirname "$set")"
+            { play "$set" "$args" || echo "$set" >> "$failed"; } > "$logs/$set.txt" 2>&1 &
+          done <<< "$SETS"
+          wait
+          find "$logs" -name '*.txt' | sort | while read -r log; do echo "== $log"; tail -n 25 "$log"; done
+          if [ -f "$failed" ]; then echo "Failed: $(cat "$failed")"; exit 1; fi
+
+      - name: The game on this engine
+        if: matrix.kind == 'bouts' || matrix.kind == 'gametests'
+        run: |
+          set -euo pipefail
+          # Built as tools/fight_build.ps1 builds the game on an unpushed
+          # engine: a cargo --config file patches the engine's repository, as
+          # the game's Cargo.toml names it, and quad-snd to the engine's folder.
+          engine="$GITHUB_WORKSPACE/engine"
+          cd "$GITHUB_WORKSPACE/game"
+          source=$(sed -n 's/^realistic_physics *= *{.*git *= *"\([^"]*\)".*/\1/p' Cargo.toml | head -1)
+          patch="$GITHUB_WORKSPACE/patch.toml"
+          {
+            echo "[patch.\"$source\"]"
+            echo "realistic_physics = { path = \"$engine\" }"
+            if grep -q '^quad-snd *=' Cargo.toml; then
+              echo ""
+              echo "[patch.crates-io]"
+              echo "quad-snd = { path = \"$engine/vendor/quad-snd\" }"
+            fi
+          } > "$patch"
+          cargo update -p realistic_physics --config "$patch"
+          cargo tree --config "$patch" -p realistic_physics --depth 0 --prefix none | grep -F "($engine)"
+
+      - name: Play the game's bouts
+        if: matrix.kind == 'bouts'
+        env:
           LEVEL: ${{ matrix.level }}
           MODE: ${{ matrix.mode }}
           BOUTS: ${{ matrix.bouts }}
           ROUND: ${{ matrix.round }}
+          SEEDS: ${{ matrix.seeds }}
+          SET: ${{ matrix.set }}
         run: |
           set -euo pipefail
           out="$GITHUB_WORKSPACE/out"
-          engine="$GITHUB_WORKSPACE/engine"
-          mkdir -p "$out"
-          start=$(date +%s)
-          if [ "$KIND" = "bouts" ]; then
-            # The game's bout trial on the engine beside it, built as
-            # tools/fight_build.ps1 builds the game on an unpushed engine: a
-            # cargo --config file patches the engine's repository, as the
-            # game's Cargo.toml names it, and quad-snd to the engine's folder.
-            cd "$GITHUB_WORKSPACE/game"
-            source=$(sed -n 's/^realistic_physics *= *{.*git *= *"\([^"]*\)".*/\1/p' Cargo.toml | head -1)
-            patch="$GITHUB_WORKSPACE/patch.toml"
-            {
-              echo "[patch.\"$source\"]"
-              echo "realistic_physics = { path = \"$engine\" }"
-              if grep -q '^quad-snd *=' Cargo.toml; then
-                echo ""
-                echo "[patch.crates-io]"
-                echo "quad-snd = { path = \"$engine/vendor/quad-snd\" }"
-              fi
-            } > "$patch"
-            cargo update -p realistic_physics --config "$patch"
-            cargo tree --config "$patch" -p realistic_physics --depth 0 --prefix none | grep -F "($engine)"
-            export RP_BARE=1 RP_BOUTS="$BOUTS" RP_ROUND="$ROUND" RP_LEVEL="$LEVEL"
-            if [ "$MODE" = "ai" ]; then export RP_SET=fighters_by_ai=true; fi
-            cargo test --release --config "$patch" print_bouts -- --ignored --nocapture 2>&1 | tee "$out/bouts.txt"
-            grep -q "level   player   player won/lost/drew" "$out/bouts.txt"
-          else
-            cd "$engine"
-            bins="--bin strike_scenarios"
-            if [ "$KIND" = "scenarios" ]; then
-              bins="$bins --bin visual_damage_diagnostics --bin anatomy_diagnostics"
-            fi
-            cargo build --release $bins
-            tool=./target/release/strike_scenarios
-            if [ "$KIND" = "scenarios" ]; then
-              # As compare.ps1 plays them; the diagnostics' exit codes are
-              # results too.
-              $tool "$out/strike_scenarios.csv"
-              ./target/release/visual_damage_diagnostics "$out/damage_visual_debug.svg" > "$out/visual.txt" 2>&1 || true
-              ./target/release/anatomy_diagnostics "$out/anatomy_debug.svg" > "$out/anatomy.txt" 2>&1 || true
-            else
-              $tool "$out/strike_scenarios.csv" $ARGS
-            fi
+          cd "$GITHUB_WORKSPACE/game"
+          export RP_BARE=1 RP_BOUTS="$BOUTS" RP_ROUND="$ROUND" RP_LEVEL="$LEVEL"
+          if [ "$MODE" = "ai" ]; then
+            export RP_SET="fighters_by_ai=true${SET:+,$SET}"
+          elif [ -n "$SET" ]; then
+            export RP_SET="$SET"
           fi
-          echo "PLAYED in $(( $(date +%s) - start )) s"
+          # Every seed up to BOUTS at once, or cloud_bouts.ps1's seeds one
+          # after another, printing each bone that shows.
+          for seed in ${SEEDS:-all}; do
+            if [ "$seed" != all ]; then export RP_BARE=2 RP_SEED="$seed" RP_BOUTS="$seed"; fi
+            cargo test --release --config "$GITHUB_WORKSPACE/patch.toml" print_bouts -- --ignored --nocapture 2>&1 | tee "$out/played.txt"
+            grep -q "level   player   player won/lost/drew" "$out/played.txt"
+            cat "$out/played.txt" >> "$out/bouts.txt"
+            rm "$out/played.txt"
+          done
 
-      - uses: actions/upload-artifact@v5
+      - name: The tests
+        if: matrix.kind == 'tests' || matrix.kind == 'gametests'
+        env:
+          KIND: ${{ matrix.kind }}
+          # No debug information: the same tests, built in two thirds the time.
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: |
+          set +e -uo pipefail
+          out="$GITHUB_WORKSPACE/out"
+          if [ "$KIND" = tests ]; then
+            cd "$GITHUB_WORKSPACE/engine"
+            cargo test --no-fail-fast 2>&1 | tee "$out/tests.txt"
+          else
+            cd "$GITHUB_WORKSPACE/game"
+            cargo test --release --no-fail-fast --config "$GITHUB_WORKSPACE/patch.toml" 2>&1 | tee "$out/tests.txt"
+          fi
+          echo "$?" > "$out/exit.txt"
+
+      - name: The site
+        if: matrix.kind == 'site'
+        env:
+          GAME: ${{ matrix.game }}
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/engine"
+          if [ -n "$GAME" ]; then
+            pwsh -NoProfile -File tools/build_web.ps1 -Fight "$GITHUB_WORKSPACE/game"
+          else
+            pwsh -NoProfile -File tools/build_web.ps1
+          fi
+
+      # At once, for the PC to play while this job goes on.
+      - name: Hand the site over
+        if: matrix.kind == 'site'
+        uses: actions/upload-artifact@v5
         with:
           name: ${{ matrix.name }}
+          path: engine/target/web
+          retention-days: 3
+          if-no-files-found: error
+          overwrite: true
+
+      - name: The browser build beside the native one
+        if: matrix.kind == 'site'
+        run: |
+          set +e -uo pipefail
+          cd "$GITHUB_WORKSPACE/engine"
+          cargo build --release --bin realistic_physics || exit 1
+          # The native app opens a window, on a screen that is not there.
+          xvfb-run -a pwsh -NoProfile -File tools/parity.ps1 -SkipBuild -Browser "$(which google-chrome)" -Out "$GITHUB_WORKSPACE/out"
+          echo "$?" > "$GITHUB_WORKSPACE/out/exit.txt"
+
+      - name: Time a step against the other commit
+        if: matrix.kind == 'bench'
+        env:
+          ENGINE: ${{ matrix.engine }}
+          BASE: ${{ matrix.base }}
+        run: |
+          set +e -uo pipefail
+          cd "$GITHUB_WORKSPACE"
+          for side in base engine; do
+            (cd "$side" && cargo build --release --bin realistic_physics --target-dir "$GITHUB_WORKSPACE/target") || exit 1
+            mv target/release/realistic_physics "$side/app"
+          done
+          xvfb-run -a pwsh -NoProfile -File engine/tools/bench.ps1 -BaseExe base/app -BaseName "${BASE:0:10}" \
+            -Exe engine/app -ExeName "${ENGINE:0:10}" -AtOnce 2 -Seconds 150 -Out "$GITHUB_WORKSPACE/out"
+          echo "$?" > "$GITHUB_WORKSPACE/out/exit.txt"
+
+      - name: Hand over what came of it
+        uses: actions/upload-artifact@v5
+        with:
+          name: ${{ matrix.kind == 'site' && format('{0}-parity', matrix.name) || matrix.name }}
           path: out
           retention-days: 3
           if-no-files-found: error
+          overwrite: true

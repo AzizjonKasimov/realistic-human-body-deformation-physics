@@ -11,7 +11,10 @@ Builds the native app and the web version (unless -SkipBuild), runs
 DevTools protocol, and lists every scenario whose injuries, blood, tool turn,
 or tissue speed differ. Exits 1 on any mismatch. The headless browser keeps
 animation frames running, which the app's browser pane stops while it is
-hidden. Reports go to output\parity (native.json, web.json, report.txt).
+hidden. Reports go to output\parity (native.json, web.json, report.txt). The
+two self-tests play at once, so each one's step time is a little longer than
+alone. It runs on Linux too, where GitHub's computers check the build that goes
+live (.github/workflows/cloud-check.yml).
 
 With -Live it plays ?selftest on the live site instead, which GitHub builds
 on Linux, and compares it with this checkout's native self-test: run it once
@@ -72,7 +75,7 @@ if ($Version -and -not $Live) {
 }
 $repoRoot = Get-RepoRoot
 if (-not $Out) {
-    $Out = Join-Path $repoRoot $(if ($Live) { "output\parity\live" } else { "output\parity" })
+    $Out = Join-Path $repoRoot $(if ($Live) { "output/parity/live" } else { "output/parity" })
 }
 New-Item -ItemType Directory -Force $Out | Out-Null
 $nativeReport = Join-Path $Out "native.json"
@@ -107,14 +110,16 @@ function Wait-SelfTest($Page) {
 # Plays ?selftest on the local web build in a headless browser and returns
 # window.__selftest as JSON.
 function Invoke-WebSelfTest {
-    $siteDir = Join-Path $repoRoot "target\web"
+    $siteDir = Join-Path $repoRoot "target/web"
     if (-not (Test-Path -LiteralPath (Join-Path $siteDir "index.html"))) {
         throw "No web build in $siteDir; run without -SkipBuild."
     }
     $server = $null
     $page = $null
     try {
-        $server = Start-Process pwsh -PassThru -WindowStyle Hidden -ArgumentList @(
+        # Only Windows gives a program started so a window, to be hidden.
+        $hidden = if ($IsWindows) { @{ WindowStyle = "Hidden" } } else { @{} }
+        $server = Start-Process pwsh -PassThru @hidden -ArgumentList @(
             "-NoProfile", "-File", (Join-Path $PSScriptRoot "serve_web.ps1"), "-Port", $Port, "-Root", $siteDir
         )
         $url = "http://localhost:$Port/"
@@ -227,17 +232,21 @@ if (-not $SkipBuild) {
     }
 }
 
-$app = Join-Path $repoRoot "target\release\realistic_physics.exe"
+$app = Join-Path $repoRoot "target/release/realistic_physics$(if ($IsWindows) { '.exe' })"
 if (-not (Test-Path -LiteralPath $app)) {
     throw "No native build at $app; run without -SkipBuild."
 }
 Write-Host ""
-Write-Host "==> Native self-test"
-$nativeJson = (& $app --selftest | Out-String).Trim()
-if ($LASTEXITCODE -ne 0 -or -not $nativeJson.StartsWith("{")) {
-    throw "The native self-test failed: $nativeJson"
+Write-Host "==> Native self-test, while the browser plays its own"
+$nativeTest = Start-ThreadJob {
+    # Without what a computer with no sound card says of it, which would come
+    # back from the job as errors.
+    $printed = (& $using:app --selftest 2>$null | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $printed.StartsWith("{")) {
+        throw "The native self-test failed: $printed"
+    }
+    $printed
 }
-[IO.File]::WriteAllText($nativeReport, $nativeJson)
 
 Write-Host ""
 $visits = $null
@@ -255,6 +264,8 @@ if ($Live) {
     $webJson = Invoke-WebSelfTest
 }
 [IO.File]::WriteAllText($webReport, $webJson)
+$nativeJson = Receive-Job $nativeTest -Wait -AutoRemoveJob
+[IO.File]::WriteAllText($nativeReport, $nativeJson)
 
 $native = $nativeJson | ConvertFrom-Json -Depth 16
 $web = $webJson | ConvertFrom-Json -Depth 16

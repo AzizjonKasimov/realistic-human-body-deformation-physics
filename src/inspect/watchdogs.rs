@@ -56,6 +56,21 @@ pub enum Watchdog {
     BloodLedger,
 }
 
+impl crate::words::Words for Watchdog {
+    fn write(&self, line: &mut String) {
+        self.slug().to_string().write(line);
+    }
+
+    fn read(words: &mut crate::words::Reader) -> Result<Self, String> {
+        let slug = words.word()?;
+        Watchdog::from_slug(slug).ok_or_else(|| format!("no watchdog `{slug}`"))
+    }
+
+    fn shape() -> String {
+        "watchdog".to_string()
+    }
+}
+
 impl Watchdog {
     /// Every watchdog, in the order reports list them.
     pub const ALL: [Watchdog; 11] = [

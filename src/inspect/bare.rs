@@ -62,8 +62,10 @@ pub enum Shown {
     /// In a wound, beside skin torn or cut ([`bone_in_a_wound`]), as an
     /// open injury shows it.
     InWound,
-    /// Near the world's sides, whose walls clamp flesh and bone apart; only
-    /// random fights reach them, and the game's ring stops well short.
+    /// Near the world's sides, which stop flesh and bone each by itself, but
+    /// for the AI's fighters (`Materials::sides_hold_flesh`). Random fights
+    /// reach them; in the game only the AI's fighters step back that far, and
+    /// its bout trial counts bone showing there like any other.
     AtSides,
 }
 

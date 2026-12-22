@@ -1161,6 +1161,13 @@ pub(crate) fn as_the_ais_learned(materials: Materials) -> Materials {
         // (`Materials::punch_hits_once`; the user's "properly fix the
         // physics", 2026-12-16).
         punch_hits_once: true,
+        // Its fist going too slowly to land presses as any limb does
+        // (`Materials::slow_fists_press`; the user's rule of 2026-11-22 that
+        // no bone may show through whole skin).
+        slow_fists_press: true,
+        // The world's sides hold its limbs off by their flesh
+        // (`Materials::sides_hold_flesh`; the same rule).
+        sides_hold_flesh: true,
         // The flesh round its head and neck joints moves with its nearer bone
         // alone (`Materials::neck_flesh_unshared`), so a struck head moves as
         // a head on a neck does.
@@ -1216,6 +1223,16 @@ pub(crate) fn as_the_ais_learned(materials: Materials) -> Materials {
         // body the AI moves must not be able to hurt itself (the user's
         // direction, 2026-12-05).
         bone_joint_angle_hertz: 60.0,
+        // Its arms tire half as fast as the hand-written fighters'
+        // (`fatigue.rs`; the user's go of 2026-12-22 for arms that last until
+        // the last round). Punch for punch they tired as elite boxers' do,
+        // but a player throws 50 to 90 punches a minute and rests ten seconds
+        // between rounds: a player's arms ended the third round on 31 to 48%
+        // of their strength, and its crosses landed at 4.2 and 6.6 m/s in it
+        // for the first round's 6.3 and 7.5. With breaks that rest them as a
+        // boxer's minute does (`World::rest_arms`), at half the rate they end
+        // every round on about 80% or more.
+        muscle_fatigue: 0.5 * super::fatigue::FAST_FATIGUE,
         ..materials
     }
 }

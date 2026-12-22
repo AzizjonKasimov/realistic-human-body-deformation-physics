@@ -33,6 +33,13 @@ simulation faster; the report says where they do not. -Set NAME=VALUE plays
 both builds with a setting changed: reuse_soft_work=true as the game and the
 training play.
 
+With -AtOnce N both builds' self-tests play at the same moment, N of each,
+instead of taking turns: whatever else the machine does hits both alike at
+every moment, and the rounds take half the time or less. Each test is one
+thread, so give 2N cores that are free; -Seconds S starts no new round after
+that long, once two are played. GitHub's computers time a change so
+(.github/workflows/cloud-check.yml, merge_check.ps1 -Cloud).
+
 .EXAMPLE
 .\tools\bench.ps1 -Ref main
 The working tree against main, five runs each.
@@ -40,6 +47,10 @@ The working tree against main, five runs each.
 .EXAMPLE
 .\tools\bench.ps1 -BaseExe C:\builds\before.exe -Exe C:\builds\after.exe -Runs 9
 Two prebuilt apps, without building anything.
+
+.EXAMPLE
+.\tools\bench.ps1 -Ref main -AtOnce 2 -Runs 3
+Six runs of each build, two and two at the same moment.
 
 .EXAMPLE
 .\tools\bench.ps1 -Ref main -SideFights 16 -Set reuse_soft_work=true -Runs 3
@@ -51,6 +62,11 @@ param(
     [int]$Runs = 5,
     [string]$BaseExe = "",
     [string]$Exe = "",
+    # What the report calls the two prebuilt apps, instead of their paths.
+    [string]$BaseName = "",
+    [string]$ExeName = "",
+    [int]$AtOnce = 0,
+    [int]$Seconds = 0,
     [string]$Out = "",
     [int]$SideFights = 0,
     [int]$OneThread = 2,
@@ -62,7 +78,7 @@ param(
 
 $repoRoot = Get-RepoRoot
 if (-not $Out) {
-    $Out = Join-Path $repoRoot "output\bench"
+    $Out = Join-Path $repoRoot "output/bench"
 }
 New-Item -ItemType Directory -Force $Out | Out-Null
 
@@ -226,31 +242,48 @@ if ($SideFights -gt 0) {
 }
 
 if ($BaseExe) {
-    $baseLabel = Get-ExeLabel $BaseExe
+    $BaseExe = (Resolve-Path -LiteralPath $BaseExe).Path
+    $baseLabel = if ($BaseName) { $BaseName } else { Get-ExeLabel $BaseExe }
 } else {
     $sha = Resolve-Commit $Ref
     $baseLabel = "$Ref ($($sha.Substring(0, 10)))"
     $BaseExe = Get-CommitApp $sha $baseLabel
 }
 if ($Exe) {
-    $label = Get-ExeLabel $Exe
+    $Exe = (Resolve-Path -LiteralPath $Exe).Path
+    $label = if ($ExeName) { $ExeName } else { Get-ExeLabel $Exe }
 } else {
     $label = "working tree"
     Invoke-Cargo -Arguments @("build", "--release", "--bin", "realistic_physics") -Label "Build working tree app (Release)"
     $Exe = Join-Path $repoRoot "target\release\realistic_physics.exe"
 }
 
-# One self-test run's report.
-function Invoke-SelfTest([string]$Path) {
-    $lines = & $Path --selftest
-    if ($LASTEXITCODE -ne 0) {
-        throw "$Path --selftest failed with exit code $LASTEXITCODE"
+# The self-tests of the apps $Paths, all played at the same moment, each its
+# own process: their reports, in order.
+function Invoke-SelfTests([string[]]$Paths) {
+    $running = foreach ($path in $Paths) {
+        $info = [System.Diagnostics.ProcessStartInfo]::new($path)
+        $info.ArgumentList.Add("--selftest")
+        $info.UseShellExecute = $false
+        $info.RedirectStandardOutput = $true
+        $info.RedirectStandardError = $true
+        $process = [System.Diagnostics.Process]::Start($info)
+        [pscustomobject]@{
+            Path = $path; Process = $process
+            Output = $process.StandardOutput.ReadToEndAsync(); Errors = $process.StandardError.ReadToEndAsync()
+        }
     }
-    $json = $lines | Where-Object { $_ -like "{*" } | Select-Object -Last 1
-    if (-not $json) {
-        throw "$Path --selftest printed no report"
+    foreach ($test in $running) {
+        $test.Process.WaitForExit()
+        if ($test.Process.ExitCode -ne 0) {
+            throw "$($test.Path) --selftest failed with exit code $($test.Process.ExitCode): $($test.Errors.Result)"
+        }
+        $json = $test.Output.Result -split "`n" | Where-Object { $_ -like "{*" } | Select-Object -Last 1
+        if (-not $json) {
+            throw "$($test.Path) --selftest printed no report"
+        }
+        $json | ConvertFrom-Json
     }
-    return $json | ConvertFrom-Json
 }
 
 # One line per scenario with everything the self-test reports about it.
@@ -265,19 +298,37 @@ $sides = @(
     [pscustomobject]@{ Label = $baseLabel; Exe = $BaseExe; Runs = [System.Collections.Generic.List[object]]::new() },
     [pscustomobject]@{ Label = $label; Exe = $Exe; Runs = [System.Collections.Generic.List[object]]::new() }
 )
+# Each round's tests that play at the same moment: one side after the other,
+# or with -AtOnce so many of both together.
+$together = [System.Collections.Generic.List[object[]]]::new()
+if ($AtOnce -gt 0) {
+    $together.Add(@(1..$AtOnce | ForEach-Object { $sides }))
+} else {
+    $sides | ForEach-Object { $together.Add(@($_)) }
+}
+$way = if ($AtOnce -gt 0) { "$AtOnce of each at the same moment" } else { "taking turns" }
 Write-Host ""
-Write-Host "==> Self-test, $Runs runs each, taking turns"
+Write-Host "==> Self-test, $Runs rounds, $way"
+$clock = [System.Diagnostics.Stopwatch]::StartNew()
 for ($run = 1; $run -le $Runs; $run++) {
-    foreach ($side in $sides) {
-        $result = Invoke-SelfTest $side.Exe
-        $side.Runs.Add($result)
-        Write-Host ("  run {0}/{1}  {2,-44} average {3,6:N3} ms, slowest {4,6:N3} ms" -f $run, $Runs, $side.Label, $result.avg_step_ms, $result.max_step_ms)
+    if ($Seconds -gt 0 -and $run -gt 2 -and $clock.Elapsed.TotalSeconds -gt $Seconds) {
+        Write-Host "  $Seconds s are over: no more rounds"
+        break
+    }
+    foreach ($group in $together) {
+        $results = @(Invoke-SelfTests @($group | ForEach-Object { $_.Exe }))
+        for ($at = 0; $at -lt $group.Count; $at++) {
+            $side, $result = $group[$at], $results[$at]
+            $side.Runs.Add($result)
+            Write-Host ("  round {0}/{1}  {2,-44} average {3,6:N3} ms, slowest {4,6:N3} ms" -f $run, $Runs, $side.Label, $result.avg_step_ms, $result.max_step_ms)
+        }
     }
 }
+$played = $sides[0].Runs.Count
 
 $report = [System.Collections.Generic.List[string]]::new()
 $first = $sides[0].Runs[0]
-$report.Add("Self-test of $(@($first.scenarios).Count) scenarios, $($first.steps) steps, $Runs runs each, taking turns")
+$report.Add("Self-test of $(@($first.scenarios).Count) scenarios, $($first.steps) steps, $played runs each, $way")
 $report.Add("")
 $report.Add(("  {0,-44} {1,22} {2,22}" -f "", "average step, ms", "slowest step, ms"))
 $report.Add(("  {0,-44} {1,22} {2,22}" -f "", "best / median", "best / median"))

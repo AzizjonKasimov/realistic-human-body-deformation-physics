@@ -12,6 +12,7 @@ pub mod sound;
 mod version;
 mod view;
 pub mod window;
+pub mod words;
 
 pub use silhouette::silhouette_distance;
 pub use simulation::*;

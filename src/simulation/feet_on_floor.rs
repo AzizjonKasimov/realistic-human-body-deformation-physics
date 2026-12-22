@@ -56,6 +56,22 @@ pub struct FeetOnFloor {
     pub slid_cm: [f64; 2],
 }
 
+crate::words_of!(FeetOnFloor {
+    standing,
+    floor_push,
+    grip,
+    across,
+    hips_across,
+    at_grip,
+    past_friction,
+    past_friction_n,
+    past_friction_all,
+    punching,
+    past_friction_punching,
+    past_friction_all_punching,
+    slid_cm,
+});
+
 impl FeetOnFloor {
     /// Adds another fight's feet to these.
     pub fn add(&mut self, other: &FeetOnFloor) {

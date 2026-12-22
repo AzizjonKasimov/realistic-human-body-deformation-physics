@@ -14,12 +14,34 @@ use crate::simulation::soft::JointTurn;
 /// hip, knee and ankle.
 const LEGS: [usize; 6] = [7, 8, 9, 13, 14, 15];
 
+/// Whether a side of the world holds a bone of the leg with these joints off
+/// it by its flesh (`Materials::sides_hold_flesh`). The side pushes the bone
+/// back once the joints and their muscles are solved, so where it does, the
+/// joint ends each pass turned otherwise than its muscles worked against, and
+/// what they gave tells of the side: over twelve check fights the ankles gave
+/// 1.15 of what was asked on the steps, one in 200, on which a side held their
+/// foot, or 0.76 with the side's push before the muscles, and 0.99 on all
+/// other steps either way (2026-12-22).
+fn a_side_holds(world: &World, joints: [usize; 3]) -> bool {
+    joints.iter().any(|&joint| {
+        let joint = world.bone_joints[joint];
+        [joint.a, joint.b].iter().any(|&bone| {
+            let bone = world.bones[bone];
+            let leg = matches!(bone.part, BonePart::Thigh | BonePart::Shin | BonePart::Foot);
+            let keeps = WORLD_SIDE_MARGIN + bone.flesh + 1.0;
+            let (least, most) = (bone.a.x.min(bone.b.x), bone.a.x.max(bone.b.x));
+            leg && (least < keeps || most > crate::scenarios::SCENARIO_WIDTH - keeps)
+        })
+    })
+}
+
 /// How much of what their springs and damping asked two fighters' leg muscles
 /// gave over ten seconds of check fight 3, each joint together with its other
 /// side's: hips, knees, ankles. Only where a joint hardly turned and was asked
 /// for less than its strength, so that neither its speed nor its strength
-/// held it back; the share that fits all those steps best, so that the steps
-/// that asked for the most count the most.
+/// held it back, and no side of the world held its leg (`a_side_holds`); the
+/// share that fits all those steps best, so that the steps that asked for the
+/// most count the most.
 fn given_of_asked(whole: bool) -> [f64; 3] {
     let mut world = fighters();
     world.materials.muscles_asked_whole = whole;
@@ -34,7 +56,9 @@ fn given_of_asked(whole: bool) -> [f64; 3] {
         world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
         for body in (0..2).filter(|&body| index >= 60 && world.ai_moving(body)) {
             let (rig, _) = fighter_of(&world, body);
-            for (leg, &place) in LEGS.iter().enumerate() {
+            let held = [0, 3]
+                .map(|leg| a_side_holds(&world, [0, 1, 2].map(|at| rig.hinges[LEGS[leg + at]])));
+            for (leg, &place) in LEGS.iter().enumerate().filter(|(leg, _)| !held[leg / 3]) {
                 let joint = world.bone_joints[rig.hinges[place]];
                 let turn = JointTurn::of(&joint, &world.bones);
                 let angle =

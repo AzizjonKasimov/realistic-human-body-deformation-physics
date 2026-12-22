@@ -2307,7 +2307,10 @@ impl World {
                 }
                 let (low, high) = self.chest_ends(&rig);
                 let chest = super::follow::lean_up(frame.own(low), frame.own(high));
-                if down.ai_up(mover.stance.hips.1 - hips_up, chest.abs(), dt) {
+                let clear = self
+                    .fighter_low_point(body)
+                    .map_or(0.0, |low| (self.floor_y - low) / frame.height);
+                if down.ai_up(mover.stance.hips.1 - hips_up, chest.abs(), clear, dt) {
                     mover.down = None;
                 }
             } else if mover.down.as_ref().is_some_and(|down| !down.standing_up()) {
@@ -2719,11 +2722,12 @@ impl World {
     /// Whether body `body`'s arm `limb` is throwing a fighter's punch whose
     /// fist is still on its way and has landed on nothing yet: until it
     /// lands, the fist meets the other body only with its knuckles
-    /// (`land_strikes`); once it has, it is a limb in the other's way like
-    /// any other (`clash.rs`), so it cannot sink into what it hit. Left to
-    /// its knuckles alone while it followed through, a fist drove on into
-    /// the head it had struck and dragged the skin of the face until it
-    /// split.
+    /// (`land_strikes`), unless it goes too slowly to land
+    /// (`Materials::slow_fists_press`); once it has, it is a limb in the
+    /// other's way like any other (`clash.rs`), so it cannot sink into what
+    /// it hit. Left to its knuckles alone while it followed through, a fist
+    /// drove on into the head it had struck and dragged the skin of the face
+    /// until it split.
     pub(super) fn fist_in_flight(&self, body: usize, limb: Limb) -> bool {
         let Some(side) = side_of(limb) else {
             return false;
@@ -2735,6 +2739,32 @@ impl World {
             .is_some_and(|strike| {
                 strike.hand == side && strike.going_out() && strike.landed.is_none()
             })
+    }
+
+    /// Where the front of a fist's knuckles, ahead of the end of its hand's
+    /// bone `hand`, stood as the step or substep began and stands now, and
+    /// the way the hand points now; `facing`, for a hand of no length.
+    fn knuckles_swept(&self, hand: &BoneSegment, facing: Vec2) -> (Vec2, Vec2, Vec2) {
+        let ahead = FIST_FRONT * self.body_height - tool_geometry(ToolMode::Fist).contact_radius;
+        let heading = normalized(subtract(hand.b, hand.a), facing);
+        let heading_then = normalized(subtract(hand.previous_b, hand.previous_a), heading);
+        (
+            add(hand.previous_b, scale(heading_then, ahead)),
+            add(hand.b, scale(heading, ahead)),
+            heading,
+        )
+    }
+
+    /// How fast, in metres a second, what went `sweep` in `h` seconds went.
+    fn swept_speed(&self, sweep: Vec2, h: f64) -> f64 {
+        hypot(sweep.x, sweep.y) / h.max(EPSILON) * self.mm_per_px() * 0.001
+    }
+
+    /// Whether the fist on `hand` goes too slowly, over the substep `h` long,
+    /// to land on what it meets (`LANDING_SPEED`).
+    pub(super) fn too_slow_to_land(&self, hand: &BoneSegment, h: f64) -> bool {
+        let (from, to, _) = self.knuckles_swept(hand, Vec2 { x: 1.0, y: 0.0 });
+        self.swept_speed(subtract(to, from), h) <= LANDING_SPEED
     }
 
     /// Gives `pieces` the momentum `push` at `at` as one rigid piece, over a
@@ -2864,7 +2894,6 @@ impl World {
         if self.bodies.len() < 2 {
             return;
         }
-        let ahead = FIST_FRONT * self.body_height - tool_geometry(ToolMode::Fist).contact_radius;
         let sweeps: Vec<(usize, Side, usize, Vec2, Vec2, Vec2)> = (0..self.bodies.len())
             .filter_map(|body| {
                 let state = &self.bodies[body];
@@ -2884,12 +2913,14 @@ impl World {
                     x: if state.mirrored { -1.0 } else { 1.0 },
                     y: 0.0,
                 };
-                let heading = normalized(subtract(hand.b, hand.a), facing);
-                let heading_then = normalized(subtract(hand.previous_b, hand.previous_a), heading);
-                let from = add(hand.previous_b, scale(heading_then, ahead));
-                let to = add(hand.b, scale(heading, ahead));
-                // A fist pushed backward lands on nothing (`fist_sweep`).
-                (dot(subtract(to, from), heading) > 0.0).then_some((
+                let (from, to, heading) = self.knuckles_swept(hand, facing);
+                // A fist pushed backward lands on nothing (`fist_sweep`), nor
+                // does one going too slowly, which presses as any limb does
+                // (`Materials::slow_fists_press`).
+                let sweep = subtract(to, from);
+                let presses =
+                    self.materials.slow_fists_press && self.swept_speed(sweep, dt) <= LANDING_SPEED;
+                (dot(sweep, heading) > 0.0 && !presses).then_some((
                     body,
                     strike.hand,
                     index,
@@ -2994,7 +3025,7 @@ impl World {
                 scale(add(contact.shape.axis_start, contact.shape.axis_end), 0.5)
             });
             let given = hypot(landing.given.x, landing.given.y) > EPSILON;
-            let speed = length / dt.max(EPSILON) * self.mm_per_px() * 0.001;
+            let speed = self.swept_speed(sweep, dt);
             // A fist that touched the skin (`Materials::fist_lands_solved`)
             // lands on the touch: its sweep's push on the flesh, by the
             // points within its reach, can be nothing where it touches an

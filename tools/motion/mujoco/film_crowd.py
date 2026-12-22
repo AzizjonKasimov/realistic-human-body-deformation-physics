@@ -24,9 +24,10 @@ RTX 4060, whose 8 GB six of them fill (eight took three times as long).
 `--only` draws just those pictures, by number, to look at first. It also
 writes the shot's sound.wav: a soft note for each fighter that gets up, higher
 as more of them stand, a chirp for each headstand, a tone that climbs with the
-line, and the air as the camera flies. The shot's JSON, its
-places in metres (x along the fight, y away from the camera, z up) and its
-times in seconds:
+line, and the air as the camera flies; and words.txt, the words in the shot's
+pictures, for the video toolkit's check that a viewer has time to read them.
+The shot's JSON, its places in metres (x along the fight, y away from the
+camera, z up) and its times in seconds:
 
     sim        the recording (.npz)
     seconds    how long the shot lasts; "fps" (60) and "size" ([1080, 1920])
@@ -418,6 +419,22 @@ class Stage:
         """How many stand at an action, or have gone into a headstand by then."""
         return int(self.standing()[action].sum() if what == "standing" else (self.over <= action).sum())
 
+    def label(self, what: str, many: int) -> str:
+        """The words beside a count."""
+        return f"of {self.down[0].size:,} standing" if what == "standing" else "headstand" + "s" * (many != 1)
+
+    def counted(self, what: str, action: int) -> int:
+        """The count a picture shows at an action: the moment's, or all along the one of `count_at`."""
+        return self.number(what, min(round(self.shot["count_at"] * ACTIONS), self.actions - 1) if "count_at" in self.shot else action)
+
+    def said(self) -> list[str]:
+        """The words the shot's pictures carry, a text each, as its last one has them."""
+        action = min(int(self.at[-1]), self.actions - 1)
+        many = [(what, self.counted(what, action)) for what in self.counts]
+        told = [f"{number:,} {self.label(what, number)}" for what, number in many]
+        told += [self.shot["count_beside"]] if self.counts and "count_beside" in self.shot else []
+        return told + (["+0 points" if "points" in self.shot else f"{self.shot['line'][0]}: 0 cm"] if "line" in self.shot else [])
+
     def height(self, part: str, n: int) -> tuple[float, float]:
         """Where the first of the cast has a part of its body at picture `n`: along x, and up from the floor."""
         world, (side,), x, *_ = self.places[0]
@@ -470,8 +487,8 @@ class Stage:
             img = plain.copy()
             draw, middle = ImageDraw.Draw(img), self.size[0] / 2
             for place, what in enumerate(self.counts):
-                many = self.number(what, min(round(self.shot["count_at"] * ACTIONS), self.actions - 1) if "count_at" in self.shot else action)
-                words = f"of {self.down[0].size:,} standing" if what == "standing" else "headstand" + "s" * (many != 1)
+                many = self.counted(what, action)
+                words = self.label(what, many)
                 colour = INK[what]
                 if self.shot.get("count_left"):
                     x, y = 44 * scale, self.size[1] / 2 + 30 * scale
@@ -588,7 +605,9 @@ def draw(args) -> None:
         if any([part.wait() for part in parts]):
             sys.exit(f"{args.shot.name}: a part of its pictures failed")
         if not args.only:
-            sound(Stage(shot, draws=False), args.out / "sound.wav")
+            stage = Stage(shot, draws=False)
+            sound(stage, args.out / "sound.wav")
+            (args.out / "words.txt").write_text("\n".join(stage.said()), encoding="utf-8")
         print(f"-> {args.out}: {len(numbers)} pictures in {time.perf_counter() - began:.0f} s")
         return
     from PIL import Image

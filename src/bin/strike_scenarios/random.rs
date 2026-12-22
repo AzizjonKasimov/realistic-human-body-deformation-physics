@@ -430,13 +430,15 @@ fn rule_name(problem: &str) -> &str {
 /// Plays `count` random blows from `seed` with `tools`, on all cores, and
 /// reports what broke the rules and what the watchdogs flagged, with plays
 /// to replay; with `shrink`, also the simplest play like the first that
-/// broke each, which still breaks it.
+/// broke each, which still breaks it. Or, as `share` says, plays a part of
+/// the blows, or reports parts played before.
 pub(crate) fn random_blows(
     count: usize,
     seed: u64,
     tools: &[rp::ToolMode],
     output_dir: &Path,
     shrink: bool,
+    share: &Share,
 ) {
     let started = Instant::now();
     let targets = Targets::new();
@@ -445,45 +447,39 @@ pub(crate) fn random_blows(
         .map(|_| random_draw(&mut dice, &targets, tools))
         .collect();
     let plays: Vec<Play> = draws.iter().map(|draw| draw.play(&targets)).collect();
-    let next = AtomicUsize::new(0);
-    let finished = Mutex::new(Vec::with_capacity(plays.len()));
-    let workers = thread::available_parallelism().map_or(4, |count| count.get());
-    thread::scope(|scope| {
-        for _ in 0..workers.min(plays.len()) {
-            scope.spawn(|| loop {
-                let index = next.fetch_add(1, Ordering::Relaxed);
-                let Some(&play) = plays.get(index) else {
-                    break;
-                };
-                let draw = draws[index].clone();
-                let scenario = Scenario::custom(play);
-                let body = settled_body(SCENARIO_WIDTH, SCENARIO_HEIGHT, scenario.materials());
-                let mut watchdogs = Watchdogs::new(&body);
-                let (world, result) = run_on(
-                    body,
-                    &scenario,
-                    SCENARIO_WIDTH,
-                    SCENARIO_HEIGHT,
-                    |frame, _, world| watchdogs.check(frame, world),
-                );
-                let broken = scenario.real_world_problems(&result);
-                let flagged = flagged(&world, watchdogs.trips());
-                finished.lock().expect("random results").push((
-                    index,
-                    Played {
-                        draw,
-                        play,
-                        result,
-                        broken,
-                        flagged,
-                    },
-                ));
-            });
-        }
-    });
-    let mut played = finished.into_inner().expect("random results");
-    played.sort_by_key(|(index, _)| *index);
-    let played: Vec<Played> = played.into_iter().map(|(_, played)| played).collect();
+    let names: Vec<&str> = tools.iter().map(|&tool| tool_name(tool)).collect();
+    let set = format!(
+        "{count} random blows from seed {seed} with {}",
+        names.join(", ")
+    );
+    let Some(results) = share.results(&set, &plays, output_dir, |&play| {
+        let scenario = Scenario::custom(play);
+        let body = settled_body(SCENARIO_WIDTH, SCENARIO_HEIGHT, scenario.materials());
+        let mut watchdogs = Watchdogs::new(&body);
+        let (world, result) = run_on(
+            body,
+            &scenario,
+            SCENARIO_WIDTH,
+            SCENARIO_HEIGHT,
+            |frame, _, world| watchdogs.check(frame, world),
+        );
+        let broken = scenario.real_world_problems(&result);
+        (result, broken, flagged(&world, watchdogs.trips()))
+    }) else {
+        return;
+    };
+    let played: Vec<Played> = draws
+        .into_iter()
+        .zip(plays)
+        .zip(results)
+        .map(|((draw, play), (result, broken, flagged))| Played {
+            draw,
+            play,
+            result,
+            broken,
+            flagged,
+        })
+        .collect();
 
     // What the blows were played with comes first, as a sweep's runs and
     // random fights say it, for `--diff` to name each side.

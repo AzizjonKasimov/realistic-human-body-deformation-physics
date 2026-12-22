@@ -112,6 +112,8 @@ named_settings!(
     fist_lands_solved,
     fist_weight_from_arm,
     punch_hits_once,
+    slow_fists_press,
+    sides_hold_flesh,
     neck_flesh_unshared,
     neck_pin_hertz,
     neck_pin_damping_ratio,
