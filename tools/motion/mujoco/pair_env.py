@@ -418,7 +418,9 @@ RISE_EFFORT = 0.5
 RISE_JUMP = 0.05
 # How much of how far up it is the hips count for, the rest the foot of the neck:
 # half each (run riser1, 2026-12-20), raising the hips over the head paid as much
-# as kneeling up, and some get-ups went through a headstand.
+# as kneeling up. The headstands some get-ups go through are chance, though: of 1,024
+# fighters 10 to 84 did one in three runs with half, 4 to 141 in three with a
+# quarter, and 82 in one with nothing for the hips (2026-12-22).
 RISE_HIPS = 0.25
 UP_HIPS, UP_LEAN = 0.06, 0.5
 # On its feet that long, its hips up there, a fighter bent over is up too, as a
