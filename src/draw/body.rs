@@ -369,6 +369,7 @@ pub(super) fn draw_shaded_skin(ctx: &Scene, layers: &Layers, pass: &PassParts) {
     draw_mesh(&mesh);
     forget_vertices(&mut vertex_of, &pass.triangles, triangles);
     drop(vertex_of);
+    draw_clothes(ctx, layers, pass);
     draw_skin_rim(ctx, layers, pass);
 }
 
