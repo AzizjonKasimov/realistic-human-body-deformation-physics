@@ -2,6 +2,8 @@
 //! where a wound meets intact skin, and what is cut out of the skin with it,
 //! once for each mesh: the fighters' clothes (`clothes.rs`).
 
+use std::collections::HashMap;
+
 use super::*;
 
 /// A skin spring on the body's outline, with the third corner of its triangle
@@ -120,6 +122,16 @@ fn skin_rim(world: &rp::World) -> SkinRim {
         })
         .collect();
 
+    // Each sheet's outline alone: another sheet lying over an outline point's
+    // own is not across its body part. Looked for among every sheet's, what
+    // lies across took a new fight 3 to 10 ms in the browser.
+    let sheet_of = |point: usize| (points[point].body, points[point].sheet);
+    let mut outlines: HashMap<(u8, u8), Vec<(usize, usize)>> = HashMap::new();
+    for edge in &edges {
+        let spring = springs[edge.spring];
+        let outline = outlines.entry(sheet_of(spring.a)).or_default();
+        outline.push((spring.a, spring.b));
+    }
     let mut reach = vec![0.0f32; points.len()];
     for edge in &edges {
         let spring = springs[edge.spring];
@@ -128,23 +140,11 @@ fn skin_rim(world: &rp::World) -> SkinRim {
             let origin = points[index].home;
             // Nearest crossing of the inward ray with another outline edge.
             let mut nearest: f64 = 60.0;
-            for other in &edges {
-                let other_spring = springs[other.spring];
-                if other_spring.a == index || other_spring.b == index {
+            for &(a, b) in outlines.get(&sheet_of(index)).into_iter().flatten() {
+                if a == index || b == index {
                     continue;
                 }
-                // Another sheet lying over this one is not across this
-                // body part.
-                let across = &points[other_spring.a];
-                if across.sheet != points[index].sheet || across.body != points[index].body {
-                    continue;
-                }
-                if let Some(t) = ray_hits_segment(
-                    origin,
-                    normal,
-                    points[other_spring.a].home,
-                    points[other_spring.b].home,
-                ) {
+                if let Some(t) = ray_hits_segment(origin, normal, points[a].home, points[b].home) {
                     nearest = nearest.min(t);
                 }
             }

@@ -5,10 +5,10 @@
 //! play them from here, so a scenario plays the same everywhere, in the
 //! browser build too.
 
-use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::OnceLock;
 
+use crate::simulation::kept::KeptBodies;
 use crate::{
     body_frame, create_layered_body, fighters_from, swing_power, BodyFrame, BonePart, BoneSegment,
     InputState, Limb, Materials, Move, TissueLayer, ToolMode, Vec2, World, BONE_PARTS,
@@ -2386,27 +2386,17 @@ pub fn run(
     run_on(world, scenario, width, height, observe)
 }
 
-/// The bodies built so far, by window and settings, each built once even when
-/// several threads ask for it at the same time.
-type SettledBodies = Mutex<HashMap<String, Arc<OnceLock<World>>>>;
-
 /// A body for a window of `width` by `height` built from `materials` and
 /// settled under its weight, as [`create_layered_body`] builds it: a copy of
-/// the one built for them first. The checks play thousands of runs from the
-/// same body, and building it took half of a random blow and most of the
-/// self-test. Building is deterministic, so a run plays a copy just as it
-/// would the body it had built itself, only sooner.
+/// the one built for them first (`simulation/kept.rs`). The checks play
+/// thousands of runs from the same body, and building it took half of a
+/// random blow and most of the self-test.
 pub fn settled_body(width: f64, height: f64, materials: Materials) -> World {
-    static BODIES: OnceLock<SettledBodies> = OnceLock::new();
-    let key = format!("{width:?} {height:?} {materials:?}");
-    let slot = BODIES
-        .get_or_init(Default::default)
-        .lock()
-        .expect("the bodies built")
-        .entry(key)
-        .or_default()
-        .clone();
-    slot.get_or_init(|| create_layered_body(width, height, materials))
+    static BODIES: KeptBodies<(f64, f64, Materials)> = KeptBodies::new();
+    BODIES
+        .get((width, height, materials), || {
+            create_layered_body(width, height, materials)
+        })
         .clone()
 }
 
