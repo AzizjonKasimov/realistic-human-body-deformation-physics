@@ -346,7 +346,17 @@ function Receive-CloudSets($Run, $Sides, [string]$Scenarios, [string]$Folder) {
         Remove-Item -LiteralPath $Folder -Recurse -Force
     }
     New-Item -ItemType Directory -Force $Folder | Out-Null
-    & gh run download $Run.Run --repo $CloudRepo --dir $Folder --pattern "[rw]-*" 2>&1 | Out-Host
+    # Side by side: one after another, 16 of them took half a minute.
+    $names = @($Run.Jobs | Where-Object { $_.kind -in "play", "bouts" } | ForEach-Object { $_.name })
+    $names | ForEach-Object -ThrottleLimit 8 -Parallel {
+        for ($try = 0; $try -lt 3; $try++) {
+            & gh run download $using:Run.Run --repo $using:CloudRepo --name $_ --dir (Join-Path $using:Folder $_) *> $null
+            if ($LASTEXITCODE -eq 0) {
+                break
+            }
+            Start-Sleep -Seconds 2
+        }
+    }
     $note = "played on GitHub's computers (run $($Run.Run), Cloud check $($Run.Id)) on $(Get-Date -Format 'yyyy-MM-dd HH:mm')"
     $lines = @()
     foreach ($side in $Sides) {

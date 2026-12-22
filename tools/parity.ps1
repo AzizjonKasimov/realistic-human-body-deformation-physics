@@ -239,7 +239,9 @@ if (-not (Test-Path -LiteralPath $app)) {
 Write-Host ""
 Write-Host "==> Native self-test, while the browser plays its own"
 $nativeTest = Start-ThreadJob {
-    $printed = (& $using:app --selftest | Out-String).Trim()
+    # Without what a computer with no sound card says of it, which would come
+    # back from the job as errors.
+    $printed = (& $using:app --selftest 2>$null | Out-String).Trim()
     if ($LASTEXITCODE -ne 0 -or -not $printed.StartsWith("{")) {
         throw "The native self-test failed: $printed"
     }

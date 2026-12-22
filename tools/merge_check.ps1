@@ -56,7 +56,7 @@ a round plays only what no code alike played before, so the commit's side is
 usually kept already, from an earlier round or from the release check that
 put it on main. Played here on both sides, a round takes about an hour, and
 with the game's steps 102 minutes (2026-12-14); with -Cloud, GitHub's
-computers run most of it side by side, in WORDS_TIME.
+computers run nearly all of it side by side, in about 7 minutes (2026-12-22).
 The verdict goes to report.txt, and the script exits 1 when a check that
 must hold failed or got clearly worse.
 
@@ -937,7 +937,7 @@ $testResults = @(Get-Lines $verifyLog "^test result: ")
 $countOf = { param($Lines, $Word) [int](($Lines | ForEach-Object { if ($_ -match "(\d+) $Word") { [int]$Matches[1] } } | Measure-Object -Sum).Sum) }
 Add-Step $must "The tests and verify.ps1" "verify" @(
     if ($testResults) { "$(& $countOf $testResults 'passed') passed, $(& $countOf $testResults 'failed') failed, $(& $countOf $testResults 'ignored') ignored" }
-    if ($exits["verify"] -ne 0) { @(Get-Lines $verifyLog "^test .* FAILED") | Select-Object -First 10 }
+    if ($exits["verify"] -ne 0) { @(Get-Lines $verifyLog "^test \S+ \.\.\. FAILED") | Select-Object -First 10 }
 )
 Add-Step $must "The browser build simulates as the native one" "parity" (Get-Lines (Join-Path $repoRoot "output\parity\report.txt") "scenarios match exactly")
 $webLog = Join-Path $Out "web.log"
@@ -982,7 +982,7 @@ if ($exits.ContainsKey("game")) {
     $results = @(Get-Lines $gameLog "^test result: ")
     Add-Step $must $testsCheck "game" @(
         if ($results) { "$(& $countOf $results 'passed') passed, $(& $countOf $results 'failed') failed, $(& $countOf $results 'ignored') ignored, on the working tree's engine" }
-        if ($exits["game"] -ne 0) { @(Get-Lines $gameLog "^test .* FAILED") | Select-Object -First 10 }
+        if ($exits["game"] -ne 0) { @(Get-Lines $gameLog "^test \S+ \.\.\. FAILED") | Select-Object -First 10 }
     )
 } else {
     Add-Missing $must $testsCheck "game"
