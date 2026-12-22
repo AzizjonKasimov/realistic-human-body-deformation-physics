@@ -166,8 +166,9 @@ fn joints_hurt(world: &rp::World) -> ([Vec<String>; 2], [Vec<String>; 2]) {
 
 /// Plays `count` random fights of `mix` from `seed`, on all cores, and
 /// reports which fighter's joints tore or slipped, which bones broke and
-/// what the watchdogs flagged, with fights to replay.
-pub(crate) fn random_fights(count: usize, seed: u64, mix: Mix, output_dir: &Path) {
+/// what the watchdogs flagged, with fights to replay; or, as `share` says,
+/// plays a part of them, or reports parts played before.
+pub(crate) fn random_fights(count: usize, seed: u64, mix: Mix, output_dir: &Path, share: &Share) {
     let started = Instant::now();
     let mut dice = Dice(seed);
     let plays: Vec<Play> = (0..count)
@@ -184,53 +185,52 @@ pub(crate) fn random_fights(count: usize, seed: u64, mix: Mix, output_dir: &Path
             })
         })
         .collect();
-    let next = AtomicUsize::new(0);
-    let finished = Mutex::new(Vec::with_capacity(plays.len()));
-    let workers = thread::available_parallelism().map_or(4, |count| count.get());
-    thread::scope(|scope| {
-        for _ in 0..workers.min(plays.len()) {
-            scope.spawn(|| loop {
-                let index = next.fetch_add(1, Ordering::Relaxed);
-                let Some(&play) = plays.get(index) else {
-                    break;
-                };
-                let scenario = Scenario::custom(play);
-                let body = scenario.world_from(settled_body(
-                    SCENARIO_WIDTH,
-                    SCENARIO_HEIGHT,
-                    scenario.materials(),
-                ));
-                let mut watchdogs = Watchdogs::new(&body);
-                let (world, _) = run_on(
-                    body,
-                    &scenario,
-                    SCENARIO_WIDTH,
-                    SCENARIO_HEIGHT,
-                    |frame, _, world| watchdogs.check(frame, world),
-                );
-                let (torn, slipped) = joints_hurt(&world);
-                let state = |body: usize| world.body_state(body);
-                let bones_broken =
-                    [0, 1].map(|body| state(body).map_or(0, |state| state.fractures.iter().sum()));
-                let skin_torn = [0, 1].map(|body| state(body).map_or(0, |state| state.skin_tears));
-                let flagged = flagged(&world, watchdogs.trips());
-                finished.lock().expect("fight results").push((
-                    index,
-                    Fought {
-                        play,
-                        torn,
-                        slipped,
-                        bones_broken,
-                        skin_torn,
-                        flagged,
-                    },
-                ));
-            });
-        }
-    });
-    let mut fought = finished.into_inner().expect("fight results");
-    fought.sort_by_key(|(index, _)| *index);
-    let fought: Vec<Fought> = fought.into_iter().map(|(_, fight)| fight).collect();
+    let set = format!(
+        "{count} random fights from seed {seed}, the {} mix",
+        mix.name()
+    );
+    let Some(results) = share.results(&set, &plays, output_dir, |&play| {
+        let scenario = Scenario::custom(play);
+        let body = scenario.world_from(settled_body(
+            SCENARIO_WIDTH,
+            SCENARIO_HEIGHT,
+            scenario.materials(),
+        ));
+        let mut watchdogs = Watchdogs::new(&body);
+        let (world, _) = run_on(
+            body,
+            &scenario,
+            SCENARIO_WIDTH,
+            SCENARIO_HEIGHT,
+            |frame, _, world| watchdogs.check(frame, world),
+        );
+        let state = |body: usize| world.body_state(body);
+        let bones_broken: [i32; 2] =
+            [0, 1].map(|body| state(body).map_or(0, |state| state.fractures.iter().sum()));
+        let skin_torn = [0, 1].map(|body| state(body).map_or(0, |state| state.skin_tears));
+        (
+            joints_hurt(&world),
+            bones_broken,
+            skin_torn,
+            flagged(&world, watchdogs.trips()),
+        )
+    }) else {
+        return;
+    };
+    let fought: Vec<Fought> = plays
+        .iter()
+        .zip(results)
+        .map(
+            |(&play, ((torn, slipped), bones_broken, skin_torn, flagged))| Fought {
+                play,
+                torn,
+                slipped,
+                bones_broken,
+                skin_torn,
+                flagged,
+            },
+        )
+        .collect();
 
     // What the fights were played with comes first, as a sweep's runs file
     // says it, for `--diff` to name each side; the torn and slipped joints'

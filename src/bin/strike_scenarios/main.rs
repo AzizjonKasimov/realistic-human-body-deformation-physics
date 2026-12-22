@@ -67,6 +67,15 @@
 //!                                     moved across the window, report where the
 //!                                     blows hurt it differently, and let a body
 //!                                     fall and drift free (strike_moved_report.txt)
+//!   --part K/N                        with --sweep, --moved, --random, --fights,
+//!                                     or --side-fights, play only the Kth of N
+//!                                     parts of its runs, every Nth of them, and
+//!                                     write what they did (part.txt): the parts
+//!                                     can play on several computers at once
+//!   --join FOLDER                     with the same options, play nothing and
+//!                                     report the parts in these folders, one
+//!                                     --join each, writing the same files as one
+//!                                     run of the whole set
 //!   --twin mirrored|mirrored-body|across[=PX]
 //!                                     instead, play each selected scenario
 //!                                     beside a twin of the body mirrored left
@@ -206,7 +215,6 @@
 //! Outputs go next to the CSV path (default `output/strike_scenarios.csv`).
 
 mod blanks;
-mod bodies;
 mod diff;
 mod dump;
 mod fights;
@@ -214,6 +222,7 @@ mod fights_diff;
 mod grid;
 mod inspect;
 mod moved;
+mod parts;
 mod random;
 mod random_diff;
 mod record;
@@ -224,17 +233,18 @@ mod sweep;
 mod twin;
 mod watch;
 
-use bodies::*;
 use dump::*;
 use inspect::*;
 use moved::*;
+use parts::*;
 use random::*;
 use realistic_physics as rp;
 use record::Recorder;
 use rp::scenarios::{
     active_fluid_count, fastest_point_speed, free_fragment_count, inside_the_skin, run_on,
-    scenarios, spinning_fragment_count, tool_axis, tool_lag, tool_name, tool_touching, Gesture,
-    Play, Scenario, ScenarioResult, Strike, SCENARIO_HEIGHT, SCENARIO_WIDTH,
+    scenarios, settled_body, spinning_fragment_count, tool_axis, tool_lag, tool_name,
+    tool_touching, Gesture, Play, Scenario, ScenarioResult, Strike, SCENARIO_HEIGHT,
+    SCENARIO_WIDTH,
 };
 use rp::sound::{wav_bytes, CueKind, Foley, Heard, Mixdown, SoundBank};
 use std::env;
@@ -282,12 +292,9 @@ struct Options {
     why: Option<rp::inspect::Why>,
     /// The moved-body tests instead of playing.
     moved: bool,
-    /// With `--moved`, the Kth of N slices of the scenarios alone, written
-    /// for `--join-moved` (K counted from 1).
-    part: Option<(usize, usize)>,
-    /// Folders of `--moved --part` runs to join into one report instead of
-    /// playing.
-    join_moved: Vec<PathBuf>,
+    /// How the runs of a long set are shared out: all played here, a part of
+    /// them, or read from the parts played before.
+    share: Share,
     /// Twin runs instead of playing: each scenario beside a mirrored or
     /// moved copy, compared phase by phase, explaining this frame.
     twin: Option<twin::TwinWay>,
@@ -403,13 +410,6 @@ fn main() {
         }
         return;
     }
-    if !options.join_moved.is_empty() {
-        if let Err(message) = moved::join_moved(&options.join_moved, &output_dir) {
-            eprintln!("{message}");
-            process::exit(2);
-        }
-        return;
-    }
     if let Some(count) = options.random {
         random_blows(
             count,
@@ -417,6 +417,7 @@ fn main() {
             &options.tools,
             &output_dir,
             options.shrink,
+            &options.share,
         );
         return;
     }
@@ -427,7 +428,7 @@ fn main() {
         } else if options.phases {
             side_fights::time_side_fight_phases(count, options.seed, &output_dir);
         } else {
-            side_fights::side_fights(count, options.seed, &output_dir);
+            side_fights::side_fights(count, options.seed, &output_dir, &options.share);
         }
         return;
     }
@@ -437,6 +438,7 @@ fn main() {
             options.seed,
             options.mix.unwrap_or(fights::Mix::Game),
             &output_dir,
+            &options.share,
         );
         return;
     }
@@ -501,7 +503,7 @@ fn main() {
         return;
     }
     if options.moved {
-        moved_body_tests(&selected, &output_dir, options.part);
+        moved_body_tests(&selected, &output_dir, &options.share);
         return;
     }
     if let Some(way) = options.twin {
@@ -517,6 +519,7 @@ fn main() {
             &output_dir,
             options.custom.is_some(),
             options.quick,
+            &options.share,
         );
     } else if options.custom.is_some() {
         play_custom(
@@ -582,8 +585,7 @@ fn parse_options() -> Result<Options, String> {
         watch: Watch::default(),
         why: None,
         moved: false,
-        part: None,
-        join_moved: Vec::new(),
+        share: Share::All,
         twin: None,
         twin_frame: None,
         random: None,
@@ -723,15 +725,13 @@ fn parse_options() -> Result<Options, String> {
                         Some((part.parse::<usize>().ok()?, parts.parse::<usize>().ok()?))
                     })
                     .filter(|&(part, parts)| part >= 1 && part <= parts);
-                options.part = Some(
-                    parsed.ok_or_else(|| format!("--part takes K/N, 1 <= K <= N, got `{spec}`"))?,
-                );
+                let (part, parts) =
+                    parsed.ok_or_else(|| format!("--part takes K/N, 1 <= K <= N, got `{spec}`"))?;
+                options.share = options.share.and_part(part, parts)?;
             }
-            "--join-moved" => {
-                let folder = args
-                    .next()
-                    .ok_or("--join-moved needs a folder of a --moved --part run")?;
-                options.join_moved.push(PathBuf::from(folder));
+            "--join" => {
+                let folder = args.next().ok_or("--join needs a folder of a --part run")?;
+                options.share = options.share.and_join(PathBuf::from(folder))?;
             }
             "--mirrored" => options.mirrored = true,
             "--twin" => {
@@ -817,8 +817,16 @@ fn parse_options() -> Result<Options, String> {
     if options.mix.is_some() && options.fights.is_none() {
         return Err("--mix chooses the presses --fights plays".to_string());
     }
-    if options.part.is_some() && !options.moved {
-        return Err("--part plays a slice of the scenarios' --moved tests".to_string());
+    let shared = options.sweep
+        || options.moved
+        || options.fights.is_some()
+        || options.random.is_some() && !options.shrink
+        || options.side_fights.is_some() && !options.phases && options.race.is_empty();
+    if !matches!(options.share, Share::All) && (!shared || !options.grid.is_empty()) {
+        return Err(
+            "--part and --join share out the runs of --sweep, --moved, --random, --fights, or --side-fights"
+                .to_string(),
+        );
     }
     rp::scenarios::use_settings(rp::parse_settings(&options.settings)?);
     if !options.race.is_empty() {

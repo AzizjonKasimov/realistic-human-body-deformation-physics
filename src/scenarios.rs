@@ -5,8 +5,9 @@
 //! play them from here, so a scenario plays the same everywhere, in the
 //! browser build too.
 
+use std::collections::HashMap;
 use std::fmt;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::{
     body_frame, create_layered_body, fighters_from, swing_power, BodyFrame, BonePart, BoneSegment,
@@ -1875,6 +1876,151 @@ pub struct ScenarioResult {
     last_fists: Option<[Vec2; 2]>,
 }
 
+// The private ones are what it measures by while the play goes on.
+crate::words_of!(ScenarioResult {
+    tissue_contacts,
+    bone_contacts,
+    fractures,
+    skin_tears,
+    muscle_tears,
+    muscle_fiber_tears,
+    contusion_events,
+    tissue_fatigue_events,
+    tissue_plastic_events,
+    tear_propagations,
+    muscle_crush_ruptures,
+    cavity_pressure_events,
+    cavity_ruptures,
+    organ_damage_events,
+    organ_penetrations,
+    rib_organ_punctures,
+    organ_ruptures,
+    skin_flap_detachments,
+    cut_openings,
+    vessel_lacerations,
+    fragment_vessel_lacerations,
+    wound_reopens,
+    max_active_contusions,
+    detachments,
+    bone_detachments,
+    bone_joint_breaks,
+    bone_joint_subluxations,
+    joint_ligament_damage_events,
+    bone_fractures,
+    rib_fractures,
+    final_bones,
+    fluid_emitted,
+    wound_fluid,
+    internal_bleeding,
+    blood_loss,
+    final_blood_volume,
+    final_blood_turgor,
+    blood_stain_deposits,
+    skin_blood_drops,
+    blood_drips,
+    blood_trail_length,
+    fracture_marrow_sources,
+    butterfly_fragments,
+    opened_wounds,
+    max_active_wounds,
+    wound_leaks,
+    max_active_fluids,
+    max_active_blood_stains,
+    fragment_hits,
+    fragment_tears,
+    fragment_skin_punctures,
+    fragment_bone_contacts,
+    fragment_bone_damping_events,
+    fragment_bone_resting_contacts,
+    fragment_pair_contacts,
+    fragment_pair_damping_events,
+    fragment_pair_resting_contacts,
+    fragment_floor_contacts,
+    fragment_floor_resting_contacts,
+    post_fracture_joint_corrections,
+    max_impact,
+    max_bone_load,
+    max_point_load,
+    max_depth,
+    max_fragment_depth,
+    max_fragment_impulse,
+    max_fragment_overlap,
+    max_post_fracture_joint_stretch,
+    max_post_fracture_joint_angle,
+    max_bone_joint_subluxation,
+    max_wound_pressure,
+    max_wound_clot,
+    max_cavity_pressure,
+    max_cavity_collapse,
+    max_organ_damage,
+    max_contusion,
+    max_tissue_softening,
+    max_tissue_fatigue,
+    max_tissue_plasticity,
+    max_bone_angular_speed,
+    final_free_fragments,
+    bone_pieces_out,
+    closed_pieces_out,
+    whole_bones_out,
+    final_spinning_fragments,
+    final_sleeping_fragments,
+    max_active_fragments,
+    max_sleeping_fragments,
+    fragment_sleep_events,
+    fragment_wake_events,
+    fragment_budget_skips,
+    fracture_budget_blocks,
+    fragment_bone_checks,
+    fragment_bone_budget_skips,
+    fragment_pair_checks,
+    fragment_pair_budget_skips,
+    fragment_tissue_checks,
+    fragment_tissue_budget_skips,
+    fluid_budget_replacements,
+    blood_stain_budget_replacements,
+    wound_budget_replacements,
+    max_solver_iterations,
+    max_tool_turn,
+    tool_snaps,
+    tool_turning,
+    contact_toggles,
+    max_point_speed,
+    max_free_lag,
+    final_lag,
+    blade_path_length,
+    slit_length,
+    slit_off_path,
+    skin_gap_middle,
+    skin_gap_max,
+    muscle_gap_max,
+    part_fractures,
+    puncher,
+    struck,
+    struck_fractures,
+    puncher_fractures,
+    struck_skin_tears,
+    open_fractures,
+    part_peak_load,
+    max_tool_speed,
+    max_punch_speed,
+    max_head_turn,
+    max_fist_shift,
+    final_fist_offset,
+    final_fist_drop,
+    max_fist_speed,
+    bleed_frames,
+} without {
+    last_positions: Vec::new(),
+    last_tool_axis: None,
+    last_touching: false,
+    touched_this_press: false,
+    blade_path: Vec::new(),
+    last_tip: None,
+    last_cuts: 0,
+    fists_at_start: None,
+    last_fists: None,
+});
+
 impl ScenarioResult {
     /// How fast the body bled on average since it first lost blood, in ml a
     /// minute for the 1.75 m adult the figure stands for, or `None` when it
@@ -2240,9 +2386,33 @@ pub fn run(
     run_on(world, scenario, width, height, observe)
 }
 
+/// The bodies built so far, by window and settings, each built once even when
+/// several threads ask for it at the same time.
+type SettledBodies = Mutex<HashMap<String, Arc<OnceLock<World>>>>;
+
+/// A body for a window of `width` by `height` built from `materials` and
+/// settled under its weight, as [`create_layered_body`] builds it: a copy of
+/// the one built for them first. The checks play thousands of runs from the
+/// same body, and building it took half of a random blow and most of the
+/// self-test. Building is deterministic, so a run plays a copy just as it
+/// would the body it had built itself, only sooner.
+pub fn settled_body(width: f64, height: f64, materials: Materials) -> World {
+    static BODIES: OnceLock<SettledBodies> = OnceLock::new();
+    let key = format!("{width:?} {height:?} {materials:?}");
+    let slot = BODIES
+        .get_or_init(Default::default)
+        .lock()
+        .expect("the bodies built")
+        .entry(key)
+        .or_default()
+        .clone();
+    slot.get_or_init(|| create_layered_body(width, height, materials))
+        .clone()
+}
+
 /// [`run`] on a body the caller made for that window from the scenario's
 /// [`Scenario::materials`], such as one that times its phases
-/// ([`World::time_phases`]).
+/// ([`World::time_phases`]) or a copy of one built before ([`settled_body`]).
 pub fn run_on(
     world: World,
     scenario: &Scenario,
@@ -3802,6 +3972,61 @@ pub fn scenarios() -> Vec<Scenario> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A copy plays exactly as a body built afresh: the checks rely on it, and
+    /// anything the world holds that does not copy whole would break it.
+    #[test]
+    fn a_copied_body_plays_as_one_built_afresh() {
+        let materials = Materials::default();
+        let mut fresh = create_layered_body(SCENARIO_WIDTH, SCENARIO_HEIGHT, materials);
+        let _first = settled_body(SCENARIO_WIDTH, SCENARIO_HEIGHT, materials);
+        let mut copy = settled_body(SCENARIO_WIDTH, SCENARIO_HEIGHT, materials);
+        let frame = body_frame(SCENARIO_WIDTH, SCENARIO_HEIGHT);
+        let dt = materials.fixed_dt;
+        for step in 0..40 {
+            // A hammer swung through the guard's elbow into the chest, so the
+            // copy is hurt as well as moved.
+            let at = frame.point(-0.40 + 0.04 * step as f64, 0.325);
+            let input = InputState {
+                active: true,
+                down: step >= 5,
+                x: at.x,
+                y: at.y,
+                tool: ToolMode::Heavy,
+                power: swing_power(ToolMode::Heavy),
+                ..InputState::default()
+            };
+            fresh.step(dt, &input, SCENARIO_WIDTH);
+            copy.step(dt, &input, SCENARIO_WIDTH);
+        }
+        assert_eq!(fresh.points().len(), copy.points().len());
+        for (a, b) in fresh.points().iter().zip(copy.points()) {
+            assert_eq!(
+                (a.position.x.to_bits(), a.position.y.to_bits()),
+                (b.position.x.to_bits(), b.position.y.to_bits())
+            );
+        }
+        for (a, b) in fresh.bones().iter().zip(copy.bones()) {
+            assert_eq!(
+                (
+                    a.a.x.to_bits(),
+                    a.a.y.to_bits(),
+                    a.b.x.to_bits(),
+                    a.b.y.to_bits()
+                ),
+                (
+                    b.a.x.to_bits(),
+                    b.a.y.to_bits(),
+                    b.b.x.to_bits(),
+                    b.b.y.to_bits()
+                )
+            );
+        }
+        assert_eq!(
+            format!("{:?}", fresh.stats()),
+            format!("{:?}", copy.stats())
+        );
+    }
 
     /// The fist measures count from where each fist stood when the play
     /// began, whatever it stood off its drawing then: measured from the

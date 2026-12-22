@@ -350,29 +350,18 @@ fn world_sizes(world: &rp::World) -> String {
 
 /// Plays side-view fights `seed` to `seed + count - 1`, each
 /// [`SIDE_FIGHT_SECONDS`] long, on all cores, writes them to
-/// `side_fights.csv` in `output_dir`, and prints and writes what they did.
-pub(crate) fn side_fights(count: usize, seed: u64, output_dir: &Path) {
+/// `side_fights.csv` in `output_dir`, and prints and writes what they did;
+/// or, as `share` says, plays a part of them, or reports parts played before.
+pub(crate) fn side_fights(count: usize, seed: u64, output_dir: &Path, share: &Share) {
     let started = Instant::now();
     let materials = rp::scenarios::set_materials();
     let seeds: Vec<u64> = (0..count as u64).map(|offset| seed + offset).collect();
-    let next = AtomicUsize::new(0);
-    let finished = Mutex::new(Vec::with_capacity(count));
-    let workers = thread::available_parallelism().map_or(4, |workers| workers.get());
-    thread::scope(|scope| {
-        for _ in 0..workers.min(count) {
-            scope.spawn(|| loop {
-                let index = next.fetch_add(1, Ordering::Relaxed);
-                let Some(&seed) = seeds.get(index) else {
-                    break;
-                };
-                let fight = rp::play_side_fight(seed, SIDE_FIGHT_SECONDS, materials.clone());
-                finished.lock().expect("side fights").push((index, fight));
-            });
-        }
-    });
-    let mut fights = finished.into_inner().expect("side fights");
-    fights.sort_by_key(|(index, _)| *index);
-    let fights: Vec<rp::SideFight> = fights.into_iter().map(|(_, fight)| fight).collect();
+    let set = format!("{count} side-view fights from seed {seed}, {SIDE_FIGHT_SECONDS} s each");
+    let Some(fights) = share.results(&set, &seeds, output_dir, |&seed| {
+        rp::play_side_fight(seed, SIDE_FIGHT_SECONDS, materials.clone())
+    }) else {
+        return;
+    };
     // Joints are named from a world built as the fights' were.
     let world = rp::create_side_fighters(materials.clone());
     let names = |joints: &[usize]| {

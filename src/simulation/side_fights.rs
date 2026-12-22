@@ -80,6 +80,13 @@ pub struct GetUp {
     pub began_again: u32,
 }
 
+crate::words_of!(GetUp {
+    knocked_out,
+    down,
+    rising,
+    began_again,
+});
+
 /// What a random side-view fight did, fighter by fighter, the left's first.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SideFight {
@@ -153,6 +160,35 @@ pub struct SideFight {
     /// Every move made: the step, the fighter, and the move.
     pub moves: Vec<(usize, usize, Move)>,
 }
+
+// No report lists the moves: the seed gives them again.
+crate::words_of!(SideFight {
+    seed,
+    torn_joints,
+    slipped_joints,
+    bones_broken,
+    skin_torn,
+    muscle_torn,
+    knocked_out,
+    fell,
+    downs,
+    got_up,
+    longest_down,
+    get_ups,
+    head_off,
+    fastest,
+    bone_shown,
+    bone_shown_px,
+    bone_in_wounds,
+    bone_shown_at_sides,
+    joints_folded,
+    joint_folded_deg,
+    joint_folded_most,
+    joints_folded_standing,
+    joints_overdriven,
+    head_up_knocked_out,
+    feet,
+} without { moves: Vec::new() });
 
 /// How far out of the flesh drawn over it, in pixels (about a centimetre),
 /// bone counts as showing in a fight ([`SideFight::bone_shown`]).
