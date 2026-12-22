@@ -2,6 +2,10 @@
 
 What each version of Realistic Physics changed, newest first. The game shows its version on the start screen and in its bottom-left corner, and every Short made from the game shows the version it was made with. Only the newest version is online.
 
+## v0.27 (2026-12-22)
+
+- In the Fight page the boxers wear shorts, hand wraps and boots: the left one blue, the right one red, so you can tell them apart at a glance. Only their look changed, not how they fight.
+
 ## v0.26 (2026-12-22)
 
 - In the Fight page's AI mode the fighters' arms last until the last round: they tire half as fast, and the break between rounds gives most of their strength back, so punches in the third round still hurt.
