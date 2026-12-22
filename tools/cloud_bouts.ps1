@@ -24,7 +24,9 @@ to -Out; needs gh, signed in, and Python (py -3).
 The first side's engine commit, by any name git knows here (HEAD).
 
 .PARAMETER Set
-The engine's settings on the first side, NAME=VALUE with commas between.
+The engine's settings on the first side, NAME=VALUE with commas between. A
+game before v0.14 lays the AI's own settings over them: set those apart by
+commit instead, or name a later game.
 
 .PARAMETER AgainstEngine
 The second side's engine commit (the first side's).
@@ -49,13 +51,13 @@ Seconds a bout lasts.
 The branch whose cloud-check.yml GitHub runs (main).
 
 .EXAMPLE
+.\tools\cloud_bouts.ps1 -AgainstEngine origin/main -Seeds 4-12
+The last commit against what is live, on nine more seeds.
+
+.EXAMPLE
 .\tools\cloud_bouts.ps1 -AgainstSet slow_fists_press=false
 The last commit with that setting on, as the AI's fighters have it, against
 the same commit with it off.
-
-.EXAMPLE
-.\tools\cloud_bouts.ps1 -AgainstEngine origin/main -Seeds 4-12
-The last commit against what is live, on nine more seeds.
 #>
 param(
     [string]$Engine = "HEAD",
@@ -152,7 +154,7 @@ foreach ($job in $lost) {
 $folder = Join-Path $Out $run.Id
 New-Item -ItemType Directory -Force $folder | Out-Null
 & gh run download $run.Run --repo $CloudRepo --dir $folder 2>&1 | Out-Host
-$told = foreach ($side in $sides) {
+$told = @(foreach ($side in $sides) {
     $files = @(Get-ChildItem -LiteralPath $folder -Directory -Filter "$($side.Letter)-*" |
             ForEach-Object { Join-Path $_.FullName "bouts.txt" } | Where-Object { Test-Path -LiteralPath $_ })
     if (-not $files) {
@@ -160,6 +162,6 @@ $told = foreach ($side in $sides) {
     }
     # The name's own = signs would end it early for bouts_sum.py.
     "$($side.Name -replace '=', ' ')=$($files -join ';')"
-}
+})
 & py -3 (Join-Path $PSScriptRoot "bouts_sum.py") @told | Tee-Object -FilePath (Join-Path $folder "report.txt")
 Write-Host "==> $(Join-Path $folder 'report.txt')"

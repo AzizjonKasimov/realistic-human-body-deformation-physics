@@ -285,7 +285,8 @@ fn print_landings_seen() {
     // (`World::touches_traced`): the part it touched first, its fastest
     // speed while touching, and whether it counted. A strike that touches
     // and never counts is the other side of the rule: a punch seen to hit
-    // and doing nothing.
+    // and doing nothing. A fist too slow to land is not among them where it
+    // presses as any limb does (`Materials::slow_fists_press`).
     let touching = std::sync::Mutex::new(Vec::<(Struck, f64, bool, u64, usize, usize)>::new());
     let next = std::sync::atomic::AtomicUsize::new(0);
     let px_cm = std::sync::Mutex::new(0.0f64);

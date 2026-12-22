@@ -95,6 +95,9 @@ def main(sides):
             if len(bouts) != len(both):
                 print(f"{name}: {len(bouts)} bouts played, {len(both)} of them on both sides and set side by side")
             played[index] = (name, [bout for bout in bouts if bout["bout"] in both], bones, groups)
+        order = lambda bouts: sorted(bouts, key=lambda bout: bout["bout"])
+        if order(played[0][1]) == order(played[1][1]):
+            print("Both sides played every bout alike: what sets them apart did not reach the fighters.")
     names = [name for name, *_ in played]
     print(f"{'':38}" + "".join(f"{name:>22}" for name in names))
     print(f"{'bouts':38}" + "".join(f"{len(bouts):>22}" for _, bouts, *_ in played))
