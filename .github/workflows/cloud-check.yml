@@ -8,6 +8,9 @@
 # (2026-12-17: the same SHA-256 of side-view fights, AI-mode fights, and
 # random blows on Linux, Windows, and ARM). Standard runners are free on a
 # public repository, 20 jobs at once on the free plan.
+# tools\cloud_bouts.ps1 plays more of the game's bouts here, to set two
+# commits or a setting on and off side by side: its jobs name the seeds to
+# play (seeds) and the engine's settings (set).
 name: Cloud check
 run-name: Cloud check ${{ inputs.id }}
 
@@ -88,6 +91,8 @@ jobs:
           MODE: ${{ matrix.mode }}
           BOUTS: ${{ matrix.bouts }}
           ROUND: ${{ matrix.round }}
+          SEEDS: ${{ matrix.seeds }}
+          SET: ${{ matrix.set }}
         run: |
           set -euo pipefail
           out="$GITHUB_WORKSPACE/out"
@@ -114,9 +119,20 @@ jobs:
             cargo update -p realistic_physics --config "$patch"
             cargo tree --config "$patch" -p realistic_physics --depth 0 --prefix none | grep -F "($engine)"
             export RP_BARE=1 RP_BOUTS="$BOUTS" RP_ROUND="$ROUND" RP_LEVEL="$LEVEL"
-            if [ "$MODE" = "ai" ]; then export RP_SET=fighters_by_ai=true; fi
-            cargo test --release --config "$patch" print_bouts -- --ignored --nocapture 2>&1 | tee "$out/bouts.txt"
-            grep -q "level   player   player won/lost/drew" "$out/bouts.txt"
+            if [ "$MODE" = "ai" ]; then
+              export RP_SET="fighters_by_ai=true${SET:+,$SET}"
+            elif [ -n "$SET" ]; then
+              export RP_SET="$SET"
+            fi
+            # Every seed up to BOUTS at once, or cloud_bouts.ps1's seeds one
+            # after another, printing each bone that shows.
+            for seed in ${SEEDS:-all}; do
+              if [ "$seed" != all ]; then export RP_BARE=2 RP_SEED="$seed" RP_BOUTS="$seed"; fi
+              cargo test --release --config "$patch" print_bouts -- --ignored --nocapture 2>&1 | tee "$out/played.txt"
+              grep -q "level   player   player won/lost/drew" "$out/played.txt"
+              cat "$out/played.txt" >> "$out/bouts.txt"
+              rm "$out/played.txt"
+            done
           else
             cd "$engine"
             bins="--bin strike_scenarios"

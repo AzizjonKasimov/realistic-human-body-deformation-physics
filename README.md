@@ -555,6 +555,14 @@ plays the round's long sets there while this PC runs the rest:
 
 The working tree's sets play on GitHub only when its engine code is a commit on GitHub, so commit and push the branch first (and the game's branch, for its bouts); otherwise they play here, as without `-Cloud`, and only the commit's side goes to GitHub. A job that fails leaves its set to its step, which plays it here. `output\merge_check\cloud.log` and the verdict's first lines say what GitHub played and what it did not. Needs `gh`, signed in (`gh auth login`).
 
+A round's 63 bouts are too few to tell whether a change made the fights end sooner or only chance did, or to meet what shows once in a hundred bouts. For that, play more of them there:
+
+```powershell
+.\tools\cloud_bouts.ps1 -AgainstSet slow_fists_press=false -Seeds 4-9
+```
+
+plays the game's bouts on the last commit (`-Engine`, `-Set` for other settings) and, beside them, on another commit (`-AgainstEngine origin/main`) or with other settings (`-AgainstSet`), two seeds of a level on each computer, and prints both sides' punches, winners, early ends, falls, and bone shown, with how often chance alone would part them that far (`tools\bouts_sum.py`, which also reads any two of the bout trial's printouts by hand). The commits must be on GitHub; the game is the live one unless `-Game` names another. It leaves this PC free and keeps what was played in `output\cloud_bouts`.
+
 The first such round (2026-12-17, the release sets against `origin/main` with the game, neither side kept, so 31 jobs in two waves of 20) took 18.3 minutes against the v0.24 round's 102, the same verdict: GitHub's runners finished in 12.6 minutes, and this PC's own steps were the longer part, 17.5 minutes (`bench` 7.8, `verify` 3.7, `web` 2.5, `parity` 2.3, `game` 1.2); `compare`, `moved`, `bouts`, and `aifights` then took 10 seconds. The longest jobs were a quarter of the moved-body tests, the sweep, and the 100 side-view fights, about 9 minutes each with their build.
 
 ## Check Browser Parity
