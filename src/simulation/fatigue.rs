@@ -13,7 +13,7 @@
 //! recovery rate R, many times faster while the muscle rests and its blood
 //! flows freely (the rest multiplier r). Only units not fatigued can pull,
 //! so a group gives at most its fresh strength times what is left (the
-//! residual capacity): a tired arm punches slower and softer, and its block
+//! residual capacity): a tired arm punches slower and softer, and its guard
 //! gives way sooner. Nothing scripts that; the muscles just have less to give.
 //!
 //! What the model asks of a muscle is how much of it must work: the share of
@@ -31,18 +31,21 @@
 //! faster: a muscle shortening at its fastest tires `FAST_FATIGUE` times as
 //! fast as one holding still (`Materials::muscle_fatigue`), and one
 //! shortening slower in proportion. That one number is set from boxing
-//! rather than measured muscle by muscle: elite boxers punching all out in
-//! eleven five-second bursts with five seconds' rest between punched visibly
-//! slower from the sixth burst on (Haralabidis et al. 2020). Played so
-//! (`print_tiring` with `RP_BURST=5`), at the rates measured holding still
-//! the fighters' punches kept their speed, and at 30 times them a fighter's
-//! punches landed at 8.1 m/s in the first burst, 7.8 in the fifth, 7.5 in
-//! the sixth, and 6.9 in the eleventh, its arms down to 77% and 70% of
-//! their strength. Holding the guard up, still, tires the shoulders at the
-//! measured rates: 1% of their strength a minute. The fighters the movement
-//! AI moves tire at half that number, so that a player's punches still hurt
-//! in the last round: a game's choice, not a boxer's measure
-//! (`training::as_the_ais_learned`).
+//! rather than measured muscle by muscle, in two steps. Elite boxers punching
+//! all out in eleven five-second bursts with five seconds' rest between
+//! punched visibly slower from the sixth burst on (Haralabidis et al. 2020);
+//! played so, at the rates measured holding still the fighters' punches kept
+//! their speed, and at 30 times them they landed at 8.1 m/s in the first
+//! burst, 7.8 in the fifth, 7.5 in the sixth, and 6.9 in the eleventh, the
+//! arms down to 77% and 70% of their strength. Then halved, for arms that
+//! last until the last round (the user's go of 2026-12-22): a game's choice,
+//! not a boxer's measure. A player throws 50 to 90 punches a minute and rests
+//! ten seconds between rounds, and at 30 a player's arms ended the third
+//! round on 31 to 48% of their strength, its crosses landing in it at 4.2 and
+//! 6.6 m/s for the first round's 6.3 and 7.5; at 15, with breaks that rest
+//! them as a boxer's minute does (`World::rest_arms`), they end every round
+//! on about 80% or more. Holding the guard up, still, tires the shoulders at
+//! the measured rates: 1% of their strength a minute.
 //!
 //! The rates are those fitted to measured endurance, joint by joint, for men,
 //! per second. The model's rest multiplier applies to a muscle at rest; a
@@ -119,9 +122,9 @@ pub const ELBOW_FASTEST: f64 = 30.0;
 pub const WRIST_FASTEST: f64 = 50.0;
 
 /// How many times as fast as holding still a muscle shortening at its
-/// fastest tires, set so that the fighters tire as elite boxers did punching
-/// all out (module docs): `Materials::muscle_fatigue`'s default.
-pub const FAST_FATIGUE: f64 = 30.0;
+/// fastest tires, set so that a fighter's arms last a bout (module docs):
+/// `Materials::muscle_fatigue`'s default.
+pub const FAST_FATIGUE: f64 = 15.0;
 
 /// How sharply a muscle's strength falls as it shortens faster: Hill's
 /// constant a over the strength held still, about a quarter (Hill 1938).
@@ -318,20 +321,14 @@ mod tests {
         /// Both fighters' arms' strength left as it ended, the puncher's
         /// first.
         arms: [f64; 2],
-        /// The punches the puncher threw in it, with how long each takes to
-        /// go out added up, and those that landed, with their landing speeds
-        /// added up.
+        /// The punches the puncher threw in it, and those that landed, with
+        /// their landing speeds added up.
         thrown: u32,
-        out: f64,
         landed: u32,
         speeds: f64,
     }
 
     impl Second {
-        fn out_seconds(&self) -> f64 {
-            self.out / f64::from(self.thrown.max(1))
-        }
-
         fn landing_speed(&self) -> f64 {
             self.speeds / f64::from(self.landed.max(1))
         }
@@ -357,6 +354,10 @@ mod tests {
     ) -> Flurry {
         let mut world = create_side_fighters_at(materials, spacing);
         let dt = world.materials.fixed_dt;
+        // The AI takes the fighters after their first second.
+        for _ in 0..(1.0 / dt).round() as usize {
+            world.step(dt, &InputState::default(), SCENARIO_WIDTH);
+        }
         let steps_a_second = (1.0 / dt).round() as usize;
         let total = ((punching + resting) / dt).round() as usize;
         let mut seconds = Vec::new();
@@ -386,12 +387,7 @@ mod tests {
                 waited = 0.0;
             }
             world.step(dt, &input, SCENARIO_WIDTH);
-            if let Some(punch) = world.fighter_doing(0).and_then(|doing| doing.punch) {
-                if throws {
-                    second.thrown += 1;
-                    second.out += punch.out_seconds;
-                }
-            }
+            second.thrown += u32::from(throws);
             if loads_wanted && (step as f64) * dt < punching {
                 let h = dt / world.materials.substeps as f64;
                 let newton_metres = world.newton_metres();
@@ -482,15 +478,14 @@ mod tests {
             punching,
             resting,
         );
-        println!("second  arms left (puncher, other)  thrown  out s  landed  landing m/s");
+        println!("second  arms left (puncher, other)  thrown  landed  landing m/s");
         for (index, second) in flurry.seconds.iter().enumerate() {
             println!(
-                "{:6}  {:>8.3} {:>8.3}             {:>6}  {:>5.3}  {:>6}  {:>6.2}",
+                "{:6}  {:>8.3} {:>8.3}             {:>6}  {:>6}  {:>6.2}",
                 index + 1,
                 second.arms[0],
                 second.arms[1],
                 second.thrown,
-                second.out_seconds(),
                 second.landed,
                 second.landing_speed(),
             );
@@ -518,29 +513,23 @@ mod tests {
         seconds
     }
 
-    /// Punching flat out, a fighter's arms tire, and its punches go out
-    /// slower and land slower; resting, its arms come back. The fighter it
-    /// punches, standing in its guard, hardly tires.
+    /// Punching flat out, a fighter's arms tire; resting, they come back. The
+    /// fighter it punches, standing in its guard, hardly tires.
     #[test]
     fn a_fighter_punching_flat_out_tires_and_recovers() {
-        let flurry = flurry(Materials::default(), 0.62, 0.0, 0.0, 20.0, 15.0);
+        let flurry = flurry(Materials::default(), 0.62, 0.0, 0.0, 30.0, 30.0);
         let at = |second: usize| flurry.seconds[second - 1];
-        let tired = at(20).arms[0];
+        let tired = at(30).arms[0];
         assert!(
-            (0.6..0.92).contains(&tired),
-            "after 20 s its arms have {tired:.3}"
+            (0.6..0.85).contains(&tired),
+            "after 30 s its arms have {tired:.3}"
         );
-        let (first, last) = (at(1).out_seconds(), at(20).out_seconds());
+        let rested = at(60).arms[0];
         assert!(
-            last > 1.04 * first,
-            "its punches went out in {first:.3} s, then {last:.3} s"
+            rested > tired + 0.05,
+            "rested 30 s, {tired:.3} came back to {rested:.3}"
         );
-        let rested = at(35).arms[0];
-        assert!(
-            rested > tired + 0.03,
-            "rested 15 s, {tired:.3} came back to {rested:.3}"
-        );
-        assert!(at(35).arms[1] > 0.95, "the other has {:.3}", at(35).arms[1]);
+        assert!(at(60).arms[1] > 0.95, "the other has {:.3}", at(60).arms[1]);
     }
 
     /// A fighter standing in its guard for half a minute keeps nearly all
@@ -608,26 +597,14 @@ mod tests {
         assert_eq!(left(&world, 1), tired[1]);
     }
 
-    /// The fighters the movement AI moves tire half as fast as the
-    /// hand-written ones, whose rate is the boxers'; in either world the rate
-    /// can still be set to none while they fight, as a game whose arms no
-    /// longer tire sets it.
+    /// The rate the fighters' arms tire at can be set to none while they
+    /// fight, as a game whose arms no longer tire sets it.
     #[test]
-    fn the_ais_fighters_tire_half_as_fast() {
-        let built = |fighters_by_ai: bool| {
-            let materials = Materials {
-                fighters_by_ai,
-                ..Materials::default()
-            };
-            create_side_fighters_at(materials, 0.78)
-        };
-        let (mut by_hand, mut by_ai) = (built(false), built(true));
-        assert_eq!(by_hand.materials.muscle_fatigue, FAST_FATIGUE);
-        assert_eq!(by_ai.materials.muscle_fatigue, 0.5 * FAST_FATIGUE);
-        for world in [&mut by_hand, &mut by_ai] {
-            world.set_setting("muscle_fatigue", "0").unwrap();
-            assert_eq!(world.materials.muscle_fatigue, 0.0);
-        }
+    fn a_fight_can_stop_tiring_its_arms() {
+        let mut world = create_side_fighters_at(Materials::default(), 0.78);
+        assert_eq!(world.materials.muscle_fatigue, FAST_FATIGUE);
+        world.set_setting("muscle_fatigue", "0").unwrap();
+        assert_eq!(world.materials.muscle_fatigue, 0.0);
     }
 
     /// Fresh muscles give their whole strength; muscles with no rates never

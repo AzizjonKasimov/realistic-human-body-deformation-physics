@@ -1,10 +1,9 @@
-//! Random fights between two side-view fighters: both make a move about four
-//! times a second, drawn at random from a jab, a cross, a step in or out, and
-//! a lean back, a duck, or a block held or let go. The same seed plays the
-//! same fight step for step, in the tests (`print_random_fights`) and in the
-//! scenario tool, which plays many on all cores and sets two builds' fights
-//! side by side, fight against fight (`strike_scenarios --side-fights`,
-//! `--diff`).
+//! Random fights between two side-view fighters: each is told a move about
+//! twice a second, drawn at random from a jab, a cross, and a step in or out.
+//! The same seed plays the same fight step for step, in the tests
+//! (`print_random_fights`) and in the scenario tool, which plays many on all
+//! cores and sets two builds' fights side by side, fight against fight
+//! (`strike_scenarios --side-fights`, `--diff`).
 
 use super::*;
 use crate::inspect::Shown;
@@ -14,15 +13,12 @@ use crate::inspect::Shown;
 #[derive(Clone, Debug)]
 pub struct RandomMoves {
     state: u64,
-    /// What each fighter holds: a lean back, a duck, and a block.
-    held: [[bool; 3]; 2],
 }
 
 impl RandomMoves {
     pub fn new(seed: u64) -> RandomMoves {
         RandomMoves {
             state: seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1,
-            held: [[false; 3]; 2],
         }
     }
 
@@ -33,59 +29,28 @@ impl RandomMoves {
         self.state
     }
 
-    /// The move each fighter makes on the next step, if any, the left's
-    /// first: one about four times a second, a punch two times in five.
+    /// The move each fighter is told on the next step, if any, the left's
+    /// first: two punches for every step, one or the other about every half
+    /// second.
     pub fn next_step(&mut self) -> [Option<Move>; 2] {
         let mut made = [None; 2];
-        for (body, slot) in made.iter_mut().enumerate() {
+        for slot in &mut made {
             if self.next() % 15 != 0 {
                 continue;
             }
-            let pick = self.next() % 10;
-            let held = &mut self.held[body];
-            *slot = Some(match pick {
-                0 | 1 => Move::Jab,
-                2 | 3 => Move::Cross,
-                4 => Move::StepIn,
-                5 => Move::StepOut,
-                6 => {
-                    held[0] = !held[0];
-                    Move::LeanBack(held[0])
-                }
-                7 => {
-                    held[1] = !held[1];
-                    Move::Duck(held[1])
-                }
-                _ => {
-                    held[2] = !held[2];
-                    Move::Block(held[2])
-                }
-            });
+            // Four draws in ten leave it as it is, so that it also stands
+            // still for a while.
+            *slot = match self.next() % 10 {
+                0 | 1 => Some(Move::Jab),
+                2 | 3 => Some(Move::Cross),
+                4 => Some(Move::StepIn),
+                5 => Some(Move::StepOut),
+                _ => None,
+            };
         }
         made
     }
 }
-
-/// One time a fighter got up again in a random side-view fight: whether a
-/// blow had knocked it out, how long it was down in all, how long of that
-/// getting up took, from when it began to get up (`rise.rs`) until it
-/// stood, in seconds, and how many times it gave a stage of getting up up
-/// and began again. A knocked-out fighter lies limp for as long as the blow
-/// was hard, so only the getting up tells one build from another.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GetUp {
-    pub knocked_out: bool,
-    pub down: f64,
-    pub rising: f64,
-    pub began_again: u32,
-}
-
-crate::words_of!(GetUp {
-    knocked_out,
-    down,
-    rising,
-    began_again,
-});
 
 /// What a random side-view fight did, fighter by fighter, the left's first.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -102,8 +67,7 @@ pub struct SideFight {
     /// them so.
     pub muscle_torn: i32,
     /// The step a blow first knocked it out on, if one did, and whether it
-    /// ever fell with no knockout: its weight ran past where any step could
-    /// catch it, or its hips sank to the floor.
+    /// ever fell with no knockout.
     pub knocked_out: [Option<usize>; 2],
     pub fell: [bool; 2],
     /// How many times it went down, knocked out or fallen, how many times it
@@ -112,10 +76,6 @@ pub struct SideFight {
     pub downs: [u32; 2],
     pub got_up: [u32; 2],
     pub longest_down: [f64; 2],
-    /// Each time it got up again, in order.
-    pub get_ups: [Vec<GetUp>; 2],
-    /// The farthest its head got from where its moves put it, in metres.
-    pub head_off: [f64; 2],
     /// The fastest an end of any bone moved over a step, in metres a second.
     pub fastest: f64,
     /// The steps on which bone of it showed at least [`BONE_SHOWS_PX`] out
@@ -124,9 +84,9 @@ pub struct SideFight {
     /// so, in pixels; the steps it showed only in a wound, beside skin torn
     /// or cut ([`bone_in_a_wound`]), as an open injury shows it, a bone out
     /// through a wound counted so for as long as it keeps showing; and the
-    /// steps it showed near the sides, which only random fights reach: the
-    /// game's ring stops well short of them. An open break's pieces, which
-    /// come out through the skin they cut, are not counted.
+    /// steps it showed near the sides, which stop the trunk's flesh and bone
+    /// each by itself. An open break's pieces, which come out through the
+    /// skin they cut, are not counted.
     pub bone_shown: [u32; 2],
     pub bone_shown_px: [f64; 2],
     pub bone_in_wounds: [u32; 2],
@@ -139,10 +99,7 @@ pub struct SideFight {
     /// degrees; and that joint, by its place in [`World::bone_joints`]. The
     /// steps a joint stood folded so while it was on its feet. And the
     /// steps, down or up, a joint stood that far past its range pushed
-    /// there by its own muscles, a pose asking for more than the joint
-    /// bends: a fighter's rear foot stands on its ball, and its moves lean
-    /// the shin over it further than an ankle bends, as a real foot bends
-    /// at the toes.
+    /// there by its own muscles.
     pub joints_folded: [u32; 2],
     pub joint_folded_deg: [f64; 2],
     pub joint_folded_most: [Option<usize>; 2],
@@ -174,8 +131,6 @@ crate::words_of!(SideFight {
     downs,
     got_up,
     longest_down,
-    get_ups,
-    head_off,
     fastest,
     bone_shown,
     bone_shown_px,
@@ -240,10 +195,9 @@ pub fn play_side_fight(seed: u64, seconds: f64, materials: Materials) -> SideFig
 
 /// Plays random fight `seed` as [`play_side_fight`] does, and with `clock`
 /// times every phase of its steps ([`World::time_phases`]) and the checks
-/// it makes after each step (bone through the skin, knockouts, falls, heads
-/// off their poses), whose milliseconds come last; `strike_scenarios
-/// --side-fights N --phases` lists them. Timing changes nothing the fight
-/// does.
+/// it makes after each step (bone through the skin, knockouts, falls), whose
+/// milliseconds come last; `strike_scenarios --side-fights N --phases` lists
+/// them. Timing changes nothing the fight does.
 pub fn play_side_fight_timed(
     seed: u64,
     seconds: f64,
@@ -264,11 +218,6 @@ pub fn play_side_fight_timed(
     let steps = (seconds / dt) as usize;
     let metres = world.mm_per_px() * 0.001;
     let mut down_since: [Option<usize>; 2] = [None; 2];
-    // The step each fighter down began to get up on, whether a blow had
-    // knocked it out as it went down, and how often it has begun again.
-    let mut rising_since: [Option<usize>; 2] = [None; 2];
-    let mut down_knocked_out = [false; 2];
-    let mut began_again = [0; 2];
     // Each bone showing now, and whether it came out in a wound: a bone
     // out through torn skin is a wound's for as long as it keeps showing,
     // though the bare place farthest out moves off the tear as it swings
@@ -354,8 +303,6 @@ pub fn play_side_fight_timed(
             fight.joints_overdriven[body] += u32::from(driven);
         }
         for body in 0..2 {
-            let off = world.head_off_pose(body).unwrap_or(0.0);
-            fight.head_off[body] = fight.head_off[body].max(off);
             if fight.knocked_out[body].is_none() && world.knocked_out(body) {
                 fight.knocked_out[body] = Some(step + 1);
             }
@@ -372,9 +319,6 @@ pub fn play_side_fight_timed(
             match (down_since[body], world.fighter_fallen(body)) {
                 (None, true) => {
                     down_since[body] = Some(step);
-                    rising_since[body] = None;
-                    began_again[body] = 0;
-                    down_knocked_out[body] = world.knocked_out(body);
                     fight.downs[body] += 1;
                     if !world.knocked_out(body) {
                         fight.fell[body] = true;
@@ -385,18 +329,6 @@ pub fn play_side_fight_timed(
                     fight.got_up[body] += 1;
                     fight.longest_down[body] =
                         fight.longest_down[body].max((step - since) as f64 * dt);
-                    fight.get_ups[body].push(GetUp {
-                        knocked_out: down_knocked_out[body],
-                        down: (step - since) as f64 * dt,
-                        rising: (step - rising_since[body].unwrap_or(step)) as f64 * dt,
-                        began_again: began_again[body],
-                    });
-                }
-                (Some(_), true) => {
-                    if rising_since[body].is_none() && world.rising(body) {
-                        rising_since[body] = Some(step);
-                    }
-                    began_again[body] = began_again[body].max(world.began_again(body));
                 }
                 _ => {}
             }
@@ -523,25 +455,14 @@ mod bare_tests {
         let mut text = Vec::new();
         if let Some(punch) = doing.punch {
             text.push(format!(
-                "{:?}{} age {:.3}s reach {:.2}{}",
+                "{:?} age {:.3}s{}",
                 punch.kind,
-                if punch.to_body { " to body" } else { "" },
                 punch.age,
-                punch.reach,
                 if punch.landed { " landed" } else { "" }
             ));
         }
         if doing.step.is_some() {
             text.push("stepping".into());
-        }
-        if doing.lean > 0.1 {
-            text.push(format!("lean {:.1}", doing.lean));
-        }
-        if doing.duck > 0.1 {
-            text.push(format!("duck {:.1}", doing.duck));
-        }
-        if doing.block > 0.1 {
-            text.push(format!("block {:.1}", doing.block));
         }
         if doing.fallen {
             text.push("down".into());
@@ -634,7 +555,7 @@ mod bare_tests {
             .ok()
             .and_then(|value| value.parse().ok())
             .unwrap_or(1);
-        let rest = create_side_fighters(Materials::default());
+        let rest = ai_fighters::tests::fighters_set_from(0, SIDE_FIGHTER_SPACING);
         for found in bare_bones(&rest) {
             println!(
                 "at rest: {} bare {:.1} px, out {:.1} px",
@@ -675,16 +596,12 @@ mod bare_tests {
             .ok()
             .and_then(|step| step.parse().ok())
             .unwrap_or(0);
-        let mut materials = Materials::default();
-        if set_at == 0 {
-            crate::apply_settings(&mut materials, &settings).expect("RP_SET's settings");
-        }
-        let mut world = create_side_fighters(materials);
+        let mut world = ai_fighters::tests::fighters_set_from(set_at, SIDE_FIGHTER_SPACING);
         let dt = world.materials.fixed_dt;
         let mut moves = RandomMoves::new(seed);
-        // `RP_MOVES=0:step=in,40:duck=on,60:jab` plays those moves on
-        // those steps instead of random ones, each written as a gesture
-        // writes it (`scenarios::fighter_move`).
+        // `RP_MOVES=0:step=in,40:r:cross,60:jab` plays those moves on those
+        // steps instead of random ones, each written as a gesture writes it
+        // (`scenarios::fighter_move`).
         let script: Option<Vec<(usize, usize, Move)>> =
             std::env::var("RP_MOVES").ok().map(|script| {
                 script

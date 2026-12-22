@@ -1,50 +1,44 @@
-//! Side-view fighters moved by the movement AI, two in one world, as the
-//! game plays them when `Materials::fighters_by_ai` is on: each stands,
-//! steps toward the other fighter or away, and throws a jab or a cross. One
-//! AI moves every move (`one_ai.rs`, built in as `src/trained/free.bin`):
-//! from what it sees of the fighter's own body, the move asked for, how long
-//! ago that move began, and where the other's jaw is, it aims each joint
-//! anywhere in its range, as it learned to practising in pairs
-//! (`pairs.rs`); the mirrored second fighter is moved as the mirror image of
-//! the first. A training run's AIs of one move each, which follow their
-//! moves' recordings (`follow::Follower`, `training::Env`), still play when
-//! a tool chooses them (`use_ais_from`).
+//! Side-view fighters moved by the movement AI, as the game plays them: each
+//! stands, steps toward the other fighter or away, throws a jab or a cross,
+//! and gets up when it goes down. One AI moves every move (`one_ai.rs`, built
+//! in as `src/trained/free.bin`): from what it sees of the fighter's own
+//! body, the move asked for, how long ago that move began, and the other
+//! fighter's body, it aims each joint anywhere in its range, as it learned to
+//! practising in pairs (`pairs.rs`, and `tools/motion/mujoco`); the mirrored
+//! second fighter is moved as the mirror image of the first. A training run's
+//! AIs of one move each, which follow their moves' recordings
+//! (`follow::Follower`, `training::Env`), still play when a tool chooses them
+//! (`use_ais_from`).
 //!
-//! The game tells a fighter its moves as it tells any side-view fighter
-//! (`World::command`), and every key goes straight to the AI, with no rule
-//! of the game's around it (the plan's step 2, 2026-12-05): a jab or a cross
+//! The game tells a fighter its moves (`World::command`), and every key goes
+//! straight to the AI, with no rule of the game's around it: a jab or a cross
 //! is asked of the AI at its next action, whatever the fighter is doing, a
-//! punch thrown again included, and stays its move until its fist is back
-//! at its guard or another key comes; a step asked for walks it on that way
-//! for about as long as a step takes, and the game's held step keys keep it
-//! walking, a step pressed during a punch at once; nothing steps it back
-//! from the other fighter or stops it short of it, which the AI is to learn
-//! for itself; and it stands in its guard when asked for nothing. No AI has
-//! learned to lean back, duck, or block yet, so a fighter moved by the AI
-//! takes no notice of them.
+//! punch thrown again included, and stays its move until its fist is back at
+//! its guard or another key comes; a step asked for walks it on that way for
+//! about as long as a step takes, and the game's held step keys keep it
+//! walking, a step pressed during a punch at once; nothing steps it back from
+//! the other fighter or stops it short of it; and it stands in its guard when
+//! asked for nothing.
 //!
-//! What the game reads follows from that: its fist landing on the other
-//! fighter lands as the hand-written punches' fists land (`land_strikes`),
-//! counted in `World::landed_punches` and knocking a fighter out by the
-//! head's turn as any blow does, since its punch is a strike from its key
+//! What the game reads follows from that: its punch is a strike from its key
 //! until its fist is back at its guard (`World::choose_move`,
-//! `World::follow_punch`), its fist swept for what it meets every step on
-//! the way, however fast it goes; `World::fighter_doing` reads its punch
-//! and its walking as steps; and `World::fighter_stands` where its feet
-//! are.
+//! `World::follow_punch`), its fist landing on what it touches on the way,
+//! however fast it goes (`World::land_strikes`), counted in
+//! `World::landed_punches` and knocking a fighter out by the head's turn as
+//! any blow does; `World::fighter_doing` reads its punch and its walking as
+//! steps; and `World::fighter_stands` where its feet are.
 //!
-//! While the AI moves a fighter, the hold on its hips is off, as it was
-//! while the AI learned (`World::carry_strength_of`): what keeps it up is
-//! the AI's. A fighter that goes down, knocked out, fallen, or leaning past
-//! where training called it fallen, is the engine's hand-written moves' to
-//! get up (`rise.rs`), with the hold on as they need it, and the AI takes it
-//! again from its guard once it stands.
+//! While the AI moves a fighter nothing holds it up but its own muscles
+//! (`settling.rs` holds it before). A fighter that goes down, knocked out,
+//! fallen, or leaning past where training called it fallen, is down for the
+//! fight's rules until it stands again (`rise.rs`), and its AI gets it up,
+//! asked to stand.
 
 use super::follow::{
     action_seconds, action_turns, chest_lean, driven, fighter_of, has_toes, leg_flung,
     read_fighter, target_inputs, Follower, Reading,
 };
-use super::mover::{Driven, Move, Mover};
+use super::mover::{Driven, Move};
 use super::one_ai::{self, FIST_SET_OFF};
 use super::play::Policy;
 use super::rise::Down;
@@ -56,15 +50,12 @@ use super::*;
 use crate::profile::{self, Place, Side};
 
 /// Steps of the world a fighter stands in its stance, its hips held, before
-/// the AI takes it, as the fight begins and once it has got up again: as
-/// `training::Env::new` settles the fighter every AI learned to move from.
-/// Taken at once as it stood up out of getting up's crouch, still moving,
-/// a fighter fell straight back down.
+/// the AI takes it as the fight begins: as `training::Env::new` settles the
+/// fighter every AI learned to move from.
 const SETTLE_STEPS: u32 = 60;
 /// How long a step asked for (`Move::StepIn`, `Move::StepOut`) walks the
-/// fighter on, in seconds, as long as a hand-written step takes
-/// (`mover::STEP_SECONDS`): the game asks for the next step once a step is
-/// over while its step key is held, as it does of a hand-written fighter.
+/// fighter on, in seconds: the game asks for the next step once a step is
+/// over while its step key is held.
 const WALK_SECONDS: f64 = 0.6;
 /// How long past that the fighter goes on walking before it stands, so that
 /// the next step the game asks for, on the step after this one is over,
@@ -87,9 +78,9 @@ const PUNCH_WAITS: f64 = 1.0;
 /// restricted to punch").
 const PUNCH_GOES_OUT: f64 = 0.2;
 /// How long after its key a punch's fist may land as a punch's, at most, in
-/// seconds (`Mover::strike_driven`'s time out): set off as late as a punch
-/// waits and then taking as long as a fist takes out. The punch ends sooner
-/// once its fist is back at its guard (`World::follow_punch`).
+/// seconds (`Mover::throw`): set off as late as a punch waits and then taking
+/// as long as a fist takes out. The punch ends sooner once its fist is back
+/// at its guard (`World::follow_punch`).
 const PUNCH_LANDS_FOR: f64 = PUNCH_WAITS + PUNCH_OUT_MOST;
 
 /// The AIs built into the engine, one for each move a fighter makes,
@@ -218,8 +209,7 @@ pub fn use_ais_from(folder: &std::path::Path) -> Result<(), String> {
 /// folder's `settings.txt` (a `NAME=VALUE` a line, as `train.py` and
 /// `export_to_engine.py` write it, Windows line endings or not), each
 /// checked as `--set` checks it; none for a folder without one, whose
-/// fighters learned on the body as the AIs learn
-/// (`training::as_the_ais_learned`).
+/// fighters learned on the body as it is built with no settings.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn run_body(folder: &std::path::Path) -> Result<Vec<(String, String)>, String> {
     let path = folder.join("settings.txt");
@@ -243,8 +233,8 @@ fn settings_in(text: &str) -> Vec<(String, String)> {
 }
 
 /// The body the AI moving the game's fighters learned on, as `NAME=VALUE`
-/// settings laid over `training::as_the_ais_learned`, for the fighters the
-/// game has it move (`create_side_fighters_at`): the built-in AI's run's
+/// settings laid over the materials they are built from
+/// (`create_side_fighters_at`): the built-in AI's run's
 /// `settings.txt` (`src/trained/free_settings.txt`), or, when a tool chose
 /// other AIs (`use_ais_from`), theirs. Kept beside the AI so that the two
 /// change together: an AI moving a body it did not learn on moves it badly,
@@ -310,16 +300,6 @@ pub(super) fn per_move_ais() -> &'static TrainedAis {
 
 /// The hand a punch is thrown with: the jab's the lead, the cross's the
 /// rear.
-/// How many times their share the hips count in the move list's pay: the
-/// practice's `target_hips`, or 1, as before, where it is unset.
-fn hips_weight(target_hips: f64) -> f64 {
-    if target_hips > 0.0 {
-        target_hips
-    } else {
-        1.0
-    }
-}
-
 fn punching_side(clip: Clip) -> Side {
     if clip == Clip::Cross {
         Side::Rear
@@ -329,7 +309,7 @@ fn punching_side(clip: Clip) -> Side {
 }
 
 /// A punch under way (`AiMover::punching`), a strike from its key
-/// (`Mover::strike_driven`): its hand, where its fist stood forward of the
+/// (`Mover::throw`): its hand, where its fist stood forward of the
 /// hips as it was asked for (`World::punch_reach`), whether its fist has set
 /// off (gone `FIST_SET_OFF` forward of that), and how long ago it was asked
 /// for, in seconds.
@@ -410,11 +390,10 @@ pub(super) struct AiMover {
     /// The punch under way, from its key until its fist is back at its
     /// guard (`World::follow_punch`).
     punching: Option<Punch>,
-    /// It was down at the last action, the hand-written moves getting it up.
+    /// It was down at the last action, and its AI getting it up.
     down: bool,
     /// Its move begins afresh at the next action, from its stance standing
-    /// still: as the AI first takes it, and once it has settled after
-    /// getting up.
+    /// still, as the AI first takes it.
     fresh: bool,
     /// Training moves it, choosing each joint's turns in place of its AI
     /// (`World::hand_the_ais_to_training`).
@@ -445,12 +424,6 @@ pub(super) struct AiMover {
     /// oldest first, at most `Materials::ai_sense_delay` of them; empty as
     /// its move begins afresh (`World::sensed_late`).
     sensed: Vec<Vec<f32>>,
-    /// Its move list, with `Materials::ai_targets`: a ghost of the
-    /// hand-written moves (`Mover::ghost_of`), made as the AI takes the
-    /// fighter afresh, told the same keys, and taken on a step at a time,
-    /// whose pose says where the AI's fists, hips and chest should be
-    /// (`one_ai::targets_of`).
-    ghost: Option<Mover>,
 }
 
 /// A fighter training moves in a world of two (`pairs.rs`): what its AI is
@@ -531,17 +504,6 @@ struct AiPractice {
     punch_effort_others: bool,
     guard_cost: f64,
     guard_off: f64,
-    /// What being where its move list wants it pays an action, in place of
-    /// what its move is for (`training::Practice::target_pay`), and the
-    /// share of that pay that falls off slowly (`target_tail`).
-    target_pay: f64,
-    target_tail: f64,
-    /// How many times their share the hips count in that pay, 1 if unset
-    /// (`training::Practice::target_hips`).
-    target_hips: f64,
-    /// The move list as a helper beside the move's own pay
-    /// (`training::Practice::target_help`).
-    target_help: f64,
     /// What a punch no key asked for costs (`training::Practice::
     /// unasked_punch_cost`); since its last action ended, how straight its
     /// arms stood unasked, summed over the steps; and for the punch under
@@ -640,7 +602,6 @@ impl AiMover {
             step_ago: None,
             last_action: Vec::new(),
             sensed: Vec::new(),
-            ghost: None,
         }
     }
 
@@ -662,7 +623,6 @@ impl AiMover {
             || Stepping {
                 forward: walk.forward,
                 progress: walk.age / WALK_SECONDS,
-                catching: false,
             },
         )
     }
@@ -675,9 +635,8 @@ impl AiMover {
 
 impl World {
     /// Hands every side-view fighter in the world to the AI
-    /// (`create_side_fighters_at` does, when `Materials::fighters_by_ai` is
-    /// on): it stands a second in its stance, its hips held, and the AI
-    /// moves it from then on.
+    /// (`create_side_fighters_with`): it stands a second in its stance, its
+    /// hips held, and the AI moves it from then on.
     pub(super) fn hand_fighters_to_the_ais(&mut self) {
         for state in &mut self.bodies {
             if let (Some(rig), true) = (&state.fighter, state.mover.is_some()) {
@@ -686,15 +645,8 @@ impl World {
         }
     }
 
-    /// Whether side-view fighter `body` is moved by the AI.
-    pub fn moved_by_ai(&self, body: usize) -> bool {
-        self.bodies
-            .get(body)
-            .is_some_and(|state| state.ai.is_some())
-    }
-
     /// Whether the AI moves body `body` now: a fighter the AI moves, but not
-    /// while the hand-written moves get it up.
+    /// while it settles or lies limp.
     pub(super) fn ai_moving(&self, body: usize) -> bool {
         self.bodies.get(body).is_some_and(|state| {
             state.ai.is_some()
@@ -705,27 +657,9 @@ impl World {
         })
     }
 
-    /// How strongly the hold on body `body`'s hips carries them: not at all
-    /// while the AI moves it, as the AI learned to stand (`training::Env`,
-    /// whose world sets `carry_strength` to 0), and as the setting says
-    /// otherwise, the hand-written moves of a fighter getting up included.
-    pub(super) fn carry_strength_of(&self, body: usize) -> f64 {
-        if self.ai_moving(body) {
-            0.0
-        } else {
-            self.materials.carry_strength
-        }
-    }
-
     /// How long the muscles across `joint` take to change how hard they pull
     /// by their whole strength (`JointDrive::rise`): while the AI moves the
-    /// fighter, no less than `Materials::muscle_rise`. The hand-written moves
-    /// that get a fighter up were made for muscles that answer at once, and
-    /// keep them, as they keep the hold on the hips (`carry_strength_of`):
-    /// with 0.1 s on them too, a fighter getting up fell back again and
-    /// again, and in practice the fighters were down 96% of the time and
-    /// the AI took too few actions to start learning (run rise5,
-    /// 2026-12-07).
+    /// fighter, no less than `Materials::muscle_rise`.
     pub(super) fn muscle_rise_of(&self, joint: &BoneJoint) -> f64 {
         let rise = joint.drive.rise;
         if self.materials.muscle_rise > rise && self.ai_moving(self.joint_body(joint)) {
@@ -735,51 +669,38 @@ impl World {
         }
     }
 
-    /// Body `body`'s move `made` for its AI, if the AI moves it: a punch to
-    /// throw, a step's walk, or nothing for a move no AI has learned. False
-    /// for a body the AI does not move and for a shove, which the fighter
-    /// takes as any fighter does.
-    pub(super) fn command_ai(&mut self, body: usize, made: Move) -> bool {
-        if matches!(made, Move::Shoved(_)) || !self.moved_by_ai(body) {
-            return false;
-        }
-        // No punch at a fighter who is down, as for any fighter
-        // (`command_with_room`).
+    /// Tells body `body`'s AI the move `made`, if one moves it: a punch to
+    /// throw, or a step to walk. Down, or before its AI has taken it, a
+    /// fighter takes none.
+    pub(super) fn command_ai(&mut self, body: usize, made: Move) {
+        // No punch at a fighter who is down, as boxing's rules have had it
+        // since the Marquess of Queensberry's (1867): a man down may not be
+        // struck. A punch already on its way goes on.
         let others: Vec<usize> = (0..self.bodies.len())
             .filter(|&other| other != body && self.bodies[other].fighter.is_some())
             .collect();
         let others_down =
             !others.is_empty() && others.iter().all(|&other| self.fighter_fallen(other));
-        let limp = |side: Side| {
-            self.limp(
-                body,
-                match side {
-                    Side::Lead => Limb::LeftArm,
-                    Side::Rear => Limb::RightArm,
-                },
-            )
-        };
-        let punch = match made {
-            Move::Jab => Some(Clip::Jab),
-            Move::Cross => Some(Clip::Cross),
-            _ => None,
-        }
-        .filter(|&clip| !others_down && !limp(punching_side(clip)));
-        let listed = self.materials.ai_targets.then(|| self.move_list_aims(body));
+        let limp = |arm: Limb| self.limp(body, arm);
+        let free = [!limp(Limb::LeftArm), !limp(Limb::RightArm)];
         let down = self.fighter_fallen(body);
-        let Some(ai) = self.bodies[body].ai.as_mut() else {
-            return false;
+        let Some(ai) = self
+            .bodies
+            .get_mut(body)
+            .and_then(|state| state.ai.as_mut())
+            .filter(|ai| !down && ai.settling == 0)
+        else {
+            return;
         };
-        if down || ai.settling > 0 {
-            return true;
-        }
-        if let (Some(ghost), Some((aims, room, free, paces))) = (ai.ghost.as_mut(), listed) {
-            ghost.take_move(made, aims, room, free, paces);
-        }
         match made {
             Move::Jab | Move::Cross => {
-                if punch.is_some() {
-                    ai.punch = punch;
+                let clip = if made == Move::Jab {
+                    Clip::Jab
+                } else {
+                    Clip::Cross
+                };
+                if !others_down && free[punching_side(clip).index()] {
+                    ai.punch = Some(clip);
                 }
             }
             Move::StepIn | Move::StepOut => {
@@ -788,47 +709,15 @@ impl World {
                     age: 0.0,
                 });
             }
-            // No AI has learned these yet.
-            Move::LeanBack(_) | Move::Duck(_) | Move::Block(_) | Move::Shoved(_) => {}
+            // Its trunk takes a shove, not its AI (`World::command`).
+            Move::Shoved(_) => {}
         }
-        true
-    }
-
-    /// How the move list of side-view fighter `body` (`AiMover::ghost`)
-    /// takes a key (`Mover::take_move`), as a hand-written fighter takes it
-    /// (`command_with_room`), but a punch asked for again while one is under
-    /// way thrown at once, as the AI is asked it: where the other fighter's
-    /// head and body are in its own frame, the room for a step toward it,
-    /// which hands may throw (none at a fighter who is down, none with a
-    /// limp arm), and how fast each arm punches for the strength it has left.
-    pub(super) fn move_list_aims(
-        &self,
-        body: usize,
-    ) -> ([Option<Place>; 2], f64, [bool; 2], [f64; 2]) {
-        let others: Vec<usize> = (0..self.bodies.len())
-            .filter(|&other| other != body && self.bodies[other].fighter.is_some())
-            .collect();
-        let others_down =
-            !others.is_empty() && others.iter().all(|&other| self.fighter_fallen(other));
-        let frame = self.fighter_frame(body);
-        let own = |at: Option<Vec2>| frame.zip(at).map(|(frame, at)| frame.own(at));
-        let free = [Limb::LeftArm, Limb::RightArm].map(|arm| !others_down && !self.limp(body, arm));
-        (
-            [
-                own(self.opponents_head(body)),
-                own(self.opponents_body(body)),
-            ],
-            self.room_ahead(body),
-            free,
-            self.fighter_stamina(body)
-                .map_or([1.0; 2], |stamina| stamina.arms.map(f64::sqrt)),
-        )
     }
 
     /// The step side-view fighter `body` is taking, if the AI moves it
     /// (`Doing::step`).
-    pub(super) fn ai_stepping(&self, body: usize) -> Option<Option<Stepping>> {
-        Some(self.bodies.get(body)?.ai.as_ref()?.stepping())
+    pub(super) fn ai_stepping(&self, body: usize) -> Option<Stepping> {
+        self.bodies.get(body)?.ai.as_ref()?.stepping()
     }
 
     /// Each fighter the AI moves goes on a step of the world: at the start
@@ -864,7 +753,7 @@ impl World {
     }
 
     /// Whether side-view fighter `body` lies limp, knocked out and not yet
-    /// come to (`rise::Down::limp_now`).
+    /// come to, or resting after a try at getting up (`rise::Down::limp_now`).
     fn lying_limp(&self, body: usize) -> bool {
         self.bodies
             .get(body)
@@ -873,9 +762,9 @@ impl World {
             .is_some_and(|down| down.limp_now())
     }
 
-    /// Fighter `body`, getting up by its AI (`Materials::ai_gets_up`), has
-    /// just gone down or come to: its move is to stand, from where it lies,
-    /// with no step, punch or key under way until it is up.
+    /// Fighter `body` has just gone down or come to: its move is to stand,
+    /// from where it lies, with no step, punch or key under way until it is
+    /// up.
     fn went_down(&self, body: usize, ai: &mut AiMover) {
         ai.down = true;
         ai.walk = None;
@@ -888,9 +777,9 @@ impl World {
 
     /// Fighter `body`'s AI's part of a step up to its choice: the step
     /// counted, and at the start of each of its actions, the action before
-    /// it ended, the fighter left to the hand-written moves while it is
-    /// down, and the move it makes chosen. Gives what the AI sees when it
-    /// is to choose how to turn each joint now (`ai_act`).
+    /// it ended and the move it makes chosen. Gives what the AI sees when it
+    /// is to choose how to turn each joint now (`ai_act`); nothing for a
+    /// fighter that lies limp.
     fn ai_turn(&mut self, body: usize, ai: &mut AiMover) -> Option<Vec<f32>> {
         if self.materials.ai_present_speeds && ai.free() {
             // How it stands at every step, down or settling too, so that at
@@ -913,19 +802,12 @@ impl World {
                 ai.walk = None;
             }
         }
-        if let Some(ghost) = &mut ai.ghost {
-            ghost.advance_ghost(dt, self.duck_most(body));
-        }
         if ai.practice.is_some() {
             self.note_hits(body, ai);
         }
         let down = self.fighter_fallen(body);
-        // Down and getting up by its AI (`Materials::ai_gets_up`), its AI
-        // goes on moving it, unless it lies limp, knocked out.
-        let ai_rises = down && self.materials.ai_gets_up && !self.lying_limp(body);
-        if down && !ai_rises {
-            // Down, the hand-written moves get it up, with none of the AI's
-            // turns on their aims.
+        let limp = self.lying_limp(body);
+        if limp {
             if let Some(mover) = self.bodies[body].mover.as_mut() {
                 mover.driven = None;
             }
@@ -960,30 +842,22 @@ impl World {
                 }
             }
         }
-        if down && !ai_rises {
-            // (Getting up by its AI, a fighter knocked out is its AI's again
-            // once it comes to: `went_down`.)
-            ai.down = !self.materials.ai_gets_up;
+        if limp {
+            // Its AI's again once it comes to (`went_down`).
+            ai.down = false;
             ai.walk = None;
             ai.punch = None;
             ai.punching = None;
             return None;
         }
-        if ai_rises && !ai.down {
+        if down && !ai.down {
             // Just gone down, or come to: asked to stand, the keys left
             // alone until it is up.
             self.went_down(body, ai);
         }
-        if ai.down && !down {
+        if !down {
+            // Up again, its AI goes on from where it stands.
             ai.down = false;
-            if !self.materials.ai_gets_up {
-                // Up again: it stands a moment in its stance, its hips held,
-                // and the AI takes it from its guard, standing still.
-                ai.settling = SETTLE_STEPS;
-                ai.fresh = true;
-                return None;
-            }
-            // Up again by itself: the AI goes on from where it stands.
         }
         if ai.fresh {
             // What the AI sees of how the fighter moves is measured from
@@ -998,12 +872,6 @@ impl World {
             ai.place = None;
             ai.last_action.clear();
             ai.sensed.clear();
-            // Its move list begins afresh too, doing nothing where it stands.
-            ai.ghost = self
-                .materials
-                .ai_targets
-                .then(|| self.bodies[body].mover.as_ref().map(Mover::ghost_of))
-                .flatten();
         }
         // Leaning past where training ended a try as a fall, it falls. (A
         // leg flung out, which ends a try of practice too, is left to the AI:
@@ -1011,27 +879,11 @@ impl World {
         // fights where they had gone down 93, and bone showed through whole
         // skin in 10 of them.)
         if !down && chest_lean(self, body).abs() > FALLEN_LEAN {
-            let by_ai = self.materials.ai_gets_up;
             if let Some(mover) = self.bodies[body].mover.as_mut() {
                 mover.go_down(Down::fell());
-                if !by_ai {
-                    mover.driven = None;
-                }
             }
-            if by_ai {
-                // Down for the fight's rules, its AI going on.
-                self.went_down(body, ai);
-            } else {
-                ai.down = true;
-                ai.walk = None;
-                ai.punch = None;
-                ai.punching = None;
-                return None;
-            }
-        }
-        // Its move list stands where its feet are, unless it is stepping.
-        if let (Some(ghost), Some(feet)) = (ai.ghost.as_mut(), self.fighter_feet(body)) {
-            ghost.anchor_ghost(feet);
+            // Down for the fight's rules, its AI going on.
+            self.went_down(body, ai);
         }
         self.keep_place(body, ai);
         if !ai.down {
@@ -1110,15 +962,10 @@ impl World {
             return fresh;
         };
         let mut late = then.clone();
-        // Where its move list wants it, if it follows one, the move, one
-        // number each, and its age (`one_ai::free_observation`, before the
-        // other fighter's three numbers), and its own last action after them.
-        let targets = if ai.ghost.is_some() {
-            one_ai::TARGETS_SEEN
-        } else {
-            0
-        };
-        let intended = base - one_ai::MOVES.len() - 4 - targets..base - 3;
+        // The move, one number each, and its age (`one_ai::free_observation`,
+        // before the other fighter's three numbers), and its own last action
+        // after them.
+        let intended = base - one_ai::MOVES.len() - 4..base - 3;
         late[intended.clone()].copy_from_slice(&fresh[intended]);
         // The other's body, seen after them, reaches it late as its jaw does;
         // where its own place is, last of all, does not.
@@ -1166,8 +1013,7 @@ impl World {
             ai.last_action = chosen.to_vec();
         }
         // Where its feet stand now, for where the game and the other
-        // fighter take it to stand (`World::fighter_stands`), and for the
-        // hand-written moves should it go down.
+        // fighter take it to stand (`World::fighter_stands`).
         let feet = self.fighter_feet(body);
         if let Some(mover) = self.bodies[body].mover.as_mut() {
             mover.driven = Some(Driven {
@@ -1187,25 +1033,14 @@ impl World {
 
     /// What fighter `body`'s AI sees now (`Follower::observation`), with
     /// where the other fighter's jaw is for a punch's AI that learned to aim
-    /// and for every fighter training moves (`target_inputs`): the place the
-    /// hand-written punches aim at too. A move that is no punch aims at
-    /// nothing. And how many of its first numbers are its body and the
+    /// and for every fighter training moves (`target_inputs`). A move that is
+    /// no punch aims at nothing. And how many of its first numbers are its
+    /// body and the
     /// other fighter's jaw, before the one AI's own last action and, with
     /// `Materials::ai_sees_body`, the other fighter's whole body, which it
     /// senses late (`World::sensed_late`).
     fn ai_senses(&self, body: usize, ai: &AiMover) -> (Vec<f32>, usize) {
         if ai.free() {
-            // Where its move list wants it, with `Materials::ai_targets`; its
-            // move and the move's age then zeros in play, as its actor saw
-            // them by the end of training (`one_ai.py`'s `--hide-moves-over`).
-            let targets = ai.ghost.as_ref().map(|ghost| {
-                one_ai::targets_seen(
-                    ghost,
-                    read_fighter(self, body).hips,
-                    self.materials.fixed_dt,
-                    self.duck_most(body),
-                )
-            });
             let mut seen = one_ai::free_observation(
                 self,
                 body,
@@ -1214,8 +1049,6 @@ impl World {
                 ai.move_age,
                 self.jaw_ahead(body),
                 ai.step_ago.as_ref(),
-                targets.as_deref(),
-                targets.is_some() && ai.practice.is_none() && !self.materials.ai_targets_keep_moves,
             );
             let base = seen.len();
             // Its own last action, for an AI that learned to see it: one
@@ -1240,7 +1073,7 @@ impl World {
                 // leave unused (`ppo.TOLD`, `pair_env.DOWN_SEEN`). An AI
                 // that has not practised getting up never reads that place.
                 if let Some(told) = seen.get_mut(base + POSE_JOINTS) {
-                    if ai.down && self.materials.ai_gets_up {
+                    if ai.down {
                         *told = 1.0;
                     }
                 }
@@ -1537,39 +1370,7 @@ impl World {
             // 64% (run landpay5). From then on each action is paid as
             // standing in the guard is, so that a fist held out, or one that
             // touched the jaw without landing, earns nothing more.
-            // Following a move list (`target_pay`), each action is paid for
-            // how near the fighter is to where the list wants it now, in
-            // place of what its move is for.
-            let listed = ai
-                .ghost
-                .as_ref()
-                .filter(|_| practice.target_pay > 0.0)
-                .map(one_ai::targets_of);
-            // With the move list as a helper (`target_help`), a hold, which
-            // the moves' own pays know nothing of, is paid by the list.
-            let helper = ai
-                .ghost
-                .as_ref()
-                .filter(|_| practice.target_help > 0.0 && practice.target_pay <= 0.0);
-            let holding = helper.is_some_and(|ghost| ghost.holding());
-            let task = if let Some(wanted) = listed {
-                practice.target_pay
-                    * one_ai::target_share(
-                        &read_fighter(self, body),
-                        chest_lean(self, body),
-                        &wanted,
-                        practice.target_tail,
-                        hips_weight(practice.target_hips),
-                    )
-            } else if let Some(ghost) = helper.filter(|_| holding) {
-                one_ai::target_share(
-                    &read_fighter(self, body),
-                    chest_lean(self, body),
-                    &one_ai::targets_of(ghost),
-                    practice.target_tail,
-                    1.0,
-                )
-            } else if practice.landing_pay > 0.0 && follow.clip.is_strike() {
+            let task = if practice.landing_pay > 0.0 && follow.clip.is_strike() {
                 let age = ai
                     .punching
                     .as_ref()
@@ -1641,19 +1442,7 @@ impl World {
             // A proper punch, paid once on the action it came to full
             // reach or landed in (`proper_punch_pay`).
             let proper = std::mem::take(&mut practice.proper_due);
-            // And otherwise the list's balance beside the move's own pay.
-            let balance = match helper {
-                Some(ghost) if !holding => {
-                    practice.target_help
-                        * one_ai::hips_share(
-                            &read_fighter(self, body),
-                            &one_ai::targets_of(ghost),
-                            practice.target_tail,
-                        )
-                }
-                _ => 0.0,
-            };
-            let earned = hard_hit + proper + task + balance
+            let earned = hard_hit + proper + task
                 - practice.blow_cost * practice.taken
                 - practice.effort_cost * effort
                 - practice.guard_cost * guard_off
@@ -1885,10 +1674,6 @@ impl World {
                 own.force_rate_cost = practice.force_rate_cost;
                 own.punch_effort_others = practice.punch_effort_others > 0.5;
                 own.guard_cost = practice.guard_cost;
-                own.target_pay = practice.target_pay;
-                own.target_tail = practice.target_tail;
-                own.target_hips = practice.target_hips;
-                own.target_help = practice.target_help;
                 own.unasked_punch_cost = practice.unasked_punch_cost;
                 own.proper_punch_pay = practice.proper_punch_pay;
                 own.critic_inputs = practice.critic_inputs;
@@ -2154,9 +1939,8 @@ impl World {
                 // counted from the key, and not at all counted so
                 // (`tests::diagnosis`, runs hardhit and judge_on).
                 let hand = punching_side(wanted);
-                let target = self.jaw_ahead(body);
                 if let Some(mover) = self.bodies[body].mover.as_mut() {
-                    mover.strike_driven(hand, PUNCH_LANDS_FOR, PUNCH_BACK_MOST, target);
+                    mover.throw(hand, PUNCH_LANDS_FOR, PUNCH_BACK_MOST);
                 }
                 ai.punching = Some(Punch {
                     hand,
@@ -2222,7 +2006,7 @@ impl World {
         };
         if over {
             if let Some(mover) = self.bodies[body].mover.as_mut() {
-                mover.end_driven_strike();
+                mover.end_punch();
             }
             ai.punching = None;
             return;
@@ -2268,29 +2052,27 @@ impl World {
             .filter(|&gap| gap > -0.5)
             .fold(f64::INFINITY, f64::min)
     }
-
-    /// Where the balls of side-view fighter `body`'s feet stand, forward of
-    /// where it was built, in body heights, the lead foot's first, read as
-    /// getting up reads them (`rise.rs`).
+    /// Where the ball of each of fighter `body`'s feet stands, forward of
+    /// where it was built, in body heights, the lead foot's first
+    /// (`Mover::stands_on`).
     fn fighter_feet(&self, body: usize) -> Option<[f64; 2]> {
-        let rig = self.bodies.get(body)?.fighter.clone()?;
+        let rig = self.bodies.get(body)?.fighter.as_ref()?;
         let frame = self.fighter_frame(body)?;
-        Some(
-            self.measured_pose(&rig, &frame)
-                .feet
-                .map(|foot| foot.ball.0),
-        )
+        Some(rig.feet.map(|foot| {
+            let bone = &self.bones[foot];
+            profile::ball_under(frame.own(bone.a), frame.own(bone.b)).0
+        }))
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::profile::Joints;
 
     mod back;
     mod diagnosis;
-    mod falls;
+    pub(crate) mod falls;
     mod hits;
     mod landings;
     mod leaning;
@@ -2301,7 +2083,6 @@ mod tests {
     mod rises;
     mod rocked;
     mod sees_body;
-    mod targets;
     pub(crate) mod timing;
     mod walk;
     mod wrists;
@@ -2313,33 +2094,53 @@ mod tests {
         fighters_at(SIDE_FIGHTER_SPACING)
     }
 
-    /// `fighters`, `spacing` body heights apart.
-    fn fighters_at(spacing: f64) -> World {
-        let settings = ai_settings();
-        let mut materials = Materials {
-            fighters_by_ai: true,
+    /// `fighters`, `spacing` body heights apart: what the engine's other
+    /// read-outs play with too.
+    pub(crate) fn fighters_at(spacing: f64) -> World {
+        let materials = Materials {
             reuse_soft_work: true,
             ..Materials::default()
         };
-        crate::apply_settings(&mut materials, &settings).expect("the read-outs' settings");
-        with_ais(create_side_fighters_with(materials, spacing, &settings))
+        with_ais(create_side_fighters_with(
+            materials,
+            spacing,
+            &ai_settings(),
+        ))
     }
 
-    /// The settings the read-outs lay over the body the AIs learned on
-    /// (`training::as_the_ais_learned`): those of the run `RP_AIS` names,
-    /// which its fighters learned on (its `settings.txt`, `run_body`, as
-    /// `use_ais_from` reads it for the game), then `RP_SET`'s (`NAME=VALUE`,
-    /// several separated by commas).
-    fn ai_settings() -> Vec<(String, String)> {
-        // With no run named, the built-in AI on the body it learned on.
-        let mut settings = match std::env::var("RP_AIS") {
-            Ok(folder) => run_body(std::path::Path::new(&folder)).expect("RP_AIS's settings"),
-            Err(_) => built_in_body(),
+    /// `fighters_at` for a read-out that can change `RP_SET`'s settings from a
+    /// step on (`RP_SET_AT`): built without them when that step, `set_at`, is
+    /// not the start.
+    pub(crate) fn fighters_set_from(set_at: usize, spacing: f64) -> World {
+        if set_at == 0 {
+            return fighters_at(spacing);
+        }
+        let materials = Materials {
+            reuse_soft_work: true,
+            ..Materials::default()
         };
+        with_ais(create_side_fighters_with(materials, spacing, &ai_body()))
+    }
+
+    /// The settings the read-outs' fighters are built with: those of the run
+    /// `RP_AIS` names or the built-in AI's (`ai_body`), then `RP_SET`'s
+    /// (`NAME=VALUE`, several separated by commas).
+    pub(crate) fn ai_settings() -> Vec<(String, String)> {
+        let mut settings = ai_body();
         if let Ok(set) = std::env::var("RP_SET") {
             settings.extend(crate::parse_settings(&[set]).expect("RP_SET's settings"));
         }
         settings
+    }
+
+    /// The body the read-outs' AI learned on: the run's that `RP_AIS` names
+    /// (its `settings.txt`, `run_body`, as `use_ais_from` reads it for the
+    /// game), or the built-in AI's.
+    fn ai_body() -> Vec<(String, String)> {
+        match std::env::var("RP_AIS") {
+            Ok(folder) => run_body(std::path::Path::new(&folder)).expect("RP_AIS's settings"),
+            Err(_) => built_in_body(),
+        }
     }
 
     /// How the run `RP_AIS` names paid and charged its fighters in practice
@@ -2371,10 +2172,6 @@ mod tests {
                 "force_rate_cost" => practice.force_rate_cost = value,
                 "punch_effort_others" => practice.punch_effort_others = value,
                 "guard_cost" => practice.guard_cost = value,
-                "target_pay" => practice.target_pay = value,
-                "target_tail" => practice.target_tail = value,
-                "target_hips" => practice.target_hips = value,
-                "target_help" => practice.target_help = value,
                 "unasked_punch_cost" => practice.unasked_punch_cost = value,
                 "proper_punch_pay" => practice.proper_punch_pay = value,
                 other => panic!("pay.txt names no pay `{other}`"),
@@ -2426,19 +2223,8 @@ mod tests {
             .and_then(|mover| mover.down.as_ref());
         let feet = match down {
             None => "on its feet".to_string(),
-            Some(down) => format!(
-                "down{}{}",
-                if down.getting_up() {
-                    ", getting up"
-                } else {
-                    ""
-                },
-                if down.standing_up() {
-                    ", standing up"
-                } else {
-                    ""
-                }
-            ),
+            Some(down) if down.getting_up() => "down, getting up".to_string(),
+            Some(_) => "down".to_string(),
         };
         let ai = world.bodies[body]
             .ai
@@ -2817,7 +2603,7 @@ mod tests {
             Clip::Jab,
             Clip::Cross,
         ] {
-            let readings = clip.readings(profile::Stance::Classic);
+            let readings = clip.readings(profile::Stance::Square);
             let mut line = format!("{clip:?} ({} readings):", readings.len());
             for (name, hinge) in [("lower back", Hinge::Back), ("mid spine", Hinge::Mid)] {
                 let turns: Vec<f64> = readings
@@ -2858,7 +2644,7 @@ mod tests {
             Clip::Jab,
             Clip::Cross,
         ] {
-            let readings = clip.readings(profile::Stance::Classic);
+            let readings = clip.readings(profile::Stance::Square);
             for window in readings.windows(3) {
                 add_wobble(
                     &mut wobble,
@@ -2886,12 +2672,8 @@ mod tests {
                 ("fighter_toes".to_string(), "false".to_string()),
                 ("ai_sense_delay".to_string(), delay.to_string()),
             ];
-            let mut materials = Materials {
-                fighters_by_ai: true,
-                ..Materials::default()
-            };
-            crate::apply_settings(&mut materials, &settings).expect("the settings");
-            let mut world = create_side_fighters_with(materials, SIDE_FIGHTER_SPACING, &settings);
+            let mut world =
+                create_side_fighters_with(Materials::default(), SIDE_FIGHTER_SPACING, &settings);
             world.hand_the_ais_to_training(None, true, None, false);
             world.practise_ais();
             let still = {
@@ -2971,12 +2753,8 @@ mod tests {
                 ("fighter_toes".to_string(), "false".to_string()),
                 ("muscle_rise".to_string(), rise.to_string()),
             ];
-            let mut materials = Materials {
-                fighters_by_ai: true,
-                ..Materials::default()
-            };
-            crate::apply_settings(&mut materials, &settings).expect("the settings");
-            let mut world = create_side_fighters_with(materials, SIDE_FIGHTER_SPACING, &settings);
+            let mut world =
+                create_side_fighters_with(Materials::default(), SIDE_FIGHTER_SPACING, &settings);
             world.hand_the_ais_to_training(None, true, None, false);
             world.practise_ais();
             let hip = world.bodies[0]
@@ -3054,12 +2832,8 @@ mod tests {
                 ("fighter_toes".to_string(), "false".to_string()),
                 ("muscle_lag".to_string(), lag.to_string()),
             ];
-            let mut materials = Materials {
-                fighters_by_ai: true,
-                ..Materials::default()
-            };
-            crate::apply_settings(&mut materials, &settings).expect("the settings");
-            let mut world = create_side_fighters_with(materials, SIDE_FIGHTER_SPACING, &settings);
+            let mut world =
+                create_side_fighters_with(Materials::default(), SIDE_FIGHTER_SPACING, &settings);
             world.hand_the_ais_to_training(None, true, None, false);
             world.practise_ais();
             let hip = world.bodies[0]
@@ -3398,7 +3172,7 @@ mod tests {
             Clip::Cross,
         ] {
             let turns: Vec<[f64; ACTION_SIZE]> = clip
-                .readings(profile::Stance::Classic)
+                .readings(profile::Stance::Square)
                 .iter()
                 .map(|reading| reading.turns)
                 .collect();
@@ -3742,8 +3516,7 @@ mod tests {
             }
             for body in 0..2 {
                 let _ = world.take_judged(body);
-                // Down, it is the hand-written moves', and its turns count
-                // afresh once it is up.
+                // Its turns count afresh once it is up again.
                 if world.fighter_fallen(body) {
                     down_steps += 1;
                     add_tremor(&mut tremor, &turns[body]);
@@ -4024,12 +3797,7 @@ landed,struck";
     /// wobble, the root mean square of its turn's second difference from
     /// one thirtieth of a second to the next, in degrees, against the
     /// recordings' (`cargo test --release --lib print_punch_reach_and_shake
-    /// -- --ignored --nocapture`). For an AI that follows a move list
-    /// (`Materials::ai_targets`), also what the list asked beside what the
-    /// AI did: each punch's furthest reach, the list's fist's speed as each
-    /// punch landed, and how steady the list's chest lean and hips were
-    /// against the AI's: whether its punches fall short, land soft or shake
-    /// because the list asked it to. With `RP_NO_KEYS` no key is pressed,
+    /// -- --ignored --nocapture`). With `RP_NO_KEYS` no key is pressed,
     /// `RP_SPACING` stands the fighters that many body heights apart (far
     /// apart, nothing of the other's touches them), and `RP_SECONDS` makes
     /// each fight that long (20 if not): how much each shakes on its own.
@@ -4040,7 +3808,7 @@ landed,struck";
     #[ignore = "prints punch reach and shaking; run with --ignored --nocapture"]
     fn print_punch_reach_and_shake() {
         // The recordings: each punch's reach.
-        let stance = profile::stance();
+        let stance = profile::square_stance();
         for clip in [Clip::Jab, Clip::Cross] {
             let recording = clip.recording();
             let frames: Vec<Joints> = (0..)
@@ -4096,21 +3864,6 @@ landed,struck";
             [(0.0f64, 0u32); 4],
             (0.0f64, 0u32),
         ));
-        // For an AI that follows a move list (`Materials::ai_targets`), what
-        // the list itself asked beside what the AI did: each punch's
-        // furthest reach (the punch, the AI's, the list's); each punch it
-        // landed (its speed, the list's fist's speed then, and the list's
-        // fastest in that punch until then); and the steadiness sums, by
-        // what the fighter was doing (`WOBBLE_DOING`), of the list's chest
-        // lean, the AI's, the list's hips, the AI's, and the middle of the
-        // AI's feet, where the list is made to stand (`Mover::anchor_ghost`).
-        #[derive(Default)]
-        struct ListAsked {
-            reaches: Vec<(Clip, f64, f64)>,
-            landings: Vec<(f64, f64, f64)>,
-            steady: [[(f64, u32); 5]; 4],
-        }
-        let list_found = std::sync::Mutex::new(ListAsked::default());
         let no_keys = std::env::var("RP_NO_KEYS").is_ok();
         let keys_body: Option<usize> = std::env::var("RP_KEYS_BODY")
             .ok()
@@ -4137,16 +3890,6 @@ landed,struck";
                     let dt = world.materials.fixed_dt;
                     let mut moves = RandomMoves::new(seed);
                     let mut reaches = Vec::new();
-                    let mut listed = ListAsked::default();
-                    // Per fighter: the list's furthest reach in the punch
-                    // under way and its fastest fist there; where its fists
-                    // were a step ago; and its chest lean and hips beside
-                    // the AI's at each action's start.
-                    let mut list_punch: [Option<f64>; 2] = [None, None];
-                    let mut list_fastest = [0.0f64; 2];
-                    let mut list_fists_before: [Option<[Place; 2]>; 2] = [None, None];
-                    type Steady = (f64, f64, Place, Place, f64);
-                    let mut steady_rows: [Vec<Steady>; 2] = [Vec::new(), Vec::new()];
                     let mut wobble = [(0.0f64, 0u32); 4];
                     let mut doing = [[(0.0f64, 0u32); 4]; 4];
                     // The wobble of what the AI's actions asked of each
@@ -4198,20 +3941,6 @@ landed,struck";
                             }
                             let rig = world.bodies[body].fighter.clone().expect("a fighter");
                             let frame = world.fighter_frame(body).expect("a frame");
-                            // The list's pose now, and its fists' speeds since
-                            // the last step, in metres a second.
-                            let list_joints =
-                                ai.ghost.as_ref().map(|ghost| Joints::of(&ghost.pose()));
-                            let list_speeds = list_joints.as_ref().and_then(|joints| {
-                                let before = list_fists_before[body].replace(joints.knuckles)?;
-                                Some([0, 1].map(|k| {
-                                    libm::hypot(
-                                        joints.knuckles[k].0 - before[k].0,
-                                        joints.knuckles[k].1 - before[k].1,
-                                    ) / dt
-                                        * METRES
-                                }))
-                            });
                             // A punch's reach, each step it is under way.
                             if clip.is_strike() && !down {
                                 let side = punching_side(clip).index();
@@ -4224,63 +3953,18 @@ landed,struck";
                                     frame.own(fore.b),
                                     frame.own(hand.b),
                                 );
-                                let list_reach = list_joints.as_ref().map(|joints| {
-                                    reach_of(
-                                        joints.shoulder[side],
-                                        joints.elbow[side],
-                                        joints.wrist[side],
-                                        joints.knuckles[side],
-                                    )
-                                });
                                 // A new punch: a punch where there was none
                                 // or another, or its clock gone back.
                                 let fresh = punch[body].is_none_or(|(was, _)| was != clip)
                                     || ai.move_age < age_before[body];
                                 if fresh {
-                                    if let Some(done) = punch[body].take() {
-                                        if let Some(asked) = list_punch[body].take() {
-                                            listed.reaches.push((done.0, done.1, asked));
-                                        }
-                                        reaches.push(done);
-                                    }
+                                    reaches.extend(punch[body].take());
                                     punch[body] = Some((clip, reach));
-                                    list_punch[body] = list_reach;
-                                    list_fastest[body] = 0.0;
                                 } else if let Some((_, most)) = punch[body].as_mut() {
                                     *most = most.max(reach);
-                                    if let (Some(asked), Some(now)) =
-                                        (list_punch[body].as_mut(), list_reach)
-                                    {
-                                        *asked = asked.max(now);
-                                    }
                                 }
-                                if let Some(speeds) = list_speeds {
-                                    list_fastest[body] = list_fastest[body].max(speeds[side]);
-                                }
-                            } else if let Some(done) = punch[body].take() {
-                                if let Some(asked) = list_punch[body].take() {
-                                    listed.reaches.push((done.0, done.1, asked));
-                                }
-                                reaches.push(done);
-                            }
-                            // The punches it landed this step, with the list's
-                            // fist's speed then.
-                            if let Some(speeds) = list_speeds {
-                                for landed in world
-                                    .landed_punches()
-                                    .iter()
-                                    .filter(|landed| landed.by == body)
-                                {
-                                    let side = match landed.kind {
-                                        super::super::sight::PunchKind::Jab => 0,
-                                        super::super::sight::PunchKind::Cross => 1,
-                                    };
-                                    listed.landings.push((
-                                        landed.speed,
-                                        speeds[side],
-                                        list_fastest[body].max(speeds[side]),
-                                    ));
-                                }
+                            } else {
+                                reaches.extend(punch[body].take());
                             }
                             age_before[body] = ai.move_age;
                             // The wobble, from the turns at each action's start.
@@ -4316,54 +4000,9 @@ landed,struck";
                                         &row[n - 1],
                                     );
                                 }
-                                // The list's chest lean and hips beside the
-                                // AI's, whose second differences are read as
-                                // the joints' turns are.
-                                if let Some(ghost) = ai.ghost.as_ref() {
-                                    let wanted = one_ai::targets_of(ghost);
-                                    let reading = super::super::follow::read_fighter(&world, body);
-                                    let feet = world.fighter_feet(body).unwrap_or([0.0; 2]);
-                                    steady_rows[body].push((
-                                        wanted.chest,
-                                        super::super::follow::chest_lean(&world, body),
-                                        wanted.hips,
-                                        reading.hips,
-                                        0.5 * (feet[0] + feet[1]),
-                                    ));
-                                    let n = steady_rows[body].len();
-                                    if n >= 3 {
-                                        let what = if since_blow[body] <= BLOW_HOLD {
-                                            0
-                                        } else {
-                                            match clip {
-                                                Clip::Stand | Clip::Bounce => 1,
-                                                Clip::Advance | Clip::Retreat => 2,
-                                                Clip::Jab | Clip::Cross => 3,
-                                            }
-                                        };
-                                        let row = &steady_rows[body][n - 3..];
-                                        let bend = |a: f64, b: f64, c: f64| a - 2.0 * b + c;
-                                        let moved = |a: Place, b: Place, c: Place| {
-                                            libm::hypot(bend(a.0, b.0, c.0), bend(a.1, b.1, c.1))
-                                        };
-                                        let parts = [
-                                            bend(row[0].0, row[1].0, row[2].0),
-                                            bend(row[0].1, row[1].1, row[2].1),
-                                            moved(row[0].2, row[1].2, row[2].2),
-                                            moved(row[0].3, row[1].3, row[2].3),
-                                            bend(row[0].4, row[1].4, row[2].4),
-                                        ];
-                                        for (sum, part) in listed.steady[what].iter_mut().zip(parts)
-                                        {
-                                            sum.0 += part * part;
-                                            sum.1 += 1;
-                                        }
-                                    }
-                                }
                             } else if down {
                                 turns[body].clear();
                                 aims[body].clear();
-                                steady_rows[body].clear();
                             }
                         }
                     }
@@ -4383,15 +4022,6 @@ landed,struck";
                         for (sum, group) in sums.iter_mut().zip(mine) {
                             sum.0 += group.0;
                             sum.1 += group.1;
-                        }
-                    }
-                    let mut asked_all = list_found.lock().expect("list found");
-                    asked_all.reaches.extend(listed.reaches);
-                    asked_all.landings.extend(listed.landings);
-                    for (sums, mine) in asked_all.steady.iter_mut().zip(listed.steady) {
-                        for (sum, part) in sums.iter_mut().zip(mine) {
-                            sum.0 += part.0;
-                            sum.1 += part.1;
                         }
                     }
                 });
@@ -4475,64 +4105,6 @@ landed,struck";
                 times.join(", ")
             );
         }
-        // What a move list asked, beside what the AI following it did.
-        let listed = list_found.into_inner().expect("list found");
-        let steadied = listed.steady.iter().any(|sums| sums[0].1 > 0);
-        if !listed.reaches.is_empty() || steadied {
-            let median = |mut values: Vec<f64>| -> f64 {
-                values.sort_by(f64::total_cmp);
-                values.get(values.len() / 2).copied().unwrap_or(f64::NAN)
-            };
-            println!("the move list's own asks, for the AIs that follow one:");
-            for clip in [Clip::Jab, Clip::Cross] {
-                let mine: Vec<&(Clip, f64, f64)> = listed
-                    .reaches
-                    .iter()
-                    .filter(|(made, _, _)| *made == clip)
-                    .collect();
-                if mine.is_empty() {
-                    continue;
-                }
-                let past = |reach: fn(&(Clip, f64, f64)) -> f64| {
-                    100.0 * mine.iter().filter(|r| reach(r) > 0.9).count() as f64
-                        / mine.len() as f64
-                };
-                println!(
-                    "  {}s: {} punches; furthest reach median: the list's {:.2}, the AI's {:.2}; past 0.9 of the arm: the list's {:.0}% of them, the AI's {:.0}%",
-                    clip.name(),
-                    mine.len(),
-                    median(mine.iter().map(|r| r.2).collect()),
-                    median(mine.iter().map(|r| r.1).collect()),
-                    past(|r| r.2),
-                    past(|r| r.1)
-                );
-            }
-            if !listed.landings.is_empty() {
-                println!(
-                    "  punches landed: {}; the AI's fist at landing median {:.1} m/s; the list's fist at that moment median {:.1} m/s, its fastest in that punch until then median {:.1} m/s",
-                    listed.landings.len(),
-                    median(listed.landings.iter().map(|l| l.0).collect()),
-                    median(listed.landings.iter().map(|l| l.1).collect()),
-                    median(listed.landings.iter().map(|l| l.2).collect())
-                );
-            }
-            println!(
-                "  steadiness, the root mean square of the change of the change from one action to the next, the list's against the AI's:"
-            );
-            let centimetres = METRES * 100.0;
-            for (what, sums) in WOBBLE_DOING.iter().zip(listed.steady) {
-                let rms = |k: usize| (sums[k].0 / f64::from(sums[k].1.max(1))).sqrt();
-                println!(
-                    "    {what:<22} {:>6} actions: chest lean {:.2} against {:.2} deg, hips {:.2} against {:.2} cm; the middle of its feet, where the list stands, {:.2} cm",
-                    sums[0].1,
-                    rms(0).to_degrees(),
-                    rms(1).to_degrees(),
-                    rms(2) * centimetres,
-                    rms(3) * centimetres,
-                    rms(4).abs() * centimetres
-                );
-            }
-        }
     }
 
     /// What a fighter was doing as its wobble was read, for
@@ -4543,7 +4115,7 @@ landed,struck";
     /// Prints how the fighters the AI moves punch in the random fights
     /// `RP_SEEDS` names (1 to 40 if not; `RP_AIS` for a run's AIs), played
     /// on all cores: the punches each throws (jabs and crosses begun) and
-    /// those that land, on the head, the body, or an arm, with how fast the
+    /// those that land, on the head or the body, with how fast the
     /// fist went, and the falls (`cargo test --release --lib
     /// print_ai_fight_punches -- --ignored --nocapture`).
     #[test]
@@ -4555,10 +4127,10 @@ landed,struck";
                 .map(|seed| seed.trim().parse().expect("a seed"))
                 .collect()
         });
-        // Thrown, landed on the head, the body, an arm or a leg, the landing
-        // speeds summed, and falls; each fighter's apart, the left's first
-        // (with `RP_AIS_RIGHT`, two AIs against each other).
-        let totals = std::sync::Mutex::new([[0.0f64; 7]; 2]);
+        // Thrown, landed on the head, the body or a leg, the landing speeds
+        // summed, and falls; each fighter's apart, the left's first (with
+        // `RP_AIS_RIGHT`, two AIs against each other).
+        let totals = std::sync::Mutex::new([[0.0f64; 6]; 2]);
         // How near the fighters stood: the steps both stood, the steps their
         // hips were nearer than two fighters stand (`mover::NEAREST_STAND`),
         // the room between them summed, and the falls that came while they
@@ -4587,7 +4159,6 @@ landed,struck";
         // Each time a blow rocked a fighter (`rocked.rs`): the fight, when,
         // which fighter, and whether it went down within 3 s.
         let rocks = std::sync::Mutex::new(Vec::<(u64, f64, usize, bool)>::new());
-        let skip_holds = std::env::var("RP_SKIP_HOLDS").is_ok();
         let next = std::sync::atomic::AtomicUsize::new(0);
         std::thread::scope(|scope| {
             for _ in 0..std::thread::available_parallelism().map_or(4, |n| n.get()) {
@@ -4599,7 +4170,7 @@ landed,struck";
                     let mut world = fighters();
                     let dt = world.materials.fixed_dt;
                     let mut moves = RandomMoves::new(seed);
-                    let mut mine = [[0.0f64; 7]; 2];
+                    let mut mine = [[0.0f64; 6]; 2];
                     let mut near = [0.0f64; 4];
                     let mut fell = Vec::new();
                     let mut leaned = [0u32; 16];
@@ -4619,21 +4190,7 @@ landed,struck";
                     for _ in 0..(20.0 / dt) as usize {
                         let mut input = InputState::default();
                         for (body, made) in moves.next_step().into_iter().enumerate() {
-                            // With `RP_SKIP_HOLDS`, the lean backs, ducks and
-                            // blocks the players press are left out, as
-                            // training never presses them: an AI with no move
-                            // list takes no notice of them anyway, so its
-                            // fights play the same, while one under a move
-                            // list (`Materials::ai_targets`) would try to
-                            // follow them.
-                            let skipped = |made: &Move| {
-                                skip_holds
-                                    && matches!(
-                                        made,
-                                        Move::LeanBack(_) | Move::Duck(_) | Move::Block(_)
-                                    )
-                            };
-                            if let Some(made) = made.filter(|made| !skipped(made)) {
+                            if let Some(made) = made {
                                 input.moves[body] = Some((body, made));
                             }
                         }
@@ -4675,12 +4232,11 @@ landed,struck";
                             let place = match punch.struck {
                                 Struck::Head => 1,
                                 Struck::Body => 2,
-                                Struck::Arm => 3,
-                                Struck::Leg => 4,
+                                Struck::Leg => 3,
                             };
                             let by = punch.by.min(1);
                             mine[by][place] += 1.0;
-                            mine[by][5] += punch.speed;
+                            mine[by][4] += punch.speed;
                             let clip = world.bodies[punch.by].ai.as_ref().map(|ai| ai.follow.clip);
                             if let (Some(clip @ (Clip::Jab | Clip::Cross)), Struck::Head) =
                                 (clip, punch.struck)
@@ -4721,7 +4277,7 @@ landed,struck";
                         for (body, before) in was.iter_mut().enumerate() {
                             let down = world.fighter_fallen(body);
                             if down && !before.0 {
-                                mine[body][6] += 1.0;
+                                mine[body][5] += 1.0;
                                 near[3] += f64::from(u8::from(crowded));
                                 let clip = world.bodies[body]
                                     .ai
@@ -4893,28 +4449,28 @@ landed,struck";
             let fighter_minutes = seeds.len() as f64 * 20.0 / 60.0;
             for (side, name) in [(0, "left (RP_AIS)"), (1, "right (RP_AIS_RIGHT)")] {
                 let one = sides[side];
-                let landed = one[1] + one[2] + one[3] + one[4];
+                let landed = one[1] + one[2] + one[3];
                 println!(
                     "the {name}: punches thrown {:.0}, landed {:.0} ({:.0}%) at {:.2} m/s on average; fell {:.0} times ({:.2} a fighter-minute)",
                     one[0],
                     landed,
                     100.0 * landed / one[0].max(1.0),
-                    one[5] / landed.max(1.0),
-                    one[6],
-                    one[6] / fighter_minutes
+                    one[4] / landed.max(1.0),
+                    one[5],
+                    one[5] / fighter_minutes
                 );
             }
         }
-        let mut all = [0.0f64; 7];
+        let mut all = [0.0f64; 6];
         for side in sides {
             for (sum, value) in all.iter_mut().zip(side) {
                 *sum += value;
             }
         }
-        let landed = all[1] + all[2] + all[3] + all[4];
+        let landed = all[1] + all[2] + all[3];
         let minutes = seeds.len() as f64 * 2.0 * 20.0 / 60.0;
         println!(
-            "{} fights, {:.0} fighter-minutes: punches thrown {:.0} ({:.1} a fighter-minute), landed {:.0} ({:.0}%): on the head {:.0}, the body {:.0}, an arm {:.0}, a leg {:.0}; landing at {:.2} m/s on average; falls {:.0} ({:.2} a fighter-minute)",
+            "{} fights, {:.0} fighter-minutes: punches thrown {:.0} ({:.1} a fighter-minute), landed {:.0} ({:.0}%): on the head {:.0}, the body {:.0}, a leg {:.0}; landing at {:.2} m/s on average; falls {:.0} ({:.2} a fighter-minute)",
             seeds.len(),
             minutes,
             all[0],
@@ -4924,17 +4480,16 @@ landed,struck";
             all[1],
             all[2],
             all[3],
-            all[4],
-            all[5] / landed.max(1.0),
-            all[6],
-            all[6] / minutes
+            all[4] / landed.max(1.0),
+            all[5],
+            all[5] / minutes
         );
         println!(
             "standing: hips nearer than two fighters stand on {:.0}% of the steps, {:.3} body heights of room beyond that on average; {:.0} of the {:.0} falls came while that near",
             100.0 * room[1] / room[0].max(1.0),
             room[2] / room[0].max(1.0),
             room[3],
-            all[6]
+            all[5]
         );
         // What each fall was: a knockout or not, how soon after standing up,
         // the move, and how the falls lie across the fights.
@@ -5593,32 +5148,26 @@ landed,struck";
         }
     }
 
-    /// Prints a punch of the left fighter step by step (`cargo test
-    /// --release --lib print_ai_punch_trace -- --ignored --nocapture`;
-    /// `RP_PUNCH=jab` or `cross`, jab if not; `RP_SPACING`, 0.55 body heights
-    /// if not): from its key, each sixtieth of a second, how far its fist has
-    /// gone forward of where it stood in its guard, from the hips, and how
-    /// far the hips themselves went, in centimetres; how straight the arm is
-    /// (`reach_of`, 1 straight); where the fist is from the other's jaw,
-    /// forward and up, in centimetres; whether its fist has set off
-    /// (`Punch::set_off`); what it landed on, with the weight behind it; how
-    /// fast the hips and the arm's joints go forward, to tell a punch the
-    /// body drives from one the arm alone throws; and the punching arm's
-    /// shoulder, elbow and wrist, each as its AI aims it (`one_ai::free_turns` of
-    /// its last action) and as it is turned, in degrees from the stance, to
-    /// tell an arm its AI aims slowly from one its muscles cannot keep up
-    /// with. For an AI that follows a move list (`Materials::ai_targets`),
-    /// also where the list wants the fist (how far out from the guard, as the
-    /// fist's own column, and how far the fist is from it), the elbow the
-    /// list's pose bends to put it there (`follow::read_pose` of the ghost's
-    /// pose, in degrees from the stance, as the AI's are), and what the
-    /// action ending there was paid (`one_ai::target_share`, the punching
-    /// fist's part of it after). Then the recording's punch laid on the
-    /// fighter's stance, the same way, each thirtieth. With `RP_FEATURES=PATH`, what the fighter
-    /// did over each action from the key on, as the style judge is shown it
-    /// (`one_ai::amp_features`), goes to `PATH_ai.csv` (the time, the move's
-    /// place in `one_ai::MOVES`, the features), and the judge's examples
-    /// from the recordings (`one_ai::amp_reference`) to `PATH_ref.csv`, for
+    /// Prints a punch of the left fighter step by step (`cargo test --release
+    /// --lib print_ai_punch_trace -- --ignored --nocapture`; `RP_PUNCH=jab` or
+    /// `cross`, jab if not; `RP_SPACING`, 0.55 body heights if not): from its
+    /// key, each sixtieth of a second, how far its fist has gone forward of
+    /// where it stood in its guard, from the hips, and how far the hips
+    /// themselves went, in centimetres; how straight the arm is (`reach_of`, 1
+    /// straight); where the fist is from the other's jaw, forward and up, in
+    /// centimetres; whether its fist has set off (`Punch::set_off`); what it
+    /// landed on, with the weight behind it; how fast the hips and the arm's
+    /// joints go forward, to tell a punch the body drives from one the arm
+    /// alone throws; and the punching arm's shoulder, elbow and wrist, each as
+    /// its AI aims it (`one_ai::free_turns` of its last action) and as it is
+    /// turned, in degrees from the stance, to tell an arm its AI aims slowly
+    /// from one its muscles cannot keep up with. Then the recording's punch
+    /// laid on the fighter's stance, the same way, each thirtieth. With
+    /// `RP_FEATURES=PATH`, what the fighter did over each action from the key
+    /// on, as the style judge is shown it (`one_ai::amp_features`), goes to
+    /// `PATH_ai.csv` (the time, the move's place in `one_ai::MOVES`, the
+    /// features), and the judge's examples from the recordings
+    /// (`one_ai::amp_reference`) to `PATH_ref.csv`, for
     /// `tools/motion/judge_check.py`.
     #[test]
     #[ignore = "prints a punch step by step; run with --ignored --nocapture"]
@@ -5737,40 +5286,8 @@ landed,struck";
                 .map_or([0.0; ACTION_SIZE], |ai| {
                     one_ai::free_turns(&world, 0, &ai.last_action)
                 });
-            // Where its move list wants the fist, if it follows one.
-            let listed = world.bodies[0].ai.as_ref().and_then(|ai| {
-                let ghost = ai.ghost.as_ref()?;
-                let wanted = one_ai::targets_of(ghost);
-                let turns = super::super::follow::read_pose(&ghost.pose(), ai.follow.stance).turns;
-                let off = libm::hypot(
-                    fighter.fists[side].0 - wanted.fists[side].0,
-                    fighter.fists[side].1 - wanted.fists[side].1,
-                );
-                let mut fist_only = fighter;
-                for k in 0..2 {
-                    if k != side {
-                        fist_only.fists[k] = wanted.fists[k];
-                    }
-                }
-                fist_only.hips = wanted.hips;
-                let chest = chest_lean(&world, 0);
-                // Paid as the run paid (its `pay.txt`).
-                let tail = ai_pay().target_tail;
-                let hips = hips_weight(ai_pay().target_hips);
-                let share = one_ai::target_share(&fighter, chest, &wanted, tail, hips);
-                let fist_part = one_ai::target_share(&fist_only, wanted.chest, &wanted, tail, hips)
-                    - (one_ai::target_most(hips) - 0.3);
-                Some(format!(
-                    "  list: out {:5.1}  off {:5.1}  elbow {:5.0}  paid {:.2} (fist {:.2} of 0.30)",
-                    cm(wanted.fists[side].0 - fighter.hips.0 - guard),
-                    cm(off),
-                    turns[elbow].to_degrees(),
-                    share,
-                    fist_part
-                ))
-            });
             println!(
-                "  {:4.0} ms  out {:5.1}  hips {:5.1}  straight {:.2}  from jaw ({:6.1}, {:6.1})  shoulder {:5.0} / {:5.0}  elbow {:5.0} / {:5.0}  wrist {:4.0} / {:4.0}  going {:+.1} {:+.1} {:+.1} {:+.1}  {marked}  {}{}",
+                "  {:4.0} ms  out {:5.1}  hips {:5.1}  straight {:.2}  from jaw ({:6.1}, {:6.1})  shoulder {:5.0} / {:5.0}  elbow {:5.0} / {:5.0}  wrist {:4.0} / {:4.0}  going {:+.1} {:+.1} {:+.1} {:+.1}  {marked}  {}",
                 (step + 1 - press) as f64 * world.materials.fixed_dt * 1000.0,
                 cm(fighter.fists[side].0 - fighter.hips.0 - guard),
                 cm(fighter.hips.0 - hips_at),
@@ -5787,8 +5304,7 @@ landed,struck";
                 going[1],
                 going[2],
                 going[3],
-                landed.join(", "),
-                listed.unwrap_or_default()
+                landed.join(", ")
             );
         }
         if let Some(path) = &features_to {
@@ -5814,12 +5330,12 @@ landed,struck";
         let stance = if world.materials.boxer_stance {
             profile::Stance::Boxer
         } else {
-            profile::Stance::Classic
+            profile::Stance::Square
         };
         let readings = clip.readings(stance);
         let base = match stance {
             profile::Stance::Boxer => profile::boxer_stance(),
-            profile::Stance::Classic => profile::stance(),
+            profile::Stance::Square => profile::square_stance(),
         };
         let recording = clip.recording();
         let first = &readings[0];
@@ -5860,9 +5376,8 @@ landed,struck";
             step_world(&mut world, &[]);
         }
         for body in 0..2 {
-            assert!(world.moved_by_ai(body));
+            assert!(world.ai_moving(body), "no AI moves fighter {body}");
             assert!(!world.fighter_fallen(body), "fighter {body} fell standing");
-            assert_eq!(world.carry_strength_of(body), 0.0);
         }
         let middle = crate::scenarios::SCENARIO_WIDTH / 2.0;
         let [left, right] = [0, 1].map(|body| {

@@ -77,11 +77,11 @@ mod tests {
         let asked = all_in_order(8, |_| get(Materials::default()));
         assert_eq!(built.load(Ordering::Relaxed), 1);
         assert!(asked.iter().all(|&body| std::ptr::eq(body, asked[0])));
-        let by_ai = Materials {
-            fighters_by_ai: true,
+        let boxer = Materials {
+            boxer_stance: true,
             ..Materials::default()
         };
-        assert!(get(by_ai).materials().fighters_by_ai);
+        assert!(get(boxer).materials().boxer_stance);
         assert_eq!(built.load(Ordering::Relaxed), 2);
     }
 }

@@ -41,9 +41,6 @@ Which seeds to play, such as 4-9 or 4,7,12. A release check plays 1 to 3.
 The game's commit or tag on its GitHub repository (the tag web\fight.version
 names, the live one).
 
-.PARAMETER Mode
-ai or classic.
-
 .PARAMETER Round
 Seconds a bout lasts.
 
@@ -56,9 +53,9 @@ checkout's file, unless given.
 The last commit against what is live, on nine more seeds.
 
 .EXAMPLE
-.\tools\cloud_bouts.ps1 -AgainstSet slow_fists_press=false
-The last commit with that setting on, as the AI's fighters have it, against
-the same commit with it off.
+.\tools\cloud_bouts.ps1 -AgainstSet muscle_lag=0
+The last commit as it is against the same commit with muscles that follow
+their AI at once.
 #>
 param(
     [string]$Engine = "HEAD",
@@ -67,7 +64,6 @@ param(
     [string]$AgainstSet = "",
     [string]$Seeds = "4-9",
     [string]$Game = "",
-    [ValidateSet("ai", "classic")][string]$Mode = "ai",
     [int]$Round = 60,
     [string]$WorkflowRef = "",
     [string]$Out = ""
@@ -131,11 +127,12 @@ foreach ($side in $sides) {
 }
 
 $jobs = foreach ($side in $sides) {
+    $settings = @((Get-AiSetting $side.Engine), $side.Set | Where-Object { $_ }) -join ","
     foreach ($level in $CloudLevels) {
         for ($at = 0; $at -lt $numbers.Count; $at += 2) {
             $these = @($numbers[$at..([Math]::Min($at + 1, $numbers.Count - 1))])
             New-CloudJob "$($side.Letter)-$level-$($these -join '-')" "bouts" $side.Engine @{
-                game = $Game; level = $level; mode = $Mode; bouts = "$($these[-1])"; round = "$Round"; seeds = $these -join " "; set = $side.Set
+                game = $Game; level = $level; bouts = "$($these[-1])"; round = "$Round"; seeds = $these -join " "; set = $settings
             }
         }
     }

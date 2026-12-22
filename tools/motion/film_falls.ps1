@@ -1,8 +1,8 @@
 <#
 .SYNOPSIS
-Films the falls of the fighters the AI moves in the random fights its
-check-up plays: a short clip of each fall, kind by kind, one film of them
-all, and a sheet of the moment each fell.
+Films the fighters' falls in the random fights an AI's check-up plays: a
+short clip of each fall, kind by kind, one film of them all, and a sheet of
+the moment each fell.
 
 .DESCRIPTION
 Runs print_ai_falls (src/simulation/ai_fighters/tests/falls.rs) on the AI in
@@ -31,15 +31,14 @@ right) or SEED:FIGHTER:STEP. -Set NAME=VALUE plays
 the read-out and the films with a setting changed (`--set`); -SetLater
 NAME=VALUE changes it only from step -SetAt on (60 by default, once the
 game has handed the fighters to their AIs; `RP_SET_LATER`, and the capture
-mode's `--set-at`), such as carry_strength=0, which takes away the push on
-the hips that the hand-written get-up has without letting the fighters fall
-in the second they first stand, their hips held.
+mode's `--set-at`), such as floor_grip=0.3, a slippery floor from the moment
+they stand on their own.
 
 .EXAMPLE
 .\tools\motion\film_falls.ps1
 .\tools\motion\film_falls.ps1 -Ais output\movement_ai\run\ais -PerKind 4
 .\tools\motion\film_falls.ps1 -SkipBuild -SkipReadOut -Kinds "stepping back"
-.\tools\motion\film_falls.ps1 -SetLater carry_strength=0 -After 600 -PerKind 2 -Out output\ai_falls\no_carry
+.\tools\motion\film_falls.ps1 -SetLater floor_grip=0.3 -After 600 -PerKind 2 -Out output\ai_falls\slippery
 #>
 param(
     [string]$Ais = "",
@@ -142,7 +141,7 @@ $chosen = foreach ($group in $groups) {
     if ($All) { $group.Group } else { $group.Group | Select-Object -First $PerKind }
 }
 
-$sets = @("--set", "fighters_by_ai=true")
+$sets = @()
 if ($aisPath) {
     $settings = Join-Path $aisPath "settings.txt"
     if (Test-Path $settings) {

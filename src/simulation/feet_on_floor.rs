@@ -2,18 +2,12 @@
 //! the floor bears each foot, the grip the engine gives it (the most it lets
 //! the foot be pushed across, `World::solve_foot_holds`), how hard the foot
 //! is pushed across, and how far it slides. A shoe on a dry floor grips with
-//! about 0.6 of the floor's push on it (`FOOT_FRICTION`, Coulomb's law), so a
-//! foot pushed across harder than that would slide on a real floor, and the
-//! engine holding it is a grip no floor gives. The random fights read it out
-//! (`print_random_fights`, `strike_scenarios --side-fights`), to tell whether
-//! the feet grip as the floor's push lets them (`Materials::feet_grip_by_floor`).
-//!
-//! The floor pushes a fighter across in two ways: on each standing foot, as
-//! the foot's hold (`FootHold::impulse`), and on its hips, as the push its
-//! legs give them across (`balance.rs`), which stands for the floor's push
-//! through the feet and comes back on each foot as its leg's share
-//! (`foot_bearing`) but is given the hips alone. A real floor gives both
-//! through the foot, so the two together are what its friction bounds.
+//! at least 0.6 of the floor's push on it (`FOOT_FRICTION`, Coulomb's law),
+//! so a foot pushed across harder than that would slide on a slippery one.
+//! The random fights read it out (`print_random_fights`, `strike_scenarios
+//! --side-fights`). The push up and across is the foot's hold's
+//! (`FootHold::impulse`); the grip counts the floor's push on the foot's
+//! flesh too (`Materials::floor_grip`).
 
 use super::stance::{FOOT_FRICTION, FOOT_LIFT_MARGIN};
 use super::*;
@@ -31,9 +25,6 @@ pub struct FeetOnFloor {
     pub floor_push: [f64; 2],
     pub grip: [f64; 2],
     pub across: [f64; 2],
-    /// And its leg's share of the push the legs gave the hips across, in
-    /// newtons, summed over those steps.
-    pub hips_across: [f64; 2],
     /// Of those steps, those it was pushed across as hard as its grip let
     /// it, slipping or about to; and those an end of it was pushed across
     /// harder than a shoe on a dry floor holds under the floor's push on that
@@ -42,15 +33,10 @@ pub struct FeetOnFloor {
     pub at_grip: [u32; 2],
     pub past_friction: [u32; 2],
     pub past_friction_n: [f64; 2],
-    /// The steps the floor pushed it across in all, its hold and its leg's
-    /// share of the push on the hips together, harder than a dry floor holds
-    /// under the floor's push on it.
-    pub past_friction_all: [u32; 2],
     /// The steps it stood while its fighter threw a punch, and of those, the
-    /// steps it was held past friction, and pushed past it in all.
+    /// steps it was held past friction.
     pub punching: [u32; 2],
     pub past_friction_punching: [u32; 2],
-    pub past_friction_all_punching: [u32; 2],
     /// How far its ends slid along the floor while they stood on it, the
     /// two ends' paths averaged, in centimetres.
     pub slid_cm: [f64; 2],
@@ -61,14 +47,11 @@ crate::words_of!(FeetOnFloor {
     floor_push,
     grip,
     across,
-    hips_across,
     at_grip,
     past_friction,
     past_friction_n,
-    past_friction_all,
     punching,
     past_friction_punching,
-    past_friction_all_punching,
     slid_cm,
 });
 
@@ -80,14 +63,11 @@ impl FeetOnFloor {
             self.floor_push[side] += other.floor_push[side];
             self.grip[side] += other.grip[side];
             self.across[side] += other.across[side];
-            self.hips_across[side] += other.hips_across[side];
             self.at_grip[side] += other.at_grip[side];
             self.past_friction[side] += other.past_friction[side];
             self.past_friction_n[side] += other.past_friction_n[side];
-            self.past_friction_all[side] += other.past_friction_all[side];
             self.punching[side] += other.punching[side];
             self.past_friction_punching[side] += other.past_friction_punching[side];
-            self.past_friction_all_punching[side] += other.past_friction_all_punching[side];
             self.slid_cm[side] += other.slid_cm[side];
         }
     }
@@ -106,8 +86,7 @@ impl FeetOnFloor {
     /// One line a foot, the lead's first: what the floor bore it with and
     /// what a dry floor grips with under that against the grip the engine
     /// gave it, how often it was pushed across as hard as that or past what
-    /// a dry floor holds, by its hold and in all, and how far it slid
-    /// standing, over `fights` fights.
+    /// a dry floor holds, and how far it slid standing, over `fights` fights.
     pub fn lines(&self, fights: usize) -> Vec<String> {
         (0..2)
             .map(|side| {
@@ -116,7 +95,7 @@ impl FeetOnFloor {
                 let (push, grip, across) = self.averages(side);
                 let friction = FOOT_FRICTION * push;
                 format!(
-                    "{} foot: stood {} steps; the floor bore it with {:.0} N, a dry floor grips with {:.0} N under that, the engine let it grip with {:.0} N ({:.2} times); its hold pushed it across with {:.0} N, as hard as its grip on {:.1}% of the steps, harder than a dry floor holds on {:.1}% ({:.0} N past on average then; {:.1}% of the steps it stood while punching); its leg's share of the push on the hips across {:.0} N, the two together past what a dry floor holds on {:.1}% ({:.1}% punching); slid {:.1} cm a fight standing",
+                    "{} foot: stood {} steps; the floor bore it with {:.0} N, a dry floor grips with {:.0} N under that, the engine let it grip with {:.0} N ({:.2} times); its hold pushed it across with {:.0} N, as hard as its grip on {:.1}% of the steps, harder than a dry floor holds on {:.1}% ({:.0} N past on average then; {:.1}% of the steps it stood while punching); slid {:.1} cm a fight standing",
                     ["lead", "rear"][side],
                     self.standing[side],
                     push,
@@ -128,9 +107,6 @@ impl FeetOnFloor {
                     100.0 * f64::from(self.past_friction[side]) / steps,
                     self.past_friction_n[side] / f64::from(self.past_friction[side].max(1)),
                     100.0 * f64::from(self.past_friction_punching[side]) / punching,
-                    self.hips_across[side] / steps,
-                    100.0 * f64::from(self.past_friction_all[side]) / steps,
-                    100.0 * f64::from(self.past_friction_all_punching[side]) / punching,
                     self.slid_cm[side] / fights.max(1) as f64,
                 )
             })
@@ -185,19 +161,13 @@ impl FeetWatch {
                 .is_some_and(|doing| doing.punch.is_some());
             let feet = &mut self.fighters[body];
             for side in 0..2 {
-                let Some(index) = world
+                let Some(hold) = world
                     .foot_holds
                     .iter()
-                    .position(|hold| hold.bone == rig.feet[side])
+                    .find(|hold| hold.bone == rig.feet[side])
                 else {
                     continue;
                 };
-                let hold = world.foot_holds[index];
-                // A step carries a swinging foot, and the floor holds none
-                // of it.
-                if hold.swinging {
-                    continue;
-                }
                 for end in 0..2 {
                     let (from, to) = (self.before[body][side][end], after[body][side][end]);
                     if from.1 && to.1 {
@@ -221,27 +191,18 @@ impl FeetWatch {
                     past += past_friction(across, -hold.impulse[end].y).unwrap_or(0.0);
                     at_grip |= hold.grip[end] > 0.0 && across >= 0.999 * hold.grip[end];
                 }
-                // The floor's push on the foot for its leg's share of the
-                // push on the hips is the share itself, the leg passing it on.
-                let hips = -world.foot_bearing.get(index).map_or(0.0, |back| back.x);
                 let held = hold.impulse[0].x + hold.impulse[1].x;
                 let push = -(hold.impulse[0].y + hold.impulse[1].y);
-                let past_all = past_friction((held + hips).abs(), push).is_some();
                 feet.standing[side] += 1;
                 feet.floor_push[side] += push / newtons;
                 feet.grip[side] += (hold.grip[0] + hold.grip[1]) / newtons;
                 feet.across[side] += held.abs() / newtons;
-                feet.hips_across[side] += hips.abs() / newtons;
                 feet.at_grip[side] += u32::from(at_grip);
                 feet.punching[side] += u32::from(punching);
                 if past > 0.0 {
                     feet.past_friction[side] += 1;
                     feet.past_friction_n[side] += past / newtons;
                     feet.past_friction_punching[side] += u32::from(punching);
-                }
-                if past_all {
-                    feet.past_friction_all[side] += 1;
-                    feet.past_friction_all_punching[side] += u32::from(punching);
                 }
             }
         }
@@ -297,7 +258,7 @@ impl World {
 }
 
 /// The floor's lifts of the flesh over a substep, for the feet's grip by
-/// their flesh (`Materials::feet_grip_by_flesh`): each point's mass times how
+/// their flesh (`World::measure_foot_flesh`): each point's mass times how
 /// far the floor lifted it, and the points it lifted, each once.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct FleshOnFloor {
@@ -321,13 +282,14 @@ impl FleshOnFloor {
 
 impl World {
     /// Each foot hold's flesh push over the last substep, by its heel and
-    /// ball, as an impulse (`Materials::feet_grip_by_flesh`): the floor's
-    /// lifts of its fighter's flesh lying within its foot's length of its
-    /// bone, heel to ball, each given to the nearer foot and to the half of
-    /// it nearer the heel or the ball, as `print_replay` reads them; then
-    /// notes the next substep's from nothing. Nothing while it is off.
+    /// ball, as an impulse, for a side-view fighter's grip
+    /// (`World::solve_foot_holds`): the floor's lifts of its fighter's flesh
+    /// lying within its foot's length of its bone, heel to ball, each given
+    /// to the nearer foot and to the half of it nearer the heel or the ball,
+    /// as `print_replay` reads them; then notes the next substep's from
+    /// nothing. Nothing in a world without such fighters.
     pub(super) fn measure_foot_flesh(&mut self, h: f64) {
-        if !self.materials.feet_grip_by_flesh {
+        if self.bodies.iter().all(|state| state.fighter.is_none()) {
             self.flesh_on_floor = None;
             self.foot_flesh_push.clear();
             return;

@@ -43,7 +43,7 @@ $python = @((Join-Path $repo ".venv_motion\Scripts\python.exe"), (Join-Path $mai
     Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $python) { $python = "python" }
 
-$own = @("--set", "fighters_by_ai=true")
+$own = @()
 $settingsFile = Join-Path $aisPath "settings.txt"
 if (Test-Path $settingsFile) {
     foreach ($setting in Get-Content $settingsFile) { if ($setting.Trim()) { $own += @("--set", $setting.Trim()) } }

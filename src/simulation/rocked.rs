@@ -1,10 +1,8 @@
 //! A side-view fighter rocked by a punch to the head: concussed, but still on
-//! its feet (`Materials::rocked_by_blows`, on for the fighters the movement AI
-//! moves). Most blows to the head do nothing lasting; the harder a blow turns
-//! the head, the likelier it concusses, and a concussed fighter who stays up
-//! shows it for some seconds and stays a little worse for the rest of the
-//! fight. Below a knockout (`knockout.rs`) the engine had nothing of that: a
-//! blow either knocked a fighter out or left only a flush on its skin.
+//! its feet. Most blows to the head do nothing lasting; the harder a blow
+//! turns the head, the likelier it concusses, and a concussed fighter who
+//! stays up shows it for some seconds and stays a little worse for the rest of
+//! the fight.
 //!
 //! What real fights and the research say (2026-12-15; `notes/
 //! improving-the-engine.md` in the project's notes, Punches that hurt, has
@@ -152,18 +150,9 @@ impl Rocked {
 }
 
 impl World {
-    /// Whether blows to the head can rock body `body`: a side-view fighter
-    /// the movement AI moves, with `Materials::rocked_by_blows` on.
-    fn rocks_on(&self, body: usize) -> bool {
-        self.materials.rocked_by_blows && self.moved_by_ai(body)
-    }
-
     /// A punch landed on body `body`'s head: watch how hard its blow turns
     /// the head over the steps it takes to pass (`BLOW_WATCH_STEPS`).
     pub(super) fn watch_blow(&mut self, body: usize) {
-        if !self.rocks_on(body) {
-            return;
-        }
         let substeps = BLOW_WATCH_STEPS * self.materials.substeps.max(1);
         if let Some(state) = self.bodies.get_mut(body) {
             let most = state.rocked.watch.map_or(0.0, |(_, most)| most);
@@ -244,11 +233,10 @@ impl World {
             .map_or((0, None), |state| (state.rocked.times, state.rocked.since))
     }
 
-    /// How many punches on the head of body `body`, a fighter the movement AI
-    /// moves, have been measured, and the most the last one changed the
-    /// head's turning within a blow's time, in radians a second, as a
-    /// knockout is measured (`knockout.rs`): what the game's trial tells of
-    /// how hard its punches land.
+    /// How many punches on side-view fighter `body`'s head have been measured,
+    /// and the most the last one changed the head's turning within a blow's
+    /// time, in radians a second, as a knockout is measured (`knockout.rs`):
+    /// what the game's trial tells of how hard its punches land.
     pub fn head_blows(&self, body: usize) -> (u32, f64) {
         self.bodies
             .get(body)
@@ -293,9 +281,6 @@ impl World {
 
     /// The rocked fighters' clocks go on by a step `dt` long.
     pub(super) fn run_rocks(&mut self, dt: f64) {
-        if !self.materials.rocked_by_blows {
-            return;
-        }
         for state in &mut self.bodies {
             if let Some(since) = state.rocked.since.as_mut() {
                 *since += dt;
@@ -310,9 +295,6 @@ impl World {
     /// and before them the keys a rocked fighter took late (`late_by`) whose
     /// wait is over; a rocked fighter's own keys wait, in the order they came.
     pub(super) fn take_keys_late(&mut self, moves: Vec<(usize, Move)>) -> Vec<(usize, Move)> {
-        if !self.materials.rocked_by_blows {
-            return moves;
-        }
         let mut now = Vec::new();
         for body in 0..self.bodies.len() {
             let waiting = &mut self.bodies[body].rocked.waiting;
@@ -321,11 +303,7 @@ impl World {
             }
         }
         for (body, made) in moves {
-            let late = if self.rocks_on(body) {
-                self.late_by(body)
-            } else {
-                0.0
-            };
+            let late = self.late_by(body);
             let Some(state) = self.bodies.get_mut(body) else {
                 continue;
             };

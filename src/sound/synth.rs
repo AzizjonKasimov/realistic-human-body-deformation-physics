@@ -71,8 +71,8 @@ impl Synth {
     /// 1985), with a game's weight on top, the user's pick of three by ear
     /// (2026-11-27): the smack of skin, brighter for a faster punch; the
     /// knock of the flesh and bone under it; a damped thump of the part
-    /// struck, highest for a guarding arm and lowest for the body; a low
-    /// sub-thump for weight; a snap on the head; and a little saturation.
+    /// struck, higher for the head than for the body; a low sub-thump for
+    /// weight; a snap on the head; and a little saturation.
     /// Layered as fight foley is, each layer in its own band. `strength`
     /// runs from a punch that only just reaches (0) to an elite straight
     /// punch (1).
@@ -97,7 +97,6 @@ impl Synth {
         let (smack_w, knock_w, thump_w, thump_freq, thump_time) = match struck {
             Struck::Head => (1.0, 0.8, 0.6, 130.0, 0.035),
             Struck::Body | Struck::Leg => (0.45, 0.6, 1.0, 95.0, 0.05),
-            Struck::Arm => (0.35, 0.7, 0.4, 150.0, 0.03),
         };
         let part = thump(n, thump_freq * pitch, thump_time, 0.6, 0.012);
         let natural = norm(
@@ -109,7 +108,7 @@ impl Synth {
             1.0,
         );
         let sub = thump(n, 62.0 * pitch, 0.07 + 0.03 * s, 0.9, 0.02);
-        let sub_w = 0.8 * (0.5 + 0.5 * s) * if struck == Struck::Arm { 0.4 } else { 1.0 };
+        let sub_w = 0.8 * (0.5 + 0.5 * s);
         let mut parts = vec![(1.0, natural), (sub_w, norm(sub, 1.0))];
         if struck == Struck::Head {
             let snap = decay_from(high(self.noise(n), 2600.0), 0.0003, 0.003);

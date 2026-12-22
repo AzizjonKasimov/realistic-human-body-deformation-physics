@@ -20,7 +20,7 @@
 //! (`teacher_action`), then practises on its own.
 
 use super::follow::{fighter_of, has_toes, lean_up, read_fighter, read_pose, Follower, Reading};
-use super::mover::{Mover, Trunk};
+use super::mover::Trunk;
 use super::training::{Clip, ACTION_SCALE, ACTION_SIZE, METRES, POSE_JOINTS};
 use super::*;
 use crate::profile::Place;
@@ -57,21 +57,6 @@ pub const TRUNK_SEEN: usize = 6;
 /// is read counting from either end keeps its place (the joints' turns
 /// from the start, the move's flags and age from the end, `one_ai.py`).
 pub const PRESENT_SEEN: usize = 2;
-
-/// The moments, in seconds from now, at which the one AI sees where its move
-/// list wants it, with `Materials::ai_targets` (`targets_seen`): now, and a
-/// moment ahead so that it can get ready, as HoloBoxing's controller sees
-/// its targets 20 to 100 ms ahead (Ma, Zhang et al. 2026) and GMT's 2 s
-/// ahead (Chen et al. 2025).
-pub const TARGET_TIMES: [f64; 3] = [0.0, 0.1, 0.2];
-
-/// How many numbers the one AI sees of its targets, with
-/// `Materials::ai_targets`: at each of `TARGET_TIMES`, where its lead fist,
-/// its rear fist and its hips should be from where its hips are (two each)
-/// and how far its chest should lean (one). They come after its present
-/// speeds, if any, and before the move, so that what is read counting from
-/// either end keeps its place.
-pub const TARGETS_SEEN: usize = 7 * TARGET_TIMES.len();
 
 /// The parts of the other fighter's body the one AI sees with
 /// `Materials::ai_sees_body`, in the order it sees them (`body_places`): the
@@ -219,128 +204,6 @@ pub(crate) fn body_seen(
     out
 }
 
-/// What a fighter's move list wants of it at a moment (`targets_of`): where
-/// its knuckles (the lead's first) and the middle of its hips should be, in
-/// body heights in its own frame, and how far its chest should lean
-/// forward from upright, in radians.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Targets {
-    pub(crate) fists: [Place; 2],
-    pub(crate) hips: Place,
-    pub(crate) chest: f64,
-}
-
-/// What the move list, a ghost of the hand-written moves (`Mover::ghost_of`),
-/// wants now: where its pose puts the knuckles and the hips, and the lean of
-/// the line from the waist to the foot of the neck, as `follow::chest_lean`
-/// reads a fighter's thoracic bone, which runs between those two.
-pub(crate) fn targets_of(ghost: &Mover) -> Targets {
-    let joints = crate::profile::Joints::of(&ghost.pose());
-    Targets {
-        fists: joints.knuckles,
-        hips: joints.hips,
-        chest: lean_up(joints.waist, joints.neck),
-    }
-}
-
-/// What the one AI sees of its targets (`TARGETS_SEEN` numbers): the move
-/// list `ghost` taken on by steps `dt` long to each of `TARGET_TIMES` (a duck
-/// no faster than `duck_most`, `World::duck_most`), no key pressed in
-/// between, and at each, where it wants the lead fist, the rear fist and the
-/// hips from `hips`, where the fighter's hips are now, and its chest's lean.
-pub(crate) fn targets_seen(ghost: &Mover, hips: Place, dt: f64, duck_most: f64) -> Vec<f32> {
-    let mut out = Vec::with_capacity(TARGETS_SEEN);
-    let mut ahead = ghost.clone();
-    let mut steps = 0;
-    for &time in &TARGET_TIMES {
-        let at = libm::round(time / dt) as usize;
-        while steps < at {
-            ahead.advance_ghost(dt, duck_most);
-            steps += 1;
-        }
-        let wanted = targets_of(&ahead);
-        for place in [wanted.fists[0], wanted.fists[1], wanted.hips] {
-            out.push((place.0 - hips.0) as f32);
-            out.push((place.1 - hips.1) as f32);
-        }
-        out.push(wanted.chest as f32);
-    }
-    out
-}
-
-/// How much each target counts in `target_share`: each fist, the hips, and
-/// the chest's lean, together 1.
-const FIST_SHARE: f64 = 0.3;
-const HIPS_SHARE: f64 = 0.25;
-const CHEST_SHARE: f64 = 0.15;
-
-/// How fast a target's share falls off with the distance from it: for a
-/// place, exp(-40 d^2) with d in metres, DeepMimic's reward for its
-/// character's hands and feet (Peng et al. 2018), about 0.87 at 6 cm, 0.67
-/// at 10 and 0.2 at 20; for the chest, exp(-10 a^2) with a in radians,
-/// about 0.67 at 0.2 rad (11 degrees) and 0.2 at 0.4.
-const TARGET_SHARPNESS: f64 = 40.0;
-const CHEST_SHARPNESS: f64 = 10.0;
-
-/// How far a place's slowly falling pay reaches, in metres (`target_share`'s
-/// `tail`): exp(-d / 0.25), about 0.79 at 6 cm, 0.45 at 20, 0.20 at 40 and
-/// 0.09 at 60, where exp(-40 d^2) gives 0.03 at 30 and 0.0005 at 40. The
-/// punch trace of run tgt150k (2026-12-12) found the cross's fist paid
-/// 0.00 for 0.2 s once the list's fist had run 40 to 60 cm ahead of it, so
-/// that throwing it earned no more than not throwing it.
-const TARGET_TAIL_METRES: f64 = 0.25;
-
-/// How near side-view fighter `fighter` is to what its move list wants
-/// (`wanted`), from 0 to 1, its chest leaning `chest` radians forward
-/// (`follow::chest_lean`): each fist and the hips by how far they are from
-/// where they should be, and the chest by how far its lean is from the one
-/// it should have (`training::Practice::target_pay`). The feet are the AI's
-/// own to place. With `tail` above 0, that share of each place's pay falls
-/// off slowly with the distance instead (`TARGET_TAIL_METRES`), so that a
-/// fist far behind its target still earns something for coming nearer
-/// (`training::Practice::target_tail`). The hips count `hips` times their
-/// share (1 as before; `training::Practice::target_hips`), so that most of
-/// all is `target_most(hips)`.
-pub(crate) fn target_share(
-    fighter: &Reading,
-    chest: f64,
-    wanted: &Targets,
-    tail: f64,
-    hips: f64,
-) -> f64 {
-    let near = |a: Place, b: Place| place_near(a, b, tail);
-    let fists: f64 = (0..2)
-        .map(|side| FIST_SHARE * near(fighter.fists[side], wanted.fists[side]))
-        .sum();
-    let held = hips * HIPS_SHARE * near(fighter.hips, wanted.hips);
-    let lean = CHEST_SHARE * libm::exp(-CHEST_SHARPNESS * (chest - wanted.chest).powi(2));
-    fists + held + lean
-}
-
-/// How near a place `a` is to where it should be, `b`, from 0 to 1
-/// (`target_share`): exp(-40 d^2) with d in metres, `tail` of it falling
-/// off slowly instead (`TARGET_TAIL_METRES`).
-fn place_near(a: Place, b: Place, tail: f64) -> f64 {
-    let squared = ((a.0 - b.0) * METRES).powi(2) + ((a.1 - b.1) * METRES).powi(2);
-    (1.0 - tail) * libm::exp(-TARGET_SHARPNESS * squared)
-        + tail * libm::exp(-squared.sqrt() / TARGET_TAIL_METRES)
-}
-
-/// How near side-view fighter `fighter`'s hips are to where its move list
-/// wants them, from 0 to 1, as `target_share` reads each place: the balance
-/// the list teaches, paid beside another pay (`training::Practice::
-/// target_help`).
-pub(crate) fn hips_share(fighter: &Reading, wanted: &Targets, tail: f64) -> f64 {
-    place_near(fighter.hips, wanted.hips, tail)
-}
-
-/// The most `target_share` pays, everything where it should be, the hips
-/// counting `hips` times their share.
-#[cfg(test)]
-pub(crate) fn target_most(hips: f64) -> f64 {
-    2.0 * FIST_SHARE + hips * HIPS_SHARE + CHEST_SHARE
-}
-
 /// How many numbers the one AI's critics see past all its actor sees, with
 /// `training::Practice::critic_inputs` (`critic_body_inputs`, then the other
 /// fighter's move, `World::critic_inputs`): how hard the floor pushes each
@@ -419,9 +282,8 @@ const HIP_TURNS: (f64, f64) = (-0.05, 0.05);
 /// How far each shoulder slides across the chest from the stance's
 /// (`Pose::shoulders`, the lead shoulder's first) with the chest turned all
 /// the way, its rear shoulder forward and its lead shoulder forward: as far
-/// as the hand-written cross and jab slide them at full reach
-/// (`Mover::pose_and_strike_line`), which the shoulders follow without
-/// slipping out of place (`recorded::SHOULDER_BACK_MOST`).
+/// as a cross and a jab slide them at full reach, which the shoulders follow
+/// without slipping out of place (`recorded::SHOULDER_BACK_MOST`).
 const CHEST_TURNED_IN: [f64; 2] = [-0.055, 0.135];
 const CHEST_TURNED_OUT: [f64; 2] = [0.045, -0.020];
 
@@ -602,14 +464,9 @@ pub(crate) fn free_action(world: &World, body: usize, turns: &[f64; ACTION_SIZE]
 /// its toes' turns and speeds, if its feet bend at them; how far its trunk
 /// is turned and how fast, if it turns (`trunk_now`); with
 /// `Materials::ai_present_speeds`, the speeds as the solver carries them on
-/// and how fast its pelvis and chest lean (`present_motion`); with
-/// `Materials::ai_targets`, where its move list wants it (`targets`,
-/// `targets_seen`); the move, one number each, and the move's age, or zeros
-/// for an AI that follows targets in play (`hide_move`: training shows its
-/// actor less and less of them, `one_ai.py`'s `--hide-moves-over`); and
-/// whether there is another fighter, and where its jaw is from the hips
-/// (`jaw`, in `body`'s own frame).
-#[allow(clippy::too_many_arguments)]
+/// and how fast its pelvis and chest lean (`present_motion`); the move, one
+/// number each, and the move's age; and whether there is another fighter,
+/// and where its jaw is from the hips (`jaw`, in `body`'s own frame).
 pub(crate) fn free_observation(
     world: &World,
     body: usize,
@@ -618,8 +475,6 @@ pub(crate) fn free_observation(
     move_age: f64,
     jaw: Option<Place>,
     step_ago: Option<&Stood>,
-    targets: Option<&[f32]>,
-    hide_move: bool,
 ) -> Vec<f32> {
     let dt = super::follow::action_seconds(world);
     let fighter = read_fighter(world, body);
@@ -627,7 +482,7 @@ pub(crate) fn free_observation(
     let (rig, frame) = fighter_of(world, body);
     let pelvis = &world.bones[rig.pelvis];
     let (waist, neck) = world.chest_ends(&rig);
-    let mut out = Vec::with_capacity(FREE_OBSERVATION + TRUNK_SEEN + PRESENT_SEEN + TARGETS_SEEN);
+    let mut out = Vec::with_capacity(FREE_OBSERVATION + TRUNK_SEEN + PRESENT_SEEN);
     // The speeds over the world's last step, or as the change over the last
     // action (`Materials::ai_present_speeds`; a fighter with no step behind
     // it yet, as before).
@@ -678,10 +533,7 @@ pub(crate) fn free_observation(
         let leans = present.map_or([0.0; PRESENT_SEEN], |(_, _, leans)| leans);
         out.extend(leans.map(|speed| (speed * 0.1) as f32));
     }
-    if let Some(targets) = targets {
-        out.extend_from_slice(targets);
-    }
-    out.extend(move_inputs(Some((clip, move_age)).filter(|_| !hide_move)));
+    out.extend(move_inputs(Some((clip, move_age))));
     match jaw {
         Some(jaw) => {
             out.push(1.0);
@@ -712,8 +564,7 @@ pub(crate) fn move_inputs(made: Option<(Clip, f64)>) -> [f32; MOVES.len() + 1] {
 /// (`training::Practice::critic_inputs`), all but the other's move
 /// (`World::critic_inputs` adds it): how hard the floor pushed each foot up
 /// and forward over the last substep, in kilonewtons, the lead's first (as
-/// `feet_on_floor` reads it: the foot's hold and its leg's share of the push
-/// on the hips across; 0 for a foot off the floor or swung by a step); then,
+/// `feet_on_floor` reads it; 0 for a foot off the floor); then,
 /// in `body`'s own frame from its hips, in body heights, where `other`'s
 /// hips and its lead and rear fists are, and how far `other`'s chest leans
 /// forward in its own frame. All zeros for `other` when there is none.
@@ -726,12 +577,9 @@ pub(crate) fn critic_body_inputs(world: &World, body: usize, other: Option<usize
         let held = world
             .foot_holds
             .iter()
-            .position(|hold| hold.bone == rig.feet[side])
-            .filter(|&index| !world.foot_holds[index].swinging);
-        let (up, forward) = held.map_or((0.0, 0.0), |index| {
-            let hold = &world.foot_holds[index];
-            let hips = -world.foot_bearing.get(index).map_or(0.0, |back| back.x);
-            let across = hold.impulse[0].x + hold.impulse[1].x + hips;
+            .find(|hold| hold.bone == rig.feet[side]);
+        let (up, forward) = held.map_or((0.0, 0.0), |hold| {
+            let across = hold.impulse[0].x + hold.impulse[1].x;
             (
                 -(hold.impulse[0].y + hold.impulse[1].y) / newtons,
                 frame.facing * across / newtons,
@@ -887,7 +735,7 @@ pub fn amp_reference(materials: &Materials) -> (Vec<f32>, Vec<u8>) {
 /// recorded, in metres a second, forward positive (`Clip::held`).
 pub(crate) fn recorded_speed(clip: Clip) -> f64 {
     // The hips move alike laid on either stance.
-    let readings = clip.readings(crate::profile::Stance::Classic);
+    let readings = clip.readings(crate::profile::Stance::Square);
     let (from, to) = clip.held();
     let first = super::training::frame_of(from).min(readings.len() - 1);
     let last = super::training::frame_of(to).min(readings.len() - 1);
@@ -1033,56 +881,6 @@ pub(crate) fn teacher_action(
 mod tests {
     use super::*;
 
-    /// The move list's pay (`target_share`): a fist on its target earns its
-    /// whole share; one 40 cm behind earns next to nothing more than one 50
-    /// cm behind, unless part of the pay falls off slowly (`tail`), when
-    /// coming nearer pays.
-    #[test]
-    fn a_fist_far_behind_its_target_is_paid_for_coming_nearer_only_with_a_tail() {
-        let wanted = Targets {
-            fists: [(0.5, 0.8), (0.3, 0.8)],
-            hips: (0.0, 0.5),
-            chest: 0.2,
-        };
-        let at = |lead_off_metres: f64| Reading {
-            fists: [(0.5 - lead_off_metres / METRES, 0.8), (0.3, 0.8)],
-            hips: (0.0, 0.5),
-            ..Reading::zero()
-        };
-        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
-        assert!(close(target_share(&at(0.0), 0.2, &wanted, 0.0, 1.0), 1.0));
-        assert!(close(target_share(&at(0.0), 0.2, &wanted, 0.5, 1.0), 1.0));
-        assert!(close(
-            target_share(&at(0.0), 0.2, &wanted, 0.5, 4.0),
-            target_most(4.0)
-        ));
-        // The hips alone, for the move list's balance beside another pay:
-        // in full at their target, as `target_share` reads them elsewhere.
-        assert!(close(hips_share(&at(0.3), &wanted, 0.5), 1.0));
-        let off = Reading {
-            hips: (0.1 / METRES, 0.5),
-            ..Reading::zero()
-        };
-        assert!(close(
-            hips_share(&off, &wanted, 0.0),
-            libm::exp(-40.0 * 0.01)
-        ));
-        let nearer = |tail: f64| {
-            target_share(&at(0.4), 0.2, &wanted, tail, 1.0)
-                - target_share(&at(0.5), 0.2, &wanted, tail, 1.0)
-        };
-        assert!(
-            nearer(0.0) < 0.001,
-            "no tail paid {:.4} for 10 cm nearer",
-            nearer(0.0)
-        );
-        assert!(
-            nearer(0.5) > 0.005,
-            "half a tail paid only {:.4} for 10 cm nearer",
-            nearer(0.5)
-        );
-    }
-
     /// Prints, as one JSON object a line, each recording the style judge
     /// learns from laid on the fighter's boxer's stance, as the judge sees
     /// it (`amp_reference`), a sixtieth of a second at a time: each joint's
@@ -1188,10 +986,7 @@ mod tests {
     /// joint's range, and the stance's own turns lie within the ranges.
     #[test]
     fn free_turns_cover_each_joints_range_and_map_back() {
-        let world = create_side_fighters(Materials {
-            fighters_by_ai: true,
-            ..Materials::default()
-        });
+        let world = create_side_fighters(Materials::default());
         for body in 0..2 {
             // The toes' places only on feet that bend at them: the built-in
             // AI's body has stiff feet since engine v0.23.
@@ -1228,32 +1023,21 @@ mod tests {
     #[test]
     fn present_speeds_are_the_last_steps_motion() {
         use super::super::mover::Move;
-        // The hand-written fighters, throwing a cross: whatever moves a
-        // fighter, it is read the same way.
-        let mut world = create_side_fighters(Materials {
-            ai_present_speeds: true,
-            ..Materials::default()
-        });
+        // Seven steps into a cross.
+        let mut world = create_side_fighters(Materials::default());
         let dt = world.materials.fixed_dt;
         let width = crate::scenarios::SCENARIO_WIDTH;
-        world.command(0, Move::Cross);
-        for _ in 0..6 {
+        for step in 0..86 {
+            if step == 80 {
+                world.command(0, Move::Cross);
+            }
             world.step(dt, &InputState::default(), width);
         }
+        world.materials.ai_present_speeds = true;
         let ago = stood(&world, 0);
         world.step(dt, &InputState::default(), width);
         let now = read_fighter(&world, 0);
-        let seen = free_observation(
-            &world,
-            0,
-            None,
-            Clip::Stand,
-            0.0,
-            None,
-            Some(&ago),
-            None,
-            false,
-        );
+        let seen = free_observation(&world, 0, None, Clip::Stand, 0.0, None, Some(&ago));
         // The hips' speeds after their height; each joint's speed after the
         // two leans and the joints' turns, a tenth of it in radians a second.
         let hips = (now.hips.0 - ago.reading.hips.0) / dt;
@@ -1282,17 +1066,7 @@ mod tests {
         // Two numbers more, before the move's flags, its age and the jaw,
         // which keep their places counted from the end.
         world.materials.ai_present_speeds = false;
-        let before = free_observation(
-            &world,
-            0,
-            None,
-            Clip::Stand,
-            0.0,
-            None,
-            Some(&ago),
-            None,
-            false,
-        );
+        let before = free_observation(&world, 0, None, Clip::Stand, 0.0, None, Some(&ago));
         assert_eq!(seen.len(), before.len() + PRESENT_SEEN);
         assert_eq!(seen[seen.len() - 9..], before[before.len() - 9..]);
     }
@@ -1313,7 +1087,7 @@ mod tests {
                 );
             }
         }
-        assert_eq!(punch_sets_off(Clip::Stand, Stance::Classic), 0.0);
+        assert_eq!(punch_sets_off(Clip::Stand, Stance::Square), 0.0);
     }
 
     /// The judge's examples: every pair of recorded moments of every move,

@@ -25,8 +25,7 @@ As the engine's practice:
   fighter at the chest now and then;
 - what touches what follows the engine's side view (`build_model.PAIR_BITS`):
   an arm meets the other fighter only while its punch is under way, so an
-  arm held in the guard stops nothing, as in the engine, where only an arm
-  closed in a block does, and the practice's players never block. So no
+  arm held in the guard stops nothing, as in the engine. So no
   punch meets a guard here, and the guard's pay of the practice alone
   (`GUARD_HIT_SHARE`) has nothing to pay.
 Not here: knockouts, the world's sides, joints hurt (counted only, in the
@@ -167,15 +166,15 @@ CUBE_SCALE = 4.0
 # it the same AI's landings turned the copy's head 0.87 rad/s for each m/s
 # of the fist, where the engine's turned 1.85 (2026-12-14).
 PUNCH_WEIGHT = (0.45 * 2.9, 2.9)
-# With `ARM_WEIGHT`, as the engine's AI fighters since 2026-12-16
-# (`Materials::fist_weight_from_arm`, `World::weight_behind_fist`), the weight
+# With `ARM_WEIGHT`, as the engine's fighters since 2026-12-16
+# (`World::weight_behind_fist`), the weight
 # behind a landing fist is instead the momentum its arm carries along the
 # fist's way, over the fist's speed (`PairPractice.weight_behind_fist`): no
 # less than the hand's own mass, no more than the whole arm's. Off
 # (`ppo.py --fixed-weight`), `PUNCH_WEIGHT`, for a control.
 ARM_WEIGHT = True
-# With `LANDED_ARM_PASSES`, as the engine's AI fighters since 2026-12-16
-# (`Materials::punch_hits_once`), a landed punch hits the head once, by its
+# With `LANDED_ARM_PASSES`, as the engine's fighters since 2026-12-16, a
+# landed punch hits the head once, by its
 # blow: from the landing until the punch is over its arm meets nothing of the
 # other fighter (`arm_strikes`). Its fist meeting nothing, the forearm behind
 # it pressed on the struck head after 89 of 208 landings, about 6 N s each,
@@ -214,8 +213,8 @@ SWITCHING_JOINTS = [2, 3]
 #
 # The copy's arms never tired, and nothing told the AI what it spent
 # (2026-12-21): in the game's one-minute bouts its arms lost two to three times
-# what the hand-written fighters' did over as many punches, down to 40% of their
-# strength, 85% of it not in the punch but in the other arm, the way back, the
+# what the hand-written fighters' of then did over as many punches, down to 40% of
+# their strength, 85% of it not in the punch but in the other arm, the way back, the
 # steps and the stance. Its crosses, 6.5 m/s fresh, then landed at 4.3; and with
 # tired arms, which it had never practised, the two came to stand chest to chest.
 # With muscles that never tire (`muscle_fatigue=0`) the same AI's crosses landed
@@ -344,9 +343,8 @@ EYES = 0.0
 ENDS = 0.0
 # What practice charges each of two standing fighters for being nearer the other
 # than `CROWDING_ROOM` (their hips, in body heights), for each body height nearer,
-# an action: 0 as before, set by `ppo.py --crowding`. Nothing held the AI's
-# fighters to any distance, where the hand-written ones never step nearer than
-# 0.50 (`mover::NEAREST_STAND`), and a step in carries them 26 cm but a step back
+# an action: 0 as before, set by `ppo.py --crowding`. Nothing held the
+# fighters to any distance, and a step in carries them 26 cm but a step back
 # 11, and a jab 5 more: in the game's bouts they stood pressed together, under
 # 0.30, 42% of the time (2026-12-21, the user: "I would like to fix the pressing
 # against each other first"). Punches thrown from there are weaker too, 3.8 m/s
@@ -368,7 +366,7 @@ CROWDING_ROOM = 0.45
 # time. A key moves the place `STEP_PLACE` body heights (30 cm) back or
 # `STEP_IN_PLACE` in (44 cm; at 30 the user found a step in "a bit too short")
 # from where the fighter stands, in no nearer the other fighter
-# than `CROWDING_ROOM` (as the hand-written step stops at `NEAREST_STAND`), and
+# than `CROWDING_ROOM`, and
 # never more than `PLACE_MOST` off (a little more than a step in, whose fighter
 # leans back as it sets off), so that keys pressed in a row do not pile up
 # and a fighter pushed far off does not walk all the way back. Where it stands is
@@ -393,7 +391,7 @@ PLACE_FREE, PLACE_FREE_PUNCHING, PLACE_WIDTH = 0.015, 0.08, 0.06
 PLACE_NEAR, PLACE_WALK_SECONDS = 0.03, 1.5
 # Whether practice goes on after a fall, the AI getting its fighter up by itself
 # (`ppo.py --rises`; the user's go of 2026-12-20, "Yes, start"), as the engine's
-# AI fighters do with `Materials::ai_gets_up`. A fall costs what it did: it ends
+# fighters do. A fall costs what it did: it ends
 # the fighter's try as a failure, all the pay it would have had lost, and a new
 # try begins for it where it lies. The other fighter's goes on, so that it too
 # meets a fighter on the floor. Down, a fighter is asked to stand, its keys

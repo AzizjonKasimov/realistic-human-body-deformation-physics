@@ -13,7 +13,6 @@
 //! (`body.rs`, `docs/INJURY_REFERENCE.md`).
 
 use super::mover::round_to_range;
-use super::sides::BonePiece;
 use super::soft::{JointTurn, Softness, KG_PER_MASS};
 use super::toes::ToeHold;
 use super::*;
@@ -95,9 +94,8 @@ pub struct JointDrive {
     /// fighter's start switched on, so that it is built holding its guard.
     pub activation: [f64; 2],
     /// The impulse the muscles were last asked for, before what they had
-    /// switched on held it back (`World::solve_joint_drives`,
-    /// `Materials::muscles_asked_whole`): what switches them on and off
-    /// (`World::warm_start_joint_drives`).
+    /// switched on held it back (`World::solve_joint_drives`): what switches
+    /// them on and off (`World::warm_start_joint_drives`).
     pub wanted: f64,
 }
 
@@ -271,7 +269,7 @@ impl Limb {
 }
 
 /// One end of the pelvis, held where it stood as the body was built: the
-/// hips are held up, since the body does not keep its own balance yet.
+/// hips are held up, since the body does not keep its own balance.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HipHold {
     pub bone: usize,
@@ -284,54 +282,9 @@ pub struct HipHold {
     pub aim: Vec2,
     /// The impulse it gave last substep, which warm starts the next.
     pub impulse: Vec2,
-    /// How a side-view fighter's moves carry this end of its hips
-    /// (`mover.rs`); `None` for hips held where they stood.
+    /// How a side-view fighter's hips are held while it settles instead
+    /// (`settling.rs`); `None` for hips held where they stood.
     pub carry: Option<Carry>,
-}
-
-/// How a side-view fighter's moves carry one end of its hips: the legs
-/// under a fighter put its hips where its moves want them, as far as a
-/// standing person's can. The hold stands in for them, since the body does
-/// not keep its own balance yet: it follows where the move puts the hips,
-/// pushes sideways no harder than the feet's grip on the floor lets a
-/// person push, holds up no more than legs can bear, and never pulls down,
-/// so the hips sink no faster than they fall. A blow that pushes harder
-/// than that moves the fighter.
-///
-/// The legs keep the hips tilted as the move has them, too, with no more
-/// than the strength of both hips' muscles (`World::solve_hip_tilts`). The
-/// two ends' holds push the pelvis but hardly turn it, a hand's breadth
-/// apart as they are, and what kept it from turning was the feet on the
-/// floor; a foot a step swings is held by nothing, and a fighter ducking,
-/// its weight forward of its hips, that stepped back twice pulled its other
-/// foot off the floor and tipped over about its hips, its head a metre from
-/// where its moves put it, and hung there: in every random fight both
-/// fighters ended so, throwing their punches at the floor.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Carry {
-    /// Where the move puts this end of the hips, from where it was built,
-    /// and how fast that place is moving, in pixels and pixels a second.
-    pub offset: Vec2,
-    pub speed: Vec2,
-    /// Where the move puts this end of the hips from each foot's ankle, the
-    /// lead foot's first, in pixels: where legs that carry the hips put them
-    /// over the feet standing where they are (`balance.rs`).
-    pub from_ankles: [Vec2; 2],
-    /// How firmly the hips are held across and upward, in hertz on the
-    /// body's weight.
-    pub hertz: Vec2,
-    /// The hardest the hold pushes across and upward, in newtons.
-    pub limit: Vec2,
-    /// How firmly the hips are kept tilted as the move has them, in hertz
-    /// on the whole body's turning about its hips; how hard the body is to
-    /// turn about them, in the engine's units of mass times pixels squared;
-    /// and the hardest the legs turn the hips, in newton metres.
-    pub tilt_hertz: f64,
-    pub tilt_inertia: f64,
-    pub tilt_limit: f64,
-    /// The turning impulse the hold gave the pelvis last substep, which
-    /// warm starts the next: the hold on the pelvis's `b` end keeps it.
-    pub tilt_impulse: f64,
 }
 
 /// A leg standing on its foot, as its joints hold it (`World::standing_leg`):
@@ -347,14 +300,14 @@ struct StandingLeg {
 }
 
 /// A foot standing on the floor, held where it stands as the friction under
-/// a foot bearing its share of the body's weight holds it. The body is held
-/// up at the hips (`HipHold`), which carry its weight, so its feet press the
-/// floor too lightly for friction to hold them: as a punch or a lean shifted
-/// the hips, the legs swung from them like a pendulum, the feet sliding
-/// 40 cm and the near one lifting 8 cm. Held as a loaded foot is, a foot
-/// stays where it stands and the leg leans between it and the hips; pushed
-/// sideways harder than friction holds, it slides, and lifted harder than
-/// its share of the weight presses it down, it comes off the floor.
+/// a foot bearing its share of the body's weight holds it. A front-view body
+/// is held up at the hips (`HipHold`), which carry its weight, so its feet
+/// press the floor too lightly for friction to hold them: as a punch or a
+/// lean shifted the hips, the legs swung from them like a pendulum, the feet
+/// sliding 40 cm and the near one lifting 8 cm. Held as a loaded foot is, a
+/// foot stays where it stands and the leg leans between it and the hips;
+/// pushed sideways harder than friction holds, it slides, and lifted harder
+/// than its share of the weight presses it down, it comes off the floor.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FootHold {
     /// The foot's bone, both of whose ends stand on the floor.
@@ -371,31 +324,15 @@ pub struct FootHold {
     /// Whether each end has come up off the floor, so that it stands again
     /// wherever it comes down.
     pub lifted: [bool; 2],
-    /// A side-view fighter's step is carrying the foot through the air
-    /// (`mover.rs`): the floor holds none of it until the step sets it down.
-    pub swinging: bool,
-    /// How much of what its leg would bear the foot bears, from 1 standing
-    /// to 0 about to lift: a step hands a foot's weight to the other foot
-    /// before lifting it, and gives it back once it is down (`mover.rs`,
-    /// `balance.rs`).
-    pub load: f64,
-    /// Where a step carries the swinging foot, its bone's middle, and how
-    /// fast, in pixels and pixels a second (`mover.rs`), and the push the
-    /// leg gave it last substep, which warm starts the next
-    /// (`World::carry_swinging_foot`).
-    pub swing_to: Vec2,
-    pub swing_speed: Vec2,
-    pub swing_impulse: Vec2,
     /// On a foot that bends at its toes (`toes.rs`), how far past its bone's
     /// `b` end, along the bone, the ball of the foot stands, in pixels: the
     /// point the toes turn about, which is the end the floor bears. 0 for a
     /// foot whose bone ends at its ball.
     pub ball_reach: f64,
     /// How much higher than its ball the foot's heel rests on the floor,
-    /// in pixels: as much as its bone's heel end is built above its ball,
-    /// for a foot that rests flat (`Materials::feet_rest_flat`), so that
-    /// standing flat it bears on both. 0 for a foot whose heel is borne
-    /// only once it has sunk as low as its ball.
+    /// in pixels: as much as its bone's heel end is built above its ball
+    /// (`World::rest_heel`), so that standing flat it bears on both. 0 for a
+    /// foot whose heel is borne only once it has sunk as low as its ball.
     pub heel_rest: f64,
     /// Its toes on the floor, if it has toes (`toes.rs`).
     pub toes: Option<ToeHold>,
@@ -419,13 +356,6 @@ impl FootHold {
 /// coefficient of friction of at least 0.5 against a shoe, which a dry floor
 /// gives or betters.
 pub(super) const FOOT_FRICTION: f64 = 0.6;
-
-/// How much of the feet's grip legs that carry the hips push them across
-/// with at most: force controllers keep their pushes inside a friction cone
-/// shrunk from the real one, so that a contact never stands at the edge of
-/// slipping. Pushed across with all the grip there was, a fighter stepping
-/// in slid its lead foot back 16 cm.
-const GRIP_TO_SPARE: f64 = 0.8;
 
 /// The most a sole's pressed flesh holds an end of a foot up with, in the
 /// body's weights: more than a fighter's legs ever push it down with.
@@ -821,33 +751,20 @@ impl World {
     }
 
     /// The hips are held where they stood, as firmly as legs hold up a body
-    /// (`Materials::hip_hold_hertz`): the body does not keep its own balance
-    /// yet, so it cannot fall.
+    /// (`Materials::hip_hold_hertz`): the body does not keep its own balance,
+    /// so it cannot fall. A side-view fighter's are held only while it
+    /// settles, in its own way (`hold_settling_hips`).
     pub(super) fn solve_hip_hold(&mut self, h: f64) {
         let (stiffness, damping) = self.hip_hold_spring();
         for index in 0..self.hip_holds.len() {
             let hold = self.hip_holds[index];
-            let Some(&bone) = self.bones.get(hold.bone) else {
+            let Some(&bone) = self.bones.get(hold.bone).filter(|_| hold.carry.is_none()) else {
                 continue;
             };
             let w = bone.inverse_end_mass();
             if w <= 0.0 {
                 continue;
             }
-            // Legs that carry a fighter's hips push them only from a foot on
-            // the floor (`balance.rs`).
-            let legs = if hold.carry.is_some() {
-                self.legs_carry(self.bone_body(hold.bone))
-            } else {
-                None
-            };
-            if legs == Some(false) {
-                self.hip_holds[index].impulse = Vec2::default();
-                continue;
-            }
-            // Getting up, the legs carry the hips through the poses as a
-            // spring does, from the feet and knees under them (`rise.rs`).
-            let rising = legs == Some(true) && self.rising(self.bone_body(hold.bone));
             let (place, previous) = if hold.end_b {
                 (bone.b, bone.previous_b)
             } else {
@@ -871,221 +788,24 @@ impl World {
             // below needs to still reach its planted foot.
             let mut shift = self.bodies[self.bone_body(hold.bone)].hip_shift;
             shift.y += self.lunge_drop(&hold, shift.x);
-            // Legs carrying the hips set them where the pose's legs reach,
-            // not where the settling learned to hold them up (`aim`).
-            let learned = if legs == Some(true) {
-                Vec2::default()
-            } else {
-                hold.aim
-            };
-            let mut target = add(add(hold.home, learned), shift);
-            let mut speed = scale(subtract(place, previous), 1.0 / h);
-            let mut springs = [(stiffness, damping); 2];
-            if let Some(carry) = hold.carry {
-                // A fighter's moves carry its hips: toward where the move
-                // puts them, at the speed it moves them; legs that carry
-                // them, over the feet where they stand (`balance.rs`).
-                target = add(target, carry.offset);
-                if legs == Some(true) {
-                    let body = self.bone_body(hold.bone);
-                    if let Some(over_feet) = self.hips_over_the_feet(body, carry.from_ankles) {
-                        target = over_feet;
-                    }
-                    let posed = target.x;
-                    target.x += self.shift_over_the_feet(body);
-                    if hold.end_b {
-                        let cm = self.mm_per_px() * 0.1;
-                        if let Some(report) = self.balance_reports.get_mut(body) {
-                            report.aim_off_cm = (previous.x - target.x) * cm;
-                            report.pose_off_cm = (previous.x - posed) * cm;
-                            report.sunk_cm = (previous.y - target.y) * cm;
-                        }
-                    }
-                }
-                speed = subtract(speed, carry.speed);
-                springs = if rising {
-                    self.carry_springs(&Carry {
-                        hertz: rise::RISE_HERTZ,
-                        ..carry
-                    })
-                } else if legs == Some(true) {
-                    self.carry_springs(&Carry {
-                        hertz: Vec2 {
-                            x: self.materials.legs_across_hertz,
-                            y: carry.hertz.y,
-                        },
-                        ..carry
-                    })
-                } else {
-                    self.carry_springs(&carry)
-                };
-            }
+            let target = add(add(hold.home, hold.aim), shift);
+            let speed = scale(subtract(place, previous), 1.0 / h);
             let error = subtract(previous, target);
             let (soft_x, soft_y) = (
-                Softness::of_stiffness(springs[0].0, springs[0].1, masses.0, h),
-                Softness::of_stiffness(springs[1].0, springs[1].1, masses.1, h),
+                Softness::of_stiffness(stiffness, damping, masses.0, h),
+                Softness::of_stiffness(stiffness, damping, masses.1, h),
             );
-            let mut impulse = Vec2 {
+            let impulse = Vec2 {
                 x: soft_x.impulse(masses.0, speed.x, error.x, hold.impulse.x),
                 y: soft_y.impulse(masses.1, speed.y, error.y, hold.impulse.y),
             };
-            if legs == Some(true) && !rising {
-                // Legs push the hips up with the weight above them, at the
-                // hips, and their joints, holding the pose, keep the hips'
-                // height: held up to a height of its own as well, the hold
-                // pushed the hips up with two and a half body weights while
-                // the legs' joints, bent as the pose has them, pulled them
-                // back down.
-                let up = if hold.end_b {
-                    let body = self.bone_body(hold.bone);
-                    -self.weight_on_the_legs(body, h) * self.muscle_strength(body)
-                } else {
-                    0.0
-                };
-                // On top of the weight, a spring toward the height the pose
-                // puts the hips over the feet, if any (`legs_up_hertz`).
-                let hertz = self.materials.legs_up_hertz;
-                impulse.y = if hertz > 0.0 && hold.end_b {
-                    let omega = 2.0 * PI * hertz;
-                    let body = tissue::BODY_MASS_KG / KG_PER_MASS;
-                    let soft = Softness::of_stiffness(
-                        body * omega * omega,
-                        2.0 * self.materials.hip_hold_damping_ratio * body * omega,
-                        masses.1,
-                        h,
-                    );
-                    let sprung = hold.impulse.y - up;
-                    soft.impulse(masses.1, speed.y, error.y, sprung)
-                } else {
-                    up - hold.impulse.y
-                };
-            }
-            if let Some(carry) = hold.carry {
-                // No harder across than the feet grip the floor, no harder
-                // up than legs bear, and never down (the window's y runs
-                // down, so holding up is negative); a fighter coming to after
-                // a knockout, only as hard as its muscles have come back.
-                let body = self.bone_body(hold.bone);
-                let strength = self.muscle_strength(body);
-                // None while the movement AI moves the fighter
-                // (`carry_strength_of`).
-                let carried = self.carry_strength_of(body);
-                let newtons = self.newtons() * h * carried * strength;
-                let total = add(hold.impulse, impulse);
-                // Legs push the hips across no harder than the feet's grip
-                // on all the weight they bear, the whole body's, half at
-                // each end of the pelvis, with room to spare
-                // (`GRIP_TO_SPARE`).
-                let across = if legs == Some(true) {
-                    let borne = tissue::BODY_MASS_KG * self.materials.gravity * self.newtons() * h;
-                    FOOT_FRICTION * GRIP_TO_SPARE * borne * 0.5 * carried * strength
-                } else {
-                    carry.limit.x * newtons
-                };
-                let held = Vec2 {
-                    x: total.x.clamp(-across, across),
-                    y: total.y.clamp(-carry.limit.y * newtons, 0.0),
-                };
-                impulse = subtract(held, hold.impulse);
-            }
             self.hip_holds[index].impulse = add(hold.impulse, impulse);
             match (&piece, lever) {
                 (Some(piece), Some(lever)) => self.push_piece(piece, lever, impulse, h),
                 _ => self.push_hip(hold, scale(impulse, w * h)),
             }
-            if legs == Some(true) {
-                self.push_back_on_the_feet(self.bone_body(hold.bone), previous, impulse, 0.0, h);
-            }
         }
-        self.solve_hip_tilts(h);
-    }
-
-    /// The pelvis `hold` carries by its `b` end with its flesh, as the
-    /// substep began; how far it is turned past where its fighter's move
-    /// has it, in radians; and how fast it is turning past it.
-    pub(super) fn hip_tilt(&self, hold: &HipHold, h: f64) -> Option<(BonePiece, f64, f64)> {
-        let carry = hold
-            .carry
-            .filter(|carry| hold.end_b && carry.tilt_limit > 0.0)?;
-        let other = self
-            .hip_holds
-            .iter()
-            .find(|other| other.bone == hold.bone && !other.end_b)?;
-        let other_carry = other.carry?;
-        let bone = self.bones.get(hold.bone)?;
-        let piece = self.bone_pieces.get(hold.bone).cloned().flatten()?;
-        // From the pelvis's `a` end to its `b` end: as the move has it, and
-        // as it lies.
-        let aimed = subtract(
-            add(add(hold.home, hold.aim), carry.offset),
-            add(add(other.home, other.aim), other_carry.offset),
-        );
-        let lies = subtract(bone.previous_b, bone.previous_a);
-        let (aimed_sq, lies_sq) = (dot(aimed, aimed), dot(lies, lies));
-        if aimed_sq <= EPSILON || lies_sq <= EPSILON {
-            return None;
-        }
-        let error = libm::atan2(cross(aimed, lies), dot(aimed, lies));
-        let moving = scale(
-            subtract(
-                subtract(bone.b, bone.previous_b),
-                subtract(bone.a, bone.previous_a),
-            ),
-            1.0 / h,
-        );
-        let turning = cross(lies, moving) / lies_sq;
-        let aim_turning = cross(aimed, subtract(carry.speed, other_carry.speed)) / aimed_sq;
-        Some((piece, error, turning - aim_turning))
-    }
-
-    /// The legs under each side-view fighter keep its hips tilted as its
-    /// moves have them (`Carry`): a spring on how far the pelvis is turned
-    /// from where the move has it, as firm on the whole body's turning about
-    /// its hips as `Carry::tilt_hertz`, turning the pelvis with its flesh no
-    /// harder than `Carry::tilt_limit`.
-    fn solve_hip_tilts(&mut self, h: f64) {
-        let newton_metres = self.newton_metres();
-        for index in 0..self.hip_holds.len() {
-            let hold = self.hip_holds[index];
-            let (Some(carry), Some((piece, error, speed))) = (hold.carry, self.hip_tilt(&hold, h))
-            else {
-                continue;
-            };
-            // Legs that carry the hips turn them only from a foot on the
-            // floor, and the feet take the turn back (`balance.rs`).
-            let body = self.bone_body(hold.bone);
-            let legs = self.legs_carry(body);
-            if legs == Some(false) || (legs == Some(true) && !self.legs_take_the_turn(body)) {
-                if let Some(carry) = &mut self.hip_holds[index].carry {
-                    carry.tilt_impulse = 0.0;
-                }
-                continue;
-            }
-            let hertz = if legs == Some(true) {
-                self.materials.legs_tilt_hertz
-            } else {
-                carry.tilt_hertz
-            };
-            let omega = 2.0 * PI * hertz;
-            let stiffness = carry.tilt_inertia * omega * omega;
-            let damping = 2.0 * self.materials.hip_hold_damping_ratio * carry.tilt_inertia * omega;
-            let soft = Softness::of_stiffness(stiffness, damping, piece.inertia, h);
-            let limit = carry.tilt_limit
-                * newton_metres
-                * h
-                * self.carry_strength_of(body)
-                * self.muscle_strength(body);
-            let given = carry.tilt_impulse.clamp(-limit, limit);
-            let total =
-                (given + soft.impulse(piece.inertia, speed, error, given)).clamp(-limit, limit);
-            if let Some(carry) = &mut self.hip_holds[index].carry {
-                carry.tilt_impulse = total;
-            }
-            self.turn_piece(&piece, total - given, h);
-            if legs == Some(true) {
-                self.push_back_on_the_feet(body, piece.centre, Vec2::default(), total - given, h);
-            }
-        }
+        self.hold_settling_hips(h);
     }
 
     /// How far the end of the pelvis `hold` holds must sink, the hips
@@ -1289,52 +1009,20 @@ impl World {
             else {
                 continue;
             };
-            if hold.swinging {
-                self.foot_holds[index].impulse = [Vec2::default(); 2];
-                self.foot_holds[index].grip = [0.0; 2];
-                self.foot_holds[index].let_toes_go();
-                self.carry_swinging_foot(index, piece, h);
-                continue;
-            }
-            // A fighter's foot its legs push on (`balance.rs`) grips by the
-            // weight really on it, the legs' push and its own leg's weight,
-            // shared by the ends of it that touch the floor, and is not held
-            // down at all: the floor only pushes. Shared half and half, a rear
-            // foot standing on its ball, its heel raised, gripped with half
-            // its weight and slid, while its heel held on to the air.
-            let foot_bone = self.bones[hold.bone];
-            let floor =
-                self.floor_y - foot_bone.sole.max(foot_bone.radius.max(1.0)) - FOOT_LIFT_MARGIN;
-            let touching = [
-                foot_bone.previous_a.y >= floor - hold.heel_rest,
-                hold.ball(foot_bone.previous_a, foot_bone.previous_b).y >= floor,
-            ];
-            let bears = self.legs_carry(foot_bone.body as usize).map(|_| {
-                let pushed = self
-                    .foot_bearing
-                    .get(index)
-                    .map_or(0.0, |push| push.y.max(0.0));
-                let leg = LEG_MASS_KG * self.materials.gravity * self.newtons() * h;
-                let ends = touching.iter().filter(|&&touches| touches).count().max(1) as f64;
-                (pushed + leg) / ends
-            });
-            // A foot that grips by its flesh too (`Materials::feet_grip_by_flesh`):
-            // the floor's push on its flesh by each end, heel and ball, over
-            // the last substep (`World::measure_foot_flesh`).
-            let by_flesh = self.materials.feet_grip_by_flesh
-                && self.materials.feet_grip_by_floor
-                && bears.is_some();
-            let flesh = if by_flesh {
+            // A side-view fighter's foot grips by all the weight the floor
+            // bears of it, as a real foot does: its hold's push and the push
+            // on its flesh by each end, heel and ball, over the last substep
+            // (`World::measure_foot_flesh`). It is not held down at all: the
+            // floor only pushes. Gripping by its hold's push alone, a lead
+            // foot standing on its heel's soft flesh gripped with a third to
+            // a fifth of that, and slid.
+            let fighter = self.side_fighter(self.bones[hold.bone].body as usize);
+            let flesh = if fighter {
                 self.foot_flesh_push.get(index).copied().unwrap_or([0.0; 2])
             } else {
                 [0.0; 2]
             };
             for end in 0..2 {
-                let (weight, friction) = match bears {
-                    Some(bears) if touching[end] => (0.0, FOOT_FRICTION * bears),
-                    Some(_) => (0.0, 0.0),
-                    None => (weight, friction),
-                };
                 let bone = self.bones[hold.bone];
                 let (place, previous) = if end == 0 {
                     (bone.a, bone.previous_a)
@@ -1348,7 +1036,7 @@ impl World {
                 // Its flesh bearing it by this end, the foot stands where it
                 // stands, though its bone has risen off the hold: a heel
                 // resting on its soft flesh.
-                let borne_by_flesh = by_flesh && flesh[end] > 0.0;
+                let borne_by_flesh = flesh[end] > 0.0;
                 if previous.y < planted.y - FOOT_LIFT_MARGIN && !borne_by_flesh {
                     let state = &mut self.foot_holds[index];
                     state.impulse[end] = Vec2::default();
@@ -1366,18 +1054,14 @@ impl World {
                 }
                 let given = hold.impulse[end];
                 let mut error = subtract(previous, planted);
-                // A foot the legs press on stands on its sole: the floor
-                // pushes it up, bone and flesh together, wherever its end
-                // sinks below the pressed sole (`BoneSegment::sole`), and
-                // never pulls it down. Stopped there by its bone alone, the
-                // bone stayed while the legs' push carried the foot's flesh
-                // on, and a cross dragged the flesh of the rear foot off it.
+                // A fighter's foot stands on its sole: the floor pushes it up,
+                // bone and flesh together, wherever its end sinks below the
+                // pressed sole (`BoneSegment::sole`), and never pulls it down.
                 // The heel of a foot that rests flat rests above the ball
                 // (`FootHold::heel_rest`).
-                let rest = if end == 0 { hold.heel_rest } else { 0.0 };
-                let sole = bears.map(|_| self.floor_y - bone.sole - rest);
-                if let Some(level) = sole {
-                    error.y = previous.y - level;
+                if fighter {
+                    let rest = if end == 0 { hold.heel_rest } else { 0.0 };
+                    error.y = previous.y - (self.floor_y - bone.sole - rest);
                 }
                 let speed = scale(subtract(place, previous), 1.0 / h);
                 // How hard the foot, bone and flesh, is to move at this end,
@@ -1393,22 +1077,13 @@ impl World {
                     x: given.x + soft_x.impulse(mass_x, speed.x, error.x, given.x),
                     y: given.y + soft_y.impulse(mass_y, speed.y, error.y, given.y),
                 };
-                let up = match sole {
-                    Some(_) => pull.y.clamp(-SOLE_HOLDS * weight_unit, 0.0),
-                    None => pull.y.clamp(0.0, weight),
-                };
-                // Gripped by how hard the floor bears it now, the floor's
-                // push solved first (`Materials::feet_grip_by_floor`).
-                let friction = if self.materials.feet_grip_by_floor && sole.is_some() {
-                    if by_flesh {
-                        // By all the floor bears of it here: its hold's
-                        // push and its flesh's.
-                        self.materials.floor_grip * ((-up).max(0.0) + flesh[end])
-                    } else {
-                        self.materials.floor_grip * (-up).max(0.0)
-                    }
+                // The floor's push solved first, a fighter's foot grips by it.
+                let (up, friction) = if fighter {
+                    let up = pull.y.clamp(-SOLE_HOLDS * weight_unit, 0.0);
+                    let borne = (-up).max(0.0) + flesh[end];
+                    (up, self.materials.floor_grip * borne)
                 } else {
-                    friction
+                    (pull.y.clamp(0.0, weight), friction)
                 };
                 let total = Vec2 {
                     x: pull.x.clamp(-friction, friction),
@@ -1506,6 +1181,7 @@ impl World {
 
     /// Whether the foot whose bone is `bone` stands on the floor at either
     /// end (`ends_on_floor`).
+    #[cfg(test)]
     pub(super) fn foot_on_floor(&self, bone: usize) -> bool {
         // A foot that bends at its toes stands by its ball and its toes'
         // tip too (`foot_contacts`).
@@ -1536,10 +1212,6 @@ impl World {
             let (Some(bone), Some(piece)) = (self.standing_foot(&hold), piece.as_ref()) else {
                 continue;
             };
-            if hold.swinging {
-                self.warm_start_swinging_foot(index, piece, h);
-                continue;
-            }
             for end in 0..2 {
                 if hold.impulse[end] == Vec2::default() {
                     continue;
@@ -1568,23 +1240,11 @@ impl World {
     pub(super) fn warm_start_hip_hold(&mut self, h: f64) {
         for index in 0..self.hip_holds.len() {
             let hold = self.hip_holds[index];
-            let Some(&bone) = self.bones.get(hold.bone) else {
+            let Some(&bone) = self.bones.get(hold.bone).filter(|_| hold.carry.is_none()) else {
                 continue;
             };
             let w = bone.inverse_end_mass();
             if w <= 0.0 || hold.impulse == Vec2::default() {
-                continue;
-            }
-            // Legs that carry a fighter's hips push them only from a foot on
-            // the floor, and the feet take the push back (`balance.rs`).
-            let body = self.bone_body(hold.bone);
-            let legs = if hold.carry.is_some() {
-                self.legs_carry(body)
-            } else {
-                None
-            };
-            if legs == Some(false) {
-                self.hip_holds[index].impulse = Vec2::default();
                 continue;
             }
             let previous = if hold.end_b {
@@ -1599,41 +1259,8 @@ impl World {
                 }
                 None => self.push_hip(hold, scale(hold.impulse, w * h)),
             }
-            if legs == Some(true) {
-                self.push_back_on_the_feet(body, previous, hold.impulse, 0.0, h);
-            }
         }
-        // And the turn that kept a fighter's hips tilted as its move has
-        // them.
-        for index in 0..self.hip_holds.len() {
-            let hold = self.hip_holds[index];
-            let Some(carry) = hold
-                .carry
-                .filter(|carry| hold.end_b && carry.tilt_impulse != 0.0)
-            else {
-                continue;
-            };
-            let body = self.bone_body(hold.bone);
-            let legs = self.legs_carry(body);
-            if legs == Some(false) {
-                if let Some(carry) = &mut self.hip_holds[index].carry {
-                    carry.tilt_impulse = 0.0;
-                }
-                continue;
-            }
-            if let Some(piece) = self.bone_pieces.get(hold.bone).cloned().flatten() {
-                self.turn_piece(&piece, carry.tilt_impulse, h);
-                if legs == Some(true) {
-                    self.push_back_on_the_feet(
-                        body,
-                        piece.centre,
-                        Vec2::default(),
-                        carry.tilt_impulse,
-                        h,
-                    );
-                }
-            }
-        }
+        self.warm_start_settling_hips(h);
     }
 
     /// The muscles learn the guard's weight as a new body settles: on each
@@ -1707,7 +1334,7 @@ impl World {
         let sunk: Vec<Vec2> = self
             .hip_holds
             .iter()
-            .filter(|hold| self.learns_hip_height(hold))
+            .filter(|hold| hold.carry.is_none())
             .filter_map(|hold| {
                 let bone = self.bones.get(hold.bone)?;
                 let at = if hold.end_b { bone.b } else { bone.a };
@@ -1721,33 +1348,11 @@ impl World {
             sunk.iter().fold(Vec2::default(), |sum, &end| add(sum, end)),
             1.0 / sunk.len() as f64,
         );
-        for index in 0..self.hip_holds.len() {
-            if self.learns_hip_height(&self.hip_holds[index]) {
-                let hold = &mut self.hip_holds[index];
+        for hold in &mut self.hip_holds {
+            if hold.carry.is_none() {
                 hold.aim = subtract(hold.aim, scale(sunk, LEARN_WEIGHT_RATE));
             }
         }
-    }
-
-    /// Whether the hold `hold` learns how far up to hold the hips as the body
-    /// settles: legs that carry a fighter's hips hold them where the pose
-    /// puts them over the feet, and learn nothing (`balance.rs`).
-    fn learns_hip_height(&self, hold: &HipHold) -> bool {
-        hold.carry.is_none() || self.legs_carry(self.bone_body(hold.bone)).is_none()
-    }
-
-    /// The stiffness and damping, across and upward, of one end of a
-    /// fighter's hips carried as `carry` says, in the engine's units: half
-    /// the body's weight on each of the pelvis's two ends.
-    fn carry_springs(&self, carry: &Carry) -> [(f64, f64); 2] {
-        let half = tissue::BODY_MASS_KG / KG_PER_MASS * 0.5;
-        [carry.hertz.x, carry.hertz.y].map(|hertz| {
-            let omega = 2.0 * PI * hertz;
-            (
-                half * omega * omega,
-                2.0 * self.materials.hip_hold_damping_ratio * half * omega,
-            )
-        })
     }
 
     /// The hold's stiffness and damping at each end of the pelvis, in the
@@ -1869,14 +1474,15 @@ impl World {
             };
             let wanted = (given + softness.impulse(mass, speed, angle, given)).clamp(least, most);
             if switched {
-                self.bone_joints[index].drive.wanted = if self.materials.muscles_asked_whole {
-                    // What the spring and the damping ask as the joint turns
-                    // now, whatever the muscles give of it yet.
-                    let asked = (damping + h * stiffness) * speed + stiffness * angle;
-                    (-h * asked).clamp(least, most)
-                } else {
-                    wanted
-                };
+                // What the spring and the damping ask as the joint turns now,
+                // whatever the muscles give of it yet. Taken for what one more
+                // round of the solver would bring, which judges a joint by
+                // the two pieces it joins alone, the hips of the AI's
+                // fighters gave 72 to 80% of what their aims asked and the
+                // ankles 51 to 62, and they fell forward over a foot they
+                // had not the strength to bring along (2026-12-20).
+                let asked = (damping + h * stiffness) * speed + stiffness * angle;
+                self.bone_joints[index].drive.wanted = (-h * asked).clamp(least, most);
             }
             let mut total = if implicit {
                 joint

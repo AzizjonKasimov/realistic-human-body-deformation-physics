@@ -93,19 +93,16 @@ fn print_skeleton() {
     let m = &world.materials;
     let _ = writeln!(
         out,
-        "  \"materials\": {{\"fixed_dt\": {:.8}, \"substeps\": {}, \"gravity\": {:.6}, \"floor_grip\": {}, \"floor_friction\": {}, \"feet_grip_by_floor\": {}, \"muscle_activation\": {}, \"muscle_speed_strength\": {}, \"muscle_speed_implicit\": {}, \"muscle_lag\": {}, \"bone_joint_angle_hertz\": {}, \"carry_strength\": {}}},",
+        "  \"materials\": {{\"fixed_dt\": {:.8}, \"substeps\": {}, \"gravity\": {:.6}, \"floor_grip\": {}, \"floor_friction\": {}, \"muscle_activation\": {}, \"muscle_speed_strength\": {}, \"muscle_speed_implicit\": {}, \"muscle_lag\": {}}},",
         m.fixed_dt,
         m.substeps,
         m.gravity,
         m.floor_grip,
         m.floor_friction,
-        m.feet_grip_by_floor,
         m.muscle_activation,
         m.muscle_speed_strength,
         m.muscle_speed_implicit,
         m.muscle_lag,
-        m.bone_joint_angle_hertz,
-        m.carry_strength,
     );
     let _ = writeln!(
         out,
@@ -464,7 +461,7 @@ fn print_skeleton() {
 
     // What the one AI sees of the fighter standing, no move begun, no other
     // fighter (`one_ai::free_observation`), before its own last action.
-    let seen = one_ai::free_observation(&world, 0, None, Clip::Stand, 0.0, None, None, None, false);
+    let seen = one_ai::free_observation(&world, 0, None, Clip::Stand, 0.0, None, None);
     let seen: Vec<f64> = seen.iter().map(|&v| f64::from(v)).collect();
     let _ = writeln!(out, "  \"observation\": {},", numbers(&seen));
     // Where each part of its body is from its hips, as another fighter's AI

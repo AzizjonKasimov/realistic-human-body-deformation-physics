@@ -13,9 +13,10 @@ line, 30 a second). Found on 2026-12-14: an AI's stance rested on its lead
 heel and its rear foot's ball in both worlds; the engine's lead heel bears
 mostly through its soft flesh (about 0.2 of the weight, its hold 0.06 to
 0.1), its rear foot about 70% in all, and a copy's rear foot 60% with no
-heel, 64% with a hard one, 68% with a soft one (0.03 s). The engine grips a
-foot only by what its hold bears (`feet_grip_by_floor`), so a lead foot
-resting on its flesh slides where the copy's grips.
+heel, 64% with a hard one, 68% with a soft one (0.03 s). The engine then
+gripped a foot only by what its hold bore, so a lead foot resting on its flesh
+slid where the copy's gripped; since that day its flesh's load counts too
+(`World::measure_foot_flesh`).
 
 Writes `OUT/NAME_engine.csv` and `OUT/NAME_feet_engine.csv` (the engine's
 run and its feet), `OUT/NAME_feet_copy.csv` (the copy's, a column a part)

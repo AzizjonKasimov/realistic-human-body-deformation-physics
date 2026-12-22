@@ -1,6 +1,6 @@
 //! Random side-view fights (`--side-fights N`): the engine's random fights
-//! between two side-view fighters (`rp::play_side_fight`), both making a move
-//! about four times a second, played on all cores and written one to a line
+//! between two side-view fighters (`rp::play_side_fight`), each told a move
+//! about twice a second, played on all cores and written one to a line
 //! (`side_fights.csv`), which `--diff` sets beside another build's, fight
 //! against fight (`side_fights_diff.rs`). Fight `seed` here is fight `seed`
 //! of the engine's `print_random_fights` test, step for step, so any of them
@@ -24,31 +24,26 @@ pub(crate) const SIDE_FIGHT_SECONDS: f64 = 20.0;
 
 /// The columns of a side-view fights file, after the comment lines that say
 /// what the fights were played with.
-pub(crate) const SIDE_FIGHTS_HEADER: &str = "fight,seed,seconds,left_joints_torn,right_joints_torn,left_joints_slipped,right_joints_slipped,left_bones_broken,right_bones_broken,left_skin_torn,right_skin_torn,muscle_torn,left_knocked_out,right_knocked_out,left_fell,right_fell,left_head_off_cm,right_head_off_cm,fastest_m_s,left_torn_joints,right_torn_joints,left_slipped_joints,right_slipped_joints,left_downs,right_downs,left_got_up,right_got_up,left_longest_down_s,right_longest_down_s,left_bone_shown,right_bone_shown,left_bone_shown_px,right_bone_shown_px,left_bone_in_wounds,right_bone_in_wounds,left_bone_shown_at_sides,right_bone_shown_at_sides,left_joints_folded,right_joints_folded,left_joint_folded_deg,right_joint_folded_deg,left_joint_folded_most,right_joint_folded_most,left_joints_folded_standing,right_joints_folded_standing,left_head_up_knocked_out_cm,right_head_up_knocked_out_cm,left_joints_overdriven,right_joints_overdriven";
+pub(crate) const SIDE_FIGHTS_HEADER: &str = "fight,seed,seconds,left_joints_torn,right_joints_torn,left_joints_slipped,right_joints_slipped,left_bones_broken,right_bones_broken,left_skin_torn,right_skin_torn,muscle_torn,left_knocked_out,right_knocked_out,left_fell,right_fell,fastest_m_s,left_torn_joints,right_torn_joints,left_slipped_joints,right_slipped_joints,left_downs,right_downs,left_got_up,right_got_up,left_longest_down_s,right_longest_down_s,left_bone_shown,right_bone_shown,left_bone_shown_px,right_bone_shown_px,left_bone_in_wounds,right_bone_in_wounds,left_bone_shown_at_sides,right_bone_shown_at_sides,left_joints_folded,right_joints_folded,left_joint_folded_deg,right_joint_folded_deg,left_joint_folded_most,right_joint_folded_most,left_joints_folded_standing,right_joints_folded_standing,left_head_up_knocked_out_cm,right_head_up_knocked_out_cm,left_joints_overdriven,right_joints_overdriven";
 
 /// What is written of each fighter's feet on the floor (`rp::FeetOnFloor`),
 /// after the columns above, a column each for every fighter and foot
 /// (`left_lead_slid_cm`): the steps the foot stood; the floor's push on it,
-/// its grip, how hard its hold pushed it across, and its leg's share of the
-/// push on the hips across, on average over those steps, in newtons; the
-/// steps its hold pushed it as hard as its grip and past what a dry floor
-/// holds, how much past on average then, in newtons, and the steps the two
-/// together pushed it past that; the steps it stood while its fighter
-/// punched, and of those, held past friction and pushed past it in all; and
-/// how far it slid standing, in centimetres.
-const FEET_COLUMNS: [&str; 13] = [
+/// its grip, and how hard its hold pushed it across, on average over those
+/// steps, in newtons; the steps its hold pushed it as hard as its grip and
+/// past what a dry floor holds, and how much past on average then, in
+/// newtons; the steps it stood while its fighter punched, and of those, held
+/// past friction; and how far it slid standing, in centimetres.
+const FEET_COLUMNS: [&str; 10] = [
     "standing",
     "floor_push_n",
     "grip_n",
     "across_n",
-    "hips_across_n",
     "at_grip",
     "past_friction",
     "past_friction_n",
-    "past_friction_all",
     "punching",
     "past_friction_punching",
-    "past_friction_all_punching",
     "slid_cm",
 ];
 
@@ -71,21 +66,17 @@ fn feet_fields(fight: &rp::SideFight) -> String {
     for feet in &fight.feet {
         for side in 0..2 {
             let (push, grip, across) = feet.averages(side);
-            let hips = feet.hips_across[side] / f64::from(feet.standing[side].max(1));
             let past = feet.past_friction_n[side] / f64::from(feet.past_friction[side].max(1));
             fields.extend([
                 feet.standing[side].to_string(),
                 format!("{push:.1}"),
                 format!("{grip:.1}"),
                 format!("{across:.1}"),
-                format!("{hips:.1}"),
                 feet.at_grip[side].to_string(),
                 feet.past_friction[side].to_string(),
                 format!("{past:.1}"),
-                feet.past_friction_all[side].to_string(),
                 feet.punching[side].to_string(),
                 feet.past_friction_punching[side].to_string(),
-                feet.past_friction_all_punching[side].to_string(),
                 format!("{:.2}", feet.slid_cm[side]),
             ]);
         }
@@ -96,9 +87,9 @@ fn feet_fields(fight: &rp::SideFight) -> String {
 /// Plays side-view fights `seed` to `seed + count - 1` one after another on
 /// one thread, each [`SIDE_FIGHT_SECONDS`] long, with every phase of their
 /// steps timed and the checks each fight makes after a step (bone through
-/// the skin, knockouts, falls, heads off their poses), and prints and writes
-/// where a step's time goes, slowest phase first (`--side-fights N
-/// --phases`, `side_fight_phases.txt`).
+/// the skin, knockouts, falls), and prints and writes where a step's time
+/// goes, slowest phase first (`--side-fights N --phases`,
+/// `side_fight_phases.txt`).
 pub(crate) fn time_side_fight_phases(count: usize, seed: u64, output_dir: &Path) {
     let materials = rp::scenarios::set_materials();
     let mut total = rp::PhaseTimes::default();
@@ -147,13 +138,9 @@ pub(crate) fn time_side_fight_phases(count: usize, seed: u64, output_dir: &Path)
 /// farthest in.
 fn feet_report(fights: &[rp::SideFight], materials: &rp::Materials) -> String {
     let mut report = format!(
-        "\nThe feet on the floor while their fighters stood on them, over all {} fights (a shoe on a dry floor grips with about 0.6 of the floor's push; the engine gripped {}):\n",
+        "\nThe feet on the floor while their fighters stood on them, over all {} fights (a shoe on a dry floor grips with at least 0.6 of the floor's push; the engine's grips with {}, the push on the foot's flesh counted too):\n",
         fights.len(),
-        if materials.feet_grip_by_floor {
-            "so, by the floor's push solved each pass"
-        } else {
-            "by the weight the hold on the hips gave back to each foot and its own leg's weight"
-        }
+        materials.floor_grip
     );
     for (body, fighter) in ["left", "right"].iter().enumerate() {
         let mut feet = rp::FeetOnFloor::default();
@@ -387,7 +374,7 @@ pub(crate) fn side_fights(count: usize, seed: u64, output_dir: &Path, share: &Sh
         let head_up = |up: Option<f64>| up.map_or(String::new(), |up| format!("{:.0}", up * 100.0));
         writeln!(
             csv,
-            "{index},{},{SIDE_FIGHT_SECONDS},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.1},{:.1},{:.2},\"{}\",\"{}\",\"{}\",\"{}\",{},{},{},{},{:.2},{:.2},{},{},{:.1},{:.1},{},{},{},{},{},{},{:.1},{:.1},\"{}\",\"{}\",{},{},{},{},{},{},{}",
+            "{index},{},{SIDE_FIGHT_SECONDS},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.2},\"{}\",\"{}\",\"{}\",\"{}\",{},{},{},{},{:.2},{:.2},{},{},{:.1},{:.1},{},{},{},{},{},{},{:.1},{:.1},\"{}\",\"{}\",{},{},{},{},{},{},{}",
             fight.seed,
             fight.torn_joints[0].len(),
             fight.torn_joints[1].len(),
@@ -402,8 +389,6 @@ pub(crate) fn side_fights(count: usize, seed: u64, output_dir: &Path, share: &Sh
             out(fight.knocked_out[1]),
             u8::from(fight.fell[0]),
             u8::from(fight.fell[1]),
-            fight.head_off[0] * 100.0,
-            fight.head_off[1] * 100.0,
             fight.fastest,
             names(&fight.torn_joints[0]),
             names(&fight.torn_joints[1]),
@@ -442,7 +427,7 @@ pub(crate) fn side_fights(count: usize, seed: u64, output_dir: &Path, share: &Sh
     drop(csv);
 
     let mut report = format!(
-        "{count} random side-view fights, seeds {seed} to {}, {SIDE_FIGHT_SECONDS} s each: both fighters make a move about four times a second, drawn at random (the engine's print_random_fights; replay one there with RP_SEED=N).\n\n",
+        "{count} random side-view fights, seeds {seed} to {}, {SIDE_FIGHT_SECONDS} s each: each fighter is told a move about twice a second, drawn at random (the engine's print_random_fights; replay one there with RP_SEED=N).\n\n",
         seed + count as u64 - 1
     );
     for fight in &fights {
@@ -518,7 +503,7 @@ pub(crate) fn side_fights(count: usize, seed: u64, output_dir: &Path, share: &Sh
         .map(|up| up * 100.0)
         .collect();
     report.push_str(&format!(
-        "\nIn all: {} fights tore or put out a joint, {} broke a bone, {} tore skin or muscle, {} knocked a fighter out, {} had a fighter fall with no knockout; fighters went down {} times and got up {}; heads got {:.0} cm from their poses at the median; bone showed {} px or more through whole skin in {} fights, on {} steps (and in wounds on {} more, and near the window's sides, which the game's ring keeps fighters from, on {} more); a joint of a fighter down stood folded {:.0} degrees or more past its range in {} fights, on {} steps, {:.0} degrees at the most (and of a fighter on its feet on {} steps; by its own muscles, as a rear ankle is on the ball of its foot, on {} steps); {} s after a knockout {} of {} fighters' heads were still more than {:.0} cm up, {:.0} cm at the median.\n",
+        "\nIn all: {} fights tore or put out a joint, {} broke a bone, {} tore skin or muscle, {} knocked a fighter out, {} had a fighter fall with no knockout; fighters went down {} times and got up {}; bone showed {} px or more through whole skin in {} fights, on {} steps (and in wounds on {} more, and near the window's sides on {} more); a joint of a fighter down stood folded {:.0} degrees or more past its range in {} fights, on {} steps, {:.0} degrees at the most (and of a fighter on its feet on {} steps; by its own muscles on {} steps); {} s after a knockout {} of {} fighters' heads were still more than {:.0} cm up, {:.0} cm at the median.\n",
         count_of(&|f| f.torn_joints.iter().chain(&f.slipped_joints).any(|joints| !joints.is_empty())),
         count_of(&|f| f.bones_broken.iter().sum::<i32>() > 0),
         count_of(&|f| f.skin_torn.iter().sum::<i32>() + f.muscle_torn > 0),
@@ -526,12 +511,6 @@ pub(crate) fn side_fights(count: usize, seed: u64, output_dir: &Path, share: &Sh
         count_of(&|f| f.fell.iter().any(|&fell| fell)),
         fights.iter().map(|f| f.downs.iter().sum::<u32>()).sum::<u32>(),
         fights.iter().map(|f| f.got_up.iter().sum::<u32>()).sum::<u32>(),
-        diff::median(
-            fights
-                .iter()
-                .flat_map(|fight| fight.head_off.map(|off| off * 100.0))
-                .collect()
-        ),
         rp::BONE_SHOWS_PX,
         count_of(&|f| f.bone_shown.iter().sum::<u32>() > 0),
         fights.iter().map(|f| f.bone_shown.iter().sum::<u32>()).sum::<u32>(),

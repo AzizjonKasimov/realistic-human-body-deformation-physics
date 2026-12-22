@@ -18,22 +18,20 @@
 //! pushes both as one piece. So here: where a side-view fighter's wrist or
 //! ankle stands past its range, the floor's push on the hand or foot that
 //! would fold it further moves the hand or foot and the piece before the
-//! joint together, as one rigid piece, as a braced arm takes a blow
-//! (`mover.rs`, `struck_pieces`); a push that would turn it back toward its
-//! range still moves the hand or foot alone. The share grows from none at
+//! joint together, as one rigid piece; a push that would turn it back toward
+//! its range still moves the hand or foot alone. The share grows from none at
 //! the range's end to all of it [`FIRM_PAST`] beyond, so that a hand at
 //! its stop is not pushed now alone and now with its forearm from one
 //! substep to the next. Nothing pulls: a hand or foot the floor does not
 //! push is as free as before.
 //!
-//! A foot under a fighter its legs carry keeps the floor's push to itself.
-//! A fighter's rear foot stands on its ball, and its moves lean the shin
-//! further over it than an ankle bends, 20 to 42 degrees past its range on
-//! one step in six of a random fight: a real foot bends at the toes there,
-//! which the figure's stiff foot cannot, and its ankle's soft stop is what
-//! the stance stands on. As its fighter goes down, a foot takes the floor's
-//! push up with its shin over [`FOOT_HANDS_OVER`] substeps, and gives it
-//! back as slowly when its legs carry the fighter again.
+//! A foot its fighter stands on keeps the floor's push to itself. A real
+//! foot bends at the toes as the shin leans over it, which the figure's stiff
+//! foot cannot, so its ankle comes to its soft stop there and the fighter
+//! stands on that: the AI stepping forward stood its rear ankle at it on a
+//! third of its steps (`toes.rs`). As its fighter goes down, a foot takes the
+//! floor's push up with its shin over [`FOOT_HANDS_OVER`] substeps, and gives
+//! it back as slowly when its legs bear the fighter again.
 
 use super::sides::BonePiece;
 use super::soft::JointTurn;
@@ -67,13 +65,12 @@ pub(super) struct StoppedEnd {
 
 impl World {
     /// Whether a foot's bone `bone` is one its fighter stands on: its
-    /// fighter is on its feet, standing or stepping, or down and getting up
-    /// on legs that carry it again (`legs_carry`). Only a fighter knocked
-    /// out or fallen, lying where it fell, rests its weight on a foot as on
-    /// any other part of it.
+    /// fighter is on its feet, standing or stepping, or getting up with its
+    /// legs under it (`rise.rs`). Only a fighter knocked out or fallen, lying
+    /// where it fell, rests its weight on a foot as on any other part of it.
     fn stands_under_its_fighter(&self, bone: usize) -> bool {
         let body = self.bones[bone].body as usize;
-        !self.fighter_fallen(body) || self.legs_carry(body) == Some(true)
+        !self.fighter_fallen(body) || self.rises_on_its_legs(body)
     }
 
     /// Finds, as this substep begins, each side-view fighter's hand or foot
@@ -267,31 +264,34 @@ mod tests {
     use crate::profile::{Hinge, Side};
     use crate::scenarios::SCENARIO_WIDTH;
 
-    /// The left fighter throws `punch` on step 20 at a fighter `spacing`
-    /// body heights away whom any clean blow knocks out, and the fight goes
-    /// on for `steps` steps, the floor's push on a hand or foot passed on
-    /// through a joint at its stop (`passes` 1) or not (0): the farthest the
-    /// struck fighter's joint `hinge` stood past its range with its own
-    /// muscles not pushing it there, in degrees, and whether it slipped out
-    /// of place or tore.
+    /// The farthest the right fighter's joint `hinge` stands past its range,
+    /// its own muscles not pushing it there, in degrees, and whether it slips
+    /// out of place or tears: told `made`, it is let go limp `delay` steps
+    /// into that move and shoved over with `shove` newton seconds, and lies as
+    /// it falls, the floor's push on a hand or foot passed on through a joint
+    /// at its stop (`passes` 1) or not (0).
     fn knocked_down(
-        punch: Move,
-        spacing: f64,
-        steps: usize,
+        made: Move,
+        delay: usize,
+        shove: f64,
         hinge: Hinge,
         passes: f64,
     ) -> (f64, bool) {
-        let mut materials = Materials::default();
-        materials.knockout_turn = 10.0;
-        materials.stops_bear_floor = passes;
-        let mut world = create_side_fighters_at(materials, spacing);
+        let materials = Materials {
+            stops_bear_floor: passes,
+            ..Materials::default()
+        };
+        let mut world = create_side_fighters_at(materials, 1.0);
         let joint = world.bodies[1].fighter.clone().unwrap().hinge(hinge);
         let dt = world.materials.fixed_dt;
         let mut folded: f64 = 0.0;
-        for step in 0..steps {
+        for step in 0..220 {
             let mut input = InputState::default();
-            if step == 20 {
-                input.moves[0] = Some((0, punch));
+            if step == 80 {
+                input.moves[0] = Some((1, made));
+            }
+            if step == 80 + delay {
+                world.drop_fighter(1, 10.0, shove);
             }
             world.step(dt, &input, SCENARIO_WIDTH);
             for bent in crate::inspect::bent_joints(&world) {
@@ -300,64 +300,37 @@ mod tests {
                 }
             }
         }
-        assert!(world.knocked_out(1), "the punch knocked nobody out");
         let hurt = world.bone_joints[joint].subluxated || world.bone_joints[joint].broken;
         (folded, hurt)
     }
 
-    /// A fighter a jab knocks out falls forward onto its outstretched lead
-    /// arm, the fist on the floor and the forearm upright on it. The floor
-    /// pushes the fist and the forearm as one piece once the wrist stands
-    /// at its stop, and the forearm leans over: the wrist stays within 30
-    /// degrees of its range and in place. Pushed alone, the fist is turned
-    /// flat under the forearm and on, 65 degrees past the wrist's range
-    /// with 390 N through it, and the wrist slips out of place and tears
-    /// within a second of the blow.
+    /// A fighter knocked out as it punches falls onto the arm it had out, and
+    /// one knocked out stepping onto its feet: the floor pushes the hand or
+    /// the foot and the piece before its joint as one once the joint stands at
+    /// its stop, so that the wrist and the ankles stay near their ranges.
+    /// Pushed alone, the hand or the foot is turned on past them by the body's
+    /// weight: a fighter of before, knocked out onto its outstretched arm,
+    /// folded its wrist 65 degrees past its range, and it tore.
     #[test]
-    fn a_fighter_knocked_out_onto_its_arm_keeps_its_wrist_in_place() {
-        let wrist = Hinge::Wrist(Side::Lead);
-        let (folded, hurt) = knocked_down(Move::Jab, 0.64, 120, wrist, 1.0);
-        println!("with the floor's push passed on: the wrist {folded:.0} degrees past its range at the most, slipped or torn: {hurt}");
-        assert!(!hurt, "the wrist slipped out of place or tore");
-        assert!(
-            folded < 30.0,
-            "the wrist folded {folded:.0} degrees past its range"
-        );
-        let (folded, hurt) = knocked_down(Move::Jab, 0.64, 120, wrist, 0.0);
-        println!("with the fist pushed alone: {folded:.0} degrees past, slipped or torn: {hurt}");
-        assert!(
-            hurt && folded > 45.0,
-            "pushed alone, the fist no longer folds its wrist ({folded:.0} degrees, hurt: {hurt}): this test shows nothing"
-        );
+    fn a_fighter_knocked_out_onto_a_hand_or_a_foot_keeps_its_joint_near_its_range() {
+        for (made, delay, shove, hinge) in [
+            (Move::Cross, 8, 60.0, Hinge::Wrist(Side::Lead)),
+            (Move::Jab, 16, 60.0, Hinge::Ankle(Side::Rear)),
+            (Move::StepOut, 12, -120.0, Hinge::Ankle(Side::Lead)),
+        ] {
+            let (with, hurt) = knocked_down(made, delay, shove, hinge, 1.0);
+            let (alone, _) = knocked_down(made, delay, shove, hinge, 0.0);
+            println!("{hinge:?}: {with:.0} degrees past its range at the most, {alone:.0} with its end pushed alone");
+            assert!(!hurt, "the {hinge:?} slipped out of place or tore");
+            assert!(
+                with < 16.0 && with < 0.7 * alone,
+                "the {hinge:?} folded {with:.0} degrees past its range, {alone:.0} with its end pushed alone"
+            );
+        }
     }
 
-    /// A fighter a cross knocks out falls onto its folded rear leg and lies
-    /// on it. The floor pushes the foot and the shin as one piece once the
-    /// ankle stands at its stop, and the ankle stays within 20 degrees of
-    /// its range. Pushed alone, the foot is turned up under the shin 32
-    /// degrees past the ankle's range as the body lands, 830 N through it,
-    /// and lies 22 degrees past for as long as the fighter does.
-    #[test]
-    fn a_fighter_knocked_out_onto_its_folded_leg_keeps_its_ankle_in_range() {
-        let ankle = Hinge::Ankle(Side::Rear);
-        let (folded, hurt) = knocked_down(Move::Cross, 0.60, 200, ankle, 1.0);
-        println!("with the floor's push passed on: the ankle {folded:.0} degrees past its range at the most, slipped or torn: {hurt}");
-        assert!(!hurt, "the ankle slipped out of place or tore");
-        assert!(
-            folded < 20.0,
-            "the ankle folded {folded:.0} degrees past its range"
-        );
-        let (folded, _) = knocked_down(Move::Cross, 0.60, 200, ankle, 0.0);
-        println!("with the foot pushed alone: {folded:.0} degrees past");
-        assert!(
-            folded > 28.0,
-            "pushed alone, the foot no longer folds its ankle ({folded:.0} degrees): this test shows nothing"
-        );
-    }
-
-    /// The floor's push is passed on only for a fighter that is down: one
-    /// on its feet, whose rear foot stands on its ball with its ankle past
-    /// its range in most of its moves, is played bit for bit as before.
+    /// The floor's push is passed on only for a fighter that is down: one on
+    /// its feet plays bit for bit as it does with nothing passed on.
     #[test]
     fn a_fighter_on_its_feet_is_left_as_it_was() {
         let played = |passes: f64| {

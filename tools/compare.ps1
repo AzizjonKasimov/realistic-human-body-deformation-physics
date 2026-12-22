@@ -236,20 +236,24 @@ if ($Fights -gt 0) {
 }
 
 # Random side-view fights, the same moves on both sides.
-$sideName = "side-fights-$SideFights-$Seed"
+$sideName = Get-SideFightsSet $SideFights $Seed
 $baseSide = Join-Path $baseResults $sideName
 $currentSide = Join-Path $currentResults $sideName
 $baseHasSide = Test-SourceHas "src/bin/strike_scenarios/main.rs" "--side-fights"
-function Invoke-SideFights([string]$Scenarios, [string]$Dir, [string]$Label) {
+$baseAi = Get-AiSetting $sha
+function Invoke-SideFights([string]$Scenarios, [string]$Dir, [string]$Label, [string]$AiSetting = "") {
     $arguments = @((Join-Path $Dir "strike_scenarios.csv"), "--side-fights", $SideFights, "--seed", $Seed)
+    if ($AiSetting) {
+        $arguments += @("--set", $AiSetting)
+    }
     Invoke-Checked -Label "$SideFights random side-view fights ($Label)" -Command {
         & $Scenarios @arguments
     }
 }
 if ($SideFights -gt 0) {
     if ($baseHasSide) {
-        $null = Get-Results $baseKey $sideName $baseSide {
-            Invoke-SideFights (Get-BaseBinary "strike_scenarios") $baseSide "$Ref ($short)"
+        $null = Get-Results $baseKey (Get-SideFightsSet $SideFights $Seed $baseAi) $baseSide {
+            Invoke-SideFights (Get-BaseBinary "strike_scenarios") $baseSide "$Ref ($short)" $baseAi
         }
     }
     $null = Get-Results $currentKey $sideName $currentSide {

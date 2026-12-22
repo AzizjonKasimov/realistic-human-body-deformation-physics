@@ -3,9 +3,8 @@
 The engine plays many fighters at once on all cores (`src/bin/train_env.rs`,
 `rp::training`); each fighter follows a recorded move (Ohio State's
 stepping forward, stepping back, and bouncing in a fighting stance) while
-its move's AI adds a turn to each of its 16 joints' aims 30 times a second,
-with the fighter's own hold on its hips and its catching steps off, so what
-keeps it up is the AI's. Every move has its own AI, and all of them learn in
+its move's AI adds a turn to each of its joints' aims 30 times a second,
+and nothing but the AI keeps it up. Every move has its own AI, and all of them learn in
 one run by XQC (`xqc.py`, Palenicek et al. 2026: off-policy, from far fewer
 samples than PPO), with the reward for following the recording that
 DeepMimic uses (Peng et al. 2018), practising as DeepMimic's do
@@ -26,7 +25,7 @@ One command trains, scores, exports, and checks:
       [--loops] [--switch-every 1.5] [--long-holds 0.4] [--max-try 20] [--init RUN | --init CLIP=RUN[@SAMPLES] ...]
       [--envs 48] [--threads 8] [--utd 1] [--batch 128] [--critic-width 512] [--critic-depth 4]
       [--score-every 20000] [--patience 0] [--session-check SECONDS] [--play-check 32]
-      [--assist 0] [--set NAME=VALUE ...] [--width PX] [--stray-limit 0.5] [--plain-practice]
+      [--set NAME=VALUE ...] [--width PX] [--stray-limit 0.5] [--plain-practice]
       [--adaptive-starts] [--lookahead] [--stray-tighten-to M] [--seed N] [--device cuda]
       [--target] [--frozen advance,retreat,stand --frozen-from RUN] [--pairs]
   .venv_motion\\Scripts\\python.exe -I tools\\motion\\train.py --one-ai --out output\\movement_ai\\RUN
@@ -141,7 +140,6 @@ class Engine:
         envs: int,
         threads: int,
         clips,
-        assist: float = 0.0,
         settings=(),
         width=None,
         random_starts=False,
@@ -174,18 +172,13 @@ class Engine:
         guard_cost=0.0,
         unasked_punch_cost=0.0,
         proper_punch_pay=0.0,
-        target_pay=0.0,
-        target_tail=0.0,
-        target_hips=0.0,
-        target_help=0.0,
-        hold_keys=False,
         groups=1,
     ):
         if not EXE.exists():
             sys.exit(f"build it first: cargo build --release --bin train_env ({EXE})")
         clips = [clips] if isinstance(clips, str) else list(clips)
         self.process = subprocess.Popen(
-            [str(EXE), "--envs", str(envs), "--threads", str(threads), "--clips", ",".join(clips), "--assist", str(assist)]
+            [str(EXE), "--envs", str(envs), "--threads", str(threads), "--clips", ",".join(clips)]
             + [part for setting in settings for part in ("--set", setting)]
             + (["--width", str(width)] if width else [])
             + (["--random-starts"] if random_starts else [])
@@ -218,11 +211,6 @@ class Engine:
             + (["--guard-cost", str(guard_cost)] if guard_cost else [])
             + (["--unasked-punch-cost", str(unasked_punch_cost)] if unasked_punch_cost else [])
             + (["--proper-punch-pay", str(proper_punch_pay)] if proper_punch_pay else [])
-            + (["--target-pay", str(target_pay)] if target_pay else [])
-            + (["--target-tail", str(target_tail)] if target_tail else [])
-            + (["--target-hips", str(target_hips)] if target_hips else [])
-            + (["--target-help", str(target_help)] if target_help else [])
-            + (["--hold-keys"] if hold_keys else [])
             + (["--groups", str(groups)] if groups > 1 else []),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -433,12 +421,11 @@ def smooth_weights(weight: float, joints: int = POSE_JOINTS) -> list:
 
 def body_settings(saved: dict, settings) -> list:
     """The engine's settings to play a saved AI on the body it learned on:
-    one from before the fighter's feet bent at the toes turns a pose's
-    joints alone, and plays on the stiff feet it learned on
-    (`fighter_toes=false`) unless the settings say otherwise."""
+    one that turns more joints than a pose's learned on feet that bend at the
+    toes (`fighter_toes=true`), unless the settings say otherwise."""
     settings = list(settings)
-    if saved.get("act") == POSE_JOINTS and not any(s.startswith("fighter_toes=") for s in settings):
-        settings.append("fighter_toes=false")
+    if saved.get("act", POSE_JOINTS) > POSE_JOINTS and not any(s.startswith("fighter_toes=") for s in settings):
+        settings.append("fighter_toes=true")
     return settings
 
 
@@ -496,7 +483,7 @@ def train_ppo(args):
     if len(args.clips) != 1:
         sys.exit("PPO trains one move at a time: --clips MOVE")
     device = torch.device(args.device)
-    engine = Engine(args.envs, args.threads, args.clips, args.assist, args.set, args.width, **practice_of(args))
+    engine = Engine(args.envs, args.threads, args.clips, args.set, args.width, **practice_of(args))
     model = ActorCritic(engine.obs, engine.act).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=3e-4, eps=1e-5)
     norm = Normalizer(engine.obs)
@@ -660,7 +647,7 @@ def score(act, clips: list, args, lookahead: bool) -> dict:
     gives the actions for what each fighter sees and its move's number in
     `clips`. Gives `summarize`'s scores."""
     engine = Engine(
-        0, args.threads, clips, args.assist, args.set, args.width, lookahead=lookahead, target=args.target, scoring=True
+        0, args.threads, clips, args.set, args.width, lookahead=lookahead, target=args.target, scoring=True
     )
     member_of = {engine.all_clips.index(name): k for k, name in enumerate(clips)}
     obs, numbers = engine.reset()
@@ -691,7 +678,6 @@ def session_check(act, clips: list, args, lookahead: bool, seconds: float) -> fl
         fighters,
         args.threads,
         clips,
-        args.assist,
         args.set,
         args.width,
         lookahead=lookahead,
@@ -977,7 +963,7 @@ def train_xqc(args):
     # Moves practised among but not trained (`--frozen`) act from their
     # finished AIs, and their samples are not kept: a new move learns to
     # take over from them, and they stay as they are.
-    engine = Engine(args.envs, args.threads, clips + frozen, args.assist, args.set, args.width, **practice_of(args))
+    engine = Engine(args.envs, args.threads, clips + frozen, args.set, args.width, **practice_of(args))
     moves, n = len(clips), engine.envs
     member_of = np.full(len(engine.all_clips), -1)
     for k, name in enumerate(clips):
@@ -1253,7 +1239,7 @@ def benchmark(args):
     """The engine's samples a second, random actions, for some fighter and
     thread counts."""
     for envs, threads in ((32, 6), (32, 8), (48, 8), (64, 8), (48, 12), (48, 16)):
-        engine = Engine(envs, threads, args.clips, args.assist, args.set, args.width, random_starts=True, stray_limit=0.5)
+        engine = Engine(envs, threads, args.clips, args.set, args.width, random_starts=True, stray_limit=0.5)
         engine.reset()
         rng = np.random.default_rng(1)
         for _ in range(5):
@@ -1282,7 +1268,7 @@ def bench_learner(args):
 
     device = torch.device(args.device)
     clips = args.clips
-    probe = Engine(1, 1, clips, args.assist, args.set, args.width, **practice_of(args))
+    probe = Engine(1, 1, clips, args.set, args.width, **practice_of(args))
     obs, act = probe.obs, probe.act
     probe.close()
     moves = len(clips)
@@ -1455,7 +1441,7 @@ def play(args):
     clip = args.clip or saved.get("clip") or (next(iter(saved["actors"])) if "actors" in saved else "advance")
 
     lookahead = bool((saved.get("practice") or {}).get("lookahead"))
-    engine = Engine(1, 1, clip, args.assist, body_settings(saved, args.set), args.width, lookahead=lookahead)
+    engine = Engine(1, 1, clip, body_settings(saved, args.set), args.width, lookahead=lookahead)
     ai_frames, ai_reward, ai_how = run_episode(engine, trained)
     ai_feet = engine.report()
     plain_frames, plain_reward, plain_how = run_episode(engine, lambda obs: np.zeros((1, engine.act), np.float32))
@@ -1626,7 +1612,7 @@ def main():
         help="with --aim-smooth: 2 prices the zigzag over three moments in a row (Grad-CAPS), 1 the change over two (CAPS)",
     )
     parser.add_argument("--lcp", type=float, default=0.0, help="with --one-ai: how strongly the played action is kept from changing faster than what the AI sees (a Lipschitz-constrained policy on the action without noise, xqc.py)")
-    parser.add_argument("--fight-on", action="store_true", help="with --one-ai: pairs fight on after a fall, as the game does: the fallen fighter is got up by the hand-written moves and the AI takes it again (tries of --max-try, 20 s if none)")
+    parser.add_argument("--fight-on", action="store_true", help="with --one-ai: pairs fight on after a fall, as the game does, the fallen fighter's AI getting it up (tries of --max-try, 20 s if none)")
     parser.add_argument("--discount", type=float, default=None, help="with --one-ai: the discount a step: how far ahead the AI weighs what comes; unless given, XQC's rule for the try's length (1 - 5 / T clipped to 0.95-0.995: 0.992 for tries of 20 s); the return statistics start afresh when it differs from the run gone on from")
     parser.add_argument("--save-every", type=float, default=0.0, help="with --one-ai: also save the AI every this many minutes (RUN/minute_K/ais), to see how far it swings")
     parser.add_argument("--blow-cost", type=float, default=0.0, help="with --one-ai: what each blow taken costs an action's reward, times its speed over 9 m/s (the guard kept for what it is for)")
@@ -1650,41 +1636,6 @@ def main():
     parser.add_argument("--lr-decay-carry", action="store_true", help="with --lr-decay and --init: go on with the decay from where the run gone on from left it, one decay over the runs together, rather than from full rates")
     parser.add_argument("--bounded-scale", action="store_true", help="with --one-ai: rewards also divided by the largest discounted return over the critics' top atom, if larger than its spread (SimbaV2's normaliser), so no target lies past the critics' scale")
     parser.add_argument("--fresh-critics", action="store_true", help="with --one-ai --init: new critics, the AI kept (the carried-on critics' deeper layers held 16 to 36%% dormant units)")
-    parser.add_argument(
-        "--target-pay",
-        type=float,
-        default=0.0,
-        help="with --one-ai and --set ai_targets=true: each action paid up to this for how near the fighter's fists, hips and chest are to where its move list (a ghost of the hand-written moves) wants them, in place of what its move is for (one_ai::target_share); with the other pays and prices at 0, the reward is this less the muscles' work, a fall ending the try (the user's three rules for a body AI under a move list, 2026-12-12)",
-    )
-    parser.add_argument(
-        "--target-tail",
-        type=float,
-        default=0.0,
-        help="with --target-pay: the share of each place's pay that falls off slowly with its distance from its target, exp(-d / 0.25 m), in place of exp(-40 d^2), so that a fist far behind a punch's target still earns something for coming nearer (0: none; the punch trace of run tgt150k found the cross's fist paid nothing once 40 cm behind)",
-    )
-    parser.add_argument(
-        "--target-hips",
-        type=float,
-        default=0.0,
-        help="with --target-pay: how many times their share the hips' pay counts (0 or 1: as before), a list holding the hips firmer, so that a punch's pay does not draw the fighter forward (the proper-punch runs proper150k lunged 8 to 30 cm)",
-    )
-    parser.add_argument(
-        "--target-help",
-        type=float,
-        default=0.0,
-        help="with --one-ai and --set ai_targets=true (and ai_targets_keep_moves=true), without --target-pay: the move list helps the recipe's own pays: a block, duck or lean back held is paid by how near the fists, hips and chest are to the list's, in place of the move's pay, and otherwise each action up to this for the hips near the list's (balance); 0: none",
-    )
-    parser.add_argument(
-        "--hold-keys",
-        action="store_true",
-        help="with --one-ai: the pairs' players also press lean back, duck and block, about half of the keys that draw no move, each held 0.4 to 1.2 s, so that an AI following a move list (--set ai_targets=true) practises those moves too, with no pay of their own",
-    )
-    parser.add_argument(
-        "--hide-moves-over",
-        type=int,
-        default=0,
-        help="with --one-ai and --set ai_targets=true: the AI's actor sees its move and the move's age less and less, each action hidden with a share growing from 0 once its actions are no longer held (--actor-freeze) to all of them this many samples later, so that it learns to move by its targets alone, as it plays (the game shows it zeros for them); its critics see them throughout",
-    )
     parser.add_argument(
         "--proper-punch-pay",
         type=float,
@@ -1718,7 +1669,6 @@ def main():
         default=0,
         help="at each scoring also play 16 fighters this many seconds as the playground does, for their falls a minute",
     )
-    parser.add_argument("--assist", type=float, default=0.0, help="how much of the fighter's own hip hold to leave on (0-1)")
     parser.add_argument("--set", action="append", default=[], metavar="NAME=VALUE", help="change one of the fighters' Materials, as strike_scenarios --set does (repeatable)")
     parser.add_argument("--width", type=float, default=None, help="how wide the fighters' world is, in pixels (the engine's TRAINING_WIDTH, 5120, unless given)")
     parser.add_argument("--horizon", type=int, default=64)

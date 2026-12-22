@@ -22,8 +22,8 @@
 # PC has it run again.
 #
 # The computers play the engine bit for bit as the PC does (2026-12-17 and
-# 2026-12-22: the same SHA-256 of side-view fights, AI-mode fights, and random
-# blows on Linux x64 and ARM and on Windows). The ARM ones (ubuntu-24.04-arm)
+# 2026-12-22: the same SHA-256 of side-view fights and random blows on Linux
+# x64 and ARM and on Windows). The ARM ones (ubuntu-24.04-arm)
 # have four real cores and all run alike; of the x64 ones many are 1.7 times
 # slower. Standard ones are free on a public repository, 20 jobs at once on
 # the free plan.
@@ -174,7 +174,6 @@ jobs:
         if: matrix.kind == 'bouts'
         env:
           LEVEL: ${{ matrix.level }}
-          MODE: ${{ matrix.mode }}
           BOUTS: ${{ matrix.bouts }}
           ROUND: ${{ matrix.round }}
           SEEDS: ${{ matrix.seeds }}
@@ -184,11 +183,7 @@ jobs:
           out="$GITHUB_WORKSPACE/out"
           cd "$GITHUB_WORKSPACE/game"
           export RP_BARE=1 RP_BOUTS="$BOUTS" RP_ROUND="$ROUND" RP_LEVEL="$LEVEL"
-          if [ "$MODE" = "ai" ]; then
-            export RP_SET="fighters_by_ai=true${SET:+,$SET}"
-          elif [ -n "$SET" ]; then
-            export RP_SET="$SET"
-          fi
+          if [ -n "$SET" ]; then export RP_SET="$SET"; fi
           # Every seed up to BOUTS at once, or cloud_bouts.ps1's seeds one
           # after another, printing each bone that shows.
           for seed in ${SEEDS:-all}; do

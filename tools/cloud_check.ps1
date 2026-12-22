@@ -7,9 +7,9 @@
 #
 #   PREFIX-play-K   a part of every long set the round's steps would play that
 #                   its code has not kept (Get-Results): the scenarios, the
-#                   sweep, the random fights, side-view fights, and blows, the
-#                   AI-mode fights, and the moved-body tests. Each computer
-#                   plays every Nth run of each (strike_scenarios --part K/N),
+#                   sweep, the random fights, side-view fights, and blows, and
+#                   the moved-body tests. Each computer plays every Nth run of
+#                   each (strike_scenarios --part K/N),
 #                   so all take about as long, however many there are; the PC
 #                   joins the parts (--join) into what one run of the whole
 #                   set writes, to the last byte. PREFIX is w, the working
@@ -135,11 +135,9 @@ function Get-CloudSets([string]$Engine, [string]$Key, [string[]]$Steps) {
             $sets.Add([pscustomobject]@{ Set = $Set; Arguments = $Arguments; Seconds = $Seconds })
         }
     }
-    if ($Steps -contains "aifights") {
-        & $add "side-fights-$SideFights-1-ai" "--side-fights $SideFights --seed 1 --set fighters_by_ai=true" ($SideFights * 3.4) "--side-fights"
-    }
     if ($Steps -contains "compare") {
-        & $add "side-fights-$SideFights-1" "--side-fights $SideFights --seed 1" ($SideFights * 3.1) "--side-fights"
+        $ai = Get-AiSetting $Engine
+        & $add (Get-SideFightsSet $SideFights 1 $ai) "--side-fights $SideFights --seed 1$(if ($ai) { " --set $ai" })" ($SideFights * 3.4) "--side-fights"
         & $add "fights-$Fights-1-game" "--fights $Fights --seed 1" ($Fights * 0.7) "--fights"
         & $add "scenarios" "" 15 ""
         & $add "sweep" "--sweep" 300 "--sweep"
@@ -184,13 +182,11 @@ function Get-CloudPlays([string]$Side, [string]$Engine, [string]$Key, $Wanted, [
 # has not kept.
 function Get-CloudBoutJobs([string]$Side, [string]$Engine, [string]$Key, [string]$GameSha) {
     $jobs = @()
-    foreach ($mode in "classic", "ai") {
-        $set = "bouts-{0}-{1}x{2}-{3}" -f $GameSha.Substring(0, 10), $CloudBouts, $CloudRound, $mode
-        if (-not (Test-Kept $Key $set)) {
-            foreach ($level in $CloudLevels) {
-                $jobs += New-CloudJob "$Side-$set-$level" "bouts" $Engine @{
-                    game = $GameSha; level = $level; mode = $mode; bouts = "$CloudBouts"; round = "$CloudRound"
-                }
+    $set = "bouts-{0}-{1}x{2}" -f $GameSha.Substring(0, 10), $CloudBouts, $CloudRound
+    if (-not (Test-Kept $Key $set)) {
+        foreach ($level in $CloudLevels) {
+            $jobs += New-CloudJob "$Side-$set-$level" "bouts" $Engine @{
+                game = $GameSha; level = $level; bouts = "$CloudBouts"; round = "$CloudRound"; set = (Get-AiSetting $Engine)
             }
         }
     }
@@ -400,15 +396,15 @@ function Receive-CloudSets($Run, $Sides, [string]$Scenarios, [string]$Folder) {
                 $lines += "not kept, played here instead: $who's $($set.Set): $_"
             }
         }
-        # Each mode's bouts, its levels' printouts one after another, as
+        # The bouts, their levels' printouts one after another, as
         # fight_check.ps1 reads them.
         $bouts = @($Run.Jobs | Where-Object { $_.kind -eq "bouts" -and $_.name.StartsWith("$($side.Letter)-") })
-        foreach ($mode in $bouts | Group-Object { $_.mode }) {
-            $first = $mode.Group[0]
+        if ($bouts) {
+            $first = $bouts[0]
             $setName = $first.name.Substring(2, $first.name.Length - 3 - $first.level.Length)
             try {
                 $text = foreach ($level in $CloudLevels) {
-                    $job = $mode.Group | Where-Object { $_.level -eq $level }
+                    $job = $bouts | Where-Object { $_.level -eq $level }
                     $file = Join-Path $Folder "$($job.name)\bouts.txt"
                     if (-not (Test-Path -LiteralPath $file)) {
                         throw "GitHub did not deliver $($job.name)"
@@ -421,7 +417,7 @@ function Receive-CloudSets($Run, $Sides, [string]$Scenarios, [string]$Folder) {
                 }
                 $whole = Join-Path $Folder "set-$($side.Letter)\$setName"
                 New-Item -ItemType Directory -Force $whole | Out-Null
-                $text | Set-Content -LiteralPath (Join-Path $whole "$($mode.Name).txt")
+                $text | Set-Content -LiteralPath (Join-Path $whole "bouts.txt")
                 Save-CloudSet $side.Key $setName $whole $note
                 $lines += "kept: $who's $setName"
             } catch {

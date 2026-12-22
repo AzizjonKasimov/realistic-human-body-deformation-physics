@@ -6,9 +6,8 @@ on the GPU by a trained AI, in seconds.
         [--folder COPY] [--worlds 512] [--seconds 20] [--rises SHARE]
 
 Made for the fighters standing pressed together (2026-12-21): in the game's
-bouts the AI's fighters stood under 0.30 body heights apart, chests all but
-touching, 42% of the time, where the hand-written ones never step nearer than
-0.50 (`mover::NEAREST_STAND`) and nothing held the AI's to any distance.
+bouts they stood under 0.30 body heights apart, chests all but touching, 42%
+of the time, and nothing held them to any distance.
 
 It prints, for each AI, how much of their time two standing fighters are how far
 apart (their hips, in body heights); how far a punch's and a step's key carries

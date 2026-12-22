@@ -23,15 +23,14 @@ use crate::profile::{Joints, Place, Pose, FOREARM, HAND, UPPER_ARM};
 const TRUNK_SHARES: [f64; 3] = [0.2, 0.3, 0.5];
 /// How far back across the chest a recording slides a shoulder at most, in
 /// body heights from where the fighter's stance has it (`Pose::shoulders`).
-/// The cross's take turns the trunk through until the person's lead
-/// shoulder lies 0.187 body heights (33 cm) further back along the chest,
-/// where the hand-written cross slides it 0.055: the fighter's shoulder,
-/// sliding there at up to 1.5 m/s, could not follow, and its joint slipped
-/// out of place in each cross a movement AI threw, alone or before another
-/// fighter, and tore in one of seven (`ai_fighters::print_ai_punch_joints`).
-/// Held to 0.09 back, none slipped in 30 s of crosses; held to 0.12, they
-/// still did. Forward the takes slide a shoulder 0.14 at most, as far as
-/// the hand-written cross does, which the shoulder follows.
+/// The cross's take turns the trunk through until the person's lead shoulder
+/// lies 0.187 body heights (33 cm) further back along the chest: the fighter's
+/// shoulder, sliding there at up to 1.5 m/s, could not follow, and its joint
+/// slipped out of place in each cross a movement AI threw, alone or before
+/// another fighter, and tore in one of seven
+/// (`ai_fighters::print_ai_punch_joints`). Held to 0.09 back, none slipped in
+/// 30 s of crosses; held to 0.12, they still did. Forward the takes slide a
+/// shoulder 0.14 at most, which the shoulder follows.
 const SHOULDER_BACK_MOST: f64 = 0.09;
 
 /// One moment of a recording: each joint seen from the side, in body
@@ -431,7 +430,7 @@ mod tests {
     #[test]
     fn a_recording_starts_from_the_pose_it_is_laid_on() {
         let recording = cross();
-        let stance = profile::stance();
+        let stance = profile::square_stance();
         let start = recording.pose_at(0.0, &stance);
         assert!(libm::hypot(start.hips.0 - stance.hips.0, start.hips.1 - stance.hips.1) < 1e-12);
         for side in 0..2 {
@@ -452,7 +451,7 @@ mod tests {
     fn print_recording_fit() {
         for (name, recording) in [("advance", advance()), ("cross", cross())] {
             println!("{name}:");
-            for line in fit_lines(&recording, &profile::stance()) {
+            for line in fit_lines(&recording, &profile::square_stance()) {
                 println!("  {line}");
             }
         }
@@ -465,7 +464,7 @@ mod tests {
     #[test]
     #[ignore = "prints the fighter's guard; run with --ignored --nocapture"]
     fn print_fighter_guard() {
-        let joints = Joints::of(&profile::stance());
+        let joints = Joints::of(&profile::square_stance());
         for side in 0..2 {
             println!(
                 "side {side}: shoulder {:.4} {:.4} fist {:.4} {:.4}",
@@ -490,7 +489,7 @@ mod tests {
     #[test]
     fn the_recorded_cross_reaches_out_with_the_rear_fist() {
         let recording = cross();
-        let stance = profile::stance();
+        let stance = profile::square_stance();
         let guard = Joints::of(&stance).knuckles[1].0;
         let farthest = (0..=100)
             .map(|i| recording.duration() * i as f64 / 100.0)
