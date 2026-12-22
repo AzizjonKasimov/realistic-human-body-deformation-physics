@@ -4,7 +4,7 @@ What each version of Realistic Physics changed, newest first. The game shows its
 
 ## v0.27.1 (2026-12-22)
 
-- In the Fight page the next fight begins right away when you press FIGHT AGAIN, change the opponent, or restart. Before, the page froze for over half a second, and longer on a phone, while it built new fighters.
+- In the Fight page the next fight begins right away when you press FIGHT AGAIN, change the opponent, or restart. Before, the page froze each time while it built new fighters: for over half a second on a laptop, and longer on a slower device.
 
 ## v0.27 (2026-12-22)
 
