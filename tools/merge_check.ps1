@@ -1044,7 +1044,7 @@ if ($null -eq $aiNow -or -not $aiNow.ContainsKey("boneFights")) {
 
 # A punch counts only where the fist is seen to touch, with no allowance for
 # chance (the user's rule of 2026-12-15).
-$landingsCheck = "AI mode: a punch counts only where the fist is seen to touch"
+$landingsCheck = "AI mode: punches count only where the fist touches"
 if ($exits["landings"] -ne 0) {
     Add-Missing $release $landingsCheck "landings"
 } else {
