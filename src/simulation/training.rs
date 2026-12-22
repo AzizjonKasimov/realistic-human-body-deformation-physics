@@ -1161,6 +1161,10 @@ pub(crate) fn as_the_ais_learned(materials: Materials) -> Materials {
         // (`Materials::punch_hits_once`; the user's "properly fix the
         // physics", 2026-12-16).
         punch_hits_once: true,
+        // Its fist going too slowly to land presses as any limb does
+        // (`Materials::slow_fists_press`; the user's rule of 2026-11-22 that
+        // no bone may show through whole skin).
+        slow_fists_press: true,
         // The flesh round its head and neck joints moves with its nearer bone
         // alone (`Materials::neck_flesh_unshared`), so a struck head moves as
         // a head on a neck does.

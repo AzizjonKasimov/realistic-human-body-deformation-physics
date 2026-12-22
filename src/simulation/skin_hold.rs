@@ -262,6 +262,33 @@ impl World {
         (None, Vec::new())
     }
 
+    /// Each whole stretch of the skin round bone `index` (`skin_round_bone`),
+    /// its two points in the order that has `perpendicular` of the way from
+    /// the first to the second point out of the flesh. For the tools that
+    /// look into a run (`inspect::follow_skin`).
+    pub fn skin_stretches_round(&self, index: usize) -> Vec<[usize; 2]> {
+        if index >= self.bones.len() {
+            return Vec::new();
+        }
+        let (Some(outline), edges) = self.skin_round_bone(index) else {
+            return Vec::new();
+        };
+        let loop_ = &self.outlines[outline];
+        let points = loop_.points();
+        edges
+            .into_iter()
+            .filter(|&edge| self.skin_edge_whole(outline, edge))
+            .map(|edge| {
+                let (a, b) = (points[edge], points[next_around(edge, points.len())]);
+                if loop_.outward() > 0.0 {
+                    [a, b]
+                } else {
+                    [b, a]
+                }
+            })
+            .collect()
+    }
+
     /// Works out again, once the bones or the mesh have changed since, what
     /// the skin holds of each bone (`BoneInSkin`): for each place along it,
     /// how far inside the skin it is kept: half the stroke the drawing gives

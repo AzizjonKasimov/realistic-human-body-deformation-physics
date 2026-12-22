@@ -281,6 +281,16 @@ impl World {
         })
     }
 
+    /// Whether the fighter's fist on hand `index` goes too slowly over this
+    /// substep, `h` long, to land on what it meets, and so presses on it as
+    /// any limb does (`Materials::slow_fists_press`).
+    fn fist_too_slow(&self, index: usize, h: f64) -> bool {
+        self.materials.slow_fists_press
+            && self.bones.get(index).is_some_and(|hand| {
+                self.fist_in_flight(hand.body as usize, hand.limb) && self.too_slow_to_land(hand, h)
+            })
+    }
+
     /// Finds, as this substep begins, the bones of different bodies whose
     /// flesh overlaps or may overlap before it ends, and how hard each side
     /// is to move there.
@@ -298,7 +308,12 @@ impl World {
                 if a.body == b.body && !self.guard_meets_own_head(&a, &b) {
                     continue;
                 }
-                if self.punching_fist(first) != self.punching_fist(second) {
+                // A fist on its way out is left to its knuckles, which land
+                // on what it meets, unless it goes too slowly to land.
+                let fists = [self.punching_fist(first), self.punching_fist(second)];
+                if fists[0] != fists[1]
+                    && !self.fist_too_slow(if fists[0] { first } else { second }, h)
+                {
                     continue;
                 }
                 // A landed punch hits the head once, by its blow

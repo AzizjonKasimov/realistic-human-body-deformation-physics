@@ -13,6 +13,7 @@ mod follow;
 mod give;
 mod joints;
 mod names;
+mod skin_over;
 mod story;
 mod watchdogs;
 mod why;
@@ -27,6 +28,7 @@ pub use names::{
     actor_name, bone_name, joint_name, measure_text, nearest_bone, place_name, place_name_on,
     subject_name, subject_part, subject_spec, tool_name,
 };
+pub use skin_over::{follow_skin, followed_skin};
 pub use story::{story, totals};
 pub use watchdogs::{watchdog_lines, Trip, Watchdog, Watchdogs};
 pub use why::{explain, target_name, Why};

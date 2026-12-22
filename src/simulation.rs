@@ -846,6 +846,21 @@ pub struct Materials {
     /// al. 2008). False as built, so that the game's own fighters play as
     /// before; on for the AI's (`training::as_the_ais_learned`).
     pub punch_hits_once: bool,
+    /// Whether a side-view fighter's fist on its way out, but going too
+    /// slowly to land (`punch::LANDING_SPEED`), presses on the other fighter
+    /// as any limb does: bone on bone through the flesh between them
+    /// (`World::measure_clashes`), and with no dent of its own
+    /// (`World::land_strikes`). Treated as a fist in flight it fell between
+    /// the two: its bones passed the other's, for its knuckles to land
+    /// instead, and as it never landed, its landing's dent was pressed in
+    /// again on every substep. A cross setting off against a forehead that
+    /// came forward into it pressed the skin in 3 px that way, down past the
+    /// skull's outline, and bone showed through whole skin (2026-12-22,
+    /// `inspect::followed_skin`). A contact too slow to count as a hit is
+    /// still a contact, as Box2D solves it. False as built, so that the
+    /// game's own fighters play as before; on for the AI's
+    /// (`training::as_the_ais_learned`).
+    pub slow_fists_press: bool,
     /// Whether the flesh round a side-view fighter's head and neck joints
     /// moves with its nearer bone alone (`World::unshare_neck_flesh`), not
     /// shared between the skull and the neck's bone, or the neck's and the
@@ -1274,6 +1289,7 @@ impl Default for Materials {
             fist_lands_solved: false,
             fist_weight_from_arm: false,
             punch_hits_once: false,
+            slow_fists_press: false,
             neck_flesh_unshared: false,
             neck_pin_hertz: 0.0,
             neck_pin_damping_ratio: 0.0,
