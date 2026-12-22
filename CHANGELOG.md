@@ -2,6 +2,11 @@
 
 What each version of Realistic Physics changed, newest first. The game shows its version on the start screen and in its bottom-left corner, and every Short made from the game shows the version it was made with. Only the newest version is online.
 
+## v0.26 (2026-12-22)
+
+- In the Fight page's AI mode the fighters' arms last until the last round: they tire half as fast, and the break between rounds gives most of their strength back, so punches in the third round still hurt.
+- In AI mode a fighter who goes down no longer gets stuck bent over or on its knees: on its feet it is up again, and when a try at getting up goes nowhere, it lets go for a moment and tries again.
+
 ## v0.25 (2026-12-21)
 
 - In the Fight page's AI mode the punches hurt: the AI drives its shoulder and hips into them, and a hard punch to the head can rock a fighter, whose legs give for a moment, knock it down, or knock it out.

@@ -928,7 +928,8 @@ pub struct Materials {
     /// How many times as fast as holding still the side-view fighters' arm
     /// muscles tire shortening at their fastest, as they do throwing a punch
     /// (`fatigue.rs`): 1 at the rates measured on muscles holding still, and
-    /// 0 never tiring at all.
+    /// 0 never tiring at all. Half the hand-written fighters' for the AI's
+    /// (`training::as_the_ais_learned`).
     pub muscle_fatigue: f64,
     /// The dermis's shear modulus at small strain, in pascals, and its
     /// thickness, in metres; it stiffens `skin_stiffening_ratio` times once

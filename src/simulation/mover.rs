@@ -2307,7 +2307,10 @@ impl World {
                 }
                 let (low, high) = self.chest_ends(&rig);
                 let chest = super::follow::lean_up(frame.own(low), frame.own(high));
-                if down.ai_up(mover.stance.hips.1 - hips_up, chest.abs(), dt) {
+                let clear = self
+                    .fighter_low_point(body)
+                    .map_or(0.0, |low| (self.floor_y - low) / frame.height);
+                if down.ai_up(mover.stance.hips.1 - hips_up, chest.abs(), clear, dt) {
                     mover.down = None;
                 }
             } else if mover.down.as_ref().is_some_and(|down| !down.standing_up()) {
