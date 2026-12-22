@@ -13,6 +13,7 @@
 mod blood;
 mod body;
 mod bones;
+mod clothes;
 mod layers;
 mod pieces;
 mod rim;
@@ -24,6 +25,7 @@ use macroquad::prelude::*;
 
 use blood::*;
 use bones::*;
+use clothes::*;
 use layers::*;
 use pieces::*;
 use rim::*;
