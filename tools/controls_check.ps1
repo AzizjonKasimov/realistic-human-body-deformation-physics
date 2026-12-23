@@ -228,7 +228,7 @@ function Test-Control([string]$Control, [string]$Named) {
     }
 }
 
-# A phone's browser, opened to the link of the QR code.
+# A phone's browser, ready to open the QR code's link.
 function Start-Phone([int]$Fighter) {
     $phone = Start-HeadlessBrowser $Browser "controls-phone$Fighter"
     $phones[$Fighter] = $phone
@@ -244,7 +244,7 @@ function Start-Phone([int]$Fighter) {
     } | Out-Null
 }
 
-# A name typed on a phone's join screen, and Join tapped.
+# The QR code's link opened on a phone, a name typed, and Join tapped.
 function Join-Phone([int]$Fighter, [string]$Link) {
     $phone = $phones[$Fighter]
     $whose = "The $($sides[$Fighter]) fighter's phone"
