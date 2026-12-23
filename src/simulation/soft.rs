@@ -1221,18 +1221,6 @@ impl World {
         }
     }
 
-    /// How much further apart than its rest gap, in pixels, `joint` lets its
-    /// two anchors come before it holds them: a slipped joint's slack, by how
-    /// far it has slipped (`Materials::bone_joint_subluxation_slack`); none
-    /// for a whole joint, or for one held in its socket (`slip_play`).
-    pub(super) fn slip_slack(&self, joint: &BoneJoint) -> f64 {
-        if self.slip_play(joint) > 0.0 {
-            0.0
-        } else {
-            self.materials.bone_joint_subluxation_slack * joint.subluxation
-        }
-    }
-
     /// How joint `joint` holds its bones now, or `None` if it holds nothing:
     /// whole, or loose, as a break or an injury left it.
     pub(super) fn joint_hold(&self, joint: &BoneJoint) -> Option<JointHold> {
@@ -1246,7 +1234,11 @@ impl World {
             let play = self.slip_play(joint);
             return Some(JointHold {
                 rest: joint.rest,
-                length: joint.rest + self.slip_slack(joint),
+                length: if play > 0.0 {
+                    joint.rest
+                } else {
+                    joint.rest + m.bone_joint_subluxation_slack * joint.subluxation
+                },
                 rest_angle: joint.rest_angle,
                 min_angle: joint.min_angle - slack,
                 max_angle: joint.max_angle + slack,

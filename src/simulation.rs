@@ -5724,8 +5724,12 @@ impl World {
             let endpoint_load = a.load.max(b.load);
             let contusion = a.contusion.max(b.contusion).clamp(0.0, 1.0);
             // A fiber to a cut's ghost only holds a piece of a cut triangle in
-            // shape; the flesh it crosses tears, tires, and sets through the
-            // real fibers around it.
+            // shape; the flesh it crosses tires and sets through the real
+            // fibers around it. Stretched as far as flesh bears, it tears as
+            // they do: with every real fiber round it gone, one that never
+            // tore held a scrap of muscle like a rubber band no pull could
+            // break, and the scrap swung on it faster and faster until it
+            // left the picture.
             let real = !a.is_ghost() && !b.is_ghost();
             let fatigue_delta = if real {
                 tissue_fatigue_delta(
@@ -5834,7 +5838,7 @@ impl World {
             // How far it was stretched lately, fading over about a step.
             self.spring_wear[i].stress =
                 (self.spring_wear[i].stress * 0.28).max((body_stretch - 1.0).max(0.0));
-            if (real || trying("g")) && body_stretch > tear_stretch
+            if body_stretch > tear_stretch
                 || (real && endpoint_load > tear_impulse && body_stretch > load_tear_stretch)
             {
                 let midpoint = midpoint(a.position, b.position);
@@ -6401,17 +6405,7 @@ impl World {
             }
             // By the load its hold carries, not by how far a softer hold
             // than every joint's gives under it (`stretch_under_load`).
-            //
-            // The slack a slip leaves a joint is no stretch (`slip_slack`).
-            // Counted as one, a slipped joint pulled taut slipped further,
-            // which lengthened its slack, until it tore: an elbow one blow had
-            // put out was torn apart by the arm's own next punch.
-            let taut = if trying("no_r") {
-                len
-            } else {
-                (len - self.slip_slack(&joint)).max(0.0)
-            };
-            let stretch_ratio = self.stretch_under_load(i, taut / joint.rest.max(1.0));
+            let stretch_ratio = self.stretch_under_load(i, len / joint.rest.max(1.0));
             let impulse = a.load.max(b.load);
             joint.stress = (joint.stress * 0.73).max((stretch_ratio - 1.0).max(0.0));
             let relative_angle = wrap_angle(bone_angle(b) - bone_angle(a) - joint.rest_angle);

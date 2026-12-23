@@ -250,6 +250,16 @@ fn arm_slot(limb: Limb) -> Option<usize> {
     }
 }
 
+/// Whether an arm throws a punch with `joint`, one of its own from the
+/// collarbone to the wrist, as it is: not with it torn, nor out of place. A
+/// dislocated elbow is too painful to move, and often will not (AAOS
+/// OrthoInfo, Elbow Dislocation), and each punch thrown with one swung the
+/// forearm out against the slack the slip had left it, until the joint tore
+/// apart and the bone came out of the arm.
+fn throws(joint: &BoneJoint) -> bool {
+    !joint.broken && !joint.subluxated
+}
+
 impl World {
     /// The punch body `body`'s `limb` is throwing, if any.
     pub fn punch(&self, body: usize, limb: Limb) -> Option<&Punch> {
@@ -278,7 +288,6 @@ impl World {
         }
         let materials = self.materials;
         if self.limp(body, limb)
-            || self.muscle_torn_off(body, limb)
             || self.bodies[body].punches[arm]
                 .as_ref()
                 .is_some_and(|punch| punch.going_out(&materials))
@@ -304,30 +313,6 @@ impl World {
         }
     }
 
-    /// Whether so much of the muscle has come off one of the bones of body
-    /// `body`'s `limb` that it can throw no punch.
-    fn muscle_torn_off(&self, body: usize, limb: Limb) -> bool {
-        let share = if trying("q") {
-            3
-        } else if trying("q2") {
-            2
-        } else {
-            return false;
-        };
-        let mut ties = vec![(0, 0); self.bones.len()];
-        for tie in &self.bone_attachments {
-            let Some(bone) = self.bones.get(tie.bone) else {
-                continue;
-            };
-            if bone.body as usize == body && bone.limb == limb && !tie.holds_piece {
-                ties[tie.bone].0 += 1;
-                ties[tie.bone].1 += usize::from(tie.broken);
-            }
-        }
-        ties.iter()
-            .any(|&(all, torn)| torn > 0 && torn * share >= all)
-    }
-
     /// A punch by body `body`'s `limb`: the joints it drives, from the lower
     /// back out to the wrist, the pieces they join, and the path its fist
     /// takes, a straight line from where it stands in the guard to the
@@ -341,7 +326,6 @@ impl World {
         let joint_between = |from: BonePart, to: BonePart, limb: Limb| {
             self.bone_joints.iter().position(|joint| {
                 !joint.broken
-                    && !(trying("p") && joint.subluxated && limb != Limb::None)
                     && joint.drive.limb == limb
                     && self.joint_body(joint) == body
                     && self
@@ -364,6 +348,12 @@ impl World {
         let shoulder = joint_between(BonePart::Collarbone, BonePart::UpperArm, limb)?;
         let elbow = joint_between(BonePart::UpperArm, BonePart::Forearm, limb)?;
         let wrist = joint_between(BonePart::Forearm, BonePart::Hand, limb)?;
+        if [girdle, shoulder, elbow, wrist]
+            .iter()
+            .any(|&joint| !throws(&self.bone_joints[joint]))
+        {
+            return None;
+        }
         let hand = self.bones.iter().find(|bone| {
             bone.part == BonePart::Hand
                 && bone.limb == limb
@@ -504,7 +494,7 @@ impl World {
 
     /// Aims each punching arm's muscles along its punch's path, out to the
     /// pose and back to the guard, and ends punches that are done or whose
-    /// arm has gone limp.
+    /// arm has gone limp or can throw them no more (`throws`).
     pub(super) fn drive_punches(&mut self, dt: f64) {
         for state in &mut self.bodies {
             state.hip_shift = Vec2::default();
@@ -516,15 +506,11 @@ impl World {
                 continue;
             };
             punch.age += dt;
-            // An arm no longer in one piece throws nothing (`punch_pose`).
-            let torn = punch.swings[1..=4].iter().any(|swing| {
+            let hurt = punch.swings[1..=4].iter().any(|swing| {
                 let joint = self.bone_joints.get(swing.joint);
-                joint.is_some_and(|joint| joint.broken || trying("p") && joint.subluxated)
+                joint.is_some_and(|joint| !throws(joint))
             });
-            let over = punch.done(&self.materials)
-                || self.limp(body, limb)
-                || torn
-                || self.muscle_torn_off(body, limb);
+            let over = punch.done(&self.materials) || self.limp(body, limb) || hurt;
             let (lean, shoulder, elbow) = if over {
                 (0.0, 0.0, 0.0)
             } else {
@@ -1011,47 +997,16 @@ mod tests {
             .unwrap()
     }
 
-    /// An elbow a blow has put out of place stays so through the arm's own
-    /// punches, slipping no further. The slack a slip leaves it counted as a
-    /// stretch, the next punch pulled it taut, which slipped it further and
-    /// gave it more slack, until it tore, and the forearm came out of its
-    /// flesh.
+    /// An arm throws no punch with a joint torn or out of place: the punch it
+    /// was throwing is over, and it throws no other. With its elbow torn it
+    /// hangs from then on; with its wrist torn, or its elbow only out of
+    /// place, it holds its guard.
     #[test]
-    fn a_slipped_elbow_is_not_torn_apart_by_its_arm_s_own_punches() {
-        let mut world = create_layered_body(1280.0, 720.0, Materials::default());
-        let dt = world.materials.fixed_dt;
-        let elbow = joint_of(
-            &world,
-            Limb::RightArm,
-            BonePart::UpperArm,
-            BonePart::Forearm,
-        );
-        world.bone_joints[elbow].subluxated = true;
-        world.bone_joints[elbow].subluxation = 0.4;
-        for step in 0..300 {
-            let input = InputState {
-                punches: [(step % 30 == 0).then_some(Limb::RightArm), None],
-                ..InputState::default()
-            };
-            world.step(dt, &input, 1280.0);
-        }
-        let joint = world.bone_joints[elbow];
-        assert!(!joint.broken, "the slipped elbow tore");
-        assert!(
-            joint.subluxation < 0.5,
-            "the elbow slipped on from 0.4 of the way to {:.2}",
-            joint.subluxation
-        );
-    }
-
-    /// An arm whose elbow tears apart hangs from then on: the punch it was
-    /// throwing is over, and it throws no other. A torn wrist ends its
-    /// punches too, but leaves it its guard.
-    #[test]
-    fn an_arm_with_a_torn_elbow_hangs_and_punches_no_more() {
-        for (from, to, hangs) in [
-            (BonePart::UpperArm, BonePart::Forearm, true),
-            (BonePart::Forearm, BonePart::Hand, false),
+    fn an_arm_throws_no_punch_with_a_joint_torn_or_out_of_place() {
+        for (from, to, torn, hangs) in [
+            (BonePart::UpperArm, BonePart::Forearm, true, true),
+            (BonePart::Forearm, BonePart::Hand, true, false),
+            (BonePart::UpperArm, BonePart::Forearm, false, false),
         ] {
             let mut world = create_layered_body(1280.0, 720.0, Materials::default());
             let dt = world.materials.fixed_dt;
@@ -1064,19 +1019,23 @@ mod tests {
                 world.punch(0, limb).is_some(),
                 "the punch should be under way"
             );
-            // Pulled three times its rest gap apart, it tears.
             let joint = joint_of(&world, limb, from, to);
-            let rest = world.bone_joints[joint].rest;
-            let bone = world.bone_joints[joint].b;
-            let away = Vec2 {
-                x: 3.0 * rest.max(1.0),
-                y: 0.0,
-            };
-            let bone = &mut world.bones[bone];
-            (bone.a, bone.b) = (add(bone.a, away), add(bone.b, away));
-            (bone.previous_a, bone.previous_b) = (bone.a, bone.b);
-            world.judge_bone_joints();
-            assert!(world.bone_joints[joint].broken, "the joint did not tear");
+            if torn {
+                // Pulled three times its rest gap apart, it tears.
+                let away = Vec2 {
+                    x: 3.0 * world.bone_joints[joint].rest.max(1.0),
+                    y: 0.0,
+                };
+                let bone = world.bone_joints[joint].b;
+                let bone = &mut world.bones[bone];
+                (bone.a, bone.b) = (add(bone.a, away), add(bone.b, away));
+                (bone.previous_a, bone.previous_b) = (bone.a, bone.b);
+                world.judge_bone_joints();
+            } else {
+                world.bone_joints[joint].subluxated = true;
+                world.bone_joints[joint].subluxation = 0.4;
+            }
+            assert_eq!(world.bone_joints[joint].broken, torn);
             assert_eq!(world.limp(0, limb), hangs);
             world.step(dt, &InputState::default(), 1280.0);
             assert!(world.punch(0, limb).is_none(), "the arm punches on");

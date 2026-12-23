@@ -1593,6 +1593,55 @@ mod tests {
         }
     }
 
+    /// A fiber to a ghost tears where flesh would. All that was left to hold a
+    /// scrap of muscle, one stretched to eight times its length and held, and
+    /// the scrap swung on it faster and faster until it left the picture.
+    #[test]
+    fn a_fiber_to_a_ghost_tears_once_stretched_as_far_as_flesh_bears() {
+        let mut world = skin_patch(12, 10);
+        slash(&mut world, 124.0);
+        let ghost = |world: &World, point: usize| world.points[point].is_ghost();
+        let (thread, flesh) = (0..world.springs.len())
+            .find_map(|index| {
+                let Spring { a, b, broken, .. } = world.springs[index];
+                let flesh = match (ghost(&world, a), ghost(&world, b)) {
+                    (true, false) => b,
+                    (false, true) => a,
+                    _ => return None,
+                };
+                (!broken && !world.points[flesh].pinned).then_some((index, flesh))
+            })
+            .expect("the cut should tie flesh to its ghosts");
+        for index in 0..world.springs.len() {
+            let spring = world.springs[index];
+            if index != thread && (spring.a == flesh || spring.b == flesh) {
+                world.break_spring(index);
+            }
+        }
+        // Pulled away, twice as far off as the patch is high.
+        let dt = world.materials.fixed_dt;
+        world.points[flesh].pinned = true;
+        for _ in 0..40 {
+            world.points[flesh].home.y += PATCH_SPACING * 0.5;
+            world.step(dt, &InputState::default(), 640.0);
+        }
+        let most = world
+            .springs
+            .iter()
+            .zip(&world.spring_wear)
+            .filter(|(spring, _)| !spring.broken)
+            .map(|(spring, wear)| {
+                let (a, b) = (world.points[spring.a], world.points[spring.b]);
+                distance(a.position, b.position)
+                    / (spring.rest * wear.prestretch * wear.tear_stretch)
+            })
+            .fold(0.0, f64::max);
+        assert!(
+            most <= 1.0,
+            "a fiber holds at {most:.1} times the stretch that tears it"
+        );
+    }
+
     #[test]
     fn a_piece_holds_only_its_side_of_the_cut() {
         let mut triangle = Triangle::default();
