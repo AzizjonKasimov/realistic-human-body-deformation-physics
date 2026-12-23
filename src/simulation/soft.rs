@@ -353,10 +353,6 @@ impl World {
         // fiber for them each substep took a fiftieth of its step.
         let ghosts = self.points.iter().any(Point::is_ghost);
         self.split_step_into_substeps(substeps);
-        self.cut_off = self.flesh_cut_off();
-        self.let_go_of_strayed_flesh();
-        self.measure_adrift();
-        self.loose_skin = self.loose_skin();
         for substep in 0..substeps {
             // Work kept from an earlier substep no longer holds.
             self.substeps_begun += 1;
@@ -394,8 +390,8 @@ impl World {
             self.timed("attachments", Self::judge_attachments);
             self.timed("bone joints", Self::judge_bone_joints);
             self.refresh_inverse_masses();
-            self.timed("punch sides", Self::measure_punches);
             self.timed("bone pieces", Self::measure_bone_pieces);
+            self.timed("punch sides", Self::measure_punches);
             self.timed("blows land", |world| world.land_fist_blows(h));
             self.timed("limbs meet", |world| world.measure_clashes(h));
             self.timed("foot pieces", Self::measure_feet);
@@ -519,7 +515,7 @@ impl World {
         self.vertebrae.clear();
         self.stopped_ends.clear();
         self.side_motion.clear();
-        self.loose_skin.clear();
+        self.loose_flesh.clear();
         self.side_flesh.clear();
         self.side_bones.clear();
         self.tool_pressed.clear();
@@ -597,14 +593,7 @@ impl World {
                 point.previous = point.home;
                 continue;
             }
-            let mut travel = scale(subtract(point.position, point.previous), keep);
-            if trying("d") {
-                let most = 10_000.0 * h;
-                let far = hypot(travel.x, travel.y);
-                if far > most {
-                    travel = scale(travel, most / far);
-                }
-            }
+            let travel = scale(subtract(point.position, point.previous), keep);
             point.previous = point.position;
             point.position = add(point.position, travel);
             point.position.y += fall;
@@ -1224,11 +1213,23 @@ impl World {
     /// where it held it whole: a side-view fighter's joint slipped out of
     /// place, by how far it has slipped (`Materials::fighter_slip_play`);
     /// none for any other.
-    pub(super) fn slip_play(&self, joint: &BoneJoint) -> f64 {
-        if joint.subluxated && (trying("s") || self.side_fighter(self.joint_body(joint))) {
+    fn slip_play(&self, joint: &BoneJoint) -> f64 {
+        if joint.subluxated && self.side_fighter(self.joint_body(joint)) {
             self.materials.fighter_slip_play.max(0.0) * joint.rest * joint.subluxation
         } else {
             0.0
+        }
+    }
+
+    /// How much further apart than its rest gap, in pixels, `joint` lets its
+    /// two anchors come before it holds them: a slipped joint's slack, by how
+    /// far it has slipped (`Materials::bone_joint_subluxation_slack`); none
+    /// for a whole joint, or for one held in its socket (`slip_play`).
+    pub(super) fn slip_slack(&self, joint: &BoneJoint) -> f64 {
+        if self.slip_play(joint) > 0.0 {
+            0.0
+        } else {
+            self.materials.bone_joint_subluxation_slack * joint.subluxation
         }
     }
 
@@ -1245,11 +1246,7 @@ impl World {
             let play = self.slip_play(joint);
             return Some(JointHold {
                 rest: joint.rest,
-                length: if play > 0.0 {
-                    joint.rest
-                } else {
-                    joint.rest + m.bone_joint_subluxation_slack * joint.subluxation
-                },
+                length: joint.rest + self.slip_slack(joint),
                 rest_angle: joint.rest_angle,
                 min_angle: joint.min_angle - slack,
                 max_angle: joint.max_angle + slack,

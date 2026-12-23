@@ -450,6 +450,52 @@ fn same_motion(a: &World, b: &World) -> bool {
 #[cfg(test)]
 mod bare_tests {
     use super::*;
+
+    /// Bone at the bottom of an open knife's cut shows in a wound, as the
+    /// skin the blade parted lies beside it, though every fibre it crossed is
+    /// whole; and a bone out through skin that is whole shows as that still,
+    /// however the body is cut elsewhere.
+    #[test]
+    fn bone_in_a_knife_cut_shows_in_a_wound_and_elsewhere_through_whole_skin() {
+        use crate::inspect::{bare_bones, shown};
+        use crate::scenarios::{Gesture, Play, Scenario};
+        let gesture = Gesture::parse(
+            "knife:-0.600,0.900:wait=10:-0.108,0.409/4:down:0.096,0.329/12:up:0.293,0.325/3:wait=30:power=3",
+        )
+        .expect("a valid gesture");
+        let scenario = Scenario::custom(Play::Gesture(gesture));
+        let mut world = create_layered_body(1280.0, 720.0, Materials::default());
+        let dt = world.materials.fixed_dt;
+        let mut in_wounds = 0;
+        for frame in 0..scenario.frames() {
+            let input = scenario.input(frame, dt, body_frame(1280.0, 720.0));
+            world.step(dt, &input, 1280.0);
+            for bare in bare_bones(&world) {
+                match shown(&world, &bare) {
+                    Some(Shown::InWound) => in_wounds += 1,
+                    Some(kind) => panic!("bone {} shows {kind:?} on frame {frame}", bare.bone),
+                    None => {}
+                }
+            }
+        }
+        assert!(
+            in_wounds > 0,
+            "the cut bares no bone: this test shows nothing"
+        );
+        let forearm = world
+            .bones
+            .iter()
+            .position(|bone| bone.part == BonePart::Forearm)
+            .unwrap();
+        let bone = &mut world.bones[forearm];
+        (bone.a.x, bone.b.x) = (bone.a.x - 60.0, bone.b.x - 60.0);
+        assert!(
+            bare_bones(&world)
+                .iter()
+                .any(|bare| bare.bone == forearm && shown(&world, bare) == Some(Shown::Whole)),
+            "a forearm's bone beside its arm does not show through whole skin"
+        );
+    }
     use crate::inspect::{bare_bones, bone_name, BareBone};
     use crate::simulation::on_all_cores::{in_order, say};
 

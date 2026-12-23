@@ -26,10 +26,15 @@
 //! hundreds of pixels each way within a few frames, and it slid out of
 //! its skin.
 //!
-//! Skin that has come away from the muscle under it, as a cut's flap does,
-//! is no longer the bone's to carry (`World::loose_skin`): swung with the
-//! arm as part of it, a flap a knife had cut loose was flung across the
-//! window, and random knife cuts flung flesh three times as often.
+//! Flesh that has come loose is no longer the bone's to carry
+//! (`World::loose_flesh`): skin come away from the muscle under it, as a
+//! cut's flap does, muscle come away from its bone, and any piece cut or torn
+//! off (`cut_off.rs`). Swung with the arm as part of it, a flap a knife had
+//! cut loose was flung across the window, and random knife cuts flung flesh
+//! three times as often. Moved with the pelvis after a hammer had torn it off,
+//! the hip's muscle took every correction the hip's joints and hold made and
+//! none of the pull of the ties that would have balanced it: a quarter of a
+//! kilogram left the body at 35 m/s within a step.
 //!
 //! Every joint holds its bones so, the trunk's and the legs' as well as the
 //! arms'. With the arms' joints alone holding their flesh, the trunk's still
@@ -220,8 +225,7 @@ impl World {
     /// 290 px over ten frames, and slid out of its skin.
     pub(super) fn measure_bone_pieces(&mut self) {
         self.side_motion = vec![(Vec2::default(), 0.0); self.bones.len()];
-        self.loose_skin = self.loose_skin();
-        self.loose_muscle = self.loose_muscle();
+        self.measure_loose_flesh();
         self.side_flesh.resize_with(self.bones.len(), Vec::new);
         for flesh in &mut self.side_flesh {
             flesh.clear();
@@ -259,13 +263,7 @@ impl World {
             );
         }
         for (index, (point, hold)) in self.points.iter().zip(&self.point_holds).enumerate() {
-            if point.pinned
-                || point.is_ghost()
-                || self.loose_skin[index]
-                || self.loose_muscle.get(index) == Some(&true)
-                || (trying("b") && self.is_cut_off(index))
-                || self.is_adrift(index)
-            {
+            if point.pinned || point.is_ghost() || self.has_come_loose(index) {
                 continue;
             }
             for slot in 0..2 {
@@ -302,45 +300,45 @@ impl World {
         rib_cage::share_pieces(&mut self.bone_pieces, &self.fixed_bones, &self.bones);
     }
 
-    /// Each point of skin that has come away from the muscle under it, every
-    /// fat tie that held it broken, as a cut's flap comes away: no bone
-    /// carries it with its flesh.
-    pub(super) fn loose_skin(&self) -> Vec<bool> {
+    /// Finds the flesh that has come loose from what held it, which no bone
+    /// carries (`has_come_loose`): skin come away from the muscle under it,
+    /// every fat tie that held it broken, as a cut's flap comes away; muscle
+    /// come away from its bone, every tie that held it there broken; and
+    /// pieces cut or torn off (`cut_off.rs`). A point never tied is as the
+    /// flesh round it is held.
+    pub(super) fn measure_loose_flesh(&mut self) {
+        // How many ties each point has had, and how many of them broke.
         let mut ties = vec![(0u32, 0u32); self.points.len()];
-        for attachment in &self.attachments {
-            if let Some(count) = ties.get_mut(attachment.skin_point) {
+        let fat = self
+            .attachments
+            .iter()
+            .map(|tie| (tie.skin_point, tie.broken));
+        let to_bone = self
+            .bone_attachments
+            .iter()
+            .filter(|tie| !tie.holds_piece)
+            .map(|tie| (tie.point, tie.broken));
+        let mut broken_ties = 0;
+        for (point, broken) in fat.chain(to_bone) {
+            if let Some(count) = ties.get_mut(point) {
                 count.0 += 1;
-                if attachment.broken {
-                    count.1 += 1;
-                }
+                count.1 += u32::from(broken);
+                broken_ties += usize::from(broken);
             }
         }
-        ties.iter()
-            .map(|&(all, broken)| all > 0 && broken == all)
-            .collect()
+        self.look_for_pieces_cut_off(broken_ties);
+        self.loose_flesh.clear();
+        self.loose_flesh.extend(
+            ties.iter()
+                .zip(&self.cut_off)
+                .map(|(&(all, broken), &cut_off)| cut_off || (all > 0 && broken == all)),
+        );
     }
 
-    /// Each point of muscle that has come away from its bone, every tie that
-    /// held it there broken: no bone carries it with its flesh.
-    pub(super) fn loose_muscle(&self) -> Vec<bool> {
-        if !trying("m") {
-            return Vec::new();
-        }
-        let mut ties = vec![(0u32, 0u32); self.points.len()];
-        for tie in &self.bone_attachments {
-            if tie.holds_piece {
-                continue;
-            }
-            if let Some(count) = ties.get_mut(tie.point) {
-                count.0 += 1;
-                if tie.broken {
-                    count.1 += 1;
-                }
-            }
-        }
-        ties.iter()
-            .map(|&(all, broken)| all > 0 && broken == all)
-            .collect()
+    /// Whether no bone carries flesh `index` this substep
+    /// (`measure_loose_flesh`).
+    pub(super) fn has_come_loose(&self, index: usize) -> bool {
+        self.loose_flesh.get(index) == Some(&true)
     }
 
     /// Measures, as this substep begins, the two pieces each joint that

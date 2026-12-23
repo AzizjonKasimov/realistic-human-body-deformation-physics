@@ -231,11 +231,11 @@ impl Pushes {
 /// The parts of the body [`World::weigh_energy`] tells apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EnergyPart {
-    /// Skin that has come away from the muscle under it, still part of its
-    /// body's skin: a flap.
-    LooseSkin,
+    /// Flesh that has come loose from the muscle under it or from its bone
+    /// (`World::measure_loose_flesh`), but still hangs on the rest: a flap.
+    Loose,
     /// Flesh no fiber or fat joins to anything a bone holds: a piece cut or
-    /// torn off.
+    /// torn off (`cut_off.rs`).
     CutOff,
     /// All other flesh.
     Held,
@@ -244,7 +244,7 @@ pub enum EnergyPart {
 
 impl EnergyPart {
     pub const ALL: [EnergyPart; 4] = [
-        EnergyPart::LooseSkin,
+        EnergyPart::Loose,
         EnergyPart::CutOff,
         EnergyPart::Held,
         EnergyPart::Bones,
@@ -252,7 +252,7 @@ impl EnergyPart {
 
     pub fn name(self) -> &'static str {
         match self {
-            EnergyPart::LooseSkin => "loose skin",
+            EnergyPart::Loose => "loose flesh",
             EnergyPart::CutOff => "flesh cut off",
             EnergyPart::Held => "flesh held",
             EnergyPart::Bones => "bones",
@@ -438,26 +438,23 @@ impl World {
         if self.energy.is_none() {
             return;
         }
-        let parts = self.energy_parts();
+        self.measure_loose_flesh();
+        let parts: Vec<EnergyPart> = self
+            .loose_flesh
+            .iter()
+            .zip(&self.cut_off)
+            .map(|(&loose, &cut_off)| match (cut_off, loose) {
+                (true, _) => EnergyPart::CutOff,
+                (false, true) => EnergyPart::Loose,
+                (false, false) => EnergyPart::Held,
+            })
+            .collect();
         let began = self.energies(&parts);
         self.energy = Some(EnergyGiven {
             began,
             phases: Vec::new(),
             parts,
         });
-    }
-
-    /// Which part of the body each point of flesh belongs to now.
-    fn energy_parts(&self) -> Vec<EnergyPart> {
-        self.loose_skin()
-            .into_iter()
-            .zip(self.flesh_cut_off())
-            .map(|(loose, cut_off)| match (cut_off, loose) {
-                (true, _) => EnergyPart::CutOff,
-                (false, true) => EnergyPart::LooseSkin,
-                (false, false) => EnergyPart::Held,
-            })
-            .collect()
     }
 
     /// What each part of the body moves with now, in joules.

@@ -1386,9 +1386,6 @@ pub struct PointHold {
     /// fighter's skull or clenched fist, and moves with it as part of it
     /// (`shaped_bones.rs`): its posture binds it to that bone alone.
     pub bony: bool,
-    /// Whether the point was pulled off its place on the skeleton, which
-    /// nothing holds it to any more: its posture binds it to no bone.
-    pub strayed: bool,
 }
 
 /// A fiber of tissue as the solver reads it on every pass of every substep:
@@ -2668,16 +2665,13 @@ pub struct World {
     /// about the centre of its piece, which the flesh held to it follows
     /// (`World::move_flesh_with_sides`).
     side_motion: Vec<(Vec2, f64)>,
-    /// Each point of skin come away from the muscle under it this substep,
-    /// which no bone carries with its flesh (`World::loose_skin`).
-    loose_skin: Vec<bool>,
-    /// Each point of muscle come away from its bone (`World::loose_muscle`).
-    loose_muscle: Vec<bool>,
-    /// Which points of flesh are cut or torn off their body (`cut_off.rs`).
+    /// Which points of flesh have come loose from what held them this
+    /// substep, which no bone carries (`World::measure_loose_flesh`).
+    loose_flesh: Vec<bool>,
+    /// Which of them are of a piece cut or torn off its body (`cut_off.rs`),
+    /// and how much had come apart when that was last looked for.
     cut_off: Vec<bool>,
-    /// Which points of torn flesh lie too far off their place for a bone to
-    /// carry them (`cut_off.rs`).
-    adrift: Vec<bool>,
+    cut_off_after: cut_off::ComeApart,
     /// The flesh each bone carries in its piece this substep, each point
     /// with its share (`sides::share_of`).
     side_flesh: Vec<Vec<(usize, f64)>>,
@@ -2800,10 +2794,9 @@ impl World {
             stopped_ends: Vec::new(),
             foot_floor_shares: Vec::new(),
             side_motion: Vec::new(),
-            loose_skin: Vec::new(),
-            loose_muscle: Vec::new(),
+            loose_flesh: Vec::new(),
             cut_off: Vec::new(),
-            adrift: Vec::new(),
+            cut_off_after: Default::default(),
             side_flesh: Vec::new(),
             side_bones: Vec::new(),
             settling: Vec::new(),
@@ -5994,11 +5987,8 @@ impl World {
             let stress_threshold = (self.materials.tear_propagation_stress_threshold
                 - exposure * 0.08)
                 .clamp(0.08, 1.0);
-            // Where the blade has just been: its load on the flesh dies away
-            // over a few steps.
             let threshold = self.materials.tear_propagation_load_threshold;
-            let at_blade = !trying("t") || endpoint_load >= 0.5 * threshold;
-            if at_blade
+            if blade_was_at(endpoint_load, threshold)
                 && (stress >= stress_threshold
                     || fatigue >= self.materials.tear_propagation_fatigue_threshold)
                 || endpoint_load >= threshold
@@ -6150,9 +6140,9 @@ impl World {
             let weakened_load_threshold = load_threshold * (1.0 - exposure * 0.24).clamp(0.66, 1.0);
             let weakened_stress_threshold =
                 stress_threshold * (1.0 - exposure * 0.22).clamp(0.70, 1.0);
-            let at_blade = !trying("t") || local_load >= 0.5 * load_threshold;
             if local_load < weakened_load_threshold
-                && (attachment_stress < weakened_stress_threshold || !at_blade)
+                && (attachment_stress < weakened_stress_threshold
+                    || !blade_was_at(local_load, load_threshold))
             {
                 continue;
             }
@@ -6411,13 +6401,12 @@ impl World {
             }
             // By the load its hold carries, not by how far a softer hold
             // than every joint's gives under it (`stretch_under_load`).
-            // A slipped joint pulled taut in the slack it has is not stretched.
-            let slack = if trying("r") && joint.subluxated && self.slip_play(&joint) <= 0.0 {
-                self.materials.bone_joint_subluxation_slack * joint.subluxation
-            } else {
-                0.0
-            };
-            let taut = (len - slack).max(0.0);
+            //
+            // The slack a slip leaves a joint is no stretch (`slip_slack`).
+            // Counted as one, a slipped joint pulled taut slipped further,
+            // which lengthened its slack, until it tore: an elbow one blow had
+            // put out was torn apart by the arm's own next punch.
+            let taut = (len - self.slip_slack(&joint)).max(0.0);
             let stretch_ratio = self.stretch_under_load(i, taut / joint.rest.max(1.0));
             let impulse = a.load.max(b.load);
             joint.stress = (joint.stress * 0.73).max((stretch_ratio - 1.0).max(0.0));
@@ -12507,14 +12496,24 @@ fn bone_contact_mass(bone: BoneSegment, scale: f64) -> f64 {
     (bone.rest_length * bone.radius.max(1.0) * bone.radius.max(1.0) * scale.max(0.1)).max(1.0)
 }
 
-/// Point `index` belonged to flesh at the start of the step (see
-/// [`World::flesh_points`]); a point the mask does not cover yet counts.
+/// Whether the blade has only just been at flesh that bears `load`, which dies
+/// away over some ten steps once it has passed, against the load `running_on`
+/// at which its cut runs on by the blade's push alone. Only there does a cut
+/// run on, or its skin come away, because it is stretched: with the knife
+/// merely in the hand, a cut hand's punches stretched its edges, and the cut
+/// ran up the whole arm in a fifth of a second and stripped it.
+fn blade_was_at(load: f64, running_on: f64) -> bool {
+    load >= 0.5 * running_on
+}
+
 /// Skin is open along this spring: it broke, a blade cut across it, or it
 /// is a lip of an opened cut.
 fn spring_opens_skin(spring: &Spring, wear: &SpringWear) -> bool {
     spring.broken || wear.cut || wear.twin != MISSING_SPRING
 }
 
+/// Point `index` belonged to flesh at the start of the step (see
+/// [`World::flesh_points`]); a point the mask does not cover yet counts.
 fn is_flesh(flesh: &[bool], index: usize) -> bool {
     flesh.get(index).copied().unwrap_or(true)
 }

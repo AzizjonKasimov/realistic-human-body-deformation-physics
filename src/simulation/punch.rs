@@ -316,7 +316,6 @@ impl World {
         let joint_between = |from: BonePart, to: BonePart, limb: Limb| {
             self.bone_joints.iter().position(|joint| {
                 !joint.broken
-                    && !(trying("p") && joint.subluxated && limb != Limb::None)
                     && joint.drive.limb == limb
                     && self.joint_body(joint) == body
                     && self
@@ -460,18 +459,16 @@ impl World {
         // between the bones they hold with their flesh (`sides.rs`): shared
         // by how much each point is held to each bone, the punch's muscles
         // and the joints moved the flesh at the wrist by different shares,
-        // and a fist landing on the hand pulled the wrist apart.
-        // Skin come away from its muscle is no bone's to carry
-        // (`World::loose_skin`).
-        let loose = self.loose_skin();
+        // and a fist landing on the hand pulled the wrist apart. Flesh that has
+        // come loose is no bone's to carry, whenever in the punch it does
+        // (`World::has_come_loose`).
         let share = self
             .point_holds
             .iter()
-            .zip(loose)
-            .map(|(hold, loose)| {
+            .map(|hold| {
                 let binding = hold.posture;
                 (0..2)
-                    .filter(|&slot| !loose && bones.get(binding.bones[slot]) == Some(&true))
+                    .filter(|&slot| bones.get(binding.bones[slot]) == Some(&true))
                     .map(|slot| super::sides::share_of(binding.weights[slot]))
                     .sum()
             })
@@ -493,18 +490,11 @@ impl World {
                 continue;
             };
             punch.age += dt;
-            let torn = trying("l")
-                && punch.swings[1..=4].iter().any(|swing| {
-                    self.bone_joints
-                        .get(swing.joint)
-                        .is_some_and(|joint| joint.broken)
-                })
-                || trying("p")
-                    && punch.swings[1..=4].iter().any(|swing| {
-                        self.bone_joints
-                            .get(swing.joint)
-                            .is_some_and(|joint| joint.broken || joint.subluxated)
-                    });
+            // An arm no longer in one piece throws nothing (`punch_pose`).
+            let torn = punch.swings[1..=4].iter().any(|swing| {
+                let joint = self.bone_joints.get(swing.joint);
+                joint.is_some_and(|joint| joint.broken)
+            });
             let over = punch.done(&self.materials) || self.limp(body, limb) || torn;
             let (lean, shoulder, elbow) = if over {
                 (0.0, 0.0, 0.0)
@@ -791,10 +781,7 @@ impl World {
             if point.pinned
                 || point.is_ghost()
                 || point.body as usize != swing.body
-                || (trying("b") && self.is_cut_off(index))
-                || self.has_strayed(index)
-                || self.is_adrift(index)
-                || self.loose_muscle.get(index) == Some(&true)
+                || self.has_come_loose(index)
             {
                 continue;
             }
@@ -857,16 +844,13 @@ impl World {
                 }
             }
         }
-        let off: Vec<bool> = (0..self.points.len())
-            .map(|index| {
-                (trying("b") && self.is_cut_off(index))
-                    || self.has_strayed(index)
-                    || self.is_adrift(index)
-                    || self.loose_muscle.get(index) == Some(&true)
-            })
-            .collect();
+        let loose = &self.loose_flesh;
         for (index, point) in self.points.iter_mut().enumerate() {
-            if point.pinned || point.is_ghost() || point.body as usize != swing.body || off[index] {
+            if point.pinned
+                || point.is_ghost()
+                || point.body as usize != swing.body
+                || loose.get(index) == Some(&true)
+            {
                 continue;
             }
             let at = point.previous;

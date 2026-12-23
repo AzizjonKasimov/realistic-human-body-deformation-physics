@@ -663,10 +663,6 @@ impl World {
             if point.pinned || point.is_ghost() || self.moves_as_bone(index) {
                 continue;
             }
-            if trying("c") && self.is_cut_off(index) {
-                self.point_holds[index].posture_impulse = Vec2::default();
-                continue;
-            }
             let turgor = turgor_by_body
                 .get(point.body as usize)
                 .copied()
@@ -754,7 +750,6 @@ impl World {
             if point.pinned
                 || point_hold.posture_impulse == Vec2::default()
                 || self.moves_as_bone(index)
-                || (trying("c") && self.is_cut_off(index))
             {
                 continue;
             }
@@ -1558,16 +1553,18 @@ impl World {
         }
     }
 
-    /// Joint `joint` tore apart: if that leaves its limb hanging, its muscles
-    /// let go.
+    /// Joint `joint` tore apart: a shoulder or an elbow leaves the arm
+    /// hanging, as a broken bone does, its muscles let go. An arm whose elbow
+    /// is torn cannot be held up or thrown (AAOS OrthoInfo, Elbow
+    /// Dislocation); held in its guard at the shoulder all the same, and swung
+    /// with the body as the other arm punched, its forearm whipped about at 13
+    /// m/s and tore out of its flesh. A torn wrist leaves the rest of the arm
+    /// to hold itself up.
     pub(super) fn let_go_of_torn_limb(&mut self, joint: &BoneJoint) {
-        if !trying("l") {
-            return;
-        }
-        let Some((inner, outer)) = self.bones.get(joint.a).zip(self.bones.get(joint.b)) else {
+        let part = |bone: usize| self.bones.get(bone).map(|bone| (bone.part, bone.limb));
+        let (Some((inner, _)), Some((outer, limb))) = (part(joint.a), part(joint.b)) else {
             return;
         };
-        let (inner, outer, limb) = (inner.part, outer.part, outer.limb);
         if matches!(
             (inner, outer),
             (BonePart::Collarbone, BonePart::UpperArm) | (BonePart::UpperArm, BonePart::Forearm)
