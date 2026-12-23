@@ -1,8 +1,7 @@
 """Starts the MuJoCo gym's AI punching by copying a scripted punch: the
 AI's own standing and stepping kept, and while a punch is under way its arm
-and trunk doing what a simple script does, as the engine's one AI began by
-copying its five teachers (`one_ai.py`'s `copy_teachers`). PPO practice then
-goes on from the copy (`ppo.py --init RUN\\policy.pt`).
+and trunk doing what a simple script does. PPO practice then goes on from the
+copy (`ppo.py --init RUN\\policy.pt`).
 
     .venv_mujoco\\Scripts\\python.exe -I tools\\motion\\mujoco\\copy_teacher.py --init RUN\\policy.pt --out RUN2 [--samples 64000]
 

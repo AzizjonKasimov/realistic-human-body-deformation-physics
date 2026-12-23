@@ -122,7 +122,7 @@ fn rise(seed: u64) -> Rise {
         step_world(&mut world, &[]);
         let down = world.fighter_fallen(0);
         if trace && step + 3 >= LET_GO && step % 6 == 0 {
-            let (rig, frame) = crate::simulation::follow::fighter_of(&world, 0);
+            let (rig, frame) = crate::simulation::reading::fighter_of(&world, 0);
             let at = |place: Vec2| frame.own(place);
             println!(
                 "  {:5.2} s after it was let go: {}, chest {:+4.0} degrees, hips {:.2} high {:+.2} on, neck {:.2}, head {:.2}, strength {:.2}",
@@ -365,7 +365,7 @@ fn a_knee_on_the_floor_bears_on_bone() {
             step_world(&mut world, &[]);
         }
         world.drop_fighter(0, 10.0, tipped);
-        let (rig, _) = crate::simulation::follow::fighter_of(&world, 0);
+        let (rig, _) = crate::simulation::reading::fighter_of(&world, 0);
         let mut lowest = f64::INFINITY;
         for _ in 0..150 {
             step_world(&mut world, &[]);

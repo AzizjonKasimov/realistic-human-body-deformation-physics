@@ -8,14 +8,14 @@
 //! fighter stands; each bone's piece, the bone with its share of
 //! the flesh (`sides.rs`), with its mass, centre and turning mass; each
 //! joint's anchor, rest angle, range, muscles (`JointDrive`) and its turn as
-//! the AI reads it (`follow::read_fighter`), with the strength each way of
+//! the AI reads it (`reading::read_fighter`), with the strength each way of
 //! the turn; the soles of the feet; and what the AI sees of the fighter as
 //! it stands (`one_ai::free_observation`), to check a copy's readings
 //! against. Tests only.
 
-use super::follow::{fighter_of, read_fighter};
 use super::mover::turn_range;
-use super::training::{ai_materials, Clip, TRAINING_WIDTH};
+use super::reading::{fighter_of, read_fighter};
+use super::training::{ai_materials, Clip};
 use super::*;
 use crate::inspect::joint_name;
 use std::fmt::Write as _;
@@ -42,8 +42,8 @@ fn numbers(values: &[f64]) -> String {
 }
 
 /// Writes the AI fighter's skeleton as JSON (`cargo test --release --lib
-/// print_skeleton -- --ignored --nocapture`): the fighter built as training
-/// builds it (`training::Env::new`: `ai_materials` with fixed20's settings,
+/// print_skeleton -- --ignored --nocapture`): the fighter alone in a wide
+/// world (`ai_materials` with fixed20's settings,
 /// or `RP_SET=a=1,b=2`, settled and stood 60 steps more), to `RP_SKELETON`
 /// (default `output\mujoco\skeleton.json`).
 #[test]
@@ -54,8 +54,8 @@ fn print_skeleton() {
         |text| text.split(',').map(|s| s.trim().to_string()).collect(),
     );
     let materials = ai_materials(&settings);
-    // As `training::Env::new` builds a training fighter.
-    let width = TRAINING_WIDTH;
+    // Four of the game's worlds wide, the fighter about the middle.
+    let width = 4.0 * crate::scenarios::SCENARIO_WIDTH;
     let mut frame = crate::world_frame();
     frame.origin.x += (width - crate::scenarios::SCENARIO_WIDTH) / 2.0;
     let mut world = fighter::create_side_fighter_in(frame, materials);

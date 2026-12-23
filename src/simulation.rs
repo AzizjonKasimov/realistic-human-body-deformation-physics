@@ -16,7 +16,6 @@ mod feet_on_floor;
 mod fighter;
 #[cfg(test)]
 mod folded_joints;
-mod follow;
 mod grid;
 mod journal;
 pub(crate) mod kept;
@@ -29,11 +28,12 @@ mod one_ai;
 mod outline;
 mod pairs;
 mod phases;
-pub mod play;
+pub mod policy;
 mod practice_pool;
 #[cfg(test)]
 mod properties;
 mod punch;
+mod reading;
 mod rise;
 mod rocked;
 #[cfg(test)]

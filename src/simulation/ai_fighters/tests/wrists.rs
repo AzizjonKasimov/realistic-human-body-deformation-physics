@@ -22,7 +22,7 @@
 
 use super::*;
 use crate::profile::{Hinge, Side};
-use crate::simulation::follow::fighter_of;
+use crate::simulation::reading::fighter_of;
 use crate::simulation::sight::PunchKind;
 
 /// How long each fight lasts, as `print_ai_fight_punches` plays it.

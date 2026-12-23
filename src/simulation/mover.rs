@@ -1015,7 +1015,7 @@ impl World {
                     continue;
                 }
                 let (low, high) = self.chest_ends(&rig);
-                let chest = super::follow::lean_up(frame.own(low), frame.own(high));
+                let chest = super::reading::lean_up(frame.own(low), frame.own(high));
                 let clear = self
                     .fighter_low_point(body)
                     .map_or(0.0, |low| (self.floor_y - low) / frame.height);

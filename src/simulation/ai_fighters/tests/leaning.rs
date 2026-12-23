@@ -29,7 +29,7 @@ use std::sync::Mutex;
 
 use super::falls::{fight_input, fight_play};
 use super::*;
-use crate::simulation::follow::fighter_of;
+use crate::simulation::reading::fighter_of;
 
 const FIGHT_SECONDS: f64 = 20.0;
 /// How far past its front-most foot's ball (or behind its rear-most foot's
@@ -174,7 +174,7 @@ fn read(world: &World, body: usize, push: (f64, f64)) -> Row {
     let mut row = Row {
         up: !world.fighter_fallen(body),
         made: world.ai_clip(body).map_or(-1, |clip| match clip {
-            Clip::Stand | Clip::Bounce => 0,
+            Clip::Stand => 0,
             Clip::Advance => 1,
             Clip::Retreat => 2,
             Clip::Jab => 3,
@@ -237,9 +237,7 @@ fn moves_header() -> String {
 fn moves_line(world: &World, seed: u64, step: usize, body: usize, row: &Row) -> String {
     let fighter = read_fighter(world, body);
     let ai = world.bodies[body].ai.as_ref();
-    let played = ai
-        .and_then(|ai| ai.action.as_ref())
-        .map_or(0, |action| action.steps);
+    let played = ai.and_then(|ai| ai.action).unwrap_or(0);
     let mut out = format!(
         "{seed},{step},{body},{},{},{played}",
         u8::from(row.up),

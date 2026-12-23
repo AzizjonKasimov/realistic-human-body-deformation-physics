@@ -636,8 +636,8 @@ pub(crate) fn boxer_stance() -> Pose {
 /// The stance a side-view fighter is built in and stands in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Stance {
-    /// The hips square to the opponent ([`square_stance`]): the first AIs'
-    /// fighters', which the Moves page plays.
+    /// The hips square to the opponent ([`square_stance`]): a fighter's built
+    /// without `Materials::boxer_stance`.
     #[default]
     Square,
     /// A boxer's, the hips turned side-on and the rear leg reaching back

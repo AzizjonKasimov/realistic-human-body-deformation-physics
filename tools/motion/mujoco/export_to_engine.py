@@ -1,6 +1,6 @@
 """Folds an AI trained in the MuJoCo copy (`ppo.py`'s `policy.pt`) into the
 engine's actor (`xqc.Actor`) and writes it as the engine plays it, with a
-run folder that `train.py --one-ai --init` goes on from.
+run folder that `train.py --init` goes on from.
 
     .venv_mujoco\\Scripts\\python.exe -I tools\\motion\\mujoco\\export_to_engine.py RUN [--policy policy.pt] [--base FIXED20] [--fresh] [--set NAME=VALUE]
 
@@ -16,7 +16,7 @@ other's whole body in, one from before it saw that with no weight on it, and
 NAME=VALUE` lays a setting over them, such as `muscle_lag=0.02` for an AI
 practised on muscles that follow a command over that long),
 and `learner.pt`: `--base`'s learner with this actor in place of its own and
-no practice memory, for `train.py --one-ai --init RUN\\engine --fresh-critics
+no practice memory, for `train.py --init RUN\\engine --fresh-critics
 --fresh-buffer`. `--fresh` writes the control instead, into `RUN\\fresh\\`: a new
 actor as XQC starts one, in the same learner.
 

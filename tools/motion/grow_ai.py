@@ -1,4 +1,4 @@
-"""Grows a one-AI run (`train.py --one-ai`) to a fighter built another way,
+"""Grows a one-AI run (`train.py`) to a fighter built another way,
 so that a retrain starts from the AI it was, not from nothing (the Fighter
 AI plan's step 3, 2026-12-05: the released AI learned on feet with toes in
 the game's stance, and the AI's fighter is now a boxer's stance on stiff
@@ -29,7 +29,7 @@ marked growing (`xqc.Actors`): they keep the length they learn until they
 reach 1. The replay buffer, gathered on the old body, is left behind; the
 critics, the temperature, the reward scale and the judge come along.
 
-It writes NEW_RUN/learner.pt (for `train.py --one-ai --init NEW_RUN`),
+It writes NEW_RUN/learner.pt (for `train.py --init NEW_RUN`),
 judge.pt, policy.pt, and ais/free.bin with its settings.txt, so that the grown
 AI can be measured on the new body before it practises (`RP_AIS`).
 """

@@ -3,7 +3,7 @@ so that a run with the change starts from the AI it was, acting exactly as
 it did, and a test of the change against the same AI without it is fair:
 
     python tools/motion/reshape_ai.py --from RUN --out NEW_RUN --present-speeds
-    python tools/motion/train.py --one-ai --init NEW_RUN --fresh-buffer ... --set ai_present_speeds=true
+    python tools/motion/train.py --init NEW_RUN --fresh-buffer ... --set ai_present_speeds=true
 
 --present-speeds (`Materials::ai_present_speeds`, 2026-12-08): the AI sees
 its speeds as the solver carries them on, over the world's last step, where

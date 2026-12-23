@@ -22,9 +22,8 @@
 //! stood on it and on how many steps the floor's grip held it where a dry
 //! floor would have let it slide (`feet_on_floor.rs`), the joints that stood
 //! `FAR_PAST_DEG` or more past their ranges, and those that pulled with all
-//! their muscles' strength over the last half second, counted as training
-//! counts them (`training::Env::log_strength`). Then it sums the falls up by
-//! kind, beside the same measures over every step the fighters stood, so
+//! their muscles' strength over the last half second. Then it sums the falls
+//! up by kind, beside the same measures over every step the fighters stood, so
 //! that what comes before a fall can be told from what they do all the
 //! time.
 //!
@@ -42,7 +41,7 @@ use std::sync::Mutex;
 use super::*;
 use crate::scenarios::Gesture;
 use crate::simulation::feet_on_floor::{FeetOnFloor, FeetWatch};
-use crate::simulation::follow::fighter_of;
+use crate::simulation::reading::fighter_of;
 use crate::simulation::training::{place_name, place_ways, METRES};
 
 /// How long before a fall the read-out looks, in steps of the world: a
@@ -125,7 +124,7 @@ fn moment(world: &World, body: usize, hit: bool, feet: ([f64; 2], [bool; 2])) ->
             // A pose's turns are `-facing` times the window's (`read_body`).
             past_deg[place] = -frame.facing * past * 180.0 / std::f64::consts::PI;
         }
-        // As training counts it (`Env::log_strength`).
+        // Whether its muscles pulled their hardest on the last substep.
         let limit = world.drive_limit(&joint) * h * world.muscle_strength(world.joint_body(&joint));
         if limit <= 0.0 {
             continue;
@@ -141,7 +140,7 @@ fn moment(world: &World, body: usize, hit: bool, feet: ([f64; 2], [bool; 2])) ->
         full[place] = (-frame.facing * window_way) as i8;
     }
     Moment {
-        clip: world.bodies[body].ai.as_ref().map(|ai| ai.follow.clip),
+        clip: world.bodies[body].ai.as_ref().map(|ai| ai.clip),
         hit,
         slid_cm: feet.0,
         past_grip: feet.1,
@@ -157,7 +156,7 @@ fn move_name(clip: Option<Clip>) -> &'static str {
         Some(Clip::Retreat) => "stepping back",
         Some(Clip::Advance) => "stepping in",
         Some(Clip::Jab | Clip::Cross) => "punching",
-        Some(Clip::Stand | Clip::Bounce) => "standing",
+        Some(Clip::Stand) => "standing",
         None => "no move",
     }
 }

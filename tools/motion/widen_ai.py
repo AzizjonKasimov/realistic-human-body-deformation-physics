@@ -1,4 +1,4 @@
-"""Widens a one-AI run's networks (`train.py --one-ai`), so that a wider
+"""Widens a one-AI run's networks (`train.py`), so that a wider
 actor and critics go on from what the narrower ones learned, for the Fighter
 AI plan's test of network size (2026-12-05: 5 minutes at today's size, actor
 4 x 256 and critics 4 x 512, against 5 minutes wider; BRC, Nauman et al.
@@ -12,7 +12,7 @@ afresh rather than copied): their incoming weights are random rows of unit
 length, as XQC's weight normalisation keeps them, their batch norms plain,
 and the next layer, or the head, takes them in at zero weight. So the wider
 networks compute exactly what the narrower ones did, in play and in
-learning, until they learn to use the new units; `train.py --one-ai --init
+learning, until they learn to use the new units; `train.py --init
 NEW --actor-width ... --critic-width ...` goes on from them, the buffer and
 the judge included. It writes NEW/learner.pt, judge.pt, policy.pt, and
 ais/free.bin with the run's settings.txt, and checks that the widened actor

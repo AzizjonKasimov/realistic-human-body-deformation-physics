@@ -1,5 +1,5 @@
 //! Worker threads kept for a whole practice, stepping the pairs of fighters
-//! that train the movement AI (`PairVecEnv`, `train_env --pairs`).
+//! that train the movement AI (`PairVecEnv`, `train_env`).
 //!
 //! Started afresh for each step, as before, eight threads took 2.7 to 7 ms
 //! of a step to begin (`train_env --bench`, 2026-12-06), and each thread
@@ -191,12 +191,6 @@ impl<T: Send + 'static, R: Send + 'static> Pool<T, R> {
                 .wait(queue)
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
-    }
-
-    /// `look` at item `index`, once no item is under way.
-    pub(super) fn with<X>(&self, index: usize, look: impl FnOnce(&mut T) -> X) -> X {
-        self.settle();
-        look(&mut lock(&self.shared.slots[index]).item)
     }
 
     /// `look` at every item in turn, once no item is under way, collecting

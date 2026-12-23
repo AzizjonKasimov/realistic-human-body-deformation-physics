@@ -52,7 +52,7 @@ fn print_replay() {
     for _ in 0..60 {
         step_world(&mut world, &[]);
     }
-    world.hand_the_ais_to_training(None, true, None, false);
+    world.hand_the_ais_to_training(false);
     world.practise_ais();
     let still: Vec<f32> = {
         let mut action = one_ai::free_action(&world, 1, &[0.0; ACTION_SIZE]);
@@ -291,7 +291,7 @@ fn replay_line(world: &World, time: f64, action: usize) -> String {
     let reading = read_fighter(world, 0);
     let (rig, frame) = fighter_of(world, 0);
     let pelvis = &world.bones[rig.pelvis];
-    let pelvis_lean = crate::simulation::follow::lean_up(frame.own(pelvis.b), frame.own(pelvis.a));
+    let pelvis_lean = crate::simulation::reading::lean_up(frame.own(pelvis.b), frame.own(pelvis.a));
     let mut values = vec![
         time,
         action as f64,
@@ -334,7 +334,7 @@ fn print_foot_grip() {
     for _ in 0..60 {
         step_world(&mut world, &[]);
     }
-    world.hand_the_ais_to_training(None, true, None, false);
+    world.hand_the_ais_to_training(false);
     world.practise_ais();
     let still: Vec<Vec<f32>> = (0..2)
         .map(|body| {
@@ -447,7 +447,7 @@ fn print_blow() {
     for _ in 0..60 {
         step_world(&mut world, &[]);
     }
-    world.hand_the_ais_to_training(None, true, None, false);
+    world.hand_the_ais_to_training(false);
     world.practise_ais();
     let still: Vec<f32> = {
         let mut action = one_ai::free_action(&world, 1, &[0.0; ACTION_SIZE]);

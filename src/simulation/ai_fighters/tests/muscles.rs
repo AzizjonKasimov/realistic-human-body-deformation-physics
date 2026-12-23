@@ -7,8 +7,8 @@
 
 use super::falls::{fight_input, fight_play};
 use super::*;
-use crate::simulation::follow::fighter_of;
 use crate::simulation::on_all_cores::all_in_order;
+use crate::simulation::reading::fighter_of;
 use crate::simulation::soft::JointTurn;
 
 /// The joints of the legs among the AI's sixteen (`Hinge::ALL`): each side's
