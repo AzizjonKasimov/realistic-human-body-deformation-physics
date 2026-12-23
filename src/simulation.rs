@@ -36,6 +36,8 @@ mod practice_pool;
 mod properties;
 mod punch;
 mod reading;
+#[cfg(test)]
+mod relaxed;
 mod rib_cage;
 mod rise;
 mod rocked;

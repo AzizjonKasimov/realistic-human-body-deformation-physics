@@ -222,10 +222,13 @@ impl JointDrive {
     }
 }
 
-/// How much of its braced damping a joint keeps in a limb hanging limp: a
-/// relaxed joint is damped a few times less than a tensed one (Bennett et al.
-/// 1992; Gomi and Osu 1998, 0.76 N·m·s/rad at the relaxed elbow against
-/// several at a tensed one).
+/// How much of its braced damping a joint keeps in a limb hanging limp from a
+/// break: a relaxed joint is damped a few times less than a tensed one
+/// (Bennett et al. 1992; Gomi and Osu 1998, 0.76 N·m·s/rad at the relaxed
+/// elbow against several at a tensed one). A knocked-out fighter's joints keep
+/// none, and need none: the drag on its flesh and bones alone swings its lower
+/// leg as a relaxed person's (`relaxed.rs`), and a quarter of a fighter's,
+/// braced far stiffer than the sandbox's body, would stop it from swinging.
 pub(super) const LIMP_DAMPING_SHARE: f64 = 0.25;
 
 /// A limb, on the viewer's left or right, or none for the head and trunk.
@@ -1405,7 +1408,8 @@ impl World {
             let joint = self.bone_joints[index];
             // A fighter coming to after a knockout has its muscles back only
             // as far as they have come back (`rise.rs`), and a rocked one
-            // only as far as its tone has (`rocked.rs`).
+            // only as far as its tone has (`rocked.rs`). One that lies limp
+            // has none: nothing here turns its joints or slows them.
             let body = self.joint_body(&joint);
             let strength = self.muscle_strength(body) * self.rock_tone(body);
             let limit = self.drive_limit(&joint) * h * strength;
@@ -1427,9 +1431,8 @@ impl World {
             // it (`sides.rs`).
             let pieces = sides.get(index).and_then(Option::as_ref);
             let mass = pieces.map_or(1.0 / turn.inverse_mass, |pieces| pieces.turning_mass(false));
-            // A limb hanging from a break holds no pose, nor does any joint
-            // of a body knocked out, but their relaxed muscles still damp
-            // how they swing.
+            // A limb hanging from a break holds no pose, but its relaxed
+            // muscles still damp how it swings.
             let (stiffness, damping) =
                 if self.muscles_let_go(self.joint_body(&joint), joint.drive.limb) {
                     (0.0, joint.drive.damping * LIMP_DAMPING_SHARE)
