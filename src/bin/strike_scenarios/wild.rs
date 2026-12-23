@@ -153,13 +153,13 @@ pub(crate) struct WildResult {
     /// The first trip of each watchdog: the frame, how many frames it stayed,
     /// and the thing.
     pub(crate) flagged: Vec<(Watchdog, i32, i32, String)>,
-    /// Every bone that came out.
+    /// Every bone that came out, in each state it was out in.
     pub(crate) bones_out: Vec<BoneOut>,
 }
 
-/// A bone that came out of its flesh in a play: which one, what had become of
-/// it by then ([`bone_state`]), on which frame it first did, and on how many
-/// frames it showed through whole skin and its middle lay outside the skin.
+/// A bone out of its flesh in a play: which one, what had become of it by then
+/// ([`bone_state`]), on which frame it was first out so, and on how many frames
+/// it showed through whole skin and its middle lay outside the skin.
 type BoneOut = (String, String, i32, [i32; 2]);
 
 /// What has become of bone `index` of `world`: whether it is broken, which of
@@ -296,8 +296,6 @@ pub(crate) fn play_wild(play: Play) -> WildResult {
     let mut last: Vec<rp::Vec2> = world.points().iter().map(|point| point.position).collect();
     let mut result = WildResult::default();
     let mut fastest = (0.0, 0, 0);
-    // Each bone that came out, and what had become of it as it first did.
-    let mut out: Vec<(rp::Subject, String, String)> = Vec::new();
     for frame in 0..scenario.frames() {
         let input = scenario.input(frame, dt, body);
         world.step(dt, &input, SCENARIO_WIDTH);
@@ -306,16 +304,23 @@ pub(crate) fn play_wild(play: Play) -> WildResult {
             let rp::Subject::Bone(bone) = trip.subject else {
                 continue;
             };
-            if comes_out(trip.watchdog) && !out.iter().any(|(subject, ..)| *subject == trip.subject)
-            {
-                out.push((
-                    trip.subject,
-                    bone_name(&world, bone)
-                        .trim_start_matches("the ")
-                        .to_string(),
-                    bone_state(&world, bone),
-                ));
+            if trip.last_frame != frame || !comes_out(trip.watchdog) {
+                continue;
             }
+            let name = bone_name(&world, bone)
+                .trim_start_matches("the ")
+                .to_string();
+            let state = bone_state(&world, bone);
+            let known = result
+                .bones_out
+                .iter()
+                .position(|(known, was, ..)| *known == name && *was == state);
+            let at = known.unwrap_or_else(|| {
+                result.bones_out.push((name, state, frame, [0, 0]));
+                result.bones_out.len() - 1
+            });
+            let outside = usize::from(trip.watchdog != Watchdog::BoneShows);
+            result.bones_out[at].3[outside] += 1;
         }
         let far = farthest_flesh(&world);
         if far > result.farthest.0 {
@@ -343,22 +348,6 @@ pub(crate) fn play_wild(play: Play) -> WildResult {
             subject_name(&world, subject)
         ),
     );
-    for (subject, name, state) in out {
-        let mine = || {
-            let trips = watchdogs.trips().iter();
-            trips.filter(|trip| trip.subject == subject && comes_out(trip.watchdog))
-        };
-        let frames = |shows: bool| {
-            mine()
-                .filter(|trip| (trip.watchdog == Watchdog::BoneShows) == shows)
-                .map(|trip| trip.frames)
-                .sum()
-        };
-        let first = mine().map(|trip| trip.first_frame).min().unwrap_or(0);
-        result
-            .bones_out
-            .push((name, state, first, [frames(true), frames(false)]));
-    }
     for trip in watchdogs.trips() {
         if !result.tripped(trip.watchdog) {
             result.flagged.push((
@@ -522,8 +511,8 @@ pub(crate) fn wild_plays(
     for keys in [true, false] {
         row("all".to_string(), keys, &|_, _| true);
     }
-    // Which bones showed through whole skin, and what had become of them by
-    // then: the same bone in the same state counted together.
+    // Which bones showed through whole skin, and what had become of them as they
+    // did: the same bone in the same state counted together.
     for keys in [true, false] {
         let mut states: Vec<(String, usize, i32)> = Vec::new();
         for ((.., punching, _), result) in plays.iter().zip(&results) {
@@ -543,7 +532,7 @@ pub(crate) fn wild_plays(
                 }
             }
         }
-        states.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)).then(a.0.cmp(&b.0)));
+        states.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)).then(a.0.cmp(&b.0)));
         report.push_str(&format!(
             "\n  bones through whole skin, {} (plays, frames in all):\n",
             if keys { "punching" } else { "still" }

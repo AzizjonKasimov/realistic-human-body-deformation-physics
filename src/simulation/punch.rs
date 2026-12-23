@@ -278,6 +278,7 @@ impl World {
         }
         let materials = self.materials;
         if self.limp(body, limb)
+            || self.muscle_torn_off(body, limb)
             || self.bodies[body].punches[arm]
                 .as_ref()
                 .is_some_and(|punch| punch.going_out(&materials))
@@ -301,6 +302,30 @@ impl World {
             }
             self.bodies[body].punches[arm] = Some(punch);
         }
+    }
+
+    /// Whether so much of the muscle has come off one of the bones of body
+    /// `body`'s `limb` that it can throw no punch.
+    fn muscle_torn_off(&self, body: usize, limb: Limb) -> bool {
+        let share = if trying("q") {
+            3
+        } else if trying("q2") {
+            2
+        } else {
+            return false;
+        };
+        let mut ties = vec![(0, 0); self.bones.len()];
+        for tie in &self.bone_attachments {
+            let Some(bone) = self.bones.get(tie.bone) else {
+                continue;
+            };
+            if bone.body as usize == body && bone.limb == limb && !tie.holds_piece {
+                ties[tie.bone].0 += 1;
+                ties[tie.bone].1 += usize::from(tie.broken);
+            }
+        }
+        ties.iter()
+            .any(|&(all, torn)| torn > 0 && torn * share >= all)
     }
 
     /// A punch by body `body`'s `limb`: the joints it drives, from the lower
@@ -496,7 +521,10 @@ impl World {
                 let joint = self.bone_joints.get(swing.joint);
                 joint.is_some_and(|joint| joint.broken || trying("p") && joint.subluxated)
             });
-            let over = punch.done(&self.materials) || self.limp(body, limb) || torn;
+            let over = punch.done(&self.materials)
+                || self.limp(body, limb)
+                || torn
+                || self.muscle_torn_off(body, limb);
             let (lean, shoulder, elbow) = if over {
                 (0.0, 0.0, 0.0)
             } else {
