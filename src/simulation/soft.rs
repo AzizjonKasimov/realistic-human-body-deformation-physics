@@ -2255,6 +2255,49 @@ mod tests {
         }
     }
 
+    /// An elbow bent past straight is brought back the way it came. Bent 50
+    /// degrees past, it stands more than half a turn from the guard it is
+    /// measured from: read from the other side of the half turn, its stop
+    /// hurled the forearm on right round the elbow instead.
+    #[test]
+    fn an_elbow_bent_past_straight_comes_back_the_way_it_came() {
+        let mut world = World::new(Materials {
+            gravity: 0.0,
+            ..Materials::default()
+        });
+        let elbow = Vec2 { x: 400.0, y: 400.0 };
+        let forearm_at = |degrees: f64| {
+            let (y, x) = (degrees.to_radians().sin(), degrees.to_radians().cos());
+            let from = add(elbow, scale(Vec2 { x, y }, 8.0));
+            (from, add(elbow, scale(Vec2 { x, y }, 88.0)))
+        };
+        // The upper arm straight down; the forearm in the guard, 134 degrees
+        // short of straight on from it (`body.rs`).
+        let upper = world.add_bone_segment(Vec2 { x: 400.0, y: 300.0 }, elbow, 4.0, 1.0e9, true);
+        let (from, to) = forearm_at(90.0 - 134.0);
+        let forearm = world.add_bone_segment(from, to, 4.0, 1.0e9, false);
+        world.bones[forearm].mass = 15.0;
+        let joint = world
+            .add_bone_joint(upper, 1.0, forearm, 0.0, -0.19, 2.40)
+            .unwrap();
+        let (from, to) = forearm_at(90.0 + 50.0);
+        let bone = &mut world.bones[forearm];
+        (bone.a, bone.b) = (from, to);
+        (bone.previous_a, bone.previous_b) = (from, to);
+        let turn = |world: &World| world.joint_turn(joint).unwrap();
+        let (mut last, mut turned) = (turn(&world), 0.0);
+        for _ in 0..60 {
+            run(&mut world);
+            turned += wrap_angle(turn(&world) - last);
+            last = turn(&world);
+        }
+        let turned = f64::to_degrees(turned);
+        assert!(
+            (-90.0..-30.0).contains(&turned),
+            "bent 50 degrees past straight, the elbow turned {turned:.0} degrees on"
+        );
+    }
+
     /// One whole step, with no tool in play.
     fn run(world: &mut World) {
         let dt = world.materials.fixed_dt;

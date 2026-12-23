@@ -27,6 +27,11 @@ impl World {
         }
     }
 
+    /// Whether point `index` of the flesh is cut or torn off its body.
+    pub(super) fn is_cut_off(&self, index: usize) -> bool {
+        self.cut_off.get(index) == Some(&true)
+    }
+
     /// Which points of flesh are cut or torn off their body: those no
     /// unbroken fibre or fat joins, straight or through other flesh, to a
     /// point a bone still holds, by a tie or, inside a skull or a fist, as
