@@ -23,7 +23,37 @@ impl World {
         );
         if come_apart != self.cut_off_after || self.cut_off.len() != self.points.len() {
             self.cut_off_after = come_apart;
+            if trying("h") {
+                self.let_go_of_ghosts();
+                self.cut_off_after.0 = self.soft_reuse.springs_broken;
+            }
             self.cut_off = self.flesh_cut_off();
+        }
+    }
+
+    /// Lets go of every fiber to a cut's ghost that is no living triangle's
+    /// side any more: it holds a piece of a cut triangle in shape (`cuts.rs`),
+    /// and with the triangle come apart there is none.
+    fn let_go_of_ghosts(&mut self) {
+        if !self.points.iter().any(Point::is_ghost) {
+            return;
+        }
+        let mut sides = vec![false; self.springs.len()];
+        for triangle in &self.triangles {
+            if self.triangle_alive(triangle) {
+                for edge in [triangle.edge_ab, triangle.edge_bc, triangle.edge_ca] {
+                    if let Some(side) = sides.get_mut(edge) {
+                        *side = true;
+                    }
+                }
+            }
+        }
+        for index in 0..self.springs.len() {
+            let Spring { a, b, broken, .. } = self.springs[index];
+            let ghost = self.points[a].is_ghost() || self.points[b].is_ghost();
+            if ghost && !broken && !sides[index] {
+                self.break_spring(index);
+            }
         }
     }
 

@@ -807,6 +807,54 @@ mod tests {
     use crate::profile::{Hinge, Side};
     use crate::scenarios::SCENARIO_WIDTH;
 
+    /// A bone carries no flesh that has come loose from it: a point of the
+    /// hip's muscle once every tie that held it to its bone is broken, and a
+    /// point of skin once every tie to the muscle under it is. All the rest it
+    /// carries as before.
+    #[test]
+    fn a_bone_carries_no_flesh_that_has_come_loose() {
+        let mut world = create_layered_body(1280.0, 720.0, Materials::default());
+        let carried = |world: &mut World| -> Vec<bool> {
+            world.measure_bone_pieces();
+            let mut carried = vec![false; world.points.len()];
+            for &(point, _) in world.side_flesh.iter().flatten() {
+                carried[point] = true;
+            }
+            carried
+        };
+        let whole = carried(&mut world);
+        let pelvis = world
+            .bones
+            .iter()
+            .position(|bone| bone.part == BonePart::Pelvis)
+            .unwrap();
+        let muscle = world
+            .bone_attachments
+            .iter()
+            .find(|tie| tie.bone == pelvis && whole[tie.point])
+            .expect("the hips' muscle is tied to them")
+            .point;
+        let skin = world
+            .attachments
+            .iter()
+            .find(|tie| whole[tie.skin_point])
+            .expect("the skin is tied to the muscle")
+            .skin_point;
+        for tie in &mut world.bone_attachments {
+            tie.broken |= tie.point == muscle;
+        }
+        for tie in &mut world.attachments {
+            tie.broken |= tie.skin_point == skin;
+        }
+        let after = carried(&mut world);
+        let changed: Vec<usize> = (0..whole.len())
+            .filter(|&index| whole[index] != after[index])
+            .collect();
+        let mut loose = vec![muscle, skin];
+        loose.sort_unstable();
+        assert_eq!(changed, loose);
+    }
+
     /// A fighter's wrist that has slipped out of place stays in its socket
     /// while the fighter goes on jabbing at the air: its hand is held within
     /// a play of where the whole wrist held it (`solve_side_play`), and

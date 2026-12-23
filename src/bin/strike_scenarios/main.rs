@@ -175,7 +175,8 @@
 //!                                     tendons against their slack, arteries,
 //!                                     flesh slid off each bone; WHAT is bones,
 //!                                     joints, tendons, vessels, ties, flesh=N
-//!                                     (the flesh held to bone N), or all
+//!                                     (the flesh held to bone N), held=N (all
+//!                                     that holds point N of the flesh), or all
 //!   --mesh U,V[,R][:FRAME]            draw the skin's and the muscle's triangles
 //!                                     round (U, V), R body heights either way
 //!                                     (0.04), on a frame of the play, slivers

@@ -16,6 +16,8 @@ pub(crate) struct Dump {
     pub(crate) ties: bool,
     /// The flesh held to this bone, point by point.
     pub(crate) flesh: Option<usize>,
+    /// All that holds this point of flesh.
+    pub(crate) held: Option<usize>,
     pub(crate) frame: i32,
 }
 
@@ -48,6 +50,12 @@ impl Dump {
                         format!("--dump flesh=N takes a bone's number, got `{flesh}`")
                     })?);
                 }
+                held if held.starts_with("held=") => {
+                    let point = &held["held=".len()..];
+                    dump.held = Some(point.parse().map_err(|_| {
+                        format!("--dump held=N takes a point's number, got `{held}`")
+                    })?);
+                }
                 "all" => {
                     dump.bones = true;
                     dump.joints = true;
@@ -57,7 +65,7 @@ impl Dump {
                 }
                 other => {
                     return Err(format!(
-                        "--dump takes bones, joints, tendons, vessels, ties, flesh=N, or all, got `{other}`"
+                        "--dump takes bones, joints, tendons, vessels, ties, flesh=N, held=N, or all, got `{other}`"
                     ))
                 }
             }
@@ -182,6 +190,9 @@ impl Dump {
         if let Some(bone) = self.flesh {
             report_flesh(world, bone, &at);
         }
+        if let Some(point) = self.held {
+            report_holds(world, point);
+        }
         if self.ties {
             // Each bone's muscle ties: how many, how many torn, and how far
             // the flesh of the rest has slid off its place on the bone.
@@ -218,6 +229,122 @@ impl Dump {
             }
         }
     }
+}
+
+/// All that holds point `index` of the flesh: each fiber, how far it is
+/// stretched and how hard it pulls, each triangle, how much of its area it has
+/// left, and each tie of fat and to bone. What has torn is counted, not listed.
+fn report_holds(world: &rp::World, index: usize) {
+    let points = world.points();
+    let Some(point) = points.get(index) else {
+        println!("  there is no point {index}");
+        return;
+    };
+    let named = |index: usize| {
+        let point = &points[index];
+        format!(
+            "point {index} ({:?}, {:.0} g{})",
+            point.layer,
+            point.mass * 100.0,
+            if point.is_ghost() { ", a ghost" } else { "" }
+        )
+    };
+    let gap = |a: usize, b: usize| {
+        let (a, b) = (points[a].position, points[b].position);
+        (b.x - a.x).hypot(b.y - a.y)
+    };
+    println!(
+        "  what holds {} at ({:.1}, {:.1}):",
+        named(index),
+        point.position.x,
+        point.position.y
+    );
+    let mut torn = [0; 4];
+    // A tenth of a kilogram to the engine's unit of mass, and a pull kept as
+    // the impulse of a substep.
+    let m = world.materials();
+    let h = m.fixed_dt / m.substeps.max(1) as f64;
+    for (number, spring) in world.springs().iter().enumerate() {
+        if spring.a != index && spring.b != index {
+            continue;
+        }
+        if spring.broken {
+            torn[0] += 1;
+            continue;
+        }
+        let length = gap(spring.a, spring.b);
+        println!(
+            "    fiber {number} to {}: {length:.1} px long, {:.2} of its rest, pulls {:.0} N",
+            named(if spring.a == index {
+                spring.b
+            } else {
+                spring.a
+            }),
+            length / spring.rest.max(1.0e-9),
+            -spring.impulse / h * 0.1 * world.mm_per_px() / 1000.0,
+        );
+    }
+    for triangle in world.triangles() {
+        let corners = [triangle.a, triangle.b, triangle.c];
+        if !corners.contains(&index) {
+            continue;
+        }
+        if !world.triangle_alive(triangle) {
+            torn[1] += 1;
+            continue;
+        }
+        let [a, b, c] = corners.map(|corner| points[corner].position);
+        let [ha, hb, hc] = corners.map(|corner| points[corner].home);
+        let area = |a: rp::Vec2, b: rp::Vec2, c: rp::Vec2| {
+            0.5 * ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x))
+        };
+        println!(
+            "    triangle of {corners:?}{}: {:.2} of the area it was built with",
+            if triangle.cut.is_some() {
+                ", one side of a cut"
+            } else {
+                ""
+            },
+            area(a, b, c) / area(ha, hb, hc),
+        );
+    }
+    for tie in world.attachments() {
+        if tie.skin_point != index && tie.muscle_point != index {
+            continue;
+        }
+        if tie.broken {
+            torn[2] += 1;
+            continue;
+        }
+        println!(
+            "    fat to {}: {:.1} px long, {:.1} at rest",
+            named(if tie.skin_point == index {
+                tie.muscle_point
+            } else {
+                tie.skin_point
+            }),
+            gap(tie.skin_point, tie.muscle_point),
+            tie.rest,
+        );
+    }
+    for tie in world.bone_attachments() {
+        if tie.point != index {
+            continue;
+        }
+        if tie.broken {
+            torn[3] += 1;
+            continue;
+        }
+        println!(
+            "    tie to {}: {:.1} px off its place on it",
+            rp::inspect::bone_name(world, tie.bone),
+            world.bone_tie_slip(tie),
+        );
+    }
+    let [fibers, triangles, fat, bone] = torn;
+    println!(
+        "    torn: {fibers} fibers, {triangles} triangles, {fat} ties of fat, {bone} ties to bone"
+    );
 }
 
 /// Each point of flesh held to `bone` (its place on the skeleton mostly on

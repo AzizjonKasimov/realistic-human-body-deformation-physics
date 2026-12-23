@@ -5834,9 +5834,8 @@ impl World {
             // How far it was stretched lately, fading over about a step.
             self.spring_wear[i].stress =
                 (self.spring_wear[i].stress * 0.28).max((body_stretch - 1.0).max(0.0));
-            if real
-                && (body_stretch > tear_stretch
-                    || (endpoint_load > tear_impulse && body_stretch > load_tear_stretch))
+            if (real || trying("g")) && body_stretch > tear_stretch
+                || (real && endpoint_load > tear_impulse && body_stretch > load_tear_stretch)
             {
                 let midpoint = midpoint(a.position, b.position);
                 let tangent = normalized(delta, Vec2 { x: 1.0, y: 0.0 });
@@ -5868,7 +5867,8 @@ impl World {
                 // runs. A slow overload only parts the fiber, tissue torn
                 // under a crushing load is torn away, and so is a fiber at
                 // the edge of a cut, whose lips the blade keeps pulling apart.
-                if endpoint_load <= tear_impulse
+                if real
+                    && endpoint_load <= tear_impulse
                     && self.debug.striker_speed >= cuts::TEAR_OPENING_SPEED
                     && !a.on_cut
                     && !b.on_cut
@@ -6406,7 +6406,11 @@ impl World {
             // Counted as one, a slipped joint pulled taut slipped further,
             // which lengthened its slack, until it tore: an elbow one blow had
             // put out was torn apart by the arm's own next punch.
-            let taut = (len - self.slip_slack(&joint)).max(0.0);
+            let taut = if trying("no_r") {
+                len
+            } else {
+                (len - self.slip_slack(&joint)).max(0.0)
+            };
             let stretch_ratio = self.stretch_under_load(i, taut / joint.rest.max(1.0));
             let impulse = a.load.max(b.load);
             joint.stress = (joint.stress * 0.73).max((stretch_ratio - 1.0).max(0.0));
