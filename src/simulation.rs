@@ -9195,21 +9195,22 @@ mod tests {
 
     /// The world's sides hold a side-view fighter's foot off by its flesh and
     /// push it back with it (`hold_limbs_off_the_sides`): pushed past the
-    /// left side, it comes back as long as it was, its flesh where it was on
-    /// it; stopped at the side alone, the foot's bone came out of its
-    /// flattened heel.
+    /// left side by 0.3 of its bone's length, it comes back as long as it was,
+    /// its flesh where it was on it; stopped at the side alone, the foot's bone
+    /// came out of its flattened heel.
     #[test]
     fn the_sides_hold_a_fighter_s_foot_off_with_its_flesh() {
-        let past = 20.0;
+        let past = |bone: &BoneSegment| 0.3 * distance(bone.home_a, bone.home_b);
         let (world, foot, slipped) = slip_taken_back(
             Materials::default(),
             |rig| rig.feet[1],
             |_, bone| Vec2 {
-                x: WORLD_SIDE_MARGIN - past - bone.a.x.min(bone.b.x),
+                x: WORLD_SIDE_MARGIN - past(bone) - bone.a.x.min(bone.b.x),
                 y: 0.0,
             },
         );
         let bone = world.bones[foot];
+        let past = past(&bone);
         let nearest = bone.a.x.min(bone.b.x) - WORLD_SIDE_MARGIN;
         assert!(nearest > bone.flesh - 0.5, "the foot {nearest:.1} px off");
         let shorter = 1.0 - distance(bone.a, bone.b) / distance(bone.home_a, bone.home_b);

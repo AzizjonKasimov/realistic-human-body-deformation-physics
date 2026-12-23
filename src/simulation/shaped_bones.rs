@@ -792,6 +792,8 @@ impl World {
         }
         if carried {
             self.move_flesh_with_sides();
+            // A foot so moved has its toes with it (`feet.rs`).
+            self.place_fixed_bones();
         }
     }
 }

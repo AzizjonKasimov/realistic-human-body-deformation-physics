@@ -1745,9 +1745,10 @@ impl World {
     fn fighter_feet(&self, body: usize) -> Option<[f64; 2]> {
         let rig = self.bodies.get(body)?.fighter.as_ref()?;
         let frame = self.fighter_frame(body)?;
+        let whole = rig.sprung_toes.is_some();
         Some(rig.feet.map(|foot| {
             let bone = &self.bones[foot];
-            profile::ball_under(frame.own(bone.a), frame.own(bone.b)).0
+            profile::ball_under(frame.own(bone.a), frame.own(bone.b), whole).0
         }))
     }
 }
@@ -1768,6 +1769,7 @@ pub(crate) mod tests {
     mod mashing;
     mod muscles;
     mod one_leg;
+    mod reach;
     mod replay;
     mod ribs;
     mod rises;
