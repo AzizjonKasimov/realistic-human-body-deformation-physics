@@ -222,6 +222,8 @@ mod grid;
 mod inspect;
 mod moved;
 mod parts;
+#[cfg(test)]
+mod punches;
 mod random;
 mod random_diff;
 mod record;
