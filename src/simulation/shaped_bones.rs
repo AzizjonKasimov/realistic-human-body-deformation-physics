@@ -359,15 +359,23 @@ impl World {
                 // mostly to it.
                 let held_partly =
                     (0..2).any(|slot| binding.bones[slot] == index && binding.weights[slot] > 0.0);
-                // A rib cage keeps off only the skin held mostly to it: the
-                // throat's folds in over its top as the chin comes down.
-                let kept_off = held_to_it || (held_partly && !tight && !open);
-                if flesh.layer != TissueLayer::Skin || flesh.surface_depth > 0.5 || !kept_off {
+                if flesh.layer != TissueLayer::Skin || flesh.surface_depth > 0.5 {
                     continue;
                 }
                 let Some((surface, gap)) = nearest_on_outline(&outline, flesh.home) else {
                     continue;
                 };
+                // A rib cage keeps off the skin held mostly to it, and in front
+                // of the breastbone the foot of the throat, held to the neck,
+                // as well: left free there, a punch that slid in under the chin
+                // pressed it down behind the breastbone's top, which came 16 mm
+                // out through it (random fight 162). The rest of the throat
+                // folds in over the cage's top as the chin comes down.
+                let kept_off = held_to_it
+                    || (held_partly && !tight && (!open || self.on_breastbone(index, surface)));
+                if !kept_off {
+                    continue;
+                }
                 if gap > reach || gap <= EPSILON {
                     continue;
                 }

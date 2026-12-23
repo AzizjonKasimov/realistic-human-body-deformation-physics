@@ -337,6 +337,17 @@ impl World {
         self.fixed_bone(bone).map_or(bone, |fixed| fixed.on)
     }
 
+    /// Whether the place `at`, as the body was built, of the surface of the part
+    /// of a rib cage that bone `on` carries lies on the breastbone.
+    pub(super) fn on_breastbone(&self, on: usize, at: Vec2) -> bool {
+        self.fixed_bones.iter().any(|fixed| {
+            let bone = &self.bones[fixed.bone];
+            fixed.on == on
+                && bone.part == BonePart::Breastbone
+                && distance_to_segment(at, bone.home_a, bone.home_b) < 2.0 * bone.radius
+        })
+    }
+
     /// Lets bone `bone` go, as it breaks: from now on it moves by itself, and
     /// its joint holds what is left of it on.
     pub(super) fn let_go_of_fixed_bone(&mut self, bone: usize) {

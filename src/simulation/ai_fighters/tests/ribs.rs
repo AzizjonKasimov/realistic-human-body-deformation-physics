@@ -17,6 +17,8 @@
 //!   how much of each tore off;
 //! - how much the chest's depth changes, from the skin of the back to the
 //!   skin in front of it;
+//! - how near the breastbone and the front ends of the ribs come to the skin
+//!   over them, and past it;
 //! - each fibre torn inside the trunk: whether it runs from flesh tied to a
 //!   rib, where in the chest it lies, and what its fighter was doing.
 //!
@@ -131,12 +133,19 @@ struct Seen {
     /// The chest's depth at its middle, as a share of how it stood, in
     /// percent.
     depth: [Spread; 2],
+    /// How deep the nearest end of a fighter's breastbone and ribs lies under
+    /// its skin, in millimetres, negative outside it, each fighter's own.
+    under: [[Spread; 2]; 2],
     /// Fibres torn in the trunk, at a rib's flesh and elsewhere, and those
     /// torn in the limbs.
     at_ribs: usize,
     in_trunk: usize,
     in_limbs: usize,
     joints: usize,
+    /// Punches that counted on the head, and those of them that left a bruise
+    /// within half a second.
+    hits: usize,
+    bruising: usize,
     told: String,
 }
 
@@ -355,6 +364,49 @@ fn chest_depth(world: &World, body: usize) -> Option<f64> {
     (ends[0].is_finite() && ends[1].is_finite()).then_some(ends[1] - ends[0])
 }
 
+/// How deep `at` lies inside the skin of `body`'s trunk, in pixels: how far
+/// from its nearest stretch, negative outside it.
+fn under_the_skin(world: &World, body: usize, at: Vec2) -> f64 {
+    let sheet = world.bones[fighter_of(world, body).0.pelvis].sheet;
+    let (mut nearest, mut inside) = (f64::INFINITY, false);
+    for outline in &world.outlines {
+        let points = outline.points();
+        for index in 0..points.len() {
+            let [p, q] =
+                [index, (index + 1) % points.len()].map(|index| world.points[points[index]]);
+            if (usize::from(p.body), p.sheet) != (body, sheet) || p.layer != TissueLayer::Skin {
+                break;
+            }
+            let (p, q) = (p.position, q.position);
+            nearest = nearest.min(distance_to_segment(at, p, q));
+            if (p.y > at.y) != (q.y > at.y) && at.x < p.x + (q.x - p.x) * (at.y - p.y) / (q.y - p.y)
+            {
+                inside = !inside;
+            }
+        }
+    }
+    if inside {
+        nearest
+    } else {
+        -nearest
+    }
+}
+
+/// How deep the breastbone of `body` and the ends of its ribs lie under its
+/// skin, in millimetres: the breastbone's nearest end, and the ribs'.
+fn cage_under_the_skin(world: &World, body: usize) -> Option<[f64; 2]> {
+    let cage = fighter_of(world, body).0.rib_cage?;
+    let depth = |at: Vec2| under_the_skin(world, body, at) * world.mm_per_px();
+    let front = world.bones[cage.breastbone];
+    Some([
+        depth(front.a).min(depth(front.b)),
+        cage.ribs
+            .iter()
+            .map(|&rib| depth(world.bones[rib].b))
+            .fold(f64::INFINITY, f64::min),
+    ])
+}
+
 fn watched(seed: u64, seconds: f64) -> Seen {
     let mut world = fighters_at(SIDE_FIGHTER_SPACING);
     world.keep_journal();
@@ -377,6 +429,7 @@ fn watched(seed: u64, seconds: f64) -> Seen {
         (0, "standing".to_string()),
     ];
     let mut told = 0;
+    let mut landed: Vec<(usize, i32)> = Vec::new();
     let followed = followed();
     let mut dumped = Vec::new();
     for step in 0..(seconds / dt) as usize {
@@ -442,7 +495,24 @@ fn watched(seed: u64, seconds: f64) -> Seen {
             if let (Some(now), Some(stood)) = (chest_depth(&world, body), stood[body]) {
                 seen.depth[fighting].take((now / stood - 1.0).abs() * 100.0);
             }
+            if let Some(under) = cage_under_the_skin(&world, body) {
+                for (spread, under) in seen.under.iter_mut().zip(under) {
+                    // Its least is what matters: the spread tells the most.
+                    spread[fighting].take(-under);
+                }
+            }
         }
+        for punch in world.landed_punches() {
+            if punch.struck == Struck::Head {
+                seen.hits += 1;
+                landed.push((step, world.stats.contusion_events));
+            }
+        }
+        landed.retain(|&(on, before)| {
+            let bruised = world.stats.contusion_events > before;
+            seen.bruising += usize::from(bruised);
+            !bruised && step < on + 30
+        });
         // What tore on this step.
         let events: Vec<_> = world.journal().map_or(Vec::new(), |journal| {
             let new = journal.events[told..].to_vec();
@@ -572,12 +642,17 @@ fn print_rib_cage() {
             }
         }
         for at in 0..2 {
+            for (sum, under) in all.under.iter_mut().zip(&seen.under) {
+                sum[at].join(&under[at]);
+            }
             all.depth[at].join(&seen.depth[at]);
         }
         all.at_ribs += seen.at_ribs;
         all.in_trunk += seen.in_trunk;
         all.in_limbs += seen.in_limbs;
         all.joints += seen.joints;
+        all.hits += seen.hits;
+        all.bruising += seen.bruising;
         torn[0] += usize::from(seen.at_ribs > 0);
         torn[1] += usize::from(seen.at_ribs + seen.in_trunk + seen.in_limbs > 0);
     }
@@ -609,9 +684,27 @@ fn print_rib_cage() {
         all.depth[0].told(),
         all.depth[1].told()
     );
+    for (name, under) in ["the breastbone", "the ribs' front ends"]
+        .iter()
+        .zip(&all.under)
+    {
+        let near = |mm: f32| under[1].0.iter().filter(|&&out| out > -mm).count();
+        println!(
+            "  {name} under the skin, mm, negative: standing {} fighting {}; fighter-steps within 10 mm of it {}, within 5 {}, outside it {}",
+            under[0].told(),
+            under[1].told(),
+            near(10.0),
+            near(5.0),
+            near(0.0),
+        );
+    }
     println!(
         "  torn: {} at a rib's flesh, {} elsewhere in the trunk, {} in the limbs; {} joints slipped or torn; fights with something torn at a rib {}, anywhere {} of {fights}",
         all.at_ribs, all.in_trunk, all.in_limbs, all.joints, torn[0], torn[1]
+    );
+    println!(
+        "  punches that counted on the head: {}, of which left a bruise {}",
+        all.hits, all.bruising
     );
 }
 
