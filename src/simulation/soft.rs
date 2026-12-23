@@ -507,6 +507,7 @@ impl World {
             // recover (`fatigue.rs`).
             self.timed("muscles tire", |world| world.tire_muscles(h));
             self.record_traced_clashes(substep, h);
+            self.film_moment((substep + 1) as f64 / substeps as f64);
             self.record_met();
         }
         self.join_substeps(substeps);

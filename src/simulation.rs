@@ -15,6 +15,7 @@ mod cuts;
 mod fatigue;
 mod feet_on_floor;
 mod fighter;
+mod film;
 #[cfg(test)]
 mod folded_joints;
 mod follow;
@@ -78,6 +79,7 @@ pub use fighter::{
     SIDE_FIGHTER_SPACING,
 };
 pub use journal::{Actor, Event, EventKind, Journal, Measure, StepNote, Subject};
+pub use film::FistLook;
 pub use motion::MotionSnapshot;
 pub use mover::{Move, Mover};
 pub use phases::{PhaseClock, PhaseTime, PhaseTimes, Pushes, Traced, TracedStage};
@@ -2709,6 +2711,8 @@ struct CavityMetrics {
 
 #[derive(Clone, Debug)]
 pub struct World {
+    /// For filming only (`film.rs`).
+    film: Option<Vec<(f64, MotionSnapshot)>>,
     materials: Materials,
     points: Vec<Point>,
     /// How each point is held besides by its fibers, index for index
@@ -2968,6 +2972,7 @@ impl Default for World {
 impl World {
     pub fn new(materials: Materials) -> Self {
         Self {
+            film: None,
             materials,
             points: Vec::new(),
             point_holds: Vec::new(),
@@ -3676,6 +3681,7 @@ impl World {
         // they moved over it.
         let fists = self.punching_fists();
         self.landed_punches.clear();
+        self.film_step_begins();
         self.impact = self.impact_next.take();
         #[cfg(test)]
         self.landings_traced.clear();

@@ -2987,6 +2987,7 @@ impl World {
         for share in touches {
             let mut moment = super::motion::MotionSnapshot::default();
             self.capture_motion_within_substep(share, &mut moment);
+            self.film_touch(share, &moment);
             if self.impact.is_none() {
                 self.impact = Some(moment);
             } else {
