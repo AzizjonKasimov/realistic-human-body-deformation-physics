@@ -44,6 +44,10 @@ impl World {
         actual: &mut MotionSnapshot,
     ) {
         self.capture_motion(actual);
+        if self.film.as_ref().is_some_and(|film| !film.is_empty()) {
+            self.blend_filmed(earlier, alpha.clamp(0.0, 1.0), actual);
+            return;
+        }
         let alpha = alpha.clamp(0.0, 1.0);
         for (point, &before) in self.points.iter_mut().zip(&earlier.points) {
             point.position = lerp(before, point.position, alpha);
@@ -58,6 +62,39 @@ impl World {
                 normalized(lerp(heading, self.tool.heading, alpha), self.tool.heading);
             self.tool.side = normalized(lerp(side, self.tool.side, alpha), self.tool.side);
         }
+    }
+
+    /// [`World::blend_motion`] on a world whose substeps are kept
+    /// (`World::film_substeps`): from one kept moment to the next, the last
+    /// of them the step's own end.
+    fn blend_filmed(&mut self, earlier: &MotionSnapshot, alpha: f64, actual: &MotionSnapshot) {
+        let film = self.film.take().unwrap_or_default();
+        let mut before = (0.0, earlier);
+        let mut after = (1.0, actual);
+        for (share, moment) in &film {
+            let end = *share >= 1.0;
+            let moment = if end { actual } else { moment };
+            if *share <= alpha {
+                before = (*share, moment);
+            } else {
+                after = (*share, moment);
+                break;
+            }
+        }
+        let span: f64 = after.0 - before.0;
+        let t = if span > 0.0 { (alpha - before.0) / span } else { 1.0 };
+        for (index, point) in self.points.iter_mut().enumerate() {
+            if let (Some(&from), Some(&to)) = (before.1.points.get(index), after.1.points.get(index)) {
+                point.position = lerp(from, to, t);
+            }
+        }
+        for (index, bone) in self.bones.iter_mut().enumerate() {
+            if let (Some(from), Some(to)) = (before.1.bones.get(index), after.1.bones.get(index)) {
+                bone.a = lerp(from.0, to.0, t);
+                bone.b = lerp(from.1, to.1, t);
+            }
+        }
+        self.film = Some(film);
     }
 
     /// Puts the tissue, bones, and tool back where [`World::blend_motion`]

@@ -28,6 +28,12 @@
 //!                            numbered through, so step S ends on picture
 //!                            S x N; the step a fist lands in holds the moment
 //!                            it touched
+//! --substeps                 with --between, show where everything really stood
+//!                            inside each step, at each of its substeps' ends
+//!                            and as a fist touched the skin, rather than a
+//!                            straight line from the step's start to its end;
+//!                            prints when a fist's skin meets the other
+//!                            fighter's head (`touch: ... at step 36.08`)
 //! --no-ui                    leave out the HUD, control buttons, and pointer ring
 //! --no-tool                  leave out the tool, to see what lies under it
 //! --label TEXT              write TEXT in the bottom right corner
@@ -88,6 +94,8 @@ pub struct CaptureRequest {
     every: Option<i32>,
     /// How many pictures `every` saves of a step.
     between: i32,
+    /// Whether those show what happened inside the step.
+    substeps: bool,
     /// With `every`, the first step a frame is saved on.
     from: i32,
     /// The `--set` settings, changed from this step on rather than as the
@@ -144,6 +152,7 @@ pub fn request() -> Option<CaptureRequest> {
         frames: None,
         every: None,
         between: 1,
+        substeps: false,
         from: 0,
         set_at: None,
         hide_ui: false,
@@ -195,6 +204,7 @@ pub fn request() -> Option<CaptureRequest> {
             "--every" => request.every = Some(steps(&value("--every")).max(1)),
             "--between" => request.between = steps(&value("--between")).max(1),
             "--from" => request.from = steps(&value("--from")),
+            "--substeps" => request.substeps = true,
             "--no-ui" => request.hide_ui = true,
             "--no-tool" => request.hide_tool = true,
             "--fighters" => request.fighters = true,
@@ -316,6 +326,10 @@ pub async fn run(request: CaptureRequest) {
         app.world.capture_motion(&mut app.earlier);
         app.skin_rim = SkinRim::of(&app.world);
     }
+    if request.substeps {
+        app.world.film_substeps();
+    }
+    let mut on_head = [[false; 2]; 2];
     app.hide_ui = request.hide_ui;
     app.hide_tool = request.hide_tool;
     let dt = app.world.materials().fixed_dt;
@@ -363,6 +377,19 @@ pub async fn run(request: CaptureRequest) {
         // it (`--between`).
         app.world.capture_motion(&mut app.earlier);
         step_world(&mut app, &input);
+        // A scripted fight's punches too, for a film's sound and captions.
+        if request.substeps {
+            for punch in app.world.landed_punches() {
+                println!(
+                    "landed: the {} fighter's {:?} on the {:?} at step {} ({:.1} m/s)",
+                    if punch.by == 0 { "left" } else { "right" },
+                    punch.kind,
+                    punch.struck,
+                    frame + 1,
+                    punch.speed
+                );
+            }
+        }
         if let Some((foley, mix)) = sound.as_mut() {
             mix.step(&foley.hear(&app.world));
         }
@@ -376,7 +403,7 @@ pub async fn run(request: CaptureRequest) {
             .is_some_and(|every| step % every == 0 && step >= request.from)
         {
             if request.between > 1 {
-                save_between(&mut app, &request, step).await;
+                save_between(&mut app, &request, step, &mut on_head).await;
             } else if step < frames {
                 save_views(&mut app, &request, Some(step)).await;
             }
@@ -477,10 +504,33 @@ async fn save_views(app: &mut AppState, request: &CaptureRequest, step: Option<i
 /// Saves `--between` pictures of the step just taken, evenly spaced from
 /// where everything was before it to where it is now, as the app draws on a
 /// screen faster than the simulation. The world is left as it was.
-async fn save_between(app: &mut AppState, request: &CaptureRequest, step: i32) {
+async fn save_between(
+    app: &mut AppState,
+    request: &CaptureRequest,
+    step: i32,
+    on_head: &mut [[bool; 2]; 2],
+) {
     for picture in 1..=request.between {
         let alpha = f64::from(picture) / f64::from(request.between);
         app.world.blend_motion(&app.earlier, alpha, &mut app.actual);
+        if request.substeps {
+            for (by, hands) in on_head.iter_mut().enumerate() {
+                for (hand, on) in hands.iter_mut().enumerate() {
+                    let gap = app
+                        .world
+                        .fist_look(by, hand, 1 - by)
+                        .map_or(f64::INFINITY, |look| look.gap);
+                    if gap <= 0.1 && !*on {
+                        println!(
+                            "touch: the {} fighter's fist on the head at step {:.4}",
+                            if by == 0 { "left" } else { "right" },
+                            f64::from(step - 1) + alpha
+                        );
+                    }
+                    *on = gap <= 0.1 || (*on && gap <= 0.3);
+                }
+            }
+        }
         save_views(app, request, Some((step - 1) * request.between + picture)).await;
         app.world.restore_motion(&app.actual);
     }
