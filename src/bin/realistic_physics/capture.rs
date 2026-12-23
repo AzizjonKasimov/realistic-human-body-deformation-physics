@@ -387,6 +387,7 @@ pub async fn run(request: CaptureRequest) {
         fail("--bend bends side-view fighters' backs: give --side too");
     }
     let mut fight = request.ai_fight.map(rp::RandomMoves::new);
+    let mut fell = [false; 2];
     // The fight's punches that landed, on the head, the body and a leg, to
     // set beside the read-out's count for the same fight.
     let mut landed = [0u32; 3];
@@ -487,6 +488,27 @@ pub async fn run(request: CaptureRequest) {
                     frame + 1,
                     punch.speed
                 );
+            }
+        }
+        // For a film: each punch that lands, and each time a fighter goes down
+        // or stands again.
+        if request.side {
+            for (body, was_down) in fell.iter_mut().enumerate() {
+                let down = app.world.fighter_fallen(body);
+                if down != *was_down {
+                    println!(
+                        "{}: the {} fighter{} at step {}",
+                        if down { "down" } else { "up" },
+                        if body == 0 { "left" } else { "right" },
+                        if app.world.knocked_out(body) {
+                            ", knocked out,"
+                        } else {
+                            ""
+                        },
+                        frame + 1
+                    );
+                    *was_down = down;
+                }
             }
         }
         if let Some((foley, mix)) = sound.as_mut() {
