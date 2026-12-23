@@ -171,7 +171,10 @@ pub const LIES_AFTER_SECONDS: f64 = 1.5;
 
 /// Whether bone `bone`, bare at `at`, shows in a wound: beside a fibre of
 /// its own flesh's skin torn or cut, or a triangle of that skin that has
-/// failed, within two point spacings.
+/// failed, within two point spacings. A blade's cut leaves the fibres it
+/// crossed whole and opens through the triangles (`cuts.rs`): counted by torn
+/// fibres alone, a rib at the bottom of an open cut read as out through whole
+/// skin for as long as the cut gaped.
 pub fn bone_in_a_wound(world: &World, bone: &BoneSegment, at: Vec2) -> bool {
     let reach = 2.0 * world.materials.point_spacing;
     let own = |point: usize| {
@@ -181,8 +184,9 @@ pub fn bone_in_a_wound(world: &World, bone: &BoneSegment, at: Vec2) -> bool {
     let near = |a: usize, b: usize| {
         distance_to_segment(at, world.points[a].position, world.points[b].position) < reach
     };
-    world.springs.iter().any(|spring| {
-        spring.broken
+    let mut fibres = world.springs.iter().zip(&world.spring_wear);
+    fibres.any(|(spring, wear)| {
+        (spring.broken || wear.cut)
             && spring.layer == TissueLayer::Skin
             && own(spring.a)
             && near(spring.a, spring.b)
