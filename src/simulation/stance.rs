@@ -1167,6 +1167,18 @@ impl World {
         self.foot_pieces = pieces;
     }
 
+    /// Whether bone `index` is a foot's, or its toes', that its hold stands on the
+    /// floor this substep (`solve_foot_holds`).
+    pub(super) fn held_on_the_floor(&self, index: usize) -> bool {
+        self.foot_holds
+            .iter()
+            .zip(&self.foot_pieces)
+            .any(|(hold, piece)| {
+                let toes = hold.sprung.map(|toes| toes.bone);
+                piece.is_some() && toes.is_some() && (hold.bone == index || toes == Some(index))
+            })
+    }
+
     /// Whether a tool or a fist presses on the foot `hold` holds, or on the
     /// shin above it, this step.
     fn foot_struck(&self, hold: &FootHold) -> bool {

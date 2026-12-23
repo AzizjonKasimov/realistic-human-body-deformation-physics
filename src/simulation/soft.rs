@@ -434,7 +434,15 @@ impl World {
                 self.timed("hip hold", |world| world.solve_hip_hold(h));
                 self.timed("supports", |world| world.hold_supports_up(h));
                 self.timed("bony ends", |world| world.solve_bony_ends(h));
+                if trying("feet_first") || trying("feet_skip") {
+                    self.timed("feet's flesh", |world| world.carry_bony_flesh_of(true));
+                }
                 self.timed("foot hold", |world| world.solve_foot_holds(h));
+                if trying("feet_first") {
+                    self.timed("feet on the ground", |world| {
+                        world.solve_shaped_bones_on_the_ground(width, floor_y, h, true)
+                    });
+                }
                 self.timed("joint muscles", |world| world.solve_joint_drives(h));
                 self.timed("punch muscles", |world| world.solve_punch_drives(h));
                 self.timed("limbs clash", |world| world.solve_clashes(h));
@@ -459,7 +467,7 @@ impl World {
                 // The floor and the world's sides hold a skull or a fist up
                 // by its outline (`shaped_bones.rs`).
                 self.timed("bones on the ground", |world| {
-                    world.solve_shaped_bones_on_the_ground(width, floor_y, h)
+                    world.solve_shaped_bones_on_the_ground(width, floor_y, h, false)
                 });
                 self.timed("world bounds", |world| {
                     world.constrain_to_world(width, floor_y)
@@ -474,10 +482,13 @@ impl World {
                 // where the floor has just put them, as many times as
                 // `Materials::joint_floor_passes` asks, the floor last.
                 for _ in 0..self.materials.joint_floor_passes {
+                    if trying("drives_again") {
+                        self.timed("joint muscles", |world| world.solve_joint_drives(h));
+                    }
                     self.timed("joints", |world| world.solve_fighters_joints(h));
                     self.timed("flesh follows", Self::move_flesh_with_sides);
                     self.timed("bones on the ground", |world| {
-                        world.solve_shaped_bones_on_the_ground(width, floor_y, h)
+                        world.solve_shaped_bones_on_the_ground(width, floor_y, h, false)
                     });
                     self.timed("world bounds", |world| {
                         world.constrain_to_world(width, floor_y)

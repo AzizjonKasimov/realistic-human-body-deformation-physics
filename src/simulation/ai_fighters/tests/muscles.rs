@@ -310,32 +310,6 @@ fn ankles_in_a_fight(seed: u64) -> [[Ankles; 3]; 2] {
             of.together += asked * joint.drive_impulse / (newton_metres * h);
             of.squares += asked * asked;
             of.steps += 1;
-            if std::env::var("RP_TELL").is_ok() && index % 7 == 0 {
-                let foot = rig.feet[side];
-                let toes = hold.and_then(|hold| hold.sprung).map_or(usize::MAX, |toes| toes.bone);
-                let n = |push: f64| push / (world.newtons() * h);
-                let mut told = String::new();
-                for on in &world.bones_on_the_ground {
-                    if on.bone == foot || on.bone == toes {
-                        told += &format!(" {}{}:{:.0}", if on.bone == foot { "foot" } else { "toes" }, on.place, n(on.impulse));
-                    }
-                }
-                let mut deep: Vec<(f64, usize)> = Vec::new();
-                for (at, point) in world.points.iter().enumerate() {
-                    if world.moves_as_bone(at) {
-                        let bone = world.point_holds[at].posture.bones[0];
-                        let over = (world.floor_y() - point.position.y) * world.mm_per_px();
-                        if (bone == foot || bone == toes) && over < 0.6 {
-                            deep.push((over, bone));
-                        }
-                    }
-                }
-                let at_floor = [foot, toes].map(|bone| deep.iter().filter(|(_, of)| *of == bone).count());
-                println!("TELL seed {seed} step {index} body {body} {} {}: holds {:.0} {:.0} toes {:.0} N, bent {:.0}; ground{told}; bony points at the floor: foot {} toes {}; asked {asked:.0} gave {:.0}",
-                    ["lead", "rear"][side], STANDS[stands], n(-borne[0]), n(-borne[1]), n(-borne[2]),
-                    hold.and_then(|hold| hold.sprung).map_or(0.0, |toes| toes.bent.to_degrees()),
-                    at_floor[0], at_floor[1], joint.drive_impulse / (newton_metres * h));
-            }
             for stage in stages.iter().filter(|stage| stage.call > pulled) {
                 let way = match stage.target {
                     target if target == 2 * slot => -1.0,

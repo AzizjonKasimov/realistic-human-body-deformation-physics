@@ -139,10 +139,10 @@ pub struct BoneShape {
 /// three (`GROUNDS`), and the impulse the ground has given it.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct OnTheGround {
-    pub(super) bone: usize,
-    pub(super) place: usize,
-    pub(super) ground: usize,
-    pub(super) impulse: f64,
+    bone: usize,
+    place: usize,
+    ground: usize,
+    impulse: f64,
 }
 
 /// The floor, the world's left side, and its right side, each as the way
@@ -576,7 +576,13 @@ impl World {
     /// flesh gives (`FLESH_GIVES`), the place is pushed back out with the
     /// whole piece the bone moves as (`push_piece`), as firmly as a substep
     /// allows, and the flesh round it follows.
-    pub(super) fn solve_shaped_bones_on_the_ground(&mut self, width: f64, floor_y: f64, h: f64) {
+    pub(super) fn solve_shaped_bones_on_the_ground(
+        &mut self,
+        width: f64,
+        floor_y: f64,
+        h: f64,
+        feet_alone: bool,
+    ) {
         if self.bone_shapes.is_empty() {
             return;
         }
@@ -584,9 +590,13 @@ impl World {
         let max_push = PUSH_OUT_SPEED * 1000.0 / self.mm_per_px();
         let mut pushed = false;
         for index in 0..self.bones.len() {
+            if feet_alone && self.bones[index].part != BonePart::Foot {
+                continue;
+            }
             let Some(piece) = self.shaped_piece(index) else {
                 continue;
             };
+            let stands = trying("feet_skip") && self.held_on_the_floor(index);
             let shape = self.bones[index].shape as usize - 1;
             let length = distance(self.bones[index].home_a, self.bones[index].home_b);
             let cap = self.bone_shapes[shape].tight && self.bones[index].part == BonePart::Foot;
@@ -599,6 +609,9 @@ impl World {
                 };
                 let keeps = self.bone_shapes[shape].flesh[place] * length * (1.0 - gives);
                 for (ground, out) in GROUNDS.iter().enumerate() {
+                    if stands && ground == 0 {
+                        continue;
+                    }
                     let bone = self.bone_as_carried(index);
                     let at = on_bone(bone.a, bone.b, tau, sigma);
                     let was = on_bone(bone.previous_a, bone.previous_b, tau, sigma);
@@ -732,6 +745,11 @@ impl World {
     /// momentum it gave the point, and the point is back in its place on the
     /// bone, as a rigid body takes the impulses on any part of it.
     pub(super) fn carry_bony_flesh(&mut self) {
+        self.carry_bony_flesh_of(false);
+    }
+
+    /// `carry_bony_flesh` of every shaped bone, or of the `feet_alone`.
+    pub(super) fn carry_bony_flesh_of(&mut self, feet_alone: bool) {
         if self.bony_flesh.is_empty() {
             return;
         }
@@ -742,6 +760,9 @@ impl World {
             let index = self.bony_flesh[slot];
             let hold = self.point_holds[index];
             let bone_index = hold.posture.bones[0];
+            if feet_alone && self.bones[bone_index].part != BonePart::Foot {
+                continue;
+            }
             let at = match given.last() {
                 Some((last, ..)) if *last == bone_index => given.len() - 1,
                 _ => match given.iter().position(|(bone, ..)| *bone == bone_index) {
