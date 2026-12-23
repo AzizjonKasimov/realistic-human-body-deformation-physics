@@ -1899,6 +1899,9 @@ impl JointHold {
 /// 38 degrees a step: its flesh, which could not follow, tore off the bone.
 pub(super) fn past_range(angle: f64, (low, high): (f64, f64)) -> f64 {
     let past = angle - angle.clamp(low, high);
+    if trying("no_e") {
+        return past;
+    }
     let full = 2.0 * PI;
     if past > low + full - angle {
         angle - full - low
