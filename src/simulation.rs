@@ -7750,8 +7750,9 @@ impl World {
     /// sides by the flesh round it: an end that came nearer is pushed back
     /// out, the bone and its flesh moving and turning as one piece as the
     /// joints and the clash move them (`sides.rs`). A skull and a fist meet
-    /// the sides at their own outlines (`shaped_bones.rs`); the trunk is
-    /// stopped point by point.
+    /// the sides at their own outlines (`shaped_bones.rs`), as the toes of a
+    /// whole foot do, part of it (`feet.rs`); the trunk is stopped point by
+    /// point.
     fn hold_limbs_off_the_sides(&mut self, width: f64) {
         let mut pushed = false;
         for index in 0..self.bones.len() {
@@ -7766,7 +7767,7 @@ impl World {
             );
             if !limb
                 || bone.pinned
-                || bone.shape > 0
+                || bone.fixed > 0
                 || free_bone_fragment(bone)
                 || !self.side_fighter(bone.body as usize)
             {

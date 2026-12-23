@@ -575,7 +575,8 @@ impl World {
     /// the flesh it keeps under each place between: pressed nearer than the
     /// flesh gives (`FLESH_GIVES`), the place is pushed back out with the
     /// whole piece the bone moves as (`push_piece`), as firmly as a substep
-    /// allows, and the flesh round it follows.
+    /// allows, and the flesh round it follows. Each shaped bone, or the feet's
+    /// alone.
     pub(super) fn solve_shaped_bones_on_the_ground(
         &mut self,
         width: f64,
@@ -596,7 +597,6 @@ impl World {
             let Some(piece) = self.shaped_piece(index) else {
                 continue;
             };
-            let stands = trying("feet_skip") && self.held_on_the_floor(index);
             let shape = self.bones[index].shape as usize - 1;
             let length = distance(self.bones[index].home_a, self.bones[index].home_b);
             let cap = self.bone_shapes[shape].tight && self.bones[index].part == BonePart::Foot;
@@ -609,9 +609,6 @@ impl World {
                 };
                 let keeps = self.bone_shapes[shape].flesh[place] * length * (1.0 - gives);
                 for (ground, out) in GROUNDS.iter().enumerate() {
-                    if stands && ground == 0 {
-                        continue;
-                    }
                     let bone = self.bone_as_carried(index);
                     let at = on_bone(bone.a, bone.b, tau, sigma);
                     let was = on_bone(bone.previous_a, bone.previous_b, tau, sigma);
@@ -743,13 +740,9 @@ impl World {
     /// tie pulling it, a contact pushing it, or the bone's light line moved
     /// alone, moves the bone with all its flesh as one rigid piece by the
     /// momentum it gave the point, and the point is back in its place on the
-    /// bone, as a rigid body takes the impulses on any part of it.
-    pub(super) fn carry_bony_flesh(&mut self) {
-        self.carry_bony_flesh_of(false);
-    }
-
-    /// `carry_bony_flesh` of every shaped bone, or of the `feet_alone`.
-    pub(super) fn carry_bony_flesh_of(&mut self, feet_alone: bool) {
+    /// bone, as a rigid body takes the impulses on any part of it. Of every
+    /// shaped bone, or of the feet's alone.
+    pub(super) fn carry_bony_flesh(&mut self, feet_alone: bool) {
         if self.bony_flesh.is_empty() {
             return;
         }

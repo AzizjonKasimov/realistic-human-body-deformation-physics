@@ -434,15 +434,18 @@ impl World {
                 self.timed("hip hold", |world| world.solve_hip_hold(h));
                 self.timed("supports", |world| world.hold_supports_up(h));
                 self.timed("bony ends", |world| world.solve_bony_ends(h));
-                if trying("feet_first") || trying("feet_skip") {
-                    self.timed("feet's flesh", |world| world.carry_bony_flesh_of(true));
-                }
+                // The flesh on a whole foot's bones and their outline bear it
+                // on the floor besides its hold (`feet.rs`), so they push it
+                // where its hold does, before its ankle's muscles pull: only
+                // after them, as they push a skull or a fist, they left the
+                // AI's ankles 0.62 to 0.65 of what its aims asked of them,
+                // where stiff feet's gave 0.92 to 1.05 (2026-12-23,
+                // `print_ankles_given`).
+                self.timed("bony flesh", |world| world.carry_bony_flesh(true));
                 self.timed("foot hold", |world| world.solve_foot_holds(h));
-                if trying("feet_first") {
-                    self.timed("feet on the ground", |world| {
-                        world.solve_shaped_bones_on_the_ground(width, floor_y, h, true)
-                    });
-                }
+                self.timed("bones on the ground", |world| {
+                    world.solve_shaped_bones_on_the_ground(width, floor_y, h, true)
+                });
                 self.timed("joint muscles", |world| world.solve_joint_drives(h));
                 self.timed("punch muscles", |world| world.solve_punch_drives(h));
                 self.timed("limbs clash", |world| world.solve_clashes(h));
@@ -477,14 +480,11 @@ impl World {
                 // flesh inside a skull or a fist as part of it
                 // (`shaped_bones.rs`).
                 self.timed("rib cage", |world| world.carry_fixed_bones(h));
-                self.timed("bony flesh", Self::carry_bony_flesh);
+                self.timed("bony flesh", |world| world.carry_bony_flesh(false));
                 // A side-view fighter's joints hold its bones again against
                 // where the floor has just put them, as many times as
                 // `Materials::joint_floor_passes` asks, the floor last.
                 for _ in 0..self.materials.joint_floor_passes {
-                    if trying("drives_again") {
-                        self.timed("joint muscles", |world| world.solve_joint_drives(h));
-                    }
                     self.timed("joints", |world| world.solve_fighters_joints(h));
                     self.timed("flesh follows", Self::move_flesh_with_sides);
                     self.timed("bones on the ground", |world| {
@@ -494,7 +494,7 @@ impl World {
                         world.constrain_to_world(width, floor_y)
                     });
                     self.timed("rib cage", |world| world.carry_fixed_bones(h));
-                    self.timed("bony flesh", Self::carry_bony_flesh);
+                    self.timed("bony flesh", |world| world.carry_bony_flesh(false));
                 }
             }
             debug_assert!(
