@@ -15,22 +15,16 @@ the sweep and in random blows over three seeds; and in random fights between
 the side-view fighters, their torn and slipped joints, broken bones, and
 falls with no knockout. The rest may drift; it is reported, not held.
 
-No bone may show through a fighter's unbroken skin, with no allowance for
-chance (AGENTS.md, "When a change is good enough"): in Classic, the game's
-own fighters, 0 in the random side-view fights and, with the game's checkout
-(-Fight), 0 steps in the game's 63 one-minute bouts, whose tests must pass
-on the working tree's engine too. In AI mode (the Fight page's Moves: AI)
-the same two counts must read 0 before the next release that touches the
-fighters: they are a group of their own, which says whether such a release
-is ready without blocking a merge.
-
-In that group stands the other rule with no allowance for chance (AGENTS.md,
-Working Style, 2026-12-15): in AI mode a punch counts only where the fist is
-seen to touch. In 40 random fights, every counted punch touches the head or
-the body it struck, on a frame that draws the puncher on top; no blow goes to
-another bone than the one touched; and no fist touches at 2 m/s or faster
-without counting. Anything else, or a count the test did not print, fails the
-round (tools\landings_seen.ps1).
+Two rules hold for the fighters with no allowance for chance (AGENTS.md,
+Working Style). No bone shows through a fighter's unbroken skin: 0 in the
+random side-view fights and, with the game's checkout (-Fight), 0 steps in the
+game's 63 one-minute bouts, whose tests must pass on the working tree's engine
+too. And a punch counts only where the fist is seen to touch: in 40 random
+fights, every counted punch touches the head or the body it struck, on a frame
+that draws the puncher on top; no blow goes to another bone than the one
+touched; and no fist touches at 2 m/s or faster without counting. Anything
+else, or a count the test did not print, fails the round
+(tools\landings_seen.ps1).
 
 The round runs these steps, each logged in -Out (output\merge_check):
 
@@ -45,32 +39,30 @@ The round runs these steps, each logged in -Out (output\merge_check):
   web      the phone checks (touch_check.ps1) upright and sideways, and with
            -Fight the Fight page's too, then its game controllers and the
            phones' page, which an iPhone must not be able to zoom
-           (pad_check.ps1, which needs the internet)
+           (pad_check.ps1), beside every move of both fighters on the
+           keyboard, controllers, and phones (controls_check.ps1); these two
+           need the internet
   game     with -Fight, the game's tests, built on the working tree's engine
            (fight_check.ps1)
-  bouts    with -Fight, the game's bout trial in Classic and in AI mode on
-           the working tree's engine, and the ref's game (the version its
-           web/fight.version names) on the commit's engine (fight_check.ps1)
-  aifights the random side-view fights in AI mode on both sides
-           (strike_scenarios --side-fights --set fighters_by_ai=true), set
-           fight against fight
+  bouts    with -Fight, the game's bout trial on the working tree's engine,
+           and the ref's game (the version its web/fight.version names) on
+           the commit's engine (fight_check.ps1)
   landings whether the fist is seen to touch in every punch that counts, in 40
-           random fights in AI mode on the working tree (the engine's test
+           random fights on the working tree (the engine's test
            print_landings_seen)
 
 A step that passed before on the same working tree, commit, and options is
 not run again, so a round stopped partway, or run again after a fix to a
 failed step's cause outside the code, picks up where it stopped; -Fresh runs
-every step. What compare, moved, bouts, aifights, and landings play is kept by
-the code that played it, for every checkout (README, "Results Kept Between Checks"):
+every step. What compare, moved, bouts, and landings play is kept by the code
+that played it, for every checkout (README, "Results Kept Between Checks"):
 a round plays only what no code alike played before, so the commit's side is
 usually kept already, from an earlier round or from the release check that
 put it on main. Played here on both sides, a round takes about an hour, and
 with the game's steps 102 minutes (2026-12-14); with -Cloud, GitHub's
 computers run nearly all of it side by side, in about 7 minutes (2026-12-22).
 The verdict goes to report.txt, and the script exits 1 when a check that
-must hold failed or got clearly worse, or when a punch counted without the
-fist seen to touch.
+must hold failed or got clearly worse.
 
 .PARAMETER Ref
 The commit to compare against; main by default.
@@ -86,17 +78,15 @@ Random fights, the same fights on both sides (300).
 
 .PARAMETER SideFights
 Random fights between the side-view fighters, the same fights on both sides
-(100, 20 s each), in Classic and in AI mode. A commit without
-strike_scenarios --side-fights (before v0.18), or without AI mode (before
-v0.22), is not compared on them: the row says so and does not block.
+(100, 20 s each). A commit without strike_scenarios --side-fights (before
+v0.18) is not compared on them: the row says so and does not block.
 
 .PARAMETER Fight
 A checkout of the game's repository, as it is: also run the game's tests and
-its bouts in Classic and in AI mode on the working tree's engine, beside the
-commit's game on the commit's engine, build the site with the Fight page, and
-play its buttons on a phone. Without it those checks are left out, which
-blocks nothing; a change that touches the fighters needs them before it goes
-live.
+its bouts on the working tree's engine, beside the commit's game on the
+commit's engine, build the site with the Fight page, and play its buttons on a
+phone. Without it those checks are left out, which blocks nothing; a change
+that touches the fighters needs them before it goes live.
 
 .PARAMETER Skip
 Steps to leave out, such as bench or web; a check they hold is listed as not
@@ -111,8 +101,8 @@ Run nothing, and print the last round's verdict again from its results.
 .PARAMETER Cloud
 Have GitHub's computers run what needs no screen of this PC, up to 20 jobs at
 once (tools\cloud_check.ps1, README "Checks On GitHub's Computers"): the sets
-the compare, moved, bouts, aifights, and landings steps would play that their
-code has not kept, the engine's and the game's tests, the web build, the browser build
+the compare, moved, bouts, and landings steps would play that their code has
+not kept, the engine's and the game's tests, the web build, the browser build
 beside the native one, and the step's time against the commit. This PC
 meanwhile runs what only it can (verify.ps1 -ThisPC), then plays the web build
 GitHub made as a phone, and at the end collects the rest. Commit and push the
@@ -131,8 +121,8 @@ The working tree against main.
 .EXAMPLE
 .\tools\merge_check.ps1 -Ref origin/main -Fight E:\PersonalProjects\realistic_physics_fight
 Against what is live, with the game's side of a release: its tests, its
-bouts in Classic and in AI mode, the Fight page's phone checks, and its
-controllers and phone page (pad_check.ps1).
+bouts, the Fight page's phone checks, and its controls (pad_check.ps1,
+controls_check.ps1).
 
 .EXAMPLE
 .\tools\merge_check.ps1 -Ref origin/main -Fight E:\PersonalProjects\realistic_physics_fight -Cloud
@@ -162,7 +152,7 @@ param(
 $roundClock = [Diagnostics.Stopwatch]::StartNew()
 $Seeds = @($Seeds -split "," | ForEach-Object { [int]$_.Trim() })
 $Skip = @($Skip -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-$steps = "verify", "compare", "moved", "parity", "bench", "web", "game", "bouts", "aifights", "landings"
+$steps = "verify", "compare", "moved", "parity", "bench", "web", "game", "bouts", "landings"
 foreach ($name in $Skip) {
     if ($steps -notcontains $name) {
         throw "-Skip takes $($steps -join ', '); got $name"
@@ -263,12 +253,26 @@ function Invoke-Tool([string]$Script, [string[]]$Arguments) {
     }
 }
 
+# Several of the project's scripts side by side, each in its own PowerShell:
+# what each printed, one after another, failing the step when one fails.
+function Invoke-ToolsTogether([string[]]$Scripts) {
+    $runs = @($Scripts | ForEach-Object -Parallel {
+            $lines = @(& $using:pwsh -NoProfile -File (Join-Path $using:PSScriptRoot $_) *>&1 | ForEach-Object { "$_" })
+            [pscustomobject]@{ Script = $_; Lines = $lines; Exit = $LASTEXITCODE }
+        })
+    $runs | ForEach-Object { $_.Lines }
+    $failed = @($runs | Where-Object { $_.Exit -ne 0 } | ForEach-Object { "$($_.Script) failed with exit code $($_.Exit)" })
+    if ($failed) {
+        throw ($failed -join "; ")
+    }
+}
+
 $compareOut = Join-Path $Out "compare"
 $movedOut = Join-Path $Out "moved"
 $benchOut = Join-Path $Out "bench"
 $seedList = $Seeds -join ","
 $landingsOut = Join-Path $Out "landings"
-$landingsSet = "landings-$LandingsFights-ai"
+$landingsSet = "landings-$LandingsFights"
 
 # With -Cloud, what needs no screen of this PC starts on GitHub's computers
 # now (tools\cloud_check.ps1), while this PC runs what only it can: the tests
@@ -424,9 +428,11 @@ Invoke-Step "web" "$fightState" {
         }
     }
     if ($Fight) {
-        # The Fight page's game controllers, and the phones' page, which an
-        # iPhone must not be able to zoom (needs the internet).
-        Invoke-Tool "pad_check.ps1" @()
+        # The Fight page's game controllers and the phones' page, which an
+        # iPhone must not be able to zoom, beside every move on every control
+        # (both need the internet). Neither times the page, as the phone
+        # checks do, so they need not wait for each other.
+        Invoke-ToolsTogether "pad_check.ps1", "controls_check.ps1"
     }
 }
 
@@ -443,7 +449,7 @@ function Invoke-GameStep([string]$Name, [string]$Key, [scriptblock]$Commands) {
 }
 $gameStep = {
     Invoke-GameStep "game" "$fightState" {
-        Invoke-Tool "fight_check.ps1" @("-Fight", $Fight, "-Skip", "classic,ai", "-Out", $fightOut)
+        Invoke-Tool "fight_check.ps1" @("-Fight", $Fight, "-Skip", "bouts", "-Out", $fightOut)
     }
 }
 if (-not (Test-Cloud "gametests")) {
@@ -555,47 +561,8 @@ Invoke-GameStep "bouts" "$fightState $refSha" {
     Invoke-Tool "fight_check.ps1" @("-Fight", $Fight, "-Ref", $refSha, "-Skip", "tests", "-Out", $fightOut)
 }
 
-# The random side-view fights in AI mode on both sides, each kept by the engine
-# code that played it (Get-Results), so the commit's are played once for every
-# session, and not at all when the working tree's engine code is the commit's;
-# a commit that cannot play them is noted, not failed.
-$aiOut = Join-Path $Out "ai_fights"
-$sideName = "side-fights-$SideFights-1"
-$aiSet = "$sideName-ai"
-$refAi = Join-Path $aiOut "ref"
-$aiMissing = Join-Path $aiOut "ref_missing.txt"
-Invoke-Step "aifights" "$refSha $SideFights" {
-    Invoke-Cargo -Arguments @("build", "--release", "--bin", "strike_scenarios") -Label "Build the scenario tool (Release)"
-    $scenarios = Join-Path $repoRoot "target\release\strike_scenarios.exe"
-    $current = Join-Path $aiOut "current"
-    $null = Get-Results (Get-EngineKey) $aiSet $current {
-        & $scenarios (Join-Path $current "strike_scenarios.csv") --side-fights $SideFights --seed 1 --set fighters_by_ai=true
-        if ($LASTEXITCODE -ne 0) {
-            throw "the working tree's random fights in AI mode failed with exit code $LASTEXITCODE"
-        }
-    } -WorkingTree
-    Remove-Item -LiteralPath $aiMissing -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath (Join-Path $aiOut "side_fights_diff.csv") -ErrorAction SilentlyContinue
-    try {
-        $null = Get-Results (Get-EngineKey $refSha) $aiSet $refAi {
-            $refScenarios = Get-CommitBinary $refSha "$Ref ($refShort)" "strike_scenarios"
-            & $refScenarios (Join-Path $refAi "strike_scenarios.csv") --side-fights $SideFights --seed 1 --set fighters_by_ai=true
-            if ($LASTEXITCODE -ne 0) {
-                throw "its strike_scenarios --side-fights --set fighters_by_ai=true exited with $LASTEXITCODE"
-            }
-        }
-        & $scenarios (Join-Path $aiOut "strike_scenarios.csv") --diff $refAi $current
-        if ($LASTEXITCODE -ne 0) {
-            throw "strike_scenarios --diff exited with $LASTEXITCODE"
-        }
-    } catch {
-        "$Ref ($refShort) played no random fights in AI mode to compare with: $_" | Set-Content -LiteralPath $aiMissing
-        Get-Content -LiteralPath $aiMissing
-    }
-}
-
 # Whether the fist is seen to touch in every punch that counts, on the working
-# tree in AI mode, kept by the engine code that played it (Get-Results).
+# tree, kept by the engine code that played it (Get-Results).
 Invoke-Step "landings" "" {
     $null = Get-Results (Get-EngineKey) $landingsSet $landingsOut {
         Invoke-LandingsSeen (Join-Path $landingsOut "landings.txt")
@@ -792,10 +759,10 @@ function Format-Totals($Ref, $Now, [string]$Key) {
     }
     return "$($Now[$Key])"
 }
-# A side's trial of a mode in the bouts step (fight_check.ps1's trials.csv
-# and bouts.csv): whether it was played, on what, and its groups' rows.
-function Get-Trial([string]$Side, [string]$Mode) {
-    $trial = $trialRows | Where-Object { $_.side -eq $Side -and $_.mode -eq $Mode } | Select-Object -First 1
+# A side's trial in the bouts step (fight_check.ps1's trials.csv and
+# bouts.csv): whether it was played, on what, and its groups' rows.
+function Get-Trial([string]$Side) {
+    $trial = $trialRows | Where-Object { $_.side -eq $Side } | Select-Object -First 1
     if (-not $trial) {
         return $null
     }
@@ -806,7 +773,7 @@ function Get-Trial([string]$Side, [string]$Mode) {
         Note   = $trial.note
         Seeds  = $trial.bouts
         Round  = $trial.round
-        Groups = @($boutRows | Where-Object { $_.side -eq $Side -and $_.mode -eq $Mode })
+        Groups = @($boutRows | Where-Object { $_.side -eq $Side })
     }
 }
 # A count of a trial's groups (bone, folded, out) for both fighters, by group,
@@ -824,8 +791,8 @@ function Get-GroupCounts($Trial, [string]$Count) {
 }
 # For how many seconds the two fighters stood pressed together in a trial's
 # bouts, chest to chest (the game's trial.rs, PRESSED), by group, or nothing
-# when its game did not count it: the AI's fighters did for 42% of the time
-# before 2026-12-21, which no check had shown.
+# when its game did not count it: they did for 42% of the time before
+# 2026-12-21, which no check had shown.
 function Get-Pressed($Trial) {
     $counted = @($Trial.Groups | Where-Object { "$($_.pressed_s)" -ne "" })
     if (-not $counted) {
@@ -876,34 +843,31 @@ function Get-BoneGroups($Trial, [int]$Most = 6) {
     }
     return $lines
 }
-# Bone through unbroken skin in a mode's bouts: Classic must read 0 (must
-# hold), AI mode before the next release that touches the fighters.
-function Add-BoutBone([string]$Group, [string]$Check, [string]$Mode, [string]$Zero, [string]$NotZero) {
-    $now = Get-Trial "current" $Mode
+# Bone through unbroken skin in the game's bouts, which must read 0.
+function Add-BoutBone([string]$Check) {
+    $now = Get-Trial "current"
     $bone = if ($null -ne $now -and $now.Played) { Get-GroupCounts $now "bone" }
     if ($null -eq $bone) {
-        Add-Missing $Group $Check "bouts" "the bouts step played no $Mode trial that counts bone through skin"
+        Add-Missing $must $Check "bouts" "the bouts step played no trial that counts bone through skin"
         return
     }
     $steps = Get-Sum $bone
-    $groups = @($bone.Values | Where-Object { $_ -gt 0 }).Count
-    $details = @("$(Format-BoneInBouts $now) (the commit's game: $(Format-BoneInBouts (Get-Trial 'ref' $Mode)))") + (Get-BoneGroups $now)
+    $details = @("$(Format-BoneInBouts $now) (the commit's game: $(Format-BoneInBouts (Get-Trial 'ref')))") + (Get-BoneGroups $now)
     if ($steps -gt 0) {
         $details += $boneFix
     }
-    Add-Row $Group $Check $(if ($steps -eq 0) { $Zero } else { $NotZero }) $details
-    $rows[$rows.Count - 1] | Add-Member Summary "bone showed through unbroken skin on $steps steps of the game's bouts, in $groups of $($now.Groups.Count) groups"
+    Add-Row $must $Check $(if ($steps -eq 0) { "passed" } else { "FAILED" }) $details
 }
-# A mode's falls, folded joints, and joints left out or torn in the bouts,
-# beside the commit's game's: bout against bout for falls, group against
-# group for the rest, by the sign test.
-function Add-BoutDrift([string]$Check, [string]$Mode) {
-    $now = Get-Trial "current" $Mode
+# The bouts' falls, folded joints, and joints left out or torn, beside the
+# commit's game's: bout against bout for falls, group against group for the
+# rest, by the sign test.
+function Add-BoutDrift([string]$Check) {
+    $now = Get-Trial "current"
     if ($null -eq $now -or -not $now.Played) {
-        Add-Missing $drift $Check "bouts" "the bouts step played no $Mode trial"
+        Add-Missing $drift $Check "bouts" "the bouts step played no trial"
         return
     }
-    $ref = Get-Trial "ref" $Mode
+    $ref = Get-Trial "ref"
     $compared = $null -ne $ref -and $ref.Played
     $bouts = ($now.Groups | ForEach-Object { [int]$_.bouts } | Measure-Object -Sum).Sum
     $measures = @(
@@ -953,7 +917,6 @@ function Add-BoutDrift([string]$Check, [string]$Mode) {
 }
 
 $must = "Must hold"
-$release = "Must hold before the next release that touches the fighters"
 $drift = "May drift, reported"
 $boneFix = "find and fix its cause (print_bare_bones, the bout trial's RP_BARE_BONE with RP_BARE_TRACE, notes/bones-and-fractures.md); never retarget it or call it chance"
 $landingsFix = "find and fix its cause: RP_LANDING=SEED:STEP (the fight and step above, several with commas) with cargo test --release --lib print_landings_seen -- --ignored --nocapture tells what a punch met; never retarget it or call it chance"
@@ -979,11 +942,12 @@ Add-Step $must "The tests and verify.ps1" "verify" @(
 Add-Step $must "The browser build simulates as the native one" "parity" (Get-Lines (Join-Path $repoRoot "output\parity\report.txt") "scenarios match exactly")
 $webLog = Join-Path $Out "web.log"
 $phones = Get-Lines $webLog "^Touch on a "
-# With -Fight, pad_check.ps1's lines too: how much of the phones' page an
-# iPhone could zoom, held each way, and anything a check found wrong.
-$padLines = Get-Lines $webLog "^\s*(held (sideways|upright) |FAIL: )"
-$webCheck = if ($Fight) { "The browser still runs smoothly (phone checks), and the Fight page's controllers and phone page" } else { "The browser still runs smoothly (phone checks)" }
-Add-Step $must $webCheck "web" (@($phones | ForEach-Object { $_.TrimEnd(":") }) + $padLines)
+# With -Fight, its controls' lines too: how much of the phones' page an iPhone
+# could zoom, held each way (pad_check.ps1), which controls played every move
+# (controls_check.ps1), and anything a check found wrong.
+$controlLines = Get-Lines $webLog "^\s*(held (sideways|upright) |The keyboard played |Two (controllers|phones) played |FAIL: )"
+$webCheck = if ($Fight) { "The browser still runs smoothly (phone checks), and the Fight page's keys, controllers and phones work" } else { "The browser still runs smoothly (phone checks)" }
+Add-Step $must $webCheck "web" (@($phones | ForEach-Object { $_.TrimEnd(":") }) + $controlLines)
 $slow = @($phones | Where-Object { $_ -match ", (\d+) fps" -and [int]$Matches[1] -lt 60 })
 if ($slow -and $exits["web"] -eq 0) {
     $rows[$rows.Count - 1].Verdict = "LOOK"
@@ -994,23 +958,30 @@ Add-Findings $must "The real-life checks across the sweep" $sweep { $_.holds -eq
 Add-Findings $must "The watchdogs for a body that breaks, in the sweep" $sweep { $_.holds -eq "must" -and $_.section -eq "watchdog" } "" "watchdogs"
 Add-Findings $must "The watchdogs for a body that breaks, in random blows" $blowFindings { $_.holds -eq "must" -and $_.section -like "Watchdogs*" } $randomReport "watchdogs"
 Add-Findings $must "The rules every play follows, in random blows" $blowFindings { $_.holds -eq "must" -and $_.section -like "The rules*" } $randomReport "rules"
+$sideName = Get-SideFightsSet $SideFights 1
+$sideNow = if ($exits["compare"] -eq 0) { Read-SideFightTotals (Join-Path $compareOut "current\$sideName") }
+$sideRef = if ($exits["compare"] -eq 0) { Read-SideFightTotals (Join-Path $compareOut "base\$sideName") }
 $sideCheck = "Side-view fights: joints, bones, and falls"
 if ($exits["compare"] -eq 0 -and $null -eq $sideRows) {
     Add-Row $must $sideCheck "not compared" @("$Ref has no strike_scenarios --side-fights; compare against a commit that has it (v0.18 on)")
 } else {
     Add-Findings $must $sideCheck $sideRows { $_.holds -eq "must" } (Join-Path $compareOut "side_fights_diff.txt") "counts"
 }
-# No bone through a fighter's unbroken skin in Classic, with no allowance for
-# chance: the compare step's random side-view fights, and the game's bouts.
-$classicNow = if ($exits["compare"] -eq 0) { Read-SideFightTotals (Join-Path $compareOut "current\$sideName") }
-$classicRef = if ($exits["compare"] -eq 0) { Read-SideFightTotals (Join-Path $compareOut "base\$sideName") }
-$classicCheck = "Classic: no bone through unbroken skin, random fights"
-if ($null -eq $classicNow -or -not $classicNow.ContainsKey("boneFights")) {
-    Add-Missing $must $classicCheck "compare" $(if ($exits["compare"] -eq 0) { "the compare step left no count of bone through whole skin in the side-view fights" } else { "the compare step did not finish" })
+if ($null -ne $sideNow) {
+    $rows[$rows.Count - 1].Details = @(
+        "a fighter fell with no knockout in $(Format-Totals $sideRef $sideNow 'fell') of $SideFights fights"
+        "a joint was torn or put out in $(Format-Totals $sideRef $sideNow 'joints') of $SideFights fights"
+    ) + @($rows[$rows.Count - 1].Details)
+}
+# No bone through a fighter's unbroken skin, with no allowance for chance: the
+# compare step's random side-view fights, and the game's bouts.
+$boneCheck = "No bone through unbroken skin, random fights"
+if ($null -eq $sideNow -or -not $sideNow.ContainsKey("boneFights")) {
+    Add-Missing $must $boneCheck "compare" $(if ($exits["compare"] -eq 0) { "the compare step left no count of bone through whole skin in the side-view fights" } else { "the compare step did not finish" })
 } else {
-    Add-Row $must $classicCheck $(if ($classicNow.boneFights -eq 0) { "passed" } else { "FAILED" }) @(
-        "bone showed $($classicNow.px) px or more through whole skin in $(Format-BoneInFights $classicNow) of $SideFights (the commit: $(Format-BoneInFights $classicRef))"
-        if ($classicNow.boneFights -gt 0) { $boneFix }
+    Add-Row $must $boneCheck $(if ($sideNow.boneFights -eq 0) { "passed" } else { "FAILED" }) @(
+        "bone showed $($sideNow.px) px or more through whole skin in $(Format-BoneInFights $sideNow) of $SideFights (the commit: $(Format-BoneInFights $sideRef))"
+        if ($sideNow.boneFights -gt 0) { $boneFix }
     )
 }
 $testsCheck = "The game's tests"
@@ -1024,39 +995,21 @@ if ($exits.ContainsKey("game")) {
 } else {
     Add-Missing $must $testsCheck "game"
 }
-Add-BoutBone $must "Classic: no bone through unbroken skin, the game's bouts" "classic" "passed" "FAILED"
-
-# In AI mode the same counts must read 0 before the next release that touches
-# the fighters (the user's rule): listed apart, blocking no merge.
-Add-BoutBone $release "AI mode: bone through unbroken skin, the game's bouts" "ai" "reads 0" "NOT 0"
-$aiNow = if ($exits["aifights"] -eq 0) { Read-SideFightTotals (Join-Path $aiOut "current") }
-$aiRef = Read-SideFightTotals $refAi
-$aiBoneCheck = "AI mode: bone through unbroken skin, random fights"
-if ($null -eq $aiNow -or -not $aiNow.ContainsKey("boneFights")) {
-    Add-Missing $release $aiBoneCheck "aifights"
-} else {
-    Add-Row $release $aiBoneCheck $(if ($aiNow.boneFights -eq 0) { "reads 0" } else { "NOT 0" }) @(
-        "bone showed $($aiNow.px) px or more through whole skin in $(Format-BoneInFights $aiNow) of $SideFights (the commit: $(Format-BoneInFights $aiRef))"
-        if ($aiNow.boneFights -gt 0) { $boneFix }
-    )
-    $rows[$rows.Count - 1] | Add-Member Summary "bone showed through whole skin in $($aiNow.boneFights) of $SideFights random fights, on $($aiNow.boneSteps) steps"
-}
+Add-BoutBone "No bone through unbroken skin, the game's bouts"
 
 # A punch counts only where the fist is seen to touch, with no allowance for
 # chance (the user's rule of 2026-12-15).
-$landingsCheck = "AI mode: punches count only where the fist touches"
+$landingsCheck = "Punches count only where the fist touches"
 if ($exits["landings"] -ne 0) {
-    Add-Missing $release $landingsCheck "landings"
+    Add-Missing $must $landingsCheck "landings"
 } else {
     $landings = Read-LandingsSeen (Join-Path $landingsOut "landings.txt")
-    Add-Row $release $landingsCheck $(if ($landings.Wrong) { "FAILED" } else { "holds" }) @(
+    Add-Row $must $landingsCheck $(if ($landings.Wrong) { "FAILED" } else { "passed" }) @(
         $landings.Counts
         $landings.Wrong
         if ($landings.Wrong) { $landingsFix }
     )
-    $rows[$rows.Count - 1] | Add-Member Summary "the rule that a punch counts only where the fist is seen to touch does not hold ($(@($landings.Wrong)[0]))"
 }
-$landingsRow = $rows[$rows.Count - 1]
 
 Add-Findings $drift "The other watchdogs, in the sweep" $sweep { $_.holds -eq "drift" -and $_.section -eq "watchdog" } "" "watchdogs"
 Add-Findings $drift "The other watchdogs and flung flesh, in random blows" $blowFindings { $_.holds -eq "drift" -and $_.section -ne "Injuries" } $randomReport "watchdogs and rules"
@@ -1074,26 +1027,7 @@ Add-Findings $drift "Random fights, fight against fight" $fightRows { $_.holds -
 if ($null -ne $sideRows) {
     Add-Findings $drift "Side-view fights: torn fibres, knockouts, and poses" $sideRows { $_.holds -eq "drift" } (Join-Path $compareOut "side_fights_diff.txt") "counts"
 }
-Add-BoutDrift "The game's bouts, Classic: falls and joints" "classic"
-Add-BoutDrift "The game's bouts, AI mode: falls and joints" "ai"
-$aiFightsCheck = "Random fights in AI mode: joints, bones, and falls"
-if ($null -eq $aiNow) {
-    Add-Missing $drift $aiFightsCheck "aifights"
-} else {
-    $headline = @(
-        "a fighter fell with no knockout in $(Format-Totals $aiRef $aiNow 'fell') of $SideFights fights"
-        "a joint was torn or put out in $(Format-Totals $aiRef $aiNow 'joints') of $SideFights fights"
-    )
-    $aiDiff = Join-Path $aiOut "side_fights_diff.csv"
-    if (Test-Path -LiteralPath $aiMissing) {
-        Add-Row $drift $aiFightsCheck "not compared" ($headline + @(Get-Content -LiteralPath $aiMissing))
-    } elseif (-not (Test-Path -LiteralPath $aiDiff)) {
-        Add-Row $drift $aiFightsCheck "not compared" ($headline + "no comparison in $aiOut")
-    } else {
-        Add-Findings $drift $aiFightsCheck @(Import-Csv -LiteralPath $aiDiff) { $_.holds -eq "must" } (Join-Path $aiOut "side_fights_diff.txt") "counts"
-        $rows[$rows.Count - 1].Details = $headline + @($rows[$rows.Count - 1].Details)
-    }
-}
+Add-BoutDrift "The game's bouts: falls and joints"
 Add-Step $drift "The moved-body tests" "moved" (Get-Lines (Join-Path $movedOut "strike_moved_report.txt") "scenarios differ under 1%")
 Add-Step $drift "Speed" "bench" @(
     Get-Lines (Join-Path $benchOut "report.txt") "^Speedup"
@@ -1105,7 +1039,7 @@ if ($stale) {
     $verdict.Add("The last round's verdict, read again: $($stale -join ', ') ran on another tree, commit, or options than now.")
 }
 $verdict.Add("Merge check: the working tree ($((& git -C $repoRoot rev-parse --short HEAD).Trim())$(if ((& git -C $repoRoot status --porcelain) -ne $null) { ' with changes' })) against $Ref ($refShort), $(Get-Date -Format 'yyyy-MM-dd HH:mm')")
-$verdict.Add("Random blows: $Blows from each of seeds $($Seeds -join ', '); random fights: $Fights; random side-view fights: $SideFights, in Classic and in AI mode. * a difference chance gives under 5% of the time, ** under 1%.")
+$verdict.Add("Random blows: $Blows from each of seeds $($Seeds -join ', '); random fights: $Fights; random side-view fights: $SideFights. * a difference chance gives under 5% of the time, ** under 1%.")
 if ($Cloud -and -not $Report) {
     $kept = @($cloudLines | Where-Object { $_ -like "kept: *" }).Count
     $started = @($cloudLines | Where-Object { $_ -match "^(\d+) jobs on GitHub: (\S+)$" }) | Select-Object -First 1
@@ -1116,22 +1050,16 @@ if ($Cloud -and -not $Report) {
         $verdict.Add("  GitHub: $line")
     }
 }
-$gameNow = Get-Trial "current" "classic"
-if ($null -eq $gameNow) {
-    $gameNow = Get-Trial "current" "ai"
-}
+$gameNow = Get-Trial "current"
 if ($null -ne $gameNow) {
     $gameRef = @($trialRows | Where-Object { $_.side -eq "ref" }) | Select-Object -First 1
     $against = if ($gameRef) { "$($gameRef.game) on $($gameRef.engine)$(if ($gameRef.note) { " ($($gameRef.note))" })" } else { "nothing (no -Ref side)" }
     $bouts = ($gameNow.Groups | ForEach-Object { [int]$_.bouts } | Measure-Object -Sum).Sum
-    $verdict.Add("The game: $($gameNow.Game)$(if ($Fight) { " in $Fight" }), on $($gameNow.Engine), set against $against; its bouts: each level of the opponent against each scripted player, $($gameNow.Seeds) seed(s) each of one $($gameNow.Round) s round ($bouts bouts), in Classic and in AI mode; P the scripted player, O the opponent.")
+    $verdict.Add("The game: $($gameNow.Game)$(if ($Fight) { " in $Fight" }), on $($gameNow.Engine), set against $against; its bouts: each level of the opponent against each scripted player, $($gameNow.Seeds) seed(s) each of one $($gameNow.Round) s round ($bouts bouts); P the scripted player, O the opponent.")
 } elseif (-not $Fight) {
     $verdict.Add("The game: not checked (no -Fight).")
 }
-foreach ($group in $must, $release, $drift) {
-    if (-not ($rows | Where-Object { $_.Group -eq $group })) {
-        continue
-    }
+foreach ($group in $must, $drift) {
     $verdict.Add("")
     $verdict.Add("${group}:")
     foreach ($row in $rows | Where-Object { $_.Group -eq $group }) {
@@ -1151,23 +1079,6 @@ if ($blocking) {
 } else {
     $verdict.Add("Ready by the good-enough rule: every check that must hold passed or is no worse beyond chance.")
 }
-# Whether AI mode lets a release that touches the fighters go out.
-$gate = @($rows | Where-Object { $_.Group -eq $release })
-# A row with counts that break its rule says so in its Summary; a FAILED one
-# without was not played to its end.
-$broken = @($gate | Where-Object { $_.Verdict -in "NOT 0", "FAILED" -and $_.Summary })
-$unread = @($gate | Where-Object { $_.Verdict -notin "reads 0", "holds" -and $_ -notin $broken })
-if ($broken) {
-    $line = "Not ready to release a change that touches the fighters: in AI mode $(($broken | ForEach-Object { $_.Summary }) -join ', and ')"
-    if ($unread) {
-        $line += "; not read: $(($unread | ForEach-Object { "$($_.Check) ($($_.Verdict))" }) -join ', ')"
-    }
-    $verdict.Add("$line. All of these must hold before the next such release (AGENTS.md, Working Style).")
-} elseif ($unread) {
-    $verdict.Add("AI mode is not read for a release that touches the fighters: $(($unread | ForEach-Object { "$($_.Check) $($_.Verdict)" }) -join '; ').")
-} elseif ($gate) {
-    $verdict.Add("AI mode shows no bone in the game's bouts or the random fights, and every punch that counts is seen to touch, as a release that touches the fighters needs.")
-}
 if (-not $Report) {
     $verdict.Add(("The check took {0:N1} minutes." -f $roundClock.Elapsed.TotalMinutes))
 }
@@ -1177,6 +1088,6 @@ Write-Host ""
 $verdict | ForEach-Object { Write-Host $_ }
 Write-Host ""
 Write-Host "Report: $reportPath"
-if ($blocking -or $landingsRow.Verdict -eq "FAILED") {
+if ($blocking) {
     exit 1
 }

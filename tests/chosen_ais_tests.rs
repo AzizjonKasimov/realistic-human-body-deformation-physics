@@ -7,12 +7,9 @@
 
 use realistic_physics as rp;
 
-/// Two fighters the AI moves, as the game builds them (`Game::chosen`).
+/// Two fighters, as the game builds them.
 fn fighters() -> rp::World {
-    rp::create_side_fighters(rp::Materials {
-        fighters_by_ai: true,
-        ..rp::Materials::default()
-    })
+    rp::create_side_fighters(rp::Materials::default())
 }
 
 /// Every setting of `world`'s materials, by name.

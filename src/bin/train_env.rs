@@ -2,7 +2,7 @@
 //! over standard input and output by `tools/motion/train.py`
 //! (`rp::training`).
 //!
-//!   train_env --envs N [--threads T] [--clips advance,retreat,bounce] [--assist A]
+//!   train_env --envs N [--threads T] [--clips advance,retreat,bounce]
 //!             [--width PX] [--set NAME=VALUE ...]
 //!             [--random-starts] [--stray-limit METRES] [--start-at SECONDS]
 //!             [--seed N] [--adaptive-starts] [--lookahead] [--stray-tighten-to METRES]
@@ -80,16 +80,7 @@
 //! (`landing_pay`). `--force-rate-cost W` takes off each action's reward W
 //! times how far the muscles changed how hard they are switched on over it,
 //! by their strength, as building force fast costs a person energy
-//! (`force_rate_cost`). `--target-pay W`, with `--set ai_targets=true`, pays
-//! each action up to W for how near the fighter's fists, hips and chest are
-//! to where its move list, a ghost of the hand-written moves told the same
-//! keys, wants them, in place of what its move is for (`target_pay`,
-//! `one_ai::target_share`); `--target-tail S` has that share of each place's
-//! pay fall off slowly with its distance (`target_tail`), and `--target-hips
-//! H` has the hips count H times their share (`target_hips`). `--target-help
-//! W` has the move list help another pay instead: the holds paid by it, and
-//! up to W an action for the hips near its own (`target_help`). `--hold-keys` has
-//! the pairs' players press lean back, duck and block too (`hold_keys`).
+//! (`force_rate_cost`).
 //!
 //! With `--pairs`, threads kept for the whole practice step the pairs, each
 //! taking the next pair waiting (`practice_pool.rs`), and `--groups G` splits
@@ -127,10 +118,9 @@
 //! move's held part. `--start-at` starts every try at that moment.
 //!
 //! `--set` changes the fighters' `Materials` as `strike_scenarios --set`
-//! does, before they are built (`feet_grip_by_floor=false` to grip as the
-//! game's fighters do, by the hold on their hips; `fighter_toes=false` for
-//! the game's stiff feet, with two joints fewer to turn and four numbers
-//! fewer to see, as the header says).
+//! does, before they are built (`fighter_toes=true` for feet that bend at
+//! their toes, with two joints more to turn and four numbers more to see, as
+//! the header says).
 //!
 //! It first writes one line, `rp_train obs=O act=A envs=N clips=a,b,c` (the
 //! moves, in `Clip::ALL`'s order, that the clip numbers below index; with
@@ -682,9 +672,6 @@ fn main() -> io::Result<()> {
         .split(',')
         .map(|name| Clip::named(name).unwrap_or_else(|| panic!("no clip {name}")))
         .collect();
-    let assist: f64 = value("--assist")
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0.0);
     let settings: Vec<String> = args
         .windows(2)
         .filter(|pair| pair[0] == "--set")
@@ -713,7 +700,6 @@ fn main() -> io::Result<()> {
         last_action: flag("--last-action"),
         critic_inputs: flag("--critic-inputs"),
         fight_on: flag("--fight-on"),
-        hold_keys: flag("--hold-keys"),
         blow_cost: value("--blow-cost")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0.0),
@@ -735,18 +721,6 @@ fn main() -> io::Result<()> {
             0.0
         },
         guard_cost: value("--guard-cost")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0.0),
-        target_pay: value("--target-pay")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0.0),
-        target_tail: value("--target-tail")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0.0),
-        target_hips: value("--target-hips")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0.0),
-        target_help: value("--target-help")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0.0),
         unasked_punch_cost: value("--unasked-punch-cost")
@@ -777,11 +751,11 @@ fn main() -> io::Result<()> {
         )
     } else if flag("--scoring") {
         Envs::Alone(Box::new(VecEnv::scoring(
-            threads, &clips, assist, &settings, width, practice,
+            threads, &clips, &settings, width, practice,
         )))
     } else {
         Envs::Alone(Box::new(VecEnv::new(
-            count, threads, &clips, assist, &settings, width, practice,
+            count, threads, &clips, &settings, width, practice,
         )))
     };
     // The sets of pairs that can be under way at once (`--groups`, `G` and
@@ -822,7 +796,7 @@ fn main() -> io::Result<()> {
     let mut out = BufWriter::new(io::stdout().lock());
     let names: Vec<&str> = Clip::ALL.iter().map(|clip| clip.name()).collect();
     // How many joints the AI turns: two more for a fighter whose feet bend
-    // at their toes, as they do unless `--set fighter_toes=false`.
+    // at their toes (`--set fighter_toes=true`).
     let joints = envs.action_size();
     let labelled = one_ai && teacher.is_some();
     write!(

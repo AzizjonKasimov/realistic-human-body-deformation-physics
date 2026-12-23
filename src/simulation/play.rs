@@ -298,9 +298,8 @@ impl Playground {
     /// The fighter in its stance about the middle of a world `PLAY_WIDTH`
     /// wide, standing in its guard, with the AIs trained for each move. A held move keeps
     /// going in its held part (`Clip::held`, `Practice::loops`). Its feet
-    /// bend at their toes if the AIs learned to turn toes, and are the
-    /// game's stiff feet if they learned before the fighter had any
-    /// (`Policy::outputs`).
+    /// bend at their toes if the AIs learned to turn toes, and are stiff if
+    /// they learned on stiff feet (`Policy::outputs`).
     /// `policies` gives each move's AI: stepping forward, stepping back,
     /// and standing, which it must have, and the punches, which it may.
     pub fn new(policies: Vec<(Clip, Policy)>) -> Playground {
@@ -334,7 +333,7 @@ impl Playground {
         all.extend(settings.iter().cloned());
         let settings = all;
         Playground {
-            env: Env::new(Clip::Stand, 0.0, &settings, PLAY_WIDTH).practising(held, 0),
+            env: Env::new(Clip::Stand, &settings, PLAY_WIDTH).practising(held, 0),
             policies,
             down: None,
             falls: 0,

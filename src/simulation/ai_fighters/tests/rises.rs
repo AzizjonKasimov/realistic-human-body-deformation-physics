@@ -1,21 +1,20 @@
-//! How surely, how fast and how safely the movement AI gets its fighter up
-//! off the floor by itself (`Materials::ai_gets_up`; `cargo test --release
-//! --lib print_ai_rises -- --ignored --nocapture`): the engine's own
-//! `tools/motion/mujoco/rising.py`, which counts the same in practice, so that
-//! the two can be set side by side.
+//! How surely, how fast and how safely the movement AI gets its fighter up off
+//! the floor by itself (`cargo test --release --lib print_ai_rises --
+//! --ignored --nocapture`): the engine's own `tools/motion/mujoco/rising.py`,
+//! which counts the same in practice, so that the two can be set side by side.
 //!
-//! `RP_RISES` times (120 if not) a fighter standing in its guard is let go limp
-//! for a moment and shoved back or forward as it goes, so that it lies on its
-//! back or its front in as many ways; the other fighter stands out of reach and
-//! no key is pressed. Its AI (`RP_AIS`, `RP_SET`) has `SECONDS` from when its
-//! muscles come back. It prints, by the side it lay on, how many stood again
-//! and how soon, how many still stood one and three seconds on, and every
-//! injury it came by from then until a second after it stood: a person gets up
-//! off a floor without a scratch. With the setting off it is the hand-written
-//! get-up's read-out. `RP_TELL=1` prints each try, `RP_WHERE=1` where the flesh
-//! gave way, by which rule and how long after its muscles came back, summed up
-//! over the tries, and `RP_TRACE=N` follows try N every tenth of a second
-//! (with `RP_DRAW=FILE` written as moments for `tools/draw_moment.py` too).
+//! `RP_RISES` times (120 if not) a fighter standing in its guard is let go
+//! limp for a moment and shoved back or forward as it goes, so that it lies on
+//! its back or its front in as many ways; the other fighter stands out of
+//! reach and no key is pressed. Its AI (`RP_AIS`, `RP_SET`) has `SECONDS` from
+//! when its muscles come back. It prints, by the side it lay on, how many
+//! stood again and how soon, how many still stood one and three seconds on,
+//! and every injury it came by from then until a second after it stood: a
+//! person gets up off a floor without a scratch. `RP_TELL=1` prints each try,
+//! `RP_WHERE=1` where the flesh gave way, by which rule and how long after its
+//! muscles came back, summed up over the tries, and `RP_TRACE=N` follows try N
+//! every tenth of a second (with `RP_DRAW=FILE` written as moments for
+//! `tools/draw_moment.py` too).
 
 use std::collections::BTreeMap;
 
@@ -317,70 +316,51 @@ fn print_ai_rises() {
     );
 }
 
-/// A fighter with `Materials::ai_gets_up` is its AI's to move while it is down,
-/// with no hold on its hips and no key answered, and limp only while knocked
-/// out; without it the hand-written get-up has it, as before.
+/// A fighter that goes down stays its AI's to move, with no key answered, and
+/// lies limp only while knocked out.
 #[test]
-fn a_fighter_down_stays_with_its_ai_only_with_the_setting() {
-    for by_ai in [false, true] {
-        let mut settings = ai_settings();
-        settings.push(("ai_gets_up".to_string(), by_ai.to_string()));
-        let mut materials = Materials {
-            fighters_by_ai: true,
-            ..Materials::default()
-        };
-        crate::apply_settings(&mut materials, &settings).expect("the settings");
-        let mut world = with_ais(create_side_fighters_with(materials, APART, &settings));
-        for _ in 0..LET_GO {
-            step_world(&mut world, &[]);
-        }
-        assert!(world.ai_moving(0) && !world.fighter_fallen(0));
-        world.drop_fighter(0, 0.5, -30.0);
-        for _ in 0..20 {
-            step_world(&mut world, &[]);
-        }
-        assert!(world.fighter_fallen(0), "let go limp, it is down");
-        assert!(!world.ai_moving(0), "limp, nothing moves it");
-        assert!(world.muscle_strength(0) < 1.0e-9, "its muscles have let go");
-        // Come to, and its muscles back.
-        for _ in 0..60 {
-            step_world(&mut world, &[(0, Move::Jab)]);
-        }
-        assert!(world.fighter_fallen(0), "a second later it is down still");
-        assert!(!world.knocked_out(0), "but no longer knocked out");
-        assert_eq!(world.ai_moving(0), by_ai, "who moves it, come to");
-        let ai = world.bodies[0].ai.as_ref().expect("its AI");
-        assert!(
-            !ai.punching(),
-            "a key pressed while it is down does nothing"
-        );
-        if by_ai {
-            assert!(world.carry_strength_of(0) < 1.0e-9, "no hold on its hips");
-            assert!(world.muscle_strength(0) > 0.99, "its muscles are back");
-            for (body, told) in [(0, 1.0), (1, 0.0)] {
-                let ai = world.bodies[body].ai.as_ref().expect("its AI");
-                let (seen, base) = world.ai_senses(body, ai);
-                assert_eq!(seen[base + POSE_JOINTS], told, "who is told it is down");
-            }
-        }
+fn a_fighter_down_stays_with_its_ai() {
+    let mut world = fighters_at(APART);
+    for _ in 0..LET_GO {
+        step_world(&mut world, &[]);
+    }
+    assert!(world.ai_moving(0) && !world.fighter_fallen(0));
+    world.drop_fighter(0, 0.5, -30.0);
+    for _ in 0..20 {
+        step_world(&mut world, &[]);
+    }
+    assert!(world.fighter_fallen(0), "let go limp, it is down");
+    assert!(!world.ai_moving(0), "limp, nothing moves it");
+    assert!(world.muscle_strength(0) < 1.0e-9, "its muscles have let go");
+    // Come to, and its muscles back.
+    for _ in 0..60 {
+        step_world(&mut world, &[(0, Move::Jab)]);
+    }
+    assert!(world.fighter_fallen(0), "a second later it is down still");
+    assert!(!world.knocked_out(0), "but no longer knocked out");
+    assert!(world.ai_moving(0), "its AI moves it, come to");
+    assert!(!world.hips_held(0), "and nothing holds its hips");
+    assert!(world.muscle_strength(0) > 0.99, "its muscles are back");
+    let ai = world.bodies[0].ai.as_ref().expect("its AI");
+    assert!(
+        !ai.punching(),
+        "a key pressed while it is down does nothing"
+    );
+    for (body, told) in [(0, 1.0), (1, 0.0)] {
+        let ai = world.bodies[body].ai.as_ref().expect("its AI");
+        let (seen, base) = world.ai_senses(body, ai);
+        assert_eq!(seen[base + POSE_JOINTS], told, "who is told it is down");
     }
 }
 
-/// Let go limp onto its knees and its front, a fighter with
-/// `Materials::firm_joints` never has a knee's joint sink to the floor, as
-/// its flesh alone lets it (`bony_ends.rs`), however hard it tips over: it
-/// lands with the knee 29 mm up at the least, and rests with it higher.
+/// Let go limp onto its knees and its front, a fighter never has a knee's
+/// joint sink to the floor, as its flesh alone would let it (`bony_ends.rs`),
+/// however hard it tips over: the knee comes down onto the bone that bears it
+/// and stops there, 29 mm up at the least, and rests with it higher.
 #[test]
 fn a_knee_on_the_floor_bears_on_bone() {
-    let lowest = |firm: bool, tipped: f64| {
-        let mut settings = ai_settings();
-        settings.push(("firm_joints".to_string(), firm.to_string()));
-        let mut materials = Materials {
-            fighters_by_ai: true,
-            ..Materials::default()
-        };
-        crate::apply_settings(&mut materials, &settings).expect("the settings");
-        let mut world = with_ais(create_side_fighters_with(materials, APART, &settings));
+    let lowest = |tipped: f64| {
+        let mut world = fighters_at(APART);
         for _ in 0..LET_GO {
             step_world(&mut world, &[]);
         }
@@ -396,15 +376,14 @@ fn a_knee_on_the_floor_bears_on_bone() {
         }
         lowest
     };
-    let falls = [-10.0, -20.0, -30.0, -40.0];
-    let both = falls.map(|tipped| (lowest(false, tipped), lowest(true, tipped)));
-    println!(
-        "a knee's joint over the floor at the lowest, mm, on flesh alone and on bone: {both:.0?}"
-    );
-    let soft = both.iter().map(|fall| fall.0).fold(f64::INFINITY, f64::min);
-    let firm = both.iter().map(|fall| fall.1).fold(f64::INFINITY, f64::min);
-    assert!(
-        soft < 10.0 && firm > 25.0,
-        "a knee's joint came down to {soft:.0} mm over the floor on flesh alone, {firm:.0} on bone"
-    );
+    let falls = crate::simulation::on_all_cores::all_in_order(4, |at| {
+        lowest([-10.0, -20.0, -30.0, -40.0][at])
+    });
+    println!("a knee's joint over the floor at the lowest, mm: {falls:.0?}");
+    for up in falls {
+        assert!(
+            (25.0..52.0).contains(&up),
+            "a knee's joint came down to {up:.0} mm over the floor"
+        );
+    }
 }

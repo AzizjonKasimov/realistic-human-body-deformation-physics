@@ -322,83 +322,14 @@ fn product(a: &[Row; BONES], b: &[Row; BONES]) -> f64 {
         .sum()
 }
 
-/// A fighter's chest as one piece, and the blocks of its spine it is made
-/// of: none for a chest of one rod, whose own piece it is.
-pub(super) struct Slab {
-    pub(super) whole: super::sides::BonePiece,
-    blocks: Vec<super::sides::BonePiece>,
-}
-
 impl World {
-    /// Fighter `rig`'s chest as one piece this substep (`Slab`), as its rib
-    /// cage holds it together.
-    pub(super) fn chest_slab(&self, rig: &fighter::Rig) -> Option<Slab> {
-        let piece = |bone: usize| self.bone_pieces.get(bone)?.clone();
-        let Some(spine) = rig.spine else {
-            return Some(Slab {
-                whole: piece(rig.thoracic)?,
-                blocks: Vec::new(),
-            });
-        };
-        let blocks: Vec<super::sides::BonePiece> = spine.bones[LUMBAR..]
-            .iter()
-            .filter_map(|&bone| piece(bone))
-            .collect();
-        let mass: f64 = blocks.iter().map(|block| block.mass).sum();
-        if blocks.len() < THORACIC || mass <= EPSILON {
-            return None;
-        }
-        // About the highest block's middle, so that two fighters standing as
-        // mirror images sum the same small numbers.
-        let from = blocks[THORACIC - 1].centre;
-        let off = blocks.iter().fold(Vec2::default(), |sum, block| {
-            add(sum, scale(subtract(block.centre, from), block.mass))
-        });
-        let centre = add(from, scale(off, 1.0 / mass));
-        let inertia = blocks
-            .iter()
-            .map(|block| {
-                let off = subtract(block.centre, centre);
-                block.inertia + block.mass * dot(off, off)
-            })
-            .sum();
-        Some(Slab {
-            whole: super::sides::BonePiece {
-                bone: rig.thoracic,
-                mass,
-                centre,
-                inertia,
-            },
-            blocks,
-        })
-    }
-
-    /// Gives chest `slab` the impulse `push` at `lever` from its centre of
-    /// mass over a substep `h` long, every block of it moving as part of the
-    /// one piece (`World::push_piece`).
-    pub(super) fn push_slab(&mut self, slab: &Slab, lever: Vec2, push: Vec2, h: f64) {
-        if slab.blocks.is_empty() {
-            self.push_piece(&slab.whole, lever, push, h);
-            return;
-        }
-        let shift = scale(push, h / slab.whole.mass);
-        let turn = cross(lever, push) * h / slab.whole.inertia;
-        for block in &slab.blocks {
-            let off = subtract(block.centre, slab.whole.centre);
-            let carried = Vec2 {
-                x: -off.y * turn,
-                y: off.x * turn,
-            };
-            self.move_piece(block, add(shift, carried), turn);
-        }
-    }
-
     /// Has side-view fighter `body` hold its stance with its back bent
     /// `forward` radians in all (negative bends it back), no further than it
     /// goes, its lower back and its chest's spine each taking the same share
     /// of its own range: for a film of how a body's outside follows its back
-    /// (capture mode's `--bend`). Asked on every step, it holds the pose in
-    /// place of the fighter's moves. Nothing for a body that is no fighter.
+    /// (capture mode's `--bend`). Asked on every step, it holds the pose, and
+    /// the fighter's AI moves it no more. Nothing for a body that is no
+    /// fighter.
     pub fn bend_back(&mut self, body: usize, forward: f64) {
         use crate::profile::Hinge;
         let Some(rig) = self
@@ -429,6 +360,7 @@ impl World {
         for (place, end) in places.into_iter().zip(ends) {
             turns[place] = end * share;
         }
+        self.bodies[body].ai = None;
         if let Some(mover) = self.bodies[body].mover.as_mut() {
             mover.driven = Some(mover::Driven {
                 pose: rig.stance.pose(),
@@ -875,7 +807,7 @@ impl World {
     /// it and `inverse_mass` faster for each unit of it: no more than its
     /// strength, as far as it is switched on and as its speed leaves it, as
     /// every joint's muscles give (`World::solve_joint_drives`). Its spring
-    /// and damping ask `asked` of it in all (`Materials::muscles_asked_whole`).
+    /// and damping ask `asked` of it in all.
     fn long_muscle_gives(
         &mut self,
         long: &Long,
@@ -893,11 +825,7 @@ impl World {
         let given = joint.drive_impulse;
         let wanted = (given + change).clamp(least, most);
         if switched {
-            joint.drive.wanted = if self.materials.muscles_asked_whole {
-                asked.clamp(least, most)
-            } else {
-                wanted
-            };
+            joint.drive.wanted = asked.clamp(least, most);
         }
         let total = if implicit && inverse_mass > 0.0 {
             joint.drive.give_at_own_speed(
@@ -999,17 +927,15 @@ mod tests {
         }
     }
 
-    /// The movement AI's body with a back of vertebrae, its weight taken away
-    /// and its hips held from nowhere, so that its muscles work against its
-    /// back alone.
+    /// The movement AI's body with a back of vertebrae, or of two rods, its
+    /// weight taken away, so that its muscles work against its back alone.
     fn weightless_fighter(spine: bool) -> World {
-        let mut materials = training::ai_materials(&[
+        let materials = training::ai_materials(&[
             "boxer_stance=true".to_string(),
             "fighter_toes=false".to_string(),
             format!("fighter_spine={spine}"),
             "back_flesh_give=0.3".to_string(),
         ]);
-        materials.legs_carry = false;
         let mut world = create_side_fighter_in(crate::world_frame(), materials);
         world.materials.gravity = 0.0;
         world
@@ -1067,7 +993,8 @@ mod tests {
         let mut world = weightless_fighter(true);
         let rig = world.bodies[0].fighter.clone().unwrap();
         let dt = world.materials.fixed_dt;
-        for step in 1..=120 {
+        // Long enough for its bend to settle.
+        for step in 1..=240 {
             let come = (f64::from(step) / 30.0).min(1.0);
             world.bend_back(0, 60.0_f64.to_radians() * come);
             world.step(dt, &InputState::default(), crate::scenarios::SCENARIO_WIDTH);
@@ -1087,12 +1014,11 @@ mod tests {
         );
     }
 
-    /// The game's own fighters, and an AI's body that does not ask for
-    /// vertebrae, keep the two rods they were trained and tuned on.
+    /// A body that does not ask for vertebrae has the two rods the first AIs
+    /// learned on.
     #[test]
-    fn the_game_s_fighters_keep_their_two_rods() {
+    fn a_body_that_asks_for_no_vertebrae_has_two_rods() {
         assert!(!Materials::default().fighter_spine);
-        assert!(!training::as_the_ais_learned(Materials::default()).fighter_spine);
         let rig = weightless_fighter(false).bodies[0].fighter.clone().unwrap();
         assert!(rig.spine.is_none() && rig.back_bones().len() == 2);
     }

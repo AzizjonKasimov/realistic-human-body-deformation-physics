@@ -63,9 +63,9 @@ pub enum Shown {
     /// open injury shows it.
     InWound,
     /// Near the world's sides, which stop flesh and bone each by itself, but
-    /// for the AI's fighters (`Materials::sides_hold_flesh`). Random fights
-    /// reach them; in the game only the AI's fighters step back that far, and
-    /// its bout trial counts bone showing there like any other.
+    /// for a side-view fighter's limbs, held off them by their flesh. Random
+    /// fights reach them, and the game's fighters step back that far; its
+    /// bout trial counts bone showing there like any other.
     AtSides,
 }
 

@@ -18,7 +18,7 @@ guard, or going back to its place unasked.
   in turn is far from leaning, and every try between the two earns less.
 - `--still-arms` (the same day): an arm that is not punching is held where the AI itself
   holds it on average, standing. Its arms tired two to three times as fast in the game as
-  the hand-written fighters', mostly by moving about while they had nothing to do
+  the hand-written fighters' of then, mostly by moving about while they had nothing to do
   (`pair_env.TIRING`), so that its punches landed ever softer; held still, they tire half
   as fast, and it lands its punches as before.
 

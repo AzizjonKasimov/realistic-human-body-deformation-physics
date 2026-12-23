@@ -202,15 +202,13 @@ fn outline_change(line: &[usize], before: &[Vec2], after: &[Vec2]) -> (f64, f64,
     )
 }
 
-/// A lone fighter on the AI's body, settled, its hips held from nowhere and
-/// its weight taken away.
+/// A lone fighter on the AI's body, settled, its weight taken away.
 fn weightless_fighter() -> World {
     let settings: Vec<String> = ai_settings()
         .into_iter()
         .map(|(name, value)| format!("{name}={value}"))
         .collect();
-    let mut materials = crate::simulation::training::ai_materials(&settings);
-    materials.legs_carry = false;
+    let materials = crate::simulation::training::ai_materials(&settings);
     let mut world = create_side_fighter_in(crate::world_frame(), materials);
     world.materials.gravity = 0.0;
     hold_pose(&mut world, [0.0; POSE_JOINTS], [0.0; POSE_JOINTS]);

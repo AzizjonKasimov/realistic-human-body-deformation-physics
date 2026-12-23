@@ -51,7 +51,7 @@ foreach ($spec in $Row) {
     $index += 1
     $label, $ais = $spec.Split("=", 2)
     $aisPath = (Resolve-Path $ais).Path
-    $sets = @("--set", "fighters_by_ai=true")
+    $sets = @()
     $settingsFile = Join-Path $aisPath "settings.txt"
     if (Test-Path $settingsFile) {
         foreach ($setting in Get-Content $settingsFile) { if ($setting.Trim()) { $sets += @("--set", $setting.Trim()) } }

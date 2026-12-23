@@ -2,17 +2,17 @@
 //!
 //! [`Foley`] listens to the world after each step and hears what happened: a
 //! thud as loud as the blow was fast when a bat or hammer lands, a punch as
-//! hard as the fist was fast when a bare fist lands (the sandbox's fist, or
-//! a side-view fighter's, by what it struck: a head, a body, or a guarding
-//! arm), a whoosh as a fighter's punch sets off, a thud of its body when a
-//! falling fighter reaches the floor, a crack for each break, a wet tear
-//! for flesh torn by a blow, a spatter when blood a cut artery spurts lands,
-//! air rushing past a swung tool, and a slice while the knife cuts.
-//! [`SoundBank`] synthesizes those sounds once (`synth.rs`) and [`Voices`]
-//! says which clip plays for each and how loud. [`Player`] plays them through
-//! macroquad, for the sandbox and the game built on the engine alike;
-//! [`Mixdown`] mixes the same thing offline, so tools and tests can listen to
-//! a scenario (`strike_scenarios --sound DIR`).
+//! hard as the fist was fast when a bare fist lands (the sandbox's fist, or a
+//! side-view fighter's, by what it struck: a head or a body), a whoosh as a
+//! fighter's punch sets off, a thud of its body when a falling fighter reaches
+//! the floor, a crack for each break, a wet tear for flesh torn by a blow, a
+//! spatter when blood a cut artery spurts lands, air rushing past a swung
+//! tool, and a slice while the knife cuts. [`SoundBank`] synthesizes those
+//! sounds once (`synth.rs`) and [`Voices`] says which clip plays for each and
+//! how loud. [`Player`] plays them through macroquad, for the sandbox and the
+//! game built on the engine alike; [`Mixdown`] mixes the same thing offline,
+//! so tools and tests can listen to a scenario (`strike_scenarios --sound
+//! DIR`).
 //!
 //! Rebuilt from the foley that makes the sound of the project's videos
 //! (`shared-tools/video-tools/tools/foley.py`, which reads the same counts from the capture
@@ -77,7 +77,7 @@ const BODY_METRES: f64 = 1.75;
 /// for where the sandbox's bare fist landed.
 const HEAD_SHARE: f64 = 0.17;
 /// A fighter's body reaching the floor thuds when its lowest part was falling
-/// faster than this (m/s), quicker than a duck or a kneel ever lowers it...
+/// faster than this (m/s), quicker than kneeling down ever lowers it...
 const FALL_FROM: f64 = 1.6;
 /// ...at full strength this much faster...
 const FALL_SPAN: f64 = 2.4;
@@ -91,10 +91,10 @@ const FLOOR_RISEN: f64 = 0.25;
 /// does not stack a wall of sound. A cue much stronger than the last still
 /// sounds. Punches and whooshes each come from a fist of their own, so two
 /// together both sound.
-const COOLDOWN: [f64; CUE_KINDS] = [0.08, 0.06, 0.08, 0.0, 0.0, 0.0, 0.0, 0.0, 0.25];
+const COOLDOWN: [f64; CUE_KINDS] = [0.08, 0.06, 0.08, 0.0, 0.0, 0.0, 0.0, 0.25];
 
 /// How many kinds of one-off sound there are.
-const CUE_KINDS: usize = 9;
+const CUE_KINDS: usize = 8;
 
 /// A one-off sound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -107,11 +107,9 @@ pub enum CueKind {
     Tear,
     /// Spurted blood landing.
     Spatter,
-    /// A bare fist landing on a head (or neck), on a body (or leg), or on a
-    /// guarding arm.
+    /// A bare fist landing on a head (or neck), or on a body (or leg).
     PunchHead,
     PunchBody,
-    PunchArm,
     /// A fighter's fist setting off on a punch.
     Whoosh,
     /// A fighter's body reaching the floor as it falls.
@@ -126,7 +124,6 @@ impl CueKind {
         CueKind::Spatter,
         CueKind::PunchHead,
         CueKind::PunchBody,
-        CueKind::PunchArm,
         CueKind::Whoosh,
         CueKind::Fall,
     ];
@@ -143,7 +140,6 @@ impl CueKind {
             CueKind::Spatter => "spatter",
             CueKind::PunchHead => "punch-head",
             CueKind::PunchBody => "punch-body",
-            CueKind::PunchArm => "punch-arm",
             CueKind::Whoosh => "whoosh",
             CueKind::Fall => "fall",
         }
@@ -154,7 +150,6 @@ impl CueKind {
         match struck {
             Struck::Head => CueKind::PunchHead,
             Struck::Body | Struck::Leg => CueKind::PunchBody,
-            Struck::Arm => CueKind::PunchArm,
         }
     }
 
@@ -163,7 +158,6 @@ impl CueKind {
         match self {
             CueKind::PunchHead => Some(Struck::Head),
             CueKind::PunchBody => Some(Struck::Body),
-            CueKind::PunchArm => Some(Struck::Arm),
             _ => None,
         }
     }
@@ -465,10 +459,10 @@ const TEAR_TIERS: [f32; 2] = [0.3, 0.85];
 const TEAR_PITCHES: [f64; 2] = [1.0, 0.9];
 const SPATTER_TIERS: [f32; 2] = [0.3, 0.9];
 const SPATTER_PITCHES: [f64; 2] = [1.0, 1.08];
-/// Punches are synthesized for each thing they strike (head, body, arm) at
-/// these strengths, a harder one brighter and heavier; its takes differ in
-/// pitch and a little in loudness, so a flurry never repeats one sound.
-const PUNCH_STRUCK: [Struck; 3] = [Struck::Head, Struck::Body, Struck::Arm];
+/// Punches are synthesized for each thing they strike (head, body) at these
+/// strengths, a harder one brighter and heavier; its takes differ in pitch and
+/// a little in loudness, so a flurry never repeats one sound.
+const PUNCH_STRUCK: [Struck; 2] = [Struck::Head, Struck::Body];
 const PUNCH_TIERS: [f32; 3] = [0.2, 0.55, 0.9];
 const PUNCH_PITCHES: [f64; 3] = [1.0, 0.95, 1.05];
 const PUNCH_TAKE_LEVELS: [f32; 3] = [1.0, 0.9, 0.95];
@@ -517,15 +511,12 @@ impl Voices {
                 self.spatters[nearest(&SPATTER_TIERS, s)][take % SPATTER_PITCHES.len()],
                 0.08 + 0.22 * s,
             ),
-            CueKind::PunchHead | CueKind::PunchBody | CueKind::PunchArm => {
+            CueKind::PunchHead | CueKind::PunchBody => {
                 let struck = cue.kind.struck().unwrap_or(Struck::Head);
                 let place = PUNCH_STRUCK.iter().position(|&x| x == struck).unwrap_or(0);
-                // A punch on a guarding arm is muffled.
-                let guarded = if struck == Struck::Arm { 0.55 } else { 1.0 };
                 (
                     self.punches[place][nearest(&PUNCH_TIERS, s)][take % PUNCH_PITCHES.len()],
                     (0.25 + 0.75 * s.powf(1.2))
-                        * guarded
                         * PUNCH_TAKE_LEVELS[take % PUNCH_TAKE_LEVELS.len()]
                         * PUNCH_VOLUME,
                 )
@@ -605,8 +596,8 @@ pub struct SoundBank {
 }
 
 impl SoundBank {
-    /// Synthesizes the bank, the same every time: about 34 seconds of audio
-    /// in 60 clips, a few hundredths of a second's work in a release build.
+    /// Synthesizes the bank, the same every time: about 30 seconds of audio
+    /// in 51 clips, a few hundredths of a second's work in a release build.
     pub fn render() -> SoundBank {
         let mut synth = synth::Synth::new(0x5EED_50D5);
         let mut clips = Vec::new();

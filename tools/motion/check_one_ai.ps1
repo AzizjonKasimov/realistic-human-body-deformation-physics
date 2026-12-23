@@ -112,7 +112,7 @@ if ($Film) {
     $frames = Join-Path $Out "film"
     if (Test-Path $frames) { Remove-Item -Recurse -Force $frames }
     New-Item -ItemType Directory -Force $frames | Out-Null
-    $sets = @("--set", "fighters_by_ai=true")
+    $sets = @()
     $settings = Join-Path $aisPath "settings.txt"
     if (Test-Path $settings) {
         foreach ($setting in Get-Content $settings) { if ($setting.Trim()) { $sets += @("--set", $setting.Trim()) } }

@@ -139,12 +139,7 @@ fn punch_cues(step: &Heard) -> Vec<Cue> {
     step.cues
         .iter()
         .copied()
-        .filter(|cue| {
-            matches!(
-                cue.kind,
-                CueKind::PunchHead | CueKind::PunchBody | CueKind::PunchArm
-            )
-        })
+        .filter(|cue| matches!(cue.kind, CueKind::PunchHead | CueKind::PunchBody))
         .collect()
 }
 
@@ -153,14 +148,14 @@ fn a_fighters_punch_sounds_as_hard_as_it_lands_on_what_it_struck() {
     // The left fighter steps in and throws a cross and a jab at the right
     // one, which stands in its guard.
     let script = [
-        (10, 0, rp::Move::StepIn),
-        (67, 0, rp::Move::Cross),
-        (130, 0, rp::Move::Jab),
+        (70, 0, rp::Move::StepIn),
+        (127, 0, rp::Move::Cross),
+        (190, 0, rp::Move::Jab),
     ];
     let (heard, landed, _) = hear_fight(
         rp::Materials::default(),
         rp::SIDE_FIGHTER_SPACING,
-        220,
+        280,
         &script,
     );
     let mut punches = 0;
@@ -170,7 +165,6 @@ fn a_fighters_punch_sounds_as_hard_as_it_lands_on_what_it_struck() {
             .map(|punch| {
                 let kind = match punch.struck {
                     rp::Struck::Head => CueKind::PunchHead,
-                    rp::Struck::Arm => CueKind::PunchArm,
                     rp::Struck::Body | rp::Struck::Leg => CueKind::PunchBody,
                 };
                 (kind, punch_strength(punch.speed))
@@ -217,15 +211,15 @@ fn a_fallen_fighter_thuds_once_when_its_body_reaches_the_floor() {
         ..rp::Materials::default()
     };
     for (how, materials, spacing, script) in [
-        ("knocked out", knockout, 0.60, [(20, 0, rp::Move::Cross)]),
+        ("knocked out", knockout, 0.54, [(70, 0, rp::Move::Cross)]),
         (
             "shoved over",
             rp::Materials::default(),
-            1.40,
-            [(20, 1, rp::Move::Shoved(220))],
+            rp::SIDE_FIGHTER_SPACING,
+            [(70, 1, rp::Move::Shoved(220))],
         ),
     ] {
-        let (heard, _, down) = hear_fight(materials, spacing, 300, &script);
+        let (heard, _, down) = hear_fight(materials, spacing, 200, &script);
         let falls: Vec<usize> = (0..heard.len())
             .filter(|&step| heard[step].cues.iter().any(|cue| cue.kind == CueKind::Fall))
             .collect();
@@ -237,7 +231,7 @@ fn a_fallen_fighter_thuds_once_when_its_body_reaches_the_floor() {
             "{how}: falls heard on steps {falls:?}, gone down on {went_down:?}"
         );
         assert!(
-            falls[0] > 20 + 9,
+            falls[0] > 70 + 9,
             "{how}: the body thudded on step {}, as it went down rather than as it landed",
             falls[0]
         );
@@ -246,17 +240,12 @@ fn a_fallen_fighter_thuds_once_when_its_body_reaches_the_floor() {
 
 #[test]
 fn fighters_moving_without_falling_make_no_fall_sound() {
-    // Steps, ducks, a lean back, and a block, held and let go, by both.
+    // Steps in and out, by both.
     let script = [
-        (10, 0, rp::Move::StepIn),
-        (50, 1, rp::Move::Duck(true)),
-        (90, 1, rp::Move::Duck(false)),
-        (100, 0, rp::Move::LeanBack(true)),
-        (140, 0, rp::Move::LeanBack(false)),
-        (150, 1, rp::Move::Block(true)),
-        (190, 1, rp::Move::Block(false)),
-        (200, 0, rp::Move::Duck(true)),
-        (240, 0, rp::Move::Duck(false)),
+        (70, 0, rp::Move::StepIn),
+        (110, 1, rp::Move::StepOut),
+        (150, 1, rp::Move::StepIn),
+        (190, 0, rp::Move::StepOut),
         (250, 0, rp::Move::StepOut),
     ];
     let (heard, _, down) = hear_fight(

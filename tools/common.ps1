@@ -154,6 +154,21 @@ function Get-EngineKey([string]$Sha = "", [switch]$CodeOnly) {
     return [Convert]::ToHexString($hash).Substring(0, 16).ToLowerInvariant()
 }
 
+# The engine setting that has the movement AI move commit $Sha's side-view
+# fighters, for setting them beside the working tree's: until engine v0.28
+# hand-written moves moved them unless it was given. Empty for a later commit,
+# whose fighters nothing else moves.
+function Get-AiSetting([string]$Sha) {
+    $settings = @(& git -C (Get-RepoRoot) show "${Sha}:src/simulation/tuning.rs" 2>$null) -join "`n"
+    return $(if ($settings.Contains("fighters_by_ai")) { "fighters_by_ai=true" } else { "" })
+}
+
+# The name the random side-view fights are kept under (Get-Results): a commit's
+# asked for with Get-AiSetting's setting apart from its hand-written ones.
+function Get-SideFightsSet([int]$Count, [int]$Seed, [string]$AiSetting = "") {
+    return "side-fights-$Count-$Seed$(if ($AiSetting) { "-ai" })"
+}
+
 # Runs $LockedScript while holding the lock $LockName, which every session's
 # tools on this PC share, so that two never build, play, or keep the same
 # thing at once: the second waits for the first, then finds it done. The

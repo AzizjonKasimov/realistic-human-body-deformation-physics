@@ -4,9 +4,9 @@ Plays, or films, a trained movement AI in the Fight game, in one command.
 
 .DESCRIPTION
 Builds the Fight game (its own repository, -Fight) natively on an engine tree
-(-Engine; this checkout by default) and opens it in AI mode
-(realistic_physics_fight.exe --ai-moves), both fighters moved by the AI of a
-training run (-Ais: its ais folder, with free.bin and settings.txt). You play
+(-Engine; this checkout by default) and opens it, both fighters moved by the
+AI of a training run (-Ais: its ais folder, with free.bin and settings.txt).
+You play
 the left fighter: A and D step, J jabs, K crosses. The computer plays the
 right one until a friend takes it with the arrow keys (steps), comma (jab)
 and full stop (cross). The script returns once the game's window is open.
@@ -14,10 +14,10 @@ Run by an AI agent's session, the game opens behind the other windows, and
 the fight waits there, still and silent, until you pick it in the taskbar.
 
 With -Film OUT.mp4 it films a round instead, through the game's own
-tools\film.ps1 (-SkipBuild -Set fighters_by_ai=true): -Script plays the left
-fighter (by default it steps in twice and throws four punches) against the
-computer opponent at -Level; -Script "wait=1800" -Level hard films the hard
-computer attacking a fighter that does nothing.
+tools\film.ps1 (-SkipBuild): -Script plays the left fighter (by default it
+steps in twice and throws four punches) against the computer opponent at
+-Level; -Script "wait=1800" -Level hard films the hard computer attacking a
+fighter that does nothing.
 
 How the AI gets in: the game starts with RP_AIS naming the folder, and the
 engine moves the fighters by that AI, built on the body it learned on, the
@@ -221,7 +221,7 @@ try {
         New-Item -ItemType Directory -Force (Split-Path -Parent $filmPath) | Out-Null
         Write-Host ""
         Write-Host "==> Film a round: $Script, against the $Level computer"
-        & (Join-Path $gameCopy "tools\film.ps1") -Out $filmPath -Script $Script -Level $Level -Seed $Seed -Every $Every -Slow $Slow -Set "fighters_by_ai=true" -SkipBuild
+        & (Join-Path $gameCopy "tools\film.ps1") -Out $filmPath -Script $Script -Level $Level -Seed $Seed -Every $Every -Slow $Slow -SkipBuild
     } else {
         # Each game's printout in a file of its own, which it holds while open.
         $logs = Join-Path $work "logs"
@@ -229,7 +229,7 @@ try {
         Get-ChildItem -LiteralPath $logs -File | Remove-Item -ErrorAction SilentlyContinue
         $stamp = (Get-Date).ToString("yyyyMMdd-HHmmss")
         $errors = Join-Path $logs "game-$stamp.err.txt"
-        $game = Start-Process -FilePath $exe -ArgumentList "--ai-moves" -WorkingDirectory $gameCopy -PassThru `
+        $game = Start-Process -FilePath $exe -WorkingDirectory $gameCopy -PassThru `
             -RedirectStandardOutput (Join-Path $logs "game-$stamp.out.txt") -RedirectStandardError $errors
         # A game that cannot play the AI (one whose inputs the engine refuses,
         # a setting it does not know) stops within moments of the fight starting.

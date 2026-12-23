@@ -407,13 +407,11 @@ fn play(mut world: World, seed: u64, seconds: f64) -> Fight {
 }
 
 /// While the AI moves a fighter, the floor alone changes where its feet
-/// stand, as they lift or slip: the hand-written moves, which every step
-/// still work out a pose for it, leave them be
-/// (`Materials::feet_stand_where_put`). With them setting each heel's place
-/// off the ball's as their pose has the foot, a heel with the body's weight on
-/// it was drawn forward along the floor.
+/// stand, as they lift or slip (`World::stand_feet_where_put`): set each step
+/// where a pose would have it, a heel with the body's weight on it was drawn
+/// forward along the floor.
 #[test]
-fn the_moves_leave_an_ais_feet_where_they_stand() {
+fn an_ais_feet_stand_where_they_came_down() {
     let mut world = fighters();
     for _ in 0..90 {
         step_world(&mut world, &[]);
@@ -432,10 +430,7 @@ fn the_moves_leave_an_ais_feet_where_they_stand() {
     let stood = places(&world);
     let dt = world.materials.fixed_dt;
     world.drive_movers(dt);
-    assert_eq!(places(&world), stood, "the moves shifted a foot's place");
-    world.materials.feet_stand_where_put = false;
-    world.drive_movers(dt);
-    assert_ne!(places(&world), stood, "this test shows nothing");
+    assert_eq!(places(&world), stood, "a foot's place was moved");
 }
 
 fn median(mut values: Vec<f64>) -> f64 {
@@ -450,47 +445,35 @@ const CARRIED_STEPS: usize = 3;
 
 /// A foot of a fighter the AI moves, with weight on it, slides only against
 /// the floor's grip: over 12.5 s of check fight 25, the feet slide for free
-/// ([`LOADED`]) for `CARRIED_STEPS` or longer next to nowhere. With the hand-written moves setting the
-/// heels' places on the floor (`Materials::feet_stand_where_put` off), the
-/// floor carried the left fighter's rear foot half a metre forward there, the
-/// user's "the AI stands on one leg and somehow slides forward" (2026-12-20).
+/// ([`LOADED`]) for `CARRIED_STEPS` or longer next to nowhere. With the heels'
+/// places on the floor set by a pose each step, the floor carried the left
+/// fighter's rear foot half a metre forward there, the user's "the AI stands
+/// on one leg and somehow slides forward" (2026-12-20).
 #[test]
 fn an_ais_foot_with_weight_on_it_slides_only_against_its_grip() {
-    let free = |stand: bool| -> f64 {
-        let mut world = fighters();
-        world.materials.feet_stand_where_put = stand;
-        world.weigh_contacts();
-        let fight = play(world, 25, 12.5);
-        let mut carried = 0.0;
-        for own in &fight.steps {
-            for side in 0..2 {
-                // Each stretch of steps the foot slid for free without a
-                // break, and how far it went over it.
-                let mut stretch = (0, 0.0);
-                for step in own.iter().chain(std::iter::once(&Step::default())) {
-                    if step.up && step.free_cm[side] > 0.0 {
-                        stretch = (stretch.0 + 1, stretch.1 + step.free_cm[side]);
-                        continue;
-                    }
-                    if stretch.0 >= CARRIED_STEPS {
-                        carried += stretch.1;
-                    }
-                    stretch = (0, 0.0);
+    let mut world = fighters();
+    world.weigh_contacts();
+    let fight = play(world, 25, 12.5);
+    let mut carried = 0.0;
+    for own in &fight.steps {
+        for side in 0..2 {
+            // Each stretch of steps the foot slid for free without a break,
+            // and how far it went over it.
+            let mut stretch = (0, 0.0);
+            for step in own.iter().chain(std::iter::once(&Step::default())) {
+                if step.up && step.free_cm[side] > 0.0 {
+                    stretch = (stretch.0 + 1, stretch.1 + step.free_cm[side]);
+                    continue;
                 }
+                if stretch.0 >= CARRIED_STEPS {
+                    carried += stretch.1;
+                }
+                stretch = (0, 0.0);
             }
         }
-        carried
-    };
-    let (now, carried) = (free(true), free(false));
-    println!(
-        "slid for free: {now:.1} cm, and {carried:.1} cm with the moves setting the heels' places"
-    );
-    assert!(now < 5.0, "the feet slid {now:.1} cm for free");
-    assert!(
-        carried > now + 10.0,
-        "this fight shows nothing with this AI (the feet slid {carried:.1} cm for free without the fix): \
-         take one `print_one_leg` lists with RP_SET=feet_stand_where_put=false"
-    );
+    }
+    println!("slid for free: {carried:.1} cm");
+    assert!(carried < 5.0, "the feet slid {carried:.1} cm for free");
 }
 
 /// The fighters' stretches on one foot, their slides, whom they push and with
@@ -816,9 +799,8 @@ fn print_foot_slide() {
                 })
                 .collect();
             println!(
-                "   {} foot{}: over the step up {:4.0} N forward {:+5.0} N | {}",
+                "   {} foot: over the step up {:4.0} N forward {:+5.0} N | {}",
                 ["lead", "rear"][side],
-                if hold.swinging { " swinging" } else { "" },
                 -over_step.y / dt,
                 over_step.x * frame.facing / dt,
                 ends.join(" | ")

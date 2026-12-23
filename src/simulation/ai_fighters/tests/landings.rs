@@ -1,17 +1,19 @@
 //! Whether the punches that land on a head look as if they landed (`cargo
-//! test --release --lib print_landings_seen -- --ignored --nocapture`, the
-//! AI's fighters by `RP_AIS` or the built-in AI, the game's own with
-//! `RP_CLASSIC=1`; `RP_SEEDS` as `print_ai_fight_punches`). The user, 2026-12-15:
-//! "a lot of punches look like they genuinely didn't land, yet they were
-//! registered and the damage got made", in both modes. For each punch that
-//! lands on a head, over the step it lands on and the two after (the frames
-//! that would show it), as the game draws them: how far the punching hand's
-//! skin stood from the struck head's skin at the nearest (a gap the eye
-//! sees), and whether the puncher was drawn over the other fighter
-//! (`World::striking_body`, which `draw::sheet_passes` puts on top): a fist
-//! that lands behind the other's guard arm, drawn under it, seems to stop
-//! at the guard while the head is knocked back. `RP_LANDING=SEED:STEP` tells
-//! what one landing met (`tell_landing`).
+//! test --release --lib print_landings_seen -- --ignored --nocapture`, with
+//! `RP_AIS`, `RP_SET` and `RP_SEEDS` as `print_ai_fight_punches`). The user,
+//! 2026-12-15: "a lot of punches look like they genuinely didn't land, yet
+//! they were registered and the damage got made". For each punch that lands,
+//! over the step it lands on and the two after (the frames that would show
+//! it), as the game draws them: how far the punching hand's skin stood from
+//! the struck part's skin at the nearest (a gap the eye sees), and whether
+//! the puncher was drawn over the other fighter (`World::striking_body`,
+//! which `draw::sheet_passes` puts on top): a fist that lands behind the
+//! other's guard arm, drawn under it, seems to stop at the guard while the
+//! head is knocked back. And whether every blow went to the bone under the
+//! skin the fist touched, and every fist that touched fast enough to land
+//! counted. The release check holds what it prints to the user's rule that a
+//! punch counts only where the fist touches (`tools/landings_seen.ps1`).
+//! `RP_LANDING=SEED:STEP` tells what one landing met (`tell_landing`).
 
 use super::*;
 
@@ -30,12 +32,8 @@ struct Seen {
     struck: Struck,
     skull: Option<bool>,
     speed: f64,
-    /// How far the knuckles' front stood from the skin of the bone the blow
-    /// went to, as the blow was given, in centimetres (`LandingTrace`), where
-    /// the blow went to the bone nearest the knuckles (Classic).
-    blow_gap_cm: Option<f64>,
-    /// Why its blow passed nothing on, if it did not (`LandingTrace::no_blow`).
-    no_blow: Option<(f64, f64, f64)>,
+    /// Its blow passed momentum on to what it touched (`World::blows_met`).
+    passed: bool,
 }
 
 /// The distance between two segments: none where they cross.
@@ -52,25 +50,16 @@ fn segments_apart((p, q): (Vec2, Vec2), (r, s): (Vec2, Vec2)) -> f64 {
 }
 
 /// The part of fighter `on` a skin point is held by, as the game counts a
-/// punch's target (`World::part_of_fighter`): its skull and neck the head,
-/// its arms' and legs' bones an arm or a leg, the rest the body; and
-/// whether it is the skull itself.
+/// punch's target (`World::part_of_fighter`), none for an arm, which punches
+/// go past; and whether it is the skull itself.
 fn part_holding(world: &World, on: usize, point: usize) -> Option<(Struck, bool)> {
     let rig = world.bodies[on].fighter.as_ref()?;
     let bone = world.point_holds[point].posture.bones[0];
-    if bone == MISSING_BONE {
+    let arm = crate::simulation::fighter::arm_of_sheet(world.points[point].sheet).is_some();
+    if bone == MISSING_BONE || arm {
         return None;
     }
-    let pairs = |pairs: &[[usize; 2]]| pairs.iter().any(|pair| pair.contains(&bone));
-    Some(if bone == rig.skull || bone == rig.cervical {
-        (Struck::Head, bone == rig.skull)
-    } else if pairs(&[rig.upper_arms, rig.forearms, rig.hands]) {
-        (Struck::Arm, false)
-    } else if pairs(&[rig.thighs, rig.shins, rig.feet]) {
-        (Struck::Leg, false)
-    } else {
-        (Struck::Body, false)
-    })
+    Some((world.part_of_fighter(on, bone), bone == rig.skull))
 }
 
 /// How far the punching hand's skin stands from the skin of the part of
@@ -138,11 +127,11 @@ fn hand_to_struck(
 }
 
 /// What the landings of the step just played met (`World::landings_traced`),
-/// with which fighter is drawn on top and what each is doing:
-/// for each fist, its knuckles' sweep through the step and where they
-/// stopped; the bone its blow went to and how far that bone's skin lay from
-/// the knuckles; and the nearest skin of the other fighter's arms, and of
-/// the rest of it, to where the knuckles stopped, in centimetres.
+/// with which fighter is drawn on top and what each is doing: for each fist,
+/// its knuckles' sweep through the substep from where they touched the skin,
+/// and where they stopped; what its dent pressed; the bones the blows that
+/// began to pass went to; and the nearest skin of the other fighter's arms,
+/// and of the rest of it, to where the knuckles stopped, in centimetres.
 fn tell_landing(world: &World) {
     let cm = world.mm_per_px() / 10.0;
     println!(
@@ -159,59 +148,59 @@ fn tell_landing(world: &World) {
             punch.by, punch.on, punch.struck, punch.speed
         );
     }
-    for &(body, point, share, gave, speed, landed) in &world.touches_traced {
-        println!(
-            "  touch by {body}: point {point} of body {} ({:?}) at {share:.2} of its substep; its landing gave {gave:.3} at {speed:.1} m/s; landed {landed}",
-            world.points[point].body,
-            part_holding(world, world.points[point].body as usize, point)
-        );
-    }
     for trace in &world.landings_traced {
+        let stopped = trace.pressed.stopped;
         println!(
-            "  fist of {}: swept {:.1} cm this step at {:.1} m/s; stopped {:.1} cm short of its sweep's end",
+            "  fist of {}: swept {:.1} cm on from where it touched, at {:.1} m/s; stopped {:.1} cm short of its sweep's end",
             trace.body,
             distance(trace.from, trace.to) * cm,
             trace.speed,
-            distance(trace.met, trace.to) * cm
+            distance(stopped, trace.to) * cm
         );
-        if let Some(point) = trace.touch {
-            let on = world.points[point].body as usize;
-            let rig = world.bodies[trace.body]
-                .fighter
-                .as_ref()
-                .expect("a fighter");
-            let hand = usize::from(trace.hand != rig.hands[0]);
-            let gaps: Vec<String> = [Struck::Head, Struck::Body, Struck::Arm]
-                .iter()
-                .map(|&part| {
-                    let (gap, _) = hand_to_struck(world, trace.body, hand, on, part);
-                    format!("{part:?} {:.1} cm", gap * cm)
-                })
-                .collect();
-            println!(
-                "    its knuckles touched point {point} of body {on} (sheet {}, {:?}); on this frame the hand's skin from that fighter's skin: {}",
-                world.points[point].sheet,
-                part_holding(world, on, point),
-                gaps.join(", ")
-            );
-        }
-        let (tissue, bones, points, met) = &trace.pushed;
-        let sheets: std::collections::BTreeSet<(u8, u8)> = points
+        let on = world.points[trace.touch].body as usize;
+        let rig = world.bodies[trace.body]
+            .fighter
+            .as_ref()
+            .expect("a fighter");
+        let hand = usize::from(trace.hand != rig.hands[0]);
+        let gaps: Vec<String> = [Struck::Head, Struck::Body]
+            .iter()
+            .map(|&part| {
+                let (gap, _) = hand_to_struck(world, trace.body, hand, on, part);
+                format!("{part:?} {:.1} cm", gap * cm)
+            })
+            .collect();
+        println!(
+            "    its knuckles touched point {} of body {on} (sheet {}, {:?}); on this frame the hand's skin from that fighter's skin: {}",
+            trace.touch,
+            world.points[trace.touch].sheet,
+            part_holding(world, on, trace.touch),
+            gaps.join(", ")
+        );
+        let sheets: std::collections::BTreeSet<(u8, u8)> = trace
+            .pressed
+            .points
             .iter()
             .map(|&i| (world.points[i].body, world.points[i].sheet))
             .collect();
         println!(
-            "    its sweep gave flesh {:.3} and bones {:.3} of momentum; it hit {} points (body, sheet: {:?}); bones it moved: {}",
-            hypot(tissue.x, tissue.y),
-            hypot(bones.x, bones.y),
-            points.len(),
+            "    its dent pressed {} points (body, sheet: {:?}) and met the bones: {}",
+            trace.pressed.points.len(),
             sheets,
-            met.iter()
-                .map(|&(bone, gap)| format!("{bone} (body {}, sheet {}, rod {:.1} cm past the fist's outline)", world.bones[bone].body, world.bones[bone].sheet, gap * cm))
+            trace
+                .pressed
+                .bones
+                .iter()
+                .map(|&(bone, gap)| format!(
+                    "{bone} (body {}, sheet {}, rod {:.1} cm past the fist's outline)",
+                    world.bones[bone].body,
+                    world.bones[bone].sheet,
+                    gap * cm
+                ))
                 .collect::<Vec<_>>()
                 .join(", ")
         );
-        for &i in points {
+        for &i in &trace.pressed.points {
             let point = &world.points[i];
             let bone = world.point_holds[i].posture.bones[0];
             let held = world.bones.get(bone).map_or("none".to_string(), |b| {
@@ -220,28 +209,8 @@ fn tell_landing(world: &World) {
             println!(
                 "      point {i}: {:?}, held by {held}, {:.1} cm from where the knuckles stopped",
                 point.layer,
-                distance(point.position, trace.met) * cm
+                distance(point.position, stopped) * cm
             );
-        }
-        match trace.blow {
-            Some((bone, gap)) => {
-                let struck = world.bones[bone];
-                println!(
-                    "    its blow went to bone {bone} of body {} (sheet {}), whose skin lay {:.1} cm from the knuckles",
-                    struck.body,
-                    struck.sheet,
-                    gap * cm
-                );
-            }
-            None => match trace.no_blow {
-                Some((gap, reach, impulse)) => println!(
-                    "    its blow passed nothing: the nearest bone's skin {:.1} cm from the knuckles (reach {:.1}), the impulse left {:.3}",
-                    gap * cm,
-                    reach * cm,
-                    impulse
-                ),
-                None => println!("    its blow was never measured"),
-            },
         }
         let other = 1 - trace.body.min(1);
         let nearest_skin = |want_arm: bool, at: Vec2| {
@@ -260,8 +229,17 @@ fn tell_landing(world: &World) {
         };
         println!(
             "    at the step's end, the other fighter's nearest skin point to where the knuckles stopped: its arms' {:.1} cm, the rest's {:.1} cm",
-            nearest_skin(true, trace.met) * cm,
-            nearest_skin(false, trace.met) * cm
+            nearest_skin(true, stopped) * cm,
+            nearest_skin(false, stopped) * cm
+        );
+    }
+    // A fist that lands in a step's last substep passes its blow on in the
+    // step after.
+    for (by, met) in &world.blows_met {
+        let struck = world.bones[met.struck];
+        println!(
+            "    fighter {by}'s blow went to bone {} of body {} (sheet {}), {:.3} of momentum",
+            met.struck, struck.body, struck.sheet, met.impulse
         );
     }
 }
@@ -275,21 +253,18 @@ fn print_landings_seen() {
             .map(|seed| seed.trim().parse().expect("a seed"))
             .collect()
     });
-    let classic = std::env::var("RP_CLASSIC").is_ok();
     let seen = std::sync::Mutex::new(Vec::<Seen>::new());
     // Every blow fists passed on: how many, how many from a fist that
     // touched the skin, and of those, how many went to the bone under the
     // skin it touched.
     let blows = std::sync::Mutex::new([0usize; 3]);
-    // Each strike whose fist touched the other fighter's skin
-    // (`World::touches_traced`): the part it touched first, its fastest
+    // Each strike whose fist touched the other fighter's skin fast enough to
+    // land (`World::touches_traced`): the part it touched first, its fastest
     // speed while touching, and whether it counted. A strike that touches
     // and never counts is the other side of the rule: a punch seen to hit
-    // and doing nothing. A fist too slow to land is not among them where it
-    // presses as any limb does (`Materials::slow_fists_press`).
+    // and doing nothing.
     let touching = std::sync::Mutex::new(Vec::<(Struck, f64, bool, u64, usize, usize)>::new());
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let px_cm = std::sync::Mutex::new(0.0f64);
     std::thread::scope(|scope| {
         for _ in 0..std::thread::available_parallelism().map_or(4, |n| n.get()) {
             scope.spawn(|| loop {
@@ -297,23 +272,7 @@ fn print_landings_seen() {
                 let Some(&seed) = seeds.get(index) else {
                     break;
                 };
-                let mut world = if classic {
-                    let mut materials = Materials {
-                        reuse_soft_work: true,
-                        ..Materials::default()
-                    };
-                    if let Ok(settings) = std::env::var("RP_SET") {
-                        for setting in settings.split(',').filter(|setting| !setting.is_empty()) {
-                            let (name, value) =
-                                setting.split_once('=').expect("RP_SET takes name=value");
-                            materials.set(name, value).expect("a setting");
-                        }
-                    }
-                    crate::simulation::fighter::create_side_fighters(materials)
-                } else {
-                    fighters()
-                };
-                *px_cm.lock().expect("scale") = world.mm_per_px() / 10.0;
+                let mut world = fighters();
                 let dt = world.materials.fixed_dt;
                 let mut moves = RandomMoves::new(seed);
                 // Landings still being watched: what is known so far, the
@@ -321,6 +280,8 @@ fn print_landings_seen() {
                 let mut watching: Vec<(Seen, usize, usize, usize)> = Vec::new();
                 let mut mine = Vec::new();
                 let mut my_blows = [0usize; 3];
+                // The bone under the skin each fighter's last fist touched.
+                let mut touched = [None; 2];
                 // Each fighter's strikes that touched: the fighter, the
                 // steps it touched from and to, its fastest, the part, and
                 // whether it counted.
@@ -349,7 +310,7 @@ fn print_landings_seen() {
                         println!("landing at fight {seed} step {}:", step + 1);
                         tell_landing(&world);
                     }
-                    for &(body, point, _, _, speed, landed) in &world.touches_traced {
+                    for &(body, point, speed) in &world.touches_traced {
                         let on = world.points[point].body as usize;
                         let part =
                             part_holding(&world, on, point).map_or(Struck::Body, |(part, _)| part);
@@ -362,9 +323,8 @@ fn print_landings_seen() {
                             Some(episode) => {
                                 episode.2 = step;
                                 episode.3 = episode.3.max(speed);
-                                episode.5 |= landed;
                             }
-                            None => episodes.push((body, step, step, speed, part, landed)),
+                            None => episodes.push((body, step, step, speed, part, false)),
                         }
                     }
                     for punch in world.landed_punches() {
@@ -376,28 +336,19 @@ fn print_landings_seen() {
                             episode.5 = true;
                         }
                     }
-                    for &(_, bone, touched, _, _) in &world.blows_traced {
+                    for trace in &world.landings_traced {
+                        touched[trace.body] = Some(world.point_holds[trace.touch].posture.bones[0]);
+                    }
+                    for (by, met) in &world.blows_met {
                         my_blows[0] += 1;
-                        my_blows[1] += usize::from(touched.is_some());
-                        my_blows[2] += usize::from(touched == Some(bone));
+                        my_blows[1] += usize::from(touched[*by].is_some());
+                        my_blows[2] += usize::from(touched[*by] == Some(met.struck));
                     }
                     for punch in world.landed_punches() {
                         if !matches!(punch.struck, Struck::Head | Struck::Body) || punch.on > 1 {
                             continue;
                         }
                         let hand = usize::from(punch.kind == PunchKind::Cross);
-                        let radius = tool_geometry(ToolMode::Fist).contact_radius;
-                        let trace = world
-                            .landings_traced
-                            .iter()
-                            .find(|trace| trace.body == punch.by);
-                        let blow_gap_cm = world
-                            .blows_traced
-                            .iter()
-                            .find(|&&(body, _, touched, _, _)| {
-                                body == punch.by && touched.is_none()
-                            })
-                            .map(|&(_, _, _, gap, _)| (gap - radius) * world.mm_per_px() / 10.0);
                         watching.push((
                             Seen {
                                 seed,
@@ -408,8 +359,7 @@ fn print_landings_seen() {
                                 struck: punch.struck,
                                 skull: None,
                                 speed: punch.speed,
-                                blow_gap_cm,
-                                no_blow: trace.and_then(|trace| trace.no_blow),
+                                passed: false,
                             },
                             hand,
                             punch.on,
@@ -432,6 +382,7 @@ fn print_landings_seen() {
                         }
                         look.gap_cm = look.gap_cm.min(gap * world.mm_per_px() / 10.0);
                         look.on_top += u32::from(drawn_over(look.by));
+                        look.passed |= world.blows_met.iter().any(|(by, _)| *by == look.by);
                         if left > 1 {
                             still.push((look, hand, on, left - 1));
                         } else {
@@ -461,10 +412,8 @@ fn print_landings_seen() {
             });
         }
     });
-    let px_cm = px_cm.into_inner().expect("scale");
     let mut seen = seen.into_inner().expect("seen");
     seen.sort_by(|a, b| a.seed.cmp(&b.seed).then(a.step.cmp(&b.step)));
-    let _ = px_cm;
     let n = seen.len().max(1) as f64;
     let share =
         |f: &dyn Fn(&Seen) -> bool| 100.0 * seen.iter().filter(|look| f(look)).count() as f64 / n;
@@ -473,13 +422,8 @@ fn print_landings_seen() {
         .filter(|look| look.struck == Struck::Head)
         .count();
     println!(
-        "{} fights of the {}: {} punches counted on a head and {} on the body",
+        "{} fights of the AI's fighters: {} punches counted on a head and {} on the body",
         seeds.len(),
-        if classic {
-            "game's own fighters"
-        } else {
-            "AI's fighters"
-        },
         heads,
         seen.len() - heads
     );
@@ -518,64 +462,43 @@ fn print_landings_seen() {
         share(&|look| look.gap_cm >= 4.0)
     );
     let touching = touching.into_inner().expect("touching");
-    if !touching.is_empty() {
-        let missed: Vec<_> = touching.iter().filter(|look| !look.2).collect();
-        let speeds = |lo: f64, hi: f64| {
-            missed
-                .iter()
-                .filter(|look| (lo..hi).contains(&look.1))
-                .count()
-        };
+    let missed: Vec<_> = touching.iter().filter(|look| !look.2).collect();
+    let speeds = |lo: f64, hi: f64| {
+        missed
+            .iter()
+            .filter(|look| (lo..hi).contains(&look.1))
+            .count()
+    };
+    println!(
+        "  strikes whose fist touched the other's skin: {}, of which counted {}; touched and never counted {} (on the head {}, the body {}), at their fastest under 2 m/s {}, 2-4 m/s {}, 4 m/s or faster {}",
+        touching.len(),
+        touching.len() - missed.len(),
+        missed.len(),
+        missed.iter().filter(|look| look.0 == Struck::Head).count(),
+        missed.iter().filter(|look| look.0 == Struck::Body).count(),
+        speeds(0.0, 2.0),
+        speeds(2.0, 4.0),
+        speeds(4.0, f64::INFINITY)
+    );
+    // The ones fast enough to count as a punch (`LANDING_SPEED`).
+    for look in missed.iter().filter(|look| look.1 >= 2.0) {
         println!(
-            "  strikes whose fist touched the other's skin: {}, of which counted {}; touched and never counted {} (on the head {}, the body {}, an arm {}), at their fastest under 2 m/s {}, 2-4 m/s {}, 4 m/s or faster {}",
-            touching.len(),
-            touching.len() - missed.len(),
-            missed.len(),
-            missed.iter().filter(|look| look.0 == Struck::Head).count(),
-            missed.iter().filter(|look| look.0 == Struck::Body).count(),
-            missed.iter().filter(|look| look.0 == Struck::Arm).count(),
-            speeds(0.0, 2.0),
-            speeds(2.0, 4.0),
-            speeds(4.0, f64::INFINITY)
+            "    touched and not counted: fight {} step {}, the {} fighter's fist on the {:?} at {:.1} m/s",
+            look.3,
+            look.4,
+            if look.5 == 0 { "left" } else { "right" },
+            look.0,
+            look.1
         );
-        // The ones fast enough to count as a punch (`LANDING_SPEED`).
-        for look in missed.iter().filter(|look| look.1 >= 2.0) {
-            println!(
-                "    touched and not counted: fight {} step {}, the {} fighter's fist on the {:?} at {:.1} m/s",
-                look.3,
-                look.4,
-                if look.5 == 0 { "left" } else { "right" },
-                look.0,
-                look.1
-            );
-        }
     }
     let [given, from_touch, to_touched] = blows.into_inner().expect("blows");
     println!(
         "  blows passed on: {given}; from a fist that touched the skin {from_touch}, of which to the bone under the skin it touched {to_touched}, to another bone {}",
         from_touch - to_touched
     );
-    let gaps: Vec<f64> = seen.iter().filter_map(|look| look.blow_gap_cm).collect();
-    if !gaps.is_empty() {
-        let gap_share = |lo: f64, hi: f64| {
-            100.0 * gaps.iter().filter(|&&g| g >= lo && g < hi).count() as f64
-                / gaps.len().max(1) as f64
-        };
-        println!(
-            "  as a blow to the bone nearest the knuckles was given ({} measured), the knuckles' front against that bone's skin: in it or touching (under 0.5 cm) {:.0}%, 0.5-2 cm off {:.0}%, 2-4 cm {:.0}%, over 4 cm {:.0}%",
-            gaps.len(),
-            gap_share(f64::NEG_INFINITY, 0.5),
-            gap_share(0.5, 2.0),
-            gap_share(2.0, 4.0),
-            gap_share(4.0, f64::INFINITY)
-        );
-    }
-    let no_blows: Vec<(f64, f64, f64)> = seen.iter().filter_map(|look| look.no_blow).collect();
     println!(
-        "  head landings whose blow passed nothing on: {} ({} with no bone's skin within reach, {} with no impulse left once the landing's own push was given)",
-        no_blows.len(),
-        no_blows.iter().filter(|(gap, reach, _)| gap > reach).count(),
-        no_blows.iter().filter(|(gap, reach, impulse)| gap <= reach && *impulse <= 0.0).count()
+        "  landings whose blow passed nothing on: {} (what they hit already went the fist's way as fast)",
+        seen.iter().filter(|look| !look.passed).count()
     );
     println!(
         "  looking landed (touching, the puncher on top on a frame): {:.0}%",
@@ -592,14 +515,13 @@ fn print_landings_seen() {
         .collect();
     for look in listed {
         println!(
-            "  fight {} step {}: the {} fighter's punch at {:.1} m/s, nearest {:.2} cm, on top on {} of 3 frames{}",
+            "  fight {} step {}: the {} fighter's punch at {:.1} m/s, nearest {:.2} cm, on top on {} of 3 frames",
             look.seed,
             look.step,
             if look.by == 0 { "left" } else { "right" },
             look.speed,
             look.gap_cm,
-            look.on_top,
-            look.blow_gap_cm.map_or(String::new(), |gap| format!("; the knuckles {gap:.1} cm from the skin as the blow was given"))
+            look.on_top
         );
     }
 }

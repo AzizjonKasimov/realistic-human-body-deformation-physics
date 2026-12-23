@@ -390,7 +390,7 @@ fn shake_group(place: usize) -> usize {
 fn recorded_shake() -> [f64; 4] {
     let mut sums = [(0.0f64, 0u32); 4];
     for clip in one_ai::MOVES {
-        let readings = clip.readings(profile::Stance::Classic);
+        let readings = clip.readings(profile::Stance::Square);
         for window in readings.windows(3) {
             for place in 0..POSE_JOINTS {
                 let second =

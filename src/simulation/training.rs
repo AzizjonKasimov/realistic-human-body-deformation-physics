@@ -8,25 +8,21 @@
 //! move gives the pose to follow at each moment, the AI adds a turn to each
 //! joint's aim on top of it, the muscles follow as they follow any move, and
 //! the reward says how close the body came to the recording: its joints'
-//! turns and their speeds, its fists and feet, and its hips. The fighter's
-//! own hold on its hips is off (`carry_strength` 0 unless `assist` says
-//! otherwise) and so are its catching steps (`Mover::driven`), so what keeps
-//! it up is the AI's. An episode ends when the fighter falls, or when the
-//! recording runs out; practising (`Practice`), it starts at a moment of
+//! turns and their speeds, its fists and feet, and its hips. Nothing but its
+//! own muscles keeps it up. An episode ends when the fighter falls, or when
+//! the recording runs out; practising (`Practice`), it starts at a moment of
 //! the recording chosen at random and also ends once the fighter strays
 //! from it.
 //!
-//! Its feet grip the floor by how hard the floor bears them
-//! (`Materials::feet_grip_by_floor`). The game's fighters grip by the weight
-//! the hold on their hips gives back to their feet, and with the hold off
-//! that is none: each foot gripped by its own leg's weight, 85 N, a third of
-//! what a shoe on a dry floor grips with under the weight the floor bore, and
-//! the first AI trained so learned to skate, its feet sliding 1.5 to 1.8 m
-//! while they stood on the floor in the 6.4 s recording (`Feet`, which
-//! `train.py --play` prints). What else the engine may hold the AI back by
-//! is read out the same way: its muscles' strength (`Strength`), and the
-//! sides of its world, which nothing passes and which stood 1.9 m ahead of
-//! it in the game's world (`Walls`, `TRAINING_WIDTH`).
+//! What the engine may hold the AI back by is read out: how its feet grip
+//! and slip (`Feet`, which `train.py --play` prints), its muscles' strength
+//! (`Strength`), and the sides of its world, which nothing passes and which
+//! stood 1.9 m ahead of it in the game's world (`Walls`, `TRAINING_WIDTH`).
+//! Its feet gripped at first by their own leg's weight, 85 N, a third of what
+//! a shoe on a dry floor grips with under the weight the floor bore, and the
+//! first AI trained so learned to skate, its feet sliding 1.5 to 1.8 m while
+//! they stood on the floor in the 6.4 s recording; since then a fighter's
+//! feet grip by how hard the floor bears them (`Materials::floor_grip`).
 
 use super::fighter::{create_side_fighter_in, Rig};
 use super::follow::{
@@ -196,8 +192,8 @@ pub struct Practice {
     pub critic_inputs: bool,
     /// Pairs practising fight on after a fall, as the game does
     /// (`pairs.rs`): the fall ends the fallen fighter's run of actions as a
-    /// failure, the hand-written moves get it up, and the AI takes it again;
-    /// the other fights on; only the time limit (`max_try`, 20 s if none)
+    /// failure, and its AI goes on from there, getting it up; the other
+    /// fights on; only the time limit (`max_try`, 20 s if none)
     /// or the world's sides start both again. Practice that started both
     /// again at every fall never showed the AI a fighter getting up or a
     /// fight going on after one, and two thirds of the AI's falls in random
@@ -310,49 +306,6 @@ pub struct Practice {
     /// close the distance by itself: "I want the players to make decision to
     /// move in for the appropriate distance by themselves".
     pub proper_punch_pay: f64,
-    /// For the one AI in pairs following a move list (`Materials::
-    /// ai_targets`), what being where the list wants it pays each action:
-    /// that times how near its fists, hips and chest are to the list's
-    /// targets at the action's end (`one_ai::target_share`, 0 to 1), in place
-    /// of what its move is for; 0 for none. With the other pays and prices
-    /// at 0, the AI's whole reward is this, less the muscles' work
-    /// (`effort_cost`), a fall ending its try: the three rules the user
-    /// agreed for a body AI under a move list (2026-12-12), each new move
-    /// then a new target, not a new pay.
-    pub target_pay: f64,
-    /// With `target_pay`, the share of each place's pay that falls off
-    /// slowly with its distance from its target, exp(-d / 0.25 m), in place
-    /// of exp(-40 d^2) (`one_ai::target_share`); 0 for none. With none, a
-    /// fist 40 cm behind a punch's target was paid nothing for coming nearer,
-    /// and the AI learned not to throw the cross (the punch trace of run
-    /// tgt150k, 2026-12-12).
-    pub target_tail: f64,
-    /// With `target_pay`, how many times their share the hips' pay counts
-    /// (`one_ai::target_share`); 0 or 1 for as before. A list holding the
-    /// hips firmer, so that a punch's pay does not draw the fighter forward:
-    /// with the proper punch paid (`proper_punch_pay`), the hips went 8 to
-    /// 30 cm toward the other after a punch's key, against 0 to 13 without
-    /// it (runs proper150k, proper150k_s7, 2026-12-12).
-    pub target_hips: f64,
-    /// For the one AI that learns by another pay, with `Materials::
-    /// ai_targets` (and `ai_targets_keep_moves`), its move list as a helper,
-    /// up to this an action: while a block, a duck or a lean back is held,
-    /// the action is paid for how near the fists, hips and chest are to the
-    /// list's (`one_ai::target_share`, up to 1, the tail `target_tail`) in
-    /// place of what its move is for, which knows no holds; otherwise this
-    /// times how near the hips are to the list's (`one_ai::hips_share`), the
-    /// balance the list teaches, beside the move's own pay. 0 for none. A
-    /// move list on its own (`target_pay`) fell a ninth as often as today's
-    /// recipe and followed the holds, but punched softer and shook more
-    /// (run long4rules, 2026-12-12): the user's choice to add it to today's
-    /// recipe for those two (2026-12-13).
-    pub target_help: f64,
-    /// For the one AI in pairs, the players also press lean back, duck and
-    /// block, about half of the keys that draw no move, each held 0.4 to 1.2
-    /// s (`pairs::PairEnv::player_move`), so that an AI following a move list
-    /// (`Materials::ai_targets`) practises those moves too, paid as every
-    /// move is, by its targets; off, as before, no player presses them.
-    pub hold_keys: bool,
 }
 
 /// The share of a punch's reward that is for its fist coming to its target
@@ -592,7 +545,7 @@ impl Clip {
                 if clip.is_strike() {
                     return clip.held().0;
                 }
-                let readings = clip.readings(Stance::Classic);
+                let readings = clip.readings(Stance::Square);
                 let (from, end) = clip.held();
                 let speed = |frame: usize| {
                     let frame = frame.min(readings.len() - 2);
@@ -1139,114 +1092,15 @@ pub(super) fn place_ways(place: usize) -> [&'static str; 2] {
     }
 }
 
-/// `materials` changed to build the body the AIs learn on and to grip the
-/// floor as they learn to: a training fighter's (`Env::new`, whose
-/// `settings` may change them again) and a fighter the AI moves in a world
-/// of two (`Materials::fighters_by_ai`, `ai_fighters.rs`).
-pub(crate) fn as_the_ais_learned(materials: Materials) -> Materials {
-    Materials {
-        // A punch to its head may rock it, concussed but on its feet
-        // (`rocked.rs`; the user's request of 2026-12-15 for punches that
-        // hurt).
-        rocked_by_blows: true,
-        // Its fists land where they really reach (`Materials::fist_lands_solved`;
-        // the user's rule of 2026-12-15 that a punch counts only where the
-        // fist touches).
-        fist_lands_solved: true,
-        // The weight behind its fists is what its arm carries along the
-        // punch as it lands (`Materials::fist_weight_from_arm`; the user's
-        // request of 2026-12-16 that a slap not land as a punch).
-        fist_weight_from_arm: true,
-        // Its landed punch moves the struck head by its blow alone
-        // (`Materials::punch_hits_once`; the user's "properly fix the
-        // physics", 2026-12-16).
-        punch_hits_once: true,
-        // Its fist going too slowly to land presses as any limb does
-        // (`Materials::slow_fists_press`; the user's rule of 2026-11-22 that
-        // no bone may show through whole skin).
-        slow_fists_press: true,
-        // The world's sides hold its limbs off by their flesh
-        // (`Materials::sides_hold_flesh`; the same rule).
-        sides_hold_flesh: true,
-        // The flesh round its head and neck joints moves with its nearer bone
-        // alone (`Materials::neck_flesh_unshared`), so a struck head moves as
-        // a head on a neck does.
-        neck_flesh_unshared: true,
-        // Its feet grip by how hard the floor bears them: with the hold on
-        // the hips off, the weight it gives back to the feet, which they
-        // grip by otherwise, is none, and they slid.
-        feet_grip_by_floor: true,
-        // As firmly as DeepMimic's ground grips: trained to the same
-        // samples, an AI on a floor gripping with 0.6 of its push walked
-        // 2.37 m of the recording's 3.45, its feet sliding 1.1 m each while
-        // they stood, and one on 0.9 walked 3.21 m, its feet sliding 0.3 and
-        // 0.7 m. The game's feet, gripping by the hold on the hips, grip
-        // with 0.7 to 0.8 of the floor's push in random fights.
-        floor_grip: 0.9,
-        // By all the weight the floor bears of them, their flesh's share too
-        // (the user's direction of 2026-12-14: an engine realistic in grip,
-        // friction and weight): held by its hold's push alone, the lead foot
-        // standing on its heel's soft flesh gripped with a third to a fifth
-        // of that, and slid.
-        feet_grip_by_flesh: true,
-        // And each stands where it came down, not where the hand-written
-        // moves' pose would have its heel (the user's report of 2026-12-20:
-        // the AI "stands on one leg and somehow slides forward").
-        feet_stand_where_put: true,
-        // Its muscles, where they take time to switch on, switch on as far as
-        // they are asked: its hips and ankles gave half to four fifths of it,
-        // and it fell forward over a foot it had not the strength to bring
-        // along (the user's "too many falls", 2026-12-20).
-        muscles_asked_whole: true,
-        // On firm feet, its bones resting on pads as thick as a real foot's
-        // (the same direction): with all the flesh under its foot bone taken
-        // for pad, its lead heel sank about 4 cm under a third of its weight.
-        firm_feet: true,
-        // And its knees and elbows bear on the floor on bone: kneeling on
-        // squashed flesh alone, its AI could not get a foot forward under it
-        // (the user's wish of 2026-12-20 that the AI get up by itself).
-        firm_joints: true,
-        // Its feet bend at the toes (`toes.rs`): on stiff feet, the AI
-        // stepping forward stood its rear ankle at its toes-up stop on a
-        // third of its steps. `fighter_toes=false` builds the game's stiff
-        // feet, which the AIs trained before the toes play on.
-        fighter_toes: true,
-        // Its joints' stops hold as firmly as a substep allows, a quarter of
-        // the substep rate (`soft.rs`, `solve_joint_limit`): a stop is a
-        // spring as stiff as its lighter piece is heavy, and at 30 Hz the
-        // body's own weight bent its ankles and toes 50 to 68 degrees past
-        // their ranges until they slipped and tore. Moved by random aims at
-        // full strength (`self_harm::print_self_harm`, 48 tries of 10 s
-        // each), its joints slipped or tore 17 times alone and 19 in pairs
-        // where at 30 Hz they did 113 and 207 times, and bone showed through
-        // whole skin on 10 and 5 fighter-steps where it did on 16 and 97: a
-        // body the AI moves must not be able to hurt itself (the user's
-        // direction, 2026-12-05).
-        bone_joint_angle_hertz: 60.0,
-        // Its arms tire half as fast as the hand-written fighters'
-        // (`fatigue.rs`; the user's go of 2026-12-22 for arms that last until
-        // the last round). Punch for punch they tired as elite boxers' do,
-        // but a player throws 50 to 90 punches a minute and rests ten seconds
-        // between rounds: a player's arms ended the third round on 31 to 48%
-        // of their strength, and its crosses landed at 4.2 and 6.6 m/s in it
-        // for the first round's 6.3 and 7.5. With breaks that rest them as a
-        // boxer's minute does (`World::rest_arms`), at half the rate they end
-        // every round on about 80% or more.
-        muscle_fatigue: 0.5 * super::fatigue::FAST_FATIGUE,
-        ..materials
-    }
-}
-
-/// The `Materials` a training fighter is built with: as the AIs learned
-/// (`as_the_ais_learned`), then `settings` (each `name=value`, as `--set`
-/// takes them).
+/// The `Materials` a training fighter is built with: as the game has them,
+/// then `settings` (each `name=value`, as `--set` takes them).
 pub fn ai_materials(settings: &[String]) -> Materials {
-    let mut materials = as_the_ais_learned(Materials {
+    let mut materials = Materials {
         // As the game plays it: each substep's soft work worked out once
         // for its passes, the same to the last bit and faster.
         reuse_soft_work: true,
         ..Materials::default()
-    });
+    };
     for setting in settings {
         let (name, value) = setting
             .split_once('=')
@@ -1423,13 +1277,12 @@ pub struct Match {
 
 impl Env {
     /// One fighter built in its stance and settled with its hips held, as the
-    /// game builds one, then `assist` of that hold left on (0 for none), in
-    /// a world `width` pixels wide (`TRAINING_WIDTH`; the fighter stands as
-    /// far from the world's middle as the game's world has it, 26 px to the
-    /// right of it, so 666 px from the left side in the game's). `settings`
-    /// (each `name=value`, as `--set` takes them) change its `Materials`
-    /// before it is built.
-    pub fn new(clip: Clip, assist: f64, settings: &[String], width: f64) -> Env {
+    /// game builds one, in a world `width` pixels wide (`TRAINING_WIDTH`; the
+    /// fighter stands as far from the world's middle as the game's world has
+    /// it, 26 px to the right of it, so 666 px from the left side in the
+    /// game's). `settings` (each `name=value`, as `--set` takes them) change
+    /// its `Materials` before it is built.
+    pub fn new(clip: Clip, settings: &[String], width: f64) -> Env {
         let materials = ai_materials(settings);
         // Where the game's world has it, about the middle of this one, so
         // that a wider world leaves as much room behind the fighter as ahead.
@@ -1440,7 +1293,6 @@ impl Env {
         for _ in 0..60 {
             start.step(dt, &InputState::default(), width);
         }
-        start.materials.carry_strength = assist;
         let start_has_toes = start.bodies[0]
             .fighter
             .as_ref()
@@ -1448,7 +1300,7 @@ impl Env {
         let start_stance = start.bodies[0]
             .fighter
             .as_ref()
-            .map_or(Stance::Classic, |rig| rig.stance);
+            .map_or(Stance::Square, |rig| rig.stance);
         let mut env = Env {
             world: start.clone(),
             start,
@@ -2333,7 +2185,6 @@ impl VecEnv {
         count: usize,
         threads: usize,
         clips: &[Clip],
-        assist: f64,
         settings: &[String],
         width: f64,
         practice: Practice,
@@ -2346,7 +2197,7 @@ impl VecEnv {
             !(practice.adaptive_starts && clips.len() > 1),
             "adaptive starts follow one move's start moments"
         );
-        let one = Env::new(clips[0], assist, settings, width);
+        let one = Env::new(clips[0], settings, width);
         let starts = one.start_moments().len();
         let envs = (0..count)
             .map(|index| {
@@ -2366,12 +2217,11 @@ impl VecEnv {
     pub fn scoring(
         threads: usize,
         clips: &[Clip],
-        assist: f64,
         settings: &[String],
         width: f64,
         practice: Practice,
     ) -> VecEnv {
-        let one = Env::new(clips[0], assist, settings, width);
+        let one = Env::new(clips[0], settings, width);
         let mut envs = Vec::new();
         for &clip in clips {
             for &start in clip.starts(one.follow.stance) {
@@ -2614,63 +2464,59 @@ mod tests {
     use super::*;
     use crate::profile::Joints;
 
+    /// The body the first AIs learned on, which practise alone
+    /// (`src/trained/advance.bin` and the rest): its feet bend at the toes.
+    fn first_body() -> Vec<String> {
+        vec!["fighter_toes=true".to_string()]
+    }
+
     /// Prints how the fighter stands at the start and through the recording
-    /// with no action, with its hips' hold on and off and its feet gripping
-    /// by the floor's push or by the hold's (`feet_grip_by_floor`), and what
-    /// its feet did on the floor (`Feet`) (`cargo test --release --lib
-    /// print_training_start -- --ignored --nocapture`).
+    /// with no action, and what its feet did on the floor (`Feet`) (`cargo
+    /// test --release --lib print_training_start -- --ignored --nocapture`).
     #[test]
     #[ignore = "prints the training fighter's start; run with --ignored --nocapture"]
     fn print_training_start() {
-        for (assist, by_floor) in [(1.0, false), (0.0, false), (0.0, true)] {
-            let settings = [format!("feet_grip_by_floor={by_floor}")];
-            let mut env = Env::new(Clip::Advance, assist, &settings, TRAINING_WIDTH);
-            let (rig, frame) = env.rig();
-            let (waist, neck) = env.world.chest_ends(&rig);
-            let pelvis = &env.world.bones[rig.pelvis];
-            println!(
-                "assist {assist}, feet grip by the floor {by_floor}: hips {:?}, pelvis a {:?} b {:?}, thorax a {:?} b {:?}, down {}",
-                env.follow.first_body.hips,
-                frame.own(pelvis.a),
-                frame.own(pelvis.b),
-                frame.own(waist),
-                frame.own(neck),
-                env.world.bodies[0].mover.as_ref().is_some_and(|m| m.down.is_some()),
-            );
-            // The whole recording, a line each half second.
-            for step in 0.. {
-                let outcome = env.step(&[0.0; ACTION_SIZE]);
-                let body = env.read_body();
-                if step % 15 == 0 || outcome.ended.is_some() {
-                    println!(
-                        "  {:.2} s: hips {:.3},{:.3} reward {:.3} ended {:?}",
-                        env.follow.time, body.hips.0, body.hips.1, outcome.reward, outcome.ended
-                    );
-                }
-                if outcome.ended.is_some() {
-                    break;
-                }
+        let mut env = Env::new(Clip::Advance, &first_body(), TRAINING_WIDTH);
+        let (rig, frame) = env.rig();
+        let (waist, neck) = env.world.chest_ends(&rig);
+        let pelvis = &env.world.bones[rig.pelvis];
+        println!(
+            "hips {:?}, pelvis a {:?} b {:?}, thorax a {:?} b {:?}, down {}",
+            env.follow.first_body.hips,
+            frame.own(pelvis.a),
+            frame.own(pelvis.b),
+            frame.own(waist),
+            frame.own(neck),
+            env.world.fighter_fallen(0),
+        );
+        // The whole recording, a line each half second.
+        for step in 0.. {
+            let outcome = env.step(&[0.0; ACTION_SIZE]);
+            let body = env.read_body();
+            if step % 15 == 0 || outcome.ended.is_some() {
+                println!(
+                    "  {:.2} s: hips {:.3},{:.3} reward {:.3} ended {:?}",
+                    env.follow.time, body.hips.0, body.hips.1, outcome.reward, outcome.ended
+                );
             }
-            for line in env.report() {
-                println!("  {line}");
+            if outcome.ended.is_some() {
+                break;
             }
+        }
+        for line in env.report() {
+            println!("  {line}");
         }
     }
 
     /// A fighter with toes turns two joints more and sees four numbers
-    /// more, their turns and speeds; one built with the game's stiff feet
-    /// sees and turns what the AIs trained before the toes did.
+    /// more, their turns and speeds, than one on stiff feet.
     #[test]
     fn an_episode_sees_and_rewards_in_bounds() {
         for (settings, joints, sees) in [
-            (vec![], ACTION_SIZE, OBSERVATION_SIZE + 4),
-            (
-                vec!["fighter_toes=false".to_string()],
-                POSE_JOINTS,
-                OBSERVATION_SIZE,
-            ),
+            (first_body(), ACTION_SIZE, OBSERVATION_SIZE + 4),
+            (vec![], POSE_JOINTS, OBSERVATION_SIZE),
         ] {
-            let mut env = Env::new(Clip::Advance, 1.0, &settings, TRAINING_WIDTH);
+            let mut env = Env::new(Clip::Advance, &settings, TRAINING_WIDTH);
             assert_eq!(env.action_size(), joints);
             let first = env.reset();
             assert_eq!(first.len(), sees);
@@ -2707,11 +2553,11 @@ mod tests {
     fn no_move_holds_the_spine_far_from_the_guard() {
         for clip in Clip::ALL {
             let recording = clip.recording();
-            let stance = profile::stance();
+            let stance = profile::square_stance();
             let poses: Vec<Reading> = (0..)
                 .map(|frame| f64::from(frame) / 30.0)
                 .take_while(|&seconds| seconds <= recording.duration())
-                .map(|seconds| read_pose(&recording.pose_at(seconds, &stance), Stance::Classic))
+                .map(|seconds| read_pose(&recording.pose_at(seconds, &stance), Stance::Square))
                 .collect();
             for (place, hinge) in Hinge::ALL.iter().enumerate() {
                 if !matches!(hinge, Hinge::Back | Hinge::Mid | Hinge::Neck | Hinge::Head) {
@@ -2745,7 +2591,7 @@ mod tests {
     /// moves go 3.45 m forward and 2.9 m back at most.
     #[test]
     fn a_training_fighter_has_room_behind_it_as_ahead() {
-        let env = Env::new(Clip::Retreat, 0.0, &[], TRAINING_WIDTH);
+        let env = Env::new(Clip::Retreat, &first_body(), TRAINING_WIDTH);
         let (_, frame) = env.rig();
         let (least, most) = env
             .start
@@ -2779,7 +2625,14 @@ mod tests {
             stray_tighten_to: Some(0.3),
             ..Practice::default()
         };
-        let mut envs = VecEnv::new(1, 1, &[Clip::Advance], 0.0, &[], TRAINING_WIDTH, practice);
+        let mut envs = VecEnv::new(
+            1,
+            1,
+            &[Clip::Advance],
+            &first_body(),
+            TRAINING_WIDTH,
+            practice,
+        );
         let starts = envs.env(0).start_moments().to_vec();
         let ending = |ended, start, at| Outcome {
             reward: 0.0,
@@ -2819,7 +2672,8 @@ mod tests {
             lookahead: true,
             ..Practice::default()
         };
-        let mut env = Env::new(Clip::Advance, 0.0, &[], TRAINING_WIDTH).practising(practice, 1);
+        let mut env =
+            Env::new(Clip::Advance, &first_body(), TRAINING_WIDTH).practising(practice, 1);
         let seen = env.reset();
         // The poses further on, and its toes' turns and speeds.
         assert_eq!(
@@ -2834,7 +2688,7 @@ mod tests {
     /// and one whose hips stray past the limit ends there with no reward.
     #[test]
     fn a_practice_try_starts_at_a_start_moment_and_ends_when_it_strays() {
-        let env = Env::new(Clip::Advance, 0.0, &[], TRAINING_WIDTH);
+        let env = Env::new(Clip::Advance, &first_body(), TRAINING_WIDTH);
         assert!(
             env.start_moments().len() > 1,
             "start moments {:?}",
@@ -2873,7 +2727,7 @@ mod tests {
         for clip in [Clip::Stand, Clip::Jab, Clip::Cross] {
             practice.clips[clip.index()] = true;
         }
-        let mut env = Env::new(Clip::Stand, 1.0, &[], TRAINING_WIDTH).practising(practice, 5);
+        let mut env = Env::new(Clip::Stand, &first_body(), TRAINING_WIDTH).practising(practice, 5);
         let (mut thrown, mut whole) = (0, 0);
         for _ in 0..600 {
             let before = env.clip();
@@ -2919,8 +2773,8 @@ mod tests {
         };
         for (clip, side) in [(Clip::Jab, 0), (Clip::Cross, 1)] {
             let recording = clip.recording();
-            let stance = profile::stance();
-            let mut env = Env::new(clip, 0.0, &[], TRAINING_WIDTH);
+            let stance = profile::square_stance();
+            let mut env = Env::new(clip, &first_body(), TRAINING_WIDTH);
             println!(
                 "{} ({} fist): trunk lean forward of upright, and the fist's reach and angle above level from its shoulder",
                 clip.name(),
@@ -3017,7 +2871,8 @@ mod tests {
             .and_then(|value| value.parse().ok())
             .unwrap_or(4.0);
         for threads in [1, 2, 4, 8, 16] {
-            let mut envs = VecEnv::new(32, threads, &clips, 0.0, &[], TRAINING_WIDTH, practice);
+            let mut envs =
+                VecEnv::new(32, threads, &clips, &first_body(), TRAINING_WIDTH, practice);
             let mut seen = envs.reset();
             let mut moves: Vec<Clip> = (0..envs.len())
                 .map(|index| envs.env(index).clip())
@@ -3067,16 +2922,16 @@ mod tests {
             ..Practice::default()
         };
         // `RP_SET=substeps=2,...` changes the fighter's settings.
-        let settings: Vec<String> = std::env::var("RP_SET")
-            .map(|list| {
+        let mut settings = first_body();
+        if let Ok(list) = std::env::var("RP_SET") {
+            settings.extend(
                 list.split(',')
                     .filter(|item| !item.is_empty())
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
+                    .map(str::to_string),
+            );
+        }
         for width in [1280.0, 5120.0] {
-            let mut env = Env::new(Clip::Stand, 0.0, &settings, width).practising(held, 0);
+            let mut env = Env::new(Clip::Stand, &settings, width).practising(held, 0);
             let started = std::time::Instant::now();
             let actions = 300;
             for _ in 0..actions {
@@ -3088,9 +2943,8 @@ mod tests {
         }
         // The world alone, no training read-outs: one fighter, then two the
         // AI moves, a step each, on one thread.
-        let mut alone = Env::new(Clip::Stand, 0.0, &settings, 5120.0).world.clone();
+        let mut alone = Env::new(Clip::Stand, &settings, 5120.0).world.clone();
         let mut two = crate::simulation::create_side_fighters(Materials {
-            fighters_by_ai: true,
             reuse_soft_work: true,
             ..Materials::default()
         });
@@ -3131,11 +2985,11 @@ mod tests {
         }
     }
 
-    /// The stances a print names in `RP_STANCE` (`classic`, `boxer`), both
+    /// The stances a print names in `RP_STANCE` (`square`, `boxer`), both
     /// if it names none.
     fn stances_to_print() -> Vec<Stance> {
         match std::env::var("RP_STANCE").ok().as_deref() {
-            Some("classic") => vec![Stance::Classic],
+            Some("square") => vec![Stance::Square],
             Some("boxer") => vec![Stance::Boxer],
             _ => Stance::ALL.to_vec(),
         }

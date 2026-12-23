@@ -8,10 +8,7 @@ use crate::simulation::Traced;
 /// The AI's jab and cross thrown at the other fighter standing still, from
 /// a few distances (`RP_SPACINGS=0.52,0.56`, 0.52, 0.56 and 0.60 body
 /// heights if not; `RP_AIS`, `RP_SET` and `RP_TRY` as the other read-outs
-/// take them; `RP_CLASSIC=1` throws the game's own jab and cross instead,
-/// landing as the AI's fists land, `Materials::fist_lands_solved` and
-/// `fist_weight_from_arm`, since the AI's punches fall short of a fighter
-/// standing still), and for each that lands on the head, what the struck head
+/// take them), and for each that lands on the head, what the struck head
 /// did, as a punched dummy's head is measured (Walilko, Viano and Bir 2005):
 /// the head's speed along the punch and its turning, substep by substep from
 /// the landing's step; its speed's change over the 25 ms from the landing's
@@ -46,7 +43,7 @@ fn print_hit_anatomy() {
 
 /// `print_hit_anatomy`'s lines for one punch.
 fn hit_anatomy(spacing: f64, made: Move) -> String {
-    let mut world = hit_world(spacing);
+    let mut world = fighters_at(spacing);
     let rig = world.bodies[1].fighter.clone().expect("a fighter");
     let skull = rig.skull;
     let m_per_px = world.mm_per_px() * 0.001;
@@ -57,7 +54,7 @@ fn hit_anatomy(spacing: f64, made: Move) -> String {
     // on the struck head on it, its speed and the weight behind it.
     let mut stages: Vec<(usize, crate::simulation::TracedStage)> = Vec::new();
     let mut landing: Option<(usize, f64, f64)> = None;
-    // The blow the landing passed on (`World::blows_traced`), in newton seconds.
+    // The blow the landing passed on (`World::blows_met`), in newton seconds.
     let mut blow: Option<(f64, usize)> = None;
     let newton_seconds = crate::simulation::soft::KG_PER_MASS * m_per_px;
     for step in 0..170 {
@@ -77,10 +74,10 @@ fn hit_anatomy(spacing: f64, made: Move) -> String {
         }
         if blow.is_none() {
             blow = world
-                .blows_traced
+                .blows_met
                 .iter()
-                .find(|traced| traced.0 == 0)
-                .map(|traced| (traced.4 * newton_seconds, traced.1));
+                .find(|(by, _)| *by == 0)
+                .map(|(_, met)| (met.impulse * newton_seconds, met.struck));
         }
         if landing.is_none() {
             if let Some(punch) = world
@@ -111,29 +108,6 @@ fn hit_anatomy(spacing: f64, made: Move) -> String {
     )];
     out.extend(skull_response(&stages, landed_on, m_per_px, h));
     out.join("\n")
-}
-
-/// The two fighters the hit read-outs play, `spacing` body heights apart:
-/// the AI's (`fighters_at`), or with `RP_CLASSIC=1` the game's own, landing
-/// as the AI's fists land (`Materials::fist_lands_solved`,
-/// `fist_weight_from_arm`), each with `RP_SET`'s settings.
-fn hit_world(spacing: f64) -> World {
-    if std::env::var("RP_CLASSIC").is_err() {
-        return fighters_at(spacing);
-    }
-    let mut materials = Materials {
-        reuse_soft_work: true,
-        fist_lands_solved: true,
-        fist_weight_from_arm: true,
-        ..Materials::default()
-    };
-    if let Ok(settings) = std::env::var("RP_SET") {
-        for setting in settings.split(',').filter(|setting| !setting.is_empty()) {
-            let (name, value) = setting.split_once('=').expect("RP_SET takes name=value");
-            materials.set(name, value).expect("a setting");
-        }
-    }
-    crate::simulation::fighter::create_side_fighters_at(materials, spacing)
 }
 
 /// What the traced skull (`stages`, each with the step it ran in) did from
@@ -251,7 +225,7 @@ fn skull_response(
 /// m/s with 2.9 kg behind it, Walilko, Viano and Bir 2005), passed to a
 /// fighter standing still at the front of its face at the jaw's height, back
 /// along its facing, as `land_fist_blows` passes a fist's (`World::give_test_blow`);
-/// `RP_CLASSIC`, `RP_SET` and `RP_TRY` as `print_hit_anatomy` takes them. It
+/// `RP_SET` and `RP_TRY` as `print_hit_anatomy` takes them. It
 /// prints what the head would do if it were free over the blow's 8 ms (its
 /// piece's speed and turning changed by the blow alone, and the hardest
 /// throw and turning a half-sine blow gives), against what the struck skull
@@ -267,7 +241,7 @@ fn print_head_impulse() {
             .collect()
     });
     for impulse in impulses {
-        let mut world = hit_world(1.2);
+        let mut world = fighters_at(1.2);
         for _ in 0..90 {
             step_world(&mut world, &[]);
         }
@@ -308,11 +282,10 @@ fn print_head_impulse() {
             .expect("the face's points at the jaw's height");
         // What the blow alone gives the head's piece if nothing else held it.
         world.measure_bone_pieces();
-        let (mass, middle, inertia) =
-            World::pieces_together(&world.struck_pieces(skull)).expect("the head's piece");
+        let head = world.bone_pieces[skull].clone().expect("the head's piece");
         let momentum = impulse / (crate::simulation::soft::KG_PER_MASS * m_per_px);
-        let free_speed = momentum / mass * m_per_px;
-        let free_turn = cross(subtract(at, middle), heading) * momentum / inertia;
+        let free_speed = momentum / head.mass * m_per_px;
+        let free_turn = cross(subtract(at, head.centre), heading) * momentum / head.inertia;
         let blow = 0.008;
         let free_throw = std::f64::consts::FRAC_PI_2 * free_speed / blow / STANDARD_GRAVITY;
         let free_spun = std::f64::consts::FRAC_PI_2 * free_turn.abs() / blow;
@@ -424,9 +397,9 @@ fn print_head_impulse() {
         println!(
             "{impulse:.1} N s at the jaw, {:.1} cm in front of the head's middle and {:.1} cm below it ({:.2} kg, the piece it moves): \
              a free head would go {free_speed:.2} m/s and turn {:.1} rad/s, the hardest throw {free_throw:.0} g and turning {free_spun:.0} rad/s²",
-            (at.x - middle.x).abs() * m_per_px * 100.0,
-            (at.y - middle.y) * m_per_px * 100.0,
-            mass * crate::simulation::soft::KG_PER_MASS,
+            (at.x - head.centre.x).abs() * m_per_px * 100.0,
+            (at.y - head.centre.y) * m_per_px * 100.0,
+            head.mass * crate::simulation::soft::KG_PER_MASS,
             free_turn.abs()
         );
         for line in skull_response(&stages, start, m_per_px, h) {
@@ -450,7 +423,7 @@ fn print_head_impulse() {
 #[test]
 #[ignore = "prints the head, neck and chest pieces and joints as built; run with --ignored --nocapture"]
 fn print_head_chain() {
-    let mut world = hit_world(1.2);
+    let mut world = fighters_at(1.2);
     for _ in 0..90 {
         step_world(&mut world, &[]);
     }
@@ -509,7 +482,7 @@ fn print_head_chain() {
 /// no blow, in newton seconds: how much of the blow the head keeps, and how
 /// much the neck passes on to the trunk while it lands (`cargo test
 /// --release --lib print_head_momentum -- --ignored --nocapture`;
-/// `RP_CLASSIC` and `RP_SET` as `hit_world` takes them).
+/// `RP_AIS` and `RP_SET` as the other read-outs take them).
 #[test]
 #[ignore = "prints where a blow's momentum goes, phase by phase; run with --ignored --nocapture"]
 fn print_head_momentum() {
@@ -521,7 +494,7 @@ fn print_head_momentum() {
                 .and_then(|first| first.trim().parse().ok())
         })
         .unwrap_or(16.0);
-    let mut world = hit_world(1.2);
+    let mut world = fighters_at(1.2);
     for _ in 0..90 {
         step_world(&mut world, &[]);
     }
@@ -656,15 +629,15 @@ fn print_head_momentum() {
 }
 
 /// How still a fighter's head stands, for the hit read-outs: the right
-/// fighter of `hit_world` standing for 4 s with no keys, each half second its
+/// fighter of two standing for 4 s with no keys, each half second its
 /// head's turn from its neck's and its neck's from its chest's (degrees),
 /// how fast its skull's middle moves (m/s) and turns (rad/s), and anything
 /// torn (`cargo test --release --lib print_head_still -- --ignored
-/// --nocapture`; `RP_CLASSIC`, `RP_SET` as `hit_world` takes them).
+/// --nocapture`; `RP_AIS`, `RP_SET` as the other read-outs take them).
 #[test]
 #[ignore = "prints how still a standing fighter's head is; run with --ignored --nocapture"]
 fn print_head_still() {
-    let mut world = hit_world(1.2);
+    let mut world = fighters_at(1.2);
     let rig = world.bodies[1].fighter.clone().expect("a fighter");
     let m_per_px = world.mm_per_px() * 0.001;
     let dt = world.materials.fixed_dt;
@@ -758,7 +731,7 @@ fn head_blows_of(seed: u64, seconds: usize) -> Vec<HeadBlow> {
             }
         }
         step_world(&mut world, &keys);
-        for blow in world.blows_met.clone() {
+        for (_, blow) in world.blows_met.clone() {
             let on = world.bones[blow.struck].body as usize;
             let rig = world.bodies[on].fighter.clone().expect("a fighter");
             if blow.struck != rig.skull {

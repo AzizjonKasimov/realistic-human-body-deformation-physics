@@ -2,7 +2,6 @@ use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 
 mod ai_fighters;
-mod balance;
 mod bending;
 mod blood;
 mod bodies;
@@ -36,12 +35,11 @@ mod practice_pool;
 #[cfg(test)]
 mod properties;
 mod punch;
-#[cfg(test)]
-mod punch_form;
 mod rise;
 mod rocked;
 #[cfg(test)]
 mod self_harm;
+mod settling;
 mod shaped_bones;
 mod side_fights;
 mod sides;
@@ -82,13 +80,14 @@ pub use motion::MotionSnapshot;
 pub use mover::{Move, Mover};
 pub use phases::{PhaseClock, PhaseTime, PhaseTimes, Pushes, Traced, TracedStage};
 pub use punch::Punch;
+pub use settling::Carry;
 pub use shaped_bones::BoneShape;
 pub use side_fights::{
-    bone_in_a_wound, play_side_fight, play_side_fight_timed, race_side_fight, GetUp, RandomMoves,
+    bone_in_a_wound, play_side_fight, play_side_fight_timed, race_side_fight, RandomMoves,
     SideFight, BONE_SHOWS_PX, JOINT_FOLDS_DEG, LIES_AFTER_SECONDS,
 };
 pub use sight::{Doing, LandedPunch, PunchKind, Punching, Stamina, Stepping, Struck};
-pub use stance::{Carry, FootHold, HipHold, JointDrive, Limb, PostureBinding};
+pub use stance::{FootHold, HipHold, JointDrive, Limb, PostureBinding};
 pub use tendons::{Muscle, Tendon, TendonEnd};
 pub use tissue::SpringKind;
 pub use toes::{ToeHold, Toes};
@@ -309,19 +308,17 @@ pub struct InputState {
     pub leans: [Option<(usize, bool)>; 2],
     /// The moves side-view fighters are told to make on this step
     /// (`mover.rs`, `World::command`), each by a body, as players' keys or
-    /// buttons tell them. A game passes every move here, the holds' starts
-    /// and ends too, rather than calling `World::command` between steps: the
-    /// step notes which arms already lie across the other fighter before any
-    /// move changes what they do (`World::note_passing_parts`).
+    /// buttons tell them. A game passes every move here rather than calling
+    /// `World::command` between steps: the step notes which arms already lie
+    /// across the other fighter before any move changes what they do
+    /// (`World::note_passing_parts`).
     pub moves: [Option<(usize, Move)>; MOVES_A_STEP],
 }
 
 /// How many moves side-view fighters can be told on one step
-/// ([`InputState::moves`]): each of two fighters a step, a punch, and a
-/// block, a duck, and a lean back each started or let go, as a player
-/// pressing several keys at once, or letting go of one and pressing
-/// another, can tell its fighter.
-pub const MOVES_A_STEP: usize = 10;
+/// ([`InputState::moves`]): each of two fighters a step and a punch, as a
+/// player pressing two keys at once can tell its fighter.
+pub const MOVES_A_STEP: usize = 4;
 
 impl Default for InputState {
     fn default() -> Self {
@@ -404,59 +401,15 @@ pub struct Materials {
     /// body does not keep its own balance yet.
     pub hip_hold_hertz: f64,
     pub hip_hold_damping_ratio: f64,
-    /// How much of its full strength the hold that carries a side-view
-    /// fighter's hips may use (`Carry`), across, up, and in tilt: 1 as
-    /// built, 0 leaves the fighter to stand on its own legs.
-    pub carry_strength: f64,
-    /// Whether a side-view fighter's legs make that hold's push, giving it
-    /// back on the feet standing on the floor (`balance.rs`), rather than it
-    /// pushing the hips from nowhere.
-    pub legs_carry: bool,
-    /// Whether a side-view fighter's foot standing on the floor grips it by
-    /// how hard the floor bears it now (Coulomb's friction: `FOOT_FRICTION`
-    /// times the floor's push up, as Box2D grips a contact by its normal
-    /// impulse) rather than by the weight the hold on its hips gives it back
-    /// (`solve_foot_holds`). That weight stands in for the floor's push while
-    /// the hold carries the body, as in the game; with the hold off, as a
-    /// movement AI learns (`training.rs`), it gave none, and a foot bearing
-    /// the body gripped by its own leg's weight alone, 85 N, and slid: 1.9 m
-    /// in a 6.4 s recording of stepping forward. Off as built, so that the
-    /// fights play as before.
-    pub feet_grip_by_floor: bool,
-    /// How hard a foot gripping by the floor's push (`feet_grip_by_floor`)
-    /// grips, as a share of that push: the shoe's coefficient of friction on
-    /// the floor. 0.6 as built (`stance::FOOT_FRICTION`, the least OSHA asks
-    /// of a walking surface); DeepMimic's ground has 0.9, MuJoCo's default
-    /// is 1, and about 0.8 is said to grip enough for the most powerful
-    /// athletic moves.
+    /// How hard a side-view fighter's foot grips the floor, as a share of all
+    /// the floor's push on it, its bone's and its flesh's: the shoe's
+    /// coefficient of friction. As DeepMimic's ground grips, 0.9 (MuJoCo's
+    /// default is 1; about 0.8 is said to grip enough for the most powerful
+    /// athletic moves): trained to the same samples, an AI on a floor gripping
+    /// with 0.6, the least OSHA asks of a walking surface, walked 2.37 m of a
+    /// recording's 3.45, its feet sliding 1.1 m each while they stood, and one
+    /// on 0.9 walked 3.21 m, its feet sliding 0.3 and 0.7 m.
     pub floor_grip: f64,
-    /// Whether a foot gripping by the floor's push (`feet_grip_by_floor`)
-    /// grips by all the weight the floor bears of it, the push on its flesh
-    /// lying on the floor by each end, heel and ball, as well as its hold's,
-    /// and stays where it stands while that flesh bears it, though its bone
-    /// has risen off its hold (`World::solve_foot_holds`). A real foot grips
-    /// by all the weight on it; held by its hold's push alone, the AI's
-    /// fighter standing on its lead heel's soft flesh, which bore about 0.2
-    /// of its weight to the hold's 0.06 to 0.1, gripped with a third to a
-    /// fifth of that, and its lead foot slid as it stepped out, its rear
-    /// foot staying down (`print_replay`'s `RP_REPLAY_FEET`, 2026-12-14).
-    /// Off as built, so that the fights play as before.
-    pub feet_grip_by_flesh: bool,
-    /// Whether the feet of a fighter moved from outside (a movement AI's,
-    /// `Mover::driven`) stand where they came down, each end of a foot by
-    /// itself, until it lifts or is pushed past its grip
-    /// (`World::place_feet`). The hand-written moves plan where each foot
-    /// stands and how its heel rises, and every step they set the heel's
-    /// place on the floor off the ball's as their pose has the foot. The AI
-    /// keeps no such pose: standing on a heel, its ball bearing next to
-    /// nothing, it had the heel's place set down a couple of centimetres
-    /// ahead of the heel again every step, so the floor pulled the foot on
-    /// like a moving walkway, its grip never used up: a fighter on its rear
-    /// foot alone slid up to 84 cm forward in 1.5 s with its whole weight on
-    /// it (the user, 2026-12-20: "very often the AI stands on one leg and
-    /// somehow slides forward and pushes the opponent"). Off as built, so
-    /// that the fights play as before.
-    pub feet_stand_where_put: bool,
     /// Whether a side-view fighter's skin holds every bone of it in
     /// (`skin_hold.rs`), as it does; false leaves only its closed breaks'
     /// pieces held in, near the skin, as the sandbox's body has them with
@@ -503,32 +456,30 @@ pub struct Materials {
     /// about 23 degrees, the clinical figure for a foot hanging free. Under
     /// the body's weight a healthy ankle bends further: under 30 to 36
     /// degrees counts as restricted, and people measure from 8 to 52
-    /// (`docs/INJURY_REFERENCE.md`, the ankle under load). The
-    /// fighter's stance alone turns its rear ankle 22 degrees up, a degree
-    /// from that end, and the recorded steps a movement AI follows ask it up
-    /// to 14 degrees past it (`training::print_recording_ranges`). A
-    /// movement AI trained on a fighter built with 0.70, 40 degrees, learned
-    /// its steps no better than one built with 0.40 (the README's Recorded
-    /// Motion And The Movement AI), so its fighter keeps 0.40 too. Read as
-    /// the fighter is built.
+    /// (`docs/INJURY_REFERENCE.md`, the ankle under load). The square
+    /// stance alone turns the rear ankle 22 degrees up, a degree from that
+    /// end, and the recorded steps a movement AI follows ask it up to 14
+    /// degrees past it (`training::print_recording_ranges`). A movement AI
+    /// trained on a fighter built with 0.70, 40 degrees, learned its steps no
+    /// better than one built with 0.40 (the README's Recorded Motion And The
+    /// Movement AI). Read as the fighter is built.
     pub ankle_lift_range: f64,
     /// Whether a side-view fighter's feet bend at the toes (`toes.rs`): a
     /// bone for the toes on a joint at the ball of each foot, in the foot's
-    /// own flesh, the floor bearing the ball and the toes' tip. False as
-    /// built, so that the fights play as before, their feet one stiff piece
-    /// each; a movement AI's fighter has them (`training.rs`), since its rear
-    /// ankle stood at its toes-up stop on a third of its steps forward,
-    /// rolling over a foot that could not bend. Read as the fighter is
+    /// own flesh, the floor bearing the ball and the toes' tip. The first AIs
+    /// learned on such feet, since their rear ankle stood at its toes-up stop
+    /// on a third of their steps forward, rolling over a foot that could not
+    /// bend; the game's AI learned on stiff ones. Read as the fighter is
     /// built.
     pub fighter_toes: bool,
     /// Whether a side-view fighter is built in a boxer's stance and stands
     /// in it (`profile::boxer_stance`): the hips between the feet and
     /// turned side-on, the rear leg reaching back nearly straight to a foot
-    /// on its ball. False as built, so that the fights play as before, in
-    /// the game's own stance (`profile::stance`), whose rear leg folds
-    /// forward under the hips with its ankle 2 degrees from the end of its
-    /// range; a movement AI's fighter stands in a boxer's, the stance the
-    /// recordings it learns from were made in. Read as the fighter is built.
+    /// on its ball, the stance the recordings an AI learns from were made in.
+    /// Else it stands square to the other fighter (`profile::square_stance`),
+    /// as the first AIs learned to, its rear leg folded forward under the
+    /// hips with its ankle 2 degrees from the end of its range. Read as the
+    /// fighter is built.
     pub boxer_stance: bool,
     /// Whether a side-view fighter's muscles take time to pull and to let
     /// go (`JointDrive::activation`): each way's muscles across a joint are
@@ -537,37 +488,17 @@ pub struct Materials {
     /// times, OpenSim's defaults), and give no more than they have switched
     /// on. Muscles that answer at once let the movement AI reverse every
     /// joint 30 times a second at full strength, and it shook its way
-    /// forward (run free15, the user's report, 2026-12-06). False as built,
-    /// so that the fights play as before; a movement AI's fighter can have
-    /// them (`--set muscle_activation=true`). Read as each substep solves
-    /// the joints.
+    /// forward (run free15, the user's report, 2026-12-06). The game's
+    /// fighters have it (`src/trained/free_settings.txt`). Read as each
+    /// substep solves the joints.
     pub muscle_activation: bool,
-    /// Whether the muscles switch on as far as their joint asks of them, its
-    /// spring and its damping as it turns now (`JointDrive::wanted`), rather
-    /// than as far as one more round of the solver would bring them. A round
-    /// judges a joint by the two pieces it joins, and adds to what the
-    /// muscles give only the little those two, loose, would let them: about a
-    /// ninth of what is missing at a hip and a twentieth at an ankle. Taken
-    /// for what was asked, it left them switched on hardly past what they
-    /// gave already, so whatever their speed cost them they did not make up,
-    /// and that loss came back 9 to 17 times over: standing or stepping, the
-    /// hips gave 72 to 80% of what their aims asked, the ankles 51 to 62, the
-    /// arms about 60 and the neck 48, where the knees, between two heavy
-    /// pieces, gave 95 and the MuJoCo copy's legs 95 to 102. The AI's fighters
-    /// stepped 14 cm with the lead foot where the copy's, begun from the same
-    /// posture with the same commands, stepped 26, and fell forward over it
-    /// (2026-12-20, the user: "there are too many falls"). False as built; on
-    /// for every fighter the AI moves (`training::as_the_ais_learned`). Read
-    /// as each substep solves the joints.
-    pub muscles_asked_whole: bool,
     /// Whether a side-view fighter's muscles pull weaker the faster they
     /// shorten and harder while they are stretched, in what the joint gives
     /// and not only in how they tire (`JointDrive::fastest`,
     /// `stance::speed_strength`): Hill's hyperbola shortening (Hill 1938),
     /// to nothing at the joint's fastest, and up to 1.4 times their held
-    /// strength stretched. False as built; a movement AI's fighter can have
-    /// it (`--set muscle_speed_strength=true`). Read as each substep solves
-    /// the joints.
+    /// strength stretched. The game's fighters have it. Read as each
+    /// substep solves the joints.
     pub muscle_speed_strength: bool,
     /// How many more times, after each of a substep's passes, a side-view
     /// fighter's joints hold its bones together against where the floor
@@ -582,9 +513,8 @@ pub struct Materials {
     /// pass, so the joint was squeezed 1 to 2.5 cm open and slipped or tore
     /// while still inside its range (`self_harm::print_self_harm`, 2026-12-07:
     /// 7 to 9 joints hurt in 48 tries, the muscles' settings on or off).
-    /// With 2, none, at no cost the check can see. 0 as built, so that the
-    /// fights play as before; a movement AI's fighter can have them
-    /// (`--set joint_floor_passes=2`).
+    /// With 2, none, at no cost the check can see. The game's fighters have
+    /// 2.
     pub joint_floor_passes: usize,
     /// How many of its actions late a movement AI senses its fighter's body
     /// and the other fighter (`World::sensed_late`), where its move, the
@@ -611,21 +541,6 @@ pub struct Materials {
     /// turning speed among them. Off as built, so that the AIs trained
     /// before see what they learned on; the AI's fighter's setting.
     pub ai_present_speeds: bool,
-    /// Whether the one AI follows targets, a body AI under a move list (the
-    /// user's decision, 2026-12-12): a copy of the hand-written moves
-    /// (`mover::Mover`), fed the same keys and moving no body, works out
-    /// where its fists, hips and chest should be (`Mover::pose`), and the AI
-    /// sees those targets now and a moment ahead in place of its move and
-    /// the move's age (`one_ai::TARGETS_SEEN`), which it sees as zeros in
-    /// play; training pays it for being near them (`training::Practice::
-    /// target_pay`). Off as built, so that the AIs trained before see what
-    /// they learned on; the AI's fighter's setting.
-    pub ai_targets: bool,
-    /// With `ai_targets`, the AI still sees its move and the move's age in
-    /// play, as an AI that learned with them showing does (one helped by a
-    /// move list, `training::Practice::target_help`); off, they are zeros
-    /// in play, as an AI under a move list learned them hidden.
-    pub ai_targets_keep_moves: bool,
     /// Whether the one AI sees the other fighter's whole body: where each
     /// part of it is from the AI's own hips and how fast it moves
     /// (`one_ai::BODY_PARTS`, `body_seen`), after its own last action, and
@@ -652,29 +567,24 @@ pub struct Materials {
     /// built (`JointDrive::stiffness` and `damping` both; their strength
     /// unchanged): a probe of whether how tight the AI's joints are moves
     /// its shake and its punches (2026-12-13, the user's idea that a person
-    /// standing still keeps their muscles squeezed, which the AI cannot).
-    /// The hand-written moves that get a fighter up keep the muscles they
-    /// were made for, as they keep `muscle_rise`'s. 1 as built, so that the
-    /// fights play as before. Read as each substep solves the joints.
+    /// standing still keeps their muscles squeezed, which the AI cannot). 1
+    /// as built. Read as each substep solves the joints.
     pub ai_joint_stiffness: f64,
     /// How long each muscle of a side-view fighter the AI moves takes to
-    /// change how hard it pulls by its whole strength, building up or
-    /// letting go, in seconds (`JointDrive::rise`, as the neck's and head's
-    /// take `NECK_RISE_SECONDS`, which they keep if it is longer; the
-    /// hand-written moves that get a fighter up keep the muscles they were
-    /// made for, `World::muscle_rise_of`). A person's
-    /// muscles build force over tens of milliseconds and let it go as
-    /// slowly. With muscles whose pull follows what is asked of it at once
-    /// (`muscle_activation` caps it but lets it drop at once and rise within
-    /// 15 ms), the movement AI's hip aims jumping from one action to the
-    /// next jolted the light pelvis between the hips and the lower back,
-    /// and the trunk shook 21 to 25 times the recorded person's
-    /// (`print_still_shake` with `RP_JOLTS`, 2026-12-07: the muscles carried
-    /// the pelvis's jolts, the flesh and the feet next to nothing). 0 as
-    /// built, so that the fights play as before; the user's direction,
-    /// 2026-12-07: give the body a person's limits and let the AI find a
-    /// person's ways (`--set muscle_rise=0.1`). Read as each substep solves
-    /// the joints.
+    /// change how hard it pulls by its whole strength, building up or letting
+    /// go, in seconds (`JointDrive::rise`, as the neck's and head's take
+    /// `NECK_RISE_SECONDS`, which they keep if it is longer,
+    /// `World::muscle_rise_of`). A person's muscles build force over tens of
+    /// milliseconds and let it go as slowly. With muscles whose pull follows
+    /// what is asked of it at once (`muscle_activation` caps it but lets it
+    /// drop at once and rise within 15 ms), the movement AI's hip aims jumping
+    /// from one action to the next jolted the light pelvis between the hips
+    /// and the lower back, and the trunk shook 21 to 25 times the recorded
+    /// person's (`print_still_shake` with `RP_JOLTS`, 2026-12-07: the muscles
+    /// carried the pelvis's jolts, the flesh and the feet next to nothing). 0
+    /// as built; the user's direction, 2026-12-07: give the body a person's
+    /// limits and let the AI find a person's ways (`--set muscle_rise=0.1`).
+    /// Read as each substep solves the joints.
     pub muscle_rise: f64,
     /// How long, in seconds, the muscles of a side-view fighter the AI moves
     /// take to follow what it asks of them (`World::aim_joints`): each step
@@ -691,10 +601,8 @@ pub struct Materials {
     /// pelvis between the hips and the lower back took each as a kick: the
     /// trunk shook 21 to 26 times the recorded person's, and capping how
     /// fast the muscles' pull changes (`muscle_rise`) took out only the
-    /// sharpest part (2026-12-07). The hand-written moves that get a fighter
-    /// up follow at once, as before. 0 as built, so that the fights play
-    /// as before (`--set muscle_lag=0.05`). Read as each step aims the
-    /// fighter's joints.
+    /// sharpest part (2026-12-07). The game's fighters have 0.02. Read as
+    /// each step aims the fighter's joints.
     pub muscle_lag: f64,
     /// Whether a side-view fighter's muscles whose strength goes with their
     /// speed (`muscle_speed_strength`) are, in each pass, as strong as the
@@ -712,77 +620,24 @@ pub struct Materials {
     /// strength read as the substep began through its passes shook more
     /// (27.9 at 4 substeps); and capping the warm start too, judged from
     /// the joint's two pieces alone, left the muscles a fraction of their
-    /// strength each substep and the fighters fell where they stood. False
-    /// as built, so that the fights play as before (`--set
-    /// muscle_speed_implicit=true`). Read as each substep solves the joints.
+    /// strength each substep and the fighters fell where they stood. The
+    /// game's fighters have it. Read as each substep solves the joints.
     pub muscle_speed_implicit: bool,
-    /// Whether a side-view fighter's foot standing flat on the floor rests
-    /// on its heel as well as its ball. The floor bears both ends of a
-    /// foot's bone at one height, the pressed sole under its ball
-    /// (`BoneSegment::sole`), and the bone is built sloping, its heel end
-    /// 1.7 to 2.1 cm higher than its ball: so a foot flat on the floor
-    /// stands on its ball alone, and its heel bears nothing until the foot
-    /// has tipped back about 7 degrees (`toes::tests::print_toes`: the
-    /// floor bore a standing fighter's heels with 0 N). With this, the heel
-    /// rests as far above the ball as it is built (`FootHold::heel_rest`),
-    /// and a flat foot bears on both. False as built, so that the fights
-    /// play as before, and for a movement AI's fighter too: trained on feet
-    /// resting flat, it tracked its moves worse and fell twice as often,
-    /// above all standing (the README's Recorded Motion And The Movement
-    /// AI); why is not found. Read as the fighter is built.
+    /// Whether a side-view fighter's foot that bends at its toes
+    /// (`fighter_toes`) rests on its heel as well as its ball, standing flat
+    /// on the floor, as a stiff foot does. The floor bears both ends of such
+    /// a foot's bone at one height, the pressed sole under its ball
+    /// (`BoneSegment::sole`), and the bone is built sloping, its heel end 1.7
+    /// to 2.1 cm higher than its ball: so a foot flat on the floor stands on
+    /// its ball alone, and its heel bears nothing until the foot has tipped
+    /// back about 7 degrees (`toes::tests::print_toes`: the floor bore a
+    /// standing fighter's heels with 0 N). With this, the heel rests as far
+    /// above the ball as it is built (`FootHold::heel_rest`), and a flat foot
+    /// bears on both. False as built: a movement AI trained on toes so
+    /// resting tracked its moves worse and fell twice as often, above all
+    /// standing (the README's Recorded Motion And The Movement AI); why is
+    /// not found. Read as the fighter is built.
     pub feet_rest_flat: bool,
-    /// Whether a side-view fighter's foot without toes rests on pads as
-    /// thick as a real foot's: its bone's heel end on a heel pad of 18 mm,
-    /// its ball end on 11 mm of flesh, each pressed to `HEEL_PAD_LOADED` of
-    /// its thickness under the body's weight (`fighter.rs`), the flesh
-    /// further under the bone bearing as the bone it stands for does. The
-    /// figure's foot bone runs high through the foot, from beside the ankle
-    /// to above the ball: taken all for pad, the 3.7 cm of flesh under its
-    /// ball and the 5.8 cm under its heel let the AI's fighter's lead heel
-    /// sink about 4 cm under a third of its weight, where a real heel, its
-    /// bone on a pad about 18 mm thick, sinks about 1 cm under all of it
-    /// (the user's direction of 2026-12-14: an engine realistic in grip,
-    /// friction and weight). False as built, so that the fights play as
-    /// before. Read as the fighter is built.
-    pub firm_feet: bool,
-    /// Whether a side-view fighter's knees and elbows bear on the floor on
-    /// bone, as high as a real knee's and elbow's joints stand over it
-    /// (`bony_ends.rs`), rather than on their flesh alone, which the body's
-    /// weight squashes until the joint meets the floor. On for the AI's
-    /// fighters (`training::as_the_ais_learned`), which get up off their
-    /// knees by themselves. False as built, so that the fights play as
-    /// before. Read as the fighter is built.
-    pub firm_joints: bool,
-    /// Whether the side-view fighters the engine builds
-    /// (`create_side_fighters`) are moved by the movement AI rather than by
-    /// the hand-written moves (`ai_fighters.rs`): each stands, steps toward
-    /// the other fighter or away, and throws a jab or a cross, each move
-    /// followed by the AI trained on it, on the body it learned on (feet
-    /// that bend at the toes, gripping by the floor's push as it learned,
-    /// `training::as_the_ais_learned`). False as built, so that the fights
-    /// play as before. Read as the fighters are built.
-    pub fighters_by_ai: bool,
-    /// Whether a fighter the movement AI moves gets up by its AI when it
-    /// goes down, rather than by the hand-written get-up (`rise.rs`): it is
-    /// down for the fight's rules as before (`World::fighter_fallen`), but
-    /// its AI goes on moving it, asked to stand, with no hold on its hips or
-    /// chest, until it stands on its feet (`rise::Down::ai_up`); knocked out,
-    /// it lies limp for its time first, its muscles then coming back as they
-    /// do. For an AI that has practised it (`riser.py`, `merge_riser.py`; the
-    /// user's go of 2026-12-20, after the first try in the engine's own
-    /// practice on 2026-12-11), by its run's settings. False as built, so
-    /// that the fights play as before.
-    pub ai_gets_up: bool,
-    /// How firmly legs that carry a fighter's hips push them across toward
-    /// where its pose puts them over its feet, and keep its pelvis tilted
-    /// as the pose has it, in hertz on the body's weight and on its turning
-    /// about its hips (`balance.rs`).
-    pub legs_across_hertz: f64,
-    pub legs_tilt_hertz: f64,
-    /// How firmly those legs hold the hips up at the height the pose puts
-    /// them over the feet, on top of the weight they bear, in hertz on the
-    /// body's weight; 0 bears the weight alone.
-    pub legs_up_hertz: f64,
     /// How much a blow must change how fast a side-view fighter's head
     /// turns, within the blow, to knock it out, in radians a second; and how
     /// fast, from one substep to the next, in radians a second squared
@@ -794,12 +649,6 @@ pub struct Materials {
     /// much longer for each whole limit past it (`rise.rs`).
     pub knockout_seconds: f64,
     pub knockout_more_seconds: f64,
-    /// Whether a punch to the head of a side-view fighter the movement AI
-    /// moves can rock it, concussed but on its feet, with the chance a blow
-    /// that turns the head as hard has of concussing a person (`rocked.rs`).
-    /// False as built, so that the game's own fighters play as before; on
-    /// for the AI's (`training::as_the_ais_learned`).
-    pub rocked_by_blows: bool,
     /// How much a blow must change how fast the head turns, in radians a
     /// second, to rock a fighter at even odds (Rowson et al. 2012's 28.3);
     /// how long a rocked fighter's muscles lose their tone, in seconds; and
@@ -807,89 +656,6 @@ pub struct Materials {
     pub rock_even_odds: f64,
     pub rock_lapse_seconds: f64,
     pub rock_dazed_seconds: f64,
-    /// Whether a side-view fighter's punch counts, and moves or hurts what it
-    /// meets, only where its fist is seen to touch (the user's rule of
-    /// 2026-12-15: "this is unacceptable for me. I don't want this to happen
-    /// again", after about half the punches counted on a head never showed
-    /// the fist on it). Its fist lands in each substep, over the motion the
-    /// solve gave it (`World::land_strikes`), not once a step over the path
-    /// before the solver, which ran up to 12 cm past where the arm held it;
-    /// only once its own skin touches other skin (`World::fist_touch`); its
-    /// blow goes to the bone under the skin it touched and to no other
-    /// (`measure_fist_blow`), and the punch counts on that bone's part; and
-    /// the step is drawn at the moment it touched (`World::blend_motion`).
-    /// False as built, so that the game's own fighters play as before; on
-    /// for the AI's (`training::as_the_ais_learned`).
-    pub fist_lands_solved: bool,
-    /// Whether the weight behind a side-view fighter's landed fist is the
-    /// momentum its arm carries along the punch, over the fist's speed
-    /// (`World::weight_behind_fist`), rather than a boxer's 2.9 kg behind
-    /// every cross and 0.45 of it behind every jab: a whip of the forearm
-    /// whose upper arm has stopped lands with about the hand's and half the
-    /// forearm's weight, as a slap does, and a punch the shoulder still
-    /// drives with nearly the whole arm's (the user's request of 2026-12-16,
-    /// after the fastest AI's punches "felt more like slaps"). False as
-    /// built, so that the game's own fighters play as before; on for the
-    /// AI's (`training::as_the_ais_learned`).
-    pub fist_weight_from_arm: bool,
-    /// Whether a side-view fighter's landed punch moves the struck head by
-    /// its blow alone (`World::land_fist_blows`): from the fist's landing
-    /// until its punch is over, its arm does not also meet the struck
-    /// fighter's skull bone on bone (`clash.rs`), the fist's tool contact is
-    /// not left pressing in the solver over the rest of the step
-    /// (`World::press_out_of`), and the dent its knuckles press in the face
-    /// carries no momentum of its own, so the blow is not cut by it
-    /// (`shove_tissue`; the dent took 26 to 40% off a blow and hardly moved
-    /// the head). Each of those pushed the head again for the one hit: with the blow and the arm meeting the skull both on, a
-    /// cross's landing turned the head 15 to 22 rad/s within a blow, with
-    /// either alone 9 to 15 (2026-12-16, `print_hit_anatomy`), where a real
-    /// punch is one hit, the arm's momentum shared with the head (Nakano et
-    /// al. 2008). False as built, so that the game's own fighters play as
-    /// before; on for the AI's (`training::as_the_ais_learned`).
-    pub punch_hits_once: bool,
-    /// Whether a side-view fighter's fist on its way out, but going too
-    /// slowly to land (`punch::LANDING_SPEED`), presses on the other fighter
-    /// as any limb does: bone on bone through the flesh between them
-    /// (`World::measure_clashes`), and with no dent of its own
-    /// (`World::land_strikes`). Treated as a fist in flight it fell between
-    /// the two: its bones passed the other's, for its knuckles to land
-    /// instead, and as it never landed, its landing's dent was pressed in
-    /// again on every substep. A cross setting off against a forehead that
-    /// came forward into it pressed the skin in 3 px that way, down past the
-    /// skull's outline, and bone showed through whole skin (2026-12-22,
-    /// `inspect::followed_skin`). A contact too slow to count as a hit is
-    /// still a contact, as Box2D solves it. False as built, so that the
-    /// game's own fighters play as before; on for the AI's
-    /// (`training::as_the_ais_learned`).
-    pub slow_fists_press: bool,
-    /// Whether the world's sides hold a side-view fighter's limbs off by the
-    /// flesh round their bones, each bone pushed back with its flesh as one
-    /// piece (`World::hold_limbs_off_the_sides`), as `floor_lifts_flesh` has
-    /// the floor lift one with its flesh. Each point of flesh and each end of
-    /// a bone stopped at the side by itself, a heel against it was pressed
-    /// flat and its bone came out of the foot, up to 12 px for a frame or
-    /// two: at the edge of the picture, where the ring of the game's
-    /// hand-written fighters keeps them from going and the AI's, whose steps
-    /// are longer, does not (2026-12-22). False as built, so that the game's
-    /// own fighters play as before; on for the AI's
-    /// (`training::as_the_ais_learned`).
-    pub sides_hold_flesh: bool,
-    /// Whether the flesh round a side-view fighter's head and neck joints
-    /// moves with its nearer bone alone (`World::unshare_neck_flesh`), not
-    /// shared between the skull and the neck's bone, or the neck's and the
-    /// chest's, and moved with both (`sides::share_of`). Shared, that flesh
-    /// held the head to the neck and the neck to the chest almost rigidly
-    /// while a blow landed: given an Olympic boxer's straight punch with no
-    /// fist (16 N s at the jaw), the head kept a third of it after 17 ms, the
-    /// chest and arms 70%, and it was thrown 29 g and turned 1,800 rad/s²,
-    /// where the head, neck and chest as a jointed chain keep 60 to 75% in the
-    /// head and a crash-test dummy's head was thrown 58 g and turned 6,343
-    /// rad/s² (Walilko, Viano and Bir 2005); cutting the flesh's links, its
-    /// ties and the neck's muscles changed little (2026-12-16,
-    /// `print_head_momentum`). False as built, so that the game's own
-    /// fighters play as before; on for the AI's
-    /// (`training::as_the_ais_learned`).
-    pub neck_flesh_unshared: bool,
     /// How stiffly, in hertz, and how damped a side-view fighter's head and
     /// neck joints hold their bones together (0: as every joint,
     /// `bone_joint_hertz` and `bone_joint_damping_ratio`). A real neck is a
@@ -946,9 +712,9 @@ pub struct Materials {
     /// Whether a side-view fighter's back is built of vertebrae (`spine.rs`):
     /// five in the lower back and the chest's twelve in three blocks, each
     /// turning on the next within a real level's range, bent by
-    /// one long muscle across the lower back and one across the chest's. Off
-    /// as built, so that the game's fighters and the AIs trained before it
-    /// keep the two rods they had (2026-12-19).
+    /// one long muscle across the lower back and one across the chest's, as
+    /// the game's fighters have it. Off as built, so that the AIs trained
+    /// before it keep the two rods they had (2026-12-19).
     pub fighter_spine: bool,
     /// How many times as stiff as a real level's the discs and ligaments of
     /// such a back are (`spine::LEVELS`), for trials.
@@ -956,8 +722,7 @@ pub struct Materials {
     /// How many times as fast as holding still the side-view fighters' arm
     /// muscles tire shortening at their fastest, as they do throwing a punch
     /// (`fatigue.rs`): 1 at the rates measured on muscles holding still, and
-    /// 0 never tiring at all. Half the hand-written fighters' for the AI's
-    /// (`training::as_the_ais_learned`).
+    /// 0 never tiring at all.
     pub muscle_fatigue: f64,
     /// The dermis's shear modulus at small strain, in pascals, and its
     /// thickness, in metres; it stiffens `skin_stiffening_ratio` times once
@@ -1120,7 +885,9 @@ pub struct Materials {
     pub bone_tie_loaded_tear_mm: f64,
     /// How stiffly a joint holds its bones together and within their range
     /// of motion, as frequencies in hertz (Box2D's joints, 60 Hz at most a
-    /// quarter of the substep rate), and how heavily that is damped.
+    /// quarter of the substep rate), and how heavily that is damped. A
+    /// side-view fighter's joints hold their range as firmly as a substep
+    /// allows (`World::solve_joint_limit`).
     pub bone_joint_hertz: f64,
     pub bone_joint_angle_hertz: f64,
     pub bone_joint_damping_ratio: f64,
@@ -1253,12 +1020,7 @@ impl Default for Materials {
             muscle_posture_hertz: 1.65,
             posture_damping_ratio: 0.2,
             hip_hold_hertz: 6.0,
-            carry_strength: 1.0,
-            legs_carry: true,
-            feet_grip_by_floor: false,
-            floor_grip: stance::FOOT_FRICTION,
-            feet_grip_by_flesh: false,
-            feet_stand_where_put: false,
+            floor_grip: 0.9,
             skin_holds_bones: true,
             skin_holds_front: true,
             floor_lifts_flesh: true,
@@ -1270,13 +1032,10 @@ impl Default for Materials {
             fighter_toes: false,
             boxer_stance: false,
             muscle_activation: false,
-            muscles_asked_whole: false,
             muscle_speed_strength: false,
             joint_floor_passes: 0,
             ai_sense_delay: 0,
             ai_present_speeds: false,
-            ai_targets: false,
-            ai_targets_keep_moves: false,
             ai_sees_body: false,
             ai_keeps_place: false,
             ai_joint_stiffness: 1.0,
@@ -1284,27 +1043,13 @@ impl Default for Materials {
             muscle_lag: 0.0,
             muscle_speed_implicit: false,
             feet_rest_flat: false,
-            firm_feet: false,
-            firm_joints: false,
-            fighters_by_ai: false,
-            ai_gets_up: false,
-            legs_across_hertz: 2.0,
-            legs_tilt_hertz: 3.0,
-            legs_up_hertz: 0.0,
             knockout_turn: knockout::KNOCKOUT_TURN,
             knockout_spin: knockout::KNOCKOUT_SPIN,
             knockout_seconds: rise::KNOCKOUT_SECONDS,
             knockout_more_seconds: rise::KNOCKOUT_MORE_SECONDS,
-            rocked_by_blows: false,
             rock_even_odds: rocked::ROCK_EVEN_ODDS,
             rock_lapse_seconds: rocked::ROCK_LAPSE_SECONDS,
             rock_dazed_seconds: rocked::ROCK_DAZED_SECONDS,
-            fist_lands_solved: false,
-            fist_weight_from_arm: false,
-            punch_hits_once: false,
-            slow_fists_press: false,
-            sides_hold_flesh: false,
-            neck_flesh_unshared: false,
             neck_pin_hertz: 0.0,
             neck_pin_damping_ratio: 0.0,
             head_pin_hertz: 0.0,
@@ -2793,33 +2538,25 @@ pub struct World {
     /// its momentum with the piece it landed on (`mover.rs`).
     fist_blows: Vec<mover::FistBlow>,
     /// Where the tissue and bones were as the first fist to land this step
-    /// touched the skin, and the tool (`Materials::fist_lands_solved`),
-    /// drawn for the step in place of where it left them
-    /// (`World::blend_motion`).
+    /// touched the skin, and the tool, drawn for the step in place of where
+    /// it left them (`World::blend_motion`).
     impact: Option<motion::MotionSnapshot>,
     /// The same as another fist touched, when one step has two: drawn for the
     /// next step, or that fist would never be seen to touch.
     impact_next: Option<motion::MotionSnapshot>,
     /// For the read-outs (`print_landings_seen`): each fist that landed this
-    /// step, where its sweep ran and stopped, and the bone its blow went to
-    /// with how far that bone's skin lay from the knuckles (`mover.rs`).
+    /// step and what it met (`mover.rs`).
     #[cfg(test)]
     pub(super) landings_traced: Vec<mover::LandingTrace>,
-    /// For the read-outs: each blow passed this step, by the fighter that
-    /// threw it, the bone it went to, and how far that bone's skin lay from
-    /// the knuckles' middle as it was measured, in pixels.
+    /// For the read-outs: each blow that began to pass this step, by the
+    /// fighter that threw it, and how it met what it struck.
     #[cfg(test)]
-    pub(super) blows_traced: Vec<(usize, usize, Option<usize>, f64, f64)>,
-    /// For the read-outs: how each fist that landed this step met what it
-    /// struck (`mover::BlowMet`).
+    pub(super) blows_met: Vec<(usize, mover::BlowMet)>,
+    /// For the read-outs: each fist on its way out that touched the other
+    /// fighter's skin this step, fast enough to land: the fighter, the skin
+    /// point, and its speed in metres a second.
     #[cfg(test)]
-    pub(super) blows_met: Vec<mover::BlowMet>,
-    /// For the read-outs: each fist that touched the skin this step
-    /// (`World::fist_touch`), landed or not: the fighter, the skin point,
-    /// how far through its substep it touched, the momentum its landing's
-    /// sweep gave, its speed in metres a second, and whether it landed.
-    #[cfg(test)]
-    pub(super) touches_traced: Vec<(usize, usize, f64, f64, f64, bool)>,
+    pub(super) touches_traced: Vec<(usize, usize, f64)>,
     /// The punches side-view fighters landed on another body this step, and
     /// what each struck, for a game to read (`sight.rs`).
     landed_punches: Vec<LandedPunch>,
@@ -2905,9 +2642,9 @@ pub struct World {
     /// measured, unless asked.
     floor_push: Option<Vec<f64>>,
     /// The floor's lifts of the flesh over the substep so far, for the
-    /// feet's grip by their flesh (`Materials::feet_grip_by_flesh`), and
-    /// each foot hold's flesh push by its heel and ball over the last whole
-    /// substep, as an impulse (`World::measure_foot_flesh`).
+    /// feet's grip by their flesh, and each foot hold's flesh push by its
+    /// heel and ball over the last whole substep, as an impulse
+    /// (`World::measure_foot_flesh`).
     flesh_on_floor: Option<feet_on_floor::FleshOnFloor>,
     foot_flesh_push: Vec<[f64; 2]>,
     /// Each bone with its share of the flesh held to it, as one piece this
@@ -2943,17 +2680,10 @@ pub struct World {
     /// Each bone a joint holds with its flesh this substep (`sides.rs`),
     /// which its muscle's ties pull with that flesh.
     side_bones: Vec<bool>,
-    /// Each side-view fighter's feet standing on the floor this substep,
-    /// which its legs push its hips from (`balance.rs`); empty while its
-    /// legs do not carry its hips (`Materials::legs_carry`).
-    stances: Vec<Option<balance::Stance>>,
-    /// How hard the legs pushed each foot hold's foot this substep, as an
-    /// impulse (`balance.rs`): the weight it bears, which its grip on the
-    /// floor follows (`solve_foot_holds`).
-    foot_bearing: Vec<Vec2>,
-    /// What each body's legs pushed with, and its feet bore, over the last
-    /// substep, for the tools that print it (`balance.rs`).
-    balance_reports: Vec<balance::BalanceReport>,
+    /// What holds each side-view fighter up that is settling, this substep
+    /// (`settling.rs`), and what bears each one getting up (`rise.rs`).
+    settling: Vec<Option<settling::Settling>>,
+    rests: Vec<Option<rise::Rests>>,
     /// Each bone a tool presses this substep, which its joints hold on its
     /// light bone alone (`World::measure_tool_pressed`).
     tool_pressed: Vec<bool>,
@@ -3021,8 +2751,6 @@ impl World {
             #[cfg(test)]
             landings_traced: Vec::new(),
             #[cfg(test)]
-            blows_traced: Vec::new(),
-            #[cfg(test)]
             blows_met: Vec::new(),
             #[cfg(test)]
             touches_traced: Vec::new(),
@@ -3070,9 +2798,8 @@ impl World {
             loose_skin: Vec::new(),
             side_flesh: Vec::new(),
             side_bones: Vec::new(),
-            stances: Vec::new(),
-            foot_bearing: Vec::new(),
-            balance_reports: Vec::new(),
+            settling: Vec::new(),
+            rests: Vec::new(),
             tool_pressed: Vec::new(),
         }
     }
@@ -3212,11 +2939,6 @@ impl World {
             impulse: [Vec2::default(); 2],
             grip: [0.0; 2],
             lifted: [false; 2],
-            swinging: false,
-            load: 1.0,
-            swing_to: Vec2::default(),
-            swing_speed: Vec2::default(),
-            swing_impulse: Vec2::default(),
             ball_reach: 0.0,
             heel_rest: 0.0,
             toes: None,
@@ -3680,8 +3402,6 @@ impl World {
         #[cfg(test)]
         self.landings_traced.clear();
         #[cfg(test)]
-        self.blows_traced.clear();
-        #[cfg(test)]
         self.blows_met.clear();
         #[cfg(test)]
         self.touches_traced.clear();
@@ -3750,9 +3470,8 @@ impl World {
         // A rocked fighter takes its keys late (`rocked.rs`).
         self.run_rocks(dt);
         let moves: Vec<(usize, Move)> = input.moves.into_iter().flatten().collect();
-        let moves = self.take_keys_late(moves);
-        if !moves.is_empty() {
-            self.command_all(&moves);
+        for (body, made) in self.take_keys_late(moves) {
+            self.command(body, made);
         }
         self.timed("punches", |world| world.drive_punches(dt));
         self.timed("leans", |world| world.drive_leans(dt));
@@ -3760,9 +3479,6 @@ impl World {
         self.timed("moves", |world| world.drive_movers(dt));
         self.acting(Actor::Tool);
         self.timed("punches land", |world| world.land_punches(dt));
-        if !self.materials.fist_lands_solved {
-            self.timed("strikes land", |world| world.land_strikes(dt, 1.0));
-        }
         self.acting(Actor::Tissue);
         self.solve_motion(dt, width, floor_y);
         self.debug.punch_speed = self.punch_speed(&fists, dt);
@@ -7932,9 +7648,7 @@ impl World {
         if self.materials.floor_lifts_flesh {
             self.lift_sunk_bones_with_flesh(floor_y);
         }
-        if self.materials.sides_hold_flesh {
-            self.hold_limbs_off_the_sides(width);
-        }
+        self.hold_limbs_off_the_sides(width);
         let mut push = self.floor_push.take();
         let mut flesh = self.flesh_on_floor.take();
         for (index, point) in self.points.iter_mut().enumerate() {
@@ -8049,11 +7763,11 @@ impl World {
     }
 
     /// Holds each bone of a side-view fighter's arms and legs off the world's
-    /// sides by the flesh round it (`sides_hold_flesh`): an end that came
-    /// nearer is pushed back out, the bone and its flesh moving and turning
-    /// as one piece as the joints and the clash move them (`sides.rs`). A
-    /// skull and a fist meet the sides at their own outlines
-    /// (`shaped_bones.rs`); the trunk is stopped point by point.
+    /// sides by the flesh round it: an end that came nearer is pushed back
+    /// out, the bone and its flesh moving and turning as one piece as the
+    /// joints and the clash move them (`sides.rs`). A skull and a fist meet
+    /// the sides at their own outlines (`shaped_bones.rs`); the trunk is
+    /// stopped point by point.
     fn hold_limbs_off_the_sides(&mut self, width: f64) {
         let mut pushed = false;
         for index in 0..self.bones.len() {
@@ -9495,38 +9209,27 @@ mod tests {
     /// The world's sides hold a side-view fighter's foot off by its flesh and
     /// push it back with it (`hold_limbs_off_the_sides`): pushed past the
     /// left side, it comes back as long as it was, its flesh where it was on
-    /// it; each stopped at the side alone (`sides_hold_flesh` false), the
-    /// foot's bone came out of its flattened heel.
+    /// it; stopped at the side alone, the foot's bone came out of its
+    /// flattened heel.
     #[test]
     fn the_sides_hold_a_fighter_s_foot_off_with_its_flesh() {
         let past = 20.0;
-        let slips = [true, false].map(|sides_hold_flesh| {
-            let materials = Materials {
-                sides_hold_flesh,
-                ..Materials::default()
-            };
-            let (world, foot, slipped) = slip_taken_back(
-                materials,
-                |rig| rig.feet[1],
-                |_, bone| Vec2 {
-                    x: WORLD_SIDE_MARGIN - past - bone.a.x.min(bone.b.x),
-                    y: 0.0,
-                },
-            );
-            let bone = world.bones[foot];
-            if sides_hold_flesh {
-                let nearest = bone.a.x.min(bone.b.x) - WORLD_SIDE_MARGIN;
-                assert!(nearest > bone.flesh - 0.5, "the foot {nearest:.1} px off");
-                let shorter = 1.0 - distance(bone.a, bone.b) / distance(bone.home_a, bone.home_b);
-                assert!(shorter.abs() < 0.05, "the foot's bone {shorter:.3} shorter");
-            }
-            slipped
-        });
+        let (world, foot, slipped) = slip_taken_back(
+            Materials::default(),
+            |rig| rig.feet[1],
+            |_, bone| Vec2 {
+                x: WORLD_SIDE_MARGIN - past - bone.a.x.min(bone.b.x),
+                y: 0.0,
+            },
+        );
+        let bone = world.bones[foot];
+        let nearest = bone.a.x.min(bone.b.x) - WORLD_SIDE_MARGIN;
+        assert!(nearest > bone.flesh - 0.5, "the foot {nearest:.1} px off");
+        let shorter = 1.0 - distance(bone.a, bone.b) / distance(bone.home_a, bone.home_b);
+        assert!(shorter.abs() < 0.05, "the foot's bone {shorter:.3} shorter");
         assert!(
-            slips[0] < 0.2 * past && slips[1] > 2.0 * slips[0],
-            "the foot's ties slipped {:.2} px further on average moved back with its flesh, {:.2} alone",
-            slips[0],
-            slips[1]
+            slipped < 0.2 * past,
+            "the foot's ties slipped {slipped:.2} px further on average, moved back {past:.0} px"
         );
     }
 

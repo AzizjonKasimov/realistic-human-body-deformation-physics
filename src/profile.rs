@@ -3,7 +3,7 @@
 //! The sandbox's figure faces the viewer (`crate::silhouette`), which suits
 //! a body that stands to be struck. Two fighters face each other, so a
 //! fighter is seen from the side: what a fight is made of, stepping in and
-//! out, punching, leaning away, and ducking, all happens in that plane. Seen
+//! out, punching, falling, and getting up, all happens in that plane. Seen
 //! from the side an arm lies in front of the chest and a leg in front of the
 //! other, so the figure is not one outline but parts lying over one another:
 //! the far arm and leg, the trunk with the head, then the near leg and arm.
@@ -269,9 +269,9 @@ pub(crate) struct Joints {
 }
 
 /// How far the lead hip joint lies forward of the hips' middle along the
-/// pelvis in every pose of the game's own fighters (`Pose::hip_turn`), the
-/// rear one as far behind: the pelvis stands turned a little, the lead hip
-/// forward, about 11 degrees from square.
+/// pelvis in the square stance (`Pose::hip_turn`), the rear one as far
+/// behind: the pelvis stands turned a little, the lead hip forward, about 11
+/// degrees from square.
 pub(crate) const HIP_TURN: f64 = 0.010;
 
 impl Joints {
@@ -404,22 +404,16 @@ fn on_foot_bone(forward: f64) -> Place {
     plus(FOOT_HEEL_END, times(along, t))
 }
 
-/// How much higher the heel end of a foot's bone stands than its ball with
-/// the foot flat, in body heights: than the bone's other end, or, for a
-/// foot that bends at its toes, than the point they turn about
+/// How much higher the heel end of the bone of a foot that bends at its toes
+/// stands than the point they turn about with the foot flat, in body heights
 /// (`simulation::stance::FootHold::heel_rest`).
-pub(crate) fn heel_above_ball(with_toes: bool) -> f64 {
-    let ball = if with_toes {
-        on_foot_bone(TOE_JOINT_FORWARD).1
-    } else {
-        FOOT_BALL_END.1
-    };
-    FOOT_HEEL_END.1 - ball
+pub(crate) fn heel_above_ball() -> f64 {
+    FOOT_HEEL_END.1 - on_foot_bone(TOE_JOINT_FORWARD).1
 }
 
 /// How high a foot's bone's heel end and ball end stand above the floor with
 /// the foot flat on it, in body heights, before the sole is pressed
-/// (`Materials::firm_feet`).
+/// (`simulation::fighter::foot_levels`).
 pub(crate) fn foot_ends_above_floor() -> (f64, f64) {
     (
         ANKLE_HEIGHT + FOOT_HEEL_END.1,
@@ -562,13 +556,13 @@ pub(crate) fn upright() -> Pose {
     pose
 }
 
-/// The fighting stance the body is built in, standing where its hips are
-/// over the floor's zero: an orthodox boxer's, the lead foot and shoulder
-/// toward the opponent, the knees a little bent, the trunk leaning in with
-/// the chin down, the rear heel off the floor, the lead fist out in front of
-/// the face and the rear fist by the chin, the elbows down in front of the
-/// ribs.
-pub(crate) fn stance() -> Pose {
+/// A fighting stance with the hips square to the opponent, standing where its
+/// hips are over the floor's zero, which the first AIs learned in
+/// (`Stance::Square`): the lead foot and shoulder toward the opponent, the
+/// knees a little bent, the trunk leaning in with the chin down, the rear
+/// heel off the floor, the lead fist out in front of the face and the rear
+/// fist by the chin, the elbows down in front of the ribs.
+pub(crate) fn square_stance() -> Pose {
     let mut pose = Pose {
         hips: (0.0, 0.495),
         pelvis: 0.05,
@@ -596,17 +590,17 @@ pub(crate) fn stance() -> Pose {
     pose
 }
 
-/// A boxer's stance, which a movement AI's fighter is built in and stands in
-/// (`Stance::Boxer`, `Materials::boxer_stance`), and which the recordings it
-/// learns from are laid on: as the recorded boxer stands at the start of
+/// A boxer's stance, which the game's fighters are built in and stand in
+/// (`Stance::Boxer`, `Materials::boxer_stance`), and which the recordings
+/// their AI learned from are laid on: as the recorded boxer stands at the start of
 /// every take (ACCAD's Male 2, `src/recorded`), the hips between the feet
 /// and turned side-on, the hip joints 0.065 to 0.077 body heights apart
-/// along the floor where [`stance`]'s are 0.020 (about 45 degrees from
+/// along the floor where [`square_stance`]'s are 0.020 (about 45 degrees from
 /// square: AIBA's coaches' manual turns a stance about 45), and the rear
 /// leg reaching back from the hip nearly straight, its thigh 10 to 20
-/// degrees behind the hip, where [`stance`]'s rear leg folds forward under
-/// the hips, its knee bent 46 degrees and its ankle turned 21 degrees up, 2
-/// from the end of its range, so that every recorded step asked it past
+/// degrees behind the hip, where [`square_stance`]'s rear leg folds forward
+/// under the hips, its knee bent 46 degrees and its ankle turned 21 degrees
+/// up, 2 from the end of its range, so that every recorded step asked it past
 /// that end (`training::print_recording_ranges`). The rear foot stands on
 /// its ball with its heel up (the manual: the rear heel a little up), which
 /// lifts its ankle, so the rear leg reaches 0.22 body heights back to keep
@@ -642,18 +636,18 @@ pub(crate) fn boxer_stance() -> Pose {
 /// The stance a side-view fighter is built in and stands in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Stance {
-    /// The game's own fighters' ([`stance`]).
+    /// The hips square to the opponent ([`square_stance`]): the first AIs'
+    /// fighters', which the Moves page plays.
     #[default]
-    Classic,
+    Square,
     /// A boxer's, the hips turned side-on and the rear leg reaching back
-    /// ([`boxer_stance`]): a movement AI's fighter's
-    /// (`Materials::boxer_stance`).
+    /// ([`boxer_stance`]): the game's fighters' (`Materials::boxer_stance`).
     Boxer,
 }
 
 impl Stance {
     #[cfg(test)]
-    pub(crate) const ALL: [Stance; 2] = [Stance::Classic, Stance::Boxer];
+    pub(crate) const ALL: [Stance; 2] = [Stance::Square, Stance::Boxer];
 
     /// The stance a fighter built with `boxer` (`Materials::boxer_stance`)
     /// stands in.
@@ -661,280 +655,32 @@ impl Stance {
         if boxer {
             Stance::Boxer
         } else {
-            Stance::Classic
+            Stance::Square
         }
     }
 
     pub(crate) fn pose(self) -> Pose {
         match self {
-            Stance::Classic => stance(),
+            Stance::Square => square_stance(),
             Stance::Boxer => boxer_stance(),
         }
     }
 
     pub(crate) fn index(self) -> usize {
         match self {
-            Stance::Classic => 0,
+            Stance::Square => 0,
             Stance::Boxer => 1,
         }
     }
 }
 
-/// The key poses a fighter gets up off the floor through
-/// (`simulation::rise`), each with its hips over the floor's zero. People
-/// rise from their backs most simply by curling up to sit, coming to a
-/// squat, and standing (VanSant 1988); a humanoid robot got up from its back
-/// and its front, a hundred times in a hundred, through a handful of key
-/// poses, each standing still on what touched the floor, with one short tip
-/// over its feet between them (Stückler, Schwenk and Behnke 2006). From the
-/// back: sat up onto the hands, the feet drawn in as far apart as they stand
-/// in the stance; the hips lifted toward the heels between hands and feet;
-/// and tipped forward over the feet into a crouch (`crouching`), from which
-/// it stands as it comes up out of a duck. From the front: up onto hands and
-/// knees; then the lead foot forward onto the floor, down on the rear knee
-/// (`kneeling`), and up. Each gets its feet to where the stance has them on
-/// the way, so that standing up needs no step.
-pub(crate) fn sitting_up() -> Pose {
-    let mut pose = Pose {
-        hips: (0.0, 0.062),
-        pelvis: -0.55,
-        lumbar: -0.45,
-        thorax: -0.30,
-        neck: 0.05,
-        head: 0.05,
-        hip_turn: HIP_TURN,
-        shoulders: [0.0; 2],
-        fists: [(0.0, 0.0); 2],
-        feet: [
-            Foot {
-                ball: (0.50, 0.0),
-                pitch: 0.0,
-            },
-            Foot {
-                ball: (0.19, 0.0),
-                pitch: 0.0,
-            },
-        ],
-    };
-    pose.fists = hands_behind(&pose);
-    pose
-}
-
-/// The hips lifted toward the heels, the weight between the hands behind
-/// and the feet.
-pub(crate) fn bridging() -> Pose {
-    let mut pose = Pose {
-        hips: (0.0, 0.16),
-        pelvis: -0.95,
-        lumbar: -0.90,
-        thorax: -0.80,
-        neck: -0.15,
-        head: 0.10,
-        hip_turn: HIP_TURN,
-        shoulders: [0.0; 2],
-        fists: [(0.0, 0.0); 2],
-        feet: [
-            Foot {
-                ball: (0.43, 0.0),
-                pitch: 0.0,
-            },
-            Foot {
-                ball: (0.12, 0.0),
-                pitch: 0.45,
-            },
-        ],
-    };
-    pose.fists = hands_behind(&pose);
-    pose
-}
-
-/// How far a crouch lowers the stance's hips, in body heights, to 0.27 of
-/// the height up: a deep squat, its knees bent near their furthest.
-pub(crate) const CROUCH_DROP: f64 = 0.225;
-
-/// `pose` crouched down, `amount` of the way from it to a deep crouch: the
-/// hips lowered and the trunk folded forward over the knees, the weight
-/// kept over the feet as the stance keeps it (`keep_the_weight`), as a
-/// person comes up off the floor (`simulation::mover`, `Mover::crouch`).
-pub(crate) fn crouched(pose: &Pose, amount: f64) -> Pose {
-    let mut deep = *pose;
-    deep.hips.1 -= CROUCH_DROP * amount;
-    deep.pelvis += 0.35 * amount;
-    deep.lumbar += 0.45 * amount;
-    deep.thorax += 0.30 * amount;
-    deep.neck += 0.10 * amount;
-    deep
-}
-
-/// The stance crouched all the way down: where a fighter that tipped onto
-/// its feet stands up from.
-pub(crate) fn crouching() -> Pose {
-    let mut pose = crouched(&stance(), 1.0);
-    keep_the_weight(&mut pose, &stance());
-    let head = Joints::of(&pose).head();
-    pose.fists = guard_fists(head);
-    pose
-}
-
-/// Down on the rear knee, the rear foot behind on its toes and the lead
-/// foot flat on the floor in front, the lead glove on the lead knee, its
-/// feet as far apart as the stance has them: where a boxer waits out a
-/// count, and stands up from.
-pub(crate) fn kneeling() -> Pose {
-    Pose {
-        hips: (0.0, 0.285),
-        pelvis: 0.05,
-        lumbar: 0.12,
-        thorax: 0.22,
-        neck: 0.30,
-        head: 0.14,
-        hip_turn: HIP_TURN,
-        shoulders: [0.03, -0.02],
-        fists: [(0.25, 0.33), (0.16, 0.48)],
-        feet: [
-            Foot {
-                ball: (0.055, 0.0),
-                pitch: 0.0,
-            },
-            Foot {
-                ball: (-0.255, 0.0),
-                pitch: 1.30,
-            },
-        ],
-    }
-}
-
-/// Up on both knees, the trunk upright over them and the feet behind on
-/// their toes: where a fighter getting up from its front brings its lead
-/// foot forward from. Brought forward from hands and knees, the trunk lying
-/// forward, the lead foot stopped short under the hips, its hip bent as far
-/// as it goes.
-pub(crate) fn kneeling_up() -> Pose {
-    let mut pose = kneeling();
-    pose.pelvis = 0.05;
-    pose.lumbar = 0.10;
-    pose.thorax = 0.18;
-    pose.neck = 0.28;
-    pose.head = 0.12;
-    pose.feet[0] = pose.feet[1];
-    let head = Joints::of(&pose).head();
-    pose.fists = guard_fists(head);
-    pose
-}
-
-/// On hands and knees, the hands under the shoulders and the knees under
-/// the hips, the feet behind on their toes.
-pub(crate) fn on_all_fours() -> Pose {
-    let mut pose = Pose {
-        hips: (0.0, 0.27),
-        pelvis: 1.45,
-        lumbar: 1.50,
-        thorax: 1.40,
-        neck: 1.00,
-        head: 0.70,
-        hip_turn: HIP_TURN,
-        shoulders: [0.0; 2],
-        fists: [(0.0, 0.0); 2],
-        feet: [
-            Foot {
-                ball: (-0.26, 0.0),
-                pitch: 1.25,
-            },
-            Foot {
-                ball: (-0.255, 0.0),
-                pitch: 1.30,
-            },
-        ],
-    };
-    let shoulders = Joints::of(&pose).shoulder;
-    pose.fists = shoulders.map(|shoulder| (shoulder.0 + 0.02, 0.02));
-    pose
-}
-
-/// Where hands planted on the floor under a pose's shoulders are, a little
-/// behind them, the arms nearly straight, as a person props themselves up
-/// sitting: planted at the arms' reach behind the shoulders instead, they
-/// asked the shoulders to swing back past their range (about 55 degrees),
-/// and one hand never reached the floor while the other was levered over it
-/// until its wrist tore.
-fn hands_behind(pose: &Pose) -> [Place; 2] {
-    Joints::of(pose)
-        .shoulder
-        .map(|shoulder| (shoulder.0 - 0.04, 0.02))
-}
-
-/// Where a side-view fighter's bones lie, in its own frame, each from its
-/// first end to its second as the body is built (`simulation::fighter`): the
-/// pelvis from the foot of the spine down to the hips, the spine's bones
-/// upward, each foot from its heel to its ball; and each fist's knuckles.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct BonePlaces {
-    pub(crate) pelvis: (Place, Place),
-    pub(crate) lumbar: (Place, Place),
-    pub(crate) thoracic: (Place, Place),
-    pub(crate) cervical: (Place, Place),
-    pub(crate) skull: (Place, Place),
-    pub(crate) feet: [(Place, Place); 2],
-    pub(crate) knuckles: [Place; 2],
-}
-
-/// The pose a body whose bones lie at `bones` is in: the one whose joints
-/// [`Joints::of`] puts where they are, its hips at the pelvis's lower end,
-/// each of the trunk's bones leaning as it lies, each fist at its knuckles
-/// and each foot as it stands or lies. Getting up begins from it, so that
-/// the body's muscles are asked first for where they already are.
-pub(crate) fn measured(bones: &BonePlaces) -> Pose {
+/// Where the ball of a foot stands, under its flesh on the floor, whose bone
+/// lies from `heel` to `ball`.
+pub(crate) fn ball_under(heel: Place, ball: Place) -> Place {
     let way = |v: Place| libm::atan2(v.1, v.0);
-    // A bone `built` from its joint, leaned by `lean`, runs `built`'s way
-    // turned back by `lean`.
-    let lean = |built: Place, from: Place, to: Place| wrap(way(built) - way(minus(to, from)));
-    let (sacrum_end, hips) = bones.pelvis;
-    let mut pose = Pose {
-        hips,
-        pelvis: lean(PELVIS, hips, sacrum_end),
-        lumbar: lean(LUMBAR, bones.lumbar.0, bones.lumbar.1),
-        thorax: lean(THORACIC, bones.thoracic.0, bones.thoracic.1),
-        neck: lean(CERVICAL, bones.cervical.0, bones.cervical.1),
-        head: lean(SKULL, bones.skull.0, bones.skull.1),
-        hip_turn: HIP_TURN,
-        shoulders: [0.0; 2],
-        fists: bones.knuckles,
-        feet: [Foot {
-            ball: (0.0, 0.0),
-            pitch: 0.0,
-        }; 2],
-    };
-    for side in 0..2 {
-        let (heel, ball) = bones.feet[side];
-        let pitch = wrap(way(minus(FOOT_BALL_END, FOOT_HEEL_END)) - way(minus(ball, heel)));
-        let ankle = minus(heel, leaned(FOOT_HEEL_END, pitch));
-        pose.feet[side] = Foot {
-            ball: plus(ankle, leaned(BALL_ON_FLOOR, pitch)),
-            pitch,
-        };
-    }
-    pose
-}
-
-/// The pose `t` of the way from `a` to `b`, field by field.
-pub(crate) fn blend(a: &Pose, b: &Pose, t: f64) -> Pose {
-    let mix = |x: f64, y: f64| x + (y - x) * t;
-    let place = |p: Place, q: Place| (mix(p.0, q.0), mix(p.1, q.1));
-    let mut pose = *a;
-    pose.hips = place(a.hips, b.hips);
-    pose.pelvis = mix(a.pelvis, b.pelvis);
-    pose.lumbar = mix(a.lumbar, b.lumbar);
-    pose.thorax = mix(a.thorax, b.thorax);
-    pose.neck = mix(a.neck, b.neck);
-    pose.head = mix(a.head, b.head);
-    pose.hip_turn = mix(a.hip_turn, b.hip_turn);
-    for side in 0..2 {
-        pose.shoulders[side] = mix(a.shoulders[side], b.shoulders[side]);
-        pose.fists[side] = place(a.fists[side], b.fists[side]);
-        pose.feet[side].ball = place(a.feet[side].ball, b.feet[side].ball);
-        pose.feet[side].pitch = mix(a.feet[side].pitch, b.feet[side].pitch);
-    }
-    pose
+    let pitch = wrap(way(minus(FOOT_BALL_END, FOOT_HEEL_END)) - way(minus(ball, heel)));
+    let ankle = minus(heel, leaned(FOOT_HEEL_END, pitch));
+    plus(ankle, leaned(BALL_ON_FLOOR, pitch))
 }
 
 /// `angle` brought within a half turn of zero.
@@ -942,14 +688,6 @@ fn wrap(angle: f64) -> f64 {
     let turn = 2.0 * PI;
     angle - turn * libm::floor((angle + PI) / turn)
 }
-
-/// How high off the floor a heel or a ball may be, in body heights, and
-/// still bear weight on it.
-const FOOT_ON_FLOOR: f64 = 0.01;
-
-/// How far inside the stretch of floor the feet touch a move keeps the
-/// weight, as a share of its length.
-const WEIGHT_MARGIN: f64 = 0.15;
 
 /// Where the body's centre of mass lies standing as `joints` place it, in
 /// body heights: each part's share of a man's mass (de Leva 1996) at the
@@ -978,37 +716,10 @@ pub(crate) fn centre_of_mass(joints: &Joints) -> Place {
 }
 
 /// Moves `pose`'s hips across so that its centre of mass lies where
-/// `stance`'s would with its hips where `pose` had them: a move sets where
-/// the hips go, and so where the weight goes, and the body keeps the weight
-/// there however the move bends the trunk, as a person ducking sits back
-/// on their heels. Carried by a hold from nowhere, the duck folded the
-/// trunk forward over hips that stayed put; standing on its own legs, its
-/// centre of mass ran past the front foot's toes and the fighter fell on
-/// its face.
+/// `stance`'s would with its hips where `pose` had them: the weight stays
+/// over the feet as the stance has it, however the pose bends the trunk.
 pub(crate) fn keep_the_weight(pose: &mut Pose, stance: &Pose) {
-    let built = Joints::of(stance);
-    let mut wanted = centre_of_mass(&built).0 + (pose.hips.0 - stance.hips.0);
-    // No move puts the weight where the feet cannot hold it: over the
-    // stretch of floor the feet touch, from the back of the rearmost to the
-    // front of the foremost, inside its ends by a margin. A lean back that
-    // took the hips as far back as it asked put the weight 2.6 cm in front
-    // of the rear foot's ball, all the floor that foot touched with its heel
-    // raised, and the fighter tipped over backward.
-    let joints = Joints::of(pose);
-    let touching: Vec<f64> = (0..2)
-        .flat_map(|side| [joints.heel[side], joints.ball[side]])
-        .filter(|place| place.1 < FOOT_ON_FLOOR)
-        .map(|place| place.0)
-        .collect();
-    if let (Some(back), Some(front)) = (
-        touching.iter().copied().reduce(f64::min),
-        touching.iter().copied().reduce(f64::max),
-    ) {
-        let margin = (front - back) * WEIGHT_MARGIN;
-        if front - back > 2.0 * margin && front > back {
-            wanted = wanted.clamp(back + margin, front - margin);
-        }
-    }
+    let wanted = centre_of_mass(&Joints::of(stance)).0 + (pose.hips.0 - stance.hips.0);
     // Shifting the hips shifts the trunk with them and the legs part of the
     // way, about four fifths of the body's mass; a few turns settle it.
     for _ in 0..3 {
@@ -1244,23 +955,6 @@ pub(crate) fn fist_marks(joints: &Joints, side: Side) -> (Vec<Vec<Place>>, Vec<V
 /// line a straight punch comes down.
 pub(crate) fn guard_fists(head: Place) -> [Place; 2] {
     [plus(head, (0.168, -0.060)), plus(head, (0.090, -0.080))]
-}
-
-/// Where a block holds the fists' knuckles for a head at `head`: both at
-/// the brow, each straight above its elbow, so the forearms stand upright
-/// between the face and a punch. Held closer in, the forearms leaned back
-/// from elbows out in front, and a fist that met them slid up and over
-/// them.
-pub(crate) fn block_fists(head: Place) -> [Place; 2] {
-    [plus(head, (0.155, 0.010)), plus(head, (0.095, 0.004))]
-}
-
-/// Where a low block holds the fists' knuckles for a head at `head`: down
-/// in front of the lower chest, the forearms hanging over the belly and the
-/// liver with the elbows tucked to the sides, as boxers drop their elbows
-/// onto their ribs against body punches; the face behind them is open.
-pub(crate) fn low_block_fists(head: Place) -> [Place; 2] {
-    [plus(head, (0.140, -0.200)), plus(head, (0.090, -0.215))]
 }
 
 /// A part of the figure with flesh of its own.

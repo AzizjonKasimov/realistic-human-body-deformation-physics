@@ -1,8 +1,8 @@
 # Drives a headless Edge or Chrome over the DevTools protocol, for the checks
 # that need a real browser page: parity.ps1 (the self-test), touch_check.ps1
 # (a phone's touches), moves_check.ps1 (the Moves page), analytics_check.ps1
-# (visit counts), install_check.ps1, and pad_check.ps1. Dot-source it after
-# common.ps1.
+# (visit counts), install_check.ps1, pad_check.ps1, and controls_check.ps1
+# (the Fight page's controls). Dot-source it after common.ps1.
 
 function Find-Browser([string]$Path) {
     if ($Path) {
@@ -30,6 +30,64 @@ function Find-Browser([string]$Path) {
 # (display-mode: standalone), which a headless browser cannot open it as.
 function Get-InstalledAppScript {
     return "const matchMedia = window.matchMedia.bind(window); window.matchMedia = query => /display-mode:\s*standalone/.test(query) ? { matches: true, media: query, onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent() { return false; } } : matchMedia(query);"
+}
+
+# A script for Page.addScriptToEvaluateOnNewDocument that puts fake game
+# controllers in place of the browser's own: window.__fakePads connects one,
+# presses its buttons (by their place in the standard layout: 0 cross or A, 2
+# square or X, 3 triangle or Y, 6 and 7 the left and right triggers, 8 CREATE
+# or VIEW, 9 OPTIONS or MENU, 14 and 15 the D-pad's left and right) and moves
+# its left stick, and every rumble the page asks of one lands in
+# window.__rumbles.
+function Get-FakePadsScript {
+    return @'
+(() => {
+  const slots = [null, null, null, null];
+  window.__rumbles = [];
+  const button = () => ({ pressed: false, touched: false, value: 0 });
+  window.__fakePads = {
+    // A controller the browser can rumble, unless rumble is false: Chrome
+    // and Edge on Windows cannot rumble a DualSense.
+    connect(index, id, rumble = true) {
+      const pad = {
+        id, index, connected: true, mapping: "standard", timestamp: performance.now(),
+        axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, button),
+        vibrationActuator: rumble ? {
+          type: "dual-rumble",
+          playEffect(type, params) {
+            window.__rumbles.push(Object.assign({ index, type }, params));
+            return Promise.resolve("complete");
+          },
+          reset() { return Promise.resolve("complete"); }
+        } : null
+      };
+      slots[index] = pad;
+      const event = new Event("gamepadconnected");
+      event.gamepad = pad;
+      window.dispatchEvent(event);
+    },
+    disconnect(index) {
+      slots[index] = null;
+      window.dispatchEvent(new Event("gamepaddisconnected"));
+    },
+    press(index, which, down) {
+      const pressed = slots[index].buttons[which];
+      pressed.pressed = down;
+      pressed.touched = down;
+      pressed.value = down ? 1 : 0;
+      slots[index].timestamp = performance.now();
+    },
+    stick(index, x, y) {
+      slots[index].axes[0] = x;
+      slots[index].axes[1] = y;
+      slots[index].timestamp = performance.now();
+    }
+  };
+  Object.defineProperty(Navigator.prototype, "getGamepads", {
+    configurable: true, writable: true, value: function () { return slots.slice(); }
+  });
+})();
+'@
 }
 
 # Starts a headless browser on a fresh profile and connects to its page. Pass

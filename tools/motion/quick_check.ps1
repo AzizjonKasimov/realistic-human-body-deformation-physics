@@ -9,11 +9,10 @@ For each run's `ais` folder in -Ais (its `settings.txt` gives the body it
 learned on, which the read-outs build, `RP_AIS`), runs four read-outs and
 prints one line of numbers per AI:
 
-- print_ai_fight_punches, 40 random fights of 20 s with no block, duck or
-  lean back pressed (`RP_SKIP_HOLDS`, so that AIs with and without a move
-  list play the same fights): how many punches landed, how fast, how hard
-  those on the head turned it (as a knockout measures it) on average and all
-  together a fighter-minute, the weight behind those fists, and falls.
+- print_ai_fight_punches, 40 random fights of 20 s: how many punches landed,
+  how fast, how hard those on the head turned it (as a knockout measures it)
+  on average and all together a fighter-minute, the weight behind those
+  fists, and falls.
 - print_punch_reach_and_shake, 8 of those fights: each punch's furthest
   reach (median, jab and cross), and the trunk's shake against the recorded
   person's.
@@ -96,7 +95,7 @@ foreach ($folder in $Ais) {
     if ($name -eq "engine") { $name = Split-Path (Split-Path (Split-Path $aisPath -Parent) -Parent) -Leaf }
     if ($Set) { $name = "$name [$Set]" }
     $started = Get-Date
-    $fights = Invoke-ReadOut $aisPath "print_ai_fight_punches" @{ RP_SKIP_HOLDS = "1"; RP_SEEDS = $fightSeeds }
+    $fights = Invoke-ReadOut $aisPath "print_ai_fight_punches" @{ RP_SEEDS = $fightSeeds }
     $shake = Invoke-ReadOut $aisPath "print_punch_reach_and_shake" @{ RP_SEEDS = $shakeSeeds }
     $still = Invoke-ReadOut $aisPath "print_punch_reach_and_shake" @{ RP_NO_KEYS = "1"; RP_SECONDS = "40"; RP_SEEDS = "1" }
     $reaction = Invoke-ReadOut $aisPath "print_ai_reaction" @{}
@@ -108,7 +107,7 @@ foreach ($folder in $Ais) {
         # the damage the MuJoCo practice pays for (the user's decision, 2026-12-14).
         if ($line -match "^head turning by landings on the head.*: ([\d.]+) rad/s on average") { $n.turn = $Matches[1] }
         if ($line -match "^head turning by landings on the head.*; ([\d.]+) rad/s of head turning a fighter-minute") { $n.turnMinute = $Matches[1] }
-        # The weight behind those fists (`Materials::fist_weight_from_arm`).
+        # The weight behind those fists.
         if ($line -match "^head turning by landings on the head.* with ([\d.]+) kg behind them") { $n.weight = $Matches[1] }
     }
     foreach ($line in $shake) {

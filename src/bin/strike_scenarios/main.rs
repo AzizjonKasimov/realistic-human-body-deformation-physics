@@ -122,17 +122,16 @@
 //!                                     a busy machine
 //!   --side-fights N [--seed S]       instead, play N random fights between two
 //!                                     side-view fighters, seeds S to S+N-1, 20 s
-//!                                     each, both making a move four times a
+//!                                     each, each told a move about twice a
 //!                                     second, as the engine's
 //!                                     print_random_fights does; report each
 //!                                     fighter's torn and slipped joints, broken
 //!                                     bones, torn skin, knockouts, and falls
 //!                                     (side_fights_report.txt, side_fights.csv),
 //!                                     for --diff to set beside another build's;
-//!                                     with --set fighters_by_ai=true and
-//!                                     RP_AIS=FOLDER, the fighters are moved by
-//!                                     the AIs in FOLDER (a training run's ais/)
-//!                                     in place of those built in
+//!                                     with RP_AIS=FOLDER, the fighters are
+//!                                     moved by the AIs in FOLDER (a training
+//!                                     run's ais/) in place of those built in
 //!   --set NAME=VALUE[,NAME=VALUE...]  change any setting of `Materials` from its
 //!                                     default for every world played (gravity,
 //!                                     bone_joint_hertz, ...), to try a value

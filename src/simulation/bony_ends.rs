@@ -1,5 +1,4 @@
-//! The knees and elbows of a fighter the movement AI moves, bearing on the
-//! floor on bone (`Materials::firm_joints`).
+//! A side-view fighter's knees and elbows, bearing on the floor on bone.
 //!
 //! The figure's bones are thin rods in soft flesh. A knee on the floor bore on
 //! its flesh alone, which the body's weight squashed flat, so that the joint
@@ -11,9 +10,7 @@
 //! AI could not bring a foot forward under itself: the foot of the raised leg
 //! caught on the floor, and it shuffled on its knees until the fight's end, in
 //! 40 of 40 tries from lying on its front, where the practice body, whose knee
-//! stood 8 cm up, got up in 99 of 100. (The hand-written get-up has had such
-//! pads since it was built, `World::hold_supports_up`, for its own stages
-//! alone.)
+//! stood 8 cm up, got up in 99 of 100.
 //!
 //! The floor holds each such end up, bone and flesh together, as it holds a
 //! foot up on its sole (`World::solve_foot_holds`): never down, wherever it
@@ -47,7 +44,7 @@ pub struct BonyEnd {
 
 impl World {
     /// Has side-view fighter `rig`'s knees and elbows bear on the floor on
-    /// bone (`Materials::firm_joints`).
+    /// bone.
     pub(super) fn firm_the_joints(&mut self, rig: &fighter::Rig) {
         let px = 1.0 / self.mm_per_px();
         let ends = [(rig.shins, KNEE_REST_MM), (rig.forearms, ELBOW_REST_MM)];

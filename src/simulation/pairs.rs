@@ -1,5 +1,5 @@
 //! Two fighters the AI moves practising against each other in the game's own
-//! world (`train_env --pairs`): the world `Materials::fighters_by_ai` builds,
+//! world (`train_env --pairs`): the world `create_side_fighters` builds,
 //! both fighters moved exactly as the game moves them (`ai_fighters.rs`),
 //! their moves told them by a player as the game's are, but each joint's
 //! turns chosen by the AI learning (`World::act_for_ai`) in place of the AIs
@@ -55,8 +55,8 @@ const SETTLE_STEPS: usize = 60;
 /// heights, before the try ends: the game's ring keeps its fighters well
 /// away from them.
 const SIDE_ROOM: f64 = 0.4;
-/// The chance on each step of the world that a player makes a move: about
-/// four times a second, as in the random fights.
+/// On one step of the world in this many a player may make a move, four times
+/// a second, as in the random fights.
 const MOVE_EVERY: u64 = 15;
 /// The same for a player pressing at a person's pace (`Player::Paced`):
 /// about one and a half times a second.
@@ -75,9 +75,7 @@ const IN_REACH: f64 = 0.12;
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Player {
     /// As the random fights' players do (`side_fights::RandomMoves`): a move
-    /// about four times a second, a jab or a cross two times in five, a step
-    /// in or out one time in ten each, and otherwise a lean back, a duck, or
-    /// a block, which no AI has learned and the fighter takes no notice of.
+    /// about twice a second, two punches for every step in or out.
     Random,
     /// Pressing in: out of reach mostly a step in, within reach mostly a
     /// punch, now and then a step back.
@@ -169,10 +167,6 @@ pub struct PairEnv {
     played: u32,
     reset_seconds: f64,
     clock: Option<PhaseClock>,
-    /// The hold each fighter's player is pressing, with `Practice::
-    /// hold_keys`: the key that lets it go, and the steps of the world left
-    /// before it does.
-    held: [Option<(Move, u32)>; 2],
 }
 
 /// What a step gave one fighter (`training::Stepped`).
@@ -232,7 +226,6 @@ impl PairEnv {
             played: 0,
             reset_seconds: 0.0,
             clock: None,
-            held: [None; 2],
         };
         env.seed(practice.seed);
         env.reset();
@@ -286,7 +279,6 @@ impl PairEnv {
         self.hit_at = [f64::NEG_INFINITY; 2];
         self.flung = [false; 2];
         self.hurt = [false; 2];
-        self.held = [None; 2];
         // The fighters settled with their first action's start next: each
         // AI's part of that step chooses its move and gives what it sees.
         self.world.practise_ais();
@@ -323,32 +315,6 @@ impl PairEnv {
             return None;
         }
         let pick = self.next_random() % 10;
-        let made = self.drawn_move(body, pick);
-        // With `Practice::hold_keys`, half the keys a player draws no move
-        // for are a lean back, a duck or a block, held 0.4 to 1.2 s (`step`
-        // lets it go), so that an AI following a move list practises those of
-        // its moves too, with no pay of their own.
-        if made.is_none()
-            && self.practice.hold_keys
-            && self.players[body] != Player::Idle
-            && self.held[body].is_none()
-            && self.next_random().is_multiple_of(2)
-        {
-            let (press, release) = match self.next_random() % 3 {
-                0 => (Move::LeanBack(true), Move::LeanBack(false)),
-                1 => (Move::Duck(true), Move::Duck(false)),
-                _ => (Move::Block(true), Move::Block(false)),
-            };
-            let steps = 24 + (self.next_random() % 49) as u32;
-            self.held[body] = Some((release, steps));
-            return Some(press);
-        }
-        made
-    }
-
-    /// The move `body`'s player draws for its key, `pick` from 0 to 9, if
-    /// any (`player_move`).
-    fn drawn_move(&self, body: usize, pick: u64) -> Option<Move> {
         match self.players[body] {
             Player::Paced => match pick {
                 0..=3 => Some(Move::Jab),
@@ -482,15 +448,6 @@ impl PairEnv {
             for body in 0..2 {
                 if let Some(made) = self.player_move(body) {
                     input.moves[body] = Some((body, made));
-                }
-                // A hold its time is up for let go (`Practice::hold_keys`).
-                if let Some((release, left)) = self.held[body] {
-                    if left <= 1 {
-                        input.moves[2 + body] = Some((body, release));
-                        self.held[body] = None;
-                    } else {
-                        self.held[body] = Some((release, left - 1));
-                    }
                 }
             }
             self.world
@@ -658,8 +615,7 @@ fn start_world(
     teacher: Option<&'static TrainedAis>,
     practice: &Practice,
 ) -> World {
-    let mut materials = Materials {
-        fighters_by_ai: true,
+    let materials = Materials {
         // Each substep's soft work worked out afresh in every pass, which
         // plays the same to the last bit as keeping it (as the game does):
         // with eight pairs stepping at once the kept work's 0.8 MB a pair
@@ -669,8 +625,6 @@ fn start_world(
         ..Materials::default()
     };
     let settings = crate::parse_settings(settings).unwrap_or_else(|error| panic!("{error}"));
-    crate::apply_settings(&mut materials, &settings).unwrap_or_else(|error| panic!("{error}"));
-    // The settings laid over the body the AI learns on, not under it.
     let mut world = create_side_fighters_with(materials, spacing, &settings);
     let dt = world.materials.fixed_dt;
     for _ in 0..SETTLE_STEPS {
@@ -1022,9 +976,10 @@ mod tests {
 
     /// Prints, as one JSON object a line, what growing the one AI from one
     /// body to another needs to know of each (`tools/motion/grow_ai.py`):
-    /// the body the released AI learned on (`as_the_ais_learned` as it
-    /// stands) and the body `RP_SET` lays over it (`NAME=VALUE`, several
-    /// separated by commas; a boxer's stance on stiff feet if not given):
+    /// the body the first one AI learned on (the square stance, on feet that
+    /// bend at the toes) and the body `RP_SET` describes (`NAME=VALUE`,
+    /// several separated by commas; a boxer's stance on stiff feet if not
+    /// given):
     /// each joint's turn range as the one AI's action spans it
     /// (`one_ai::turn_ranges`), the action that holds every joint at its
     /// stance's turn, and what a fighter settled in its stance sees at the
@@ -1035,7 +990,8 @@ mod tests {
     fn print_bodies_for_growing() {
         let new = std::env::var("RP_SET")
             .unwrap_or_else(|_| "boxer_stance=true,fighter_toes=false".to_string());
-        for (name, settings) in [("old", Vec::new()), ("new", vec![new])] {
+        let old = "fighter_toes=true".to_string();
+        for (name, settings) in [("old", vec![old]), ("new", vec![new])] {
             let starts: Vec<World> = START_SPACINGS
                 .iter()
                 .map(|&spacing| {
@@ -1102,7 +1058,7 @@ mod tests {
         };
         let mut envs = PairVecEnv::with(2, 1, &[], practice, false, None);
         let size = envs.observation_size();
-        assert_eq!(size, super::super::training::OBSERVATION_SIZE + 4 + 3);
+        assert_eq!(size, super::super::training::OBSERVATION_SIZE + 3);
         let act = envs.action_size();
         let seen = envs.reset();
         assert_eq!(seen.len(), 2 * size);
@@ -1219,62 +1175,16 @@ mod tests {
         }
     }
 
-    /// A stretch with both fighters down, played an action's length a step
-    /// (`PairEnv::stretch`), plays the world just as it played in one step:
-    /// two fighters flailing at random fall over and over in a try of four
-    /// seconds, fighting on, and whatever each saw, was rewarded, and how
-    /// its tries ended over its first 40 actions comes out the same to the
-    /// last bit, the try's time running out within a stretch included.
-    /// With `Practice::hold_keys` the players press lean back, duck and
-    /// block too, each held for 0.4 to 1.2 s and then let go; without it, as
-    /// before, never.
+    /// A stretch with both fighters lying limp, played an action's length a
+    /// step (`PairEnv::stretch`), plays the world just as it played in one
+    /// step: with both knocked out as each try of two seconds begins, for half
+    /// a second or past its end by turns, whatever each saw, was rewarded, and
+    /// how its tries ended over its first 40 actions comes out the same to the
+    /// last bit.
     #[test]
-    fn practice_presses_and_lets_go_of_the_holds_only_when_asked() {
-        let settings = vec![
-            "boxer_stance=true".to_string(),
-            "fighter_toes=false".to_string(),
-        ];
-        let holds = |made: &Move| {
-            matches!(
-                made,
-                Move::LeanBack(true) | Move::Duck(true) | Move::Block(true)
-            )
-        };
-        for asked in [false, true] {
-            let practice = Practice {
-                hold_keys: asked,
-                seed: 3,
-                ..Practice::default()
-            };
-            let mut env = PairEnv::new(&settings, practice, true, None);
-            env.players = [Player::Random; 2];
-            let mut pressed = 0;
-            for _ in 0..3000 {
-                for body in 0..2 {
-                    if env.player_move(body).is_some_and(|made| holds(&made)) {
-                        pressed += 1;
-                        let (release, steps) = env.held[body].expect("a hold pressed is held");
-                        assert!(matches!(
-                            release,
-                            Move::LeanBack(false) | Move::Duck(false) | Move::Block(false)
-                        ));
-                        assert!((24..=72).contains(&steps), "held {steps} steps");
-                        env.held[body] = None;
-                    }
-                }
-            }
-            if asked {
-                assert!(pressed > 10, "only {pressed} holds pressed in 3000 steps");
-            } else {
-                assert_eq!(pressed, 0, "holds pressed without being asked");
-            }
-        }
-    }
-
-    #[test]
-    fn cutting_a_stretch_with_both_fighters_down_changes_nothing() {
+    fn cutting_a_stretch_with_both_fighters_limp_changes_nothing() {
         let practice = Practice {
-            max_try: Some(4.0),
+            max_try: Some(2.0),
             fight_on: true,
             seed: 7,
             ..Practice::default()
@@ -1293,8 +1203,15 @@ mod tests {
             // its steps are cut.
             let mut draws = [0x1234_5678_9abc_def1u64, 0x0fed_cba9_8765_4321];
             let mut taken: [Vec<Vec<u64>>; 2] = [Vec::new(), Vec::new()];
-            let (mut cuts, mut ends) = (0, 0);
+            let (mut cuts, mut ends, mut tries) = (0, 0, 0);
             while taken.iter().any(|actions| actions.len() < 40) {
+                if env.try_seconds == 0.0 && env.stretch.is_none() {
+                    let limp_for = if tries % 2 == 0 { 0.5 } else { 3.0 };
+                    for (body, shove) in [(0, 60.0), (1, -60.0)] {
+                        env.world.drop_fighter(body, limp_for, shove);
+                    }
+                    tries += 1;
+                }
                 let before = draws;
                 let mut actions = Vec::with_capacity(2 * act);
                 for draw in &mut draws {
@@ -1335,7 +1252,7 @@ mod tests {
         };
         let (in_one, _, _) = play(&mut whole);
         let (in_pieces, cuts, ends) = play(&mut cut);
-        assert!(cuts > 0, "no stretch with both fighters down was cut");
+        assert!(cuts > 0, "no stretch with both fighters limp was cut");
         assert!(ends > 0, "no try ended");
         assert!(
             in_one == in_pieces,
@@ -1373,7 +1290,11 @@ mod tests {
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
         // A folder with one AI for all moves practises as that AI learned.
         let one_ai = ais.one_for_all().is_some();
-        let mut envs = PairVecEnv::with(48, threads, &[], practice, one_ai, None);
+        let settings: Vec<String> = super::super::ai_fighters::tests::ai_settings()
+            .into_iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect();
+        let mut envs = PairVecEnv::with(48, threads, &settings, practice, one_ai, None);
         let size = envs.observation_size();
         let mut seen = envs.reset();
         let mut clips = envs.clips();
@@ -1405,7 +1326,9 @@ mod tests {
             ..Practice::default()
         };
         let teacher = super::super::ai_fighters::per_move_ais();
-        let mut envs = PairVecEnv::with(2, 1, &[], practice, true, Some(teacher));
+        // The moves' own AIs learned on feet that bend at the toes.
+        let settings = ["fighter_toes=true".to_string()];
+        let mut envs = PairVecEnv::with(2, 1, &settings, practice, true, Some(teacher));
         let size = envs.observation_size();
         assert_eq!(size, super::super::one_ai::FREE_OBSERVATION);
         let act = envs.action_size();

@@ -327,49 +327,39 @@ mod tests {
             .collect()
     }
 
-    fn fighters(fighters_by_ai: bool) -> rp::World {
-        rp::create_side_fighters(rp::Materials {
-            fighters_by_ai,
-            ..rp::Materials::default()
-        })
-    }
-
-    /// Whoever moves them, the two fighters wear the same, the right one as
-    /// the left one's mirror image: shorts on the trunk and both thighs,
-    /// wraps on both hands, boots on both feet and shins, and nothing on
-    /// either upper arm.
+    /// The two fighters wear the same, the right one as the left one's mirror
+    /// image: shorts on the trunk and both thighs, wraps on both hands, boots
+    /// on both feet and shins, and nothing on either upper arm.
     #[test]
     fn both_fighters_are_dressed_alike() {
-        for by_ai in [false, true] {
-            let world = fighters(by_ai);
-            let covered = covered(&world);
-            let (left, right) = covered.split_at(covered.len() / 2);
-            assert_eq!(left.len(), right.len());
-            for (&((body, sheet), share), &((other, twin), twins)) in left.iter().zip(right) {
-                assert_eq!((body, other, sheet), (0, 1, twin));
-                assert!(
-                    (share - twins).abs() < 1.0e-6,
-                    "sheet {sheet} by the AI {by_ai}: {share} of the left one's, {twins} of the right one's"
-                );
-                let has = |part: BonePart| world.bone_as_built(body, sheet, part).is_some();
-                let expected = if has(BonePart::Thigh) {
-                    0.5..0.8
-                } else if has(BonePart::Shin) {
-                    0.2..0.5
-                } else if has(BonePart::Foot) {
-                    0.999..1.001
-                } else if has(BonePart::Forearm) {
-                    0.3..0.6
-                } else if has(BonePart::Pelvis) {
-                    0.15..0.4
-                } else {
-                    -0.001..0.001
-                };
-                assert!(
-                    expected.contains(&share),
-                    "sheet {sheet} by the AI {by_ai}: cloth on {share:.3} of its skin, not {expected:?}"
-                );
-            }
+        let world = rp::create_side_fighters(rp::Materials::default());
+        let covered = covered(&world);
+        let (left, right) = covered.split_at(covered.len() / 2);
+        assert_eq!(left.len(), right.len());
+        for (&((body, sheet), share), &((other, twin), twins)) in left.iter().zip(right) {
+            assert_eq!((body, other, sheet), (0, 1, twin));
+            assert!(
+                (share - twins).abs() < 1.0e-6,
+                "sheet {sheet}: {share} of the left one's, {twins} of the right one's"
+            );
+            let has = |part: BonePart| world.bone_as_built(body, sheet, part).is_some();
+            let expected = if has(BonePart::Thigh) {
+                0.5..0.8
+            } else if has(BonePart::Shin) {
+                0.2..0.5
+            } else if has(BonePart::Foot) {
+                0.999..1.001
+            } else if has(BonePart::Forearm) {
+                0.3..0.6
+            } else if has(BonePart::Pelvis) {
+                0.15..0.4
+            } else {
+                -0.001..0.001
+            };
+            assert!(
+                expected.contains(&share),
+                "sheet {sheet}: cloth on {share:.3} of its skin, not {expected:?}"
+            );
         }
     }
 

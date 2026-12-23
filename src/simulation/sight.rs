@@ -1,12 +1,11 @@
 //! What can be seen of side-view fighters, for a game's computer opponent and
-//! its rules: what each fighter is doing (a punch on its way, a step, a lean,
-//! a duck, a block), as a person watching the screen would read it, what
-//! each punch that landed this step struck, the head, the body, or an arm,
-//! and how much strength each fighter's arms have left as they tire
-//! (`fatigue.rs`). None of it feeds the simulation: it is read after a step,
-//! and reading it changes nothing.
+//! its rules: what each fighter is doing (a punch on its way, a step, down or
+//! getting up), as a person watching the screen would read it, what each
+//! punch that landed this step struck, the head, the body, or a leg, and how
+//! much strength each fighter's arms have left as they tire (`fatigue.rs`).
+//! None of it feeds the simulation: it is read after a step, and reading it
+//! changes nothing.
 
-use super::tools::Spared;
 use super::*;
 
 /// A punch: the lead hand's straight jab or the rear hand's cross.
@@ -20,21 +19,13 @@ pub enum PunchKind {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Punching {
     pub kind: PunchKind,
-    /// Thrown at the body, from a duck, rather than at the head.
-    pub to_body: bool,
     /// Seconds since it set off.
     pub age: f64,
-    /// Seconds its fist takes from the guard to the end of its way, unless
-    /// it lands or is stopped first.
-    pub out_seconds: f64,
     /// Still on its way out: it has neither landed, been stopped, nor begun
     /// to come back.
     pub going_out: bool,
-    /// Its fist has landed on something: a head, a body, or an arm.
+    /// Its fist has landed on the other fighter.
     pub landed: bool,
-    /// How far out its fist is, from 0 in the guard to 1 at the end of its
-    /// way.
-    pub reach: f64,
 }
 
 /// A step a fighter is taking ([`Doing::step`]).
@@ -44,9 +35,6 @@ pub struct Stepping {
     pub forward: bool,
     /// How far through the step it is, from 0 as it sets off to 1.
     pub progress: f64,
-    /// Taken to catch the fighter as its weight ran past its feet, after a
-    /// shove or a blow, rather than told.
-    pub catching: bool,
 }
 
 /// What a side-view fighter is doing ([`World::fighter_doing`]).
@@ -54,37 +42,23 @@ pub struct Stepping {
 pub struct Doing {
     pub punch: Option<Punching>,
     pub step: Option<Stepping>,
-    /// How far into a lean back, a duck, and a block its body is, from 0 in
-    /// its stance to 1 in the move's pose.
-    pub lean: f64,
-    pub duck: f64,
-    pub block: f64,
-    /// Whether it holds each now: told to, and not let go of yet.
-    pub leaning: bool,
-    pub ducking: bool,
-    pub blocking: bool,
-    /// Its forearms are closed far enough to stop a punch; until then a
-    /// punch goes between its hands. Closed while it ducks, they cover its
-    /// body instead of its face (`guard_low`).
-    pub guarded: bool,
-    pub guard_low: bool,
     /// It is down, fallen or knocked out ([`World::fighter_fallen`]), from
     /// the moment it goes down until it stands on its feet again.
     pub fallen: bool,
     /// It is getting up: its muscles have come back and it is on its way
-    /// from the floor to its stance (`rise.rs`).
+    /// from the floor to its feet (`rise.rs`).
     pub getting_up: bool,
 }
 
-/// What a landed punch struck ([`LandedPunch::struck`]).
+/// What a landed punch struck ([`LandedPunch::struck`]). Never an arm: seen
+/// from the side, a punch goes past the other fighter's arms
+/// (`mover::Stands`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Struck {
     /// The head or the neck.
     Head,
     /// The chest, the belly, or the hips.
     Body,
-    /// An arm: a forearm closed in a block, or a hand of the guard.
-    Arm,
     Leg,
 }
 
@@ -101,7 +75,7 @@ pub struct LandedPunch {
     /// How fast the fist was going as it landed, in metres a second.
     pub speed: f64,
     /// The weight behind the fist as it landed, in kilograms
-    /// (`Materials::fist_weight_from_arm`).
+    /// (`World::weight_behind_fist`).
     pub weight: f64,
 }
 
@@ -153,13 +127,10 @@ impl World {
     /// would see it; `None` for a body that is not a side-view fighter.
     pub fn fighter_doing(&self, body: usize) -> Option<Doing> {
         let mover = self.bodies.get(body)?.mover.as_ref()?;
-        let mut doing = mover.doing();
-        // A fighter the movement AI moves steps by walking
-        // (`ai_fighters.rs`).
-        if let Some(step) = self.ai_stepping(body) {
-            doing.step = step;
-        }
-        Some(doing)
+        Some(Doing {
+            step: self.ai_stepping(body),
+            ..mover.doing()
+        })
     }
 
     /// The punches whose fists landed on another body during the last step:
@@ -189,61 +160,10 @@ impl World {
             .reduce(f64::max)
     }
 
-    /// What the knuckles of fighter `puncher`'s fist, their face's middle at
-    /// `at`, met first: the body nearest them other than its own and the
-    /// part of it, by the flesh nearest the knuckles and the bone that
-    /// flesh is held to, or by the nearest bone where no flesh lies near,
-    /// leaving out what the fist passes (`spares`, as it lands): a body
-    /// punch's knuckles in a belly under a high block's elbows struck the
-    /// belly, though the elbows' flesh lay nearer.
-    pub(super) fn struck_by_fist(
-        &self,
-        puncher: usize,
-        at: Vec2,
-        spares: Spared,
-    ) -> Option<(usize, Struck)> {
-        let reach =
-            tool_geometry(ToolMode::Fist).contact_radius + 2.0 * self.materials.point_spacing;
-        let flesh = (0..self.points.len())
-            .filter(|&point| {
-                let held = &self.points[point];
-                held.body as usize != puncher
-                    && !spares.holds(held.body, held.sheet)
-                    && !held.pinned
-                    && !held.is_ghost()
-                    && is_flesh(&self.flesh, point)
-            })
-            .map(|point| (distance(self.points[point].position, at), point))
-            .filter(|&(far, _)| far <= reach)
-            .min_by(|p, q| p.0.total_cmp(&q.0))
-            .and_then(|(_, point)| {
-                let bone = self.point_holds[point].posture.bones[0];
-                (bone != MISSING_BONE).then_some(bone)
-            });
-        let bone = flesh.or_else(|| {
-            (0..self.bones.len())
-                .filter(|&bone| {
-                    let segment = &self.bones[bone];
-                    segment.body as usize != puncher && !spares.holds(segment.body, segment.sheet)
-                })
-                .map(|bone| {
-                    let segment = &self.bones[bone];
-                    (
-                        distance_to_segment(at, segment.a, segment.b) - segment.radius,
-                        bone,
-                    )
-                })
-                .min_by(|p, q| p.0.total_cmp(&q.0))
-                .map(|(_, bone)| bone)
-        })?;
-        let body = self.bones[bone].body as usize;
-        Some((body, self.part_of_fighter(body, bone)))
-    }
-
-    /// What part of side-view fighter `body` bone `bone` is: its skull and
-    /// neck the head, its arms' bones an arm, its legs' a leg, and the rest
-    /// (the spine, the ribs, the hips) the body. A body that is not a
-    /// fighter is all body.
+    /// What part of side-view fighter `body` a fist that touched the skin
+    /// over bone `bone` struck: its skull and neck the head, its legs' bones
+    /// a leg, and the rest (the spine, the ribs, the hips) the body. A body
+    /// that is not a fighter is all body.
     pub(super) fn part_of_fighter(&self, body: usize, bone: usize) -> Struck {
         let Some(rig) = self
             .bodies
@@ -255,8 +175,6 @@ impl World {
         let in_pairs = |pairs: &[[usize; 2]]| pairs.iter().any(|pair| pair.contains(&bone));
         if bone == rig.skull || bone == rig.cervical {
             Struck::Head
-        } else if in_pairs(&[rig.upper_arms, rig.forearms, rig.hands]) {
-            Struck::Arm
         } else if in_pairs(&[rig.thighs, rig.shins, rig.feet]) {
             Struck::Leg
         } else {

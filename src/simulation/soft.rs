@@ -364,10 +364,8 @@ impl World {
             self.timed("heads", |world| world.watch_heads(h));
             // Points, the outline's hold on them, the cuts' ghosts, then the
             // bones: each a phase of its own, so a trace names which moved
-            // what.
-            // Each foot's flesh push over the last substep, for its grip
-            // (`Materials::feet_grip_by_flesh`), before the floor lifts the
-            // flesh anew.
+            // what. Each foot's flesh push over the last substep, for its
+            // grip, before the floor lifts the flesh anew.
             self.timed("foot flesh", |world| world.measure_foot_flesh(h));
             self.timed("integrate", |world| {
                 world.integrate_points(h, substeps, floor_y)
@@ -400,10 +398,11 @@ impl World {
             self.timed("foot pieces", Self::measure_feet);
             self.timed("joint sides", Self::measure_joint_sides);
             self.timed("spines", |world| world.measure_spines(h));
-            // Where each side-view fighter's feet stand, which its legs push
-            // its hips from (`balance.rs`), before the hold on the hips warm
-            // starts and pushes back on them.
-            self.timed("stance", Self::measure_stances);
+            // What holds a settling fighter up (`settling.rs`), before its
+            // hold warm starts and pushes back on its feet; and what bears
+            // one getting up (`rise.rs`).
+            self.timed("settling", Self::measure_settling);
+            self.timed("supports", Self::measure_rests);
             // The hands and feet whose joints stand at their stops, once it
             // is known which feet their fighters stand on
             // (`stopped_ends.rs`).
@@ -434,7 +433,6 @@ impl World {
                     self.timed("posture", |world| world.solve_posture(h));
                 }
                 self.timed("hip hold", |world| world.solve_hip_hold(h));
-                self.timed("chest hold", |world| world.solve_chest_holds(h));
                 self.timed("supports", |world| world.hold_supports_up(h));
                 self.timed("bony ends", |world| world.solve_bony_ends(h));
                 self.timed("foot hold", |world| world.solve_foot_holds(h));
@@ -494,15 +492,12 @@ impl World {
                     .all(|(point, &weighed)| point.inverse_mass().to_bits() == weighed.to_bits()),
                 "a point's weight changed during a substep"
             );
-            // With `Materials::fist_lands_solved`, the fists land over the
-            // motion this substep's solve gave them, where they really are: a
-            // whole step's motion taken before the solver carried a fist up
-            // to 12 cm past where its arm held it, and a substep's, 3 cm,
-            // past a fist its arm was pulling back.
-            if self.materials.fist_lands_solved {
-                let share = 1.0 / substeps as f64;
-                self.timed("strikes land", |world| world.land_strikes(h, share));
-            }
+            // Fighters' fists land over the motion this substep's solve gave
+            // them, where they really are: a whole step's motion taken before
+            // the solver carried a fist up to 12 cm past where its arm held
+            // it, and a substep's, 3 cm, past a fist its arm was pulling back.
+            let share = 1.0 / substeps as f64;
+            self.timed("strikes land", |world| world.land_strikes(h, share));
             // The joints' muscles tire by what they pulled this substep, and
             // recover (`fatigue.rs`).
             self.timed("muscles tire", |world| world.tire_muscles(h));
@@ -1175,8 +1170,21 @@ impl World {
             return;
         }
         let zeta = self.materials.bone_joint_damping_ratio;
-        let hertz = (self.materials.bone_joint_angle_hertz * hold.loosened).min(cap);
-        let softness = Softness::new(2.0 * PI * hertz, zeta, h);
+        // A side-view fighter's stops hold as firmly as a substep allows
+        // (`cap`): a stop is a spring as stiff as its lighter piece is heavy,
+        // and at the sandbox body's 30 Hz the fighter's own weight bent its
+        // ankles and toes 50 to 68 degrees past their ranges until they
+        // slipped and tore. Moved by random aims at full strength
+        // (`self_harm::print_self_harm`, 48 tries of 10 s each), its joints
+        // slipped or tore 17 times alone and 19 in pairs where at 30 Hz they
+        // did 113 and 207 times: a body the AI moves must not be able to hurt
+        // itself (the user's direction, 2026-12-05).
+        let hertz = if self.side_fighter(self.joint_body(&joint)) {
+            cap
+        } else {
+            self.materials.bone_joint_angle_hertz
+        };
+        let softness = Softness::new(2.0 * PI * (hertz * hold.loosened).min(cap), zeta, h);
         let speed = turn.speed(&self.bones, h);
         let mass = sides.map_or(1.0 / turn.inverse_mass, |sides| sides.turning_mass(false));
         let mut impulse = softness.impulse(mass, speed, past, given);
@@ -1206,11 +1214,7 @@ impl World {
     /// place, by how far it has slipped (`Materials::fighter_slip_play`);
     /// none for any other.
     fn slip_play(&self, joint: &BoneJoint) -> f64 {
-        let fighter = self
-            .bones
-            .get(joint.a)
-            .is_some_and(|bone| self.side_fighter(bone.body as usize));
-        if joint.subluxated && fighter {
+        if joint.subluxated && self.side_fighter(self.joint_body(joint)) {
             self.materials.fighter_slip_play.max(0.0) * joint.rest * joint.subluxation
         } else {
             0.0

@@ -54,7 +54,7 @@ pub struct BodyState {
     /// (`ai_fighters.rs`).
     pub(super) ai: Option<super::ai_fighters::AiMover>,
     /// What blows to its head have done short of a knockout, if a side-view
-    /// fighter the AI moves (`rocked.rs`).
+    /// fighter (`rocked.rs`).
     pub(super) rocked: super::rocked::Rocked,
 }
 

@@ -1,8 +1,8 @@
 # Whether a punch counts only where the fist is seen to touch (AGENTS.md,
 # Working Style, the rule of 2026-12-15), for merge_check.ps1's landings step.
 # Dot-sourced after common.ps1. The measuring is the test print_landings_seen
-# (src/simulation/ai_fighters/tests/landings.rs): random fights in AI mode, on
-# the frames the game draws.
+# (src/simulation/ai_fighters/tests/landings.rs): random fights, on the frames
+# the game draws.
 
 # The random fights the test plays when RP_SEEDS names none.
 $LandingsFights = 40

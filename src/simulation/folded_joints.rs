@@ -265,17 +265,11 @@ fn folds_told(
         .ok()
         .and_then(|step| step.parse().ok())
         .unwrap_or(0);
-    let mut materials = Materials::default();
-    if set_at == 0 {
-        crate::apply_settings(&mut materials, &settings).expect("RP_SET's settings");
-    }
-    let mut world = match std::env::var("RP_SPACING")
+    let spacing = std::env::var("RP_SPACING")
         .ok()
-        .and_then(|spacing| spacing.parse::<f64>().ok())
-    {
-        Some(spacing) => create_side_fighters_at(materials, spacing),
-        None => create_side_fighters(materials),
-    };
+        .and_then(|spacing| spacing.parse().ok())
+        .unwrap_or(SIDE_FIGHTER_SPACING);
+    let mut world = ai_fighters::tests::fighters_set_from(set_at, spacing);
     let dt = world.materials.fixed_dt;
     let mut moves = RandomMoves::new(seed);
     let steps = match replay {

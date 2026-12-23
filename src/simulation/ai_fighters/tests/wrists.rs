@@ -1,19 +1,18 @@
 //! How the AI fighters' wrists hold in random fights, beside their elbows
 //! (`cargo test --release --lib print_wrists -- --ignored --nocapture`;
-//! `RP_AIS`, `RP_SET`, `RP_SEEDS` and `RP_SKIP_HOLDS` as
-//! `print_ai_fight_punches` takes them). The user, 2026-12-17: the AIs'
-//! fists "look so jiggly", their wrists perhaps too weak to hold a punch, as
-//! boxers wrap theirs to hold them. For each wrist and elbow, over every
-//! step its fighter stood: how hard its turn shook from step to step (the
-//! turn's second difference, in radians a second squared) beside how hard
-//! the AI's aim for it shook (a joint whose turn shakes where its aim does
-//! not shakes by itself; one whose aim shakes as much is shaken by the AI),
-//! how often its turning changed way, and on how many steps it stood at a
-//! stop of its range. For each punch that landed on a head: how far the
-//! punching hand stood off the angle its wrist was built at as it landed,
-//! how far it folded over the landing's step and the two after, and how far
-//! it and its aim swung over the tenth of a second before; with the punch's
-//! speed and the weight behind it, by how far the wrist folded.
+//! `RP_AIS`, `RP_SET` and `RP_SEEDS` as `print_ai_fight_punches` takes them).
+//! The user, 2026-12-17: the AIs' fists "look so jiggly", their wrists perhaps
+//! too weak to hold a punch, as boxers wrap theirs to hold them. For each
+//! wrist and elbow, over every step its fighter stood: how hard its turn shook
+//! from step to step (the turn's second difference, in radians a second
+//! squared) beside how hard the AI's aim for it shook (a joint whose turn
+//! shakes where its aim does not shakes by itself; one whose aim shakes as
+//! much is shaken by the AI), how often its turning changed way, and on how
+//! many steps it stood at a stop of its range. For each punch that landed on a
+//! head: how far the punching hand stood off the angle its wrist was built at
+//! as it landed, how far it folded over the landing's step and the two after,
+//! and how far it and its aim swung over the tenth of a second before; with
+//! the punch's speed and the weight behind it, by how far the wrist folded.
 //!
 //! `print_neck_hold` (2026-12-17, the AI on the real neck falling twice as
 //! often in the engine as on the old, where the copy showed no more falls):
@@ -94,16 +93,12 @@ fn read_joint(world: &World, body: usize, hinge: Hinge) -> Option<(f64, f64, boo
 fn play(seed: u64) -> Fight {
     let mut world = fighters();
     let dt = world.materials.fixed_dt;
-    let skip_holds = std::env::var("RP_SKIP_HOLDS").is_ok();
     let mut moves = RandomMoves::new(seed);
     let mut fight = Fight::default();
     for step in 0..(FIGHT_SECONDS / dt) as usize {
         let mut input = InputState::default();
         for (body, made) in moves.next_step().into_iter().enumerate() {
-            let skipped = |made: &Move| {
-                skip_holds && matches!(made, Move::LeanBack(_) | Move::Duck(_) | Move::Block(_))
-            };
-            if let Some(made) = made.filter(|made| !skipped(made)) {
+            if let Some(made) = made {
                 input.moves[body] = Some((body, made));
             }
         }
@@ -375,7 +370,6 @@ fn print_neck_hold() {
                 let mut world = fighters();
                 let dt = world.materials.fixed_dt;
                 let m_per_px = world.mm_per_px() * 0.001;
-                let skip_holds = std::env::var("RP_SKIP_HOLDS").is_ok();
                 let mut moves = RandomMoves::new(seed);
                 let mut parted = [Vec::new(), Vec::new()];
                 let mut farthest: [Farthest; 2] = [(0.0, seed, 0, 0, None); 2];
@@ -385,14 +379,7 @@ fn print_neck_hold() {
                 for step in 0..(FIGHT_SECONDS / dt) as usize {
                     let mut input = InputState::default();
                     for (body, made) in moves.next_step().into_iter().enumerate() {
-                        let skipped = |made: &Move| {
-                            skip_holds
-                                && matches!(
-                                    made,
-                                    Move::LeanBack(_) | Move::Duck(_) | Move::Block(_)
-                                )
-                        };
-                        if let Some(made) = made.filter(|made| !skipped(made)) {
+                        if let Some(made) = made {
                             input.moves[body] = Some((body, made));
                         }
                     }

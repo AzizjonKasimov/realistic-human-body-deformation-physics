@@ -80,9 +80,9 @@ The same 100 random fights with the code's old way and with a change behind
 trying("new_way").
 
 .EXAMPLE
-.\tools\ab.ps1 -B "feet_grip_by_floor=true" -SideFights 100
-The same 100 random side-view fights with the fighters' feet gripping by the
-weight their hips' hold gives back and by the floor's push.
+.\tools\ab.ps1 -B "floor_grip=0.6" -SideFights 100
+The same 100 random side-view fights on the floor as it is and on a more
+slippery one.
 
 .EXAMPLE
 .\tools\ab.ps1 -TryB new_way -Random 2000

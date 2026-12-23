@@ -214,43 +214,6 @@ impl World {
             .unwrap_or_default()
     }
 
-    /// How far `at` lies out from the skin over `bone`'s shape, the bone
-    /// lying from `a` to `b`: from the outline, less the flesh over the
-    /// place of it nearest `at`, below zero within the skin; `None` for a
-    /// rod. The middle distance from a rod to the skin round it
-    /// (`BoneSegment::flesh`) says nothing of where a shaped bone's skin
-    /// lies: a skull's is 25 px from its rod, where its face lies 33 to 39.
-    pub(super) fn out_from_shaped_skin(
-        &self,
-        bone: &BoneSegment,
-        a: Vec2,
-        b: Vec2,
-        at: Vec2,
-    ) -> Option<f64> {
-        let shape = self.bone_shape(bone)?;
-        let count = shape.outline.len();
-        if count < 3 {
-            return None;
-        }
-        let places: Vec<Vec2> = shape
-            .outline
-            .iter()
-            .map(|&(tau, sigma)| on_bone(a, b, tau, sigma))
-            .collect();
-        let (edge, t, gap) = (0..count)
-            .map(|k| {
-                let (p, q) = (places[k], places[(k + 1) % count]);
-                let t = segment_t(at, p, q);
-                (k, t, distance(at, lerp(p, q, t)))
-            })
-            .min_by(|x, y| x.2.total_cmp(&y.2))?;
-        let length = distance(bone.home_a, bone.home_b);
-        let flesh = length
-            * (shape.flesh[edge] + (shape.flesh[(edge + 1) % count] - shape.flesh[edge]) * t);
-        let gap = if inside(&places, at) { -gap } else { gap };
-        Some(gap - flesh)
-    }
-
     /// The shapes, mirrored as the world is (`World::mirrored`): what lies
     /// across a bone lies the other way across it in the mirror.
     pub(super) fn mirror_bone_shapes(&mut self) {
@@ -345,9 +308,9 @@ impl World {
                 // the neck, it is the soft floor of the mouth between the
                 // jaw's two halves, and bends with the neck: made part of
                 // the skull, it left the one fibre from it to the throat the
-                // whole of the head's bend on the neck, stretched 35% as a
-                // fighter ducked, and a jab that snapped the head back tore it
-                // in 9 of 100 random fights.
+                // whole of the head's bend on the neck, stretched 35% with
+                // the head bent forward, and a jab that snapped the head back
+                // tore it in 9 of 100 random fights.
                 if inside(&outline, flesh.home) {
                     if held_to_it {
                         self.make_bony(point, index);
@@ -782,7 +745,7 @@ mod tests {
     /// fist, 3.5 mm over the knuckles, is tight on its bones and part of it.
     #[test]
     fn a_fighter_s_skull_and_fists_are_bone_under_thin_skin() {
-        let world = create_side_fighter_in(crate::world_frame(), Materials::default());
+        let world = create_side_fighters(Materials::default());
         let rig = world.bodies[0].fighter.clone().unwrap();
         let mm = world.mm_per_px();
         for (name, bone, tight) in [
@@ -838,7 +801,7 @@ mod tests {
     }
 
     /// A fighter knocked out rests its skull on the floor as it lies, and
-    /// its fists as it sits up onto them and gets up, on the flesh over them:
+    /// its fists as it gets up on them, on the flesh over them:
     /// no place round either sinks into the floor. Held up only where their
     /// flesh met the floor, the skull of a fighter knocked down sank 45 mm
     /// into it as its head struck it, and a fist planted to get up 11 to 15
@@ -852,7 +815,7 @@ mod tests {
         let mut deepest = (f64::MIN, String::new(), 0);
         for step in 0..600 {
             let mut input = InputState::default();
-            if step == 20 {
+            if step == 70 {
                 input.moves[0] = Some((0, Move::Cross));
             }
             world.step(dt, &input, SCENARIO_WIDTH);
@@ -882,60 +845,6 @@ mod tests {
             deepest.0,
             deepest.2
         );
-    }
-
-    /// A jab that snaps a ducking fighter's head back on its neck tears
-    /// nothing between its jaw and its throat. Ducking, the fighter on the
-    /// right bends its head back on its neck to keep its eyes up, and a jab
-    /// turns it back further within two frames (the first 70 frames of
-    /// random fight 16). With the flesh at the jaw's lower edge toward the
-    /// throat made part of the skull, the one fibre from it to the throat
-    /// stood stretched 35% as the fighter ducked, and tore at 92% as the jab
-    /// landed.
-    #[test]
-    fn a_jab_snapping_a_ducking_head_back_tears_nothing_in_its_neck() {
-        let mut world = create_side_fighters(Materials::default());
-        let dt = world.materials.fixed_dt;
-        let rig = world.bodies[1].fighter.clone().unwrap();
-        let head_and_neck = [rig.skull, rig.cervical];
-        let angle = |bone: BoneSegment| libm::atan2(bone.b.y - bone.a.y, bone.b.x - bone.a.x);
-        let mut moves = RandomMoves::new(16);
-        let (mut bent, mut stretched): (f64, f64) = (0.0, 0.0);
-        for _ in 0..70 {
-            let mut input = InputState::default();
-            for (body, made) in moves.next_step().into_iter().enumerate() {
-                if let Some(made) = made {
-                    input.moves[body] = Some((body, made));
-                }
-            }
-            world.step(dt, &input, SCENARIO_WIDTH);
-            let (skull, neck) = (world.bones[rig.skull], world.bones[rig.cervical]);
-            bent = bent.max((angle(skull) - angle(neck)).to_degrees());
-            for spring in &world.springs {
-                let held = |point: usize| world.point_holds[point].posture.bones[0];
-                if spring.layer == TissueLayer::Muscle
-                    && world.points[spring.a].body == 1
-                    && head_and_neck.contains(&held(spring.a))
-                    && head_and_neck.contains(&held(spring.b))
-                {
-                    let length = distance(
-                        world.points[spring.a].position,
-                        world.points[spring.b].position,
-                    );
-                    stretched = stretched.max(length / spring.rest - 1.0);
-                }
-            }
-        }
-        println!(
-            "the head bent back on its neck {bent:.1} degrees at most, its head's and neck's muscle stretched {:.0}% at most, muscle torn {}",
-            stretched * 100.0,
-            world.stats.broken_muscle
-        );
-        assert!(
-            bent > 35.0,
-            "the jab bent the head back {bent:.1} degrees on its neck"
-        );
-        assert_eq!(world.stats.broken_muscle, 0, "muscle torn");
     }
 
     #[test]

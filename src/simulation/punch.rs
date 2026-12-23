@@ -11,7 +11,7 @@
 //! across in front of the body. Each arm punches to its own side.
 
 use super::soft::{perpendicular, JointTurn, Softness};
-use super::tools::{FistContact, FistLanding, Spared};
+use super::tools::{FistContact, FistLanding, Spared, ThrownFist};
 use super::*;
 
 /// One joint a punch drives, and the two pieces of the arm's chain it joins
@@ -311,8 +311,8 @@ impl Punch {
 /// How fast a fist must be going, in metres a second, for what it meets to
 /// stop it and turn its punch back: a fist barely moving that touches the
 /// other fighter's guard beside it, as a punch begins, has not landed. A
-/// fighter's fist that slow presses on what it touches as any limb does, with
-/// `Materials::slow_fists_press`.
+/// side-view fighter's fist that slow presses on what it touches as any limb
+/// does.
 pub(super) const LANDING_SPEED: f64 = 2.0;
 
 /// How far ahead of the end of the hand's bone the front of the fist lies,
@@ -682,14 +682,15 @@ impl World {
             .iter()
             .map(|(body, _, sweep)| {
                 self.land_fist(
-                    Spared::body(*body as u8),
-                    1.0,
-                    f64::INFINITY,
-                    sweep.from,
-                    sweep.to,
-                    sweep.heading,
+                    ThrownFist {
+                        spares: Spared::body(*body as u8),
+                        weight: 1.0,
+                        from: sweep.from,
+                        to: sweep.to,
+                        heading: sweep.heading,
+                        dent: None,
+                    },
                     dt,
-                    1.0,
                 )
             })
             .collect();

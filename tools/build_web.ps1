@@ -58,16 +58,16 @@ function Get-CrateScripts {
 # miniquad's gl.js (MIT or Apache-2.0, https://github.com/not-fl3/miniquad)
 # turns each key's browser code into a number that miniquad's Rust side turns
 # back into a key (src/native/wasm/keycodes.rs). It sends the slash key as 189
-# and the quote key as 222, numbers the Rust side does not know, so in a
-# browser both keys arrive as KeyCode::Unknown: the Fight page's friend could
-# not block on the slash key. The Rust side, and gl.js's own key handler,
-# which stops Firefox's Quick Find on these two keys, both expect 47 and 39,
-# so the copy the page loads gets those, with a line saying so at its top.
-# Then every number the copy sends must be one the Rust side knows. miniquad
-# 0.4.11, the newest in December 2026, still sends 189 and 222; the build
-# stops if a version no longer has these lines, or sends any key its Rust
-# side does not know, to check its key codes and update or drop this fix.
-# The game's own tools/build_web.ps1 does the same for the Fight page.
+# and the quote key as 222, numbers the Rust side does not know. The Rust
+# side, and gl.js's own key handler, which stops Firefox's Quick Find on these
+# two keys, both expect 47 and 39: sent the others, Firefox opens its search
+# bar over the game, and the keys go there. So the copy the page loads gets 47
+# and 39, with a line saying so at its top. Then every number the copy sends
+# must be one the Rust side knows. miniquad 0.4.11, the newest in December
+# 2026, still sends 189 and 222; the build stops if a version no longer has
+# these lines, or sends any key its Rust side does not know, to check its key
+# codes and update or drop this fix. The game's own tools/build_web.ps1 does
+# the same for the Fight page.
 function Repair-MiniquadKeys([string]$Path, [string]$Crate, [string]$Version) {
     $fixes = @(
         @{ From = 'case "Slash": return 189;'; To = 'case "Slash": return 47;' },

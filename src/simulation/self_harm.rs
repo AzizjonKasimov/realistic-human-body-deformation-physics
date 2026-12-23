@@ -1,10 +1,9 @@
-//! Whether a side-view fighter's body can hurt itself: the movement AI's
-//! fighters (`Materials::fighters_by_ai`), each moved by random aims at full
-//! strength in place of an AI, alone and in pairs near enough to push each
-//! other, falls and the hand-written get-up included, with every injury the
-//! rules decide counted (`print_self_harm`). A real person cannot break a
-//! joint open by their own moves on a flat floor, so a body the AI moves
-//! should come out of this whole, whatever the AI does: the user's
+//! Whether a side-view fighter's body can hurt itself: the game's fighters,
+//! each moved by random aims at full strength in place of its AI, alone and in
+//! pairs near enough to push each other, on their feet and down, with every
+//! injury the rules decide counted (`print_self_harm`). A real person cannot
+//! break a joint open by their own moves on a flat floor, so a body the AI
+//! moves should come out of this whole, whatever the AI does: the user's
 //! direction of 2026-12-05 to make the body withstand its own muscles and
 //! weight rather than teach the AI to be careful (`AGENTS.md`, Simulation
 //! Rules). Tests only.
@@ -43,14 +42,12 @@ enum Company {
 #[derive(Default)]
 struct Tally {
     tries: u32,
-    /// Fighter-seconds in each [`Phase`]: on its feet, moved by the random
-    /// aims; lying down; and getting up on its legs, moved by the
-    /// hand-written moves.
-    seconds: [f64; 3],
+    /// Fighter-seconds in each phase (`PHASES`).
+    seconds: [f64; 2],
     falls: u32,
     /// Each injury by its kind and what it happened to, without its
     /// fighter ("lead ankle"): how often in each phase.
-    injuries: BTreeMap<(String, String), [u32; 3]>,
+    injuries: BTreeMap<(String, String), [u32; 2]>,
     /// Fighter-steps any bone showed through whole skin, and in a wound,
     /// and each bone that did so through whole skin, by its steps.
     bare_whole: u32,
@@ -59,13 +56,13 @@ struct Tally {
     /// Each joint's farthest past its range not by its own muscles, in
     /// degrees, and the steps it stood [`JOINT_FOLDS_DEG`] or more past it,
     /// in each phase.
-    folds: BTreeMap<String, [(f64, u32); 3]>,
+    folds: BTreeMap<String, [(f64, u32); 2]>,
     /// Each whole joint's farthest pull past its rest gap, as a share of
     /// it (`BoneJoint::stress`, what slips and tears a joint), and the
     /// steps it was pulled [`NEAR_SLIPPING`] or more, in each phase, until
     /// it slipped: how near the body came to hurting itself, where the
     /// injuries are too few to tell two bodies apart.
-    stretches: BTreeMap<String, [(f64, u32); 3]>,
+    stretches: BTreeMap<String, [(f64, u32); 2]>,
 }
 
 /// How far past its rest gap a joint is pulled near to slipping out of
@@ -89,21 +86,14 @@ fn toes_bent_up(world: &World, body: usize, past: f64) -> bool {
     -facing * past > 0.0
 }
 
-/// What moves a fighter on a step: the random aims while it is on its feet,
-/// the hand-written moves while it lies down and while it gets up on its
-/// legs (`World::legs_carry`).
+/// Whether a fighter is on its feet or down on a step, as `PHASES` lists
+/// them.
 fn phase(world: &World, body: usize) -> usize {
-    if !world.fighter_fallen(body) {
-        0
-    } else if world.legs_carry(body) == Some(true) {
-        2
-    } else {
-        1
-    }
+    usize::from(world.fighter_fallen(body))
 }
 
 /// The phases' names, for the report.
-const PHASES: [&str; 3] = ["up", "lying", "getting up"];
+const PHASES: [&str; 2] = ["up", "down"];
 
 impl Tally {
     fn add(&mut self, other: Tally) {
@@ -261,20 +251,11 @@ impl Aims {
     }
 }
 
-/// The world a try starts from: the AI's fighters as the game builds them
-/// (`training::as_the_ais_learned`), then `settings`, which may change any
-/// of that, settled in their stances and handed to training, whose actions
-/// the random aims choose.
+/// The world a try starts from: the fighters as the game builds them, with
+/// `settings` laid over their body, settled in their stances and handed to
+/// training, whose actions the random aims choose.
 fn start(company: Company, settings: &[(String, String)]) -> World {
-    let mut materials = super::training::as_the_ais_learned(Materials {
-        fighters_by_ai: true,
-        reuse_soft_work: true,
-        ..Materials::default()
-    });
-    crate::apply_settings(&mut materials, settings).expect("RP_SET's settings");
-    // Built as `create_side_fighters_at` builds them, but from these
-    // settings as they stand: it would lay the AI's own over them again.
-    let fighter = create_side_fighter_in(crate::world_frame(), materials);
+    let fighter = create_side_fighter_in(crate::world_frame(), body(settings));
     let mut world = match company {
         Company::Alone => fighter,
         Company::Pair(spacing) => side_fighters_from(&fighter, spacing),
@@ -304,6 +285,18 @@ fn start(company: Company, settings: &[(String, String)]) -> World {
     }
     world.hand_the_ais_to_training(None, true, None, false);
     world
+}
+
+/// What the game builds its fighters from, with `settings` laid over it.
+fn body(settings: &[(String, String)]) -> Materials {
+    let mut materials = Materials {
+        reuse_soft_work: true,
+        ..Materials::default()
+    };
+    for laid in [&super::ai_fighters::built_in_body()[..], settings] {
+        crate::apply_settings(&mut materials, laid).expect("RP_SET's settings");
+    }
+    materials
 }
 
 /// The fighter a place in the world belongs to: the one whose hips are
@@ -424,7 +417,7 @@ fn try_once(
             for line in crate::inspect::followed_joint(&world, joint, 0.05, false) {
                 say!(told, "    {line}");
             }
-            // What its fighter is doing, down: the stage of getting up.
+            // What its fighter is doing, down.
             let body = world.bones[world.bone_joints[joint].a].body as usize;
             if let Some(down) = world.bodies[body]
                 .mover
@@ -652,33 +645,30 @@ fn try_once(
     (told, tally)
 }
 
-/// Prints whether the AI's fighters can hurt themselves (`cargo test
-/// --release --lib print_self_harm -- --ignored --nocapture`): fighters
-/// built as the game builds the AI's, each moved by random aims at full
-/// strength (`Aims`), alone and in pairs 0.55 body heights apart, falling
-/// and got up by the hand-written moves as the game does; then, for each,
-/// the falls, every injury the rules decided by what it happened to (while
-/// its fighter was up, and down), the steps a bone showed through whole
+/// Prints whether the game's fighters can hurt themselves (`cargo test --release
+/// --lib print_self_harm -- --ignored --nocapture`): fighters built as the
+/// game builds them, each moved by random aims at full strength (`Aims`),
+/// alone and in pairs 0.55 body heights apart, on their feet and down; then,
+/// for each, the falls, every injury the rules decided by what it happened to
+/// (while its fighter was up, and down), the steps a bone showed through whole
 /// skin, and how far each joint was folded past its range by a load. A body
 /// that cannot hurt itself gets no joint slipped or torn and no bone broken.
 /// `RP_TRIES` (default 32 a company), `RP_SECONDS` (default 10 a try),
 /// `RP_FIRST` (the first seed, default 1), `RP_ONLY=alone|pair`, `RP_SET`
-/// (settings, as the other tools take them), `RP_TELL=1` to print each
-/// serious injury as it came, and `RP_TRACE=STEPS` to print the settling
-/// and each of the first STEPS steps of every try: each fighter's phase and
-/// the joints standing 5 degrees or more past their ranges. `RP_TELL` also
-/// says what parted each joint and the joint's number, and each time a bone
-/// begins to show through whole skin, when, which (and its number), and how
-/// far; `RP_JOINT=J`
-/// with `RP_JOINT_STEPS=FROM-TO` follows joint J through each phase of
-/// those steps (`inspect::followed_joint`), with what its fighter is doing
-/// down and the joint against its range, its muscles' aim and its stop's
+/// (settings, as the other tools take them), `RP_TELL=1` to print each serious
+/// injury as it came, and `RP_TRACE=STEPS` to print the settling and each of
+/// the first STEPS steps of every try: each fighter's phase and the joints
+/// standing 5 degrees or more past their ranges. `RP_TELL` also says what
+/// parted each joint and the joint's number, and each time a bone begins to
+/// show through whole skin, when, which (and its number), and how far;
+/// `RP_JOINT=J` with `RP_JOINT_STEPS=FROM-TO` follows joint J through each
+/// phase of those steps (`inspect::followed_joint`), with what its fighter is
+/// doing down and the joint against its range, its muscles' aim and its stop's
 /// torque (`inspect::joint_lines`), and `RP_DRAW=FILE` writes them for
-/// `tools/draw_moment.py`; `RP_BONE=N` follows bone N and the flesh tied to
-/// it through each phase of those steps instead (`inspect::followed_phases`;
+/// `tools/draw_moment.py`; `RP_BONE=N` follows bone N and the flesh tied to it
+/// through each phase of those steps instead (`inspect::followed_phases`;
 /// `RP_JOINT` names a joint's two bones); `RP_TRUNK=0` leaves the trunk of a
-/// fighter whose trunk turns (`one_ai::trunk_turns`) as its stance holds
-/// it.
+/// fighter whose trunk turns (`one_ai::trunk_turns`) as its stance holds it.
 #[test]
 #[ignore]
 fn print_self_harm() {
@@ -712,11 +702,10 @@ fn print_self_harm() {
         );
         let minutes = total.seconds.iter().sum::<f64>() / 60.0;
         println!(
-            "\n{name}: {} tries of {seconds:.0} s, {minutes:.1} fighter-minutes ({:.1} up, {:.1} lying, {:.1} getting up), {} falls ({:.1} a fighter-minute up)",
+            "\n{name}: {} tries of {seconds:.0} s, {minutes:.1} fighter-minutes ({:.1} up, {:.1} down), {} falls ({:.1} a fighter-minute up)",
             total.tries,
             total.seconds[0] / 60.0,
             total.seconds[1] / 60.0,
-            total.seconds[2] / 60.0,
             total.falls,
             f64::from(total.falls) / (total.seconds[0] / 60.0).max(1e-9),
         );
@@ -726,9 +715,9 @@ fn print_self_harm() {
             total.bare_whole,
             total.bare_wound
         );
-        println!("  injuries (up, lying, getting up):");
-        for ((kind, what), [up, lying, rising]) in &total.injuries {
-            println!("    {kind:<18} {what:<34} {up:>5} {lying:>5} {rising:>5}");
+        println!("  injuries (up, down):");
+        for ((kind, what), [up, down]) in &total.injuries {
+            println!("    {kind:<18} {what:<34} {up:>5} {down:>5}");
         }
         if !total.bare_bones.is_empty() {
             println!("  bone through whole skin, fighter-steps:");
@@ -737,109 +726,72 @@ fn print_self_harm() {
             }
         }
         println!(
-            "  joints folded past their ranges by a load: the most in degrees, and steps {JOINT_FOLDS_DEG:.0} or more past (up; lying; getting up):"
+            "  joints folded past their ranges by a load: the most in degrees, and steps {JOINT_FOLDS_DEG:.0} or more past (up; down):"
         );
-        for (joint, [up, lying, rising]) in &total.folds {
+        for (joint, [up, down]) in &total.folds {
             println!(
-                "    {joint:<34} {:>4.0} {:>5}   {:>4.0} {:>5}   {:>4.0} {:>5}",
-                up.0, up.1, lying.0, lying.1, rising.0, rising.1
+                "    {joint:<34} {:>4.0} {:>5}   {:>4.0} {:>5}",
+                up.0, up.1, down.0, down.1
             );
         }
         println!(
-            "  joints pulled past their rest gaps: the most, in percent of the gap, and steps {:.0}% or more past (up; lying; getting up); a joint slips at 46% under a load, 80% without:",
+            "  joints pulled past their rest gaps: the most, in percent of the gap, and steps {:.0}% or more past (up; down); a joint slips at 46% under a load, 80% without:",
             NEAR_SLIPPING * 100.0
         );
-        let near: [u32; 3] = std::array::from_fn(|phase| {
+        let near: [u32; 2] = std::array::from_fn(|phase| {
             total.stretches.values().map(|phases| phases[phase].1).sum()
         });
-        for (joint, [up, lying, rising]) in &total.stretches {
-            if up.1 + lying.1 + rising.1 == 0 && up.0.max(lying.0).max(rising.0) < 0.2 {
+        for (joint, [up, down]) in &total.stretches {
+            if up.1 + down.1 == 0 && up.0.max(down.0) < 0.2 {
                 continue;
             }
             println!(
-                "    {joint:<34} {:>4.0} {:>5}   {:>4.0} {:>5}   {:>4.0} {:>5}",
+                "    {joint:<34} {:>4.0} {:>5}   {:>4.0} {:>5}",
                 up.0 * 100.0,
                 up.1,
-                lying.0 * 100.0,
-                lying.1,
-                rising.0 * 100.0,
-                rising.1
+                down.0 * 100.0,
+                down.1
             );
         }
         println!(
-            "    {:<34} {:>10}   {:>10}   {:>10}",
-            "all joints, steps", near[0], near[1], near[2]
+            "    {:<34} {:>10}   {:>10}",
+            "all joints, steps", near[0], near[1]
         );
     }
 }
 
-/// A fighter the AI moves, falling onto its hand, keeps its wrist
-/// (`Materials::joint_floor_passes`): in pairs try 20, with the muscles that
-/// take time to pull (`muscle_activation`, `muscle_speed_strength`), the
-/// left fighter lands on its rear hand half a second in, and the floor,
-/// putting the hand back after the wrist's hold in each pass, passed only a
-/// tenth of its push on to the forearm and the body behind it: the wrist
-/// was squeezed 89% of its gap open and slipped, inside its range. Held
-/// again against where the floor has put the hand, it stays whole, and so
+/// A fighter lying on the floor keeps its joints
+/// (`Materials::joint_floor_passes`): moved by random aims, alone in try 4, it
+/// lies on its rear arm five seconds in, and the floor, putting the arm back
+/// after the shoulder's hold in each pass, passes only a part of its push on
+/// to the trunk behind it, so that the shoulder is squeezed open and slips,
+/// inside its range (and two seconds later the whole fighter flew apart).
+/// Held again against where the floor has put the arm, it stays whole, and so
 /// does every other joint.
 #[test]
-fn a_fighter_landing_on_its_hand_keeps_its_wrist() {
-    let settings = |passes: &str| -> Vec<(String, String)> {
-        [
-            ("boxer_stance", "true"),
-            ("fighter_toes", "false"),
-            ("muscle_activation", "true"),
-            ("muscle_speed_strength", "true"),
-            ("joint_floor_passes", passes),
-            // On the feet and with the muscles it was found on: on firm feet
-            // (`firm_feet`), or with muscles that give all they are asked
-            // (`muscles_asked_whole`), try 20's fighter no longer lands on
-            // its hand.
-            ("firm_feet", "false"),
-            ("muscles_asked_whole", "false"),
-        ]
-        .map(|(name, value)| (name.to_string(), value.to_string()))
-        .to_vec()
-    };
+fn a_fighter_lying_on_its_arm_keeps_its_shoulder() {
     let hurt = |passes: &str| {
-        let (_, tally) = try_once(Company::Pair(0.55), &settings(passes), 20, 0.6, false);
+        let settings = [("joint_floor_passes".to_string(), passes.to_string())];
+        let (_, tally) = try_once(Company::Alone, &settings, 4, 5.0, false);
         tally.self_inflicted()
     };
     assert!(
         hurt("0") > 0,
-        "the wrist no longer slips without the joints held again: this test shows nothing"
+        "the shoulder no longer slips without the joints held again: this test shows nothing"
     );
-    assert_eq!(hurt("2"), 0, "a joint slipped or tore landing on the hand");
+    assert_eq!(hurt("2"), 0, "a joint slipped or tore lying on the arm");
 }
 
-/// A fighter with a back of vertebrae (`Materials::fighter_spine`) stays
-/// whole falling and getting up with another: in these three pairs its back
-/// flew apart within a step, every joint of both fighters torn, while the
-/// flesh's hold on its bones (try 2, 9.3 s), the push of its arms on its
-/// chest (try 13, 4.7 s) and the neck's flesh (try 216, 2.5 s) moved a light
-/// bone by itself rather than with its slice of the body (2026-12-19 and
-/// 12-20).
+/// A fighter's back of vertebrae (`Materials::fighter_spine`) stays whole on
+/// the floor with another: in the first builds of it a pair's back flew apart
+/// within a step, every joint of both fighters torn, while the flesh's hold on
+/// its bones, the push of its arms on its chest or the neck's flesh moved a
+/// light bone by itself rather than with its slice of the body (2026-12-19
+/// and 12-20).
 #[test]
-fn a_back_of_vertebrae_holds_together_getting_up() {
-    let settings: Vec<(String, String)> = [
-        ("boxer_stance", "true"),
-        ("fighter_toes", "false"),
-        ("muscle_activation", "true"),
-        ("muscle_speed_strength", "true"),
-        ("joint_floor_passes", "2"),
-        ("muscle_speed_implicit", "true"),
-        ("muscle_lag", "0"),
-        ("neck_flesh_give", "0.1"),
-        ("skull_pivot_raise_mm", "19"),
-        ("neck_pin_hertz", "17"),
-        ("neck_pin_damping_ratio", "1"),
-        ("fighter_spine", "true"),
-        ("back_flesh_give", "0.3"),
-    ]
-    .map(|(name, value)| (name.to_string(), value.to_string()))
-    .to_vec();
+fn a_back_of_vertebrae_holds_together_on_the_floor() {
     for (seed, seconds) in [(2, 10.0), (13, 5.5), (216, 3.5)] {
-        let (_, tally) = try_once(Company::Pair(0.55), &settings, seed, seconds, false);
+        let (_, tally) = try_once(Company::Pair(0.55), &[], seed, seconds, false);
         assert_eq!(
             tally.self_inflicted(),
             0,
@@ -850,16 +802,16 @@ fn a_back_of_vertebrae_holds_together_getting_up() {
 
 /// Prints how a movement AI's fighter stands in each stance
 /// (`profile::Stance`, `Materials::boxer_stance`), built and settled as the
-/// game builds the AI's fighters, then left two seconds in the hand-written
-/// moves' standing guard (`cargo test --release --lib print_stances --
-/// --ignored --nocapture`): each leg joint's turn from upright, as
-/// `fighter::hinge_range` counts it (bending forward or toes up positive,
-/// the knee bending negative), against the ends of its range, as built and
-/// two seconds on; the hips' height, the feet's balls forward of the hips,
-/// and how far forward of the hips the body's weight lies. `RP_DRAW=PREFIX`
-/// writes `PREFIX_classic.jsonl` and `PREFIX_boxer.jsonl`, each the moment
-/// as built and two seconds on, for `tools/draw_moment.py` (one above the
-/// other with `--below`); `RP_SET` changes settings for both.
+/// game builds its fighters, then left two seconds held in it (`cargo test
+/// --release --lib print_stances -- --ignored --nocapture`): each leg joint's
+/// turn from upright, as `fighter::hinge_range` counts it (bending forward or
+/// toes up positive, the knee bending negative), against the ends of its
+/// range, as built and two seconds on; the hips' height, the feet's balls
+/// forward of the hips, and how far forward of the hips the body's weight
+/// lies. `RP_DRAW=PREFIX` writes `PREFIX_square.jsonl` and
+/// `PREFIX_boxer.jsonl`, each the moment as built and two seconds on, for
+/// `tools/draw_moment.py` (one above the other with `--below`); `RP_SET`
+/// changes settings for both.
 #[test]
 #[ignore]
 fn print_stances() {
@@ -870,13 +822,8 @@ fn print_stances() {
         .unwrap_or_default();
     let draw = std::env::var("RP_DRAW").ok();
     let upright = Joints::of(&crate::profile::upright()).directions();
-    for stance in [Stance::Classic, Stance::Boxer] {
-        let mut materials = super::training::as_the_ais_learned(Materials {
-            fighters_by_ai: true,
-            reuse_soft_work: true,
-            ..Materials::default()
-        });
-        crate::apply_settings(&mut materials, &settings).expect("RP_SET's settings");
+    for stance in [Stance::Square, Stance::Boxer] {
+        let mut materials = body(&settings);
         materials.boxer_stance = stance == Stance::Boxer;
         let mut world = create_side_fighter_in(crate::world_frame(), materials);
         let built = Joints::of(&stance.pose()).directions();

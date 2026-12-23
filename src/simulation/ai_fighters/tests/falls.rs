@@ -8,7 +8,7 @@
 //!
 //! The fights are `print_ai_fight_punches`'s, which `check_one_ai.ps1`
 //! counts falls in: seeds 1 to 40 (`RP_SEEDS` others), 20 s each, a key
-//! about four times a second for each fighter, the built-in AI on the body
+//! about twice a second for each fighter, the built-in AI on the body
 //! it learned on (`RP_AIS` a training run's; `RP_SET` settings changed, and
 //! `RP_SET_LATER` with `RP_SET_AT` settings changed from a step on,
 //! `settings_later`). For each fall it prints when
@@ -29,11 +29,11 @@
 //! time.
 //!
 //! With `RP_FALLS=FOLDER` it also writes `falls.csv`, a row a fall, and
-//! `gestures.txt`, each fight with a fall as the key presses the app's
-//! capture mode plays (`--side --gesture`, as `RP_GESTURE` writes a Classic
-//! fight), and gives each fall the world's fingerprint `AFTER` steps on
-//! (`inspect::digest`), which `tools/motion/film_falls.ps1` checks its film
-//! against: the film shows the very fight the read-out saw.
+//! `gestures.txt`, each fight with a fall as the key presses the app's capture
+//! mode plays (`--side --gesture`), and gives each fall the world's
+//! fingerprint `AFTER` steps on (`inspect::digest`), which
+//! `tools/motion/film_falls.ps1` checks its film against: the film shows the
+//! very fight the read-out saw.
 
 use std::collections::VecDeque;
 use std::fmt::Write as _;
@@ -164,15 +164,11 @@ fn move_name(clip: Option<Clip>) -> &'static str {
 
 /// A key's name.
 fn key_name(made: Move) -> String {
-    let held = |on: bool| if on { "held" } else { "let go" };
     match made {
         Move::Jab => "jab".to_string(),
         Move::Cross => "cross".to_string(),
         Move::StepIn => "step in".to_string(),
         Move::StepOut => "step out".to_string(),
-        Move::LeanBack(on) => format!("lean back {} (no AI move)", held(on)),
-        Move::Duck(on) => format!("duck {} (no AI move)", held(on)),
-        Move::Block(on) => format!("block {} (no AI move)", held(on)),
         Move::Shoved(newton_seconds) => format!("shoved {newton_seconds} N s"),
     }
 }
@@ -220,9 +216,8 @@ struct Fall {
     /// The world's fingerprint `AFTER` steps on, if the fight lasted so.
     digest: Option<u64>,
     /// How long it was down, in seconds, if it stood up again before the
-    /// fight ended (getting up by the hand-written moves, `rise.rs`, or by
-    /// its AI, `Materials::ai_gets_up`), and how low its hips came while it
-    /// was down, in body heights (`ON_THE_FLOOR`).
+    /// fight ended, and how low its hips came while it was down, in body
+    /// heights (`ON_THE_FLOOR`).
     up_after: Option<f64>,
     lowest_hips: f64,
     /// The moments of the second before, for the sums by kind.
@@ -341,11 +336,9 @@ impl Sums {
 }
 
 /// The fight `moves` made as a gesture the app's capture mode plays
-/// (`--side --gesture`), as `RP_GESTURE` writes a Classic fight: the moves,
-/// each after the steps waited since the last (`made` at the step index it
-/// was given on), then waits to `steps`.
-fn gesture(moves: &[(usize, usize, Move)], steps: usize) -> String {
-    let on = |held: bool| if held { "on" } else { "off" };
+/// (`--side --gesture`): the moves, each after the steps waited since the
+/// last (`made` at the step index it was given on), then waits to `steps`.
+pub(crate) fn gesture(moves: &[(usize, usize, Move)], steps: usize) -> String {
     let mut gesture = String::from("hammer:-1.6,0.95");
     let mut at = 0;
     for &(step, body, made) in moves {
@@ -359,9 +352,6 @@ fn gesture(moves: &[(usize, usize, Move)], steps: usize) -> String {
             Move::Cross => write!(gesture, ":cross{who}"),
             Move::StepIn => write!(gesture, ":step{who}=in"),
             Move::StepOut => write!(gesture, ":step{who}=out"),
-            Move::LeanBack(held) => write!(gesture, ":back{who}={}", on(held)),
-            Move::Duck(held) => write!(gesture, ":duck{who}={}", on(held)),
-            Move::Block(held) => write!(gesture, ":block{who}={}", on(held)),
             Move::Shoved(newton_seconds) => write!(gesture, ":shove{who}={newton_seconds}"),
         };
     }
@@ -512,9 +502,7 @@ struct Fight {
 /// commas) and the step `RP_SET_AT` gives them from (60 if not: once the
 /// game has handed the fighters to their AIs), for a change that must not
 /// touch the second the fighters first stand in their stances, their hips
-/// held: `RP_SET_LATER=carry_strength=0` takes the hold on the hips away from
-/// the hand-written get-up alone, where `RP_SET` would also let the fighters
-/// fall back before their AIs took them.
+/// held.
 fn settings_later() -> Option<(usize, Vec<(String, String)>)> {
     let later = std::env::var("RP_SET_LATER").ok()?;
     let at = std::env::var("RP_SET_AT")
@@ -904,7 +892,7 @@ fn print_ai_falls() {
         println!("    the second before: {}", before.line());
     }
     println!("  every step the fighters stood: {}", standing.line());
-    // Getting up again, by the hand-written moves (`rise.rs`) or the AI.
+    // Getting up again.
     let mut times: Vec<f64> = own.iter().filter_map(|fall| fall.up_after).collect();
     times.sort_by(f64::total_cmp);
     let still_down = own.iter().filter(|fall| fall.up_after.is_none()).count();

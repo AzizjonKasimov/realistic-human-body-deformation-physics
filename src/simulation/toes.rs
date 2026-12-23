@@ -27,13 +27,13 @@
 //! comparison found of a walker with and without toes had the toes walk
 //! faster or with less effort (the project's notes list them).
 //!
-//! No move of the fighter's own turns the toes: they hang straight on their
-//! spring, and a movement AI turns them past that as it turns every other
-//! joint (`mover::Driven::toes`).
+//! No pose turns the toes: they hang straight on their spring, and a movement
+//! AI turns them past that as it turns every other joint
+//! (`mover::Driven::toes`).
 
 use super::body::DRIVE_DAMPING_TIME;
 use super::soft::Softness;
-use super::stance::{FOOT_FRICTION, SOLE_HOLDS};
+use super::stance::SOLE_HOLDS;
 use super::*;
 
 /// How far the toes turn up on the foot, and how far they curl down, from
@@ -151,9 +151,8 @@ impl World {
     }
 
     /// The floor holds the tip of the toes of the standing foot whose hold
-    /// is `index` (`solve_foot_holds`), as it holds an end of a foot that
-    /// grips by the floor's push (`Materials::feet_grip_by_floor`): up where
-    /// the tip sinks below its pressed sole, never down, and across no
+    /// is `index` (`solve_foot_holds`), as it holds an end of the foot: up
+    /// where the tip sinks below its pressed sole, never down, and across no
     /// harder than its grip, `Materials::floor_grip` of the push up; pushed
     /// across harder, the tip slides and stands where it ends up. A tip
     /// clear of the floor is given nothing, and what the warm start gave it
@@ -188,12 +187,7 @@ impl World {
         // The body's weight, as an impulse over the substep.
         let weight = tissue::BODY_MASS_KG * self.materials.gravity * self.newtons() * h;
         let up = pull.y.clamp(-SOLE_HOLDS * weight, 0.0);
-        let grip = if self.materials.feet_grip_by_floor {
-            self.materials.floor_grip
-        } else {
-            FOOT_FRICTION
-        };
-        let friction = grip * (-up).max(0.0);
+        let friction = self.materials.floor_grip * (-up).max(0.0);
         let total = Vec2 {
             x: pull.x.clamp(-friction, friction),
             y: up,
@@ -305,20 +299,17 @@ mod tests {
     use crate::profile;
     use crate::scenarios::SCENARIO_WIDTH;
 
-    /// A fighter as a movement AI's is built (`training::Env::new`), with
-    /// toes or with the game's stiff feet, its hips held as the game holds
-    /// them.
+    /// A fighter as the first AIs' was built (`training::Env::new`), with toes
+    /// or with stiff feet, its hips held as a new fighter's are.
     fn fighter(with_toes: bool) -> World {
         fighter_resting(with_toes, false)
     }
 
-    /// That fighter, its feet resting flat on heel and ball or, as the
-    /// game's do, on the ball alone (`Materials::feet_rest_flat`).
+    /// That fighter, its feet with toes resting flat on heel and ball, or on
+    /// the ball alone (`Materials::feet_rest_flat`).
     fn fighter_resting(with_toes: bool, flat: bool) -> World {
         let materials = Materials {
             reuse_soft_work: true,
-            feet_grip_by_floor: true,
-            floor_grip: 0.9,
             fighter_toes: with_toes,
             feet_rest_flat: flat,
             ..Materials::default()
@@ -399,12 +390,11 @@ mod tests {
 
     /// Prints how a fighter stands on stiff feet, on feet that bend at the
     /// toes, and on such feet resting flat on heel and ball
-    /// (`Materials::feet_rest_flat`), and how each rises onto the balls of
-    /// its feet, its hips held as the game holds them and its heels raised
-    /// by its pose (`cargo test --release --lib print_toes -- --ignored
-    /// --nocapture`); `RP_DRAW=FILE` writes the moments for
-    /// `tools/draw_moment.py`, the stiff feet's steps numbered from 0, the
-    /// toes' from 1000, and the flat-resting feet's from 2000.
+    /// (`Materials::feet_rest_flat`), and how each rises onto the balls of its
+    /// feet, its heels raised by its pose (`cargo test --release --lib
+    /// print_toes -- --ignored --nocapture`); `RP_DRAW=FILE` writes the
+    /// moments for `tools/draw_moment.py`, the stiff feet's steps numbered
+    /// from 0, the toes' from 1000, and the flat-resting feet's from 2000.
     #[test]
     #[ignore = "prints how the toes stand and bend; run with --ignored --nocapture"]
     fn print_toes() {
@@ -433,7 +423,7 @@ mod tests {
             for step in 0..90 {
                 let raised = (step as f64 / 60.0).min(1.0);
                 let pitch = 0.6 * raised * raised * (3.0 - 2.0 * raised);
-                let mut pose = profile::stance();
+                let mut pose = profile::square_stance();
                 for foot in &mut pose.feet {
                     foot.pitch += pitch;
                 }
@@ -478,7 +468,7 @@ mod tests {
         for step in 0..90 {
             let raised = (step as f64 / 60.0).min(1.0);
             let pitch = pitch * raised * raised * (3.0 - 2.0 * raised);
-            let mut pose = profile::stance();
+            let mut pose = profile::square_stance();
             for foot in &mut pose.feet {
                 foot.pitch += pitch;
             }
@@ -586,83 +576,80 @@ mod tests {
             .all(|point| point.position.x.is_finite() && point.position.y.is_finite()));
     }
 
-    /// Two fighters whose feet bend at the toes stand as mirror images of
-    /// each other and stay so through a second, both with their hips held
-    /// as the game holds them and standing on their own as a movement AI's
-    /// fighter does: the second's toes are the first's mirrored, their
-    /// holds on the floor with them, and the legs that carry the hips count
-    /// a foot resting on its toes as standing (`foot_contacts`). Counted by
-    /// the ends of its bone alone, a rear foot on its toes was not, each
-    /// fighter stood on one foot as its legs saw it, and the two were 6 px
-    /// off mirror images within three steps.
+    /// Two fighters whose feet bend at the toes stand as mirror images of each
+    /// other and stay so while they stand held, before their AIs take them:
+    /// the second's toes are the first's mirrored, their holds on the floor
+    /// with them, and the legs that carry the hips count a foot resting on its
+    /// toes as standing (`foot_contacts`). Counted by the ends of its bone
+    /// alone, a rear foot on its toes was not, each fighter stood on one foot
+    /// as its legs saw it, and the two were 6 px off mirror images within
+    /// three steps.
     #[test]
     fn fighters_with_toes_stay_mirror_images() {
-        for on_their_own in [false, true] {
-            let materials = Materials {
-                fighter_toes: true,
-                ..Materials::default()
-            };
-            let mut world = super::super::fighter::create_side_fighters(materials);
-            assert_eq!(world.body_count(), 2);
-            if on_their_own {
-                world.materials.carry_strength = 0.0;
-                world.materials.feet_grip_by_floor = true;
-            }
-            let dt = world.materials.fixed_dt;
-            for _ in 0..60 {
-                world.step(dt, &InputState::default(), SCENARIO_WIDTH);
-            }
-            let middle = SCENARIO_WIDTH * 0.5;
-            let half = world.points.len() / 2;
-            let uneven = (0..half)
-                .map(|index| {
-                    let (a, b) = (
-                        world.points[index].position,
-                        world.points[half + index].position,
-                    );
-                    (a.x + b.x - 2.0 * middle).abs().max((a.y - b.y).abs())
-                })
-                .fold(0.0, f64::max);
-            assert!(
-                uneven < 1.0e-6,
-                "two fighters with toes stood {uneven:.2e} px off mirror images (on their own: {on_their_own})"
-            );
-            let turns = [world.toe_turns(0), world.toe_turns(1)].map(|turns| turns.expect("toes"));
-            for side in 0..2 {
-                assert!(
-                    (turns[0][side] - turns[1][side]).abs() < 1.0e-9,
-                    "the fighters' toes are bent {:?} and {:?}",
-                    turns[0],
-                    turns[1]
+        let toes = [("fighter_toes".to_string(), "true".to_string())];
+        let mut world =
+            super::super::fighter::create_side_fighters_with(Materials::default(), 0.78, &toes);
+        assert_eq!(world.body_count(), 2);
+        // The second, made as the first's mirror image, comes without what
+        // the floor gave its flesh on the substep before, which a foot grips
+        // by (`World::measure_foot_flesh`): here both start without it.
+        world.flesh_on_floor = None;
+        let dt = world.materials.fixed_dt;
+        for _ in 0..58 {
+            world.step(dt, &InputState::default(), SCENARIO_WIDTH);
+        }
+        let middle = SCENARIO_WIDTH * 0.5;
+        let half = world.points.len() / 2;
+        let uneven = (0..half)
+            .map(|index| {
+                let (a, b) = (
+                    world.points[index].position,
+                    world.points[half + index].position,
                 );
-            }
+                (a.x + b.x - 2.0 * middle).abs().max((a.y - b.y).abs())
+            })
+            .fold(0.0, f64::max);
+        assert!(
+            uneven < 1.0e-6,
+            "two fighters with toes stood {uneven:.2e} px off mirror images"
+        );
+        let turns = [world.toe_turns(0), world.toe_turns(1)].map(|turns| turns.expect("toes"));
+        for side in 0..2 {
+            assert!(
+                (turns[0][side] - turns[1][side]).abs() < 1.0e-9,
+                "the fighters' toes are bent {:?} and {:?}",
+                turns[0],
+                turns[1]
+            );
         }
     }
 
-    /// The legs that carry a fighter's hips count both its feet as standing
-    /// while it stands in its stance on feet that bend at the toes, its
-    /// rear foot resting on its ball and its toes with the heel raised.
+    /// The legs that carry a settling fighter's hips count both its feet as
+    /// standing while it stands in its stance on feet that bend at the toes,
+    /// its rear foot resting on its ball and its toes with the heel raised.
     #[test]
     fn a_foot_resting_on_its_toes_stands() {
-        let world = fighter(true);
+        let mut world = fighter(true);
         let rig = world.bodies[0].fighter.clone().expect("a fighter");
-        for foot in rig.feet {
+        world.measure_bone_pieces();
+        world.measure_feet();
+        world.measure_joint_sides();
+        for side in profile::Side::BOTH {
             assert!(
-                world.foot_on_floor(foot),
-                "a foot of a standing fighter is off the floor"
+                world.foot_on_floor(rig.feet[side.index()]),
+                "the {side:?} foot of a standing fighter is off the floor"
+            );
+            assert!(
+                world.planted_foot(0, &rig, side).is_some(),
+                "the legs count the {side:?} foot of a standing fighter as off the floor"
             );
         }
-        assert_eq!(
-            world.balance_reports[0].planted, [true; 2],
-            "the legs count a foot of a standing fighter as off the floor"
-        );
     }
 
-    /// A foot built to rest flat bears on its heel as well as its ball where
-    /// it stands flat, as a fighter's lead foot does in its stance, on stiff
-    /// feet and on feet with toes; one built as the game's bears nothing on
-    /// its heel, whose end of the bone hangs above where the floor would
-    /// bear it.
+    /// A stiff foot bears on its heel as well as its ball where it stands
+    /// flat, as a fighter's lead foot does in its stance, and so does a foot
+    /// with toes built to rest flat; another with toes bears nothing on its
+    /// heel, whose end of the bone hangs above where the floor would bear it.
     #[test]
     fn a_foot_resting_flat_bears_on_its_heel() {
         let heel_and_ball = |world: &World| {
@@ -676,16 +663,12 @@ mod tests {
                 .expect("the lead foot's hold");
             (-hold.impulse[0].y / newtons, -hold.impulse[1].y / newtons)
         };
-        for with_toes in [false, true] {
-            let (heel, ball) = heel_and_ball(&fighter_resting(with_toes, true));
+        for (with_toes, flat) in [(false, false), (true, true), (true, false)] {
+            let (heel, ball) = heel_and_ball(&fighter_resting(with_toes, flat));
+            let on_its_heel = !with_toes || flat;
             assert!(
-                heel > 50.0 && ball > 50.0,
-                "resting flat, the floor bears the lead heel with {heel:.0} N and its ball with {ball:.0} (toes: {with_toes})"
-            );
-            let (heel, ball) = heel_and_ball(&fighter_resting(with_toes, false));
-            assert!(
-                heel < 1.0 && ball > 50.0,
-                "resting on its ball, the floor bears the lead heel with {heel:.0} N and its ball with {ball:.0} (toes: {with_toes})"
+                (heel > 10.0) == on_its_heel && (heel < 1.0) != on_its_heel && ball > 50.0,
+                "the floor bears the lead heel with {heel:.0} N and its ball with {ball:.0} (toes: {with_toes}, built to rest flat: {flat})"
             );
         }
     }

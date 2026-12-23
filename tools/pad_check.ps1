@@ -14,9 +14,8 @@ checks that:
   controller the browser cannot rumble;
 - cross on it starts the fight;
 - the game gives it the left fighter (window.__fightPads), and the stick held
-  right walks in, L2 and square jab, L1 blocks, the stick down ducks and up
-  leans back (the page counts fight-step, fight-punch, fight-block,
-  fight-duck, fight-lean, and fight-controller), and the buttons show its
+  right walks in, L2 and square jab (the page counts fight-step,
+  fight-punch, and fight-controller), and the buttons show its
   symbols;
 - a second controller, an Xbox one, gets the right fighter, and its RT
   crosses as player 2 (fight-two-players);
@@ -90,61 +89,6 @@ $problems = [System.Collections.Generic.List[string]]::new()
 $errors = [System.Collections.Generic.List[string]]::new()
 $phoneErrors = [System.Collections.Generic.List[string]]::new()
 $phoneLines = [System.Collections.Generic.List[string]]::new()
-
-# Fake controllers in place of the browser's own, before the page's scripts
-# run: window.__fakePads connects one, presses its buttons (by their place in
-# the standard layout: 0 cross or A, 2 square or X, 3 triangle or Y, 5 R1 or
-# RB, 8 CREATE or VIEW, 9 OPTIONS or MENU) and moves its left stick, and every
-# rumble the page asks of one lands in window.__rumbles.
-$fakeGamepads = @"
-(() => {
-  const slots = [null, null, null, null];
-  window.__rumbles = [];
-  const button = () => ({ pressed: false, touched: false, value: 0 });
-  window.__fakePads = {
-    // A controller the browser can rumble, unless rumble is false: Chrome
-    // and Edge on Windows cannot rumble a DualSense. (No backticks in this
-    // script: PowerShell reads them as escapes inside the here-string.)
-    connect(index, id, rumble = true) {
-      const pad = {
-        id, index, connected: true, mapping: "standard", timestamp: performance.now(),
-        axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, button),
-        vibrationActuator: rumble ? {
-          type: "dual-rumble",
-          playEffect(type, params) {
-            window.__rumbles.push(Object.assign({ index, type }, params));
-            return Promise.resolve("complete");
-          },
-          reset() { return Promise.resolve("complete"); }
-        } : null
-      };
-      slots[index] = pad;
-      const event = new Event("gamepadconnected");
-      event.gamepad = pad;
-      window.dispatchEvent(event);
-    },
-    disconnect(index) {
-      slots[index] = null;
-      window.dispatchEvent(new Event("gamepaddisconnected"));
-    },
-    press(index, which, down) {
-      const pressed = slots[index].buttons[which];
-      pressed.pressed = down;
-      pressed.touched = down;
-      pressed.value = down ? 1 : 0;
-      slots[index].timestamp = performance.now();
-    },
-    stick(index, x, y) {
-      slots[index].axes[0] = x;
-      slots[index].axes[1] = y;
-      slots[index].timestamp = performance.now();
-    }
-  };
-  Object.defineProperty(Navigator.prototype, "getGamepads", {
-    configurable: true, writable: true, value: function () { return slots.slice(); }
-  });
-})();
-"@
 
 # A fake DualSense on Bluetooth behind a fake WebHID, which the page drives
 # itself for its rumble (the game's web/dualsense.js): the browser's window
@@ -465,7 +409,7 @@ try {
     }
     Invoke-Cdp $page "Runtime.enable" | Out-Null
     Invoke-Cdp $page "Page.enable" | Out-Null
-    Invoke-Cdp $page "Page.addScriptToEvaluateOnNewDocument" @{ source = $fakeGamepads } | Out-Null
+    Invoke-Cdp $page "Page.addScriptToEvaluateOnNewDocument" @{ source = Get-FakePadsScript } | Out-Null
     Invoke-Cdp $page "Page.addScriptToEvaluateOnNewDocument" @{ source = $fakeHid } | Out-Null
     Invoke-Cdp $page "Emulation.setDeviceMetricsOverride" @{
         width = $width; height = $height; deviceScaleFactor = 1; mobile = $false
@@ -492,7 +436,7 @@ return {
     if ($card.line -notmatch "DualSense connected" -or $card.line -match "rumble" -or -not $card.shown) {
         $problems.Add("With a DualSense connected, the start card said '$($card.line)' (its buttons shown: $($card.shown)).")
     }
-    foreach ($label in @("L2", "R2", "R1", "L1", "OPTIONS", "CREATE", "cross")) {
+    foreach ($label in @("L2", "R2", "OPTIONS", "CREATE", "cross")) {
         if ($card.labels -notcontains $label) {
             $problems.Add("The start card shows no $label button (it shows: $($card.labels -join ', ')).")
         }
@@ -527,14 +471,10 @@ return await new Promise(done => {
 "@
 
     # The DualSense plays the left fighter: walk in, jab with L2 and with
-    # square, block with L1, duck, lean.
+    # square.
     Send-Stick 0 0.9 0 1.6
     Send-Press 0 6 0.12 0.6
     Send-Press 0 2 0.12 0.6
-    Send-Press 0 4 0.6 0.3
-    Send-Stick 0 0 0.9 0.6
-    Save-Screenshot "fight-dualsense-duck.png"
-    Send-Stick 0 0 -0.9 0.6
     $pads = Get-Pads
     $left = @($pads.pads | Where-Object { $_.slot -eq 0 })
     if (-not $left -or $left[0].kind -ne "playstation" -or $left[0].fighter -ne 0) {
@@ -600,7 +540,7 @@ return await new Promise(done => {
     Save-Screenshot "fight-paused.png"
 
     $counted = Get-Counted
-    foreach ($name in @("fight-start", "fight-loaded", "fight-controller", "fight-step", "fight-punch", "fight-block", "fight-duck", "fight-lean", "fight-two-players")) {
+    foreach ($name in @("fight-start", "fight-loaded", "fight-controller", "fight-step", "fight-punch", "fight-two-players")) {
         if ($counted -notcontains $name) {
             $problems.Add("The page did not count $name (it counted: $($counted -join ', ')).")
         }
@@ -821,7 +761,7 @@ if ($phoneLines.Count -gt 0) {
 Write-Host ""
 Write-Host "Fake controllers on the Fight page at $Size, $fps fps:"
 if ($problems.Count -eq 0) {
-    Write-Host "  the start card named the DualSense, showed its buttons, and named a controller it cannot rumble; cross started the fight; the DualSense walked, jabbed (L2 and square), blocked, ducked and leaned back as the left fighter; the Xbox controller crossed (RT) as the right; a clean punch rumbled both (the one hit harder); J brought the keys back, CREATE switched fighters, OPTIONS paused; a DualSense the browser cannot rumble opened the window for picking it on its first press, once a visit, then the start card and a button during the fight offered it, and once picked the page drove it over WebHID (Bluetooth reports with good CRCs, the improved rumble flag, rumble on a punch and stopped after it, its own reports walking and jabbing); a phone opened the QR code's link as an iPhone, sideways and upright, and joined, with no pinch zoom anywhere on its join screen and no pinch or double-tap zoom anywhere on its controller; and both consoles stayed clean."
+    Write-Host "  the start card named the DualSense, showed its buttons, and named a controller it cannot rumble; cross started the fight; the DualSense walked, jabbed (L2 and square) as the left fighter; the Xbox controller crossed (RT) as the right; a clean punch rumbled both (the one hit harder); J brought the keys back, CREATE switched fighters, OPTIONS paused; a DualSense the browser cannot rumble opened the window for picking it on its first press, once a visit, then the start card and a button during the fight offered it, and once picked the page drove it over WebHID (Bluetooth reports with good CRCs, the improved rumble flag, rumble on a punch and stopped after it, its own reports walking and jabbing); a phone opened the QR code's link as an iPhone, sideways and upright, and joined, with no pinch zoom anywhere on its join screen and no pinch or double-tap zoom anywhere on its controller; and both consoles stayed clean."
 } else {
     $problems | ForEach-Object { Write-Host "  FAIL: $_" }
     exit 1

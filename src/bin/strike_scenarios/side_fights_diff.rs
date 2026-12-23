@@ -5,17 +5,12 @@
 //! front-view fights are (`fights_diff.rs`). What the findings file says
 //! must hold (joints torn apart or put out, bones broken, a fighter falling
 //! with no knockout) is what `tools\merge_check.ps1` holds a change to;
-//! torn fibres, knockouts, and how far heads stray from their poses drift,
-//! reported.
+//! torn fibres, knockouts, and how the feet slide drift, reported.
 
 use super::*;
 use diff::{write_findings, Change, Finding, Holds, Worse};
 use fights_diff::csv_fields;
 use side_fights::{SIDE_FIGHTS_FILE, SIDE_FIGHTS_HEADER};
-
-/// How far a head may get from where its moves put it, in centimetres,
-/// before a fight counts as one the fighter lost its pose in.
-const HEAD_OFF_CM: f64 = 25.0;
 
 /// One fighter's measures in a fight, as `--diff` counts them.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -26,7 +21,6 @@ struct Fighter {
     skin: u32,
     knocked_out: bool,
     fell: bool,
-    head_off_cm: f64,
     /// Steps bone showed through whole skin, away from the window's sides.
     bone_shown: u32,
     /// Steps a joint stood folded 20 degrees or more past its range under
@@ -39,9 +33,8 @@ struct Fighter {
     /// (`side_fights::HEAD_PROPPED_CM`).
     propped: bool,
     /// Each foot's, the lead's first: how far it slid standing, in
-    /// millimetres, and the steps the floor pushed it across in all, its
-    /// hold and its leg's share of the push on the hips, harder than a dry
-    /// floor holds under the floor's push on it (`rp::FeetOnFloor`).
+    /// millimetres, and the steps the floor pushed it across harder than a
+    /// dry floor holds under the floor's push on it (`rp::FeetOnFloor`).
     slid_mm: [u32; 2],
     past_friction: [u32; 2],
     torn_joints: String,
@@ -127,7 +120,6 @@ impl SideFights {
                 skin: number(&format!("{side}_skin_torn")),
                 knocked_out: !field(&format!("{side}_knocked_out")).is_empty(),
                 fell: number(&format!("{side}_fell")) > 0,
-                head_off_cm: field(&format!("{side}_head_off_cm")).parse().unwrap_or(0.0),
                 bone_shown: number(&format!("{side}_bone_shown")),
                 joints_folded: number(&format!("{side}_joints_folded")),
                 joints_folded_standing: number(&format!("{side}_joints_folded_standing")),
@@ -142,7 +134,7 @@ impl SideFights {
                     (cm * 10.0).round() as u32
                 }),
                 past_friction: ["lead", "rear"]
-                    .map(|foot| number(&format!("{side}_{foot}_past_friction_all"))),
+                    .map(|foot| number(&format!("{side}_{foot}_past_friction"))),
                 torn_joints: field(&format!("{side}_torn_joints")),
                 slipped_joints: field(&format!("{side}_slipped_joints")),
             };
@@ -185,7 +177,7 @@ impl SideFights {
 /// What is counted of each fighter: how it is named, the column it is read
 /// from (after `left_` or `right_`), which way it gets worse, and whether it
 /// must hold.
-const MEASURES: [(&str, &str, Worse, Holds); 16] = [
+const MEASURES: [(&str, &str, Worse, Holds); 15] = [
     ("joints torn apart", "joints_torn", Worse::Up, Holds::Must),
     (
         "joints put out of place",
@@ -197,12 +189,6 @@ const MEASURES: [(&str, &str, Worse, Holds); 16] = [
     ("falls with no knockout", "fell", Worse::Up, Holds::Must),
     ("skin fibres torn", "skin_torn", Worse::Up, Holds::Drift),
     ("knockouts", "knocked_out", Worse::Neither, Holds::Drift),
-    (
-        "heads more than 25 cm off their poses",
-        "head_off_cm",
-        Worse::Up,
-        Holds::Drift,
-    ),
     (
         "steps bone showed through whole skin",
         "bone_shown",
@@ -247,13 +233,13 @@ const MEASURES: [(&str, &str, Worse, Holds); 16] = [
     ),
     (
         "steps the floor pushed its lead foot across past a dry floor's friction",
-        "lead_past_friction_all",
+        "lead_past_friction",
         Worse::Up,
         Holds::Drift,
     ),
     (
         "steps the floor pushed its rear foot across past a dry floor's friction",
-        "rear_past_friction_all",
+        "rear_past_friction",
         Worse::Up,
         Holds::Drift,
     ),
@@ -268,15 +254,14 @@ fn measure(fighter: &Fighter, index: usize) -> u32 {
         3 => u32::from(fighter.fell),
         4 => fighter.skin,
         5 => u32::from(fighter.knocked_out),
-        6 => u32::from(fighter.head_off_cm > HEAD_OFF_CM),
-        7 => fighter.bone_shown,
-        8 => fighter.joints_folded,
-        9 => fighter.joints_folded_standing,
-        10 => fighter.joints_overdriven,
-        11 => u32::from(fighter.propped),
-        12 => fighter.slid_mm[0],
-        13 => fighter.slid_mm[1],
-        14 => fighter.past_friction[0],
+        6 => fighter.bone_shown,
+        7 => fighter.joints_folded,
+        8 => fighter.joints_folded_standing,
+        9 => fighter.joints_overdriven,
+        10 => u32::from(fighter.propped),
+        11 => fighter.slid_mm[0],
+        12 => fighter.slid_mm[1],
+        13 => fighter.past_friction[0],
         _ => fighter.past_friction[1],
     }
 }
@@ -443,7 +428,7 @@ mod tests {
         let mut text = format!("# settings: \n# seed: 1\n# seconds: 20\n{SIDE_FIGHTS_HEADER}\n");
         for (index, &(seed, torn, fell)) in lines.iter().enumerate() {
             text.push_str(&format!(
-                "{index},{seed},20,{torn},0,0,0,0,0,0,1,2,1170,,0,{},12.0,31.5,9.80,\"{}\",\"\",\"\",\"\"\n",
+                "{index},{seed},20,{torn},0,0,0,0,0,0,1,2,1170,,0,{},9.80,\"{}\",\"\",\"\",\"\"\n",
                 u8::from(fell),
                 if torn > 0 { "left elbow" } else { "" }
             ));

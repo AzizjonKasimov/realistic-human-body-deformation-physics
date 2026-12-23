@@ -61,7 +61,7 @@ impl World {
     ) {
         self.capture_motion(actual);
         // The step a fist landed in is drawn at the moment it touched the
-        // skin (`Materials::fist_lands_solved`): its blow parts fist and head
+        // skin (`World::impact`): its blow parts fist and head
         // within milliseconds, where a real punch's contact lasts 20 to 30
         // ms (27 bare-fisted, Adamec et al. 2021) and a film at 60 frames a
         // second shows it; drawn at the step's end, half the punches that
@@ -96,7 +96,7 @@ impl World {
     }
 
     /// Whether the last step had a fist touch the skin, whose moment
-    /// [`World::blend_motion`] draws (`Materials::fist_lands_solved`).
+    /// [`World::blend_motion`] draws.
     pub fn shows_impact(&self) -> bool {
         self.impact.is_some()
     }

@@ -453,23 +453,52 @@ struct ToolStrike {
     /// What the strike leaves alone ([`Spared`]): nothing, for a tool in the
     /// hand.
     spares: Spared,
-    /// How much of its pushes on flesh and bone the strike gives at once: 1
-    /// for a strike over a whole step, whose pushes set where the solver
-    /// takes up a step's motion from; a substep's share of the step for a
-    /// fist landing within a substep (`Materials::fist_lands_solved`), so
-    /// that a push gives what moved over a step it gives (a push's momentum
-    /// is its distance over the time it is taken over), and the solver's
-    /// contact (`solve_fist_contacts`) takes up the rest. Given whole in a
-    /// substep, a fist's push on the face counted four times its momentum,
-    /// flung the face's skin 7 cm, and left the blow nothing to give the
-    /// head (2026-12-15, `print_landings_seen`).
-    push_scale: f64,
+    /// For a side-view fighter's fist, which only dents what it meets
+    /// ([`Dent`]).
+    dent: Option<Dent>,
+}
+
+/// How a side-view fighter's fist presses in what it lands on, within the
+/// substep in which it touches the skin (`World::land_strikes`): it dents the
+/// flesh and bone under its knuckles, and the dent carries no momentum of its
+/// own, since its blow moves what it struck (`World::land_fist_blows`). Moved
+/// by both, a struck head was pushed twice for the one hit, and turned 15 to
+/// 22 rad/s within a blow where either alone turned it 9 to 15 (2026-12-16,
+/// `print_hit_anatomy`).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Dent {
+    /// How far, in pixels, its knuckles go on into what they meet before
+    /// they stop: only as deep as the flesh over bone gives, where a tool in
+    /// the hand is carried through its whole step.
+    pub sink: f64,
+    /// The substep's share of the step, by which its pushes are scaled: a
+    /// push is a distance over a step. Given whole in a substep, a fist's
+    /// push on the face flung the face's skin 7 cm (2026-12-15,
+    /// `print_landings_seen`).
+    pub share: f64,
+}
+
+/// A fist a figure throws, landing (`World::land_fist`).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ThrownFist {
+    /// What it leaves alone: the body whose own fist it is, and whatever of
+    /// the others stands out of its way.
+    pub spares: Spared,
+    /// How much of the bare fist's weight is behind it: all of it behind a
+    /// punch thrown with the body, less behind a jab.
+    pub weight: f64,
+    /// Where the centre of its knuckles' face goes from and to, the face
+    /// across `heading`.
+    pub from: Vec2,
+    pub to: Vec2,
+    pub heading: Vec2,
+    /// For a side-view fighter's, which only dents what it meets.
+    pub dent: Option<Dent>,
 }
 
 /// What a fist a figure throws leaves alone as it lands (`land_fist`): the
 /// puncher's own body, and the parts of other bodies that stand out of its
-/// way, as a side-view fighter's arms do while they are held beside it
-/// rather than closed in front of it (`World::stands`).
+/// way, as a side-view fighter's arms do, held beside it (`World::stands`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Spared {
     /// The body throwing the fist.
@@ -518,13 +547,22 @@ pub(super) struct FistLanding {
     pub blow: f64,
     pub blow_normal: Vec2,
     /// How it goes on pressing on the flesh it met through the solver's
-    /// substeps, as the tool does (`solve_tool_contact`).
+    /// substeps, as the tool does (`solve_tool_contact`); none for a fist
+    /// that only dents what it meets.
     pub contact: Option<ToolSolverContact>,
-    /// For the read-outs (`print_landings_seen`): the momentum it gave
-    /// flesh and bones apart, the points it hit, and each bone it met with
-    /// how far that bone's rod lay from the fist's own outline, in pixels.
     #[cfg(test)]
-    pub traced: (Vec2, Vec2, Vec<usize>, Vec<(usize, f64)>),
+    pub pressed: Pressed,
+}
+
+/// What a landing fist pressed, for the read-outs (`print_landings_seen`):
+/// the points it hit, each bone it met with how far that bone's rod lay from
+/// the fist's own outline, in pixels, and where its knuckles stopped.
+#[cfg(test)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Pressed {
+    pub(super) points: Vec<usize>,
+    pub(super) bones: Vec<(usize, f64)>,
+    pub(super) stopped: Vec2,
 }
 
 /// A fist a figure threw pressing on another body through the solver's
@@ -640,23 +678,9 @@ impl World {
         }
     }
 
-    /// Direction the current tool faces and strikes with.
-    pub fn tool_heading(&self) -> Vec2 {
-        self.tool.heading
-    }
-
-    /// Perpendicular to the heading, toward the hand on the hammer and bat.
-    pub fn tool_side(&self) -> Vec2 {
-        self.tool.side
-    }
-
     /// The point the hand drives, in the middle of the tool's striking part.
     pub fn tool_position(&self) -> Vec2 {
         self.tool.position
-    }
-
-    pub fn tool_velocity(&self) -> Vec2 {
-        self.tool.velocity
     }
 
     /// The knife is resting against tissue or bone it could not cut through.
@@ -875,7 +899,7 @@ impl World {
             mass_kg: tool_mass_kg(input.tool) * input.power / swing_power(input.tool),
             inertia: mass * self.materials.tool_inertia_scale.max(EPSILON),
             spares: Spared::default(),
-            push_scale: 1.0,
+            dent: None,
         };
         // A hand carries and swings any tool closely, but presses one into the
         // body no harder than an arm can push, whatever the tool weighs.
@@ -1624,29 +1648,19 @@ impl World {
         touched
     }
 
-    /// A fist a figure threw lands on whatever of another body lies in its
-    /// way this step, as the bare fist does (`move_blunt`): the centre of
-    /// its knuckles' face goes from `from` to `to`, the face across
-    /// `heading`, with the bare fist's weight, face, and give, and bruises,
-    /// shoves, and breaks what it meets by the same rules. It leaves alone
-    /// what `spares` names: the body whose own fist it is, and whatever of
-    /// the others stands out of its way. `weight` is how much of the bare
-    /// fist's weight is behind it: all of it behind a punch thrown with the
-    /// body, less behind a jab. `sink` is how far, in pixels, its knuckles
-    /// go on into what they meet before they stop: a tool in the hand is
-    /// carried through its whole step, but a fist only as deep as the flesh
-    /// over bone gives.
-    pub(super) fn land_fist(
-        &mut self,
-        spares: Spared,
-        weight: f64,
-        sink: f64,
-        from: Vec2,
-        to: Vec2,
-        heading: Vec2,
-        dt: f64,
-        push_scale: f64,
-    ) -> FistLanding {
+    /// A fist a figure threw, `fist`, lands on whatever of another body lies
+    /// in its way over `dt` seconds, as the bare fist does (`move_blunt`):
+    /// with the bare fist's weight, face, and give, and it bruises, shoves,
+    /// and breaks what it meets by the same rules.
+    pub(super) fn land_fist(&mut self, fist: ThrownFist, dt: f64) -> FistLanding {
+        let ThrownFist {
+            spares,
+            weight,
+            from,
+            to,
+            heading,
+            dent,
+        } = fist;
         let tool = ToolMode::Fist;
         let profile = tool_profile(tool);
         let power = swing_power(tool);
@@ -1659,7 +1673,7 @@ impl World {
             mass_kg: tool_mass_kg(tool) * weight,
             inertia: mass * self.materials.tool_inertia_scale.max(EPSILON),
             spares,
-            push_scale,
+            dent,
         };
         let side = perpendicular(heading);
         let travel = distance(from, to);
@@ -1687,11 +1701,9 @@ impl World {
             let (bone, bone_blow) = self.shove_bones(&shape, velocity, impact, strike, dt, sub_dt);
             #[cfg(test)]
             {
-                landing.traced.0 = add(landing.traced.0, tissue);
-                landing.traced.1 = add(landing.traced.1, bone);
                 for (index, before) in bones_before.iter().enumerate() {
                     let moved = self.bones.get(index).is_some_and(|now| now.a != *before);
-                    if moved && !landing.traced.3.iter().any(|&(i, _)| i == index) {
+                    if moved && !landing.pressed.bones.iter().any(|&(i, _)| i == index) {
                         let segment = self.bones[index];
                         let pair = closest_segment_points(
                             shape.axis_start,
@@ -1700,8 +1712,8 @@ impl World {
                             segment.b,
                         );
                         landing
-                            .traced
-                            .3
+                            .pressed
+                            .bones
                             .push((index, pair.distance - shape.radius - segment.radius));
                     }
                 }
@@ -1722,18 +1734,19 @@ impl World {
             if dot(velocity, initial_velocity) <= 0.0 {
                 break;
             }
-            // Once it has met something, the fist goes only as far in as
-            // the flesh gives.
-            if peak_blow > 0.0 {
+            // Once it has met something, a fighter's fist goes only as far in
+            // as the flesh gives.
+            if let Some(dent) = dent.filter(|_| peak_blow > 0.0) {
                 sunk += speed * sub_dt;
-                if sunk >= sink {
+                if sunk >= dent.sink {
                     break;
                 }
             }
         }
         #[cfg(test)]
         {
-            landing.traced.2 = (0..hits.len()).filter(|&i| hits[i].is_some()).collect();
+            landing.pressed.points = (0..hits.len()).filter(|&i| hits[i].is_some()).collect();
+            landing.pressed.stopped = scale(add(shape.axis_start, shape.axis_end), 0.5);
         }
         self.take_blunt_hits(hits, strike);
         if peak_blow > 0.0 {
@@ -1741,6 +1754,9 @@ impl World {
             if strike.profile.crush_tear_scale > 0.0 {
                 self.crush_tear_under_tool(strike.profile, &shape, peak_blow, spares);
             }
+        }
+        if dent.is_some() {
+            return landing;
         }
         let start = contact_shape(&tool_pose(tool, from, heading, side));
         let reach = shape.influence + self.materials.point_spacing;
@@ -1768,26 +1784,25 @@ impl World {
         landing
     }
 
-    /// How far through the substep just solved a fist, its knuckles swept
-    /// from `from` to `to` going `heading`, first touches the skin of a body
-    /// it does not pass (`spares`), as a share of the substep
-    /// (`Materials::fist_lands_solved`); `None` where it touches nothing.
-    /// The fist is its hand's own skin as drawn ([`World::fist_skin`] of
-    /// `hand`), and it touches where one of its
-    /// edges comes within `FIST_TOUCH_METRES` of an edge of the other skin
-    /// (its unbroken skin springs between points of flesh), both moving as
-    /// they did through the substep, from where they began (`previous`).
-    /// Found 2026-12-15 (`print_landings_seen`): met by the skin's points
-    /// alone, which stand 3.6 cm apart, a fist touched skin it was still a
-    /// few centimetres from, or slipped between two; met by its contact
-    /// shape's rounded face, it touched 0.5 to 2 cm before the drawn fist on
-    /// a fifth of the landings; and taken where the substep ended, a fist
-    /// that grazed a face and slid on was counted on it but drawn off it
+    /// How far through the substep just solved a fist, its knuckles swept from
+    /// `from` to `to` going `heading`, first touches the skin of a body it
+    /// does not pass (`spares`), as a share of the substep; `None` where it
+    /// touches nothing. The fist is its hand's own skin as drawn
+    /// ([`World::fist_skin`] of `hand`), and it touches where one of its edges
+    /// comes within `FIST_TOUCH_METRES` of an edge of the other skin (its
+    /// unbroken skin springs between points of flesh), both moving as they did
+    /// through the substep, from where they began (`previous`). Found
+    /// 2026-12-15 (`print_landings_seen`): met by the skin's points alone,
+    /// which stand 3.6 cm apart, a fist touched skin it was still a few
+    /// centimetres from, or slipped between two; met by its contact shape's
+    /// rounded face, it touched 0.5 to 2 cm before the drawn fist on a fifth
+    /// of the landings; and taken where the substep ended, a fist that grazed
+    /// a face and slid on was counted on it but drawn off it
     /// (`World::capture_motion_within_substep`). With the share, the skin
-    /// point at the end of the touched edge nearer where the fist met it
-    /// (each half of an edge is its end point's skin, as
-    /// `print_landings_seen` reckons it), and the place on the fist's
-    /// contact shape across from it, where its blow is given from.
+    /// point at the end of the touched edge nearer where the fist met it (each
+    /// half of an edge is its end point's skin, as `print_landings_seen`
+    /// reckons it), and the place on the fist's contact shape across from it,
+    /// where its blow is given from.
     pub(super) fn fist_touch(
         &self,
         hand: usize,
@@ -1969,10 +1984,7 @@ impl World {
         // energy, so a tool pressed in slowly bruises far less than a blow.
         let bruising_share = hypot(velocity.x, velocity.y) / FIRM_SWING_SPEED;
         let base_strength = 0.58 * strike.profile.tissue_push_scale * (0.85 + strike.power * 0.15);
-        // With `Materials::punch_hits_once` the dent carries no momentum of
-        // its own: the fist's blow moves the head with its flesh as one piece
-        // (`World::land_fist_blows`), and the flesh pressed in only gives.
-        let dent_only = self.materials.punch_hits_once;
+        let push_scale = strike.dent.map_or(1.0, |dent| dent.share);
         for (index, point) in self.points.iter_mut().enumerate() {
             if point.pinned
                 || !is_flesh(&self.flesh, index)
@@ -1995,10 +2007,10 @@ impl World {
                     x: point_contact.normal.x * push + velocity.x * drag,
                     y: point_contact.normal.y * push + velocity.y * drag,
                 },
-                strike.push_scale,
+                push_scale,
             );
             point.position = add(point.position, moved);
-            if dent_only {
+            if strike.dent.is_some() {
                 point.previous = add(point.previous, moved);
             }
             let momentum = scale(moved, point.mass / dt);
@@ -2148,7 +2160,7 @@ impl World {
                                 * 0.58
                                 * strike.profile.drag_scale,
                     },
-                    strike.push_scale,
+                    strike.dent.map_or(1.0, |dent| dent.share),
                 );
                 // The tool shoves the stretch of bone it presses, so that
                 // stretch moves out of its way: a bat lying along a bone moves
@@ -2193,8 +2205,8 @@ impl World {
                     },
                 );
             }
-            // A dent with no momentum of its own (`shove_tissue`).
-            if self.materials.punch_hits_once {
+            // A dent carries no momentum of its own ([`Dent`]).
+            if strike.dent.is_some() {
                 bone.previous_a = add(bone.previous_a, subtract(bone.a, a_before));
                 bone.previous_b = add(bone.previous_b, subtract(bone.b, b_before));
             }

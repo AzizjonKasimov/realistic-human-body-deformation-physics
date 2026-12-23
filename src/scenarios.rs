@@ -478,9 +478,8 @@ impl Gesture {
     /// side of the window, and `lean=on` and `lean=off` start and stop
     /// holding a lean back (`punch2=` and `lean2=` for the second fighter).
     /// Side-view fighters (`World::command`) are told `jab`, `cross`,
-    /// `step=in`, `step=out`, `back=on` and `back=off` (leaning back),
-    /// `duck=on` and `duck=off`, and `block=on` and `block=off`, the second
-    /// fighter with a 2 after the word (`jab2`, `step2=out`, `block2=on`).
+    /// `step=in` and `step=out`, the second fighter with a 2 after the word
+    /// (`jab2`, `step2=out`).
     /// `power=P` tries a strength other than the tool's swing power. For example
     /// `bat:-0.3,0.4:wait=10:down:0.05,0.4/12:wait=40:up:wait=30` hovers,
     /// presses, swings into the chest, leans there, and lets go.
@@ -583,10 +582,9 @@ impl Gesture {
 }
 
 /// The move `part` of a gesture tells a side-view fighter to make, if it is
-/// one: `jab`, `cross`, `step=in`, `step=out`, and `back=`, `duck=`, and
-/// `block=` with `on` or `off`, the second fighter's with a 2 after the word;
-/// and `shove=60`, a shove of 60 N s on its trunk from outside, back toward
-/// its rear foot (negative, forward).
+/// one: `jab`, `cross`, `step=in`, and `step=out`, the second fighter's with a
+/// 2 after the word; and `shove=60`, a shove of 60 N s on its trunk from
+/// outside, back toward its rear foot (negative, forward).
 pub(crate) fn fighter_move(part: &str) -> Option<GestureStep> {
     let (word, value) = match part.split_once('=') {
         Some((word, value)) => (word, Some(value)),
@@ -596,19 +594,11 @@ pub(crate) fn fighter_move(part: &str) -> Option<GestureStep> {
         Some(word) => (word, 1),
         None => (word, 0),
     };
-    let held = |value: Option<&str>| match value {
-        Some("on") => Some(true),
-        Some("off") => Some(false),
-        _ => None,
-    };
     let made = match (word, value) {
         ("jab", None) => Move::Jab,
         ("cross", None) => Move::Cross,
         ("step", Some("in")) => Move::StepIn,
         ("step", Some("out")) => Move::StepOut,
-        ("back", value) => Move::LeanBack(held(value)?),
-        ("duck", value) => Move::Duck(held(value)?),
-        ("block", value) => Move::Block(held(value)?),
         ("shove", Some(value)) => Move::Shoved(value.parse().ok()?),
         _ => return None,
     };
@@ -699,15 +689,11 @@ impl fmt::Display for Gesture {
                     } else {
                         (body + 1).to_string()
                     };
-                    let on = |held: bool| if held { "on" } else { "off" };
                     match made {
                         Move::Jab => write!(f, ":jab{who}")?,
                         Move::Cross => write!(f, ":cross{who}")?,
                         Move::StepIn => write!(f, ":step{who}=in")?,
                         Move::StepOut => write!(f, ":step{who}=out")?,
-                        Move::LeanBack(held) => write!(f, ":back{who}={}", on(held))?,
-                        Move::Duck(held) => write!(f, ":duck{who}={}", on(held))?,
-                        Move::Block(held) => write!(f, ":block{who}={}", on(held))?,
                         Move::Shoved(newton_seconds) => write!(f, ":shove{who}={newton_seconds}")?,
                     }
                 }

@@ -27,9 +27,9 @@ slides forward and up and turns, every joint turns about the same axis):
   damping holding the joint to the aim's speed as the engine's does
   (`World::aim_joints`'s `swing_speed`), and the whole held within the
   muscles' strength each way (the joint's `actuatorfrcrange`);
-- the soles are two spheres each, heel and ball, gripping with the AI's
-  floor grip (0.9, `training::as_the_ais_learned`): on firm feet (the
-  export's `rest_m`, `Materials::firm_feet`) round each end of the foot's
+- the soles are two spheres each, heel and ball, gripping with the engine's
+  floor grip (0.9, `Materials::floor_grip`): on stiff feet (the export's
+  `rest_m`) round each end of the foot's
   bone, as wide as the height the engine's hold bears that end from;
   otherwise where the flesh of the lead foot's sole meets the floor in the
   stance, the heel's touching nothing (`HEEL_TOUCHES`). Each of the trunk's
@@ -358,14 +358,13 @@ def main():
             turning += ir + mr * np.sum((cr - centre) ** 2)
         pieces[chest] = (total, centre, turning)
 
-    # The soles. On firm feet (`Materials::firm_feet`, the export's `rest_m`)
-    # the engine's hold bears each end of a foot's bone, heel and ball, from
-    # its own height above the floor, whatever the foot's pitch: a sphere
-    # round each end, as wide as that height, touches the floor where the
-    # hold begins to bear. Otherwise, where the lead foot's flesh meets the
-    # floor, heel and ball, in the foot bone's own frame (from its first end,
-    # along it), so that both feet stand on the same soles however the
-    # stance pitches them.
+    # The soles. On stiff feet (the export's `rest_m`) the engine's hold
+    # bears each end of a foot's bone, heel and ball, from its own height above
+    # the floor, whatever the foot's pitch: a sphere round each end, as wide as
+    # that height, touches the floor where the hold begins to bear. Otherwise,
+    # where the lead foot's flesh meets the floor, heel and ball, in the foot
+    # bone's own frame (from its first end, along it), so that both feet stand
+    # on the same soles however the stance pitches them.
     lead_foot, rear_foot = rig["feet"]
     rests = {f["bone"]: f.get("rest_m") for f in s["feet"]}
     firm = all(rests.get(foot) for foot in (lead_foot, rear_foot))
