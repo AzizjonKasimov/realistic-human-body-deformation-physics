@@ -333,7 +333,7 @@ mod tests {
     #[test]
     fn a_fighter_knocked_out_onto_a_hand_or_a_foot_keeps_its_joint_near_its_range() {
         for (made, delay, shove, hinge) in [
-            (Move::Cross, 8, 60.0, Hinge::Wrist(Side::Lead)),
+            (Move::Jab, 8, 60.0, Hinge::Wrist(Side::Rear)),
             (Move::Jab, 16, 60.0, Hinge::Ankle(Side::Rear)),
             (Move::StepOut, 12, -120.0, Hinge::Ankle(Side::Lead)),
         ] {
@@ -356,14 +356,17 @@ mod tests {
     #[test]
     #[ignore = "prints which falls fold a wrist or an ankle; run with --ignored --nocapture"]
     fn print_falls_onto_ends() {
+        if let Ok(set) = std::env::var("RP_SET") {
+            crate::scenarios::use_settings(crate::parse_settings(&[set]).expect("RP_SET"));
+        }
         let mut falls = Vec::new();
         for (made, shoves) in [
             (Move::Jab, [60.0, 100.0, -60.0]),
             (Move::Cross, [60.0, 100.0, -60.0]),
-            (Move::StepOut, [-120.0, -80.0, 80.0]),
-            (Move::StepIn, [60.0, 100.0, -80.0]),
+            (Move::StepOut, [-140.0, -120.0, -100.0]),
+            (Move::StepIn, [-120.0, -90.0, 80.0]),
         ] {
-            for delay in [4, 8, 12, 16] {
+            for delay in [4, 8, 10, 12, 14, 16, 20] {
                 for shove in shoves {
                     falls.push((made, delay, shove));
                 }

@@ -653,6 +653,44 @@ mod tests {
         );
     }
 
+    /// A limp fighter lies on its rib cage, whether it falls on its front or on
+    /// its back: the floor holds the cage up with the flesh over it between,
+    /// and no rib and no breastbone comes out through the skin.
+    #[test]
+    fn a_fallen_fighter_lies_on_its_ribs() {
+        for shove in [-60.0, 60.0] {
+            let mut world = fighters(true, 1.2);
+            let dt = world.materials.fixed_dt;
+            let mm = world.mm_per_px();
+            world.drop_fighter(0, 10.0, shove);
+            let mut lowest = f64::INFINITY;
+            for step in 0..200 {
+                world.step(dt, &InputState::default(), SCENARIO_WIDTH);
+                for fixed in &world.fixed_bones {
+                    let bone = world.bones[fixed.bone];
+                    if bone.body == 0 {
+                        lowest = lowest.min((world.floor_y() - bone.a.y.max(bone.b.y)) * mm);
+                    }
+                }
+                for bare in crate::inspect::bare_bones(&world) {
+                    let part = world.bones[bare.bone].part;
+                    assert!(
+                        !matches!(part, BonePart::Rib | BonePart::Breastbone),
+                        "shoved {shove}: a {} came {:.0} mm out of the skin on step {step}",
+                        part.name(),
+                        bare.out * mm
+                    );
+                }
+            }
+            println!("shoved {shove}: the lowest rib came {lowest:.0} mm from the floor");
+            assert!(
+                world.fighter_fallen(0) && lowest < 150.0,
+                "it did not fall on its chest"
+            );
+            assert!(lowest > 5.0, "a rib sank {:.0} mm into the floor", -lowest);
+        }
+    }
+
     /// A rib that breaks comes off the vertebrae: its two pieces move by
     /// themselves, the nearer still held on the spine by its joint, and the
     /// rest of the cage stays whole.

@@ -365,10 +365,14 @@ mod tests {
     /// What becomes of a fighter a jab knocks out from a few distances, to aim
     /// `a_fighter_knocked_out_lies_limp_then_gets_up` again after a change to
     /// the body moves how it falls (`cargo test --release --lib
-    /// print_knocked_out_by_jabs -- --ignored --nocapture`).
+    /// print_knocked_out_by_jabs -- --ignored --nocapture`; `RP_SET=NAME=VALUE`
+    /// for a body built another way).
     #[test]
     #[ignore = "prints what becomes of fighters knocked out; run with --ignored --nocapture"]
     fn print_knocked_out_by_jabs() {
+        if let Ok(set) = std::env::var("RP_SET") {
+            crate::scenarios::use_settings(crate::parse_settings(&[set]).expect("RP_SET"));
+        }
         let spacings: Vec<f64> = (0..16).map(|k| 0.50 + 0.005 * f64::from(k)).collect();
         let played = on_all_cores::all_in_order(spacings.len(), |index| {
             knocked_out_by_a_jab(spacings[index])
@@ -402,7 +406,7 @@ mod tests {
     /// it lies flat.
     #[test]
     fn a_fighter_knocked_out_lies_limp_then_gets_up() {
-        let seen = knocked_out_by_a_jab(0.54);
+        let seen = knocked_out_by_a_jab(0.51);
         assert!(
             seen.punched_down.is_none(),
             "a fighter punched at one down on the floor, at step {:?}",

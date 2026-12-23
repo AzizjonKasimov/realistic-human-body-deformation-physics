@@ -761,18 +761,18 @@ fn print_self_harm() {
 }
 
 /// A fighter lying on the floor keeps its joints
-/// (`Materials::joint_floor_passes`): moved by random aims, alone in try 4, it
-/// lies on its rear arm five seconds in, and the floor, putting the arm back
-/// after the shoulder's hold in each pass, passes only a part of its push on
-/// to the trunk behind it, so that the shoulder is squeezed open and slips,
-/// inside its range (and two seconds later the whole fighter flew apart).
+/// (`Materials::joint_floor_passes`): moved by random aims, alone in try 9, it
+/// lies on its rear arm three and a half seconds in, and the floor, putting the
+/// arm back after the shoulder's hold in each pass, passes only a part of its
+/// push on to the trunk behind it, so that the shoulder is squeezed open and
+/// slips, and a moment later the whole fighter flies apart.
 /// Held again against where the floor has put the arm, it stays whole, and so
 /// does every other joint.
 #[test]
 fn a_fighter_lying_on_its_arm_keeps_its_shoulder() {
     let hurt = |passes: &str| {
         let settings = [("joint_floor_passes".to_string(), passes.to_string())];
-        let (_, tally) = try_once(Company::Alone, &settings, 4, 5.0, false);
+        let (_, tally) = try_once(Company::Alone, &settings, 9, 5.0, false);
         tally.self_inflicted()
     };
     assert!(
