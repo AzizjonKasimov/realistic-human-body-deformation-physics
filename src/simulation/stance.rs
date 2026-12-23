@@ -1570,8 +1570,7 @@ impl World {
         };
         // An upper arm hangs on the collarbone, or on a side-view fighter's
         // spine.
-        let shoulder = outer == BonePart::UpperArm
-            && (!crate::trying("collarbone_only") || inner == BonePart::Collarbone);
+        let shoulder = outer == BonePart::UpperArm;
         let elbow = (inner, outer) == (BonePart::UpperArm, BonePart::Forearm);
         if shoulder || elbow {
             self.let_limb_go(self.joint_body(joint), limb);

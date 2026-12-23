@@ -343,8 +343,7 @@ impl World {
         self.loose_flesh = (ties.iter().zip(&self.cut_off).enumerate())
             .map(|(index, (&(all, broken), &cut_off))| {
                 let untied = all > 0 && broken == all;
-                (cut_off || untied || self.has_strayed(index))
-                    && (!self.moves_as_bone(index) || crate::trying("old_bony"))
+                (cut_off || untied || self.has_strayed(index)) && !self.moves_as_bone(index)
             })
             .collect();
     }
@@ -353,7 +352,7 @@ impl World {
     /// from its place on its bones as the substep began.
     fn has_strayed(&self, index: usize) -> bool {
         let point = &self.points[index];
-        if !self.side_fighter(point.body as usize) || crate::trying("old_strayed") {
+        if !self.side_fighter(point.body as usize) {
             return false;
         }
         let binding = &self.point_holds[index].posture;

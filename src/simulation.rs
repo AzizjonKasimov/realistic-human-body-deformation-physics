@@ -15,6 +15,7 @@ mod cuts;
 mod fatigue;
 mod feet_on_floor;
 mod fighter;
+mod fighter_insides;
 #[cfg(test)]
 mod folded_joints;
 mod grid;
@@ -1584,6 +1585,12 @@ pub struct OrganRegion {
     pub radius: Vec2,
     pub anchor_point: usize,
     pub anchor_offset: Vec2,
+    /// The bone it lies by, in a side-view fighter, and leans and falls with
+    /// (`fighter_insides.rs`). The front-view body's hang on `anchor_point`,
+    /// and stay upright.
+    pub on: Option<OrganPlace>,
+    /// Which way its height, `radius.y`, runs.
+    pub upright: Vec2,
     pub damage: f64,
     pub pressure_damage: f64,
     pub load_damage: f64,
@@ -1601,6 +1608,8 @@ impl Default for OrganRegion {
             radius: Vec2 { x: 1.0, y: 1.0 },
             anchor_point: MISSING_ANCHOR,
             anchor_offset: Vec2::default(),
+            on: None,
+            upright: Vec2 { x: 0.0, y: 1.0 },
             damage: 0.0,
             pressure_damage: 0.0,
             load_damage: 0.0,
@@ -1609,6 +1618,28 @@ impl Default for OrganRegion {
             rib_punctured: false,
             ruptured: false,
         }
+    }
+}
+
+/// Where an organ lies on a bone: along it and across it, as shares of its
+/// length (`stance::bone_frame`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OrganPlace {
+    pub bone: usize,
+    pub place: (f64, f64),
+}
+
+impl OrganRegion {
+    /// How far `point` is from the organ's middle, squared: 1 at its surface.
+    fn depth_of(&self, point: Vec2) -> f64 {
+        let off = subtract(point, self.center);
+        let (up, across) = (
+            off.x * self.upright.x + off.y * self.upright.y,
+            off.x * self.upright.y - off.y * self.upright.x,
+        );
+        let dx = across / self.radius.x.max(EPSILON);
+        let dy = up / self.radius.y.max(EPSILON);
+        dx * dx + dy * dy
     }
 }
 
@@ -4387,6 +4418,12 @@ impl World {
 
     fn update_organ_anchors(&mut self) {
         for organ in &mut self.organs {
+            if let Some(bone) = organ.on.and_then(|on| self.bones.get(on.bone)) {
+                let (tau, sigma) = organ.on.map_or((0.0, 0.0), |on| on.place);
+                organ.center = shaped_bones::on_bone(bone.a, bone.b, tau, sigma);
+                organ.upright = normalized(subtract(bone.b, bone.a), organ.upright);
+                continue;
+            }
             if organ.anchor_point != MISSING_ANCHOR && organ.anchor_point < self.points.len() {
                 organ.center = add(
                     self.points[organ.anchor_point].position,
@@ -5226,10 +5263,20 @@ impl World {
             .fold(0.0, f64::max)
     }
 
+    /// Whether the flesh round `organ` is on sheet `sheet` of body `body`:
+    /// seen from the side, an arm that lies over the chest on the screen is
+    /// not in the lung.
+    fn lies_round(&self, organ: &OrganRegion, body: u8, sheet: u8) -> bool {
+        self.points
+            .get(organ.anchor_point)
+            .is_some_and(|point| (point.body, point.sheet) == (body, sheet))
+    }
+
     fn organ_local_point_load(&self, organ: OrganRegion) -> f64 {
         self.points
             .iter()
             .filter(|point| point.layer == TissueLayer::Muscle)
+            .filter(|point| self.lies_round(&organ, point.body, point.sheet))
             .filter(|point| point_in_organ(point.position, organ))
             .map(|point| point.load)
             .fold(0.0, f64::max)
@@ -5239,6 +5286,7 @@ impl World {
         self.bones
             .iter()
             .filter(|bone| bone.fractured || bone.splinter)
+            .filter(|bone| self.lies_round(&organ, bone.body, bone.sheet))
             .filter_map(|bone| {
                 let t = segment_t(organ.center, bone.a, bone.b);
                 let closest = bone_point(*bone, t);
@@ -5302,9 +5350,7 @@ impl World {
                 1.0
             };
             let path_point = lerp(previous_tip, tip, path_t);
-            let dx = (path_point.x - organ.center.x) / organ.radius.x.max(EPSILON);
-            let dy = (path_point.y - organ.center.y) / organ.radius.y.max(EPSILON);
-            let normalized_distance = (dx * dx + dy * dy).sqrt();
+            let normalized_distance = organ.depth_of(path_point).sqrt();
             let average_radius = ((organ.radius.x + organ.radius.y) * 0.5).max(1.0);
             let normalized_reach = (reach / average_radius).max(0.06);
             if normalized_distance > 1.0 + normalized_reach {
@@ -5545,7 +5591,8 @@ impl World {
                 break;
             }
             let vessel = self.vessels[index];
-            if vessel.lacerated {
+            let with = self.points.get(vessel.anchor_a);
+            if vessel.lacerated || with.is_some_and(|point| !bone.lies_in_flesh_of(point)) {
                 continue;
             }
 
@@ -6424,7 +6471,7 @@ impl World {
             // sledgehammer, and far more to part it. Parted at one joint, a
             // back was solved joint by joint rather than as the chain it is
             // (`spine.rs`), and blew the body apart within a few steps.
-            if self.vertebra_name(joint.b).is_some() && !crate::trying("old_back") {
+            if self.vertebra_name(joint.b).is_some() {
                 self.pass_on_load(&joint);
                 continue;
             }
@@ -12130,9 +12177,7 @@ fn tool_organ_contact(
         shape.axis_end,
         segment_t(organ.center, shape.axis_start, shape.axis_end),
     );
-    let dx = (tool_point.x - organ.center.x) / organ.radius.x.max(EPSILON);
-    let dy = (tool_point.y - organ.center.y) / organ.radius.y.max(EPSILON);
-    let normalized_distance = (dx * dx + dy * dy).sqrt();
+    let normalized_distance = organ.depth_of(tool_point).sqrt();
     let average_radius = ((organ.radius.x + organ.radius.y) * 0.5).max(1.0);
     let reach = if shape.cutting_edge {
         extra_radius.max(0.0) + shape.influence * 0.55
@@ -12159,9 +12204,7 @@ fn tool_organ_contact(
 }
 
 fn point_in_organ(point: Vec2, organ: OrganRegion) -> bool {
-    let dx = (point.x - organ.center.x) / organ.radius.x.max(EPSILON);
-    let dy = (point.y - organ.center.y) / organ.radius.y.max(EPSILON);
-    dx * dx + dy * dy <= 1.0
+    organ.depth_of(point) <= 1.0
 }
 
 fn remap_joint_end(

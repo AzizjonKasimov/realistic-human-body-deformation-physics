@@ -288,6 +288,9 @@ impl World {
         }
         for mut organ in other.organs {
             organ.anchor_point = anchor(organ.anchor_point);
+            if let Some(on) = &mut organ.on {
+                on.bone = bone(on.bone);
+            }
             self.organs.push(organ);
         }
         for mut outline in other.outlines {
@@ -423,6 +426,10 @@ impl World {
         for organ in &mut world.organs {
             organ.center = place(organ.center);
             organ.anchor_offset = motion(organ.anchor_offset);
+            organ.upright = motion(organ.upright);
+            if let Some(on) = &mut organ.on {
+                on.place.1 = -on.place.1;
+            }
         }
         for outline in &mut world.outlines {
             outline.mirror();

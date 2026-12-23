@@ -1645,8 +1645,7 @@ impl World {
         // its sleeve (`sleeves.rs`), then lifted itself: its pieces, pulled to
         // the flesh by nothing that pulled back, drew the arm up by the elbow,
         // and the arm the flesh, again and again.
-        let one_way = attachment.holds_piece
-            && (!self.side_fighter(bone.body as usize) || crate::trying("old_holds"));
+        let one_way = attachment.holds_piece && !self.side_fighter(bone.body as usize);
         let flesh = if one_way {
             0.0
         } else {

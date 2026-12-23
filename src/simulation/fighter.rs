@@ -1593,21 +1593,20 @@ pub fn create_lone_boxer(mut materials: Materials) -> World {
     let mut world = body.clone();
     world.bodies[0].shadow = Some(shadow);
     // Struck by tools rather than by fists, his limbs break and tear.
-    if !crate::trying("old_sleeves") {
-        if let Some(rig) = world.bodies[0].fighter.clone() {
-            for side in Side::BOTH {
-                for hinge in [
-                    Hinge::Shoulder,
-                    Hinge::Elbow,
-                    Hinge::Hip,
-                    Hinge::Knee,
-                    Hinge::Ankle,
-                ] {
-                    world.add_sleeve(rig.hinge(hinge(side)));
-                }
+    if let Some(rig) = world.bodies[0].fighter.clone() {
+        for side in Side::BOTH {
+            for hinge in [
+                Hinge::Shoulder,
+                Hinge::Elbow,
+                Hinge::Hip,
+                Hinge::Knee,
+                Hinge::Ankle,
+            ] {
+                world.add_sleeve(rig.hinge(hinge(side)));
             }
         }
     }
+    world.add_insides();
     world.hand_fighters_to_the_ais();
     world
 }
