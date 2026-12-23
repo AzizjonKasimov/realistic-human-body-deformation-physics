@@ -154,7 +154,7 @@ impl World {
     /// go, the pull each carried with it, its legs no longer carry it, and it
     /// takes no more moves, lying limp for longer the further past the limit
     /// the blow went, until it comes to and gets up (`rise.rs`).
-    fn knock_out(&mut self, body: usize, measure: Measure, value: f64, limit: f64) {
+    pub(super) fn knock_out(&mut self, body: usize, measure: Measure, value: f64, limit: f64) {
         self.bodies[body].head.knocked_out = true;
         // Out for longer the harder the blow turned the head past the limit
         // (`rise.rs`).
@@ -316,6 +316,25 @@ pub(super) mod tests {
             world.step(dt, &InputState::default(), SCENARIO_WIDTH);
         }
         world
+    }
+
+    /// Whenever such a blow comes, it cracks the skull, or it throws the head at
+    /// 100 g or a little more and rocks its owner more often than not (Towns et
+    /// al. 2026). Before a throw of the head counted, a skull that stood the
+    /// blow stood it unmoved.
+    #[test]
+    fn a_hammer_blow_the_skull_stands_rocks_its_owner_more_often_than_not() {
+        let felt = all_in_order(10, |index| {
+            let wait = 60 + 10 * index;
+            let play =
+                format!("hammer:0.62,0.07:wait={wait}:down:0.02,0.07/12:wait=10:up:0.62,0.05/14");
+            let world = struck_on_the_head(&play, 0.5);
+            let turning = world.head_blows(0).1.round();
+            (world.skull_cracked(0), world.rocked(0).0 > 0, turning)
+        });
+        let cracked = felt.iter().filter(|(cracked, ..)| *cracked).count();
+        let rocked = felt.iter().filter(|(_, rocked, _)| *rocked).count();
+        assert!(cracked + rocked > 5 && rocked > 0, "{felt:?}");
     }
 
     /// A head whose turning a blow changes by more than a knockout takes,

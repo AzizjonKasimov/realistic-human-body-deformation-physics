@@ -2066,6 +2066,9 @@ impl World {
             let (share, worst) = self.break_share(i, from, to, normal);
             let blow = force * share;
             bone.bear_break_load(blow, worst, normal, Actor::Tool);
+            if self.is_fighters_skull(&bone) {
+                self.strike_head(bone.body as usize, force);
+            }
             self.debug.max_bone_load = self.debug.max_bone_load.max(bone.load);
             if !touches {
                 let should_fracture =

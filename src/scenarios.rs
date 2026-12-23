@@ -1875,6 +1875,9 @@ impl ScenarioResult {
         }
         self.max_tool_speed = self.max_tool_speed.max(debug.striker_speed);
         self.max_punch_speed = self.max_punch_speed.max(debug.punch_speed);
+        if moves_by_itself(world) {
+            self.max_punch_speed = self.max_punch_speed.max(LIVING_SPEED);
+        }
         self.max_head_turn = self.max_head_turn.max(head_turn_degrees(world));
         for (shift, _) in fist_offsets(world, self.fists_at_start.unwrap_or_default()) {
             self.max_fist_shift = self.max_fist_shift.max(shift);
@@ -2238,6 +2241,17 @@ pub fn run_at(
     result.finish(&world);
     (world, result)
 }
+
+/// Whether a side-view fighter is in `world`, which stands, falls, and strikes
+/// by its own muscles.
+pub fn moves_by_itself(world: &World) -> bool {
+    (0..world.body_count()).any(|body| world.fighter_doing(body).is_some())
+}
+
+/// How fast a body that moves by itself moves its own flesh, in pixels a
+/// second, 7.5 m/s: a fighter's fist flies at 8 to 10, and its head comes down
+/// at 5 when it falls.
+pub const LIVING_SPEED: f64 = 2400.0;
 
 /// The direction the handle points from the bat's barrel or the hammer's
 /// head, or the knife's blade or the fist points, while a tool is in play.

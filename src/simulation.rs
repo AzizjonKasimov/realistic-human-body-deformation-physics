@@ -6465,9 +6465,10 @@ impl World {
                 continue;
             }
             // A back of vertebrae holds whatever strikes it. A blow to a real
-            // one takes about 10 kN to hurt it (Bass et al. 2008, half of the
-            // dorsal blows of 10.2 kN; Forman and Perry 2015 broke ribs at
-            // their necks, and no back, at up to 10.5), a hard swing of a
+            // one takes about 10 kN to hurt it (even odds at 10.2, Bass et al.
+            // 2008, doi:10.1016/j.aap.2007.08.006; ribs broke at their necks
+            // under up to 10.5, Forman et al. 2015, doi:10.1016/
+            // j.jbiomech.2015.06.035), a hard swing of a
             // sledgehammer, and far more to part it. Parted at one joint, a
             // back was solved joint by joint rather than as the chain it is
             // (`spine.rs`), and blew the body apart within a few steps.

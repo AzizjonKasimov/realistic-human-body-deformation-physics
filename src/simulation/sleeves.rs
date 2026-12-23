@@ -6,7 +6,8 @@
 //! bone and hung in the air a forearm's length from the elbow, bare bone
 //! between. A real limb's flesh is one from the shoulder to the hand and holds
 //! a smashed limb together: skin tears at about 21 MPa (Ni Annaidh et al.
-//! 2012), so the skin round an elbow alone bears about a tonne.
+//! 2012, doi:10.1016/j.jmbbm.2011.08.016), so the skin round an elbow alone
+//! bears about a tonne.
 //!
 //! So the flesh nearest each joint, in the part beyond it, hangs on the joint
 //! by cords, each from a point of muscle to where the joint sits on the bone

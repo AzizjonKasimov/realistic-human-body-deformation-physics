@@ -31,6 +31,11 @@
 //!   doi:10.4085/1062-6050-52.6.02).
 //! - A neck that does not brace lets a blow turn the head about 10% more
 //!   (doi:10.1177/0363546513517869).
+//! - A blow that throws the head concusses too, however little it turns it:
+//!   at even odds at about 100 g (Towns et al. 2026, `THROWN_EVEN_ODDS`). A
+//!   punch's throw is not counted: Olympic boxers' hardest threw a dummy's
+//!   head at 58 g on average (Walilko, Viano and Bir 2005). A sledgehammer's
+//!   is (`World::strike_head`).
 //!
 //! So each punch that lands on a head is watched for the most it changes the
 //! head's turning within a blow's time, as a knockout is measured; then the
@@ -58,6 +63,25 @@ pub(super) const ROCK_EVEN_ODDS: f64 = 28.3;
 /// 9.9 rad/s (their coefficient of 0.002 per rad/s^2 times their 225.5 s^-1
 /// gives 0.451; the table's own points give this).
 const ROCK_SLOPE: f64 = 0.4439;
+
+/// How hard a blow must throw the head, in g, to concuss at even odds, and how
+/// steeply the chance rises with it, per g (Towns et al. 2026, doi:10.1007/
+/// s10439-026-04437-7, arXiv:2507.09098: 47 impacts that concussed athletes in
+/// seven sports and 3,805 that did not, measured by mouthguards; the slope is
+/// their Extended Data Table 6's). How hard a blow throws the head told a
+/// concussion better than how hard it turns it; ten of the 47 lost
+/// consciousness.
+const THROWN_EVEN_ODDS: f64 = 100.0;
+const THROWN_SLOPE: f64 = 0.0904;
+
+/// What an average man's head weighs, in kilograms, as the crash-test dummy's
+/// (Hybrid III, 50th percentile): what a tool's blow, over in a few
+/// thousandths of a second, throws before the neck has pulled at it.
+const HEAD_KG: f64 = 4.54;
+
+/// The least a tool's blow throws a head that is watched, in g: about an
+/// average blow of a football game, which concusses once in a thousand.
+const THROWN_LEAST: f64 = 25.0;
 
 /// How many steps a punch's blow on a head is watched for after it lands:
 /// the fist passes its momentum over 8 ms (`mover::BLOW_SECONDS`) and a
@@ -95,6 +119,13 @@ const LASTING_LATE_SECONDS: f64 = 0.026;
 /// 2012's logistic curve).
 pub(super) fn rock_chance(turn: f64, even_odds: f64) -> f64 {
     1.0 / (1.0 + libm::exp(-ROCK_SLOPE * (turn - even_odds)))
+}
+
+/// The turning, in radians a second, that concusses as often as a head thrown
+/// at `thrown` g does, where a turning of `even_odds` does so at even odds.
+fn as_turning(thrown: f64, even_odds: f64) -> f64 {
+    let logit = THROWN_SLOPE * (thrown - THROWN_EVEN_ODDS);
+    (even_odds + logit / ROCK_SLOPE).max(0.0)
 }
 
 /// A number from 0 to 1 drawn from `seed`, the same in every build
@@ -157,6 +188,28 @@ impl World {
         if let Some(state) = self.bodies.get_mut(body) {
             let most = state.rocked.watch.map_or(0.0, |(_, most)| most);
             state.rocked.watch = Some((substeps, most));
+        }
+    }
+
+    /// A tool strikes side-view fighter `body`'s skull with `load`, in the
+    /// units of a bone's strength: the blow is watched as a punch's is, and
+    /// how hard it throws the head counts as the turning that concusses as
+    /// often (`as_turning`). One that counts for more than the turning that
+    /// knocks out does so: at 128 g, a blow of 5.7 kN, if the skull stands it.
+    pub(super) fn strike_head(&mut self, body: usize, load: f64) {
+        let newtons = load / cover::LOAD_PER_NEWTON;
+        let thrown = newtons / (HEAD_KG * STANDARD_GRAVITY);
+        if thrown < THROWN_LEAST {
+            return;
+        }
+        let turning = as_turning(thrown, self.materials.rock_even_odds);
+        self.watch_blow(body);
+        if let Some((_, most)) = &mut self.bodies[body].rocked.watch {
+            *most = most.max(turning);
+        }
+        let limit = self.materials.knockout_turn;
+        if turning > limit && !self.knocked_out(body) && !self.fighter_fallen(body) {
+            self.knock_out(body, Measure::Turn, turning, limit);
         }
     }
 
@@ -333,6 +386,22 @@ mod tests {
         // A sparring blow almost never; a knockout's blow almost always.
         assert!(rock_chance(8.5, ROCK_EVEN_ODDS) < 0.001);
         assert!(rock_chance(34.0, ROCK_EVEN_ODDS) > 0.9);
+    }
+
+    /// A head thrown concusses as often as the athletes' did (Towns et al.
+    /// 2026), counted as the turning that does so as often.
+    #[test]
+    fn a_thrown_head_counts_as_the_turning_that_concusses_as_often() {
+        let chance = |thrown: f64| {
+            let turning = as_turning(thrown, ROCK_EVEN_ODDS);
+            rock_chance(turning, ROCK_EVEN_ODDS)
+        };
+        assert!((chance(100.0) - 0.5).abs() < 1.0e-9);
+        for (thrown, range) in [(25.0, 0.0005..0.003), (150.0, 0.98..0.995)] {
+            let got = chance(thrown);
+            assert!(range.contains(&got), "{thrown} g: {got}");
+        }
+        assert_eq!(as_turning(0.0, 5.0), 0.0);
     }
 
     #[test]

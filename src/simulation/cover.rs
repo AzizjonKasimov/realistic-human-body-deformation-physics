@@ -58,7 +58,8 @@ const BARE_BONE_STIFFNESS: f64 = 600_000.0;
 /// and Pratima 1999), which `FOREARM_STRENGTH` of `BONE_FRACTURE_IMPULSE`
 /// stands for in the units bone strengths use.
 const FOREARM_BREAKING_FORCE: f64 = 1370.0;
-const LOAD_PER_NEWTON: f64 = BONE_FRACTURE_IMPULSE * FOREARM_STRENGTH / FOREARM_BREAKING_FORCE;
+pub(super) const LOAD_PER_NEWTON: f64 =
+    BONE_FRACTURE_IMPULSE * FOREARM_STRENGTH / FOREARM_BREAKING_FORCE;
 
 /// How far the rib cage gives under a blow on a rib, as a spring of this
 /// many newtons a metre in series with the flesh and the tool: the rib
