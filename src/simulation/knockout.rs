@@ -406,7 +406,7 @@ mod tests {
     /// it lies flat.
     #[test]
     fn a_fighter_knocked_out_lies_limp_then_gets_up() {
-        let seen = knocked_out_by_a_jab(0.51);
+        let seen = knocked_out_by_a_jab(0.50);
         assert!(
             seen.punched_down.is_none(),
             "a fighter punched at one down on the floor, at step {:?}",
