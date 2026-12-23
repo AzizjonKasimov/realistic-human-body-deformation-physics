@@ -258,7 +258,11 @@ impl World {
             );
         }
         for (index, (point, hold)) in self.points.iter().zip(&self.point_holds).enumerate() {
-            if point.pinned || point.is_ghost() || self.loose_skin[index] {
+            if point.pinned
+                || point.is_ghost()
+                || self.loose_skin[index]
+                || (trying("b") && self.is_cut_off(index))
+            {
                 continue;
             }
             for slot in 0..2 {

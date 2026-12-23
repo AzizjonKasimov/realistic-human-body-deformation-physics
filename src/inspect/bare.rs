@@ -9,6 +9,7 @@
 //! watchdogs, judging a bone's middle against any skin, miss.
 
 use crate::draw::sheet_passes;
+use crate::scenarios::{SCENARIO_HEIGHT, SCENARIO_WIDTH};
 use crate::*;
 
 /// A bone with part of its axis bare, or of its outline, for a bone with a
@@ -81,9 +82,8 @@ pub fn shown(world: &World, bare: &BareBone) -> Option<Shown> {
     if bare.out < BONE_SHOWS_PX || bone.open_break {
         return None;
     }
-    let width = crate::scenarios::SCENARIO_WIDTH;
     Some(
-        if bare.farthest.x < SIDES_PX || bare.farthest.x > width - SIDES_PX {
+        if bare.farthest.x < SIDES_PX || bare.farthest.x > SCENARIO_WIDTH - SIDES_PX {
             Shown::AtSides
         } else if bone_in_a_wound(world, bone, bare.farthest) {
             Shown::InWound
@@ -102,6 +102,11 @@ pub fn shows_through_whole_skin(world: &World, bare: &BareBone) -> bool {
 const SAMPLE_SPACING: f64 = 1.0;
 /// The side of the grid's cells the flesh is filed in, in pixels.
 const CELL: f64 = 12.0;
+/// How far from the world's middle the grid reaches at the most, in pixels.
+/// Flesh lies farther only where the simulation has thrown it there; filed
+/// in a grid as wide as it reached, one piece flung far enough took all of
+/// the PC's memory (23 GB, 2026-12-23).
+const GRID_REACH: f64 = 2000.0;
 
 /// A piece of flesh drawn over bone: a triangle, or a cut's piece of one,
 /// and the pass that draws it.
@@ -264,6 +269,9 @@ struct Grid {
     columns: usize,
     rows: usize,
     cells: Vec<Vec<usize>>,
+    /// Every cover, for a place outside the grid, where some flesh lies out
+    /// there too (`GRID_REACH`); none where the grid holds it all.
+    outside: Vec<usize>,
 }
 
 impl Grid {
@@ -294,8 +302,19 @@ impl Grid {
                 columns: 0,
                 rows: 0,
                 cells: Vec::new(),
+                outside: Vec::new(),
             };
         }
+        let middle = Vec2 {
+            x: SCENARIO_WIDTH * 0.5,
+            y: SCENARIO_HEIGHT * 0.5,
+        };
+        let near = |at: Vec2| Vec2 {
+            x: at.x.clamp(middle.x - GRID_REACH, middle.x + GRID_REACH),
+            y: at.y.clamp(middle.y - GRID_REACH, middle.y + GRID_REACH),
+        };
+        let whole = near(low) == low && near(high) == high;
+        (low, high) = (near(low), near(high));
         let columns = ((high.x - low.x) / CELL).floor() as usize + 1;
         let rows = ((high.y - low.y) / CELL).floor() as usize + 1;
         let mut grid = Grid {
@@ -303,6 +322,11 @@ impl Grid {
             columns,
             rows,
             cells: vec![Vec::new(); columns * rows],
+            outside: if whole {
+                Vec::new()
+            } else {
+                (0..covers.len()).collect()
+            },
         };
         for (index, cover) in covers.iter().enumerate() {
             let corners = &cover.corners[..cover.count];
@@ -337,7 +361,8 @@ impl Grid {
         )
     }
 
-    /// The covers filed where `at` lies; none outside the grid.
+    /// The covers filed where `at` lies, or, outside the grid, every one
+    /// where some lie out there.
     fn near(&self, at: Vec2) -> impl Iterator<Item = &usize> {
         let inside = self.columns > 0
             && at.x >= self.origin.x
@@ -348,7 +373,7 @@ impl Grid {
             let (column, row) = self.cell(at);
             &self.cells[row * self.columns + column][..]
         } else {
-            &[][..]
+            &self.outside[..]
         };
         cell.iter()
     }

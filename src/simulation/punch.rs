@@ -775,7 +775,11 @@ impl World {
             }
         }
         for (index, point) in self.points.iter().enumerate() {
-            if point.pinned || point.is_ghost() || point.body as usize != swing.body {
+            if point.pinned
+                || point.is_ghost()
+                || point.body as usize != swing.body
+                || (trying("b") && self.is_cut_off(index))
+            {
                 continue;
             }
             for (side, link) in [inner, outer].into_iter().enumerate() {
@@ -837,8 +841,11 @@ impl World {
                 }
             }
         }
+        let off: Vec<bool> = (0..self.points.len())
+            .map(|index| trying("b") && self.is_cut_off(index))
+            .collect();
         for (index, point) in self.points.iter_mut().enumerate() {
-            if point.pinned || point.is_ghost() || point.body as usize != swing.body {
+            if point.pinned || point.is_ghost() || point.body as usize != swing.body || off[index] {
                 continue;
             }
             let at = point.previous;

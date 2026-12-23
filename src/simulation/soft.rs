@@ -353,6 +353,7 @@ impl World {
         // fiber for them each substep took a fiftieth of its step.
         let ghosts = self.points.iter().any(Point::is_ghost);
         self.split_step_into_substeps(substeps);
+        self.cut_off = self.flesh_cut_off();
         for substep in 0..substeps {
             // Work kept from an earlier substep no longer holds.
             self.substeps_begun += 1;
@@ -593,7 +594,14 @@ impl World {
                 point.previous = point.home;
                 continue;
             }
-            let travel = scale(subtract(point.position, point.previous), keep);
+            let mut travel = scale(subtract(point.position, point.previous), keep);
+            if trying("d") {
+                let most = 10_000.0 * h;
+                let far = hypot(travel.x, travel.y);
+                if far > most {
+                    travel = scale(travel, most / far);
+                }
+            }
             point.previous = point.position;
             point.position = add(point.position, travel);
             point.position.y += fall;

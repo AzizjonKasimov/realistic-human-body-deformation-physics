@@ -10,6 +10,7 @@ mod bony_ends;
 mod bruises;
 mod clash;
 mod cover;
+mod cut_off;
 mod cuts;
 mod fatigue;
 mod feet_on_floor;
@@ -78,7 +79,9 @@ pub use fighter::{
 pub use journal::{Actor, Event, EventKind, Journal, Measure, StepNote, Subject};
 pub use motion::MotionSnapshot;
 pub use mover::{Move, Mover};
-pub use phases::{PhaseClock, PhaseTime, PhaseTimes, Pushes, Traced, TracedStage};
+pub use phases::{
+    EnergyGiven, EnergyPart, PhaseClock, PhaseTime, PhaseTimes, Pushes, Traced, TracedStage,
+};
 pub use punch::Punch;
 pub use settling::Carry;
 pub use shaped_bones::BoneShape;
@@ -2573,6 +2576,9 @@ pub struct World {
     /// What each phase pushed each body by, while that is added up
     /// ([`World::weigh_pushes`]).
     pub(super) pushes: Option<Pushes>,
+    /// What each phase of the step gives each part of the body, while asked
+    /// for ([`World::weigh_energy`]).
+    energy: Option<EnergyGiven>,
     /// What has happened to the body, when a journal is kept
     /// ([`World::keep_journal`]).
     journal: Option<Journal>,
@@ -2651,6 +2657,8 @@ pub struct World {
     /// Each point of skin come away from the muscle under it this substep,
     /// which no bone carries with its flesh (`World::loose_skin`).
     loose_skin: Vec<bool>,
+    /// Which points of flesh are cut or torn off their body (`cut_off.rs`).
+    cut_off: Vec<bool>,
     /// The flesh each bone carries in its piece this substep, each point
     /// with its share (`sides::share_of`).
     side_flesh: Vec<Vec<(usize, f64)>>,
@@ -2746,6 +2754,7 @@ impl World {
             trace_time: 0.0,
             trace_call: 0,
             pushes: None,
+            energy: None,
             journal: None,
             grid: grid::SpatialGrid::default(),
             inverse_masses: Vec::new(),
@@ -2773,6 +2782,7 @@ impl World {
             foot_floor_shares: Vec::new(),
             side_motion: Vec::new(),
             loose_skin: Vec::new(),
+            cut_off: Vec::new(),
             side_flesh: Vec::new(),
             side_bones: Vec::new(),
             settling: Vec::new(),

@@ -91,6 +91,12 @@ pub struct SideFight {
     pub bone_shown_px: [f64; 2],
     pub bone_in_wounds: [u32; 2],
     pub bone_shown_at_sides: [u32; 2],
+    /// The farthest its living flesh strayed off its place on the bones, in
+    /// pixels, and on which step, and the most a side of a living triangle
+    /// was longer than built (`inspect::strays`).
+    pub flesh_off_px: [f64; 2],
+    pub flesh_off_step: [u32; 2],
+    pub flesh_stretched_px: [f64; 2],
     /// The steps on which, while it was down, a joint of it that still
     /// joined its bones stood [`JOINT_FOLDS_DEG`] or more past its range
     /// with its own muscles not pushing it there (`inspect::bent_joints`),
@@ -136,6 +142,9 @@ crate::words_of!(SideFight {
     bone_shown_px,
     bone_in_wounds,
     bone_shown_at_sides,
+    flesh_off_px,
+    flesh_off_step,
+    flesh_stretched_px,
     joints_folded,
     joint_folded_deg,
     joint_folded_most,
@@ -244,6 +253,13 @@ pub fn play_side_fight_timed(
             / dt
             * metres;
         fight.fastest = fight.fastest.max(fastest);
+        for (body, stray) in crate::inspect::strays(&world).iter().take(2).enumerate() {
+            if stray.off > fight.flesh_off_px[body] {
+                fight.flesh_off_px[body] = stray.off;
+                fight.flesh_off_step[body] = step as u32 + 1;
+            }
+            fight.flesh_stretched_px[body] = fight.flesh_stretched_px[body].max(stray.stretched);
+        }
         // Through whole skin, in a wound, and near the sides.
         let mut shown = [[false; 3]; 2];
         wounded.resize(world.bones.len(), false);
