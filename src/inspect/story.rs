@@ -24,7 +24,6 @@ fn told_alone(subject: Subject) -> bool {
             | Subject::Limb(_)
             | Subject::Organ(_)
             | Subject::Vessel(_)
-            | Subject::Cavity(_)
     )
 }
 

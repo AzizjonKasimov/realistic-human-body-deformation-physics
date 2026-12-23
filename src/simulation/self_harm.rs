@@ -283,7 +283,7 @@ fn start(company: Company, settings: &[(String, String)]) -> World {
         }
         world.step(dt, &InputState::default(), crate::scenarios::SCENARIO_WIDTH);
     }
-    world.hand_the_ais_to_training(None, true, None, false);
+    world.hand_the_ais_to_training(false);
     world
 }
 
@@ -333,7 +333,7 @@ fn try_once(
     let mut aims: Vec<Aims> = (0..fighters)
         .map(|body| Aims::new(seed * 2 + body as u64 + 1))
         .collect();
-    let joints = if super::follow::has_toes(&world, 0) {
+    let joints = if super::reading::has_toes(&world, 0) {
         ACTION_SIZE
     } else {
         super::training::POSE_JOINTS

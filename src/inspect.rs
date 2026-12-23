@@ -10,7 +10,6 @@ mod bare;
 mod blame;
 mod digest;
 mod follow;
-mod give;
 mod joints;
 mod names;
 mod skin_over;
@@ -22,11 +21,10 @@ pub use bare::{bare_bones, shown, shows_through_whole_skin, BareBone, Shown};
 pub use blame::{blame, blame_by_step, Blame, BlameTarget, PhasePush};
 pub use digest::digest;
 pub use follow::{follow_bone, followed_phases, tied_flesh};
-pub use give::{skin_give, skin_on_bone, skin_pressed_in};
 pub use joints::{bent_joints, follow_joint, followed_joint, joint_lines, BentJoint};
 pub use names::{
-    actor_name, bone_name, joint_name, measure_text, nearest_bone, place_name, place_name_on,
-    subject_name, subject_part, subject_spec, tool_name,
+    actor_name, bone_name, joint_name, measure_text, place_name, place_name_on, subject_name,
+    subject_part, subject_spec, tool_name,
 };
 pub use skin_over::{follow_skin, followed_skin};
 pub use story::{story, totals};

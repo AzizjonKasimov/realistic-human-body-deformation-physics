@@ -180,7 +180,7 @@ impl World {
             })
     }
 
-    /// Marks each hand and foot a tool, not a fist, presses this substep,
+    /// Marks each hand and foot a tool presses this substep,
     /// through the flesh held mostly to it: its joint holds it on its light
     /// bone while it is pressed, as the tool shoves it out of its way by
     /// where it is, whatever it weighs. Held with its flesh to a leg or an
@@ -194,7 +194,7 @@ impl World {
     /// flung flesh in 6 of 45 runs.
     fn measure_tool_pressed(&mut self) {
         let mut pressed = vec![false; self.bones.len()];
-        for point in self.tool_pressed_points() {
+        for point in self.pressed_points() {
             let binding = self.point_holds[point].posture;
             for slot in 0..2 {
                 let bone = binding.bones[slot];

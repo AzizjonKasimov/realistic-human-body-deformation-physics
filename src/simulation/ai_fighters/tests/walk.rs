@@ -14,7 +14,7 @@
 //! `print_ai_reaction` presses), on all cores. For standing, stepping in and
 //! stepping out: how fast the hips went along the floor while the step was
 //! asked (0.7 s; the step's pay asks 1.03 m/s in and 0.99 out,
-//! `one_ai::recorded_speed`), how far, the falls (the fighter going down,
+//! `one_ai::STEP_IN_SPEED`), how far, the falls (the fighter going down,
 //! `World::fighter_fallen`), the share of steps down, how far the hands
 //! stood off their guards (`World::guard_off`), and each joint group's
 //! wobble against the recorded person's (`print_punch_reach_and_shake`'s

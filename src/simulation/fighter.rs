@@ -1523,7 +1523,16 @@ fn weigh_parts(world: &mut World, rig: &Rig, sheet_of_bone: &[usize]) {
 /// middle, at the scenarios' size, on the scenarios' floor
 /// (`crate::world_frame`).
 pub fn side_fighter_frames_at(spacing: f64) -> [BodyFrame; 2] {
-    crate::fighter_frames_at(spacing)
+    let frame = crate::world_frame();
+    let middle = crate::scenarios::SCENARIO_WIDTH * 0.5;
+    let half = spacing * frame.height * 0.5;
+    [middle - half, middle + half].map(|x| BodyFrame {
+        origin: Vec2 {
+            x,
+            y: frame.origin.y,
+        },
+        height: frame.height,
+    })
 }
 
 /// How far apart two side-view fighters' hips stand at the start, in body

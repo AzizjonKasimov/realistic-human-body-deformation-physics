@@ -138,11 +138,11 @@ impl Thrown {
     }
 }
 
-/// `world`'s fighters moved by `ais`.
-fn put_ais(world: &mut World, ais: &'static TrainedAis) {
+/// `world`'s fighters moved by `policy`.
+fn put_ai(world: &mut World, policy: &'static Policy) {
     for state in &mut world.bodies {
         if let Some(ai) = state.ai.as_mut() {
-            ai.ais = ais;
+            ai.policy = policy;
         }
     }
 }
@@ -195,23 +195,22 @@ pub(super) fn sees_last_action(world: &World, policy: &Policy) -> bool {
 
 /// The left fighter's `clip` thrown at a fighter standing still, `spacing`
 /// body heights apart, in the practice training uses (`World::practise_ais`),
-/// both fighters moved by `ais`; with `proper`, the check moves the
+/// both fighters moved by `policy`; with `proper`, the check moves the
 /// punching arm itself (`proper_arm`) from the AI's first action after the
 /// key, as the game's punch starts, until the punch lands or `FORCED_FOR`.
-fn throw(ais: &'static TrainedAis, spacing: f64, clip: Clip, proper: bool) -> Thrown {
+fn throw(policy: &'static Policy, spacing: f64, clip: Clip, proper: bool) -> Thrown {
     let made = if clip == Clip::Jab {
         Move::Jab
     } else {
         Move::Cross
     };
     let mut world = fighters_at(spacing);
-    put_ais(&mut world, ais);
+    put_ai(&mut world, policy);
     for _ in 0..SETTLE {
         step_world(&mut world, &[]);
     }
-    let policy = ais.free.as_ref().expect("the run's one AI (free.bin)");
     let last_action = sees_last_action(&world, policy);
-    world.hand_the_ais_to_training(None, true, None, last_action);
+    world.hand_the_ais_to_training(last_action);
     // Paid as the run's training paid (`ai_pay`): paid the old way, a run
     // paid only for its punches' landings was told a missed punch was paid
     // almost as much as one that landed (run landpay5).
@@ -323,12 +322,12 @@ struct PunchTries {
 }
 
 impl PunchTries {
-    fn of(ais: &'static TrainedAis, clip: Clip) -> PunchTries {
+    fn of(policy: &'static Policy, clip: Clip) -> PunchTries {
         let tries: Vec<(Thrown, Thrown)> =
             crate::simulation::on_all_cores::all_in_order(SPACINGS.len(), |index| {
                 (
-                    throw(ais, SPACINGS[index], clip, false),
-                    throw(ais, SPACINGS[index], clip, true),
+                    throw(policy, SPACINGS[index], clip, false),
+                    throw(policy, SPACINGS[index], clip, true),
                 )
             });
         let (own, proper) = tries.into_iter().unzip();
@@ -415,11 +414,11 @@ impl Fights {
     }
 }
 
-fn play_fights(ais: &'static TrainedAis) -> Fights {
+fn play_fights(policy: &'static Policy) -> Fights {
     let each: Vec<Fights> =
         crate::simulation::on_all_cores::all_in_order(FIGHTS as usize, |index| {
             let mut world = fighters();
-            put_ais(&mut world, ais);
+            put_ai(&mut world, policy);
             let dt = world.materials.fixed_dt;
             let mut moves = RandomMoves::new(index as u64 + 1);
             let mut fights = Fights::default();
@@ -464,7 +463,7 @@ fn play_fights(ais: &'static TrainedAis) -> Fights {
                         let clip = world.bodies[body]
                             .ai
                             .as_ref()
-                            .map_or(Clip::Stand, |ai| ai.follow.clip);
+                            .map_or(Clip::Stand, |ai| ai.clip);
                         fights
                             .falls
                             .push((clip, clock - hit_at[body] <= 0.5, crowded));
@@ -475,7 +474,7 @@ fn play_fights(ais: &'static TrainedAis) -> Fights {
                     let Some(ai) = world.bodies[body].ai.as_ref() else {
                         continue;
                     };
-                    let starting = ai.action.is_some_and(|action| action.steps == 1);
+                    let starting = ai.action == Some(1);
                     if down {
                         turns[body].clear();
                     } else if starting && ai.settling == 0 {
@@ -547,12 +546,12 @@ fn shake_findings(fights: &Fights) -> Vec<Finding> {
 /// in and one step out move the left fighter's hips, in centimetres, and
 /// how fast the gap between the two closes while both stand with no key,
 /// in centimetres a second (positive: they creep together).
-fn distance_keeping(ais: &'static TrainedAis) -> (f64, f64, f64) {
+fn distance_keeping(policy: &'static Policy) -> (f64, f64, f64) {
     let gap = |world: &World| world.hips_room(0) * METRES * 100.0;
     let hips = |world: &World| read_fighter(world, 0).hips.0 * METRES * 100.0;
     let step = |made: Option<Move>| -> f64 {
         let mut world = fighters();
-        put_ais(&mut world, ais);
+        put_ai(&mut world, policy);
         for _ in 0..90 {
             step_world(&mut world, &[]);
         }
@@ -569,7 +568,7 @@ fn distance_keeping(ais: &'static TrainedAis) -> (f64, f64, f64) {
     let forward = step(Some(Move::StepIn));
     let back = -step(Some(Move::StepOut));
     let mut world = fighters();
-    put_ais(&mut world, ais);
+    put_ai(&mut world, policy);
     for _ in 0..60 {
         step_world(&mut world, &[]);
     }
@@ -629,7 +628,7 @@ impl StepFeet {
 /// leaves the floor once, swings a few centimetres above it, and goes about
 /// as far as it moves, where a fighter shaking its way forward jitters its
 /// feet (run free15, the user's report, 2026-12-06).
-fn step_feet(ais: &'static TrainedAis) -> [StepFeet; 2] {
+fn step_feet(policy: &'static Policy) -> [StepFeet; 2] {
     let feet = |world: &World| {
         read_fighter(world, 0)
             .feet
@@ -637,7 +636,7 @@ fn step_feet(ais: &'static TrainedAis) -> [StepFeet; 2] {
     };
     [Move::StepIn, Move::StepOut].map(|made| {
         let mut world = fighters();
-        put_ais(&mut world, ais);
+        put_ai(&mut world, policy);
         for _ in 0..90 {
             step_world(&mut world, &[]);
         }
@@ -730,17 +729,17 @@ fn training_trend(folder: &std::path::Path) -> Option<((f64, f64), (f64, f64))> 
     Some((mean(&|m| m <= 1.0), mean(&|m| m > last - 1.0)))
 }
 
-/// The run's AIs saved each minute (`minute_K/ais` beside `RP_AIS`), in
+/// The run's AI as saved each minute (`minute_K/ais` beside `RP_AIS`), in
 /// order.
-fn minute_ais(folder: &std::path::Path) -> Vec<(u32, &'static TrainedAis)> {
+fn minute_ais(folder: &std::path::Path) -> Vec<(u32, &'static Policy)> {
     let Some(run) = folder.parent() else {
         return Vec::new();
     };
     (1..=20)
         .filter_map(|minute| {
             let path = run.join(format!("minute_{minute}")).join("ais");
-            let ais = TrainedAis::from_folder(&path).ok()?;
-            Some((minute, &*Box::leak(Box::new(ais))))
+            let policy = ai_from_folder(&path).ok()?;
+            Some((minute, &*Box::leak(Box::new(policy))))
         })
         .collect()
 }
@@ -784,7 +783,7 @@ fn outcome(thrown: &Thrown) -> String {
 /// learned it (training); paid no more, the scoring is wrong. Where it does
 /// no better either, it is a limit: of the distance, if a farther try did
 /// well, or of the body and the punch's technique.
-fn punch_findings(tries: &PunchTries, minutes: &[(u32, &'static TrainedAis)]) -> Vec<Finding> {
+fn punch_findings(tries: &PunchTries, minutes: &[(u32, &'static Policy)]) -> Vec<Finding> {
     let name = tries.name();
     let hard = tries.hard();
     let good = |thrown: &Thrown| {
@@ -898,7 +897,7 @@ fn punch_findings(tries: &PunchTries, minutes: &[(u32, &'static TrainedAis)]) ->
             let at = learning[0];
             let values: Vec<(u32, Thrown)> = minutes
                 .iter()
-                .map(|&(minute, ais)| (minute, throw(ais, SPACINGS[at], tries.clip, false)))
+                .map(|&(minute, early)| (minute, throw(early, SPACINGS[at], tries.clip, false)))
                 .collect();
             lost = values
                 .iter()
@@ -1204,19 +1203,18 @@ fn print_ai_diagnosis() {
     let folder =
         std::path::PathBuf::from(std::env::var("RP_AIS").expect("RP_AIS names a run's ais folder"));
     let world = fighters();
-    let ais: &'static TrainedAis = world.bodies[0].ai.as_ref().expect("an AI fighter").ais;
-    assert!(ais.free.is_some(), "RP_AIS holds no one AI (free.bin)");
+    let policy = world.bodies[0].ai.as_ref().expect("an AI fighter").policy;
     let minutes = minute_ais(&folder);
     let tries = [
-        PunchTries::of(ais, Clip::Jab),
-        PunchTries::of(ais, Clip::Cross),
+        PunchTries::of(policy, Clip::Jab),
+        PunchTries::of(policy, Clip::Cross),
     ];
-    let fights = play_fights(ais);
+    let fights = play_fights(policy);
     let first = minutes
         .first()
         .map(|&(minute, early)| (minute, play_fights(early)));
-    let keeping = distance_keeping(ais);
-    let steps = step_feet(ais);
+    let keeping = distance_keeping(policy);
+    let steps = step_feet(policy);
     let trend = training_trend(&folder);
     let mut found: Vec<Finding> = tries
         .iter()

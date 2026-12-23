@@ -174,22 +174,6 @@ impl Pushes {
             .fold(Vec2::default(), |sum, &push| add(sum, push))
     }
 
-    /// Adds another stretch's pushes to these.
-    pub fn add(&mut self, other: &Pushes) {
-        for (name, pushed) in &other.phases {
-            for (body, &push) in pushed.iter().enumerate() {
-                self.note(name, body, push);
-            }
-        }
-        for &(first, second, push) in &other.met {
-            self.note_met(first, second, push);
-        }
-        for &(first, second, push) in &other.skins {
-            self.note_skin(first, second, push);
-        }
-        self.note_holds(&other.holds);
-    }
-
     pub(super) fn note_skin(&mut self, first: (u8, u8), second: (u8, u8), push: Vec2) {
         match self
             .skins

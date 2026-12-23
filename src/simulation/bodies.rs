@@ -1,7 +1,7 @@
-//! Several bodies in one world. A fight puts two fighters in the same world,
-//! each standing in its own place at the same size (`crate::fighter_frames`):
-//! their flesh and bones lie in the world's one set of lists, so the solver,
-//! the tools, and the blows treat them alike, and each point and bone is
+//! Several bodies in one world. A fight puts two side-view fighters in the
+//! same world (`create_side_fighters`), each standing in its own place at the
+//! same size: their flesh and bones lie in the world's one set of lists, so
+//! the solver and the blows treat them alike, and each point and bone is
 //! marked with the body it belongs to. What is a body's own beyond its flesh
 //! and bones (its blood, its limbs that hang, the punches its arms throw, and
 //! the bones it has broken) lies in its [`BodyState`].
@@ -22,15 +22,11 @@ pub struct BodyState {
     /// Which limbs hang from a broken bone, their muscles let go, in the
     /// order of [`Limb::index`].
     pub(super) limp_limbs: [bool; 4],
-    /// The punch each arm is throwing, the viewer's left arm first
-    /// (`punch.rs`).
+    /// The punch each arm of the front-view body is throwing, the viewer's
+    /// left arm first (`punch.rs`).
     pub(super) punches: [Option<Punch>; 2],
-    /// Whether it holds a lean back (`World::hold_lean`), and the lean it
-    /// is holding or coming back upright from (`lean.rs`).
-    pub(super) lean_held: bool,
-    pub(super) lean: Option<super::lean::Lean>,
-    /// How far its punches and leans carry its hips toward or away from
-    /// what they hit, in pixels, from where they are held (`stance.rs`).
+    /// How far its punches carry its hips the way they go, in pixels, from
+    /// where they are held (`stance.rs`).
     pub(super) hip_shift: Vec2,
     /// Whether it was built as another body's mirror image
     /// ([`World::mirrored`]), so what was taken on a bone's left as the
@@ -64,8 +60,6 @@ impl BodyState {
             blood_volume: materials.blood_volume_capacity.max(0.0),
             limp_limbs: [false; 4],
             punches: [None, None],
-            lean_held: false,
-            lean: None,
             hip_shift: Vec2::default(),
             mirrored: false,
             fractures: [0; BONE_PARTS],
@@ -132,33 +126,6 @@ impl World {
         let first = pieces().min_by(|a, b| a.cover_from.total_cmp(&b.cover_from))?;
         let last = pieces().max_by(|a, b| a.cover_to.total_cmp(&b.cover_to))?;
         Some((first.home_a, last.home_b))
-    }
-
-    /// Body `body`'s arm on the side of the world the other bodies stand on,
-    /// the one a fighter punches its opponent with: for the left fighter its
-    /// right arm, and for its mirror image beside it, the arm of the same
-    /// name, which the mirror puts on the left.
-    pub fn inner_arm(&self, body: usize) -> Limb {
-        let middle = self.midline_of(body).unwrap_or(0.0);
-        let others: Vec<f64> = (0..self.bodies.len())
-            .filter(|&other| other != body)
-            .filter_map(|other| self.midline_of(other))
-            .collect();
-        let toward = others.iter().map(|x| x - middle).sum::<f64>();
-        let right_shoulder = self
-            .bones
-            .iter()
-            .find(|bone| {
-                bone.part == BonePart::UpperArm
-                    && bone.limb == Limb::RightArm
-                    && bone.body as usize == body
-            })
-            .map_or(middle + 1.0, |bone| bone.home_a.x);
-        if (right_shoulder - middle) * toward >= 0.0 {
-            Limb::RightArm
-        } else {
-            Limb::LeftArm
-        }
     }
 
     /// Where body `body`'s midline lies across the world: where its spine
@@ -480,96 +447,9 @@ impl World {
     }
 }
 
-/// Two fighters side by side in one world, the viewer's left one first,
-/// each where [`crate::fighter_frames`] puts it: the scenarios' body built
-/// once and moved there (`World::move_across`), and its mirror image beside
-/// it, so the two face each other as mirror images and are solved alike.
-pub fn create_fighters(materials: Materials) -> World {
-    create_fighters_at(materials, crate::FIGHTER_SPACING)
-}
-
-/// Two fighters as [`create_fighters`] builds them, `spacing` body heights
-/// apart.
-pub fn create_fighters_at(materials: Materials, spacing: f64) -> World {
-    fighters_from(
-        &create_layered_body_in(crate::world_frame(), materials),
-        spacing,
-    )
-}
-
-/// Two fighters made of `body`, one body built where the scenarios stand it
-/// ([`crate::world_frame`]): it moves to where the first fighter stands and
-/// its mirror image to where the second does, `spacing` body heights apart.
-pub fn fighters_from(body: &World, spacing: f64) -> World {
-    let built = crate::world_frame();
-    let [left, right] = crate::fighter_frames_at(spacing);
-    let mut twin = body.mirrored(built.origin.x);
-    twin.move_across(right.origin.x - built.origin.x);
-    let mut world = body.clone();
-    world.move_across(left.origin.x - built.origin.x);
-    world.add_body(twin);
-    world
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scenarios::SCENARIO_WIDTH;
-
-    /// The two fighters stand side by side as mirror images, and stay so at
-    /// rest: the right one is the left one's mirror image, point for point,
-    /// solved in the same order.
-    #[test]
-    fn two_fighters_stand_as_mirror_images() {
-        let mut world = create_fighters(Materials::default());
-        assert_eq!(world.body_count(), 2);
-        let half = world.points().len() / 2;
-        let bones = world.bones().len() / 2;
-        let [left, right] = crate::fighter_frames();
-        let middle = (left.origin.x + right.origin.x) * 0.5;
-        let apart = |world: &World| {
-            let points = (0..half).map(|index| {
-                let (a, b) = (
-                    world.points()[index].position,
-                    world.points()[half + index].position,
-                );
-                (a.x + b.x - 2.0 * middle).abs().max((a.y - b.y).abs())
-            });
-            let bone_ends = (0..bones).map(|index| {
-                let (a, b) = (world.bones()[index], world.bones()[bones + index]);
-                (a.a.x + b.a.x - 2.0 * middle)
-                    .abs()
-                    .max((a.a.y - b.a.y).abs())
-                    .max((a.b.x + b.b.x - 2.0 * middle).abs())
-            });
-            points.chain(bone_ends).fold(0.0, f64::max)
-        };
-        assert!(
-            world.points()[..half].iter().all(|point| point.body == 0)
-                && world.points()[half..].iter().all(|point| point.body == 1),
-            "each fighter's flesh is marked as its own"
-        );
-        assert!(
-            apart(&world) < 1.0e-6,
-            "built {:.2e} px off mirror images",
-            apart(&world)
-        );
-        let dt = world.materials().fixed_dt;
-        for _ in 0..120 {
-            world.step(dt, &InputState::default(), SCENARIO_WIDTH);
-        }
-        assert!(
-            apart(&world) < 1.0e-3,
-            "after two seconds at rest the fighters stand {:.2e} px off mirror images",
-            apart(&world)
-        );
-        let still = world
-            .points()
-            .iter()
-            .map(|point| distance(point.position, point.previous) / dt)
-            .fold(0.0, f64::max);
-        assert!(still < 5.0, "a fighter at rest still moves {still:.1} px/s");
-    }
 
     /// A thigh broken twice is still found as it was built: what is drawn by
     /// it, such as a fighter's shorts, stays where it was.

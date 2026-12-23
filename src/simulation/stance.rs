@@ -302,8 +302,8 @@ struct StandingLeg {
 /// A foot standing on the floor, held where it stands as the friction under
 /// a foot bearing its share of the body's weight holds it. A front-view body
 /// is held up at the hips (`HipHold`), which carry its weight, so its feet
-/// press the floor too lightly for friction to hold them: as a punch or a
-/// lean shifted the hips, the legs swung from them like a pendulum, the feet
+/// press the floor too lightly for friction to hold them: as a punch
+/// shifted the hips, the legs swung from them like a pendulum, the feet
 /// sliding 40 cm and the near one lifting 8 cm. Held as a loaded foot is, a
 /// foot stays where it stands and the leg leans between it and the hips;
 /// pushed sideways harder than friction holds, it slides, and lifted harder
@@ -799,9 +799,9 @@ impl World {
                 ),
                 _ => (1.0 / w, 1.0 / w),
             };
-            // A punch carries the hips toward what it hits (`punch.rs`), a
-            // lean away from it (`lean.rs`), and they sink as far as the leg
-            // below needs to still reach its planted foot.
+            // A punch carries the hips the way it goes (`punch.rs`), and they
+            // sink as far as the leg below needs to still reach its planted
+            // foot.
             let mut shift = self.bodies[self.bone_body(hold.bone)].hip_shift;
             shift.y += self.lunge_drop(&hold, shift.x);
             let target = add(add(hold.home, hold.aim), shift);
@@ -901,19 +901,17 @@ impl World {
         })
     }
 
-    /// While a punch or a lean carries the hips across, aims each standing
-    /// leg's hip, knee, and ankle so that the leg reaches from where its hip
-    /// is now to its foot planted on the floor, as a person's legs lean in
-    /// under hips shifted far to one side: the far leg straightens and the
-    /// near one bends, the thigh and shin solved as two sides of a triangle
-    /// whose third runs from hip to ankle (`standing_leg`), and the ankle
-    /// keeps the foot flat on the floor. Each angle is taken between two
-    /// directions, never from the window's axes, so two fighters standing as
-    /// mirror images aim their legs as mirror images to the last bit. Held
-    /// at the angles they stand at, the hips' and knees' muscles, turning
-    /// the legs with their flesh (`sides.rs`), swung each leg out with the
-    /// hips: leaned back 25 cm, the far foot rose 16 px off the floor and
-    /// slid 35 px.
+    /// While a punch carries the hips across, aims each standing leg's hip,
+    /// knee, and ankle so that the leg reaches from where its hip is now to
+    /// its foot planted on the floor, as a person's legs lean in under hips
+    /// shifted far to one side: the far leg straightens and the near one
+    /// bends, the thigh and shin solved as two sides of a triangle whose
+    /// third runs from hip to ankle (`standing_leg`), and the ankle keeps the
+    /// foot flat on the floor. Each angle is taken between two directions,
+    /// never from the window's axes, so a body and its mirror image aim their
+    /// legs as mirror images to the last bit. Held at the angles they stand
+    /// at, the hips' and knees' muscles, turning the legs with their flesh
+    /// (`sides.rs`), swung each leg out with the hips.
     pub(super) fn lean_legs_in(&mut self) {
         let turn_between = |from: Vec2, to: Vec2| libm::atan2(cross(from, to), dot(from, to));
         for hip in 0..self.bone_joints.len() {
@@ -1415,10 +1413,10 @@ impl World {
                 self.bone_joints[index].drive_impulse = 0.0;
                 continue;
             }
-            // A punch's or a lean's muscles move the whole limb or trunk
-            // (`punch.rs`, `lean.rs`), and a back of vertebrae's long ones
-            // are solved with its joints (`spine.rs`).
-            if self.punch_drives(index) || self.lean_drives(index) || self.in_spine(index) {
+            // A punch's muscles move the whole limb or trunk (`punch.rs`),
+            // and a back of vertebrae's long ones are solved with its joints
+            // (`spine.rs`).
+            if self.punch_drives(index) || self.in_spine(index) {
                 continue;
             }
             let turn = JointTurn::of(&joint, &self.bones);
@@ -1589,7 +1587,7 @@ impl World {
     pub(super) fn warm_start_joint_drives(&mut self, h: f64) {
         let sides = std::mem::take(&mut self.joint_sides);
         for index in 0..self.bone_joints.len() {
-            if self.punch_drives(index) || self.lean_drives(index) {
+            if self.punch_drives(index) {
                 continue;
             }
             let joint = self.bone_joints[index];
@@ -1773,77 +1771,36 @@ mod tests {
         );
     }
 
-    /// How far body `body`'s feet rise off where they stood, and slide
-    /// along the floor, at most, over `steps` steps of `world` with `input`
-    /// on the first.
-    fn feet_moved(world: &mut World, body: usize, input: InputState, steps: usize) -> (f64, f64) {
+    /// A body punching keeps its feet where they stand, the legs leaning as
+    /// the hips go in: held up at the hips, its legs swung from them like a
+    /// pendulum, both feet sliding 40 cm the way the punch went and the near
+    /// one rising 8 cm.
+    #[test]
+    fn a_puncher_keeps_its_feet_on_the_floor() {
+        let mut world = create_layered_body(1280.0, 720.0, Materials::default());
         let dt = world.materials.fixed_dt;
         let feet: Vec<usize> = (0..world.bones.len())
-            .filter(|&index| {
-                let bone = world.bones[index];
-                bone.part == BonePart::Foot && bone.body as usize == body
-            })
+            .filter(|&index| world.bones[index].part == BonePart::Foot)
             .collect();
         let start: Vec<(Vec2, Vec2)> = feet
             .iter()
             .map(|&foot| (world.bones[foot].a, world.bones[foot].b))
             .collect();
         let (mut rose, mut slid) = (0.0_f64, 0.0_f64);
-        for step in 0..steps {
-            let input = if step == 0 {
-                input
-            } else {
-                InputState {
-                    leans: input.leans,
-                    ..InputState::default()
-                }
+        for step in 0..120 {
+            let input = InputState {
+                punches: [(step == 0).then_some(Limb::RightArm), None],
+                ..InputState::default()
             };
-            world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
+            world.step(dt, &input, 1280.0);
             for (&foot, &(a, b)) in feet.iter().zip(&start) {
                 let bone = world.bones[foot];
                 rose = rose.max(a.y - bone.a.y).max(b.y - bone.b.y);
                 slid = slid.max((bone.a.x - a.x).abs()).max((bone.b.x - b.x).abs());
             }
         }
-        (rose, slid)
-    }
-
-    /// A fighter punching keeps its feet where they stand, the legs leaning
-    /// as the hips go in: held up at the hips, its legs swung from them like
-    /// a pendulum, both feet sliding 40 cm toward the other fighter and the
-    /// near one rising 8 cm.
-    #[test]
-    fn a_puncher_keeps_its_feet_on_the_floor() {
-        let mut world = create_fighters(Materials::default());
-        let arm = world.inner_arm(0);
-        let input = InputState {
-            punches: [Some((0, arm)), None, None, None],
-            ..InputState::default()
-        };
-        let (rose, slid) = feet_moved(&mut world, 0, input, 120);
         assert!(rose < 4.0, "a foot rose {rose:.1} px off the floor");
         assert!(slid < 6.0, "a foot slid {slid:.1} px along the floor");
-    }
-
-    /// A fighter leaning back a quarter metre keeps both feet on the floor,
-    /// sinking into the lean as the legs reach: held up at their height, the
-    /// hips pulled the near foot off the floor and tore its ankle.
-    #[test]
-    fn a_leaning_fighter_keeps_its_feet_on_the_floor() {
-        let mut world = create_fighters(Materials::default());
-        let input = InputState {
-            leans: [Some((1, true)), None],
-            ..InputState::default()
-        };
-        let (rose, slid) = feet_moved(&mut world, 1, input, 120);
-        assert!(rose < 4.0, "a foot rose {rose:.1} px off the floor");
-        // A couple of centimetres, as the legs take up the lean: unheld,
-        // the feet slid 38 cm.
-        assert!(slid < 8.0, "a foot slid {slid:.1} px along the floor");
-        assert_eq!(
-            world.stats.broken_bone_joints, 0,
-            "leaning back tore a joint"
-        );
     }
 
     /// A leg hanging limp bears no weight, and its foot is not held.

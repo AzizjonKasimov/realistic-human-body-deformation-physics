@@ -44,7 +44,7 @@ import numpy as np
 # The recorded person's trunk shake, degrees (`print_punch_reach_and_shake`).
 RECORDED_TRUNK = 0.11
 # `Clip::index`, as the series writes a fighter's move.
-MOVES = {0: "step in", 1: "step out", 2: "bounce", 3: "stand", 4: "jab", 5: "cross"}
+MOVES = {0: "stand", 1: "step in", 2: "step out", 3: "jab", 4: "cross"}
 # Steps (sixtieths of a second) a blow or a key keeps counting.
 AFTER_BLOW, AFTER_KEY = 18, 6
 JOINTS = ["back", "lead_hip", "rear_hip", "lead_knee", "rear_knee", "lead_ankle", "rear_ankle"]

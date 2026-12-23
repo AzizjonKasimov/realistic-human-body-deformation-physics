@@ -20,24 +20,13 @@ enum ViewMode {
     Anatomy,
 }
 
-/// Who stands in the world. Players get one body alone, to strike and punch
-/// as a punching bag; two fighters box on the Fight page, seen from the side.
-/// Capture mode and the viewer can also stand two of these front-view bodies
-/// side by side, as the fight scenarios play them, for checks and films.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Bodies {
-    One,
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    Two,
-}
-
 /// App commands shared by keyboard shortcuts and the on-screen control buttons.
 #[derive(Clone, Copy)]
 enum ControlAction {
     Tool(rp::ToolMode),
-    /// The punch key or button on that side, 0 the left and 1 the right
-    /// (`punch_for`, `rp::World::throw_punch`).
-    Punch(usize),
+    /// The body punches with its arm on that side of the screen
+    /// (`rp::World::throw_punch`).
+    Punch(rp::Limb),
     ToggleDebug,
     TogglePause,
     Reset,
@@ -47,8 +36,8 @@ enum ControlAction {
 }
 
 const KEY_CONTROLS: [(KeyCode, ControlAction); 11] = [
-    (KeyCode::Left, ControlAction::Punch(0)),
-    (KeyCode::Right, ControlAction::Punch(1)),
+    (KeyCode::Left, ControlAction::Punch(rp::Limb::LeftArm)),
+    (KeyCode::Right, ControlAction::Punch(rp::Limb::RightArm)),
     (KeyCode::H, ControlAction::Tool(rp::ToolMode::Heavy)),
     (KeyCode::B, ControlAction::Tool(rp::ToolMode::Blunt)),
     (KeyCode::S, ControlAction::Tool(rp::ToolMode::Sharp)),
@@ -67,18 +56,15 @@ const CHIP_HEIGHT: f32 = 25.0;
 const BODY_UI_GAP: f32 = 4.0;
 
 struct AppState {
-    /// The bodies, simulated where every body is (`rp::world_frame`,
-    /// `rp::fighter_frames`) whatever the window, so a blow hurts them alike
-    /// on every screen.
+    /// The body, to strike and punch as a punching bag, simulated where every
+    /// body is (`rp::world_frame`) whatever the window, so a blow hurts it
+    /// alike on every screen.
     world: rp::World,
-    /// One body alone, or two fighters where capture mode or the viewer
-    /// stands them.
-    bodies: Bodies,
     /// How the world is drawn in the window: larger or smaller, to fit the
-    /// bodies between the HUD and the control buttons.
+    /// body between the HUD and the control buttons.
     view: rp::View,
-    /// The window size, button size, and bodies the view was fitted to.
-    view_for: Option<(f32, f32, bool, Bodies)>,
+    /// The window size and button size the view was fitted to.
+    view_for: Option<(f32, f32, bool)>,
     running: bool,
     /// The sound is switched off.
     muted: bool,
@@ -120,13 +106,10 @@ struct AppState {
     /// While the browser's about card covers the app: whether the simulation
     /// ran before it opened, so it runs again once the card closes.
     about_open: Option<bool>,
-    /// The punch keys or buttons pressed since the last simulation step,
-    /// which throw on the next one, the left one's first, so both pressed
-    /// together both throw.
-    pending_punches: [bool; 2],
-    /// How far apart two fighters stand, in body heights, where capture mode
-    /// or the viewer stands two.
-    spacing: f64,
+    /// The arms whose punch key or button was pressed since the last
+    /// simulation step, the left one's first: they punch on the next one, both
+    /// if both were pressed.
+    pending_punches: [Option<rp::Limb>; 2],
 }
 
 impl AppState {
@@ -137,7 +120,6 @@ impl AppState {
         };
         let mut app = Self {
             world: rp::World::new(rp::Materials::default()),
-            bodies: Bodies::One,
             view: rp::View::IDENTITY,
             view_for: None,
             running: true,
@@ -162,8 +144,7 @@ impl AppState {
             hide_tool: false,
             about_requested: false,
             about_open: None,
-            pending_punches: [false; 2],
-            spacing: rp::FIGHTER_SPACING,
+            pending_punches: [None; 2],
         };
         app.fit_view(width as f32, height as f32);
         app.stepped_hand = app.view.to_world(app.pointer);
@@ -171,14 +152,9 @@ impl AppState {
         app
     }
 
-    /// The bodies afresh: two fighters where they stand, or one body alone
-    /// where the scenarios strike it.
+    /// The body afresh, where the scenarios strike it.
     fn reset_body(&mut self) {
-        let materials = rp::Materials::default();
-        self.world = match self.bodies {
-            Bodies::Two => rp::create_fighters_at(materials, self.spacing),
-            Bodies::One => rp::create_layered_body_in(rp::world_frame(), materials),
-        };
+        self.world = rp::create_layered_body_in(rp::world_frame(), rp::Materials::default());
         self.world.capture_motion(&mut self.earlier);
         self.skin_rim = SkinRim::of(&self.world);
         self.tool_blood = 0.0;
@@ -186,12 +162,11 @@ impl AppState {
         self.accumulator = 0.0;
     }
 
-    /// Fits the view to a window of this size, to the control buttons as
-    /// drawn now, and to the bodies standing, when any has changed. Only the
-    /// drawing changes: the bodies, hurt or not, go on being simulated where
-    /// they are.
+    /// Fits the view to a window of this size and to the control buttons as
+    /// drawn now, when either has changed. Only the drawing changes: the
+    /// body, hurt or not, goes on being simulated where it is.
     fn fit_view(&mut self, width: f32, height: f32) {
-        let now = Some((width, height, self.touch_ui, self.bodies));
+        let now = Some((width, height, self.touch_ui));
         if now != self.view_for {
             let screen = screen_frame_for(self, width, height);
             self.view = rp::View::fitting(rp::world_frame(), screen);
@@ -203,28 +178,20 @@ impl AppState {
 /// Where the scenarios' body frame (`rp::world_frame`) is drawn: the default
 /// placement when it clears the HUD at the top and the control buttons at the
 /// bottom, which wrap into more rows in narrow windows, or else as large as
-/// fits between them; and with two fighters, across, the two centred in the
-/// window, smaller still if they would not fit. At 1280x720 that is where the
-/// world is simulated, so it is drawn as it is.
+/// fits between them. At 1280x720 that is where the world is simulated, so it
+/// is drawn as it is.
 fn screen_frame_for(app: &AppState, width: f32, height: f32) -> rp::BodyFrame {
     let default = rp::body_frame(width as f64, height as f64);
     let top = (hud_bottom(width) + BODY_UI_GAP) as f64;
     let hints = control_hints(app, &Palette::default());
     let panel = layout_control_hints(&hints, width, height - FLOOR_HEIGHT, app.touch_ui).panel;
     let bottom = (panel.y - BODY_UI_GAP) as f64;
-    let frame = if default.origin.y >= top && default.origin.y + default.height <= bottom {
+    if default.origin.y >= top && default.origin.y + default.height <= bottom {
         default
     } else {
         rp::body_frame_between(width as f64, top.max(default.origin.y), bottom)
-    };
-    match app.bodies {
-        Bodies::One => frame,
-        Bodies::Two => rp::fighters_across(frame, app.spacing, width as f64, BODY_SIDE_MARGIN),
     }
 }
-
-/// The least room left beside the fighters at each side of the window.
-const BODY_SIDE_MARGIN: f64 = 12.0;
 
 struct RenderContext<'a> {
     app: &'a AppState,
@@ -411,40 +378,14 @@ fn apply_control(app: &mut AppState, action: ControlAction) {
                 app.tool_blood = 0.0;
             }
         }
-        ControlAction::Punch(side) => {
-            if let Some(pending) = app.pending_punches.get_mut(side) {
-                *pending = true;
-            }
+        ControlAction::Punch(arm) => {
+            app.pending_punches[usize::from(arm == rp::Limb::RightArm)] = Some(arm);
         }
         ControlAction::ToggleDebug => app.debug_overlay = !app.debug_overlay,
         ControlAction::TogglePause => app.running = !app.running,
         ControlAction::Reset => app.reset_body(),
         ControlAction::ToggleMute => app.muted = !app.muted,
         ControlAction::About => app.about_requested = true,
-    }
-}
-
-/// The body and the arm that the punch key or button on `side` (0 the left,
-/// 1 the right) throws with: the fighter on that side of the screen, at the
-/// other with its arm toward it, or a body alone, with its arm on that side,
-/// out to that side.
-/// The punches pressed since the last step, each fighter's at most once,
-/// which they throw on this one; none are left pending after.
-fn pending_punches(app: &mut AppState) -> [Option<(usize, rp::Limb)>; 4] {
-    let mut punches = [None; 4];
-    for side in 0..2 {
-        if std::mem::take(&mut app.pending_punches[side]) {
-            punches[side] = Some(punch_for(app, side));
-        }
-    }
-    punches
-}
-
-fn punch_for(app: &AppState, side: usize) -> (usize, rp::Limb) {
-    match app.bodies {
-        Bodies::Two => (side, app.world.inner_arm(side)),
-        Bodies::One if side == 0 => (0, rp::Limb::LeftArm),
-        Bodies::One => (0, rp::Limb::RightArm),
     }
 }
 
@@ -474,8 +415,7 @@ fn step_simulation(app: &mut AppState, frame_dt: f64, audio: &mut rp::sound::Pla
             vy: 0.0,
             power: rp::swing_power(app.tool),
             tool: app.tool,
-            punches: pending_punches(app),
-            leans: [None; 2],
+            punches: std::mem::take(&mut app.pending_punches),
             moves: [None; rp::MOVES_A_STEP],
         };
         app.world.capture_motion(&mut app.earlier);
@@ -699,10 +639,7 @@ impl ControlLayout {
 }
 
 fn control_hints(app: &AppState, palette: &Palette) -> [ControlHint; 12] {
-    let punching = |side: usize| {
-        let (body, arm) = punch_for(app, side);
-        app.world.punch(body, arm).is_some()
-    };
+    let punching = |arm: rp::Limb| app.world.punch(0, arm).is_some();
     [
         ControlHint {
             key: "DRAG",
@@ -739,22 +676,19 @@ fn control_hints(app: &AppState, palette: &Palette) -> [ControlHint; 12] {
             active: app.tool == rp::ToolMode::Fist,
             action: Some(ControlAction::Tool(rp::ToolMode::Fist)),
         },
-        // The body punches with its arm on that side; of two fighters, as
-        // capture mode stands them, the one on that side of the screen
-        // punches the other, with its arm toward it.
         ControlHint {
             key: "LEFT",
             label: HintLabel::Text("punch"),
             accent: palette.tool_accent,
-            active: punching(0),
-            action: Some(ControlAction::Punch(0)),
+            active: punching(rp::Limb::LeftArm),
+            action: Some(ControlAction::Punch(rp::Limb::LeftArm)),
         },
         ControlHint {
             key: "RIGHT",
             label: HintLabel::Text("punch"),
             accent: palette.tool_accent,
-            active: punching(1),
-            action: Some(ControlAction::Punch(1)),
+            active: punching(rp::Limb::RightArm),
+            action: Some(ControlAction::Punch(rp::Limb::RightArm)),
         },
         ControlHint {
             key: "D",

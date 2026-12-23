@@ -35,10 +35,10 @@ quad-snd's tests on Windows' own sound, and the tests of the app's windows
 Only the strike scenarios and the anatomy and visual damage diagnostics.
 
 .PARAMETER Deep
-Also play 2000 random blows, 100 random fights, and the moved-body tests
-(strike_scenarios --random, --fights, and --moved), which find what the
-tuned scenarios do not try, and six random fights between the side-view
-fighters (the test random_fights_leave_the_fighters_whole).
+Also play 2000 random blows and the moved-body tests (strike_scenarios
+--random and --moved), which find what the tuned scenarios do not try, and
+six random fights between the side-view fighters (the test
+random_fights_leave_the_fighters_whole).
 #>
 param(
     [switch]$SkipDiagnostics,
@@ -89,7 +89,6 @@ if (-not $SkipSweep) {
 
 if ($Deep) {
     Measure-Step "Random blows" { Invoke-Cargo -Arguments @("run", "--release", "--bin", "strike_scenarios", "--", "output\strike_scenarios.csv", "--random", "2000") -Label "Play 2000 random blows" }
-    Measure-Step "Random fights" { Invoke-Cargo -Arguments @("run", "--release", "--bin", "strike_scenarios", "--", "output\strike_scenarios.csv", "--fights", "100") -Label "Play 100 random fights" }
     Measure-Step "Moved-body tests" { Invoke-Cargo -Arguments @("run", "--release", "--bin", "strike_scenarios", "--", "output\strike_scenarios.csv", "--moved") -Label "Replay the sweeps with the body moved" }
     Measure-Step "Random side-on fights" { Invoke-Cargo -Arguments @("test", "--release", "--lib", "random_fights_leave_the_fighters_whole", "--", "--ignored") -Label "Play six random fights between the side-view fighters" }
 }
@@ -124,7 +123,6 @@ if (-not $SkipSweep) {
 }
 if ($Deep) {
     Write-Host "Random blows report: $repoRoot\output\random_blows_report.txt"
-    Write-Host "Random fights report: $repoRoot\output\random_fights_report.txt"
     Write-Host "Moved-body report: $repoRoot\output\strike_moved_report.txt"
 }
 if (-not $SkipDiagnostics) {

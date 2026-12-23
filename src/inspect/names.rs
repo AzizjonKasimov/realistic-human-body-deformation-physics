@@ -75,11 +75,6 @@ fn distance_to_segment(at: Vec2, a: Vec2, b: Vec2) -> f64 {
     libm::hypot(at.x - (a.x + dx * t), at.y - (a.y + dy * t))
 }
 
-/// The bone nearest `at`, whole or broken, by index.
-pub fn nearest_bone(world: &World, at: Vec2) -> Option<usize> {
-    nearest_bone_of(world, at, None)
-}
-
 /// The bone nearest `at` among those of the flesh `part`, a body and a sheet
 /// of its flesh, or among them all with `None` or where that flesh has no
 /// bone.
@@ -339,7 +334,6 @@ pub fn subject_name(world: &World, subject: Subject) -> String {
             }
             None => format!("organ {index}"),
         },
-        Subject::Cavity(_) => "the chest and belly".to_string(),
         Subject::Wound(index) => match world.wounds().get(index) {
             Some(wound) => format!(
                 "{} at {}",

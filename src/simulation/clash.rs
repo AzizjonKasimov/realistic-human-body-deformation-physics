@@ -20,17 +20,16 @@
 //!
 //! All the pairs are pushed apart at once, each from where things stood as
 //! the pass began, so that neither of two fighters is solved first. A piece
-//! pressed at several places at once is then pushed at each as if that were
-//! the only one, and all of them together push it too hard. Two fighters
-//! seen from the front seldom meet at more than a place or two, and there it
-//! is left so. Seen from the side, two fighters' limbs lie in one plane, and
-//! an arm pressed on another at seven places was pushed seven times too hard,
-//! back and forth harder each pass, until within one step the arms flew apart
-//! at three kilometres a second. So a side-view fighter's piece shares its
-//! weight among the places it is pressed, each place pushing only its share,
-//! as a solver that takes its contacts all at once splits a body's mass among
-//! them (Tonge, Benevolenski and Voroshilov, "Mass Splitting for Jitter-Free
-//! Parallel Rigid Body Simulation", SIGGRAPH 2012).
+//! pressed at several places at once and pushed at each as if that were the
+//! only one is pushed too hard by all of them together: seen from the side,
+//! two fighters' limbs lie in one plane, and an arm pressed on another at
+//! seven places was pushed seven times too hard, back and forth harder each
+//! pass, until within one step the arms flew apart at three kilometres a
+//! second. So a piece shares its weight among the places it is pressed, each
+//! place pushing only its share, as a solver that takes its contacts all at
+//! once splits a body's mass among them (Tonge, Benevolenski and Voroshilov,
+//! "Mass Splitting for Jitter-Free Parallel Rigid Body Simulation", SIGGRAPH
+//! 2012).
 
 use super::sides::BonePiece;
 use super::soft::Softness;
@@ -135,10 +134,6 @@ struct ClashSide {
     piece: BonePiece,
     /// From the piece's centre of mass to where the bones come closest.
     lever: Vec2,
-    /// Whether the piece shares its weight among the places it is pressed, as
-    /// a side-view fighter's does. A body seen from the front has its pieces
-    /// pushed at each place alone.
-    shares: bool,
 }
 
 /// Where along two segments, from `a0` and `b0`, they come closest, and the
@@ -261,11 +256,7 @@ impl World {
     /// folded the other's hand back until the wrist tore.
     fn punching_fist(&self, index: usize) -> bool {
         self.bones.get(index).is_some_and(|bone| {
-            bone.part == BonePart::Hand
-                && (self
-                    .punch(bone.body as usize, bone.limb)
-                    .is_some_and(|punch| punch.going_out(&self.materials))
-                    || self.fist_in_flight(bone.body as usize, bone.limb))
+            bone.part == BonePart::Hand && self.fist_in_flight(bone.body as usize, bone.limb)
         })
     }
 
@@ -311,9 +302,8 @@ impl World {
                 {
                     continue;
                 }
-                // A side-view fighter's arm held beside it is out of the
-                // other's way, and two punching arms pass each other
-                // (`World::parts_meet`).
+                // A fighter's arm held beside it is out of the other's way,
+                // and two punching arms pass each other (`World::parts_meet`).
                 if !self.parts_meet((a.body, a.sheet), (b.body, b.sheet)) {
                     continue;
                 }
@@ -424,8 +414,8 @@ impl World {
             .collect()
     }
 
-    /// Whether bone `bone` is part of an arm its punch still drives, met by
-    /// another body's bone `other`.
+    /// Whether bone `bone` is part of an arm whose punch is on its way out,
+    /// met by another body's bone `other`.
     fn punching_arm(&self, bone: usize, other: usize) -> bool {
         let (Some(bone), Some(other)) = (self.bones.get(bone), self.bones.get(other)) else {
             return false;
@@ -435,10 +425,7 @@ impl World {
                 bone.part,
                 BonePart::UpperArm | BonePart::Forearm | BonePart::Hand
             )
-            && (self
-                .punch(bone.body as usize, bone.limb)
-                .is_some_and(Punch::drives_arm)
-                || self.striking_out(bone.body as usize, bone.limb))
+            && self.striking_out(bone.body as usize, bone.limb)
     }
 
     /// Whether bone `index` is of a limb hanging limp (`World::let_limb_go`)
@@ -466,7 +453,6 @@ impl World {
             along,
             piece,
             lever,
-            shares: self.side_fighter(self.bones[index].body as usize),
         })
     }
 
@@ -474,10 +460,9 @@ impl World {
     /// soft contact does, each pair by how fast and how far it presses from
     /// where things stand as this pass reaches it, all at once (Jacobi), so
     /// that two fighters pressing on each other are solved alike, neither
-    /// first; a side-view fighter's piece shares its weight among the pairs
-    /// pressing on it (the module's own words say why). An arm its punch
-    /// drives, pressed harder than `CLASH_BLOCK_FORCE`, gives way
-    /// (`World::block_punch`).
+    /// first, each piece sharing its weight among the pairs pressing on it
+    /// (the module's own words say why). A punching arm pressed harder than
+    /// `CLASH_BLOCK_FORCE` gives way (`World::block_punch`).
     pub(super) fn solve_clashes(&mut self, h: f64) {
         if self.clashes.is_empty() {
             return;
@@ -486,8 +471,8 @@ impl World {
         let softness = Softness::new(2.0 * PI * hertz, CLASH_DAMPING_RATIO, h);
         let max_push = CLASH_PUSH_SPEED * 1000.0 / self.mm_per_px();
         // How far apart and how fast each pair stands as the pass begins,
-        // and how many pressing pairs each sharing piece is in: a pair
-        // presses if it has pushed already this substep, or would now.
+        // and how many pressing pairs each piece is in: a pair presses if it
+        // has pushed already this substep, or would now.
         let mut pressed = vec![0.0_f64; self.bones.len()];
         let measured: Vec<(f64, f64)> = self
             .clashes
@@ -513,7 +498,7 @@ impl World {
                 let presses = clash.impulse > 0.0
                     || softness.contact_impulse(1.0, speed, gap, 0.0, max_push, h) > 0.0;
                 if presses {
-                    for side in clash.sides.iter().filter(|side| side.shares) {
+                    for side in &clash.sides {
                         pressed[side.bone] += 1.0;
                     }
                 }
@@ -524,13 +509,7 @@ impl World {
         for (index, clash) in self.clashes.iter_mut().enumerate() {
             let (gap, speed) = measured[index];
             // Each side as heavy as its share of its piece.
-            let shared = |side: &ClashSide| {
-                if side.shares {
-                    pressed[side.bone].max(1.0)
-                } else {
-                    1.0
-                }
-            };
+            let shared = |side: &ClashSide| pressed[side.bone].max(1.0);
             let normal_mass = 1.0
                 / (shared(&clash.sides[0]) * clash.gives[0]
                     + shared(&clash.sides[1]) * clash.gives[1]);
@@ -552,10 +531,9 @@ impl World {
         self.clashes = clashes;
         self.debug.limb_clashes = self.clashes.len() as i32;
         let newtons = self.newtons();
-        let mut blocked = Vec::new();
-        // A fighter's punching arm that shares its weight among the pairs
-        // pressing on it is pressed by all of them together: each arm with
-        // how hard in all, and the pair that pressed it hardest.
+        // A fighter's punching arm is pressed by all the pairs pressing on it
+        // together: each arm with how hard in all, and the pair that pressed
+        // it hardest.
         let mut arms: Vec<((u8, Limb), f64, (usize, usize, f64))> = Vec::new();
         for clash in &self.clashes {
             let force = clash.impulse / h / newtons;
@@ -563,15 +541,6 @@ impl World {
             let [first, second] = &clash.sides;
             for (side, other) in [(first, second.bone), (second, first.bone)] {
                 let bone = side.bone;
-                if !side.shares {
-                    if force > CLASH_BLOCK_FORCE
-                        && self.punching_arm(bone, other)
-                        && !self.hangs_limp(other)
-                    {
-                        blocked.push((bone, other, force));
-                    }
-                    continue;
-                }
                 if force <= 0.0 || !self.punching_arm(bone, other) || self.hangs_limp(other) {
                     continue;
                 }
@@ -589,11 +558,8 @@ impl World {
         }
         for (_, total, (bone, other, _)) in arms {
             if total > CLASH_BLOCK_FORCE {
-                blocked.push((bone, other, total));
+                self.block_punch(bone, other, Measure::Force, total, CLASH_BLOCK_FORCE);
             }
-        }
-        for (bone, other, force) in blocked {
-            self.block_punch(bone, other, Measure::Force, force, CLASH_BLOCK_FORCE);
         }
     }
 }
@@ -602,74 +568,6 @@ impl World {
 mod tests {
     use super::*;
     use crate::scenarios::SCENARIO_WIDTH;
-
-    /// Two fighters each throwing a punch with the arm nearer the other,
-    /// the left one `apart` steps after the right, played for a second and
-    /// a half: how near the two near arms' bones came, as a share of the
-    /// flesh both carry, and the world after.
-    fn crossing_punches(apart: usize) -> (f64, World) {
-        let mut world = create_fighters(Materials::default());
-        let dt = world.materials.fixed_dt;
-        let arms = [world.inner_arm(0), world.inner_arm(1)];
-        let arm_bones: Vec<usize> = (0..world.bones.len())
-            .filter(|&index| {
-                let bone = world.bones[index];
-                matches!(bone.part, BonePart::UpperArm | BonePart::Forearm)
-                    && bone.limb == arms[bone.body as usize]
-            })
-            .collect();
-        let mut nearest = f64::INFINITY;
-        for step in 0..90 {
-            let mut input = InputState::default();
-            if step == 10 {
-                input.punches[0] = Some((1, arms[1]));
-            }
-            if step == 10 + apart {
-                input.punches[1] = Some((0, arms[0]));
-            }
-            world.step(dt, &input, SCENARIO_WIDTH);
-            for &a in &arm_bones {
-                for &b in &arm_bones {
-                    let (first, second) = (world.bones[a], world.bones[b]);
-                    if first.body != 0 || second.body != 1 {
-                        continue;
-                    }
-                    let pair = closest_segment_points(first.a, first.b, second.a, second.b);
-                    nearest = nearest.min(pair.distance / (first.flesh + second.flesh));
-                }
-            }
-        }
-        (nearest, world)
-    }
-
-    /// Two fighters punching at nearly the same moment drive their near arms
-    /// into each other, guard on guard and then arm across arm: the arms
-    /// press on each other's bones through their flesh and give way, so the
-    /// bones keep most of their flesh between them and nothing tears. With
-    /// only skin pushing on skin, the bones crossed, the skin crumpled, the
-    /// muscle came off the bone, and a wrist tore.
-    #[test]
-    fn crossing_punches_keep_the_arms_whole() {
-        for apart in [0, 4, 8] {
-            let (nearest, world) = crossing_punches(apart);
-            assert!(
-                nearest > 0.5,
-                "{apart} steps apart, the arms' bones came within {:.0}% of the flesh between them",
-                nearest * 100.0
-            );
-            let stats = world.stats;
-            assert_eq!(
-                (
-                    stats.broken_skin,
-                    stats.broken_muscle,
-                    stats.broken_bone_joints,
-                    stats.fractured_bones
-                ),
-                (0, 0, 0, 0),
-                "{apart} steps apart, the crossing punches hurt an arm"
-            );
-        }
-    }
 
     /// A skull lies nearer the back of the head than the face, and meets
     /// another body's limb at the flesh lying that way (`flesh_toward`): a
@@ -767,49 +665,6 @@ mod tests {
         assert!(
             torn == 0 && slipped < 0.6 * tears_at,
             "{landed} crosses on the jaw slipped the hand's ties {slipped:.0} mm and tore {torn}"
-        );
-    }
-
-    /// The two fighters punching on the same step stay each other's mirror
-    /// images, their arms meeting alike: neither is solved first.
-    #[test]
-    fn fighters_punching_together_stay_mirror_images() {
-        let mut world = create_fighters(Materials::default());
-        let dt = world.materials.fixed_dt;
-        let [left, right] = crate::fighter_frames();
-        let middle = (left.origin.x + right.origin.x) * 0.5;
-        let half = world.points.len() / 2;
-        let input = InputState {
-            punches: [
-                Some((0, world.inner_arm(0))),
-                Some((1, world.inner_arm(1))),
-                None,
-                None,
-            ],
-            ..InputState::default()
-        };
-        world.step(dt, &input, SCENARIO_WIDTH);
-        // Holding one punch a step, the second pressed on it was lost.
-        assert!(
-            world.punch(0, world.inner_arm(0)).is_some()
-                && world.punch(1, world.inner_arm(1)).is_some(),
-            "both fighters' punches pressed on one step throw"
-        );
-        for _ in 0..45 {
-            world.step(dt, &InputState::default(), SCENARIO_WIDTH);
-        }
-        let apart = (0..half)
-            .map(|index| {
-                let (a, b) = (
-                    world.points[index].position,
-                    world.points[half + index].position,
-                );
-                (a.x + b.x - 2.0 * middle).abs().max((a.y - b.y).abs())
-            })
-            .fold(0.0, f64::max);
-        assert!(
-            apart < 1.0e-3,
-            "punching together, the fighters stood {apart:.2e} px off mirror images"
         );
     }
 

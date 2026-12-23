@@ -8,7 +8,7 @@
 //! tip, with a longer lever for the calf to lift the body over. A movement
 //! AI stepping the fighter forward stood its rear ankle at its toes-up stop
 //! on a third of its steps and pushed down with all the ankle's strength on
-//! a fifth (`training::JointUse`, `play_check --hold-move advance`).
+//! a fifth.
 //!
 //! With toes, the foot's bone ends a joint's gap short of the ball, a bone
 //! for the toes runs on from the ball to near the foot's tip in the same
@@ -299,8 +299,8 @@ mod tests {
     use crate::profile;
     use crate::scenarios::SCENARIO_WIDTH;
 
-    /// A fighter as the first AIs' was built (`training::Env::new`), with toes
-    /// or with stiff feet, its hips held as a new fighter's are.
+    /// A fighter alone, with toes or with stiff feet, its hips held as a new
+    /// fighter's are.
     fn fighter(with_toes: bool) -> World {
         fighter_resting(with_toes, false)
     }

@@ -226,7 +226,6 @@ impl Draw {
         steps.push(GestureStep::Press(false));
         steps.push(GestureStep::Wait(30 + self.rest));
         Play::Gesture(Gesture {
-            fight: None,
             tool: self.tool,
             power: rp::swing_power(self.tool),
             steps: Vec::leak(steps),
@@ -481,8 +480,8 @@ pub(crate) fn random_blows(
         })
         .collect();
 
-    // What the blows were played with comes first, as a sweep's runs and
-    // random fights say it, for `--diff` to name each side.
+    // What the blows were played with comes first, as a sweep's runs say it,
+    // for `--diff` to name each side.
     let csv_path = output_dir.join(random_diff::BLOWS_FILE);
     let mut csv = BufWriter::new(File::create(&csv_path).expect("create random CSV"));
     writeln!(
@@ -490,7 +489,7 @@ pub(crate) fn random_blows(
         "# settings: {}\n# trying: {}\n# seed: {seed}\n{}",
         rp::scenarios::settings_used().join(" "),
         env::var("RP_TRY").unwrap_or_default(),
-        fights_diff::watchdogs_comment(),
+        random_diff::watchdogs_comment(),
     )
     .expect("write random CSV");
     writeln!(

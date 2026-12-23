@@ -138,7 +138,6 @@ function Get-CloudSets([string]$Engine, [string]$Key, [string[]]$Steps) {
     if ($Steps -contains "compare") {
         $ai = Get-AiSetting $Engine
         & $add (Get-SideFightsSet $SideFights 1 $ai) "--side-fights $SideFights --seed 1$(if ($ai) { " --set $ai" })" ($SideFights * 3.4) "--side-fights"
-        & $add "fights-$Fights-1-game" "--fights $Fights --seed 1" ($Fights * 0.7) "--fights"
         & $add "scenarios" "" 15 ""
         & $add "sweep" "--sweep" 300 "--sweep"
         foreach ($seed in $Seeds) {

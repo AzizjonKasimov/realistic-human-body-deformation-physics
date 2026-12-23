@@ -6,7 +6,7 @@ game's rules) and what to work on, kept as RUN/checkup.txt.
 
 It runs the engine's `print_ai_diagnosis` read-out
 (`src/simulation/ai_fighters/tests/diagnosis.rs`) on RUN's AI (`RUN/ais`),
-with its training log and saved minutes beside it; `train.py --one-ai`
+with its training log and saved minutes beside it; `train.py`
 runs it at the end of every run unless given `--no-checkup`. It needs the
 engine's tests built (`cargo test --release --lib --no-run`), and takes
 about a minute and a half on this PC's 8 cores.

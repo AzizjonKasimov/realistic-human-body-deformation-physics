@@ -17,10 +17,7 @@ pub mod words;
 pub use silhouette::silhouette_distance;
 pub use simulation::*;
 pub use version::version_label;
-pub use view::{
-    fighter_frames, fighter_frames_at, fighters_across, world_frame, View, FIGHTER_REACH,
-    FIGHTER_SPACING,
-};
+pub use view::{world_frame, View};
 
 #[cfg(test)]
 mod tests {

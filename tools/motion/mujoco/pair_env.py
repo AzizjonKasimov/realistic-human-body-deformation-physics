@@ -1,6 +1,6 @@
 """Two copies of the fighter practising against each other in one MuJoCo
 world (`pair.xml`), as the engine's one AI practises (`src/simulation/
-pairs.rs`, `train_env --pairs --one-ai`): both moved by the AI learning,
+pairs.rs`, `train_env`): both moved by the AI learning,
 their moves told them by players as the engine's are, each paid as the
 engine pays a fighter (the rules of `fighter_env.Practice`), and each taking
 the other's real punches. The user's go (2026-12-14), after the sparring

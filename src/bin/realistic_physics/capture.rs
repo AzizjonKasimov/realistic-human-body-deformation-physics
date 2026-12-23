@@ -51,16 +51,11 @@
 //!                            from that step on (those before it from the
 //!                            start), so a film shows a change from the same
 //!                            moment of a long play as one without it
-//! --fighters                 play on two fighters standing side by side, as
-//!                            the fight scenarios stand them, rather than a
-//!                            lone body (gestures throw the second fighter's
-//!                            punches with `punch2=`)
-//! --spacing S                with --fighters, stand them S body heights apart
 //! --side                     play on two side-view fighters facing each other
 //!                            (`rp::create_side_fighters`) rather than the
-//!                            sandbox's front-view bodies, the gesture's moves
-//!                            alone and no tool in the world, as the Fight
-//!                            page plays them
+//!                            sandbox's body, the gesture's moves alone and no
+//!                            tool in the world, as the Fight page plays them
+//! --spacing S                with --side, stand them S body heights apart
 //! --ai-fight SEED            with --side, press the keys of the engine's random
 //!                            fight SEED (`rp::RandomMoves`) for both fighters,
 //!                            as the AI fighters' read-outs play it
@@ -118,9 +113,8 @@ pub struct CaptureRequest {
     /// One run of the strike sweep: the play moved along and across its
     /// path, on bones this much stronger (`strike_scenarios --variant`).
     variant: Option<(f64, f64, f64)>,
-    /// Play on two fighters rather than a lone body.
-    fighters: bool,
-    spacing: Option<f64>,
+    /// How far apart two side-view fighters stand, in body heights.
+    spacing: f64,
     /// Play on two side-view fighters facing each other.
     side: bool,
     /// Press the keys of the engine's random fight with this seed.
@@ -173,8 +167,7 @@ pub fn request() -> Option<CaptureRequest> {
         events: None,
         sound: None,
         variant: None,
-        fighters: false,
-        spacing: None,
+        spacing: rp::SIDE_FIGHTER_SPACING,
         side: false,
         ai_fight: None,
         bend: None,
@@ -218,7 +211,6 @@ pub fn request() -> Option<CaptureRequest> {
             "--from" => request.from = steps(&value("--from")),
             "--no-ui" => request.hide_ui = true,
             "--no-tool" => request.hide_tool = true,
-            "--fighters" => request.fighters = true,
             "--side" => request.side = true,
             "--ai-fight" => {
                 let text = value("--ai-fight");
@@ -238,14 +230,11 @@ pub fn request() -> Option<CaptureRequest> {
             }
             "--spacing" => {
                 let text = value("--spacing");
-                request.spacing = Some(
-                    text.parse::<f64>()
-                        .ok()
-                        .filter(|spacing| (0.2..=1.5).contains(spacing))
-                        .unwrap_or_else(|| {
-                            fail(&format!("`{text}` is not a spacing in body heights"))
-                        }),
-                );
+                request.spacing = text
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|spacing| (0.2..=1.5).contains(spacing))
+                    .unwrap_or_else(|| fail(&format!("`{text}` is not a spacing in body heights")));
             }
             "--label" => request.label = Some(value("--label")),
             "--no-label" => request.show_label = false,
@@ -315,21 +304,12 @@ pub async fn run(request: CaptureRequest) {
     let (width, height) = (screen_width() as f64, screen_height() as f64);
     let mut app = AppState::new(width, height);
     let world_frame = rp::world_frame();
-    // A fight scenario stands its two fighters as far apart as it says.
-    let fight = request.play.and_then(|play| play.fight());
-    if let Some(spacing) = request.spacing.or(fight.map(|fight| fight.spacing)) {
-        app.spacing = spacing;
-    } else if request.side {
-        app.spacing = rp::SIDE_FIGHTER_SPACING;
-    }
-    // A lone body's play, or the app left at rest, is drawn as the app draws
-    // its one body; a fight, or two fighters asked for, side by side.
-    if fight.is_some() || request.fighters || request.side {
-        app.bodies = Bodies::Two;
-    }
-    app.view_for = None;
-    app.fit_view(width as f32, height as f32);
+    // The body is drawn as the app draws it; two fighters across the picture.
     if let Some(frame) = request.body_frame {
+        app.view = rp::View::fitting(world_frame, frame);
+    } else if request.side {
+        let lone = screen_frame_for(&app, width as f32, height as f32);
+        let frame = fighters_across(lone, request.spacing, width);
         app.view = rp::View::fitting(world_frame, frame);
     }
     let materials = request
@@ -344,12 +324,7 @@ pub async fn run(request: CaptureRequest) {
             .unwrap_or_else(|error| fail(&format!("RP_AIS: {error}")));
     }
     let world = if request.side {
-        Some(rp::create_side_fighters_at(materials, app.spacing))
-    } else if let (Some(play), Some(_)) = (request.play, fight) {
-        // A fight scenario's two fighters, as the scenarios play it.
-        Some(play.ready(rp::create_layered_body_in(world_frame, materials)))
-    } else if request.fighters {
-        Some(rp::create_fighters_at(materials, app.spacing))
+        Some(rp::create_side_fighters_at(materials, request.spacing))
     } else if request.play.is_some() {
         // Bones as strong as the play asks, for a run of the sweep.
         Some(rp::create_layered_body_in(world_frame, materials))
@@ -567,6 +542,34 @@ fn write_event(
     )
 }
 
+/// How far out from the middle of its stance a side-view fighter reaches in
+/// its guard, in body heights, with room for a punch's fist.
+const FIGHTER_REACH: f64 = 0.31;
+
+/// The least room left beside the fighters at each side of the picture.
+const FIGHTER_MARGIN: f64 = 12.0;
+
+/// Where to draw the scenarios' body frame (`rp::world_frame`) so that two
+/// side-view fighters `spacing` body heights apart fit across a picture
+/// `width` pixels wide, from the left one's outer side to the right one's: no
+/// larger than `frame`, where a lone body would be drawn, and smaller still if
+/// they would not fit, the two centred across the picture.
+fn fighters_across(frame: rp::BodyFrame, spacing: f64, width: f64) -> rp::BodyFrame {
+    let world = rp::world_frame();
+    let [left, right] = rp::side_fighter_frames_at(spacing);
+    let reach = FIGHTER_REACH * world.height;
+    let (from, to) = (left.origin.x - reach, right.origin.x + reach);
+    let room = (width - 2.0 * FIGHTER_MARGIN).max(1.0);
+    let scale = (frame.height / world.height).min(room / (to - from));
+    rp::BodyFrame {
+        origin: rp::Vec2 {
+            x: width * 0.5 + (world.origin.x - (from + to) * 0.5) * scale,
+            y: frame.origin.y,
+        },
+        height: world.height * scale,
+    }
+}
+
 /// Draws every character the app and the label use at their text sizes once,
 /// before any screen grab: a frame that draws new text grows the glyph atlas
 /// partway through and garbles that frame's text, and glyphs uploaded after a
@@ -730,4 +733,30 @@ fn parse_body_frame(text: &str) -> Result<rp::BodyFrame, String> {
 fn fail(message: &str) -> ! {
     eprintln!("capture: {message}");
     process::exit(2);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two fighters drawn across a picture fit inside it with their reach and
+    /// stand centred in it, at the lone body's size where that fits.
+    #[test]
+    fn two_fighters_fit_across_the_picture() {
+        let world = rp::world_frame();
+        let spacing = rp::SIDE_FIGHTER_SPACING;
+        let [left, right] = rp::side_fighter_frames_at(spacing);
+        for width in [1280.0, 800.0, 390.0] {
+            let lone = rp::body_frame(width, 720.0);
+            let frame = fighters_across(lone, spacing, width);
+            assert!(frame.height <= lone.height + 1.0e-9);
+            assert_eq!(frame.origin.y, lone.origin.y);
+            let view = rp::View::fitting(world, frame);
+            let reach = FIGHTER_REACH * world.height;
+            let at = |x: f64| view.to_screen(rp::Vec2 { x, y: 0.0 }).x;
+            let (from, to) = (at(left.origin.x - reach), at(right.origin.x + reach));
+            assert!(from >= FIGHTER_MARGIN - 1.0e-9 && to <= width - FIGHTER_MARGIN + 1.0e-9);
+            assert!(((from + to) * 0.5 - width * 0.5).abs() < 1.0e-9);
+        }
+    }
 }

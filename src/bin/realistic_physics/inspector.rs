@@ -11,9 +11,6 @@
 //! --scenario NAME | --strike SPEC | --gesture SPEC
 //!                                 what to play (by default bat_hard_forearm)
 //! --variant ALONG,ACROSS,STRENGTH one run of the sweep
-//! --fighters [--spacing S]        play the gesture on two fighters, S body
-//!                                 heights apart (0.52), as the fight scenarios
-//!                                 stand them
 //! --frame N                       start on frame N
 //! --overlays LIST                 start with these drawn: stretch, muscle,
 //!                                 bruise, speed, events, bones
@@ -115,7 +112,6 @@ pub fn request() -> Option<InspectRequest> {
         shot: None,
     };
     let mut variant = None;
-    let mut fighters = None;
     let mut settings = Vec::new();
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -138,14 +134,6 @@ pub fn request() -> Option<InspectRequest> {
                 let gesture =
                     Gesture::parse(&value("--gesture")).unwrap_or_else(|error| fail(&error));
                 request.scenario = Scenario::custom(Play::Gesture(gesture));
-            }
-            "--fighters" => fighters = Some(fighters.unwrap_or(rp::FIGHTER_SPACING)),
-            "--spacing" => {
-                let text = value("--spacing");
-                fighters = Some(
-                    text.parse()
-                        .unwrap_or_else(|_| fail(&format!("`{text}` is not a spacing"))),
-                );
             }
             "--variant" => {
                 let spec = value("--variant");
@@ -207,19 +195,6 @@ pub fn request() -> Option<InspectRequest> {
     }
     #[cfg(target_arch = "wasm32")]
     let _ = settings;
-    // A gesture played on two fighters, stood as a fight scenario stands
-    // them, as the scenario tool's --fighters plays it.
-    if let Some(spacing) = fighters {
-        let Play::Gesture(mut gesture) = request.scenario.play else {
-            fail("--fighters plays a --gesture on two fighters");
-        };
-        gesture.fight = Some(rp::scenarios::Fight {
-            spacing,
-            guard_down: false,
-            aim: 0.0,
-        });
-        request.scenario = Scenario::custom(Play::Gesture(gesture));
-    }
     if let Some((along, across, strength)) = variant {
         request.scenario = request
             .scenario
@@ -306,19 +281,7 @@ impl Viewer {
     fn record(scenario: Scenario) -> Self {
         let mut app = AppState::new(screen_width() as f64, screen_height() as f64);
         app.hide_ui = true;
-        // A lone body is drawn as the app draws its one body; a fight's two
-        // fighters side by side, as far apart as the fight stands them.
-        if let Some(fight) = scenario.fight() {
-            app.bodies = Bodies::Two;
-            app.spacing = fight.spacing;
-            app.view_for = None;
-            app.fit_view(screen_width(), screen_height());
-        }
-        // A fight scenario plays on its two fighters, as the scenarios do.
-        app.world = scenario.ready(rp::create_layered_body_in(
-            rp::world_frame(),
-            scenario.materials(),
-        ));
+        app.world = rp::create_layered_body_in(rp::world_frame(), scenario.materials());
         app.world.keep_journal();
         app.skin_rim = SkinRim::of(&app.world);
         let mut watchdogs = Watchdogs::new(&app.world);

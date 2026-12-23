@@ -27,8 +27,8 @@
 
 use super::*;
 use crate::profile::Hinge;
-use crate::simulation::follow::lean_up;
 use crate::simulation::mover::Driven;
+use crate::simulation::reading::lean_up;
 
 /// How long a pose is taken up over, and held before it is read, in seconds.
 const BEND_SECONDS: f64 = 0.5;

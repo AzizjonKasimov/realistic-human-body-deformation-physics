@@ -1,29 +1,23 @@
 """One AI for all of the side-view fighter's moves, never held to a recorded
-motion (`train.py --one-ai`; the user's rule, 2026-12-04: recordings may
-teach the AI how a person moves, as a style it is scored on, but nothing
-holds it to a recorded pose or to a band around one).
+motion (`train.py`; the user's rule, 2026-12-04: recordings may teach the AI
+how a person moves, as a style it is scored on, but nothing holds it to a
+recorded pose or to a band around one).
 
-The engine (`train_env --pairs --one-ai`, `rp::training::MOVES`,
-`src/simulation/one_ai.rs`) plays pairs of fighters in the game's own world;
-the AI sees each fighter's own body, the move the player wants, how long ago
-that move began, and where the other's jaw is, and aims each joint anywhere
-in its range. Its reward is half what the move is for (the engine's: still
+The engine (`train_env`, `rp::training::MOVES`, `src/simulation/one_ai.rs`)
+plays pairs of fighters in the game's own world; the AI sees each fighter's
+own body, the move the player wants, how long ago that move began, and where
+the other's jaw is, and aims each joint anywhere in its range. Its reward is half what the move is for (the engine's: still
 in the guard, going forward or back at a walk, a punch landing on the head)
 and half how much its motion looks like a person's, as a judge scores it
 (`Judge`, after Peng et al. 2021, "AMP: Adversarial Motion Priors for
 Stylized Physics-Based Character Control"): a small network that learns to
 tell what the recordings did over each thirtieth of a second from what the
 fighters do, each told the move, and pays the AI by how much its motion
-passes for the recordings'. A fall ends a fighter's try as a failure; there
-is no stray limit and no tracking of a recording.
+passes for the recordings'. A fall ends a fighter's try as a failure.
 
-It starts from the five AIs of one move each (`--teacher RUN\\ais`): first it
-copies what they do (behaviour cloning, the teachers moving the fighters),
-then copies them again where it goes itself (DAgger: Ross, Gordon and
-Bagnell 2011), so it begins about as good as they are; then it practises on
-its own by XQC (`xqc.py`), its critics learning the new reward first with
-its actions held (`--actor-freeze`). `--init RUN` goes on from an earlier
-one-AI run, its networks, buffer and judge.
+It practises by XQC (`xqc.py`), going on from an earlier run (`--init RUN`),
+its networks, buffer and judge; critics that must first learn a new reward
+can do so with the AI's actions held (`--actor-freeze`).
 
 Newer methods checked first (the project's rule), 2026-12-04: ADD (Zhang et
 al., SIGGRAPH Asia 2025) learns to imitate a clip's motion exactly, which
@@ -47,20 +41,6 @@ import torch.nn as nn
 
 # The one AI's moves, in the order the engine names them (`rp::training::MOVES`).
 MOVES = ["stand", "advance", "retreat", "jab", "cross"]
-# The spread of its actions it is copied with, before the tanh (std 0.03).
-COPY_LOG_STD = -3.5
-# How much each joint's jitter counts in copying with --copy-smooth, in the
-# order the AI turns them (`profile::Hinge::ALL`, then the toes): the trunk
-# most, the neck and head as much as a third of it, the arms, legs and toes a
-# thirtieth (a punch moves the arms fast, and balance needs the legs' quick
-# corrections). Copied plainly, the one AI's trunk wobbled 36 times as much
-# as the recorded person's, its neck and head and arms about 3 times, its
-# legs about as much (`ai_fighters::tests::print_punch_reach_and_shake`);
-# with the arms weighed half as much as the trunk, the jab's reach fell from
-# 0.84 of the arm's length to 0.76 (run one_smooth).
-JITTER_WEIGHTS = np.array(
-    [3.0, 3.0, 1.0, 1.0, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1], np.float32
-)
 # Where each side's shoulder, elbow and wrist are among the AI's aims
 # (`profile::Hinge::ALL`): the lead's, then the rear's.
 ARM_AIMS = ([4, 5, 6], [10, 11, 12])
@@ -487,100 +467,10 @@ class Judge:
         self.net.load_state_dict(grown)
 
 
-def fit_actor(
-    learner, x: np.ndarray, y: np.ndarray, epochs: int, batch: int = 512, lr: float = 1e-3, fighters: int = 0, smooth: float = 0.0
-) -> float:
-    """The learner's actor taught to act as `y` says for what it sees in `x`
-    (behaviour cloning: least squares on its actions without noise, and its
-    noise drawn toward `COPY_LOG_STD`), keeping XQC's unit-length weights;
-    gives the last epoch's mean error. With `smooth`, `x` holds `fighters`
-    fighters a step, step after step as they played, and its actions over
-    three steps running in a row are also taught not to jitter: the square
-    of their second difference, each joint weighed by `JITTER_WEIGHTS`, so
-    that a fast, smooth move such as a punch costs nothing."""
-    import xqc
-
-    actors = learner.actors
-    opt = torch.optim.Adam(actors.parameters(), lr=lr)
-    device = learner.device
-    inputs = torch.as_tensor(x, dtype=torch.float32, device=device)
-    wanted = torch.as_tensor(np.clip(y, -0.999, 0.999), dtype=torch.float32, device=device)
-    weights = torch.as_tensor(JITTER_WEIGHTS[: wanted.shape[1]], device=device)
-    # The first of each three steps in a row, by its place in `x`.
-    firsts = len(inputs) - 2 * fighters if smooth and fighters else 0
-    actors.train()
-    error = 0.0
-    for _ in range(epochs):
-        order = torch.randperm(len(inputs), device=device)
-        total, count = 0.0, 0
-        for start in range(0, len(inputs), batch):
-            pick = order[start : start + batch]
-            if len(pick) < 2:
-                continue
-            mean, log_std = actors(inputs[pick].unsqueeze(0))
-            off = ((torch.tanh(mean[0]) - wanted[pick]) ** 2).mean()
-            loss = off + 0.01 * ((log_std[0] - COPY_LOG_STD) ** 2).mean()
-            if firsts > 0:
-                first = torch.randint(firsts, (len(pick),), device=device)
-                three = torch.cat([inputs[first], inputs[first + fighters], inputs[first + 2 * fighters]])
-                acted = torch.tanh(actors(three.unsqueeze(0))[0][0]).view(3, len(pick), -1)
-                jitter = acted[0] - 2.0 * acted[1] + acted[2]
-                loss = loss + smooth * (weights * jitter**2).mean()
-            opt.zero_grad()
-            loss.backward()
-            opt.step()
-            xqc.project_weights(actors)
-            total += off.item() * len(pick)
-            count += len(pick)
-        error = total / max(count, 1)
-    return error
-
-
 def practice_fields(engine) -> dict:
     """How the practice went since the engine was last asked (`P`)."""
     parts = engine.practice_line().split()[1:]
     return dict(part.split("=", 1) for part in parts)
-
-
-def copy_teachers(engine, learner, samples: int, rounds: int, epochs: int, log, smooth: float = 0.0, student_first: bool = False) -> list:
-    """The one AI copies the moves' own AIs: in the first round they move
-    the fighters (unless `student_first`, for an AI already copied), in
-    each later one the AI does and they say what they would have done
-    (DAgger), all its examples kept, the engine never started again between
-    rounds, so that every fighter's examples run step after step
-    (`fit_actor`'s `smooth`); gives a line a round."""
-    n = engine.envs
-    xs, ys = [], []
-    lines = []
-    obs, _ = engine.reset()
-    labels = engine.labels
-    per_round = max(samples // rounds, n)
-    practice_fields(engine)
-    for round_ in range(rounds):
-        started = time.perf_counter()
-        for _ in range(per_round // n):
-            xs.append(obs.copy())
-            ys.append(labels.copy())
-            if round_ == 0 and not student_first:
-                action = labels
-            else:
-                action = learner.act(obs, np.zeros(n, np.int64), deterministic=True)
-            obs, _, _, _, _ = engine.step(np.clip(action, -1, 1))
-            labels = engine.labels
-        went = practice_fields(engine)
-        error = fit_actor(learner, np.concatenate(xs), np.concatenate(ys), epochs, fighters=n, smooth=smooth)
-        who = "the moves' own AIs moving the fighters" if round_ == 0 and not student_first else "the one AI moving them"
-        line = (
-            f"copying, round {round_ + 1}: {len(xs) * n:,} examples, error {error:.4f} after {epochs} epochs; "
-            f"while gathering ({who}): falls {float(went['falls_a_minute']):.2f}, "
-            f"punches landing on a head {float(went['head_hits_a_minute']):.1f} a fighter-minute; "
-            f"{time.perf_counter() - started:.0f} s"
-        )
-        print(line, flush=True)
-        log.write(line + "\n")
-        log.flush()
-        lines.append(line)
-    return lines
 
 
 def pay_lines(args) -> str:
@@ -652,7 +542,7 @@ def learner_line(args, gamma: float, decay_done: float) -> str:
             (abs(args.entropy_per_action - XQC_ENTROPY_PER_ACTION) > 1e-9, f"entropy {args.entropy_per_action:g} an action (XQC {XQC_ENTROPY_PER_ACTION:g})"),
             (anchored, "an anchor on its actions (XQC has none)"),
             (
-                getattr(args, "critic_inputs", False),
+                args.critic_inputs,
                 "the critics also see what the AI does not, the floor's push on its feet and the other fighter's hips, fists, lean and move "
                 "(an asymmetric actor-critic, Pinto et al. 2017; XQC's critics see what its actor sees)",
             ),
@@ -668,8 +558,9 @@ def learner_line(args, gamma: float, decay_done: float) -> str:
 
 
 def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
-    """Trains the one AI (`train.py --one-ai`): copies the teachers, then
-    practises by XQC with the judge's style reward, for --minutes."""
+    """Trains the one AI (`train.py`): goes on from an earlier run
+    (`--init`), practising by XQC with the judge's style reward, for
+    --minutes."""
     import xqc
 
     device = torch.device(args.device)
@@ -677,14 +568,9 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
     engine = Engine(
         args.envs,
         args.threads,
-        ["stand"],
         args.set,
-        args.width,
         seed=args.seed,
         max_try=args.max_try,
-        pairs=True,
-        one_ai=True,
-        teacher=args.teacher,
         last_action=args.last_action,
         critic_inputs=args.critic_inputs,
         fight_on=args.fight_on,
@@ -705,7 +591,6 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
     # (`--critic-inputs`), which the buffers and the critics keep.
     critic_only = engine.critic
     seen_size = obs_size - critic_only
-    move_of = np.array([MOVES.index(clip) if clip in MOVES else 0 for clip in engine.all_clips])
     reference, reference_moves = engine.reference()
     judge = Judge(engine.amp, reference, reference_moves, device, window=args.judge_window)
     windows = Windows(n, args.judge_window)
@@ -729,12 +614,11 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         critic_only=critic_only,
         **aim_smoothing(args, seen_size, act),
     )
-    # Its actions aim each joint across its whole range, where a move's own
-    # AI's turned it at most 29 degrees past its recording: XQC's entropy
+    # Its actions aim each joint across its whole range: XQC's entropy
     # target (-|A|/2, a spread of about 0.15 before the tanh, 0.2 radians
-    # on a knee) shook the copied AI off its feet 15 times a fighter-minute
-    # as it began to practise (run one1), so the first runs tried four
-    # times lower (`--entropy-per-action -2`, a spread of about 0.03). Held
+    # on a knee) shook the first such AI off its feet 15 times a
+    # fighter-minute as it began to practise (run one1), so the first runs
+    # tried four times lower (`--entropy-per-action -2`, about 0.03). Held
     # so, the AI never tried a punch near the one its body can throw (run
     # counted), and the user's direction is not to restrict it: XQC's own
     # -0.5 is the default since 2026-12-08.
@@ -764,67 +648,39 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
     import sys
 
     (args.out / "command.txt").write_text(shlex.join(["python"] + sys.argv) + "\n", encoding="utf-8")
-    text_log = open(args.out / "one_ai.txt", "w", encoding="utf-8")
     lines = []
-    if args.init:
-        run = Path(args.init[0])
-        warm_start(learner, args.init, ["all"], obs_size, act, critic_only)
-        if (run / "judge.pt").exists():
-            judge.load(torch.load(run / "judge.pt", map_location=device, weights_only=False))
-        # The rewards are scaled by the spread of the discounted return
-        # (XQC's reward normalisation), which a run gone on from gathered
-        # under its own discount: a longer one makes returns several times
-        # larger, so the spread is measured afresh when the discount
-        # differs (a run saved before the discount was kept with it: when
-        # one is given).
-        saved = learner.saved_gammas
-        differs = abs(float(saved[0]) - gamma) > 1e-9 if saved is not None else bool(args.discount)
-        if differs:
-            learner.ret = [[1e-4, 0.0, 0.0] for _ in range(learner.moves)]
-            learner.ret_max = [0.0] * learner.moves
-            lines.append(f"Discount {gamma:g} a step; the return's spread measured afresh.")
-        else:
-            lines.append(f"Discount {gamma:g} a step, as the run gone on from had.")
-        if args.fresh_buffer:
-            # Its practice was gathered under other rewards, recordings or
-            # clocks: the critics would learn from what no longer holds.
-            learner.empty_buffers()
-            lines.append(f"Went on from {run}: its AI, critics and judge, its buffer left behind.")
-        else:
-            lines.append(f"Went on from {run}: its AI, critics, buffer and judge.")
-        freeze = args.actor_freeze if args.actor_freeze is not None else 0
-        if args.fresh_critics:
-            # New critics, the AI kept (`xqc.Learner.reset_critics`): the
-            # ones carried on from run to run had worn, 16 to 36% of their
-            # deeper layers' units dormant (`learner_health.py`).
-            learner.reset_critics()
-            lines.append("Its critics started afresh, the AI kept.")
-        if args.teacher and args.copy_rounds > 0 and args.copy_samples > 0:
-            # More copying of an AI already copied, the AI moving the
-            # fighters from the first round, its jitter taught away if
-            # asked (--copy-smooth).
-            lines += copy_teachers(
-                engine, learner, args.copy_samples, args.copy_rounds, args.copy_epochs, text_log, args.copy_smooth, student_first=True
-            )
-            copied_folder = args.out / "copied"
-            (copied_folder / "ais").mkdir(parents=True, exist_ok=True)
-            torch.save({"clips": ["all"], "learner": learner.state()}, copied_folder / "learner.pt")
-            lines.append(export_policy.write_policy(learner.actor_states()[0], seen_size, act, copied_folder / "ais" / "free.bin"))
+    run = args.init
+    warm_start(learner, run, obs_size, act, critic_only)
+    if (run / "judge.pt").exists():
+        judge.load(torch.load(run / "judge.pt", map_location=device, weights_only=False))
+    # The rewards are scaled by the spread of the discounted return (XQC's
+    # reward normalisation), which a run gone on from gathered under its own
+    # discount: a longer one makes returns several times larger, so the
+    # spread is measured afresh when the discount differs (a run saved
+    # before the discount was kept with it: when one is given).
+    saved = learner.saved_gammas
+    differs = abs(float(saved[0]) - gamma) > 1e-9 if saved is not None else bool(args.discount)
+    if differs:
+        learner.ret = [[1e-4, 0.0, 0.0] for _ in range(learner.moves)]
+        learner.ret_max = [0.0] * learner.moves
+        lines.append(f"Discount {gamma:g} a step; the return's spread measured afresh.")
     else:
-        if not args.teacher:
-            raise SystemExit("--one-ai starts from the moves' own AIs (--teacher RUN\\ais) or an earlier one-AI run (--init RUN)")
-        lines += copy_teachers(engine, learner, args.copy_samples, args.copy_rounds, args.copy_epochs, text_log, args.copy_smooth)
-        # The AI as copied, before it practises on its own: kept, to set
-        # beside what practice makes of it (`copied/ais/free.bin`).
-        copied_folder = args.out / "copied"
-        (copied_folder / "ais").mkdir(parents=True, exist_ok=True)
-        torch.save({"clips": ["all"], "learner": learner.state()}, copied_folder / "learner.pt")
-        lines.append(export_policy.write_policy(learner.actor_states()[0], seen_size, act, copied_folder / "ais" / "free.bin"))
-        # The critics learn the new reward for about 20,000 samples before
-        # the AI's actions follow them: one update a sample.
-        freeze = args.actor_freeze if args.actor_freeze is not None else 20_000
+        lines.append(f"Discount {gamma:g} a step, as the run gone on from had.")
+    if args.fresh_buffer:
+        # Its practice was gathered under other rewards, recordings or
+        # clocks: the critics would learn from what no longer holds.
+        learner.empty_buffers()
+        lines.append(f"Went on from {run}: its AI, critics and judge, its buffer left behind.")
+    else:
+        lines.append(f"Went on from {run}: its AI, critics, buffer and judge.")
+    if args.fresh_critics:
+        # New critics, the AI kept (`xqc.Learner.reset_critics`): the
+        # ones carried on from run to run had worn, 16 to 36% of their
+        # deeper layers' units dormant (`learner_health.py`).
+        learner.reset_critics()
+        lines.append("Its critics started afresh, the AI kept.")
+    freeze = args.actor_freeze
     learner.actor_frozen_until = learner.updates + freeze
-    copied = time.perf_counter()
     # Where XQC's learning-rate decay starts (`--lr-decay`): from full rates,
     # the run being the whole planned training, as each of these runs is;
     # with `--lr-decay-carry`, from where the run gone on from left it, one
@@ -836,7 +692,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
     csv_file = open(args.out / "one_ai_log.csv", "w", newline="")
     writer = csv.writer(csv_file)
     writer.writerow(
-        ["round", "minutes", "samples", "samples_per_s", "task_reward", "style_reward", "judge_real", "judge_fake", "falls_a_minute", "knockouts_a_minute", "head_hits_a_minute", "flings_a_minute", "injuries_a_minute"]
+        ["round", "minutes", "samples", "samples_per_s", "task_reward", "style_reward", "judge_real", "judge_fake", "falls_a_minute", "knockouts_a_minute", "head_hits_a_minute", "injuries_a_minute"]
     )
     obs, numbers = engine.reset()
     # Written a group at a time below.
@@ -898,7 +754,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
             count = part.stop - part.start
             # What each fighter did over the action, under the move it played,
             # scored by the judge, which learns from it too.
-            played = move_of[numbers[part]]
+            played = numbers[part].astype(np.int64)
             # A fighter that took no action (down or getting up, `--fight-on`)
             # gives nothing to learn from this step.
             acted = ended != 4
@@ -913,7 +769,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
             style = np.zeros(count, np.float32)
             taken_all += int(acted.sum())
             if style_share > 0:
-                blown = engine.blows if engine.blows is not None else np.zeros(count, bool)
+                blown = engine.blows
                 judged_now = acted & ~blown
                 seen_over = windows.add(engine.amp_seen, played, judged_now, part.start)
                 if judged_now.any():
@@ -993,7 +849,6 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
                     went["falls_a_minute"],
                     went["knockouts_a_minute"],
                     went["head_hits_a_minute"],
-                    went["flings_a_minute"],
                     went["injuries_a_minute"],
                 ]
                 writer.writerow(row)
@@ -1035,13 +890,13 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
             return "none"
         mean = lambda column: float(np.mean([float(row[column]) for row in part]))
         return (
-            f"task reward {mean(4):.3f}, style reward {mean(5):.3f}, falls {mean(8):.2f}, joints hurt {mean(12):.2f}, legs flung out {mean(11):.2f}, "
+            f"task reward {mean(4):.3f}, style reward {mean(5):.3f}, falls {mean(8):.2f}, joints hurt {mean(11):.2f}, "
             f"punches landing on a head {mean(10):.1f} a fighter-minute"
         )
 
     split = max(1, len(rows) // 3)
     lines += [
-        f"Then practised in pairs by XQC for {training / 60:.1f} minutes: {samples:,} samples, {samples / max(training, 1e-9):.0f} a second "
+        f"Practised in pairs by XQC for {training / 60:.1f} minutes: {samples:,} samples, {samples / max(training, 1e-9):.0f} a second "
         f"({taken_all:,} of them actions taken, {taken_all / max(training, 1e-9):.0f} a second; "
         f"{n} fighters, {args.threads} threads, {len(groups)} group{'s' if len(groups) > 1 else ''}), {learner.updates:,} updates, the AI's actions held for the first {freeze:,}; "
         f"reward {1 - style_share:g} the move's end and {style_share:g} the judge's style"
@@ -1075,12 +930,11 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         f"First third: {third(rows[:split])}.",
         f"Last third: {third(rows[-split:])}.",
         f"Actions within a moment of a blow, kept from the judge and paid the style before it: {held_all:,} of {taken_all:,} ({100 * held_all / max(taken_all, 1):.1f}%).",
-        f"From start to end {(time.perf_counter() - began) / 60:.1f} minutes (copying {(copied - began) / 60:.1f}).",
+        f"From start to end {(time.perf_counter() - began) / 60:.1f} minutes.",
         "",
         exported,
     ]
     (args.out / "summary.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    text_log.close()
     print("\n".join(lines))
     # The check-up: what is wrong with the AI, what kind of problem each is,
     # and what to work on (`checkup.py`, RUN/checkup.txt).

@@ -363,17 +363,12 @@ mod tests {
         }
     }
 
-    /// The front-view figure, which the sandbox shows, wears nothing, nor do
-    /// two of them.
+    /// The front-view figure, which the sandbox shows, wears nothing.
     #[test]
     fn the_front_view_figure_wears_nothing() {
-        for world in [
-            rp::create_layered_body_in(rp::world_frame(), rp::Materials::default()),
-            rp::create_fighters(rp::Materials::default()),
-        ] {
-            let rim = SkinRim::of(&world);
-            assert!(!rim.sheets.is_empty());
-            assert!(rim.clothes.iter().all(|cloth| cloth.pieces.is_empty()));
-        }
+        let world = rp::create_layered_body_in(rp::world_frame(), rp::Materials::default());
+        let rim = SkinRim::of(&world);
+        assert!(!rim.sheets.is_empty());
+        assert!(rim.clothes.iter().all(|cloth| cloth.pieces.is_empty()));
     }
 }

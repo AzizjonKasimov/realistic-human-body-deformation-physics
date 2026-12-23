@@ -1,6 +1,6 @@
 """XQC (Palenicek et al., ICLR 2026, https://arxiv.org/abs/2509.25174, code
 MIT at https://github.com/danielpalenicek/xqc), rebuilt in PyTorch for
-`train.py --algo xqc`: soft actor-critic whose critics normalise every layer
+`train.py`: soft actor-critic whose critics normalise every layer
 (batch norm before each activation, each layer's weights projected back to
 unit length per output after every step) and learn a categorical value (101
 atoms on -5 to 5, C51's projection), the actor and temperature updated every
@@ -33,7 +33,7 @@ temperature, all of them updated together as one batch of networks (each
 layer one batched matrix product, each batch norm one over every network's
 channels, Adam fused): on this PC's RTX 4060 laptop GPU, with it free, one
 update of five moves' networks, for a fighter that sees 67 numbers and turns
-18 joints, takes 5.7 ms (`train.py --bench-learner --clips ...`), so a step
+18 joints, takes 5.7 ms (measured 2026-12-04), so a step
 of 48 fighters, 19.2 updates at two a sample, takes the GPU about 110 ms,
 longer than the engine takes to step them (80 to 95 ms). Batches are 128
 rather than the paper's 256: its Figure 10 found 128 and 512 learn as 256
@@ -126,8 +126,8 @@ def stats_frozen(module: nn.Module):
 
 
 class Actor(nn.Module):
-    """One move's actor, as it is saved, played (`train.py --play`), and
-    exported for the engine (`export_policy.py`)."""
+    """One actor, as it is saved and exported for the engine
+    (`export_policy.py`)."""
 
     def __init__(self, obs: int, act: int, width: int = ACTOR_WIDTH):
         super().__init__()
@@ -829,7 +829,7 @@ class Learner:
                 # within a try: the trained AIs changed each joint's aim by 2 to
                 # 5 degrees every thirtieth of a second, and their head, neck,
                 # trunk and arms wobbled 4 to 90 times as much as the recorded
-                # person's (`play_check --joints`).
+                # person's.
                 if self.smooth_second:
                     # How each aim's change changes over three moments in a row,
                     # joint by joint, priced by its size, less where the aim goes

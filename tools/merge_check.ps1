@@ -29,10 +29,10 @@ else, or a count the test did not print, fails the round
 The round runs these steps, each logged in -Out (output\merge_check):
 
   verify   verify.ps1 -SkipSweep (compare plays the sweep)
-  compare  compare.ps1 -Sweep -Fights -SideFights -Random against the
-           commit: the sweep, random fights, random side-view fights, and
-           random blows on both sides, each set side by side with how likely
-           chance is to make each difference
+  compare  compare.ps1 -Sweep -SideFights -Random against the commit: the
+           sweep, random side-view fights, and random blows on both sides,
+           each set side by side with how likely chance is to make each
+           difference
   moved    the moved-body tests on the working tree (strike_scenarios --moved)
   parity   parity.ps1: the browser build simulates as the native one
   bench    bench.ps1: the step time against the commit
@@ -72,9 +72,6 @@ Random blows a seed (2000).
 
 .PARAMETER Seeds
 The random blows' seeds (1, 2, 3).
-
-.PARAMETER Fights
-Random fights, the same fights on both sides (300).
 
 .PARAMETER SideFights
 Random fights between the side-view fighters, the same fights on both sides
@@ -134,7 +131,6 @@ param(
     [int]$Blows = 2000,
     # Lists, or comma separated text, as a script run with pwsh -File takes them.
     [string[]]$Seeds = @("1", "2", "3"),
-    [int]$Fights = 300,
     [int]$SideFights = 100,
     [string]$Fight = "",
     [string[]]$Skip = @(),
@@ -379,8 +375,8 @@ if (Test-Cloud "tests") {
     & $verifyStep
 }
 $compareStep = {
-    Invoke-Step "compare" "$refSha $Blows $seedList $Fights $SideFights" {
-        Invoke-Tool "compare.ps1" @("-Ref", $refSha, "-Sweep", "-Fights", $Fights, "-SideFights", $SideFights, "-Random", $Blows, "-RandomSeeds", $seedList, "-Out", $compareOut)
+    Invoke-Step "compare" "$refSha $Blows $seedList $SideFights" {
+        Invoke-Tool "compare.ps1" @("-Ref", $refSha, "-Sweep", "-SideFights", $SideFights, "-Random", $Blows, "-RandomSeeds", $seedList, "-Out", $compareOut)
     }
 }
 # The moved-body tests, kept by the engine code they played (Get-Results).
@@ -933,7 +929,6 @@ $boutRows = if ($haveBouts) { @(Import-Csv -LiteralPath $boutsFile) } else { @()
 $trialRows = if ($haveBouts) { @(Import-Csv -LiteralPath $trialsFile) } else { @() }
 $sweep = Read-Findings "sweep"
 $blowFindings = Read-Findings "random"
-$fightRows = Read-Findings "fights"
 $sideRows = Read-Findings "side_fights"
 $randomReport = Join-Path $compareOut "random_diff.txt"
 
@@ -1028,7 +1023,6 @@ if ($null -ne $sweep) {
 } else {
     Add-Row $drift "The sweep's median numbers" "not run" @()
 }
-Add-Findings $drift "Random fights, fight against fight" $fightRows { $_.holds -eq "drift" } "" "counts"
 if ($null -ne $sideRows) {
     Add-Findings $drift "Side-view fights: torn fibres, knockouts, and poses" $sideRows { $_.holds -eq "drift" } (Join-Path $compareOut "side_fights_diff.txt") "counts"
 }
@@ -1044,7 +1038,7 @@ if ($stale) {
     $verdict.Add("The last round's verdict, read again: $($stale -join ', ') ran on another tree, commit, or options than now.")
 }
 $verdict.Add("Merge check: the working tree ($((& git -C $repoRoot rev-parse --short HEAD).Trim())$(if ((& git -C $repoRoot status --porcelain) -ne $null) { ' with changes' })) against $Ref ($refShort), $(Get-Date -Format 'yyyy-MM-dd HH:mm')")
-$verdict.Add("Random blows: $Blows from each of seeds $($Seeds -join ', '); random fights: $Fights; random side-view fights: $SideFights. * a difference chance gives under 5% of the time, ** under 1%.")
+$verdict.Add("Random blows: $Blows from each of seeds $($Seeds -join ', '); random side-view fights: $SideFights. * a difference chance gives under 5% of the time, ** under 1%.")
 if ($Cloud -and -not $Report) {
     $kept = @($cloudLines | Where-Object { $_ -like "kept: *" }).Count
     $started = @($cloudLines | Where-Object { $_ -match "^(\d+) jobs on GitHub: (\S+)$" }) | Select-Object -First 1

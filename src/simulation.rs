@@ -16,12 +16,10 @@ mod feet_on_floor;
 mod fighter;
 #[cfg(test)]
 mod folded_joints;
-mod follow;
 mod grid;
 mod journal;
 pub(crate) mod kept;
 mod knockout;
-mod lean;
 mod motion;
 mod mover;
 #[cfg(test)]
@@ -30,11 +28,12 @@ mod one_ai;
 mod outline;
 mod pairs;
 mod phases;
-pub mod play;
+pub mod policy;
 mod practice_pool;
 #[cfg(test)]
 mod properties;
 mod punch;
+mod reading;
 mod rib_cage;
 mod rise;
 mod rocked;
@@ -62,7 +61,7 @@ mod tuning;
 #[cfg(not(target_arch = "wasm32"))]
 pub use ai_fighters::use_ais_from;
 pub use blood::{BloodTrail, SkinSpot};
-pub use bodies::{create_fighters, create_fighters_at, fighters_from, BodyState};
+pub use bodies::BodyState;
 pub use body::{
     body_frame, body_frame_between, create_layered_body, create_layered_body_in, BodyFrame,
 };
@@ -300,16 +299,9 @@ pub struct InputState {
     pub vy: f64,
     pub power: f64,
     pub tool: ToolMode,
-    /// The punches thrown on this step (`punch.rs`), each by a body with an
-    /// arm, as players pressed their keys or buttons: the body is its index
-    /// in the world, 0 for the only one. Two fighters may punch on the same
-    /// step, with either arm or both; holding one punch a step, a second
-    /// pressed on the same step was lost.
-    pub punches: [Option<(usize, Limb)>; 4],
-    /// The bodies that start holding a lean back (`true`) or let it go on
-    /// this step (`lean.rs`, `World::hold_lean`), as their keys or buttons
-    /// do.
-    pub leans: [Option<(usize, bool)>; 2],
+    /// The arms the front-view body punches with on this step (`punch.rs`),
+    /// as its keys or buttons were pressed: either, or both.
+    pub punches: [Option<Limb>; 2],
     /// The moves side-view fighters are told to make on this step
     /// (`mover.rs`, `World::command`), each by a body, as players' keys or
     /// buttons tell them. A game passes every move here rather than calling
@@ -335,8 +327,7 @@ impl Default for InputState {
             vy: 0.0,
             power: 2.0,
             tool: ToolMode::Blunt,
-            punches: [None; 4],
-            leans: [None; 2],
+            punches: [None; 2],
             moves: [None; MOVES_A_STEP],
         }
     }
@@ -377,7 +368,6 @@ pub struct Materials {
     /// against none at 11.5 (2026-11-29, `notes/solver-and-performance.md`).
     pub fighter_point_spacing: f64,
     pub floor_friction: f64,
-    pub striker_radius: f64,
     pub striker_mass: f64,
     /// Momentum-carrying mass of a swung tool, as a multiple of `striker_mass`:
     /// the arm behind the tool shoves tissue along with it.
@@ -390,7 +380,6 @@ pub struct Materials {
     /// How far past its strength a bone must be loaded for the break to tear
     /// out through the flesh; below it a fracture stays closed and bruised.
     pub open_fracture_overload: f64,
-    pub direct_muscle_contact: f64,
     /// How firmly tissue keeps its place on the skeleton, as the frequency at
     /// which a point moved off it springs back, in hertz, and how fast that
     /// motion dies away, as a damping ratio: the tissue holding its shape
@@ -806,17 +795,6 @@ pub struct Materials {
     /// How long the body takes to come back upright and over its feet
     /// after a punch, in seconds (`punch.rs`).
     pub punch_recover_seconds: f64,
-    /// How far a fighter leans back, away from the other, at the lower
-    /// back, in radians, how long it takes to lean that far, and how long
-    /// to come back upright once let go, in seconds (`lean.rs`): seen from
-    /// the front, pulling the head back out of a punch's way shows as a
-    /// lean away from it.
-    pub lean_back: f64,
-    pub lean_back_seconds: f64,
-    pub lean_recover_seconds: f64,
-    /// How far a lean back shifts the body's weight away from the other
-    /// fighter, in metres (`lean.rs`): the hips go back as the head does.
-    pub lean_hip_shift: f64,
     pub muscle_fiber_rupture_damage_floor: f64,
     pub muscle_tear_stretch: f64,
     pub muscle_tear_impulse: f64,
@@ -1020,13 +998,11 @@ impl Default for Materials {
             point_spacing: 11.5,
             fighter_point_spacing: 11.5,
             floor_friction: 0.78,
-            striker_radius: 34.0,
             striker_mass: 2.9,
             tool_inertia_scale: 4.0,
             tool_bone_mass_scale: 0.01,
             hand_press_force: 160_000.0,
             open_fracture_overload: 1.3,
-            direct_muscle_contact: 0.18,
             skin_posture_hertz: 1.05,
             muscle_posture_hertz: 1.65,
             posture_damping_ratio: 0.2,
@@ -1129,14 +1105,14 @@ impl Default for Materials {
             // or less (VencesBrito et al. 2011).
             punch_out_seconds: 0.08,
             punch_back_seconds: 0.2,
-            // A punch lands before the elbow locks, and at the head of a
-            // fighter as tall standing beside.
+            // A punch lands before the elbow locks, and at the height of the
+            // head of someone as tall standing beside.
             punch_elbow_bend: 0.17,
             punch_rise: 0.38,
             // A straight punch carries the shoulder well toward what it
             // hits, by the body's weight going forward and its turn; seen
             // from the front, the hips shift and the trunk leans. Set so the
-            // fist reaches the head of a fighter standing `FIGHTER_SPACING`
+            // fist reaches the head of someone standing 0.52 body heights
             // away, at the trunk's own strength (`Joint::Back`), which takes
             // a third of a second to lean it in. The lower back holds the
             // trunk upright as the hips go in: before the feet were planted
@@ -1148,24 +1124,6 @@ impl Default for Materials {
             punch_lean_seconds: 0.3,
             punch_hip_shift: 0.15,
             punch_recover_seconds: 1.0,
-            // A punch reaches past the guard of an upright fighter by about
-            // as far as its lean in carries it, and the guard's fist stands
-            // beside the chin, so a lean back must carry the head and the
-            // guard further than a punch's lean in to make it fall short:
-            // 25 degrees at the lower back, inside the 35 degrees a trunk
-            // bends sideways (docs/INJURY_REFERENCE.md, Leaning back), and
-            // the weight 25 cm over toward the back foot. As far as a punch
-            // leans in (0.21 rad, 15 cm), the fist still met the guard or
-            // grazed the head. Aimed at 20 degrees, the trunk on its light
-            // bones swung on to 25; holding its bones with their flesh
-            // (`sides.rs`), it stops where it is aimed, and at 20 degrees the
-            // fist grazed the head. It comes back as slowly as a punch's
-            // lean: brought back in half a second, the head swung 16 cm past
-            // upright toward the other fighter.
-            lean_back: 0.44,
-            lean_back_seconds: 0.25,
-            lean_recover_seconds: 1.0,
-            lean_hip_shift: 0.25,
             muscle_fiber_rupture_damage_floor: 0.0,
             muscle_tear_stretch: 1.92,
             muscle_tear_impulse: 1180.0,
@@ -2146,7 +2104,6 @@ pub struct ContactDebug {
     pub strongest_contact: Vec2,
     pub striker_speed: f64,
     pub striker_mass: f64,
-    pub striker_radius: f64,
     pub tool: ToolMode,
     pub impact: f64,
     /// How fast the fist of an arm throwing a punch moved this step, in
@@ -2267,7 +2224,6 @@ impl Default for ContactDebug {
             striker_speed: 0.0,
             striker_mass: 0.0,
             punch_speed: 0.0,
-            striker_radius: 0.0,
             tool: ToolMode::Blunt,
             impact: 0.0,
             max_depth: 0.0,
@@ -2555,9 +2511,6 @@ pub struct World {
     /// How hard a bat or hammer knocked each point this step, before the
     /// broad face spreads it; a blow that lands on a scab knocks it open.
     blunt_knock: Vec<f64>,
-    /// The fists figures threw pressing on another body this step
-    /// (`punch.rs`, `tools.rs`).
-    fist_contacts: Vec<tools::FistContact>,
     /// The fists side-view fighters landed this step, each waiting to share
     /// its momentum with the piece it landed on (`mover.rs`).
     fist_blows: Vec<mover::FistBlow>,
@@ -2769,7 +2722,6 @@ impl World {
             skin_columns: Vec::new(),
             skin_column_ties: Vec::new(),
             blunt_knock: Vec::new(),
-            fist_contacts: Vec::new(),
             fist_blows: Vec::new(),
             impact: None,
             impact_next: None,
@@ -2945,11 +2897,6 @@ impl World {
             impulse: Vec2::default(),
             carry: None,
         });
-    }
-
-    /// The feet held where they stand on the floor.
-    pub fn foot_holds(&self) -> &[FootHold] {
-        &self.foot_holds
     }
 
     /// Holds bone `bone`, a foot, where it stands now, as the friction under
@@ -3437,7 +3384,6 @@ impl World {
         self.fresh_blood_used = 0;
         let floor_y = self.floor_y;
         let profile = tool_profile(input.tool);
-        let striker_radius = tool_geometry(input.tool).contact_radius;
         let striker_mass = self.materials.striker_mass * input.power * profile.mass_scale;
         let striker_speed = hypot(input.vx, input.vy);
 
@@ -3454,7 +3400,6 @@ impl World {
             },
             striker_speed,
             striker_mass,
-            striker_radius,
             tool: input.tool,
             impact: striker_speed * striker_mass,
             solver_iterations: (self.materials.substeps * self.materials.contact_passes) as i32,
@@ -3484,11 +3429,8 @@ impl World {
         });
         self.timed("wounds", Self::disturb_wounds_from_loaded_tissue);
         self.timed("outline pairs", Self::gather_outline_pairs);
-        for (body, limb) in input.punches.into_iter().flatten() {
-            self.throw_punch(body, limb);
-        }
-        for (body, held) in input.leans.into_iter().flatten() {
-            self.hold_lean(body, held);
+        for limb in input.punches.into_iter().flatten() {
+            self.throw_punch(0, limb);
         }
         // Before any fighter's move changes what its arms are doing.
         self.note_passing_parts();
@@ -3499,12 +3441,8 @@ impl World {
             self.command(body, made);
         }
         self.timed("punches", |world| world.drive_punches(dt));
-        self.timed("leans", |world| world.drive_leans(dt));
         self.timed("legs", Self::lean_legs_in);
         self.timed("moves", |world| world.drive_movers(dt));
-        self.acting(Actor::Tool);
-        self.timed("punches land", |world| world.land_punches(dt));
-        self.acting(Actor::Tissue);
         self.solve_motion(dt, width, floor_y);
         self.debug.punch_speed = self.punch_speed(&fists, dt);
         // Tissue tears from how far it is stretched once the step's push has
@@ -3512,7 +3450,6 @@ impl World {
         // few points.
         self.timed("springs", Self::judge_springs);
         self.finish_tool_step(dt);
-        self.finish_fist_contacts(dt);
         self.timed("tears open", Self::open_tears);
 
         self.timed("anchors", |world| {
@@ -10014,8 +9951,7 @@ mod tests {
                 vy: 0.0,
                 power: 2.0,
                 tool: ToolMode::Sharp,
-                punches: [None; 4],
-                leans: [None; 2],
+                punches: [None; 2],
                 moves: [None; MOVES_A_STEP],
             },
         );
@@ -10058,8 +9994,7 @@ mod tests {
                 vy: 0.0,
                 power: 4.0,
                 tool: ToolMode::Blunt,
-                punches: [None; 4],
-                leans: [None; 2],
+                punches: [None; 2],
                 moves: [None; MOVES_A_STEP],
             },
         );
@@ -10935,8 +10870,7 @@ mod tests {
                 vy: 0.0,
                 power: 2.0,
                 tool: ToolMode::Blunt,
-                punches: [None; 4],
-                leans: [None; 2],
+                punches: [None; 2],
                 moves: [None; MOVES_A_STEP],
             },
         );
@@ -11029,8 +10963,7 @@ mod tests {
                 vy: 0.0,
                 power: swing_power(tool),
                 tool,
-                punches: [None; 4],
-                leans: [None; 2],
+                punches: [None; 2],
                 moves: [None; MOVES_A_STEP],
             };
             world.step(dt, &input, 640.0);
@@ -11096,8 +11029,7 @@ mod tests {
                 vy: 0.0,
                 power: 2.0,
                 tool: ToolMode::Blunt,
-                punches: [None; 4],
-                leans: [None; 2],
+                punches: [None; 2],
                 moves: [None; MOVES_A_STEP],
             },
         );
@@ -11362,8 +11294,7 @@ mod tests {
                 vy: 0.0,
                 power: 3.0,
                 tool: ToolMode::Sharp,
-                punches: [None; 4],
-                leans: [None; 2],
+                punches: [None; 2],
                 moves: [None; MOVES_A_STEP],
             },
         );
@@ -11407,8 +11338,7 @@ mod tests {
                 vy: 0.0,
                 power: 1.0,
                 tool: ToolMode::Blunt,
-                punches: [None; 4],
-                leans: [None; 2],
+                punches: [None; 2],
                 moves: [None; MOVES_A_STEP],
             },
         );

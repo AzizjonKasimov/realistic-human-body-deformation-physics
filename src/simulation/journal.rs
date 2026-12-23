@@ -143,7 +143,6 @@ pub enum Subject {
     Joint(usize),
     Vessel(usize),
     Organ(usize),
-    Cavity(usize),
     Wound(usize),
     Limb(Limb),
 }

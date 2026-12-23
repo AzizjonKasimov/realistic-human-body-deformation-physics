@@ -27,7 +27,7 @@ use std::sync::Mutex;
 
 use super::falls::{fight_input, fight_play};
 use super::*;
-use crate::simulation::follow::fighter_of;
+use crate::simulation::reading::fighter_of;
 
 /// How far off the floor a foot's heel and ball must both be to count as up.
 const OFF_FLOOR_CM: f64 = 3.0;
