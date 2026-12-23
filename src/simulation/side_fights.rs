@@ -456,6 +456,139 @@ mod bare_tests {
     /// whole; and a bone out through skin that is whole shows as that still,
     /// however the body is cut elsewhere.
     #[test]
+    #[ignore = "scratch"]
+    fn scratch_slips() {
+        let seeds: Vec<u64> = {
+            let text = std::env::var("RP_SEEDS").unwrap_or("1-8".into());
+            let (from, to) = text.split_once('-').unwrap();
+            (from.parse().unwrap()..=to.parse().unwrap()).collect()
+        };
+        let told = crate::simulation::on_all_cores::all_in_order(seeds.len(), |at| {
+            let seed = seeds[at];
+            let mut world = ai_fighters::tests::fighters_set_from(0, SIDE_FIGHTER_SPACING);
+            world.keep_journal();
+            let dt = world.materials.fixed_dt;
+            let mut moves = RandomMoves::new(seed);
+            let mut last: Vec<String> = Vec::new();
+            let mut told = format!("SCRATCH seed {seed}:");
+            let mut keys: Vec<String> = Vec::new();
+            let (mut landed, mut low) = (0, 0);
+            for step in 0..1200 {
+                let mut input = InputState::default();
+                for (body, made) in moves.next_step().into_iter().enumerate() {
+                    if let Some(made) = made {
+                        input.moves[body] = Some((body, made));
+                        keys.push(format!("{step}: {body} {made:?}"));
+                    }
+                }
+                let before: Vec<bool> = world
+                    .bone_joints
+                    .iter()
+                    .map(|joint| joint.subluxated || joint.broken)
+                    .collect();
+                world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
+                let mm = world.mm_per_px();
+                let mut line = format!("  step {step}:");
+                for body in 0..2 {
+                    let rig = world.bodies[body].fighter.clone().unwrap();
+                    let pelvis = world.bones[rig.pelvis];
+                    let chest = world.bones[rig.thoracic];
+                    let speed = |bone: BoneSegment| {
+                        let v = scale(
+                            add(
+                                subtract(bone.a, bone.previous_a),
+                                subtract(bone.b, bone.previous_b),
+                            ),
+                            0.5 * mm * 0.001 / (dt / world.materials.substeps as f64),
+                        );
+                        format!("({:+.1},{:+.1})", v.x, v.y)
+                    };
+                    let shoulders: Vec<String> = [
+                        crate::profile::Hinge::Shoulder(crate::profile::Side::Lead),
+                        crate::profile::Hinge::Shoulder(crate::profile::Side::Rear),
+                    ]
+                    .iter()
+                    .map(|&hinge| {
+                        let joint = world.bone_joints[rig.hinge(hinge)];
+                        let (a, b) = (world.bones[joint.a], world.bones[joint.b]);
+                        let gap =
+                            distance(joint_seat(&joint, &a, a.a, a.b), bone_point(b, joint.t_b))
+                                * mm;
+                        format!("{gap:.1}/{:.1}mm {:.2}", joint.rest * mm, joint.stress)
+                    })
+                    .collect();
+                    line += &format!(" [{body} hips x {:.0} up {:.0} cm v{} chest v{} shoulders {} loads {:.0} {:.0}{}]", pelvis.a.x * mm / 10.0, (world.floor_y() - pelvis.a.y) * mm / 10.0, speed(pelvis), speed(chest), shoulders.join(" & "), chest.load, world.bones[rig.upper_arms[0]].load, if world.fighter_fallen(body) { " DOWN" } else { "" });
+                }
+                for punch in world
+                    .landed_punches()
+                    .iter()
+                    .filter(|punch| punch.struck == Struck::Head)
+                {
+                    landed += 1;
+                    let rig = world.bodies[punch.on].fighter.clone().unwrap();
+                    let hands = world.bodies[punch.by].fighter.clone().unwrap().hands;
+                    let hand =
+                        world.bones[hands[usize::from(format!("{:?}", punch.kind) == "Cross")]];
+                    // Under the chin: nearer the neck's foot than the jaw.
+                    low += usize::from(
+                        hand.b.y
+                            > world.bones[rig.cervical]
+                                .a
+                                .y
+                                .min(world.bones[rig.cervical].b.y)
+                                + 0.5
+                                    * (world.bones[rig.cervical].a.y
+                                        - world.bones[rig.cervical].b.y)
+                                        .abs(),
+                    );
+                }
+                for punch in world.landed_punches() {
+                    line += &format!(
+                        " LANDED by {} {:?} on {:?} {:.1} m/s",
+                        punch.by, punch.kind, punch.struck, punch.speed
+                    );
+                }
+                last.push(line);
+                if last.len() > 9 {
+                    last.remove(0);
+                }
+                let now: Vec<usize> = (0..before.len())
+                    .filter(|&joint| {
+                        (world.bone_joints[joint].subluxated || world.bone_joints[joint].broken)
+                            && !before[joint]
+                    })
+                    .collect();
+                if !now.is_empty() {
+                    told += &format!(" SLIPPED joints {now:?} at step {step}; landed {landed} on the head, {low} low; keys {:?}\n", keys.iter().rev().take(5).collect::<Vec<_>>());
+                    told += &last.join("\n");
+                    let journal = world.journal().unwrap();
+                    for event in journal.events.iter().filter(|event| {
+                        event.step as usize + 3
+                            >= journal.events.iter().map(|event| event.step).max().unwrap() as usize
+                    }) {
+                        told += &format!(
+                            "\n    {} {:?} {:?} in {} by {:?}: {:?} {:.2} of {:.2}",
+                            event.step,
+                            event.kind,
+                            event.subject,
+                            event.phase,
+                            event.by,
+                            event.measure,
+                            event.value,
+                            event.limit
+                        );
+                    }
+                    return told;
+                }
+            }
+            told + &format!(" nothing slipped; landed {landed} on the head, {low} low")
+        });
+        for line in told {
+            println!("{line}");
+        }
+    }
+
+    #[test]
     fn bone_in_a_knife_cut_shows_in_a_wound_and_elsewhere_through_whole_skin() {
         use crate::inspect::{bare_bones, shown};
         use crate::scenarios::{Gesture, Play, Scenario};
