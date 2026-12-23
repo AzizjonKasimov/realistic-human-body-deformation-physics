@@ -1,4 +1,4 @@
-//! Pieces of flesh cut or torn off their body. No fibre and no fat joins such
+//! Pieces of flesh cut or torn off their body. No fiber and no fat joins such
 //! a piece to anything a bone holds, so no bone carries it (`sides.rs`):
 //! swung on with the arm it was cut from, a scrap of muscle took part in
 //! every move the arm's joints made, from farther off each time, until it
@@ -7,7 +7,7 @@
 use super::*;
 
 /// How much of a world's flesh has come apart, to tell when to look again for
-/// pieces cut off: the fibres and the ties that broke, and how often a cut has
+/// pieces cut off: the fibers and the ties that broke, and how often a cut has
 /// changed the mesh.
 pub(super) type ComeApart = (u64, usize, u64);
 
@@ -27,21 +27,16 @@ impl World {
         }
     }
 
-    /// Whether point `index` of the flesh is cut or torn off its body.
-    pub(super) fn is_cut_off(&self, index: usize) -> bool {
-        self.cut_off.get(index) == Some(&true)
-    }
-
     /// Which points of flesh are cut or torn off their body: those no
-    /// unbroken fibre or fat joins, straight or through other flesh, to a
+    /// unbroken fiber or fat joins, straight or through other flesh, to a
     /// point a bone still holds, by a tie or, inside a skull or a fist, as
     /// part of it (`shaped_bones.rs`).
     pub(super) fn flesh_cut_off(&self) -> Vec<bool> {
         let count = self.points.len();
         let mut joined: Vec<Vec<usize>> = vec![Vec::new(); count];
-        let fibres = self.springs.iter().filter(|spring| !spring.broken);
+        let fibers = self.springs.iter().filter(|spring| !spring.broken);
         let fat = self.attachments.iter().filter(|tie| !tie.broken);
-        for (a, b) in fibres
+        for (a, b) in fibers
             .map(|spring| (spring.a, spring.b))
             .chain(fat.map(|tie| (tie.skin_point, tie.muscle_point)))
         {

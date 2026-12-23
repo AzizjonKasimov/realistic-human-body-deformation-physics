@@ -1015,8 +1015,8 @@ mod tests {
         world
     }
 
-    /// The fibre of skin nearest the middle of body 0's first bone of `part`.
-    fn skin_fibre_at(world: &World, part: BonePart) -> usize {
+    /// The fiber of skin nearest the middle of body 0's first bone of `part`.
+    fn skin_fiber_at(world: &World, part: BonePart) -> usize {
         let bone = world
             .bones
             .iter()
@@ -1055,7 +1055,7 @@ mod tests {
         ];
         for mut world in bodies {
             let before: Vec<Vec2> = world.point_holds.iter().map(|hold| hold.wrap).collect();
-            let broken = skin_fibre_at(&world, BonePart::Shin);
+            let broken = skin_fiber_at(&world, BonePart::Shin);
             let (a, b) = (world.springs[broken].a, world.springs[broken].b);
             world.break_spring(broken);
             assert!(
@@ -1090,7 +1090,7 @@ mod tests {
     fn skin_breaking_at_a_shin_loosens_no_skin_at_the_elbows() {
         let mut world = create_layered_body(1280.0, 720.0, Materials::default());
         let dt = world.materials.fixed_dt;
-        let broken = skin_fibre_at(&world, BonePart::Shin);
+        let broken = skin_fiber_at(&world, BonePart::Shin);
         world.break_spring(broken);
         for _ in 0..60 {
             world.step(dt, &InputState::default(), 1280.0);
