@@ -658,10 +658,14 @@ mod tests {
     /// and no rib and no breastbone comes out through the skin.
     #[test]
     fn a_fallen_fighter_lies_on_its_ribs() {
-        for shove in [-60.0, 60.0] {
-            let mut world = fighters(true, 1.2);
+        // Shoved forward as it goes limp, and back.
+        for (stands, shove) in [(0, -60.0), (86, 40.0)] {
+            let mut world = fighters(true, 1.3);
             let dt = world.materials.fixed_dt;
             let mm = world.mm_per_px();
+            for _ in 0..stands {
+                world.step(dt, &InputState::default(), SCENARIO_WIDTH);
+            }
             world.drop_fighter(0, 10.0, shove);
             let mut lowest = f64::INFINITY;
             for step in 0..200 {

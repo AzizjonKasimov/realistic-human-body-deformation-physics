@@ -333,9 +333,9 @@ mod tests {
     #[test]
     fn a_fighter_knocked_out_onto_a_hand_or_a_foot_keeps_its_joint_near_its_range() {
         for (made, delay, shove, hinge) in [
-            (Move::Jab, 8, 60.0, Hinge::Wrist(Side::Rear)),
+            (Move::Cross, 20, 60.0, Hinge::Wrist(Side::Lead)),
             (Move::Jab, 16, 60.0, Hinge::Ankle(Side::Rear)),
-            (Move::StepOut, 12, -120.0, Hinge::Ankle(Side::Lead)),
+            (Move::StepOut, 10, -140.0, Hinge::Ankle(Side::Lead)),
         ] {
             let (with, hurt) = knocked_down(made, delay, shove, hinge, 1.0);
             let (alone, _) = knocked_down(made, delay, shove, hinge, 0.0);
