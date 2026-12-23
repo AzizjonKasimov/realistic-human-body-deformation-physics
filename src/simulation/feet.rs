@@ -39,9 +39,9 @@
 //! to 46 (Nigro and Arch 2022, doi:10.1123/jab.2021-0385: 0.0007 to 0.0011 N m
 //! a degree for each newton of its weight), measured two ways, and the toes'
 //! muscles alone give 6 to 14 N m at their hardest (Goldmann and Brueggemann
-//! 2012). At 25 a boxer's stance bore four fifths of the rear foot's load on
-//! the toes, and its ball came off the floor as the heel rose; at 15 the ball
-//! stays down. They bend up 70 degrees: 42 in walking, 58 on the balls
+//! 2012). They have the softest of these: at 15 and more the toes bore four
+//! fifths of what a boxer's rear foot bears in the stance, and its ball came
+//! off the floor as the heel rose, where a person's stays down. They bend up 70 degrees: 42 in walking, 58 on the balls
 //! of the feet with the heels raised (Nawoczenski, Baumhauer and Umberger
 //! 1999), and usually 70 to 90 bent up by hand.
 
@@ -57,8 +57,8 @@ pub(super) const TOES_DOWN: f64 = 0.52;
 /// How hard the toes press for each radian they are bent, in newton metres,
 /// and how long, in seconds, they take to straighten by most of the way with
 /// nothing on them: the spring's damping over its stiffness.
-const TOES_STIFFNESS: f64 = 15.0;
-const TOES_EASE: f64 = 0.05;
+pub(super) const TOES_STIFFNESS: f64 = 8.0;
+pub(super) const TOES_EASE: f64 = 0.05;
 
 /// The least the toes' tip reaches across from the ball, as a share of their
 /// length, for how hard their spring presses it on the floor: toes standing
@@ -166,7 +166,10 @@ impl World {
     /// How the floor meets the toes `toes` of a foot whose bone lies from `a`
     /// to `b`, or `None` where they lie clear of it straight. Of the two ways
     /// round that lift the tip to where it rests, bent up or curled under,
-    /// they go the way they are bent already, or, straight, the shorter.
+    /// the floor turns them the way they point already, on this side of
+    /// straight down or beyond it. Taking curled toes the way they were bent
+    /// instead, however far round, drove toes only a little curled on down
+    /// through the sole of a fighter on the floor.
     fn toes_met(&self, toes: &SprungToes, a: Vec2, b: Vec2) -> Option<Met> {
         let rest = self.bones[toes.bone].sole;
         let straight = subtract(rib_cage::carried(a, b, toes.tip), b);
@@ -182,20 +185,9 @@ impl World {
             return None;
         }
         let flat = libm::asin(room.clamp(-1.0, 1.0));
-        let ways = [flat, PI - flat].map(|angle| wrap_angle(angle - lies) * toes.up);
-        let bent_up = ways[0].max(ways[1]);
-        let curled = ways[0].min(ways[1]);
-        // Both ways round are the same way where the tip has gone right round
-        // it: then there is but one.
-        let needed = if curled >= 0.0 {
-            curled
-        } else if bent_up <= 0.0 {
-            bent_up
-        } else if toes.bent > 0.02 || (toes.bent >= -0.02 && bent_up <= -curled) {
-            bent_up
-        } else {
-            curled
-        };
+        let points = wrap_angle(lies + toes.up * toes.bent - PI / 2.0);
+        let way = if points < 0.0 { flat } else { PI - flat };
+        let needed = wrap_angle(way - lies) * toes.up;
         let bent = needed.clamp(-TOES_DOWN, TOES_UP);
         let lies_bent = lies + toes.up * bent;
         let sunk = if bent == needed {

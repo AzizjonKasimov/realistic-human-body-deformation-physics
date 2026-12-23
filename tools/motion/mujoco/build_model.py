@@ -94,6 +94,12 @@ SOLE_CONTACT = 0.01
 # impratio, with elliptic cones): at 1, MuJoCo's soft friction let a planted
 # rear foot creep back 45 cm in 3 s at a fifth of its grip.
 IMPRATIO = 10
+# The toes of a whole foot (`src/simulation/feet.rs`): in the engine they have
+# no motion of their own, only a spring, and their weight is the foot's. The
+# copy hangs them on a hinge, as light as it can hold still: this much of the
+# foot's weight, in kg, and this turning mass on the hinge (kg m^2).
+TOES_KG = 0.05
+TOES_ARMATURE = 0.005
 # Every capsule at least this thick, in metres.
 THINNEST = 0.02
 # Turning mass added to each leg joint (MuJoCo's armature, kg m^2). Without
@@ -396,6 +402,11 @@ def main():
 
     friction_feet = s["materials"]["floor_grip"]
     friction_rest = s["materials"]["floor_friction"]
+    # A whole foot's toes, which bend at its ball on a spring.
+    toes_of = {f["bone"]: f["toes"] for f in s["feet"] if f.get("toes")}
+    for foot in toes_of:
+        mass, centre, turning = pieces[foot]
+        pieces[foot] = (mass - TOES_KG, centre, turning)
 
     # The turn each hinge reads as the fighter stands settled (`turn`), so
     # that the copy's joint coordinate is the AI's turn: MuJoCo's `ref` is
@@ -527,6 +538,26 @@ def main():
         return (f'{indent}<geom name="{prefix}bone{index}" type="capsule" fromto="{fmt(a - body_origin)} '
                 f'{fmt(b - body_origin)}" size="{radius:.4f}"{extra}/>')
 
+    def toes_block(toes: dict, foot: int, body_origin: np.ndarray, indent: str, prefix: str, touch: str) -> list[str]:
+        """The toes of the whole foot whose bone is `foot`: light, on a hinge
+        at its ball with the engine's spring and range, a sphere as wide as
+        the engine rests their tip high bearing on the floor there."""
+        ball, tip = own_to_world(toes["turns_at"], H), own_to_world(toes["tip"], H)
+        middle = (tip - ball) / 2.0
+        turning = TOES_KG * float(middle @ middle) / 3.0
+        low, high = toes["range"]
+        name = f"{prefix}toes{foot}"
+        return [
+            f'{indent}<body name="{name}" pos="{fmt(ball - body_origin)}">',
+            f'{indent}  <inertial pos="{fmt(middle)}" mass="{TOES_KG}" diaginertia="{turning:.6g} {turning:.6g} {turning:.6g}"/>',
+            f'{indent}  <joint name="{name}" ref="{toes["bent"]:.6f}" springref="0" range="{low:.6f} {high:.6f}" '
+            f'stiffness="{toes["stiffness"]:.6g}" damping="{toes["damping"]:.6g}" armature="{TOES_ARMATURE:g}" actuatorfrclimited="false"/>',
+            f'{indent}  <geom name="{name}" type="capsule" fromto="0 0 0 {fmt(tip - ball)}" size="{THINNEST}" contype="0" conaffinity="0"/>',
+            f'{indent}  <geom name="{prefix}sole{foot}_2" type="sphere" pos="{fmt(tip - ball)}" size="{toes["rest_m"]:.6f}" '
+            f'friction="{friction_feet:.3f} 0.005 0.0001" solref="{SOLE_CONTACT} 1" rgba="0.3 0.3 0.3 1"{touch}/>',
+            f"{indent}</body>",
+        ]
+
     def body_block(index: int, depth: int, prefix: str = "", bits: dict = alone, root_at=None,
                    root_quat: str | None = None) -> list[str]:
         """The fighter's bodies from bone `index` down; the root at `root_at`
@@ -623,6 +654,8 @@ def main():
                     f'{inner}<geom name="{prefix}sole{index}_{at}" type="sphere" pos="{fmt(point - o)}" size="{sole_radius(index, at)}" '
                     f'friction="{friction_feet:.3f} 0.005 {roll[1]}" solref="{SOLE_CONTACT} 1"{roll[0]} rgba="0.3 0.3 0.3 1"{touch}/>'
                 )
+            if index in toes_of:
+                out += toes_block(toes_of[index], index, o, inner, prefix, sole_bits)
         else:
             out.append(capsule(index, o, inner, prefix, bits))
             if index != rig["skull"] and bones[index].get("skin_across_m"):
@@ -846,7 +879,7 @@ def main():
         meta["extra_load"] = extra
     (args.out / "fighter_meta.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
 
-    total_mass = sum(pieces[i][0] for i in bones if i not in ribs)
+    total_mass = sum(piece[0] for i, piece in pieces.items() if i not in ribs) + TOES_KG * len(toes_of)
     print(f"{len(bones) - len(ribs)} bodies ({len(ribs)} ribs welded to the chest), {len(hinges)} hinges, "
           f"{total_mass:.1f} kg -> {args.out / 'fighter.xml'}, and two of them face to face -> {args.out / 'pair.xml'}")
 

@@ -61,6 +61,18 @@ const FLESH_GIVES: f64 = 0.6;
 /// that, as behind the angle of the jaw over the neck, the flesh between is
 /// soft flesh of its own.
 const SKIN_ON_BONE_MM: f64 = 20.0;
+/// How far from a foot's bones, in millimetres, skin still lies over them: all
+/// round them, over the arch and in the front of a boot over the toes too.
+/// Left soft there, the flesh over the toes was squashed flat by another
+/// fighter's body on the foot, and their bones came 3 to 5 px out through the
+/// skin (`self_harm.rs`, pairs).
+const SKIN_ON_FOOT_MM: f64 = 40.0;
+/// How much of a point of skin the toes must hold for the firm front of the
+/// boot to have it (`BoneShape::tight`), of all its two bones hold: that far
+/// forward of the ball. The sole nearer the ball, held to the foot and the
+/// toes alike, is the ball's soft pad: made part of the toes, it sank 5 mm
+/// into the floor with the ball pressed on it.
+const HELD_BY_TOES: f64 = 0.6;
 /// How far from a rib cage, in millimetres, skin still lies over it, under
 /// the muscles of the chest and the back.
 const SKIN_ON_CAGE_MM: f64 = 60.0;
@@ -306,12 +318,15 @@ impl World {
     /// (`BoneShape::tight`) and held mostly to it, is part of it too. Called
     /// once the flesh is bound to the bones (`bind_posture`).
     pub(super) fn fill_shaped_bones(&mut self) {
-        let reach = SKIN_ON_BONE_MM / self.mm_per_px();
         for index in 0..self.bones.len() {
             let bone = self.bones[index];
             let Some(shape) = self.bone_shape(&bone) else {
                 continue;
             };
+            let reach = match bone.part {
+                BonePart::Foot => SKIN_ON_FOOT_MM,
+                _ => SKIN_ON_BONE_MM,
+            } / self.mm_per_px();
             let tight = shape.tight;
             let outline: Vec<Vec2> = shape
                 .outline
@@ -371,7 +386,11 @@ impl World {
                 // knuckles: left to give, it was pushed back off them as a
                 // punch landed, and bone showed through it for a frame or
                 // two in 25 of 100 random fights.
-                if tight {
+                let near_the_ball = bone.part == BonePart::Foot
+                    && !(0..2).any(|slot| {
+                        binding.bones[slot] == index && binding.weights[slot] >= HELD_BY_TOES
+                    });
+                if tight && !near_the_ball {
                     self.make_bony(point, index);
                     continue;
                 }

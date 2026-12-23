@@ -98,7 +98,7 @@ const TOE_TIP_FORWARD: f64 = 0.096;
 /// The foot's bone runs through the ankle.
 const WHOLE_FOOT_HEEL: Place = (-0.020, 0.00455);
 const BALL: Place = (0.066, -0.0150);
-const TOES_END: Place = (0.0955, -0.0225);
+const TOES_END: Place = (0.0920, -0.0225);
 /// One millimetre of a man 1.75 m tall, in body heights.
 const MM: f64 = 1.0 / 1750.0;
 /// A foot's bones seen from the side under its flesh, as places round them
@@ -133,18 +133,20 @@ const FOOT_BONES_MM: [Place; 24] = [
     (-60.0, -30.0),
 ];
 /// The bones of its toes as they lie straight, likewise, counterclockwise from
-/// under their base.
+/// under their base. They end 17 mm short of the front of the boot: nearer it,
+/// they came through its rounded front as another fighter's body pressed on
+/// it, whose skin runs straight between points 36 mm apart.
 const TOES_BONES_MM: [Place; 12] = [
     (123.0, -38.0),
-    (138.0, -41.0),
-    (152.0, -43.0),
-    (165.0, -45.5),
-    (172.0, -43.5),
-    (175.0, -38.5),
-    (172.0, -33.0),
-    (160.0, -30.5),
-    (145.0, -26.0),
-    (132.0, -18.5),
+    (136.0, -41.0),
+    (148.0, -43.0),
+    (158.0, -44.5),
+    (164.5, -43.0),
+    (167.5, -38.5),
+    (164.5, -34.0),
+    (155.0, -31.0),
+    (143.0, -26.0),
+    (132.0, -19.0),
     (123.0, -15.5),
     (119.0, -26.0),
 ];

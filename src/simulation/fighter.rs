@@ -606,8 +606,10 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
         world.mark_bone(rig.hands[side.index()], &marked(hollows), &marked(lines));
     }
 
-    // So do the bones of a whole foot and of its toes fill it, whose flesh
-    // gives as it is pressed (`feet.rs`).
+    // So do the bones of a whole foot and of its toes fill it (`feet.rs`): the
+    // foot's flesh gives as it is pressed, and the front of the boot over the
+    // toes is a firm cap that moves with them. Soft, another fighter's body
+    // pressing on it pushed it back off the toes' bones, which showed.
     if let Some(toes) = rig.sprung_toes {
         for side in Side::BOTH {
             let [foot, front] = profile::foot_outlines(&joints, side);
@@ -619,7 +621,7 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
                 continue;
             }
             let (front, flesh) = shaped(Part::Foot(side), front);
-            world.shape_bone(toes[side.index()], &front, &flesh, false);
+            world.shape_bone(toes[side.index()], &front, &flesh, true);
         }
     }
 
@@ -835,8 +837,6 @@ const HEEL_PAD_LOADED: f64 = 0.55;
 /// soft tissue under the metatarsal heads 8.9 to 13.5 mm, pressed about 40%.
 const HEEL_PAD_MM: f64 = 18.0;
 const BALL_PAD_MM: f64 = 11.0;
-/// How thick a whole foot's pad is under the end of its toes, in mm.
-const TOE_PAD_MM: f64 = 9.0;
 
 /// How high a foot without toes rests above the floor bearing the body's
 /// weight, in pixels: its bone's heel end and its ball end, each where it
@@ -855,15 +855,11 @@ fn foot_levels(world: &World, frame: BodyFrame) -> (f64, f64) {
 /// How high a whole foot rests above the floor bearing the body's weight, in
 /// pixels, its bones as high as they stand with the foot flat less what the
 /// pads under them give under that weight: its bone's heel end, its ball, and
-/// its toes' tip (`feet.rs`).
+/// its toes' tip, in the firm front of the boot (`feet.rs`).
 fn whole_foot_levels(world: &World, frame: BodyFrame) -> [f64; 3] {
     let give = (1.0 - HEEL_PAD_LOADED) / world.mm_per_px();
     let [heel, ball, tip] = profile::whole_foot_above_floor().map(|up| up * frame.height);
-    [
-        heel - HEEL_PAD_MM * give,
-        ball - BALL_PAD_MM * give,
-        tip - TOE_PAD_MM * give,
-    ]
+    [heel - HEEL_PAD_MM * give, ball - BALL_PAD_MM * give, tip]
 }
 
 /// How many steps a new fighter settles under its own weight, its muscles
