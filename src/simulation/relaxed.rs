@@ -59,14 +59,14 @@ fn turn_fighter(world: &mut World, about: Vec2, angle: f64, by: Vec2) {
 
 /// How long a stiff leg takes there and back through a small angle about the
 /// knee at `knee`, from what the bones `leg` and their flesh weigh and where.
-fn stiff_period(world: &World, leg: [usize; 2], knee: Vec2) -> f64 {
+fn stiff_period(world: &World, leg: &[usize], knee: Vec2) -> f64 {
     let (mut moment, mut second) = (0.0, 0.0);
     let mut weigh = |at: Vec2, mass: f64| {
         let off = distance(at, knee);
         moment += mass * off;
         second += mass * off * off;
     };
-    for bone in leg {
+    for &bone in leg {
         let bone = &world.bones[bone];
         weigh(bone.a, bone.mass * 0.5);
         weigh(bone.b, bone.mass * 0.5);
@@ -92,7 +92,9 @@ fn let_go() -> Swung {
     let mut world = create_side_fighter_in(crate::world_frame(), materials);
     let dt = world.materials.fixed_dt;
     let rig = world.bodies[0].fighter.clone().expect("a fighter");
-    let leg = [rig.shins[0], rig.feet[0]];
+    let mut leg = vec![rig.shins[0], rig.feet[0]];
+    // The toes of a whole foot are part of it (`feet.rs`).
+    leg.extend(rig.sprung_toes.map(|toes| toes[0]));
     let hangs = |world: &World| {
         let shin = world.bones[leg[0]];
         libm::atan2(shin.b.x - shin.a.x, shin.b.y - shin.a.y).to_degrees()
@@ -130,7 +132,7 @@ fn let_go() -> Swung {
     for (index, _) in &bones {
         world.bones[*index].mass *= 1000.0;
     }
-    let stiff = stiff_period(&world, leg, world.bones[leg[0]].a);
+    let stiff = stiff_period(&world, &leg, world.bones[leg[0]].a);
     let mut angles = vec![hangs(&world)];
     for _ in 0..(WATCHED / dt) as usize {
         for &(index, [a, b]) in &bones {
