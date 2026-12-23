@@ -390,8 +390,8 @@ impl World {
             self.timed("attachments", Self::judge_attachments);
             self.timed("bone joints", Self::judge_bone_joints);
             self.refresh_inverse_masses();
-            self.timed("punch sides", Self::measure_punches);
             self.timed("bone pieces", Self::measure_bone_pieces);
+            self.timed("punch sides", Self::measure_punches);
             self.timed("blows land", |world| world.land_fist_blows(h));
             self.timed("limbs meet", |world| world.measure_clashes(h));
             self.timed("foot pieces", Self::measure_feet);
@@ -515,7 +515,7 @@ impl World {
         self.vertebrae.clear();
         self.stopped_ends.clear();
         self.side_motion.clear();
-        self.loose_skin.clear();
+        self.loose_flesh.clear();
         self.side_flesh.clear();
         self.side_bones.clear();
         self.tool_pressed.clear();
@@ -1161,7 +1161,7 @@ impl World {
             self.debug.max_post_fracture_joint_angle =
                 self.debug.max_post_fracture_joint_angle.max(angle.abs());
         }
-        let past = angle - angle.clamp(hold.min_angle, hold.max_angle);
+        let past = past_range(angle, (hold.min_angle, hold.max_angle));
         let given = joint.angular_impulse;
         // A turn's inverse mass is small in pixels, for long, heavy bones
         // such as the thigh and spine, but only nothing moves at zero.
@@ -1882,8 +1882,30 @@ impl JointHold {
     /// first (`JointTurn::angle`) stands past the range it is held within,
     /// signed as it turns; nothing within the range.
     pub(super) fn past(&self, angle: f64) -> f64 {
-        let angle = wrap_angle(angle - self.rest_angle);
-        angle - angle.clamp(self.min_angle, self.max_angle)
+        past_range(
+            wrap_angle(angle - self.rest_angle),
+            (self.min_angle, self.max_angle),
+        )
+    }
+}
+
+/// How far `angle`, counted within a half turn either way, lies past the range
+/// `(low, high)`, signed as it turns: past the range's end nearer it round the
+/// circle, and nothing within the range. An elbow hangs straight about 134
+/// degrees from the guard it is measured from (`body.rs`), so bent 46 degrees
+/// past straight its angle comes round to the other side of the half turn.
+/// Taken from there, it stood 170 degrees past the range's other end, and its
+/// stop hurled the forearm on the wrong way round, right round the elbow, at
+/// 38 degrees a step: its flesh, which could not follow, tore off the bone.
+pub(super) fn past_range(angle: f64, (low, high): (f64, f64)) -> f64 {
+    let past = angle - angle.clamp(low, high);
+    let full = 2.0 * PI;
+    if past > low + full - angle {
+        angle - full - low
+    } else if -past > angle + full - high {
+        angle + full - high
+    } else {
+        past
     }
 }
 
@@ -2228,6 +2250,51 @@ mod tests {
                 "moved {moved:?}, expected {expected:?}"
             );
         }
+    }
+
+    /// An elbow bent past straight is brought back the way it came. Bent 50
+    /// degrees past, it stands more than half a turn from the guard it is
+    /// measured from: read from the other side of the half turn, its stop
+    /// hurled the forearm on right round the elbow instead.
+    #[test]
+    fn an_elbow_bent_past_straight_comes_back_the_way_it_came() {
+        let mut world = World::new(Materials {
+            gravity: 0.0,
+            ..Materials::default()
+        });
+        let elbow = Vec2 { x: 400.0, y: 400.0 };
+        let forearm_at = |degrees: f64| {
+            let turn = degrees.to_radians();
+            let (x, y) = (libm::cos(turn), libm::sin(turn));
+            let from = add(elbow, scale(Vec2 { x, y }, 8.0));
+            (from, add(elbow, scale(Vec2 { x, y }, 88.0)))
+        };
+        // The upper arm straight down; the forearm in the guard, 134 degrees
+        // short of straight on from it (`body.rs`).
+        let upper = world.add_bone_segment(Vec2 { x: 400.0, y: 300.0 }, elbow, 4.0, 1.0e9, true);
+        let (from, to) = forearm_at(90.0 - 134.0);
+        let forearm = world.add_bone_segment(from, to, 4.0, 1.0e9, false);
+        world.bones[forearm].mass = 15.0;
+        let joint = world
+            .add_bone_joint(upper, 1.0, forearm, 0.0, -0.19, 2.40)
+            .unwrap();
+        let (from, to) = forearm_at(90.0 + 50.0);
+        let bone = &mut world.bones[forearm];
+        (bone.a, bone.b) = (from, to);
+        (bone.previous_a, bone.previous_b) = (from, to);
+        let turn = |world: &World| world.joint_turn(joint).unwrap();
+        let (mut last, mut turned) = (turn(&world), 0.0);
+        for _ in 0..60 {
+            run(&mut world);
+            turned += wrap_angle(turn(&world) - last);
+            last = turn(&world);
+        }
+        let turned = f64::to_degrees(turned);
+        // Back to straight at least, and on into its range as far as it swings.
+        assert!(
+            (-180.0..-30.0).contains(&turned),
+            "bent 50 degrees past straight, the elbow turned {turned:.0} degrees on"
+        );
     }
 
     /// One whole step, with no tool in play.
