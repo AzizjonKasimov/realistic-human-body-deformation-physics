@@ -41,9 +41,10 @@
 //! muscles alone give 6 to 14 N m at their hardest (Goldmann and Brueggemann
 //! 2012). They have the softest of these: at 15 and more the toes bore four
 //! fifths of what a boxer's rear foot bears in the stance, and its ball came
-//! off the floor as the heel rose, where a person's stays down. They bend up 70 degrees: 42 in walking, 58 on the balls
-//! of the feet with the heels raised (Nawoczenski, Baumhauer and Umberger
-//! 1999), and usually 70 to 90 bent up by hand.
+//! off the floor as the heel rose, where a person's stays down. They bend up
+//! 70 degrees: 42 in walking, 58 on the balls of the feet with the heels raised
+//! (Nawoczenski, Baumhauer and Umberger 1999), and usually 70 to 90 bent up by
+//! hand.
 
 use super::soft::Softness;
 use super::stance::{bone_frame, SOLE_HOLDS};
@@ -218,9 +219,6 @@ impl World {
     /// (`carry_fixed_bones`): a fibre's length of flesh that weighs next to
     /// nothing beside what stands on it, so nothing is asked for it.
     pub(super) fn bend_toes(&mut self, h: f64) {
-        if trying("no_bend") {
-            return;
-        }
         for index in 0..self.foot_holds.len() {
             let hold = self.foot_holds[index];
             let Some(toes) = hold.sprung else {
@@ -328,9 +326,6 @@ impl World {
         let Some(toes) = hold.sprung else {
             return;
         };
-        if trying("no_toe_push") {
-            return;
-        }
         let Some((met, at)) = self.toes_on_floor(&hold) else {
             return;
         };
@@ -379,10 +374,6 @@ impl World {
             if across.abs() > friction {
                 state.planted = at.x;
             }
-        }
-        if trying("tell_feet") && index == 1 {
-            let n = self.newtons() * h;
-            println!("TELL toes: bent {:.1} deg reach {:.1} px sinks {:.0} given ({:.1}, {:.1}) total ({:.1}, {:.1}) along {:.2} mass {:.4}", met.bent.to_degrees(), met.reach, sinks, given.x / n, given.y / n, total.x / n, total.y / n, along.y, mass_y);
         }
         self.push_toes(piece, &hold, at, subtract(total, given), h);
     }
@@ -473,5 +464,243 @@ impl World {
                 .bent;
         }
         Some(bent)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profile::{self, Stance};
+    use crate::scenarios::SCENARIO_WIDTH;
+    use crate::simulation::mover::Driven;
+
+    /// Two of the game's fighters on whole feet, out of each other's reach, no
+    /// AI moving them.
+    fn fighters() -> World {
+        let mut settings = super::super::ai_fighters::built_in_body();
+        settings.push(("fighter_whole_feet".to_string(), "true".to_string()));
+        let mut world = create_side_fighters_with(Materials::default(), 1.2, &settings);
+        for body in &mut world.bodies {
+            body.ai = None;
+        }
+        world
+    }
+
+    /// Fighter `body`'s foot on `side` (the lead one first): its hold, its
+    /// bone, and its toes'.
+    fn foot(world: &World, body: usize, side: usize) -> (FootHold, BoneSegment, BoneSegment) {
+        let rig = world.bodies[body].fighter.as_ref().expect("a fighter");
+        let bone = rig.feet[side];
+        let hold = world.foot_holds.iter().find(|hold| hold.bone == bone);
+        let hold = *hold.expect("the foot's hold");
+        let toes = hold.sprung.expect("its toes");
+        (hold, world.bones[bone], world.bones[toes.bone])
+    }
+
+    /// What the floor pushes the heel, the ball and the toes of such a foot up
+    /// with, in newtons.
+    fn borne(world: &World, hold: &FootHold) -> [f64; 3] {
+        let h = world.materials.fixed_dt / world.materials.substeps as f64;
+        let up = |push: Vec2| -push.y / (world.newtons() * h);
+        [
+            up(hold.impulse[0]),
+            up(hold.impulse[1]),
+            hold.sprung.map_or(0.0, |toes| up(toes.impulse)),
+        ]
+    }
+
+    /// Steps `world` `steps` times, its left fighter's pose pitching both feet
+    /// `pitch` radians more than the stance does, over a second and then held.
+    fn raise_heels(world: &mut World, pitch: f64, steps: usize) {
+        for step in 0..steps {
+            let raised = (step as f64 / 60.0).min(1.0);
+            let pitch = pitch * raised * raised * (3.0 - 2.0 * raised);
+            let mut pose = Stance::WholeFeet.pose();
+            for foot in &mut pose.feet {
+                foot.pitch += pitch;
+                foot.ball.1 = 0.0;
+                *foot = profile::on_its_ball(*foot);
+            }
+            pose.hips.1 += 0.066 * libm::sin(pitch);
+            if let Some(mover) = world.bodies[0].mover.as_mut() {
+                mover.driven = Some(Driven {
+                    pose,
+                    turns: [0.0; 16],
+                    toes: [0.0; 2],
+                    trunk: None,
+                });
+            }
+            let dt = world.materials.fixed_dt;
+            world.step(dt, &InputState::default(), SCENARIO_WIDTH);
+        }
+    }
+
+    /// Standing in its stance, a fighter bears its rear foot on the ball and the
+    /// toes, the heel up and the toes flat on the floor, bent as far as the foot
+    /// is tipped; and as its heels rise the ball and the toes stay down, the toes
+    /// bent further and within their range, where a stiff foot tips up onto its
+    /// tip.
+    #[test]
+    fn the_toes_stay_flat_and_the_ball_down_as_the_heel_rises() {
+        let mut world = fighters();
+        let cm = world.mm_per_px() * 0.1;
+        let mut bent_before = 0.2;
+        for raised in [0.0, 0.5] {
+            raise_heels(&mut world, raised, if raised > 0.0 { 90 } else { 30 });
+            let (hold, bone, toes) = foot(&world, 0, 1);
+            let up = |place: Vec2, rest: f64| (world.floor_y - place.y - rest) * cm;
+            let (heel, ball, tip) = (
+                up(bone.a, bone.sole + hold.heel_rest),
+                up(bone.b, bone.sole),
+                up(toes.b, toes.sole),
+            );
+            let [on_heel, on_ball, on_toes] = borne(&world, &hold);
+            assert!(
+                heel > 3.0 && ball.abs() < 0.5 && tip.abs() < 0.2,
+                "raised by {raised}: the heel is {heel:.1} cm up, the ball {ball:.1}, the toes' tip {tip:.1}"
+            );
+            assert!(
+                on_heel < 1.0 && on_ball > 20.0 && on_toes > 20.0,
+                "raised by {raised}: the floor bears the heel with {on_heel:.0} N, the ball {on_ball:.0}, the toes {on_toes:.0}"
+            );
+            let bent = hold.sprung.unwrap().bent;
+            assert!(
+                bent > bent_before && bent < TOES_UP,
+                "raised by {raised}: the toes are bent {:.0} degrees",
+                bent.to_degrees()
+            );
+            bent_before = bent + 0.2;
+        }
+    }
+
+    /// What pushes the toes pushes the whole foot: a push of a man's weight up
+    /// and back on their flesh alone lifts the foot off the floor, the toes with
+    /// it, their base at its ball and their length theirs. Hung on a joint, the
+    /// light toes took such pushes alone and were torn off it (2026-12-05).
+    #[test]
+    fn a_push_on_the_toes_moves_the_foot() {
+        let mut world = fighters();
+        let (hold, bone, before) = foot(&world, 0, 0);
+        let index = hold.sprung.unwrap().bone;
+        let length = distance(before.a, before.b);
+        let flesh: Vec<usize> = (0..world.points.len())
+            .filter(|&point| world.point_holds[point].posture.bones[0] == index)
+            .collect();
+        let mass: f64 = flesh.iter().map(|&point| world.points[point].mass).sum();
+        let dt = world.materials.fixed_dt;
+        let push = 700.0 * world.newtons() * dt * dt / mass;
+        for _ in 0..20 {
+            for &point in &flesh {
+                // Set moving, as the solver reads a point's speed.
+                let previous = &mut world.points[point].previous;
+                previous.x += 0.5 * push;
+                previous.y += push;
+            }
+            world.step(dt, &InputState::default(), SCENARIO_WIDTH);
+            let (_, bone, toes) = foot(&world, 0, 0);
+            assert!(
+                distance(bone.b, toes.a) < 0.05
+                    && (distance(toes.a, toes.b) - length).abs() < 0.05 * length,
+                "the toes come off the foot's ball"
+            );
+        }
+        let (_, moved, _) = foot(&world, 0, 0);
+        let lifted = (bone.b.y - moved.b.y) * world.mm_per_px() * 0.1;
+        assert!(
+            lifted > 2.0,
+            "a push of a man's weight on the toes lifted the foot {lifted:.1} cm"
+        );
+    }
+
+    /// A foot that comes down fast on its toes holds together: thrown down onto
+    /// the floor at 3 m/s from a body height's twentieth up, no part of either
+    /// fighter moves faster than twice that, and nothing tears. The floor pushing
+    /// the toes by one place round them after another, each push read before the
+    /// foot had moved, threw the foot off at 70 m/s within two steps.
+    #[test]
+    fn a_foot_that_lands_fast_holds_together() {
+        let mut world = fighters();
+        let up = 0.05 * STANDARD_FIGHTER;
+        for point in &mut world.points {
+            point.position.y -= up;
+            point.previous.y -= up;
+        }
+        for bone in &mut world.bones {
+            for at in [
+                &mut bone.a,
+                &mut bone.b,
+                &mut bone.previous_a,
+                &mut bone.previous_b,
+            ] {
+                at.y -= up;
+            }
+        }
+        let px_per_m = 1000.0 / world.mm_per_px();
+        world.set_body_velocity(Vec2 {
+            x: 0.0,
+            y: 3.0 * px_per_m,
+        });
+        let dt = world.materials.fixed_dt;
+        for step in 0..40 {
+            world.step(dt, &InputState::default(), SCENARIO_WIDTH);
+            let fastest = world
+                .points
+                .iter()
+                .map(|point| distance(point.position, point.previous) / dt / px_per_m)
+                .fold(0.0, f64::max);
+            assert!(
+                fastest < 6.0,
+                "{step} steps after it was thrown down, flesh moves at {fastest:.0} m/s"
+            );
+        }
+        assert!(world.springs.iter().all(|spring| !spring.broken));
+    }
+
+    /// How tall a fighter is, in pixels.
+    const STANDARD_FIGHTER: f64 = 561.6;
+
+    /// Toes a little curled, their foot low over the floor, are bent back up by
+    /// it: the way they point, not the way they were bent, which drove them down
+    /// through the sole to the end of their range.
+    #[test]
+    fn curled_toes_are_bent_the_way_they_point() {
+        let world = fighters();
+        for body in 0..2 {
+            let (hold, bone, _) = foot(&world, body, 1);
+            let toes = hold.sprung.unwrap();
+            for bent in [-0.3, -0.1, 0.0, 0.1, 0.6] {
+                let met = world.toes_met(&SprungToes { bent, ..toes }, bone.a, bone.b);
+                let met = met.expect("the floor meets a rear foot's straight toes");
+                assert!(
+                    met.bent > 0.3 && met.sunk == 0.0,
+                    "fighter {body}'s toes, bent {bent} before, are bent {:.2}",
+                    met.bent
+                );
+            }
+        }
+    }
+
+    /// Two fighters on whole feet are built as each other's mirror images, their
+    /// toes bent alike, and stand so: to within 3 px, as the game's fighters do
+    /// on any feet (`two_fighters_the_ai_moves_stand_as_mirror_images`).
+    #[test]
+    fn fighters_on_whole_feet_stand_as_mirror_images() {
+        let mut world = fighters();
+        let dt = world.materials.fixed_dt;
+        for (steps, apart, turned) in [(0, 1.0e-6, 1.0e-9), (40, 3.0, 0.05)] {
+            for _ in 0..steps {
+                world.step(dt, &InputState::default(), SCENARIO_WIDTH);
+            }
+            for side in 0..2 {
+                let [left, right] = [0, 1].map(|body| foot(&world, body, side));
+                let across = left.2.b.x + right.2.b.x - SCENARIO_WIDTH;
+                let bent = [left.0, right.0].map(|hold| hold.sprung.unwrap().bent);
+                assert!(
+                    across.abs() < apart && (left.2.b.y - right.2.b.y).abs() < apart,
+                    "after {steps} steps a foot's toes stand {across:.1e} px off its mirror image's"
+                );
+                assert!((bent[0] - bent[1]).abs() < turned, "bent {bent:?}");
+            }
+        }
     }
 }

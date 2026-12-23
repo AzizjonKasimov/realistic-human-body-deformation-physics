@@ -1113,9 +1113,6 @@ impl World {
                     x: pull.x.clamp(-friction, friction),
                     y: up,
                 };
-                if trying("tell_feet") && index == 1 {
-                    println!("TELL end {end}: flesh {:.2} above rest {:.1} px, speed {:.0}, given {:.1} total {:.1}", flesh[end], -error.y, speed.y, given.y / (self.newtons() * h), total.y / (self.newtons() * h));
-                }
                 let state = &mut self.foot_holds[index];
                 state.impulse[end] = total;
                 state.grip[end] = friction;

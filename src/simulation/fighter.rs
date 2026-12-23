@@ -614,12 +614,7 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
         for side in Side::BOTH {
             let [foot, front] = profile::foot_outlines(&joints, side);
             let (foot, flesh) = shaped(Part::Foot(side), foot);
-            if !trying("no_foot_shape") {
-                world.shape_bone(rig.feet[side.index()], &foot, &flesh, false);
-            }
-            if trying("no_toe_shape") {
-                continue;
-            }
+            world.shape_bone(rig.feet[side.index()], &foot, &flesh, false);
             let (front, flesh) = shaped(Part::Foot(side), front);
             world.shape_bone(toes[side.index()], &front, &flesh, true);
         }
@@ -786,19 +781,6 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
     world.firm_the_joints(&rig);
     world.begin_holding_hips(0);
     world
-}
-
-/// Builds a fighter and settles it, `watch` seeing it as built and after each
-/// step, for the tools that print it.
-#[cfg(test)]
-pub(super) fn watch_settling(
-    frame: BodyFrame,
-    materials: Materials,
-    mut watch: impl FnMut(&World, usize),
-) {
-    let mut world = unsettled_side_fighter_in(frame, materials);
-    watch(&world, 0);
-    settle_side_fighter(&mut world, frame, |world, step| watch(world, step + 1));
 }
 
 /// Settles a fighter [`unsettled_side_fighter_in`] built in `frame` under
