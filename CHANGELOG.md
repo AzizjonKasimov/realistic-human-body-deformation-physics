@@ -2,6 +2,11 @@
 
 What each version of Realistic Physics changed, newest first. The game shows its version on the start screen and in its bottom-left corner, and every Short made from the game shows the version it was made with. Only the newest version is online.
 
+## v0.29 (2026-12-23)
+
+- In the Fight page the fighters have a whole rib cage: twelve ribs and a breastbone, shaped like a real man's. Before, they had four loose ribs and no breastbone, and the muscle in their chest tore when they pulled their chin down.
+- Skin and muscle tear in about half as many fights as before. The fighters move and punch as they did.
+
 ## v0.28 (2026-12-23)
 
 - In the Fight page the AI now always moves the fighters. The first moves, written by hand and called Classic, are gone, and with them the block, the duck, the lean back, and punches to the body, which the AI never learned. The AI's fighters move and fight as before.

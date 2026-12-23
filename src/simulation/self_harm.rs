@@ -761,19 +761,27 @@ fn print_self_harm() {
 }
 
 /// A fighter lying on the floor keeps its joints
-/// (`Materials::joint_floor_passes`): moved by random aims, alone in try 4, it
-/// lies on its rear arm five seconds in, and the floor, putting the arm back
-/// after the shoulder's hold in each pass, passes only a part of its push on
-/// to the trunk behind it, so that the shoulder is squeezed open and slips,
-/// inside its range (and two seconds later the whole fighter flew apart).
-/// Held again against where the floor has put the arm, it stays whole, and so
-/// does every other joint.
+/// (`Materials::joint_floor_passes`): moved by random aims, alone, it comes
+/// down on its rear arm in tries 37 and 67, and the floor, putting the arm back
+/// after the shoulder's hold in each pass, passes only a part of its push on to
+/// the trunk behind it, so that the shoulder is squeezed open and slips (and in
+/// others, as try 25, the whole fighter flies apart a moment later). Held again
+/// against where the floor has put the arm, it stays whole, and so does every
+/// other joint. Any change to the body changes how a try goes: of 96, ten slip
+/// a joint without the hold, and none with it, as `print_self_harm` lists them
+/// (`RP_SET=joint_floor_passes=0 RP_ONLY=alone RP_TRIES=96 RP_SECONDS=5
+/// RP_TELL=1`).
 #[test]
 fn a_fighter_lying_on_its_arm_keeps_its_shoulder() {
-    let hurt = |passes: &str| {
+    let hurt = |passes: &str| -> u32 {
         let settings = [("joint_floor_passes".to_string(), passes.to_string())];
-        let (_, tally) = try_once(Company::Alone, &settings, 4, 5.0, false);
-        tally.self_inflicted()
+        [(37, 1.8), (67, 2.2)]
+            .into_iter()
+            .map(|(seed, seconds)| {
+                let (_, tally) = try_once(Company::Alone, &settings, seed, seconds, false);
+                tally.self_inflicted()
+            })
+            .sum()
     };
     assert!(
         hurt("0") > 0,
@@ -797,6 +805,26 @@ fn a_back_of_vertebrae_holds_together_on_the_floor() {
             0,
             "try {seed}: joints slipped or torn, or bones broken"
         );
+    }
+}
+
+/// A fighter's ribs and its breastbone stay inside its skin with another's head
+/// or knee pressed into its chest (`World::cover_rib_cage`). With the skin
+/// kept off only the part of the cage on the vertebrae it hangs on itself, the
+/// skin over the ends of the ribs, which slope down from higher ones, was
+/// pressed in past them: ribs 5 to 7 and the breastbone showed through it in
+/// try 9, up to 22 mm out, and the breastbone in try 14.
+#[test]
+fn a_heap_of_fighters_bares_no_rib() {
+    for (seed, seconds) in [(9, 2.6), (14, 1.3)] {
+        let (_, tally) = try_once(Company::Pair(0.55), &[], seed, seconds, false);
+        for bone in ["rib", "breastbone"] {
+            assert_eq!(
+                tally.bare_bones.get(bone),
+                None,
+                "try {seed}: a {bone} showed through whole skin on that many steps"
+            );
+        }
     }
 }
 

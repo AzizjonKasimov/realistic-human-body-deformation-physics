@@ -877,7 +877,7 @@ impl World {
             .filter(|&bone| {
                 spine.contains(&bone)
                     || (self.bones[bone].body as usize == body
-                        && self.bones[bone].part == BonePart::Rib)
+                        && matches!(self.bones[bone].part, BonePart::Rib | BonePart::Breastbone))
             })
             .collect();
         let points: Vec<usize> = (0..self.points.len())

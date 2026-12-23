@@ -195,6 +195,8 @@ fn real_faces(part: BonePart) -> Faces {
         // The chest wall at the side is about 40 mm thick between the ribs
         // (Laan et al. 2016), so about 30 over a rib.
         BonePart::Rib => Faces::all(30.0),
+        // Skin and fat alone lie over the breastbone.
+        BonePart::Breastbone => Faces::all(12.0),
         BonePart::Pelvis => Faces {
             outer: 35.0,
             inner: 35.0,
@@ -225,7 +227,11 @@ fn struck_mass(part: BonePart) -> f64 {
         BonePart::Thigh => 39.0,
         BonePart::Skull => 5.7,
         BonePart::Pelvis => 20.0,
-        BonePart::Collarbone | BonePart::Rib | BonePart::Spine | BonePart::Other => 10.0,
+        BonePart::Collarbone
+        | BonePart::Rib
+        | BonePart::Breastbone
+        | BonePart::Spine
+        | BonePart::Other => 10.0,
     }
 }
 
@@ -315,6 +321,12 @@ fn side_faces(part: BonePart) -> Faces {
             inner: 60.0,
             top: 15.0,
             bottom: 6.0,
+        },
+        BonePart::Breastbone => Faces {
+            outer: 12.0,
+            inner: 60.0,
+            top: 30.0,
+            bottom: 30.0,
         },
         BonePart::Rib => Faces {
             outer: 20.0,
@@ -478,7 +490,7 @@ impl World {
         let flesh = BARE_BONE_STIFFNESS * softening * softening;
         // The flesh, the tool, and for a rib the cage it is part of, each a
         // spring in series.
-        let cage = if part == BonePart::Rib {
+        let cage = if matches!(part, BonePart::Rib | BonePart::Breastbone) {
             RIB_CAGE_STIFFNESS
         } else {
             f64::INFINITY

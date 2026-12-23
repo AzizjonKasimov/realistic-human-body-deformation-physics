@@ -100,6 +100,7 @@ named_settings!(
     back_flesh_give,
     fighter_spine,
     spine_stiffness,
+    fighter_rib_cage,
     muscle_fatigue,
     skin_shear_modulus,
     skin_thickness,

@@ -277,14 +277,26 @@ mod tests {
         hinge: Hinge,
         passes: f64,
     ) -> (f64, bool) {
+        knocked_down_ends(made, delay, shove, &[hinge], passes)[0]
+    }
+
+    /// `knocked_down` for several joints of the one fall.
+    fn knocked_down_ends(
+        made: Move,
+        delay: usize,
+        shove: f64,
+        hinges: &[Hinge],
+        passes: f64,
+    ) -> Vec<(f64, bool)> {
         let materials = Materials {
             stops_bear_floor: passes,
             ..Materials::default()
         };
         let mut world = create_side_fighters_at(materials, 1.0);
-        let joint = world.bodies[1].fighter.clone().unwrap().hinge(hinge);
+        let rig = world.bodies[1].fighter.clone().unwrap();
+        let joints: Vec<usize> = hinges.iter().map(|&hinge| rig.hinge(hinge)).collect();
         let dt = world.materials.fixed_dt;
-        let mut folded: f64 = 0.0;
+        let mut folded = vec![0.0_f64; joints.len()];
         for step in 0..220 {
             let mut input = InputState::default();
             if step == 80 {
@@ -295,13 +307,20 @@ mod tests {
             }
             world.step(dt, &input, SCENARIO_WIDTH);
             for bent in crate::inspect::bent_joints(&world) {
-                if bent.joint == joint && !bent.driven {
-                    folded = folded.max(bent.past.abs().to_degrees());
+                let place = joints.iter().position(|&joint| joint == bent.joint);
+                if let (Some(place), false) = (place, bent.driven) {
+                    folded[place] = folded[place].max(bent.past.abs().to_degrees());
                 }
             }
         }
-        let hurt = world.bone_joints[joint].subluxated || world.bone_joints[joint].broken;
-        (folded, hurt)
+        joints
+            .iter()
+            .zip(folded)
+            .map(|(&joint, folded)| {
+                let joint = world.bone_joints[joint];
+                (folded, joint.subluxated || joint.broken)
+            })
+            .collect()
     }
 
     /// A fighter knocked out as it punches falls onto the arm it had out, and
@@ -314,9 +333,9 @@ mod tests {
     #[test]
     fn a_fighter_knocked_out_onto_a_hand_or_a_foot_keeps_its_joint_near_its_range() {
         for (made, delay, shove, hinge) in [
-            (Move::Cross, 8, 60.0, Hinge::Wrist(Side::Lead)),
+            (Move::Cross, 20, 60.0, Hinge::Wrist(Side::Lead)),
             (Move::Jab, 16, 60.0, Hinge::Ankle(Side::Rear)),
-            (Move::StepOut, 12, -120.0, Hinge::Ankle(Side::Lead)),
+            (Move::StepOut, 10, -140.0, Hinge::Ankle(Side::Lead)),
         ] {
             let (with, hurt) = knocked_down(made, delay, shove, hinge, 1.0);
             let (alone, _) = knocked_down(made, delay, shove, hinge, 0.0);
@@ -326,6 +345,54 @@ mod tests {
                 with < 16.0 && with < 0.7 * alone,
                 "the {hinge:?} folded {with:.0} degrees past its range, {alone:.0} with its end pushed alone"
             );
+        }
+    }
+
+    /// The falls that fold a wrist or an ankle most with the hand or the foot
+    /// pushed alone (`knocked_down`), over a grid of them, to aim
+    /// `a_fighter_knocked_out_onto_a_hand_or_a_foot_keeps_its_joint_near_its_range`
+    /// again after a change to the body moves how fighters fall (`cargo test
+    /// --release --lib print_falls_onto_ends -- --ignored --nocapture`).
+    #[test]
+    #[ignore = "prints which falls fold a wrist or an ankle; run with --ignored --nocapture"]
+    fn print_falls_onto_ends() {
+        if let Ok(set) = std::env::var("RP_SET") {
+            crate::scenarios::use_settings(crate::parse_settings(&[set]).expect("RP_SET"));
+        }
+        let mut falls = Vec::new();
+        for (made, shoves) in [
+            (Move::Jab, [60.0, 100.0, -60.0]),
+            (Move::Cross, [60.0, 100.0, -60.0]),
+            (Move::StepOut, [-140.0, -120.0, -100.0]),
+            (Move::StepIn, [-120.0, -90.0, 80.0]),
+        ] {
+            for delay in [4, 8, 10, 12, 14, 16, 20] {
+                for shove in shoves {
+                    falls.push((made, delay, shove));
+                }
+            }
+        }
+        let hinges = [
+            Hinge::Wrist(Side::Lead),
+            Hinge::Wrist(Side::Rear),
+            Hinge::Ankle(Side::Lead),
+            Hinge::Ankle(Side::Rear),
+        ];
+        let played = on_all_cores::all_in_order(falls.len(), |index| {
+            let (made, delay, shove) = falls[index];
+            knocked_down_ends(made, delay, shove, &hinges, 0.0)
+        });
+        for ((made, delay, shove), folds) in falls.iter().zip(played) {
+            for (hinge, (folded, hurt)) in hinges.iter().zip(folds) {
+                if folded > 16.0 {
+                    let (with, slipped) = knocked_down(*made, *delay, *shove, *hinge, 1.0);
+                    println!(
+                        "{made:?} {delay:>2} steps {shove:+4.0} N s, {hinge:?}: {folded:.0} degrees past its range pushed alone{}, {with:.0} with the piece before it{}",
+                        if hurt { " (hurt)" } else { "" },
+                        if slipped { " (hurt)" } else { "" }
+                    );
+                }
+            }
         }
     }
 

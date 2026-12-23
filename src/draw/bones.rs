@@ -78,12 +78,20 @@ pub(super) enum BonePass {
 }
 
 pub(super) fn draw_bones(ctx: &Scene, pass: BonePass, only: Only) {
-    for bone in ctx.world.bones() {
+    for (index, bone) in ctx.world.bones().iter().enumerate() {
         if !only.bone(bone) {
             continue;
         }
         match pass {
-            BonePass::Anatomy => draw_bone(ctx, bone, 1.0, true),
+            BonePass::Anatomy => match ctx.world.rib_curve(index) {
+                Some(curve) => draw_rib(ctx, bone, curve),
+                None => {
+                    if bone.part == rp::BonePart::Breastbone {
+                        draw_cartilages(ctx, bone.body);
+                    }
+                    draw_bone(ctx, bone, 1.0, true);
+                }
+            },
             BonePass::Buried => {
                 // The spine runs down the back, behind everything a front
                 // wound can open.
@@ -110,7 +118,7 @@ pub(super) fn draw_bone(ctx: &Scene, bone: &rp::BoneSegment, alpha: f32, details
     let stroke = if bone.fractured || bone.splinter {
         ctx.palette.bone_fractured
     } else if bone.kind == rp::BoneKind::Rib {
-        rgba(232, 207, 156, 255)
+        rib_colour()
     } else {
         ctx.palette.bone
     };
@@ -134,6 +142,41 @@ pub(super) fn draw_bone(ctx: &Scene, bone: &rp::BoneSegment, alpha: f32, details
     }
     if details && bone.broken_end {
         draw_fracture_cap(ctx, bone, false);
+    }
+}
+
+/// What a rib is drawn with.
+fn rib_colour() -> Color {
+    rgba(232, 207, 156, 255)
+}
+
+/// A rib of a fighter's whole rib cage (`rp::World::rib_curve`), in the
+/// see-through view: from behind the spine round the side of the chest to
+/// where its cartilage begins.
+fn draw_rib(ctx: &Scene, bone: &rp::BoneSegment, [back, middle, end]: [rp::Vec2; 3]) {
+    let at = |t: f64| {
+        let (p, q) = (point_along(back, middle, t), point_along(middle, end, t));
+        point_along(p, q, t)
+    };
+    let width = (bone.radius * 1.85).max(2.5) as f32;
+    let shadow = with_alpha(ctx.palette.bone_shadow, 0.70);
+    const STRETCHES: usize = 8;
+    for (wide, colour) in [(width + 2.0, shadow), (width, rib_colour())] {
+        for k in 0..STRETCHES {
+            let t = |k: usize| k as f64 / STRETCHES as f64;
+            draw_line_vec(at(t(k)), at(t(k + 1)), wide, colour);
+        }
+    }
+}
+
+/// The cartilages that join the ribs of fighter `body`'s whole cage to its
+/// breastbone (`rp::World::cartilages`), in the see-through view: bluish, as
+/// gristle is.
+fn draw_cartilages(ctx: &Scene, body: u8) {
+    for (whose, [from, to]) in ctx.world.cartilages() {
+        if whose == body {
+            draw_line_vec(from, to, 3.4, rgba(158, 188, 196, 255));
+        }
     }
 }
 

@@ -218,6 +218,15 @@ fn length(a: Place) -> f64 {
     libm::hypot(a.0, a.1)
 }
 
+/// The place `at` of the way from `from` to `to` on an arc that stands `bulge`
+/// forward of the line between them at its middle, as they lean by `lean`.
+fn bulged(from: Place, to: Place, at: f64, bulge: f64, lean: f64) -> Place {
+    plus(
+        plus(times(from, 1.0 - at), times(to, at)),
+        leaned((4.0 * bulge * at * (1.0 - at), 0.0), lean),
+    )
+}
+
 /// The joint between two bones `first` and `second` long that reach from
 /// `root` to `end`, bent to the side `bend` (1 counterclockwise of the line
 /// from root to end, seen with the front to the right and up upward, -1
@@ -357,23 +366,40 @@ impl Joints {
     /// round at the chest, between the joints the figure's two rods ran
     /// between.
     pub(crate) fn back_joints(&self) -> [Place; 9] {
-        let arc = |from: Place, to: Place, at: f64, bulge: f64, lean: f64| {
-            plus(
-                plus(times(from, 1.0 - at), times(to, at)),
-                leaned((4.0 * bulge * at * (1.0 - at), 0.0), lean),
-            )
-        };
-        let waist = plus(self.waist, leaned((WAIST_FORWARD, 0.0), self.leans[1]));
+        let waist = self.back_waist();
         let mut joints = [self.sacrum; 9];
         for (at, &up) in LUMBAR_UP.iter().enumerate() {
-            joints[1 + at] = arc(self.sacrum, waist, up, LUMBAR_BULGE, self.leans[1]);
+            joints[1 + at] = bulged(self.sacrum, waist, up, LUMBAR_BULGE, self.leans[1]);
         }
         joints[5] = waist;
         for (at, &up) in CHEST_BLOCKS_UP.iter().enumerate() {
-            joints[6 + at] = arc(waist, self.neck, up, -CHEST_BULGE, self.leans[2]);
+            joints[6 + at] = self.chest_spine(up);
         }
         joints[8] = self.neck;
         joints
+    }
+
+    /// The waist's joint of such a back.
+    fn back_waist(&self) -> Place {
+        plus(self.waist, leaned((WAIST_FORWARD, 0.0), self.leans[1]))
+    }
+
+    /// The place `up` of the way from the waist to the foot of the neck on
+    /// the chest's spine of such a back.
+    pub(crate) fn chest_spine(&self, up: f64) -> Place {
+        bulged(
+            self.back_waist(),
+            self.neck,
+            up,
+            -CHEST_BULGE,
+            self.leans[2],
+        )
+    }
+
+    /// Where `place`, forward of the waist and up from it with the chest
+    /// upright, lies as the chest stands.
+    pub(crate) fn on_chest(&self, place: Place) -> Place {
+        plus(self.waist, leaned(place, self.leans[2]))
     }
 
     /// The way the chest faces: forward along it, as a shoulder slides.

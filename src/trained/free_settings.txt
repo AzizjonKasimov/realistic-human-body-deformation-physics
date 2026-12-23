@@ -13,3 +13,4 @@ fighter_spine=true
 back_flesh_give=0.3
 ai_sees_body=true
 ai_keeps_place=true
+fighter_rib_cage=true

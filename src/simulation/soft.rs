@@ -464,8 +464,11 @@ impl World {
                 self.timed("world bounds", |world| {
                     world.constrain_to_world(width, floor_y)
                 });
-                // The flesh inside a skull or a fist moves as part of it,
-                // whatever this pass moved it by (`shaped_bones.rs`).
+                // The ribs move as part of the vertebrae they grow from,
+                // whatever this pass moved them by (`rib_cage.rs`), and the
+                // flesh inside a skull or a fist as part of it
+                // (`shaped_bones.rs`).
+                self.timed("rib cage", |world| world.carry_fixed_bones(h));
                 self.timed("bony flesh", Self::carry_bony_flesh);
                 // A side-view fighter's joints hold its bones again against
                 // where the floor has just put them, as many times as
@@ -479,6 +482,7 @@ impl World {
                     self.timed("world bounds", |world| {
                         world.constrain_to_world(width, floor_y)
                     });
+                    self.timed("rib cage", |world| world.carry_fixed_bones(h));
                     self.timed("bony flesh", Self::carry_bony_flesh);
                 }
             }
@@ -656,6 +660,8 @@ impl World {
             }
             self.bones[index] = bone;
         }
+        // A bone fixed on another goes where that one went (`rib_cage.rs`).
+        self.place_fixed_bones();
     }
 
     /// A cut's ghost carries its piece's shape across the cut but holds no
@@ -1218,7 +1224,7 @@ impl World {
     /// How joint `joint` holds its bones now, or `None` if it holds nothing:
     /// whole, or loose, as a break or an injury left it.
     pub(super) fn joint_hold(&self, joint: &BoneJoint) -> Option<JointHold> {
-        if joint.muscle_only {
+        if joint.muscle_only || joint.fixed {
             return None;
         }
         let (a, b) = (self.bones.get(joint.a)?, self.bones.get(joint.b)?);
@@ -1289,6 +1295,7 @@ impl World {
     /// and not loosened by a break or torn apart.
     pub(super) fn joint_holds(&self, joint: &BoneJoint) -> bool {
         !joint.broken
+            && !joint.fixed
             && !joint.post_fracture_limited
             && joint.a < self.bones.len()
             && joint.b < self.bones.len()
@@ -1543,8 +1550,8 @@ impl World {
                 continue;
             }
             let point = self.points[attachment.point];
-            let bone = self.bones[attachment.bone];
-            let tie = BoneTie::of(&attachment, self.inverse_masses[attachment.point], &bone);
+            let (pulled, tie) = self.bone_tie(&attachment);
+            let bone = self.bones[pulled];
             if tie.inverse_mass <= EPSILON {
                 continue;
             }
@@ -1597,8 +1604,8 @@ impl World {
     /// flesh one way and the bone the other.
     fn apply_bone_tie(&mut self, index: usize, impulse: Vec2, h: f64) {
         let attachment = self.bone_attachments[index];
-        let bone = self.bones[attachment.bone];
-        let tie = BoneTie::of(&attachment, self.inverse_masses[attachment.point], &bone);
+        let (pulled, tie) = self.bone_tie(&attachment);
+        let bone = self.bones[pulled];
         speed_up(
             &mut self.points[attachment.point],
             scale(impulse, tie.point_inverse_mass),
@@ -1624,7 +1631,18 @@ impl World {
             subtract(scale(impulse, tie.tau), scale(turned, tie.sigma)),
             -tie.end_inverse_mass,
         );
-        speed_up_bone(&mut self.bones[attachment.bone], change_a, change_b, h);
+        speed_up_bone(&mut self.bones[pulled], change_a, change_b, h);
+    }
+
+    /// The bone the tie `attachment` pulls, and how it reaches it: its own,
+    /// or, of one fixed on another, that other one (`rib_cage.rs`).
+    fn bone_tie(&self, attachment: &BoneAttachment) -> (usize, BoneTie) {
+        let flesh = self.inverse_masses[attachment.point];
+        let tie = BoneTie::of(attachment, flesh, &self.bones[attachment.bone]);
+        match self.fixed_bone(attachment.bone) {
+            Some(fixed) => (fixed.on, tie.on_carrier(fixed, &self.bones[fixed.on])),
+            None => (attachment.bone, tie),
+        }
     }
 
     /// Each triangle of tissue resists growing or shrinking, as tissue that
@@ -1794,6 +1812,21 @@ impl BoneTie {
             point_inverse_mass,
             end_inverse_mass,
             inverse_mass,
+        }
+    }
+
+    /// This tie to a bone fixed on `on` as `fixed` says, as a tie to `on`
+    /// itself at the same place.
+    fn on_carrier(self, fixed: &rib_cage::FixedBone, on: &BoneSegment) -> Self {
+        let (tau, sigma) = fixed.in_carrier(self.tau, self.sigma);
+        let end_inverse_mass = on.inverse_end_mass();
+        Self {
+            tau,
+            sigma,
+            end_inverse_mass,
+            inverse_mass: self.point_inverse_mass
+                + end_inverse_mass * ((1.0 - tau) * (1.0 - tau) + tau * tau + 2.0 * sigma * sigma),
+            ..self
         }
     }
 

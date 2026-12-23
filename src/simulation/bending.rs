@@ -175,8 +175,13 @@ impl World {
         // cartilage on the breastbone. Seen from the front, the figure's rib
         // runs from the spine out to the side, the middle of the real one,
         // so the rib's other support lies as far again past its outer end.
-        if bone.kind == BoneKind::Rib && !bone.broken_end {
-            support(2.0);
+        // A side-view fighter's runs its whole length, its cartilage holding its
+        // end (`rib_cage.rs`), as its ribs hold the breastbone at both of its.
+        match self.fixed_bone(index) {
+            Some(fixed) if fixed.held_far => support(1.0),
+            Some(_) => {}
+            None if bone.kind == BoneKind::Rib && !bone.broken_end => support(2.0),
+            None => {}
         }
         for joint in &self.bone_joints {
             if joint.broken || joint.muscle_only {

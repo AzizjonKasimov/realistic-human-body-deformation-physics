@@ -243,6 +243,8 @@ impl World {
             bucket.2 += mass * dot(at, at);
         };
         for (index, bone) in self.bones.iter().enumerate() {
+            // A bone fixed on another weighs in its piece (`rib_cage.rs`).
+            let index = self.carrier(index);
             let middle = middles[index];
             add_to(
                 &mut buckets[index],
@@ -290,6 +292,7 @@ impl World {
                 })
             })
             .collect();
+        rib_cage::share_pieces(&mut self.bone_pieces, &self.fixed_bones, &self.bones);
     }
 
     /// Each point of skin that has come away from the muscle under it, every
@@ -353,7 +356,10 @@ impl World {
     /// A back's vertebrae and the neck over them (`spine.rs`) are pulled with
     /// their slice of the body: a tenth of a kilogram of bone under two of
     /// flesh, each was moved by whichever tie pulled it last.
+    ///
+    /// A bone fixed on another is pulled as that one is (`rib_cage.rs`).
     pub(super) fn side_piece(&self, bone: usize) -> Option<BonePiece> {
+        let bone = self.carrier(bone);
         let below_back = self.bones.get(bone).is_some_and(|bone| {
             matches!(
                 bone.part,

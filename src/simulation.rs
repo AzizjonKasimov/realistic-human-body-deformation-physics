@@ -34,6 +34,7 @@ mod practice_pool;
 mod properties;
 mod punch;
 mod reading;
+mod rib_cage;
 mod rise;
 mod rocked;
 #[cfg(test)]
@@ -218,10 +219,11 @@ pub enum BonePart {
     Thigh,
     Shin,
     Foot,
+    Breastbone,
 }
 
 /// How many [`BonePart`]s there are.
-pub const BONE_PARTS: usize = 12;
+pub const BONE_PARTS: usize = 13;
 
 /// How exposed skin counts once the muscle under it has come away: below the
 /// 0.35 a gently moving piece of bone needs to cut it.
@@ -249,6 +251,7 @@ impl BonePart {
         BonePart::Thigh,
         BonePart::Shin,
         BonePart::Foot,
+        BonePart::Breastbone,
     ];
 
     pub fn index(self) -> usize {
@@ -269,6 +272,7 @@ impl BonePart {
             BonePart::Thigh => "thigh bone",
             BonePart::Shin => "shin",
             BonePart::Foot => "foot",
+            BonePart::Breastbone => "breastbone",
         }
     }
 
@@ -708,6 +712,13 @@ pub struct Materials {
     /// How many times as stiff as a real level's the discs and ligaments of
     /// such a back are (`spine::LEVELS`), for trials.
     pub spine_stiffness: f64,
+    /// Whether a side-view fighter's chest has a whole rib cage
+    /// (`rib_cage.rs`), twelve ribs fixed on the vertebrae they grow from and
+    /// a breastbone in front, in place of four ribs hung on the spine by a
+    /// joint each with their front ends free. Asks for a back of vertebrae
+    /// (`fighter_spine`). Off as built, so that the AIs trained before it keep
+    /// the chest they had (2026-12-23).
+    pub fighter_rib_cage: bool,
     /// How many times as fast as holding still the side-view fighters' arm
     /// muscles tire shortening at their fastest, as they do throwing a punch
     /// (`fatigue.rs`): 1 at the rates measured on muscles holding still, and
@@ -1035,6 +1046,7 @@ impl Default for Materials {
             back_flesh_give: 0.0,
             fighter_spine: false,
             spine_stiffness: 1.0,
+            fighter_rib_cage: false,
             muscle_fatigue: fatigue::FAST_FATIGUE,
             hip_hold_damping_ratio: 1.0,
             // Living skin's Young's modulus is about 0.5-0.6 MPa at small
@@ -1662,6 +1674,11 @@ pub struct BoneSegment {
     /// skull and clenched fist fill the head and the fist as real bone does.
     /// A broken bone's pieces are rods.
     pub shape: u16,
+    /// Which of the world's fixed bones it is (`World::fixed_bones`,
+    /// `rib_cage.rs`), one past its place there, or 0 for a bone that moves by
+    /// itself: a side-view fighter's rib moves as part of the vertebrae it
+    /// grows from. A broken bone's pieces move by themselves.
+    pub fixed: u16,
 }
 
 impl Default for BoneSegment {
@@ -1706,6 +1723,7 @@ impl Default for BoneSegment {
             sheet: 0,
             sole: 0.0,
             shape: 0,
+            fixed: 0,
         }
     }
 }
@@ -1793,6 +1811,9 @@ pub struct BoneJoint {
     /// back of vertebrae (`spine.rs`), which turns the bones at its two ends
     /// against each other.
     pub muscle_only: bool,
+    /// It holds nothing, its second bone moving as part of its first
+    /// (`rib_cage.rs`), until that bone breaks.
+    pub fixed: bool,
 }
 
 impl Default for BoneJoint {
@@ -1824,6 +1845,7 @@ impl Default for BoneJoint {
             drive_impulse: 0.0,
             fracture_link: false,
             muscle_only: false,
+            fixed: false,
         }
     }
 }
@@ -2470,6 +2492,8 @@ pub struct World {
     /// The shapes of the bones that are more than rods (`BoneSegment::shape`,
     /// `shaped_bones.rs`).
     bone_shapes: Vec<shaped_bones::BoneShape>,
+    /// The bones that move as part of another (`rib_cage.rs`).
+    fixed_bones: Vec<rib_cage::FixedBone>,
     /// The points of flesh that lie inside a shaped bone and move as part of
     /// it (`PointHold::bony`), and the skin over shaped bones, which flesh
     /// as thick as a body's keeps off them (`shaped_bones.rs`).
@@ -2688,6 +2712,7 @@ impl World {
             flesh_ties: Vec::new(),
             bones_in_skin: Vec::new(),
             bone_shapes: Vec::new(),
+            fixed_bones: Vec::new(),
             bony_flesh: Vec::new(),
             skin_on_bone: Vec::new(),
             bones_on_the_ground: Vec::new(),
@@ -6331,6 +6356,7 @@ impl World {
             if joint.broken
                 || joint.post_fracture_limited
                 || joint.muscle_only
+                || joint.fixed
                 || joint.a >= self.bones.len()
                 || joint.b >= self.bones.len()
             {
@@ -7887,6 +7913,8 @@ impl World {
             self.debug.fracture_budget_blocks += 1;
             return;
         }
+        // A rib that breaks moves by itself from now on.
+        self.let_go_of_fixed_bone(bone_index);
         let old = self.bones[bone_index];
         let delta = subtract(old.b, old.a);
         let len = hypot(delta.x, delta.y).max(EPSILON);
