@@ -2671,6 +2671,8 @@ pub struct World {
     /// Each point of skin come away from the muscle under it this substep,
     /// which no bone carries with its flesh (`World::loose_skin`).
     loose_skin: Vec<bool>,
+    /// Each point of muscle come away from its bone (`World::loose_muscle`).
+    loose_muscle: Vec<bool>,
     /// Which points of flesh are cut or torn off their body (`cut_off.rs`).
     cut_off: Vec<bool>,
     /// Which points of torn flesh lie too far off their place for a bone to
@@ -2799,6 +2801,7 @@ impl World {
             foot_floor_shares: Vec::new(),
             side_motion: Vec::new(),
             loose_skin: Vec::new(),
+            loose_muscle: Vec::new(),
             cut_off: Vec::new(),
             adrift: Vec::new(),
             side_flesh: Vec::new(),

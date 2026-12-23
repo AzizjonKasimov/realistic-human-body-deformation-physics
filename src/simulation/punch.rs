@@ -794,6 +794,7 @@ impl World {
                 || (trying("b") && self.is_cut_off(index))
                 || self.has_strayed(index)
                 || self.is_adrift(index)
+                || self.loose_muscle.get(index) == Some(&true)
             {
                 continue;
             }
@@ -861,6 +862,7 @@ impl World {
                 (trying("b") && self.is_cut_off(index))
                     || self.has_strayed(index)
                     || self.is_adrift(index)
+                    || self.loose_muscle.get(index) == Some(&true)
             })
             .collect();
         for (index, point) in self.points.iter_mut().enumerate() {

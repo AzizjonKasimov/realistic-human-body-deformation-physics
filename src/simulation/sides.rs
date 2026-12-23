@@ -221,6 +221,7 @@ impl World {
     pub(super) fn measure_bone_pieces(&mut self) {
         self.side_motion = vec![(Vec2::default(), 0.0); self.bones.len()];
         self.loose_skin = self.loose_skin();
+        self.loose_muscle = self.loose_muscle();
         self.side_flesh.resize_with(self.bones.len(), Vec::new);
         for flesh in &mut self.side_flesh {
             flesh.clear();
@@ -261,6 +262,7 @@ impl World {
             if point.pinned
                 || point.is_ghost()
                 || self.loose_skin[index]
+                || self.loose_muscle.get(index) == Some(&true)
                 || (trying("b") && self.is_cut_off(index))
                 || self.is_adrift(index)
             {
@@ -309,6 +311,29 @@ impl World {
             if let Some(count) = ties.get_mut(attachment.skin_point) {
                 count.0 += 1;
                 if attachment.broken {
+                    count.1 += 1;
+                }
+            }
+        }
+        ties.iter()
+            .map(|&(all, broken)| all > 0 && broken == all)
+            .collect()
+    }
+
+    /// Each point of muscle that has come away from its bone, every tie that
+    /// held it there broken: no bone carries it with its flesh.
+    pub(super) fn loose_muscle(&self) -> Vec<bool> {
+        if !trying("m") {
+            return Vec::new();
+        }
+        let mut ties = vec![(0u32, 0u32); self.points.len()];
+        for tie in &self.bone_attachments {
+            if tie.holds_piece {
+                continue;
+            }
+            if let Some(count) = ties.get_mut(tie.point) {
+                count.0 += 1;
+                if tie.broken {
                     count.1 += 1;
                 }
             }
