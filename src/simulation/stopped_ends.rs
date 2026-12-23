@@ -260,7 +260,7 @@ impl World {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use super::super::many_falls::{fighters_on, Changed, Judged};
+    use super::super::many_falls::{fighters_on, Changed, Judged, BODIES};
     use super::super::on_all_cores::all_in_order;
     use super::super::side_fights::JOINT_FOLDS_DEG;
     use super::*;
@@ -370,6 +370,54 @@ pub(super) mod tests {
     #[test]
     fn a_fighter_knocked_out_onto_a_hand_or_a_foot_keeps_its_joint_near_its_range() {
         judge_falls_onto_ends(&[]).settle();
+    }
+
+    /// Finds falls for `FALLS` again, once a new AI's fighters fall otherwise:
+    /// plays every move let go early to late and shoved back or forward, on the
+    /// game's body and on the bodies built slightly another way (`many_falls`),
+    /// with the hand or foot pushed alone, and prints the falls that fold each
+    /// joint the farthest on average over the bodies, and on how many of them
+    /// by 5 degrees or more (`cargo test --release --lib
+    /// print_falls_onto_ends -- --ignored --nocapture`; some four minutes on
+    /// one of GitHub's computers, `tools\cloud_readout.ps1`).
+    #[test]
+    #[ignore = "searches many falls for those that fold a wrist or an ankle; run with --ignored --nocapture"]
+    fn print_falls_onto_ends() {
+        let mut falls: Vec<Fall> = Vec::new();
+        for made in [Move::Jab, Move::Cross, Move::StepIn, Move::StepOut] {
+            for delay in [4, 6, 8, 10, 12, 14, 16, 18, 20, 24] {
+                for shove in [-140.0, -100.0, -60.0, 40.0, 60.0, 80.0, 100.0] {
+                    falls.push((made, delay, shove));
+                }
+            }
+        }
+        let mut folded = vec![[(0.0, 0); HINGES.len()]; falls.len()];
+        for body in BODIES {
+            let changed = crate::parse_settings(&[body.to_string()]).expect("a body's settings");
+            let mut stood = fighters_on(&changed, 1.0);
+            let dt = stood.materials.fixed_dt;
+            for _ in 0..STANDS {
+                stood.step(dt, &InputState::default(), SCENARIO_WIDTH);
+            }
+            let played = all_in_order(falls.len(), |index| {
+                knocked_down(&stood, falls[index], true)
+            });
+            for (sums, fall) in folded.iter_mut().zip(&played) {
+                for (sum, (past, _)) in sums.iter_mut().zip(fall) {
+                    sum.0 += past / BODIES.len() as f64;
+                    sum.1 += usize::from(*past >= 5.0);
+                }
+            }
+        }
+        for (place, hinge) in HINGES.iter().enumerate() {
+            let mut order: Vec<usize> = (0..falls.len()).collect();
+            order.sort_by(|&p, &q| folded[q][place].0.total_cmp(&folded[p][place].0));
+            println!("{hinge:?}, pushed alone, over {} bodies:", BODIES.len());
+            for &index in order.iter().take(14) {
+                let ((made, delay, shove), (past, bodies)) = (falls[index], folded[index][place]);
+                println!("  {made:?} {delay} steps, {shove:+.0} N s: {past:.1} degrees, 5 or more on {bodies}");
+            }
+        }
     }
 
     /// The ankles and the wrists are each judged by how far they fold on

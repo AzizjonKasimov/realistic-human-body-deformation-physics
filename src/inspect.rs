@@ -14,6 +14,7 @@ mod joints;
 mod names;
 mod skin_over;
 mod story;
+mod strays;
 mod watchdogs;
 mod why;
 
@@ -28,5 +29,6 @@ pub use names::{
 };
 pub use skin_over::{follow_skin, followed_skin};
 pub use story::{story, totals};
+pub use strays::{strays, Stray};
 pub use watchdogs::{watchdog_lines, Trip, Watchdog, Watchdogs};
 pub use why::{explain, target_name, Why};

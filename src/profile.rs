@@ -835,11 +835,18 @@ impl Stance {
 }
 
 /// Where the ball of a foot stands, under its flesh on the floor, whose bone
-/// lies from `heel` to `ball`.
-pub(crate) fn ball_under(heel: Place, ball: Place) -> Place {
+/// lies from `heel` to `ball`, a `whole` foot's or a stiff one's: their bones
+/// lie at other angles in the foot, and one read as the other stood a man's
+/// fighter 9 mm further forward than it did.
+pub(crate) fn ball_under(heel: Place, ball: Place, whole: bool) -> Place {
+    let [heel_end, ball_end] = if whole {
+        [WHOLE_FOOT_HEEL, BALL]
+    } else {
+        [FOOT_HEEL_END, FOOT_BALL_END]
+    };
     let way = |v: Place| libm::atan2(v.1, v.0);
-    let pitch = wrap(way(minus(FOOT_BALL_END, FOOT_HEEL_END)) - way(minus(ball, heel)));
-    let ankle = minus(heel, leaned(FOOT_HEEL_END, pitch));
+    let pitch = wrap(way(minus(ball_end, heel_end)) - way(minus(ball, heel)));
+    let ankle = minus(heel, leaned(heel_end, pitch));
     plus(ankle, leaned(BALL_ON_FLOOR, pitch))
 }
 

@@ -2,6 +2,13 @@
 
 What each version of Realistic Physics changed, newest first. The game shows its version on the start screen and in its bottom-left corner, and every Short made from the game shows the version it was made with. Only the newest version is online.
 
+## v0.29.1 (2026-12-23)
+
+- The body no longer bursts apart. When you kept cutting it while it punched, the skin of a cut arm could fly off in long strips and pull the whole body to pieces within a second.
+- An arm with an elbow or a shoulder torn apart now hangs down, and an arm with a joint out of place no longer punches. Before, such an arm whipped about, and its bone often came out through the skin.
+- A cut no longer runs on by itself once the knife has left it.
+- In the Fight page a fighter's skin that tears in one place no longer pulls on the skin of its neck and back.
+
 ## v0.29 (2026-12-23)
 
 - In the Fight page the fighters have a whole rib cage: twelve ribs and a breastbone, shaped like a real man's. Before, they had four loose ribs and no breastbone, and the muscle in their chest tore when they pulled their chin down.

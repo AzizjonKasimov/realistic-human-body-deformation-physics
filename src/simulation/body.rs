@@ -1444,9 +1444,8 @@ pub(super) fn add_layer_triangles(
                 world.points[b].position,
                 world.points[c].position,
             ),
-            stiffness: 0.0,
             layer,
-            impulse: 0.0,
+            ..AreaConstraint::default()
         });
     }
 }

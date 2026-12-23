@@ -19,6 +19,8 @@ pub(crate) struct Watch {
     pub(crate) dump: Option<Dump>,
     /// Draw the flesh's triangles round a place on one frame.
     pub(crate) mesh: Option<MeshShot>,
+    /// Print what each phase gives each part of the body on these frames.
+    pub(crate) energy: Option<(i32, i32)>,
 }
 
 impl Watch {
@@ -30,6 +32,7 @@ impl Watch {
             || self.journal
             || self.dump.is_some()
             || self.mesh.is_some()
+            || self.energy.is_some()
     }
 
     /// The body for `scenario`, following what `--trace` names and keeping
@@ -41,6 +44,9 @@ impl Watch {
         }
         if self.journal {
             world.keep_journal();
+        }
+        if self.energy.is_some() {
+            world.weigh_energy(true);
         }
         world
     }
@@ -61,6 +67,11 @@ impl Watch {
                 report_trace(name, frame, world, traced);
             }
         }
+        if let Some((from, to)) = self.energy {
+            if (from..=to).contains(&frame) {
+                report_energy(name, frame, world);
+            }
+        }
         if let Some(dump) = self.dump {
             dump.report(name, frame, world);
         }
@@ -72,6 +83,38 @@ impl Watch {
                 report_stance(name, frame, world, last_positions);
             }
         }
+    }
+}
+
+/// Prints what each part of the body moved with before and after `frame`'s
+/// step, in joules, and the phases that gave or took the most.
+fn report_energy(name: &str, frame: i32, world: &rp::World) {
+    let Some(given) = world.energy_given() else {
+        return;
+    };
+    for part in rp::EnergyPart::ALL {
+        let began = given.began[part as usize];
+        let mut phases: Vec<(&str, f64)> = given
+            .phases
+            .iter()
+            .map(|(phase, given)| (*phase, given[part as usize]))
+            .collect();
+        let ended = began + phases.iter().map(|(_, given)| given).sum::<f64>();
+        if began.max(ended) < 0.05 {
+            continue;
+        }
+        phases.sort_by(|p, q| q.1.abs().total_cmp(&p.1.abs()));
+        let most: Vec<String> = phases
+            .iter()
+            .take(7)
+            .filter(|(_, given)| given.abs() >= 0.01 * began.max(ended))
+            .map(|(phase, given)| format!("{phase} {given:+.2}"))
+            .collect();
+        println!(
+            "{name} frame {frame}: {} {began:.2} -> {ended:.2} J: {}",
+            part.name(),
+            most.join(", ")
+        );
     }
 }
 

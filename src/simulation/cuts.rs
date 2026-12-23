@@ -1593,6 +1593,88 @@ mod tests {
         }
     }
 
+    /// A cut runs on only where the blade has just been. With the knife merely
+    /// in the hand, a cut arm's own punches stretched the edges of its cut,
+    /// and it ran on up the whole arm in a fifth of a second and stripped it.
+    #[test]
+    fn a_cut_arm_s_punches_run_its_cut_no_farther() {
+        use crate::scenarios::{Gesture, Play, Scenario};
+        // The right wrist cut across, and the knife lifted clear; then the arm
+        // punches, five times.
+        let gesture = Gesture::parse(
+            "knife:0.600,0.190:wait=10:0.270,0.190/6:down:0.120,0.190/8:up:0.100,-0.200/6:wait=12:punch=right:wait=20:punch=right:wait=20:punch=right:wait=20:punch=right:wait=20:punch=right:wait=40:power=3",
+        )
+        .expect("a valid gesture");
+        let punches_from = 43;
+        let scenario = Scenario::custom(Play::Gesture(gesture));
+        let mut world = create_layered_body(1280.0, 720.0, Materials::default());
+        let dt = world.materials.fixed_dt;
+        let cut = |world: &World| world.spring_wear.iter().filter(|wear| wear.cut).count();
+        let mut as_cut = 0;
+        for frame in 0..scenario.frames() {
+            if frame == punches_from {
+                as_cut = cut(&world);
+            }
+            let input = scenario.input(frame, dt, body_frame(1280.0, 720.0));
+            world.step(dt, &input, 1280.0);
+        }
+        assert!(as_cut > 0, "the knife cut nothing: this test shows nothing");
+        let after = cut(&world);
+        assert!(
+            after <= as_cut + as_cut / 10,
+            "the cut ran on from {as_cut} fibers to {after} with the knife away"
+        );
+    }
+
+    /// A fiber to a ghost tears where flesh would. All that was left to hold a
+    /// scrap of muscle, one stretched to eight times its length and held, and
+    /// the scrap swung on it faster and faster until it left the picture.
+    #[test]
+    fn a_fiber_to_a_ghost_tears_once_stretched_as_far_as_flesh_bears() {
+        let mut world = skin_patch(12, 10);
+        slash(&mut world, 124.0);
+        let ghost = |world: &World, point: usize| world.points[point].is_ghost();
+        let (thread, flesh) = (0..world.springs.len())
+            .find_map(|index| {
+                let Spring { a, b, broken, .. } = world.springs[index];
+                let flesh = match (ghost(&world, a), ghost(&world, b)) {
+                    (true, false) => b,
+                    (false, true) => a,
+                    _ => return None,
+                };
+                (!broken && !world.points[flesh].pinned).then_some((index, flesh))
+            })
+            .expect("the cut should tie flesh to its ghosts");
+        for index in 0..world.springs.len() {
+            let spring = world.springs[index];
+            if index != thread && (spring.a == flesh || spring.b == flesh) {
+                world.break_spring(index);
+            }
+        }
+        // Pulled away, twice as far off as the patch is high.
+        let dt = world.materials.fixed_dt;
+        world.points[flesh].pinned = true;
+        for _ in 0..40 {
+            world.points[flesh].home.y += PATCH_SPACING * 0.5;
+            world.step(dt, &InputState::default(), 640.0);
+        }
+        let most = world
+            .springs
+            .iter()
+            .zip(&world.spring_wear)
+            .filter(|(spring, _)| !spring.broken)
+            .map(|(spring, wear)| {
+                let (a, b) = (world.points[spring.a], world.points[spring.b]);
+                distance(a.position, b.position)
+                    / (spring.rest * wear.prestretch * wear.tear_stretch)
+            })
+            .fold(0.0, f64::max);
+        assert!(
+            most <= 1.0,
+            "a fiber holds at {most:.1} times the stretch that tears it"
+        );
+    }
+
     #[test]
     fn a_piece_holds_only_its_side_of_the_cut() {
         let mut triangle = Triangle::default();
