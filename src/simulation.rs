@@ -6408,7 +6408,14 @@ impl World {
             }
             // By the load its hold carries, not by how far a softer hold
             // than every joint's gives under it (`stretch_under_load`).
-            let stretch_ratio = self.stretch_under_load(i, len / joint.rest.max(1.0));
+            // A slipped joint pulled taut in the slack it has is not stretched.
+            let slack = if trying("r") && joint.subluxated && self.slip_play(&joint) <= 0.0 {
+                self.materials.bone_joint_subluxation_slack * joint.subluxation
+            } else {
+                0.0
+            };
+            let taut = (len - slack).max(0.0);
+            let stretch_ratio = self.stretch_under_load(i, taut / joint.rest.max(1.0));
             let impulse = a.load.max(b.load);
             joint.stress = (joint.stress * 0.73).max((stretch_ratio - 1.0).max(0.0));
             let relative_angle = wrap_angle(bone_angle(b) - bone_angle(a) - joint.rest_angle);

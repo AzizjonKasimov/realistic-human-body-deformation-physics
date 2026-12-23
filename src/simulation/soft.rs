@@ -1224,7 +1224,7 @@ impl World {
     /// where it held it whole: a side-view fighter's joint slipped out of
     /// place, by how far it has slipped (`Materials::fighter_slip_play`);
     /// none for any other.
-    fn slip_play(&self, joint: &BoneJoint) -> f64 {
+    pub(super) fn slip_play(&self, joint: &BoneJoint) -> f64 {
         if joint.subluxated && (trying("s") || self.side_fighter(self.joint_body(joint))) {
             self.materials.fighter_slip_play.max(0.0) * joint.rest * joint.subluxation
         } else {
