@@ -139,10 +139,10 @@ pub struct BoneShape {
 /// three (`GROUNDS`), and the impulse the ground has given it.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct OnTheGround {
-    bone: usize,
-    place: usize,
-    ground: usize,
-    impulse: f64,
+    pub(super) bone: usize,
+    pub(super) place: usize,
+    pub(super) ground: usize,
+    pub(super) impulse: f64,
 }
 
 /// The floor, the world's left side, and its right side, each as the way
