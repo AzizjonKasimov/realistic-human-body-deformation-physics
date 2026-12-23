@@ -6391,16 +6391,13 @@ impl World {
         }
     }
 
-    /// Whether `joint` is one of a side-view fighter's back, from the pelvis
-    /// up to the foot of the neck.
-    fn in_the_back(&self, joint: &BoneJoint) -> bool {
-        let of_the_back = |bone: usize| {
-            self.bones.get(bone).is_some_and(|bone| {
-                matches!(bone.part, BonePart::Spine | BonePart::Pelvis)
-                    && self.side_fighter(bone.body as usize)
-            })
-        };
-        of_the_back(joint.a) && of_the_back(joint.b)
+    /// `joint` passes on part of what each of its bones carries, straining the
+    /// joint and the muscle on the bones; only blows, bone pieces, and the
+    /// flesh pressed onto a bone break it (`break_load`).
+    fn pass_on_load(&mut self, joint: &BoneJoint) {
+        let (a, b) = (joint.a, joint.b);
+        self.bones[a].load = self.bones[a].load.max(self.bones[b].load * 0.30);
+        self.bones[b].load = self.bones[b].load.max(self.bones[a].load * 0.30);
     }
 
     /// Judges each joint each substep: how far it is stretched and bent past
@@ -6420,6 +6417,11 @@ impl World {
             {
                 continue;
             }
+            // A back of vertebrae holds whatever strikes it.
+            if self.vertebra_name(joint.b).is_some() && crate::trying("whole_back") {
+                self.pass_on_load(&joint);
+                continue;
+            }
             let a = self.bones[joint.a];
             let b = self.bones[joint.b];
             let anchor_a = joint_seat(&joint, &a, a.a, a.b);
@@ -6432,11 +6434,7 @@ impl World {
             // By the load its hold carries, not by how far a softer hold
             // than every joint's gives under it (`stretch_under_load`).
             let stretch_ratio = self.stretch_under_load(i, len / joint.rest.max(1.0));
-            let impulse = if self.in_the_back(&joint) && crate::trying("whole_back") {
-                0.0
-            } else {
-                a.load.max(b.load)
-            };
+            let impulse = a.load.max(b.load);
             joint.stress = (joint.stress * 0.73).max((stretch_ratio - 1.0).max(0.0));
             let relative_angle = wrap_angle(bone_angle(b) - bone_angle(a) - joint.rest_angle);
             let overextension =
@@ -6568,15 +6566,7 @@ impl World {
             }
             self.debug.max_bone_joint_subluxation =
                 self.debug.max_bone_joint_subluxation.max(joint.subluxation);
-            // A joint passes on part of what each bone carries, straining
-            // the joint and the muscle on the bones; only blows, bone pieces,
-            // and the flesh pressed onto a bone break it (`break_load`).
-            self.bones[joint.a].load = self.bones[joint.a]
-                .load
-                .max(self.bones[joint.b].load * 0.30);
-            self.bones[joint.b].load = self.bones[joint.b]
-                .load
-                .max(self.bones[joint.a].load * 0.30);
+            self.pass_on_load(&joint);
             self.bone_joints[i] = joint;
         }
         for (center, load) in ligament_events {
