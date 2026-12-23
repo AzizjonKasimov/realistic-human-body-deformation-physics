@@ -10,6 +10,7 @@ mod bony_ends;
 mod bruises;
 mod clash;
 mod cover;
+mod cut_off;
 mod cuts;
 mod fatigue;
 mod feet_on_floor;
@@ -82,7 +83,9 @@ pub use fighter::{
 pub use journal::{Actor, Event, EventKind, Journal, Measure, StepNote, Subject};
 pub use motion::MotionSnapshot;
 pub use mover::{Move, Mover};
-pub use phases::{PhaseClock, PhaseTime, PhaseTimes, Pushes, Traced, TracedStage};
+pub use phases::{
+    EnergyGiven, EnergyPart, PhaseClock, PhaseTime, PhaseTimes, Pushes, Traced, TracedStage,
+};
 pub use punch::Punch;
 pub use settling::Carry;
 pub use shaped_bones::BoneShape;
@@ -1451,6 +1454,11 @@ pub struct SpringWear {
     /// This edge is a lip of an opened tear, and `twin` is the edge across
     /// the opening from it; `MISSING_SPRING` otherwise.
     pub twin: usize,
+    /// How many times as long it rests as when the hold on its body's outline
+    /// was measured (`World::measure_outline_wrap`): the flesh round an elbow
+    /// is given a relaxed arm's lengths after that
+    /// (`World::rest_flesh_round_joints`).
+    pub relaxed: f64,
 }
 
 impl Default for SpringWear {
@@ -1467,6 +1475,7 @@ impl Default for SpringWear {
             cut: false,
             cut_at: 0.5,
             twin: MISSING_SPRING,
+            relaxed: 1.0,
         }
     }
 }
@@ -1484,6 +1493,10 @@ pub struct AreaConstraint {
     /// per metre a sheet of its tissue adds to that (`tissue.rs`).
     pub stiffness: f64,
     pub layer: TissueLayer,
+    /// How many times as large it rests as when the hold on its body's
+    /// outline was measured ([`SpringWear::relaxed`]). Half as fine as the
+    /// rest, it takes no room of its own in what the solver streams through.
+    pub relaxed: f32,
     /// The impulse it gave last substep, which warm starts the next.
     pub impulse: f64,
 }
@@ -1500,6 +1513,7 @@ impl Default for AreaConstraint {
             rest_area: 0.0,
             stiffness: 0.0,
             layer: TissueLayer::Skin,
+            relaxed: 1.0,
             impulse: 0.0,
         }
     }
@@ -2577,6 +2591,9 @@ pub struct World {
     /// What each phase pushed each body by, while that is added up
     /// ([`World::weigh_pushes`]).
     pub(super) pushes: Option<Pushes>,
+    /// What each phase of the step gives each part of the body, while asked
+    /// for ([`World::weigh_energy`]).
+    energy: Option<EnergyGiven>,
     /// What has happened to the body, when a journal is kept
     /// ([`World::keep_journal`]).
     journal: Option<Journal>,
@@ -2652,9 +2669,13 @@ pub struct World {
     /// about the centre of its piece, which the flesh held to it follows
     /// (`World::move_flesh_with_sides`).
     side_motion: Vec<(Vec2, f64)>,
-    /// Each point of skin come away from the muscle under it this substep,
-    /// which no bone carries with its flesh (`World::loose_skin`).
-    loose_skin: Vec<bool>,
+    /// Which points of flesh have come loose from what held them this
+    /// substep, which no bone carries (`World::measure_loose_flesh`).
+    loose_flesh: Vec<bool>,
+    /// Which of them are of a piece cut or torn off its body (`cut_off.rs`),
+    /// and how much had come apart when that was last looked for.
+    cut_off: Vec<bool>,
+    cut_off_after: cut_off::ComeApart,
     /// The flesh each bone carries in its piece this substep, each point
     /// with its share (`sides::share_of`).
     side_flesh: Vec<Vec<(usize, f64)>>,
@@ -2750,6 +2771,7 @@ impl World {
             trace_time: 0.0,
             trace_call: 0,
             pushes: None,
+            energy: None,
             journal: None,
             grid: grid::SpatialGrid::default(),
             inverse_masses: Vec::new(),
@@ -2776,7 +2798,9 @@ impl World {
             stopped_ends: Vec::new(),
             foot_floor_shares: Vec::new(),
             side_motion: Vec::new(),
-            loose_skin: Vec::new(),
+            loose_flesh: Vec::new(),
+            cut_off: Vec::new(),
+            cut_off_after: Default::default(),
             side_flesh: Vec::new(),
             side_bones: Vec::new(),
             settling: Vec::new(),
@@ -3134,7 +3158,7 @@ impl World {
             ),
             stiffness: stiffness * STANDARD_AREA_STIFFNESS,
             layer,
-            impulse: 0.0,
+            ..AreaConstraint::default()
         });
     }
 
@@ -5704,8 +5728,12 @@ impl World {
             let endpoint_load = a.load.max(b.load);
             let contusion = a.contusion.max(b.contusion).clamp(0.0, 1.0);
             // A fiber to a cut's ghost only holds a piece of a cut triangle in
-            // shape; the flesh it crosses tears, tires, and sets through the
-            // real fibers around it.
+            // shape; the flesh it crosses tires and sets through the real
+            // fibers around it. Stretched as far as flesh bears, it tears as
+            // they do: with every real fiber round it gone, one that never
+            // tore held a scrap of muscle like a rubber band no pull could
+            // break, and the scrap swung on it faster and faster until it
+            // left the picture.
             let real = !a.is_ghost() && !b.is_ghost();
             let fatigue_delta = if real {
                 tissue_fatigue_delta(
@@ -5814,9 +5842,8 @@ impl World {
             // How far it was stretched lately, fading over about a step.
             self.spring_wear[i].stress =
                 (self.spring_wear[i].stress * 0.28).max((body_stretch - 1.0).max(0.0));
-            if real
-                && (body_stretch > tear_stretch
-                    || (endpoint_load > tear_impulse && body_stretch > load_tear_stretch))
+            if body_stretch > tear_stretch
+                || (real && endpoint_load > tear_impulse && body_stretch > load_tear_stretch)
             {
                 let midpoint = midpoint(a.position, b.position);
                 let tangent = normalized(delta, Vec2 { x: 1.0, y: 0.0 });
@@ -5848,7 +5875,8 @@ impl World {
                 // runs. A slow overload only parts the fiber, tissue torn
                 // under a crushing load is torn away, and so is a fiber at
                 // the edge of a cut, whose lips the blade keeps pulling apart.
-                if endpoint_load <= tear_impulse
+                if real
+                    && endpoint_load <= tear_impulse
                     && self.debug.striker_speed >= cuts::TEAR_OPENING_SPEED
                     && !a.on_cut
                     && !b.on_cut
@@ -5967,9 +5995,11 @@ impl World {
             let stress_threshold = (self.materials.tear_propagation_stress_threshold
                 - exposure * 0.08)
                 .clamp(0.08, 1.0);
-            if stress >= stress_threshold
-                || fatigue >= self.materials.tear_propagation_fatigue_threshold
-                || endpoint_load >= self.materials.tear_propagation_load_threshold
+            let threshold = self.materials.tear_propagation_load_threshold;
+            if blade_was_at(endpoint_load, threshold)
+                && (stress >= stress_threshold
+                    || fatigue >= self.materials.tear_propagation_fatigue_threshold)
+                || endpoint_load >= threshold
             {
                 candidates.push((score, index));
             }
@@ -6118,7 +6148,9 @@ impl World {
             let weakened_load_threshold = load_threshold * (1.0 - exposure * 0.24).clamp(0.66, 1.0);
             let weakened_stress_threshold =
                 stress_threshold * (1.0 - exposure * 0.22).clamp(0.70, 1.0);
-            if local_load < weakened_load_threshold && attachment_stress < weakened_stress_threshold
+            if local_load < weakened_load_threshold
+                && (attachment_stress < weakened_stress_threshold
+                    || !blade_was_at(local_load, load_threshold))
             {
                 continue;
             }
@@ -6381,9 +6413,8 @@ impl World {
             let impulse = a.load.max(b.load);
             joint.stress = (joint.stress * 0.73).max((stretch_ratio - 1.0).max(0.0));
             let relative_angle = wrap_angle(bone_angle(b) - bone_angle(a) - joint.rest_angle);
-            let clamped_angle = relative_angle.clamp(joint.min_angle, joint.max_angle);
-            let angle_violation = relative_angle - clamped_angle;
-            let overextension = angle_violation.abs();
+            let overextension =
+                soft::past_range(relative_angle, (joint.min_angle, joint.max_angle)).abs();
             joint.torque_stress = (joint.torque_stress * 0.73).max(overextension);
             if stretch_ratio > self.materials.bone_joint_break_stretch
                 || (impulse > self.materials.bone_joint_break_impulse && stretch_ratio > 1.35)
@@ -6391,6 +6422,7 @@ impl World {
                 joint.broken = true;
                 self.stats.broken_bone_joints += 1;
                 self.bone_joints[i] = joint;
+                self.let_go_of_torn_limb(&joint);
                 self.note(
                     EventKind::JointTorn,
                     Subject::Joint(i),
@@ -6413,6 +6445,7 @@ impl World {
                 joint.broken = true;
                 self.stats.broken_bone_joints += 1;
                 self.bone_joints[i] = joint;
+                self.let_go_of_torn_limb(&joint);
                 self.note(
                     EventKind::JointTorn,
                     Subject::Joint(i),
@@ -11513,8 +11546,31 @@ mod tests {
         assert!(world.debug.max_tissue_plasticity > 0.0);
     }
 
+    /// Skin under strain beside a wound tears on where the blade has just
+    /// been, as the load it left there tells, though that load alone is too
+    /// small to run the cut on (3000 here, against 5000). With the blade
+    /// elsewhere the same skin holds: a cut arm's own punches strained the
+    /// edges of its cut, and it ran on up the whole arm
+    /// (`a_cut_arm_s_punches_run_its_cut_no_farther`).
     #[test]
-    fn stressed_skin_spring_propagates_from_existing_wound_edge() {
+    fn stressed_skin_spring_propagates_from_existing_wound_edge_where_the_blade_was() {
+        for (load, tears) in [(3000.0, true), (0.0, false)] {
+            let world = stressed_wound_edge(load);
+            assert_eq!(
+                world.springs[1].broken, tears,
+                "a stressed skin edge beside a wound, bearing {load}"
+            );
+            let torn = i32::from(tears);
+            assert_eq!(world.stats.broken_skin, torn);
+            assert_eq!(world.stats.tear_propagations, torn);
+            assert_eq!(world.debug.tear_propagations, torn);
+        }
+    }
+
+    /// Two fibers of skin in a row, the first broken and the second under
+    /// strain, a knife at work in the world and `load` on the wound's edge,
+    /// after a step's tears have run on.
+    fn stressed_wound_edge(load: f64) -> World {
         let mut materials = Materials::default();
         materials.max_fluid_particles = 0;
         materials.max_wound_sources = 0;
@@ -11532,16 +11588,10 @@ mod tests {
         world.add_spring(b, c, TissueLayer::Skin, 0.8, 1.7, 1000.0, false);
         world.springs[0].broken = true;
         world.spring_wear[1].stress = 0.34;
+        world.points[b].load = load;
 
         world.propagate_skin_tears();
-
-        assert!(
-            world.springs[1].broken,
-            "a stressed skin edge adjacent to an existing wound should tear by propagation"
-        );
-        assert_eq!(world.stats.broken_skin, 1);
-        assert_eq!(world.stats.tear_propagations, 1);
-        assert_eq!(world.debug.tear_propagations, 1);
+        world
     }
 
     #[test]
@@ -12464,14 +12514,24 @@ fn bone_contact_mass(bone: BoneSegment, scale: f64) -> f64 {
     (bone.rest_length * bone.radius.max(1.0) * bone.radius.max(1.0) * scale.max(0.1)).max(1.0)
 }
 
-/// Point `index` belonged to flesh at the start of the step (see
-/// [`World::flesh_points`]); a point the mask does not cover yet counts.
+/// Whether the blade has only just been at flesh that bears `load`, which dies
+/// away over some ten steps once it has passed, against the load `running_on`
+/// at which its cut runs on by the blade's push alone. Only there does a cut
+/// run on, or its skin come away, because it is stretched: with the knife
+/// merely in the hand, a cut hand's punches stretched its edges, and the cut
+/// ran up the whole arm in a fifth of a second and stripped it.
+fn blade_was_at(load: f64, running_on: f64) -> bool {
+    load >= 0.5 * running_on
+}
+
 /// Skin is open along this spring: it broke, a blade cut across it, or it
 /// is a lip of an opened cut.
 fn spring_opens_skin(spring: &Spring, wear: &SpringWear) -> bool {
     spring.broken || wear.cut || wear.twin != MISSING_SPRING
 }
 
+/// Point `index` belonged to flesh at the start of the step (see
+/// [`World::flesh_points`]); a point the mask does not cover yet counts.
 fn is_flesh(flesh: &[bool], index: usize) -> bool {
     flesh.get(index).copied().unwrap_or(true)
 }

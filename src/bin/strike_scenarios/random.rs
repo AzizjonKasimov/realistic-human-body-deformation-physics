@@ -48,14 +48,14 @@ fn written(value: f64) -> f64 {
 /// Where blows can land and start from: every point of skin on the body as
 /// built, in body coordinates, and the body to tell which places lie
 /// inside it.
-struct Targets {
+pub(crate) struct Targets {
     skin: Vec<(f64, f64)>,
     body: rp::World,
     frame: rp::BodyFrame,
 }
 
 impl Targets {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let body = settled_body(
             SCENARIO_WIDTH,
             SCENARIO_HEIGHT,
@@ -69,6 +69,11 @@ impl Targets {
             .map(|point| frame.body_coords(point.home))
             .collect();
         Self { skin, body, frame }
+    }
+
+    /// Every point of skin, in body coordinates.
+    pub(crate) fn skin(&self) -> &[(f64, f64)] {
+        &self.skin
     }
 
     fn inside(&self, at: (f64, f64)) -> bool {

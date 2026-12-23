@@ -1556,6 +1556,26 @@ impl World {
         }
     }
 
+    /// Joint `joint` tore apart: a shoulder or an elbow leaves the arm
+    /// hanging, as a broken bone does, its muscles let go: an elbow torn right
+    /// apart is extremely painful (AAOS OrthoInfo, Elbow Dislocation), and no
+    /// one holds the arm up. Held in its guard at the shoulder all the same,
+    /// and swung with the body as the other arm punched, its forearm whipped
+    /// about at 13 m/s and tore out of its flesh. A torn wrist leaves the rest
+    /// of the arm to hold itself up.
+    pub(super) fn let_go_of_torn_limb(&mut self, joint: &BoneJoint) {
+        let part = |bone: usize| self.bones.get(bone).map(|bone| (bone.part, bone.limb));
+        let (Some((inner, _)), Some((outer, limb))) = (part(joint.a), part(joint.b)) else {
+            return;
+        };
+        if matches!(
+            (inner, outer),
+            (BonePart::Collarbone, BonePart::UpperArm) | (BonePart::UpperArm, BonePart::Forearm)
+        ) {
+            self.let_limb_go(self.joint_body(joint), limb);
+        }
+    }
+
     /// The muscles of body `body`'s `limb` let go, as a broken bone makes
     /// them, and it hangs, only damped: as a person's arm hangs once they are
     /// knocked out.

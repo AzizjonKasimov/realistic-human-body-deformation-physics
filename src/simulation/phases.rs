@@ -11,7 +11,13 @@
 //! ([`World::weigh_pushes`]): a body's muscles, joints and flesh push one
 //! part of it against another and cannot push the whole of it anywhere, so a
 //! phase of theirs that does is a push from nothing.
+//!
+//! And how much energy each phase gives the flesh and the bones
+//! ([`World::weigh_energy`]): nothing drives a flap of skin or a piece of
+//! flesh cut off, so a phase that goes on giving one energy is what flings
+//! it.
 
+use super::soft::KG_PER_MASS;
 use super::{add, midpoint, scale, subtract, BoneSegment, Point, Vec2, World};
 
 /// Reads a clock, in milliseconds.
@@ -222,6 +228,50 @@ impl Pushes {
     }
 }
 
+/// The parts of the body [`World::weigh_energy`] tells apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnergyPart {
+    /// Flesh that has come loose from the muscle under it or from its bone
+    /// (`World::measure_loose_flesh`), but still hangs on the rest: a flap.
+    Loose,
+    /// Flesh no fiber or fat joins to anything a bone holds: a piece cut or
+    /// torn off (`cut_off.rs`).
+    CutOff,
+    /// All other flesh.
+    Held,
+    Bones,
+}
+
+impl EnergyPart {
+    pub const ALL: [EnergyPart; 4] = [
+        EnergyPart::Loose,
+        EnergyPart::CutOff,
+        EnergyPart::Held,
+        EnergyPart::Bones,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            EnergyPart::Loose => "loose flesh",
+            EnergyPart::CutOff => "flesh cut off",
+            EnergyPart::Held => "flesh held",
+            EnergyPart::Bones => "bones",
+        }
+    }
+}
+
+/// What each phase of the last step gave each part of the body, in joules
+/// ([`World::weigh_energy`]), by the parts' places in [`EnergyPart::ALL`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EnergyGiven {
+    /// What each part moved with as the step began.
+    pub began: [f64; 4],
+    /// Each phase, in the order it first ran, and what it gave.
+    pub phases: Vec<(&'static str, [f64; 4])>,
+    /// Which part each point belongs to, as the step began.
+    parts: Vec<EnergyPart>,
+}
+
 /// Where a traced point or bone is, and where it was a substep (or step)
 /// ago; a bone's angle now and then.
 #[derive(Clone, Copy)]
@@ -370,6 +420,91 @@ impl World {
         std::mem::replace(pushes, goes_on)
     }
 
+    /// Adds up what each phase of every later step gives each part of the
+    /// body, for [`World::energy_given`]; `false` stops. Reading it moves
+    /// nothing.
+    pub fn weigh_energy(&mut self, on: bool) {
+        self.energy = on.then(EnergyGiven::default);
+    }
+
+    /// What each phase of the last step gave each part of the body, while
+    /// [`World::weigh_energy`] is on.
+    pub fn energy_given(&self) -> Option<&EnergyGiven> {
+        self.energy.as_ref()
+    }
+
+    /// Sorts the flesh into its parts and starts the step's sums afresh.
+    fn begin_weighing_energy(&mut self) {
+        if self.energy.is_none() {
+            return;
+        }
+        self.measure_loose_flesh();
+        let parts: Vec<EnergyPart> = self
+            .loose_flesh
+            .iter()
+            .zip(&self.cut_off)
+            .map(|(&loose, &cut_off)| match (cut_off, loose) {
+                (true, _) => EnergyPart::CutOff,
+                (false, true) => EnergyPart::Loose,
+                (false, false) => EnergyPart::Held,
+            })
+            .collect();
+        let began = self.energies(&parts);
+        self.energy = Some(EnergyGiven {
+            began,
+            phases: Vec::new(),
+            parts,
+        });
+    }
+
+    /// What each part of the body moves with now, in joules.
+    fn energies(&self, parts: &[EnergyPart]) -> [f64; 4] {
+        let metres_per_second = self.mm_per_px() * 0.001 / self.solver_dt.max(1.0e-9);
+        let per_mass = 0.5 * KG_PER_MASS * metres_per_second * metres_per_second;
+        let moves = |now: Vec2, before: Vec2| {
+            let travel = subtract(now, before);
+            travel.x * travel.x + travel.y * travel.y
+        };
+        let mut sums = [0.0; 4];
+        for (index, point) in self.points.iter().enumerate() {
+            if !(point.pinned || point.is_ghost()) {
+                let part = parts.get(index).copied().unwrap_or(EnergyPart::Held);
+                sums[part as usize] +=
+                    per_mass * point.mass * moves(point.position, point.previous);
+            }
+        }
+        for bone in self.bones.iter().filter(|bone| !bone.pinned) {
+            sums[EnergyPart::Bones as usize] += per_mass
+                * 0.5
+                * bone.mass
+                * (moves(bone.a, bone.previous_a) + moves(bone.b, bone.previous_b));
+        }
+        sums
+    }
+
+    /// Notes what phase `name` gave each part, from what they moved with
+    /// before it.
+    fn record_energy(&mut self, name: &'static str, before: [f64; 4]) {
+        let Some(given) = self.energy.as_ref() else {
+            return;
+        };
+        let after = self.energies(&given.parts);
+        let Some(given) = self.energy.as_mut() else {
+            return;
+        };
+        let index = given
+            .phases
+            .iter()
+            .position(|(seen, _)| *seen == name)
+            .unwrap_or_else(|| {
+                given.phases.push((name, [0.0; 4]));
+                given.phases.len() - 1
+            });
+        for part in 0..4 {
+            given.phases[index].1[part] += after[part] - before[part];
+        }
+    }
+
     /// Each body's momentum as it moves now, in newton-seconds: its flesh's
     /// and its bones' mass times how far each came over the solver's present
     /// stretch of time.
@@ -463,6 +598,10 @@ impl World {
             .as_ref()
             .is_some_and(|pushes| pushes.by_phase)
             .then(|| self.momenta());
+        let energies = self
+            .energy
+            .as_ref()
+            .map(|given| self.energies(&given.parts));
         match self.phase_clock {
             Some(clock) => {
                 let started = clock();
@@ -478,6 +617,9 @@ impl World {
         if let Some(before) = moving {
             self.record_pushes(name, &before);
         }
+        if let Some(before) = energies {
+            self.record_energy(name, before);
+        }
         self.trace_call += 1;
     }
 
@@ -487,6 +629,7 @@ impl World {
         self.traced_clashes.clear();
         self.trace_time = 0.0;
         self.trace_call = 0;
+        self.begin_weighing_energy();
         let Some(clock) = self.phase_clock else {
             return step(self);
         };
