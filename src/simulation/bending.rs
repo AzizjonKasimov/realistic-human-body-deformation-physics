@@ -97,10 +97,17 @@ impl World {
     /// it breaks it. Across a bone a blow bends it (`bending`); along it the
     /// bone takes several times the force (`along_share`); and at a long
     /// bone's end beside a joint the whole blow crushes the end
-    /// (`END_CRUSH_SHARE`).
+    /// (`END_CRUSH_SHARE`). A side-view fighter's skull is no beam but a shell
+    /// with a shape of its own (`shaped_bones.rs`): it caves in where it is
+    /// struck, under the whole blow, as heads broke under a small face
+    /// (Allsop et al. 1991). Bent as a rod held at the neck, it bore a fifth
+    /// of a blow near its top, and a sledgehammer at 10 m/s left it whole.
     pub(super) fn break_share(&self, index: usize, from: f64, to: f64, push: Vec2) -> (f64, f64) {
-        let (bend, worst) = self.bending(index, from, to);
         let bone = &self.bones[index];
+        if self.is_fighters_skull(bone) {
+            return (1.0, ((from + to) * 0.5).clamp(0.0, 1.0));
+        }
+        let (bend, worst) = self.bending(index, from, to);
         let Some(along_share) = along_share(bone.part) else {
             return (bend, worst);
         };

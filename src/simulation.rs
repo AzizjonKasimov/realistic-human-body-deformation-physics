@@ -3577,6 +3577,11 @@ impl World {
     }
 
     fn can_fracture_bone(&self, bone: BoneSegment) -> bool {
+        // A fighter's skull cracks once and stays one piece, so it need not
+        // be long enough for two.
+        if self.is_fighters_skull(&bone) {
+            return !self.skull_cracked(bone.body as usize);
+        }
         self.can_fracture_bone_shape(bone) && self.fracture_budget_allows(bone)
     }
 
@@ -7943,6 +7948,10 @@ impl World {
             return;
         }
         let candidate = self.bones[bone_index];
+        if self.is_fighters_skull(&candidate) {
+            self.crack_skull(bone_index, impulse);
+            return;
+        }
         if !self.can_fracture_bone_shape(candidate) {
             return;
         }

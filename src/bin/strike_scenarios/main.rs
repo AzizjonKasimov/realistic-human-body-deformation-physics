@@ -132,6 +132,9 @@
 //!                                     default for every world played (gravity,
 //!                                     bone_joint_hertz, ...), to try a value
 //!                                     without rebuilding; repeatable
+//!   --boxer                           play on a lone boxer, the sandbox's new
+//!                                     character, in place of the figure; the
+//!                                     punch keys throw his jab and his cross
 //!   --try NAME[,NAME...]              switch the experiments named on
 //!                                     (`trying("name")` in the code), as the
 //!                                     RP_TRY environment variable does
@@ -669,6 +672,7 @@ fn parse_options() -> Result<Options, String> {
                 let item = args.next().ok_or("--set needs NAME=VALUE")?;
                 options.settings.push(item);
             }
+            "--boxer" => rp::scenarios::play_on_the_boxer(),
             "--try" => {
                 // As `RP_TRY` does, where no environment can be given, as on
                 // GitHub's computers (tools\\cloud_check.ps1). Nothing has

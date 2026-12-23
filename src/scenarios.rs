@@ -6,17 +6,39 @@
 //! browser build too.
 
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 use crate::simulation::kept::KeptBodies;
 use crate::{
-    body_frame, create_layered_body, swing_power, BodyFrame, BonePart, BoneSegment, InputState,
-    Limb, Materials, Move, TissueLayer, ToolMode, Vec2, World, BONE_PARTS, MOVES_A_STEP,
+    body_frame, create_layered_body, create_lone_boxer, swing_power, BodyFrame, BonePart,
+    BoneSegment, InputState, Limb, Materials, Move, TissueLayer, ToolMode, Vec2, World, BONE_PARTS,
+    MOVES_A_STEP,
 };
 
 /// The settings the tools were given (`--set NAME=VALUE`), applied to every
 /// world a scenario, a random blow, or a moved-body test plays on.
 static SETTINGS: OnceLock<Vec<(String, String)>> = OnceLock::new();
+
+/// Whether the plays stand a lone boxer ([`play_on_the_boxer`]).
+static BOXER: AtomicBool = AtomicBool::new(false);
+
+/// From now on every play stands a lone boxer ([`create_lone_boxer`]) where the
+/// front-view figure stood, its punches his jab (the left arm's) and his cross:
+/// the sandbox's new character, tried on the old one's plays until it takes its
+/// place.
+pub fn play_on_the_boxer() {
+    BOXER.store(true, Ordering::Relaxed);
+}
+
+/// A body for the plays, settled under its weight.
+fn fresh_body(width: f64, height: f64, materials: Materials) -> World {
+    if BOXER.load(Ordering::Relaxed) {
+        create_lone_boxer(materials)
+    } else {
+        create_layered_body(width, height, materials)
+    }
+}
 
 /// Plays every scenario from now on with `settings` changed from the defaults
 /// (checked by [`crate::parse_settings`]). Only the first call counts.
@@ -337,6 +359,19 @@ impl Gesture {
     pub fn input(&self, frame: i32, body: BodyFrame) -> InputState {
         let ((u, v), down) = self.hand(frame);
         let hand = body.point(u, v);
+        let (mut punches, mut moves) = (self.punches(frame), self.moves(frame));
+        if BOXER.load(Ordering::Relaxed) {
+            for limb in std::mem::take(&mut punches).into_iter().flatten() {
+                let made = if limb == Limb::LeftArm {
+                    Move::Jab
+                } else {
+                    Move::Cross
+                };
+                if let Some(free) = moves.iter_mut().find(|made| made.is_none()) {
+                    *free = Some((0, made));
+                }
+            }
+        }
         InputState {
             active: true,
             down,
@@ -346,8 +381,8 @@ impl Gesture {
             vy: 0.0,
             power: self.power,
             tool: self.tool,
-            punches: self.punches(frame),
-            moves: self.moves(frame),
+            punches,
+            moves,
         }
     }
 
@@ -2151,7 +2186,7 @@ pub fn run(
     height: f64,
     observe: impl FnMut(i32, &InputState, &World),
 ) -> (World, ScenarioResult) {
-    let world = create_layered_body(width, height, scenario.materials());
+    let world = fresh_body(width, height, scenario.materials());
     run_on(world, scenario, width, height, observe)
 }
 
@@ -2164,7 +2199,7 @@ pub fn settled_body(width: f64, height: f64, materials: Materials) -> World {
     static BODIES: KeptBodies<(f64, f64, Materials)> = KeptBodies::new();
     BODIES
         .get((width, height, materials), || {
-            create_layered_body(width, height, materials)
+            fresh_body(width, height, materials)
         })
         .clone()
 }
