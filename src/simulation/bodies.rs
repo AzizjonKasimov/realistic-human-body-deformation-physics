@@ -104,6 +104,28 @@ impl World {
         self.bones.get(index).map_or(0, |bone| bone.body as usize)
     }
 
+    /// Where the two ends of a whole bone lay as its body was built, however
+    /// many pieces it has broken into since: its first piece keeps the one
+    /// and its last piece the other. The first bone of that `part` in that
+    /// `sheet` of body `body`'s flesh, of a back's vertebrae the lowest; none
+    /// where there is none.
+    pub fn bone_as_built(&self, body: u8, sheet: u8, part: BonePart) -> Option<(Vec2, Vec2)> {
+        let of_it = |bone: &&BoneSegment| {
+            bone.body == body && bone.sheet == sheet && bone.part == part && !bone.splinter
+        };
+        // The pieces of one bone share its measure of the flesh over it.
+        let cover = self.bones.iter().find(of_it)?.cover;
+        let pieces = || {
+            self.bones
+                .iter()
+                .filter(of_it)
+                .filter(|piece| piece.cover == cover)
+        };
+        let first = pieces().min_by(|a, b| a.cover_from.total_cmp(&b.cover_from))?;
+        let last = pieces().max_by(|a, b| a.cover_to.total_cmp(&b.cover_to))?;
+        Some((first.home_a, last.home_b))
+    }
+
     /// Body `body`'s arm on the side of the world the other bodies stand on,
     /// the one a fighter punches its opponent with: for the left fighter its
     /// right arm, and for its mirror image beside it, the arm of the same
@@ -495,5 +517,42 @@ mod tests {
             .map(|point| distance(point.position, point.previous) / dt)
             .fold(0.0, f64::max);
         assert!(still < 5.0, "a fighter at rest still moves {still:.1} px/s");
+    }
+
+    /// A thigh broken twice is still found as it was built: what is drawn by
+    /// it, such as a fighter's shorts, stays where it was.
+    #[test]
+    fn a_broken_bone_is_found_as_it_was_built() {
+        let mut world = create_side_fighters(Materials::default());
+        let right = |bone: &&BoneSegment| bone.body == 1 && bone.part == BonePart::Thigh;
+        let thigh = *world.bones.iter().find(right).expect("a thigh");
+        let built = world.bone_as_built(1, thigh.sheet, BonePart::Thigh);
+        assert_eq!(built, Some((thigh.home_a, thigh.home_b)));
+        let whole = |world: &World| {
+            let pieces = world.bones.iter().filter(right);
+            pieces.filter(|bone| bone.sheet == thigh.sheet).count()
+        };
+        assert_eq!(whole(&world), 1);
+        for _ in 0..2 {
+            // The longest piece left, broken across its middle.
+            let longest = (0..world.bones.len())
+                .filter(|&index| right(&&world.bones[index]))
+                .filter(|&index| world.bones[index].sheet == thigh.sheet)
+                .max_by(|&a, &b| {
+                    let long = |index: usize| world.bones[index].rest_length;
+                    long(a).total_cmp(&long(b))
+                })
+                .expect("a piece of it");
+            let push = Vec2 { x: 1.0, y: 0.0 };
+            world.fracture_bone(longest, 0.5, push, thigh.fracture_impulse * 2.2);
+        }
+        assert!(whole(&world) >= 3, "{} pieces", whole(&world));
+        assert_eq!(
+            world.bone_as_built(1, thigh.sheet, BonePart::Thigh),
+            built,
+            "broken into {} pieces",
+            whole(&world)
+        );
+        assert_eq!(world.bone_as_built(1, thigh.sheet, BonePart::Skull), None);
     }
 }
