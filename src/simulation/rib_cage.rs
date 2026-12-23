@@ -250,10 +250,10 @@ pub(super) fn add_bones(
 }
 
 /// The surface of each part of a rib cage in the figure with its joints at
-/// `joints`, the part on the chest's highest block of vertebrae first: round
-/// the hindmost points of its ribs, the front of the breastbone or the ends of
-/// its ribs, and back along its lowest rib.
-pub(super) fn surfaces(joints: &Joints) -> [Vec<Place>; 3] {
+/// `joints`, the part on the chest's highest block of vertebrae first: its back,
+/// up the hindmost points of its ribs, and its front, down the breastbone or
+/// the ends of its ribs. Its lowest rib closes it.
+pub(super) fn surfaces(joints: &Joints) -> [[Vec<Place>; 2]; 3] {
     let (ribs, breastbone) = places(joints);
     let behind = |rib: usize| {
         let ([root, _], [back, _]) = (ribs[rib], [(-RIB_ANGLE_BEHIND, -0.002), (0.0, 0.0)]);
@@ -266,16 +266,15 @@ pub(super) fn surfaces(joints: &Joints) -> [Vec<Place>; 3] {
     let mut parts = RIBS_BY_BLOCK.map(|count| {
         let block = first..first + count;
         first += count;
-        let mut round: Vec<Place> = block.clone().rev().map(behind).collect();
-        round.extend(block.map(|rib| ribs[rib][1]));
-        round
+        [
+            block.clone().rev().map(behind).collect(),
+            block.map(|rib| ribs[rib][1]).collect(),
+        ]
     });
     // The breastbone in front of the upper ribs' ends, down to its lower end,
     // and then the end of the last of them.
-    let upper = RIBS_BY_BLOCK[0];
-    let last = ribs[upper - 1][1];
-    parts[0].truncate(upper);
-    parts[0].extend([
+    let last = ribs[RIBS_BY_BLOCK[0] - 1][1];
+    parts[0][1] = vec![
         breastbone[0],
         front[0],
         (
@@ -284,7 +283,7 @@ pub(super) fn surfaces(joints: &Joints) -> [Vec<Place>; 3] {
         ),
         front[1],
         last,
-    ]);
+    ];
     parts
 }
 
@@ -335,17 +334,6 @@ impl World {
     /// The bone that carries bone `bone`: the one it is fixed on, or itself.
     pub(super) fn carrier(&self, bone: usize) -> usize {
         self.fixed_bone(bone).map_or(bone, |fixed| fixed.on)
-    }
-
-    /// Whether the place `at`, as the body was built, of the surface of the part
-    /// of a rib cage that bone `on` carries lies on the breastbone.
-    pub(super) fn on_breastbone(&self, on: usize, at: Vec2) -> bool {
-        self.fixed_bones.iter().any(|fixed| {
-            let bone = &self.bones[fixed.bone];
-            fixed.on == on
-                && bone.part == BonePart::Breastbone
-                && distance_to_segment(at, bone.home_a, bone.home_b) < 2.0 * bone.radius
-        })
     }
 
     /// Lets bone `bone` go, as it breaks: from now on it moves by itself, and

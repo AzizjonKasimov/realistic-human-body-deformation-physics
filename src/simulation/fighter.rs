@@ -600,9 +600,9 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
     // off it, but the flesh in it stays flesh (`rib_cage.rs`).
     if let (Some(_), Some(spine)) = (&rig.rib_cage, &rig.spine) {
         let blocks = spine.bones[spine::LUMBAR..].iter().rev();
-        for (&block, surface) in blocks.zip(rib_cage::surfaces(&joints)) {
-            let (places, flesh) = shaped(Part::Trunk, surface);
-            world.cage_bone(block, &places, &flesh);
+        for (&block, [back, front]) in blocks.zip(rib_cage::surfaces(&joints)) {
+            let (places, flesh) = shaped(Part::Trunk, [back.clone(), front].concat());
+            world.cage_bone(block, &places, &flesh, back.len());
         }
     }
 
@@ -679,6 +679,7 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
     // The flesh inside the skull and the fists is bone, and the skin over
     // them gives only as far as the flesh between does (`shaped_bones.rs`).
     world.fill_shaped_bones();
+    world.cover_rib_cage(rig.cervical);
     // The flesh round the head and neck joints, its nearer bone's alone, so
     // that a struck head moves as a head on a neck does.
     world.unshare_neck_flesh(&rig);
