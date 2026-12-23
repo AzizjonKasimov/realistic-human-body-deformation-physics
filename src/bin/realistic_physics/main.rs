@@ -154,7 +154,7 @@ impl AppState {
 
     /// The body afresh, where the scenarios strike it.
     fn reset_body(&mut self) {
-        self.world = rp::create_layered_body_in(rp::world_frame(), rp::Materials::default());
+        self.world = rp::create_lone_boxer(rp::Materials::default());
         self.world.capture_motion(&mut self.earlier);
         self.skin_rim = SkinRim::of(&self.world);
         self.tool_blood = 0.0;
@@ -406,6 +406,11 @@ fn step_simulation(app: &mut AppState, frame_dt: f64, audio: &mut rp::sound::Pla
     let (from, to) = (app.stepped_hand, app.view.to_world(app.pointer));
     for step in 0..steps {
         let t = (step + 1) as f64 / steps as f64;
+        // The left key throws the jab, the right one the cross.
+        let [jab, cross] = std::mem::take(&mut app.pending_punches);
+        let mut moves = [None; rp::MOVES_A_STEP];
+        moves[0] = jab.map(|_| (0, rp::Move::Jab));
+        moves[1] = cross.map(|_| (0, rp::Move::Cross));
         let input = rp::InputState {
             active: true,
             down: app.pointer_down,
@@ -415,8 +420,8 @@ fn step_simulation(app: &mut AppState, frame_dt: f64, audio: &mut rp::sound::Pla
             vy: 0.0,
             power: rp::swing_power(app.tool),
             tool: app.tool,
-            punches: std::mem::take(&mut app.pending_punches),
-            moves: [None; rp::MOVES_A_STEP],
+            punches: [None; 2],
+            moves,
         };
         app.world.capture_motion(&mut app.earlier);
         step_world(app, &input);
@@ -639,7 +644,15 @@ impl ControlLayout {
 }
 
 fn control_hints(app: &AppState, palette: &Palette) -> [ControlHint; 12] {
-    let punching = |arm: rp::Limb| app.world.punch(0, arm).is_some();
+    let thrown = app.world.fighter_doing(0).and_then(|doing| doing.punch);
+    let punching = |arm: rp::Limb| {
+        let kind = if arm == rp::Limb::LeftArm {
+            rp::PunchKind::Jab
+        } else {
+            rp::PunchKind::Cross
+        };
+        thrown.as_ref().is_some_and(|punch| punch.kind == kind)
+    };
     [
         ControlHint {
             key: "DRAG",

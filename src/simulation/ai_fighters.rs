@@ -777,7 +777,10 @@ impl World {
         if !self.materials.ai_sees_body {
             return None;
         }
-        Some(one_ai::body_places(self, body, self.opponent_of(body)?))
+        match self.opponent_of(body) {
+            Some(other) => Some(one_ai::body_places(self, body, other)),
+            None => self.bodies[body].shadow,
+        }
     }
 
     /// What a fighter's AI senses now, `fresh` as it is now, its
@@ -902,7 +905,10 @@ impl World {
     /// `body`'s own frame (`World::opponents_head`).
     fn jaw_ahead(&self, body: usize) -> Option<Place> {
         let frame = self.fighter_frame(body)?;
-        Some(frame.own(self.opponents_head(body)?))
+        match self.opponents_head(body) {
+            Some(jaw) => Some(frame.own(jaw)),
+            None => self.bodies[body].shadow.map(|places| places[one_ai::JAW]),
+        }
     }
 
     /// A punch of fighter `body` that landed on the other fighter's head on

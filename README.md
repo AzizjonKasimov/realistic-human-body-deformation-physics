@@ -587,7 +587,7 @@ Any plays of the scenario tool run there too, several sets beside each other:
 .\tools\cloud_play.ps1 -Sets "now: --wild 24", "tried: --wild 24 --try new_way", "fights: --side-fights 100"
 ```
 
-Each set is `NAME: OPTIONS`, the options as `strike_scenarios` takes them, played on the last commit unless `-Engine` names another, on a computer of its own, or shared out over `-Parts` of them for a long one, whose parts the built `strike_scenarios` here joins. It keeps what each set wrote in `output\cloud_play\RUN\NAME` and prints the start of its report. Use it to try a change several ways at once: 768 wild plays, or 100 fights, take about four minutes, the build included.
+Each set is `NAME: OPTIONS`, the options as `strike_scenarios` takes them, played on the last commit unless `-Engine` names another, on a computer of its own, or shared out over `-Parts` of them for a long one, whose parts the built `strike_scenarios` here joins. It keeps what each set wrote in `output\cloud_play\RUN\NAME` and prints the start of its report. Use it to try a change several ways at once: a set of 384 wild plays (`--wild 24`), or of 50 fights, takes about four minutes, the build included.
 
 The engine's own read-outs (its ignored `print_*` tests), or any other test of its library, run there with:
 

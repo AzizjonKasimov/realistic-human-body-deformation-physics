@@ -56,6 +56,12 @@
 //!                            sandbox's body, the gesture's moves alone and no
 //!                            tool in the world, as the Fight page plays them
 //! --spacing S                with --side, stand them S body heights apart
+//! --boxer                    play on one side-view fighter alone, moved by the
+//!                            movement AI (`rp::create_lone_boxer`), in place
+//!                            of the sandbox's body
+//! --side-tool                with --side, let the play's tool into the world,
+//!                            its places measured on the left fighter, to see
+//!                            what a tool does to that body
 //! --ai-fight SEED            with --side, press the keys of the engine's random
 //!                            fight SEED (`rp::RandomMoves`) for both fighters,
 //!                            as the AI fighters' read-outs play it
@@ -117,6 +123,10 @@ pub struct CaptureRequest {
     spacing: f64,
     /// Play on two side-view fighters facing each other.
     side: bool,
+    /// Play on a lone boxer in place of the sandbox's body.
+    boxer: bool,
+    /// With `side`, the play's tool strikes the left fighter.
+    side_tool: bool,
     /// Press the keys of the engine's random fight with this seed.
     ai_fight: Option<u64>,
     /// Bend the side-view fighters' backs this many degrees forward and then
@@ -169,6 +179,8 @@ pub fn request() -> Option<CaptureRequest> {
         variant: None,
         spacing: rp::SIDE_FIGHTER_SPACING,
         side: false,
+        boxer: false,
+        side_tool: false,
         ai_fight: None,
         bend: None,
     };
@@ -212,6 +224,8 @@ pub fn request() -> Option<CaptureRequest> {
             "--no-ui" => request.hide_ui = true,
             "--no-tool" => request.hide_tool = true,
             "--side" => request.side = true,
+            "--boxer" => request.boxer = true,
+            "--side-tool" => request.side_tool = true,
             "--ai-fight" => {
                 let text = value("--ai-fight");
                 request.ai_fight = Some(
@@ -325,6 +339,8 @@ pub async fn run(request: CaptureRequest) {
     }
     let world = if request.side {
         Some(rp::create_side_fighters_at(materials, request.spacing))
+    } else if request.boxer {
+        Some(rp::create_lone_boxer(materials))
     } else if request.play.is_some() {
         // Bones as strong as the play asks, for a run of the sweep.
         Some(rp::create_layered_body_in(world_frame, materials))
@@ -379,6 +395,9 @@ pub async fn run(request: CaptureRequest) {
         // The play is in the world, as the scenarios play it; only its
         // pointer ring is drawn through the view.
         let mut input = match &request.play {
+            Some(play) if request.side && request.side_tool => {
+                play.input(frame, dt, rp::side_fighter_frames_at(request.spacing)[0])
+            }
             Some(play) => play.input(frame, dt, world_frame),
             None => rp::InputState::default(),
         };
@@ -388,7 +407,7 @@ pub async fn run(request: CaptureRequest) {
         // the sandbox's body stands, touched a fighter stepping back in one
         // random AI fight in 40 and changed the fight (2026-12-11, fight 40
         // of `print_ai_falls`, which plays them without it).
-        if request.side {
+        if request.side && !request.side_tool {
             input = rp::InputState {
                 moves: input.moves,
                 ..rp::InputState::default()

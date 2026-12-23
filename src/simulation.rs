@@ -76,7 +76,7 @@ pub use cuts::{OpenedCut, Piece, TriangleCut};
 pub use fatigue::{FatigueRates, MuscleGroup};
 pub use feet_on_floor::{FeetOnFloor, FeetWatch};
 pub use fighter::{
-    create_side_fighter_in, create_side_fighters, create_side_fighters_at,
+    create_lone_boxer, create_side_fighter_in, create_side_fighters, create_side_fighters_at,
     create_side_fighters_with, side_fighter_frames_at, side_fighters_from, Rig,
     SIDE_FIGHTER_SPACING,
 };

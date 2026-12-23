@@ -84,6 +84,9 @@ pub const BODY_PARTS: [&str; 17] = [
     "rear ball",
 ];
 
+/// Where the jaw stands among `BODY_PARTS`.
+pub(crate) const JAW: usize = 3;
+
 /// Where each of `BODY_PARTS` is, in body heights in a fighter's own frame.
 pub(crate) type BodyPlaces = [Place; BODY_PARTS.len()];
 

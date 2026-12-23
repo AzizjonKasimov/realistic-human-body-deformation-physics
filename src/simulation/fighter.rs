@@ -1575,6 +1575,27 @@ pub fn create_side_fighters_with(
     world
 }
 
+/// How far before a lone boxer the fighter it boxes would stand, in body
+/// heights: a step out of reach.
+const SHADOW_AHEAD: f64 = 0.8;
+
+/// One side-view fighter alone, moved by the movement AI, standing where the
+/// scenarios stand a body. Nobody stands before it, and the AI has only ever
+/// practised against somebody, so it boxes its shadow: it sees another
+/// fighter in its stance `SHADOW_AHEAD` before it, where nothing is.
+pub fn create_lone_boxer(mut materials: Materials) -> World {
+    let mut settings = super::ai_fighters::built_in_body();
+    settings.extend(crate::scenarios::settings_given());
+    crate::apply_settings(&mut materials, &settings).expect("settings checked as given");
+    let body = kept_side_fighter(materials);
+    let pair = side_fighters_from(body, SHADOW_AHEAD);
+    let shadow = super::one_ai::body_places(&pair, 0, 1);
+    let mut world = body.clone();
+    world.bodies[0].shadow = Some(shadow);
+    world.hand_fighters_to_the_ais();
+    world
+}
+
 /// The side-view fighter [`create_side_fighter_in`] builds from `materials`
 /// where the scenarios stand a body, kept from the first time it was built
 /// from them (`kept.rs`). Every fight's two fighters are made from it

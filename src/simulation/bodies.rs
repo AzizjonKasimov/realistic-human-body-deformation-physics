@@ -52,6 +52,9 @@ pub struct BodyState {
     /// What blows to its head have done short of a knockout, if a side-view
     /// fighter (`rocked.rs`).
     pub(super) rocked: super::rocked::Rocked,
+    /// Where each part of the fighter a lone one boxes stands, in its own
+    /// frame (`fighter::create_lone_boxer`): nobody is there.
+    pub(super) shadow: Option<super::one_ai::BodyPlaces>,
 }
 
 impl BodyState {
@@ -69,6 +72,7 @@ impl BodyState {
             head: Default::default(),
             ai: None,
             rocked: Default::default(),
+            shadow: None,
         }
     }
 }
