@@ -1728,29 +1728,31 @@ mod tests {
     /// holding up an arm torn off its shoulder.
     #[test]
     fn a_fighters_arm_hangs_from_a_torn_shoulder_or_elbow() {
-        for (outer, hangs) in [
-            (BonePart::UpperArm, true),
-            (BonePart::Forearm, true),
-            (BonePart::Hand, false),
-        ] {
+        const ARM: [BonePart; 3] = [BonePart::UpperArm, BonePart::Forearm, BonePart::Hand];
+        for (first, hangs) in [(0, true), (1, true), (2, false)] {
             for limb in [Limb::LeftArm, Limb::RightArm] {
                 let mut world = create_lone_boxer(Materials::default());
                 let of = |joint: &BoneJoint| {
                     let bone = &world.bones[joint.b];
-                    (bone.part, bone.limb) == (outer, limb)
+                    (bone.part, bone.limb) == (ARM[first], limb)
                 };
                 let joint = world.bone_joints.iter().position(of).expect("a joint");
-                // Pulled three times its rest gap apart, it tears.
-                let away = Vec2 {
-                    x: 3.0 * world.bone_joints[joint].rest.max(1.0),
-                    y: 0.0,
-                };
-                let bone = world.bone_joints[joint].b;
-                let bone = &mut world.bones[bone];
-                (bone.a, bone.b) = (add(bone.a, away), add(bone.b, away));
+                // All that hangs on the joint pulled three times its rest gap
+                // off it, it tears, and no other.
+                let away = 3.0 * world.bone_joints[joint].rest.max(1.0);
+                for bone in &mut world.bones {
+                    if bone.limb == limb && ARM[first..].contains(&bone.part) {
+                        bone.a.x += away;
+                        bone.b.x += away;
+                    }
+                }
                 world.judge_bone_joints();
-                assert!(world.bone_joints[joint].broken, "{outer:?} did not tear");
-                assert_eq!(world.limp(0, limb), hangs, "{limb:?}, {outer:?} torn");
+                let torn: Vec<usize> = (0..world.bone_joints.len())
+                    .filter(|&index| world.bone_joints[index].broken)
+                    .collect();
+                assert_eq!(torn, [joint], "torn at the {:?}", ARM[first]);
+                let limp = world.limp(0, limb);
+                assert_eq!(limp, hangs, "{limb:?}, torn at the {:?}", ARM[first]);
             }
         }
     }

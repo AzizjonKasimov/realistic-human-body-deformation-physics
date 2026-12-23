@@ -209,14 +209,15 @@ mod tests {
         }
     }
 
-    /// How far joint `joint`'s nearest flesh of the part beyond it is from it.
-    fn gap(world: &World, joint: usize) -> f64 {
+    /// How far the nearest flesh of the part beyond joint `joint`, on sheet
+    /// `sheet`, is from it.
+    fn gap(world: &World, joint: usize, sheet: u8) -> f64 {
         let held = &world.bone_joints[joint];
         let first = &world.bones[held.a];
         let at = joint_seat(held, first, first.a, first.b);
-        (world.sleeves.iter())
-            .filter(|sleeve| sleeve.joint == joint)
-            .map(|sleeve| distance(world.points[sleeve.point].position, at))
+        (world.points.iter())
+            .filter(|point| (point.body, point.sheet) == (first.body, sheet))
+            .map(|point| distance(point.position, at))
             .fold(f64::INFINITY, f64::min)
     }
 
@@ -235,8 +236,7 @@ mod tests {
 
     /// A sledgehammer on the raised arms breaks both forearms; their flesh
     /// stays at the elbows, and two seconds later the arms hang. It slid off
-    /// the bone and hung in the air up to 40 cm from them, and one arm swung
-    /// up level again and again.
+    /// the bone, 10 cm from them, and with it the hand.
     #[test]
     fn a_broken_forearm_s_flesh_stays_at_the_elbow() {
         let play = "hammer:0.62,0.26:wait=60:down:0.00,0.26/12:wait=10:up:0.62,0.24/14:wait=160";
@@ -247,7 +247,8 @@ mod tests {
             let rig = world.bodies[0].fighter.as_ref().expect("a fighter");
             for side in Side::BOTH {
                 let elbow = rig.hinge(Hinge::Elbow(side));
-                widest = widest.max(gap(world, elbow));
+                let forearm = world.bones[rig.forearms[side.index()]].sheet;
+                widest = widest.max(gap(world, elbow, forearm));
                 let arm = &world.bones[rig.upper_arms[side.index()]];
                 hang[side.index()] = (arm.b.y - arm.a.y) / arm.rest_length;
             }

@@ -313,6 +313,12 @@ impl World {
     /// cut or torn off (`cut_off.rs`); and flesh farther than `STRAYED` from
     /// its place on its bones, however it still hangs on. A point never tied
     /// is as the flesh round it is held.
+    ///
+    /// Flesh inside a whole skull or fist is part of the bone
+    /// (`shaped_bones.rs`), whatever a knife cut of its ties. Counted as
+    /// loose, it was missing from the weight of the fist it still moved, so
+    /// that each push of it threw the hand twice as far back as the one
+    /// before, until the engine had no numbers left.
     pub(super) fn measure_loose_flesh(&mut self) {
         // How many ties each point has had, and how many of them broke.
         let mut ties = vec![(0u32, 0u32); self.points.len()];
@@ -334,14 +340,13 @@ impl World {
             }
         }
         self.look_for_pieces_cut_off(broken_ties);
-        let mut loose = std::mem::take(&mut self.loose_flesh);
-        loose.clear();
-        loose.extend(ties.iter().zip(&self.cut_off).enumerate().map(
-            |(index, (&(all, broken), &cut_off))| {
-                cut_off || (all > 0 && broken == all) || self.has_strayed(index)
-            },
-        ));
-        self.loose_flesh = loose;
+        self.loose_flesh = (ties.iter().zip(&self.cut_off).enumerate())
+            .map(|(index, (&(all, broken), &cut_off))| {
+                let untied = all > 0 && broken == all;
+                (cut_off || untied || self.has_strayed(index))
+                    && (!self.moves_as_bone(index) || crate::trying("old_bony"))
+            })
+            .collect();
     }
 
     /// Whether a side-view fighter's flesh `index` lies farther than `STRAYED`
@@ -912,6 +917,31 @@ mod tests {
                 .any(|&(index, _)| index == point);
             assert_eq!(carries, carried, "{off} px off its place");
         }
+    }
+
+    /// The flesh inside a fighter's fist weighs in the fist it moves, with
+    /// every tie of it cut.
+    #[test]
+    fn a_fighter_s_fist_weighs_all_the_flesh_inside_it() {
+        let mut world = create_lone_boxer(Materials::default());
+        let hand = world.bodies[0].fighter.as_ref().expect("a fighter").hands[0];
+        let inside: Vec<usize> = (0..world.points.len())
+            .filter(|&index| {
+                world.moves_as_bone(index) && world.point_holds[index].posture.bones[0] == hand
+            })
+            .collect();
+        assert!(!inside.is_empty(), "the fist holds no flesh");
+        for tie in &mut world.attachments {
+            tie.broken |= inside.contains(&tie.skin_point);
+        }
+        for tie in &mut world.bone_attachments {
+            tie.broken |= inside.contains(&tie.point);
+        }
+        world.measure_bone_pieces();
+        let flesh: f64 = inside.iter().map(|&index| world.points[index].mass).sum();
+        let fist = world.bone_pieces[hand].as_ref().expect("a piece").mass;
+        let least = flesh + world.bones[hand].mass;
+        assert!(fist >= least, "the fist weighs {fist}, less than {least}");
     }
 
     /// A fighter's wrist that has slipped out of place stays in its socket
