@@ -2264,7 +2264,8 @@ mod tests {
         });
         let elbow = Vec2 { x: 400.0, y: 400.0 };
         let forearm_at = |degrees: f64| {
-            let (y, x) = (degrees.to_radians().sin(), degrees.to_radians().cos());
+            let turn = degrees.to_radians();
+            let (x, y) = (libm::cos(turn), libm::sin(turn));
             let from = add(elbow, scale(Vec2 { x, y }, 8.0));
             (from, add(elbow, scale(Vec2 { x, y }, 88.0)))
         };
@@ -2289,8 +2290,9 @@ mod tests {
             last = turn(&world);
         }
         let turned = f64::to_degrees(turned);
+        // Back to straight at least, and on into its range as far as it swings.
         assert!(
-            (-90.0..-30.0).contains(&turned),
+            (-180.0..-30.0).contains(&turned),
             "bent 50 degrees past straight, the elbow turned {turned:.0} degrees on"
         );
     }

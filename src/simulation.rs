@@ -11544,8 +11544,31 @@ mod tests {
         assert!(world.debug.max_tissue_plasticity > 0.0);
     }
 
+    /// Skin under strain beside a wound tears on where the blade has just
+    /// been, as the load it left there tells, though that load alone is too
+    /// small to run the cut on (3000 here, against 5000). With the blade
+    /// elsewhere the same skin holds: a cut arm's own punches strained the
+    /// edges of its cut, and it ran on up the whole arm
+    /// (`a_cut_arm_s_punches_run_its_cut_no_farther`).
     #[test]
-    fn stressed_skin_spring_propagates_from_existing_wound_edge() {
+    fn stressed_skin_spring_propagates_from_existing_wound_edge_where_the_blade_was() {
+        for (load, tears) in [(3000.0, true), (0.0, false)] {
+            let world = stressed_wound_edge(load);
+            assert_eq!(
+                world.springs[1].broken, tears,
+                "a stressed skin edge beside a wound, bearing {load}"
+            );
+            let torn = i32::from(tears);
+            assert_eq!(world.stats.broken_skin, torn);
+            assert_eq!(world.stats.tear_propagations, torn);
+            assert_eq!(world.debug.tear_propagations, torn);
+        }
+    }
+
+    /// Two fibers of skin in a row, the first broken and the second under
+    /// strain, a knife at work in the world and `load` on the wound's edge,
+    /// after a step's tears have run on.
+    fn stressed_wound_edge(load: f64) -> World {
         let mut materials = Materials::default();
         materials.max_fluid_particles = 0;
         materials.max_wound_sources = 0;
@@ -11563,16 +11586,10 @@ mod tests {
         world.add_spring(b, c, TissueLayer::Skin, 0.8, 1.7, 1000.0, false);
         world.springs[0].broken = true;
         world.spring_wear[1].stress = 0.34;
+        world.points[b].load = load;
 
         world.propagate_skin_tears();
-
-        assert!(
-            world.springs[1].broken,
-            "a stressed skin edge adjacent to an existing wound should tear by propagation"
-        );
-        assert_eq!(world.stats.broken_skin, 1);
-        assert_eq!(world.stats.tear_propagations, 1);
-        assert_eq!(world.debug.tear_propagations, 1);
+        world
     }
 
     #[test]

@@ -102,7 +102,16 @@ foreach ($set in $named) {
         }
         continue
     }
-    $joins = ($played | ForEach-Object { '--join "{0}"' -f $_ }) -join " "
-    Write-Host "== $($set.Name): join its $(@($played).Count) of $Parts parts with strike_scenarios $($set.Options) $joins"
+    # The parts are joined by the tool built here, whichever commit it is of:
+    # it refuses parts that a build that keeps other things of a run wrote.
+    $tool = Join-Path $repoRoot "target\release\strike_scenarios.exe"
+    $joins = @($played | ForEach-Object { "--join"; $_ })
+    if (-not (Test-Path -LiteralPath $tool) -or @($played).Count -lt $Parts) {
+        Write-Host "== $($set.Name): $(@($played).Count) of $Parts parts came; join them with strike_scenarios $($set.Options) $($joins -join ' ')"
+        continue
+    }
+    $to = New-Item -ItemType Directory -Force (Join-Path $folder $set.Name)
+    Write-Host "== $($set.Name): $($set.Options)"
+    & $tool (Join-Path $to "strike.csv") @($set.Options -split "\s+") @joins 2>&1 | Select-Object -First $Show | Write-Host
 }
 Write-Host "==> $folder"
