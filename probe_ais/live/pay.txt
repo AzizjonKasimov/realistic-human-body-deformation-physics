@@ -1,0 +1,10 @@
+blow_cost=0
+effort_cost=2
+punch_effort_free=0.5
+hard_hit_pay=0
+landing_pay=10
+force_rate_cost=0
+punch_effort_others=1
+guard_cost=0.33
+unasked_punch_cost=1
+proper_punch_pay=5
