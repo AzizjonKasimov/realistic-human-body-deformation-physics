@@ -12,6 +12,10 @@
 //! `scenarios::replayed_moves` reads them
 //! (`7 wait=70:step=in:wait=40:jab:wait=9:cross2`), which the app's
 //! `--side --gesture` films step for step alike.
+//!
+//! `RP_AIS` names the `ais` folder of a training run whose AI moves both
+//! fighters in place of the one built in, on the body it learned on, as the
+//! app's capture takes it.
 
 use realistic_physics as rp;
 use std::fmt::Write as _;
@@ -63,6 +67,9 @@ fn main() {
         })
         .collect();
     rp::scenarios::use_settings(settings);
+    if let Ok(folder) = std::env::var("RP_AIS") {
+        rp::use_ais_from(std::path::Path::new(&folder)).expect("RP_AIS: an AI's folder");
+    }
     let next = AtomicU64::new(0);
     std::thread::scope(|scope| {
         for _ in 0..threads {
