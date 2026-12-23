@@ -136,6 +136,7 @@ fn region(part: BonePart) -> &'static str {
         BonePart::Skull => "head",
         BonePart::Collarbone => "collarbone",
         BonePart::Rib => "ribs",
+        BonePart::Breastbone => "breastbone",
         BonePart::Pelvis => "hips",
         BonePart::UpperArm => "upper arm",
         BonePart::Forearm => "forearm",

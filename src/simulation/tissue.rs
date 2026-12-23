@@ -715,6 +715,7 @@ fn bone_mass_kg(part: BonePart) -> f64 {
         BonePart::Foot => segment(0.0145, 0.28),
         BonePart::Collarbone => 0.15,
         BonePart::Rib => 0.15,
+        BonePart::Breastbone => 0.1,
         BonePart::Spine => 1.2,
         BonePart::Pelvis => 0.9,
         BonePart::Skull => 0.9,

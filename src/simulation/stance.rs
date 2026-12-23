@@ -490,6 +490,22 @@ pub(super) fn bone_frame(a: Vec2, b: Vec2, p: Vec2) -> (f64, f64) {
     )
 }
 
+/// The two of `bones` nearest `at` as they were built, the nearer first, those
+/// its flesh keeps its place on (`World::bind_posture`).
+pub(super) fn nearest_two(world: &World, bones: &[usize], at: Vec2) -> [usize; 2] {
+    let mut nearest = [(f64::INFINITY, MISSING_BONE); 2];
+    for &index in bones {
+        let bone = &world.bones[index];
+        let gap = distance_to_segment(at, bone.home_a, bone.home_b);
+        if gap < nearest[0].0 {
+            nearest = [(gap, index), nearest[0]];
+        } else if gap < nearest[1].0 {
+            nearest[1] = (gap, index);
+        }
+    }
+    nearest.map(|(_, bone)| bone)
+}
+
 impl World {
     /// One newton metre in the engine's units of torque (`KG_PER_MASS` and
     /// pixels).

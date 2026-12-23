@@ -2079,6 +2079,7 @@ pub(crate) mod tests {
     mod muscles;
     mod one_leg;
     mod replay;
+    mod ribs;
     mod rises;
     mod rocked;
     mod sees_body;

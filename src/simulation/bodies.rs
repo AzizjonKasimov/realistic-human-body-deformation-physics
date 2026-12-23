@@ -262,9 +262,19 @@ impl World {
             }
             self.triangles.push(triangle);
         }
+        let fixed = self.fixed_bones.len() as u16;
+        self.fixed_bones.extend(
+            other
+                .fixed_bones
+                .into_iter()
+                .map(|fixed| fixed.moved(bones, joints)),
+        );
         for mut added in other.bones {
             added.cover = moved(added.cover, covers, MISSING_COVER);
             added.body += first as u8;
+            if added.fixed > 0 {
+                added.fixed += fixed;
+            }
             self.bones.push(added);
         }
         self.take_bone_shapes(
@@ -391,6 +401,9 @@ impl World {
         }
         for cover in &mut world.bone_covers {
             cover.mirror();
+        }
+        for fixed in &mut world.fixed_bones {
+            *fixed = fixed.mirrored();
         }
         for tie in &mut world.bone_attachments {
             tie.offset = motion(tie.offset);

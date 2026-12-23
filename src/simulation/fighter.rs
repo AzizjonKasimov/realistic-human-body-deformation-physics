@@ -26,6 +26,7 @@ use super::body::{
 };
 use super::fatigue;
 use super::kept::KeptBodies;
+use super::rib_cage::{self, RibCage};
 use super::soft::KG_PER_MASS;
 use super::spine::{self, Spine};
 use super::toes::{self, Toes};
@@ -205,6 +206,8 @@ pub struct Rig {
     /// is then the middle one of the lower back and `thoracic` the block the
     /// neck and the shoulders sit on.
     pub(super) spine: Option<Spine>,
+    /// Its rib cage, if it is built with a whole one (`rib_cage.rs`).
+    pub(super) rib_cage: Option<RibCage>,
     /// Where the ends of the chest's spine lie on its lowest and its highest
     /// bone, along and across each as `bone_frame` measures: where the rods'
     /// ends were, so that a chest of several blocks leans as one reads it
@@ -291,6 +294,9 @@ impl Rig {
         }
         if let Some(spine) = &mut self.spine {
             spine.move_indices(bones, joints);
+        }
+        if let Some(cage) = &mut self.rib_cage {
+            cage.move_indices(bones);
         }
         if let Some(toes) = &mut self.toes {
             for bone in &mut toes.bones {
@@ -591,16 +597,22 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
     }
 
     // Each point of muscle is tied to the nearest bone of its own sheet that
-    // it reaches through flesh.
+    // it reaches through flesh; to a rib or the breastbone only where it keeps
+    // its place on the vertebrae that carry them (`bind_posture`), so that the
+    // flesh of the belly under the lowest ribs bends with the lower back.
     for (sheet, points) in muscle_points.iter().enumerate() {
         for &point in points {
             let position = world.points[point].position;
+            let kept_on = stance::nearest_two(&world, &sheet_bones[sheet], position);
             let mut nearest = (spacing * 2.7, usize::MAX, 0.0);
             for (bone, &of) in sheet_of_bone.iter().enumerate() {
                 if of != sheet {
                     continue;
                 }
                 let segment = world.bones[bone];
+                if segment.fixed > 0 && !kept_on.contains(&world.carrier(bone)) {
+                    continue;
+                }
                 let t = segment_t(position, segment.a, segment.b);
                 let on_bone = bone_point(segment, t);
                 let gap = distance(position, on_bone);
@@ -903,8 +915,15 @@ fn add_side_skeleton(
         none,
         trunk,
     );
+    // A whole rib cage (`rib_cage.rs`), or the four ribs before it.
+    let caged = materials.fighter_spine && materials.fighter_rib_cage;
+    let rib_cage = caged.then(|| {
+        rib_cage::add_bones(world, joints, at, |world, ends, radius, part, strong| {
+            add_bone(world, ends, radius, part, strong, none, trunk)
+        })
+    });
     let mut ribs = Vec::new();
-    for (root_t, reach, strong) in RIBS {
+    for (root_t, reach, strong) in RIBS.into_iter().filter(|_| !caged) {
         // On the chest's one rod, or on the block of vertebrae that lies
         // there.
         let (carrier, root_t) = if materials.fighter_spine {
@@ -1219,6 +1238,11 @@ fn add_side_skeleton(
         join(world, (cervical, 1.0), (skull, 0.0), Hinge::Head, none)
     };
     put(Hinge::Head, head);
+    if let Some(cage) = &rib_cage {
+        let blocks: [usize; spine::THORACIC] =
+            std::array::from_fn(|block| back[spine::LUMBAR + block]);
+        world.fix_rib_cage(cage, blocks);
+    }
     for (rib, carrier, root_t) in ribs {
         if let Some(index) = world.add_bone_joint(carrier, root_t, rib, 0.0, -0.40, 0.40) {
             world.drive_bone_joint(
@@ -1390,6 +1414,7 @@ fn add_side_skeleton(
         cervical,
         skull,
         spine: fighter_spine,
+        rib_cage,
         chest_marks: materials.fighter_spine.then(|| {
             let on = |bone: usize, place: Vec2| {
                 let bone = world.bones[bone];
@@ -1443,6 +1468,9 @@ fn weigh_parts(world: &mut World, rig: &Rig, sheet_of_bone: &[usize]) {
             };
             world.bones[bone].mass = kilograms / KG_PER_MASS;
         }
+    }
+    if let Some(cage) = &rig.rib_cage {
+        world.weigh_rib_cage(cage);
     }
     // A foot's bone and its toes' weigh together what a stiff foot's one
     // bone does.

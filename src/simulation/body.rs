@@ -652,6 +652,7 @@ pub(super) fn bone_strength(part: BonePart) -> f64 {
         BonePart::Pelvis => FOREARM * 1.25,
         BonePart::Hand => FOREARM * 0.83,
         BonePart::Foot => FOREARM * 0.9,
+        BonePart::Breastbone => super::rib_cage::BREASTBONE_STRONG,
         // Ribs have their own strengths, in `RIBS`.
         BonePart::Rib | BonePart::Other => 1.0,
     }

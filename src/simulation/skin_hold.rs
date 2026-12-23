@@ -184,9 +184,15 @@ impl World {
     /// Whether the skin would hold `bone` in with its body's setting on
     /// (`skin_holds_bones`, `skin_holds_front`): what is worked out of it
     /// once per mesh (`refresh_bones_in_skin`) whatever the setting, so that
-    /// turning it on partway into a play holds it.
+    /// turning it on partway into a play holds it. Never a bone fixed on
+    /// another, as a rib on its vertebrae: it moves with the chest's flesh as
+    /// one piece and cannot leave it. Held so, a rib deep in the chest read as
+    /// outside the skin folded over in the crease under a lowered chin, and
+    /// the hold threw the chest's muscle up to 10 cm a step to cover it
+    /// (`rib_cage.rs`).
     fn skin_could_hold(&self, bone: &BoneSegment) -> bool {
         bone.kind != BoneKind::Spine
+            && bone.fixed == 0
             && !bone.open_break
             && bone.a.x.is_finite()
             && bone.b.x.is_finite()
@@ -285,6 +291,49 @@ impl World {
                 } else {
                     [b, a]
                 }
+            })
+            .collect()
+    }
+
+    /// The holds of the last substep (`solve_skin_holds`) that pushed point
+    /// `point`, of skin or of the muscle under it, away from a bone: for the
+    /// tools that look into a run. For each, the bone, how far along it from
+    /// its `a` end the place lies, the two points of the skin it met, the way
+    /// out of the flesh there, how far inside that skin the place now is
+    /// (negative outside), how far inside it is kept, both in pixels, and the
+    /// impulse it gave, in newton seconds.
+    #[allow(clippy::type_complexity)]
+    pub fn skin_holds_pushing(
+        &self,
+        point: usize,
+    ) -> Vec<(usize, f64, [usize; 2], Vec2, f64, f64, f64)> {
+        let newton_seconds = super::soft::KG_PER_MASS * self.mm_per_px() * 0.001;
+        self.skin_holds
+            .iter()
+            .filter(|hold| {
+                hold.impulse > 0.0
+                    && hold.skin.iter().any(|&skin| {
+                        skin == point || self.skin_column(skin).any(|(muscle, _)| muscle == point)
+                    })
+            })
+            .map(|hold| {
+                let bone = self.bones[hold.bone];
+                let [first, second] = hold.skin;
+                let skin = lerp(
+                    self.points[first].position,
+                    self.points[second].position,
+                    hold.at,
+                );
+                let place = lerp(bone.a, bone.b, hold.along);
+                (
+                    hold.bone,
+                    hold.along,
+                    hold.skin,
+                    scale(hold.normal, -1.0),
+                    dot(subtract(place, skin), hold.normal),
+                    hold.margin,
+                    hold.impulse * newton_seconds,
+                )
             })
             .collect()
     }
