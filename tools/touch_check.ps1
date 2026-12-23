@@ -14,6 +14,11 @@ then strikes it (the page counts the sledgehammer's first blow), and that the
 page logs no errors. A screenshot after each goes to output\touch_check, to
 see where the hammer is and what the swipe did. Exits 1 on a failure.
 
+It also says how much of the processor other programs used meanwhile. A play
+that failed beside a film render or a build says little of the page, so it
+does not count: the check waits until the PC is quiet, 10 minutes at most, and
+plays once more (tools\quiet_pc.ps1).
+
 The headless browser keeps animation frames running at full rate, which the
 app's browser pane does not while it is hidden, so this works whether or not
 the pane shows.
@@ -140,12 +145,15 @@ param(
     [double]$ProfileFor = 0,
     [double]$ProfileFrom = 30,
     [switch]$Live,
-    [string]$Out = ""
+    [string]$Out = "",
+    # Set by the script itself: the play after one beside busy programs.
+    [switch]$Again
 )
 
 . "$PSScriptRoot\common.ps1"
 . "$PSScriptRoot\headless.ps1"
 . "$PSScriptRoot\live_site.ps1"
+. "$PSScriptRoot\quiet_pc.ps1"
 
 $repoRoot = Get-RepoRoot
 if (-not $Out) {
@@ -493,6 +501,8 @@ try {
     if ($Fight -and -not $Live -and -not (Test-Path -LiteralPath (Join-Path $siteDir "fight\index.html"))) {
         throw "No Fight page in $siteDir; build it with .\tools\build_web.ps1 -Fight <the game's checkout>."
     }
+    # A phone plays on its own processor.
+    $before = if ($IsWindows -and -not $Phone) { Get-ProcessorTime }
     $page = if ($Phone) {
         Start-PhoneBrowser $Serial $pageUrl $Port
     } else {
@@ -807,6 +817,11 @@ return await new Promise(done => {
         $visits = Get-VisitCountReport $page
         Write-Host $visits.Line
     }
+    # What other programs took of the processor, read while the browser still
+    # runs, since its share is the check's own.
+    if ($before) {
+        $others = Get-OtherThreads $before
+    }
     Stop-HeadlessBrowser $page
     if ($server -and -not $server.HasExited) {
         Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
@@ -838,12 +853,24 @@ if ($longPlay -and $longPlay.Count -gt 0) {
     }
 }
 Write-Host ""
-Write-Host "Touch on a $Size phone, $fps fps$(if ($Live) { ", the live site" })$(if ($Fight) { ", the Fight page$(if ($frameCost) { ", $frameCost" })" }):"
+Write-Host "Touch on a $Size phone, $fps fps$(if ($Live) { ", the live site" })$(if ($Fight) { ", the Fight page$(if ($frameCost) { ", $frameCost" })" })$(if ($null -ne $others) { "; other programs used {0:N1} of the PC's {1} threads" -f $others, [Environment]::ProcessorCount }):"
 if ($problems.Count -eq 0 -and $Fight) {
     Write-Host "  $(if ($friend) { "$friend, " })$(if ($walked) { "$walked, " })JAB punched with STEP IN held by another finger, CROSS punched, and the console stayed clean."
 } elseif ($problems.Count -eq 0) {
     Write-Host "  the first touch took the hammer up without striking, the swipe struck the body, and the console stayed clean."
+} elseif ($others -gt $QuietThreads -and -not $Again) {
+    $problems | ForEach-Object { Write-Host "  Not counted, beside other programs: $_" }
+    Wait-QuietPc
+    $same = @(
+        foreach ($given in $PSBoundParameters.GetEnumerator()) {
+            if ($given.Value -isnot [switch]) { "-$($given.Key)", "$($given.Value)" } elseif ($given.Value) { "-$($given.Key)" }
+        }
+        if (-not $SkipBuild) { "-SkipBuild" }
+    )
+    & (Get-Process -Id $PID).Path -NoProfile -File $PSCommandPath @same -Again
+    exit $LASTEXITCODE
 } else {
     $problems | ForEach-Object { Write-Host "  FAIL: $_" }
     exit 1
 }
+exit 0

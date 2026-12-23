@@ -465,7 +465,12 @@ if ($cloudRun) {
     # A step GitHub's job $Job ran: what it uploaded as $Artifact, handed to
     # $Use, which throws when it did not pass; or $Here, when none came.
     function Invoke-CloudStep([string]$Name, [string]$Key, [string]$Job, [string]$Artifact, [scriptblock]$Use, [scriptblock]$Here) {
-        if (-not (Test-Cloud $Job) -or (Test-StepPassed $Name $Key)) {
+        if (-not (Test-Cloud $Job)) {
+            return
+        }
+        if (Test-StepPassed $Name $Key) {
+            # Another step asked for its job: it says that it passed before.
+            Invoke-Step $Name $Key {}
             return
         }
         $folder = Join-Path $fromCloud $Artifact

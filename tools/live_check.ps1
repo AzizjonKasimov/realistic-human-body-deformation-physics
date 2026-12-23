@@ -350,15 +350,18 @@ if ($exits["parity"] -eq 0) {
     $timing.native_step_ms = Format-Number (Get-Content -Raw -LiteralPath (Join-Path $parityOut "native.json") | ConvertFrom-Json -Depth 16).avg_step_ms
     $timing.live_step_ms = Format-Number (Get-Content -Raw -LiteralPath (Join-Path $parityOut "live.json") | ConvertFrom-Json -Depth 16).avg_step_ms
 }
-if ($exits["sandbox"] -eq 0 -and "$(Get-LogLines 'sandbox' '^Touch on a ')" -match ", (\d+) fps") {
+# The last play's line of each: one that failed beside a busy program is
+# played again (touch_check.ps1).
+if ($exits["sandbox"] -eq 0 -and "$(Get-LogLines 'sandbox' '^Touch on a ' | Select-Object -Last 1)" -match ", (\d+) fps") {
     $timing.sandbox_fps = $Matches[1]
 }
-if ($exits["fight"] -eq 0 -and "$(Get-LogLines 'fight' '^Touch on a ')" -match ", (\d+) fps.* frame ([\d.,]+) ms on average.*?(?:; a step ([\d.,]+) ms, drawing ([\d.,]+) ms)?:$") {
+$fightLine = "$(Get-LogLines 'fight' '^Touch on a ' | Select-Object -Last 1)"
+if ($exits["fight"] -eq 0 -and $fightLine -match ", (\d+) fps.* frame ([\d.,]+) ms on average") {
     $timing.fight_fps = $Matches[1]
     $timing.fight_frame_ms = Format-Number (Read-Number $Matches[2])
-    if ($Matches[3]) {
-        $timing.fight_step_ms = Format-Number (Read-Number $Matches[3])
-        $timing.fight_draw_ms = Format-Number (Read-Number $Matches[4])
+    if ($fightLine -match "; a step ([\d.,]+) ms, drawing ([\d.,]+) ms") {
+        $timing.fight_step_ms = Format-Number (Read-Number $Matches[1])
+        $timing.fight_draw_ms = Format-Number (Read-Number $Matches[2])
     }
 }
 function Show-Timing($Row) {
