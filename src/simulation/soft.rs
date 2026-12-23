@@ -364,9 +364,8 @@ impl World {
             self.timed("heads", |world| world.watch_heads(h));
             // Points, the outline's hold on them, the cuts' ghosts, then the
             // bones: each a phase of its own, so a trace names which moved
-            // what.
-            // Each foot's flesh push over the last substep, for its grip,
-            // before the floor lifts the flesh anew.
+            // what. Each foot's flesh push over the last substep, for its
+            // grip, before the floor lifts the flesh anew.
             self.timed("foot flesh", |world| world.measure_foot_flesh(h));
             self.timed("integrate", |world| {
                 world.integrate_points(h, substeps, floor_y)

@@ -2,17 +2,17 @@
 //!
 //! [`Foley`] listens to the world after each step and hears what happened: a
 //! thud as loud as the blow was fast when a bat or hammer lands, a punch as
-//! hard as the fist was fast when a bare fist lands (the sandbox's fist, or
-//! a side-view fighter's, by what it struck: a head or a body), a whoosh as a
+//! hard as the fist was fast when a bare fist lands (the sandbox's fist, or a
+//! side-view fighter's, by what it struck: a head or a body), a whoosh as a
 //! fighter's punch sets off, a thud of its body when a falling fighter reaches
 //! the floor, a crack for each break, a wet tear for flesh torn by a blow, a
 //! spatter when blood a cut artery spurts lands, air rushing past a swung
-//! tool, and a slice while the knife cuts.
-//! [`SoundBank`] synthesizes those sounds once (`synth.rs`) and [`Voices`]
-//! says which clip plays for each and how loud. [`Player`] plays them through
-//! macroquad, for the sandbox and the game built on the engine alike;
-//! [`Mixdown`] mixes the same thing offline, so tools and tests can listen to
-//! a scenario (`strike_scenarios --sound DIR`).
+//! tool, and a slice while the knife cuts. [`SoundBank`] synthesizes those
+//! sounds once (`synth.rs`) and [`Voices`] says which clip plays for each and
+//! how loud. [`Player`] plays them through macroquad, for the sandbox and the
+//! game built on the engine alike; [`Mixdown`] mixes the same thing offline,
+//! so tools and tests can listen to a scenario (`strike_scenarios --sound
+//! DIR`).
 //!
 //! Rebuilt from the foley that makes the sound of the project's videos
 //! (`shared-tools/video-tools/tools/foley.py`, which reads the same counts from the capture

@@ -1642,18 +1642,17 @@ impl World {
     }
 
     /// The weight behind the fist of the arm on `side` of fighter `body`,
-    /// whose hand is `hand`, landing at `speed` pixels a second along `way`
-    /// as a substep `h` long ends, in the engine's unit of mass: the
-    /// momentum the upper arm, the
-    /// forearm and the hand carry along `way`, each bone with its flesh
-    /// (`bone_pieces`) at the speed its middle went through the substep, over
-    /// the fist's speed. A top boxer's cross gave a free target as heavy as
-    /// a head 18.6 N s and the arm alone lost it, 19.5 N s (Nakano et al.
-    /// 2008), the upper arm 40% of it, the forearm 35% and the fist 20%
-    /// (Nakano et al. 2014); a palm strike lands with half
-    /// a fist's weight behind it, at a faster hand (Adamec et al. 2020). No
-    /// less than the hand's own weight, which lands with the knuckles, and
-    /// no more than the whole arm's.
+    /// whose hand is `hand`, landing at `speed` pixels a second along `way` as
+    /// a substep `h` long ends, in the engine's unit of mass: the momentum the
+    /// upper arm, the forearm and the hand carry along `way`, each bone with
+    /// its flesh (`bone_pieces`) at the speed its middle went through the
+    /// substep, over the fist's speed. A top boxer's cross gave a free target
+    /// as heavy as a head 18.6 N s and the arm alone lost it, 19.5 N s (Nakano
+    /// et al. 2008), the upper arm 40% of it, the forearm 35% and the fist 20%
+    /// (Nakano et al. 2014); a palm strike lands with half a fist's weight
+    /// behind it, at a faster hand (Adamec et al. 2020). No less than the
+    /// hand's own weight, which lands with the knuckles, and no more than the
+    /// whole arm's.
     fn weight_behind_fist(
         &self,
         body: usize,

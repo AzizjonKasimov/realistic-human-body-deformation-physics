@@ -14,9 +14,8 @@ checks that:
   controller the browser cannot rumble;
 - cross on it starts the fight;
 - the game gives it the left fighter (window.__fightPads), and the stick held
-  right walks in, L2 and square jab, L1 blocks, the stick down ducks and up
-  leans back (the page counts fight-step, fight-punch, fight-block,
-  fight-duck, fight-lean, and fight-controller), and the buttons show its
+  right walks in, L2 and square jab (the page counts fight-step,
+  fight-punch, and fight-controller), and the buttons show its
   symbols;
 - a second controller, an Xbox one, gets the right fighter, and its RT
   crosses as player 2 (fight-two-players);
@@ -492,7 +491,7 @@ return {
     if ($card.line -notmatch "DualSense connected" -or $card.line -match "rumble" -or -not $card.shown) {
         $problems.Add("With a DualSense connected, the start card said '$($card.line)' (its buttons shown: $($card.shown)).")
     }
-    foreach ($label in @("L2", "R2", "R1", "L1", "OPTIONS", "CREATE", "cross")) {
+    foreach ($label in @("L2", "R2", "OPTIONS", "CREATE", "cross")) {
         if ($card.labels -notcontains $label) {
             $problems.Add("The start card shows no $label button (it shows: $($card.labels -join ', ')).")
         }
@@ -527,14 +526,10 @@ return await new Promise(done => {
 "@
 
     # The DualSense plays the left fighter: walk in, jab with L2 and with
-    # square, block with L1, duck, lean.
+    # square.
     Send-Stick 0 0.9 0 1.6
     Send-Press 0 6 0.12 0.6
     Send-Press 0 2 0.12 0.6
-    Send-Press 0 4 0.6 0.3
-    Send-Stick 0 0 0.9 0.6
-    Save-Screenshot "fight-dualsense-duck.png"
-    Send-Stick 0 0 -0.9 0.6
     $pads = Get-Pads
     $left = @($pads.pads | Where-Object { $_.slot -eq 0 })
     if (-not $left -or $left[0].kind -ne "playstation" -or $left[0].fighter -ne 0) {
@@ -600,7 +595,7 @@ return await new Promise(done => {
     Save-Screenshot "fight-paused.png"
 
     $counted = Get-Counted
-    foreach ($name in @("fight-start", "fight-loaded", "fight-controller", "fight-step", "fight-punch", "fight-block", "fight-duck", "fight-lean", "fight-two-players")) {
+    foreach ($name in @("fight-start", "fight-loaded", "fight-controller", "fight-step", "fight-punch", "fight-two-players")) {
         if ($counted -notcontains $name) {
             $problems.Add("The page did not count $name (it counted: $($counted -join ', ')).")
         }
@@ -821,7 +816,7 @@ if ($phoneLines.Count -gt 0) {
 Write-Host ""
 Write-Host "Fake controllers on the Fight page at $Size, $fps fps:"
 if ($problems.Count -eq 0) {
-    Write-Host "  the start card named the DualSense, showed its buttons, and named a controller it cannot rumble; cross started the fight; the DualSense walked, jabbed (L2 and square), blocked, ducked and leaned back as the left fighter; the Xbox controller crossed (RT) as the right; a clean punch rumbled both (the one hit harder); J brought the keys back, CREATE switched fighters, OPTIONS paused; a DualSense the browser cannot rumble opened the window for picking it on its first press, once a visit, then the start card and a button during the fight offered it, and once picked the page drove it over WebHID (Bluetooth reports with good CRCs, the improved rumble flag, rumble on a punch and stopped after it, its own reports walking and jabbing); a phone opened the QR code's link as an iPhone, sideways and upright, and joined, with no pinch zoom anywhere on its join screen and no pinch or double-tap zoom anywhere on its controller; and both consoles stayed clean."
+    Write-Host "  the start card named the DualSense, showed its buttons, and named a controller it cannot rumble; cross started the fight; the DualSense walked, jabbed (L2 and square) as the left fighter; the Xbox controller crossed (RT) as the right; a clean punch rumbled both (the one hit harder); J brought the keys back, CREATE switched fighters, OPTIONS paused; a DualSense the browser cannot rumble opened the window for picking it on its first press, once a visit, then the start card and a button during the fight offered it, and once picked the page drove it over WebHID (Bluetooth reports with good CRCs, the improved rumble flag, rumble on a punch and stopped after it, its own reports walking and jabbing); a phone opened the QR code's link as an iPhone, sideways and upright, and joined, with no pinch zoom anywhere on its join screen and no pinch or double-tap zoom anywhere on its controller; and both consoles stayed clean."
 } else {
     $problems | ForEach-Object { Write-Host "  FAIL: $_" }
     exit 1

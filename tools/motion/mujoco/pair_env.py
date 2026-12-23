@@ -167,18 +167,18 @@ CUBE_SCALE = 4.0
 # of the fist, where the engine's turned 1.85 (2026-12-14).
 PUNCH_WEIGHT = (0.45 * 2.9, 2.9)
 # With `ARM_WEIGHT`, as the engine's fighters since 2026-12-16
-# (`World::weight_behind_fist`), the weight
-# behind a landing fist is instead the momentum its arm carries along the
-# fist's way, over the fist's speed (`PairPractice.weight_behind_fist`): no
-# less than the hand's own mass, no more than the whole arm's. Off
-# (`ppo.py --fixed-weight`), `PUNCH_WEIGHT`, for a control.
+# (`World::weight_behind_fist`), the weight behind a landing fist is instead
+# the momentum its arm carries along the fist's way, over the fist's speed
+# (`PairPractice.weight_behind_fist`): no less than the hand's own mass, no
+# more than the whole arm's. Off (`ppo.py --fixed-weight`), `PUNCH_WEIGHT`, for
+# a control.
 ARM_WEIGHT = True
 # With `LANDED_ARM_PASSES`, as the engine's fighters since 2026-12-16, a
-# landed punch hits the head once, by its
-# blow: from the landing until the punch is over its arm meets nothing of the
-# other fighter (`arm_strikes`). Its fist meeting nothing, the forearm behind
-# it pressed on the struck head after 89 of 208 landings, about 6 N s each,
-# as much as the blow (muscles_gpu, 16 fighter-minutes).
+# landed punch hits the head once, by its blow: from the landing until the
+# punch is over its arm meets nothing of the other fighter (`arm_strikes`). Its
+# fist meeting nothing, the forearm behind it pressed on the struck head after
+# 89 of 208 landings, about 6 N s each, as much as the blow (muscles_gpu, 16
+# fighter-minutes).
 LANDED_ARM_PASSES = True
 BLOW_SECONDS = 0.008
 # A punch lands as the engine's does (`World::land_fist`, `punch::LANDING_SPEED`,
@@ -366,14 +366,14 @@ CROWDING_ROOM = 0.45
 # time. A key moves the place `STEP_PLACE` body heights (30 cm) back or
 # `STEP_IN_PLACE` in (44 cm; at 30 the user found a step in "a bit too short")
 # from where the fighter stands, in no nearer the other fighter
-# than `CROWDING_ROOM`, and
-# never more than `PLACE_MOST` off (a little more than a step in, whose fighter
-# leans back as it sets off), so that keys pressed in a row do not pile up
-# and a fighter pushed far off does not walk all the way back. Where it stands is
-# its hips and its two feet on average: the feet must go, not the weight alone.
-# Standing up off the floor, its place is where it stands. This is how robots are
-# taught to get somewhere rather than to keep a speed (Rudin et al. 2022, whose
-# robots are paid 1 / (1 + d^2) for where they end up).
+# than `CROWDING_ROOM`, and never more than `PLACE_MOST` off (a little more
+# than a step in, whose fighter leans back as it sets off), so that keys
+# pressed in a row do not pile up and a fighter pushed far off does not walk
+# all the way back. Where it stands is its hips and its two feet on average:
+# the feet must go, not the weight alone. Standing up off the floor, its place
+# is where it stands. This is how robots are taught to get somewhere rather
+# than to keep a speed (Rudin et al. 2022, whose robots are paid 1 / (1 + d^2)
+# for where they end up).
 PLACES = False
 # Sent 44 cm in, the AI went 30, its one stride, and stood there for the rest of the
 # walk: a walk that goes on past `WALK_SECONDS` begins its stride again.
@@ -391,17 +391,17 @@ PLACE_FREE, PLACE_FREE_PUNCHING, PLACE_WIDTH = 0.015, 0.08, 0.06
 PLACE_NEAR, PLACE_WALK_SECONDS = 0.03, 1.5
 # Whether practice goes on after a fall, the AI getting its fighter up by itself
 # (`ppo.py --rises`; the user's go of 2026-12-20, "Yes, start"), as the engine's
-# fighters do. A fall costs what it did: it ends
-# the fighter's try as a failure, all the pay it would have had lost, and a new
-# try begins for it where it lies. The other fighter's goes on, so that it too
-# meets a fighter on the floor. Down, a fighter is asked to stand, its keys
-# left alone, and nobody throws a punch at it (`HIT_THE_FALLEN`), until its hips
-# stand within `UP_HIPS` body heights of the stance's and its chest leans less
-# than `UP_LEAN` radians from upright (the engine's `rise::AI_UP_HIPS`,
-# `AI_UP_LEAN`), or stay there `FEET_SECONDS` with its chest bent over less than
-# `FEET_LEAN`. Sinking back within `STEADY_SECONDS` of standing up ends and
-# costs nothing more: charged as a fall, every try at rising that is not yet
-# sure to last would teach the AI to stay down.
+# fighters do. A fall costs what it did: it ends the fighter's try as a
+# failure, all the pay it would have had lost, and a new try begins for it
+# where it lies. The other fighter's goes on, so that it too meets a fighter on
+# the floor. Down, a fighter is asked to stand, its keys left alone, and nobody
+# throws a punch at it (`HIT_THE_FALLEN`), until its hips stand within
+# `UP_HIPS` body heights of the stance's and its chest leans less than
+# `UP_LEAN` radians from upright (the engine's `rise::AI_UP_HIPS`,
+# `AI_UP_LEAN`), or stay there `FEET_SECONDS` with its chest bent over less
+# than `FEET_LEAN`. Sinking back within `STEADY_SECONDS` of standing up ends
+# and costs nothing more: charged as a fall, every try at rising that is not
+# yet sure to last would teach the AI to stay down.
 RISES = False
 # What an action is paid down on the floor: `RISE_PAY` times how far up the
 # fighter is (`PairPractice.rise_share`: 0.1 lying, 1 in the stance), less the

@@ -359,13 +359,12 @@ def main():
         pieces[chest] = (total, centre, turning)
 
     # The soles. On stiff feet (the export's `rest_m`) the engine's hold
-    # bears each end of a foot's bone, heel and ball, from
-    # its own height above the floor, whatever the foot's pitch: a sphere
-    # round each end, as wide as that height, touches the floor where the
-    # hold begins to bear. Otherwise, where the lead foot's flesh meets the
-    # floor, heel and ball, in the foot bone's own frame (from its first end,
-    # along it), so that both feet stand on the same soles however the
-    # stance pitches them.
+    # bears each end of a foot's bone, heel and ball, from its own height above
+    # the floor, whatever the foot's pitch: a sphere round each end, as wide as
+    # that height, touches the floor where the hold begins to bear. Otherwise,
+    # where the lead foot's flesh meets the floor, heel and ball, in the foot
+    # bone's own frame (from its first end, along it), so that both feet stand
+    # on the same soles however the stance pitches them.
     lead_foot, rear_foot = rig["feet"]
     rests = {f["bone"]: f.get("rest_m") for f in s["feet"]}
     firm = all(rests.get(foot) for foot in (lead_foot, rear_foot))

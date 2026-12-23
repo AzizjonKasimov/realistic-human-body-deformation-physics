@@ -1031,11 +1031,10 @@ impl World {
         });
     }
 
-    /// What fighter `body`'s AI sees now (`Follower::observation`), with
-    /// where the other fighter's jaw is for a punch's AI that learned to aim
-    /// and for every fighter training moves (`target_inputs`). A move that is
-    /// no punch aims at nothing. And how many of its first numbers are its
-    /// body and the
+    /// What fighter `body`'s AI sees now (`Follower::observation`), with where
+    /// the other fighter's jaw is for a punch's AI that learned to aim and for
+    /// every fighter training moves (`target_inputs`). A move that is no punch
+    /// aims at nothing. And how many of its first numbers are its body and the
     /// other fighter's jaw, before the one AI's own last action and, with
     /// `Materials::ai_sees_body`, the other fighter's whole body, which it
     /// senses late (`World::sensed_late`).

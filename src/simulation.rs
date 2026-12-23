@@ -308,19 +308,17 @@ pub struct InputState {
     pub leans: [Option<(usize, bool)>; 2],
     /// The moves side-view fighters are told to make on this step
     /// (`mover.rs`, `World::command`), each by a body, as players' keys or
-    /// buttons tell them. A game passes every move here, the holds' starts
-    /// and ends too, rather than calling `World::command` between steps: the
-    /// step notes which arms already lie across the other fighter before any
-    /// move changes what they do (`World::note_passing_parts`).
+    /// buttons tell them. A game passes every move here rather than calling
+    /// `World::command` between steps: the step notes which arms already lie
+    /// across the other fighter before any move changes what they do
+    /// (`World::note_passing_parts`).
     pub moves: [Option<(usize, Move)>; MOVES_A_STEP],
 }
 
 /// How many moves side-view fighters can be told on one step
-/// ([`InputState::moves`]): each of two fighters a step, a punch, and a
-/// block, a duck, and a lean back each started or let go, as a player
-/// pressing several keys at once, or letting go of one and pressing
-/// another, can tell its fighter.
-pub const MOVES_A_STEP: usize = 10;
+/// ([`InputState::moves`]): each of two fighters a step and a punch, as a
+/// player pressing two keys at once can tell its fighter.
+pub const MOVES_A_STEP: usize = 4;
 
 impl Default for InputState {
     fn default() -> Self {
@@ -7767,9 +7765,9 @@ impl World {
     /// Holds each bone of a side-view fighter's arms and legs off the world's
     /// sides by the flesh round it: an end that came nearer is pushed back
     /// out, the bone and its flesh moving and turning as one piece as the
-    /// joints and the clash move them (`sides.rs`). A
-    /// skull and a fist meet the sides at their own outlines
-    /// (`shaped_bones.rs`); the trunk is stopped point by point.
+    /// joints and the clash move them (`sides.rs`). A skull and a fist meet
+    /// the sides at their own outlines (`shaped_bones.rs`); the trunk is
+    /// stopped point by point.
     fn hold_limbs_off_the_sides(&mut self, width: f64) {
         let mut pushed = false;
         for index in 0..self.bones.len() {

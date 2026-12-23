@@ -13,7 +13,7 @@ import re
 import sys
 
 BOUT = re.compile(
-    r"^(easy|normal|hard)\s+(\w+)\s+(\d+)\s+(\d+)/(\d+)\s+(\d+)/(\d+)\s+(\d+)/(\d+)\s+(\d+)/(\d+)\s+([\d.]+)/([\d.]+)\s"
+    r"^(easy|normal|hard)\s+(\w+)\s+(\d+)\s+(\d+)/(\d+)\s+(\d+)/(\d+)\s+(\d+)/(\d+)\s+([\d.]+)/([\d.]+)\s"
 )
 GROUP = re.compile(
     r"^(easy|normal|hard)\s+(\w+)\s+\d+/\d+/\d+\s+[\d.]+/[\d.]+\s+[\d.]+/[\d.]+\s+(\d+)/(\d+)\s+(\d+)/(\d+)\s+(\d+)/(\d+)\s"
@@ -41,7 +41,7 @@ def read(files):
                         "thrown": (int(g[3]), int(g[4])),
                         "clean": (int(g[5]), int(g[6])),
                         "counted": (int(g[7]), int(g[8])),
-                        "speed": (float(g[11]), float(g[12])),
+                        "speed": (float(g[9]), float(g[10])),
                         "early": bool(ended),
                         "winner": None if loser is None else 1 - loser,
                         "fell": "FELL" in line,

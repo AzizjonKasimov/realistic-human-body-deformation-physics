@@ -1798,26 +1798,25 @@ impl World {
         landing
     }
 
-    /// How far through the substep just solved a fist, its knuckles swept
-    /// from `from` to `to` going `heading`, first touches the skin of a body
-    /// it does not pass (`spares`), as a share of the substep; `None` where
-    /// it touches nothing.
-    /// The fist is its hand's own skin as drawn ([`World::fist_skin`] of
-    /// `hand`), and it touches where one of its
-    /// edges comes within `FIST_TOUCH_METRES` of an edge of the other skin
-    /// (its unbroken skin springs between points of flesh), both moving as
-    /// they did through the substep, from where they began (`previous`).
-    /// Found 2026-12-15 (`print_landings_seen`): met by the skin's points
-    /// alone, which stand 3.6 cm apart, a fist touched skin it was still a
-    /// few centimetres from, or slipped between two; met by its contact
-    /// shape's rounded face, it touched 0.5 to 2 cm before the drawn fist on
-    /// a fifth of the landings; and taken where the substep ended, a fist
-    /// that grazed a face and slid on was counted on it but drawn off it
+    /// How far through the substep just solved a fist, its knuckles swept from
+    /// `from` to `to` going `heading`, first touches the skin of a body it
+    /// does not pass (`spares`), as a share of the substep; `None` where it
+    /// touches nothing. The fist is its hand's own skin as drawn
+    /// ([`World::fist_skin`] of `hand`), and it touches where one of its edges
+    /// comes within `FIST_TOUCH_METRES` of an edge of the other skin (its
+    /// unbroken skin springs between points of flesh), both moving as they did
+    /// through the substep, from where they began (`previous`). Found
+    /// 2026-12-15 (`print_landings_seen`): met by the skin's points alone,
+    /// which stand 3.6 cm apart, a fist touched skin it was still a few
+    /// centimetres from, or slipped between two; met by its contact shape's
+    /// rounded face, it touched 0.5 to 2 cm before the drawn fist on a fifth
+    /// of the landings; and taken where the substep ended, a fist that grazed
+    /// a face and slid on was counted on it but drawn off it
     /// (`World::capture_motion_within_substep`). With the share, the skin
-    /// point at the end of the touched edge nearer where the fist met it
-    /// (each half of an edge is its end point's skin, as
-    /// `print_landings_seen` reckons it), and the place on the fist's
-    /// contact shape across from it, where its blow is given from.
+    /// point at the end of the touched edge nearer where the fist met it (each
+    /// half of an edge is its end point's skin, as `print_landings_seen`
+    /// reckons it), and the place on the fist's contact shape across from it,
+    /// where its blow is given from.
     pub(super) fn fist_touch(
         &self,
         hand: usize,
