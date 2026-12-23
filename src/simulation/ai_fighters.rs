@@ -1768,6 +1768,7 @@ pub(crate) mod tests {
     mod mashing;
     mod muscles;
     mod one_leg;
+    mod reach;
     mod replay;
     mod ribs;
     mod rises;
