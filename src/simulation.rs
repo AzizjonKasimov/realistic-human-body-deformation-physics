@@ -364,7 +364,6 @@ pub struct Materials {
     /// against none at 11.5 (2026-11-29, `notes/solver-and-performance.md`).
     pub fighter_point_spacing: f64,
     pub floor_friction: f64,
-    pub striker_radius: f64,
     pub striker_mass: f64,
     /// Momentum-carrying mass of a swung tool, as a multiple of `striker_mass`:
     /// the arm behind the tool shoves tissue along with it.
@@ -377,7 +376,6 @@ pub struct Materials {
     /// How far past its strength a bone must be loaded for the break to tear
     /// out through the flesh; below it a fracture stays closed and bruised.
     pub open_fracture_overload: f64,
-    pub direct_muscle_contact: f64,
     /// How firmly tissue keeps its place on the skeleton, as the frequency at
     /// which a point moved off it springs back, in hertz, and how fast that
     /// motion dies away, as a damping ratio: the tissue holding its shape
@@ -989,13 +987,11 @@ impl Default for Materials {
             point_spacing: 11.5,
             fighter_point_spacing: 11.5,
             floor_friction: 0.78,
-            striker_radius: 34.0,
             striker_mass: 2.9,
             tool_inertia_scale: 4.0,
             tool_bone_mass_scale: 0.01,
             hand_press_force: 160_000.0,
             open_fracture_overload: 1.3,
-            direct_muscle_contact: 0.18,
             skin_posture_hertz: 1.05,
             muscle_posture_hertz: 1.65,
             posture_damping_ratio: 0.2,
@@ -2086,7 +2082,6 @@ pub struct ContactDebug {
     pub strongest_contact: Vec2,
     pub striker_speed: f64,
     pub striker_mass: f64,
-    pub striker_radius: f64,
     pub tool: ToolMode,
     pub impact: f64,
     /// How fast the fist of an arm throwing a punch moved this step, in
@@ -2207,7 +2202,6 @@ impl Default for ContactDebug {
             striker_speed: 0.0,
             striker_mass: 0.0,
             punch_speed: 0.0,
-            striker_radius: 0.0,
             tool: ToolMode::Blunt,
             impact: 0.0,
             max_depth: 0.0,
@@ -2880,11 +2874,6 @@ impl World {
         });
     }
 
-    /// The feet held where they stand on the floor.
-    pub fn foot_holds(&self) -> &[FootHold] {
-        &self.foot_holds
-    }
-
     /// Holds bone `bone`, a foot, where it stands now, as the friction under
     /// a foot bearing weight holds it (`stance.rs`).
     pub fn plant_foot(&mut self, bone: usize) {
@@ -3370,7 +3359,6 @@ impl World {
         self.fresh_blood_used = 0;
         let floor_y = self.floor_y;
         let profile = tool_profile(input.tool);
-        let striker_radius = tool_geometry(input.tool).contact_radius;
         let striker_mass = self.materials.striker_mass * input.power * profile.mass_scale;
         let striker_speed = hypot(input.vx, input.vy);
 
@@ -3387,7 +3375,6 @@ impl World {
             },
             striker_speed,
             striker_mass,
-            striker_radius,
             tool: input.tool,
             impact: striker_speed * striker_mass,
             solver_iterations: (self.materials.substeps * self.materials.contact_passes) as i32,
