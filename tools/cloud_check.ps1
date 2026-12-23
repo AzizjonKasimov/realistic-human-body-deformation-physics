@@ -1,6 +1,6 @@
 # The parts of a merge check that GitHub's computers run, for
-# merge_check.ps1 -Cloud and cloud_bouts.ps1 (README, "Checks On GitHub's
-# Computers"). Dot-sourced after common.ps1.
+# merge_check.ps1 -Cloud, cloud_bouts.ps1 and cloud_readout.ps1 (README,
+# "Checks On GitHub's Computers"). Dot-sourced after common.ps1.
 #
 # A round becomes one run of .github/workflows/cloud-check.yml, up to 20 jobs
 # at once, each on a computer of its own:
@@ -72,6 +72,20 @@ function Test-OnGitHub([string]$Root, [string]$Sha) {
         }
     }
     return $false
+}
+
+# The full SHA of the engine commit $Name, by any name git knows here, which
+# GitHub must hold.
+function Get-CommitOnGitHub([string]$Name) {
+    $root = Get-RepoRoot
+    $sha = "$(& git -C $root rev-parse --verify --quiet "$Name^{commit}")".Trim()
+    if (-not $sha) {
+        throw "git knows no engine commit $Name here"
+    }
+    if (-not (Test-OnGitHub $root $sha)) {
+        throw "the engine's commit $Name ($($sha.Substring(0, 10))) is not on GitHub: push its branch first"
+    }
+    return $sha
 }
 
 # The branch whose cloud-check.yml GitHub should run: one that holds the file

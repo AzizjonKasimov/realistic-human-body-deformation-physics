@@ -579,6 +579,14 @@ A round's 63 bouts are too few to tell whether a change made the fights end soon
 
 plays the game's bouts on the last commit (`-Engine`, `-Set` for other settings) and, beside them, on another commit (`-AgainstEngine`) or with other settings (`-AgainstSet muscle_fatigue=20`), two seeds of a level on each computer, and prints both sides' punches, winners, early ends, falls, and bone shown, with how often chance alone would part them that far (`tools\bouts_sum.py`, which also reads any two of the bout trial's printouts by hand). The commits must be on GitHub; the game is the live one unless `-Game` names another. It leaves this PC free and keeps what was played in `output\cloud_bouts`.
 
+The engine's own read-outs (its ignored `print_*` tests), or any other test of its library, run there with:
+
+```powershell
+.\tools\cloud_readout.ps1 print_judged_falls -With "RP_PART=1/3", "RP_PART=2/3", "RP_PART=3/3"
+```
+
+Each `-With` is one run on a computer of its own, given those `RP_` settings (several with spaces between), on the last commit unless `-Engine` names another; it prints what each run printed and keeps it in `output\cloud_readout`. Use it for what would hold this PC for minutes, such as a number on a dozen bodies or a setting tried at ten values: a computer takes about a minute and a half to build and then plays fights as fast as this whole PC. 1,680 falls on fourteen bodies came back in 161 s, the builds included (2026-12-23).
+
 ## Check Browser Parity
 
 The browser build simulates exactly like the desktop app, to the last bit, so scenarios tuned natively hold on the website. To check it after a change:
