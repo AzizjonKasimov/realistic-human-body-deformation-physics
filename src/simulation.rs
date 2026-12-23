@@ -18,6 +18,8 @@ mod fighter;
 mod fighter_insides;
 #[cfg(test)]
 mod folded_joints;
+#[cfg(test)]
+mod from_nowhere;
 mod grid;
 mod journal;
 pub(crate) mod kept;
@@ -32,6 +34,7 @@ mod one_ai;
 mod outline;
 mod pairs;
 mod phases;
+mod pieces;
 pub mod policy;
 mod practice_pool;
 #[cfg(test)]
@@ -729,6 +732,11 @@ pub struct Materials {
     /// (`fighter_spine`). Off as built, so that the AIs trained before it keep
     /// the chest they had (2026-12-23).
     pub fighter_rib_cage: bool,
+    /// Whether the bones under a side-view fighter's skin take back what the
+    /// skin's hold gives it (`World::pull_outline_round`), as the flesh the
+    /// skin lies on does. Off as built, so that the game's fighters fight as
+    /// they have; the lone boxer has it on (2026-12-24).
+    pub skin_hold_answered: bool,
     /// How many times as fast as holding still the side-view fighters' arm
     /// muscles tire shortening at their fastest, as they do throwing a punch
     /// (`fatigue.rs`): 1 at the rates measured on muscles holding still, and
@@ -1057,6 +1065,7 @@ impl Default for Materials {
             fighter_spine: false,
             spine_stiffness: 1.0,
             fighter_rib_cage: false,
+            skin_hold_answered: false,
             muscle_fatigue: fatigue::FAST_FATIGUE,
             hip_hold_damping_ratio: 1.0,
             // Living skin's Young's modulus is about 0.5-0.6 MPa at small
@@ -2503,6 +2512,10 @@ pub struct World {
     tendons: Vec<Tendon>,
     /// The flesh across a side-view fighter's joints (`sleeves.rs`).
     sleeves: Vec<Sleeve>,
+    /// What the outline's hold owes each bone this substep, as a push at its
+    /// middle and a turn about it (`World::give_outline_back`); empty when it
+    /// owes none.
+    outline_back: Vec<(Vec2, f64)>,
     vessels: Vec<VesselSegment>,
     cavities: Vec<CavityRegion>,
     organs: Vec<OrganRegion>,
@@ -2749,6 +2762,7 @@ impl World {
             bone_joints: Vec::new(),
             tendons: Vec::new(),
             sleeves: Vec::new(),
+            outline_back: Vec::new(),
             vessels: Vec::new(),
             cavities: Vec::new(),
             organs: Vec::new(),
@@ -6800,7 +6814,8 @@ impl World {
                 // heavy piece of bone pushed off light flesh climbed through
                 // it, and lifted a smashed arm with it.
                 let bone_weight = bone.inverse_end_mass() * ((1.0 - t) * (1.0 - t) + t * t);
-                let bone_share = bone_weight / (bone_weight + point.inverse_mass()).max(EPSILON);
+                let give = (bone_weight + point.inverse_mass()).max(EPSILON);
+                let bone_share = bone_weight / give;
                 let point_share = 1.0 - bone_share;
 
                 let previous_anchor = lerp(bone.previous_a, bone.previous_b, t);
@@ -6811,10 +6826,19 @@ impl World {
                     relative_velocity,
                     scale(normal, dot(relative_velocity, normal)),
                 );
-                let tissue_drag = clamp_magnitude(
-                    tangent_velocity,
-                    self.materials.point_spacing * 0.13 * contact,
-                );
+                // In a side-view fighter the two brake each other alike, by
+                // their masses. Each braked by its own reckoning, they pushed
+                // the limb they lie in with 13 N from nowhere, a third of an
+                // arm's weight.
+                let mutual = self.side_fighter(bone.body as usize);
+                let tissue_drag = if mutual {
+                    Vec2::default()
+                } else {
+                    clamp_magnitude(
+                        tangent_velocity,
+                        self.materials.point_spacing * 0.13 * contact,
+                    )
+                };
 
                 let point_position = add(
                     add(point.position, scale(normal, correction * point_share)),
@@ -6863,19 +6887,43 @@ impl World {
                         self.points[point_index].exposure.max(0.48 + contact * 0.34);
                 }
 
+                // What moves the bone's ends so that it takes as much of a push
+                // as the flesh does; moved by its share alone, one met at its
+                // middle takes half.
+                let bone_moves = if mutual {
+                    bone.inverse_end_mass() / give
+                } else {
+                    bone_share
+                };
                 apply_bone_anchor_delta(
                     &mut bone,
                     t,
-                    -normal.x * correction * bone_share,
-                    -normal.y * correction * bone_share,
+                    -normal.x * correction * bone_moves,
+                    -normal.y * correction * bone_moves,
                 );
-                damp_bone_velocity_against_contact(
-                    &mut bone,
-                    normal,
-                    point_velocity,
-                    (contact * FRAGMENT_TISSUE_NORMAL_DAMPING * layer_resistance).min(0.86),
-                    (contact * FRAGMENT_TISSUE_TANGENTIAL_FRICTION * layer_resistance).min(0.62),
-                );
+                let into = (contact * FRAGMENT_TISSUE_NORMAL_DAMPING * layer_resistance).min(0.86);
+                let along =
+                    (contact * FRAGMENT_TISSUE_TANGENTIAL_FRICTION * layer_resistance).min(0.62);
+                if mutual {
+                    let closing = dot(relative_velocity, normal).max(0.0);
+                    let braked = add(
+                        scale(normal, closing * into),
+                        scale(tangent_velocity, along),
+                    );
+                    let back = scale(braked, -bone_moves);
+                    apply_bone_anchor_delta(&mut bone, t, back.x, back.y);
+                    let point = &mut self.points[point_index];
+                    point.position =
+                        add(point.position, scale(braked, point.inverse_mass() / give));
+                } else {
+                    damp_bone_velocity_against_contact(
+                        &mut bone,
+                        normal,
+                        point_velocity,
+                        into,
+                        along,
+                    );
+                }
                 bone.angular_velocity *= (1.0
                     - contact * FRAGMENT_TISSUE_ANGULAR_FRICTION * layer_resistance)
                     .clamp(0.58, 1.0);
@@ -7014,8 +7062,14 @@ impl World {
                 let correction = overlap
                     * (self.materials.fragment_repulsion_stiffness * 0.92
                         + self.materials.fragment_bone_rest_stiffness * rest_factor);
-                let fragment_share = inv_fragment / inv_sum;
-                let support_share = inv_support / inv_sum;
+                let touching = [fragment_index, bone_index];
+                let at = [closest.t_a, closest.t_b];
+                let mutual = self.side_fighter(fragment.body as usize);
+                let [fragment_share, support_share] = if mutual {
+                    self.push_shares(touching, at)
+                } else {
+                    [inv_fragment / inv_sum, inv_support / inv_sum]
+                };
                 self.apply_bone_anchor_delta_idx(
                     fragment_index,
                     closest.t_a,
@@ -7038,7 +7092,10 @@ impl World {
                     * (self.materials.fragment_bone_tangential_friction
                         + self.materials.fragment_bone_rest_friction * rest_factor))
                     .min(0.54);
-                if normal_damping > EPSILON || tangential_friction > EPSILON {
+                if mutual {
+                    let braking = (normal_damping, tangential_friction);
+                    self.brake_past_each_other(touching, at, normal, relative_velocity, braking);
+                } else if normal_damping > EPSILON || tangential_friction > EPSILON {
                     if let Some(bone) = self.bones.get_mut(fragment_index) {
                         damp_bone_velocity_against_contact(
                             bone,
@@ -7233,8 +7290,13 @@ impl World {
                 let correction = overlap
                     * (self.materials.fragment_repulsion_stiffness
                         + self.materials.fragment_pair_rest_stiffness * rest_factor);
-                let share_a = inv_mass_a / inv_sum;
-                let share_b = inv_mass_b / inv_sum;
+                let at = [closest.t_a, closest.t_b];
+                let mutual = self.side_fighter(a.body as usize);
+                let [share_a, share_b] = if mutual {
+                    self.push_shares([i, j], at)
+                } else {
+                    [inv_mass_a / inv_sum, inv_mass_b / inv_sum]
+                };
                 // Overlapping pieces part without being thrown apart: the
                 // push moves them, and as Box2D relaxes its contacts, gives
                 // them no speed of its own. Resolved within one short
@@ -7256,7 +7318,10 @@ impl World {
                     * (self.materials.fragment_pair_tangential_friction
                         + self.materials.fragment_pair_rest_friction * rest_factor))
                     .min(0.62);
-                if normal_damping > EPSILON || tangential_friction > EPSILON {
+                if mutual {
+                    let braking = (normal_damping, tangential_friction);
+                    self.brake_past_each_other([i, j], at, normal, relative_velocity, braking);
+                } else if normal_damping > EPSILON || tangential_friction > EPSILON {
                     if let Some(bone) = self.bones.get_mut(i) {
                         damp_bone_velocity_against_contact(
                             bone,

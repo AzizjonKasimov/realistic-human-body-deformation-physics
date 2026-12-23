@@ -59,6 +59,12 @@
 //!   --why triangle:N[:FROM-TO]        side) over frames FROM to TO: each
 //!                                     phase's share beyond what it does at
 //!                                     rest, and the frames that moved it most
+//!   --push FROM-TO                    instead, print how hard each phase pushed
+//!                                     the whole body on frames FROM to TO, in
+//!                                     newtons across and down: only the floor,
+//!                                     the tool, and gravity can, so what the
+//!                                     others add up to is a push from nowhere,
+//!                                     by which a limb lifts itself
 //!   --moved                           instead, the moved-body tests: replay each
 //!                                     scenario's sweep with the body mirrored and
 //!                                     moved across the window, report where the
@@ -291,6 +297,8 @@ struct Options {
     watch: Watch,
     /// What moved a point, bone, fiber, or joint, instead of playing.
     why: Option<rp::inspect::Why>,
+    /// Print what each phase pushed the whole body by over these frames.
+    push: Option<(i32, i32)>,
     /// The moved-body tests instead of playing.
     moved: bool,
     /// How the runs of a long set are shared out: all played here, a part of
@@ -504,6 +512,12 @@ fn main() {
         }
         return;
     }
+    if let Some(frames) = options.push {
+        for scenario in &selected {
+            report_pushes(scenario, frames);
+        }
+        return;
+    }
     if options.moved {
         moved_body_tests(&selected, &output_dir, &options.share);
         return;
@@ -585,6 +599,7 @@ fn parse_options() -> Result<Options, String> {
         mirrored: false,
         watch: Watch::default(),
         why: None,
+        push: None,
         moved: false,
         share: Share::All,
         twin: None,
@@ -664,13 +679,17 @@ fn parse_options() -> Result<Options, String> {
                 let spec = args.next().ok_or("--trace needs point:N or bone:N")?;
                 options.watch.trace = Some(parse_trace(&spec)?);
             }
-            "--energy" => {
-                let spec = args.next().ok_or("--energy needs FROM-TO")?;
-                options.watch.energy = Some(
-                    spec.split_once('-')
-                        .and_then(|(from, to)| Some((from.parse().ok()?, to.parse().ok()?)))
-                        .ok_or_else(|| format!("--energy takes FROM-TO, got `{spec}`"))?,
-                );
+            "--energy" | "--push" => {
+                let spec = args.next().ok_or_else(|| format!("{arg} needs FROM-TO"))?;
+                let frames = spec
+                    .split_once('-')
+                    .and_then(|(from, to)| Some((from.parse().ok()?, to.parse().ok()?)))
+                    .ok_or_else(|| format!("{arg} takes FROM-TO, got `{spec}`"))?;
+                if arg == "--push" {
+                    options.push = Some(frames);
+                } else {
+                    options.watch.energy = Some(frames);
+                }
             }
             "--stance" => {
                 let every = args.next().ok_or("--stance needs a number of frames")?;
@@ -849,6 +868,7 @@ fn check_grid_options(options: &Options) -> Result<(), String> {
         (options.moved, "--moved"),
         (options.twin.is_some(), "--twin"),
         (options.why.is_some(), "--why"),
+        (options.push.is_some(), "--push"),
         (options.phases, "--phases"),
         (options.sound.is_some(), "--sound"),
         (options.list, "--list"),
@@ -973,6 +993,7 @@ fn play_custom(scenario: &Scenario, output_dir: &Path, watch: Watch, record: Opt
     let mut last_positions = Vec::new();
     let body = watch.body(scenario);
     let mut watchdogs = rp::inspect::Watchdogs::new(&body);
+    let mut fares = Fares::default();
     let mut recorder = record.and_then(|path| Recorder::start(path, scenario.name, &body));
     let (world, result) = run_on(
         body,
@@ -982,6 +1003,7 @@ fn play_custom(scenario: &Scenario, output_dir: &Path, watch: Watch, record: Opt
         |frame, input, world| {
             watch.report(scenario.name, frame, world, &last_positions);
             watchdogs.check(frame, world);
+            fares.look(frame, world);
             if let Some(recorder) = recorder.as_mut() {
                 recorder.frame(frame, world, watchdogs.trips());
             }
@@ -1011,6 +1033,7 @@ fn play_custom(scenario: &Scenario, output_dir: &Path, watch: Watch, record: Opt
         println!("  {}", cut_quality(&result));
     }
     println!("  {}", steadiness(&result));
+    fares.report();
     report_pieces_out(&world);
     report_watchdogs(scenario, &world, watchdogs.trips());
     print_journal(&world);

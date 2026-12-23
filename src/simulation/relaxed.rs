@@ -235,3 +235,142 @@ fn a_limp_arms_forearm_swings_as_a_relaxed_persons() {
     assert!((1.6..2.0).contains(&swung.first), "{told}");
     assert!((0.70..0.90).contains(&swung.kept), "{told}");
 }
+
+/// What is wrong with an arm that hangs limp.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Hurt {
+    ShoulderSlipped,
+    ElbowTorn,
+    ForearmBroken,
+}
+
+/// Lets the lead arm of a lone boxer go, hurt as `hurts` says, everything else
+/// of him held, and tells how far the elbow hangs under the shoulder, as a
+/// share of the upper arm's length, each tenth of a second for `seconds`, and
+/// how hard each phase of the engine pushed him as a whole over the last
+/// second, in newtons: one that moves only his own parts against each other
+/// pushes him not at all.
+fn hang_hurt(hurts: &[Hurt], seconds: f64) -> (Vec<f64>, Vec<(&'static str, Vec2)>) {
+    let mut world = create_lone_boxer(Materials::default());
+    let dt = world.materials.fixed_dt;
+    let rig = world.bodies[0].fighter.clone().expect("a fighter");
+    let limb = world.bones[rig.upper_arms[0]].limb;
+    let hinge = |hinge: fn(crate::profile::Side) -> crate::profile::Hinge| {
+        rig.hinge(hinge(crate::profile::Side::BOTH[0]))
+    };
+    let (shoulder, elbow) = (
+        hinge(crate::profile::Hinge::Shoulder),
+        hinge(crate::profile::Hinge::Elbow),
+    );
+    for hurt in hurts {
+        match hurt {
+            Hurt::ShoulderSlipped => {
+                world.bone_joints[shoulder].subluxated = true;
+                world.bone_joints[shoulder].subluxation = 0.5;
+            }
+            Hurt::ElbowTorn => world.bone_joints[elbow].broken = true,
+            Hurt::ForearmBroken => {
+                let toward = Vec2 { x: -1.0, y: 0.0 };
+                world.fracture_bone(rig.forearms[0], 0.5, toward, 4000.0);
+            }
+        }
+    }
+    world.let_limb_go(0, limb);
+    let of_the_arm = |world: &World, bone: usize| world.bones[bone].limb == limb;
+    let bones: Vec<(usize, [Vec2; 2])> = (0..world.bones.len())
+        .filter(|&index| !of_the_arm(&world, index))
+        .map(|index| (index, [world.bones[index].a, world.bones[index].b]))
+        .collect();
+    let sheets: Vec<u8> = (world.bones.iter())
+        .filter(|bone| bone.limb == limb)
+        .map(|bone| bone.sheet)
+        .collect();
+    let points: Vec<(usize, Vec2)> = (0..world.points.len())
+        .filter(|&index| !sheets.contains(&world.points[index].sheet))
+        .map(|index| (index, world.points[index].position))
+        .collect();
+    for (index, _) in &bones {
+        world.bones[*index].mass *= 1000.0;
+    }
+    let mut hang = Vec::new();
+    let steps = (seconds / dt) as usize;
+    for step in 0..steps {
+        if step + 60 == steps {
+            world.weigh_pushes(true);
+        }
+        for &(index, [a, b]) in &bones {
+            let bone = &mut world.bones[index];
+            (bone.a, bone.b, bone.previous_a, bone.previous_b) = (a, b, a, b);
+        }
+        for &(index, at) in &points {
+            let point = &mut world.points[index];
+            (point.position, point.previous) = (at, at);
+        }
+        world.step(dt, &InputState::default(), crate::scenarios::SCENARIO_WIDTH);
+        if step % 6 == 5 {
+            let arm = &world.bones[rig.upper_arms[0]];
+            hang.push((arm.b.y - arm.a.y) / arm.rest_length);
+        }
+    }
+    let pushes = world.take_pushes();
+    let force = |push: Vec2| scale(push, 1.0 / (60.0 * dt));
+    let told = (pushes.phases.iter())
+        .map(|(name, bodies)| (*name, force(bodies[0])))
+        .collect();
+    (hang, told)
+}
+
+/// What can be hurt in an arm that has let go, alone and together.
+const HURT_ARMS: [&[Hurt]; 8] = [
+    &[],
+    &[Hurt::ShoulderSlipped],
+    &[Hurt::ElbowTorn],
+    &[Hurt::ForearmBroken],
+    &[Hurt::ElbowTorn, Hurt::ForearmBroken],
+    &[Hurt::ShoulderSlipped, Hurt::ElbowTorn],
+    &[Hurt::ShoulderSlipped, Hurt::ForearmBroken],
+    &[Hurt::ShoulderSlipped, Hurt::ElbowTorn, Hurt::ForearmBroken],
+];
+
+/// An arm that has let go swings down and comes to rest hanging from its
+/// shoulder, whatever is hurt in it. Before the pieces of a broken bone and
+/// the skin over them pushed back on what they push (`pieces.rs`,
+/// `World::give_outline_back`), every arm with a broken forearm came to rest
+/// 35 to 50 degrees from hanging, and on a free body went on swinging over its
+/// owner's head.
+#[test]
+fn a_limp_arm_hangs_whatever_is_hurt_in_it() {
+    let rests = super::on_all_cores::all_in_order(HURT_ARMS.len(), |index| {
+        let (hang, _) = hang_hurt(HURT_ARMS[index], 6.0);
+        let last = &hang[hang.len() - 10..];
+        last.iter().sum::<f64>() / last.len() as f64
+    });
+    for (hurts, rest) in HURT_ARMS.iter().zip(rests) {
+        println!("{hurts:?}: the elbow hangs {rest:.2} of the upper arm's length down");
+        assert!(
+            rest > 0.92,
+            "an arm hurt so, {hurts:?}, rests with its elbow only {rest:.2} of its length down"
+        );
+    }
+}
+
+#[test]
+#[ignore]
+fn print_limp_arms() {
+    let told = super::on_all_cores::all_in_order(HURT_ARMS.len(), |index| {
+        let (hang, pushes) = hang_hurt(HURT_ARMS[index], 6.0);
+        let line: Vec<String> = hang.iter().step_by(3).map(|h| format!("{h:+.1}")).collect();
+        let mut pushes: Vec<String> = (pushes.iter())
+            .filter(|(_, force)| hypot(force.x, force.y) > 0.5)
+            .map(|(name, force)| format!("{name} ({:+.1}, {:+.1})", force.x, force.y))
+            .collect();
+        pushes.sort();
+        format!(
+            "{:?}:\n  {}\n  pushes him by, in N across and down: {}",
+            HURT_ARMS[index],
+            line.join(" "),
+            pushes.join(", ")
+        )
+    });
+    println!("{}", told.join("\n"));
+}

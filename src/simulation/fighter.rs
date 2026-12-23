@@ -1586,6 +1586,7 @@ const SHADOW_AHEAD: f64 = 0.8;
 pub fn create_lone_boxer(mut materials: Materials) -> World {
     let mut settings = super::ai_fighters::built_in_body();
     settings.extend(crate::scenarios::settings_given());
+    materials.skin_hold_answered = true;
     crate::apply_settings(&mut materials, &settings).expect("settings checked as given");
     let body = kept_side_fighter(materials);
     let pair = side_fighters_from(body, SHADOW_AHEAD);

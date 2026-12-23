@@ -397,6 +397,9 @@ impl World {
             self.timed("foot pieces", Self::measure_feet);
             self.timed("joint sides", Self::measure_joint_sides);
             self.timed("spines", |world| world.measure_spines(h));
+            if !self.outline_back.is_empty() {
+                self.timed("outline hold", |world| world.give_outline_back(h));
+            }
             // What holds a settling fighter up (`settling.rs`), before its
             // hold warm starts and pushes back on its feet; and what bears
             // one getting up (`rise.rs`).
@@ -1634,6 +1637,20 @@ impl World {
             -tie.end_inverse_mass,
         );
         speed_up_bone(&mut self.bones[pulled], change_a, change_b, h);
+    }
+
+    /// Gives bone `index`, and none of the flesh on it, the impulse `push` at
+    /// its middle and the angular impulse `turn` about it, over a substep `h`
+    /// long.
+    pub(super) fn push_bare_bone(&mut self, index: usize, push: Vec2, turn: f64, h: f64) {
+        let bone = &mut self.bones[index];
+        let (a, b) = bone_place(bone);
+        let along = subtract(b, a);
+        let about = scale(perpendicular(along), turn / dot(along, along).max(EPSILON));
+        let (w, half) = (bone.inverse_end_mass(), scale(push, 0.5));
+        let change_a = scale(subtract(half, about), w);
+        let change_b = scale(add(half, about), w);
+        speed_up_bone(bone, change_a, change_b, h);
     }
 
     /// The bone the tie `attachment` pulls, and how it reaches it: its own,
