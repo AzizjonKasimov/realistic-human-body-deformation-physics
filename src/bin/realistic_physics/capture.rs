@@ -365,6 +365,7 @@ pub async fn run(request: CaptureRequest) {
         fail("--ai-fight plays side-view fighters: give --side too");
     }
     let mut fight = request.ai_fight.map(rp::RandomMoves::new);
+    let mut fell = [false; 2];
     for frame in 0..frames {
         if let Some((step, settings)) = &request.set_at {
             if frame == *step {
@@ -404,6 +405,37 @@ pub async fn run(request: CaptureRequest) {
         // it (`--between`).
         app.world.capture_motion(&mut app.earlier);
         step_world(&mut app, &input);
+        // For a film: each punch that lands, and each time a fighter goes down
+        // or stands again.
+        if request.side {
+            for punch in app.world.landed_punches() {
+                println!(
+                    "landed: the {} fighter's {:?} on the {:?} at step {} ({:.1} m/s)",
+                    if punch.by == 0 { "left" } else { "right" },
+                    punch.kind,
+                    punch.struck,
+                    frame + 1,
+                    punch.speed
+                );
+            }
+            for (body, was_down) in fell.iter_mut().enumerate() {
+                let down = app.world.fighter_fallen(body);
+                if down != *was_down {
+                    println!(
+                        "{}: the {} fighter{} at step {}",
+                        if down { "down" } else { "up" },
+                        if body == 0 { "left" } else { "right" },
+                        if app.world.knocked_out(body) {
+                            ", knocked out,"
+                        } else {
+                            ""
+                        },
+                        frame + 1
+                    );
+                    *was_down = down;
+                }
+            }
+        }
         if let Some((foley, mix)) = sound.as_mut() {
             mix.step(&foley.hear(&app.world));
         }
