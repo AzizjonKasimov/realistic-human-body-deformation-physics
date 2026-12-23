@@ -38,18 +38,18 @@ Builds the web version and plays the touches on a 390x844 phone.
 Play the site's Fight page (fight/) instead, as built with build_web.ps1 -Fight
 (so it implies -SkipBuild): tap Start, tap STEP BACK with a real finger, then
 hold D on the keyboard, and then STEP BACK under a finger, each of which must
-carry the fighter farther than one step does (the friend's jab key, comma,
-first takes the right fighter, which then stands still, so the computer
-opponent's steps cannot take the room; the page must count fight-two-players
-for it); then hold STEP IN and tap JAB with a second finger while it is held,
-and tap CROSS. It checks the steps, that the page counted each kind of move
-(fight-step, fight-punch), and that it logged no errors, and prints the frame
-cost the page measured (?stats). Last it starts three new
-fights with R, as FIGHT AGAIN and another opponent do, and prints the longest
-the page stood still between two frames at each, beside the longest while
-fighting: over 0.2 s at all three (more with -Slowdown) fails, since a new
-fight's fighters are copied, not built again (before 2026-12-22 they were, and
-the page stood still for 0.6 s on this PC and 3 to 5 s with -Slowdown 4).
+carry the fighter farther than one step does (a friend's right arrow first
+takes the right fighter and steps it back to its edge of the ring, where it
+then stands still, so the computer opponent's steps cannot take the room; the
+page must count fight-two-players for it); then hold STEP IN and tap JAB with
+a second finger while it is held, and tap CROSS. It checks the steps, that the
+page counted each kind of move (fight-step, fight-punch), and that it logged no
+errors, and prints the frame cost the page measured (?stats). Last it starts
+three new fights with R, as FIGHT AGAIN and another opponent do, and prints the
+longest the page stood still between two frames at each, beside the longest
+while fighting: over 0.2 s at all three (more with -Slowdown) fails, since a
+new fight's fighters are copied, not built again (before 2026-12-22 they were,
+and the page stood still for 0.6 s on this PC and 3 to 5 s with -Slowdown 4).
 The game tells the page where its buttons are (window.__fightButtons) and
 where each fighter stands (window.__fightStands, since Fight v0.8.2).
 
@@ -57,12 +57,12 @@ where each fighter stands (window.__fightStands, since Fight v0.8.2).
 With -Fight, keep playing the left fighter for this many minutes after the
 moves above, as a busy player does (steps in and out, jabs and crosses, a
 jab thrown while stepping in), and print what the page measured over each
-10 s: the frame rate, the frame cost on average and at
-most in 19 of 20 frames, the share of frames slower than a 60 Hz screen's
-16.7 ms, and the page's memory; then the first minute against the last, to
-see whether a long fight gets slower. A bout of three one-minute rounds and
-its rests lasts about 3.5 minutes; after it the fighters stand and the world
-goes on. Each second's numbers go to output\touch_check\long_play.csv.
+10 s: the frame rate, the frame cost on average and at most in 19 of 20
+frames, the share of frames slower than a 60 Hz screen's 16.7 ms, and the
+page's memory; then the first minute against the last, to see whether a long
+fight gets slower. A bout of three one-minute rounds and its rests lasts about
+3.5 minutes; after it the fighters stand and the world goes on. Each second's
+numbers go to output\touch_check\long_play.csv.
 
 .PARAMETER Slowdown
 Runs the page's main thread this many times slower (the DevTools CPU
@@ -659,29 +659,28 @@ return await new Promise(done => {
             } while ($went * [Math]::Sign($Enough) -lt [Math]::Abs($Enough) -and (Get-Date) -lt $deadline)
             return $went
         }
-        # A friend's key, the right fighter's jab on the comma key, takes the
-        # right fighter for 10 s, in which it stands still: the computer
-        # opponent would follow the left fighter in and out and take its
-        # room. The page counts fight-two-players the first time.
+        # A friend's key, the right arrow, takes the right fighter for 10 s
+        # and steps it back to its edge of the ring, where it stands still:
+        # the computer opponent would follow the left fighter in and out and
+        # take its room. The page counts fight-two-players the first time.
         $friendEarly = (Get-Counted) -contains "fight-two-players"
-        Send-Key "keyDown" "," "Comma" 188
-        Wait-Page 0.1
-        Send-Key "keyUp" "," "Comma" 188
-        Wait-Page 0.4
+        Send-Key "keyDown" "ArrowRight" "ArrowRight" 39
+        Wait-Page 1.5
+        Send-Key "keyUp" "ArrowRight" "ArrowRight" 39
         $friend = $null
         if ($friendEarly) {
-            $problems.Add("A friend took the right fighter before the comma key was pressed (the page had counted fight-two-players), so the friend's key went unchecked.")
+            $problems.Add("A friend took the right fighter before the right arrow was pressed (the page had counted fight-two-players), so the friend's key went unchecked.")
         } elseif ((Get-Counted) -notcontains "fight-two-players") {
-            $problems.Add("The comma key, the friend's jab, did not hand the right fighter to a friend (the page did not count fight-two-players).")
+            $problems.Add("The right arrow, the friend's step back, did not hand the right fighter to a friend (the page did not count fight-two-players).")
         } else {
-            $friend = "the comma key handed the right fighter to a friend"
+            $friend = "the right arrow handed the right fighter to a friend"
         }
         # Holding a step keeps stepping, a step at a time, under a finger or
         # on a key alike (since Fight v0.8.2; before, a press took one step
         # however long it was held): it carries the fighter farther than the
         # longest single step, 0.35 body heights back and 0.29 in. From where
-        # the fighters start there is room for no more than that either way,
-        # so the fighter first steps back to the ring's edge.
+        # the fighter starts there is room for no more than that behind it,
+        # so it first steps back to the ring's edge, then in, then back.
         $walked = $null
         if ($null -eq (Get-Stands)) {
             $problems.Add("The game does not tell the page where the fighters stand (window.__fightStands), so holding a step was not checked.")

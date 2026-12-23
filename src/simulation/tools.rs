@@ -678,23 +678,9 @@ impl World {
         }
     }
 
-    /// Direction the current tool faces and strikes with.
-    pub fn tool_heading(&self) -> Vec2 {
-        self.tool.heading
-    }
-
-    /// Perpendicular to the heading, toward the hand on the hammer and bat.
-    pub fn tool_side(&self) -> Vec2 {
-        self.tool.side
-    }
-
     /// The point the hand drives, in the middle of the tool's striking part.
     pub fn tool_position(&self) -> Vec2 {
         self.tool.position
-    }
-
-    pub fn tool_velocity(&self) -> Vec2 {
-        self.tool.velocity
     }
 
     /// The knife is resting against tissue or bone it could not cut through.
