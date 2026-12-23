@@ -1592,6 +1592,21 @@ pub fn create_lone_boxer(mut materials: Materials) -> World {
     let shadow = super::one_ai::body_places(&pair, 0, 1);
     let mut world = body.clone();
     world.bodies[0].shadow = Some(shadow);
+    if crate::trying("sleeves") {
+        if let Some(rig) = world.bodies[0].fighter.clone() {
+            for side in Side::BOTH {
+                for hinge in [
+                    Hinge::Shoulder,
+                    Hinge::Elbow,
+                    Hinge::Hip,
+                    Hinge::Knee,
+                    Hinge::Ankle,
+                ] {
+                    world.add_sleeve(rig.hinge(hinge(side)));
+                }
+            }
+        }
+    }
     if crate::trying("elbow_cords") {
         if let Some(rig) = world.bodies[0].fighter.clone() {
             for side in Side::BOTH {

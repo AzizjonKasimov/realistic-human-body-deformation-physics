@@ -272,6 +272,10 @@ impl World {
             (tendon.from.bone, tendon.to.bone) = (bone(tendon.from.bone), bone(tendon.to.bone));
             self.tendons.push(tendon);
         }
+        for mut sleeve in other.sleeves {
+            (sleeve.joint, sleeve.point) = (sleeve.joint + joints, point(sleeve.point));
+            self.sleeves.push(sleeve);
+        }
         for mut vessel in other.vessels {
             (vessel.anchor_a, vessel.anchor_b) = (anchor(vessel.anchor_a), anchor(vessel.anchor_b));
             self.vessels.push(vessel);

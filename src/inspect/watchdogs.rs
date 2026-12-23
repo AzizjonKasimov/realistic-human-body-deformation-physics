@@ -252,6 +252,9 @@ const QUIET_FRAMES: i32 = 90;
 const RESTLESS_SPEED: f64 = 40.0;
 /// The slowest speed that counts as flung, in pixels per second.
 const FLUNG_FLOOR: f64 = 1000.0;
+/// The same for a body that moves by itself, 15 m/s: a side-view fighter's
+/// fist flies at 8 to 10, and its head comes down at 5 when it falls.
+const FLUNG_FLOOR_ALIVE: f64 = 4800.0;
 /// How far a triangle must reach, in square pixels, to say which way it
 /// faces.
 const FACING_AREA: f64 = 1.0;
@@ -390,7 +393,13 @@ impl Watchdogs {
     /// Nothing out of the numbers, and nothing thrown.
     fn check_motion(&mut self, frame: i32, world: &World) {
         let dt = world.materials().fixed_dt.max(1.0e-9);
-        let limit = (2.0 * self.fastest_tool).max(FLUNG_FLOOR);
+        let alive = (0..world.body_count()).any(|body| world.fighter_doing(body).is_some());
+        let floor = if alive {
+            FLUNG_FLOOR_ALIVE
+        } else {
+            FLUNG_FLOOR
+        };
+        let limit = (2.0 * self.fastest_tool).max(floor);
         for (index, point) in world.points().iter().enumerate() {
             if !finite(point.position) {
                 self.trip(

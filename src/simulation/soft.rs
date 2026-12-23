@@ -427,6 +427,7 @@ impl World {
                 self.timed("fibers", |world| world.solve_soft_springs(h));
                 self.timed("fat", |world| world.solve_soft_attachments(h));
                 self.timed("muscle ties", |world| world.solve_soft_bone_ties(h));
+                self.timed("sleeves", |world| world.solve_sleeves(h));
                 self.timed("areas", |world| world.solve_soft_areas(h));
                 if pass == 0 {
                     self.timed("posture", |world| world.solve_posture(h));
@@ -727,6 +728,7 @@ impl World {
         });
         self.timed("warm start: joints", |world| world.warm_start_joints(h));
         self.timed("warm start: tendons", |world| world.warm_start_tendons(h));
+        self.timed("warm start: sleeves", |world| world.warm_start_sleeves(h));
         self.timed("warm start: flesh follows", Self::move_flesh_with_sides);
     }
 

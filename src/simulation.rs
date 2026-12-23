@@ -52,6 +52,7 @@ mod sight;
 #[cfg(test)]
 mod skeleton_export;
 mod skin_hold;
+mod sleeves;
 mod soft;
 mod spine;
 mod stance;
@@ -94,6 +95,7 @@ pub use side_fights::{
     SideFight, BONE_SHOWS_PX, JOINT_FOLDS_DEG, LIES_AFTER_SECONDS,
 };
 pub use sight::{Doing, LandedPunch, PunchKind, Punching, Stamina, Stepping, Struck};
+pub use sleeves::Sleeve;
 pub use stance::{FootHold, HipHold, JointDrive, Limb, PostureBinding};
 pub use tendons::{Muscle, Tendon, TendonEnd};
 pub use tissue::SpringKind;
@@ -2468,6 +2470,8 @@ pub struct World {
     bone_joints: Vec<BoneJoint>,
     /// The muscles and tendons across the joints (`tendons.rs`).
     tendons: Vec<Tendon>,
+    /// The flesh across a side-view fighter's joints (`sleeves.rs`).
+    sleeves: Vec<Sleeve>,
     vessels: Vec<VesselSegment>,
     cavities: Vec<CavityRegion>,
     organs: Vec<OrganRegion>,
@@ -2713,6 +2717,7 @@ impl World {
             bone_attachments: Vec::new(),
             bone_joints: Vec::new(),
             tendons: Vec::new(),
+            sleeves: Vec::new(),
             vessels: Vec::new(),
             cavities: Vec::new(),
             organs: Vec::new(),

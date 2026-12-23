@@ -1,0 +1,256 @@
+//! The skin and muscle that run on across a side-view fighter's joints. Each
+//! part of its limbs has a sheet of flesh of its own (`fighter.rs`), like the
+//! parts of an artist's mannequin, and only the skeleton joined one part to
+//! the next. A sledgehammer on a raised forearm broke its bone and tore the
+//! muscle off it, and the forearm's flesh, with the hand in it, slid off the
+//! bone and hung in the air a forearm's length from the elbow, bare bone
+//! between. A real limb's flesh is one from the shoulder to the hand and holds
+//! a smashed limb together: skin tears at about 21 MPa (Ni Annaidh et al.
+//! 2012), so the skin round an elbow alone bears about a tonne.
+//!
+//! So the flesh nearest each joint, in the part beyond it, hangs on the joint
+//! by cords, each from a point of muscle to where the joint sits on the bone
+//! before it. The part turns about that place, so no turn of the joint
+//! stretches a cord: each is slack, `SLACK_MM` longer than it was built, and
+//! moves nothing in a body whose limbs are whole. Solved as the muscles
+//! across the front-view body's elbow are (`tendons.rs`): a one-sided soft
+//! constraint on a cord's length, speculative while slack (Box2D v3's
+//! distance joint's upper limit, Erin Catto, MIT).
+
+use super::soft::{bone_place, perpendicular, speed_up_bone, Softness};
+use super::*;
+
+/// How many points of muscle hang on each joint.
+const CORDS: usize = 6;
+
+/// How much farther from the joint than it was built a point gets before its
+/// cord pulls, in millimetres: what skin and muscle give before they pull
+/// hard, and what they are squeezed and shaken by in a brisk move, set by
+/// judgement.
+const SLACK_MM: f64 = 20.0;
+
+/// The hardest a cord pulls, in newtons: six share about a tonne.
+const STRENGTH: f64 = 1700.0;
+
+/// A cord from a point of a limb's flesh to the joint before it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sleeve {
+    /// The joint, which the cord meets where it sits on its first bone.
+    pub joint: usize,
+    /// The point of muscle, of the part beyond the joint.
+    pub point: usize,
+    /// How long the cord is when it starts to pull, in pixels.
+    pub slack: f64,
+    /// The impulse it pulled with last substep, which warm starts the next;
+    /// never more than nothing, as it only pulls.
+    pub impulse: f64,
+}
+
+/// How a cord lies when the substep began: how long, along which line from
+/// the joint to its flesh, and how its joint's bone takes a pull.
+struct SleeveLine {
+    length: f64,
+    normal: Vec2,
+    bone: usize,
+    tau: f64,
+    sigma: f64,
+    /// How hard the two ends are to move apart.
+    inverse_mass: f64,
+}
+
+impl World {
+    /// The cords of flesh across the joints.
+    pub fn sleeves(&self) -> &[Sleeve] {
+        &self.sleeves
+    }
+
+    /// Hangs the flesh beyond joint `joint` on it, the body as it was built.
+    pub(super) fn add_sleeve(&mut self, joint: usize) {
+        let held = self.bone_joints[joint];
+        let (first, second) = (self.bones[held.a], self.bones[held.b]);
+        let at = joint_seat(&held, &first, first.home_a, first.home_b);
+        let mut near: Vec<(f64, usize)> = (self.points.iter().enumerate())
+            .filter(|(_, point)| {
+                point.layer == TissueLayer::Muscle
+                    && (point.body, point.sheet) == (second.body, second.sheet)
+                    && !point.is_ghost()
+            })
+            .map(|(index, point)| (distance(point.home, at), index))
+            .collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let slack = SLACK_MM / self.mm_per_px();
+        self.sleeves
+            .extend(near.into_iter().take(CORDS).map(|(built, point)| Sleeve {
+                joint,
+                point,
+                slack: built + slack,
+                impulse: 0.0,
+            }));
+    }
+
+    fn sleeve_line(&self, sleeve: &Sleeve) -> Option<SleeveLine> {
+        let joint = self.bone_joints.get(sleeve.joint)?;
+        let (bone, point) = (self.bones.get(joint.a)?, self.points.get(sleeve.point)?);
+        let (a, b) = bone_place(bone);
+        let along = subtract(point.previous, joint_seat(joint, bone, a, b));
+        let length = hypot(along.x, along.y);
+        if length <= EPSILON {
+            return None;
+        }
+        let rest = bone.rest_length.max(EPSILON);
+        let (tau, sigma) = (joint.t_a + joint.seat.x / rest, joint.seat.y / rest);
+        // A pull at the joint's place moves the bone's ends by their shares
+        // of it, and turns the bone by the place's distance off its line.
+        let reach = (1.0 - tau).powi(2) + tau.powi(2) + 2.0 * sigma.powi(2);
+        Some(SleeveLine {
+            length,
+            normal: scale(along, 1.0 / length),
+            bone: joint.a,
+            tau,
+            sigma,
+            inverse_mass: self.inverse_masses[sleeve.point] + bone.inverse_end_mass() * reach,
+        })
+    }
+
+    /// Each cord pulls its flesh and its joint together once stretched past
+    /// its slack, and while slack only as hard as keeps it from stretching
+    /// past that within the substep; no harder than `STRENGTH`.
+    pub(super) fn solve_sleeves(&mut self, h: f64) {
+        let hertz = self.materials.bone_tie_hertz.min(0.25 / h);
+        let softness = Softness::new(2.0 * PI * hertz, self.materials.bone_tie_damping_ratio, h);
+        let most = STRENGTH * self.newtons() * h;
+        for index in 0..self.sleeves.len() {
+            let sleeve = self.sleeves[index];
+            let Some(line) = self
+                .sleeve_line(&sleeve)
+                .filter(|l| l.inverse_mass > EPSILON)
+            else {
+                self.sleeves[index].impulse = 0.0;
+                continue;
+            };
+            let bone = &self.bones[line.bone];
+            let point = &self.points[sleeve.point];
+            let (a, b) = (
+                subtract(bone.a, bone.previous_a),
+                subtract(bone.b, bone.previous_b),
+            );
+            let joint = add(
+                lerp(a, b, line.tau),
+                scale(perpendicular(subtract(b, a)), line.sigma),
+            );
+            let moved = subtract(subtract(point.position, point.previous), joint);
+            let speed = dot(line.normal, moved) / h;
+            let mass = 1.0 / line.inverse_mass;
+            let error = line.length - sleeve.slack;
+            let impulse = if error < 0.0 {
+                -mass * (speed + error / h)
+            } else {
+                softness.impulse(mass, speed, error, sleeve.impulse)
+            };
+            let total = (sleeve.impulse + impulse).clamp(-most, 0.0);
+            self.sleeves[index].impulse = total;
+            self.pull_sleeve(&sleeve, &line, total - sleeve.impulse, h);
+        }
+    }
+
+    /// Gives every cord the pull it ended the last substep with.
+    pub(super) fn warm_start_sleeves(&mut self, h: f64) {
+        for index in 0..self.sleeves.len() {
+            let sleeve = self.sleeves[index];
+            if sleeve.impulse == 0.0 {
+                continue;
+            }
+            match self.sleeve_line(&sleeve) {
+                Some(line) => self.pull_sleeve(&sleeve, &line, sleeve.impulse, h),
+                None => self.sleeves[index].impulse = 0.0,
+            }
+        }
+    }
+
+    /// Gives `sleeve`'s flesh `impulse` along `line` and its joint's bone the
+    /// same back.
+    fn pull_sleeve(&mut self, sleeve: &Sleeve, line: &SleeveLine, impulse: f64, h: f64) {
+        if impulse == 0.0 {
+            return;
+        }
+        let push = scale(line.normal, impulse);
+        let point = &mut self.points[sleeve.point];
+        let change = scale(push, self.inverse_masses[sleeve.point] * h);
+        point.position = add(point.position, change);
+        let bone = &mut self.bones[line.bone];
+        let (w, turned) = (-bone.inverse_end_mass(), perpendicular(push));
+        let change_a = scale(
+            add(scale(push, 1.0 - line.tau), scale(turned, line.sigma)),
+            w,
+        );
+        let change_b = scale(
+            subtract(scale(push, line.tau), scale(turned, line.sigma)),
+            w,
+        );
+        speed_up_bone(bone, change_a, change_b, h);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profile::{Hinge, Side};
+    use crate::scenarios::{Gesture, Play, Scenario, SCENARIO_WIDTH};
+
+    /// Plays `play` on a lone boxer, looking at it after each step.
+    fn watch(play: &str, mut look: impl FnMut(i32, &World)) {
+        let scenario = Scenario::custom(Play::Gesture(Gesture::parse(play).expect("a gesture")));
+        let mut world = create_lone_boxer(Materials::default());
+        let dt = world.materials.fixed_dt;
+        for frame in 0..scenario.frames() {
+            let input = scenario.input(frame, dt, crate::world_frame());
+            world.step(dt, &input, SCENARIO_WIDTH);
+            look(frame, &world);
+        }
+    }
+
+    /// How far joint `joint`'s nearest flesh of the part beyond it is from it.
+    fn gap(world: &World, joint: usize) -> f64 {
+        let held = &world.bone_joints[joint];
+        let first = &world.bones[held.a];
+        let at = joint_seat(held, first, first.a, first.b);
+        (world.sleeves.iter())
+            .filter(|sleeve| sleeve.joint == joint)
+            .map(|sleeve| distance(world.points[sleeve.point].position, at))
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// Every joint of the arms and legs has its cords, and none pulls while
+    /// the boxer stands, punches, is shoved over and gets up again.
+    #[test]
+    fn a_whole_body_s_sleeves_never_pull() {
+        let world = create_lone_boxer(Materials::default());
+        assert_eq!(world.sleeves.len(), 10 * CORDS);
+        let play = "fist:0.62,0.30:wait=60:punch=left:wait=40:punch=right:wait=40:down:-0.30,0.30/9:up:0.62,0.20/20:wait=200";
+        watch(play, |frame, world| {
+            let pulls = world.sleeves.iter().filter(|s| s.impulse != 0.0).count();
+            assert_eq!(pulls, 0, "step {frame}: {pulls} cords pull");
+        });
+    }
+
+    /// A sledgehammer on the raised arms breaks both forearms, and their
+    /// flesh stays at the elbows. It slid off the bone and hung in the air
+    /// up to 40 cm from them.
+    #[test]
+    fn a_broken_forearm_s_flesh_stays_at_the_elbow() {
+        let play = "hammer:0.62,0.26:wait=60:down:0.00,0.26/12:wait=10:up:0.62,0.24/14:wait=160";
+        let mut widest: f64 = 0.0;
+        let mut broken = 0;
+        watch(play, |_, world| {
+            let rig = world.bodies[0].fighter.as_ref().expect("a fighter");
+            for side in Side::BOTH {
+                let elbow = rig.hinge(Hinge::Elbow(side));
+                widest = widest.max(gap(world, elbow));
+            }
+            broken = world.bodies[0].fractures[BonePart::Forearm.index()];
+        });
+        let widest = widest * create_lone_boxer(Materials::default()).mm_per_px() / 10.0;
+        assert!(broken > 0, "no forearm broke: this test shows nothing");
+        assert!(widest < 6.0, "the flesh was {widest:.0} cm from its elbow");
+    }
+}
