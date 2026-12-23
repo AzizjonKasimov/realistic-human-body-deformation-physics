@@ -348,7 +348,7 @@ impl World {
     /// from its place on its bones as the substep began.
     fn has_strayed(&self, index: usize) -> bool {
         let point = &self.points[index];
-        if !self.side_fighter(point.body as usize) || !crate::trying("strayed") {
+        if !self.side_fighter(point.body as usize) || crate::trying("old_strayed") {
             return false;
         }
         let binding = &self.point_holds[index].posture;
@@ -893,6 +893,25 @@ mod tests {
         let mut loose = vec![muscle, skin];
         loose.sort_unstable();
         assert_eq!(changed, loose);
+    }
+
+    /// Nor any that has strayed from its place on it, however it still hangs
+    /// on: of a fighter's hip not a point 40 px off its place, but one 20 off.
+    #[test]
+    fn a_fighter_s_bone_carries_no_flesh_that_has_strayed() {
+        let mut world = create_lone_boxer(Materials::default());
+        world.measure_bone_pieces();
+        let pelvis = world.bodies[0].fighter.as_ref().expect("a fighter").pelvis;
+        let (point, _) = world.side_flesh[pelvis][0];
+        let place = world.points[point].previous;
+        for (off, carried) in [(20.0, true), (40.0, false)] {
+            world.points[point].previous.x = place.x + off;
+            world.measure_bone_pieces();
+            let carries = world.side_flesh[pelvis]
+                .iter()
+                .any(|&(index, _)| index == point);
+            assert_eq!(carries, carried, "{off} px off its place");
+        }
     }
 
     /// A fighter's wrist that has slipped out of place stays in its socket

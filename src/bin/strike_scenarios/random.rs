@@ -56,11 +56,15 @@ pub(crate) struct Targets {
 
 impl Targets {
     pub(crate) fn new() -> Self {
-        let body = settled_body(
+        Self::of(settled_body(
             SCENARIO_WIDTH,
             SCENARIO_HEIGHT,
             rp::scenarios::set_materials(),
-        );
+        ))
+    }
+
+    /// The places of `body`, standing where the scenarios stand one.
+    pub(crate) fn of(body: rp::World) -> Self {
         let frame = rp::body_frame(SCENARIO_WIDTH, SCENARIO_HEIGHT);
         let skin = body
             .points()

@@ -1592,7 +1592,8 @@ pub fn create_lone_boxer(mut materials: Materials) -> World {
     let shadow = super::one_ai::body_places(&pair, 0, 1);
     let mut world = body.clone();
     world.bodies[0].shadow = Some(shadow);
-    if crate::trying("sleeves") {
+    // Struck by tools rather than by fists, his limbs break and tear.
+    if !crate::trying("old_sleeves") {
         if let Some(rig) = world.bodies[0].fighter.clone() {
             for side in Side::BOTH {
                 for hinge in [
@@ -1604,14 +1605,6 @@ pub fn create_lone_boxer(mut materials: Materials) -> World {
                 ] {
                     world.add_sleeve(rig.hinge(hinge(side)));
                 }
-            }
-        }
-    }
-    if crate::trying("elbow_cords") {
-        if let Some(rig) = world.bodies[0].fighter.clone() {
-            for side in Side::BOTH {
-                let s = side.index();
-                world.add_arm_tendons(arm_of(side), rig.upper_arms[s], rig.forearms[s]);
             }
         }
     }

@@ -6417,8 +6417,14 @@ impl World {
             {
                 continue;
             }
-            // A back of vertebrae holds whatever strikes it.
-            if self.vertebra_name(joint.b).is_some() && crate::trying("whole_back") {
+            // A back of vertebrae holds whatever strikes it. A blow to a real
+            // one takes about 10 kN to hurt it (Bass et al. 2008, half of the
+            // dorsal blows of 10.2 kN; Forman and Perry 2015 broke ribs at
+            // their necks, and no back, at up to 10.5), a hard swing of a
+            // sledgehammer, and far more to part it. Parted at one joint, a
+            // back was solved joint by joint rather than as the chain it is
+            // (`spine.rs`), and blew the body apart within a few steps.
+            if self.vertebra_name(joint.b).is_some() && !crate::trying("old_back") {
                 self.pass_on_load(&joint);
                 continue;
             }

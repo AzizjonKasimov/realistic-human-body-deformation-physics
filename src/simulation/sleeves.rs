@@ -233,24 +233,33 @@ mod tests {
         });
     }
 
-    /// A sledgehammer on the raised arms breaks both forearms, and their
-    /// flesh stays at the elbows. It slid off the bone and hung in the air
-    /// up to 40 cm from them.
+    /// A sledgehammer on the raised arms breaks both forearms; their flesh
+    /// stays at the elbows, and two seconds later the arms hang. It slid off
+    /// the bone and hung in the air up to 40 cm from them, and one arm swung
+    /// up level again and again.
     #[test]
     fn a_broken_forearm_s_flesh_stays_at_the_elbow() {
         let play = "hammer:0.62,0.26:wait=60:down:0.00,0.26/12:wait=10:up:0.62,0.24/14:wait=160";
         let mut widest: f64 = 0.0;
         let mut broken = 0;
+        let mut hang = [0.0; 2];
         watch(play, |_, world| {
             let rig = world.bodies[0].fighter.as_ref().expect("a fighter");
             for side in Side::BOTH {
                 let elbow = rig.hinge(Hinge::Elbow(side));
                 widest = widest.max(gap(world, elbow));
+                let arm = &world.bones[rig.upper_arms[side.index()]];
+                hang[side.index()] = (arm.b.y - arm.a.y) / arm.rest_length;
             }
             broken = world.bodies[0].fractures[BonePart::Forearm.index()];
         });
         let widest = widest * create_lone_boxer(Materials::default()).mm_per_px() / 10.0;
         assert!(broken > 0, "no forearm broke: this test shows nothing");
         assert!(widest < 6.0, "the flesh was {widest:.0} cm from its elbow");
+        let down = hang.iter().all(|&down| down > 0.5);
+        assert!(
+            down,
+            "the upper arms point down by {hang:.2?} of their length"
+        );
     }
 }
