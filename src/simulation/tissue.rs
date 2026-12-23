@@ -292,7 +292,7 @@ impl World {
             }
         }
         self.settle_skin();
-        self.measure_outline_wrap();
+        self.measure_outline_wrap(true);
         self.carry_rest_tension();
     }
 
@@ -415,6 +415,7 @@ impl World {
                 continue;
             }
             spring.rest *= now / was;
+            wear.relaxed = now / was;
             wear.rest_reference = spring.rest;
             wear.prestretch = most / spring.rest;
             touched[spring.a] = true;
@@ -433,6 +434,7 @@ impl World {
                 continue;
             }
             area.rest_area *= now / was;
+            area.relaxed = (now / was) as f32;
             for corner in [area.a, area.b, area.c] {
                 touched[corner] = true;
             }

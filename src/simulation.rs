@@ -1453,6 +1453,11 @@ pub struct SpringWear {
     /// This edge is a lip of an opened tear, and `twin` is the edge across
     /// the opening from it; `MISSING_SPRING` otherwise.
     pub twin: usize,
+    /// How many times as long it rests as when the hold on its body's outline
+    /// was measured (`World::measure_outline_wrap`): the flesh round an elbow
+    /// is given a relaxed arm's lengths after that
+    /// (`World::rest_flesh_round_joints`).
+    pub relaxed: f64,
 }
 
 impl Default for SpringWear {
@@ -1469,6 +1474,7 @@ impl Default for SpringWear {
             cut: false,
             cut_at: 0.5,
             twin: MISSING_SPRING,
+            relaxed: 1.0,
         }
     }
 }
@@ -1486,6 +1492,10 @@ pub struct AreaConstraint {
     /// per metre a sheet of its tissue adds to that (`tissue.rs`).
     pub stiffness: f64,
     pub layer: TissueLayer,
+    /// How many times as large it rests as when the hold on its body's
+    /// outline was measured ([`SpringWear::relaxed`]). Half as fine as the
+    /// rest, it takes no room of its own in what the solver streams through.
+    pub relaxed: f32,
     /// The impulse it gave last substep, which warm starts the next.
     pub impulse: f64,
 }
@@ -1502,6 +1512,7 @@ impl Default for AreaConstraint {
             rest_area: 0.0,
             stiffness: 0.0,
             layer: TissueLayer::Skin,
+            relaxed: 1.0,
             impulse: 0.0,
         }
     }
@@ -3143,7 +3154,7 @@ impl World {
             ),
             stiffness: stiffness * STANDARD_AREA_STIFFNESS,
             layer,
-            impulse: 0.0,
+            ..AreaConstraint::default()
         });
     }
 

@@ -163,10 +163,11 @@ impl World {
     /// is cut or torn, the pull it carried is gone, and the edge draws back.
     /// Skin cut free of the body's skin has no body behind it, and is held by
     /// nothing.
-    pub(super) fn measure_outline_wrap(&mut self) {
+    pub(super) fn measure_outline_wrap(&mut self, first: bool) {
         let homes: Vec<Vec2> = self.points.iter().map(|point| point.home).collect();
-        let force = self.skin_pull(&homes);
+        let (force, broken) = self.skin_pull(&homes);
         let joined = self.skin_joined_to_body();
+        let before: Vec<Vec2> = self.point_holds.iter().map(|hold| hold.wrap).collect();
         for hold in &mut self.point_holds {
             hold.wrap = Vec2::default();
         }
@@ -181,7 +182,13 @@ impl World {
                     && !skin.on_cut
                     && !self.has_strayed(point)
                 {
-                    self.point_holds[point].wrap = scale(force[point], -1.0);
+                    // Where all its skin is whole, the hold is what it was.
+                    let whole = trying("w") && !first && !broken[point];
+                    self.point_holds[point].wrap = if whole {
+                        before[point]
+                    } else {
+                        scale(force[point], -1.0)
+                    };
                 }
             }
         }
@@ -249,40 +256,57 @@ impl World {
     /// The net pull the skin's springs and triangles that still hold real
     /// flesh put on each point lying at `places`. A piece of a cut reaching a
     /// ghost holds no flesh across the cut, and pulls nothing there.
-    fn skin_pull(&self, places: &[Vec2]) -> Vec<Vec2> {
+    fn skin_pull(&self, places: &[Vec2]) -> (Vec<Vec2>, Vec<bool>) {
         let mut force = vec![Vec2::default(); self.points.len()];
+        let mut broken = vec![false; self.points.len()];
         let real = |index: usize| !self.points[index].is_ghost();
-        for spring in &self.springs {
-            if spring.broken
-                || spring.layer != TissueLayer::Skin
-                || !real(spring.a)
-                || !real(spring.b)
-            {
+        for (spring, wear) in self.springs.iter().zip(&self.spring_wear) {
+            if spring.layer != TissueLayer::Skin {
                 continue;
             }
+            if spring.broken || !real(spring.a) || !real(spring.b) {
+                broken[spring.a] = true;
+                broken[spring.b] = true;
+                continue;
+            }
+            let as_measured = Spring {
+                rest: if trying("w") {
+                    spring.rest / wear.relaxed
+                } else {
+                    spring.rest
+                },
+                ..*spring
+            };
             let (a, b) = (places[spring.a], places[spring.b]);
             let along = subtract(b, a);
             let length = hypot(along.x, along.y);
             if length < EPSILON {
                 continue;
             }
-            let (stiffness, rest) = self.spring_stiffness_at(spring, length);
+            let (stiffness, rest) = self.spring_stiffness_at(&as_measured, length);
             let pull = scale(along, stiffness / KG_PER_MASS * (length - rest) / length);
             force[spring.a] = add(force[spring.a], pull);
             force[spring.b] = subtract(force[spring.b], pull);
         }
         for area in &self.areas {
-            if area.layer != TissueLayer::Skin
-                || area.rest_area.abs() <= EPSILON
-                || !self.area_alive(area)
-                || !(real(area.a) && real(area.b) && real(area.c))
-            {
+            if area.layer != TissueLayer::Skin || area.rest_area.abs() <= EPSILON {
                 continue;
             }
             let corners = [area.a, area.b, area.c];
+            if !self.area_alive(area) || !corners.into_iter().all(real) {
+                for corner in corners {
+                    broken[corner] = true;
+                }
+                continue;
+            }
             let [a, b, c] = corners.map(|corner| places[corner]);
-            let stiffness = area.stiffness / KG_PER_MASS / area.rest_area.abs();
-            let squeeze = stiffness * (signed_area(a, b, c) - area.rest_area);
+            let rest_area = if trying("w") {
+                area.rest_area / f64::from(area.relaxed)
+            } else {
+                area.rest_area
+            };
+            let stiffness = area.stiffness / KG_PER_MASS / rest_area.abs();
+            let squeeze = stiffness * (signed_area(a, b, c) - rest_area);
             let gradients = [
                 Vec2 {
                     x: (b.y - c.y) * 0.5,
@@ -301,7 +325,7 @@ impl World {
                 force[corner] = subtract(force[corner], scale(gradient, squeeze));
             }
         }
-        force
+        (force, broken)
     }
 
     /// Holds each point of the skin's outline against the pull its skin
@@ -311,7 +335,7 @@ impl World {
     /// the outline itself would drive it round in a flutter.
     pub(super) fn pull_outline_round(&mut self, h: f64) {
         if self.outline_wrap_stale {
-            self.measure_outline_wrap();
+            self.measure_outline_wrap(false);
         }
         let turns = self.bone_turns();
         for index in 0..self.points.len() {
