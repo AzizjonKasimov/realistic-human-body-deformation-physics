@@ -259,50 +259,91 @@ impl World {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
+    use super::super::many_falls::{fighters_on, Changed, Judged};
+    use super::super::on_all_cores::all_in_order;
+    use super::super::side_fights::JOINT_FOLDS_DEG;
     use super::*;
     use crate::profile::{Hinge, Side};
     use crate::scenarios::SCENARIO_WIDTH;
 
-    /// The farthest the right fighter's joint `hinge` stands past its range,
-    /// its own muscles not pushing it there, in degrees, and whether it slips
-    /// out of place or tears: told `made`, it is let go limp `delay` steps
-    /// into that move and shoved over with `shove` newton seconds, and lies as
-    /// it falls, the floor's push on a hand or foot passed on through a joint
-    /// at its stop (`passes` 1) or not (0).
-    fn knocked_down(
-        made: Move,
-        delay: usize,
-        shove: f64,
-        hinge: Hinge,
-        passes: f64,
-    ) -> (f64, bool) {
-        knocked_down_ends(made, delay, shove, &[hinge], passes)[0]
-    }
+    /// A fall: the move the right fighter makes, how many steps into it it is
+    /// let go limp, and how hard it is shoved over as it goes, in newton
+    /// seconds: back, or forward below 0.
+    type Fall = (Move, usize, f64);
 
-    /// `knocked_down` for several joints of the one fall.
-    fn knocked_down_ends(
-        made: Move,
-        delay: usize,
-        shove: f64,
-        hinges: &[Hinge],
-        passes: f64,
-    ) -> Vec<(f64, bool)> {
-        let materials = Materials {
-            stops_bear_floor: passes,
-            ..Materials::default()
-        };
-        let mut world = create_side_fighters_at(materials, 1.0);
-        let rig = world.bodies[1].fighter.clone().unwrap();
-        let joints: Vec<usize> = hinges.iter().map(|&hinge| rig.hinge(hinge)).collect();
+    /// The joints of a fighter's hands and feet.
+    const HINGES: [Hinge; 4] = [
+        Hinge::Wrist(Side::Lead),
+        Hinge::Wrist(Side::Rear),
+        Hinge::Ankle(Side::Lead),
+        Hinge::Ankle(Side::Rear),
+    ];
+
+    /// Falls onto a foot and falls onto a hand, each with the joint it folds
+    /// past its range when the floor pushes that foot or hand alone. A foot
+    /// folds in each on every body tried (`many_falls`). A hand comes down so
+    /// only when the arm happens to stand right, in some of its falls on each
+    /// body, so there are more of them.
+    const FALLS: [(&str, &[(Fall, Hinge)]); 2] = [
+        (
+            "ankle",
+            &[
+                ((Move::StepOut, 12, -140.0), Hinge::Ankle(Side::Lead)),
+                ((Move::StepOut, 16, -140.0), Hinge::Ankle(Side::Lead)),
+                ((Move::StepIn, 16, -120.0), Hinge::Ankle(Side::Lead)),
+                ((Move::Cross, 12, 60.0), Hinge::Ankle(Side::Rear)),
+                ((Move::Jab, 16, 60.0), Hinge::Ankle(Side::Rear)),
+                ((Move::StepIn, 12, 80.0), Hinge::Ankle(Side::Rear)),
+            ],
+        ),
+        (
+            "wrist",
+            &[
+                ((Move::Jab, 8, 50.0), Hinge::Wrist(Side::Rear)),
+                ((Move::Jab, 8, 60.0), Hinge::Wrist(Side::Rear)),
+                ((Move::Jab, 8, 70.0), Hinge::Wrist(Side::Rear)),
+                ((Move::Jab, 9, 60.0), Hinge::Wrist(Side::Rear)),
+                ((Move::Jab, 9, 70.0), Hinge::Wrist(Side::Rear)),
+                ((Move::Cross, 4, 60.0), Hinge::Wrist(Side::Rear)),
+                ((Move::StepIn, 18, 70.0), Hinge::Wrist(Side::Lead)),
+                ((Move::StepIn, 20, 70.0), Hinge::Wrist(Side::Lead)),
+                ((Move::StepIn, 20, 80.0), Hinge::Wrist(Side::Lead)),
+                ((Move::StepIn, 20, 90.0), Hinge::Wrist(Side::Lead)),
+            ],
+        ),
+    ];
+
+    /// How long two fighters stand before the right one makes its move, and
+    /// how long a fall is followed once it is let go, in steps: by then its
+    /// hands and feet have folded as far as they do.
+    const STANDS: usize = 80;
+    const FALLS_FOR: usize = 60;
+
+    /// The farthest each wrist and ankle of the right fighter (`HINGES`) stands
+    /// past its range in `fall`, its own muscles not pushing it there, in
+    /// degrees, and whether it slips out of place or tears. `stood` are two
+    /// fighters that have stood for `STANDS`; the floor pushes a hand or foot
+    /// at its stop with the piece before its joint, or `alone`.
+    fn knocked_down(
+        stood: &World,
+        (made, delay, shove): Fall,
+        alone: bool,
+    ) -> [(f64, bool); HINGES.len()] {
+        let mut world = stood.clone();
+        if alone {
+            world.materials.stops_bear_floor = 0.0;
+        }
+        let rig = world.bodies[1].fighter.clone().expect("a fighter");
+        let joints = HINGES.map(|hinge| rig.hinge(hinge));
         let dt = world.materials.fixed_dt;
-        let mut folded = vec![0.0_f64; joints.len()];
-        for step in 0..220 {
+        let mut folded = [0.0_f64; HINGES.len()];
+        for step in 0..=delay + FALLS_FOR {
             let mut input = InputState::default();
-            if step == 80 {
+            if step == 0 {
                 input.moves[0] = Some((1, made));
             }
-            if step == 80 + delay {
+            if step == delay {
                 world.drop_fighter(1, 10.0, shove);
             }
             world.step(dt, &input, SCENARIO_WIDTH);
@@ -313,87 +354,76 @@ mod tests {
                 }
             }
         }
-        joints
-            .iter()
-            .zip(folded)
-            .map(|(&joint, folded)| {
-                let joint = world.bone_joints[joint];
-                (folded, joint.subluxated || joint.broken)
-            })
-            .collect()
+        std::array::from_fn(|place| {
+            let joint = world.bone_joints[joints[place]];
+            (folded[place], joint.subluxated || joint.broken)
+        })
     }
 
     /// A fighter knocked out as it punches falls onto the arm it had out, and
     /// one knocked out stepping onto its feet: the floor pushes the hand or
     /// the foot and the piece before its joint as one once the joint stands at
-    /// its stop, so that the wrist and the ankles stay near their ranges.
+    /// its stop, so that the wrists and the ankles stay near their ranges.
     /// Pushed alone, the hand or the foot is turned on past them by the body's
     /// weight: a fighter of before, knocked out onto its outstretched arm,
     /// folded its wrist 65 degrees past its range, and it tore.
     #[test]
     fn a_fighter_knocked_out_onto_a_hand_or_a_foot_keeps_its_joint_near_its_range() {
-        for (made, delay, shove, hinge) in [
-            (Move::Cross, 20, 60.0, Hinge::Wrist(Side::Lead)),
-            (Move::Jab, 16, 60.0, Hinge::Ankle(Side::Rear)),
-            (Move::StepOut, 10, -140.0, Hinge::Ankle(Side::Lead)),
-        ] {
-            let (with, hurt) = knocked_down(made, delay, shove, hinge, 1.0);
-            let (alone, _) = knocked_down(made, delay, shove, hinge, 0.0);
-            println!("{hinge:?}: {with:.0} degrees past its range at the most, {alone:.0} with its end pushed alone");
-            assert!(!hurt, "the {hinge:?} slipped out of place or tore");
-            assert!(
-                with < 16.0 && with < 0.7 * alone,
-                "the {hinge:?} folded {with:.0} degrees past its range, {alone:.0} with its end pushed alone"
-            );
-        }
+        judge_falls_onto_ends(&[]).settle();
     }
 
-    /// The falls that fold a wrist or an ankle most with the hand or the foot
-    /// pushed alone (`knocked_down`), over a grid of them, to aim
-    /// `a_fighter_knocked_out_onto_a_hand_or_a_foot_keeps_its_joint_near_its_range`
-    /// again after a change to the body moves how fighters fall (`cargo test
-    /// --release --lib print_falls_onto_ends -- --ignored --nocapture`).
-    #[test]
-    #[ignore = "prints which falls fold a wrist or an ankle; run with --ignored --nocapture"]
-    fn print_falls_onto_ends() {
-        if let Ok(set) = std::env::var("RP_SET") {
-            crate::scenarios::use_settings(crate::parse_settings(&[set]).expect("RP_SET"));
+    /// The ankles and the wrists are each judged by how far they fold on
+    /// average over the falls onto them, against how far they do with the foot
+    /// or hand pushed alone: on 14 sound bodies an ankle 5 degrees against 17
+    /// to 18, a wrist 0.39 to 0.48 times as far, and none in any fall more than
+    /// 18.
+    pub(in crate::simulation) fn judge_falls_onto_ends(changed: &Changed) -> Judged {
+        let mut stood = fighters_on(changed, 1.0);
+        let dt = stood.materials.fixed_dt;
+        for _ in 0..STANDS {
+            stood.step(dt, &InputState::default(), SCENARIO_WIDTH);
         }
-        let mut falls = Vec::new();
-        for (made, shoves) in [
-            (Move::Jab, [60.0, 100.0, -60.0]),
-            (Move::Cross, [60.0, 100.0, -60.0]),
-            (Move::StepOut, [-140.0, -120.0, -100.0]),
-            (Move::StepIn, [-120.0, -90.0, 80.0]),
-        ] {
-            for delay in [4, 8, 10, 12, 14, 16, 20] {
-                for shove in shoves {
-                    falls.push((made, delay, shove));
+        let mut judged = Judged::default();
+        // The farthest any of the four folds in any fall, and which in which.
+        let mut most = (0.0, String::new());
+        for (joint, falls) in FALLS {
+            let played = all_in_order(2 * falls.len(), |index| {
+                knocked_down(&stood, falls[index / 2].0, index % 2 == 1)
+            });
+            // On average over the falls: with the piece before it, and alone.
+            let mut means = [0.0; 2];
+            for (&((made, delay, shove), onto), ways) in falls.iter().zip(played.chunks(2)) {
+                let fall = format!("{made:?} {delay} steps, {shove:+.0} N s");
+                let place = HINGES.iter().position(|&hinge| hinge == onto);
+                let place = place.expect("one of the four");
+                judged.fall(format!(
+                    "{fall}: {onto:?} {:.1} degrees past its range, {:.1} pushed alone",
+                    ways[0][place].0, ways[1][place].0
+                ));
+                for (mean, way) in means.iter_mut().zip(ways) {
+                    *mean += way[place].0 / falls.len() as f64;
+                }
+                for (hinge, &(folded, hurt)) in HINGES.iter().zip(&ways[0]) {
+                    if folded > most.0 {
+                        most = (folded, format!("{hinge:?}, {fall}"));
+                    }
+                    judged.ask(!hurt, || format!("{fall}: {hinge:?} slipped or tore"));
                 }
             }
+            let [with, alone] = means;
+            let reads = format!(
+                "the {joint} folds {with:.1} degrees past its range on average, {alone:.1} pushed alone"
+            );
+            judged.ask(alone >= 3.0, || {
+                format!("{reads}: these falls show nothing")
+            });
+            judged.number(with < 0.7 * alone, reads);
         }
-        let hinges = [
-            Hinge::Wrist(Side::Lead),
-            Hinge::Wrist(Side::Rear),
-            Hinge::Ankle(Side::Lead),
-            Hinge::Ankle(Side::Rear),
-        ];
-        let played = on_all_cores::all_in_order(falls.len(), |index| {
-            let (made, delay, shove) = falls[index];
-            knocked_down_ends(made, delay, shove, &hinges, 0.0)
-        });
-        for ((made, delay, shove), folds) in falls.iter().zip(played) {
-            for (hinge, (folded, hurt)) in hinges.iter().zip(folds) {
-                if folded > 16.0 {
-                    let (with, slipped) = knocked_down(*made, *delay, *shove, *hinge, 1.0);
-                    println!(
-                        "{made:?} {delay:>2} steps {shove:+4.0} N s, {hinge:?}: {folded:.0} degrees past its range pushed alone{}, {with:.0} with the piece before it{}",
-                        if hurt { " (hurt)" } else { "" },
-                        if slipped { " (hurt)" } else { "" }
-                    );
-                }
-            }
-        }
+        judged.number(
+            most.0 < JOINT_FOLDS_DEG,
+            format!("the farthest of all {:.1} ({})", most.0, most.1),
+        );
+        judged
     }
 
     /// The floor's push is passed on only for a fighter that is down: one on
