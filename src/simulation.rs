@@ -21,6 +21,8 @@ mod grid;
 mod journal;
 pub(crate) mod kept;
 mod knockout;
+#[cfg(test)]
+mod many_falls;
 mod motion;
 mod mover;
 #[cfg(test)]

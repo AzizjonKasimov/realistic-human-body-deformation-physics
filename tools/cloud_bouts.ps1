@@ -93,25 +93,13 @@ $numbers = @(foreach ($part in $Seeds -split ",") {
         }
     })
 
-# The full SHA of the engine commit $Name, which GitHub must hold.
-function Get-EngineOnGitHub([string]$Name) {
-    $sha = "$(& git -C $repoRoot rev-parse --verify --quiet "$Name^{commit}")".Trim()
-    if (-not $sha) {
-        throw "git knows no engine commit $Name here"
-    }
-    if (-not (Test-OnGitHub $repoRoot $sha)) {
-        throw "the engine's commit $Name ($($sha.Substring(0, 10))) is not on GitHub: push its branch first"
-    }
-    return $sha
-}
-
 if (-not $Game) {
     $Game = (Get-Content -LiteralPath (Join-Path $repoRoot "web\fight.version") | Select-Object -First 1).Trim()
 }
-$first = Get-EngineOnGitHub $Engine
+$first = Get-CommitOnGitHub $Engine
 $sides = @([pscustomobject]@{ Letter = "a"; Engine = $first; Set = $Set })
 if ($AgainstEngine -or $AgainstSet) {
-    $second = if ($AgainstEngine) { Get-EngineOnGitHub $AgainstEngine } else { $first }
+    $second = if ($AgainstEngine) { Get-CommitOnGitHub $AgainstEngine } else { $first }
     $sides += [pscustomobject]@{ Letter = "b"; Engine = $second; Set = $AgainstSet }
 }
 # What sets the sides apart names them.

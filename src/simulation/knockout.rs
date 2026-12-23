@@ -215,7 +215,9 @@ impl World {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
+    use super::super::many_falls::{fighters_on, Changed, Judged};
+    use super::super::on_all_cores::all_in_order;
     use super::*;
     use crate::scenarios::SCENARIO_WIDTH;
 
@@ -266,60 +268,86 @@ mod tests {
         }
     }
 
+    /// How far apart two fighters stand when one jabs the other out, in body
+    /// heights: the jab lands well from each.
+    const JABBED_FROM: [f64; 8] = [0.50, 0.51, 0.52, 0.53, 0.54, 0.55, 0.56, 0.57];
+
+    /// How much longer a blow a whole limit past the knockout limit keeps a
+    /// fighter down here, in seconds: 15 as built
+    /// (`rise::KNOCKOUT_MORE_SECONDS`), so that how hard a jab landed made it
+    /// lie 3 to 12 s.
+    const LONGER: f64 = 2.0;
+
+    /// How long a fighter has to get up once it comes to, in seconds, and how
+    /// long it is watched once it has: the AI gets it up within 3 s after 97
+    /// falls in 100, and begins again after 5 (`rise::PATIENCE_SECONDS`).
+    const UP_WITHIN: f64 = 10.0;
+    const WATCHED_UP: f64 = 2.0;
+
+    /// The last step of a fall that never ends as it should: the jab, 8 s limp,
+    /// `UP_WITHIN`, and `WATCHED_UP`.
+    const LAST: usize = 1330;
+
     /// What became of a fighter a jab knocked out (`knocked_out_by_a_jab`).
+    #[derive(Default)]
     struct KnockedOut {
-        /// The step it was knocked out on.
+        /// The step it was knocked out on, and how long the blow keeps it limp,
+        /// in seconds.
         out_at: Option<usize>,
-        /// How high its hips and its head lay, in centimetres, over two
-        /// seconds later.
-        lying: (f64, f64),
-        seen_getting_up: bool,
-        /// The step it stood on its feet again, and whether it was down at the
-        /// end.
+        limp_for: f64,
+        /// The step its muscles came back on; and just before, how high its hips
+        /// and its head lay, in centimetres, and how far its joints hung from
+        /// how it stood as the jab was asked for, on average, in degrees.
+        woke_at: Option<usize>,
+        lay: [f64; 2],
+        hung: f64,
+        /// The step it stood on its feet again on, and whether it went down
+        /// once more while it was watched.
         up_at: Option<usize>,
-        down: bool,
-        /// How high both fighters' hips stood at the start and at the end.
-        stood: f64,
-        stand: [f64; 2],
-        /// Whether either is knocked out at the end.
+        fell_again: bool,
+        /// How much lower the other's hips and its own were at the end than as
+        /// the jab was asked for, in centimetres.
+        sank: [f64; 2],
+        /// Whether either was out at the end, or the other went down.
         out: bool,
-        /// The joints torn and slipped, and the bones broken.
-        hurt: (i32, i32, i32),
+        other_fell: bool,
         /// The first step the other punched at it on while it was down.
         punched_down: Option<usize>,
+        /// The joints torn and slipped and the bones broken, of both.
+        hurt: i32,
     }
 
     /// Two fighters `spacing` body heights apart, the right one's head taking
     /// less than a jab gives (`Materials::knockout_turn` at 10 rad/s): the left
     /// one jabs at step 100, steps back as a referee would send it, and is told
     /// to punch on while the right one is down, as that one is told to step in.
-    fn knocked_out_by_a_jab(spacing: f64) -> KnockedOut {
-        let mut world = create_side_fighters_at(Materials::default(), spacing);
+    fn knocked_out_by_a_jab(changed: &Changed, spacing: f64) -> KnockedOut {
+        let mut world = fighters_on(changed, spacing);
         world.keep_journal();
         world.materials.knockout_turn = 10.0;
+        world.materials.knockout_more_seconds = LONGER;
         let dt = world.materials.fixed_dt;
-        let rig = world.bodies[1].fighter.clone().unwrap();
+        let steps = |seconds: f64| (seconds / dt).round() as usize;
+        let rigs = [0, 1].map(|body: usize| world.bodies[body].fighter.clone().expect("a fighter"));
         let cm = world.mm_per_px() * 0.1;
         let up = |world: &World, at: Vec2| (world.floor_y() - at.y) * cm;
-        let hips = |world: &World, body: usize| {
-            let rig = world.bodies[body].fighter.as_ref().unwrap();
-            up(world, world.bones[rig.pelvis].b)
+        let hips =
+            |world: &World| [0, 1].map(|body: usize| up(world, world.bones[rigs[body].pelvis].b));
+        let head = |world: &World| {
+            let skull = world.bones[rigs[1].skull];
+            up(world, lerp(skull.a, skull.b, 0.5))
         };
-        let mut seen = KnockedOut {
-            out_at: None,
-            lying: (f64::INFINITY, f64::INFINITY),
-            seen_getting_up: false,
-            up_at: None,
-            down: false,
-            stood: hips(&world, 0),
-            stand: [0.0; 2],
-            out: false,
-            hurt: (0, 0, 0),
-            punched_down: None,
+        let turns = |world: &World| {
+            rigs[1]
+                .hinges
+                .map(|joint| world.joint_turn(joint).unwrap_or(0.0))
         };
-        for step in 0..900 {
+        let mut seen = KnockedOut::default();
+        let (mut stood, mut stance) = ([0.0; 2], turns(&world));
+        for step in 0..LAST {
             let mut input = InputState::default();
             if step == 100 {
+                (stood, stance) = (hips(&world), turns(&world));
                 input.moves[0] = Some((0, Move::Jab));
             }
             if [130, 175, 220, 265].contains(&step) {
@@ -331,7 +359,9 @@ mod tests {
                 input.moves[1] = Some((1, Move::StepIn));
                 input.moves[2] = Some((0, Move::Cross));
             }
+            let (lay, lies) = ([hips(&world)[1], head(&world)], turns(&world));
             world.step(dt, &input, SCENARIO_WIDTH);
+            let down = world.fighter_fallen(1);
             if step > 140
                 && seen.up_at.is_none()
                 && seen.punched_down.is_none()
@@ -342,107 +372,151 @@ mod tests {
             if world.knocked_out(1) && seen.out_at.is_none() {
                 seen.out_at = Some(step);
             }
-            if step == 250 {
-                let skull = world.bones[rig.skull];
-                seen.lying = (hips(&world, 1), up(&world, lerp(skull.a, skull.b, 0.5)));
+            if seen.woke_at.is_none()
+                && world.fighter_doing(1).is_some_and(|doing| doing.getting_up)
+            {
+                (seen.woke_at, seen.lay) = (Some(step), lay);
+                let hung = lies
+                    .iter()
+                    .zip(&stance)
+                    .map(|(now, was)| wrap_angle(now - was).abs());
+                seen.hung = hung.sum::<f64>().to_degrees() / stance.len() as f64;
             }
-            seen.seen_getting_up |= world.fighter_doing(1).is_some_and(|doing| doing.getting_up);
-            if seen.out_at.is_some() && seen.up_at.is_none() && !world.fighter_fallen(1) {
-                seen.up_at = Some(step);
+            match seen.up_at {
+                None if seen.out_at.is_some() && !down => seen.up_at = Some(step),
+                Some(_) => seen.fell_again |= down,
+                None => {}
+            }
+            seen.other_fell |= world.fighter_fallen(0);
+            // Watched long enough on its feet, or not up in time, or never out.
+            let since = |from: Option<usize>| from.map_or(0, |from| step - from);
+            if since(seen.up_at) >= steps(WATCHED_UP)
+                || (seen.up_at.is_none() && since(seen.woke_at) >= steps(UP_WITHIN))
+                || (seen.out_at.is_none() && step >= 130)
+            {
+                break;
             }
         }
-        seen.down = world.fighter_fallen(1);
-        seen.stand = [hips(&world, 0), hips(&world, 1)];
+        let now = hips(&world);
+        seen.sank = [0, 1].map(|body: usize| stood[body] - now[body]);
         seen.out = world.knocked_out(0) || world.knocked_out(1);
-        seen.hurt = (
-            world.stats.broken_bone_joints,
-            world.stats.bone_joint_subluxations,
-            world.stats.fractured_bones,
-        );
-        seen
-    }
-
-    /// What becomes of a fighter a jab knocks out from a few distances, to aim
-    /// `a_fighter_knocked_out_lies_limp_then_gets_up` again after a change to
-    /// the body moves how it falls (`cargo test --release --lib
-    /// print_knocked_out_by_jabs -- --ignored --nocapture`; `RP_SET=NAME=VALUE`
-    /// for a body built another way).
-    #[test]
-    #[ignore = "prints what becomes of fighters knocked out; run with --ignored --nocapture"]
-    fn print_knocked_out_by_jabs() {
-        if let Ok(set) = std::env::var("RP_SET") {
-            crate::scenarios::use_settings(crate::parse_settings(&[set]).expect("RP_SET"));
-        }
-        let spacings: Vec<f64> = (0..16).map(|k| 0.50 + 0.005 * f64::from(k)).collect();
-        let played = on_all_cores::all_in_order(spacings.len(), |index| {
-            knocked_out_by_a_jab(spacings[index])
+        seen.hurt = world.stats.broken_bone_joints
+            + world.stats.bone_joint_subluxations
+            + world.stats.fractured_bones;
+        let blow = world.journal().and_then(|journal| {
+            let mut out = journal.events.iter();
+            out.find(|event| event.kind == EventKind::KnockedOut)
         });
-        for (spacing, seen) in spacings.iter().zip(played) {
-            println!(
-                "{spacing:.3} body heights: out at {:?}, hips {:.0} and head {:.0} cm up lying, up at {:?}, down at the end {}, hips {:.0} cm up at the start and {:.0} and {:.0} at the end, joints torn, slipped, bones broken {:?}, punched while down {:?}",
-                seen.out_at,
-                seen.lying.0,
-                seen.lying.1,
-                seen.up_at,
-                seen.down,
-                seen.stood,
-                seen.stand[0],
-                seen.stand[1],
-                seen.hurt,
-                seen.punched_down
-            );
-        }
+        seen.limp_for = blow.map_or(0.0, |blow| {
+            world.materials.knockout_seconds + LONGER * (blow.value / blow.limit - 1.0)
+        });
+        seen
     }
 
     /// A jab knocks out a fighter whose head takes less than it gives, here
     /// with the limit lowered under what a jab landed well gives (10 rad/s
     /// within the blow): the fighter goes limp, falls, and lies limp
     /// for as long as the blow sets, taking no moves. Then it comes to and
-    /// gets up (`rise.rs`), seen getting up, and stands, no joint of it out
-    /// and no bone broken. The fighter that threw it stands on, steps back as
-    /// a referee would send it, and throws no punch at it until it stands.
-    /// From some distances a limp fighter comes to rest propped on its own
-    /// folded limbs, its head high (`print_knocked_out_by_jabs`); from this one
-    /// it lies flat.
+    /// gets up (`rise.rs`), and stands, no joint of it out and no bone broken.
+    /// The fighter that threw it stands on, steps back as a referee would send
+    /// it, and throws no punch at it until it stands.
     #[test]
     fn a_fighter_knocked_out_lies_limp_then_gets_up() {
-        let seen = knocked_out_by_a_jab(0.50);
-        assert!(
-            seen.punched_down.is_none(),
-            "a fighter punched at one down on the floor, at step {:?}",
-            seen.punched_down
-        );
-        assert!(
-            seen.out_at.is_some_and(|step| (100..130).contains(&step)),
-            "knocked out at step {:?}",
-            seen.out_at
-        );
-        let (lying_hips, lying_head) = seen.lying;
-        assert!(
-            lying_hips < 35.0 && lying_head < 30.0,
-            "over two seconds after a knockout the fighter's hips were {lying_hips:.0} cm up and its head {lying_head:.0}"
-        );
-        assert!(
-            seen.seen_getting_up,
-            "the fighter was never seen getting up"
-        );
-        assert!(
-            seen.up_at.is_some_and(|step| step < 720) && !seen.down,
-            "the knocked-out fighter stood again on step {:?}, and is down now: {}",
-            seen.up_at,
-            seen.down
-        );
-        for (body, stands) in seen.stand.into_iter().enumerate() {
-            assert!(
-                (stands - seen.stood).abs() < 10.0 && !seen.out,
-                "fighter {body} had its hips {:.0} cm up at the start and now {stands:.0}",
-                seen.stood
+        judge_knockouts_by_a_jab(&[]).settle();
+    }
+
+    /// What held in all 196 falls of 14 sound bodies is asked of each fall. How
+    /// a limp fighter comes to rest, flat or propped on its own folded limbs
+    /// with its head high, changes with where the jab came from and with any
+    /// change to the body, so how it lies and how it stands again are judged on
+    /// average. On sound bodies its joints hang 54 to 59 degrees from its
+    /// stance, against 1 to 4 where its muscles go on holding the stance and 30
+    /// to 40 where they hold it as it falls; its hips lie 25 to 36 cm up and its
+    /// head 23 to 40; it is on its feet after 1.8 to 2.6 s, and then its hips
+    /// are up to 2 cm lower than before and the other's 7 to 10.
+    pub(in crate::simulation) fn judge_knockouts_by_a_jab(changed: &Changed) -> Judged {
+        let played = all_in_order(JABBED_FROM.len(), |index| {
+            knocked_out_by_a_jab(changed, JABBED_FROM[index])
+        });
+        let dt = Materials::default().fixed_dt;
+        let seconds = |from: Option<usize>, to: Option<usize>| Some((to? - from?) as f64 * dt);
+        let mut judged = Judged::default();
+        for (from, seen) in JABBED_FROM.iter().zip(&played) {
+            let named = format!("jabbed from {from:.2} body heights");
+            let limp = seconds(seen.out_at, seen.woke_at);
+            let rose = seconds(seen.woke_at, seen.up_at);
+            judged.fall(format!(
+                "{named}: out at {:?}, limp {:.2} s of {:.2}, its hips {:.0} and its head {:.0} cm up and its joints {:.0} degrees from its stance, on its feet {:.1} s after it came to, down again {}, the hips {:.0} cm lower and the other's {:.0}",
+                seen.out_at,
+                limp.unwrap_or(f64::NAN),
+                seen.limp_for,
+                seen.lay[0],
+                seen.lay[1],
+                seen.hung,
+                rose.unwrap_or(f64::NAN),
+                seen.fell_again,
+                seen.sank[1],
+                seen.sank[0]
+            ));
+            judged.ask(
+                seen.out_at.is_some_and(|step| (100..130).contains(&step)),
+                || format!("{named}, it was knocked out at step {:?}", seen.out_at),
             );
+            judged.ask(
+                limp.is_some_and(|limp| (limp - seen.limp_for).abs() < 2.5 * dt),
+                || {
+                    format!(
+                        "{named}, it lay limp {limp:?} s, where the blow sets {:.2}",
+                        seen.limp_for
+                    )
+                },
+            );
+            judged.ask(rose.is_some() && !seen.out, || {
+                format!("{named}, it was not on its feet {UP_WITHIN:.0} s after it came to")
+            });
+            judged.ask(seen.punched_down.is_none(), || {
+                format!(
+                    "{named}, it was punched at while down, at step {:?}",
+                    seen.punched_down
+                )
+            });
+            judged.ask(!seen.other_fell, || {
+                format!("{named}, the other fighter went down")
+            });
+            judged.ask(seen.hurt == 0, || {
+                format!("{named}, {} joints or bones gave way", seen.hurt)
+            });
         }
-        assert_eq!(
-            seen.hurt,
-            (0, 0, 0),
-            "joints torn; joints slipped; bones broken"
+        let mean = |of: &dyn Fn(&KnockedOut) -> f64| {
+            played.iter().map(of).sum::<f64>() / played.len() as f64
+        };
+        let lay = [0, 1].map(|part: usize| mean(&|seen| seen.lay[part]));
+        let hung = mean(&|seen| seen.hung);
+        judged.number(
+            hung > 47.0 && lay[0] < 45.0 && lay[1] < 55.0,
+            format!(
+                "limp, its joints hang {hung:.0} degrees from its stance on average, its hips lie {:.0} cm up and its head {:.0}",
+                lay[0], lay[1]
+            ),
         );
+        let steady = played.iter().filter(|seen| !seen.fell_again).count();
+        let rose = mean(&|seen| seconds(seen.woke_at, seen.up_at).unwrap_or(UP_WITHIN));
+        judged.number(
+            rose < 4.0 && steady + 1 >= played.len(),
+            format!(
+                "it is on its feet {rose:.1} s after it comes to, {steady} of {} times to stay",
+                played.len()
+            ),
+        );
+        let sank = [0, 1].map(|body: usize| mean(&|seen| seen.sank[body]));
+        // The other stepped back, and stands in the crouch its AI likes.
+        judged.number(
+            sank[1].abs() < 10.0 && sank[0].abs() < 15.0,
+            format!(
+                "then its hips are {:.1} cm lower than before the jab and the other's {:.1}",
+                sank[1], sank[0]
+            ),
+        );
+        judged
     }
 }
