@@ -102,6 +102,7 @@ foreach ($set in $named) {
         }
         continue
     }
-    Write-Host "== $($set.Name): join its $($played.Count) of $Parts parts with strike_scenarios $($set.Options)$(-join ($played | ForEach-Object { " --join `"$_`"" }))"
+    $joins = ($played | ForEach-Object { '--join "{0}"' -f $_ }) -join " "
+    Write-Host "== $($set.Name): join its $(@($played).Count) of $Parts parts with strike_scenarios $($set.Options) $joins"
 }
 Write-Host "==> $folder"

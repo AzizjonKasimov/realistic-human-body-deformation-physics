@@ -1558,6 +1558,24 @@ impl World {
         }
     }
 
+    /// Joint `joint` tore apart: if that leaves its limb hanging, its muscles
+    /// let go.
+    pub(super) fn let_go_of_torn_limb(&mut self, joint: &BoneJoint) {
+        if !trying("l") {
+            return;
+        }
+        let Some((inner, outer)) = self.bones.get(joint.a).zip(self.bones.get(joint.b)) else {
+            return;
+        };
+        let (inner, outer, limb) = (inner.part, outer.part, outer.limb);
+        if matches!(
+            (inner, outer),
+            (BonePart::Collarbone, BonePart::UpperArm) | (BonePart::UpperArm, BonePart::Forearm)
+        ) {
+            self.let_limb_go(self.joint_body(joint), limb);
+        }
+    }
+
     /// The muscles of body `body`'s `limb` let go, as a broken bone makes
     /// them, and it hangs, only damped: as a person's arm hangs once they are
     /// knocked out.

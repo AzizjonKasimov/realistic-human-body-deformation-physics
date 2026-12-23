@@ -3,7 +3,46 @@
 
 use super::*;
 
+/// How far off its place on the bones, in pixels, flesh lets go of it.
+fn strays_at() -> f64 {
+    static AT: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *AT.get_or_init(|| {
+        [36.0, 48.0, 60.0, 72.0, 96.0]
+            .into_iter()
+            .find(|at| trying(&format!("e{at}")))
+            .unwrap_or(f64::INFINITY)
+    })
+}
+
 impl World {
+    /// Flesh pulled too far off its place on the bones lets go of it for good.
+    pub(super) fn let_go_of_strayed_flesh(&mut self) {
+        let most = strays_at();
+        if most.is_infinite() {
+            return;
+        }
+        for index in 0..self.points.len() {
+            let point = &self.points[index];
+            if point.pinned || point.is_ghost() || self.point_holds[index].bony {
+                continue;
+            }
+            let strayed = self
+                .posture_target(index)
+                .is_some_and(|place| !(distance(self.points[index].position, place) <= most));
+            if strayed {
+                let hold = &mut self.point_holds[index];
+                hold.posture = PostureBinding::default();
+                hold.posture_impulse = Vec2::default();
+                hold.wrap = Vec2::default();
+            }
+        }
+    }
+
+    /// Whether flesh `index` has let go of its place on the bones.
+    pub(super) fn has_strayed(&self, index: usize) -> bool {
+        self.point_holds[index].posture.weights == [0.0; 2]
+    }
+
     /// Whether point `index` is of a piece cut or torn off its body, as this
     /// step began.
     pub(super) fn is_cut_off(&self, index: usize) -> bool {

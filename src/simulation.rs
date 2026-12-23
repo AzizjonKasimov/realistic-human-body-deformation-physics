@@ -6397,6 +6397,7 @@ impl World {
                 joint.broken = true;
                 self.stats.broken_bone_joints += 1;
                 self.bone_joints[i] = joint;
+                self.let_go_of_torn_limb(&joint);
                 self.note(
                     EventKind::JointTorn,
                     Subject::Joint(i),
@@ -6419,6 +6420,7 @@ impl World {
                 joint.broken = true;
                 self.stats.broken_bone_joints += 1;
                 self.bone_joints[i] = joint;
+                self.let_go_of_torn_limb(&joint);
                 self.note(
                     EventKind::JointTorn,
                     Subject::Joint(i),

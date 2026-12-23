@@ -167,11 +167,6 @@ impl World {
         let homes: Vec<Vec2> = self.points.iter().map(|point| point.home).collect();
         let force = self.skin_pull(&homes);
         let joined = self.skin_joined_to_body();
-        let loose = if trying("a") {
-            self.loose_skin()
-        } else {
-            vec![false; self.points.len()]
-        };
         for hold in &mut self.point_holds {
             hold.wrap = Vec2::default();
         }
@@ -181,7 +176,10 @@ impl World {
                 // round the back is open there too, and holds nothing: a
                 // light scrap of torn skin held as if whole was thrown.
                 let skin = &self.points[point];
-                if skin.layer == TissueLayer::Skin && joined[point] && !skin.on_cut && !loose[point]
+                if skin.layer == TissueLayer::Skin
+                    && joined[point]
+                    && !skin.on_cut
+                    && !self.has_strayed(point)
                 {
                     self.point_holds[point].wrap = scale(force[point], -1.0);
                 }
@@ -312,7 +310,7 @@ impl World {
     /// lowered limb's skin as it held it in the guard: one that turned with
     /// the outline itself would drive it round in a flutter.
     pub(super) fn pull_outline_round(&mut self, h: f64) {
-        if self.outline_wrap_stale || trying("a") {
+        if self.outline_wrap_stale {
             self.measure_outline_wrap();
         }
         let turns = self.bone_turns();
@@ -320,6 +318,9 @@ impl World {
             let point = self.points[index];
             let hold = self.point_holds[index];
             if hold.wrap == Vec2::default() || point.pinned || !is_flesh(&self.flesh, index) {
+                continue;
+            }
+            if trying("a") && self.loose_skin.get(index) == Some(&true) {
                 continue;
             }
             let binding = hold.posture;

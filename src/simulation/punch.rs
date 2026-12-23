@@ -492,7 +492,13 @@ impl World {
                 continue;
             };
             punch.age += dt;
-            let over = punch.done(&self.materials) || self.limp(body, limb);
+            let torn = trying("l")
+                && punch.swings[1..=4].iter().any(|swing| {
+                    self.bone_joints
+                        .get(swing.joint)
+                        .is_some_and(|joint| joint.broken)
+                });
+            let over = punch.done(&self.materials) || self.limp(body, limb) || torn;
             let (lean, shoulder, elbow) = if over {
                 (0.0, 0.0, 0.0)
             } else {
@@ -779,6 +785,7 @@ impl World {
                 || point.is_ghost()
                 || point.body as usize != swing.body
                 || (trying("b") && self.is_cut_off(index))
+                || self.has_strayed(index)
             {
                 continue;
             }
@@ -842,7 +849,7 @@ impl World {
             }
         }
         let off: Vec<bool> = (0..self.points.len())
-            .map(|index| trying("b") && self.is_cut_off(index))
+            .map(|index| (trying("b") && self.is_cut_off(index)) || self.has_strayed(index))
             .collect();
         for (index, point) in self.points.iter_mut().enumerate() {
             if point.pinned || point.is_ghost() || point.body as usize != swing.body || off[index] {
