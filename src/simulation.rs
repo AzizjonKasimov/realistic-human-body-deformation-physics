@@ -1386,6 +1386,9 @@ pub struct PointHold {
     /// fighter's skull or clenched fist, and moves with it as part of it
     /// (`shaped_bones.rs`): its posture binds it to that bone alone.
     pub bony: bool,
+    /// Whether the point was pulled off its place on the skeleton, which
+    /// nothing holds it to any more: its posture binds it to no bone.
+    pub strayed: bool,
 }
 
 /// A fiber of tissue as the solver reads it on every pass of every substep:

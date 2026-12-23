@@ -34,13 +34,14 @@ impl World {
                 hold.posture = PostureBinding::default();
                 hold.posture_impulse = Vec2::default();
                 hold.wrap = Vec2::default();
+                hold.strayed = true;
             }
         }
     }
 
     /// Whether flesh `index` has let go of its place on the bones.
     pub(super) fn has_strayed(&self, index: usize) -> bool {
-        self.point_holds[index].posture.weights == [0.0; 2]
+        self.point_holds[index].strayed
     }
 
     /// Whether point `index` is of a piece cut or torn off its body, as this
