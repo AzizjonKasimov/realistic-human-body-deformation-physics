@@ -316,6 +316,7 @@ impl World {
         let joint_between = |from: BonePart, to: BonePart, limb: Limb| {
             self.bone_joints.iter().position(|joint| {
                 !joint.broken
+                    && !(trying("p") && joint.subluxated && limb != Limb::None)
                     && joint.drive.limb == limb
                     && self.joint_body(joint) == body
                     && self
@@ -497,7 +498,13 @@ impl World {
                     self.bone_joints
                         .get(swing.joint)
                         .is_some_and(|joint| joint.broken)
-                });
+                })
+                || trying("p")
+                    && punch.swings[1..=4].iter().any(|swing| {
+                        self.bone_joints
+                            .get(swing.joint)
+                            .is_some_and(|joint| joint.broken || joint.subluxated)
+                    });
             let over = punch.done(&self.materials) || self.limp(body, limb) || torn;
             let (lean, shoulder, elbow) = if over {
                 (0.0, 0.0, 0.0)
