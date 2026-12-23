@@ -614,3 +614,157 @@ fn print_rib_cage() {
         all.at_ribs, all.in_trunk, all.in_limbs, all.joints, torn[0], torn[1]
     );
 }
+
+/// Each fibre and tie the world's journal says tore, a line each: the step it
+/// tore on, where its flesh lies in its body, by the bones it keeps its place
+/// on, and what stretched it.
+fn torn_places(world: &World) -> String {
+    let mut out = String::new();
+    let Some(journal) = world.journal() else {
+        return out;
+    };
+    for event in &journal.events {
+        let ends = match (event.kind, event.subject) {
+            (EventKind::SkinTorn | EventKind::MuscleTorn, Subject::Spring(index)) => {
+                vec![world.springs[index].a, world.springs[index].b]
+            }
+            (EventKind::MuscleOffBone, Subject::BoneTie(index)) => {
+                vec![world.bone_attachments[index].point]
+            }
+            _ => continue,
+        };
+        let places: Vec<String> = ends
+            .iter()
+            .map(|&point| {
+                let (forward, up) = place_in_chest(world, point);
+                let on = world.point_holds[point].posture.bones[0];
+                format!(
+                    "point {point} on {} ({forward:.0} cm forward, {up:.0} up)",
+                    crate::inspect::bone_name(world, on)
+                )
+            })
+            .collect();
+        say!(
+            out,
+            "      step {}: {} between {} ({:.2} against {:.2})",
+            event.step,
+            event.kind.describe(),
+            places.join(" and "),
+            event.value,
+            event.limit
+        );
+    }
+    out
+}
+
+/// How limp fighters lie after they fall, with a whole rib cage and with the
+/// four loose ribs before it (`cargo test --release --lib print_limp_falls --
+/// --ignored --nocapture`): the right fighter, told to move or standing, is let
+/// go limp and shoved over from the front or from behind, and lies as it falls.
+/// For each fall: how high its head, its chest and its hips lie two and a half
+/// seconds later, what tore or slipped, and how far the lowest bone of its
+/// chest sank into the floor. `RP_TELL=1` lists what tore in the falls with a
+/// whole cage, when and where, and `RP_DRAW=FILE` writes where each lies for
+/// `tools/draw_moment.py`, the falls one after another, whole cage first.
+#[test]
+#[ignore = "prints how limp fighters lie with and without a whole rib cage; run with --ignored --nocapture"]
+fn print_limp_falls() {
+    let mut falls: Vec<(Option<Move>, usize, f64)> = Vec::new();
+    for made in [
+        None,
+        Some(Move::Jab),
+        Some(Move::Cross),
+        Some(Move::StepOut),
+    ] {
+        for delay in [6, 14] {
+            for shove in [-90.0, -40.0, 40.0, 90.0] {
+                falls.push((made, delay, shove));
+            }
+        }
+    }
+    let lies = |caged: bool, (made, delay, shove): (Option<Move>, usize, f64)| {
+        let mut settings = ai_settings();
+        settings.push(("fighter_rib_cage".to_string(), caged.to_string()));
+        let mut world = with_ais(create_side_fighters_with(
+            Materials::default(),
+            1.3,
+            &settings,
+        ));
+        world.keep_journal();
+        let cm = world.mm_per_px() * 0.1;
+        let (rig, _) = fighter_of(&world, 1);
+        let mut sank = 0.0_f64;
+        for step in 0..245 {
+            if step == 80 + delay {
+                world.drop_fighter(1, 10.0, shove);
+            }
+            let moves: Vec<(usize, Move)> = match made {
+                Some(made) if step == 80 => vec![(1, made)],
+                _ => Vec::new(),
+            };
+            step_world(&mut world, &moves);
+            for bone in &world.bones {
+                if bone.body == 1 && matches!(bone.part, BonePart::Rib | BonePart::Breastbone) {
+                    sank = sank.max((bone.a.y.max(bone.b.y) - world.floor_y()) * cm);
+                }
+            }
+        }
+        let up = |bone: usize| {
+            let bone = world.bones[bone];
+            (world.floor_y() - (bone.a.y + bone.b.y) * 0.5) * cm
+        };
+        let stats = &world.stats;
+        (
+            [up(rig.skull), up(rig.thoracic), up(rig.pelvis)],
+            stats.broken_muscle + stats.broken_skin,
+            stats.broken_bone_joints + stats.bone_joint_subluxations,
+            sank,
+            crate::simulation::folded_joints::moment_json(&world, 0, rig.thoracic),
+            torn_places(&world),
+        )
+    };
+    let played = all_in_order(falls.len() * 2, |index| {
+        lies(index % 2 == 0, falls[index / 2])
+    });
+    let tell = std::env::var("RP_TELL").is_ok();
+    let mut drawn = Vec::new();
+    let mut all = [([0.0; 3], 0, 0, 0usize, 0.0_f64); 2];
+    println!("each: head / chest / hips up, cm; fibres torn; joints hurt; how far a rib sank into the floor, cm");
+    for (index, (made, delay, shove)) in falls.iter().enumerate() {
+        let mut told = String::new();
+        let mut line = format!(
+            "  {:>8} {delay:>2} steps, {shove:+4.0} N s:",
+            made.map_or("standing".to_string(), |made| format!("{made:?}")),
+        );
+        for (side, name) in [(0, "whole cage"), (1, "loose ribs")] {
+            let (up, torn, hurt, sank, moment, places) = &played[index * 2 + side];
+            if tell && side == 0 {
+                told += places;
+            }
+            line += &format!(
+                "  {name} {:3.0} / {:3.0} / {:3.0}; {torn:>2}; {hurt}; {sank:4.1}",
+                up[0], up[1], up[2]
+            );
+            for (sum, value) in all[side].0.iter_mut().zip(up) {
+                *sum += value / falls.len() as f64;
+            }
+            all[side].1 += torn;
+            all[side].2 += hurt;
+            all[side].3 += usize::from(up[0] > 30.0);
+            all[side].4 = all[side].4.max(*sank);
+            drawn.push(moment.clone());
+        }
+        println!("{line}");
+        print!("{told}");
+    }
+    for (side, name) in [(0, "whole cage"), (1, "loose ribs")] {
+        let (up, torn, hurt, propped, sank) = all[side];
+        println!(
+            "{name}: on average head {:.0}, chest {:.0}, hips {:.0} cm up; head over 30 cm up in {propped} of {} falls; {torn} fibres torn, {hurt} joints hurt; a rib sank {sank:.1} cm at the most",
+            up[0], up[1], up[2], falls.len()
+        );
+    }
+    if let Ok(path) = std::env::var("RP_DRAW") {
+        std::fs::write(path, drawn.join("\n") + "\n").expect("RP_DRAW's file");
+    }
+}

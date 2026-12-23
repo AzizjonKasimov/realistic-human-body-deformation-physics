@@ -596,6 +596,16 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
         world.mark_bone(rig.hands[side.index()], &marked(hollows), &marked(lines));
     }
 
+    // The rib cage has a surface as well, the skin over it and the ground kept
+    // off it, but the flesh in it stays flesh (`rib_cage.rs`).
+    if let (Some(_), Some(spine)) = (&rig.rib_cage, &rig.spine) {
+        let blocks = spine.bones[spine::LUMBAR..].iter().rev();
+        for (&block, surface) in blocks.zip(rib_cage::surfaces(&joints)) {
+            let (places, flesh) = shaped(Part::Trunk, surface);
+            world.cage_bone(block, &places, &flesh);
+        }
+    }
+
     // Each point of muscle is tied to the nearest bone of its own sheet that
     // it reaches through flesh; to a rib or the breastbone only where it keeps
     // its place on the vertebrae that carry them (`bind_posture`), so that the

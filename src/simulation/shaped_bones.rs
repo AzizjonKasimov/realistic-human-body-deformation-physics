@@ -34,6 +34,11 @@
 //! there, the skull of a fighter knocked down sank 45 mm into the floor as
 //! its head struck it, and a fist planted to get up 11 to 15 mm, through
 //! their own skin.
+//!
+//! A fighter's rib cage (`rib_cage.rs`) has such a surface too, a part of it on
+//! each block of the chest's vertebrae, but a hollow one (`BoneShape::open`):
+//! the skin and the ground meet it as they meet a skull, while the flesh inside
+//! it is the chest's wall, lying over the ribs in a side view, and stays flesh.
 
 use super::sides::BonePiece;
 use super::soft::Softness;
@@ -54,6 +59,9 @@ const FLESH_GIVES: f64 = 0.6;
 /// that, as behind the angle of the jaw over the neck, the flesh between is
 /// soft flesh of its own.
 const SKIN_ON_BONE_MM: f64 = 20.0;
+/// How far from a rib cage, in millimetres, skin still lies over it, under
+/// the muscles of the chest and the back.
+const SKIN_ON_CAGE_MM: f64 = 60.0;
 /// The fastest the skin over a shaped bone pressed past its floor, or the
 /// bone pressed into the floor or a side of the world, is pushed back out,
 /// in metres a second: Box2D's `contactSpeed`, as the skin holds bones in
@@ -95,6 +103,9 @@ pub struct BoneShape {
     pub flesh: Vec<f64>,
     pub triangles: Vec<[u16; 3]>,
     pub tight: bool,
+    /// It is a rib cage's part, hollow: the flesh inside it stays flesh, and
+    /// no drawing fills it (`rib_cage.rs`).
+    pub open: bool,
     pub hollows: Vec<Vec<(f64, f64)>>,
     pub lines: Vec<Vec<(f64, f64)>>,
 }
@@ -136,10 +147,21 @@ impl World {
             flesh,
             triangles,
             tight,
+            open: false,
             hollows: Vec::new(),
             lines: Vec::new(),
         });
         self.bones[index].shape = self.bone_shapes.len() as u16;
+    }
+
+    /// Gives bone `index` the hollow surface of the part of a rib cage it
+    /// carries (`BoneShape::open`), as `shape_bone` gives a bone its shape.
+    pub(super) fn cage_bone(&mut self, index: usize, places: &[Vec2], flesh: &[f64]) {
+        self.shape_bone(index, places, flesh, false);
+        if let Some(shape) = self.bone_shapes.last_mut() {
+            shape.open = true;
+            shape.triangles.clear();
+        }
     }
 
     /// Gives the shape of bone `index` what a drawing shows on it besides
@@ -186,9 +208,15 @@ impl World {
         (placed(&shape.hollows), placed(&shape.lines))
     }
 
-    /// The shape of `bone`, if it has one and is whole: a broken bone's
-    /// pieces are rods.
+    /// The shape of `bone`, if it has a solid one and is whole: a broken
+    /// bone's pieces are rods.
     pub fn bone_shape(&self, bone: &BoneSegment) -> Option<&BoneShape> {
+        self.bone_surface(bone).filter(|shape| !shape.open)
+    }
+
+    /// The shape of `bone`, solid or a rib cage's part (`BoneShape::open`), if
+    /// it has one and is whole: what the skin and the ground meet.
+    fn bone_surface(&self, bone: &BoneSegment) -> Option<&BoneShape> {
         if bone.shape == 0
             || bone.fractured
             || bone.splinter
@@ -273,13 +301,17 @@ impl World {
     /// (`BoneShape::tight`) and held mostly to it, is part of it too. Called
     /// once the flesh is bound to the bones (`bind_posture`).
     pub(super) fn fill_shaped_bones(&mut self) {
-        let reach = SKIN_ON_BONE_MM / self.mm_per_px();
         for index in 0..self.bones.len() {
             let bone = self.bones[index];
-            let Some(shape) = self.bone_shape(&bone) else {
+            let Some(shape) = self.bone_surface(&bone) else {
                 continue;
             };
-            let tight = shape.tight;
+            let (tight, open) = (shape.tight, shape.open);
+            let reach = if open {
+                SKIN_ON_CAGE_MM
+            } else {
+                SKIN_ON_BONE_MM
+            } / self.mm_per_px();
             let outline: Vec<Vec2> = shape
                 .outline
                 .iter()
@@ -312,7 +344,7 @@ impl World {
                 // the head bent forward, and a jab that snapped the head back
                 // tore it in 9 of 100 random fights.
                 if inside(&outline, flesh.home) {
-                    if held_to_it {
+                    if held_to_it && !open {
                         self.make_bony(point, index);
                     }
                     continue;
@@ -327,7 +359,9 @@ impl World {
                 // mostly to it.
                 let held_partly =
                     (0..2).any(|slot| binding.bones[slot] == index && binding.weights[slot] > 0.0);
-                let kept_off = held_to_it || (held_partly && !tight);
+                // A rib cage keeps off only the skin held mostly to it: the
+                // throat's folds in over its top as the chin comes down.
+                let kept_off = held_to_it || (held_partly && !tight && !open);
                 if flesh.layer != TissueLayer::Skin || flesh.surface_depth > 0.5 || !kept_off {
                     continue;
                 }
@@ -419,7 +453,7 @@ impl World {
     /// flesh held to it (`sides.rs`).
     fn shaped_piece(&self, bone: usize) -> Option<BonePiece> {
         let segment = self.bones.get(bone)?;
-        self.bone_shape(segment)?;
+        self.bone_surface(segment)?;
         self.bone_pieces.get(bone).cloned().flatten()
     }
 

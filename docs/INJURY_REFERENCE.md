@@ -166,6 +166,22 @@ The vertebrae's heights with their discs are 35, 39, 40, 39 and 36 mm from L5 up
 
 Bending forward, the outside of the back grows: the line from the neck's lowest vertebra to the sacrum by 7.1 cm in a full stoop (Huysamen et al. 2018), the skin over it by 38%, and 12% shorter bent back (Beaudette et al. 2017); the fighter's back outline by 5.3 cm, and 4.4 shorter. The muscles give a man's back 288 ± 61 N·m backward and 159 ± 34 forward (Kienbacher et al. 2014, [doi:10.2340/16501977-1266](https://doi.org/10.2340/16501977-1266)); the AI's fighters have 300 each way, as before.
 
+## The rib cage
+
+The game's fighters have a whole rib cage (`Materials::fighter_rib_cage`, `src/simulation/rib_cage.rs`): twelve ribs, each standing for the pair on both sides, and a breastbone. Its shape is a man's seen from the side, set in the figure's chest, whose spine is 26 cm long where a man of its height has about 28:
+
+| What | A man's | The fighter's |
+|---|---|---|
+| Depth, from the ribs' hindmost point to the breastbone's front | 195 ± 18 mm | 214 mm |
+| First rib, from the line of the back | 59 ± 8 degrees | 62 |
+| Seventh rib | 61 ± 8 degrees | 59 |
+| Breastbone, from upright | 26 ± 6 degrees | 26 |
+| Height, from the first rib to the lowest end | 366 ± 21 mm | 303 mm |
+
+The men's are from CT scans of 1,225 men aged 25 to 45, 1.78 m tall on average (Robinson et al. 2024, *Front Bioeng Biotechnol* 12:1432911, [doi:10.3389/fbioe.2024.1432911](https://doi.org/10.3389/fbioe.2024.1432911), *checked*: its Table 3). The breastbone runs from the disc between the second and third vertebra to the one between the ninth and tenth, as anatomy texts place it; the first seven ribs' cartilages meet it, the next three's the cartilage above, and the last two float.
+
+Each rib is fixed on its vertebra, which a real one turns on by a few degrees as its owner breathes, and the breastbone on the upper six, whose ribs carry it. Multibody models of the trunk give the ribs joints and close the cage through the cartilages, or hold it as one piece (Bruno, Bouxsein and Anderson 2015, [doi:10.1115/1.4030408](https://doi.org/10.1115/1.4030408), *from a summary*). So the fighter's cage bends where the chest's spine bends, between its three blocks of vertebrae, and does not flatten under a blow by itself: how far a cage gives is reckoned where the blow is ([How blows reach bone](#how-blows-reach-bone)), and the flesh over it gives.
+
 ## The muscles across the elbow
 
 The muscles that cross the elbow keep a forearm hanging from the upper arm when the elbow is torn or the forearm smashed: a mangled arm stays one arm, its bones inside it. They are slack through the elbow's whole range, so they leave a limp arm free to hang and an arm free to straighten, and pull only once the forearm is pulled off the upper arm further than the range lets it go.

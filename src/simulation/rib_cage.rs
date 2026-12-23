@@ -17,7 +17,7 @@
 //! Here the cage is a real one's: twelve ribs, sloping down from the back to
 //! the front, the first seven's cartilages meeting the breastbone and the next
 //! three's the cartilage above, the last two floating, as deep and as sloped
-//! as 900 men's (Robinson et al. 2024, doi:10.3389/fbioe.2024.1432911: 195
+//! as 1,225 men's (Robinson et al. 2024, doi:10.3389/fbioe.2024.1432911: 195
 //! mm deep, give or take 18; the first rib 59 degrees from the back's line and
 //! the seventh 61; the breastbone leaning 26). Each rib is fixed on the
 //! vertebrae it grows from, and the breastbone on the upper six, whose ribs
@@ -247,6 +247,45 @@ pub(super) fn add_bones(
         BREASTBONE_STRONG,
     );
     RibCage { ribs, breastbone }
+}
+
+/// The surface of each part of a rib cage in the figure with its joints at
+/// `joints`, the part on the chest's highest block of vertebrae first: round
+/// the hindmost points of its ribs, the front of the breastbone or the ends of
+/// its ribs, and back along its lowest rib.
+pub(super) fn surfaces(joints: &Joints) -> [Vec<Place>; 3] {
+    let (ribs, breastbone) = places(joints);
+    let behind = |rib: usize| {
+        let ([root, _], [back, _]) = (ribs[rib], [(-RIB_ANGLE_BEHIND, -0.002), (0.0, 0.0)]);
+        let turned = joints.on_chest(back);
+        let waist = joints.on_chest((0.0, 0.0));
+        (root.0 + turned.0 - waist.0, root.1 + turned.1 - waist.1)
+    };
+    let front = BREASTBONE.map(|(x, y)| joints.on_chest((x + 0.004, y + 0.002)));
+    let mut first = 0;
+    let mut parts = RIBS_BY_BLOCK.map(|count| {
+        let block = first..first + count;
+        first += count;
+        let mut round: Vec<Place> = block.clone().rev().map(behind).collect();
+        round.extend(block.map(|rib| ribs[rib][1]));
+        round
+    });
+    // The breastbone in front of the upper ribs' ends, down to its lower end,
+    // and then the end of the last of them.
+    let upper = RIBS_BY_BLOCK[0];
+    let last = ribs[upper - 1][1];
+    parts[0].truncate(upper);
+    parts[0].extend([
+        breastbone[0],
+        front[0],
+        (
+            (front[0].0 + front[1].0) * 0.5,
+            (front[0].1 + front[1].1) * 0.5,
+        ),
+        front[1],
+        last,
+    ]);
+    parts
 }
 
 impl World {

@@ -324,7 +324,7 @@ def main():
     parent_of = {h["b"]: (h["a"], k) for k, h in enumerate(hinges) if k not in long_muscles}
     parent_of.update({bone: (c["joint"]["a"], None) for bone, c in levels.items()})
     root = rig["pelvis"]
-    ribs = [b["index"] for b in s["bones"] if b["part"] == "rib"]
+    ribs = [b["index"] for b in s["bones"] if b["part"] in ("rib", "breastbone")]
     children: dict[int, list[int]] = {}
     for child, (parent, _) in parent_of.items():
         children.setdefault(parent, []).append(child)
@@ -337,11 +337,13 @@ def main():
         origin[child] = own_to_world((hinges[k] if k is not None else levels[child]["joint"])["anchor_b"], H)
 
     # The pieces' mass, centre and turning mass; the ribs' added to the chest.
+    # A whole rib cage's have none of their own: the engine weighs them in the
+    # piece of the vertebrae they are fixed on (`rib_cage.rs`).
     def inertial(index: int):
         p = bones[index]["piece"]
         return p["mass_kg"], own_to_world(p["centre"], H), p["inertia_kgm2"]
 
-    pieces = {i: inertial(i) for i in bones}
+    pieces = {i: inertial(i) for i in bones if bones[i]["piece"]}
     # Each rib on the bone it is joined to: the chest's one rod, or the block
     # of vertebrae it hangs from.
     ribs_on: dict[int, list[int]] = {}
@@ -349,6 +351,7 @@ def main():
         if j["b"] in ribs:
             ribs_on.setdefault(j["a"], []).append(j["b"])
     for chest, hung in ribs_on.items():
+        hung = [r for r in hung if r in pieces]
         m, c, inertia = pieces[chest]
         total = m + sum(pieces[r][0] for r in hung)
         centre = (m * c + sum(pieces[r][0] * pieces[r][1] for r in hung)) / total

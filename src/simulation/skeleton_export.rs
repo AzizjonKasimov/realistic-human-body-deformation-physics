@@ -211,7 +211,13 @@ fn print_skeleton() {
         .collect();
     for (at, &index) in bones.iter().enumerate() {
         let bone = &world.bones[index];
-        let piece = world.bone_pieces.get(index).cloned().flatten();
+        // A rib fixed on its vertebrae weighs in their piece (`rib_cage.rs`).
+        let piece = world
+            .bone_pieces
+            .get(index)
+            .cloned()
+            .flatten()
+            .filter(|_| bone.fixed == 0);
         let piece_text = piece.map_or("null".to_string(), |piece| {
             format!(
                 "{{\"mass_kg\": {:.6}, \"centre\": {}, \"inertia_kgm2\": {:.8}}}",
