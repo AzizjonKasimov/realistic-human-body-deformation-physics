@@ -355,6 +355,7 @@ impl World {
         self.split_step_into_substeps(substeps);
         self.cut_off = self.flesh_cut_off();
         self.let_go_of_strayed_flesh();
+        self.measure_adrift();
         self.loose_skin = self.loose_skin();
         for substep in 0..substeps {
             // Work kept from an earlier substep no longer holds.

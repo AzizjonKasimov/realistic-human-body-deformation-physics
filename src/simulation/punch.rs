@@ -793,6 +793,7 @@ impl World {
                 || point.body as usize != swing.body
                 || (trying("b") && self.is_cut_off(index))
                 || self.has_strayed(index)
+                || self.is_adrift(index)
             {
                 continue;
             }
@@ -856,7 +857,11 @@ impl World {
             }
         }
         let off: Vec<bool> = (0..self.points.len())
-            .map(|index| (trying("b") && self.is_cut_off(index)) || self.has_strayed(index))
+            .map(|index| {
+                (trying("b") && self.is_cut_off(index))
+                    || self.has_strayed(index)
+                    || self.is_adrift(index)
+            })
             .collect();
         for (index, point) in self.points.iter_mut().enumerate() {
             if point.pinned || point.is_ghost() || point.body as usize != swing.body || off[index] {

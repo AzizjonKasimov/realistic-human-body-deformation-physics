@@ -14,7 +14,59 @@ fn strays_at() -> f64 {
     })
 }
 
+/// How far off its place, in pixels, torn flesh is no longer swung with its
+/// bone.
+fn adrift_at() -> f64 {
+    static AT: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *AT.get_or_init(|| {
+        [24.0, 36.0, 48.0, 60.0, 72.0]
+            .into_iter()
+            .find(|at| trying(&format!("f{at}")))
+            .unwrap_or(f64::INFINITY)
+    })
+}
+
 impl World {
+    /// Which points of flesh with something torn at them lie so far off their
+    /// place on the bones that no bone carries them, as this step begins.
+    pub(super) fn measure_adrift(&mut self) {
+        self.adrift.clear();
+        let most = adrift_at();
+        if most.is_infinite() {
+            return;
+        }
+        let mut torn = vec![false; self.points.len()];
+        for spring in &self.springs {
+            let ghost = self.points[spring.a].is_ghost() || self.points[spring.b].is_ghost();
+            if spring.broken || ghost {
+                torn[spring.a] = true;
+                torn[spring.b] = true;
+            }
+        }
+        for tie in self.attachments.iter().filter(|tie| tie.broken) {
+            torn[tie.skin_point] = true;
+            torn[tie.muscle_point] = true;
+        }
+        for tie in self.bone_attachments.iter().filter(|tie| tie.broken) {
+            if let Some(torn) = torn.get_mut(tie.point) {
+                *torn = true;
+            }
+        }
+        self.adrift = (0..self.points.len())
+            .map(|index| {
+                torn[index]
+                    && self.posture_target(index).is_some_and(|place| {
+                        !(distance(self.points[index].position, place) <= most)
+                    })
+            })
+            .collect();
+    }
+
+    /// Whether flesh `index` is adrift ([`World::measure_adrift`]).
+    pub(super) fn is_adrift(&self, index: usize) -> bool {
+        self.adrift.get(index) == Some(&true)
+    }
+
     /// Flesh pulled too far off its place on the bones lets go of it for good.
     pub(super) fn let_go_of_strayed_flesh(&mut self) {
         let most = strays_at();

@@ -2673,6 +2673,9 @@ pub struct World {
     loose_skin: Vec<bool>,
     /// Which points of flesh are cut or torn off their body (`cut_off.rs`).
     cut_off: Vec<bool>,
+    /// Which points of torn flesh lie too far off their place for a bone to
+    /// carry them (`cut_off.rs`).
+    adrift: Vec<bool>,
     /// The flesh each bone carries in its piece this substep, each point
     /// with its share (`sides::share_of`).
     side_flesh: Vec<Vec<(usize, f64)>>,
@@ -2797,6 +2800,7 @@ impl World {
             side_motion: Vec::new(),
             loose_skin: Vec::new(),
             cut_off: Vec::new(),
+            adrift: Vec::new(),
             side_flesh: Vec::new(),
             side_bones: Vec::new(),
             settling: Vec::new(),

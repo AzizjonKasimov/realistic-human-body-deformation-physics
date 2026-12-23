@@ -262,6 +262,7 @@ impl World {
                 || point.is_ghost()
                 || self.loose_skin[index]
                 || (trying("b") && self.is_cut_off(index))
+                || self.is_adrift(index)
             {
                 continue;
             }

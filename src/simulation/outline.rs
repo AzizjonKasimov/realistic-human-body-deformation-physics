@@ -344,7 +344,7 @@ impl World {
             if hold.wrap == Vec2::default() || point.pinned || !is_flesh(&self.flesh, index) {
                 continue;
             }
-            if trying("a") && self.loose_skin.get(index) == Some(&true) {
+            if trying("a") && self.loose_skin.get(index) == Some(&true) || self.is_adrift(index) {
                 continue;
             }
             let binding = hold.posture;
