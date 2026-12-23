@@ -28,10 +28,10 @@ fn hammering(dice: &mut Dice) -> Play {
     while frame < HAMMERED {
         let arms = dice.whole(1, 3);
         if arms != 2 {
-            steps.push(GestureStep::Punch(0, rp::Limb::LeftArm));
+            steps.push(GestureStep::Punch(rp::Limb::LeftArm));
         }
         if arms != 1 {
-            steps.push(GestureStep::Punch(0, rp::Limb::RightArm));
+            steps.push(GestureStep::Punch(rp::Limb::RightArm));
         }
         let wait = dice.pick(&WAITS);
         steps.push(GestureStep::Wait(wait));
@@ -42,7 +42,6 @@ fn hammering(dice: &mut Dice) -> Play {
         tool: rp::ToolMode::Heavy,
         power: rp::swing_power(rp::ToolMode::Heavy),
         steps: Vec::leak(steps),
-        fight: None,
     })
 }
 

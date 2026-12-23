@@ -9,7 +9,7 @@
 
 use super::*;
 use diff::{write_findings, Change, Finding, Holds, Worse};
-use fights_diff::csv_fields;
+use random_diff::csv_fields;
 use side_fights::{SIDE_FIGHTS_FILE, SIDE_FIGHTS_HEADER};
 
 /// One fighter's measures in a fight, as `--diff` counts them.

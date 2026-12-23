@@ -453,8 +453,7 @@ struct ToolStrike {
     /// What the strike leaves alone ([`Spared`]): nothing, for a tool in the
     /// hand.
     spares: Spared,
-    /// For a side-view fighter's fist, which only dents what it meets
-    /// ([`Dent`]).
+    /// For a fighter's fist, which only dents what it meets ([`Dent`]).
     dent: Option<Dent>,
 }
 
@@ -478,7 +477,7 @@ pub(super) struct Dent {
     pub share: f64,
 }
 
-/// A fist a figure throws, landing (`World::land_fist`).
+/// A fist a side-view fighter throws, landing (`World::land_fist`).
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ThrownFist {
     /// What it leaves alone: the body whose own fist it is, and whatever of
@@ -492,13 +491,12 @@ pub(super) struct ThrownFist {
     pub from: Vec2,
     pub to: Vec2,
     pub heading: Vec2,
-    /// For a side-view fighter's, which only dents what it meets.
-    pub dent: Option<Dent>,
+    pub dent: Dent,
 }
 
-/// What a fist a figure throws leaves alone as it lands (`land_fist`): the
-/// puncher's own body, and the parts of other bodies that stand out of its
-/// way, as a side-view fighter's arms do, held beside it (`World::stands`).
+/// What a fist a fighter throws leaves alone as it lands (`land_fist`): the
+/// puncher's own body, and the parts of the other fighter that stand out of
+/// its way, as its arms do, held beside it (`World::stands`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Spared {
     /// The body throwing the fist.
@@ -537,19 +535,13 @@ impl Spared {
     }
 }
 
-/// What a fist a figure threw did as it landed this step (`land_fist`).
+/// What a fist a fighter threw did as it landed (`land_fist`).
 #[derive(Clone, Debug, Default)]
 pub(super) struct FistLanding {
-    /// The momentum it gave the body it struck, which its arm loses.
-    pub given: Vec2,
     /// The hardest it struck a bone, in the units of a bone's strength, and
     /// the way it pressed it.
     pub blow: f64,
     pub blow_normal: Vec2,
-    /// How it goes on pressing on the flesh it met through the solver's
-    /// substeps, as the tool does (`solve_tool_contact`); none for a fist
-    /// that only dents what it meets.
-    pub contact: Option<ToolSolverContact>,
     #[cfg(test)]
     pub pressed: Pressed,
 }
@@ -563,18 +555,6 @@ pub(crate) struct Pressed {
     pub(super) points: Vec<usize>,
     pub(super) bones: Vec<(usize, f64)>,
     pub(super) stopped: Vec2,
-}
-
-/// A fist a figure threw pressing on another body through the solver's
-/// substeps this step, as the tool does, and how far that body has pushed it
-/// back (`World::solve_fist_contacts`).
-#[derive(Clone, Debug)]
-pub(super) struct FistContact {
-    pub contact: ToolSolverContact,
-    pub shift: Vec2,
-    /// The body that threw it, and the slot of its punch (`Punch`).
-    pub body: usize,
-    pub arm: usize,
 }
 
 fn contact_shape(pose: &ToolPose) -> ToolContactShape {
@@ -1648,10 +1628,10 @@ impl World {
         touched
     }
 
-    /// A fist a figure threw, `fist`, lands on whatever of another body lies
-    /// in its way over `dt` seconds, as the bare fist does (`move_blunt`):
-    /// with the bare fist's weight, face, and give, and it bruises, shoves,
-    /// and breaks what it meets by the same rules.
+    /// A fist a fighter threw, `fist`, lands on whatever of the other fighter
+    /// lies in its way over `dt` seconds, as the bare fist does
+    /// (`move_blunt`): with the bare fist's weight, face, and give, and it
+    /// bruises, dents, and breaks what it meets by the same rules.
     pub(super) fn land_fist(&mut self, fist: ThrownFist, dt: f64) -> FistLanding {
         let ThrownFist {
             spares,
@@ -1673,7 +1653,7 @@ impl World {
             mass_kg: tool_mass_kg(tool) * weight,
             inertia: mass * self.materials.tool_inertia_scale.max(EPSILON),
             spares,
-            dent,
+            dent: Some(dent),
         };
         let side = perpendicular(heading);
         let travel = distance(from, to);
@@ -1726,7 +1706,6 @@ impl World {
                 landing.blow = bone_blow;
                 landing.blow_normal = normalized(velocity, heading);
             }
-            landing.given = add(landing.given, given);
             velocity = subtract(velocity, scale(given, 1.0 / strike.inertia));
             if self.stats.fractured_bones > fractures_before {
                 velocity = scale(velocity, 1.0 - FRACTURE_SPEED_LOSS);
@@ -1734,9 +1713,9 @@ impl World {
             if dot(velocity, initial_velocity) <= 0.0 {
                 break;
             }
-            // Once it has met something, a fighter's fist goes only as far in
-            // as the flesh gives.
-            if let Some(dent) = dent.filter(|_| peak_blow > 0.0) {
+            // Once it has met something, the fist goes only as far in as the
+            // flesh gives.
+            if peak_blow > 0.0 {
                 sunk += speed * sub_dt;
                 if sunk >= dent.sink {
                     break;
@@ -1754,32 +1733,6 @@ impl World {
             if strike.profile.crush_tear_scale > 0.0 {
                 self.crush_tear_under_tool(strike.profile, &shape, peak_blow, spares);
             }
-        }
-        if dent.is_some() {
-            return landing;
-        }
-        let start = contact_shape(&tool_pose(tool, from, heading, side));
-        let reach = shape.influence + self.materials.point_spacing;
-        let candidates: Vec<usize> = self
-            .points
-            .iter()
-            .enumerate()
-            .filter(|&(index, point)| {
-                !point.pinned
-                    && !spares.holds(point.body, point.sheet)
-                    && is_flesh(&self.flesh, index)
-                    && (sample_point_contact(point.position, &shape).distance <= reach
-                        || sample_point_contact(point.previous, &start).distance <= reach)
-            })
-            .map(|(index, _)| index)
-            .collect();
-        if !candidates.is_empty() {
-            landing.contact = Some(ToolSolverContact {
-                start,
-                shape,
-                inertia: strike.inertia,
-                candidates,
-            });
         }
         landing
     }
@@ -2232,76 +2185,48 @@ impl World {
         self.tool.contact = Some(contact);
     }
 
-    /// The points of flesh the tool and the figures' landed fists press on
-    /// through this step's substeps.
-    /// The points the tool, not a fist, presses this step.
-    pub(super) fn tool_pressed_points(&self) -> impl Iterator<Item = usize> + '_ {
-        self.tool
-            .contact
-            .iter()
-            .flat_map(|contact| contact.candidates.iter().copied())
-    }
-
-    /// The points of flesh the tool's surface, or a landed fist's, reaches
-    /// over this substep, within `slack` of it, as they stood when it began:
-    /// what they press on now, not all they may reach this step
-    /// (`pressed_points`), which on a thin limb is the whole limb.
-    pub(super) fn points_touched(&self, slack: f64) -> Vec<usize> {
-        let progress = self.solver_progress;
-        let began = (progress - 1.0 / self.materials.substeps.max(1) as f64).max(0.0);
-        let contacts = self
-            .tool
-            .contact
-            .iter()
-            .map(|contact| (contact, self.tool.solver_shift))
-            .chain(
-                self.fist_contacts
-                    .iter()
-                    .map(|fist| (&fist.contact, fist.shift)),
-            );
-        let mut touched = Vec::new();
-        for (contact, shift) in contacts {
-            let at = |progress: f64| ToolContactShape {
-                axis_start: add(
-                    lerp(contact.start.axis_start, contact.shape.axis_start, progress),
-                    shift,
-                ),
-                axis_end: add(
-                    lerp(contact.start.axis_end, contact.shape.axis_end, progress),
-                    shift,
-                ),
-                ..contact.shape
-            };
-            let (before, after) = (at(began), at(progress));
-            let reach = contact.shape.radius + 1.0 + slack;
-            for &index in &contact.candidates {
-                let place = self.points[index].previous;
-                if sample_point_contact(place, &before).distance <= reach
-                    || sample_point_contact(place, &after).distance <= reach
-                {
-                    touched.push(index);
-                }
-            }
-        }
-        touched
-    }
-
+    /// The points of flesh the tool presses on through this step's substeps.
     pub(super) fn pressed_points(&self) -> impl Iterator<Item = usize> + '_ {
         self.tool
             .contact
             .iter()
-            .chain(self.fist_contacts.iter().map(|fist| &fist.contact))
             .flat_map(|contact| contact.candidates.iter().copied())
     }
 
-    /// Each fist a figure threw presses on the body it struck through the
-    /// substeps as the tool does, and is pushed back as hard.
-    pub(super) fn solve_fist_contacts(&mut self) {
-        for index in 0..self.fist_contacts.len() {
-            let contact = self.fist_contacts[index].contact.clone();
-            let shift = self.fist_contacts[index].shift;
-            self.fist_contacts[index].shift = self.press_out_of(&contact, shift);
-        }
+    /// The points of flesh the tool's surface reaches over this substep,
+    /// within `slack` of it, as they stood when it began: what it presses on
+    /// now, not all it may reach this step (`pressed_points`), which on a thin
+    /// limb is the whole limb.
+    pub(super) fn points_touched(&self, slack: f64) -> Vec<usize> {
+        let progress = self.solver_progress;
+        let began = (progress - 1.0 / self.materials.substeps.max(1) as f64).max(0.0);
+        let Some(contact) = &self.tool.contact else {
+            return Vec::new();
+        };
+        let shift = self.tool.solver_shift;
+        let at = |progress: f64| ToolContactShape {
+            axis_start: add(
+                lerp(contact.start.axis_start, contact.shape.axis_start, progress),
+                shift,
+            ),
+            axis_end: add(
+                lerp(contact.start.axis_end, contact.shape.axis_end, progress),
+                shift,
+            ),
+            ..contact.shape
+        };
+        let (before, after) = (at(began), at(progress));
+        let reach = contact.shape.radius + 1.0 + slack;
+        contact
+            .candidates
+            .iter()
+            .copied()
+            .filter(|&index| {
+                let place = self.points[index].previous;
+                sample_point_contact(place, &before).distance <= reach
+                    || sample_point_contact(place, &after).distance <= reach
+            })
+            .collect()
     }
 
     /// Pushes the tissue `contact` touches out of its striking part, where

@@ -1427,8 +1427,7 @@ mod tests {
                 vy: 0.0,
                 power: swing_power(ToolMode::Sharp),
                 tool: ToolMode::Sharp,
-                punches: [None; 4],
-                leans: [None; 2],
+                punches: [None; 2],
                 moves: [None; MOVES_A_STEP],
             };
             world.step(dt, &input, 640.0);

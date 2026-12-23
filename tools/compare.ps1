@@ -26,15 +26,6 @@ Also compare how often each scenario stays in band when its swing moves a
 little (both sides need strike_scenarios --sweep).
 
 .EXAMPLE
-.\tools\compare.ps1 -Ref main -Fights 100
-Also play 100 random fights on both sides, the same presses on each, and set
-them fight against fight: each fighter's torn and slipped joints, joint by
-joint, broken bones, torn skin, and watchdogs, with how likely chance is to
-make each difference (fights_diff.txt; both sides need strike_scenarios
---fights). -Seed picks other fights, and -Mix spam or spam-lean leaves the
-leans or the partner's punches out.
-
-.EXAMPLE
 .\tools\compare.ps1 -Ref main -SideFights 100
 Also play 100 random fights between the side-view fighters on both sides,
 the same moves on each (seeds -Seed onward, 20 s each, as the engine's
@@ -65,11 +56,8 @@ checkout shares: run it only while no other session is checking.
 param(
     [string]$Ref = "HEAD",
     [switch]$Sweep,
-    [int]$Fights = 0,
     [int]$SideFights = 0,
     [int]$Seed = 1,
-    [ValidateSet("game", "spam", "spam-lean")]
-    [string]$Mix = "game",
     [int]$Random = 0,
     # Comma separated, as a script run with pwsh -File takes a list.
     [string]$RandomSeeds = "1,2,3",
@@ -207,32 +195,6 @@ if ($Sweep) {
         Invoke-Sweep $currentScenarios $set "working tree"
     } -WorkingTree
     Copy-Flat $set $currentResults
-}
-
-# Random fights, the same presses on both sides.
-$fightsName = "fights-$Fights-$Seed-$Mix"
-$baseFights = Join-Path $baseResults $fightsName
-$currentFights = Join-Path $currentResults $fightsName
-$baseHasFights = (Test-SourceHas "src/bin/strike_scenarios/main.rs" "--fights") -and
-    (($Mix -eq "game") -or (Test-SourceHas "src/bin/strike_scenarios/main.rs" "--mix"))
-function Invoke-Fights([string]$Scenarios, [string]$Dir, [string]$Label) {
-    $arguments = @((Join-Path $Dir "strike_scenarios.csv"), "--fights", $Fights, "--seed", $Seed)
-    if ($Mix -ne "game") {
-        $arguments += @("--mix", $Mix)
-    }
-    Invoke-Checked -Label "$Fights random fights ($Label)" -Command {
-        & $Scenarios @arguments
-    }
-}
-if ($Fights -gt 0) {
-    if ($baseHasFights) {
-        $null = Get-Results $baseKey $fightsName $baseFights {
-            Invoke-Fights (Get-BaseBinary "strike_scenarios") $baseFights "$Ref ($short)"
-        }
-    }
-    $null = Get-Results $currentKey $fightsName $currentFights {
-        Invoke-Fights $currentScenarios $currentFights "working tree"
-    } -WorkingTree
 }
 
 # Random side-view fights, the same moves on both sides.
@@ -432,20 +394,6 @@ if ($Sweep) {
                 if ($bm -ne $cm) { "$metric $bm -> $cm" }
             }
             Add-Line ("  {0,-30} {1}/{2} -> {3}/{4}  {5}" -f $name, $bIn, $b.Count, $cIn, $c.Count, ($medians -join ", ")) -Headline
-        }
-    }
-}
-
-if ($Fights -gt 0) {
-    Add-Line "" -Headline
-    if (-not $baseHasFights) {
-        $missing = if ($Mix -eq "game") { "--fights" } else { "--fights --mix" }
-        Add-Line "Fights: $short has no strike_scenarios $missing; only the working tree's fights are in $currentFights" -Headline
-    } else {
-        $diff = & (Join-Path $repoRoot "target\release\strike_scenarios.exe") (Join-Path $Out "strike_scenarios.csv") --diff $baseFights $currentFights 2>&1
-        Add-Line "Random fights, fight against fight with how sure each difference is (fights_diff.txt):" -Headline
-        foreach ($line in $diff | Where-Object { $_ -notmatch "^wrote " }) {
-            Add-Line "  $line" -Headline
         }
     }
 }

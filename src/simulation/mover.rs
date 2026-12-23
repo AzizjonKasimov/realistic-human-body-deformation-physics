@@ -13,7 +13,6 @@
 //! Until the AI takes it, as a fight begins, a fighter stands in its stance
 //! (`Mover::pose`), its hips held (`Carry`).
 
-use super::punch::{FIST_FRONT, LANDING_SPEED};
 use super::rise::Down;
 use super::sides::BonePiece;
 use super::soft::{perpendicular, KG_PER_MASS};
@@ -93,6 +92,16 @@ const BLOW_SECONDS: f64 = 0.008;
 /// shoves and drags the skin all that way: a cross that happened to reach
 /// the face as a step began split its skin (5 of 42 crosses).
 const FIST_SINKS_METRES: f64 = 0.02;
+
+/// How fast a fist must be going, in metres a second, to land on what it
+/// meets and turn its punch back: slower, it presses on what it touches as
+/// any limb does.
+const LANDING_SPEED: f64 = 2.0;
+
+/// How far ahead of the end of the hand's bone the front of the fist lies,
+/// in body heights: the fist's flesh round the knuckles
+/// (`silhouette::FIST_TOP`).
+const FIST_FRONT: f64 = 0.023;
 
 /// How much of the bare fist's weight is behind a jab (`World::land_fist`).
 /// Elite boxers' lead hand lands with 0.59 of their rear hand's force, 2,847
@@ -1389,9 +1398,57 @@ impl World {
             .is_some_and(|strike| strike.hand == side)
     }
 
-    /// Body `body`'s punch with `limb`, a fighter's, turns back: its arm was
-    /// pressed too hard to go on (`clash.rs`).
-    pub(super) fn turn_strike_back(&mut self, body: usize, limb: Limb) {
+    /// A fighter's punch, its arm pressed hard by the other fighter's limb
+    /// (`clash.rs`), turns back from where it got: its bone `bone` was met by
+    /// the other's bone `by`, as `measure`'s `value` crossed its `limit`,
+    /// which the journal keeps.
+    pub(super) fn block_punch(
+        &mut self,
+        bone: usize,
+        by: usize,
+        measure: Measure,
+        value: f64,
+        limit: f64,
+    ) {
+        let segment = self.bones[bone];
+        let (body, limb) = (segment.body as usize, segment.limb);
+        if !self.striking(body, limb) {
+            return;
+        }
+        self.turn_strike_back(body, limb);
+        self.note(
+            EventKind::PunchTurnedBack,
+            Subject::Bone(bone),
+            lerp(segment.a, segment.b, 0.5),
+            Some(Actor::Bone(by)),
+            measure,
+            value,
+            limit,
+        );
+    }
+
+    /// A blow of `blow`, in the units of a bone's strength, landed by the
+    /// fist whose hand's bone is `hand` the way `toward` presses back on that
+    /// hand as hard: it bends the hand's bone as far as it presses across
+    /// it, and breaks it past its strength, as a punch on a skull can break
+    /// a bare-knuckle fighter's hand.
+    fn load_puncher_hand(&mut self, hand: usize, blow: f64, toward: Vec2) {
+        let back = scale(toward, -1.0);
+        let (share, at) = self.break_share(hand, 0.8, 1.0, back);
+        let load = blow * share;
+        let mut bone = self.bones[hand];
+        bone.bear_break_load(load, at, back, Actor::Tool);
+        self.debug.max_bone_load = self.debug.max_bone_load.max(load);
+        let breaks = self.can_fracture_bone(bone) && bone.break_load > bone.fracture_impulse;
+        self.bones[hand] = bone;
+        if breaks {
+            self.fracture_bone(hand, bone.break_t, back, load);
+        }
+    }
+
+    /// Body `body`'s punch with `limb`, a fighter's, turns back
+    /// (`World::block_punch`).
+    fn turn_strike_back(&mut self, body: usize, limb: Limb) {
         let Some(side) = side_of(limb) else {
             return;
         };
@@ -1502,7 +1559,7 @@ impl World {
                         from: sweep.from,
                         to: sweep.to,
                         heading: sweep.heading,
-                        dent: Some(dent),
+                        dent,
                     },
                     h,
                 )
@@ -1826,18 +1883,10 @@ impl World {
     }
 
     /// The arm on `side` of fighter `body`, beyond its shoulder, takes the
-    /// momentum `impulse` at `at` as one piece over the step or substep `dt`: its
+    /// momentum `impulse` at `at` as one piece over the substep `dt`: its
     /// bones and the flesh of its sheets move and turn about their centre
-    /// of mass, and the shoulder's hold keeps the arm on the body, as a
-    /// front-view body's punching arm takes it (`push_arm_back`).
-    pub(super) fn push_fighter_arm(
-        &mut self,
-        body: usize,
-        side: Side,
-        impulse: Vec2,
-        at: Vec2,
-        dt: f64,
-    ) {
+    /// of mass, and the shoulder's hold keeps the arm on the body.
+    fn push_fighter_arm(&mut self, body: usize, side: Side, impulse: Vec2, at: Vec2, dt: f64) {
         let Some(rig) = self
             .bodies
             .get(body)

@@ -6,12 +6,12 @@
 //! fist travels comes from that strength and the arm's weight, as a real
 //! punch's does, not from a script.
 //!
-//! The figure faces the viewer, and a second fighter will stand beside it,
-//! so a punch goes out to the side: a flat front view cannot carry a fist
-//! across in front of the body. Each arm punches to its own side.
+//! The figure faces the viewer, so a punch goes out to the side, into the
+//! air: a flat front view cannot carry a fist across in front of the body.
+//! Each arm punches to its own side. (A side-view fighter's punches are its
+//! AI's, and land on the other fighter: `mover.rs`.)
 
 use super::soft::{perpendicular, JointTurn, Softness};
-use super::tools::{FistContact, FistLanding, Spared, ThrownFist};
 use super::*;
 
 /// One joint a punch drives, and the two pieces of the arm's chain it joins
@@ -27,55 +27,55 @@ use super::*;
 /// elbow held the arm down with nearly the shoulder's whole strength, and
 /// the fist never rose above the shoulder.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Swing {
-    pub(super) joint: usize,
+struct Swing {
+    joint: usize,
     /// The body whose arm swings.
-    pub(super) body: usize,
+    body: usize,
     /// The pieces on the body's side of the joint and beyond it, by their
     /// place in [`Punch::links`].
-    pub(super) inner: usize,
-    pub(super) outer: usize,
+    inner: usize,
+    outer: usize,
     /// Whether the piece beyond the joint stands on the floor, which takes
     /// the joint's push back through the feet (`FootHold`), so that only the
     /// piece before it turns: the lower back turns the trunk against the
     /// hips and legs standing on their feet.
-    pub(super) planted: bool,
+    planted: bool,
     /// What the joint's own muscles carried in the guard as the punch
     /// began, which they take up again once it is over.
-    pub(super) guard_impulse: f64,
+    guard_impulse: f64,
     /// Whether the punch still drives the joint: the arm's joints go back
     /// to their own muscles once the arm is back in its guard, while the
     /// lower back's stay with the punch until the body is upright again.
-    pub(super) active: bool,
+    active: bool,
     /// How hard each side is to move this substep (`World::measure_punches`).
-    pub(super) sides: Option<Sides>,
+    sides: Option<Sides>,
 }
 
 /// One piece of a punching arm's chain: the rest of the body, the
 /// collarbone, the upper arm, the forearm, or the hand, each with the flesh
 /// bound to it.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Link {
+struct Link {
     /// Which bones it holds, by index as the punch began.
-    pub(super) bones: Vec<bool>,
+    bones: Vec<bool>,
     /// How much of each point's place on the skeleton lies on those bones
     /// (`PostureBinding`), by index as the punch began.
-    pub(super) share: Vec<f64>,
+    share: Vec<f64>,
 }
 
 /// The two sides of a joint a punch drives, where the substep began: the
 /// piece before it and the piece beyond, each moved as one piece.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Sides {
-    pub(super) inner: Piece,
-    pub(super) outer: Piece,
+struct Sides {
+    inner: Piece,
+    outer: Piece,
 }
 
 impl Sides {
     /// How hard `swing`'s joint is to turn: both pieces against each other,
     /// or, with the piece beyond it planted on the floor, the piece before
     /// it alone.
-    pub(super) fn turning_mass(&self, swing: &Swing) -> f64 {
+    fn turning_mass(&self, swing: &Swing) -> f64 {
         if swing.planted {
             self.inner.inertia
         } else {
@@ -87,10 +87,10 @@ impl Sides {
 /// A side moved as one piece: its mass, its centre of mass, and how hard it
 /// is to turn about that centre.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Piece {
+struct Piece {
     mass: f64,
     centre: Vec2,
-    pub(super) inertia: f64,
+    inertia: f64,
 }
 
 /// A punch an arm is throwing.
@@ -100,7 +100,7 @@ pub struct Punch {
     pub age: f64,
     /// The lower back, the shoulder girdle, the shoulder, the elbow, the
     /// wrist, the neck, and the other arm's shoulder, which it drives.
-    pub(super) swings: [Swing; 7],
+    swings: [Swing; 7],
     /// The pieces those joints join: the hips and legs, the trunk above
     /// them, the arm's collarbone, upper arm, forearm, and hand, the head,
     /// and the other arm beyond its shoulder.
@@ -114,17 +114,6 @@ pub struct Punch {
     /// Which way the punch goes: 1 toward the right of the window, -1
     /// toward the left.
     toward: f64,
-    /// Where it turned back, if its fist met something on the way out.
-    turned: Option<TurnBack>,
-}
-
-/// Where a punch whose fist met something turned back: when, and how far
-/// out the arm and the body had got (`Punch::reach_at`, `Punch::lean_at`).
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct TurnBack {
-    age: f64,
-    reach: f64,
-    lean: f64,
 }
 
 /// A two-link arm's fist moving on a straight line, and the shoulder's and
@@ -184,7 +173,7 @@ impl ArmPath {
 
 /// How far from 0 to 1 the smoothest path, the one that keeps the change of
 /// acceleration least, has gone at `t` of its way (Flash and Hogan 1985).
-pub(super) fn smooth(t: f64) -> f64 {
+fn smooth(t: f64) -> f64 {
     let t = t.clamp(0.0, 1.0);
     t * t * t * (10.0 + t * (6.0 * t - 15.0))
 }
@@ -231,94 +220,25 @@ impl Punch {
         }
     }
 
-    /// How far along its way the arm aims now ([`Punch::reach_at`]); once
-    /// its fist has met something, coming back from as far as it got.
-    fn reach(&self, materials: &Materials) -> f64 {
-        match self.turned {
-            Some(turn) => {
-                let back = materials.punch_back_seconds.max(EPSILON);
-                turn.reach * (1.0 - smooth((self.age - turn.age) / back))
-            }
-            None => Self::reach_at(self.age, materials),
-        }
-    }
-
-    /// How far the body has gone into the punch now ([`Punch::lean_at`]);
-    /// once its fist has met something, coming back from as far as it got.
-    fn lean(&self, materials: &Materials) -> f64 {
-        match self.turned {
-            Some(turn) => {
-                let recover = materials.punch_recover_seconds.max(EPSILON);
-                turn.lean * (1.0 - smooth((self.age - turn.age) / recover))
-            }
-            None => Self::lean_at(self.age, materials),
-        }
-    }
-
-    /// The fist met something on its way out, and the punch turns back from
-    /// there, as a punch that lands is pulled back: driven on to the pose it
-    /// aimed at, a fist that met a guard pushed it aside and ground into the
-    /// neck beyond, tearing its skin.
-    fn turn_back(&mut self, materials: &Materials) {
-        self.turn_back_from(materials, 1.0);
-    }
-
-    /// The punch turns back as [`Punch::turn_back`] does, the body coming
-    /// back from no further in than `reached` of the way.
-    fn turn_back_from(&mut self, materials: &Materials, reached: f64) {
-        if self.going_out(materials) {
-            self.turned = Some(TurnBack {
-                age: self.age,
-                reach: Self::reach_at(self.age, materials),
-                lean: Self::lean_at(self.age, materials).min(reached),
-            });
-        }
-    }
-
-    /// When the arm sets off back: as it reaches the punch's pose, or as
-    /// its fist meets something.
-    fn turning(&self, materials: &Materials) -> f64 {
-        self.turned
-            .map_or(Self::landing(materials), |turn| turn.age)
-    }
-
     /// The arm is still on its way out, not yet coming back.
     pub fn going_out(&self, materials: &Materials) -> bool {
-        self.turned.is_none() && self.age < Self::landing(materials)
-    }
-
-    /// The punch still drives the arm, out or back, rather than its own
-    /// muscles.
-    pub(super) fn drives_arm(&self) -> bool {
-        self.swings[1..=4].iter().any(|swing| swing.active)
+        self.age < Self::landing(materials)
     }
 
     /// The arm is back in its guard.
-    pub(super) fn arm_home(&self, materials: &Materials) -> bool {
-        self.age >= self.turning(materials) + materials.punch_back_seconds
+    fn arm_home(&self, materials: &Materials) -> bool {
+        self.age >= Self::landing(materials) + materials.punch_back_seconds
     }
 
     /// The punch is over: the arm is back in its guard and the body upright.
     fn done(&self, materials: &Materials) -> bool {
         self.age
-            >= self.turning(materials)
+            >= Self::landing(materials)
                 + materials
                     .punch_back_seconds
                     .max(materials.punch_recover_seconds)
     }
 }
-
-/// How fast a fist must be going, in metres a second, for what it meets to
-/// stop it and turn its punch back: a fist barely moving that touches the
-/// other fighter's guard beside it, as a punch begins, has not landed. A
-/// side-view fighter's fist that slow presses on what it touches as any limb
-/// does.
-pub(super) const LANDING_SPEED: f64 = 2.0;
-
-/// How far ahead of the end of the hand's bone the front of the fist lies,
-/// in body heights: the fist's flesh round the knuckles
-/// (`silhouette::FIST_TOP`).
-pub(super) const FIST_FRONT: f64 = 0.023;
 
 /// Which slot of [`World::punches`] an arm's punch takes, the viewer's left
 /// arm first.
@@ -328,15 +248,6 @@ fn arm_slot(limb: Limb) -> Option<usize> {
         Limb::RightArm => Some(1),
         _ => None,
     }
-}
-
-/// Where a punching fist's knuckles sweep this step (`World::fist_sweep`).
-struct FistSweep {
-    /// The puncher's hand bone.
-    hand: usize,
-    from: Vec2,
-    to: Vec2,
-    heading: Vec2,
 }
 
 impl World {
@@ -388,8 +299,6 @@ impl World {
                     }
                 }
             }
-            // And a lean back ends, its joints passing to the punch.
-            self.hand_lean_to_punch(body, &mut punch.swings);
             self.bodies[body].punches[arm] = Some(punch);
         }
     }
@@ -504,8 +413,8 @@ impl World {
                 // and flew up as the punch began. The feet stand on the
                 // floor, which takes the push back: pushed back on, the hips
                 // and legs swung round their middle as the trunk leaned,
-                // sliding both feet 40 cm toward the other fighter and
-                // lifting the near one, while the trunk itself hardly leaned.
+                // sliding both feet 40 cm the way the punch went and lifting
+                // the near one, while the trunk itself hardly leaned.
                 Swing {
                     planted: true,
                     ..swing(back, 1, 0)
@@ -535,13 +444,12 @@ impl World {
             path,
             rise: self.materials.punch_rise,
             toward,
-            turned: None,
         })
     }
 
     /// The piece of body `body` made of the bones `holds` picks, and the
     /// flesh bound to them.
-    pub(super) fn link_of(&self, body: usize, holds: impl Fn(&BoneSegment) -> bool) -> Link {
+    fn link_of(&self, body: usize, holds: impl Fn(&BoneSegment) -> bool) -> Link {
         let bones: Vec<bool> = self
             .bones
             .iter()
@@ -588,7 +496,7 @@ impl World {
             let (lean, shoulder, elbow) = if over {
                 (0.0, 0.0, 0.0)
             } else {
-                let leaning = punch.lean(&self.materials);
+                let leaning = Punch::lean_at(punch.age, &self.materials);
                 // The lower back joins the spine, above, to the pelvis:
                 // leaning the spine's top toward the punch turns the joint
                 // the other way.
@@ -605,7 +513,8 @@ impl World {
                 let leaned = punch.toward * self.trunk_turn(&punch);
                 let rise = punch.rise + leaned;
                 let line = if punch.toward > 0.0 { -rise } else { PI + rise };
-                let (shoulder, elbow) = punch.path.turns(punch.reach(&self.materials), line);
+                let reach = Punch::reach_at(punch.age, &self.materials);
+                let (shoulder, elbow) = punch.path.turns(reach, line);
                 // The shoulder takes off however far the arm's load has
                 // lifted the shoulder girdle, which carried the whole arm up
                 // and the fist over its path.
@@ -650,330 +559,6 @@ impl World {
         if let Some(joint) = self.bone_joints.get_mut(swing.joint) {
             joint.drive.swing = 0.0;
             joint.drive_impulse = swing.guard_impulse;
-        }
-    }
-
-    /// Each fist on its way through a punch lands on any other body in its
-    /// way as the bare fist does (`World::land_fist`), and what it gives
-    /// that body the punching arm loses. The force it lands with presses the
-    /// puncher's own hand too. Every fist's sweep is worked out before any
-    /// lands, and every one lands before any arm takes back what it gave, so
-    /// that no fist lands first: landed one after the other, the first
-    /// fist's arm, pushed back, moved what the second landed on, and two
-    /// fighters punching together parted from mirror images.
-    pub(super) fn land_punches(&mut self, dt: f64) {
-        self.fist_contacts.clear();
-        if self.bodies.len() < 2 {
-            return;
-        }
-        let sweeps: Vec<(usize, usize, FistSweep)> = self
-            .punch_slots()
-            .into_iter()
-            .filter_map(|(body, arm)| {
-                let punch = self.bodies[body].punches[arm].as_ref()?;
-                if !punch.swings[2].active {
-                    return None;
-                }
-                let limb = [Limb::LeftArm, Limb::RightArm][arm];
-                Some((body, arm, self.fist_sweep(body, limb, punch)?))
-            })
-            .collect();
-        let landings: Vec<FistLanding> = sweeps
-            .iter()
-            .map(|(body, _, sweep)| {
-                self.land_fist(
-                    ThrownFist {
-                        spares: Spared::body(*body as u8),
-                        weight: 1.0,
-                        from: sweep.from,
-                        to: sweep.to,
-                        heading: sweep.heading,
-                        dent: None,
-                    },
-                    dt,
-                )
-            })
-            .collect();
-        for ((body, arm, sweep), landing) in sweeps.into_iter().zip(landings) {
-            let Some(mut punch) = self.bodies[body].punches[arm].take() else {
-                continue;
-            };
-            let given = hypot(landing.given.x, landing.given.y) > EPSILON;
-            let speed = distance(sweep.from, sweep.to) / dt.max(EPSILON) * self.mm_per_px() * 0.001;
-            let landed = given && speed > LANDING_SPEED;
-            if landed && punch.going_out(&self.materials) {
-                self.note(
-                    EventKind::PunchTurnedBack,
-                    Subject::Bone(sweep.hand),
-                    sweep.to,
-                    Some(Actor::Tissue),
-                    Measure::Speed,
-                    speed,
-                    LANDING_SPEED,
-                );
-            }
-            if given {
-                self.push_arm_back(&punch, scale(landing.given, -1.0), sweep.to, dt);
-            }
-            if landing.blow > 0.0 {
-                self.load_puncher_hand(sweep.hand, landing.blow, landing.blow_normal);
-            }
-            if landed {
-                punch.turn_back(&self.materials);
-            }
-            if let Some(contact) = landing.contact {
-                self.fist_contacts.push(FistContact {
-                    contact,
-                    shift: Vec2::default(),
-                    body,
-                    arm,
-                });
-            }
-            self.bodies[body].punches[arm] = Some(punch);
-        }
-    }
-
-    /// Body `body`'s punch with `limb`, its arm pressed hard by another
-    /// body's limb (`clash.rs`), gives way: the arm goes back to its own
-    /// muscles, which bring it home as they do once a punch is done with it,
-    /// and a punch still on its way out turns back as a landed fist does,
-    /// the body coming back from as far in as its hips got. Driven on at
-    /// full strength, two fighters' blocked arms pressed each other's guards
-    /// into their own bodies; and aimed on from where they aimed, the hips'
-    /// hold drove the two bodies into each other with all its stiffness
-    /// through their arms.
-    ///
-    /// The bone `bone` of the punching arm was met by the bone `by` of the
-    /// other body, as `measure`'s `value` crossed its `limit`, which the
-    /// journal keeps.
-    pub(super) fn block_punch(
-        &mut self,
-        bone: usize,
-        by: usize,
-        measure: Measure,
-        value: f64,
-        limit: f64,
-    ) {
-        let segment = self.bones[bone];
-        let (body, limb) = (segment.body as usize, segment.limb);
-        if self.striking(body, limb) {
-            // A side-view fighter's punch turns back from where it got
-            // (`mover.rs`).
-            self.turn_strike_back(body, limb);
-            self.note(
-                EventKind::PunchTurnedBack,
-                Subject::Bone(bone),
-                lerp(segment.a, segment.b, 0.5),
-                Some(Actor::Bone(by)),
-                measure,
-                value,
-                limit,
-            );
-            return;
-        }
-        let (Some(arm), Some(toward)) = (
-            arm_slot(limb),
-            self.punch(body, limb)
-                .filter(|punch| punch.drives_arm())
-                .map(|punch| punch.toward),
-        ) else {
-            return;
-        };
-        let reached = self.hips_gone_in(body, toward);
-        let materials = self.materials;
-        let Some(mut punch) = self.bodies[body].punches[arm].take() else {
-            return;
-        };
-        punch.turn_back_from(&materials, reached);
-        for swing in &mut punch.swings[1..=4] {
-            self.release_swing(swing);
-        }
-        self.bodies[body].punches[arm] = Some(punch);
-        self.note(
-            EventKind::PunchTurnedBack,
-            Subject::Bone(bone),
-            lerp(segment.a, segment.b, 0.5),
-            Some(Actor::Bone(by)),
-            measure,
-            value,
-            limit,
-        );
-    }
-
-    /// How far body `body`'s hips have gone in toward `toward` (1 the
-    /// window's right, -1 its left), as a share of a punch's hip shift.
-    fn hips_gone_in(&self, body: usize, toward: f64) -> f64 {
-        let full = self.materials.punch_hip_shift * 1000.0 / self.mm_per_px();
-        let offsets: Vec<f64> = self
-            .hip_holds
-            .iter()
-            .filter(|hold| self.bone_body(hold.bone) == body)
-            .filter_map(|hold| {
-                let bone = self.bones.get(hold.bone)?;
-                let at = if hold.end_b { bone.b } else { bone.a };
-                Some((at.x - hold.home.x - hold.aim.x) * toward)
-            })
-            .collect();
-        if offsets.is_empty() || full <= EPSILON {
-            return 1.0;
-        }
-        let gone = offsets.iter().sum::<f64>() / offsets.len() as f64;
-        (gone / full).clamp(0.0, 1.0)
-    }
-
-    /// Each fist that pressed on another body through the substeps is pushed
-    /// back as far as that body pushed it, as the tool is
-    /// (`finish_tool_step`): its arm loses as much momentum as the fist's
-    /// weight moving that far in the step.
-    pub(super) fn finish_fist_contacts(&mut self, dt: f64) {
-        let contacts = std::mem::take(&mut self.fist_contacts);
-        for fist in &contacts {
-            if hypot(fist.shift.x, fist.shift.y) <= EPSILON {
-                continue;
-            }
-            if self.is_fighter(fist.body) {
-                // A side-view fighter's arm takes it as one piece too
-                // (`mover.rs`).
-                let at = lerp(
-                    fist.contact.shape.axis_start,
-                    fist.contact.shape.axis_end,
-                    0.5,
-                );
-                let impulse = scale(fist.shift, fist.contact.inertia / dt.max(EPSILON));
-                let side = crate::profile::Side::BOTH[fist.arm.min(1)];
-                self.push_fighter_arm(fist.body, side, impulse, at, dt);
-                continue;
-            }
-            let Some(punch) = self.bodies[fist.body].punches[fist.arm].take() else {
-                continue;
-            };
-            let at = lerp(
-                fist.contact.shape.axis_start,
-                fist.contact.shape.axis_end,
-                0.5,
-            );
-            let impulse = scale(fist.shift, fist.contact.inertia / dt.max(EPSILON));
-            self.push_arm_back(&punch, impulse, at, dt);
-            self.bodies[fist.body].punches[fist.arm] = Some(punch);
-        }
-    }
-
-    /// Where body `body`'s fist, punching with `limb` in `punch`, sweeps
-    /// this step: its knuckles' face, from where it was to where it is; none
-    /// for a fist pushed backward, which lands on nothing.
-    fn fist_sweep(&self, body: usize, limb: Limb, punch: &Punch) -> Option<FistSweep> {
-        let hand_index = self.bones.iter().position(|bone| {
-            bone.part == BonePart::Hand
-                && bone.limb == limb
-                && bone.body as usize == body
-                && !bone.splinter
-        })?;
-        let hand = self.bones[hand_index];
-        // The knuckles' face lies across the hand, its middle a face's
-        // radius back from the front of the fist.
-        let ahead = FIST_FRONT * self.body_height - tool_geometry(ToolMode::Fist).contact_radius;
-        let toward = Vec2 {
-            x: punch.toward,
-            y: 0.0,
-        };
-        let heading = normalized(subtract(hand.b, hand.a), toward);
-        let heading_then = normalized(subtract(hand.previous_b, hand.previous_a), heading);
-        let from = add(hand.previous_b, scale(heading_then, ahead));
-        let to = add(hand.b, scale(heading, ahead));
-        // The knuckles face the way the fist points: a fist pushed back,
-        // as another fighter's arm in its way shoves it (`clash.rs`), lands
-        // on nothing. Swept backward, its knuckles shoved the flesh behind
-        // them toward the puncher, and that flesh's push back threw the
-        // fist forward 40 px in a step.
-        (dot(subtract(to, from), heading) > 0.0).then_some(FistSweep {
-            hand: hand_index,
-            from,
-            to,
-            heading,
-        })
-    }
-
-    /// The punching arm, beyond its shoulder, takes the momentum `impulse`
-    /// at `at` as one piece over the step `dt`: it moves and turns about its
-    /// centre of mass, and the shoulder's hold (`sides.rs`) keeps it
-    /// on the body, so it turns about the shoulder as a struck arm does.
-    fn push_arm_back(&mut self, punch: &Punch, impulse: Vec2, at: Vec2, dt: f64) {
-        let arm = &punch.links[3..=5];
-        let in_arm = |index: usize| arm.iter().any(|link| link.bones.get(index) == Some(&true));
-        let share = |index: usize| -> f64 {
-            arm.iter()
-                .map(|link| link.share.get(index).copied().unwrap_or(0.0))
-                .sum()
-        };
-        let mut sums = (0.0, Vec2::default(), 0.0);
-        let mut add_to = |mass: f64, at: Vec2| {
-            sums.0 += mass;
-            sums.1 = add(sums.1, scale(at, mass));
-            sums.2 += mass * dot(at, at);
-        };
-        for (index, bone) in self.bones.iter().enumerate() {
-            if !bone.pinned && in_arm(index) {
-                add_to(bone.mass * 0.5, bone.a);
-                add_to(bone.mass * 0.5, bone.b);
-            }
-        }
-        for (index, point) in self.points.iter().enumerate() {
-            let share = share(index);
-            if share > 0.0 && !point.pinned && !point.is_ghost() {
-                add_to(point.mass * share, point.position);
-            }
-        }
-        let (mass, moment, second) = sums;
-        if mass <= EPSILON {
-            return;
-        }
-        let centre = scale(moment, 1.0 / mass);
-        let inertia = second - mass * dot(centre, centre);
-        if inertia <= EPSILON {
-            return;
-        }
-        let speed = scale(impulse, 1.0 / mass);
-        let spin = cross(subtract(at, centre), impulse) / inertia;
-        let moved = |at: Vec2| {
-            scale(
-                add(speed, scale(perpendicular(subtract(at, centre)), spin)),
-                dt,
-            )
-        };
-        for index in 0..self.bones.len() {
-            let bone = self.bones[index];
-            if bone.pinned || !in_arm(index) {
-                continue;
-            }
-            self.bones[index].a = add(bone.a, moved(bone.a));
-            self.bones[index].b = add(bone.b, moved(bone.b));
-        }
-        for index in 0..self.points.len() {
-            let share = share(index);
-            let point = self.points[index];
-            if share <= 0.0 || point.pinned || point.is_ghost() {
-                continue;
-            }
-            self.points[index].position = add(point.position, scale(moved(point.position), share));
-        }
-    }
-
-    /// A blow of `blow`, in the units of a bone's strength, landed by the
-    /// fist whose hand's bone is `hand` the way `toward` presses back on that
-    /// hand as hard: it bends the hand's bone as far as it presses across
-    /// it, and breaks it past its strength, as a punch on a skull can break
-    /// a bare-knuckle fighter's hand.
-    pub(super) fn load_puncher_hand(&mut self, hand: usize, blow: f64, toward: Vec2) {
-        let back = scale(toward, -1.0);
-        let (share, at) = self.break_share(hand, 0.8, 1.0, back);
-        let load = blow * share;
-        let mut bone = self.bones[hand];
-        bone.bear_break_load(load, at, back, Actor::Tool);
-        self.debug.max_bone_load = self.debug.max_bone_load.max(load);
-        let breaks = self.can_fracture_bone(bone) && bone.break_load > bone.fracture_impulse;
-        self.bones[hand] = bone;
-        if breaks {
-            self.fracture_bone(hand, bone.break_t, back, load);
         }
     }
 
@@ -1092,7 +677,7 @@ impl World {
     /// How hard `swing`'s joint is to turn: its two bones with their flesh,
     /// where the joint holds them so (`sides.rs`), else the pieces `sides`
     /// the punch or lean joins there.
-    pub(super) fn swing_mass(&self, swing: &Swing, sides: &Sides) -> f64 {
+    fn swing_mass(&self, swing: &Swing, sides: &Sides) -> f64 {
         match self.joint_sides.get(swing.joint).and_then(Option::as_ref) {
             Some(pieces) => pieces.turning_mass(swing.planted),
             None => sides.turning_mass(swing),
@@ -1106,14 +691,7 @@ impl World {
     /// the whole limb beyond against the whole body before while the joints
     /// held each bone with its flesh, the punch's muscles shut the wrist as
     /// the joints' hold pushed it open, 500 px each way, until it tore.
-    pub(super) fn turn_swing(
-        &mut self,
-        swing: &Swing,
-        links: &[Link],
-        sides: &Sides,
-        impulse: f64,
-        h: f64,
-    ) {
+    fn turn_swing(&mut self, swing: &Swing, links: &[Link], sides: &Sides, impulse: f64, h: f64) {
         match self.joint_sides.get(swing.joint).cloned().flatten() {
             Some(pieces) => self.turn_joint_sides_from(&pieces, impulse, swing.planted, h),
             None => self.turn_pieces(swing, links, sides, impulse, h),
@@ -1139,7 +717,7 @@ impl World {
         }
     }
 
-    pub(super) fn solve_swing(&mut self, swing: &Swing, links: &[Link], h: f64) {
+    fn solve_swing(&mut self, swing: &Swing, links: &[Link], h: f64) {
         let joint = self.bone_joints[swing.joint];
         let limit = self.drive_limit(&joint) * h;
         if limit <= 0.0 {
@@ -1174,7 +752,7 @@ impl World {
     /// The two sides of `swing`'s joint as pieces, where the substep began:
     /// each bone as two halves at its ends, and each point of flesh by its
     /// share in each.
-    pub(super) fn sides(&self, swing: &Swing, links: &[Link]) -> Option<Sides> {
+    fn sides(&self, swing: &Swing, links: &[Link]) -> Option<Sides> {
         let (inner, outer) = (links.get(swing.inner)?, links.get(swing.outer)?);
         // Each side's mass, its first moment, and its second moment about
         // the window's corner, from which its centre and its turning inertia
@@ -1228,7 +806,7 @@ impl World {
     /// Moves each piece of `swing`'s sides as one, from where the substep
     /// began: `motion` gives a piece's shift and its turn about its centre,
     /// for the piece before the joint and then the piece beyond.
-    pub(super) fn move_pieces(
+    fn move_pieces(
         &mut self,
         swing: &Swing,
         links: &[Link],
@@ -1279,14 +857,7 @@ impl World {
     /// motor turns two bodies (Box2D's revolute joint); the joint's hold on
     /// its bones keeps them together. A piece planted on the floor stays,
     /// the floor taking the push.
-    pub(super) fn turn_pieces(
-        &mut self,
-        swing: &Swing,
-        links: &[Link],
-        sides: &Sides,
-        impulse: f64,
-        h: f64,
-    ) {
+    fn turn_pieces(&mut self, swing: &Swing, links: &[Link], sides: &Sides, impulse: f64, h: f64) {
         let outer = if swing.planted {
             0.0
         } else {
@@ -1325,7 +896,7 @@ mod tests {
         let (mut farthest, mut fastest, mut last) = (0.0_f64, 0.0_f64, start);
         for step in 0..120 {
             let input = InputState {
-                punches: [(step == 0).then_some((0, limb)), None, None, None],
+                punches: [(step == 0).then_some(limb), None],
                 ..InputState::default()
             };
             world.step(dt, &input, 1280.0);

@@ -15,12 +15,8 @@
 //!                                     was; with --sweep, their spread
 //!   --gesture TOOL:U,V[:STEP...]      the same for a gesture played the way the
 //!                                     app is (steps: U,V/N, down, up, wait=N,
-//!                                     punch=, lean=, and with fighters, two
-//!                                     fighters, punch2= and lean2=);
+//!                                     punch=left, punch=right);
 //!                                     writes strike_custom_frames.csv too
-//!   --fighters [--spacing S]          play the gesture on two fighters, S body
-//!                                     heights apart (0.52): short for adding
-//!                                     :fighters=S to it
 //!   --sound DIR                       instead, write what each scenario (or the
 //!                                     custom swing) sounds like in the app as
 //!                                     DIR/NAME.wav, list its sounds and levels
@@ -47,11 +43,6 @@
 //!                                     the guard and its muscles' torque, the
 //!                                     hips' and fists' offsets, the flesh's
 //!                                     sag off its bones, and the fastest tissue
-//!   --between N                       also print, every N frames, how close two
-//!                                     fighters' bones come against the skin
-//!                                     both carry at rest, closest first, and
-//!                                     how deep one's skin pressed into the
-//!                                     other's: flesh squeezed between them
 //!   --journal                         also print what happened, frame by frame:
 //!                                     each injury, where, what did it, and the
 //!                                     measure that crossed its rule's limit
@@ -67,8 +58,8 @@
 //!                                     moved across the window, report where the
 //!                                     blows hurt it differently, and let a body
 //!                                     fall and drift free (strike_moved_report.txt)
-//!   --part K/N                        with --sweep, --moved, --random, --fights,
-//!                                     or --side-fights, play only the Kth of N
+//!   --part K/N                        with --sweep, --moved, --random, or
+//!                                     --side-fights, play only the Kth of N
 //!                                     parts of its runs, every Nth of them, and
 //!                                     write what they did (part.txt): the parts
 //!                                     can play on several computers at once
@@ -98,18 +89,6 @@
 //!                                     and what the watchdogs flagged, each with
 //!                                     a play to replay (random_blows_report.txt,
 //!                                     random_blows.csv)
-//!   --fights N [--seed S] [--mix M]   instead, play N random fights as the
-//!                                     Fight page plays them: the left fighter
-//!                                     taps punch and lean back at random, the
-//!                                     right one punches every 1.5 to 3.5 s;
-//!                                     report each fighter's torn and slipped
-//!                                     joints, broken bones, and torn skin, and
-//!                                     what the watchdogs flagged, each with a
-//!                                     fight to replay (random_fights_report.txt,
-//!                                     random_fights.csv); --mix spam leaves the
-//!                                     leans and the right one's punches out,
-//!                                     spam-lean the right one's punches, with
-//!                                     the left one's punches on the same steps
 //!   --side-fights N --race NAME=VALUE
 //!                                     instead, play each of the N fights twice at
 //!                                     once on one thread, a step of each in turn,
@@ -145,12 +124,9 @@
 //!                                     band, real-life check, watchdog, and main
 //!                                     number that moved, with how likely chance
 //!                                     is to move it as far (sweep_diff.txt);
-//!                                     and two sets of random fights (folders
-//!                                     that hold random_fights.csv): each
-//!                                     fighter's torn and slipped joints, joint
-//!                                     by joint, broken bones, torn skin, and
-//!                                     watchdogs, fight against fight when both
-//!                                     played the same fights (fights_diff.txt);
+//!                                     two sets of side-view fights (folders
+//!                                     that hold side_fights.csv), fight against
+//!                                     fight (side_fights_diff.txt);
 //!                                     and two sets of random blows (folders
 //!                                     that hold random_blows.csv, or folders
 //!                                     of them, a seed each): the plays each
@@ -216,8 +192,6 @@
 mod blanks;
 mod diff;
 mod dump;
-mod fights;
-mod fights_diff;
 mod grid;
 mod inspect;
 mod moved;
@@ -275,9 +249,6 @@ struct Options {
     shrink: bool,
     /// A custom swing or gesture to play instead of the scenarios.
     custom: Option<Play>,
-    /// Play the custom gesture on two fighters, this many body heights
-    /// apart, rather than on a lone body.
-    fighters: Option<f64>,
     /// Where to write what each one sounds like, instead of the CSVs.
     sound: Option<PathBuf>,
     list: bool,
@@ -302,11 +273,9 @@ struct Options {
     twin_frame: Option<i32>,
     /// Random blows to play instead, from a seed, with these tools.
     random: Option<usize>,
-    /// Random fights to play instead, from the same seed.
-    fights: Option<usize>,
+    /// Random fights between side-view fighters to play instead, from the
+    /// same seed.
     side_fights: Option<usize>,
-    /// Which presses the random fights play; the game's if not given.
-    mix: Option<fights::Mix>,
     seed: u64,
     tools: Vec<rp::ToolMode>,
     /// Settings changed from the defaults for every world, `NAME=VALUE`.
@@ -370,16 +339,14 @@ fn main() {
         // random blows, or several, as a folder that holds a sweep's runs
         // and fights does.
         let sweeps = diff::holds_runs(a) && diff::holds_runs(b);
-        let fights = fights_diff::holds_fights(a) && fights_diff::holds_fights(b);
         let blows = random_diff::holds_blows(a) && random_diff::holds_blows(b);
         let side = side_fights_diff::holds_side_fights(a) && side_fights_diff::holds_side_fights(b);
-        if !sweeps && !fights && !blows && !side {
+        if !sweeps && !blows && !side {
             eprintln!(
-                "--diff sets two sweeps, two sets of random fights, of random side-view fights, or of random blows side by side: {} and {} must both hold {}, both hold {}, both hold {}, or both hold {} (or a folder of them, a seed each; or be such files)",
+                "--diff sets two sweeps, two sets of random side-view fights, or of random blows side by side: {} and {} must both hold {}, both hold {}, or both hold {} (or a folder of them, a seed each; or be such files)",
                 a.display(),
                 b.display(),
                 diff::RUNS_FILE,
-                fights::FIGHTS_FILE,
                 side_fights::SIDE_FIGHTS_FILE,
                 random_diff::BLOWS_FILE
             );
@@ -399,12 +366,6 @@ fn main() {
         }
         if sweeps {
             if let Err(message) = diff::diff_sweeps(a, b, &output_dir) {
-                eprintln!("{message}");
-                process::exit(2);
-            }
-        }
-        if fights {
-            if let Err(message) = fights_diff::diff_fights(a, b, &output_dir) {
                 eprintln!("{message}");
                 process::exit(2);
             }
@@ -431,16 +392,6 @@ fn main() {
         } else {
             side_fights::side_fights(count, options.seed, &output_dir, &options.share);
         }
-        return;
-    }
-    if let Some(count) = options.fights {
-        fights::random_fights(
-            count,
-            options.seed,
-            options.mix.unwrap_or(fights::Mix::Game),
-            &output_dir,
-            &options.share,
-        );
         return;
     }
 
@@ -577,7 +528,6 @@ fn parse_options() -> Result<Options, String> {
         only: Vec::new(),
         sweep: false,
         custom: None,
-        fighters: None,
         sound: None,
         list: false,
         phases: false,
@@ -590,9 +540,7 @@ fn parse_options() -> Result<Options, String> {
         twin: None,
         twin_frame: None,
         random: None,
-        fights: None,
         side_fights: None,
-        mix: None,
         seed: 1,
         tools: vec![
             rp::ToolMode::Blunt,
@@ -640,17 +588,6 @@ fn parse_options() -> Result<Options, String> {
                 let spec = args.next().ok_or("--gesture needs a gesture")?;
                 options.written = Some(blanks::Written::Gesture(spec));
             }
-            "--fighters" => {
-                options.fighters = Some(options.fighters.unwrap_or(rp::FIGHTER_SPACING));
-            }
-            "--spacing" => {
-                let spacing = args.next().ok_or("--spacing needs body heights")?;
-                options.fighters = Some(
-                    spacing
-                        .parse()
-                        .map_err(|_| format!("--spacing takes body heights, got `{spacing}`"))?,
-                );
-            }
             "--variant" => {
                 let spec = args.next().ok_or("--variant needs ALONG,ACROSS,STRENGTH")?;
                 let numbers: Vec<f64> = spec
@@ -674,13 +611,6 @@ fn parse_options() -> Result<Options, String> {
             "--trace" => {
                 let spec = args.next().ok_or("--trace needs point:N or bone:N")?;
                 options.watch.trace = Some(parse_trace(&spec)?);
-            }
-            "--between" => {
-                let every = args.next().ok_or("--between needs a number of frames")?;
-                options.watch.between =
-                    Some(every.parse::<i32>().map_err(|_| {
-                        format!("--between takes a number of frames, got `{every}`")
-                    })?);
             }
             "--stance" => {
                 let every = args.next().ok_or("--stance needs a number of frames")?;
@@ -755,13 +685,6 @@ fn parse_options() -> Result<Options, String> {
                         .map_err(|_| format!("--random takes a number of plays, got `{count}`"))?,
                 );
             }
-            "--fights" => {
-                let count = args.next().ok_or("--fights needs a number of fights")?;
-                options.fights =
-                    Some(count.parse().map_err(|_| {
-                        format!("--fights takes a number of fights, got `{count}`")
-                    })?);
-            }
             "--side-fights" => {
                 let count = args
                     .next()
@@ -769,10 +692,6 @@ fn parse_options() -> Result<Options, String> {
                 options.side_fights = Some(count.parse().map_err(|_| {
                     format!("--side-fights takes a number of fights, got `{count}`")
                 })?);
-            }
-            "--mix" => {
-                let mix = args.next().ok_or("--mix needs game, spam, or spam-lean")?;
-                options.mix = Some(fights::Mix::parse(&mix)?);
             }
             "--seed" => {
                 let seed = args.next().ok_or("--seed needs a number")?;
@@ -807,25 +726,13 @@ fn parse_options() -> Result<Options, String> {
             path => options.csv_path = PathBuf::from(path),
         }
     }
-    if let Some(spacing) = options.fighters {
-        // The gesture's own `fighters=S`, written for it, so a grid fills
-        // in the same play: both guards up, the punches aimed as tuned.
-        let Some(blanks::Written::Gesture(spec)) = &mut options.written else {
-            return Err("--fighters plays a --gesture on two fighters".to_string());
-        };
-        spec.push_str(&format!(":fighters={spacing}"));
-    }
-    if options.mix.is_some() && options.fights.is_none() {
-        return Err("--mix chooses the presses --fights plays".to_string());
-    }
     let shared = options.sweep
         || options.moved
-        || options.fights.is_some()
         || options.random.is_some() && !options.shrink
         || options.side_fights.is_some() && !options.phases && options.race.is_empty();
     if !matches!(options.share, Share::All) && (!shared || !options.grid.is_empty()) {
         return Err(
-            "--part and --join share out the runs of --sweep, --moved, --random, --fights, or --side-fights"
+            "--part and --join share out the runs of --sweep, --moved, --random, or --side-fights"
                 .to_string(),
         );
     }
@@ -859,7 +766,6 @@ fn check_grid_options(options: &Options) -> Result<(), String> {
     let others = [
         (options.diff.is_some(), "--diff"),
         (options.random.is_some(), "--random"),
-        (options.fights.is_some(), "--fights"),
         (options.side_fights.is_some(), "--side-fights"),
         (options.moved, "--moved"),
         (options.twin.is_some(), "--twin"),
@@ -912,8 +818,7 @@ fn play_scenarios(
     for scenario in selected {
         let mut write_error = None;
         let mut last_positions = Vec::new();
-        // A fight's watchdogs watch its two fighters from the start.
-        let body = scenario.world_from(watch.body(scenario));
+        let body = watch.body(scenario);
         let mut watchdogs = rp::inspect::Watchdogs::new(&body);
         // Only a lone scenario is recorded: a recording is for looking into one run.
         let mut recorder = record
@@ -987,7 +892,7 @@ fn play_custom(scenario: &Scenario, output_dir: &Path, watch: Watch, record: Opt
     write_frame_header(&mut frames).expect("write frame header");
     let mut write_error = None;
     let mut last_positions = Vec::new();
-    let body = scenario.world_from(watch.body(scenario));
+    let body = watch.body(scenario);
     let mut watchdogs = rp::inspect::Watchdogs::new(&body);
     let mut recorder = record.and_then(|path| Recorder::start(path, scenario.name, &body));
     let (world, result) = run_on(

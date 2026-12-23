@@ -15,7 +15,6 @@
 
 use super::*;
 use diff::{header_line, stars, write_findings, Change, Finding, Holds, Worse};
-use fights_diff::{csv_fields, watchdog_named, watched, watched_by_one};
 use rp::inspect::Watchdog;
 use std::collections::BTreeSet;
 
@@ -54,6 +53,78 @@ struct Blows {
     /// The watchdogs every file's build watched for (`watched`).
     watched: BTreeSet<Watchdog>,
     blows: Vec<Blow>,
+}
+
+/// A CSV line's fields, a quoted field taken whole, commas and all.
+pub(crate) fn csv_fields(line: &str) -> Vec<String> {
+    let mut fields = vec![String::new()];
+    let mut quoted = false;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        let field = fields.last_mut().expect("a field");
+        match c {
+            '"' if quoted && chars.peek() == Some(&'"') => {
+                chars.next();
+                field.push('"');
+            }
+            '"' => quoted = !quoted,
+            ',' if !quoted => fields.push(String::new()),
+            _ => field.push(c),
+        }
+    }
+    fields
+}
+
+/// The watchdog a blows file names, by the name the code gives it
+/// (`JointApart`) or its short name (`joint_apart`).
+fn watchdog_named(name: &str) -> Option<Watchdog> {
+    Watchdog::ALL
+        .iter()
+        .copied()
+        .find(|watchdog| format!("{watchdog:?}") == name || watchdog.slug() == name)
+}
+
+/// The comment line a blows file lists the watchdogs its build watched for
+/// in. A file lists only those that tripped in each play, so
+/// without it a watchdog a build did not have reads as never tripped.
+pub(crate) fn watchdogs_comment() -> String {
+    let slugs: Vec<&str> = Watchdog::ALL
+        .iter()
+        .map(|watchdog| watchdog.slug())
+        .collect();
+    format!("# watchdogs: {}", slugs.join(","))
+}
+
+/// The watchdogs a file's `# watchdogs:` comment lists (`listed`), or, for a
+/// file written before files listed them, every watchdog but bone showing
+/// through whole skin, which came with the list. A name this build does not
+/// know, from a newer one, is left out.
+fn watched(listed: Option<&str>) -> BTreeSet<Watchdog> {
+    match listed {
+        Some(list) => list
+            .split(',')
+            .filter_map(|name| watchdog_named(name.trim()))
+            .collect(),
+        None => Watchdog::ALL
+            .iter()
+            .copied()
+            .filter(|&watchdog| watchdog != Watchdog::BoneShows)
+            .collect(),
+    }
+}
+
+/// The watchdogs only one side watched for, in words, for a report's line:
+/// "bone showing through whole skin (only B)".
+fn watched_by_one(a: &BTreeSet<Watchdog>, b: &BTreeSet<Watchdog>) -> Vec<String> {
+    a.symmetric_difference(b)
+        .map(|watchdog| {
+            format!(
+                "{} (only {})",
+                watchdog.describe(),
+                if a.contains(watchdog) { "A" } else { "B" }
+            )
+        })
+        .collect()
 }
 
 /// The blows files `path` names: the file itself, the one in its folder,
@@ -481,6 +552,14 @@ pub(crate) fn diff_blows(a: &Path, b: &Path, output: &Path) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_quoted_field_keeps_its_commas() {
+        assert_eq!(
+            csv_fields("0,\"hammer:-1.300,0.950\",1,,\"a \"\"b\"\"\""),
+            ["0", "hammer:-1.300,0.950", "1", "", "a \"b\""]
+        );
+    }
 
     /// A blows file as `--random` first wrote it, before it said its seed.
     const OLDER: &str = "index,play,tool,bones_broken,skin_torn,muscle_torn,arteries_cut,blood_lost_ml,rules_broken,watchdogs\n";

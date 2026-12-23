@@ -37,8 +37,9 @@ enum Moved {
     /// second fighter is built: solved in the same order, it differs only
     /// as rounding does.
     MirrorImage,
-    /// Moved to where fighter N stands (`rp::fighter_frames`).
-    AtFighter(usize),
+    /// Moved across the world, to its left half or its right.
+    Left,
+    Right,
 }
 
 /// How far off the nudged runs are aimed, in body heights: about a
@@ -51,18 +52,20 @@ impl Moved {
         Moved::Nudged,
         Moved::Mirrored,
         Moved::MirrorImage,
-        Moved::AtFighter(0),
-        Moved::AtFighter(1),
+        Moved::Left,
+        Moved::Right,
     ];
 
-    /// How far across the body stands from the scenarios' place.
+    /// How far across the body stands from the scenarios' place, in pixels: a
+    /// quarter of its height to one side of the world's middle.
     fn across(self) -> f64 {
-        match self {
-            Moved::AtFighter(fighter) => {
-                rp::fighter_frames()[fighter].origin.x - rp::world_frame().origin.x
-            }
-            _ => 0.0,
-        }
+        let side = match self {
+            Moved::Left => -1.0,
+            Moved::Right => 1.0,
+            _ => return 0.0,
+        };
+        let frame = rp::world_frame();
+        SCENARIO_WIDTH * 0.5 + side * (0.26 * frame.height) - frame.origin.x
     }
 
     fn describe(self) -> String {
@@ -73,11 +76,7 @@ impl Moved {
             Moved::MirrorImage => {
                 "mirrored on the body's mirror image (a second fighter)".to_string()
             }
-            Moved::AtFighter(fighter) => format!(
-                "where the {} fighter stands, {:+.0} px across",
-                if fighter == 0 { "left" } else { "right" },
-                self.across()
-            ),
+            Moved::Left | Moved::Right => format!("moved {:+.0} px across", self.across()),
         }
     }
 
@@ -249,12 +248,6 @@ fn differences(
 /// chance; then lets a body fall and drift free. Or, as `share` says, plays
 /// a part of the runs, or reports parts played before.
 pub(crate) fn moved_body_tests(selected: &[Scenario], output_dir: &Path, share: &Share) {
-    // A body alone is moved: two fighters stand where they stand.
-    let selected: Vec<Scenario> = selected
-        .iter()
-        .filter(|scenario| scenario.fight().is_none())
-        .copied()
-        .collect();
     let started = Instant::now();
     let mut jobs = Vec::new();
     for (index, _) in selected.iter().enumerate() {
@@ -269,7 +262,7 @@ pub(crate) fn moved_body_tests(selected: &[Scenario], output_dir: &Path, share: 
         }
     }
     let tuned_frame = rp::body_frame(SCENARIO_WIDTH, SCENARIO_HEIGHT);
-    let set = format!("the moved-body tests of {}", named(&selected));
+    let set = format!("the moved-body tests of {}", named(selected));
     let Some(runs) = share.results(
         &set,
         &jobs,

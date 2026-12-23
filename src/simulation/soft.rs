@@ -391,7 +391,6 @@ impl World {
             self.timed("bone joints", Self::judge_bone_joints);
             self.refresh_inverse_masses();
             self.timed("punch sides", Self::measure_punches);
-            self.timed("lean sides", Self::measure_leans);
             self.timed("bone pieces", Self::measure_bone_pieces);
             self.timed("blows land", |world| world.land_fist_blows(h));
             self.timed("limbs meet", |world| world.measure_clashes(h));
@@ -438,7 +437,6 @@ impl World {
                 self.timed("foot hold", |world| world.solve_foot_holds(h));
                 self.timed("joint muscles", |world| world.solve_joint_drives(h));
                 self.timed("punch muscles", |world| world.solve_punch_drives(h));
-                self.timed("lean muscles", |world| world.solve_lean_drives(h));
                 self.timed("limbs clash", |world| world.solve_clashes(h));
                 self.timed("joints", |world| world.solve_soft_joints(h));
                 self.timed("tendons", |world| world.solve_tendons(h));
@@ -448,7 +446,6 @@ impl World {
                 // the flesh is, so it follows once for them all.
                 self.timed("flesh follows", Self::move_flesh_with_sides);
                 self.timed("tool contact", Self::solve_tool_contact);
-                self.timed("fist contact", Self::solve_fist_contacts);
                 self.timed("bones", Self::solve_bones);
                 self.timed("fragment-bone", Self::solve_bone_fragment_bone_contacts);
                 self.timed("fragment-tissue", Self::solve_bone_fragment_tissue_contacts);
@@ -721,9 +718,6 @@ impl World {
         });
         self.timed("warm start: punch muscles", |world| {
             world.warm_start_punch_drives(h)
-        });
-        self.timed("warm start: lean muscles", |world| {
-            world.warm_start_lean_drives(h)
         });
         self.timed("warm start: joints", |world| world.warm_start_joints(h));
         self.timed("warm start: tendons", |world| world.warm_start_tendons(h));
