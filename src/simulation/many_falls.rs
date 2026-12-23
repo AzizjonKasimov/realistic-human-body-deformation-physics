@@ -93,7 +93,7 @@ const TESTS: [(&str, Test); 3] = [
 
 /// The game's body, and bodies built slightly another way: as sound, with
 /// every fall of theirs going otherwise.
-const BODIES: [&str; 14] = [
+pub(super) const BODIES: [&str; 14] = [
     "",
     // Four loose ribs, as before 2026-12-23.
     "fighter_rib_cage=false",

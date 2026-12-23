@@ -269,8 +269,9 @@ pub(super) mod tests {
     }
 
     /// How far apart two fighters stand when one jabs the other out, in body
-    /// heights: the jab lands well from each.
-    const JABBED_FROM: [f64; 8] = [0.50, 0.51, 0.52, 0.53, 0.54, 0.55, 0.56, 0.57];
+    /// heights: the jab lands well from each (`print_reach`; from 0.57 it knocked
+    /// no one out on any of 14 bodies, 2026-12-23).
+    const JABBED_FROM: [f64; 8] = [0.49, 0.50, 0.51, 0.52, 0.53, 0.54, 0.55, 0.56];
 
     /// How much longer a blow a whole limit past the knockout limit keeps a
     /// fighter down here, in seconds: 15 as built
@@ -429,11 +430,12 @@ pub(super) mod tests {
     /// a limp fighter comes to rest, flat or propped on its own folded limbs
     /// with its head high, changes with where the jab came from and with any
     /// change to the body, so how it lies and how it stands again are judged on
-    /// average. On sound bodies its joints hang 54 to 59 degrees from its
-    /// stance, against 1 to 4 where its muscles go on holding the stance and 30
-    /// to 40 where they hold it as it falls; its hips lie 25 to 36 cm up and its
-    /// head 23 to 40; it is on its feet after 1.8 to 2.6 s, and then its hips
-    /// are up to 2 cm lower than before and the other's 7 to 10.
+    /// average. On sound bodies its joints hang 46 to 52 degrees from its
+    /// stance (54 to 59 before its feet were whole ones), against 1 to 4 where
+    /// its muscles go on holding the stance and 30 to 40 where they hold it as
+    /// it falls; its hips lie 30 to 42 cm up and its head 16 to 38; it is on its
+    /// feet after 1.4 to 2.3 s, and then its hips are up to 5 cm lower than
+    /// before and the other's 8 to 11.
     pub(in crate::simulation) fn judge_knockouts_by_a_jab(changed: &Changed) -> Judged {
         let played = all_in_order(JABBED_FROM.len(), |index| {
             knocked_out_by_a_jab(changed, JABBED_FROM[index])
