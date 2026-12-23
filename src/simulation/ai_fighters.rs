@@ -1761,6 +1761,7 @@ pub(crate) mod tests {
     mod back;
     mod diagnosis;
     pub(crate) mod falls;
+    mod feet;
     mod hits;
     mod landings;
     mod leaning;
@@ -4760,7 +4761,7 @@ landed,struck";
         };
         let readings = clip.readings(stance);
         let base = match stance {
-            profile::Stance::Boxer => profile::boxer_stance(),
+            profile::Stance::Boxer | profile::Stance::WholeFeet => profile::boxer_stance(),
             profile::Stance::Square => profile::square_stance(),
         };
         let recording = clip.recording();

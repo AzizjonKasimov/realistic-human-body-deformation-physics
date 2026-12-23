@@ -426,7 +426,7 @@ impl World {
         let holds: Vec<Vec2> = self
             .foot_holds
             .iter()
-            .map(|hold| scale(add(hold.impulse[0], hold.impulse[1]), newton_seconds))
+            .map(|hold| scale(hold.given(), newton_seconds))
             .collect();
         if let Some(pushes) = self.pushes.as_mut() {
             for (first, second, push) in met {

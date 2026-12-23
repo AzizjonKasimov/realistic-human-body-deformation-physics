@@ -263,14 +263,20 @@ impl World {
             }
             for slot in 0..2 {
                 let bone = hold.posture.bones[slot];
+                // Flesh on a bone fixed on another, as on a foot's toes
+                // (`feet.rs`), weighs in the other's piece and moves with it.
+                let on = self.carrier(bone);
                 let share = share_of(hold.posture.weights[slot]);
-                if let (Some(bucket), true) = (buckets.get_mut(bone), share > 0.0) {
+                if let (Some(bucket), true) = (buckets.get_mut(on), share > 0.0) {
                     add_to(
                         bucket,
                         point.mass * share,
-                        subtract(point.previous, middles[bone]),
+                        subtract(point.previous, middles[on]),
                     );
-                    self.side_flesh[bone].push((index, share));
+                    self.side_flesh[on].push((index, share));
+                    if on != bone {
+                        self.side_flesh[bone].push((index, share));
+                    }
                 }
             }
         }

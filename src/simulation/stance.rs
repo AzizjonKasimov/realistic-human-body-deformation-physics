@@ -336,6 +336,9 @@ pub struct FootHold {
     pub heel_rest: f64,
     /// Its toes on the floor, if it has toes (`toes.rs`).
     pub toes: Option<ToeHold>,
+    /// The toes of a whole foot (`feet.rs`), which turn about its bone's `b`
+    /// end, the ball.
+    pub sprung: Option<SprungToes>,
 }
 
 impl FootHold {
@@ -348,6 +351,13 @@ impl FootHold {
         }
         let along = normalized(subtract(b, a), Vec2 { x: 1.0, y: 0.0 });
         add(b, scale(along, self.ball_reach))
+    }
+
+    /// All the impulse the hold gave the foot last substep: at its heel, at
+    /// its ball, and at its toes' tip.
+    pub fn given(&self) -> Vec2 {
+        let ends = add(self.impulse[0], self.impulse[1]);
+        self.sprung.map_or(ends, |toes| add(ends, toes.impulse))
     }
 }
 
@@ -1103,6 +1113,9 @@ impl World {
                     x: pull.x.clamp(-friction, friction),
                     y: up,
                 };
+                if trying("tell_feet") && index == 1 {
+                    println!("TELL end {end}: flesh {:.2} above rest {:.1} px, speed {:.0}, given {:.1} total {:.1}", flesh[end], -error.y, speed.y, given.y / (self.newtons() * h), total.y / (self.newtons() * h));
+                }
                 let state = &mut self.foot_holds[index];
                 state.impulse[end] = total;
                 state.grip[end] = friction;
@@ -1114,8 +1127,11 @@ impl World {
                 self.push_from_floor(piece, previous, subtract(total, given), h);
             }
             // The toes of a foot that bends at them stand on the floor at
-            // their tip (`toes.rs`).
-            self.solve_toe_hold(index, h);
+            // their tip (`toes.rs`, `feet.rs`).
+            if hold.toes.is_some() {
+                self.solve_toe_hold(index, h);
+            }
+            self.solve_sprung_toes(index, piece, h);
         }
         self.foot_pieces = pieces;
     }
@@ -1238,6 +1254,7 @@ impl World {
                 self.push_from_floor(piece, previous, hold.impulse[end], h);
             }
             self.warm_start_toe_hold(index, h);
+            self.warm_start_sprung_toes(index, piece, h);
         }
         self.foot_pieces = pieces;
     }

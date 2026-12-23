@@ -566,7 +566,7 @@ impl World {
                 let (tau, sigma) = self.bone_shapes[shape].outline[place];
                 let keeps = self.bone_shapes[shape].flesh[place] * length * (1.0 - FLESH_GIVES);
                 for (ground, out) in GROUNDS.iter().enumerate() {
-                    let bone = self.bones[index];
+                    let bone = self.bone_as_carried(index);
                     let at = on_bone(bone.a, bone.b, tau, sigma);
                     let was = on_bone(bone.previous_a, bone.previous_b, tau, sigma);
                     let gap = match ground {
@@ -651,7 +651,7 @@ impl World {
             let Some(piece) = self.shaped_piece(held.bone) else {
                 continue;
             };
-            let bone = self.bones[held.bone];
+            let bone = self.bone_as_carried(held.bone);
             let line = subtract(bone.b, bone.a);
             let length = hypot(line.x, line.y).max(EPSILON);
             let way = scale(line, 1.0 / length);

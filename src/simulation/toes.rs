@@ -104,6 +104,9 @@ impl FootHold {
             toes.impulse = Vec2::default();
             toes.grip = 0.0;
         }
+        if let Some(toes) = &mut self.sprung {
+            toes.let_go();
+        }
     }
 }
 
@@ -253,6 +256,10 @@ impl World {
         let touching = self.ends_on_floor(bone, [heel, ends[1]]);
         let mut contacts = vec![(ends[0], touching[0]), (ends[1], touching[1])];
         if let Some(toes) = hold.toes.and_then(|toes| self.bones.get(toes.bone)) {
+            let tip = if began { toes.previous_b } else { toes.b };
+            contacts.push((tip, self.ends_on_floor(toes, [tip, tip])[0]));
+        }
+        if let Some(toes) = hold.sprung.and_then(|toes| self.bones.get(toes.bone)) {
             let tip = if began { toes.previous_b } else { toes.b };
             contacts.push((tip, self.ends_on_floor(toes, [tip, tip])[0]));
         }

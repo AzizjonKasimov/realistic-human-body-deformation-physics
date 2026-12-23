@@ -1250,6 +1250,16 @@ impl World {
                 if hold.bone != rig.feet[side] {
                     continue;
                 }
+                if hold.sprung.is_some() {
+                    // The ball of a whole foot rests as high as its pressed
+                    // pad holds it, whatever the pose pitches the foot by, its
+                    // toes flat before it (`feet.rs`).
+                    let [heel, ball, _] = profile::whole_foot(joints, profile::Side::BOTH[side])
+                        .map(|place| frame.world(place));
+                    hold.planted[1].y = self.floor_y - self.bones[hold.bone].sole;
+                    hold.planted[0] = add(hold.planted[1], subtract(heel, ball));
+                    continue;
+                }
                 if hold.toes.is_some() {
                     // The ball of a foot that bends at its toes rests as
                     // high as it was planted, the toes flat before it, and

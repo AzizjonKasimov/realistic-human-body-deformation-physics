@@ -577,11 +577,8 @@ pub(crate) fn critic_body_inputs(world: &World, body: usize, other: Option<usize
             .iter()
             .find(|hold| hold.bone == rig.feet[side]);
         let (up, forward) = held.map_or((0.0, 0.0), |hold| {
-            let across = hold.impulse[0].x + hold.impulse[1].x;
-            (
-                -(hold.impulse[0].y + hold.impulse[1].y) / newtons,
-                frame.facing * across / newtons,
-            )
+            let given = hold.given();
+            (-given.y / newtons, frame.facing * given.x / newtons)
         });
         out.push(up as f32);
         out.push(forward as f32);

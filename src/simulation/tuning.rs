@@ -71,6 +71,7 @@ named_settings!(
     ankle_lift_strength,
     ankle_lift_range,
     fighter_toes,
+    fighter_whole_feet,
     boxer_stance,
     muscle_activation,
     muscle_speed_strength,

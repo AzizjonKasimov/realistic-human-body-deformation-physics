@@ -91,6 +91,64 @@ const BALL_ON_FLOOR: Place = (0.085, -ANKLE_HEIGHT);
 const TOE_JOINT_FORWARD: f64 = 0.066;
 const TOE_TIP_FORWARD: f64 = 0.096;
 
+/// A whole foot (`simulation::feet`), from the point its ankle turns about:
+/// the end of its bone at the heel; the ball, the middle of the metatarsals'
+/// heads, which its bone ends at and its toes turn about, 28 mm above the
+/// floor with the foot flat; and the end of the toes' bone, 15 mm above it.
+/// The foot's bone runs through the ankle.
+const WHOLE_FOOT_HEEL: Place = (-0.020, 0.00455);
+const BALL: Place = (0.066, -0.0150);
+const TOES_END: Place = (0.0955, -0.0225);
+/// One millimetre of a man 1.75 m tall, in body heights.
+const MM: f64 = 1.0 / 1750.0;
+/// A foot's bones seen from the side under its flesh, as places round them
+/// from the point its ankle turns about, in millimetres, counterclockwise from
+/// under the heel: the heel bone on its pad of 18 mm, the arch, the heads of
+/// the metatarsals with the two small bones under them on their pad of 11,
+/// the back of the foot, and the ankle's bone under the shin.
+const FOOT_BONES_MM: [Place; 24] = [
+    (-50.0, -36.3),
+    (-32.0, -36.3),
+    (-10.0, -31.0),
+    (25.0, -25.0),
+    (60.0, -28.5),
+    (90.0, -36.5),
+    (106.0, -42.5),
+    (117.0, -42.5),
+    (125.0, -36.0),
+    (127.5, -26.0),
+    (124.0, -17.5),
+    (115.5, -14.0),
+    (100.0, -12.5),
+    (75.0, -5.0),
+    (48.0, 3.0),
+    (28.0, 8.0),
+    (14.0, 12.0),
+    (0.0, 13.0),
+    (-14.0, 10.0),
+    (-28.0, 1.0),
+    (-45.0, 0.0),
+    (-58.0, -6.0),
+    (-62.5, -18.0),
+    (-60.0, -30.0),
+];
+/// The bones of its toes as they lie straight, likewise, counterclockwise from
+/// under their base.
+const TOES_BONES_MM: [Place; 12] = [
+    (123.0, -38.0),
+    (138.0, -41.0),
+    (152.0, -43.0),
+    (165.0, -45.5),
+    (172.0, -43.5),
+    (175.0, -38.5),
+    (172.0, -33.0),
+    (160.0, -30.5),
+    (145.0, -26.0),
+    (132.0, -18.5),
+    (123.0, -15.5),
+    (119.0, -26.0),
+];
+
 /// Where the flesh of the trunk and head is centred on each bone, from the
 /// bone's lower joint with the bone upright, and how far it reaches round
 /// there. The buttocks and the back of the hips, the waist, the chest, the
@@ -165,6 +223,20 @@ impl Foot {
     /// the leg reaches for (`Joints::of`).
     pub(crate) fn ankle(&self) -> Place {
         minus(self.ball, leaned(BALL_ON_FLOOR, self.pitch))
+    }
+}
+
+/// `foot`, standing on the floor on the tip a stiff foot stands on, as a whole
+/// foot pitched as far stands on its ball there, its toes bent flat before it
+/// (`simulation::feet`): the ball as high as with the foot flat, and so its
+/// ankle lower.
+pub(crate) fn on_its_ball(foot: Foot) -> Foot {
+    let (sin, cos) = (libm::sin(foot.pitch), libm::cos(foot.pitch));
+    let ball_up = ANKLE_HEIGHT + BALL.1;
+    let lower = ball_up * (1.0 - cos) - (BALL_ON_FLOOR.0 - BALL.0) * sin;
+    Foot {
+        ball: (foot.ball.0, foot.ball.1 + lower),
+        ..foot
     }
 }
 
@@ -422,6 +494,39 @@ impl Joints {
     }
 }
 
+/// The heel end and the ball of the whole foot on `side`, where its bone runs,
+/// and the end of its toes' bone with them straight (`simulation::feet`).
+pub(crate) fn whole_foot(joints: &Joints, side: Side) -> [Place; 3] {
+    let side = side.index();
+    [WHOLE_FOOT_HEEL, BALL, TOES_END]
+        .map(|place| plus(joints.ankle[side], leaned(place, joints.pitch[side])))
+}
+
+/// How high the three places of [`whole_foot`] stand above the floor with the
+/// foot flat on it, in body heights, before its sole is pressed.
+pub(crate) fn whole_foot_above_floor() -> [f64; 3] {
+    [WHOLE_FOOT_HEEL, BALL, TOES_END].map(|place| ANKLE_HEIGHT + place.1)
+}
+
+/// The bones of the whole foot on `side` under its flesh, and those of its
+/// toes as they lie straight, each as places round their outline in the
+/// figure's frame with the figure's joints at `joints`, counterclockwise.
+pub(crate) fn foot_outlines(joints: &Joints, side: Side) -> [Vec<Place>; 2] {
+    let side = side.index();
+    let placed = |places: &[Place]| -> Vec<Place> {
+        places
+            .iter()
+            .map(|&place| {
+                plus(
+                    joints.ankle[side],
+                    leaned(times(place, MM), joints.pitch[side]),
+                )
+            })
+            .collect()
+    };
+    [placed(&FOOT_BONES_MM), placed(&TOES_BONES_MM)]
+}
+
 /// The point of the foot bone's line `forward` of the ankle, from the ankle,
 /// with the foot flat.
 fn on_foot_bone(forward: f64) -> Place {
@@ -669,6 +774,10 @@ pub enum Stance {
     /// A boxer's, the hips turned side-on and the rear leg reaching back
     /// ([`boxer_stance`]): the game's fighters' (`Materials::boxer_stance`).
     Boxer,
+    /// The boxer's on whole feet (`Materials::fighter_whole_feet`): each foot
+    /// stands on its ball, which lies further back than the tip a stiff foot
+    /// stands on, so that its heel lifts the ankle less ([`on_its_ball`]).
+    WholeFeet,
 }
 
 impl Stance {
@@ -689,13 +798,25 @@ impl Stance {
         match self {
             Stance::Square => square_stance(),
             Stance::Boxer => boxer_stance(),
+            Stance::WholeFeet => {
+                let mut pose = boxer_stance();
+                for foot in &mut pose.feet {
+                    *foot = on_its_ball(*foot);
+                }
+                pose
+            }
         }
+    }
+
+    /// Whether it is a boxer's, on either kind of feet.
+    pub(crate) fn is_boxers(self) -> bool {
+        self != Stance::Square
     }
 
     pub(crate) fn index(self) -> usize {
         match self {
             Stance::Square => 0,
-            Stance::Boxer => 1,
+            Stance::Boxer | Stance::WholeFeet => 1,
         }
     }
 }

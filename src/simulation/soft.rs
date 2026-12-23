@@ -660,7 +660,9 @@ impl World {
             }
             self.bones[index] = bone;
         }
-        // A bone fixed on another goes where that one went (`rib_cage.rs`).
+        // A bone fixed on another goes where that one went (`rib_cage.rs`), a
+        // foot's toes bent as they were (`feet.rs`).
+        self.begin_toes();
         self.place_fixed_bones();
     }
 

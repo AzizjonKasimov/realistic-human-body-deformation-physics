@@ -12,6 +12,7 @@ mod clash;
 mod cover;
 mod cuts;
 mod fatigue;
+mod feet;
 mod feet_on_floor;
 mod fighter;
 #[cfg(test)]
@@ -69,6 +70,7 @@ pub use clash::FLESH_WAYS;
 pub use cover::Cover;
 pub use cuts::{OpenedCut, Piece, TriangleCut};
 pub use fatigue::{FatigueRates, MuscleGroup};
+pub use feet::SprungToes;
 pub use feet_on_floor::{FeetOnFloor, FeetWatch};
 pub use fighter::{
     create_side_fighter_in, create_side_fighters, create_side_fighters_at,
@@ -465,6 +467,13 @@ pub struct Materials {
     /// bend; the game's AI learned on stiff ones. Read as the fighter is
     /// built.
     pub fighter_toes: bool,
+    /// Whether a side-view fighter's feet are whole ones (`feet.rs`): the
+    /// heel bone, the arch and the metatarsals filling the foot down to its
+    /// ball, and toes that bend there on a spring as the floor bends them,
+    /// the whole foot taking every push on them. Without it a foot is one
+    /// straight rod that ends almost at its tip, on which a boxer's rear foot
+    /// stood like a dancer's. Read as the fighter is built.
+    pub fighter_whole_feet: bool,
     /// Whether a side-view fighter is built in a boxer's stance and stands
     /// in it (`profile::boxer_stance`): the hips between the feet and
     /// turned side-on, the rear leg reaching back nearly straight to a foot
@@ -1017,6 +1026,7 @@ impl Default for Materials {
             ankle_lift_strength: fighter::ANKLE_STRENGTH,
             ankle_lift_range: fighter::ANKLE_LIFT_RANGE,
             fighter_toes: false,
+            fighter_whole_feet: false,
             boxer_stance: false,
             muscle_activation: false,
             muscle_speed_strength: false,
@@ -2847,6 +2857,14 @@ impl World {
                 moved(&mut tip);
                 toes.planted = tip.x;
             }
+            if let Some(toes) = &mut hold.sprung {
+                let mut tip = Vec2 {
+                    x: toes.planted,
+                    y: 0.0,
+                };
+                moved(&mut tip);
+                toes.planted = tip.x;
+            }
         }
         for wound in &mut self.wounds {
             moved(&mut wound.position);
@@ -2914,6 +2932,7 @@ impl World {
             ball_reach: 0.0,
             heel_rest: 0.0,
             toes: None,
+            sprung: None,
         });
     }
 

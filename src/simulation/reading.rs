@@ -88,8 +88,42 @@ pub(crate) fn read_fighter(world: &World, body: usize) -> Reading {
         // The muscles are aimed `-facing` times a pose's turn past the
         // joint's own angle (`World::aim_joints`).
         turns[place] = -frame.facing * relative;
+        if trying("old_zero") && rig.sprung_toes.is_some() {
+            let new =
+                crate::profile::Joints::of(&crate::profile::Stance::WholeFeet.pose()).directions();
+            let old =
+                crate::profile::Joints::of(&crate::profile::Stance::Boxer.pose()).directions();
+            let hinge = crate::profile::Hinge::ALL[place];
+            turns[place] += wrap_angle(new.turn(hinge) - old.turn(hinge));
+        }
     }
+    let old_middle = |bone: usize| {
+        // the middle of the stiff foot's bone, in the whole foot's frame
+        let b = &world.bones[bone];
+        let (h, e) = ((-0.020, 0.00455), (0.066, -0.0150));
+        let along = (e.0 - h.0, e.1 - h.1);
+        let m = (0.032 - h.0, -0.00372 - h.1);
+        let sq = along.0 * along.0 + along.1 * along.1;
+        let tau = (m.0 * along.0 + m.1 * along.1) / sq;
+        let sigma = (along.0 * m.1 - along.1 * m.0) / sq;
+        let line = subtract(b.b, b.a);
+        // the figure's up is the window's down: across flips for one facing right
+        let sigma = -sigma * frame.facing;
+        frame.own(add(
+            lerp(b.a, b.b, tau),
+            scale(
+                Vec2 {
+                    x: -line.y,
+                    y: line.x,
+                },
+                sigma,
+            ),
+        ))
+    };
     let middle = |bone: usize| {
+        if trying("old_zero") && rig.sprung_toes.is_some() && rig.feet.contains(&bone) {
+            return old_middle(bone);
+        }
         let b = &world.bones[bone];
         frame.own(Vec2 {
             x: (b.a.x + b.b.x) / 2.0,
