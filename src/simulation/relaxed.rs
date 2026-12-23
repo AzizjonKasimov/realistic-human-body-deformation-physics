@@ -2,7 +2,10 @@
 //! held, its lower leg is let go, and the leg swings until it rests
 //! (Wartenberg's pendulum test). A tensed or a stiff leg swings short and soon
 //! stops, so the swings tell whether a limp fighter's joints turn as freely as
-//! a relaxed person's, and no more freely. Tests only.
+//! a relaxed person's, and no more freely. The same test of a relaxed arm, the
+//! upper arm held and the forearm let go (Lin et al. 2003,
+//! doi:10.1053/apmr.2003.50066), on a fighter whose arm alone hangs limp.
+//! Tests only.
 //!
 //! A knocked-out fighter's joints have no damping of their own, which read as
 //! a mistake: a limp limb was meant to keep a quarter of its braced damping
@@ -32,6 +35,17 @@ struct Swung {
     /// How long it took there and back the first time, against a stiff leg of
     /// its weight swinging through a small angle with nothing slowing it.
     slower: f64,
+}
+
+impl Swung {
+    fn told(&self) -> String {
+        let told = format!(
+            "its first swing goes {:.2} times as far as it hung from rest, each half swing keeps {:.2} of the one before, and it takes {:.2} times as long as a stiff one of its weight",
+            self.first, self.kept, self.slower
+        );
+        println!("{told}");
+        told
+    }
 }
 
 /// Turns the one fighter of `world` by `angle` about `about` and moves it by
@@ -81,9 +95,18 @@ fn stiff_period(world: &World, leg: [usize; 2], knee: Vec2) -> f64 {
     2.0 * PI * (second / (moment * world.gravity_px())).sqrt()
 }
 
-/// Knocks a fighter out, lays it back in the air and lets go of its lead
-/// lower leg, everything else of it held. (The rear one swings alike.)
-fn let_go() -> Swung {
+/// What swings: the lower leg of a fighter knocked out, or the forearm of one
+/// whose arm alone has let go, as a break or a torn shoulder makes it.
+#[derive(Clone, Copy, PartialEq)]
+enum Swings {
+    LowerLeg,
+    Forearm,
+}
+
+/// Knocks a fighter out, or lets its lead arm go, turns it in the air and
+/// lets go of its lead lower leg or forearm, everything else of it held. (The
+/// rear ones swing alike.)
+fn let_go(what: Swings) -> Swung {
     let mut materials = Materials {
         reuse_soft_work: true,
         ..Materials::default()
@@ -92,13 +115,17 @@ fn let_go() -> Swung {
     let mut world = create_side_fighter_in(crate::world_frame(), materials);
     let dt = world.materials.fixed_dt;
     let rig = world.bodies[0].fighter.clone().expect("a fighter");
-    let leg = [rig.shins[0], rig.feet[0]];
+    let leg = match what {
+        Swings::LowerLeg => [rig.shins[0], rig.feet[0]],
+        Swings::Forearm => [rig.forearms[0], rig.hands[0]],
+    };
     let hangs = |world: &World| {
         let shin = world.bones[leg[0]];
         libm::atan2(shin.b.x - shin.a.x, shin.b.y - shin.a.y).to_degrees()
     };
     // It faces right, so leaning back turns its legs up to the right, and the
-    // knee bends as the lower leg falls.
+    // knee bends as the lower leg falls. So does its forearm, bent up in its
+    // guard: the elbow opens as it falls.
     let knee = world.bones[leg[0]].a;
     let lean = (hangs(&world) - LET_GO).to_radians();
     let up = Vec2 {
@@ -106,7 +133,10 @@ fn let_go() -> Swung {
         y: world.floor_y() - 300.0 - knee.y,
     };
     turn_fighter(&mut world, knee, lean, up);
-    world.drop_fighter(0, f64::INFINITY, 0.0);
+    match what {
+        Swings::LowerLeg => world.drop_fighter(0, f64::INFINITY, 0.0),
+        Swings::Forearm => world.let_limb_go(0, world.bones[leg[0]].limb),
+    }
     // The rest is held as a table's edge holds a thigh: put back at every
     // step, on its way up as fast as it falls back within the step, its bones
     // too heavy for the leg to move. A pinned bone would not do: a joint holds
@@ -145,7 +175,10 @@ fn let_go() -> Swung {
         world.step(dt, &InputState::default(), crate::scenarios::SCENARIO_WIDTH);
         angles.push(hangs(&world));
     }
-    assert!(world.knocked_out(0), "it came to");
+    assert!(
+        world.muscles_let_go(0, world.bones[leg[0]].limb),
+        "it came to"
+    );
     // Where it turns back, from where it was let go.
     let mut turns = vec![(0, angles[0])];
     for step in 1..angles.len() - 1 {
@@ -181,15 +214,24 @@ fn let_go() -> Swung {
 /// 0.61, and with a quarter it did not swing back.
 #[test]
 fn a_knocked_out_fighters_leg_swings_as_a_relaxed_persons() {
-    let swung = let_go();
-    let told = format!(
-        "its first swing goes {:.2} times as far as it hung from rest, each half swing keeps {:.2} of the one before, and it takes {:.2} times as long as a stiff leg of its weight",
-        swung.first, swung.kept, swung.slower
-    );
-    println!("{told}");
+    let swung = let_go(Swings::LowerLeg);
+    let told = swung.told();
     assert!((1.6..2.0).contains(&swung.first), "{told}");
     assert!((0.70..0.87).contains(&swung.kept), "{told}");
     // Its weight alone turns it, or this is no test of its joints: through this
     // wide an angle a stiff leg takes 1.05 times as long as through a small one.
     assert!((1.0..1.2).contains(&swung.slower), "{told}");
+}
+
+/// The forearm of an arm that hangs from a break, or from a torn shoulder,
+/// swings to and fro about its elbow, as a relaxed person's does and as the
+/// leg above. With a quarter of its braced damping, 3.3 N m s/rad, over four
+/// times what a relaxed elbow has (0.76, Gomi and Osu 1998), it sank to rest
+/// and never swung back.
+#[test]
+fn a_limp_arms_forearm_swings_as_a_relaxed_persons() {
+    let swung = let_go(Swings::Forearm);
+    let told = swung.told();
+    assert!((1.6..2.0).contains(&swung.first), "{told}");
+    assert!((0.70..0.90).contains(&swung.kept), "{told}");
 }

@@ -396,13 +396,15 @@ const FAULTS: [Fault; 6] = [
 /// pulled apart, and a piece of broken bone away from all flesh
 /// (`wild_plays.csv`, `wild_plays_report.txt`).
 ///
-/// Or, as `share` says, plays a part of them, or reports parts played before.
+/// Or, as `share` says, plays a part of them, or reports parts played before;
+/// or, with `list`, only writes each play's number and script.
 pub(crate) fn wild_plays(
     count: usize,
     seed: u64,
     tools: &[rp::ToolMode],
     output_dir: &Path,
     share: &Share,
+    list: bool,
 ) {
     let started = Instant::now();
     let targets = Targets::new();
@@ -418,6 +420,12 @@ pub(crate) fn wild_plays(
                 plays.push((tool, manner, index, false, still));
             }
         }
+    }
+    if list {
+        for (number, (.., play)) in plays.iter().enumerate() {
+            println!("{}|{play}", number + 1);
+        }
+        return;
     }
     let names: Vec<&str> = tools.iter().map(|&tool| tool_name(tool)).collect();
     let set = format!(

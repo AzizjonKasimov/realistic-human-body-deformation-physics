@@ -6386,6 +6386,18 @@ impl World {
         }
     }
 
+    /// Whether `joint` is one of a side-view fighter's back, from the pelvis
+    /// up to the foot of the neck.
+    fn in_the_back(&self, joint: &BoneJoint) -> bool {
+        let of_the_back = |bone: usize| {
+            self.bones.get(bone).is_some_and(|bone| {
+                matches!(bone.part, BonePart::Spine | BonePart::Pelvis)
+                    && self.side_fighter(bone.body as usize)
+            })
+        };
+        of_the_back(joint.a) && of_the_back(joint.b)
+    }
+
     /// Judges each joint each substep: how far it is stretched and bent past
     /// its range, whether it slips out of place or tears, and what it passes
     /// on between its bones (`soft.rs` holds it together).
@@ -6415,7 +6427,11 @@ impl World {
             // By the load its hold carries, not by how far a softer hold
             // than every joint's gives under it (`stretch_under_load`).
             let stretch_ratio = self.stretch_under_load(i, len / joint.rest.max(1.0));
-            let impulse = a.load.max(b.load);
+            let impulse = if self.in_the_back(&joint) && crate::trying("whole_back") {
+                0.0
+            } else {
+                a.load.max(b.load)
+            };
             joint.stress = (joint.stress * 0.73).max((stretch_ratio - 1.0).max(0.0));
             let relative_angle = wrap_angle(bone_angle(b) - bone_angle(a) - joint.rest_angle);
             let overextension =

@@ -22,7 +22,14 @@ use super::{Aabb, Vec2};
 /// any window. Anything farther out, which only a simulation that blew up
 /// could produce, is kept in the outermost cells instead, so the grid stays
 /// small and a query stays short.
-const GRID_REACH: i32 = 512;
+const GRID_REACH: i32 = 256;
+
+/// The most cells a box is sorted into: many times what any living flesh
+/// spans. A box over more, as flesh torn off and flung far stretches to the
+/// flesh it still hangs on, is kept by itself instead (`SpatialGrid::wide`):
+/// sorted into every cell it touched, up to a million of them, a few hundred
+/// such boxes took gigabytes and stopped the game.
+const WIDEST_BOX: i32 = 4096;
 
 /// The cells a box touches, inclusive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +59,14 @@ impl CellRange {
             x1: ax.max(bx),
             y1: ay.max(by),
         }
+    }
+
+    fn cells(self) -> i32 {
+        (self.x1 - self.x0 + 1) * (self.y1 - self.y0 + 1)
+    }
+
+    fn touches(self, other: Self) -> bool {
+        self.x0 <= other.x1 && other.x0 <= self.x1 && self.y0 <= other.y1 && other.y0 <= self.y1
     }
 
     fn union(self, other: Self) -> Self {
@@ -86,6 +101,8 @@ pub(super) struct SpatialGrid {
     entries: Vec<u32>,
     /// The items being sorted in: each id and the cells it touches.
     items: Vec<(u32, CellRange)>,
+    /// The boxes over more than `WIDEST_BOX` cells, in no cell's entries.
+    wide: Vec<(u32, CellRange)>,
     /// Some item touches more than one cell, so a query can meet it twice;
     /// `seen` holds the query mark of the last query that listed each id.
     spans_cells: bool,
@@ -130,6 +147,15 @@ impl SpatialGrid {
     /// moving each cell's mark back to where its entries start, so each cell
     /// lists its items in the order they were added.
     fn sort_items(&mut self) {
+        let wide = &mut self.wide;
+        wide.clear();
+        self.items.retain(|&(id, range)| {
+            let sorted = range.cells() <= WIDEST_BOX;
+            if !sorted {
+                wide.push((id, range));
+            }
+            sorted
+        });
         let Some(bounds) = self
             .items
             .iter()
@@ -191,10 +217,18 @@ impl SpatialGrid {
     /// order, each once.
     pub(super) fn query(&mut self, aabb: Aabb, found: &mut Vec<usize>) {
         found.clear();
+        let range = CellRange::covering(aabb, self.cell_size);
+        self.query_cells(range, found);
+        let wide = self.wide.iter().filter(|(_, wide)| wide.touches(range));
+        found.extend(wide.map(|&(id, _)| id as usize));
+        found.sort_unstable();
+    }
+
+    /// Adds to `found` the ids in every cell of `range`, each once.
+    fn query_cells(&mut self, range: CellRange, found: &mut Vec<usize>) {
         if self.columns == 0 {
             return;
         }
-        let range = CellRange::covering(aabb, self.cell_size);
         let x0 = range.x0.max(self.left);
         let x1 = range.x1.min(self.left + self.columns - 1);
         let y0 = range.y0.max(self.top);
@@ -221,10 +255,10 @@ impl SpatialGrid {
                 found.push(id as usize);
             }
         }
-        found.sort_unstable();
     }
 
-    /// The ids in the cell holding `point`, in the order they were added.
+    /// The ids in the cell holding `point`, in the order they were added, but
+    /// for the wide boxes.
     pub(super) fn at(&self, point: Vec2) -> &[u32] {
         let (x, y) = cell_of(point, self.cell_size);
         let (column, row) = (x - self.left, y - self.top);
@@ -249,6 +283,35 @@ impl SpatialGrid {
 mod tests {
     use super::*;
     use std::collections::{HashMap, HashSet};
+
+    /// Flesh stretched across the whole world is found where it lies, and
+    /// takes no more room than any other: three hundred such boxes took 1.2
+    /// billion entries.
+    #[test]
+    fn boxes_across_the_world_are_found_and_take_little_room() {
+        let mut grid = SpatialGrid::default();
+        let place = |x: f64, y: f64| Vec2 { x, y };
+        let far = Aabb {
+            min: place(-1.0e9, -1.0e9),
+            max: place(1.0e9, 600.0),
+        };
+        let near = Aabb {
+            min: place(600.0, 300.0),
+            max: place(620.0, 330.0),
+        };
+        let boxes = (0..300).map(|id| (id, if id == 150 { near } else { far }));
+        grid.build_boxes(12.0, boxes);
+        assert!(grid.entries.len() < 100, "{} entries", grid.entries.len());
+        let mut found = Vec::new();
+        grid.query(near, &mut found);
+        assert_eq!(found, (0..300).collect::<Vec<_>>());
+        let below = Aabb {
+            min: place(600.0, 650.0),
+            max: place(620.0, 700.0),
+        };
+        grid.query(below, &mut found);
+        assert!(found.is_empty(), "{} found below them all", found.len());
+    }
 
     /// The grid this replaced: a `HashMap` from cell to the ids in it.
     struct HashGrid {

@@ -525,8 +525,10 @@ impl Watchdogs {
             };
             // How far the second bone's end has moved from where it was built
             // on the first, any way: a joint held as a hinge can be pushed
-            // off its place sideways as well as pulled open.
-            let slip = world.joint_slip(index).unwrap_or(0.0);
+            // off its place sideways as well as pulled open. A side-view
+            // fighter's neck gives as a real one does, and is judged by the
+            // load it carries, as the engine judges it.
+            let slip = world.joint_slip_under_load(index).unwrap_or(0.0);
             if slip > spacing {
                 self.trip(
                     Watchdog::JointApart,

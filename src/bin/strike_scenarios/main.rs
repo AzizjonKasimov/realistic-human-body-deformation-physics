@@ -105,7 +105,11 @@
 //!                                     without; report in how many flesh was
 //!                                     thrown out of the picture or flung, or
 //!                                     bone came out, and plays to replay
-//!                                     (wild_plays_report.txt, wild_plays.csv)
+//!                                     (wild_plays_report.txt, wild_plays.csv);
+//!                                     with --list, only write each play's
+//!                                     number and script, to replay the one
+//!                                     that --part K/N, N as many as there are,
+//!                                     plays by itself
 //!   --side-fights N --race NAME=VALUE
 //!                                     instead, play each of the N fights twice at
 //!                                     once on one thread, a step of each in turn,
@@ -358,7 +362,7 @@ fn main() {
         println!("the fighters the AI moves are moved by the AIs in {folder}");
     }
 
-    if options.list {
+    if options.list && options.wild.is_none() {
         for scenario in scenarios() {
             println!("{:<30} {}", scenario.name, scenario.play);
         }
@@ -419,7 +423,14 @@ fn main() {
         } else {
             &wild::TOOLS[..]
         };
-        wild::wild_plays(count, options.seed, tools, &output_dir, &options.share);
+        wild::wild_plays(
+            count,
+            options.seed,
+            tools,
+            &output_dir,
+            &options.share,
+            options.list,
+        );
         return;
     }
     if let Some(count) = options.side_fights {

@@ -1637,8 +1637,17 @@ impl World {
     /// The bone the tie `attachment` pulls, and how it reaches it: its own,
     /// or, of one fixed on another, that other one (`rib_cage.rs`).
     fn bone_tie(&self, attachment: &BoneAttachment) -> (usize, BoneTie) {
-        let flesh = self.inverse_masses[attachment.point];
-        let tie = BoneTie::of(attachment, flesh, &self.bones[attachment.bone]);
+        let bone = &self.bones[attachment.bone];
+        // In the front-view body a piece the flesh holds follows it and does
+        // not drag it.
+        let one_way = attachment.holds_piece
+            && !(self.side_fighter(bone.body as usize) && crate::trying("mutual_holds"));
+        let flesh = if one_way {
+            0.0
+        } else {
+            self.inverse_masses[attachment.point]
+        };
+        let tie = BoneTie::of(attachment, flesh, bone);
         match self.fixed_bone(attachment.bone) {
             Some(fixed) => (fixed.on, tie.on_carrier(fixed, &self.bones[fixed.on])),
             None => (attachment.bone, tie),
@@ -1795,12 +1804,6 @@ impl BoneTie {
                 attachment.across / length,
                 Vec2::default(),
             )
-        };
-        // A piece the flesh holds follows it and does not drag it.
-        let point_inverse_mass = if attachment.holds_piece {
-            0.0
-        } else {
-            point_inverse_mass
         };
         let end_inverse_mass = bone.inverse_end_mass();
         let inverse_mass = point_inverse_mass

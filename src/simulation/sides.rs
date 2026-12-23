@@ -590,6 +590,13 @@ impl World {
         1.0 + (stretch - 1.0) * (own / every).powi(2)
     }
 
+    /// How far whole joint `index` has slipped (`joint_slip`), judged by the
+    /// load its hold carries there (`stretch_under_load`), in pixels.
+    pub fn joint_slip_under_load(&self, index: usize) -> Option<f64> {
+        let slip = self.joint_slip(index)?;
+        Some(self.stretch_under_load(index, 1.0 + slip) - 1.0)
+    }
+
     /// Holds joint `index`'s bones' anchors no further apart than `length`,
     /// as a joint slipped out of place holds them (`solve_soft_joints`), but
     /// between its two bones with their flesh, each moved as one piece: the

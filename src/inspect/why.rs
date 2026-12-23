@@ -4,10 +4,8 @@
 
 use super::blame::{blame, blame_by_step, Blame, BlameTarget, PhasePush};
 use super::names::{place_name, subject_name};
-use crate::scenarios::{Scenario, SCENARIO_HEIGHT, SCENARIO_WIDTH};
-use crate::simulation::{
-    body_frame, create_layered_body, InputState, Subject, TracedStage, Vec2, World,
-};
+use crate::scenarios::{settled_body, Scenario, SCENARIO_HEIGHT, SCENARIO_WIDTH};
+use crate::simulation::{body_frame, InputState, Subject, TracedStage, Vec2, World};
 
 /// A question: what moved `target` over frames `from` to `to`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,7 +130,7 @@ struct Followed {
 /// a piece a break makes; `idle`, with the tool kept out of play, as the
 /// body would be at rest.
 fn follow(scenario: &Scenario, why: Why, idle: bool) -> Option<Followed> {
-    let mut world = create_layered_body(SCENARIO_WIDTH, SCENARIO_HEIGHT, scenario.materials());
+    let mut world = settled_body(SCENARIO_WIDTH, SCENARIO_HEIGHT, scenario.materials());
     let dt = world.materials().fixed_dt;
     let body = body_frame(SCENARIO_WIDTH, SCENARIO_HEIGHT);
     let last = why.to.min(scenario.frames() - 1);
