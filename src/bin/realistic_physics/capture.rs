@@ -434,6 +434,17 @@ pub async fn run(request: CaptureRequest) {
                 }
             }
         }
+        if request.side && fight.is_none() {
+            // A script's presses too, for a film of two players' own fight.
+            for (body, made) in input.moves.iter().flatten() {
+                println!(
+                    "key: the {} fighter's {:?} at step {}",
+                    if *body == 0 { "left" } else { "right" },
+                    made,
+                    frame + 1
+                );
+            }
+        }
         if input.active {
             app.tool = input.tool;
             app.pointer = app.view.to_screen(rp::Vec2 {
@@ -472,7 +483,7 @@ pub async fn run(request: CaptureRequest) {
                 );
             }
         }
-        if fight.is_some() {
+        if request.side {
             for punch in app.world.landed_punches() {
                 landed[match punch.struck {
                     rp::Struck::Head => 0,
