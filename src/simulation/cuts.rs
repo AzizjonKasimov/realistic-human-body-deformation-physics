@@ -1593,6 +1593,39 @@ mod tests {
         }
     }
 
+    /// A cut runs on only where the blade has just been. With the knife merely
+    /// in the hand, a cut arm's own punches stretched the edges of its cut,
+    /// and it ran on up the whole arm in a fifth of a second and stripped it.
+    #[test]
+    fn a_cut_arm_s_punches_run_its_cut_no_farther() {
+        use crate::scenarios::{Gesture, Play, Scenario};
+        // The right wrist cut across, and the knife lifted clear; then the arm
+        // punches, five times.
+        let gesture = Gesture::parse(
+            "knife:0.600,0.190:wait=10:0.270,0.190/6:down:0.120,0.190/8:up:0.100,-0.200/6:wait=12:punch=right:wait=20:punch=right:wait=20:punch=right:wait=20:punch=right:wait=20:punch=right:wait=40:power=3",
+        )
+        .expect("a valid gesture");
+        let punches_from = 43;
+        let scenario = Scenario::custom(Play::Gesture(gesture));
+        let mut world = create_layered_body(1280.0, 720.0, Materials::default());
+        let dt = world.materials.fixed_dt;
+        let cut = |world: &World| world.spring_wear.iter().filter(|wear| wear.cut).count();
+        let mut as_cut = 0;
+        for frame in 0..scenario.frames() {
+            if frame == punches_from {
+                as_cut = cut(&world);
+            }
+            let input = scenario.input(frame, dt, body_frame(1280.0, 720.0));
+            world.step(dt, &input, 1280.0);
+        }
+        assert!(as_cut > 0, "the knife cut nothing: this test shows nothing");
+        let after = cut(&world);
+        assert!(
+            after <= as_cut + as_cut / 10,
+            "the cut ran on from {as_cut} fibers to {after} with the knife away"
+        );
+    }
+
     /// A fiber to a ghost tears where flesh would. All that was left to hold a
     /// scrap of muscle, one stretched to eight times its length and held, and
     /// the scrap swung on it faster and faster until it left the picture.

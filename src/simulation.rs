@@ -6409,9 +6409,8 @@ impl World {
             let impulse = a.load.max(b.load);
             joint.stress = (joint.stress * 0.73).max((stretch_ratio - 1.0).max(0.0));
             let relative_angle = wrap_angle(bone_angle(b) - bone_angle(a) - joint.rest_angle);
-            let clamped_angle = relative_angle.clamp(joint.min_angle, joint.max_angle);
-            let angle_violation = relative_angle - clamped_angle;
-            let overextension = angle_violation.abs();
+            let overextension =
+                soft::past_range(relative_angle, (joint.min_angle, joint.max_angle)).abs();
             joint.torque_stress = (joint.torque_stress * 0.73).max(overextension);
             if stretch_ratio > self.materials.bone_joint_break_stretch
                 || (impulse > self.materials.bone_joint_break_impulse && stretch_ratio > 1.35)

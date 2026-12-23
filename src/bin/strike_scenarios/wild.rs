@@ -575,3 +575,50 @@ pub(crate) fn wild_plays(
     println!("wrote {}", csv_path.display());
     println!("wrote {}", report_path.display());
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The fastest a play may move flesh, in metres a second: three times the
+    /// fastest a hand moves the knife, the fastest of the tools. A blow throws
+    /// what it hits at twice its own speed at most; the simulation threw it at
+    /// up to 2,400 m/s.
+    const FASTEST_M_S: f64 = 45.0;
+
+    /// However a body is cut and beaten while it punches, no flesh runs away:
+    /// a cut arm once burst, its flaps and scraps swung on by the bones they
+    /// had come off, and the whole body went with them.
+    #[test]
+    fn wild_plays_throw_no_flesh_faster_than_a_tool_could() {
+        let targets = Targets::new();
+        let mut plays: Vec<Play> = Vec::new();
+        for tool in [rp::ToolMode::Sharp, rp::ToolMode::Heavy] {
+            for manner in Manner::ALL {
+                for seed in 101..107 {
+                    let mut dice = Dice(seed * 7919);
+                    let [punching, _] = wild_play(&mut dice, &targets, tool, manner);
+                    plays.push(punching);
+                }
+            }
+        }
+        let ran_away: Vec<String> = on_all_cores(&plays, |&play| play_wild(play))
+            .iter()
+            .zip(&plays)
+            .filter(|(result, _)| {
+                result.fastest.0 > FASTEST_M_S || result.tripped(Watchdog::NotFinite)
+            })
+            .map(|(result, play)| {
+                let (speed, frame, what) = &result.fastest;
+                format!("{what} at {speed:.0} m/s on frame {frame}\n    --gesture \"{play}\"")
+            })
+            .collect();
+        assert!(
+            ran_away.is_empty(),
+            "flesh ran away in {} of {} plays:\n{}",
+            ran_away.len(),
+            plays.len(),
+            ran_away.join("\n")
+        );
+    }
+}

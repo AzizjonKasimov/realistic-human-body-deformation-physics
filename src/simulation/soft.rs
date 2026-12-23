@@ -1161,7 +1161,7 @@ impl World {
             self.debug.max_post_fracture_joint_angle =
                 self.debug.max_post_fracture_joint_angle.max(angle.abs());
         }
-        let past = angle - angle.clamp(hold.min_angle, hold.max_angle);
+        let past = past_range(angle, (hold.min_angle, hold.max_angle));
         let given = joint.angular_impulse;
         // A turn's inverse mass is small in pixels, for long, heavy bones
         // such as the thigh and spine, but only nothing moves at zero.
@@ -1882,8 +1882,33 @@ impl JointHold {
     /// first (`JointTurn::angle`) stands past the range it is held within,
     /// signed as it turns; nothing within the range.
     pub(super) fn past(&self, angle: f64) -> f64 {
-        let angle = wrap_angle(angle - self.rest_angle);
-        angle - angle.clamp(self.min_angle, self.max_angle)
+        past_range(
+            wrap_angle(angle - self.rest_angle),
+            (self.min_angle, self.max_angle),
+        )
+    }
+}
+
+/// How far `angle`, counted within a half turn either way, lies past the range
+/// `(low, high)`, signed as it turns: past the range's end nearer it round the
+/// circle, and nothing within the range. An elbow hangs straight about 134
+/// degrees from the guard it is measured from (`body.rs`), so bent 46 degrees
+/// past straight its angle comes round to the other side of the half turn.
+/// Taken from there, it stood 170 degrees past the range's other end, and its
+/// stop hurled the forearm on the wrong way round, right round the elbow, at
+/// 38 degrees a step: its flesh, which could not follow, tore off the bone.
+pub(super) fn past_range(angle: f64, (low, high): (f64, f64)) -> f64 {
+    let past = angle - angle.clamp(low, high);
+    if !trying("e") {
+        return past;
+    }
+    let full = 2.0 * PI;
+    if past > low + full - angle {
+        angle - full - low
+    } else if -past > angle + full - high {
+        angle + full - high
+    } else {
+        past
     }
 }
 

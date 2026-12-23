@@ -809,9 +809,7 @@ impl World {
                 continue;
             }
             let mass = 1.0 / (bone_give + skin_give);
-            let held = if self.side_fighter(bone.body as usize)
-                || trying("f") && self.limp(bone.body as usize, bone.limb)
-            {
+            let held = if self.side_fighter(bone.body as usize) {
                 &firmness
             } else {
                 &softness
