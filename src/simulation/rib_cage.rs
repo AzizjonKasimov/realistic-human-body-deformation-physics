@@ -633,18 +633,27 @@ mod tests {
 
     /// The ribs and the breastbone of both fighters, the second built as the
     /// first's mirror image, move as part of their own vertebrae: they stay
-    /// where they were built on them, however the fighters move.
+    /// where they were built on them, however the fighters move. So do the
+    /// toes of their feet, the only other bones fixed on another, where they
+    /// are bent to (`feet.rs`).
     #[test]
     fn ribs_stay_on_their_vertebrae() {
         let mut world = fighters(true, 0.60);
-        assert_eq!(world.fixed_bones.len(), 2 * (RIBS + 1));
+        let toes = |world: &World, fixed: &FixedBone| {
+            world.bones[fixed.on].part == BonePart::Foot && world.vertebra_name(fixed.on).is_none()
+        };
+        let feet = (world.fixed_bones.iter())
+            .filter(|fixed| toes(&world, fixed))
+            .count();
+        assert_eq!(feet, 4, "two toes for each fighter");
+        assert_eq!(world.fixed_bones.len() - feet, 2 * (RIBS + 1));
         let mut farthest = 0.0_f64;
         nod(&mut world, 1, |world| {
             for (slot, fixed) in world.fixed_bones.iter().enumerate() {
                 let (bone, on) = (world.bones[fixed.bone], world.bones[fixed.on]);
                 assert_eq!(bone.fixed as usize, slot + 1);
                 assert_eq!(bone.body, on.body);
-                assert!(world.vertebra_name(fixed.on).is_some());
+                assert!(world.vertebra_name(fixed.on).is_some() || toes(world, fixed));
                 for (end, place) in [(bone.a, fixed.a), (bone.b, fixed.b)] {
                     farthest = farthest.max(distance(end, carried(on.a, on.b, place)));
                 }

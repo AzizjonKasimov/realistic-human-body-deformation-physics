@@ -1725,8 +1725,9 @@ mod tests {
 
     /// It settles in its stance as built: standing on its own feet it comes
     /// down as one as far as the flesh of its soles presses, no further, and
-    /// from there no bone lies far from where it was built; nothing torn,
-    /// and every joint within its range.
+    /// from there no bone lies far from where it was built, its toes, built
+    /// straight, bent flat onto the floor; nothing torn, and every joint within
+    /// its range.
     #[test]
     fn a_fighter_rests_in_its_stance() {
         let world = fighter();
@@ -1755,9 +1756,19 @@ mod tests {
             "the fighter came down {:.1} px where its soles press {pressed:.1}",
             drop.y
         );
+        for foot in rig.feet {
+            let hold = world.foot_holds.iter().find(|hold| hold.bone == foot);
+            let toes = hold.and_then(|hold| hold.sprung).expect("its toes");
+            let up = world.floor_y() - toes.round - world.toes_front(foot).y;
+            assert!(
+                up.abs() < 1.0,
+                "the front of its boot rests {up:.1} px over the floor"
+            );
+        }
         let worst = world
             .bones
             .iter()
+            .filter(|bone| bone.fixed == 0 || bone.part != BonePart::Foot)
             .map(|bone| {
                 distance(subtract(bone.a, drop), bone.home_a)
                     .max(distance(subtract(bone.b, drop), bone.home_b))

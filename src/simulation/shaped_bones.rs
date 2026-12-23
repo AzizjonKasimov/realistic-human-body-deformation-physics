@@ -575,8 +575,15 @@ impl World {
     /// the flesh it keeps under each place between: pressed nearer than the
     /// flesh gives (`FLESH_GIVES`), the place is pushed back out with the
     /// whole piece the bone moves as (`push_piece`), as firmly as a substep
-    /// allows, and the flesh round it follows.
-    pub(super) fn solve_shaped_bones_on_the_ground(&mut self, width: f64, floor_y: f64, h: f64) {
+    /// allows, and the flesh round it follows. Each shaped bone, or the feet's
+    /// alone.
+    pub(super) fn solve_shaped_bones_on_the_ground(
+        &mut self,
+        width: f64,
+        floor_y: f64,
+        h: f64,
+        feet_alone: bool,
+    ) {
         if self.bone_shapes.is_empty() {
             return;
         }
@@ -584,6 +591,9 @@ impl World {
         let max_push = PUSH_OUT_SPEED * 1000.0 / self.mm_per_px();
         let mut pushed = false;
         for index in 0..self.bones.len() {
+            if feet_alone && self.bones[index].part != BonePart::Foot {
+                continue;
+            }
             let Some(piece) = self.shaped_piece(index) else {
                 continue;
             };
@@ -730,8 +740,9 @@ impl World {
     /// tie pulling it, a contact pushing it, or the bone's light line moved
     /// alone, moves the bone with all its flesh as one rigid piece by the
     /// momentum it gave the point, and the point is back in its place on the
-    /// bone, as a rigid body takes the impulses on any part of it.
-    pub(super) fn carry_bony_flesh(&mut self) {
+    /// bone, as a rigid body takes the impulses on any part of it. Of every
+    /// shaped bone, or of the feet's alone.
+    pub(super) fn carry_bony_flesh(&mut self, feet_alone: bool) {
         if self.bony_flesh.is_empty() {
             return;
         }
@@ -742,6 +753,9 @@ impl World {
             let index = self.bony_flesh[slot];
             let hold = self.point_holds[index];
             let bone_index = hold.posture.bones[0];
+            if feet_alone && self.bones[bone_index].part != BonePart::Foot {
+                continue;
+            }
             let at = match given.last() {
                 Some((last, ..)) if *last == bone_index => given.len() - 1,
                 _ => match given.iter().position(|(bone, ..)| *bone == bone_index) {

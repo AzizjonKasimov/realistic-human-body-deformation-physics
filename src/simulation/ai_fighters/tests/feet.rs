@@ -106,8 +106,8 @@ fn read(world: &World, body: usize, side: usize, foot: &mut Foot) {
     }
     // Tipped from how it lies with the foot flat.
     let length = distance(bone.a, ball) * cm;
-    let flat = (hold.heel_rest * cm / length).clamp(-1.0, 1.0).asin();
-    let now = ((ball.y - bone.a.y) * cm / length).clamp(-1.0, 1.0).asin();
+    let flat = libm::asin((hold.heel_rest * cm / length).clamp(-1.0, 1.0));
+    let now = libm::asin(((ball.y - bone.a.y) * cm / length).clamp(-1.0, 1.0));
     foot.tipped.push((now - flat).to_degrees());
     if let Some(toes) = toes {
         let tip = world.bones[toes.bone];
