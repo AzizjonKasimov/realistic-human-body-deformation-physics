@@ -63,7 +63,7 @@ const FLESH_GIVES: f64 = 0.6;
 /// little, so that toes lying flat rest on their spring and not on it, and
 /// begins past the middle of the toes, as a share of their length from the
 /// ball: nearer, it held the ball off its pad.
-const CAP_GIVES: f64 = 0.15;
+const CAP_GIVES: f64 = 0.3;
 const CAP_BEGINS: f64 = 0.6;
 /// How far from a shaped bone, in millimetres, skin still lies over it: past
 /// that, as behind the angle of the jaw over the neck, the flesh between is

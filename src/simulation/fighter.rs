@@ -760,7 +760,9 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
             world.rest_heel(foot, (heel - ball).max(0.0));
             // The fighter faces right: its toes bend up counterclockwise, the
             // way the window's angles fall.
-            world.give_toes(foot, toes[side], -1.0);
+            let (middle, radius) = profile::boots_front(&joints, Side::BOTH[side]);
+            let front = (at(middle), radius * frame.height);
+            world.give_toes(foot, toes[side], front, -1.0);
             continue;
         }
         let Some(toes) = rig.toes else {

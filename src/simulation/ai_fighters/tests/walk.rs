@@ -18,8 +18,11 @@
 //! `World::fighter_fallen`), the share of steps down, how far the hands
 //! stood off their guards (`World::guard_off`), and each joint group's
 //! wobble against the recorded person's (`print_punch_reach_and_shake`'s
-//! measure); and how far one press carries the hips, up to 1.5 s after it. A first check that an AI stands and steps at all; the falls in
-//! the random fights (`quick_check.ps1`) are the fuller one.
+//! measure); and how far one press carries the hips, up to 1.5 s after it.
+//! Then how near steps in pressed again and again bring it to the other one, as
+//! a player walks in, and how far steps out pressed so take it off. A first
+//! check that an AI stands and steps at all; the falls in the random fights
+//! (`quick_check.ps1`) are the fuller one.
 
 use super::*;
 
@@ -197,5 +200,72 @@ fn print_ai_walk() {
                 .collect();
             println!("           one press: {}", gone.join(", "));
         }
+    }
+    for made in [Move::StepIn, Move::StepOut] {
+        for every in PRESSED_EVERY {
+            let apart: Vec<String> = pressed_again(made, every)
+                .iter()
+                .map(|apart| format!("{apart:.2}"))
+                .collect();
+            println!(
+                "  {made:?} pressed every {every} s: the two stand {} body heights apart, second by second",
+                apart.join(", ")
+            );
+        }
+    }
+}
+
+/// How often a player walking presses a step's key, in seconds: a quick one,
+/// one a step, and an unhurried one.
+const PRESSED_EVERY: [f64; 3] = [0.25, 0.5, 1.0];
+/// How near two fighters stand for a player to press no more steps in, in body
+/// heights: within a punch's reach, as the Fight game's tests walk in.
+const NEAR_ENOUGH: f64 = 0.56;
+/// How long the steps are pressed, in seconds.
+const WALKING_SECONDS: usize = 8;
+
+/// How far apart the two fighters stand at each second (`World::fighter_stands`)
+/// as the left one is told `made` every `every` seconds, a step in only while
+/// the other is not near enough; the right one is told nothing.
+fn pressed_again(made: Move, every: f64) -> Vec<f64> {
+    let into = made == Move::StepIn;
+    let mut world = if into { fighters() } else { fighters_at(0.6) };
+    let height = crate::world_frame().height;
+    let apart = |world: &World| {
+        let stands = |body| world.fighter_stands(body).expect("a fighter");
+        (stands(1) - stands(0)) / height
+    };
+    // Its AI takes a fighter after a second in its stance.
+    for _ in 0..70 {
+        step_world(&mut world, &[]);
+    }
+    let a_second = (1.0 / world.materials.fixed_dt).round() as usize;
+    let between = (every * a_second as f64).round() as usize;
+    let mut told = Vec::with_capacity(WALKING_SECONDS);
+    for step in 0..WALKING_SECONDS * a_second {
+        let press = step % between == 0 && (!into || apart(&world) > NEAR_ENOUGH);
+        let keys = [(0, made)];
+        step_world(&mut world, if press { &keys } else { &[] });
+        if (step + 1) % a_second == 0 {
+            told.push(apart(&world));
+        }
+    }
+    told
+}
+
+/// A fighter told to step in again and again walks up to the other one within
+/// three seconds and stays there, however fast its key is pressed. On the first
+/// whole feet (`feet.rs`), whose boots gripped the floor only under the ends of
+/// their toes' bones, the AI then walked the fighter in and slid it back out,
+/// 1.2 body heights off after 7 s, which every other check here had missed
+/// (2026-12-23).
+#[test]
+fn steps_in_pressed_again_and_again_walk_in() {
+    for every in PRESSED_EVERY {
+        let apart = pressed_again(Move::StepIn, every);
+        assert!(
+            apart[2..].iter().all(|&apart| apart < NEAR_ENOUGH + 0.06),
+            "told to step in every {every} s, the fighter stands {apart:.2?} body heights off, second by second"
+        );
     }
 }

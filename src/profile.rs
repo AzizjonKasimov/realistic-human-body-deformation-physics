@@ -504,6 +504,17 @@ pub(crate) fn whole_foot(joints: &Joints, side: Side) -> [Place; 3] {
         .map(|place| plus(joints.ankle[side], leaned(place, joints.pitch[side])))
 }
 
+/// The round front of the boot over the toes of the foot on `side`, as they lie
+/// straight: its middle, and how far it reaches round it, in body heights.
+pub(crate) fn boots_front(joints: &Joints, side: Side) -> Circle {
+    let (middle, radius) = TOES_FLESH;
+    let side = side.index();
+    (
+        plus(joints.ankle[side], leaned(middle, joints.pitch[side])),
+        radius,
+    )
+}
+
 /// How high the three places of [`whole_foot`] stand above the floor with the
 /// foot flat on it, in body heights, before its sole is pressed.
 pub(crate) fn whole_foot_above_floor() -> [f64; 3] {

@@ -540,9 +540,9 @@ def main():
 
     def toes_block(toes: dict, foot: int, body_origin: np.ndarray, indent: str, prefix: str, touch: str) -> list[str]:
         """The toes of the whole foot whose bone is `foot`: light, on a hinge
-        at its ball with the engine's spring and range, a sphere as wide as
-        the engine rests their tip high bearing on the floor there."""
-        ball, tip = own_to_world(toes["turns_at"], H), own_to_world(toes["tip"], H)
+        at its ball with the engine's spring and range, the boot's round front
+        a sphere bearing on the floor."""
+        ball, tip = own_to_world(toes["turns_at"], H), own_to_world(toes["front"], H)
         middle = (tip - ball) / 2.0
         turning = TOES_KG * float(middle @ middle) / 3.0
         low, high = toes["range"]
@@ -553,7 +553,7 @@ def main():
             f'{indent}  <joint name="{name}" ref="{toes["bent"]:.6f}" springref="0" range="{low:.6f} {high:.6f}" '
             f'stiffness="{toes["stiffness"]:.6g}" damping="{toes["damping"]:.6g}" armature="{TOES_ARMATURE:g}" actuatorfrclimited="false"/>',
             f'{indent}  <geom name="{name}" type="capsule" fromto="0 0 0 {fmt(tip - ball)}" size="{THINNEST}" contype="0" conaffinity="0"/>',
-            f'{indent}  <geom name="{prefix}sole{foot}_2" type="sphere" pos="{fmt(tip - ball)}" size="{toes["rest_m"]:.6f}" '
+            f'{indent}  <geom name="{prefix}sole{foot}_2" type="sphere" pos="{fmt(tip - ball)}" size="{toes["round_m"]:.6f}" '
             f'friction="{friction_feet:.3f} 0.005 0.0001" solref="{SOLE_CONTACT} 1" rgba="0.3 0.3 0.3 1"{touch}/>',
             f"{indent}</body>",
         ]

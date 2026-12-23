@@ -26,12 +26,15 @@
 //! are bent changes: as far as the floor under them bends them, back toward
 //! straight on their spring.
 //!
-//! That is what toes so light on a spring do. The floor's push on their tip
-//! and the spring at the ball balance in them, so the floor pushes the tip by
-//! the spring's torque over its reach, and foot and leg feel that push where
-//! the tip stands: the heel up, the toes stay flat and press, harder the
-//! further they are bent, and past the end of their range the foot stands on
-//! their tip as on any bone.
+//! That is what toes so light on a spring do. The floor's push on them and the
+//! spring at the ball balance in them, so the floor pushes them by the spring's
+//! torque over their reach, and foot and leg feel that push where they stand:
+//! the heel up, the toes stay flat and press, harder the further they are
+//! bent, and past the end of their range the foot stands on them as on any
+//! bone. The floor meets the boot's round front (`SprungToes::front`), so that
+//! it bears and grips the toes whichever way the foot stands on them: met only
+//! under their bone's end, a foot tipped past upright stood on the front of the
+//! boot with no grip, and a fighter told to step in slid backward on it.
 //!
 //! The spring: walkers' toes pressed the floor as they pushed off with 8 N m
 //! for each radian they were bent (Sanchis-Sales et al. 2016,
@@ -83,31 +86,37 @@ pub struct SprungToes {
     /// how far they were as the substep began.
     pub bent: f64,
     began: f64,
-    /// Where their tip lies in the foot's frame with them straight
+    /// Where their bone's end lies in the foot's frame with them straight
     /// (`stance::bone_frame`), and which way the window's angles turn as
     /// they bend up.
     tip: (f64, f64),
     up: f64,
+    /// The round front of the boot over them, which the floor meets whichever
+    /// way the foot stands on it: its middle in the foot's frame with the toes
+    /// straight, and how far it reaches round it, in pixels.
+    front: (f64, f64),
+    pub round: f64,
     /// How much of its strength their spring has: all of it, but while a new
     /// fighter settles, whose weight comes on little by little
     /// (`World::press_toes`).
     strength: f64,
-    /// Where along the floor the tip stands.
+    /// Where along the floor their front stands.
     pub planted: f64,
-    /// The impulse the floor gave the tip last substep, which warm starts
-    /// the next, and the most it let the tip be pushed across with: its
-    /// grip, 0 off the floor.
+    /// The impulse the floor gave their front last substep, which warm starts
+    /// the next, and the most it let it be pushed across with: its grip, 0 off
+    /// the floor.
     pub impulse: Vec2,
     pub grip: f64,
 }
 
 impl SprungToes {
-    /// Where the tip lies in the foot's frame with the toes bent up by
-    /// `bent`: turned about the foot's far end.
-    fn tip_bent(&self, bent: f64) -> (f64, f64) {
+    /// Where the place `at` on the toes, in the foot's frame with them
+    /// straight, lies with them bent up by `bent`: turned about the foot's far
+    /// end.
+    fn bent_to(&self, at: (f64, f64), bent: f64) -> (f64, f64) {
         let turn = self.up * bent;
         let (sin, cos) = (libm::sin(turn), libm::cos(turn));
-        let (along, across) = (self.tip.0 - 1.0, self.tip.1);
+        let (along, across) = (at.0 - 1.0, at.1);
         (1.0 + along * cos - across * sin, along * sin + across * cos)
     }
 
@@ -116,10 +125,11 @@ impl SprungToes {
     /// mirror.
     pub(super) fn mirror(&mut self) {
         self.tip.1 = -self.tip.1;
+        self.front.1 = -self.front.1;
         self.up = -self.up;
     }
 
-    /// The floor lets go of the tip.
+    /// The floor lets go of their front.
     pub(super) fn let_go(&mut self) {
         self.impulse = Vec2::default();
         self.grip = 0.0;
@@ -129,24 +139,32 @@ impl SprungToes {
 /// How the floor meets the toes of a foot whose bone lies from `a` to `b`.
 #[derive(Clone, Copy, Debug)]
 struct Met {
-    /// How far the floor bends them from straight, up positive, for their tip
-    /// to lie on it: within their range.
+    /// How far the floor bends them from straight, up positive, for their
+    /// front to lie on it: within their range.
     bent: f64,
-    /// How far the tip lies below where it rests, in pixels, the toes at the
-    /// end of their range: 0 within it.
+    /// How far their front lies in the floor, in pixels, the toes at the end of
+    /// their range: 0 within it.
     sunk: f64,
-    /// How far across from the ball the tip reaches then, in pixels.
+    /// How far across from the ball their front meets it then, in pixels.
     reach: f64,
 }
 
 impl World {
     /// Gives the foot whose bone is `foot`, already planted
     /// (`World::plant_foot`), its toes, whose bone `toes`, fixed on it, runs
-    /// on from its `b` end to their tip; `up` is the way the window's angles
-    /// turn as they bend up.
-    pub(super) fn give_toes(&mut self, foot: usize, toes: usize, up: f64) {
+    /// on from its `b` end to their tip, under the round front of the boot, its
+    /// middle at `front` as built and `round` pixels round it; `up` is the way
+    /// the window's angles turn as they bend up.
+    pub(super) fn give_toes(
+        &mut self,
+        foot: usize,
+        toes: usize,
+        (front, round): (Vec2, f64),
+        up: f64,
+    ) {
         let (foot_bone, bone) = (self.bones[foot], self.bones[toes]);
-        let tip = bone_frame(foot_bone.home_a, foot_bone.home_b, bone.home_b);
+        let framed = |at: Vec2| bone_frame(foot_bone.home_a, foot_bone.home_b, at);
+        let (tip, front) = (framed(bone.home_b), framed(front));
         for hold in &mut self.foot_holds {
             if hold.bone == foot {
                 hold.sprung = Some(SprungToes {
@@ -155,6 +173,8 @@ impl World {
                     began: 0.0,
                     tip,
                     up,
+                    front,
+                    round,
                     strength: 1.0,
                     planted: bone.b.x,
                     impulse: Vec2::default(),
@@ -166,21 +186,20 @@ impl World {
 
     /// How the floor meets the toes `toes` of a foot whose bone lies from `a`
     /// to `b`, or `None` where they lie clear of it straight. Of the two ways
-    /// round that lift the tip to where it rests, bent up or curled under,
+    /// round that lift their front out of it, bent up or curled under,
     /// the floor turns them the way they point already, on this side of
     /// straight down or beyond it. Taking curled toes the way they were bent
     /// instead, however far round, drove toes only a little curled on down
     /// through the sole of a fighter on the floor.
     fn toes_met(&self, toes: &SprungToes, a: Vec2, b: Vec2) -> Option<Met> {
-        let rest = self.bones[toes.bone].sole;
-        let straight = subtract(rib_cage::carried(a, b, toes.tip), b);
+        let straight = subtract(rib_cage::carried(a, b, toes.front), b);
         let length = hypot(straight.x, straight.y);
         if length <= EPSILON {
             return None;
         }
-        // The window's angles run from forward down: the tip lies `length`
-        // times the sine of its angle below the ball.
-        let room = (self.floor_y - rest - b.y) / length;
+        // The window's angles run from forward down: the front's middle lies
+        // `length` times the sine of its angle below the ball.
+        let room = (self.floor_y - toes.round - b.y) / length;
         let lies = libm::atan2(straight.y, straight.x);
         if straight.y / length <= room {
             return None;
@@ -239,7 +258,7 @@ impl World {
                 continue;
             }
             self.foot_holds[index].sprung = Some(SprungToes { bent, ..toes });
-            self.move_fixed_end(toes.bone, toes.tip_bent(bent));
+            self.move_fixed_end(toes.bone, toes.bent_to(toes.tip, bent));
             self.turn_toes_flesh(toes.bone, foot.b, toes.up * by, false);
         }
     }
@@ -280,7 +299,7 @@ impl World {
             let bent = self
                 .toes_met(&toes, foot.a, foot.b)
                 .map_or(0.0, |met| met.bent);
-            self.move_fixed_end(toes.bone, toes.tip_bent(bent));
+            self.move_fixed_end(toes.bone, toes.bent_to(toes.tip, bent));
             self.turn_toes_flesh(toes.bone, foot.b, toes.up * bent, true);
             self.foot_holds[index].sprung = Some(SprungToes {
                 bent,
@@ -290,9 +309,11 @@ impl World {
         }
         self.begin_fixed_bones();
         self.place_fixed_bones();
-        for index in 0..self.foot_holds.len() {
-            if let Some(toes) = self.foot_holds[index].sprung.as_mut() {
-                toes.planted = self.bones[toes.bone].b.x;
+        for hold in &mut self.foot_holds {
+            let foot = self.bones[hold.bone];
+            if let Some(toes) = &mut hold.sprung {
+                let front = toes.bent_to(toes.front, toes.bent);
+                toes.planted = rib_cage::carried(foot.a, foot.b, front).x;
             }
         }
         self.bone_pieces.clear();
@@ -315,10 +336,10 @@ impl World {
         }
     }
 
-    /// The floor pushes the tip of the toes of the standing foot whose hold
+    /// The floor pushes the front of the toes of the standing foot whose hold
     /// is `index` and whose piece is `piece` (`solve_foot_holds`), and the
-    /// foot takes the push where the tip stands: as hard as the spring at the
-    /// ball presses the tip down, bent as they are, and past the end of their
+    /// foot takes the push where they stand on it: as hard as the spring at the
+    /// ball presses them down, bent as they are, and past the end of their
     /// range as firmly as the floor holds an end of the foot up; never down,
     /// and across no harder than its grip.
     pub(super) fn solve_sprung_toes(&mut self, index: usize, piece: &sides::BonePiece, h: f64) {
@@ -331,14 +352,15 @@ impl World {
         };
         let foot = self.bones[hold.bone];
         let given = toes.impulse;
-        // How fast the foot sinks where the tip stands, which is how fast the
-        // toes are bent, over their reach.
-        let sinks = (rib_cage::carried(foot.a, foot.b, toes.tip_bent(met.bent)).y - at.y) / h;
+        // How fast the foot sinks where the toes meet the floor, which is how
+        // fast they are bent, over their reach.
+        let under = bone_frame(foot.previous_a, foot.previous_b, at);
+        let sinks = (rib_cage::carried(foot.a, foot.b, under).y - at.y) / h;
         let mass_y = 1.0 / self.give_to_floor(piece, at);
         let (firm, firm_damping) = self.foot_hold_spring();
         let spring =
             TOES_STIFFNESS * toes.strength * self.newton_metres() / (met.reach * met.reach);
-        // How far the spring is pressed, as the tip would be below its rest
+        // How far the spring is pressed, as the front would be in the floor
         // with the toes straight.
         let pressed = met.bent.abs() * met.reach;
         let (stiffness, damping, error) = if met.sunk > 0.0 {
@@ -351,8 +373,8 @@ impl World {
         let weight = tissue::BODY_MASS_KG * self.materials.gravity * self.newtons() * h;
         let up = (given.y + soft_y.impulse(mass_y, sinks, error, given.y))
             .clamp(-SOLE_HOLDS * weight, 0.0);
-        // Pushed across at their tip, toes on a hinge pass the push to the
-        // ball along their own length, up or down it as they slope.
+        // Pushed across where they stand on the floor, toes on a hinge pass the
+        // push to the ball along the line from there, as it slopes.
         let along = self.along_toes(&hold, at);
         let ball = foot.previous_b;
         let lever = subtract(ball, piece.centre);
@@ -369,8 +391,8 @@ impl World {
         if let Some(state) = self.foot_holds[index].sprung.as_mut() {
             state.impulse = total;
             state.grip = friction;
-            // Pushed harder than its grip holds, the tip slides and stands
-            // wherever that leaves it.
+            // Pushed harder than their grip holds, they slide and stand
+            // wherever that leaves them.
             if across.abs() > friction {
                 state.planted = at.x;
             }
@@ -378,8 +400,9 @@ impl World {
         self.push_toes(piece, &hold, at, subtract(total, given), h);
     }
 
-    /// The way a push across on the tip, at `at`, of the toes of the foot
-    /// `hold` holds reaches its ball, for each unit of it: along the toes.
+    /// The way a push across on the toes of the foot `hold` holds, where they
+    /// meet the floor at `at`, reaches its ball, for each unit of it: along the
+    /// line from there.
     fn along_toes(&self, hold: &FootHold, at: Vec2) -> Vec2 {
         let ball = self.bones[hold.bone].previous_b;
         let toes = subtract(at, ball);
@@ -391,9 +414,9 @@ impl World {
         }
     }
 
-    /// Gives the foot whose piece is `piece` the floor's push `push` on the
-    /// tip of its toes at `at`: up where the tip stands, the spring holding
-    /// the toes against it, and across at the ball, along the toes.
+    /// Gives the foot whose piece is `piece` the floor's push `push` on its toes
+    /// where they meet it at `at`: up there, the spring holding the toes against
+    /// it, and across at the ball, along the line between.
     fn push_toes(
         &mut self,
         piece: &sides::BonePiece,
@@ -410,14 +433,19 @@ impl World {
     }
 
     /// How the floor meets the toes of the standing foot `hold` holds as the
-    /// substep begins, and where their tip stands then; `None` where they lie
-    /// clear of it, or are broken off.
+    /// substep begins, and where; `None` where they lie clear of it, or are
+    /// broken off.
     fn toes_on_floor(&self, hold: &FootHold) -> Option<(Met, Vec2)> {
         let toes = hold.sprung?;
         self.fixed_bone(toes.bone)?;
         let foot = self.bones[hold.bone];
         let met = self.toes_met(&toes, foot.previous_a, foot.previous_b)?;
-        let at = rib_cage::carried(foot.previous_a, foot.previous_b, toes.tip_bent(met.bent));
+        let front = toes.bent_to(toes.front, met.bent);
+        let middle = rib_cage::carried(foot.previous_a, foot.previous_b, front);
+        let at = Vec2 {
+            x: middle.x,
+            y: middle.y + toes.round,
+        };
         Some((met, at))
     }
 
@@ -440,13 +468,28 @@ impl World {
                 self.push_toes(piece, &hold, at, toes.impulse, h);
             }
             met => {
-                let tip = self.bones[toes.bone].previous_b;
                 if let Some(state) = self.foot_holds[index].sprung.as_mut() {
                     state.let_go();
-                    state.planted = met.map_or(tip.x, |(_, at)| at.x);
+                    if let Some((_, at)) = met {
+                        state.planted = at.x;
+                    }
                 }
             }
         }
+    }
+
+    /// Where the middle of the round front of the boot on the foot whose bone is
+    /// `foot` is now (`SprungToes::front`); its ball for a foot with none.
+    #[cfg(test)]
+    pub(super) fn toes_front(&self, foot: usize) -> Vec2 {
+        let bone = self.bones[foot];
+        self.foot_holds
+            .iter()
+            .find(|hold| hold.bone == foot)
+            .and_then(|hold| hold.sprung)
+            .map_or(bone.b, |toes| {
+                rib_cage::carried(bone.a, bone.b, toes.bent_to(toes.front, toes.bent))
+            })
     }
 
     /// How far each of fighter `body`'s feet's toes is bent up from
@@ -545,7 +588,7 @@ mod tests {
         let mut world = fighters();
         let cm = world.mm_per_px() * 0.1;
         let mut bent_before = 0.2;
-        for raised in [0.0, 0.5] {
+        for raised in [0.0, 0.3] {
             raise_heels(&mut world, raised, if raised > 0.0 { 90 } else { 30 });
             let (hold, bone, toes) = foot(&world, 0, 1);
             let up = |place: Vec2, rest: f64| (world.floor_y - place.y - rest) * cm;
