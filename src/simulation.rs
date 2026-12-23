@@ -5987,9 +5987,14 @@ impl World {
             let stress_threshold = (self.materials.tear_propagation_stress_threshold
                 - exposure * 0.08)
                 .clamp(0.08, 1.0);
-            if stress >= stress_threshold
-                || fatigue >= self.materials.tear_propagation_fatigue_threshold
-                || endpoint_load >= self.materials.tear_propagation_load_threshold
+            // Where the blade has just been: its load on the flesh dies away
+            // over a few steps.
+            let threshold = self.materials.tear_propagation_load_threshold;
+            let at_blade = !trying("t") || endpoint_load >= 0.5 * threshold;
+            if at_blade
+                && (stress >= stress_threshold
+                    || fatigue >= self.materials.tear_propagation_fatigue_threshold)
+                || endpoint_load >= threshold
             {
                 candidates.push((score, index));
             }
@@ -6138,7 +6143,9 @@ impl World {
             let weakened_load_threshold = load_threshold * (1.0 - exposure * 0.24).clamp(0.66, 1.0);
             let weakened_stress_threshold =
                 stress_threshold * (1.0 - exposure * 0.22).clamp(0.70, 1.0);
-            if local_load < weakened_load_threshold && attachment_stress < weakened_stress_threshold
+            let at_blade = !trying("t") || local_load >= 0.5 * load_threshold;
+            if local_load < weakened_load_threshold
+                && (attachment_stress < weakened_stress_threshold || !at_blade)
             {
                 continue;
             }
