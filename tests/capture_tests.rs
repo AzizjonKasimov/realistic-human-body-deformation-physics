@@ -8,7 +8,12 @@ use macroquad::texture::Image;
 
 const APP: &str = env!("CARGO_BIN_EXE_realistic_physics");
 
-/// Films steps 10 to 12 of a side-view fighter stepping in, with the options
+/// The first and the last step filmed: a jab on its way out. Its key goes down
+/// on step 60, once the AI has the fighter (`SETTLE_STEPS`), so its arm is the
+/// fastest thing a film has to follow.
+const FILMED: (usize, usize) = (64, 66);
+
+/// Films a side-view fighter's jab over the `FILMED` steps, with the options
 /// given besides, and gives back the world's digest and the pictures' names.
 fn film(folder: &Path, more: &[&str]) -> (String, Vec<String>) {
     std::fs::create_dir_all(folder).expect("a folder for the pictures");
@@ -16,8 +21,9 @@ fn film(folder: &Path, more: &[&str]) -> (String, Vec<String>) {
         .arg("--capture")
         .arg(folder.join("f.png"))
         .args(["--size", "640x360", "--side", "--every", "1"])
-        .args(["--from", "10", "--frames", "12"])
-        .args(["--gesture", "hammer:-1.6,0.92:step=in:wait=20"])
+        .args(["--from", &FILMED.0.to_string()])
+        .args(["--frames", &FILMED.1.to_string()])
+        .args(["--gesture", "hammer:-1.6,0.95:wait=60:jab:wait=20"])
         .args(["--no-ui", "--no-label", "--no-tool"])
         .args(more)
         .output()
@@ -65,19 +71,22 @@ fn pictures_between_steps_lead_to_the_steps_own_and_change_nothing() {
     let (digest, names) = film(&plain, &[]);
     let (digest_between, names_between) = film(&between, &["--between", "3"]);
     assert_eq!(digest, digest_between, "saving pictures changed the play");
-    assert_eq!(names, ["f-0010.png", "f-0011.png", "f-0012.png"]);
-    let numbered: Vec<String> = (28..=36).map(|n| format!("f-{n:04}.png")).collect();
-    assert_eq!(names_between, numbered);
+    let (first, last) = FILMED;
+    let numbered = |pictures: std::ops::RangeInclusive<usize>| -> Vec<String> {
+        pictures.map(|n| format!("f-{n:04}.png")).collect()
+    };
+    assert_eq!(names, numbered(first..=last));
+    assert_eq!(names_between, numbered(first * 3 - 2..=last * 3));
     let picture = |folder: &Path, n: usize| {
         std::fs::read(folder.join(format!("f-{n:04}.png"))).expect("a picture")
     };
-    for step in 10..=12 {
+    for step in first..=last {
         let ends = picture(&between, step * 3);
         assert!(
             ends == picture(&plain, step),
             "step {step} does not end on its own picture"
         );
-        if step == 10 {
+        if step == first {
             continue; // the step before it has no picture
         }
         let begins = picture(&plain, step - 1);
