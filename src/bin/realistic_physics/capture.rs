@@ -316,6 +316,13 @@ pub async fn run(request: CaptureRequest) {
     let materials = request
         .play
         .map_or_else(rp::Materials::default, |play| play.materials());
+    // Side-view fighters take the `--set` settings, or the AI would not
+    // move them (19b54ae).
+    let materials = if request.side {
+        rp::scenarios::set_materials()
+    } else {
+        materials
+    };
     let world = if request.side {
         Some(rp::create_side_fighters_at(materials, app.spacing))
     } else if let (Some(play), Some(_)) = (request.play, fight) {
