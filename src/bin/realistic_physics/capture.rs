@@ -19,6 +19,15 @@
 //!                            to see how things move
 //! --from STEP                with --every, save only from that step on, to film
 //!                            a moment deep into a long play
+//! --between N                with --every, save N pictures of each step in
+//!                            place of one, evenly from the step before to it,
+//!                            as the app draws on a fast screen
+//!                            (`World::blend_motion`), for slow motion that
+//!                            stays smooth: at a quarter of the real speed, 4
+//!                            fill every frame of a 60 Hz video. They are
+//!                            numbered through, so step S ends on picture
+//!                            S x N; the step a fist lands in holds the moment
+//!                            it touched
 //! --no-ui                    leave out the HUD, control buttons, and pointer ring
 //! --no-tool                  leave out the tool, to see what lies under it
 //! --label TEXT              write TEXT in the bottom right corner
@@ -77,6 +86,8 @@ pub struct CaptureRequest {
     play: Option<Scenario>,
     frames: Option<i32>,
     every: Option<i32>,
+    /// How many pictures `every` saves of a step.
+    between: i32,
     /// With `every`, the first step a frame is saved on.
     from: i32,
     /// The `--set` settings, changed from this step on rather than as the
@@ -132,6 +143,7 @@ pub fn request() -> Option<CaptureRequest> {
         play: None,
         frames: None,
         every: None,
+        between: 1,
         from: 0,
         set_at: None,
         hide_ui: false,
@@ -181,6 +193,7 @@ pub fn request() -> Option<CaptureRequest> {
             }
             "--frames" => request.frames = Some(steps(&value("--frames"))),
             "--every" => request.every = Some(steps(&value("--every")).max(1)),
+            "--between" => request.between = steps(&value("--between")).max(1),
             "--from" => request.from = steps(&value("--from")),
             "--no-ui" => request.hide_ui = true,
             "--no-tool" => request.hide_tool = true,
@@ -346,6 +359,9 @@ pub async fn run(request: CaptureRequest) {
             });
         }
         app.pointer_down = input.down;
+        // Where everything is before the step, for the pictures on the way to
+        // it (`--between`).
+        app.world.capture_motion(&mut app.earlier);
         step_world(&mut app, &input);
         if let Some((foley, mix)) = sound.as_mut() {
             mix.step(&foley.hear(&app.world));
@@ -357,12 +373,18 @@ pub async fn run(request: CaptureRequest) {
         }
         if request
             .every
-            .is_some_and(|every| step % every == 0 && step >= request.from && step < frames)
+            .is_some_and(|every| step % every == 0 && step >= request.from)
         {
-            save_views(&mut app, &request, Some(step)).await;
+            if request.between > 1 {
+                save_between(&mut app, &request, step).await;
+            } else if step < frames {
+                save_views(&mut app, &request, Some(step)).await;
+            }
         }
     }
-    save_views(&mut app, &request, request.every.map(|_| frames)).await;
+    if request.between == 1 || request.every.is_none() {
+        save_views(&mut app, &request, request.every.map(|_| frames)).await;
+    }
     // A fingerprint of the world the play left, which must not depend on the
     // window: capture.ps1 compares it across the sizes it captures.
     println!(
@@ -449,6 +471,18 @@ async fn save_views(app: &mut AppState, request: &CaptureRequest, step: Option<i
         get_screen_data().export_png(&path.to_string_lossy());
         println!("wrote {}", path.display());
         next_frame().await;
+    }
+}
+
+/// Saves `--between` pictures of the step just taken, evenly spaced from
+/// where everything was before it to where it is now, as the app draws on a
+/// screen faster than the simulation. The world is left as it was.
+async fn save_between(app: &mut AppState, request: &CaptureRequest, step: i32) {
+    for picture in 1..=request.between {
+        let alpha = f64::from(picture) / f64::from(request.between);
+        app.world.blend_motion(&app.earlier, alpha, &mut app.actual);
+        save_views(app, request, Some((step - 1) * request.between + picture)).await;
+        app.world.restore_motion(&app.actual);
     }
 }
 
