@@ -1988,7 +1988,10 @@ mod tests {
     /// Random fights leave the fighters whole: six fights of twenty seconds
     /// (`cargo test --release --lib random_fights_leave -- --ignored`;
     /// `verify.ps1 -Deep` runs it). `print_random_fights` prints what each
-    /// did.
+    /// did. The AI's fighters do not pass it yet: their joints, their bones,
+    /// and the skin over them hold, but a hard punch of their own that meets
+    /// nothing tears muscle inside their own chest, 39 fibres in the six
+    /// fights (fight 1 on step 152), where the hand-written fighters tore 4.
     #[test]
     #[ignore]
     fn random_fights_leave_the_fighters_whole() {
