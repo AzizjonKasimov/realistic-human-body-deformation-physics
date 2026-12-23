@@ -52,6 +52,12 @@ use super::*;
 /// hand pushed the wrist out of place.
 const SIDE_HOLD_STIFFENING: f64 = 2.0;
 
+/// How far flesh lies from its place on its bones, in pixels, when they carry
+/// it no more: 9 cm, three times what a fist or a brisk move shifts it. A bit
+/// of the hip's muscle that hung on some skin a hand's width from the pelvis
+/// swung with it as if on a rod, and left at 70 m/s.
+const STRAYED: f64 = 30.0;
+
 /// A bone and its share of the flesh held to it (`share_of`), as one piece
 /// where the substep began: its mass, its centre of mass, and how hard it is
 /// to turn about it.
@@ -303,9 +309,10 @@ impl World {
     /// Finds the flesh that has come loose from what held it, which no bone
     /// carries (`has_come_loose`): skin come away from the muscle under it,
     /// every fat tie that held it broken, as a cut's flap comes away; muscle
-    /// come away from its bone, every tie that held it there broken; and
-    /// pieces cut or torn off (`cut_off.rs`). A point never tied is as the
-    /// flesh round it is held.
+    /// come away from its bone, every tie that held it there broken; pieces
+    /// cut or torn off (`cut_off.rs`); and flesh farther than `STRAYED` from
+    /// its place on its bones, however it still hangs on. A point never tied
+    /// is as the flesh round it is held.
     pub(super) fn measure_loose_flesh(&mut self) {
         // How many ties each point has had, and how many of them broke.
         let mut ties = vec![(0u32, 0u32); self.points.len()];
@@ -327,12 +334,38 @@ impl World {
             }
         }
         self.look_for_pieces_cut_off(broken_ties);
-        self.loose_flesh.clear();
-        self.loose_flesh.extend(
-            ties.iter()
-                .zip(&self.cut_off)
-                .map(|(&(all, broken), &cut_off)| cut_off || (all > 0 && broken == all)),
-        );
+        let mut loose = std::mem::take(&mut self.loose_flesh);
+        loose.clear();
+        loose.extend(ties.iter().zip(&self.cut_off).enumerate().map(
+            |(index, (&(all, broken), &cut_off))| {
+                cut_off || (all > 0 && broken == all) || self.has_strayed(index)
+            },
+        ));
+        self.loose_flesh = loose;
+    }
+
+    /// Whether a side-view fighter's flesh `index` lies farther than `STRAYED`
+    /// from its place on its bones as the substep began.
+    fn has_strayed(&self, index: usize) -> bool {
+        let point = &self.points[index];
+        if !self.side_fighter(point.body as usize) || !crate::trying("strayed") {
+            return false;
+        }
+        let binding = &self.point_holds[index].posture;
+        let (mut place, mut held) = (Vec2::default(), 0.0);
+        for slot in 0..2 {
+            let Some(bone) = self.bones.get(binding.bones[slot]) else {
+                continue;
+            };
+            let (a, b) = (bone.previous_a, bone.previous_b);
+            let at = add(
+                lerp(a, b, binding.tau[slot]),
+                scale(perpendicular(subtract(b, a)), binding.sigma[slot]),
+            );
+            place = add(place, scale(at, binding.weights[slot]));
+            held += binding.weights[slot];
+        }
+        held > 0.5 && distance_sq(point.previous, place) > STRAYED * STRAYED
     }
 
     /// Whether no bone carries flesh `index` this substep
