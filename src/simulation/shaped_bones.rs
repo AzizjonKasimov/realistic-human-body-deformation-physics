@@ -57,6 +57,14 @@ use super::*;
 /// forehead, 6.6 of the 11 over the chin. A clenched fist's skin gives none
 /// (`BoneShape::tight`).
 const FLESH_GIVES: f64 = 0.6;
+/// How much of its thickness the firm front of a boot gives over the toes
+/// (`BoneShape::tight`), against the ground: giving as flesh does, it sank a
+/// centimetre into the floor under the foot of a kneeling fighter. It gives a
+/// little, so that toes lying flat rest on their spring and not on it, and
+/// begins past the middle of the toes, as a share of their length from the
+/// ball: nearer, it held the ball off its pad.
+const CAP_GIVES: f64 = 0.15;
+const CAP_BEGINS: f64 = 0.6;
 /// How far from a shaped bone, in millimetres, skin still lies over it: past
 /// that, as behind the angle of the jaw over the neck, the flesh between is
 /// soft flesh of its own.
@@ -581,9 +589,15 @@ impl World {
             };
             let shape = self.bones[index].shape as usize - 1;
             let length = distance(self.bones[index].home_a, self.bones[index].home_b);
+            let cap = self.bone_shapes[shape].tight && self.bones[index].part == BonePart::Foot;
             for place in 0..self.bone_shapes[shape].outline.len() {
                 let (tau, sigma) = self.bone_shapes[shape].outline[place];
-                let keeps = self.bone_shapes[shape].flesh[place] * length * (1.0 - FLESH_GIVES);
+                let gives = if cap && tau > CAP_BEGINS {
+                    CAP_GIVES
+                } else {
+                    FLESH_GIVES
+                };
+                let keeps = self.bone_shapes[shape].flesh[place] * length * (1.0 - gives);
                 for (ground, out) in GROUNDS.iter().enumerate() {
                     let bone = self.bone_as_carried(index);
                     let at = on_bone(bone.a, bone.b, tau, sigma);
