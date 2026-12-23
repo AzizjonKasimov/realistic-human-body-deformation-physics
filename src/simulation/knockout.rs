@@ -270,7 +270,7 @@ pub(super) mod tests {
 
     /// How far apart two fighters stand when one jabs the other out, in body
     /// heights: the jab lands well from each.
-    const JABBED_FROM: [f64; 8] = [0.50, 0.51, 0.52, 0.53, 0.54, 0.55, 0.56, 0.57];
+    const JABBED_FROM: [f64; 8] = [0.49, 0.50, 0.51, 0.52, 0.53, 0.54, 0.55, 0.56];
 
     /// How much longer a blow a whole limit past the knockout limit keeps a
     /// fighter down here, in seconds: 15 as built
