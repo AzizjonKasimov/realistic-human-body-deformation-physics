@@ -90,13 +90,18 @@ foreach ($job in $jobs) {
         continue
     }
     $failed++
-    # What each failing test printed: cargo lists it under the first
-    # "failures:" of each program, before the bare names.
-    $from = [Array]::FindIndex([string[]]$printed, [Predicate[string]] { param($line) $line -eq "failures:" })
-    if ($from -ge 0) {
-        $printed[$from..($printed.Count - 1)] | Where-Object { $_ -and $_ -notlike "note: *" } | Out-Host
-    } else {
-        $printed | Select-Object -Last 30 | Out-Host
+    # What each failing test printed, then their names: cargo lists both under
+    # "failures:", up to the program's result.
+    $telling = $false
+    $told = @(foreach ($line in $printed) {
+            if ($line -eq "failures:") { $telling = $true }
+            if ($line -like "test result: *") { $telling = $false }
+            if ($telling -and $line -and $line -notlike "note: *") { "    $line" }
+        })
+    # None: it did not build.
+    if (-not $told) {
+        $told = @($printed | Select-Object -Last 30)
     }
+    $told | Out-Host
 }
 exit $(if ($failed) { 1 } else { 0 })
