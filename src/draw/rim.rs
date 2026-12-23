@@ -1,5 +1,6 @@
 //! The skin's silhouette edge, which the skin is shaded in from and
-//! where a wound meets intact skin.
+//! where a wound meets intact skin, and what is cut out of the skin with it,
+//! once for each mesh: the fighters' clothes (`clothes.rs`).
 
 use super::*;
 
@@ -27,6 +28,8 @@ pub struct SkinRim {
     /// Each sheet of flesh in the world, by its body and its number in that
     /// body (`rp::Point::sheet`), in order.
     pub(super) sheets: Vec<(u8, u8)>,
+    /// What each of `sheets` wears.
+    pub(super) clothes: Vec<Cloth>,
 }
 
 impl SkinRim {
@@ -41,6 +44,12 @@ impl SkinRim {
         if self.version != world.topology_version() {
             *self = skin_rim(world);
         }
+    }
+
+    /// What sheet `sheet` of body `body`'s flesh wears.
+    pub(super) fn cloth_on(&self, body: u8, sheet: u8) -> Option<&Cloth> {
+        let of = self.sheets.binary_search(&(body, sheet)).ok()?;
+        self.clothes.get(of)
     }
 }
 
@@ -148,12 +157,14 @@ fn skin_rim(world: &rp::World) -> SkinRim {
         .collect();
     sheets.sort_unstable();
     sheets.dedup();
+    let clothes = cut_out(world, &sheets);
     SkinRim {
         version: world.topology_version(),
         edges,
         reach,
         edge_triangles,
         sheets,
+        clothes,
     }
 }
 

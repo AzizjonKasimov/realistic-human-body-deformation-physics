@@ -19,6 +19,15 @@
 //!                            to see how things move
 //! --from STEP                with --every, save only from that step on, to film
 //!                            a moment deep into a long play
+//! --between N                with --every, save N pictures of each step in
+//!                            place of one, evenly from the step before to it,
+//!                            as the app draws on a fast screen
+//!                            (`World::blend_motion`), for slow motion that
+//!                            stays smooth: at a quarter of the real speed, 4
+//!                            fill every frame of a 60 Hz video. They are
+//!                            numbered through, so step S ends on picture
+//!                            S x N; the step a fist lands in holds the moment
+//!                            it touched
 //! --no-ui                    leave out the HUD, control buttons, and pointer ring
 //! --no-tool                  leave out the tool, to see what lies under it
 //! --label TEXT              write TEXT in the bottom right corner
@@ -50,6 +59,14 @@
 //! --side                     play on two side-view fighters facing each other
 //!                            (`rp::create_side_fighters`) rather than the
 //!                            sandbox's front-view bodies
+//! --ai-fight SEED            with --side, press the keys of the engine's random
+//!                            fight SEED (`rp::RandomMoves`) for both fighters,
+//!                            as the AI fighters' read-outs play it
+//!                            (`print_ai_fight_punches`, the quick check's
+//!                            fights), leaning back, ducking and blocking left
+//!                            out as there (`RP_SKIP_HOLDS`): with
+//!                            `--set fighters_by_ai=true` and `RP_AIS`, its
+//!                            fight SEED filmed (`--every 1 --frames 1200`)
 //! --sound FILE               write the game's own sound for the steps played,
 //!                            as a WAV mixed step by step the way the app plays
 //!                            it (`sound::Mixdown`), each step's sounds starting
@@ -77,6 +94,8 @@ pub struct CaptureRequest {
     play: Option<Scenario>,
     frames: Option<i32>,
     every: Option<i32>,
+    /// How many pictures `every` saves of a step.
+    between: i32,
     /// With `every`, the first step a frame is saved on.
     from: i32,
     /// The `--set` settings, changed from this step on rather than as the
@@ -98,6 +117,8 @@ pub struct CaptureRequest {
     spacing: Option<f64>,
     /// Play on two side-view fighters facing each other.
     side: bool,
+    /// Press the keys of the engine's random fight with this seed.
+    ai_fight: Option<u64>,
 }
 
 /// The window size asked for with `--size`, when capturing.
@@ -132,6 +153,7 @@ pub fn request() -> Option<CaptureRequest> {
         play: None,
         frames: None,
         every: None,
+        between: 1,
         from: 0,
         set_at: None,
         hide_ui: false,
@@ -145,6 +167,7 @@ pub fn request() -> Option<CaptureRequest> {
         fighters: false,
         spacing: None,
         side: false,
+        ai_fight: None,
     };
     while let Some(arg) = args.next() {
         let mut value = |name: &str| {
@@ -181,11 +204,19 @@ pub fn request() -> Option<CaptureRequest> {
             }
             "--frames" => request.frames = Some(steps(&value("--frames"))),
             "--every" => request.every = Some(steps(&value("--every")).max(1)),
+            "--between" => request.between = steps(&value("--between")).max(1),
             "--from" => request.from = steps(&value("--from")),
             "--no-ui" => request.hide_ui = true,
             "--no-tool" => request.hide_tool = true,
             "--fighters" => request.fighters = true,
             "--side" => request.side = true,
+            "--ai-fight" => {
+                let text = value("--ai-fight");
+                request.ai_fight = Some(
+                    text.parse::<u64>()
+                        .unwrap_or_else(|_| fail(&format!("`{text}` is not a fight's seed"))),
+                );
+            }
             "--spacing" => {
                 let text = value("--spacing");
                 request.spacing = Some(
@@ -322,6 +353,10 @@ pub async fn run(request: CaptureRequest) {
     let mut sound = bank
         .as_ref()
         .map(|bank| (Foley::new(), Mixdown::new(bank, dt)));
+    if request.ai_fight.is_some() && !request.side {
+        fail("--ai-fight plays side-view fighters: give --side too");
+    }
+    let mut fight = request.ai_fight.map(rp::RandomMoves::new);
     for frame in 0..frames {
         if let Some((step, settings)) = &request.set_at {
             if frame == *step {
@@ -334,10 +369,21 @@ pub async fn run(request: CaptureRequest) {
         }
         // The play is in the world, as the scenarios play it; only its
         // pointer ring is drawn through the view.
-        let input = match &request.play {
+        let mut input = match &request.play {
             Some(play) => play.input(frame, dt, world_frame),
             None => rp::InputState::default(),
         };
+        if let Some(moves) = fight.as_mut() {
+            for (body, made) in moves.next_step().into_iter().enumerate() {
+                let held = matches!(
+                    made,
+                    Some(rp::Move::LeanBack(_) | rp::Move::Duck(_) | rp::Move::Block(_))
+                );
+                if let (Some(made), false) = (made, held) {
+                    input.moves[body] = Some((body, made));
+                }
+            }
+        }
         if input.active {
             app.tool = input.tool;
             app.pointer = app.view.to_screen(rp::Vec2 {
@@ -346,6 +392,9 @@ pub async fn run(request: CaptureRequest) {
             });
         }
         app.pointer_down = input.down;
+        // Where everything is before the step, for the pictures on the way to
+        // it (`--between`).
+        app.world.capture_motion(&mut app.earlier);
         step_world(&mut app, &input);
         if let Some((foley, mix)) = sound.as_mut() {
             mix.step(&foley.hear(&app.world));
@@ -357,12 +406,18 @@ pub async fn run(request: CaptureRequest) {
         }
         if request
             .every
-            .is_some_and(|every| step % every == 0 && step >= request.from && step < frames)
+            .is_some_and(|every| step % every == 0 && step >= request.from)
         {
-            save_views(&mut app, &request, Some(step)).await;
+            if request.between > 1 {
+                save_between(&mut app, &request, step).await;
+            } else if step < frames {
+                save_views(&mut app, &request, Some(step)).await;
+            }
         }
     }
-    save_views(&mut app, &request, request.every.map(|_| frames)).await;
+    if request.between == 1 || request.every.is_none() {
+        save_views(&mut app, &request, request.every.map(|_| frames)).await;
+    }
     // A fingerprint of the world the play left, which must not depend on the
     // window: capture.ps1 compares it across the sizes it captures.
     println!(
@@ -449,6 +504,18 @@ async fn save_views(app: &mut AppState, request: &CaptureRequest, step: Option<i
         get_screen_data().export_png(&path.to_string_lossy());
         println!("wrote {}", path.display());
         next_frame().await;
+    }
+}
+
+/// Saves `--between` pictures of the step just taken, evenly spaced from
+/// where everything was before it to where it is now, as the app draws on a
+/// screen faster than the simulation. The world is left as it was.
+async fn save_between(app: &mut AppState, request: &CaptureRequest, step: i32) {
+    for picture in 1..=request.between {
+        let alpha = f64::from(picture) / f64::from(request.between);
+        app.world.blend_motion(&app.earlier, alpha, &mut app.actual);
+        save_views(app, request, Some((step - 1) * request.between + picture)).await;
+        app.world.restore_motion(&app.actual);
     }
 }
 
