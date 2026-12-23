@@ -90,61 +90,6 @@ $errors = [System.Collections.Generic.List[string]]::new()
 $phoneErrors = [System.Collections.Generic.List[string]]::new()
 $phoneLines = [System.Collections.Generic.List[string]]::new()
 
-# Fake controllers in place of the browser's own, before the page's scripts
-# run: window.__fakePads connects one, presses its buttons (by their place in
-# the standard layout: 0 cross or A, 2 square or X, 3 triangle or Y, 5 R1 or
-# RB, 8 CREATE or VIEW, 9 OPTIONS or MENU) and moves its left stick, and every
-# rumble the page asks of one lands in window.__rumbles.
-$fakeGamepads = @"
-(() => {
-  const slots = [null, null, null, null];
-  window.__rumbles = [];
-  const button = () => ({ pressed: false, touched: false, value: 0 });
-  window.__fakePads = {
-    // A controller the browser can rumble, unless rumble is false: Chrome
-    // and Edge on Windows cannot rumble a DualSense. (No backticks in this
-    // script: PowerShell reads them as escapes inside the here-string.)
-    connect(index, id, rumble = true) {
-      const pad = {
-        id, index, connected: true, mapping: "standard", timestamp: performance.now(),
-        axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, button),
-        vibrationActuator: rumble ? {
-          type: "dual-rumble",
-          playEffect(type, params) {
-            window.__rumbles.push(Object.assign({ index, type }, params));
-            return Promise.resolve("complete");
-          },
-          reset() { return Promise.resolve("complete"); }
-        } : null
-      };
-      slots[index] = pad;
-      const event = new Event("gamepadconnected");
-      event.gamepad = pad;
-      window.dispatchEvent(event);
-    },
-    disconnect(index) {
-      slots[index] = null;
-      window.dispatchEvent(new Event("gamepaddisconnected"));
-    },
-    press(index, which, down) {
-      const pressed = slots[index].buttons[which];
-      pressed.pressed = down;
-      pressed.touched = down;
-      pressed.value = down ? 1 : 0;
-      slots[index].timestamp = performance.now();
-    },
-    stick(index, x, y) {
-      slots[index].axes[0] = x;
-      slots[index].axes[1] = y;
-      slots[index].timestamp = performance.now();
-    }
-  };
-  Object.defineProperty(Navigator.prototype, "getGamepads", {
-    configurable: true, writable: true, value: function () { return slots.slice(); }
-  });
-})();
-"@
-
 # A fake DualSense on Bluetooth behind a fake WebHID, which the page drives
 # itself for its rumble (the game's web/dualsense.js): the browser's window
 # for picking it counts each opening in window.__fakeHid.requests and picks
@@ -464,7 +409,7 @@ try {
     }
     Invoke-Cdp $page "Runtime.enable" | Out-Null
     Invoke-Cdp $page "Page.enable" | Out-Null
-    Invoke-Cdp $page "Page.addScriptToEvaluateOnNewDocument" @{ source = $fakeGamepads } | Out-Null
+    Invoke-Cdp $page "Page.addScriptToEvaluateOnNewDocument" @{ source = Get-FakePadsScript } | Out-Null
     Invoke-Cdp $page "Page.addScriptToEvaluateOnNewDocument" @{ source = $fakeHid } | Out-Null
     Invoke-Cdp $page "Emulation.setDeviceMetricsOverride" @{
         width = $width; height = $height; deviceScaleFactor = 1; mobile = $false

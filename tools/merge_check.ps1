@@ -39,7 +39,9 @@ The round runs these steps, each logged in -Out (output\merge_check):
   web      the phone checks (touch_check.ps1) upright and sideways, and with
            -Fight the Fight page's too, then its game controllers and the
            phones' page, which an iPhone must not be able to zoom
-           (pad_check.ps1, which needs the internet)
+           (pad_check.ps1), beside every move of both fighters on the
+           keyboard, controllers, and phones (controls_check.ps1); these two
+           need the internet
   game     with -Fight, the game's tests, built on the working tree's engine
            (fight_check.ps1)
   bouts    with -Fight, the game's bout trial on the working tree's engine,
@@ -119,8 +121,8 @@ The working tree against main.
 .EXAMPLE
 .\tools\merge_check.ps1 -Ref origin/main -Fight E:\PersonalProjects\realistic_physics_fight
 Against what is live, with the game's side of a release: its tests, its
-bouts, the Fight page's phone checks, and its controllers and phone page
-(pad_check.ps1).
+bouts, the Fight page's phone checks, and its controls (pad_check.ps1,
+controls_check.ps1).
 
 .EXAMPLE
 .\tools\merge_check.ps1 -Ref origin/main -Fight E:\PersonalProjects\realistic_physics_fight -Cloud
@@ -248,6 +250,20 @@ function Invoke-Tool([string]$Script, [string[]]$Arguments) {
     & $pwsh -NoProfile -File (Join-Path $PSScriptRoot $Script) @Arguments
     if ($LASTEXITCODE -ne 0) {
         throw "$Script $($Arguments -join ' ') failed with exit code $LASTEXITCODE"
+    }
+}
+
+# Several of the project's scripts side by side, each in its own PowerShell:
+# what each printed, one after another, failing the step when one fails.
+function Invoke-ToolsTogether([string[]]$Scripts) {
+    $runs = @($Scripts | ForEach-Object -Parallel {
+            $lines = @(& $using:pwsh -NoProfile -File (Join-Path $using:PSScriptRoot $_) *>&1 | ForEach-Object { "$_" })
+            [pscustomobject]@{ Script = $_; Lines = $lines; Exit = $LASTEXITCODE }
+        })
+    $runs | ForEach-Object { $_.Lines }
+    $failed = @($runs | Where-Object { $_.Exit -ne 0 } | ForEach-Object { "$($_.Script) failed with exit code $($_.Exit)" })
+    if ($failed) {
+        throw ($failed -join "; ")
     }
 }
 
@@ -412,9 +428,11 @@ Invoke-Step "web" "$fightState" {
         }
     }
     if ($Fight) {
-        # The Fight page's game controllers, and the phones' page, which an
-        # iPhone must not be able to zoom (needs the internet).
-        Invoke-Tool "pad_check.ps1" @()
+        # The Fight page's game controllers and the phones' page, which an
+        # iPhone must not be able to zoom, beside every move on every control
+        # (both need the internet). Neither times the page, as the phone
+        # checks do, so they need not wait for each other.
+        Invoke-ToolsTogether "pad_check.ps1", "controls_check.ps1"
     }
 }
 
@@ -924,11 +942,12 @@ Add-Step $must "The tests and verify.ps1" "verify" @(
 Add-Step $must "The browser build simulates as the native one" "parity" (Get-Lines (Join-Path $repoRoot "output\parity\report.txt") "scenarios match exactly")
 $webLog = Join-Path $Out "web.log"
 $phones = Get-Lines $webLog "^Touch on a "
-# With -Fight, pad_check.ps1's lines too: how much of the phones' page an
-# iPhone could zoom, held each way, and anything a check found wrong.
-$padLines = Get-Lines $webLog "^\s*(held (sideways|upright) |FAIL: )"
-$webCheck = if ($Fight) { "The browser still runs smoothly (phone checks), and the Fight page's controllers and phone page" } else { "The browser still runs smoothly (phone checks)" }
-Add-Step $must $webCheck "web" (@($phones | ForEach-Object { $_.TrimEnd(":") }) + $padLines)
+# With -Fight, its controls' lines too: how much of the phones' page an iPhone
+# could zoom, held each way (pad_check.ps1), which controls played every move
+# (controls_check.ps1), and anything a check found wrong.
+$controlLines = Get-Lines $webLog "^\s*(held (sideways|upright) |The keyboard played |Two (controllers|phones) played |FAIL: )"
+$webCheck = if ($Fight) { "The browser still runs smoothly (phone checks), and the Fight page's keys, controllers and phones work" } else { "The browser still runs smoothly (phone checks)" }
+Add-Step $must $webCheck "web" (@($phones | ForEach-Object { $_.TrimEnd(":") }) + $controlLines)
 $slow = @($phones | Where-Object { $_ -match ", (\d+) fps" -and [int]$Matches[1] -lt 60 })
 if ($slow -and $exits["web"] -eq 0) {
     $rows[$rows.Count - 1].Verdict = "LOOK"
