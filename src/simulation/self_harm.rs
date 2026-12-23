@@ -11,12 +11,13 @@
 use std::collections::BTreeMap;
 
 use super::journal::{EventKind, Subject};
+use super::many_falls::{Changed, Judged};
 use super::one_ai::TRUNK_AIMS;
 use super::side_fights::JOINT_FOLDS_DEG;
 use super::training::ACTION_SIZE;
 use super::*;
 use crate::inspect::{bare_bones, bent_joints, bone_name, joint_name, shown, Shown};
-use crate::simulation::on_all_cores::{in_order, say};
+use crate::simulation::on_all_cores::{all_in_order, in_order, say};
 
 /// Steps the fighters stand in their stances before the random aims begin,
 /// their hips held, as the game's do before the AI takes them.
@@ -136,6 +137,16 @@ impl Tally {
             .iter()
             .filter(|((kind, _), _)| SERIOUS.contains(&kind.as_str()))
             .map(|(_, counts)| counts.iter().sum::<u32>())
+            .sum()
+    }
+
+    /// The steps its whole joints were pulled near to slipping
+    /// ([`NEAR_SLIPPING`]), each joint's own counted, its fighter up or down.
+    fn near_slipping(&self) -> u32 {
+        self.stretches
+            .values()
+            .flatten()
+            .map(|(_, steps)| steps)
             .sum()
     }
 }
@@ -315,21 +326,12 @@ fn nearest_fighter(world: &World, fighters: usize, x: f64) -> usize {
         .unwrap_or(0)
 }
 
-/// One try: `seconds` of the fighters moved by random aims from seed
-/// `seed`, and what came of it (with `tell`, each injury as it came).
-fn try_once(
-    company: Company,
-    settings: &[(String, String)],
-    seed: u64,
-    seconds: f64,
-    tell: bool,
-) -> (String, Tally) {
+/// One try: `seconds` of the fighters of `world` ([`start`]) moved by random
+/// aims from seed `seed`, and what came of it (with `tell`, each injury as it
+/// came).
+fn try_once(mut world: World, seed: u64, seconds: f64, tell: bool) -> (String, Tally) {
     let mut told = String::new();
-    let mut world = start(company, settings);
-    let fighters = match company {
-        Company::Alone => 1,
-        Company::Pair(_) => 2,
-    };
+    let fighters = world.bodies.len();
     let mut aims: Vec<Aims> = (0..fighters)
         .map(|body| Aims::new(seed * 2 + body as u64 + 1))
         .collect();
@@ -692,9 +694,10 @@ fn print_self_harm() {
             continue;
         }
         let mut total = Tally::default();
+        let started = start(company, &settings);
         in_order(
             tries as usize,
-            |index| try_once(company, &settings, first + index as u64, seconds, tell),
+            |index| try_once(started.clone(), first + index as u64, seconds, tell),
             |_, (told, tally)| {
                 print!("{told}");
                 total.add(tally);
@@ -760,34 +763,65 @@ fn print_self_harm() {
     }
 }
 
+/// How many tries `a_fighter_lying_on_its_arm_keeps_its_shoulder` judges, and
+/// how long each lasts, in seconds.
+const ARM_TRIES: usize = 16;
+const ARM_SECONDS: f64 = 3.0;
+
 /// A fighter lying on the floor keeps its joints
 /// (`Materials::joint_floor_passes`): moved by random aims, alone, it comes
-/// down on its rear arm in tries 37 and 67, and the floor, putting the arm back
-/// after the shoulder's hold in each pass, passes only a part of its push on to
-/// the trunk behind it, so that the shoulder is squeezed open and slips (and in
-/// others, as try 25, the whole fighter flies apart a moment later). Held again
-/// against where the floor has put the arm, it stays whole, and so does every
-/// other joint. Any change to the body changes how a try goes: of 96, ten slip
-/// a joint without the hold, and none with it, as `print_self_harm` lists them
-/// (`RP_SET=joint_floor_passes=0 RP_ONLY=alone RP_TRIES=96 RP_SECONDS=5
-/// RP_TELL=1`).
+/// down on its arms again and again, and the floor, putting an arm back after
+/// the shoulder's hold in each pass, passes only a part of its push on to the
+/// trunk behind it, so that the shoulder is squeezed open and may slip (and
+/// the whole fighter fly apart a moment later). Held again against where the
+/// floor has put the arm, it stays shut, and so does every other joint.
 #[test]
 fn a_fighter_lying_on_its_arm_keeps_its_shoulder() {
-    let hurt = |passes: &str| -> u32 {
-        let settings = [("joint_floor_passes".to_string(), passes.to_string())];
-        [(37, 1.8), (67, 2.2)]
-            .into_iter()
-            .map(|(seed, seconds)| {
-                let (_, tally) = try_once(Company::Alone, &settings, seed, seconds, false);
+    judge_lying_on_an_arm(&[]).settle();
+}
+
+/// Which try slips a joint changes with any change to the body, and only one
+/// in seven does, so the tries are judged together, by how many steps their
+/// joints were pulled near to slipping: on 17 sound bodies 0 to 2, and 10 to
+/// 25 held once a pass.
+pub(super) fn judge_lying_on_an_arm(changed: &Changed) -> Judged {
+    let mut judged = Judged::default();
+    let mut thrashed = |how: &str, passes: Option<&str>| -> Tally {
+        let mut settings = changed.to_vec();
+        settings.extend(passes.map(|passes| ("joint_floor_passes".into(), passes.into())));
+        let started = start(Company::Alone, &settings);
+        let mut all = Tally::default();
+        for (index, (_, tally)) in all_in_order(ARM_TRIES, |index| {
+            try_once(started.clone(), 1 + index as u64, ARM_SECONDS, false)
+        })
+        .into_iter()
+        .enumerate()
+        {
+            judged.fall(format!(
+                "try {} {how}: joints near slipping on {} steps, {} hurt",
+                index + 1,
+                tally.near_slipping(),
                 tally.self_inflicted()
-            })
-            .sum()
+            ));
+            all.add(tally);
+        }
+        all
     };
-    assert!(
-        hurt("0") > 0,
-        "the shoulder no longer slips without the joints held again: this test shows nothing"
+    let held = thrashed("as built", None);
+    let once = thrashed("held once a pass", Some("0"));
+    let (near, near_once) = (held.near_slipping(), once.near_slipping());
+    judged.number(
+        held.self_inflicted() == 0 && 3 * near <= near_once,
+        format!(
+            "in {ARM_TRIES} tries {} joints or bones gave way and joints were near slipping on {near} steps; held once a pass, {} and {near_once}",
+            held.self_inflicted(),
+            once.self_inflicted()
+        ),
     );
-    assert_eq!(hurt("2"), 0, "a joint slipped or tore lying on the arm");
+    judged.ask(near_once >= 6, || {
+        format!("held once a pass the joints were near slipping on only {near_once} steps: these tries show nothing")
+    });
+    judged
 }
 
 /// A fighter's back of vertebrae (`Materials::fighter_spine`) stays whole on
@@ -799,7 +833,7 @@ fn a_fighter_lying_on_its_arm_keeps_its_shoulder() {
 #[test]
 fn a_back_of_vertebrae_holds_together_on_the_floor() {
     for (seed, seconds) in [(2, 10.0), (13, 5.5), (216, 3.5)] {
-        let (_, tally) = try_once(Company::Pair(0.55), &[], seed, seconds, false);
+        let (_, tally) = try_once(start(Company::Pair(0.55), &[]), seed, seconds, false);
         assert_eq!(
             tally.self_inflicted(),
             0,
@@ -817,7 +851,7 @@ fn a_back_of_vertebrae_holds_together_on_the_floor() {
 #[test]
 fn a_heap_of_fighters_bares_no_rib() {
     for (seed, seconds) in [(9, 2.6), (14, 1.3)] {
-        let (_, tally) = try_once(Company::Pair(0.55), &[], seed, seconds, false);
+        let (_, tally) = try_once(start(Company::Pair(0.55), &[]), seed, seconds, false);
         for bone in ["rib", "breastbone"] {
             assert_eq!(
                 tally.bare_bones.get(bone),

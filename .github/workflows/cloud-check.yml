@@ -11,6 +11,8 @@
 #              and the engine's settings (set)
 #   landings   whether the fist is seen to touch in every punch that counts
 #              (the engine's test print_landings_seen)
+#   readout    one of the engine's read-outs, or a test of its library, with the
+#              RP_ settings given (tools\cloud_readout.ps1)
 #   tests      the engine's tests
 #   gametests  the game's tests, on this engine
 #   site       the web build, which the PC then plays as a phone, and whether
@@ -203,6 +205,27 @@ jobs:
           # Played whole or not at all: the PC keeps what comes of this job.
           cargo test --release --lib print_landings_seen -- --ignored --nocapture 2>&1 | tee "$out/landings.txt"
           grep -qE '^[0-9]+ fights of the ' "$out/landings.txt"
+
+      - name: A read-out
+        if: matrix.kind == 'readout'
+        env:
+          TEST: ${{ matrix.test }}
+          # NAME=VALUE with spaces between, each an RP_ setting.
+          WITH: ${{ matrix.with }}
+        run: |
+          set +e -f -uo pipefail
+          out="$GITHUB_WORKSPACE/out"
+          cd "$GITHUB_WORKSPACE/engine"
+          for item in $WITH; do
+            case "$item" in
+              RP_*=*) export "$item" ;;
+              *) echo "Not an RP_ setting: $item"; exit 1 ;;
+            esac
+          done
+          cargo test --release --lib "$TEST" -- --include-ignored --nocapture 2>&1 | tee "$out/readout.txt"
+          echo "$?" > "$out/exit.txt"
+          # Built, and it found the test; whether that passed is exit.txt's to say.
+          grep -qE '^test result: .* ([1-9][0-9]* passed|[1-9][0-9]* failed)' "$out/readout.txt"
 
       - name: The tests
         if: matrix.kind == 'tests' || matrix.kind == 'gametests'
