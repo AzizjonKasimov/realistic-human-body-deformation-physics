@@ -38,6 +38,12 @@
 //!                                     or bone N (its middle), on frames FROM to
 //!                                     TO: how far it moved it and how it changed
 //!                                     its speed, to find what throws it
+//!   --energy FROM-TO                  also print, on frames FROM to TO, how much
+//!                                     energy each phase gave the skin that came
+//!                                     loose, the flesh cut off, the flesh still
+//!                                     held, and the bones: nothing drives a flap
+//!                                     or a piece cut off, so a phase that goes
+//!                                     on giving one energy is what flings it
 //!   --stance N                        also print, every N frames, how the body
 //!                                     holds its stance: each joint's turn off
 //!                                     the guard and its muscles' torque, the
@@ -89,6 +95,17 @@
 //!                                     and what the watchdogs flagged, each with
 //!                                     a play to replay (random_blows_report.txt,
 //!                                     random_blows.csv)
+//!   --wild N [--seed S] [--tools T,...]
+//!                                     instead, play N wild plays with each tool
+//!                                     (all four, or those --tools names), in
+//!                                     each of two manners, five seconds of the
+//!                                     tool dragged over the body or of a blow
+//!                                     now and then, each once with the two punch
+//!                                     keys pressed all the while and once
+//!                                     without; report in how many flesh was
+//!                                     thrown out of the picture or flung, or
+//!                                     bone came out, and plays to replay
+//!                                     (wild_plays_report.txt, wild_plays.csv)
 //!   --side-fights N --race NAME=VALUE
 //!                                     instead, play each of the N fights twice at
 //!                                     once on one thread, a step of each in turn,
@@ -115,6 +132,9 @@
 //!                                     default for every world played (gravity,
 //!                                     bone_joint_hertz, ...), to try a value
 //!                                     without rebuilding; repeatable
+//!   --try NAME[,NAME...]              switch the experiments named on
+//!                                     (`trying("name")` in the code), as the
+//!                                     RP_TRY environment variable does
 //!   --quick                           a quick sweep: 9 runs a scenario (3 along,
 //!                                     3 bone strengths) instead of 45, to see
 //!                                     which way a change goes in a fifth of the
@@ -155,7 +175,8 @@
 //!                                     tendons against their slack, arteries,
 //!                                     flesh slid off each bone; WHAT is bones,
 //!                                     joints, tendons, vessels, ties, flesh=N
-//!                                     (the flesh held to bone N), or all
+//!                                     (the flesh held to bone N), held=N (all
+//!                                     that holds point N of the flesh), or all
 //!   --mesh U,V[,R][:FRAME]            draw the skin's and the muscle's triangles
 //!                                     round (U, V), R body heights either way
 //!                                     (0.04), on a frame of the play, slivers
@@ -207,6 +228,7 @@ mod summary;
 mod sweep;
 mod twin;
 mod watch;
+mod wild;
 
 use dump::*;
 use inspect::*;
@@ -273,11 +295,16 @@ struct Options {
     twin_frame: Option<i32>,
     /// Random blows to play instead, from a seed, with these tools.
     random: Option<usize>,
+    /// Wild plays to play instead, with the punch keys pressed and without,
+    /// from the same seed, with each tool.
+    wild: Option<usize>,
     /// Random fights between side-view fighters to play instead, from the
     /// same seed.
     side_fights: Option<usize>,
     seed: u64,
     tools: Vec<rp::ToolMode>,
+    /// Whether `--tools` named them, or they are the random blows' own.
+    tools_named: bool,
     /// Settings changed from the defaults for every world, `NAME=VALUE`.
     settings: Vec<String>,
     /// Settings changed on top of those for the second world of a race
@@ -381,6 +408,15 @@ fn main() {
             options.shrink,
             &options.share,
         );
+        return;
+    }
+    if let Some(count) = options.wild {
+        let tools = if options.tools_named {
+            &options.tools[..]
+        } else {
+            &wild::TOOLS[..]
+        };
+        wild::wild_plays(count, options.seed, tools, &output_dir, &options.share);
         return;
     }
     if let Some(count) = options.side_fights {
@@ -540,8 +576,10 @@ fn parse_options() -> Result<Options, String> {
         twin: None,
         twin_frame: None,
         random: None,
+        wild: None,
         side_fights: None,
         seed: 1,
+        tools_named: false,
         tools: vec![
             rp::ToolMode::Blunt,
             rp::ToolMode::Heavy,
@@ -612,6 +650,14 @@ fn parse_options() -> Result<Options, String> {
                 let spec = args.next().ok_or("--trace needs point:N or bone:N")?;
                 options.watch.trace = Some(parse_trace(&spec)?);
             }
+            "--energy" => {
+                let spec = args.next().ok_or("--energy needs FROM-TO")?;
+                options.watch.energy = Some(
+                    spec.split_once('-')
+                        .and_then(|(from, to)| Some((from.parse().ok()?, to.parse().ok()?)))
+                        .ok_or_else(|| format!("--energy takes FROM-TO, got `{spec}`"))?,
+                );
+            }
             "--stance" => {
                 let every = args.next().ok_or("--stance needs a number of frames")?;
                 options.watch.stance =
@@ -622,6 +668,13 @@ fn parse_options() -> Result<Options, String> {
             "--set" => {
                 let item = args.next().ok_or("--set needs NAME=VALUE")?;
                 options.settings.push(item);
+            }
+            "--try" => {
+                // As `RP_TRY` does, where no environment can be given, as on
+                // GitHub's computers (tools\\cloud_check.ps1). Nothing has
+                // asked yet: the worlds are built after the options are read.
+                let names = args.next().ok_or("--try needs NAME[,NAME...]")?;
+                env::set_var("RP_TRY", names);
             }
             "--race" => {
                 let item = args.next().ok_or("--race needs NAME=VALUE")?;
@@ -685,6 +738,14 @@ fn parse_options() -> Result<Options, String> {
                         .map_err(|_| format!("--random takes a number of plays, got `{count}`"))?,
                 );
             }
+            "--wild" => {
+                let count = args.next().ok_or("--wild needs a number of plays")?;
+                options.wild = Some(
+                    count
+                        .parse()
+                        .map_err(|_| format!("--wild takes a number of plays, got `{count}`"))?,
+                );
+            }
             "--side-fights" => {
                 let count = args
                     .next()
@@ -703,6 +764,7 @@ fn parse_options() -> Result<Options, String> {
                 let names = args
                     .next()
                     .ok_or("--tools needs bat, hammer, knife, or fist")?;
+                options.tools_named = true;
                 options.tools = names
                     .split(',')
                     .map(|name| match name.trim() {
@@ -729,10 +791,11 @@ fn parse_options() -> Result<Options, String> {
     let shared = options.sweep
         || options.moved
         || options.random.is_some() && !options.shrink
+        || options.wild.is_some()
         || options.side_fights.is_some() && !options.phases && options.race.is_empty();
     if !matches!(options.share, Share::All) && (!shared || !options.grid.is_empty()) {
         return Err(
-            "--part and --join share out the runs of --sweep, --moved, --random, or --side-fights"
+            "--part and --join share out the runs of --sweep, --moved, --random, --wild, or --side-fights"
                 .to_string(),
         );
     }
@@ -766,6 +829,7 @@ fn check_grid_options(options: &Options) -> Result<(), String> {
     let others = [
         (options.diff.is_some(), "--diff"),
         (options.random.is_some(), "--random"),
+        (options.wild.is_some(), "--wild"),
         (options.side_fights.is_some(), "--side-fights"),
         (options.moved, "--moved"),
         (options.twin.is_some(), "--twin"),
@@ -777,7 +841,7 @@ fn check_grid_options(options: &Options) -> Result<(), String> {
         (options.mirrored, "--mirrored"),
         (
             options.watch.any(),
-            "--journal, --fastest, --trace, --stance, --dump, or --mesh",
+            "--journal, --fastest, --trace, --energy, --stance, --dump, or --mesh",
         ),
     ];
     if let Some((_, flag)) = others.iter().find(|(given, _)| *given) {

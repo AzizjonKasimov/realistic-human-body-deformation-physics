@@ -91,6 +91,12 @@ pub struct SideFight {
     pub bone_shown_px: [f64; 2],
     pub bone_in_wounds: [u32; 2],
     pub bone_shown_at_sides: [u32; 2],
+    /// The farthest its living flesh strayed off its place on the bones, in
+    /// pixels, and on which step, and the most a side of a living triangle
+    /// was longer than built (`inspect::strays`).
+    pub flesh_off_px: [f64; 2],
+    pub flesh_off_step: [u32; 2],
+    pub flesh_stretched_px: [f64; 2],
     /// The steps on which, while it was down, a joint of it that still
     /// joined its bones stood [`JOINT_FOLDS_DEG`] or more past its range
     /// with its own muscles not pushing it there (`inspect::bent_joints`),
@@ -136,6 +142,9 @@ crate::words_of!(SideFight {
     bone_shown_px,
     bone_in_wounds,
     bone_shown_at_sides,
+    flesh_off_px,
+    flesh_off_step,
+    flesh_stretched_px,
     joints_folded,
     joint_folded_deg,
     joint_folded_most,
@@ -162,7 +171,10 @@ pub const LIES_AFTER_SECONDS: f64 = 1.5;
 
 /// Whether bone `bone`, bare at `at`, shows in a wound: beside a fibre of
 /// its own flesh's skin torn or cut, or a triangle of that skin that has
-/// failed, within two point spacings.
+/// failed, within two point spacings. A blade's cut leaves the fibers it
+/// crossed whole and opens through the triangles (`cuts.rs`): counted by torn
+/// fibers alone, a rib at the bottom of an open cut read as out through whole
+/// skin for as long as the cut gaped.
 pub fn bone_in_a_wound(world: &World, bone: &BoneSegment, at: Vec2) -> bool {
     let reach = 2.0 * world.materials.point_spacing;
     let own = |point: usize| {
@@ -172,8 +184,9 @@ pub fn bone_in_a_wound(world: &World, bone: &BoneSegment, at: Vec2) -> bool {
     let near = |a: usize, b: usize| {
         distance_to_segment(at, world.points[a].position, world.points[b].position) < reach
     };
-    world.springs.iter().any(|spring| {
-        spring.broken
+    let mut fibers = world.springs.iter().zip(&world.spring_wear);
+    fibers.any(|(spring, wear)| {
+        (spring.broken || wear.cut)
             && spring.layer == TissueLayer::Skin
             && own(spring.a)
             && near(spring.a, spring.b)
@@ -244,6 +257,13 @@ pub fn play_side_fight_timed(
             / dt
             * metres;
         fight.fastest = fight.fastest.max(fastest);
+        for (body, stray) in crate::inspect::strays(&world).iter().take(2).enumerate() {
+            if stray.off > fight.flesh_off_px[body] {
+                fight.flesh_off_px[body] = stray.off;
+                fight.flesh_off_step[body] = step as u32 + 1;
+            }
+            fight.flesh_stretched_px[body] = fight.flesh_stretched_px[body].max(stray.stretched);
+        }
         // Through whole skin, in a wound, and near the sides.
         let mut shown = [[false; 3]; 2];
         wounded.resize(world.bones.len(), false);
@@ -430,6 +450,52 @@ fn same_motion(a: &World, b: &World) -> bool {
 #[cfg(test)]
 mod bare_tests {
     use super::*;
+
+    /// Bone at the bottom of an open knife's cut shows in a wound, as the
+    /// skin the blade parted lies beside it, though every fiber it crossed is
+    /// whole; and a bone out through skin that is whole shows as that still,
+    /// however the body is cut elsewhere.
+    #[test]
+    fn bone_in_a_knife_cut_shows_in_a_wound_and_elsewhere_through_whole_skin() {
+        use crate::inspect::{bare_bones, shown};
+        use crate::scenarios::{Gesture, Play, Scenario};
+        let gesture = Gesture::parse(
+            "knife:-0.600,0.900:wait=10:-0.108,0.409/4:down:0.096,0.329/12:up:0.293,0.325/3:wait=30:power=3",
+        )
+        .expect("a valid gesture");
+        let scenario = Scenario::custom(Play::Gesture(gesture));
+        let mut world = create_layered_body(1280.0, 720.0, Materials::default());
+        let dt = world.materials.fixed_dt;
+        let mut in_wounds = 0;
+        for frame in 0..scenario.frames() {
+            let input = scenario.input(frame, dt, body_frame(1280.0, 720.0));
+            world.step(dt, &input, 1280.0);
+            for bare in bare_bones(&world) {
+                match shown(&world, &bare) {
+                    Some(Shown::InWound) => in_wounds += 1,
+                    Some(kind) => panic!("bone {} shows {kind:?} on frame {frame}", bare.bone),
+                    None => {}
+                }
+            }
+        }
+        assert!(
+            in_wounds > 0,
+            "the cut bares no bone: this test shows nothing"
+        );
+        let forearm = world
+            .bones
+            .iter()
+            .position(|bone| bone.part == BonePart::Forearm)
+            .unwrap();
+        let bone = &mut world.bones[forearm];
+        (bone.a.x, bone.b.x) = (bone.a.x - 60.0, bone.b.x - 60.0);
+        assert!(
+            bare_bones(&world)
+                .iter()
+                .any(|bare| bare.bone == forearm && shown(&world, bare) == Some(Shown::Whole)),
+            "a forearm's bone beside its arm does not show through whole skin"
+        );
+    }
     use crate::inspect::{bare_bones, bone_name, BareBone};
     use crate::simulation::on_all_cores::{in_order, say};
 

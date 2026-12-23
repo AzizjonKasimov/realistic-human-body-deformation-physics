@@ -319,7 +319,7 @@ impl World {
         self.bone_pieces.clear();
         self.side_motion.clear();
         self.side_flesh.clear();
-        self.loose_skin.clear();
+        self.loose_flesh.clear();
     }
 
     /// Gives the spring of every fighter's toes `strength` of its own, as a new

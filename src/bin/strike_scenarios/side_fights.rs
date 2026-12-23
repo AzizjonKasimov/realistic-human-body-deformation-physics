@@ -24,7 +24,7 @@ pub(crate) const SIDE_FIGHT_SECONDS: f64 = 20.0;
 
 /// The columns of a side-view fights file, after the comment lines that say
 /// what the fights were played with.
-pub(crate) const SIDE_FIGHTS_HEADER: &str = "fight,seed,seconds,left_joints_torn,right_joints_torn,left_joints_slipped,right_joints_slipped,left_bones_broken,right_bones_broken,left_skin_torn,right_skin_torn,muscle_torn,left_knocked_out,right_knocked_out,left_fell,right_fell,fastest_m_s,left_torn_joints,right_torn_joints,left_slipped_joints,right_slipped_joints,left_downs,right_downs,left_got_up,right_got_up,left_longest_down_s,right_longest_down_s,left_bone_shown,right_bone_shown,left_bone_shown_px,right_bone_shown_px,left_bone_in_wounds,right_bone_in_wounds,left_bone_shown_at_sides,right_bone_shown_at_sides,left_joints_folded,right_joints_folded,left_joint_folded_deg,right_joint_folded_deg,left_joint_folded_most,right_joint_folded_most,left_joints_folded_standing,right_joints_folded_standing,left_head_up_knocked_out_cm,right_head_up_knocked_out_cm,left_joints_overdriven,right_joints_overdriven";
+pub(crate) const SIDE_FIGHTS_HEADER: &str = "fight,seed,seconds,left_joints_torn,right_joints_torn,left_joints_slipped,right_joints_slipped,left_bones_broken,right_bones_broken,left_skin_torn,right_skin_torn,muscle_torn,left_knocked_out,right_knocked_out,left_fell,right_fell,fastest_m_s,left_torn_joints,right_torn_joints,left_slipped_joints,right_slipped_joints,left_downs,right_downs,left_got_up,right_got_up,left_longest_down_s,right_longest_down_s,left_bone_shown,right_bone_shown,left_bone_shown_px,right_bone_shown_px,left_bone_in_wounds,right_bone_in_wounds,left_bone_shown_at_sides,right_bone_shown_at_sides,left_joints_folded,right_joints_folded,left_joint_folded_deg,right_joint_folded_deg,left_joint_folded_most,right_joint_folded_most,left_joints_folded_standing,right_joints_folded_standing,left_head_up_knocked_out_cm,right_head_up_knocked_out_cm,left_joints_overdriven,right_joints_overdriven,left_flesh_off_px,right_flesh_off_px,left_flesh_off_step,right_flesh_off_step,left_flesh_stretched_px,right_flesh_stretched_px";
 
 /// What is written of each fighter's feet on the floor (`rp::FeetOnFloor`),
 /// after the columns above, a column each for every fighter and foot
@@ -374,7 +374,7 @@ pub(crate) fn side_fights(count: usize, seed: u64, output_dir: &Path, share: &Sh
         let head_up = |up: Option<f64>| up.map_or(String::new(), |up| format!("{:.0}", up * 100.0));
         writeln!(
             csv,
-            "{index},{},{SIDE_FIGHT_SECONDS},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.2},\"{}\",\"{}\",\"{}\",\"{}\",{},{},{},{},{:.2},{:.2},{},{},{:.1},{:.1},{},{},{},{},{},{},{:.1},{:.1},\"{}\",\"{}\",{},{},{},{},{},{},{}",
+            "{index},{},{SIDE_FIGHT_SECONDS},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.2},\"{}\",\"{}\",\"{}\",\"{}\",{},{},{},{},{:.2},{:.2},{},{},{:.1},{:.1},{},{},{},{},{},{},{:.1},{:.1},\"{}\",\"{}\",{},{},{},{},{},{},{:.0},{:.0},{},{},{:.0},{:.0},{}",
             fight.seed,
             fight.torn_joints[0].len(),
             fight.torn_joints[1].len(),
@@ -420,6 +420,12 @@ pub(crate) fn side_fights(count: usize, seed: u64, output_dir: &Path, share: &Sh
             head_up(fight.head_up_knocked_out[1]),
             fight.joints_overdriven[0],
             fight.joints_overdriven[1],
+            fight.flesh_off_px[0],
+            fight.flesh_off_px[1],
+            fight.flesh_off_step[0],
+            fight.flesh_off_step[1],
+            fight.flesh_stretched_px[0],
+            fight.flesh_stretched_px[1],
             feet_fields(fight),
         )
         .expect("write side fights CSV");
