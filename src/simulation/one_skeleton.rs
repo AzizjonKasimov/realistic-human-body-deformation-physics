@@ -69,7 +69,7 @@ const STOP: [f64; 5] = [0.95, 0.99, 0.01, 0.5, 2.0];
 /// need not (`skeleton::Answer`); with it a blow of 16 N s on the jaw turned the
 /// head by 23 rad/s, where the engine's own neck, fitted to real ones, lets it
 /// turn by 31. With neither the head turned as fast as that but sprang back
-/// twice as far, and the flesh of the neck and the chest tore four times as
+/// twice as far, and the flesh of the neck and the chest tore several times as
 /// often as it had (`print_head_impulse`, `print_torn_places`, 2026-12-25).
 const NECK_DAMPING: f64 = 0.375;
 /// The trunk's slides, the shoulders' and the hips', by their hinges' places.

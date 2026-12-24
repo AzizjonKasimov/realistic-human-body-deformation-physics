@@ -74,10 +74,12 @@ fn work(motion: Motion, push: Push) -> f64 {
 /// can. A pull the step itself slows (`Fighter::slows`) is left out where the
 /// muscles are at their strength, as MuJoCo does, and muscles whose strength
 /// now is a narrow band, as of ones that build force slowly, are at it nearly
-/// always: the neck's then pulled one way in one step and the other way in the
-/// next, which came to nothing, and a struck head swung twice as far back
-/// (2026-12-25). Not MuJoCo's; solved as its soft constraints are
-/// (`solver::Kind::Answer`).
+/// always. Their pull then turned round a step late: a head thrown back at 30
+/// rad/s sprang forward at 31 where it does at 24
+/// (`tests::slow_muscles_brake_in_time`), and in seven fights the flesh of the
+/// neck and the chest came near tearing on 755 steps instead of 433
+/// (`print_strained_fibers`, 2026-12-25). Not MuJoCo's; solved as its soft
+/// constraints are (`solver::Kind::Answer`).
 #[derive(Clone, Copy, Debug)]
 pub struct Answer {
     pub stiffness: f64,

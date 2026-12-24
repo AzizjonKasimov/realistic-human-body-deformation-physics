@@ -123,6 +123,65 @@ fn steps_as_mujoco_does() {
 /// `cargo test --release --lib print_against_mujoco -- --ignored --nocapture`:
 /// each moment `export_skeleton.py` wrote, stepped here, and how far every
 /// part of the step lies from the real MuJoCo's.
+/// How fast, in rad/s, a head thrown back at 30 springs forward in the next
+/// tenth of a second, its muscles able to change their pull by all of it only
+/// in 0.08 s: with muscles that answer within the step (`Answer`), or held to
+/// that narrow strength as MuJoCo holds a muscle to its own.
+fn springs_forward(answering: bool) -> f64 {
+    let mut model = Model::read(include_str!("../trained/skeleton.txt"));
+    let head = model.joint("head");
+    for joint in [head, model.joint("neck")] {
+        model.joints[joint].armature = 0.0;
+    }
+    let change = 50.0 * model.step / 0.08;
+    let mine: Vec<usize> = (0..model.muscles.len())
+        .filter(|&muscle| model.muscles[muscle].pulls == Pulls::Joint(head))
+        .collect();
+    let mut skeletons = Skeletons::new(model, &[(0.0, 1.0)]);
+    skeletons.fighters[0].speed[head] = -30.0;
+    let (mut given, mut fastest) = (0.0, 0.0f64);
+    for _ in 0..24 {
+        let fighter = &mut skeletons.fighters[0];
+        let within = [given - change, given + change];
+        if answering {
+            fighter.answers[head] = Some(Answer {
+                stiffness: 200.0,
+                damping: 10.0,
+                aim: [0.0; 2],
+                within,
+            });
+            for &muscle in &mine {
+                fighter.gains[muscle] = [[0.0; 3]; 2];
+            }
+            fighter.strength[head] = None;
+        } else {
+            fighter.strength[head] = Some(within);
+        }
+        skeletons.step();
+        let fighter = &skeletons.fighters[0];
+        let now = fighter.muscles[head] + fighter.answered[head][0];
+        assert!(
+            (now - given).abs() <= change * 1.000001,
+            "the pull went from {given:.2} to {now:.2} N m in a step"
+        );
+        given = now;
+        fastest = fastest.max(fighter.speed[head]);
+    }
+    fastest
+}
+
+/// Muscles that build force slowly stop pulling a head forward in time. Held as
+/// MuJoCo holds them, by the speed the step began with, they turned round a
+/// step late, and the head sprang forward faster than it had been thrown back.
+#[test]
+fn slow_muscles_brake_in_time() {
+    let (answering, held) = (springs_forward(true), springs_forward(false));
+    assert!(
+        answering < 0.85 * held,
+        "it sprang forward at {answering:.1} rad/s, and at {held:.1} held as MuJoCo holds them"
+    );
+}
+
 #[test]
 #[ignore = "reads output/skeleton, written by tools/motion/mujoco/export_skeleton.py"]
 fn print_against_mujoco() {
