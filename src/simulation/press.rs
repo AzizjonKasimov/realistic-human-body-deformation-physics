@@ -699,15 +699,24 @@ impl World {
     }
 }
 
-/// A number being tried, `name` in the environment, or `otherwise`.
+/// A number being tried, `name` in the environment or `name=value` among the
+/// experiments of `RP_TRY`, or `otherwise`.
 pub(super) fn tried(name: &str, otherwise: f64) -> f64 {
-    static SEEN: std::sync::OnceLock<std::sync::Mutex<HashMap<String, f64>>> =
-        std::sync::OnceLock::new();
-    let mut seen = SEEN.get_or_init(Default::default).lock().unwrap();
-    *seen.entry(name.to_string()).or_insert_with(|| {
-        std::env::var(name)
-            .ok()
-            .and_then(|text| text.parse().ok())
-            .unwrap_or(otherwise)
-    })
+    static SEEN: std::sync::OnceLock<HashMap<String, f64>> = std::sync::OnceLock::new();
+    let seen = SEEN.get_or_init(|| {
+        let mut seen: HashMap<String, f64> = std::env::vars()
+            .filter(|(name, _)| name.starts_with("RP_"))
+            .filter_map(|(name, value)| Some((name, value.parse().ok()?)))
+            .collect();
+        let listed = std::env::var("RP_TRY").unwrap_or_default();
+        for item in listed.split(',') {
+            if let Some((name, value)) = item.split_once('=') {
+                if let Ok(value) = value.trim().parse() {
+                    seen.insert(name.trim().to_string(), value);
+                }
+            }
+        }
+        seen
+    });
+    seen.get(name).copied().unwrap_or(otherwise)
 }

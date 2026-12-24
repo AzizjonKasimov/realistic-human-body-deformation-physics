@@ -6244,9 +6244,9 @@ impl World {
                             * layer_resistance
                             * sharp_slip
                             * if point.layer == TissueLayer::Skin {
-                                press::tried("RP_TENT", 1.0)
+                                press::tried("RP_TENT", 0.2)
                             } else {
-                                press::tried("RP_BULGE", 1.0)
+                                press::tried("RP_BULGE", 0.2)
                             },
                     );
                 // Bone and flesh part by their masses, as the solver moves
