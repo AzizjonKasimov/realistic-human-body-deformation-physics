@@ -518,10 +518,21 @@ impl World {
             } else {
                 [speed, -speed].map(|speed| speed_strength(speed / drive.fastest))
             };
-            let now = [
+            let mut now = [
                 -down * hinge.on[1] * by_speed[1],
                 up * hinge.on[0] * by_speed[0],
             ];
+            // No faster than they build force (`JointDrive::rise`): a struck
+            // head moves off before its neck's muscles answer.
+            let rise = self.muscle_rise_of(joint);
+            if rise > 0.0 {
+                let given = match hinge.pulls {
+                    Pulls::Joint(j) => fighter.muscles[j],
+                    Pulls::LongMuscle(_) => fighter.pulls[hinge.servo] + fighter.pulls[hinge.pace],
+                };
+                let most = up.max(down) * h / rise;
+                now = now.map(|limit| limit.clamp(given - most, given + most));
+            }
             match hinge.pulls {
                 Pulls::Joint(j) => fighter.strength[j] = Some(now),
                 Pulls::LongMuscle(long) => fighter.long_strength[long] = now,
