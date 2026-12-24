@@ -2,6 +2,22 @@
 
 What each version of Realistic Physics changed, newest first. The game shows its version on the start screen and in its bottom-left corner, and every Short made from the game shows the version it was made with. Only the newest version is online.
 
+## v0.30.2 (2026-12-24)
+
+- The app's icon shows the sandbox's new body.
+
+## v0.30.1 (2026-12-24)
+
+- The bat, the sledgehammer and the fist are heard again as they land on the sandbox's body. In v0.30 only what they broke made a sound.
+
+## v0.30 (2026-12-24)
+
+- The sandbox has a new body: a boxer seen from the side, moved by the AI that moves the Fight page's boxers. He keeps his balance by himself, falls when a blow takes it, and gets up again. The body before him hung in its guard and could not fall.
+- A hard swing of the sledgehammer on his head cracks the skull and knocks him out, and a slower one makes him stagger. With a broken shin or a torn knee he goes down, and a broken arm hangs.
+- A knife can open the arteries of his neck, arms, legs and belly, and reach his lung, his liver and his spleen. What it cuts off falls to the floor.
+- The left arrow key throws his jab, the right one his cross.
+- On a phone held upright the picture follows him when he falls or moves.
+
 ## v0.29.1 (2026-12-23)
 
 - The body no longer bursts apart. When you kept cutting it while it punched, the skin of a cut arm could fly off in long strips and pull the whole body to pieces within a second.

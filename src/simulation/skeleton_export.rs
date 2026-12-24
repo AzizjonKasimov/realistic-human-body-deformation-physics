@@ -512,8 +512,8 @@ fn print_skeleton() {
     let _ = writeln!(
         out,
         "  \"move_speeds\": {{\"stand\": 0.0, \"advance\": {:.6}, \"retreat\": {:.6}}},",
-        one_ai::recorded_speed(Clip::Advance),
-        one_ai::recorded_speed(Clip::Retreat),
+        recorded_moves::recorded_speed(Clip::Advance),
+        recorded_moves::recorded_speed(Clip::Retreat),
     );
     let _ = writeln!(out, "  \"guard_room_m\": {},", ai_fighters::GUARD_ROOM);
     let _ = writeln!(

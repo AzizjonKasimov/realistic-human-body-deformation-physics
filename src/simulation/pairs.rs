@@ -28,10 +28,10 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use super::ai_fighters::Judged;
-use super::one_ai::{free_action_size, AMP_FEATURES};
+use super::one_ai::free_action_size;
 use super::practice_pool::Pool;
 use super::reading::fighter_of;
-use super::training::{Clip, Ended, Practice, Stepped, STEPS_PER_ACTION};
+use super::training::{Ended, Practice, Stepped, STEPS_PER_ACTION};
 use super::*;
 
 /// How far apart the fighters' hips stand as a try starts, in body heights,
@@ -154,16 +154,11 @@ struct FighterStep {
     seen: Vec<f32>,
     after: Vec<f32>,
     reward: f32,
-    /// How its try ended, and the move it makes now.
+    /// How its try ended.
     ended: Option<Ended>,
-    clip: Clip,
-    /// What it did over its action, for the judge of how a person moves.
-    amp: [f32; AMP_FEATURES],
     /// It took the action it was given: not while down or getting up, in
     /// practice that fights on (`Practice::fight_on`).
     acted: bool,
-    /// A blow landed by it or on it lately (`Judged::blow`).
-    blow: bool,
 }
 
 impl PairEnv {
@@ -315,15 +310,12 @@ impl PairEnv {
     /// give a fighter not yet to act.
     fn going_on(&self) -> [FighterStep; 2] {
         let nothing = vec![0.0; self.seen_size];
-        [0, 1].map(|body| FighterStep {
+        [0, 1].map(|_| FighterStep {
             seen: nothing.clone(),
             after: nothing.clone(),
             reward: 0.0,
             ended: None,
-            clip: self.world.ai_clip(body).expect("a fighter the AI moves"),
-            amp: [0.0; AMP_FEATURES],
             acted: false,
-            blow: false,
         })
     }
 
@@ -444,12 +436,6 @@ impl PairEnv {
         let rewards = judged
             .each_ref()
             .map(|came| came.as_ref().map_or(0.0, |came| came.reward as f32));
-        let amps = judged
-            .each_ref()
-            .map(|came| came.as_ref().map_or([0.0; AMP_FEATURES], |came| came.amp));
-        let blows = judged
-            .each_ref()
-            .map(|came| came.as_ref().is_some_and(|came| came.blow));
         let afters = judged.map(|came| came.map_or_else(|| nothing.clone(), |came| came.after));
         let seen: Vec<Vec<f32>> = if over {
             let began = self.clock.map(|clock| clock());
@@ -468,7 +454,6 @@ impl PairEnv {
                 })
                 .collect()
         };
-        let clips = [0, 1].map(|body| self.world.ai_clip(body).expect("a fighter the AI moves"));
         let [seen_left, seen_right]: [Vec<f32>; 2] = seen.try_into().expect("two fighters");
         let [after_left, after_right] = afters;
         let ended = [0, 1].map(|body| own[body].or(over.then_some(Ended::TimeUp)));
@@ -478,20 +463,14 @@ impl PairEnv {
                 after: after_left,
                 reward: rewards[0],
                 ended: ended[0],
-                clip: clips[0],
-                amp: amps[0],
                 acted: acting[0],
-                blow: blows[0],
             },
             FighterStep {
                 seen: seen_right,
                 after: after_right,
                 reward: rewards[1],
                 ended: ended[1],
-                clip: clips[1],
-                amp: amps[1],
                 acted: acting[1],
-                blow: blows[1],
             },
         ]
     }
@@ -755,10 +734,7 @@ impl PairVecEnv {
             seen_after: Vec::with_capacity(count * self.observation),
             rewards: Vec::with_capacity(count),
             ended: Vec::with_capacity(count),
-            clips: Vec::with_capacity(count),
-            amp: Vec::with_capacity(count * AMP_FEATURES),
             acted: Vec::with_capacity(count),
-            blows: Vec::with_capacity(count),
         };
         for (result, ..) in results {
             for fighter in result.steps {
@@ -766,20 +742,10 @@ impl PairVecEnv {
                 stepped.seen_after.extend(fighter.after);
                 stepped.rewards.push(fighter.reward);
                 stepped.ended.push(fighter.ended);
-                stepped.clips.push(fighter.clip);
-                stepped.amp.extend(fighter.amp);
                 stepped.acted.push(fighter.acted);
-                stepped.blows.push(fighter.blow);
             }
         }
         stepped
-    }
-
-    /// The move each fighter makes now.
-    pub fn clips(&self) -> Vec<Clip> {
-        self.pool
-            .each(|pair| [0, 1].map(|body| pair.world.ai_clip(body).expect("an AI's move")))
-            .concat()
     }
 
     /// What the practice came to since the last look, for training's log:
@@ -878,9 +844,8 @@ mod tests {
         }
     }
 
-    /// A pair practises: what both fighters see has its size, their rewards
-    /// lie between 0 and 1, and what they see and what each did over its
-    /// action for the judge are finite throughout, tries ending and starting
+    /// A pair practises: what both fighters see has its size and is finite
+    /// throughout, their rewards lie between 0 and 1, and tries end and start
     /// again.
     #[test]
     fn a_pair_practises_and_starts_again() {
@@ -901,12 +866,10 @@ mod tests {
             let stepped = envs.step(&vec![0.0; 2 * act]);
             assert_eq!(stepped.seen.len(), 2 * size);
             assert_eq!(stepped.seen_after.len(), 2 * size);
-            assert_eq!(stepped.amp.len(), 2 * AMP_FEATURES);
             assert!(stepped
                 .seen
                 .iter()
                 .chain(&stepped.seen_after)
-                .chain(&stepped.amp)
                 .all(|x| x.is_finite()));
             assert!(stepped
                 .rewards

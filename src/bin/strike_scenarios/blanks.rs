@@ -237,21 +237,21 @@ mod tests {
     use super::*;
 
     /// A blank is filled with its value as given, and a sum is worked out
-    /// and written as a play is: the step 4 lean's timing keeps the punch
-    /// on step 60 whatever the lead.
+    /// and written as a play is: the step in keeps the punch on step 60
+    /// whatever its lead.
     #[test]
     fn blanks_are_filled_and_sums_worked_out() {
-        let spec = "hammer:-1.3,0.95:wait={60-lead}:lean2=on:wait={lead}:punch={arm}";
+        let spec = "hammer:-1.3,0.95:wait={60-lead}:step2=in:wait={lead}:{punch}2";
         assert_eq!(
-            fill(spec, &[("lead", "4"), ("arm", "right")]).unwrap(),
-            "hammer:-1.3,0.95:wait=56:lean2=on:wait=4:punch=right"
+            fill(spec, &[("lead", "4"), ("punch", "cross")]).unwrap(),
+            "hammer:-1.3,0.95:wait=56:step2=in:wait=4:cross2"
         );
         let values = [("a", "1"), ("b", "2"), ("lean", "0.1")];
         assert_eq!(fill("{(a+b)/2}", &values).unwrap(), "1.5");
         assert_eq!(fill("{-a*3+b}", &values).unwrap(), "-1");
         assert_eq!(fill("{lean+0.2}", &values).unwrap(), "0.3");
         assert_eq!(fill("no blanks", &values).unwrap(), "no blanks");
-        let missing = fill(spec, &[("arm", "left")]).unwrap_err();
+        let missing = fill(spec, &[("punch", "jab")]).unwrap_err();
         assert!(missing.contains("--grid lead="), "{missing}");
         assert!(fill("{60-arm}", &[("arm", "left")]).is_err());
         for broken in ["{a", "a}", "{a+}", "{(a}", "{a$b}", "{}"] {
@@ -259,7 +259,7 @@ mod tests {
         }
         let written = Written::Gesture(spec.to_string());
         let blanks: Vec<String> = written.blanks().unwrap().into_iter().collect();
-        assert_eq!(blanks, ["arm", "lead"]);
+        assert_eq!(blanks, ["lead", "punch"]);
         // A play with no blanks plays as written without a grid; one with
         // a blank says to give it one.
         assert!(Written::Gesture("fist:-1.3,0.95:wait=4".to_string())

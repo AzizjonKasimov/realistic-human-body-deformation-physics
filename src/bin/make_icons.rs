@@ -1,6 +1,7 @@
-//! Draws the browser version's app icons into `web/icons`: the mannequin the
-//! body is built from, with the sledgehammer about to strike its arm, in the
-//! game's own colors on its dark background. Browsers put them on the home
+//! Draws the browser version's app icons into `web/icons`: the boxer in his
+//! stance (`rp::draw::picture_of_the_boxer`), with the sledgehammer about to
+//! strike his guard, in the game's own colors on its dark background. Browsers
+//! put them on the home
 //! screen, in the app list, and on the tab when the page is installed as an
 //! app (`web/manifest.webmanifest`).
 //!
@@ -28,6 +29,7 @@ const BACKGROUND_LOW: Rgb = [26.0, 22.0, 22.0];
 const GLOW: Rgb = [33.0, 29.0, 30.0];
 const SKIN_LIGHT: Rgb = [201.0, 146.0, 119.0];
 const SKIN_BASE: Rgb = [152.0, 101.0, 83.0];
+const OUTLINE: Rgb = [69.0, 40.0, 36.0];
 const HANDLE_EDGE: Rgb = [58.0, 40.0, 26.0];
 const HANDLE: Rgb = [156.0, 112.0, 64.0];
 const HANDLE_LIGHT: Rgb = [196.0, 150.0, 96.0];
@@ -43,13 +45,12 @@ const BODY_PX: f64 = 561.6;
 /// The sledgehammer is drawn larger than in the game, so it still reads on a
 /// small icon.
 const HAMMER_SCALE: f64 = 2.0;
-/// It swings in at the arm, its head turned this far down from level.
+/// It swings in at him from the front, its head turned this far down from level.
 const HAMMER_TILT: f64 = 0.35;
-/// Space left between the head's face and the arm, in body heights.
+/// Space left between the head's face and his fists, in body heights.
 const HAMMER_GAP: f64 = 0.012;
-/// Where the head aims: the outside of the viewer's left forearm, raised in
-/// the guard.
-const TARGET: Vec2 = (-0.247, 0.240);
+/// Where the head aims: the front of the fists he holds up.
+const TARGET: Vec2 = (0.292, 0.195);
 /// Body height below which the figure may leave a maskable icon's safe
 /// circle: the legs run on out of the frame.
 const LEGS: f64 = 0.55;
@@ -93,7 +94,7 @@ const ICONS: [Icon; 6] = [
         file: "icon-maskable-192.png",
         size: 192,
         corner: 0.0,
-        zoom: 0.78,
+        zoom: 0.76,
         crown: 0.15,
         maskable: true,
     },
@@ -101,7 +102,7 @@ const ICONS: [Icon; 6] = [
         file: "icon-maskable-512.png",
         size: 512,
         corner: 0.0,
-        zoom: 0.78,
+        zoom: 0.76,
         crown: 0.15,
         maskable: true,
     },
@@ -181,11 +182,11 @@ impl Hammer {
         let unit = HAMMER_SCALE / BODY_PX;
         let half_length = (geometry.contact_back + geometry.contact_front) * 0.5 * unit
             + geometry.contact_radius * unit;
-        let heading = (HAMMER_TILT.cos(), HAMMER_TILT.sin());
+        let heading = (-HAMMER_TILT.cos(), HAMMER_TILT.sin());
         Self {
             center: sub(TARGET, scale(heading, half_length + HAMMER_GAP)),
             heading,
-            side: (-heading.1, heading.0),
+            side: (heading.1, -heading.0),
             half_length,
             half_width: geometry.body_half_width * unit,
             handle_length: geometry.handle_length * unit,
@@ -294,7 +295,15 @@ impl Hammer {
     }
 }
 
-/// How far left and right, in body heights from the midline, the figure
+/// How far outside him a place lies, in body heights; negative on him.
+fn figure_distance(p: Vec2) -> f64 {
+    rp::draw::picture_of_the_boxer(p.0, p.1)
+        .iter()
+        .map(|shape| shape.distance)
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// How far left and right, in body heights from under his hips, the figure
 /// down to `bottom` and the hammer reach.
 fn art_span(hammer: &Hammer, bottom: f64) -> (f64, f64) {
     let (mut left, mut right) = (f64::MAX, f64::MIN);
@@ -303,7 +312,7 @@ fn art_span(hammer: &Hammer, bottom: f64) -> (f64, f64) {
     while v <= bottom.min(1.05) {
         let mut u = -0.3;
         while u <= 0.3 {
-            if rp::silhouette_distance(u, v) < 0.0 {
+            if figure_distance((u, v)) < 0.0 {
                 left = left.min(u);
                 right = right.max(u);
             }
@@ -344,10 +353,22 @@ fn draw(icon: &Icon, hammer: &Hammer) -> (Vec<u8>, f64) {
             color = mix(color, GLOW, glow * glow);
 
             let backdrop = color;
-            let figure = rp::silhouette_distance(p.0, p.1);
-            // Skin darkens toward the outline, as the game shades it.
-            let skin = mix(SKIN_BASE, SKIN_LIGHT, smoothstep(0.0, 0.02, -figure));
-            paint(&mut color, skin, figure, pixel);
+            for shape in rp::draw::picture_of_the_boxer(p.0, p.1) {
+                // Skin and cloth darken toward each part's outline, as the
+                // game shades them.
+                let [dark, light] = shape.cloth.map_or([SKIN_BASE, SKIN_LIGHT], |shades| {
+                    shades.map(|(r, g, b)| [f64::from(r), f64::from(g), f64::from(b)])
+                });
+                let shade = mix(dark, light, smoothstep(0.0, 0.02, -shape.part));
+                paint(&mut color, shade, shape.distance, pixel);
+                let line = 0.0016_f64.max(0.5 * pixel);
+                paint(
+                    &mut color,
+                    OUTLINE,
+                    shape.part.abs().max(shape.distance) - line,
+                    pixel,
+                );
+            }
             let above_legs = color != backdrop && p.1 <= LEGS;
             let under_hammer = color;
             hammer.paint(&mut color, p, pixel);

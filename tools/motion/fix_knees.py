@@ -17,7 +17,7 @@ edit that as well?".
 
 The fighter laid with a recording (`Recording::pose_at`) builds its own
 knees from where the hips and feet are, so this changes what the recording
-shows, not what the style judge is shown. It reads IN and writes OUT, with a
+shows, not what the checks read of it. It reads IN and writes OUT, with a
 note of the edit above the old notes, nothing else; IN and OUT may be the
 same file.
 """

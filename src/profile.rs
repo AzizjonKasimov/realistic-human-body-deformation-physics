@@ -745,7 +745,7 @@ pub(crate) fn square_stance() -> Pose {
 /// degrees behind the hip, where [`square_stance`]'s rear leg folds forward
 /// under the hips, its knee bent 46 degrees and its ankle turned 21 degrees
 /// up, 2 from the end of its range, so that every recorded step asked it past
-/// that end (`training::print_recording_ranges`). The rear foot stands on
+/// that end (`recorded_moves::print_recording_ranges`). The rear foot stands on
 /// its ball with its heel up (the manual: the rear heel a little up), which
 /// lifts its ankle, so the rear leg reaches 0.22 body heights back to keep
 /// the knee bent about 27 degrees and the ankle turned 10 up. The lead foot
@@ -826,6 +826,7 @@ impl Stance {
         self != Stance::Square
     }
 
+    #[cfg(test)]
     pub(crate) fn index(self) -> usize {
         match self {
             Stance::Square => 0,

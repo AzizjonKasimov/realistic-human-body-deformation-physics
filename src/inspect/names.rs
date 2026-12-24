@@ -1,7 +1,6 @@
 //! Names for what the inspection tools talk about, in words a person reads:
-//! where on the body, which bone or joint, and what did it. Left and right
-//! are as seen on screen; a side-view fighter's arms and legs are its lead
-//! ones, nearer the other fighter, and its rear ones.
+//! where on the body, which bone or joint, and what did it. A fighter's arms
+//! and legs are its lead ones, nearer the other fighter, and its rear ones.
 
 use crate::simulation::{
     Actor, BonePart, BoneSegment, Limb, Measure, OrganKind, Subject, TissueLayer, ToolMode, Vec2,
@@ -129,7 +128,6 @@ pub fn subject_part(world: &World, subject: Subject) -> Option<(u8, u8)> {
 fn region(part: BonePart) -> &'static str {
     match part {
         BonePart::Skull => "head",
-        BonePart::Collarbone => "collarbone",
         BonePart::Rib => "ribs",
         BonePart::Breastbone => "breastbone",
         BonePart::Pelvis => "hips",
@@ -221,8 +219,7 @@ pub fn joint_name(world: &World, index: usize) -> String {
     use BonePart::*;
     let name = match (a.part, b.part) {
         (Spine, Skull) | (Skull, Spine) => "neck",
-        (Spine, Collarbone) | (Collarbone, Spine) => "collarbone's joint at the breastbone",
-        (Collarbone, UpperArm) | (UpperArm, Collarbone) => "shoulder",
+        (Spine, UpperArm) | (UpperArm, Spine) => "shoulder",
         (UpperArm, Forearm) | (Forearm, UpperArm) => "elbow",
         (Forearm, Hand) | (Hand, Forearm) => "wrist",
         (Spine, Pelvis) | (Pelvis, Spine) => "lower back",
@@ -325,7 +322,7 @@ pub fn subject_name(world: &World, subject: Subject) -> String {
                     .map_or(0, |point| point.body);
                 let whose = whose(world, body);
                 match organ.kind {
-                    OrganKind::LeftLung | OrganKind::RightLung => {
+                    OrganKind::Lung => {
                         format!("the {whose}{}lung", side(world, body, organ.center.x))
                     }
                     OrganKind::Liver => format!("the {whose}liver"),
@@ -388,7 +385,6 @@ pub fn actor_name(world: &World, actor: Actor, tool: ToolMode) -> String {
         Actor::Tool => tool_name(tool).to_string(),
         Actor::Bone(index) => bone_name(world, index),
         Actor::Flesh => "the muscle pressed onto it".to_string(),
-        Actor::Pressure => "pressure in the chest and belly".to_string(),
     }
 }
 

@@ -17,9 +17,9 @@ uses them; the reshaped actor is checked against the old one on the run's
 own buffer.
 
 It writes NEW_RUN/learner.pt (its buffer left behind: it was gathered
-seeing the old numbers), judge.pt, policy.pt, and ais/free.bin with the
-run's settings.txt and pay.txt and the new setting added, so that the AI
-can be measured before it practises (`RP_AIS`).
+seeing the old numbers), policy.pt, and ais/free.bin with the run's
+settings.txt and pay.txt and the new setting added, so that the AI can be
+measured before it practises (`RP_AIS`).
 """
 
 from __future__ import annotations
@@ -58,7 +58,7 @@ def seen_without_last_action(obs: int, act: int) -> tuple[int, bool]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--from", dest="source", type=Path, required=True, help="the one-AI run to reshape (its learner.pt and judge.pt)")
+    parser.add_argument("--from", dest="source", type=Path, required=True, help="the one-AI run to reshape (its learner.pt)")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--present-speeds", action="store_true", help="add the two lean speeds of Materials::ai_present_speeds")
     args = parser.parse_args()
@@ -108,8 +108,6 @@ def main() -> None:
     learner.pop("buffers", None)
     args.out.mkdir(parents=True, exist_ok=True)
     torch.save({"clips": ["all"], "learner": learner}, args.out / "learner.pt")
-    if (args.source / "judge.pt").exists():
-        shutil.copyfile(args.source / "judge.pt", args.out / "judge.pt")
     folder = args.out / "ais"
     folder.mkdir(parents=True, exist_ok=True)
     settings = []

@@ -215,20 +215,6 @@ struct Walk {
     age: f64,
 }
 
-/// How long after a blow lands, by a fighter or on it, what the fighter does
-/// is not set before the style judge, in seconds (`Judged::blow`): no
-/// recording shows a fist meeting a head or a head taking a fist. A fist
-/// that lands is stopped while the arm drives on, and the wrist, aimed
-/// straight, was bent 15 to 22 degrees in the jab and 35 in the cross by
-/// it, back within 7 degrees about 0.1 s later; the judges scored the
-/// actions from the landing on 0.1 to 0.5 where they scored the same
-/// punches 0.6 to 0.8 on the way in, at full reach the wrist 5 to 7 of the
-/// recordings' spreads from theirs and its speed 6 to 12, and the AIs
-/// trained under them came to keep the jab's arm bent and to land fewer
-/// and softer crosses (`ai_fighters::tests::print_ai_punch_trace`,
-/// `tools/motion/judge_check.py`, run grown0).
-pub(crate) const BLOW_HOLD: f64 = 0.3;
-
 /// How far a hand may stand from where its guard holds it, in metres,
 /// before its being off its guard costs (`training::Practice::guard_cost`,
 /// `World::guard_off`): the user's "it's okay if it's a bit out of place",
@@ -323,9 +309,6 @@ struct AiPractice {
     critic_inputs: bool,
     owed_after: bool,
     owed_due: bool,
-    /// How it stood as its action began, read as a recorded pose reads
-    /// (`one_ai::amp_reading`).
-    amp_from: Option<Reading>,
     /// What its AI sees for the action it is to take now, waiting for
     /// training's choice (`World::act_for_ai`).
     due: Option<Vec<f32>>,
@@ -339,9 +322,6 @@ struct AiPractice {
     /// How long after its key the punch under way first landed on the
     /// other's head, in seconds (`Punch::age`), if it has.
     landed_after: Option<f64>,
-    /// How long ago a blow last landed by it or on it, in seconds, if one
-    /// has in this try (`BLOW_HOLD`).
-    since_blow: Option<f64>,
     /// What each blow taken costs the action it lands in, by its speed over
     /// a hard punch's (`training::Practice::blow_cost`), and what its
     /// muscles' work costs, by how hard they worked over the action
@@ -418,12 +398,6 @@ pub(crate) struct Judged {
     /// (`World::joint_hurt`): it hurt itself.
     pub(crate) injured: bool,
     pub(crate) after: Vec<f32>,
-    /// What it did over the action, for the judge of how a person moves
-    /// (`one_ai::amp_features`).
-    pub(crate) amp: [f32; one_ai::AMP_FEATURES],
-    /// A blow landed by it or on it within `BLOW_HOLD` of the action's end:
-    /// what it did is not set before the judge.
-    pub(crate) blow: bool,
 }
 
 impl std::fmt::Debug for AiMover {
@@ -777,7 +751,10 @@ impl World {
         if !self.materials.ai_sees_body {
             return None;
         }
-        Some(one_ai::body_places(self, body, self.opponent_of(body)?))
+        match self.opponent_of(body) {
+            Some(other) => Some(one_ai::body_places(self, body, other)),
+            None => self.bodies[body].shadow,
+        }
     }
 
     /// What a fighter's AI senses now, `fresh` as it is now, its
@@ -829,9 +806,6 @@ impl World {
         let (rig, _) = fighter_of(self, body);
         let mut turns = [0.0; POSE_JOINTS];
         turns.copy_from_slice(&turned[..POSE_JOINTS]);
-        if let Some(practice) = ai.practice.as_mut() {
-            practice.amp_from = Some(one_ai::amp_reading(self, body));
-        }
         ai.last_action = chosen.to_vec();
         // Where its feet stand now, for where the game and the other
         // fighter take it to stand (`World::fighter_stands`).
@@ -902,17 +876,15 @@ impl World {
     /// `body`'s own frame (`World::opponents_head`).
     fn jaw_ahead(&self, body: usize) -> Option<Place> {
         let frame = self.fighter_frame(body)?;
-        Some(frame.own(self.opponents_head(body)?))
+        match self.opponents_head(body) {
+            Some(jaw) => Some(frame.own(jaw)),
+            None => self.bodies[body].shadow.map(|places| places[one_ai::JAW]),
+        }
     }
 
     /// A punch of fighter `body` that landed on the other fighter's head on
     /// the step just played has hit (`AiPractice::hit`).
     fn note_hits(&self, body: usize, ai: &mut AiMover) {
-        // A blow landed by the fighter or on it (`BLOW_HOLD`).
-        let blow = self
-            .landed_punches
-            .iter()
-            .any(|punch| punch.by == body || punch.on == body);
         // The blows taken, each by its speed over a hard punch's, and how
         // hard its muscles worked, for what they cost
         // (`AiPractice::blow_cost`, `effort_cost`).
@@ -1064,13 +1036,6 @@ impl World {
                 practice.switching +=
                     self.muscle_force_rate(body, &mut practice.switched_on, punching_arm);
             }
-            practice.since_blow = if blow {
-                Some(0.0)
-            } else {
-                practice
-                    .since_blow
-                    .map(|since| since + self.materials.fixed_dt)
-            };
             practice.taken += taken;
             practice.effort += effort;
             practice.effort_steps += 1;
@@ -1122,10 +1087,8 @@ impl World {
             practice.hit |= off < HIT_DISTANCE;
         }
         let dt = action_seconds(self);
-        // What the move is for, nothing of its recording; how a person moves
-        // is judged in training (`amp` below), unless training leaves the
-        // judge out; less what the blows it took and its muscles' work cost,
-        // if they cost.
+        // What the move is for, nothing of its recording; less what the
+        // blows it took and its muscles' work cost, if they cost.
         let effort = practice.effort / f64::from(practice.effort_steps.max(1));
         // A hard, early hit on the head, paid once, on the action it
         // lands (`hard_hit_pay`).
@@ -1223,8 +1186,6 @@ impl World {
         } else {
             earned
         };
-        let from = practice.amp_from.expect("how it stood as it acted");
-        let amp = one_ai::amp_features(&from, &one_ai::amp_reading(self, body), dt);
         let fell =
             down || fighter.hips.1 < FALLEN_HIPS || chest_lean(self, body).abs() > FALLEN_LEAN;
         let judged = Judged {
@@ -1233,8 +1194,6 @@ impl World {
             knocked_out: self.knocked_out(body),
             injured: self.joint_hurt(body),
             after: Vec::new(),
-            amp,
-            blow: practice.since_blow.is_some_and(|since| since <= BLOW_HOLD),
         };
         // The next action's blows, work and switching count afresh.
         practice.taken = 0.0;
@@ -1555,6 +1514,7 @@ impl World {
     }
 
     /// The move side-view fighter `body` makes, if the AI moves it.
+    #[cfg(test)]
     pub(crate) fn ai_clip(&self, body: usize) -> Option<Clip> {
         Some(self.bodies.get(body)?.ai.as_ref()?.clip)
     }
@@ -3454,7 +3414,7 @@ landed,struck";
                                     let n = turns[body].len();
                                     let row = &turns[body];
                                     add_wobble(&mut wobble, &row[n - 3], &row[n - 2], &row[n - 1]);
-                                    let what = if since_blow[body] <= BLOW_HOLD {
+                                    let what = if since_blow[body] <= NEAR_A_BLOW {
                                         0
                                     } else {
                                         match clip {
@@ -3554,8 +3514,7 @@ landed,struck";
         // A blow landing jolts the struck fighter's head and trunk, and the
         // puncher's arm, as a person's: that is no shake of the AI's.
         println!(
-            "by what the fighter was doing, times the recordings' ({}, then each other move away from blows):",
-            "within 0.3 s of a punch landing by it or on it"
+            "by what the fighter was doing, times the recordings' (within {NEAR_A_BLOW} s of a punch landing by it or on it, then each other move away from blows):"
         );
         for (what, sums) in WOBBLE_DOING.iter().zip(doing) {
             let times: Vec<String> = WOBBLE_GROUPS
@@ -3579,8 +3538,15 @@ landed,struck";
 
     /// What a fighter was doing as its wobble was read, for
     /// `print_punch_reach_and_shake`: just after a punch landed by it or on
-    /// it (`BLOW_HOLD`), and else standing, stepping, or punching.
+    /// it (`NEAR_A_BLOW`), and else standing, stepping, or punching.
     const WOBBLE_DOING: [&str; 4] = ["near a blow", "standing", "stepping", "punching"];
+
+    /// How long after a punch lands, by a fighter or on it, its wobble counts
+    /// as the blow's, in seconds: a fist that lands is stopped while the arm
+    /// drives on, and the wrist, aimed straight, was bent 15 to 22 degrees in
+    /// the jab and 35 in the cross by it, back within 7 degrees about 0.1 s
+    /// later (`print_ai_punch_trace`, 2026-12-06).
+    const NEAR_A_BLOW: f64 = 0.3;
 
     /// Prints how the fighters the AI moves punch in the random fights
     /// `RP_SEEDS` names (1 to 40 if not; `RP_AIS` for a run's AIs), played
@@ -4595,13 +4561,7 @@ landed,struck";
     /// its AI aims it (`one_ai::free_turns` of its last action) and as it is
     /// turned, in degrees from the stance, to tell an arm its AI aims slowly
     /// from one its muscles cannot keep up with. Then the recording's punch
-    /// laid on the fighter's stance, the same way, each thirtieth. With
-    /// `RP_FEATURES=PATH`, what the fighter did over each action from the key
-    /// on, as the style judge is shown it (`one_ai::amp_features`), goes to
-    /// `PATH_ai.csv` (the time, the move's place in `one_ai::MOVES`, the
-    /// features), and the judge's examples from the recordings
-    /// (`one_ai::amp_reference`) to `PATH_ref.csv`, for
-    /// `tools/motion/judge_check.py`.
+    /// laid on the fighter's stance, the same way, each thirtieth.
     #[test]
     #[ignore = "prints a punch step by step; run with --ignored --nocapture"]
     fn print_ai_punch_trace() {
@@ -4626,9 +4586,6 @@ landed,struck";
         let mut world = fighters_at(spacing);
         let press = 90;
         let (mut guard, mut hips_at) = (0.0, 0.0);
-        let features_to = std::env::var("RP_FEATURES").ok();
-        let mut boundary: Option<Reading> = None;
-        let mut rows = String::new();
         println!(
             "{} from {spacing:.2} body heights: ms, fist out, hips moved, arm straight, fist from jaw (forward, up), shoulder, elbow and wrist aimed / turned, the hips', the punching shoulder's, elbow's and fist's speeds forward (m/s), set off, landed",
             clip.name()
@@ -4647,25 +4604,6 @@ landed,struck";
                 hips_at = fighter.hips.0;
             }
             step_world(&mut world, &moves);
-            // An action's end: the next step begins another.
-            let ai = world.bodies[0].ai.as_ref().expect("an AI fighter");
-            if step + 1 >= press && ai.action == Some(STEPS_PER_ACTION) {
-                let now = one_ai::amp_reading(&world, 0);
-                if let Some(from) = boundary.filter(|_| step >= press) {
-                    let move_index = one_ai::MOVES
-                        .iter()
-                        .position(|&clip| clip == ai.clip)
-                        .unwrap_or(0);
-                    let features = one_ai::amp_features(&from, &now, action_seconds(&world));
-                    rows.push_str(&format!(
-                        "{:.0},{move_index},{}
-",
-                        (step + 1 - press) as f64 * world.materials.fixed_dt * 1000.0,
-                        features.map(|value| format!("{value:.6}")).join(",")
-                    ));
-                }
-                boundary = Some(now);
-            }
             if step < press {
                 continue;
             }
@@ -4735,26 +4673,6 @@ landed,struck";
                 going[3],
                 landed.join(", ")
             );
-        }
-        if let Some(path) = &features_to {
-            std::fs::write(format!("{path}_ai.csv"), &rows).expect("write the AI's features");
-            let (features, moves) = one_ai::amp_reference(&world.materials);
-            let reference: String = features
-                .chunks(one_ai::AMP_FEATURES)
-                .zip(moves)
-                .map(|(row, move_index)| {
-                    format!(
-                        "{move_index},{}
-",
-                        row.iter()
-                            .map(|value| format!("{value:.6}"))
-                            .collect::<Vec<_>>()
-                            .join(",")
-                    )
-                })
-                .collect();
-            std::fs::write(format!("{path}_ref.csv"), reference)
-                .expect("write the recordings' features");
         }
         let stance = if world.materials.boxer_stance {
             profile::Stance::Boxer

@@ -29,7 +29,7 @@ free to turn a radian (`search3.json`) lunged: the lower back at its
 6.7 to 9.1 m/s, and copied into the AI it fell 84 times in 8 fighter-minutes
 of its own check (30 before) and 94 times in the engine's 40 fights. Real
 boxers lean the chest at most about 23 degrees in a jab and 32 in a cross
-(the recordings, `print_recordings_for_viewing`) and land a cross at about
+(the recordings in `src/recorded`) and land a cross at about
 6.2 m/s, a jab at 5.2 (Wan and Liu 2026).
 
     .venv_mujoco\\Scripts\\python.exe -I tools\\motion\\mujoco\\teacher_search.py --base RUN\\policy.pt --folder output\\mujoco_firm --out SCRIPT.json [--evals 480] [--hand cross]

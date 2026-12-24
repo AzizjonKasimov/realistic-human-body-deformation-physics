@@ -8,9 +8,9 @@ fn main() {
         .nth(1)
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("output/anatomy_debug.svg"));
-    let width = 1280.0;
-    let height = 720.0;
-    let world = rp::create_layered_body(width, height, rp::Materials::default());
+    let width = rp::scenarios::SCENARIO_WIDTH;
+    let height = rp::scenarios::SCENARIO_HEIGHT;
+    let world = rp::create_lone_boxer(rp::Materials::default());
     let validation = rp::validate_anatomy(&world, 16);
 
     let rib_count = world
@@ -19,7 +19,7 @@ fn main() {
         .filter(|bone| bone.kind == rp::BoneKind::Rib)
         .count();
     println!(
-        "points={} springs={} triangles={} bones={} ribs={} bone_joints={} bone_attachments={} vessels={} cavities={} organs={}",
+        "points={} springs={} triangles={} bones={} ribs={} bone_joints={} bone_attachments={} vessels={} organs={}",
         world.points().len(),
         world.springs().len(),
         world.triangles().len(),
@@ -28,7 +28,6 @@ fn main() {
         world.bone_joints().len(),
         world.bone_attachments().len(),
         world.vessels().len(),
-        world.cavities().len(),
         world.organs().len()
     );
     println!(
@@ -41,7 +40,7 @@ fn main() {
     );
 
     print_bone_covers(&world);
-    print_outline_holds(&world, rp::body_frame(width, height));
+    print_outline_holds(&world, rp::world_frame());
 
     if let Some(parent) = output.parent() {
         if !parent.as_os_str().is_empty() {
@@ -90,57 +89,38 @@ fn print_outline_holds(world: &rp::World, frame: rp::BodyFrame) {
     );
 }
 
-/// The flesh over each bone on the figure's right (the screen's left) and
-/// down the middle, in millimetres: what the figure draws out to its outline,
-/// against what lies over a real bone, on each face a blow can strike.
+/// The flesh over each bone of the head, the trunk, and the limbs nearest the
+/// viewer, in millimetres: what the figure draws out to its outline, against what
+/// lies over a real bone, on each face a blow can strike.
 fn print_bone_covers(world: &rp::World) {
     let mm = world.mm_per_px();
-    let middle = world.bones()[0].a.x;
     println!("flesh over the bones, mm (drawn / real), at the middle of each bone:");
     println!(
-        "  {:<12} {:>13} {:>13} {:>13} {:>13}",
-        "bone", "outer", "inner", "top", "bottom"
+        "  {:<24} {:>13} {:>13} {:>13} {:>13}",
+        "bone", "front", "back", "top", "bottom"
     );
+    let faces = [(1.0, 0.0), (-1.0, 0.0), (0.0, -1.0), (0.0, 1.0)].map(|(x, y)| rp::Vec2 { x, y });
     for (index, bone) in world.bones().iter().enumerate() {
-        let center = (bone.a.x + bone.b.x) * 0.5;
-        let on_left = center < middle - 1.0;
-        let on_middle = (center - middle).abs() <= 1.0;
-        if !(on_left || on_middle) || bone.part == rp::BonePart::Spine {
+        // The far limbs' are the near ones', and the ribs' alike.
+        let again = world.bones()[..index]
+            .iter()
+            .any(|before| before.part == bone.part);
+        if again || bone.part == rp::BonePart::Spine {
             continue;
         }
-        if bone.part == rp::BonePart::Rib && !bone_is_first_of_its_part(world, index) {
-            continue;
-        }
-        let outward = if on_middle { 1.0 } else { -1.0 };
-        let faces = [
-            rp::Vec2 { x: outward, y: 0.0 },
-            rp::Vec2 {
-                x: -outward,
-                y: 0.0,
-            },
-            rp::Vec2 { x: 0.0, y: -1.0 },
-            rp::Vec2 { x: 0.0, y: 1.0 },
-        ];
-        // A bat brought down on the shoulder lands on the outer collarbone.
-        let t = if bone.part == rp::BonePart::Collarbone {
-            0.75
-        } else {
-            0.5
-        };
         let cells: Vec<String> = faces
             .iter()
             .map(|&toward| {
-                let cover = world.bone_cover(index, t, toward);
+                let cover = world.bone_cover(index, 0.5, toward);
                 format!("{:>5.0} / {:<5.0}", cover.figure * mm, cover.real)
             })
             .collect();
-        println!("  {:<12} {}", bone.part.name(), cells.join(" "));
+        println!(
+            "  {:<24} {}",
+            rp::inspect::bone_name(world, index),
+            cells.join(" ")
+        );
     }
-}
-
-fn bone_is_first_of_its_part(world: &rp::World, index: usize) -> bool {
-    let part = world.bones()[index].part;
-    world.bones().iter().position(|bone| bone.part == part) == Some(index)
 }
 
 fn build_svg(world: &rp::World, width: f64, height: f64) -> String {

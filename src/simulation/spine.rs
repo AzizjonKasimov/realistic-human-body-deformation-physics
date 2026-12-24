@@ -134,6 +134,14 @@ pub(super) const LEVEL_DAMPING_TIME: f64 = 0.03;
 /// the back's muscles gives about 3 degrees past it.
 const STOP_STIFFNESS: f64 = 6000.0;
 
+/// How much of its braced damping the back keeps once its muscles have let go:
+/// a relaxed joint is damped a few times less than a tensed one (Bennett et al.
+/// 1992; Gomi and Osu 1998, 0.76 N·m·s/rad at the relaxed elbow against several
+/// at a tensed one). The limbs' joints keep none and need none: the drag on
+/// their flesh and bones alone swings a limp shin and forearm as a relaxed
+/// person's (`relaxed.rs`).
+const LIMP_DAMPING_SHARE: f64 = 0.25;
+
 /// The bones and joints of a back of vertebrae in the world's lists, from the
 /// sacrum up, each bone with the joint under it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -649,7 +657,7 @@ impl World {
         let drive = &joint.drive;
         let newton_metres = self.newton_metres();
         let (stiffness, damping) = if self.muscles_let_go(body, drive.limb) {
-            (0.0, drive.damping * stance::LIMP_DAMPING_SHARE)
+            (0.0, drive.damping * LIMP_DAMPING_SHARE)
         } else {
             (drive.stiffness, drive.damping)
         };

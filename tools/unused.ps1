@@ -227,12 +227,12 @@ foreach ($item in $results.pc.Found | Sort-Object File, Line) {
 }
 
 # The settings no code reads: those whose name follows no dot in any code but
-# the list they are set by.
+# the list they are set by, or only where it is given a value, as a test does.
 $read = [System.Collections.Generic.HashSet[string]]::new()
 $sources = @(Join-Path $repoRoot "src") + @(if ($Fight) { Join-Path $Fight "src" })
 foreach ($file in Get-ChildItem $sources -Recurse -Filter *.rs | Where-Object Name -ne "tuning.rs") {
     $code = [IO.File]::ReadAllText($file.FullName) -replace '(?m)^\s*//.*$', ""
-    foreach ($match in [regex]::Matches($code, '\.\s*([a-z][a-z0-9_]*)')) {
+    foreach ($match in [regex]::Matches($code, '\.\s*([a-z][a-z0-9_]*)\b(?!\s*=[^=])')) {
         $null = $read.Add($match.Groups[1].Value)
     }
 }

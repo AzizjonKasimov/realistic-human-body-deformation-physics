@@ -47,10 +47,17 @@ const CAPTURE_MARGIN: f64 = 0.15;
 /// bearing while the legs push the hips across.
 const LEAST_LOAD: f64 = 0.25;
 
-/// How a settling fighter's stance carries one end of its hips
-/// (`HipHold::carry`).
+/// One end of a fighter's pelvis, held where its stance has it while it
+/// settles.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Carry {
+pub struct HipHold {
+    pub bone: usize,
+    /// Which end of the bone: its `b` end, or else its `a` end.
+    pub end_b: bool,
+    /// Where that end was built.
+    pub home: Vec2,
+    /// The impulse it gave last substep, which warm starts the next.
+    pub impulse: Vec2,
     /// Where the stance puts this end of the hips, from where it was built,
     /// and how fast that place is moving as the stance bounces, in pixels and
     /// pixels a second.
@@ -139,17 +146,19 @@ impl World {
             let ankles = joints.ankle.map(|ankle| frame.world(ankle));
             ends.map(|end| ankles.map(|ankle| subtract(end, ankle)))
         });
-        for hold in &mut self.hip_holds {
-            if hold.bone == rig.pelvis {
-                hold.carry = Some(Carry {
-                    offset: Vec2::default(),
-                    speed: Vec2::default(),
-                    from_ankles: from_ankles
-                        .map_or([Vec2::default(); 2], |from| from[usize::from(hold.end_b)]),
-                    tilt_inertia: flesh + bones,
-                    tilt_impulse: 0.0,
-                });
-            }
+        let pelvis = self.bones[rig.pelvis];
+        for (end, home) in [pelvis.a, pelvis.b].into_iter().enumerate() {
+            self.hip_holds.push(HipHold {
+                bone: rig.pelvis,
+                end_b: end == 1,
+                home,
+                impulse: Vec2::default(),
+                offset: Vec2::default(),
+                speed: Vec2::default(),
+                from_ankles: from_ankles.map_or([Vec2::default(); 2], |from| from[end]),
+                tilt_inertia: flesh + bones,
+                tilt_impulse: 0.0,
+            });
         }
     }
 
@@ -171,11 +180,9 @@ impl World {
                 continue;
             }
             let end = usize::from(hold.end_b);
-            if let Some(carry) = &mut hold.carry {
-                carry.offset = subtract(ends[end], hold.home);
-                carry.speed = scale(subtract(ends[end], was[end]), 1.0 / dt.max(EPSILON));
-                carry.from_ankles = ankles.map(|ankle| subtract(ends[end], ankle));
-            }
+            hold.offset = subtract(ends[end], hold.home);
+            hold.speed = scale(subtract(ends[end], was[end]), 1.0 / dt.max(EPSILON));
+            hold.from_ankles = ankles.map(|ankle| subtract(ends[end], ankle));
         }
         mover.last_hips = Some(ends);
     }
@@ -211,8 +218,7 @@ impl World {
                 let rig = self.bodies[body].fighter.as_ref()?;
                 let lets_go = self.hip_holds.iter().any(|hold| {
                     hold.bone == rig.pelvis
-                        && (hold.impulse != Vec2::default()
-                            || hold.carry.is_some_and(|carry| carry.tilt_impulse != 0.0))
+                        && (hold.impulse != Vec2::default() || hold.tilt_impulse != 0.0)
                 });
                 (self.hips_held(body) || lets_go).then(|| self.settling_of(body, rig))
             })
@@ -400,12 +406,9 @@ impl World {
         let lift = UP_LIMIT * (tissue::BODY_MASS_KG * STANDARD_GRAVITY) * newtons;
         for index in 0..self.hip_holds.len() {
             let hold = self.hip_holds[index];
-            let Some(carry) = hold.carry else {
-                continue;
-            };
             let body = self.bone_body(hold.bone);
             let (Some(target), Some(piece)) = (
-                self.held_over_the_feet(body, carry.from_ankles),
+                self.held_over_the_feet(body, hold.from_ankles),
                 self.bone_pieces.get(hold.bone).cloned().flatten(),
             ) else {
                 self.hip_holds[index].impulse = Vec2::default();
@@ -420,7 +423,7 @@ impl World {
             };
             let lever = subtract(previous, piece.centre);
             let mass_x = 1.0 / (1.0 / piece.mass + lever.y * lever.y / piece.inertia);
-            let speed_x = (place.x - previous.x) * (1.0 / h) - carry.speed.x;
+            let speed_x = (place.x - previous.x) * (1.0 / h) - hold.speed.x;
             let across = Softness::of_stiffness(stiffness, damping, mass_x, h).impulse(
                 mass_x,
                 speed_x,
@@ -462,20 +465,18 @@ impl World {
     /// substep began; how far it is turned past where its fighter's stance
     /// has it, in radians; and how fast it is turning past it.
     fn hip_tilt(&self, hold: &HipHold, h: f64) -> Option<(BonePiece, f64, f64)> {
-        let carry = hold.carry.filter(|_| hold.end_b)?;
+        if !hold.end_b {
+            return None;
+        }
         let other = self
             .hip_holds
             .iter()
             .find(|other| other.bone == hold.bone && !other.end_b)?;
-        let other_carry = other.carry?;
         let bone = self.bones.get(hold.bone)?;
         let piece = self.bone_pieces.get(hold.bone).cloned().flatten()?;
         // From the pelvis's `a` end to its `b` end: as the stance has it, and
         // as it lies.
-        let aimed = subtract(
-            add(hold.home, carry.offset),
-            add(other.home, other_carry.offset),
-        );
+        let aimed = subtract(add(hold.home, hold.offset), add(other.home, other.offset));
         let lies = subtract(bone.previous_b, bone.previous_a);
         let (aimed_sq, lies_sq) = (dot(aimed, aimed), dot(lies, lies));
         if aimed_sq <= EPSILON || lies_sq <= EPSILON {
@@ -490,7 +491,7 @@ impl World {
             1.0 / h,
         );
         let turning = cross(lies, moving) / lies_sq;
-        let aim_turning = cross(aimed, subtract(carry.speed, other_carry.speed)) / aimed_sq;
+        let aim_turning = cross(aimed, subtract(hold.speed, other.speed)) / aimed_sq;
         Some((piece, error, turning - aim_turning))
     }
 
@@ -500,36 +501,29 @@ impl World {
     fn tilt_settling_hips(&mut self, h: f64) {
         for index in 0..self.hip_holds.len() {
             let hold = self.hip_holds[index];
-            let (Some(carry), Some((piece, error, speed))) = (hold.carry, self.hip_tilt(&hold, h))
-            else {
+            let Some((piece, error, speed)) = self.hip_tilt(&hold, h) else {
                 continue;
             };
             let body = self.bone_body(hold.bone);
-            if self.held_over_the_feet(body, carry.from_ankles).is_none() {
-                self.set_tilt_impulse(index, 0.0);
+            if self.held_over_the_feet(body, hold.from_ankles).is_none() {
+                self.hip_holds[index].tilt_impulse = 0.0;
                 continue;
             }
             let omega = 2.0 * PI * TILT_HERTZ;
-            let stiffness = carry.tilt_inertia * omega * omega;
-            let damping = 2.0 * self.materials.hip_hold_damping_ratio * carry.tilt_inertia * omega;
+            let stiffness = hold.tilt_inertia * omega * omega;
+            let damping = 2.0 * self.materials.hip_hold_damping_ratio * hold.tilt_inertia * omega;
             let soft = Softness::of_stiffness(stiffness, damping, piece.inertia, h);
             let limit = if self.hips_held(body) {
                 TILT_LIMIT * self.newton_metres() * h
             } else {
                 0.0
             };
-            let given = carry.tilt_impulse.clamp(-limit, limit);
+            let given = hold.tilt_impulse.clamp(-limit, limit);
             let total =
                 (given + soft.impulse(piece.inertia, speed, error, given)).clamp(-limit, limit);
-            self.set_tilt_impulse(index, total);
+            self.hip_holds[index].tilt_impulse = total;
             self.turn_piece(&piece, total - given, h);
             self.push_back_on_the_feet(body, piece.centre, Vec2::default(), total - given, h);
-        }
-    }
-
-    fn set_tilt_impulse(&mut self, hold: usize, impulse: f64) {
-        if let Some(carry) = &mut self.hip_holds[hold].carry {
-            carry.tilt_impulse = impulse;
         }
     }
 
@@ -538,12 +532,12 @@ impl World {
     pub(super) fn warm_start_settling_hips(&mut self, h: f64) {
         for index in 0..self.hip_holds.len() {
             let hold = self.hip_holds[index];
-            let Some(carry) = hold.carry.filter(|_| hold.impulse != Vec2::default()) else {
+            if hold.impulse == Vec2::default() {
                 continue;
-            };
+            }
             let body = self.bone_body(hold.bone);
             let (Some(_), Some(piece)) = (
-                self.held_over_the_feet(body, carry.from_ankles),
+                self.held_over_the_feet(body, hold.from_ankles),
                 self.bone_pieces.get(hold.bone).cloned().flatten(),
             ) else {
                 self.hip_holds[index].impulse = Vec2::default();
@@ -560,22 +554,19 @@ impl World {
         }
         for index in 0..self.hip_holds.len() {
             let hold = self.hip_holds[index];
-            let Some(carry) = hold
-                .carry
-                .filter(|carry| hold.end_b && carry.tilt_impulse != 0.0)
-            else {
+            if !hold.end_b || hold.tilt_impulse == 0.0 {
                 continue;
-            };
+            }
             let body = self.bone_body(hold.bone);
             let (Some(_), Some(piece)) = (
-                self.held_over_the_feet(body, carry.from_ankles),
+                self.held_over_the_feet(body, hold.from_ankles),
                 self.bone_pieces.get(hold.bone).cloned().flatten(),
             ) else {
-                self.set_tilt_impulse(index, 0.0);
+                self.hip_holds[index].tilt_impulse = 0.0;
                 continue;
             };
-            self.turn_piece(&piece, carry.tilt_impulse, h);
-            self.push_back_on_the_feet(body, piece.centre, Vec2::default(), carry.tilt_impulse, h);
+            self.turn_piece(&piece, hold.tilt_impulse, h);
+            self.push_back_on_the_feet(body, piece.centre, Vec2::default(), hold.tilt_impulse, h);
         }
     }
 

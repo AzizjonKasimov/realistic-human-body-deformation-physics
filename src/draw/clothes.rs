@@ -14,31 +14,31 @@ use super::*;
 use rp::BonePart;
 
 /// A cloth's darkest shade, at the body's outline, and its lightest, inside.
-type Shades = [(u8, u8, u8); 2];
+pub type Shades = [(u8, u8, u8); 2];
 
 /// The fighters' cloth, by body: the left fighter's blue, the right one's
 /// red.
-const CLOTH: [Shades; 2] = [
+pub(super) const CLOTH: [Shades; 2] = [
     [(24, 62, 128), (62, 128, 222)],
     [(124, 26, 30), (218, 58, 58)],
 ];
 /// The shorts' waistband and the boots' tops.
-const BAND: Shades = [(176, 172, 164), (240, 236, 228)];
+pub(super) const BAND: Shades = [(176, 172, 164), (240, 236, 228)];
 
 /// How far down the thigh the shorts reach, as a share of the way from the
 /// hip to the knee.
-const HEM: f64 = 0.60;
+pub(super) const HEM: f64 = 0.60;
 /// How far up from the hips the shorts reach, along the back and in lengths
 /// of the thigh, and where their waistband begins.
-const WAIST: f64 = 0.40;
-const BAND_BEGINS: f64 = 0.29;
+pub(super) const WAIST: f64 = 0.40;
+pub(super) const BAND_BEGINS: f64 = 0.29;
 /// Where along the forearm the wraps begin, from the elbow to the wrist:
 /// over the wrist, as a boxer's do, and on over the hand.
-const WRAP: f64 = 0.80;
+pub(super) const WRAP: f64 = 0.80;
 /// Where along the shin the boots begin, from the knee to the ankle, and
 /// where their top band ends.
-const BOOT: f64 = 0.62;
-const BOOT_BAND_ENDS: f64 = 0.70;
+pub(super) const BOOT: f64 = 0.62;
+pub(super) const BOOT_BAND_ENDS: f64 = 0.70;
 
 /// A stretch of a sheet of skin, measured along a line: from `begins` to
 /// `ends`, in lengths of the line.
@@ -119,14 +119,63 @@ fn worn(world: &rp::World, body: u8, sheet: u8) -> Vec<(Along, Shades)> {
     Vec::new()
 }
 
-/// A corner of a piece of cloth: on the skin mesh's edge from point `a` to
-/// `b`, `part` of the way along it, both the same point where it lies on
-/// one; and its colour.
+/// A corner of a piece of cloth, on the skin between three of its points:
+/// the first `part` of the way from the first point to the second, and from
+/// there the second part of the way to the third. On an edge of the skin's
+/// mesh the last two points are the same, on a point all three.
 struct Corner {
-    a: usize,
-    b: usize,
-    part: f32,
+    on: [usize; 3],
+    part: [f32; 2],
     colour: Color,
+}
+
+impl Corner {
+    /// On the edge from point `a` to `b`, `part` of the way along it.
+    fn on_edge([a, b]: [usize; 2], part: f64, colour: impl Fn(usize) -> Color) -> Corner {
+        Corner::new([a, b, b], [part as f32, 0.0], colour)
+    }
+
+    /// On the triangle of points `on`, at `weights` on them.
+    fn within(on: [usize; 3], weights: [f64; 3], colour: impl Fn(usize) -> Color) -> Corner {
+        if let Some(at) = weights.iter().position(|&weight| weight >= 1.0) {
+            return Corner::new([on[at]; 3], [0.0; 2], colour);
+        }
+        let along = weights[1] / (weights[0] + weights[1]).max(1.0e-9);
+        Corner::new(on, [along as f32, weights[2] as f32], colour)
+    }
+
+    fn new([a, b, c]: [usize; 3], part: [f32; 2], colour: impl Fn(usize) -> Color) -> Corner {
+        Corner {
+            on: [a, b, c],
+            part,
+            colour: mix(mix(colour(a), colour(b), part[0]), colour(c), part[1]),
+        }
+    }
+
+    /// Where it lies, by where the skin's points are.
+    fn place(&self, at: impl Fn(usize) -> Vec2) -> Vec2 {
+        let [a, b, c] = self.on.map(at);
+        a.lerp(b, self.part[0]).lerp(c, self.part[1])
+    }
+}
+
+/// The part of `polygon`, its corners as weights on a triangle's, where
+/// `value`, which changes evenly over the triangle, is not negative
+/// (Sutherland and Hodgman, "Reentrant polygon clipping", 1974).
+fn clip(polygon: &[[f64; 3]], value: impl Fn(&[f64; 3]) -> f64) -> Vec<[f64; 3]> {
+    let mut kept = Vec::with_capacity(polygon.len() + 1);
+    for (index, from) in polygon.iter().enumerate() {
+        let to = &polygon[(index + 1) % polygon.len()];
+        let (here, there) = (value(from), value(to));
+        if here >= 0.0 {
+            kept.push(*from);
+        }
+        if (here >= 0.0) != (there >= 0.0) {
+            let part = here / (here - there);
+            kept.push([0, 1, 2].map(|k| from[k] + (to[k] - from[k]) * part));
+        }
+    }
+    kept
 }
 
 /// The cloth on one sheet of a fighter's flesh, cut out of its skin.
@@ -139,12 +188,9 @@ pub(super) struct Cloth {
 }
 
 /// What each of `sheets`, all the world's sheets of flesh, wears, in their
-/// order. The front-view figure, one sheet of skin, wears nothing.
+/// order.
 pub(super) fn cut_out(world: &rp::World, sheets: &[(u8, u8)]) -> Vec<Cloth> {
     let mut clothes: Vec<Cloth> = sheets.iter().map(|_| Cloth::default()).collect();
-    if sheets.iter().all(|&(_, sheet)| sheet == 0) {
-        return clothes;
-    }
     let points = world.points();
     let mut skin: Vec<Vec<usize>> = vec![Vec::new(); sheets.len()];
     for (index, triangle) in world.triangles().iter().enumerate() {
@@ -165,6 +211,15 @@ pub(super) fn cut_out(world: &rp::World, sheets: &[(u8, u8)]) -> Vec<Cloth> {
 }
 
 impl Cloth {
+    /// The corners of each piece to draw: torn skin shows its wound, the
+    /// cloth over it gone.
+    fn shown<'a>(&'a self, world: &'a rp::World) -> impl Iterator<Item = [u16; 3]> + 'a {
+        let triangles = world.triangles();
+        (self.pieces.iter())
+            .filter(|&&(at, _)| world.triangle_alive(&triangles[at]))
+            .map(|&(_, corners)| corners)
+    }
+
     /// Lays cloth on the stretch `along` of the skin triangles `skin`,
     /// darker toward the body's outline as the skin is, and cut where it
     /// ends, so that its hems are clean lines.
@@ -182,17 +237,16 @@ impl Cloth {
         let mut known: HashMap<(usize, usize, usize), u16> = HashMap::new();
         for &at in skin {
             let triangle = &world.triangles()[at];
+            if triangle.cut.is_some() {
+                self.lay_on_cut_skin(at, triangle, along, |point| points[point].home, colour);
+                continue;
+            }
             let mut piece = Vec::with_capacity(5);
             let mut corner = |a: usize, b: usize, part: f64, end: usize| {
                 let next = self.corners.len() as u16;
                 let index = *known.entry((a, b, end)).or_insert(next);
                 if index == next {
-                    self.corners.push(Corner {
-                        a,
-                        b,
-                        part: part as f32,
-                        colour: mix(colour(a), colour(b), part as f32),
-                    });
+                    self.corners.push(Corner::on_edge([a, b], part, colour));
                 }
                 piece.push(index);
             };
@@ -232,41 +286,52 @@ impl Cloth {
         }
     }
 
-    /// Where a corner lies as the skin is now.
-    fn place(points: &[rp::Point], corner: &Corner) -> Vec2 {
-        let a = to_mq(points[corner.a].position);
-        let b = to_mq(points[corner.b].position);
-        a.lerp(b, corner.part)
+    /// Lays cloth on the stretch `along` of skin triangle `at`, one side of a
+    /// cut: what cuts the skin cuts the cloth over it along the same line, so
+    /// each side keeps the cloth on the skin it holds (`rp::Triangle::piece`).
+    fn lay_on_cut_skin(
+        &mut self,
+        at: usize,
+        triangle: &rp::Triangle,
+        along: &Along,
+        home: impl Fn(usize) -> rp::Vec2,
+        colour: impl Fn(usize) -> Color,
+    ) {
+        let on = [triangle.a, triangle.b, triangle.c];
+        let far = on.map(|point| along.at(home(point)));
+        let value = |weights: &[f64; 3]| (0..3).map(|k| weights[k] * far[k]).sum::<f64>();
+        let held = clip(triangle.piece().corners(), |weights| {
+            value(weights) - along.begins
+        });
+        let held = clip(&held, |weights| along.ends - value(weights));
+        let first = self.corners.len();
+        for &weights in &held {
+            self.corners.push(Corner::within(on, weights, &colour));
+        }
+        for k in 2..held.len() {
+            let piece = [first, first + k - 1, first + k].map(|corner| corner as u16);
+            self.pieces.push((at, piece));
+        }
     }
 }
 
 /// The cloth on the skin one pass draws, over the skin and under its
 /// outline.
 pub(super) fn draw_clothes(ctx: &Scene, pass: &PassParts) {
-    let Only::Sheet { body, sheet } = pass.only else {
-        return;
-    };
+    let Only { body, sheet } = pass.only;
     let Some(cloth) = ctx.rim.cloth_on(body, sheet) else {
         return;
     };
     let world = ctx.world;
-    let triangles = world.triangles();
     let vertices = cloth
         .corners
         .iter()
         .map(|corner| {
-            let at = Cloth::place(world.points(), corner);
+            let at = corner.place(|point| to_mq(world.points()[point].position));
             Vertex::new(at.x, at.y, 0.0, 0.0, 0.0, corner.colour)
         })
         .collect();
-    let mut indices = Vec::with_capacity(cloth.pieces.len() * 3);
-    for &(at, corners) in &cloth.pieces {
-        // Torn or cut skin shows its wound: the cloth over it is gone.
-        let triangle = &triangles[at];
-        if world.triangle_alive(triangle) && triangle.cut.is_none() {
-            indices.extend_from_slice(&corners);
-        }
-    }
+    let indices = cloth.shown(world).flatten().collect();
     draw_mesh(&Mesh {
         vertices,
         indices,
@@ -284,9 +349,14 @@ mod tests {
     fn covered(world: &rp::World) -> Vec<((u8, u8), f64)> {
         let rim = SkinRim::of(world);
         let points = world.points();
-        let area = |[a, b, c]: [rp::Vec2; 3]| {
-            let (ab, ac) = (sub(b, a), sub(c, a));
-            (ab.x * ac.y - ab.y * ac.x).abs() * 0.5
+        let home = |point: usize| to_mq(points[point].home);
+        let area = |corners: &[Vec2]| -> f64 {
+            (2..corners.len())
+                .map(|k| {
+                    let (ab, ac) = (corners[k - 1] - corners[0], corners[k] - corners[0]);
+                    (ab.perp_dot(ac) * 0.5).abs() as f64
+                })
+                .sum()
         };
         rim.sheets
             .iter()
@@ -296,12 +366,20 @@ mod tests {
                     .triangles()
                     .iter()
                     .filter(|triangle| triangle.layer == rp::TissueLayer::Skin)
+                    .filter(|triangle| world.triangle_alive(triangle))
                     .filter(|triangle| {
                         let point = &points[triangle.a];
                         (point.body, point.sheet) == (body, sheet)
                     })
                     .map(|triangle| {
-                        area([triangle.a, triangle.b, triangle.c].map(|p| points[p].home))
+                        let corners = [triangle.a, triangle.b, triangle.c].map(home);
+                        let held: Vec<Vec2> = triangle
+                            .piece()
+                            .corners()
+                            .iter()
+                            .map(|weights| (0..3).map(|k| corners[k] * weights[k] as f32).sum())
+                            .collect();
+                        area(&held)
                     })
                     .sum();
                 // The band lies over the cloth it is part of.
@@ -311,15 +389,10 @@ mod tests {
                     colour.r >= band[0].r && colour.g >= band[0].g && colour.b >= band[0].b
                 };
                 let under: f64 = cloth
-                    .pieces
-                    .iter()
-                    .filter(|(_, corners)| !corners.iter().all(|&corner| grey(corner)))
-                    .map(|(_, corners)| {
-                        area(corners.map(|corner| {
-                            let corner = &cloth.corners[corner as usize];
-                            let (a, b) = (points[corner.a].home, points[corner.b].home);
-                            add(a, scale(sub(b, a), corner.part as f64))
-                        }))
+                    .shown(world)
+                    .filter(|corners| !corners.iter().all(|&corner| grey(corner)))
+                    .map(|corners| {
+                        area(&corners.map(|corner| cloth.corners[corner as usize].place(home)))
                     })
                     .sum();
                 ((body, sheet), under / skin)
@@ -363,12 +436,33 @@ mod tests {
         }
     }
 
-    /// The front-view figure, which the sandbox shows, wears nothing.
+    /// A knife drawn through the shorts cuts them and leaves them on: as much
+    /// of his skin lies under cloth as before. Every bit of the skin's mesh
+    /// the blade had crossed was bare, a patch far wider than the cut.
     #[test]
-    fn the_front_view_figure_wears_nothing() {
-        let world = rp::create_layered_body_in(rp::world_frame(), rp::Materials::default());
-        let rim = SkinRim::of(&world);
-        assert!(!rim.sheets.is_empty());
-        assert!(rim.clothes.iter().all(|cloth| cloth.pieces.is_empty()));
+    fn a_cut_leaves_the_cloth_on_both_its_sides() {
+        use rp::scenarios::{Gesture, Play, Scenario, SCENARIO_WIDTH};
+        let mut world = rp::create_lone_boxer(rp::Materials::default());
+        let before = covered(&world);
+        let play = "knife:0.42,0.36:wait=5:0.24,0.47/6:down:-0.14,0.52/14:up:-0.42,0.40/10";
+        let scenario = Scenario::custom(Play::Gesture(Gesture::parse(play).expect("a gesture")));
+        let dt = world.materials().fixed_dt;
+        for frame in 0..scenario.frames() {
+            let input = scenario.input(frame, dt, rp::world_frame());
+            world.step(dt, &input, SCENARIO_WIDTH);
+        }
+        let mut cut_cloth = 0;
+        for (((body, sheet), share), (_, whole)) in covered(&world).into_iter().zip(before) {
+            assert!(
+                (share - whole).abs() < 0.01,
+                "sheet {sheet}: cloth on {share:.3} of its skin once cut, {whole:.3} before"
+            );
+            let rim = SkinRim::of(&world);
+            let cloth = rim.cloth_on(body, sheet).expect("a sheet");
+            cut_cloth += (cloth.pieces.iter())
+                .filter(|&&(at, _)| world.triangles()[at].cut.is_some())
+                .count();
+        }
+        assert!(cut_cloth > 10, "the knife cut {cut_cloth} pieces of cloth");
     }
 }

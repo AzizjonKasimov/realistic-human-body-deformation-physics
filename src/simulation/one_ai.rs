@@ -1,7 +1,6 @@
 //! One AI for all of a side-view fighter's moves, never held to a recorded
-//! motion (the user's rule, 2026-12-04: recordings may teach the AI how a
-//! person moves, as a style it is scored on, but nothing holds it to a
-//! recorded pose or to a band around one).
+//! motion, nor scored against one (the user's rules, 2026-12-04 and
+//! 2026-12-06).
 //!
 //! It sees the fighter's own body (how its hips stand and move, each joint's
 //! turn and speed, where its feet and fists are), the move the player wants
@@ -10,11 +9,8 @@
 //! joint anywhere in that joint's own range (`free_turns`), not past a
 //! recorded pose. Training rewards it for what the move is for
 //! (`task_reward`: standing still, going forward or back at a walk, a punch
-//! landing on the head) and for moving as a person does, scored by a judge
-//! that learns to tell the recorded moves from the AI's (`train.py`,
-//! after Peng et al. 2021, "AMP: Adversarial Motion Priors"), from what the
-//! fighter did over each action (`amp_features`) against the same of the
-//! recordings (`amp_reference`).
+//! landing on the head), with what `training::Practice` pays and charges
+//! besides.
 
 use super::mover::Trunk;
 use super::reading::{fighter_of, has_toes, lean_up, read_fighter, Reading};
@@ -83,6 +79,9 @@ pub const BODY_PARTS: [&str; 17] = [
     "lead ball",
     "rear ball",
 ];
+
+/// Where the jaw stands among `BODY_PARTS`.
+pub(crate) const JAW: usize = 3;
 
 /// Where each of `BODY_PARTS` is, in body heights in a fighter's own frame.
 pub(crate) type BodyPlaces = [Place; BODY_PARTS.len()];
@@ -212,12 +211,6 @@ pub const CRITIC_INPUTS: usize = 4 + 2 + 4 + 1 + MOVES.len() + 1;
 /// The force the critics read the floor's push in (`critic_body_inputs`):
 /// kilonewtons, a fighter's weight about 0.7 of one.
 const CRITIC_NEWTONS: f64 = 1000.0;
-
-/// How many numbers describe what a fighter did over one action, for the
-/// judge of how human it moves (`amp_features`): the joints' turns, the
-/// hips' height, where the feet and fists are from the hips, the hips'
-/// speed, and the joints' speeds.
-pub const AMP_FEATURES: usize = POSE_JOINTS + 1 + 8 + 2 + POSE_JOINTS;
 
 /// How far each joint the AI turns can turn, as the AI's turns count it
 /// (`reading::read_fighter`: from the joint's aim in the stance, the way a
@@ -607,55 +600,11 @@ pub(crate) fn critic_body_inputs(world: &World, body: usize, other: Option<usize
     out
 }
 
-/// Side-view fighter `body` read as a recorded pose reads
-/// (`reading::read_pose`), for the judge to set beside the recordings: its
-/// joints' turns and its hips as `read_fighter` reads them, its feet at the
-/// balls and its fists at the knuckles.
-pub(crate) fn amp_reading(world: &World, body: usize) -> Reading {
-    let (rig, frame) = fighter_of(world, body);
-    let mut reading = read_fighter(world, body);
-    for side in 0..2 {
-        reading.feet[side] = frame.own(world.bones[rig.feet[side]].b);
-        reading.fists[side] = frame.own(world.bones[rig.hands[side]].b);
-    }
-    reading
-}
-
-/// What a body did over `dt` seconds, from `before` to `now`
-/// (`amp_reading`, or a recorded pose's `read_pose`), for the judge: the
-/// joints' turns, the hips' height, where the feet and fists are from the
-/// hips, all as it stands now; the hips' speed; and the joints' speeds, a
-/// tenth of radians a second.
-pub(crate) fn amp_features(before: &Reading, now: &Reading, dt: f64) -> [f32; AMP_FEATURES] {
-    let mut out = [0.0f32; AMP_FEATURES];
-    let mut at = 0;
-    let mut push = |value: f64| {
-        out[at] = value as f32;
-        at += 1;
-    };
-    for place in 0..POSE_JOINTS {
-        push(now.turns[place]);
-    }
-    push(now.hips.1);
-    for side in 0..2 {
-        push(now.feet[side].0 - now.hips.0);
-        push(now.feet[side].1 - now.hips.1);
-        push(now.fists[side].0 - now.hips.0);
-        push(now.fists[side].1 - now.hips.1);
-    }
-    push((now.hips.0 - before.hips.0) / dt);
-    push((now.hips.1 - before.hips.1) / dt);
-    for place in 0..POSE_JOINTS {
-        push(wrap_angle(now.turns[place] - before.turns[place]) / dt * 0.1);
-    }
-    out
-}
-
 /// How far a punch's fist moves forward of where it stood in its guard, from
 /// the hips, in body heights (5 cm), before the punch counts as set off: a
 /// fighter's punch is marked a strike then (`ai_fighters`,
 /// `World::follow_punch`), and over once its fist is back within this of its
-/// guard (`punch_sets_off` for a recorded punch).
+/// guard (`recorded_moves::punch_sets_off` for a recorded punch).
 pub(crate) const FIST_SET_OFF: f64 = 0.03;
 
 /// Where the one AI's clock of a punch starts as the punch is asked for
@@ -673,25 +622,6 @@ pub(crate) const FIST_SET_OFF: f64 = 0.03;
 /// starts).
 pub(crate) const PUNCH_CLOCK_START: f64 = 0.3;
 
-/// When the fist of punch `clip`'s recording, laid on `stance`, has moved
-/// `FIST_SET_OFF` forward of where it stood at the take's start, from the
-/// hips, in seconds into the take, at a thirtieth of a second; 0 for a move
-/// that is no punch.
-#[cfg(test)]
-pub(crate) fn punch_sets_off(clip: Clip, stance: crate::profile::Stance) -> f64 {
-    if !clip.is_strike() {
-        return 0.0;
-    }
-    let side = usize::from(clip == Clip::Cross);
-    let readings = clip.readings(stance);
-    let reach = |reading: &Reading| reading.fists[side].0 - reading.hips.0;
-    let guard = readings.first().map_or(0.0, reach);
-    readings
-        .iter()
-        .position(|reading| reach(reading) - guard > FIST_SET_OFF)
-        .map_or(0.0, |frame| frame as f64 / 30.0)
-}
-
 /// Where the one AI's clock of move `clip` starts as the move is asked for,
 /// in seconds (`PUNCH_CLOCK_START`).
 pub(crate) fn move_clock_start(clip: Clip) -> f64 {
@@ -702,51 +632,12 @@ pub(crate) fn move_clock_start(clip: Clip) -> f64 {
     }
 }
 
-/// What the recordings did over each thirtieth of a second
-/// (`amp_features`), every move of `MOVES` laid on the stance a fighter
-/// built with `materials` stands in, within the fighter's joints' ranges,
-/// read as a fighter is read (`Clip::readings`), from its first
-/// moment to its last: the judge's examples of a person moving, and which
-/// move each is (`Clip::index`). Each recording begins where its move
-/// begins: a punch with its legs and hips starting it, the recorded boxer's
-/// standing in his guard before it cut away, and stepping forward ending
-/// where he stops, before he stands up (the user's directions, 2026-12-05;
-/// `tools/motion/edit_timing.py`).
-pub fn amp_reference(materials: &Materials) -> (Vec<f32>, Vec<u8>) {
-    let stance = crate::profile::Stance::of(materials.boxer_stance);
-    let mut features = Vec::new();
-    let mut moves = Vec::new();
-    for (index, &clip) in MOVES.iter().enumerate() {
-        let readings = clip.readings(stance);
-        for pair in readings.windows(2) {
-            features.extend(amp_features(&pair[0], &pair[1], 1.0 / 30.0));
-            moves.push(index as u8);
-        }
-    }
-    (features, moves)
-}
-
 /// How fast the recorded person steps forward and back, in metres a second,
-/// forward positive (`recorded_speed`): numbers here, held to the recordings by
+/// forward positive (`recorded_moves::recorded_speed`): numbers here, held to the recordings by
 /// `the_steps_speeds_are_the_recordings`, so that the game, which reads no
 /// recording, does not carry them all in its download.
 pub(crate) const STEP_IN_SPEED: f64 = 1.027008213362295;
 pub(crate) const STEP_OUT_SPEED: f64 = -0.9949098815376634;
-
-/// How fast the hips go along the floor over move `clip`'s held part as
-/// recorded, in metres a second, forward positive (`Clip::held`).
-#[cfg(test)]
-pub(crate) fn recorded_speed(clip: Clip) -> f64 {
-    // The hips move alike laid on either stance.
-    let readings = clip.readings(crate::profile::Stance::Square);
-    let (from, to) = clip.held();
-    let first = super::training::frame_of(from).min(readings.len() - 1);
-    let last = super::training::frame_of(to).min(readings.len() - 1);
-    if last <= first {
-        return 0.0;
-    }
-    (readings[last].hips.0 - readings[first].hips.0) * METRES / ((last - first) as f64 / 30.0)
-}
 
 /// How fast a punch landing on the head is paid in full, in metres a
 /// second: about the fastest a trained boxer's cross lands (8 to 10 m/s,
@@ -852,109 +743,7 @@ pub(crate) fn task_reward(
 
 #[cfg(test)]
 mod tests {
-    use super::super::reading::read_pose;
     use super::*;
-
-    /// Prints, as one JSON object a line, each recording the style judge
-    /// learns from laid on the fighter's boxer's stance, as the judge sees
-    /// it (`amp_reference`), a sixtieth of a second at a time: each joint's
-    /// place in body heights, facing +x (`profile::Joints`: the hips'
-    /// middle, the foot of the spine, the waist, the foot of the neck, the
-    /// base and top of the skull, then each side's hip, knee, ankle, heel,
-    /// ball of the foot, shoulder, elbow, wrist and knuckles, the lead
-    /// side's first), with the part the judge is shown; and the jab and the
-    /// cross as captured before they were edited (`jab_accad.csv`,
-    /// `cross_accad.csv`), which the judge is not shown. For the recordings'
-    /// viewer (`tools/motion/recordings_page.py`; `cargo test --release
-    /// --lib print_recordings_for_viewing -- --ignored --nocapture`).
-    #[test]
-    #[ignore = "prints the judge's recordings for the viewer; run with --ignored --nocapture"]
-    fn print_recordings_for_viewing() {
-        use crate::profile::{Joints, Stance};
-        let stance = Stance::Boxer;
-        let originals = [
-            crate::recorded::Recording::parse(include_str!("../recorded/jab_accad.csv")),
-            crate::recorded::Recording::parse(include_str!("../recorded/cross_accad.csv")),
-        ];
-        let takes: [(&str, Clip, Option<usize>); 7] = [
-            ("stand", Clip::Stand, None),
-            ("advance", Clip::Advance, None),
-            ("retreat", Clip::Retreat, None),
-            ("jab", Clip::Jab, None),
-            ("cross", Clip::Cross, None),
-            ("jab_accad", Clip::Jab, Some(0)),
-            ("cross_accad", Clip::Cross, Some(1)),
-        ];
-        let place = |p: Place| format!("{:.4},{:.4}", p.0, p.1);
-        for (name, clip, original) in takes {
-            let recording = original.map_or_else(|| clip.recording(), |at| &originals[at]);
-            // Sixty a second, as captured, for an even film and a fist's
-            // true fastest; the judge reads every other one.
-            let count = libm::round(recording.duration() * 60.0) as usize;
-            let poses: Vec<_> = (0..=count)
-                .map(|frame| {
-                    super::super::training::laid_within_ranges(
-                        recording,
-                        frame as f64 / 60.0,
-                        stance,
-                    )
-                })
-                .collect();
-            // Where a punch's fist sets off, on this take as laid.
-            let side = usize::from(clip == Clip::Cross);
-            let reach = |pose: &crate::profile::Pose| {
-                let read = read_pose(pose, stance);
-                read.fists[side].0 - read.hips.0
-            };
-            let sets_off = if clip.is_strike() {
-                let guard = reach(&poses[0]);
-                poses
-                    .iter()
-                    .position(|pose| reach(pose) - guard > FIST_SET_OFF)
-                    .map_or(0.0, |frame| frame as f64 / 60.0)
-            } else {
-                0.0
-            };
-            // The judge is shown each recording whole (`amp_reference`).
-            let judged = original.is_none().then_some(0.0);
-            let frames: Vec<String> = poses
-                .iter()
-                .map(|pose| {
-                    let j = Joints::of(pose);
-                    let mut places = vec![
-                        place(j.hips),
-                        place(j.sacrum),
-                        place(j.waist),
-                        place(j.neck),
-                        place(j.skull_base),
-                        place(j.skull_top),
-                    ];
-                    for s in 0..2 {
-                        for p in [
-                            j.hip[s],
-                            j.knee[s],
-                            j.ankle[s],
-                            j.heel[s],
-                            j.ball[s],
-                            j.shoulder[s],
-                            j.elbow[s],
-                            j.wrist[s],
-                            j.knuckles[s],
-                        ] {
-                            places.push(place(p));
-                        }
-                    }
-                    format!("[{}]", places.join(","))
-                })
-                .collect();
-            println!(
-                "{{\"name\":\"{name}\",\"duration\":{:.4},\"sets_off\":{sets_off:.4},\"judged_from\":{},\"frames\":[{}]}}",
-                recording.duration(),
-                judged.map_or("null".to_string(), |from| format!("{from:.4}")),
-                frames.join(",")
-            );
-        }
-    }
 
     /// The one AI's turns and its actions map onto each other, within every
     /// joint's range, and the stance's own turns lie within the ranges.
@@ -1043,51 +832,5 @@ mod tests {
         let before = free_observation(&world, 0, None, Clip::Stand, 0.0, None, Some(&ago));
         assert_eq!(seen.len(), before.len() + PRESENT_SEEN);
         assert_eq!(seen[seen.len() - 9..], before[before.len() - 9..]);
-    }
-
-    /// The speeds a step is paid for going at are the recorded person's.
-    #[test]
-    fn the_steps_speeds_are_the_recordings() {
-        assert_eq!(
-            (STEP_IN_SPEED, STEP_OUT_SPEED),
-            (recorded_speed(Clip::Advance), recorded_speed(Clip::Retreat))
-        );
-    }
-
-    /// The recorded punches begin where the punch begins: the fist sets off
-    /// within a quarter of a second of the recording's start, after the
-    /// legs and hips have begun it, not after the recorded boxer has stood
-    /// in his guard.
-    #[test]
-    fn each_recorded_punch_begins_where_the_punch_begins() {
-        use crate::profile::Stance;
-        for stance in Stance::ALL {
-            for clip in [Clip::Jab, Clip::Cross] {
-                let set_off = punch_sets_off(clip, stance);
-                assert!(
-                    (0.05..0.25).contains(&set_off),
-                    "{clip:?} sets off at {set_off:.2} s"
-                );
-            }
-        }
-        assert_eq!(punch_sets_off(Clip::Stand, Stance::Square), 0.0);
-    }
-
-    /// The judge's examples: every pair of recorded moments of every move,
-    /// finite, each named by its move.
-    #[test]
-    fn the_judges_examples_cover_every_move() {
-        let (features, moves) = amp_reference(&Materials::default());
-        assert_eq!(features.len(), moves.len() * AMP_FEATURES);
-        assert!(features.iter().all(|value| value.is_finite()));
-        for index in 0..MOVES.len() {
-            assert!(
-                moves.iter().filter(|&&made| made as usize == index).count() > 20,
-                "move {index}"
-            );
-        }
-        // Stepping forward goes forward, back goes back.
-        assert!(recorded_speed(Clip::Advance) > 0.1);
-        assert!(recorded_speed(Clip::Retreat) < -0.1);
     }
 }

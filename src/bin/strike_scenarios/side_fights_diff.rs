@@ -1,9 +1,8 @@
 //! Two builds' random side-view fights set side by side (`--diff A B` on two
 //! folders holding `side_fights.csv`, or the files): fight against fight by
 //! the sign test when both played the same fights, else as two samples
-//! (Fisher's exact test), each difference marked by how sure it is, as the
-//! front-view fights are (`fights_diff.rs`). What the findings file says
-//! must hold (joints torn apart or put out, bones broken, a fighter falling
+//! (Fisher's exact test), each difference marked by how sure it is. What the
+//! findings file says must hold (joints torn apart or put out, bones broken, a fighter falling
 //! with no knockout) is what `tools\merge_check.ps1` holds a change to;
 //! torn fibres, knockouts, and how the feet slide drift, reported.
 

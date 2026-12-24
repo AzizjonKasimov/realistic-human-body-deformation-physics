@@ -1,31 +1,19 @@
 """One AI for all of the side-view fighter's moves, never held to a recorded
-motion (`train.py`; the user's rule, 2026-12-04: recordings may teach the AI
-how a person moves, as a style it is scored on, but nothing holds it to a
-recorded pose or to a band around one).
+motion, nor scored against one (`train.py`; the user's rules, 2026-12-04 and
+2026-12-06).
 
 The engine (`train_env`, `rp::training::MOVES`, `src/simulation/one_ai.rs`)
 plays pairs of fighters in the game's own world; the AI sees each fighter's
 own body, the move the player wants, how long ago that move began, and where
-the other's jaw is, and aims each joint anywhere in its range. Its reward is half what the move is for (the engine's: still
-in the guard, going forward or back at a walk, a punch landing on the head)
-and half how much its motion looks like a person's, as a judge scores it
-(`Judge`, after Peng et al. 2021, "AMP: Adversarial Motion Priors for
-Stylized Physics-Based Character Control"): a small network that learns to
-tell what the recordings did over each thirtieth of a second from what the
-fighters do, each told the move, and pays the AI by how much its motion
-passes for the recordings'. A fall ends a fighter's try as a failure.
+the other's jaw is, and aims each joint anywhere in its range. Its reward is
+the engine's: what the move is for (still in the guard, going forward or back
+at a walk, a punch landing on the head), with what the run's flags pay and
+charge besides (`rp::training::Practice`), less the price on shaking
+(`ShakePrice`). A fall ends a fighter's try as a failure.
 
 It practises by XQC (`xqc.py`), going on from an earlier run (`--init RUN`),
-its networks, buffer and judge; critics that must first learn a new reward
-can do so with the AI's actions held (`--actor-freeze`).
-
-Newer methods checked first (the project's rule), 2026-12-04: ADD (Zhang et
-al., SIGGRAPH Asia 2025) learns to imitate a clip's motion exactly, which
-holds the AI to the recording; SMP (Mu et al., SIGGRAPH 2026, score-matching
-motion priors) scores style by a motion diffusion model trained first, made
-to be reused across many styles and tasks; with five short recordings, AMP's
-judge, learned beside the AI, is the smaller step, and SMP the next if the
-style looks wrong.
+its networks and buffer; critics that must first learn a new reward can do so
+with the AI's actions held (`--actor-freeze`).
 """
 
 from __future__ import annotations
@@ -33,14 +21,10 @@ from __future__ import annotations
 import collections
 import csv
 import time
-from pathlib import Path
 
 import numpy as np
 import torch
-import torch.nn as nn
 
-# The one AI's moves, in the order the engine names them (`rp::training::MOVES`).
-MOVES = ["stand", "advance", "retreat", "jab", "cross"]
 # Where each side's shoulder, elbow and wrist are among the AI's aims
 # (`profile::Hinge::ALL`): the lead's, then the rear's.
 ARM_AIMS = ([4, 5, 6], [10, 11, 12])
@@ -335,138 +319,6 @@ def aim_smoothing_line(args, moments) -> str:
     )
 
 
-def windows_of(rows: np.ndarray, moves: np.ndarray, window: int) -> np.ndarray:
-    """Each row of `rows` (what a recording did over a thirtieth of a second,
-    `amp_reference`, every move's rows in their order) with the `window - 1`
-    before it of the same move, oldest first, the first of a move repeated
-    where it has fewer before it: as `Windows` gives the fighters'."""
-    out = np.empty((len(rows), window * rows.shape[1]), np.float32)
-    start = 0
-    for at in range(len(rows)):
-        if at > 0 and moves[at] != moves[at - 1]:
-            start = at
-        picks = [max(start, at - (window - 1) + k) for k in range(window)]
-        out[at] = rows[picks].reshape(-1)
-    return out
-
-
-class Windows:
-    """What each fighter did over its last `window` actions in one move and
-    one try, oldest first, the first repeated until there are that many
-    (`windows_of` for the recordings): the judge sees a shake, which one
-    action alone cannot show (the Fighter AI plan, step 3)."""
-
-    def __init__(self, fighters: int, window: int):
-        self.window = window
-        self.rows = [collections.deque(maxlen=window) for _ in range(fighters)]
-        self.moves = [-1] * fighters
-
-    def add(self, rows: np.ndarray, moves: np.ndarray, acted=None, first: int = 0) -> np.ndarray:
-        """Each fighter's last `window` actions with this one added, for
-        those that `acted` (all if None); a fighter that took no action
-        (down, `--fight-on`) keeps its history and gives zeros. `rows` are
-        the fighters' from `first` on (a group's, `--groups`)."""
-        out = np.zeros((len(rows), self.window * rows.shape[1]), np.float32)
-        for i, (row, move) in enumerate(zip(rows, moves)):
-            if acted is not None and not acted[i]:
-                continue
-            fighter = first + i
-            if self.moves[fighter] != move:
-                self.rows[fighter].clear()
-                self.moves[fighter] = int(move)
-            self.rows[fighter].append(row)
-            seen = list(self.rows[fighter])
-            out[i] = np.concatenate([seen[0]] * (self.window - len(seen)) + seen)
-        return out
-
-    def end(self, fighter: int) -> None:
-        """Fighter `fighter`'s try ended: its next action begins afresh."""
-        self.rows[fighter].clear()
-        self.moves[fighter] = -1
-
-
-class Judge:
-    """AMP's discriminator: scores what a body did over its last `window`
-    actions, told its move, as a recording's (1) or the AI's (-1), least
-    squares, with a gradient penalty on the recordings' (Peng et al. 2021,
-    weight 10); the AI is paid max(0, 1 - (score - 1)^2 / 4)."""
-
-    def __init__(self, features: int, reference: np.ndarray, reference_moves: np.ndarray, device, fakes: int = 200_000, window: int = 1):
-        self.device = device
-        self.window = window
-        self.features = features * window
-        mean = reference.mean(0)
-        # A feature the recordings barely change is scaled as if it changed
-        # some, so that any change of it by the AI does not stand out alone.
-        spread = np.maximum(reference.std(0), 0.05)
-        self.mean = torch.as_tensor(np.tile(mean, window), dtype=torch.float32, device=device)
-        self.spread = torch.as_tensor(np.tile(spread, window), dtype=torch.float32, device=device)
-        self.real = self._inputs(windows_of(reference, reference_moves, window), reference_moves)
-        self.net = nn.Sequential(
-            nn.Linear(self.features + len(MOVES), 256), nn.ReLU(), nn.Linear(256, 256), nn.ReLU(), nn.Linear(256, 1)
-        ).to(device)
-        # Learning at 1e-4 with a penalty of 5, two updates a step, it told
-        # the copied AI's motion from the recordings' at once (scores 0.97
-        # and -0.95), and paid it 0.1 for style, too little to steer by
-        # (run one1).
-        self.opt = torch.optim.Adam(self.net.parameters(), lr=2e-5)
-        self.fakes = collections.deque(maxlen=fakes)
-        self.last = {"real": 0.0, "fake": 0.0}
-
-    def _inputs(self, features: np.ndarray, moves: np.ndarray) -> torch.Tensor:
-        x = (torch.as_tensor(features, dtype=torch.float32, device=self.device) - self.mean) / self.spread
-        hot = torch.zeros(len(moves), len(MOVES), device=self.device)
-        hot[torch.arange(len(moves), device=self.device), torch.as_tensor(moves, dtype=torch.long, device=self.device)] = 1.0
-        return torch.cat([x, hot], 1)
-
-    @torch.no_grad()
-    def reward(self, features: np.ndarray, moves: np.ndarray) -> np.ndarray:
-        """How much each action looks like the recordings of its move."""
-        score = self.net(self._inputs(features, moves)).squeeze(1)
-        return torch.clamp(1.0 - 0.25 * (score - 1.0) ** 2, min=0.0).cpu().numpy()
-
-    def remember(self, features: np.ndarray, moves: np.ndarray) -> None:
-        for row, move in zip(features, moves):
-            self.fakes.append((row, int(move)))
-
-    def update(self, batch: int = 256) -> None:
-        if len(self.fakes) < batch:
-            return
-        real = self.real[torch.randint(len(self.real), (batch,), device=self.device)]
-        picked = [self.fakes[i] for i in np.random.randint(len(self.fakes), size=batch)]
-        fake = self._inputs(np.stack([row for row, _ in picked]), np.array([move for _, move in picked]))
-        real.requires_grad_(True)
-        real_score = self.net(real)
-        fake_score = self.net(fake)
-        grad = torch.autograd.grad(real_score.sum(), real, create_graph=True)[0]
-        loss = ((real_score - 1.0) ** 2).mean() + ((fake_score + 1.0) ** 2).mean() + 10.0 * (grad**2).sum(1).mean()
-        self.opt.zero_grad()
-        loss.backward()
-        self.opt.step()
-        self.last = {"real": float(real_score.mean()), "fake": float(fake_score.mean())}
-
-    def state(self) -> dict:
-        return {"net": self.net.state_dict(), "opt": self.opt.state_dict()}
-
-    def load(self, state: dict) -> None:
-        """Goes on from a saved judge; one that saw fewer actions (`window`)
-        sees the newest of its window as it saw its one, the actions before
-        entering at zero weight, so that it judges as it did until it learns
-        to use them (its optimiser then starts afresh)."""
-        first = state["net"]["0.weight"]
-        if first.shape[1] == self.features + len(MOVES):
-            self.net.load_state_dict(state["net"])
-            self.opt.load_state_dict(state["opt"])
-            return
-        seen = first.shape[1] - len(MOVES)
-        grown = dict(state["net"])
-        weight = torch.zeros(first.shape[0], self.features + len(MOVES), dtype=first.dtype)
-        weight[:, self.features - seen : self.features] = first[:, :seen]
-        weight[:, self.features :] = first[:, seen:]
-        grown["0.weight"] = weight
-        self.net.load_state_dict(grown)
-
-
 def practice_fields(engine) -> dict:
     """How the practice went since the engine was last asked (`P`)."""
     parts = engine.practice_line().split()[1:]
@@ -559,8 +411,7 @@ def learner_line(args, gamma: float, decay_done: float) -> str:
 
 def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
     """Trains the one AI (`train.py`): goes on from an earlier run
-    (`--init`), practising by XQC with the judge's style reward, for
-    --minutes."""
+    (`--init`), practising by XQC, for --minutes."""
     import xqc
 
     device = torch.device(args.device)
@@ -591,13 +442,8 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
     # (`--critic-inputs`), which the buffers and the critics keep.
     critic_only = engine.critic
     seen_size = obs_size - critic_only
-    reference, reference_moves = engine.reference()
-    judge = Judge(engine.amp, reference, reference_moves, device, window=args.judge_window)
-    windows = Windows(n, args.judge_window)
-    # Each fighter's style before a blow, paid through it; about the runs' mean at first.
-    held_style = np.full(n, 0.25, np.float32)
-    # Actions taken, and those held through a blow, for the summary.
-    taken_all, held_all = 0, 0
+    # Actions taken, for the summary.
+    taken_all = 0
     learner = xqc.Learner(
         1,
         obs_size,
@@ -651,8 +497,6 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
     lines = []
     run = args.init
     warm_start(learner, run, obs_size, act, critic_only)
-    if (run / "judge.pt").exists():
-        judge.load(torch.load(run / "judge.pt", map_location=device, weights_only=False))
     # The rewards are scaled by the spread of the discounted return (XQC's
     # reward normalisation), which a run gone on from gathered under its own
     # discount: a longer one makes returns several times larger, so the
@@ -670,9 +514,9 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         # Its practice was gathered under other rewards, recordings or
         # clocks: the critics would learn from what no longer holds.
         learner.empty_buffers()
-        lines.append(f"Went on from {run}: its AI, critics and judge, its buffer left behind.")
+        lines.append(f"Went on from {run}: its AI and critics, its buffer left behind.")
     else:
-        lines.append(f"Went on from {run}: its AI, critics, buffer and judge.")
+        lines.append(f"Went on from {run}: its AI, critics and buffer.")
     if args.fresh_critics:
         # New critics, the AI kept (`xqc.Learner.reset_critics`): the
         # ones carried on from run to run had worn, 16 to 36% of their
@@ -692,16 +536,15 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
     csv_file = open(args.out / "one_ai_log.csv", "w", newline="")
     writer = csv.writer(csv_file)
     writer.writerow(
-        ["round", "minutes", "samples", "samples_per_s", "task_reward", "style_reward", "judge_real", "judge_fake", "falls_a_minute", "knockouts_a_minute", "head_hits_a_minute", "injuries_a_minute"]
+        ["round", "minutes", "samples", "samples_per_s", "task_reward", "falls_a_minute", "knockouts_a_minute", "head_hits_a_minute", "injuries_a_minute"]
     )
-    obs, numbers = engine.reset()
     # Written a group at a time below.
-    obs, numbers = obs.copy(), numbers.copy()
+    obs = engine.reset().copy()
     practice_fields(engine)
-    style_share = args.style_share
     samples, rounds, owed = 0, 0, 0.0
     saved_at = 0.0
-    window = {"task": [], "style": []}
+    # The task's reward at each step since the log's last row.
+    paid = []
     started = time.perf_counter()
     mark = (started, 0)
     rows = []
@@ -749,41 +592,14 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
     while practising:
         for group, part in enumerate(groups):
             waited = time.perf_counter()
-            seen, after, task, ended, numbers_next = engine.wait(group)
+            seen, after, task, ended = engine.wait(group)
             engine_waited += time.perf_counter() - waited
             count = part.stop - part.start
-            # What each fighter did over the action, under the move it played,
-            # scored by the judge, which learns from it too.
-            played = numbers[part].astype(np.int64)
             # A fighter that took no action (down or getting up, `--fight-on`)
             # gives nothing to learn from this step.
             acted = ended != 4
-            # What a fighter did within a moment of a blow landing, by it or on
-            # it, is not set before the judge (`ai_fighters::BLOW_HOLD`): no
-            # recording shows a fist meeting a head, and the judges scored what a
-            # landing does to the arm (the wrist bent by it) and the head as
-            # unlike a person, so the AIs learned not to land. Such an action is
-            # paid the style the fighter had before the blow, the judge learns
-            # nothing from it, and its window starts afresh after it.
-            # With --style-share 0 there is no judge: nothing is scored or learned.
-            style = np.zeros(count, np.float32)
             taken_all += int(acted.sum())
-            if style_share > 0:
-                blown = engine.blows
-                judged_now = acted & ~blown
-                seen_over = windows.add(engine.amp_seen, played, judged_now, part.start)
-                if judged_now.any():
-                    style[judged_now] = judge.reward(seen_over[judged_now], played[judged_now])
-                    judge.remember(seen_over[judged_now], played[judged_now])
-                held_now = acted & blown
-                held_part = held_style[part]
-                style[held_now] = held_part[held_now]
-                held_part[judged_now] = style[judged_now]
-                for i in np.nonzero(held_now)[0]:
-                    windows.end(part.start + int(i))
-                held_all += int(held_now.sum())
-                judge.update()
-            reward = (1.0 - style_share) * task + style_share * style
+            reward = task.copy()
             if shake is not None:
                 reward = reward - shake.price(obs[part], seen, acted, ended, part)
             fell = ended == 1
@@ -815,10 +631,8 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
             spent["storing"] += time.perf_counter() - timed_from
             for i in np.nonzero((ended > 0) & acted)[0]:
                 learner.forget_returns(part.start + int(i))
-                windows.end(part.start + int(i))
-            window["task"].append(float(task[acted].mean()) if acted.any() else 0.0)
-            window["style"].append(float(style[acted].mean()) if acted.any() else 0.0)
-            obs[part], numbers[part] = seen, numbers_next
+            paid.append(float(task[acted].mean()) if acted.any() else 0.0)
+            obs[part] = seen
             samples += count
             # The AI as it stands every --save-every minutes (`minute_K/ais`), to
             # check how far its results swing from one moment of training to the
@@ -842,10 +656,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
                     round((now - started) / 60, 2),
                     samples,
                     round((samples - mark[1]) / max(now - mark[0], 1e-9)),
-                    round(float(np.mean(window["task"])), 4),
-                    round(float(np.mean(window["style"])), 4),
-                    round(judge.last["real"], 3),
-                    round(judge.last["fake"], 3),
+                    round(float(np.mean(paid)), 4),
                     went["falls_a_minute"],
                     went["knockouts_a_minute"],
                     went["head_hits_a_minute"],
@@ -861,7 +672,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
                 if args.lr_decay:
                     elapsed = run_done(args, now - started, samples)
                     set_decayed_rates(learner, args.actor_rate, decay_from + (1.0 - decay_from) * elapsed)
-                window = {"task": [], "style": []}
+                paid = []
             # The group's next actions, unless the time is up: with one
             # group, in the order the loop took before groups (2026-12-06).
             if run_done(args, time.perf_counter() - started, samples) >= 1.0:
@@ -878,7 +689,6 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         args.out / "policy.pt",
     )
     torch.save({"clips": ["all"], "learner": learner.state()}, args.out / "learner.pt")
-    torch.save(judge.state(), args.out / "judge.pt")
     folder = args.out / "ais"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "settings.txt").write_text("".join(f"{setting}\n" for setting in args.set), encoding="utf-8")
@@ -890,8 +700,8 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
             return "none"
         mean = lambda column: float(np.mean([float(row[column]) for row in part]))
         return (
-            f"task reward {mean(4):.3f}, style reward {mean(5):.3f}, falls {mean(8):.2f}, joints hurt {mean(11):.2f}, "
-            f"punches landing on a head {mean(10):.1f} a fighter-minute"
+            f"task reward {mean(4):.3f}, falls {mean(5):.2f}, joints hurt {mean(8):.2f}, "
+            f"punches landing on a head {mean(7):.1f} a fighter-minute"
         )
 
     split = max(1, len(rows) // 3)
@@ -899,7 +709,7 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
         f"Practised in pairs by XQC for {training / 60:.1f} minutes: {samples:,} samples, {samples / max(training, 1e-9):.0f} a second "
         f"({taken_all:,} of them actions taken, {taken_all / max(training, 1e-9):.0f} a second; "
         f"{n} fighters, {args.threads} threads, {len(groups)} group{'s' if len(groups) > 1 else ''}), {learner.updates:,} updates, the AI's actions held for the first {freeze:,}; "
-        f"reward {1 - style_share:g} the move's end and {style_share:g} the judge's style"
+        "paid for what each move is for"
         + (f", each blow taken costing {args.blow_cost:g} by its speed over 9 m/s" if args.blow_cost else "")
         + (f", the muscles' switching on and off costing {args.force_rate_cost:g} by how far they switched" if args.force_rate_cost else "")
         + (f", the muscles' work costing {args.effort_cost:g} by how hard they worked" if args.effort_cost else "")
@@ -929,7 +739,6 @@ def train(args, Engine, warm_start, export_policy, gamma: float) -> None:
     lines += [
         f"First third: {third(rows[:split])}.",
         f"Last third: {third(rows[-split:])}.",
-        f"Actions within a moment of a blow, kept from the judge and paid the style before it: {held_all:,} of {taken_all:,} ({100 * held_all / max(taken_all, 1):.1f}%).",
         f"From start to end {(time.perf_counter() - began) / 60:.1f} minutes.",
         "",
         exported,

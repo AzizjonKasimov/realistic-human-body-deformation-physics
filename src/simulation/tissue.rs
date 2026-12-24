@@ -3,19 +3,18 @@
 //! (`docs/INJURY_REFERENCE.md`, Physical tissue). The solver in `soft.rs`
 //! moves them.
 //!
-//! The figure is a flat front view, so each sheet stands for a slab of the
-//! body seen from the front. The skin sheet is the skin and the fat under it,
-//! which slide over the muscle together, front and back and round the sides:
-//! a limb's skin is about three times as wide around as across. Its stiffness
-//! is the dermis's; its mass, the dermis's and the fat's. The muscle sheet is
-//! everything under that, as thick at each point as the body is deep there:
-//! a limb is round, and the trunk about three quarters as deep as it is wide
-//! (ANSUR II). A sheet of shear modulus `mu` and thickness `t` resists in its
-//! plane as a membrane of `mu t` newtons per metre; a triangle mesh carries
-//! that on springs of `8/3 mu t` times the area of each side's triangles over
-//! its length squared (Van Gelder 1998), with the rest of its resistance to
-//! growing or shrinking, as tissue that keeps its volume does, on each
-//! triangle's area.
+//! The figure is flat, so each sheet stands for a slab of the body seen from
+//! the side. The skin sheet is the skin and the fat under it, which slide over
+//! the muscle together, front and back and round the sides: a limb's skin is
+//! about three times as wide around as across. Its stiffness is the dermis's;
+//! its mass, the dermis's and the fat's. The muscle sheet is everything under
+//! that, as thick at each point as the body is deep there: a limb is round, and
+//! the trunk wider than it is deep (`fighter.rs`). A sheet of shear modulus `mu`
+//! and thickness `t` resists in its plane as a membrane of `mu t` newtons per
+//! metre; a triangle mesh carries that on springs of `8/3 mu t` times the area
+//! of each side's triangles over its length squared (Van Gelder 1998), with the
+//! rest of its resistance to growing or shrinking, as tissue that keeps its
+//! volume does, on each triangle's area.
 
 use super::soft::KG_PER_MASS;
 use super::*;
@@ -25,17 +24,10 @@ use super::*;
 const SKIN_DENSITY: f64 = 1090.0;
 const FAT_DENSITY: f64 = 950.0;
 const SOFT_TISSUE_DENSITY: f64 = 1050.0;
-/// How far a limb's skin runs around it for each width the front view shows:
+/// How far a limb's skin runs around it for each width the figure shows:
 /// pi for a round limb, 2.9 for the belly (94 cm around and 32.6 cm across in
 /// ANSUR II).
 const SKIN_WRAP: f64 = 3.0;
-/// How deep the body is for its width as seen from the front: limbs are about
-/// round, the trunk about three quarters as deep as wide at the belly and
-/// hips (ANSUR II men: 23.8 cm deep and 32.6 cm wide at the navel), the head
-/// deeper than wide.
-const LIMB_DEPTH_RATIO: f64 = 1.0;
-const TRUNK_DEPTH_RATIO: f64 = 0.73;
-const HEAD_DEPTH_RATIO: f64 = 1.25;
 /// The person the body stands for weighs this much, in kilograms.
 pub(super) const BODY_MASS_KG: f64 = 72.5;
 
@@ -57,23 +49,6 @@ pub enum SpringKind {
 }
 
 impl World {
-    /// Weighs every point, bone, and spring of the front-view body as built
-    /// in `frame` from what real tissue measures.
-    pub(super) fn give_tissue_physical_properties(&mut self, frame: BodyFrame) {
-        // How deep the body is for its width as seen from the front.
-        let depth_ratio = |point: &Point| {
-            let (u, v) = frame.body_coords(point.home);
-            if v < 0.13 {
-                HEAD_DEPTH_RATIO
-            } else if u.abs() < 0.105 && v < 0.53 {
-                TRUNK_DEPTH_RATIO
-            } else {
-                LIMB_DEPTH_RATIO
-            }
-        };
-        self.give_tissue_properties(&[body::fiber_guides(frame)], &depth_ratio);
-    }
-
     /// Weighs every point, bone, and spring of a body from what real tissue
     /// measures: `guides` are the bones' lines that steer each sheet's
     /// fibers, by `Point::sheet`, and `depth_ratio` says how deep the body is
@@ -296,203 +271,6 @@ impl World {
         self.carry_rest_tension();
     }
 
-    /// The flesh round the elbows rests as a living arm's does: a relaxed
-    /// elbow rests part way open (Wiegner and Watts 1986), not bent as far as
-    /// the guard holds it, and its skin and muscle bear being stretched as
-    /// far as the elbow's whole range takes them. A weightless copy of the
-    /// body turns each joint in `joints` (its index, the way it opens, how far
-    /// it opens to relax, and how far its range takes it that way) from the
-    /// guard to where it relaxes, and on to the end of its range; each spring
-    /// and triangle near those joints then rests at the length and area it
-    /// had relaxed, and tires, sets, and tears only past the longest the
-    /// range stretched it. Built at rest in the guard, the fold held a limp
-    /// forearm up, and the skin at the elbow's crease, stretched half again
-    /// with the arm straight, tore as it tired. The shoulders rest as built:
-    /// rested hanging at the side, a struck upper arm broke more often and
-    /// its flesh turned inside out. Returns the points whose flesh took new
-    /// lengths; `width` is the window the body stands in.
-    pub(super) fn rest_flesh_round_joints(
-        &mut self,
-        joints: &[(usize, f64, f64, f64)],
-        width: f64,
-        mirror: &body::MirrorPairs,
-    ) -> Vec<bool> {
-        let mut touched = vec![false; self.points.len()];
-        if joints.is_empty() {
-            return touched;
-        }
-        // Only the flesh round the joints takes new lengths: the sweep moves
-        // nothing else on purpose, and whatever else it nudged is not the
-        // joints' to set.
-        let reach = JOINT_REST_REACH * self.materials.point_spacing;
-        let pivots: Vec<Vec2> = joints
-            .iter()
-            .map(|&(index, ..)| self.bones[self.bone_joints[index].b].home_a)
-            .collect();
-        let near: Vec<bool> = self
-            .points
-            .iter()
-            .map(|point| {
-                pivots
-                    .iter()
-                    .any(|&pivot| distance(point.home, pivot) < reach)
-            })
-            .collect();
-        let mut swept = self.clone();
-        swept.materials.gravity = 0.0;
-        let dt = swept.materials.fixed_dt;
-        let lengths = |world: &World| -> Vec<f64> {
-            world
-                .springs
-                .iter()
-                .map(|spring| {
-                    distance(
-                        world.points[spring.a].position,
-                        world.points[spring.b].position,
-                    )
-                })
-                .collect()
-        };
-        let built = lengths(self);
-        let mut longest = built.clone();
-        let mut opened = Vec::new();
-        let mut opened_areas = Vec::new();
-        // Muscles stiff enough to hold the elbow where they aim it against
-        // the flesh: opened to the relaxed angle and held there while the
-        // flesh settles, then on to straight.
-        for (phase, ramp, hold) in [(0, 24, 24), (1, 36, 12)] {
-            for step in 0..ramp + hold {
-                let share = ((step + 1) as f64 / ramp as f64).min(1.0);
-                for &(index, way, relaxed, full) in joints {
-                    let (from, to) = if phase == 0 {
-                        (0.0, relaxed)
-                    } else {
-                        (relaxed, full)
-                    };
-                    let drive = swept.bone_joints[index].drive;
-                    swept.bone_joints[index].drive = JointDrive {
-                        stiffness: 300.0,
-                        damping: 15.0,
-                        max_torque: 200.0,
-                        aim: way * (from + (to - from) * share),
-                        ..drive
-                    };
-                }
-                swept.step(dt, &InputState::default(), width);
-                // Both elbows open in the one world, so the solver's order
-                // would open them a little unlike each other.
-                mirror.even_out(&mut swept);
-                for (most, now) in longest.iter_mut().zip(lengths(&swept)) {
-                    *most = most.max(now);
-                }
-            }
-            if opened.is_empty() {
-                opened = lengths(&swept);
-                opened_areas = swept
-                    .areas
-                    .iter()
-                    .map(|area| {
-                        signed_area(
-                            swept.points[area.a].position,
-                            swept.points[area.b].position,
-                            swept.points[area.c].position,
-                        )
-                    })
-                    .collect();
-            }
-        }
-        for (index, (spring, wear)) in self
-            .springs
-            .iter_mut()
-            .zip(&mut self.spring_wear)
-            .enumerate()
-        {
-            let (was, now, most) = (built[index], opened[index], longest[index]);
-            if !(near[spring.a] && near[spring.b])
-                || was <= EPSILON
-                || ((now / was - 1.0).abs() < 0.01 && most / was - 1.0 < 0.01)
-            {
-                continue;
-            }
-            spring.rest *= now / was;
-            wear.relaxed = now / was;
-            wear.rest_reference = spring.rest;
-            wear.prestretch = most / spring.rest;
-            touched[spring.a] = true;
-            touched[spring.b] = true;
-        }
-        for (area, &now) in self.areas.iter_mut().zip(&opened_areas) {
-            if !(near[area.a] && near[area.b] && near[area.c]) {
-                continue;
-            }
-            let was = signed_area(
-                self.points[area.a].home,
-                self.points[area.b].home,
-                self.points[area.c].home,
-            );
-            if was.abs() <= EPSILON || (now / was - 1.0).abs() < 0.01 {
-                continue;
-            }
-            area.rest_area *= now / was;
-            area.relaxed = (now / was) as f32;
-            for corner in [area.a, area.b, area.c] {
-                touched[corner] = true;
-            }
-        }
-        self.carry_rest_tension();
-        touched
-    }
-
-    /// Once the body has settled, the flesh `touched` takes its hold on the
-    /// muscle under it, on its bones, and its place on the skeleton from
-    /// where it now lies: rested part way open (`rest_flesh_round_joints`),
-    /// the flesh round the elbow settles a little off where it was built,
-    /// and held to where it was built, the fat there started sheared, so a
-    /// jolt to the other side of the body tore it and let the elbow sag open.
-    pub(super) fn hold_flesh_where_it_lies(&mut self, touched: &[bool]) {
-        let touches = |point: usize| touched.get(point).copied().unwrap_or(false);
-        let spacing = self.materials.point_spacing;
-        for attachment in &mut self.attachments {
-            if attachment.broken
-                || !(touches(attachment.skin_point) || touches(attachment.muscle_point))
-            {
-                continue;
-            }
-            attachment.rest = distance(
-                self.points[attachment.skin_point].position,
-                self.points[attachment.muscle_point].position,
-            )
-            .max(spacing * 0.34);
-            attachment.impulse = 0.0;
-        }
-        for attachment in &mut self.bone_attachments {
-            if attachment.broken || !touches(attachment.point) {
-                continue;
-            }
-            let bone = self.bones[attachment.bone];
-            let point = self.points[attachment.point].position;
-            attachment.offset = subtract(point, bone_point(bone, attachment.t));
-            attachment.rest = distance(point, bone_point(bone, attachment.t)).max(1.0);
-            (attachment.along, attachment.across) = bone_tie_frame(&bone, attachment.t, point);
-            attachment.impulse = Vec2::default();
-        }
-        for (index, hold) in self.point_holds.iter_mut().enumerate() {
-            if !touches(index) {
-                continue;
-            }
-            let point = self.points[index].position;
-            let binding = &mut hold.posture;
-            for slot in 0..2 {
-                let Some(bone) = self.bones.get(binding.bones[slot]) else {
-                    continue;
-                };
-                (binding.tau[slot], binding.sigma[slot]) =
-                    stance::bone_frame(bone.a, bone.b, point);
-            }
-            hold.posture_impulse = Vec2::default();
-        }
-    }
-
     /// Lets the stretched skin settle where it pulls itself even, its outline
     /// held: on an uneven mesh its springs do not quite balance as built, and
     /// what is left would slide it over the muscle. Each point inside moves
@@ -639,11 +417,6 @@ impl World {
     }
 }
 
-/// How far round a joint's turning point, in point spacings, the flesh rests
-/// as a relaxed arm's does (`rest_flesh_round_joints`): the elbow's crease
-/// and its point, where the fold bends the flesh.
-const JOINT_REST_REACH: f64 = 4.0;
-
 /// How many passes the stretched skin takes to settle as the body is built.
 const SKIN_SETTLE_PASSES: usize = 300;
 
@@ -699,13 +472,7 @@ impl Materials {
 /// What a bone of `part` weighs, in kilograms: its part's share of a 72.5 kg
 /// man (Winter 2009) times the share of that which is bone. The shares by
 /// part are estimates from typical bone weights; the whole skeleton weighs
-/// about 15% of a man (Clarys et al. 1984). The figure's ribs are four a side
-/// for a real twelve, and its spine the column from the neck to the pelvis.
-/// Its collarbone stands for the shoulder girdle, the collarbone and the
-/// shoulder blade behind it, which the front view does not show; the arm
-/// hangs on both, and a bone as light as the collarbone alone, between the
-/// spine and the arm, would let the joints on it stretch and the shoulder's
-/// muscles hold the arm too weakly (Box2D's `docs/loose_ends.md`).
+/// about 15% of a man (Clarys et al. 1984).
 fn bone_mass_kg(part: BonePart) -> f64 {
     let segment = |share_of_body: f64, share_bone: f64| BODY_MASS_KG * share_of_body * share_bone;
     match part {
@@ -715,7 +482,6 @@ fn bone_mass_kg(part: BonePart) -> f64 {
         BonePart::Thigh => segment(0.100, 0.10),
         BonePart::Shin => segment(0.0465, 0.18),
         BonePart::Foot => segment(0.0145, 0.28),
-        BonePart::Collarbone => 0.15,
         BonePart::Rib => 0.15,
         BonePart::Breastbone => 0.1,
         BonePart::Spine => 1.2,

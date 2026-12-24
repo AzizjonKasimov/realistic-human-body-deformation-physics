@@ -52,6 +52,12 @@ use super::*;
 /// hand pushed the wrist out of place.
 const SIDE_HOLD_STIFFENING: f64 = 2.0;
 
+/// How far flesh lies from its place on its bones, in pixels, when they carry
+/// it no more: 9 cm, three times what a fist or a brisk move shifts it. A bit
+/// of the hip's muscle that hung on some skin a hand's width from the pelvis
+/// swung with it as if on a rod, and left at 70 m/s.
+const STRAYED: f64 = 30.0;
+
 /// A bone and its share of the flesh held to it (`share_of`), as one piece
 /// where the substep began: its mass, its centre of mass, and how hard it is
 /// to turn about it.
@@ -309,9 +315,16 @@ impl World {
     /// Finds the flesh that has come loose from what held it, which no bone
     /// carries (`has_come_loose`): skin come away from the muscle under it,
     /// every fat tie that held it broken, as a cut's flap comes away; muscle
-    /// come away from its bone, every tie that held it there broken; and
-    /// pieces cut or torn off (`cut_off.rs`). A point never tied is as the
-    /// flesh round it is held.
+    /// come away from its bone, every tie that held it there broken; pieces
+    /// cut or torn off (`cut_off.rs`); and flesh farther than `STRAYED` from
+    /// its place on its bones, however it still hangs on. A point never tied
+    /// is as the flesh round it is held.
+    ///
+    /// Flesh inside a whole skull or fist is part of the bone
+    /// (`shaped_bones.rs`), whatever a knife cut of its ties. Counted as
+    /// loose, it was missing from the weight of the fist it still moved, so
+    /// that each push of it threw the hand twice as far back as the one
+    /// before, until the engine had no numbers left.
     pub(super) fn measure_loose_flesh(&mut self) {
         // How many ties each point has had, and how many of them broke.
         let mut ties = vec![(0u32, 0u32); self.points.len()];
@@ -333,12 +346,33 @@ impl World {
             }
         }
         self.look_for_pieces_cut_off(broken_ties);
-        self.loose_flesh.clear();
-        self.loose_flesh.extend(
-            ties.iter()
-                .zip(&self.cut_off)
-                .map(|(&(all, broken), &cut_off)| cut_off || (all > 0 && broken == all)),
-        );
+        self.loose_flesh = (ties.iter().zip(&self.cut_off).enumerate())
+            .map(|(index, (&(all, broken), &cut_off))| {
+                let untied = all > 0 && broken == all;
+                (cut_off || untied || self.has_strayed(index)) && !self.moves_as_bone(index)
+            })
+            .collect();
+    }
+
+    /// Whether flesh `index` lies farther than `STRAYED` from its place on its
+    /// bones as the substep began.
+    fn has_strayed(&self, index: usize) -> bool {
+        let point = &self.points[index];
+        let binding = &self.point_holds[index].posture;
+        let (mut place, mut held) = (Vec2::default(), 0.0);
+        for slot in 0..2 {
+            let Some(bone) = self.bones.get(binding.bones[slot]) else {
+                continue;
+            };
+            let (a, b) = (bone.previous_a, bone.previous_b);
+            let at = add(
+                lerp(a, b, binding.tau[slot]),
+                scale(perpendicular(subtract(b, a)), binding.sigma[slot]),
+            );
+            place = add(place, scale(at, binding.weights[slot]));
+            held += binding.weights[slot];
+        }
+        held > 0.5 && distance_sq(point.previous, place) > STRAYED * STRAYED
     }
 
     /// Whether no bone carries flesh `index` this substep
@@ -596,6 +630,13 @@ impl World {
         1.0 + (stretch - 1.0) * (own / every).powi(2)
     }
 
+    /// How far whole joint `index` has slipped (`joint_slip`), judged by the
+    /// load its hold carries there (`stretch_under_load`), in pixels.
+    pub fn joint_slip_under_load(&self, index: usize) -> Option<f64> {
+        let slip = self.joint_slip(index)?;
+        Some(self.stretch_under_load(index, 1.0 + slip) - 1.0)
+    }
+
     /// Holds joint `index`'s bones' anchors no further apart than `length`,
     /// as a joint slipped out of place holds them (`solve_soft_joints`), but
     /// between its two bones with their flesh, each moved as one piece: the
@@ -819,7 +860,7 @@ mod tests {
     /// carries as before.
     #[test]
     fn a_bone_carries_no_flesh_that_has_come_loose() {
-        let mut world = create_layered_body(1280.0, 720.0, Materials::default());
+        let mut world = create_lone_boxer(Materials::default());
         let carried = |world: &mut World| -> Vec<bool> {
             world.measure_bone_pieces();
             let mut carried = vec![false; world.points.len()];
@@ -861,12 +902,56 @@ mod tests {
         assert_eq!(changed, loose);
     }
 
+    /// Nor any that has strayed from its place on it, however it still hangs
+    /// on: of a fighter's hip not a point 40 px off its place, but one 20 off.
+    #[test]
+    fn a_fighter_s_bone_carries_no_flesh_that_has_strayed() {
+        let mut world = create_lone_boxer(Materials::default());
+        world.measure_bone_pieces();
+        let pelvis = world.bodies[0].fighter.as_ref().expect("a fighter").pelvis;
+        let (point, _) = world.side_flesh[pelvis][0];
+        let place = world.points[point].previous;
+        for (off, carried) in [(20.0, true), (40.0, false)] {
+            world.points[point].previous.x = place.x + off;
+            world.measure_bone_pieces();
+            let carries = world.side_flesh[pelvis]
+                .iter()
+                .any(|&(index, _)| index == point);
+            assert_eq!(carries, carried, "{off} px off its place");
+        }
+    }
+
+    /// The flesh inside a fighter's fist weighs in the fist it moves, with
+    /// every tie of it cut.
+    #[test]
+    fn a_fighter_s_fist_weighs_all_the_flesh_inside_it() {
+        let mut world = create_lone_boxer(Materials::default());
+        let hand = world.bodies[0].fighter.as_ref().expect("a fighter").hands[0];
+        let inside: Vec<usize> = (0..world.points.len())
+            .filter(|&index| {
+                world.moves_as_bone(index) && world.point_holds[index].posture.bones[0] == hand
+            })
+            .collect();
+        assert!(!inside.is_empty(), "the fist holds no flesh");
+        for tie in &mut world.attachments {
+            tie.broken |= inside.contains(&tie.skin_point);
+        }
+        for tie in &mut world.bone_attachments {
+            tie.broken |= inside.contains(&tie.point);
+        }
+        world.measure_bone_pieces();
+        let flesh: f64 = inside.iter().map(|&index| world.points[index].mass).sum();
+        let fist = world.bone_pieces[hand].as_ref().expect("a piece").mass;
+        let least = flesh + world.bones[hand].mass;
+        assert!(fist >= least, "the fist weighs {fist}, less than {least}");
+    }
+
     /// A fighter's wrist that has slipped out of place stays in its socket
     /// while the fighter goes on jabbing at the air: its hand is held within
     /// a play of where the whole wrist held it (`solve_side_play`), and
     /// comes about half the wrist's rest gap further from the forearm at the
-    /// most. Held by the gap between its anchors alone, with the
-    /// sandbox's slack (`fighter_slip_play` 0), the same jabs pull the slack
+    /// most. Held by the gap between its anchors alone, with 18 px of
+    /// slack (`fighter_slip_play` 0), the same jabs pull the slack
     /// taut, which reads as a stretch, slips the wrist further, lengthens
     /// the slack, and tears it.
     #[test]
