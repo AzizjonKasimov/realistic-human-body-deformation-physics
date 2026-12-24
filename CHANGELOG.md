@@ -5,8 +5,8 @@ What each version of Realistic Physics changed, newest first. The game shows its
 ## v0.34 (2026-12-25)
 
 - The sandbox boxer gets the whole push of what hits him. Before, he got only a third of a sledgehammer's push. Now a hard blow throws him back or takes a leg from under him, and he goes down more often.
-- His skin holds as real skin does: the bat, the sledgehammer and the fist tear it open far less often, and a broken arm or shin mostly stays closed.
-- The bare fist points at him from both sides. Since v0.30, a punch from the front was drawn as if it came out of his back.
+- His skin holds far better: the bat and the sledgehammer tear it open a fifth as often, a punch on his guard no longer splits it, and a broken arm or shin mostly stays closed.
+- The bare fist points at him from both sides. Since v0.30, a punch from the front was drawn the wrong way round.
 - A broken foot stays in one piece, and its bones no longer come out through the skin.
 
 ## v0.32 (2026-12-24)
