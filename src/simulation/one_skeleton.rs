@@ -52,6 +52,13 @@ const HINGES: [&str; 16] = [
 /// Those of them whose muscles do not weaken with speed in the practice
 /// (`build_model.SPEED_STRENGTH_JOINTS`): the neck's and the head's.
 const STEADY: [usize; 2] = [2, 3];
+/// The turning weight the practice's copy puts on the neck's and the head's
+/// joints (`build_model.NECK_ARMATURE`), to keep their muscles from shaking
+/// them step by step, in kg m²: none here, where those muscles build their
+/// force slowly (`JointDrive::rise`) and cannot. With it a blow of 16 N s on
+/// the jaw turned the head by 23 rad/s where the engine's own neck, fitted to
+/// real ones, lets it turn by 31 (`print_head_impulse`, 2026-12-25).
+const NECK_WEIGHT: f64 = 0.0;
 /// The trunk's slides, the shoulders' and the hips', by their hinges' places.
 const SEATS: [usize; 4] = [4, 10, 7, 13];
 /// How long muscles take to switch on and off, in seconds
@@ -165,6 +172,10 @@ impl World {
         }
         let mut model = Model::read(SKELETON);
         model.step = self.materials.fixed_dt / self.materials.substeps.max(1) as f64;
+        for place in STEADY {
+            let joint = model.joint(HINGES[place]);
+            model.joints[joint].armature = NECK_WEIGHT;
+        }
         let metres = self.metres();
         let floor_y = self.floor_y;
         let in_metres = |at: Vec2| [at.x * metres, (floor_y - at.y) * metres];

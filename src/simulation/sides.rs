@@ -443,8 +443,10 @@ impl World {
     /// Whether bone `bone` is one of a back's vertebrae, a block of them, or
     /// the neck's over them, whose back is solved as one this substep
     /// (`spine.rs`): whatever pushes it pushes its whole slice of the body.
+    /// So it is with every bone of a skeleton solved whole
+    /// (`one_skeleton.rs`), none of which gives by itself.
     pub(super) fn vertebra(&self, bone: usize) -> bool {
-        self.vertebrae.get(bone) == Some(&true)
+        self.vertebrae.get(bone) == Some(&true) || self.on_skeleton(bone)
     }
 
     /// Gives `piece` the impulse `push` at `lever` from its centre of mass,

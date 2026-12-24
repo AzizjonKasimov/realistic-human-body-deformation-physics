@@ -508,7 +508,13 @@ impl World {
                 // A side-view fighter's joints hold its bones again against
                 // where the floor has just put them, as many times as
                 // `Materials::joint_floor_passes` asks, the floor last.
-                for _ in 0..self.materials.joint_floor_passes {
+                // A skeleton solved whole has the floor in it.
+                let floor_passes = if self.one_skeleton.is_some() {
+                    0
+                } else {
+                    self.materials.joint_floor_passes
+                };
+                for _ in 0..floor_passes {
                     self.timed("joints", |world| world.solve_soft_joints(h));
                     self.timed("flesh follows", Self::move_flesh_with_sides);
                     self.timed("bones on the ground", |world| {
