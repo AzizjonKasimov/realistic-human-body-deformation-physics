@@ -6356,12 +6356,6 @@ impl World {
                 if support.kind == BoneKind::Spine || fragment.kind == BoneKind::Spine {
                     continue;
                 }
-                // Nor does a piece push what is fixed on it, whose place is
-                // against it: the front of a broken foot and its toes shook each
-                // other out through the skin.
-                if self.carrier(bone_index) == fragment_index {
-                    continue;
-                }
                 if !self.consume_fragment_bone_check() {
                     continue;
                 }
@@ -7349,6 +7343,10 @@ impl World {
         if !self.can_fracture_bone_shape(candidate) {
             return;
         }
+        if candidate.part == BonePart::Foot && self.bone_shape(&candidate).is_some() {
+            self.crack_foot(bone_index, impulse);
+            return;
+        }
         if !self.fracture_budget_allows(candidate) {
             self.debug.fracture_budget_blocks += 1;
             return;
@@ -8002,7 +8000,7 @@ impl World {
     /// the break and bruise the flesh around it, the flesh the bone lies in
     /// (`BoneSegment::lies_in_flesh_of`), while the skin and the bleeding
     /// stay inside.
-    fn bruise_tissue_around_fracture(
+    pub(super) fn bruise_tissue_around_fracture(
         &mut self,
         bone: &BoneSegment,
         center: Vec2,

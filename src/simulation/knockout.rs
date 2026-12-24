@@ -335,8 +335,9 @@ pub(super) mod tests {
     }
 
     /// Whenever it comes, a swing of about 5.7 m/s cracks the skull. One of 4.9
-    /// it stands, but that throws the head at about 100 g, which concusses as
-    /// often as not (Towns et al. 2026), and rocks its owner. Before a throw of
+    /// or 4.6 it stands, but that throws the head at about 100 g, which concusses
+    /// as often as not (Towns et al. 2026), and rocks its owner: judged over
+    /// twenty blows, since ten told chance from it badly. Before a throw of
     /// the head counted, a skull that stood the blow stood it unmoved; and
     /// while the skin's hold pushed the head up by 70 N
     /// (`World::give_outline_back`), the faster swing cracked four of ten.
@@ -347,12 +348,14 @@ pub(super) mod tests {
             cracked >= 8,
             "the fast swing cracked {cracked} of 10 skulls"
         );
-        let (cracked, rocked) = hammered_on_the_head(14);
+        let slower = [14, 15].map(hammered_on_the_head);
+        let cracked = slower[0].0 + slower[1].0;
+        let rocked = slower[0].1 + slower[1].1;
         assert!(
-            cracked <= 2,
-            "the slower swing cracked {cracked} of 10 skulls"
+            cracked <= 4,
+            "the slower swings cracked {cracked} of 20 skulls"
         );
-        assert!(rocked >= 4, "the slower swing rocked {rocked} of 10");
+        assert!(rocked >= 7, "the slower swings rocked {rocked} of 20");
     }
 
     #[test]

@@ -2,6 +2,13 @@
 
 What each version of Realistic Physics changed, newest first. The game shows its version on the start screen and in its bottom-left corner, and every Short made from the game shows the version it was made with. Only the newest version is online.
 
+## v0.34 (2026-12-25)
+
+- The sandbox boxer gets the whole push of what hits him. Before, he got only a third of a sledgehammer's push. Now a hard blow throws him back or takes a leg from under him, and he goes down more often.
+- His skin holds as real skin does: the bat, the sledgehammer and the fist tear it open far less often, and a broken arm or shin mostly stays closed.
+- The bare fist points at him from both sides. Since v0.30, a punch from the front was drawn as if it came out of his back.
+- A broken foot stays in one piece, and its bones no longer come out through the skin.
+
 ## v0.32 (2026-12-24)
 
 - The boxer has real feet: a heel, an arch, a ball and toes. With his back heel up, he stands on the ball of the foot with his toes flat on the floor. Before, his foot was one stiff piece, and he stood on its tip like a dancer.

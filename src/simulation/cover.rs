@@ -435,11 +435,11 @@ impl World {
         }
     }
 
-    /// The blow a tool of `tool_mass` kilograms puts on a bone of `part`
-    /// that meets it with `part_mass` ([`struck_mass`]), under `cover_mm` of
-    /// flesh, driving into it at `speed` pixels a second (see the module notes). The tool itself gives as a spring of
-    /// `tool_stiffness` newtons a metre in series, infinitely stiff for steel
-    /// and wood.
+    /// The blow a tool of `tool_mass` kilograms puts on a bone of `part` that
+    /// meets it with `part_mass` ([`World::mass_struck`]) under `cover_mm` of
+    /// flesh, driving into it at `speed` pixels a second (see the module notes).
+    /// The tool itself gives as a spring of `tool_stiffness` newtons a metre in
+    /// series, infinitely stiff for steel and wood.
     pub(super) fn blow_on_bone(
         &self,
         part: BonePart,
@@ -505,40 +505,28 @@ mod tests {
         assert!(front.figure > 0.0 && back.figure > 0.0);
     }
 
+    /// The force of a blow on a whole bone of `part` (`World::blow_on_bone`).
+    fn blow(
+        world: &World,
+        part: BonePart,
+        tool_mass: f64,
+        tool_stiffness: f64,
+        speed: f64,
+        cover: f64,
+    ) -> f64 {
+        let mass = struck_mass(part);
+        world
+            .blow_on_bone(part, mass, tool_mass, tool_stiffness, speed, cover)
+            .force
+    }
+
     #[test]
     fn a_blow_grows_with_speed_and_softens_under_flesh() {
         let world = body();
-        let slow = world
-            .blow_on_bone(
-                BonePart::Forearm,
-                struck_mass(BonePart::Forearm),
-                0.8,
-                f64::INFINITY,
-                1000.0,
-                10.0,
-            )
-            .force;
-        let fast = world
-            .blow_on_bone(
-                BonePart::Forearm,
-                struck_mass(BonePart::Forearm),
-                0.8,
-                f64::INFINITY,
-                2000.0,
-                10.0,
-            )
-            .force;
+        let slow = blow(&world, BonePart::Forearm, 0.8, f64::INFINITY, 1000.0, 10.0);
+        let fast = blow(&world, BonePart::Forearm, 0.8, f64::INFINITY, 2000.0, 10.0);
         assert!((fast / slow - 2.0).abs() < 1.0e-9, "{}", fast / slow);
-        let covered = world
-            .blow_on_bone(
-                BonePart::Forearm,
-                struck_mass(BonePart::Forearm),
-                0.8,
-                f64::INFINITY,
-                1000.0,
-                25.0,
-            )
-            .force;
+        let covered = blow(&world, BonePart::Forearm, 0.8, f64::INFINITY, 1000.0, 25.0);
         let share = covered / slow;
         let expected: f64 =
             ((1.0 + 10.0 / COVER_SOFTENING_MM) / (1.0 + 25.0 / COVER_SOFTENING_MM)).sqrt();
@@ -546,26 +534,8 @@ mod tests {
             (share - expected).abs() < 1.0e-9,
             "{share} against {expected}"
         );
-        let thick = world
-            .blow_on_bone(
-                BonePart::Forearm,
-                struck_mass(BonePart::Forearm),
-                0.8,
-                f64::INFINITY,
-                1000.0,
-                500.0,
-            )
-            .force;
-        let bare = world
-            .blow_on_bone(
-                BonePart::Forearm,
-                struck_mass(BonePart::Forearm),
-                0.8,
-                f64::INFINITY,
-                1000.0,
-                0.0,
-            )
-            .force;
+        let thick = blow(&world, BonePart::Forearm, 0.8, f64::INFINITY, 1000.0, 500.0);
+        let bare = blow(&world, BonePart::Forearm, 0.8, f64::INFINITY, 1000.0, 0.0);
         assert!((thick / bare - MIN_COVER_SHARE).abs() < 1.0e-9);
     }
 
@@ -575,26 +545,8 @@ mod tests {
     #[test]
     fn a_striker_that_gives_strikes_bone_more_softly() {
         let world = body();
-        let rigid = world
-            .blow_on_bone(
-                BonePart::Forearm,
-                struck_mass(BonePart::Forearm),
-                2.9,
-                f64::INFINITY,
-                2500.0,
-                8.0,
-            )
-            .force;
-        let fist = world
-            .blow_on_bone(
-                BonePart::Forearm,
-                struck_mass(BonePart::Forearm),
-                2.9,
-                40_000.0,
-                2500.0,
-                8.0,
-            )
-            .force;
+        let rigid = blow(&world, BonePart::Forearm, 2.9, f64::INFINITY, 2500.0, 8.0);
+        let fist = blow(&world, BonePart::Forearm, 2.9, 40_000.0, 2500.0, 8.0);
         let flesh = BARE_BONE_STIFFNESS / (1.0 + 8.0 / COVER_SOFTENING_MM);
         let expected = (40_000.0 / (flesh + 40_000.0)).sqrt();
         assert!(
@@ -608,47 +560,11 @@ mod tests {
     fn a_heavy_tool_spends_more_of_its_blow_moving_a_light_limb() {
         let world = body();
         let speed = 1000.0;
-        let hammer_on_hand = world
-            .blow_on_bone(
-                BonePart::Hand,
-                struck_mass(BonePart::Hand),
-                4.5,
-                f64::INFINITY,
-                speed,
-                5.0,
-            )
-            .force;
-        let hammer_on_thigh = world
-            .blow_on_bone(
-                BonePart::Thigh,
-                struck_mass(BonePart::Thigh),
-                4.5,
-                f64::INFINITY,
-                speed,
-                5.0,
-            )
-            .force;
+        let hammer_on_hand = blow(&world, BonePart::Hand, 4.5, f64::INFINITY, speed, 5.0);
+        let hammer_on_thigh = blow(&world, BonePart::Thigh, 4.5, f64::INFINITY, speed, 5.0);
         assert!(hammer_on_hand < hammer_on_thigh * 0.5);
-        let bat_on_hand = world
-            .blow_on_bone(
-                BonePart::Hand,
-                struck_mass(BonePart::Hand),
-                0.8,
-                f64::INFINITY,
-                speed,
-                5.0,
-            )
-            .force;
-        let bat_on_thigh = world
-            .blow_on_bone(
-                BonePart::Thigh,
-                struck_mass(BonePart::Thigh),
-                0.8,
-                f64::INFINITY,
-                speed,
-                5.0,
-            )
-            .force;
+        let bat_on_hand = blow(&world, BonePart::Hand, 0.8, f64::INFINITY, speed, 5.0);
+        let bat_on_thigh = blow(&world, BonePart::Thigh, 0.8, f64::INFINITY, speed, 5.0);
         assert!(bat_on_hand > bat_on_thigh * 0.6);
     }
 

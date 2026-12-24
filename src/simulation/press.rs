@@ -2,12 +2,11 @@
 //! them grows from substep to substep until his flesh and his bones keep out
 //! of the tool, and he gets exactly what the tool loses.
 //!
-//! Until v0.33 a tool put the flesh it touched half way out of itself afresh in
-//! each pass, with no push carried from the pass before, was given back a
-//! seventh of what the flesh took, and set the bones aside by how deep it lay
-//! in them. Weighed in the air (`struck.rs`, 2026-12-24), he got 0.30 of what a
-//! sledgehammer lost to him, 0.64 of what a bat did, and in single blows
-//! nothing at all or half as much again.
+//! Before (until 2026-12-25) a tool put the flesh it touched half way out of
+//! itself afresh in each pass, with no push carried from the pass before, was
+//! given back a seventh of what the flesh took, and set the bones aside by how
+//! deep it lay in them. Weighed in the air (`struck.rs`), he got 0.35 of what a
+//! sledgehammer lost to him, and 0.63 of what a bat did.
 //!
 //! A contact is solved as Box2D v3 solves one (Erin Catto, MIT,
 //! `contact_solver.c`): its impulse gathers over the passes, only ever pushes,
@@ -162,6 +161,15 @@ struct Out {
     real: f64,
 }
 
+/// Whether the place `along` bone `bone`, as a share of its length, lies over
+/// the top end of a thigh bone: the leg's round top and the bone's head in it
+/// are the inside of the hip, and what a tool meets there is the trunk. A bar
+/// pushed into his belly met them as well, and the belly pushed back twice as
+/// hard as a real one.
+fn in_the_hip(bone: &BoneSegment, along: f64) -> bool {
+    bone.part == BonePart::Thigh && !bone.broken_start && along <= 0.0
+}
+
 /// How hard an arm pushes a tool against him at most, in newtons, and how it
 /// follows the hand: its pull for each metre the hand leads, and for each metre
 /// a second it goes faster. Men push with 110 to 200 N standing on a floor of
@@ -305,9 +313,12 @@ impl World {
             before.map_or_else(Default::default, |before| (before.touches, before.bones));
         let touches: Vec<Touch> = (self.points.iter().enumerate())
             .filter(|&(index, point)| {
+                let hold = self.point_holds[index].posture;
+                let bone = self.bones.get(hold.bones[0]);
                 !point.pinned
                     && is_flesh(&self.flesh, index)
                     && !self.moves_as_bone(index)
+                    && !bone.is_some_and(|bone| in_the_hip(bone, hold.tau[0]))
                     && (on_the_way.iter())
                         .any(|shape| sample_point_contact(point.previous, shape).distance <= reach)
             })
@@ -414,7 +425,8 @@ impl World {
         };
         let nearest = closest_segment_points(shape.axis_start, shape.axis_end, rod.a, rod.b);
         let touching = shape.radius + rod.radius;
-        if nearest.distance > near + touching + self.max_figure_cover() {
+        let too_far = nearest.distance > near + touching + self.max_figure_cover();
+        if too_far || in_the_hip(bone, nearest.t_b) {
             return None;
         }
         // A tool lying along a bone presses the middle of the stretch it lies

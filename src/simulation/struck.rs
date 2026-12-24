@@ -135,8 +135,9 @@ fn strike(scenario: &Scenario) -> Told {
 }
 
 /// He gets what a tool loses to him, wherever it strikes him, to within a
-/// twentieth: weighed in the air, where nothing else pushes him. Until v0.33
-/// he got 0.30 of what a sledgehammer lost, and 0.64 of what a bat did.
+/// twentieth: weighed in the air, where nothing else pushes him. Before
+/// 2026-12-25 he got 0.35 of what a sledgehammer lost, and 0.63 of what a bat
+/// did.
 #[test]
 fn he_gets_what_a_tool_loses() {
     let blows = [
