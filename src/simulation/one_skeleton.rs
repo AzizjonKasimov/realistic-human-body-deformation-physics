@@ -180,9 +180,15 @@ impl World {
         }
         for place in STEADY {
             let joint = model.joint(HINGES[place]);
-            if !tuning::trying("neck_weight") {
-                model.joints[joint].armature = NECK_WEIGHT;
-            }
+            model.joints[joint].armature = if tuning::trying("neck_10") {
+                0.01
+            } else if tuning::trying("neck_4") {
+                0.004
+            } else if tuning::trying("neck_2") {
+                0.002
+            } else {
+                NECK_WEIGHT
+            };
         }
         let metres = self.metres();
         let floor_y = self.floor_y;
