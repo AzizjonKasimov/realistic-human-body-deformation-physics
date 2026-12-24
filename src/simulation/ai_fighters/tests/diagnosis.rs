@@ -1100,7 +1100,7 @@ fn fight_findings(
                     "in the same {FIGHTS} random fights, {before:.0} punches landed on a head at minute {minute} and {after:.0} at the run's end"
                 )],
                 kind: "training: something in this run pays against landing".to_string(),
-                next: "find what pays against landing in this run (the style judge did, 2026-12-06; a cost charged during punches; a prize that makes the fighters lunge)".to_string(),
+                next: "find what pays against landing in this run (a cost charged during punches; a prize that makes the fighters lunge)".to_string(),
             });
         }
     } else if let Some(((_, first_hits), (_, last_hits))) = trend {
@@ -1112,7 +1112,7 @@ fn fight_findings(
                     "in practice, punches landing on a head went from {first_hits:.1} to {last_hits:.1} a fighter-minute, first minute to last"
                 )],
                 kind: "training: something in this run pays against landing".to_string(),
-                next: "find what pays against landing in this run (the style judge did, 2026-12-06; a cost charged during punches; a prize that makes the fighters lunge)".to_string(),
+                next: "find what pays against landing in this run (a cost charged during punches; a prize that makes the fighters lunge)".to_string(),
             });
         }
     }

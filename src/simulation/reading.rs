@@ -1,15 +1,15 @@
 //! How a side-view fighter stands, read as numbers for the movement AI: each
 //! joint's turn from the stance, and where its hips, fists and feet are
-//! (`Reading`). A pose of a recording is read the same way (`read_pose`), so
-//! that the style judge can set the two side by side (`one_ai.rs`). Every
-//! fighter is read by the frame it faces in, so an AI acts on what it saw as
-//! it learned whichever fighter it moves, a mirror image included.
+//! (`Reading`). Every fighter is read by the frame it faces in, so an AI acts
+//! on what it saw as it learned whichever fighter it moves, a mirror image
+//! included. The checks read a recorded person's pose the same way
+//! (`recorded_moves::read_pose`), to set the two side by side.
 
 use super::fighter::Rig;
 use super::mover::Frame;
 use super::training::{ACTION_SIZE, POSE_JOINTS, STEPS_PER_ACTION};
 use super::*;
-use crate::profile::{self, Hinge, Joints, Place, Stance};
+use crate::profile::Place;
 
 /// How the body stood, read the same way from the world and from a pose:
 /// each joint's turn (a pose's joints, then the toes, which no pose turns),
@@ -26,25 +26,6 @@ pub(crate) struct Reading {
 /// radians.
 pub(crate) fn lean_up(low: Place, high: Place) -> f64 {
     libm::atan2(high.0 - low.0, high.1 - low.1)
-}
-
-/// A pose read as a fighter built in `stance` is read: each joint's turn
-/// from the stance, as `World::aim_joints` asks it, and where its hips,
-/// fists, and feet are.
-pub(crate) fn read_pose(pose: &profile::Pose, stance: Stance) -> Reading {
-    let joints = Joints::of(pose);
-    let asked = joints.directions();
-    let stood = Joints::of(&stance.pose()).directions();
-    let mut turns = [0.0; ACTION_SIZE];
-    for (place, &hinge) in Hinge::ALL.iter().enumerate() {
-        turns[place] = wrap_angle(asked.turn(hinge) - stood.turn(hinge));
-    }
-    Reading {
-        turns,
-        hips: joints.hips,
-        fists: joints.knuckles,
-        feet: joints.ball,
-    }
 }
 
 /// Side-view fighter `body`'s bones by name, and the frame it faces in.

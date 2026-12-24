@@ -13,10 +13,10 @@ length, as XQC's weight normalisation keeps them, their batch norms plain,
 and the next layer, or the head, takes them in at zero weight. So the wider
 networks compute exactly what the narrower ones did, in play and in
 learning, until they learn to use the new units; `train.py --init
-NEW --actor-width ... --critic-width ...` goes on from them, the buffer and
-the judge included. It writes NEW/learner.pt, judge.pt, policy.pt, and
-ais/free.bin with the run's settings.txt, and checks that the widened actor
-and critics give what the old ones gave.
+NEW --actor-width ... --critic-width ...` goes on from them, the buffer
+included. It writes NEW/learner.pt, policy.pt, and ais/free.bin with the
+run's settings.txt, and checks that the widened actor and critics give what
+the old ones gave.
 """
 
 from __future__ import annotations
@@ -26,7 +26,6 @@ import shutil
 import sys
 from pathlib import Path
 
-import numpy as np
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -119,8 +118,6 @@ def main() -> None:
 
     args.out.mkdir(parents=True, exist_ok=True)
     torch.save({"clips": saved["clips"], "learner": learner}, args.out / "learner.pt")
-    if (args.source / "judge.pt").exists():
-        shutil.copyfile(args.source / "judge.pt", args.out / "judge.pt")
     state = new_actor.actor_state(0)
     folder = args.out / "ais"
     folder.mkdir(parents=True, exist_ok=True)

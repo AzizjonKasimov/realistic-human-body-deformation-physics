@@ -41,6 +41,8 @@ mod practice_pool;
 mod properties;
 mod reading;
 #[cfg(test)]
+mod recorded_moves;
+#[cfg(test)]
 mod relaxed;
 mod rib_cage;
 mod rise;
@@ -435,7 +437,7 @@ pub struct Materials {
     /// (`docs/INJURY_REFERENCE.md`, the ankle under load). The square
     /// stance alone turns the rear ankle 22 degrees up, a degree from that
     /// end, and the recorded steps a movement AI follows ask it up to 14
-    /// degrees past it (`training::print_recording_ranges`). A movement AI
+    /// degrees past it (`recorded_moves::print_recording_ranges`). A movement AI
     /// trained on a fighter built with 0.70, 40 degrees, learned its steps no
     /// better than one built with 0.40 (the README's Recorded Motion And The
     /// Movement AI). Read as the fighter is built.

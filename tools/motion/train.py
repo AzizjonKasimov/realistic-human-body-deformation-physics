@@ -20,15 +20,15 @@ numbers takes the new ones in at zero weight, its samples reading them as
 One command trains, exports, and checks:
 
   .venv_motion\\Scripts\\python.exe -I tools\\motion\\train.py --init RUN --out output\\movement_ai\\NEW_RUN
-      [--minutes 5] [--style-share 0.5] [--envs 48] [--threads 8] [--groups 2] [--set NAME=VALUE ...]
+      [--minutes 5] [--envs 48] [--threads 8] [--groups 2] [--set NAME=VALUE ...]
 
 It practises for --minutes (or --stop-samples), then writes into --out:
 `one_ai_log.csv` (the practice, a row each 64 steps), `policy.pt` (the
-actor), `learner.pt` and `judge.pt` (everything to go on learning from),
-`ais/` (`free.bin`, the AI as the engine reads it (`export_policy.py`), which
-the game's fighters play when RP_AIS names the folder, with the body it
-learned on, `settings.txt`, and how it was paid, `pay.txt`), `summary.txt`
-(what it practised, how it went, and where the time went), and `checkup.txt`
+actor), `learner.pt` (everything to go on learning from), `ais/` (`free.bin`,
+the AI as the engine reads it (`export_policy.py`), which the game's fighters
+play when RP_AIS names the folder, with the body it learned on,
+`settings.txt`, and how it was paid, `pay.txt`), `summary.txt` (what it
+practised, how it went, and where the time went), and `checkup.txt`
 (`checkup.py`: what is wrong with the AI and what to work on).
 
 Each step's updates run on the GPU while the engine steps on the CPU:
@@ -105,16 +105,9 @@ class Engine:
         header = self.process.stdout.readline().decode().split()
         sizes = dict(part.split("=") for part in header[1:])
         self.obs, self.act, self.envs = int(sizes["obs"]), int(sizes["act"]), int(sizes["envs"])
-        # How many numbers say what each fighter did over its action, for the
-        # judge.
-        self.amp = int(sizes["amp"])
         # How many numbers at the end of what each fighter sees are for the
         # critics alone (`--critic-inputs`): the actor reads all but these.
         self.critic = int(sizes.get("critic", 0))
-        self.amp_seen = None
-        # Whether a blow landed by each fighter or on it lately, what it did
-        # then not to be judged (`ai_fighters::BLOW_HOLD`).
-        self.blows = None
         # The pairs' groups, each its fighters' (first, end), that can be
         # under way at once (`--groups`: `start` and `wait`).
         bounds = [int(part) for part in sizes["groups"].split(",")]
@@ -127,13 +120,11 @@ class Engine:
             raise RuntimeError("the engine stopped")
         return np.frombuffer(data, dtype=dtype)
 
-    def reset(self):
-        """What each fighter sees, and the move it is asked for, by its place
-        in `one_ai.MOVES`."""
+    def reset(self) -> np.ndarray:
+        """What each fighter sees at the start of a try."""
         self.process.stdin.write(b"R")
         self.process.stdin.flush()
-        seen = self._read(self.envs * self.obs, "<f4").reshape(self.envs, self.obs)
-        return seen, self._read(self.envs, "u1")
+        return self._read(self.envs * self.obs, "<f4").reshape(self.envs, self.obs)
 
     def start(self, group: int, actions: np.ndarray):
         """Hands group `group`'s fighters' actions in (`self.groups`) and
@@ -146,9 +137,8 @@ class Engine:
     def wait(self, group: int):
         """What came of group `group`'s actions, handed in by `start`: what
         each of its fighters sees for its next action, what each saw as its
-        action ended in the move that played it, the rewards, how tries
-        ended (0 going on, 1 fell, 2 time up, 4 took no action), and each
-        fighter's move now; `amp_seen` and `blows` are then theirs."""
+        action ended in the move that played it, the rewards, and how tries
+        ended (0 going on, 1 fell, 2 time up, 4 took no action)."""
         self.process.stdin.write(b"W" + bytes([group]))
         self.process.stdin.flush()
         first, end = self.groups[group]
@@ -157,19 +147,7 @@ class Engine:
         after = self._read(count * self.obs, "<f4").reshape(count, self.obs)
         rewards = self._read(count, "<f4")
         ended = self._read(count, "u1")
-        numbers = self._read(count, "u1")
-        self.amp_seen = self._read(count * self.amp, "<f4").reshape(count, self.amp).copy()
-        self.blows = self._read(count, "u1").astype(bool)
-        return seen, after, rewards, ended, numbers
-
-    def reference(self):
-        """What the recordings did over each thirtieth of a second, for the
-        judge, and each one's move (`rp::training::amp_reference`)."""
-        self.process.stdin.write(b"A")
-        self.process.stdin.flush()
-        count = int(self._read(1, "<u4")[0])
-        features = self._read(count * self.amp, "<f4").reshape(count, self.amp).copy()
-        return features, self._read(count, "u1").copy()
+        return seen, after, rewards, ended
 
     def practice_line(self) -> str:
         """How the practice went since it was last asked
@@ -263,11 +241,10 @@ def warm_start(learner, run: Path, obs: int, act: int, critic_only: int = 0) -> 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", type=Path, default=REPO / "output" / "movement_ai" / "run")
-    parser.add_argument("--init", type=Path, required=True, metavar="RUN", help="the run to go on from: its AI, critics, practice and judge")
+    parser.add_argument("--init", type=Path, required=True, metavar="RUN", help="the run to go on from: its AI, critics and practice")
     parser.add_argument("--minutes", type=float, default=0, help="how long to practise")
     parser.add_argument("--max-try", type=float, default=None, help="end a try after this many seconds (a time limit, not a failure; 20 s with --fight-on, if not given)")
     parser.add_argument("--groups", type=int, default=2, help="the pairs in this many groups, the engine stepping one while the learner reads what another gave (1: all at once)")
-    parser.add_argument("--style-share", type=float, default=0.5, help="the share of the reward for moving as the recordings do")
     parser.add_argument("--actor-rate", type=float, default=3e-4, help="the AI's own learning rate in practice: XQC's 3e-4 (the default since 2026-12-08; it was 3e-5, which the user's direction of 2026-12-06 set aside)")
     parser.add_argument("--entropy-per-action", type=float, default=-0.5, help="how widely the AI tries actions around its own, as XQC's entropy target for each action: XQC's own -0.5, a spread of about 0.15 before the tanh (the default since 2026-12-08); -2 about 0.03")
     parser.add_argument("--anchor", type=float, default=0.0, help="how strongly practice keeps the AI's actions near those it took (TD3+BC); 0, none, as XQC (the default since 2026-12-08; it was 2)")
@@ -363,7 +340,6 @@ def main():
         help="the critics also see what the AI does not (the floor's push on the feet; the other fighter's hips, fists, lean and move), after all it sees; the AI's own inputs unchanged (asymmetric actor-critic)",
     )
     parser.add_argument("--fresh-buffer", action="store_true", help="leave the run's buffer behind (its samples gathered under other rewards or recordings)")
-    parser.add_argument("--judge-window", type=int, default=1, help="how many actions in a row the style judge sees (one cannot show a shake)")
     parser.add_argument("--critic-depth", type=int, default=4)
     parser.add_argument("--set", action="append", default=[], metavar="NAME=VALUE", help="change one of the fighters' Materials, as strike_scenarios --set does (repeatable)")
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")

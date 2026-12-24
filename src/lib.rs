@@ -2,6 +2,7 @@ pub mod draw;
 pub mod inspect;
 mod mesh;
 mod profile;
+#[cfg(test)]
 mod recorded;
 pub mod scenarios;
 mod silhouette;

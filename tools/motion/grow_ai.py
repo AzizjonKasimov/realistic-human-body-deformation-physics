@@ -27,18 +27,17 @@ the trunk's aims at 0, which holds the stance's own turn
 action's head up to full length at the first update, so those rows are
 marked growing (`xqc.Actors`): they keep the length they learn until they
 reach 1. The replay buffer, gathered on the old body, is left behind; the
-critics, the temperature, the reward scale and the judge come along.
+critics, the temperature and the reward scale come along.
 
-It writes NEW_RUN/learner.pt (for `train.py --init NEW_RUN`),
-judge.pt, policy.pt, and ais/free.bin with its settings.txt, so that the grown
-AI can be measured on the new body before it practises (`RP_AIS`).
+It writes NEW_RUN/learner.pt (for `train.py --init NEW_RUN`), policy.pt, and
+ais/free.bin with its settings.txt, so that the grown AI can be measured on
+the new body before it practises (`RP_AIS`).
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import shutil
 import sys
 from pathlib import Path
 
@@ -177,7 +176,7 @@ def actor_outputs(state: dict, obs: int, act: int, seen: np.ndarray) -> tuple:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--from", dest="source", type=Path, required=True, help="the one-AI run to grow (its learner.pt and judge.pt)")
+    parser.add_argument("--from", dest="source", type=Path, required=True, help="the one-AI run to grow (its learner.pt)")
     parser.add_argument("--bodies", type=Path, required=True, help="print_bodies_for_growing's output")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--set", action="append", default=[], metavar="NAME=VALUE", help="the new body's settings, for its settings.txt")
@@ -243,8 +242,6 @@ def main() -> None:
 
     args.out.mkdir(parents=True, exist_ok=True)
     torch.save({"clips": ["all"], "learner": learner}, args.out / "learner.pt")
-    if (args.source / "judge.pt").exists():
-        shutil.copyfile(args.source / "judge.pt", args.out / "judge.pt")
 
     # Checks: the grown actor on the new body's settled fighters gives the
     # old one's settled action moved by `moved`, and the trunk at its stance.
