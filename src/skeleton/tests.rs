@@ -65,6 +65,61 @@ fn set_arms(skeletons: &mut Skeletons, striking: &[f64]) {
     }
 }
 
+/// Forty moments of two fighters standing, punching, falling and lying on each
+/// other end a step as fast as the real MuJoCo ends it
+/// (`export_skeleton.py --keep`), on the body the game's fighters have.
+#[test]
+fn steps_as_mujoco_does() {
+    let model = Model::read(include_str!("../trained/skeleton.txt"));
+    let bytes = include_bytes!("moments.bin");
+    let whole = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+    let (rows, wide) = (whole(0), whole(4));
+    let numbers: Vec<f64> = bytes[8..]
+        .chunks_exact(8)
+        .map(|eight| f64::from_le_bytes(eight.try_into().unwrap()))
+        .collect();
+    assert_eq!(numbers.len(), rows * wide);
+    let (joints, muscles, switching) = (model.joints.len(), model.muscles.len(), model.switching);
+    let mut skeletons = two(model);
+    let (mut touched_floor, mut touched_other) = (0, 0);
+    for (row, moment) in numbers.chunks_exact(wide).enumerate() {
+        let mut take = Take(moment);
+        set_arms(&mut skeletons, take.next(4));
+        let (at, speed) = (take.next(2 * joints), take.next(2 * joints));
+        let (switched, told) = (take.next(2 * switching), take.next(2 * muscles));
+        for (f, fighter) in skeletons.fighters.iter_mut().enumerate() {
+            let mine = f * joints..(f + 1) * joints;
+            fighter.at.copy_from_slice(&at[mine.clone()]);
+            fighter.speed.copy_from_slice(&speed[mine]);
+            fighter
+                .switched
+                .copy_from_slice(&switched[f * switching..(f + 1) * switching]);
+            fighter
+                .told
+                .copy_from_slice(&told[f * muscles..(f + 1) * muscles]);
+        }
+        skeletons.step();
+        let theirs = take.next(2 * joints);
+        for (f, fighter) in skeletons.fighters.iter().enumerate() {
+            for (j, mine) in fighter.speed.iter().enumerate() {
+                let off = (mine - theirs[f * joints + j]).abs();
+                let name = &skeletons.model.joints[j].name;
+                assert!(
+                    off < 1e-6,
+                    "moment {row}: {name} of fighter {f} off by {off:.1e} rad/s"
+                );
+            }
+        }
+        touched_floor += usize::from(skeletons.contacts.iter().any(|one| one.from.is_none()));
+        touched_other += usize::from(skeletons.contacts.iter().any(|one| one.from.is_some()));
+    }
+    // They meet the floor and each other, or the moments show little.
+    assert!(
+        touched_floor > rows / 2 && touched_other > rows / 10,
+        "{touched_floor}, {touched_other}"
+    );
+}
+
 /// `cargo test --release --lib print_against_mujoco -- --ignored --nocapture`:
 /// each moment `export_skeleton.py` wrote, stepped here, and how far every
 /// part of the step lies from the real MuJoCo's.

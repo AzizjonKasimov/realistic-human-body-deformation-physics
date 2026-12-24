@@ -206,7 +206,10 @@ pub struct Mover {
     /// How far each joint was turned from the stance on the last step, in
     /// the order of [`Hinge::ALL`], and where each end of the hips was put,
     /// from which the aims' speeds follow.
-    last_turns: Option<[f64; 16]>,
+    pub(super) last_turns: Option<[f64; 16]>,
+    /// The same as asked, before the muscles' lag (`one_skeleton.rs`, whose
+    /// muscles have their own).
+    pub(super) asked_turns: Option<[f64; 16]>,
     pub(super) last_hips: Option<[Vec2; 2]>,
     /// How the movement AI, or training, has its joints turned now
     /// (`ai_fighters.rs`, `training.rs`); none while it stands in its stance
@@ -275,6 +278,7 @@ impl Mover {
             shoved: None,
             strike: None,
             last_turns: None,
+            asked_turns: None,
             last_hips: None,
             driven: None,
         }
@@ -1055,6 +1059,7 @@ impl World {
         let stood = built.directions();
         let within = rig.aims_within_ranges();
         let mut turns = [0.0; 16];
+        let mut before_lag = [0.0; 16];
         for (place, &hinge) in Hinge::ALL.iter().enumerate() {
             // The window's angles run the other way from the figure's for
             // a fighter facing right, and the same way for its mirror image.
@@ -1080,6 +1085,7 @@ impl World {
             // that share of the way from where it was toward the turn asked,
             // the way round inside the range, and the muscles' damping holds
             // the joint to the aim's speed as it moves so.
+            before_lag[place] = turn;
             let lag = self.materials.muscle_lag;
             if let (true, Some(last)) = (lag > 0.0 && mover.driven.is_some(), mover.last_turns) {
                 let toward = if range.is_some() {
@@ -1122,6 +1128,7 @@ impl World {
             }
         }
         mover.last_turns = Some(turns);
+        mover.asked_turns = Some(before_lag);
         // The toes of a whole foot pressed or lifted by their own muscles
         // (`feet.rs`).
         for side in Side::BOTH {

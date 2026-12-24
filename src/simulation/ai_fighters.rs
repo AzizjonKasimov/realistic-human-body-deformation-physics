@@ -469,6 +469,7 @@ impl World {
                 state.ai = Some(AiMover::new());
             }
         }
+        self.put_on_skeletons();
     }
 
     /// Whether the AI moves body `body` now: a fighter the AI moves, but not

@@ -65,7 +65,11 @@ impl World {
     fn borne_piece(&self, end: &BonyEnd) -> Option<(sides::BonePiece, Vec2)> {
         let bone = self.bones.get(end.bone)?;
         let at = bone.previous_a;
-        if bone.pinned || bone.fractured || at.y <= self.floor_y - end.rest {
+        if bone.pinned
+            || bone.fractured
+            || at.y <= self.floor_y - end.rest
+            || self.on_skeleton(end.bone)
+        {
             return None;
         }
         Some((self.bone_pieces.get(end.bone)?.clone()?, at))

@@ -96,11 +96,17 @@ pub struct Fighter {
     pub pulls: Vec<f64>,
     /// What all of them together pull each joint with, within its strength.
     pub muscles: Vec<f64>,
+    /// What each was asked to pull with, before any strength held it back.
+    pub asked: Vec<f64>,
+    /// How each muscle pulls now (`Muscle::gain`, `Muscle::bias`), and how
+    /// strong each joint's and each long muscle's are each way: the model's,
+    /// until the caller sets this fighter's own.
+    pub gains: Vec<[[f64; 3]; 2]>,
+    pub strength: Vec<Option<[f64; 2]>>,
+    pub long_strength: Vec<[f64; 2]>,
 
-    /// Each bone's place and turn, and that turn's cosine and sine.
-    pub(super) place: Vec<Vec2>,
-    pub(super) turn: Vec<f64>,
-    pub(super) facing_of: Vec<Vec2>,
+    /// How each bone lies as the step begins.
+    pub(super) lies: Vec<Lie>,
     /// The place it is all reckoned about: its root's.
     pub(super) about: Vec2,
     /// What each joint moves by turning or sliding by 1.
@@ -111,6 +117,8 @@ pub struct Fighter {
     heft: Vec<Heft>,
     pub(super) mass: Vec<f64>,
     factored: Vec<f64>,
+    /// The same for the step itself (`brace`).
+    braced: Vec<f64>,
     /// Weight and swing: what it takes to hold each joint's speed (`qfrc_bias`).
     pub(super) bears: Vec<f64>,
     /// Everything but joint ends and contacts (`qfrc_smooth`), and the gain in
@@ -121,6 +129,50 @@ pub struct Fighter {
     pub(super) held: Vec<f64>,
     /// How each pull falls with its joints' speeds, for the step itself.
     pub(super) slows: Vec<f64>,
+    /// Where the step under way takes each joint and how fast, and the bones
+    /// with them (`look_ahead`).
+    pub(super) next_at: Vec<f64>,
+    pub(super) next_speed: Vec<f64>,
+    pub(super) next: Vec<Lie>,
+}
+
+/// How a bone lies: its place, its turn, and the turn's cosine and sine.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Lie {
+    pub place: Vec2,
+    pub turn: f64,
+    pub facing: Vec2,
+}
+
+/// How each bone lies with the joints at `at` (`mj_kinematics`), and the way
+/// each slide slides then, told to `slides`.
+fn lie(model: &Model, at: &[f64], lies: &mut [Lie], mut slides: impl FnMut(usize, Vec2)) {
+    for (index, link) in model.links.iter().enumerate() {
+        let from = link.parent.map_or(
+            Lie {
+                facing: [1.0, 0.0],
+                ..Lie::default()
+            },
+            |parent| lies[parent],
+        );
+        let (mut place, mut turn) = (add(from.place, turned(from.facing, link.at)), from.turn);
+        for j in link.joints.clone() {
+            let moved = at[j] - model.joints[j].built;
+            match model.joints[j].way {
+                Way::Slide(way) => {
+                    let way = turned(from.facing, way);
+                    place = add(place, scale(way, moved));
+                    slides(j, way);
+                }
+                Way::Turn => turn += moved,
+            }
+        }
+        lies[index] = Lie {
+            place,
+            turn,
+            facing: [libm::cos(turn), libm::sin(turn)],
+        };
+    }
 }
 
 impl Fighter {
@@ -139,9 +191,19 @@ impl Fighter {
             gained: vec![0.0; joints],
             pulls: vec![0.0; model.muscles.len()],
             muscles: vec![0.0; joints],
-            place: vec![[0.0; 2]; links],
-            turn: vec![0.0; links],
-            facing_of: vec![[1.0, 0.0]; links],
+            asked: vec![0.0; model.muscles.len()],
+            gains: model
+                .muscles
+                .iter()
+                .map(|muscle| [muscle.gain, muscle.bias])
+                .collect(),
+            strength: model.joints.iter().map(|joint| joint.strength).collect(),
+            long_strength: model
+                .long_muscles
+                .iter()
+                .map(|long| long.strength)
+                .collect(),
+            lies: vec![Lie::default(); links],
             about: [0.0; 2],
             moves: vec![Motion::default(); joints],
             going: vec![Motion::default(); links],
@@ -149,11 +211,15 @@ impl Fighter {
             heft: vec![Heft::default(); links],
             mass: vec![0.0; joints * joints],
             factored: vec![0.0; joints * joints],
+            braced: vec![0.0; joints * joints],
             bears: vec![0.0; joints],
             smooth: vec![0.0; joints],
             free: vec![0.0; joints],
             held: vec![0.0; joints],
             slows: vec![0.0; joints * joints],
+            next_at: vec![0.0; joints],
+            next_speed: vec![0.0; joints],
+            next: vec![Lie::default(); links],
         };
         fighter.settle_places(model);
         fighter
@@ -162,37 +228,17 @@ impl Fighter {
     /// Where each bone is, what each joint moves, and how fast each bone goes
     /// (`mj_kinematics`, `mj_comPos`, `mj_comVel`).
     pub(super) fn settle_places(&mut self, model: &Model) {
-        for (index, link) in model.links.iter().enumerate() {
-            let (mut place, mut turn, facing) = match link.parent {
-                Some(parent) => (
-                    add(self.place[parent], turned(self.facing_of[parent], link.at)),
-                    self.turn[parent],
-                    self.facing_of[parent],
-                ),
-                None => (link.at, 0.0, [1.0, 0.0]),
-            };
-            for j in link.joints.clone() {
-                let moved = self.at[j] - model.joints[j].built;
-                match model.joints[j].way {
-                    Way::Slide(way) => {
-                        let way = turned(facing, way);
-                        place = add(place, scale(way, moved));
-                        self.moves[j] = Motion { turn: 0.0, go: way };
-                    }
-                    Way::Turn => turn += moved,
-                }
-            }
-            self.place[index] = place;
-            self.turn[index] = turn;
-            self.facing_of[index] = [libm::cos(turn), libm::sin(turn)];
-        }
-        self.about = self.place[0];
+        let moves = &mut self.moves;
+        lie(model, &self.at, &mut self.lies, |j, way| {
+            moves[j] = Motion { turn: 0.0, go: way }
+        });
+        self.about = self.lies[0].place;
         for (index, link) in model.links.iter().enumerate() {
             let hinge = link.joints.end - 1;
             if model.joints[hinge].way == Way::Turn {
                 self.moves[hinge] = Motion {
                     turn: 1.0,
-                    go: quarter(sub(self.about, self.place[index])),
+                    go: quarter(sub(self.about, self.lies[index].place)),
                 };
             }
             let mut going = link
@@ -215,8 +261,8 @@ impl Fighter {
         for (index, link) in model.links.iter().enumerate() {
             let middle = sub(
                 add(
-                    self.place[index],
-                    turned(self.facing_of[index], link.centre),
+                    self.lies[index].place,
+                    turned(self.lies[index].facing, link.centre),
                 ),
                 self.about,
             );
@@ -276,6 +322,12 @@ impl Fighter {
         }
     }
 
+    /// The mass split for solving with it (`mj_factorM`).
+    pub(super) fn split_mass(&mut self, model: &Model) {
+        self.factored.copy_from_slice(&self.mass);
+        factor(model, &mut self.factored);
+    }
+
     /// The gain in speed with no joint at its end and nothing touching
     /// (`mj_passive`, `mj_fwdAcceleration`).
     pub(super) fn free_fall(&mut self, model: &Model) {
@@ -283,37 +335,63 @@ impl Fighter {
             let springs = -joint.spring * (self.at[j] - joint.rest) - joint.damping * self.speed[j];
             self.smooth[j] = springs - self.bears[j] + self.pushed[j] + self.muscles[j];
         }
-        self.factored.copy_from_slice(&self.mass);
-        factor(model, &mut self.factored);
         self.free.copy_from_slice(&self.smooth);
         solve(model, &self.factored, &mut self.free);
     }
 
-    /// The step itself (`mj_implicitSkip`, `mj_advance`): the damping and the
-    /// muscles' slowing taken over the step, so that a stiff muscle does not
-    /// shake a light bone, the speeds first and the joints by the new speeds.
-    pub(super) fn go_on(&mut self, model: &Model) {
+    /// The damping and the muscles' slowing taken over the step itself
+    /// (`mj_implicitSkip`), so that a stiff muscle does not shake a light bone.
+    pub(super) fn brace(&mut self, model: &Model) {
         let count = model.joints.len();
         for (j, joint) in model.joints.iter().enumerate() {
             for &k in &model.chains[j] {
-                self.factored[j * count + k] =
+                self.braced[j * count + k] =
                     self.mass[j * count + k] + model.step * self.slows[j * count + k];
             }
-            self.factored[j * count + j] += model.step * joint.damping;
+            self.braced[j * count + j] += model.step * joint.damping;
         }
-        factor(model, &mut self.factored);
-        let mut gain: Vec<f64> = self
-            .smooth
-            .iter()
-            .zip(&self.held)
-            .map(|(smooth, held)| smooth + held)
-            .collect();
-        solve(model, &self.factored, &mut gain);
+        factor(model, &mut self.braced);
+    }
+
+    /// Where the step takes the joints as it is solved now (`mj_advance`): the
+    /// speeds first, and the joints by the new speeds.
+    pub(super) fn look_ahead(&mut self, model: &Model) {
+        for (gain, (smooth, held)) in self
+            .next_speed
+            .iter_mut()
+            .zip(self.smooth.iter().zip(&self.held))
+        {
+            *gain = smooth + held;
+        }
+        solve(model, &self.braced, &mut self.next_speed);
+        for j in 0..model.joints.len() {
+            self.next_speed[j] = self.speed[j] + model.step * self.next_speed[j];
+            self.next_at[j] = self.at[j] + model.step * self.next_speed[j];
+        }
+    }
+
+    /// The step made: the joints and muscles go on to where it took them.
+    pub(super) fn go_on(&mut self, model: &Model) {
         self.switch(model);
-        for j in 0..count {
-            self.speed[j] += model.step * gain[j];
-            self.at[j] += model.step * self.speed[j];
-        }
+        self.at.copy_from_slice(&self.next_at);
+        self.speed.copy_from_slice(&self.next_speed);
+    }
+
+    /// Lays the bones out where the step under way takes them (`place_ahead`).
+    pub fn lay_ahead(&mut self, model: &Model) {
+        lie(model, &self.next_at, &mut self.next, |_, _| {});
+    }
+
+    /// Where `place`, fixed on bone `link`, will be in the world as the step
+    /// under way ends (`lay_ahead`).
+    pub fn place_ahead(&self, model: &Model, link: usize, place: Vec2) -> Vec2 {
+        let lie = self.next[link];
+        self.in_world(model, add(lie.place, turned(lie.facing, place)))
+    }
+
+    /// How far joint `j` will be turned or slid as the step under way ends.
+    pub fn at_ahead(&self, j: usize) -> f64 {
+        self.next_at[j]
     }
 
     /// Adds a push `push` on bone `link` at `place`, both in the world's
@@ -363,7 +441,7 @@ impl Fighter {
     pub fn place_on(&self, model: &Model, link: usize, place: Vec2) -> Vec2 {
         self.in_world(
             model,
-            add(self.place[link], turned(self.facing_of[link], place)),
+            add(self.lies[link].place, turned(self.lies[link].facing, place)),
         )
     }
 
@@ -381,7 +459,7 @@ impl Fighter {
     /// counterclockwise in the world's frame.
     pub fn link_turn(&self, link: usize) -> [f64; 2] {
         [
-            self.turn[link] * self.facing,
+            self.lies[link].turn * self.facing,
             self.going[link].turn * self.facing,
         ]
     }

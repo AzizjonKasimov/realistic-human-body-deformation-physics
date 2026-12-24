@@ -749,7 +749,7 @@ impl World {
             let hold = self.foot_holds[index];
             let Some(piece) = piece
                 .as_ref()
-                .filter(|_| self.standing_foot(&hold).is_some())
+                .filter(|_| self.standing_foot(&hold).is_some() && !self.on_skeleton(hold.bone))
             else {
                 continue;
             };
@@ -982,6 +982,9 @@ impl World {
             let (Some(bone), Some(piece)) = (self.standing_foot(&hold), piece.as_ref()) else {
                 continue;
             };
+            if self.on_skeleton(hold.bone) {
+                continue;
+            }
             for end in 0..2 {
                 if hold.impulse[end] == Vec2::default() {
                     continue;
@@ -1107,7 +1110,7 @@ impl World {
             }
             // A back of vertebrae's long muscles are solved with its joints
             // (`spine.rs`).
-            if self.in_spine(index) {
+            if self.in_spine(index) || self.joint_on_skeleton(index) {
                 continue;
             }
             let turn = JointTurn::of(&joint, &self.bones);
@@ -1295,6 +1298,10 @@ impl World {
     pub(super) fn warm_start_joint_drives(&mut self, h: f64) {
         let sides = std::mem::take(&mut self.joint_sides);
         for index in 0..self.bone_joints.len() {
+            // A skeleton solved whole has its muscles in it.
+            if self.joint_on_skeleton(index) {
+                continue;
+            }
             let joint = self.bone_joints[index];
             let body = self.joint_body(&joint);
             let strength = self.muscle_strength(body) * self.rock_tone(body);

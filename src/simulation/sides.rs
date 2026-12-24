@@ -483,6 +483,7 @@ impl World {
         let bone = &mut self.bones[piece.bone];
         bone.a = add(bone.a, moved(bone.previous_a));
         bone.b = add(bone.b, moved(bone.previous_b));
+        self.shove_skeleton(piece.bone, shift, turn);
     }
 
     /// Turns a joint's two pieces against each other by the angular impulse
@@ -844,6 +845,7 @@ impl World {
                 );
                 point.position = add(point.position, scale(at, share));
             }
+            self.note_flesh_carried(bone, (shift, turn));
         }
     }
 }

@@ -721,6 +721,10 @@ impl World {
                 };
                 let keeps = self.bone_shapes[shape].flesh[place] * length * (1.0 - gives);
                 for (ground, out) in GROUNDS.iter().enumerate() {
+                    // The floor bears a skeleton solved whole itself.
+                    if ground == 0 && self.on_skeleton(self.carrier(index)) {
+                        continue;
+                    }
                     let bone = self.bone_as_carried(index);
                     let at = on_bone(bone.a, bone.b, tau, sigma);
                     let was = on_bone(bone.previous_a, bone.previous_b, tau, sigma);

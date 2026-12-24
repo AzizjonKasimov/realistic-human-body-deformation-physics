@@ -73,6 +73,7 @@ named_settings!(
     muscle_activation,
     muscle_speed_strength,
     joint_floor_passes,
+    one_skeleton,
     ai_sense_delay,
     ai_present_speeds,
     ai_sees_body,

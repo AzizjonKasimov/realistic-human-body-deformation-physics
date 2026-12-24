@@ -2,13 +2,13 @@
 reads it (`src/skeleton`), and steps of the real MuJoCo to check that solver by.
 
     .venv_mujoco\\Scripts\\python.exe -I tools\\motion\\mujoco\\export_skeleton.py [--pair FILE] [--out DIR]
-        [--seeds N] [--seconds S] [--every K]
+        [--seeds N] [--seconds S] [--every K] [--keep src/skeleton/moments.bin]
 
 Reads `pair.xml` (`build_model.py`, default `output/copy/pair.xml`) and writes
 into `--out` (default `output/skeleton`):
 
 - `skeleton.txt`: one fighter as MuJoCo compiled it, flat (x forward, z up),
-  a line for each body, joint, long muscle, muscle and shape, in metres,
+  a line for each body, joint, long muscle, muscle, engine's bone and shape, in metres,
   kilograms, seconds and radians. The second fighter is the first one's
   mirror image, so it needs only its shapes' own touch bits; the script stops
   if the two differ in anything else.
@@ -136,6 +136,22 @@ def skeleton_lines(m: mujoco.MjModel) -> list[str]:
         lines.append(f"muscle {m.actuator(i).name} {on} {int(m.actuator_trnid[i][0])} {num(dyn)} {num(*gain)} {num(*bias)} "
                      f"{num(*limits)} {int(m.actuator_forcelimited[i])} {num(*m.actuator_forcerange[i])}")
 
+    # The engine's own bones, by their numbers in a fighter: each one's ends on
+    # the body it moves with (`build_model.py`'s sites, and the toes' capsule).
+    for i in range(1, nb + 1):
+        name = m.body(i).name
+        if name.startswith("toes"):
+            g = m.geom(name).id
+            half = turned(m.geom_quat[g], [0, 0, m.geom_size[g][1]])
+            a, b = np.array(m.geom_pos[g]) - half, np.array(m.geom_pos[g]) + half
+            if np.linalg.norm(a) > np.linalg.norm(b):
+                a, b = b, a
+            bone = int(name[4:]) + 1
+        else:
+            bone = int(name[4:].split("_")[0])
+            a, b = (m.site_pos[m.site(f"bone{bone}_{end}").id] for end in "ab")
+        lines.append(f"bone {bone} {i - 1} {num(*flat(a))} {num(*flat(b))}")
+
     # The shapes that can touch anything; the second fighter's bits beside the
     # first's. The first fighter's own lie between the floor and the second's.
     first = [g for g in range(m.ngeom) if 1 <= m.geom_bodyid[g] <= nb]
@@ -235,6 +251,17 @@ def record_steps(m: mujoco.MjModel, out: Path, seeds: int, seconds: float, every
     with open(out / "steps.bin", "wb") as f:
         f.write(struct.pack("<II", *table.shape))
         f.write(table.astype("<f8").tobytes())
+    if args.keep:
+        # What a step starts from (the arms, the joints and their speeds, the
+        # muscles switched and told) and the speeds MuJoCo ends it with.
+        starts = 4 + 2 * m.nq + m.na + m.nu
+        after = starts + m.nv + m.nq
+        rows = table[np.linspace(0, len(table) - 1, args.keep_moments).round().astype(int)]
+        kept = np.concatenate([rows[:, :starts], rows[:, after:after + m.nv]], axis=1)
+        with open(args.keep, "wb") as f:
+            f.write(struct.pack("<II", *kept.shape))
+            f.write(kept.astype("<f8").tobytes())
+        print(f"{len(kept)} of them, their starts and speeds after alone -> {args.keep}")
     print(f"{len(records)} steps -> {out / 'steps.bin'}; contacts {np.mean(contacts):.1f} on average, {max(contacts)} at most, "
           f"the fighters touching in {touching}")
     print(f"MuJoCo at its usual tolerance against itself solved exactly, over one step: speeds {np.median(off_v):.2e} (middle), "
@@ -248,6 +275,8 @@ if __name__ == "__main__":
     parser.add_argument("--seeds", type=int, default=12)
     parser.add_argument("--seconds", type=float, default=4.0)
     parser.add_argument("--every", type=int, default=12)
+    parser.add_argument("--keep", type=Path, help="also write a few of the steps, briefly, for the engine's own test (src/skeleton/moments.bin)")
+    parser.add_argument("--keep-moments", type=int, default=40)
     args = parser.parse_args()
     args_pair = args.pair
     args.out.mkdir(parents=True, exist_ok=True)

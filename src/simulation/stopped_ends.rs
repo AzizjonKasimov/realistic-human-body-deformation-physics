@@ -79,7 +79,8 @@ impl World {
     pub(super) fn measure_stopped_ends(&mut self) {
         self.stopped_ends.clear();
         let strength = self.materials.stops_bear_floor.clamp(0.0, 1.0);
-        if strength <= 0.0 {
+        // A skeleton solved whole has its joints' ends in it.
+        if strength <= 0.0 || self.one_skeleton.is_some() {
             return;
         }
         // A foot takes the floor's push up with its shin, or gives it back,

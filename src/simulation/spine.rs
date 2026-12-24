@@ -510,7 +510,9 @@ impl World {
             for bone in spine.bones.into_iter().chain([neck]) {
                 self.vertebrae[bone] = true;
             }
-            self.spines.push(chain);
+            if !self.on_skeleton(neck) {
+                self.spines.push(chain);
+            }
         }
     }
 

@@ -1,0 +1,681 @@
+//! The side-view fighters' skeletons moved whole (`crate::skeleton`), as
+//! MuJoCo moves the copy of them their AI practises in, in place of joint by
+//! joint (`Materials::one_skeleton`; a trial of 2026-12-25).
+//!
+//! Joint by joint, a fighter's bones are held to each other by soft ties
+//! (`soft.rs`, `sides.rs`, `spine.rs`), its muscles turn two of them against
+//! each other (`stance.rs`) and its feet have holds of their own on the floor
+//! (`stance.rs`, `feet.rs`): whatever pushes one light bone flings it until
+//! the others hold it back. Here the skeleton is solved as one: its joints,
+//! their ends, its muscles and the floor under it.
+//!
+//! What stays the engine's: the flesh and all that pushes on it, the skin, the
+//! fists and what they strike. The two meet at the pieces, each bone with the
+//! flesh held to it (`sides.rs`), whose weight the skeleton's bones have:
+//! - What pushes a bone in a pass, with its flesh (`World::move_piece`) or
+//!   alone, as the flesh's ties pull it, is counted as the impulse it is and
+//!   given to the skeleton, which is solved again from the substep's beginning
+//!   with all it was given in it.
+//! - The bones are put where that takes them, to the last digit, so no joint
+//!   parts; and the flesh held to each goes with it as one piece, as the
+//!   joints moved it before.
+
+use super::reading::fighter_of;
+use super::stance::speed_strength;
+use super::*;
+use crate::skeleton::{Model, Pulls, Skeletons};
+
+/// The skeleton as MuJoCo compiled it from the engine's own
+/// (`tools/motion/mujoco/export_skeleton.py`).
+const SKELETON: &str = include_str!("../trained/skeleton.txt");
+
+/// The AI's joints (`profile::Hinge::ALL`) by the names they have there.
+const HINGES: [&str; 16] = [
+    "lower_back",
+    "middle_back",
+    "neck",
+    "head",
+    "lead_shoulder",
+    "lead_elbow",
+    "lead_wrist",
+    "lead_hip",
+    "lead_knee",
+    "lead_ankle",
+    "rear_shoulder",
+    "rear_elbow",
+    "rear_wrist",
+    "rear_hip",
+    "rear_knee",
+    "rear_ankle",
+];
+/// Those of them whose muscles do not weaken with speed in the practice
+/// (`build_model.SPEED_STRENGTH_JOINTS`): the neck's and the head's.
+const STEADY: [usize; 2] = [2, 3];
+/// The trunk's slides, the shoulders' and the hips', by their hinges' places.
+const SEATS: [usize; 4] = [4, 10, 7, 13];
+/// How long muscles take to switch on and off, in seconds
+/// (`stance::JointDrive::activation`).
+const SWITCH_ON: f64 = 0.015;
+const SWITCH_OFF: f64 = 0.05;
+
+type Metres = crate::skeleton::Vec2;
+
+/// The fighters on their skeletons.
+#[derive(Clone, Debug)]
+pub(super) struct OneSkeleton {
+    solved: Skeletons,
+    fighters: Vec<OnSkeleton>,
+    /// Which of a fighter's bones each of the world's bones is.
+    of_bone: Vec<Option<(usize, usize)>>,
+}
+
+/// One fighter on its skeleton.
+#[derive(Clone, Debug)]
+struct OnSkeleton {
+    body: usize,
+    facing: f64,
+    bones: Vec<OnBone>,
+    hinges: [OnHinge; 16],
+    /// The muscle and the joint of each of the trunk's slides (`SEATS`), where
+    /// its seat was built, and which way it slides.
+    seats: [(usize, usize, Vec2, Vec2); 4],
+    /// Each whole foot's toes: its hold, their joint, and the muscles that
+    /// press and that lift them.
+    toes: Vec<(usize, usize, [usize; 2])>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct OnHinge {
+    pulls: Pulls,
+    /// Its muscles: the servo, and the pull toward the aim's speed.
+    servo: usize,
+    pace: usize,
+    /// How far the muscles are switched on, turning it up and down.
+    on: [f64; 2],
+}
+
+/// One of the world's bones that the skeleton moves.
+#[derive(Clone, Copy, Debug)]
+struct OnBone {
+    bone: usize,
+    link: usize,
+    ends: [Metres; 2],
+    /// Where its ends were put last, and how far that moved them this substep.
+    put: [Vec2; 2],
+    went: [Vec2; 2],
+    /// Where its own speed would have taken them this substep.
+    free: [Vec2; 2],
+    /// What has moved it with its flesh since it was put (`move_piece`), and
+    /// what the flesh has been moved with it this substep.
+    shoved: (Vec2, f64),
+    carried: (Vec2, f64),
+}
+
+/// How far a piece moved and turned about its middle, for its bone's ends to
+/// have moved by `moved` from where they lay at `was`.
+fn as_one_piece(was: [Vec2; 2], moved: [Vec2; 2], centre: Vec2) -> (Vec2, f64) {
+    let along = subtract(was[1], was[0]);
+    let long = dot(along, along).max(EPSILON);
+    let turn = cross(along, subtract(moved[1], moved[0])) / long;
+    let middle = lerp(was[0], was[1], 0.5);
+    let shift = lerp(moved[0], moved[1], 0.5);
+    let swung = scale(soft::perpendicular(subtract(middle, centre)), turn);
+    (subtract(shift, swung), turn)
+}
+
+/// How a piece's motion moves what lay at `at`.
+fn moves(piece: (Vec2, f64), centre: Vec2, at: Vec2) -> Vec2 {
+    add(
+        piece.0,
+        scale(soft::perpendicular(subtract(at, centre)), piece.1),
+    )
+}
+
+impl World {
+    /// Whether the skeleton moves bone `bone`.
+    pub(super) fn on_skeleton(&self, bone: usize) -> bool {
+        self.one_skeleton
+            .as_ref()
+            .is_some_and(|one| one.of_bone.get(bone).is_some_and(Option::is_some))
+    }
+
+    /// Whether joint `joint` is one of a skeleton's own.
+    pub(super) fn joint_on_skeleton(&self, joint: usize) -> bool {
+        self.one_skeleton.is_some()
+            && self
+                .bone_joints
+                .get(joint)
+                .is_some_and(|joint| self.on_skeleton(joint.a) && self.on_skeleton(joint.b))
+    }
+
+    /// Metres for each pixel.
+    fn metres(&self) -> f64 {
+        self.mm_per_px() * 0.001
+    }
+
+    /// Puts every side-view fighter on a skeleton solved whole, as it stands
+    /// now (`Materials::one_skeleton`).
+    pub(super) fn put_on_skeletons(&mut self) {
+        if !self.materials.one_skeleton || self.one_skeleton.is_some() {
+            return;
+        }
+        let mut model = Model::read(SKELETON);
+        model.step = self.materials.fixed_dt / self.materials.substeps.max(1) as f64;
+        let metres = self.metres();
+        let floor_y = self.floor_y;
+        let in_metres = |at: Vec2| [at.x * metres, (floor_y - at.y) * metres];
+        let bodies: Vec<usize> = (0..self.bodies.len())
+            .filter(|&body| self.bodies[body].fighter.is_some())
+            .collect();
+        let mut places = Vec::new();
+        let mut fighters = Vec::new();
+        for &body in &bodies {
+            let (rig, frame) = fighter_of(self, body);
+            let facing = frame.facing;
+            let first = rig.pelvis;
+            let bones: Vec<OnBone> = model
+                .bones
+                .iter()
+                .map(|&(bone, link, ends)| {
+                    let at = &self.bones[first + bone];
+                    OnBone {
+                        bone: first + bone,
+                        link,
+                        ends,
+                        put: [at.a, at.b],
+                        went: [Vec2::default(); 2],
+                        free: [at.a, at.b],
+                        shoved: (Vec2::default(), 0.0),
+                        carried: (Vec2::default(), 0.0),
+                    }
+                })
+                .collect();
+            let hinges = HINGES.map(|name| OnHinge {
+                pulls: match model.long_muscles.iter().position(|long| long.name == name) {
+                    Some(long) => Pulls::LongMuscle(long),
+                    None => Pulls::Joint(model.joint(name)),
+                },
+                servo: model.muscle(&format!("{name}_servo")),
+                pace: model.muscle(&format!("{name}_speed")),
+                on: [1.0; 2],
+            });
+            let seats = SEATS.map(|place| {
+                let side = usize::from(place >= 10);
+                let (built, slide) = if place == 4 || place == 10 {
+                    (rig.shoulder_seats[side], rig.shoulder_slide)
+                } else {
+                    (rig.hip_seats[side], rig.hip_slide.unwrap_or_default())
+                };
+                let name = HINGES[place];
+                (
+                    model.muscle(&format!("{name}_seat_drive")),
+                    rig.hinges[place],
+                    built,
+                    slide,
+                )
+            });
+            let toes = rig.toes.map_or_else(Vec::new, |toes| {
+                let mut found = Vec::new();
+                for (side, bone) in ["lead", "rear"].into_iter().zip(toes) {
+                    let hold = self
+                        .foot_holds
+                        .iter()
+                        .position(|hold| hold.toes.is_some_and(|toes| toes.bone == bone));
+                    let joint = model
+                        .joints
+                        .iter()
+                        .position(|joint| joint.name == format!("toes{}", bone - first - 1));
+                    if let (Some(hold), Some(joint)) = (hold, joint) {
+                        let muscles = ["press", "lift"]
+                            .map(|way| model.muscle(&format!("{side}_toes_{way}")));
+                        found.push((hold, joint, muscles));
+                    }
+                }
+                found
+            });
+            // Where its hips are: the root's own place, from the pelvis's
+            // ends as they lie.
+            let way = |from: Metres, to: Metres, facing: f64| {
+                libm::atan2(to[1] - from[1], (to[0] - from[0]) * facing)
+            };
+            let turn_of = |on: &OnBone| {
+                let [a, b] = on.put.map(in_metres);
+                wrap_angle(way(a, b, facing) - way(on.ends[0], on.ends[1], 1.0))
+            };
+            let pelvis = &bones[0];
+            let turn = turn_of(pelvis);
+            let (cos, sin) = (libm::cos(turn), libm::sin(turn));
+            let [a, _] = pelvis.put.map(in_metres);
+            let own = pelvis.ends[0];
+            let hips = [
+                a[0] - facing * (cos * own[0] - sin * own[1]),
+                a[1] - (sin * own[0] + cos * own[1]),
+            ];
+            places.push((hips[0], facing));
+            let mut at: Vec<f64> = model.joints.iter().map(|joint| joint.built).collect();
+            at[1] = hips[1] - model.links[0].at[1];
+            let turns: Vec<f64> = bones.iter().map(turn_of).collect();
+            for (index, on) in bones.iter().enumerate() {
+                let link = &model.links[on.link];
+                let hinge = link.joints.end - 1;
+                let parent = link
+                    .parent
+                    .and_then(|parent| bones.iter().position(|on| on.link == parent));
+                let under = parent.map_or(0.0, |parent| turns[parent]);
+                at[hinge] = model.joints[hinge].built + wrap_angle(turns[index] - under);
+            }
+            let aims = self.bodies[body]
+                .mover
+                .as_ref()
+                .and_then(|mover| mover.last_turns)
+                .unwrap_or_default();
+            fighters.push((
+                OnSkeleton {
+                    body,
+                    facing,
+                    bones,
+                    hinges,
+                    seats,
+                    toes,
+                },
+                at,
+                aims,
+            ));
+        }
+        let mut solved = Skeletons::new(model, &places);
+        let mut of_bone = vec![None; self.bones.len()];
+        for (f, (on, at, aims)) in fighters.iter().enumerate() {
+            let model = &solved.model;
+            let fighter = &mut solved.fighters[f];
+            fighter.at.copy_from_slice(at);
+            // The fighters' own shapes meet the floor; what they meet of each
+            // other is the engine's flesh to say (`clash.rs`).
+            for bits in &mut fighter.bits {
+                *bits = [bits[0] & 1, bits[1] & 1];
+            }
+            for (hinge, &aim) in on.hinges.iter().zip(aims) {
+                if let Some((_, slot)) = model.muscles[hinge.servo].switches {
+                    fighter.switched[slot] = aim;
+                }
+            }
+            for (index, on) in on.bones.iter().enumerate() {
+                // The toes are bones fixed on their foot (`feet.rs`), which
+                // the skeleton bends (`put_bones`).
+                if self.bones[on.bone].fixed == 0 {
+                    of_bone[on.bone] = Some((f, index));
+                }
+            }
+        }
+        solved.place();
+        self.one_skeleton = Some(Box::new(OneSkeleton {
+            solved,
+            fighters: fighters.into_iter().map(|(on, _, _)| on).collect(),
+            of_bone,
+        }));
+    }
+
+    /// Counts a push that moved bone `bone` with its flesh by `shift` and
+    /// `turn` (`move_piece`), for its skeleton.
+    pub(super) fn shove_skeleton(&mut self, bone: usize, shift: Vec2, turn: f64) {
+        let Some(one) = &mut self.one_skeleton else {
+            return;
+        };
+        if let Some(&Some((f, index))) = one.of_bone.get(bone) {
+            let shoved = &mut one.fighters[f].bones[index].shoved;
+            *shoved = (add(shoved.0, shift), shoved.1 + turn);
+        }
+    }
+
+    /// Counts what bone `bone`'s flesh was moved with it (`move_flesh_with_sides`).
+    pub(super) fn note_flesh_carried(&mut self, bone: usize, by: (Vec2, f64)) {
+        let Some(one) = &mut self.one_skeleton else {
+            return;
+        };
+        if let Some(&Some((f, index))) = one.of_bone.get(bone) {
+            let carried = &mut one.fighters[f].bones[index].carried;
+            *carried = (add(carried.0, by.0), carried.1 + by.1);
+        }
+    }
+
+    /// A substep `h` long begins, the pieces measured: each skeleton as it
+    /// stands and moves, its muscles told what the AI asks, and whatever
+    /// pushed its bones since the last one ended given to it.
+    pub(super) fn begin_skeletons(&mut self, h: f64) {
+        let Some(mut one) = self.one_skeleton.take() else {
+            return;
+        };
+        for f in 0..one.fighters.len() {
+            one.solved.fighters[f].pushed.fill(0.0);
+            self.command_muscles(&mut one, f, h);
+        }
+        one.solved.begin();
+        let fall = Vec2 {
+            x: 0.0,
+            y: self.gravity_px() * h * h,
+        };
+        let substeps = self.materials.substeps.max(1) as f64;
+        let keep = libm::pow(self.materials.bone_damping, 1.0 / substeps);
+        for f in 0..one.fighters.len() {
+            for index in 0..one.fighters[f].bones.len() {
+                let on = &mut one.fighters[f].bones[index];
+                if one.of_bone[on.bone].is_none() {
+                    continue;
+                }
+                let bone = &mut self.bones[on.bone];
+                let was = [bone.previous_a, bone.previous_b];
+                let now = [bone.a, bone.b];
+                let mut late = [Vec2::default(); 2];
+                for end in 0..2 {
+                    on.free[end] = add(add(on.put[end], scale(on.went[end], keep)), fall);
+                    let off = subtract(now[end], on.free[end]);
+                    late[end] = subtract(off, subtract(was[end], on.put[end]));
+                }
+                on.shoved = (Vec2::default(), 0.0);
+                on.carried = (Vec2::default(), 0.0);
+                (bone.previous_a, bone.previous_b) = (on.put[0], on.put[1]);
+                (bone.a, bone.b) = (on.free[0], on.free[1]);
+                on.put = on.free;
+                let mass = bone.mass;
+                self.push_skeleton_ends(&mut one, f, index, late, mass, h);
+            }
+        }
+        self.one_skeleton = Some(one);
+    }
+
+    /// Gives fighter `f`'s bone `index` the impulses that moved its ends, each
+    /// with half its own `mass`, by `moved` over a substep `h` long.
+    fn push_skeleton_ends(
+        &self,
+        one: &mut OneSkeleton,
+        f: usize,
+        index: usize,
+        moved: [Vec2; 2],
+        mass: f64,
+        h: f64,
+    ) {
+        let metres = self.metres();
+        let on = one.fighters[f].bones[index];
+        let bone = &self.bones[on.bone];
+        let newtons = 0.5 * mass * soft::KG_PER_MASS * metres / (h * h);
+        for (moved, at) in moved.into_iter().zip([bone.previous_a, bone.previous_b]) {
+            if moved == Vec2::default() {
+                continue;
+            }
+            let place = [at.x * metres, (self.floor_y - at.y) * metres];
+            let push = [moved.x * newtons, -moved.y * newtons];
+            one.solved.fighters[f].push_at(&one.solved.model, on.link, place, push);
+        }
+    }
+
+    /// Tells fighter `f`'s muscles what they aim at and how hard they can pull
+    /// now, as the practice tells its copy's (`pair_env.PairPractice.step`):
+    /// the engine's own muscles (`JointDrive`), tired, dazed, limp or whole.
+    fn command_muscles(&mut self, one: &mut OneSkeleton, f: usize, h: f64) {
+        let on = &mut one.fighters[f];
+        let (model, fighter) = (&one.solved.model, &mut one.solved.fighters[f]);
+        let body = on.body;
+        let newton_metres = self.newton_metres();
+        let metres = self.metres();
+        let tone = self.muscle_strength(body) * self.rock_tone(body);
+        let state = &self.bodies[body];
+        let Some(rig) = state.fighter.as_ref() else {
+            return;
+        };
+        let aims = state
+            .mover
+            .as_ref()
+            .and_then(|mover| mover.asked_turns)
+            .unwrap_or_default();
+        for (place, hinge) in on.hinges.iter_mut().enumerate() {
+            let joint = &self.bone_joints[rig.hinges[place]];
+            let drive = &joint.drive;
+            let (least, most) = drive.bounds(self.drive_limit(joint) * tone / newton_metres);
+            // Up its turn, which runs against the window's angles for a
+            // fighter facing right.
+            let [up, down] = if on.facing > 0.0 {
+                [-least, most]
+            } else {
+                [most, -least]
+            };
+            let [_, speed] = fighter.turned_by(model, hinge.pulls);
+            let asked = match hinge.pulls {
+                Pulls::Joint(_) => fighter.asked[hinge.servo] + fighter.asked[hinge.pace],
+                Pulls::LongMuscle(_) => fighter.asks(model, hinge.pulls),
+            };
+            for (switched, wanted) in hinge.on.iter_mut().zip([(asked, up), (-asked, down)]) {
+                let wanted = if wanted.1 > 0.0 {
+                    (wanted.0 / wanted.1).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let seconds = if wanted > *switched {
+                    SWITCH_ON
+                } else {
+                    SWITCH_OFF
+                };
+                *switched += (wanted - *switched) * (h / seconds).min(1.0);
+            }
+            let by_speed = if STEADY.contains(&place) || drive.fastest <= 0.0 {
+                [1.0; 2]
+            } else {
+                [speed, -speed].map(|speed| speed_strength(speed / drive.fastest))
+            };
+            let now = [
+                -down * hinge.on[1] * by_speed[1],
+                up * hinge.on[0] * by_speed[0],
+            ];
+            match hinge.pulls {
+                Pulls::Joint(j) => fighter.strength[j] = Some(now),
+                Pulls::LongMuscle(long) => fighter.long_strength[long] = now,
+            }
+            let (stiffness, damping) = if self.muscles_let_go(body, drive.limb) {
+                (0.0, 0.0)
+            } else {
+                (drive.stiffness * tone, drive.damping)
+            };
+            let time = model.muscles[hinge.servo]
+                .switches
+                .map_or(1.0, |(time, _)| time);
+            fighter.gains[hinge.servo] = [
+                [stiffness - damping / time, 0.0, 0.0],
+                [0.0, -stiffness, -damping],
+            ];
+            fighter.gains[hinge.pace] = [[damping / time, 0.0, 0.0], [0.0; 3]];
+            fighter.told[hinge.servo] = aims[place];
+            fighter.told[hinge.pace] = aims[place];
+        }
+        for &(muscle, joint, built, slide) in &on.seats {
+            let slid = dot(subtract(self.bone_joints[joint].seat, built), slide);
+            fighter.told[muscle] = slid * metres;
+        }
+        for &(hold, _, [press, lift]) in &on.toes {
+            let asked = self.foot_holds[hold].toes.map_or(0.0, |toes| toes.asked);
+            fighter.told[press] = (-asked).max(0.0) * tone;
+            fighter.told[lift] = asked.max(0.0) * tone;
+        }
+    }
+
+    /// Solves the skeletons with all that has pushed on their bones this
+    /// substep so far, `h` long, and puts the bones where that takes them,
+    /// their flesh with them.
+    pub(super) fn solve_skeletons(&mut self, h: f64) {
+        if self.one_skeleton.is_none() {
+            return;
+        }
+        // What pushed the ribs and the toes pushed the bones they are fixed on.
+        self.carry_fixed_bones(h);
+        let Some(mut one) = self.one_skeleton.take() else {
+            return;
+        };
+        let metres = self.metres();
+        for f in 0..one.fighters.len() {
+            for index in 0..one.fighters[f].bones.len() {
+                let on = one.fighters[f].bones[index];
+                if one.of_bone[on.bone].is_none() {
+                    continue;
+                }
+                let bone = self.bones[on.bone];
+                let Some(piece) = self.bone_pieces.get(on.bone).cloned().flatten() else {
+                    continue;
+                };
+                let was = [bone.previous_a, bone.previous_b];
+                // What moved the bone alone: all but what moved its piece.
+                let mut alone = [bone.a, bone.b];
+                for end in 0..2 {
+                    let with_flesh = moves(on.shoved, piece.centre, was[end]);
+                    alone[end] = subtract(subtract(alone[end], on.put[end]), with_flesh);
+                }
+                self.push_skeleton_ends(&mut one, f, index, alone, bone.mass, h);
+                if on.shoved != (Vec2::default(), 0.0) {
+                    let kg = piece.mass * soft::KG_PER_MASS;
+                    let (shift, turn) = on.shoved;
+                    let newtons = kg * metres / (h * h);
+                    let at = [
+                        piece.centre.x * metres,
+                        (self.floor_y - piece.centre.y) * metres,
+                    ];
+                    let push = [shift.x * newtons, -shift.y * newtons];
+                    let turning = piece.inertia * soft::KG_PER_MASS * metres * metres;
+                    let fighter = &mut one.solved.fighters[f];
+                    fighter.push_at(&one.solved.model, on.link, at, push);
+                    fighter.turn_link(&one.solved.model, on.link, -turn * turning / (h * h));
+                }
+            }
+        }
+        one.solved.solve();
+        self.put_bones(&mut one);
+        self.one_skeleton = Some(one);
+        self.move_flesh_with_sides();
+        self.place_fixed_bones();
+    }
+
+    /// Puts each skeleton's bones where the substep under way takes them, and
+    /// counts how that moves their flesh.
+    fn put_bones(&mut self, one: &mut OneSkeleton) {
+        let metres = self.metres();
+        for f in 0..one.fighters.len() {
+            one.solved.fighters[f].lay_ahead(&one.solved.model);
+            let fighter = &one.solved.fighters[f];
+            for on in &mut one.fighters[f].bones {
+                if one.of_bone[on.bone].is_none() {
+                    continue;
+                }
+                let ends = on.ends.map(|end| {
+                    let at = fighter.place_ahead(&one.solved.model, on.link, end);
+                    Vec2 {
+                        x: at[0] / metres,
+                        y: self.floor_y - at[1] / metres,
+                    }
+                });
+                let bone = &mut self.bones[on.bone];
+                (bone.a, bone.b) = (ends[0], ends[1]);
+                let was = [bone.previous_a, bone.previous_b];
+                on.put = ends;
+                on.went = [subtract(ends[0], was[0]), subtract(ends[1], was[1])];
+                on.shoved = (Vec2::default(), 0.0);
+                let Some(piece) = self.bone_pieces.get(on.bone).cloned().flatten() else {
+                    continue;
+                };
+                let moved = [subtract(ends[0], on.free[0]), subtract(ends[1], on.free[1])];
+                let (shift, turn) = as_one_piece(was, moved, piece.centre);
+                self.side_motion[on.bone] = (subtract(shift, on.carried.0), turn - on.carried.1);
+            }
+            for &(hold, joint, _) in &one.fighters[f].toes {
+                self.bend_toes_to(hold, fighter.at_ahead(joint));
+            }
+        }
+    }
+
+    /// The substep `h` long is done: the skeletons go on to where it took
+    /// them, and their muscles' work is told to what reads it (`fatigue.rs`).
+    pub(super) fn finish_skeletons(&mut self, h: f64) {
+        let Some(mut one) = self.one_skeleton.take() else {
+            return;
+        };
+        one.solved.finish();
+        let newton_metres = self.newton_metres();
+        for (on, fighter) in one.fighters.iter().zip(&one.solved.fighters) {
+            let Some(rig) = self.bodies[on.body].fighter.as_ref() else {
+                continue;
+            };
+            for (place, hinge) in on.hinges.iter().enumerate() {
+                let given = match hinge.pulls {
+                    Pulls::Joint(j) => fighter.muscles[j],
+                    Pulls::LongMuscle(_) => fighter.pulls[hinge.servo] + fighter.pulls[hinge.pace],
+                };
+                let joint = &mut self.bone_joints[rig.hinges[place]];
+                joint.drive_impulse = -on.facing * given * newton_metres * h;
+                let [up, down] = hinge.on;
+                joint.drive.activation = if on.facing > 0.0 {
+                    [down, up]
+                } else {
+                    [up, down]
+                };
+            }
+        }
+        self.one_skeleton = Some(one);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scenarios::SCENARIO_WIDTH;
+    use crate::simulation::ai_fighters::built_in_body;
+    use crate::simulation::fighter::create_side_fighters_with;
+
+    fn fighters(on: bool) -> World {
+        let mut settings = built_in_body();
+        settings.push(("one_skeleton".into(), on.to_string()));
+        create_side_fighters_with(Materials::default(), SIDE_FIGHTER_SPACING, &settings)
+    }
+
+    /// How a fighter stands, in a line: its hips' height and place and its
+    /// chest's lean, its fastest flesh, and how far its bones' flesh lies from
+    /// its place on them, the farthest.
+    fn told(world: &World, body: usize, start: f64) -> String {
+        let (rig, frame) = fighter_of(world, body);
+        let metres = world.metres();
+        let hips = world.bones[rig.pelvis].b;
+        let chest = world.bones[rig.thoracic];
+        let lean = libm::atan2(
+            (chest.b.x - chest.a.x) * frame.facing,
+            chest.a.y - chest.b.y,
+        );
+        let dt = world.materials.fixed_dt;
+        let mine = world
+            .points
+            .iter()
+            .filter(|point| usize::from(point.body) == body);
+        let fastest = mine
+            .map(|point| distance(point.position, point.previous) * metres / dt)
+            .fold(0.0, f64::max);
+        format!(
+            "hips {:.3} m up, {:+.3} on; chest leans {:+.0} deg; flesh {fastest:5.2} m/s",
+            (world.floor_y - hips.y) * metres,
+            (hips.x - start) * frame.facing * metres,
+            lean.to_degrees(),
+        )
+    }
+
+    /// `cargo test --release --lib print_standing_on_skeletons -- --ignored
+    /// --nocapture`: two fighters told nothing for four seconds, their
+    /// skeletons solved joint by joint and whole.
+    #[test]
+    #[ignore = "prints how the fighters stand; run with --ignored --nocapture"]
+    fn print_standing_on_skeletons() {
+        for on in [false, true] {
+            let mut world = fighters(on);
+            println!("one_skeleton={on}");
+            let starts = [0, 1].map(|body| world.bones[fighter_of(&world, body).0.pelvis].b.x);
+            let dt = world.materials.fixed_dt;
+            for step in 0..240 {
+                world.step(dt, &InputState::default(), SCENARIO_WIDTH);
+                if step < 3 || step % 20 == 19 {
+                    let lines = [0, 1].map(|body| told(&world, body, starts[body]));
+                    println!("{:4}: {} | {}", step + 1, lines[0], lines[1]);
+                }
+            }
+        }
+    }
+}

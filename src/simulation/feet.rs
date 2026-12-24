@@ -318,8 +318,9 @@ impl World {
             let Some(toes) = hold.toes else {
                 continue;
             };
-            // Broken toes, or those of a broken foot, stay as they are bent.
-            if self.carrier(toes.bone) != hold.bone {
+            // Broken toes, or those of a broken foot, stay as they are bent;
+            // and a skeleton solved whole bends its own (`bend_toes_to`).
+            if self.carrier(toes.bone) != hold.bone || self.on_skeleton(hold.bone) {
                 continue;
             }
             let foot = self.bones[hold.bone];
@@ -338,6 +339,23 @@ impl World {
             self.move_fixed_end(toes.bone, toes.bent_to(toes.tip, bent));
             self.turn_toes_flesh(toes.bone, foot.b, toes.up * by, false);
         }
+    }
+
+    /// Bends the toes of the foot hold `index` to `bent`, their flesh with
+    /// them, where a skeleton solved whole has them (`one_skeleton.rs`).
+    pub(super) fn bend_toes_to(&mut self, index: usize, bent: f64) {
+        let hold = self.foot_holds[index];
+        let Some(toes) = hold.toes else {
+            return;
+        };
+        let by = bent - toes.bent;
+        if by == 0.0 || self.carrier(toes.bone) != hold.bone {
+            return;
+        }
+        let ball = self.bones[hold.bone].b;
+        self.foot_holds[index].toes = Some(FootToes { bent, ..toes });
+        self.move_fixed_end(toes.bone, toes.bent_to(toes.tip, bent));
+        self.turn_toes_flesh(toes.bone, ball, toes.up * by, false);
     }
 
     /// Turns the flesh of the toes whose bone is `bone` by `turn` about the

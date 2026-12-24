@@ -35,10 +35,12 @@ impl Fighter {
             let [length, speed] = self.stretch(model, muscle.pulls);
             let by = |of: [f64; 3]| of[0] + of[1] * length + of[2] * speed;
             inputs[m] = input;
-            self.pulls[m] = by(muscle.gain) * input + by(muscle.bias);
+            let [gain, bias] = self.gains[m];
+            self.pulls[m] = by(gain) * input + by(bias);
         }
+        self.asked.copy_from_slice(&self.pulls);
         let mut long_held = vec![false; model.long_muscles.len()];
-        for (l, long) in model.long_muscles.iter().enumerate() {
+        for (l, &[down, up]) in self.long_strength.iter().enumerate() {
             let mine = |muscle: &super::Muscle| muscle.pulls == Pulls::LongMuscle(l);
             let all: f64 = model
                 .muscles
@@ -47,7 +49,7 @@ impl Fighter {
                 .filter(|(muscle, _)| mine(muscle))
                 .map(|(_, pull)| pull)
                 .sum();
-            let within = all.clamp(long.strength[0], long.strength[1]);
+            let within = all.clamp(down, up);
             if within != all {
                 for (muscle, pull) in model.muscles.iter().zip(&mut self.pulls) {
                     if mine(muscle) {
@@ -55,8 +57,8 @@ impl Fighter {
                     }
                 }
             }
-            long_held[l] = within <= long.strength[0] + AT_STRENGTH * long.strength[0].abs()
-                || within >= long.strength[1] - AT_STRENGTH * long.strength[1].abs();
+            long_held[l] =
+                within <= down + AT_STRENGTH * down.abs() || within >= up - AT_STRENGTH * up.abs();
         }
         self.muscles.fill(0.0);
         for (muscle, pull) in model.muscles.iter().zip(&mut self.pulls) {
@@ -72,14 +74,15 @@ impl Fighter {
                 }
             }
         }
-        for (joint, muscles) in model.joints.iter().zip(&mut self.muscles) {
-            if let Some([down, up]) = joint.strength {
+        for (strength, muscles) in self.strength.iter().zip(&mut self.muscles) {
+            if let Some([down, up]) = *strength {
                 *muscles = muscles.clamp(down, up);
             }
         }
         self.slows.fill(0.0);
         for (m, muscle) in model.muscles.iter().enumerate() {
-            let falls = -(muscle.bias[2] + muscle.gain[2] * inputs[m]);
+            let [gain, bias] = self.gains[m];
+            let falls = -(bias[2] + gain[2] * inputs[m]);
             let held = |pull: f64, [down, up]: [f64; 2]| pull <= down || pull >= up;
             if falls == 0.0
                 || muscle
@@ -90,10 +93,7 @@ impl Fighter {
             }
             match muscle.pulls {
                 Pulls::Joint(j) => {
-                    if !model.joints[j]
-                        .strength
-                        .is_some_and(|strength| held(self.muscles[j], strength))
-                    {
+                    if !self.strength[j].is_some_and(|strength| held(self.muscles[j], strength)) {
                         self.slows[j * count + j] += falls;
                     }
                 }
@@ -108,6 +108,29 @@ impl Fighter {
                 Pulls::LongMuscle(_) => {}
             }
         }
+    }
+
+    /// What the muscles that pull `pulls` would be asked for as the fighter
+    /// stands and moves now.
+    pub fn asks(&self, model: &Model, pulls: Pulls) -> f64 {
+        let [length, speed] = self.stretch(model, pulls);
+        let by = |of: [f64; 3]| of[0] + of[1] * length + of[2] * speed;
+        let muscles = model.muscles.iter().enumerate();
+        muscles
+            .filter(|(_, muscle)| muscle.pulls == pulls)
+            .map(|(m, muscle)| {
+                let input = match muscle.switches {
+                    Some((_, slot)) => self.switched[slot],
+                    None => self.told[m].clamp(muscle.told[0], muscle.told[1]),
+                };
+                by(self.gains[m][0]) * input + by(self.gains[m][1])
+            })
+            .sum()
+    }
+
+    /// How far and how fast what `pulls` pulls is turned.
+    pub fn turned_by(&self, model: &Model, pulls: Pulls) -> [f64; 2] {
+        self.stretch(model, pulls)
     }
 
     /// The muscles that take time switch toward what they are told

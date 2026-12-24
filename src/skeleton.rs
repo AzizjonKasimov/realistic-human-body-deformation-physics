@@ -100,18 +100,44 @@ impl Skeletons {
     /// One step (`mj_step`): what the muscles, springs, weight, joint ends and
     /// contacts do to every joint now, and the joints moved by it.
     pub fn step(&mut self) {
+        self.begin();
+        self.solve();
+        self.finish();
+    }
+
+    /// The first part of a step: everything that follows from how the
+    /// fighters stand and move as it begins, whatever pushes on them.
+    pub fn begin(&mut self) {
         let model = &self.model;
         for fighter in &mut self.fighters {
             fighter.settle_places(model);
             fighter.weigh(model);
             fighter.work_muscles(model);
-            fighter.free_fall(model);
+            fighter.split_mass(model);
+            fighter.brace(model);
         }
         contacts::find(model, &self.fighters, &mut self.contacts);
+    }
+
+    /// Where the step takes the fighters with what pushes on them now
+    /// (`Fighter::pushed`): solved again, from the step's beginning, each time
+    /// that changes.
+    pub fn solve(&mut self) {
+        let model = &self.model;
+        for fighter in &mut self.fighters {
+            fighter.free_fall(model);
+        }
         self.solver
             .solve(model, &mut self.fighters, &mut self.contacts);
         for fighter in &mut self.fighters {
-            fighter.go_on(model);
+            fighter.look_ahead(model);
+        }
+    }
+
+    /// The step made as it was solved last.
+    pub fn finish(&mut self) {
+        for fighter in &mut self.fighters {
+            fighter.go_on(&self.model);
         }
     }
 

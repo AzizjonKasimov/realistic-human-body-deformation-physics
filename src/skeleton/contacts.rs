@@ -120,8 +120,8 @@ fn in_world(model: &Model, fighter: &Fighter, s: usize) -> [Vec2; 2] {
     let shape = &model.shapes[s];
     shape.ends.map(|end| {
         let own = add(
-            fighter.place[shape.link],
-            turned(fighter.facing_of[shape.link], end),
+            fighter.lies[shape.link].place,
+            turned(fighter.lies[shape.link].facing, end),
         );
         fighter.in_world(model, own)
     })

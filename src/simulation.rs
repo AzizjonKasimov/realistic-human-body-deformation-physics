@@ -33,6 +33,7 @@ mod mover;
 #[cfg(test)]
 mod on_all_cores;
 mod one_ai;
+mod one_skeleton;
 mod outline;
 mod pairs;
 mod phases;
@@ -495,6 +496,10 @@ pub struct Materials {
     /// With 2, none, at no cost the check can see. The game's fighters have
     /// 2.
     pub joint_floor_passes: usize,
+    /// The side-view fighters' skeletons solved whole, as MuJoCo solves the
+    /// copy of them their AI practises in, rather than joint by joint
+    /// (`one_skeleton.rs`); a trial, off as built.
+    pub one_skeleton: bool,
     /// How many of its actions late a movement AI senses its fighter's body
     /// and the other fighter (`World::sensed_late`), where its move, the
     /// move's age and its own last action reach it at once, as a person's
@@ -955,6 +960,7 @@ impl Default for Materials {
             muscle_activation: false,
             muscle_speed_strength: false,
             joint_floor_passes: 0,
+            one_skeleton: false,
             ai_sense_delay: 0,
             ai_present_speeds: false,
             ai_sees_body: false,
@@ -2532,6 +2538,9 @@ pub struct World {
     /// about the centre of its piece, which the flesh held to it follows
     /// (`World::move_flesh_with_sides`).
     side_motion: Vec<(Vec2, f64)>,
+    /// The side-view fighters' skeletons, if they are solved whole
+    /// (`one_skeleton.rs`).
+    one_skeleton: Option<Box<one_skeleton::OneSkeleton>>,
     /// Which points of flesh have come loose from what held them this
     /// substep, which no bone carries (`World::measure_loose_flesh`).
     loose_flesh: Vec<bool>,
@@ -2670,6 +2679,7 @@ impl World {
             stopped_ends: Vec::new(),
             foot_floor_shares: Vec::new(),
             side_motion: Vec::new(),
+            one_skeleton: None,
             loose_flesh: Vec::new(),
             cut_off: Vec::new(),
             cut_off_after: Default::default(),
@@ -5859,6 +5869,10 @@ impl World {
         let mut ligament_events = Vec::new();
         for i in 0..count {
             let mut joint = self.bone_joints[i];
+            // A skeleton solved whole parts at no joint.
+            if self.joint_on_skeleton(i) {
+                continue;
+            }
             if joint.broken
                 || joint.post_fracture_limited
                 || joint.muscle_only
@@ -7078,7 +7092,7 @@ impl World {
                         .max_bone_angular_speed
                         .max(bone.angular_velocity.abs());
                 }
-            } else {
+            } else if !self.on_skeleton(index) {
                 bone.a.y = bone.a.y.min(floor_y);
                 bone.b.y = bone.b.y.min(floor_y);
             }
@@ -7105,7 +7119,7 @@ impl World {
     fn lift_sunk_bones_with_flesh(&mut self, floor_y: f64) {
         for index in 0..self.bones.len() {
             let bone = self.bones[index];
-            if bone.pinned || free_bone_fragment(bone) {
+            if bone.pinned || free_bone_fragment(bone) || self.on_skeleton(index) {
                 continue;
             }
             let sinks = [(bone.a.y - floor_y).max(0.0), (bone.b.y - floor_y).max(0.0)];

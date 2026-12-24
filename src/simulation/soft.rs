@@ -403,6 +403,7 @@ impl World {
             self.timed("bone joints", Self::judge_bone_joints);
             self.refresh_inverse_masses();
             self.timed("bone pieces", Self::measure_bone_pieces);
+            self.timed("skeleton", |world| world.begin_skeletons(h));
             self.timed("blows land", |world| world.land_fist_blows(h));
             self.timed("limbs meet", |world| world.measure_clashes(h));
             self.timed("foot pieces", Self::measure_feet);
@@ -520,6 +521,12 @@ impl World {
                     self.timed("bony flesh", |world| world.carry_bony_flesh(false));
                 }
             }
+            // Whatever the floor and the skin pushed last, the skeletons end
+            // the substep whole.
+            self.timed("skeleton", |world| {
+                world.solve_skeletons(h);
+                world.finish_skeletons(h);
+            });
             debug_assert!(
                 self.points
                     .iter()
@@ -1088,11 +1095,13 @@ impl World {
     fn solve_soft_joints(&mut self, h: f64) {
         let cap = 0.25 / h;
         let zeta = self.materials.bone_joint_damping_ratio;
+        // A skeleton solved whole has all its joints solved at once.
+        self.solve_skeletons(h);
         // A back of vertebrae is solved as one, its muscles with it.
         self.solve_spines(h);
         let sides = std::mem::take(&mut self.joint_sides);
         for index in 0..self.bone_joints.len() {
-            if self.in_spine(index) {
+            if self.in_spine(index) || self.joint_on_skeleton(index) {
                 continue;
             }
             let joint = self.bone_joints[index];

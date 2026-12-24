@@ -152,6 +152,9 @@ pub struct Model {
     pub long_muscles: Vec<LongMuscle>,
     pub muscles: Vec<Muscle>,
     pub shapes: Vec<Shape>,
+    /// The engine's own bones, by their numbers in a fighter, each with the
+    /// bone here it is part of and where its ends lie on that.
+    pub bones: Vec<(usize, usize, [Vec2; 2])>,
     /// How many muscles take time to switch.
     pub switching: usize,
     /// The joints that move each joint's bone, itself last, from the root out.
@@ -222,6 +225,7 @@ impl Model {
             long_muscles: Vec::new(),
             muscles: Vec::new(),
             shapes: Vec::new(),
+            bones: Vec::new(),
             switching: 0,
             chains: Vec::new(),
             moved_by: Vec::new(),
@@ -316,6 +320,12 @@ impl Model {
                         told: words.numbers(),
                         strength: (words.whole() == 1).then(|| words.numbers()),
                     });
+                }
+                "bone" => {
+                    let (bone, link) = (words.whole(), words.whole());
+                    model
+                        .bones
+                        .push((bone, link, [words.numbers(), words.numbers()]));
                 }
                 "shape" => model.shapes.push(Shape {
                     name: words.word().to_string(),
