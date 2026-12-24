@@ -167,6 +167,21 @@ fn he_gets_what_a_tool_loses() {
     }
 }
 
+/// The sledgehammer driven into his belly as hard as it goes leaves the skin
+/// closed, or with a tiny tear or two, whether it breaks a rib or not. With a
+/// broken rib held at its joint by its share of the cage's flesh, it spun round
+/// the joint and burst his side open: 20 and 27 torn stretches of skin at two of
+/// these three heights.
+#[test]
+fn the_hardest_swing_at_his_belly_leaves_it_closed() {
+    let torn = on_all_cores::all_in_order(3, |index| {
+        let swing = blow("hammer", 0.41 + 0.01 * index as f64, true, 8);
+        let (world, _) = crate::scenarios::run(&swing, |_, _, _| {});
+        world.stats.broken_skin
+    });
+    assert!(torn.iter().all(|&torn| torn <= 3), "skin torn: {torn:?}");
+}
+
 /// A firm blow of the sledgehammer on his guard breaks a forearm, and leaves
 /// the joints at its ends whole. Held there by its light bone alone, while the
 /// hammer pushed it with all its flesh, the broken forearm's upper piece went
