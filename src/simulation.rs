@@ -66,7 +66,6 @@ mod spine;
 mod stance;
 mod stopped_ends;
 mod tissue;
-mod toes;
 mod tools;
 pub mod training;
 mod tuning;
@@ -80,7 +79,7 @@ pub use clash::FLESH_WAYS;
 pub use cover::Cover;
 pub use cuts::{OpenedCut, Piece, TriangleCut};
 pub use fatigue::{FatigueRates, MuscleGroup};
-pub use feet::SprungToes;
+pub use feet::FootToes;
 pub use feet_on_floor::{FeetOnFloor, FeetWatch};
 pub use fighter::{
     create_lone_boxer, create_side_fighter_in, create_side_fighters, create_side_fighters_at,
@@ -103,7 +102,6 @@ pub use sight::{Doing, LandedPunch, PunchKind, Punching, Stamina, Stepping, Stru
 pub use sleeves::Sleeve;
 pub use stance::{FootHold, JointDrive, Limb, PostureBinding};
 pub use tissue::SpringKind;
-pub use toes::{ToeHold, Toes};
 pub use tools::{swing_power, tool_geometry, tool_pose, ToolGeometry, ToolPose, ToolReach};
 pub use tuning::{apply_settings, parse_settings, trying};
 
@@ -446,14 +444,6 @@ pub struct Materials {
     /// better than one built with 0.40 (the README's Recorded Motion And The
     /// Movement AI). Read as the fighter is built.
     pub ankle_lift_range: f64,
-    /// Whether a side-view fighter's feet bend at the toes (`toes.rs`): a
-    /// bone for the toes on a joint at the ball of each foot, in the foot's
-    /// own flesh, the floor bearing the ball and the toes' tip. The first AIs
-    /// learned on such feet, since their rear ankle stood at its toes-up stop
-    /// on a third of their steps forward, rolling over a foot that could not
-    /// bend; the game's AI learned on stiff ones. Read as the fighter is
-    /// built.
-    pub fighter_toes: bool,
     /// Whether a side-view fighter's feet are whole ones (`feet.rs`): the
     /// heel bone, the arch and the metatarsals filling the foot down to its
     /// ball, and toes that bend there on a spring as the floor bends them,
@@ -612,21 +602,6 @@ pub struct Materials {
     /// strength each substep and the fighters fell where they stood. The
     /// game's fighters have it. Read as each substep solves the joints.
     pub muscle_speed_implicit: bool,
-    /// Whether a side-view fighter's foot that bends at its toes
-    /// (`fighter_toes`) rests on its heel as well as its ball, standing flat
-    /// on the floor, as a stiff foot does. The floor bears both ends of such
-    /// a foot's bone at one height, the pressed sole under its ball
-    /// (`BoneSegment::sole`), and the bone is built sloping, its heel end 1.7
-    /// to 2.1 cm higher than its ball: so a foot flat on the floor stands on
-    /// its ball alone, and its heel bears nothing until the foot has tipped
-    /// back about 7 degrees (`toes::tests::print_toes`: the floor bore a
-    /// standing fighter's heels with 0 N). With this, the heel rests as far
-    /// above the ball as it is built (`FootHold::heel_rest`), and a flat foot
-    /// bears on both. False as built: a movement AI trained on toes so
-    /// resting tracked its moves worse and fell twice as often, above all
-    /// standing (the README's Recorded Motion And The Movement AI); why is
-    /// not found. Read as the fighter is built.
-    pub feet_rest_flat: bool,
     /// How much a blow must change how fast a side-view fighter's head
     /// turns, within the blow, to knock it out, in radians a second; and how
     /// fast, from one substep to the next, in radians a second squared
@@ -975,7 +950,6 @@ impl Default for Materials {
             ankle_push_strength: fighter::ANKLE_STRENGTH,
             ankle_lift_strength: fighter::ANKLE_STRENGTH,
             ankle_lift_range: fighter::ANKLE_LIFT_RANGE,
-            fighter_toes: false,
             fighter_whole_feet: false,
             boxer_stance: false,
             muscle_activation: false,
@@ -989,7 +963,6 @@ impl Default for Materials {
             muscle_rise: 0.0,
             muscle_lag: 0.0,
             muscle_speed_implicit: false,
-            feet_rest_flat: false,
             knockout_turn: knockout::KNOCKOUT_TURN,
             knockout_spin: knockout::KNOCKOUT_SPIN,
             knockout_seconds: rise::KNOCKOUT_SECONDS,
@@ -2768,14 +2741,6 @@ impl World {
                 moved(&mut tip);
                 toes.planted = tip.x;
             }
-            if let Some(toes) = &mut hold.sprung {
-                let mut tip = Vec2 {
-                    x: toes.planted,
-                    y: 0.0,
-                };
-                moved(&mut tip);
-                toes.planted = tip.x;
-            }
         }
         for wound in &mut self.wounds {
             moved(&mut wound.position);
@@ -2819,10 +2784,8 @@ impl World {
             impulse: [Vec2::default(); 2],
             grip: [0.0; 2],
             lifted: [false; 2],
-            ball_reach: 0.0,
             heel_rest: 0.0,
             toes: None,
-            sprung: None,
         });
     }
 

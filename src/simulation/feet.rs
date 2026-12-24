@@ -31,7 +31,7 @@
 //! torque over their reach, and foot and leg feel that push where they stand:
 //! the heel up, the toes stay flat and press, harder the further they are
 //! bent, and past the end of their range the foot stands on them as on any
-//! bone. The floor meets the boot's round front (`SprungToes::front`), so that
+//! bone. The floor meets the boot's round front (`FootToes::front`), so that
 //! it bears and grips the toes whichever way the foot stands on them: met only
 //! under their bone's end, a foot tipped past upright stood on the front of the
 //! boot with no grip, and a fighter told to step in slid backward on it.
@@ -94,10 +94,10 @@ pub(super) const TOES_RADIUS: f64 = 3.0;
 /// together): about a sixth.
 pub(super) const TOES_SHARE: f64 = 1.0 / 6.0;
 
-/// The toes of a fighter's foot (`FootHold::sprung`): how far they are bent,
+/// The toes of a fighter's foot (`FootHold::toes`): how far they are bent,
 /// and what the floor gives their tip.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SprungToes {
+pub struct FootToes {
     /// Their bone, fixed on the foot's (`FixedBone`), from the ball of the
     /// foot, its `a` end, to their tip.
     pub bone: usize,
@@ -133,7 +133,7 @@ pub struct SprungToes {
     pub grip: f64,
 }
 
-impl SprungToes {
+impl FootToes {
     /// How hard the spring and the muscles press the toes down bent up by
     /// `bent`, in newton metres (up, below 0), and how much harder for each
     /// radian more.
@@ -220,7 +220,7 @@ impl World {
         let (tip, front) = (framed(bone.home_b), framed(front));
         for hold in &mut self.foot_holds {
             if hold.bone == foot {
-                hold.sprung = Some(SprungToes {
+                hold.toes = Some(FootToes {
                     bone: toes,
                     bent: 0.0,
                     began: 0.0,
@@ -241,13 +241,13 @@ impl World {
 
     /// How the floor meets the toes `toes` of a foot whose bone lies from `a`
     /// to `b`, or `None` where they lie clear of it at rest
-    /// (`SprungToes::rests`). Of the two ways
+    /// (`FootToes::rests`). Of the two ways
     /// round that lift their front out of it, bent up or curled under,
     /// the floor turns them the way they point already, on this side of
     /// straight down or beyond it. Taking curled toes the way they were bent
     /// instead, however far round, drove toes only a little curled on down
     /// through the sole of a fighter on the floor.
-    fn toes_met(&self, toes: &SprungToes, a: Vec2, b: Vec2) -> Option<Met> {
+    fn toes_met(&self, toes: &FootToes, a: Vec2, b: Vec2) -> Option<Met> {
         let straight = subtract(rib_cage::carried(a, b, toes.front), b);
         let length = hypot(straight.x, straight.y);
         if length <= EPSILON {
@@ -288,7 +288,7 @@ impl World {
         for index in 0..self.foot_holds.len() {
             let body = self.bones[self.foot_holds[index].bone].body as usize;
             let strength = self.muscle_strength(body) * self.rock_tone(body);
-            if let Some(toes) = &mut self.foot_holds[index].sprung {
+            if let Some(toes) = &mut self.foot_holds[index].toes {
                 toes.began = toes.bent;
                 let asked = [-toes.asked, toes.asked].map(|share| share.clamp(0.0, 1.0) * strength);
                 for (pull, asked) in toes.pull.iter_mut().zip(asked) {
@@ -303,7 +303,7 @@ impl World {
     pub(super) fn foot_of_toes(&self, bone: usize) -> Option<usize> {
         let on = self.fixed_bone(bone)?.on;
         (self.foot_holds.iter())
-            .any(|hold| hold.sprung.is_some_and(|toes| toes.bone == bone))
+            .any(|hold| hold.toes.is_some_and(|toes| toes.bone == bone))
             .then_some(on)
     }
 
@@ -315,7 +315,7 @@ impl World {
     pub(super) fn bend_toes(&mut self, h: f64) {
         for index in 0..self.foot_holds.len() {
             let hold = self.foot_holds[index];
-            let Some(toes) = hold.sprung else {
+            let Some(toes) = hold.toes else {
                 continue;
             };
             // Broken toes, or those of a broken foot, stay as they are bent.
@@ -334,7 +334,7 @@ impl World {
             if by == 0.0 {
                 continue;
             }
-            self.foot_holds[index].sprung = Some(SprungToes { bent, ..toes });
+            self.foot_holds[index].toes = Some(FootToes { bent, ..toes });
             self.move_fixed_end(toes.bone, toes.bent_to(toes.tip, bent));
             self.turn_toes_flesh(toes.bone, foot.b, toes.up * by, false);
         }
@@ -369,7 +369,7 @@ impl World {
         self.measure_bone_pieces();
         for index in 0..self.foot_holds.len() {
             let hold = self.foot_holds[index];
-            let Some(toes) = hold.sprung else {
+            let Some(toes) = hold.toes else {
                 continue;
             };
             let foot = self.bones[hold.bone];
@@ -378,7 +378,7 @@ impl World {
                 .map_or(0.0, |met| met.bent);
             self.move_fixed_end(toes.bone, toes.bent_to(toes.tip, bent));
             self.turn_toes_flesh(toes.bone, foot.b, toes.up * bent, true);
-            self.foot_holds[index].sprung = Some(SprungToes {
+            self.foot_holds[index].toes = Some(FootToes {
                 bent,
                 began: bent,
                 ..toes
@@ -388,7 +388,7 @@ impl World {
         self.place_fixed_bones();
         for hold in &mut self.foot_holds {
             let foot = self.bones[hold.bone];
-            if let Some(toes) = &mut hold.sprung {
+            if let Some(toes) = &mut hold.toes {
                 let front = toes.bent_to(toes.front, toes.bent);
                 toes.planted = rib_cage::carried(foot.a, foot.b, front).x;
             }
@@ -407,7 +407,7 @@ impl World {
         for toes in self
             .foot_holds
             .iter_mut()
-            .filter_map(|hold| hold.sprung.as_mut())
+            .filter_map(|hold| hold.toes.as_mut())
         {
             toes.strength = strength;
         }
@@ -419,9 +419,9 @@ impl World {
     /// muscles at the ball press them down, bent as they are, and past the end of their
     /// range as firmly as the floor holds an end of the foot up; never down,
     /// and across no harder than its grip.
-    pub(super) fn solve_sprung_toes(&mut self, index: usize, piece: &sides::BonePiece, h: f64) {
+    pub(super) fn solve_toes(&mut self, index: usize, piece: &sides::BonePiece, h: f64) {
         let hold = self.foot_holds[index];
-        let Some(toes) = hold.sprung else {
+        let Some(toes) = hold.toes else {
             return;
         };
         let Some((met, at)) = self.toes_on_floor(&hold) else {
@@ -466,7 +466,7 @@ impl World {
             x: across.clamp(-friction, friction),
             y: up,
         };
-        if let Some(state) = self.foot_holds[index].sprung.as_mut() {
+        if let Some(state) = self.foot_holds[index].toes.as_mut() {
             state.impulse = total;
             state.grip = friction;
             // Pushed harder than their grip holds, they slide and stand
@@ -514,7 +514,7 @@ impl World {
     /// substep begins, and where; `None` where they lie clear of it, or are
     /// broken off.
     fn toes_on_floor(&self, hold: &FootHold) -> Option<(Met, Vec2)> {
-        let toes = hold.sprung?;
+        let toes = hold.toes?;
         self.fixed_bone(toes.bone)?;
         let foot = self.bones[hold.bone];
         let met = self.toes_met(&toes, foot.previous_a, foot.previous_b)?;
@@ -531,14 +531,9 @@ impl World {
     /// impulse the floor ended the last substep with
     /// (`warm_start_foot_holds`); toes that have come up off it are let go,
     /// and stand again wherever they come down.
-    pub(super) fn warm_start_sprung_toes(
-        &mut self,
-        index: usize,
-        piece: &sides::BonePiece,
-        h: f64,
-    ) {
+    pub(super) fn warm_start_toes(&mut self, index: usize, piece: &sides::BonePiece, h: f64) {
         let hold = self.foot_holds[index];
-        let Some(toes) = hold.sprung else {
+        let Some(toes) = hold.toes else {
             return;
         };
         match self.toes_on_floor(&hold) {
@@ -546,7 +541,7 @@ impl World {
                 self.push_toes(piece, &hold, at, toes.impulse, h);
             }
             met => {
-                if let Some(state) = self.foot_holds[index].sprung.as_mut() {
+                if let Some(state) = self.foot_holds[index].toes.as_mut() {
                     state.let_go();
                     if let Some((_, at)) = met {
                         state.planted = at.x;
@@ -557,14 +552,14 @@ impl World {
     }
 
     /// Where the middle of the round front of the boot on the foot whose bone is
-    /// `foot` is now (`SprungToes::front`); its ball for a foot with none.
+    /// `foot` is now (`FootToes::front`); its ball for a foot with none.
     #[cfg(test)]
     pub(super) fn toes_front(&self, foot: usize) -> Vec2 {
         let bone = self.bones[foot];
         self.foot_holds
             .iter()
             .find(|hold| hold.bone == foot)
-            .and_then(|hold| hold.sprung)
+            .and_then(|hold| hold.toes)
             .map_or(bone.b, |toes| {
                 rib_cage::carried(bone.a, bone.b, toes.bent_to(toes.front, toes.bent))
             })
@@ -581,7 +576,7 @@ impl World {
                 .foot_holds
                 .iter()
                 .find(|hold| hold.bone == foot)?
-                .sprung?
+                .toes?
                 .bent;
         }
         Some(bent)
@@ -614,7 +609,7 @@ mod tests {
         let bone = rig.feet[side];
         let hold = world.foot_holds.iter().find(|hold| hold.bone == bone);
         let hold = *hold.expect("the foot's hold");
-        let toes = hold.sprung.expect("its toes");
+        let toes = hold.toes.expect("its toes");
         (hold, world.bones[bone], world.bones[toes.bone])
     }
 
@@ -626,7 +621,7 @@ mod tests {
         [
             up(hold.impulse[0]),
             up(hold.impulse[1]),
-            hold.sprung.map_or(0.0, |toes| up(toes.impulse)),
+            hold.toes.map_or(0.0, |toes| up(toes.impulse)),
         ]
     }
 
@@ -686,7 +681,7 @@ mod tests {
                 on_heel < 1.0 && on_ball > 20.0 && on_toes > 20.0,
                 "raised by {raised}: the floor bears the heel with {on_heel:.0} N, the ball {on_ball:.0}, the toes {on_toes:.0}"
             );
-            let bent = hold.sprung.unwrap().bent;
+            let bent = hold.toes.unwrap().bent;
             assert!(
                 bent > bent_before && bent < TOES_UP,
                 "raised by {raised}: the toes are bent {:.0} degrees",
@@ -741,7 +736,7 @@ mod tests {
                 let hold = foot(&world, 0, 1).0;
                 assert_eq!(hold.bone, rear);
                 newtons += borne(&world, &hold)[2] / 30.0;
-                bent += hold.sprung.unwrap().bent / 30.0;
+                bent += hold.toes.unwrap().bent / 30.0;
             }
         }
         (newtons, bent)
@@ -777,7 +772,7 @@ mod tests {
     fn a_push_on_the_toes_moves_the_foot() {
         let mut world = fighters();
         let (hold, bone, before) = foot(&world, 0, 0);
-        let index = hold.sprung.unwrap().bone;
+        let index = hold.toes.unwrap().bone;
         let length = distance(before.a, before.b);
         let flesh: Vec<usize> = (0..world.points.len())
             .filter(|&point| world.point_holds[point].posture.bones[0] == index)
@@ -846,7 +841,7 @@ mod tests {
     fn a_broken_foot_keeps_its_toes_on_its_front_piece() {
         let mut world = fighters();
         let (hold, _, before) = foot(&world, 0, 1);
-        let toes = hold.sprung.unwrap().bone;
+        let toes = hold.toes.unwrap().bone;
         let length = distance(before.a, before.b);
         let ahead = Vec2 { x: 0.0, y: -1.0 };
         world.fracture_bone(hold.bone, 0.45, ahead, 3000.0);
@@ -880,9 +875,9 @@ mod tests {
         let world = fighters();
         for body in 0..2 {
             let (hold, bone, _) = foot(&world, body, 1);
-            let toes = hold.sprung.unwrap();
+            let toes = hold.toes.unwrap();
             for bent in [-0.3, -0.1, 0.0, 0.1, 0.6] {
-                let met = world.toes_met(&SprungToes { bent, ..toes }, bone.a, bone.b);
+                let met = world.toes_met(&FootToes { bent, ..toes }, bone.a, bone.b);
                 let met = met.expect("the floor meets a rear foot's straight toes");
                 assert!(
                     met.bent > 0.3 && met.sunk == 0.0,
@@ -907,13 +902,107 @@ mod tests {
             for side in 0..2 {
                 let [left, right] = [0, 1].map(|body| foot(&world, body, side));
                 let across = left.2.b.x + right.2.b.x - SCENARIO_WIDTH;
-                let bent = [left.0, right.0].map(|hold| hold.sprung.unwrap().bent);
+                let bent = [left.0, right.0].map(|hold| hold.toes.unwrap().bent);
                 assert!(
                     across.abs() < apart && (left.2.b.y - right.2.b.y).abs() < apart,
                     "after {steps} steps a foot's toes stand {across:.1e} px off its mirror image's"
                 );
                 assert!((bent[0] - bent[1]).abs() < turned, "bent {bent:?}");
             }
+        }
+    }
+
+    /// The legs that carry a settling fighter's hips count both its feet as
+    /// standing in its stance, its rear foot on its ball and toes with the heel
+    /// up.
+    #[test]
+    fn both_feet_of_a_standing_fighter_stand() {
+        let mut world = fighters();
+        let dt = world.materials.fixed_dt;
+        for _ in 0..30 {
+            world.step(dt, &InputState::default(), SCENARIO_WIDTH);
+        }
+        world.measure_bone_pieces();
+        world.measure_feet();
+        world.measure_joint_sides();
+        let rig = world.bodies[0].fighter.clone().expect("a fighter");
+        for side in profile::Side::BOTH {
+            assert!(
+                world.foot_on_floor(rig.feet[side.index()])
+                    && world.planted_foot(0, &rig, side).is_some(),
+                "the {side:?} foot of a standing fighter is off the floor"
+            );
+        }
+    }
+
+    /// A flat foot bears on its heel: the AI stands its fighter back on the
+    /// lead one, and the floor bears its bone with a good part of his weight.
+    /// Built with its heel's end of the bone to come down as low as its ball's
+    /// (`FootHold::heel_rest`), it bore nothing there.
+    #[test]
+    fn a_flat_foot_bears_on_its_heel() {
+        let mut settings = super::super::ai_fighters::built_in_body();
+        settings.push(("fighter_whole_feet".to_string(), "true".to_string()));
+        let mut world = create_side_fighters_with(Materials::default(), 1.2, &settings);
+        let dt = world.materials.fixed_dt;
+        let mut heel = 0.0;
+        for step in 0..150 {
+            world.step(dt, &InputState::default(), SCENARIO_WIDTH);
+            if step >= 90 {
+                heel += borne(&world, &foot(&world, 0, 0).0)[0] / 60.0;
+            }
+        }
+        assert!(
+            heel > 100.0,
+            "the floor bears the lead heel with {heel:.0} N"
+        );
+    }
+
+    /// Where a step takes more substeps than usual (`World::finer_substeps`),
+    /// the floor's push on the toes is carried over as hard as it was, like
+    /// every other push of the solver's: carried whole into a substep a quarter
+    /// as long, it would push four times as hard.
+    #[test]
+    fn the_toes_push_is_as_hard_over_a_shorter_substep() {
+        let mut world = fighters();
+        let dt = world.materials.fixed_dt;
+        for _ in 0..30 {
+            world.step(dt, &InputState::default(), SCENARIO_WIDTH);
+        }
+        let before = foot(&world, 0, 1).0;
+        world.scale_soft_impulses(0.25);
+        let after = foot(&world, 0, 1).0;
+        let (toes, less) = (before.toes.unwrap(), after.toes.unwrap());
+        assert!(toes.impulse.y < 0.0 && toes.grip > 0.0);
+        assert!((less.impulse.y - 0.25 * toes.impulse.y).abs() < 1.0e-12);
+        assert!((less.grip - 0.25 * toes.grip).abs() < 1.0e-12);
+    }
+
+    /// An ankle built to pull its toes up further does, by as much, and
+    /// points them down as far as before (`Materials::ankle_lift_range`).
+    #[test]
+    fn an_ankle_built_to_bend_further_does() {
+        let built = |range: f64| {
+            let materials = Materials {
+                ankle_lift_range: range,
+                ..Materials::default()
+            };
+            let world = create_side_fighter_in(crate::world_frame(), materials);
+            let rig = world.bodies[0].fighter.clone().expect("a fighter");
+            profile::Side::BOTH.map(|side| {
+                let joint = world.bone_joints[rig.hinge(profile::Hinge::Ankle(side))];
+                (joint.min_angle, joint.max_angle)
+            })
+        };
+        let (narrow, wide) = (built(super::super::fighter::ANKLE_LIFT_RANGE), built(0.70));
+        for side in 0..2 {
+            // Facing right, pulling the toes up turns the foot the window's
+            // negative way: the low end of the joint's range.
+            let further = narrow[side].0 - wide[side].0;
+            assert!(
+                (further - 0.30).abs() < 1.0e-9 && narrow[side].1 == wide[side].1,
+                "an ankle built for 0.70 rad turns {further:.3} rad further up than one built for 0.40"
+            );
         }
     }
 }

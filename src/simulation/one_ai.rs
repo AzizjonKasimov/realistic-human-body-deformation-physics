@@ -13,7 +13,7 @@
 //! besides.
 
 use super::mover::Trunk;
-use super::reading::{fighter_of, has_toes, lean_up, read_fighter, Reading};
+use super::reading::{fighter_of, lean_up, read_fighter, Reading};
 use super::training::{Clip, ACTION_SIZE, METRES, POSE_JOINTS};
 use super::*;
 use crate::profile::Place;
@@ -34,14 +34,13 @@ pub const MOVES: [Clip; 5] = [
 /// from then on.
 const MOVE_AGE_MOST: f64 = 2.0;
 
-/// How many numbers the one AI sees for a fighter whose feet bend at the
-/// toes: its body (49), the move (5), the move's age (1), and the other's
+/// How many numbers the one AI sees at least: its body (45), the move (5), the move's age (1), and the other's
 /// jaw (3).
-pub const FREE_OBSERVATION: usize = 5 + 2 * POSE_JOINTS + 8 + 4 + MOVES.len() + 1 + 3;
+pub const FREE_OBSERVATION: usize = 5 + 2 * POSE_JOINTS + 8 + MOVES.len() + 1 + 3;
 
 /// How many more numbers the one AI sees of a fighter whose trunk turns
 /// (`trunk_now`): how far its pelvis and each shoulder are turned, and how
-/// fast. They come after its feet and fists, and its toes', if any.
+/// fast. They come after its feet and fists.
 pub const TRUNK_SEEN: usize = 6;
 
 /// How many more numbers the one AI sees with
@@ -214,8 +213,9 @@ const CRITIC_NEWTONS: f64 = 1000.0;
 
 /// How far each joint the AI turns can turn, as the AI's turns count it
 /// (`reading::read_fighter`: from the joint's aim in the stance, the way a
-/// pose turns it), the low end first: each of `Hinge::ALL`'s joints, then
-/// the toes, from the world's own ranges for side-view fighter `body`.
+/// pose turns it), the low end first: each of `Hinge::ALL`'s joints,
+/// from the world's own ranges for side-view fighter `body`; the toes' places
+/// none, whose muscles are asked, not turned (`toes_asked`).
 pub(crate) fn turn_ranges(world: &World, body: usize) -> [(f64, f64); ACTION_SIZE] {
     let (rig, frame) = fighter_of(world, body);
     let mut ranges = [(0.0, 0.0); ACTION_SIZE];
@@ -223,26 +223,16 @@ pub(crate) fn turn_ranges(world: &World, body: usize) -> [(f64, f64); ACTION_SIZ
     for (place, &hinge) in rig.hinges.iter().enumerate() {
         ranges[place] = range(hinge);
     }
-    if let Some(toes) = rig.toes {
-        for (side, &joint) in toes.joints.iter().enumerate() {
-            ranges[POSE_JOINTS + side] = range(joint);
-        }
-    }
     ranges
 }
 
 /// The one AI's action as each joint's turn (`ACTION_SIZE` numbers, each
 /// between -1 and 1): -1 the low end of the joint's range, 1 the high end
-/// (`turn_ranges`); the toes of a fighter without them none.
+/// (`turn_ranges`); the toes' places none.
 pub(crate) fn free_turns(world: &World, body: usize, action: &[f32]) -> [f64; ACTION_SIZE] {
     let ranges = turn_ranges(world, body);
-    let joints = if has_toes(world, body) {
-        ACTION_SIZE
-    } else {
-        POSE_JOINTS
-    };
     let mut turns = [0.0; ACTION_SIZE];
-    for place in 0..joints.min(action.len()) {
+    for place in 0..POSE_JOINTS.min(action.len()) {
         let (low, high) = ranges[place];
         let along = (f64::from(action[place]).clamp(-1.0, 1.0) + 1.0) / 2.0;
         turns[place] = low + along * (high - low);
@@ -256,7 +246,7 @@ pub(crate) fn whole_feet(world: &World, body: usize) -> bool {
     world.bodies[body]
         .fighter
         .as_ref()
-        .is_some_and(|rig| rig.sprung_toes.is_some())
+        .is_some_and(|rig| rig.toes.is_some())
 }
 
 /// What the one AI's action asks of the toes of a fighter on whole feet, the
@@ -311,14 +301,11 @@ pub(crate) fn turns_trunk(world: &World, body: usize) -> bool {
 }
 
 /// How many numbers the one AI's action holds for side-view fighter `body`:
-/// each joint's turn (`free_turns`), the toes' for a fighter whose feet bend
-/// at them, and, for a fighter whose trunk turns, the toes' places and the
+/// each joint's turn (`free_turns`) and, for a fighter whose trunk turns, the toes' places and the
 /// trunk's turns after them (`trunk_turns`).
 pub(crate) fn free_action_size(world: &World, body: usize) -> usize {
     if turns_trunk(world, body) {
         ACTION_SIZE + TRUNK_AIMS
-    } else if has_toes(world, body) {
-        ACTION_SIZE
     } else {
         POSE_JOINTS
     }
@@ -457,12 +444,7 @@ pub(crate) fn present_motion(
 #[cfg(test)]
 pub(crate) fn free_action(world: &World, body: usize, turns: &[f64; ACTION_SIZE]) -> Vec<f32> {
     let ranges = turn_ranges(world, body);
-    let joints = if has_toes(world, body) {
-        ACTION_SIZE
-    } else {
-        POSE_JOINTS
-    };
-    (0..joints)
+    (0..POSE_JOINTS)
         .map(|place| {
             let (low, high) = ranges[place];
             let along = (turns[place] - low) / (high - low).max(1e-9);
@@ -476,7 +458,7 @@ pub(crate) fn free_action(world: &World, body: usize, turns: &[f64; ACTION_SIZE]
 /// and how fast they move against `previous`, how it stood an action ago (a
 /// fighter just begun sees itself still); how its pelvis and chest lean;
 /// each joint's turn and speed; where its feet and fists are from its hips;
-/// its toes' turns and speeds, if its feet bend at them; how far its trunk
+/// how far its trunk
 /// is turned and how fast, if it turns (`trunk_now`); with
 /// `Materials::ai_present_speeds`, the speeds as the solver carries them on
 /// and how fast its pelvis and chest lean (`present_motion`); the move, one
@@ -532,14 +514,6 @@ pub(crate) fn free_observation(
         out.push((fighter.feet[side].1 - fighter.hips.1) as f32);
         out.push((fighter.fists[side].0 - fighter.hips.0) as f32);
         out.push((fighter.fists[side].1 - fighter.hips.1) as f32);
-    }
-    if has_toes(world, body) {
-        for place in POSE_JOINTS..ACTION_SIZE {
-            out.push(fighter.turns[place] as f32);
-        }
-        for place in POSE_JOINTS..ACTION_SIZE {
-            out.push(((fighter.turns[place] - before.turns[place]) / dt * 0.1) as f32);
-        }
     }
     if let Some(trunk) = trunk_now(world, body) {
         out.extend(trunk.map(|value| value as f32));
@@ -775,13 +749,7 @@ mod tests {
     fn free_turns_cover_each_joints_range_and_map_back() {
         let world = create_side_fighters(Materials::default());
         for body in 0..2 {
-            // The toes' places only on feet that bend at them: the built-in
-            // AI's body has stiff feet since engine v0.23.
-            let joints = if has_toes(&world, body) {
-                ACTION_SIZE
-            } else {
-                POSE_JOINTS
-            };
+            let joints = POSE_JOINTS;
             let ranges = turn_ranges(&world, body);
             for (place, &(low, high)) in ranges.iter().enumerate().take(joints) {
                 assert!(high > low, "joint {place}: {low} to {high}");

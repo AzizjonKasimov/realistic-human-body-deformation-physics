@@ -293,9 +293,6 @@ impl World {
             if let Some(toes) = &mut hold.toes {
                 toes.bone = bone(toes.bone);
             }
-            if let Some(toes) = &mut hold.sprung {
-                toes.bone = bone(toes.bone);
-            }
             self.foot_holds.push(hold);
         }
         for mut end in other.bony_ends {
@@ -432,14 +429,6 @@ impl World {
             hold.planted = hold.planted.map(place);
             hold.impulse = hold.impulse.map(motion);
             if let Some(toes) = &mut hold.toes {
-                toes.planted = place(Vec2 {
-                    x: toes.planted,
-                    y: 0.0,
-                })
-                .x;
-                toes.impulse = motion(toes.impulse);
-            }
-            if let Some(toes) = &mut hold.sprung {
                 toes.planted = place(Vec2 {
                     x: toes.planted,
                     y: 0.0,

@@ -217,7 +217,7 @@ fn play(mut world: World, seed: u64, seconds: f64) -> Fight {
                 .find(|hold| hold.bone == rig.feet[side])
                 .copied();
             let bone = world.bones[rig.feet[side]];
-            let ball = hold.map_or(bone.b, |hold| hold.ball(bone.a, bone.b));
+            let ball = bone.b;
             let floor = world.floor_y - bone.sole;
             let rest = hold.map_or(0.0, |hold| hold.heel_rest);
             (
@@ -777,8 +777,8 @@ fn print_foot_slide() {
                         (bone.a, bone.previous_a)
                     } else {
                         (
-                            hold.ball(bone.a, bone.b),
-                            hold.ball(bone.previous_a, bone.previous_b),
+                            bone.b,
+                            bone.previous_b,
                         )
                     };
                     let rest = if end == 0 { hold.heel_rest } else { 0.0 };

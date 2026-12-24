@@ -903,7 +903,7 @@ impl World {
     /// Makes the impulse every soft constraint carries from substep to
     /// substep `share` as large, as the substeps get so much shorter or
     /// longer, so that each goes on pulling as hard.
-    fn scale_soft_impulses(&mut self, share: f64) {
+    pub(super) fn scale_soft_impulses(&mut self, share: f64) {
         for spring in &mut self.springs {
             spring.impulse *= share;
         }

@@ -16,9 +16,9 @@ pub use super::pairs::{PairVecEnv, StepTimes};
 
 /// Joints a pose turns (`Hinge::ALL`), each of which the AI turns.
 pub(crate) const POSE_JOINTS: usize = 16;
-/// The most joints the AI turns: every joint a pose turns, then each foot's
-/// toes, the lead foot's first, for a fighter whose feet bend at them
-/// (`Materials::fighter_toes`).
+/// Every joint a pose turns, then each foot's toes, the lead foot's first,
+/// whose muscles the AI works on a fighter with whole feet
+/// (`one_ai::toes_asked`).
 pub(crate) const ACTION_SIZE: usize = POSE_JOINTS + 2;
 /// Steps of the world for each action: the AI acts 30 times a second, as
 /// DeepMimic's controllers do (Peng et al. 2018).

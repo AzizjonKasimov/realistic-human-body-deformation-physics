@@ -301,7 +301,7 @@ fn ankles_in_a_fight(seed: u64) -> [[Ankles; 3]; 2] {
                 [
                     hold.impulse[0].y,
                     hold.impulse[1].y,
-                    hold.sprung.map_or(0.0, |toes| toes.impulse.y),
+                    hold.toes.map_or(0.0, |toes| toes.impulse.y),
                 ]
             });
             let stands = match borne {

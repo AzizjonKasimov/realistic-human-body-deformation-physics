@@ -119,7 +119,7 @@ fn let_go(what: Swings) -> Swung {
         Swings::LowerLeg => {
             let mut leg = vec![rig.shins[0], rig.feet[0]];
             // The toes of a whole foot are part of it (`feet.rs`).
-            leg.extend(rig.sprung_toes.map(|toes| toes[0]));
+            leg.extend(rig.toes.map(|toes| toes[0]));
             leg
         }
         Swings::Forearm => vec![rig.forearms[0], rig.hands[0]],

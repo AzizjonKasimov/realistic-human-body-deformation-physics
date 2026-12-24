@@ -207,7 +207,6 @@ pub struct Mover {
     /// the order of [`Hinge::ALL`], and where each end of the hips was put,
     /// from which the aims' speeds follow.
     last_turns: Option<[f64; 16]>,
-    last_toes: Option<[f64; 2]>,
     pub(super) last_hips: Option<[Vec2; 2]>,
     /// How the movement AI, or training, has its joints turned now
     /// (`ai_fighters.rs`, `training.rs`); none while it stands in its stance
@@ -222,9 +221,9 @@ pub(crate) struct Driven {
     /// How much further than the pose each joint is turned, in radians, in
     /// the order of [`Hinge::ALL`], the figure's way round.
     pub(crate) turns: [f64; 16],
-    /// How far to turn each foot's toes from straight, up positive, the
-    /// lead foot's first, in radians: for a fighter whose feet bend at them
-    /// (`toes.rs`), which no pose turns.
+    /// What is asked of each foot's toes' muscles, the lead foot's first,
+    /// from -1, pressing them down their hardest, to 1, lifting them
+    /// (`one_ai::toes_asked`); a fighter without whole feet has none.
     pub(crate) toes: [f64; 2],
     /// How far to turn the pelvis and slide the shoulders, set apart from
     /// the pose (`one_ai::trunk_turns`): turned through the pose, the hips
@@ -276,7 +275,6 @@ impl Mover {
             shoved: None,
             strike: None,
             last_turns: None,
-            last_toes: None,
             last_hips: None,
             driven: None,
         }
@@ -1124,28 +1122,6 @@ impl World {
             }
         }
         mover.last_turns = Some(turns);
-        // The toes of a foot that bends at them hang straight on their
-        // spring, turned only as far as a pose set from outside says
-        // (`Driven::toes`, `toes.rs`).
-        if let Some(toes) = rig.toes {
-            let asked = mover.driven.map_or([0.0; 2], |driven| driven.toes);
-            let was = mover.last_toes.unwrap_or(asked);
-            for side in Side::BOTH {
-                let s = side.index();
-                let limb = match side {
-                    Side::Lead => Limb::LeftLeg,
-                    Side::Rear => Limb::RightLeg,
-                };
-                if self.limp(body, limb) {
-                    continue;
-                }
-                if let Some(joint) = self.bone_joints.get_mut(toes.joints[s]) {
-                    joint.drive.swing = -frame.facing * asked[s];
-                    joint.drive.swing_speed = -frame.facing * (asked[s] - was[s]) / dt.max(EPSILON);
-                }
-            }
-            mover.last_toes = Some(asked);
-        }
         // The toes of a whole foot pressed or lifted by their own muscles
         // (`feet.rs`).
         for side in Side::BOTH {
@@ -1159,7 +1135,7 @@ impl World {
             };
             for hold in &mut self.foot_holds {
                 if let (true, Some(toes)) =
-                    (hold.bone == rig.feet[side.index()], hold.sprung.as_mut())
+                    (hold.bone == rig.feet[side.index()], hold.toes.as_mut())
                 {
                     toes.asked = asked;
                 }
@@ -1269,7 +1245,7 @@ impl World {
                 if hold.bone != rig.feet[side] {
                     continue;
                 }
-                if hold.sprung.is_some() {
+                if hold.toes.is_some() {
                     // The ball of a whole foot rests as high as its pressed
                     // pad holds it, whatever the pose pitches the foot by, its
                     // toes flat before it (`feet.rs`).
@@ -1277,18 +1253,6 @@ impl World {
                         .map(|place| frame.world(place));
                     hold.planted[1].y = self.floor_y - self.bones[hold.bone].sole;
                     hold.planted[0] = add(hold.planted[1], subtract(heel, ball));
-                    continue;
-                }
-                if hold.toes.is_some() {
-                    // The ball of a foot that bends at its toes rests as
-                    // high as it was planted, the toes flat before it, and
-                    // its heel rises about it over the foot's own length to
-                    // its ball (`toes.rs`).
-                    let foot = self.bones[hold.bone];
-                    let length = distance(foot.a, hold.ball(foot.a, foot.b));
-                    let posed = distance(heel, ball).max(EPSILON);
-                    hold.planted[0] =
-                        add(hold.planted[1], scale(subtract(heel, ball), length / posed));
                     continue;
                 }
                 hold.planted[1].y = ball.y;
@@ -1313,11 +1277,7 @@ impl World {
             }
             let sole = self.floor_y - self.bones[hold.bone].sole;
             hold.planted[0].y = sole - hold.heel_rest;
-            // The ball of a foot that bends at its toes rests as high as it
-            // was planted (`toes.rs`).
-            if hold.toes.is_none() {
-                hold.planted[1].y = sole;
-            }
+            hold.planted[1].y = sole;
         }
     }
 

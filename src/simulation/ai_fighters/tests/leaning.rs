@@ -193,7 +193,7 @@ fn read(world: &World, body: usize, push: (f64, f64)) -> Row {
             .iter()
             .find(|hold| hold.bone == rig.feet[side]);
         let bone = world.bones[rig.feet[side]];
-        let ball = hold.map_or(bone.b, |hold| hold.ball(bone.a, bone.b));
+        let ball = bone.b;
         let rest = hold.map_or(0.0, |hold| hold.heel_rest);
         let floor = world.floor_y - bone.sole;
         row.heels[side] = own(bone.a).0;

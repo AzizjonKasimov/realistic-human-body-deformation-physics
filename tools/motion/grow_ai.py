@@ -4,10 +4,11 @@ AI plan's step 3, 2026-12-05: the released AI learned on feet with toes in
 the game's stance, and the AI's fighter is now a boxer's stance on stiff
 feet with a trunk that turns).
 
-    python tools/motion/grow_ai.py --from RUN --bodies BODIES.txt --out NEW_RUN --set boxer_stance=true --set fighter_toes=false
+    python tools/motion/grow_ai.py --from RUN --bodies BODIES.txt --out NEW_RUN --set boxer_stance=true
 
 `BODIES.txt` is what `cargo test --release --lib print_bodies_for_growing
--- --ignored --nocapture` prints (`pairs.rs`): each body's joints' ranges as
+-- --ignored --nocapture` prints (`pairs.rs`; `RP_FROM` and `RP_SET`
+describe the two bodies): each body's joints' ranges as
 the one AI's action spans them, the action that holds its stance, and what
 a fighter settled in its stance sees at the start of a try.
 

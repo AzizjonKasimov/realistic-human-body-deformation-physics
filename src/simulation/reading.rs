@@ -7,12 +7,12 @@
 
 use super::fighter::Rig;
 use super::mover::Frame;
-use super::training::{ACTION_SIZE, POSE_JOINTS, STEPS_PER_ACTION};
+use super::training::{ACTION_SIZE, STEPS_PER_ACTION};
 use super::*;
 use crate::profile::Place;
 
 /// How the body stood, read the same way from the world and from a pose:
-/// each joint's turn (a pose's joints, then the toes, which no pose turns),
+/// each joint's turn (the places after a pose's joints, the toes', stay 0),
 /// and where its hips, fists, and feet are.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Reading {
@@ -35,15 +35,6 @@ pub(crate) fn fighter_of(world: &World, body: usize) -> (Rig, Frame) {
     (rig, frame)
 }
 
-/// Whether side-view fighter `body`'s feet bend at their toes
-/// (`Materials::fighter_toes`).
-pub(crate) fn has_toes(world: &World, body: usize) -> bool {
-    world.bodies[body]
-        .fighter
-        .as_ref()
-        .is_some_and(|rig| rig.toes.is_some())
-}
-
 /// How long each of the AI's actions lasts, in seconds: `STEPS_PER_ACTION`
 /// steps of the world.
 pub(crate) fn action_seconds(world: &World) -> f64 {
@@ -55,9 +46,6 @@ pub(crate) fn action_seconds(world: &World) -> f64 {
 pub(crate) fn read_fighter(world: &World, body: usize) -> Reading {
     let (rig, frame) = fighter_of(world, body);
     let mut turns = [0.0; ACTION_SIZE];
-    if let Some(toes) = world.toe_turns(body) {
-        turns[POSE_JOINTS..].copy_from_slice(&toes);
-    }
     for (place, hinge) in rig.hinges.iter().enumerate() {
         let joint = &world.bone_joints[*hinge];
         let relative = wrap_angle(

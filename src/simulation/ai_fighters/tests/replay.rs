@@ -163,12 +163,7 @@ fn centre_line(world: &World, time: f64) -> String {
         (rig.feet[0], true),
     ] {
         let bone = world.bones[foot];
-        let hold = world.foot_holds.iter().find(|hold| hold.bone == foot);
-        let at = if end_b {
-            hold.map_or(bone.b, |hold| hold.ball(bone.a, bone.b))
-        } else {
-            bone.a
-        };
+        let at = if end_b { bone.b } else { bone.a };
         values.push(frame.own(at).0);
     }
     values
@@ -207,7 +202,7 @@ fn feet_line(world: &World, time: f64, push: &[f64]) -> String {
             values.push(hold.map_or(0.0, |hold| -hold.impulse[end].y / weight));
         }
         let bone = world.bones[foot];
-        let ball = hold.map_or(bone.b, |hold| hold.ball(bone.a, bone.b));
+        let ball = bone.b;
         ends.push((bone.a, ball));
     }
     // Mass times lift, summed over the step's substeps, is the impulse times
@@ -394,7 +389,7 @@ fn print_foot_grip() {
                     -hold.impulse[0].y,
                     -hold.impulse[1].y,
                     world.floor_y - bone.sole - bone.a.y,
-                    world.floor_y - bone.sole - hold.ball(bone.a, bone.b).y,
+                    world.floor_y - bone.sole - bone.b.y,
                     hold.heel_rest
                 );
             }

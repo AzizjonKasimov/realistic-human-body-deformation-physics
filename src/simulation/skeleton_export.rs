@@ -22,9 +22,8 @@ use std::fmt::Write as _;
 
 /// The settings of the best AI so far (`output\movement_ai\fixed20\ais\
 /// settings.txt`), which `RP_SET` replaces.
-const FIXED20_SETTINGS: [&str; 7] = [
+const FIXED20_SETTINGS: [&str; 6] = [
     "boxer_stance=true",
-    "fighter_toes=false",
     "muscle_activation=true",
     "muscle_speed_strength=true",
     "joint_floor_passes=2",
@@ -444,7 +443,7 @@ fn print_skeleton() {
             .foot_holds
             .iter()
             .find(|hold| hold.bone == foot)
-            .and_then(|hold| hold.sprung)
+            .and_then(|hold| hold.toes)
             .map_or("null".to_string(), |toes| {
                 let bone = &world.bones[toes.bone];
                 format!(

@@ -26,10 +26,10 @@
 //! push is as free as before.
 //!
 //! A foot its fighter stands on keeps the floor's push to itself. A real
-//! foot bends at the toes as the shin leans over it, which the figure's stiff
-//! foot cannot, so its ankle comes to its soft stop there and the fighter
-//! stands on that: the AI stepping forward stood its rear ankle at it on a
-//! third of its steps (`toes.rs`). As its fighter goes down, a foot takes the
+//! foot bends at the toes as the shin leans over it; a foot of one stiff bone
+//! (without `Materials::fighter_whole_feet`) cannot, so its ankle comes to its
+//! soft stop there and the fighter stands on that: an early AI stepping
+//! forward stood its rear ankle at it on a third of its steps. As its fighter goes down, a foot takes the
 //! floor's push up with its shin over [`FOOT_HANDS_OVER`] substeps, and gives
 //! it back as slowly when its legs bear the fighter again.
 

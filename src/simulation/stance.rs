@@ -14,7 +14,6 @@
 
 use super::mover::round_to_range;
 use super::soft::{JointTurn, Softness, KG_PER_MASS};
-use super::toes::ToeHold;
 use super::*;
 
 /// Where a point of tissue keeps its place on the skeleton: on the bones of
@@ -281,40 +280,29 @@ pub struct FootHold {
     /// Whether each end has come up off the floor, so that it stands again
     /// wherever it comes down.
     pub lifted: [bool; 2],
-    /// On a foot that bends at its toes (`toes.rs`), how far past its bone's
-    /// `b` end, along the bone, the ball of the foot stands, in pixels: the
-    /// point the toes turn about, which is the end the floor bears. 0 for a
-    /// foot whose bone ends at its ball.
-    pub ball_reach: f64,
     /// How much higher than its ball the foot's heel rests on the floor,
     /// in pixels: as much as its bone's heel end is built above its ball
     /// (`World::rest_heel`), so that standing flat it bears on both. 0 for a
     /// foot whose heel is borne only once it has sunk as low as its ball.
     pub heel_rest: f64,
-    /// Its toes on the floor, if it has toes (`toes.rs`).
-    pub toes: Option<ToeHold>,
     /// The toes of a whole foot (`feet.rs`), which turn about its bone's `b`
     /// end, the ball.
-    pub sprung: Option<SprungToes>,
+    pub toes: Option<FootToes>,
 }
 
 impl FootHold {
-    /// Where the ball of the foot is with its bone's ends at `a` and `b`:
-    /// the bone's `b` end, or, on a foot that bends at its toes,
-    /// `ball_reach` past it along the bone.
-    pub fn ball(&self, a: Vec2, b: Vec2) -> Vec2 {
-        if self.ball_reach == 0.0 {
-            return b;
+    /// The floor lets go of the foot's toes.
+    pub(super) fn let_toes_go(&mut self) {
+        if let Some(toes) = &mut self.toes {
+            toes.let_go();
         }
-        let along = normalized(subtract(b, a), Vec2 { x: 1.0, y: 0.0 });
-        add(b, scale(along, self.ball_reach))
     }
 
     /// All the impulse the hold gave the foot last substep: at its heel, at
     /// its ball, and at its toes' tip.
     pub fn given(&self) -> Vec2 {
         let ends = add(self.impulse[0], self.impulse[1]);
-        self.sprung.map_or(ends, |toes| add(ends, toes.impulse))
+        self.toes.map_or(ends, |toes| add(ends, toes.impulse))
     }
 }
 
@@ -778,10 +766,7 @@ impl World {
                 let (place, previous) = if end == 0 {
                     (bone.a, bone.previous_a)
                 } else {
-                    (
-                        hold.ball(bone.a, bone.b),
-                        hold.ball(bone.previous_a, bone.previous_b),
-                    )
+                    (bone.b, bone.previous_b)
                 };
                 let planted = hold.planted[end];
                 // Its flesh bearing it by this end, the foot stands where it
@@ -844,12 +829,7 @@ impl World {
                 }
                 self.push_from_floor(piece, previous, subtract(total, given), h);
             }
-            // The toes of a foot that bends at them stand on the floor at
-            // their tip (`toes.rs`, `feet.rs`).
-            if hold.toes.is_some() {
-                self.solve_toe_hold(index, h);
-            }
-            self.solve_sprung_toes(index, piece, h);
+            self.solve_toes(index, piece, h);
         }
         self.foot_pieces = pieces;
     }
@@ -927,12 +907,54 @@ impl World {
         stands.then_some(bone)
     }
 
+    /// Lets the foot whose bone is `foot`, already planted, rest on its heel
+    /// `rise` pixels above its ball (`FootHold::heel_rest`).
+    pub(super) fn rest_heel(&mut self, foot: usize, rise: f64) {
+        for hold in &mut self.foot_holds {
+            if hold.bone == foot {
+                hold.heel_rest = rise;
+            }
+        }
+    }
+
+    /// The places the foot `hold` holds stands on the floor by, and whether
+    /// each touches it, by the measure the floor holds a foot by
+    /// (`ends_on_floor`): the two ends of its bone, and, on a whole
+    /// foot, its toes' tip. `began`
+    /// reads where the substep began, as the holds do; else where the bones
+    /// are now. A foot resting on its toes, its heel raised, has neither end
+    /// of its bone down: judged by those alone, the legs that carry a
+    /// fighter's hips took it for standing on one foot.
+    pub(super) fn foot_contacts(&self, hold: &FootHold, began: bool) -> Vec<(Vec2, bool)> {
+        let Some(bone) = self.bones.get(hold.bone) else {
+            return Vec::new();
+        };
+        let (a, b) = if began {
+            (bone.previous_a, bone.previous_b)
+        } else {
+            (bone.a, bone.b)
+        };
+        let ends = [a, b];
+        // The heel of a foot that rests flat rests above the ball
+        // (`FootHold::heel_rest`), so it is judged from as much lower.
+        let heel = Vec2 {
+            x: a.x,
+            y: a.y + hold.heel_rest,
+        };
+        let touching = self.ends_on_floor(bone, [heel, ends[1]]);
+        let mut contacts = vec![(ends[0], touching[0]), (ends[1], touching[1])];
+        if let Some(toes) = hold.toes.and_then(|toes| self.bones.get(toes.bone)) {
+            let tip = if began { toes.previous_b } else { toes.b };
+            contacts.push((tip, self.ends_on_floor(toes, [tip, tip])[0]));
+        }
+        contacts
+    }
+
     /// Whether the foot whose bone is `bone` stands on the floor at either
     /// end (`ends_on_floor`).
     #[cfg(test)]
     pub(super) fn foot_on_floor(&self, bone: usize) -> bool {
-        // A foot that bends at its toes stands by its ball and its toes'
-        // tip too (`foot_contacts`).
+        // A whole foot stands by its toes' tip too (`foot_contacts`).
         match self.foot_holds.iter().find(|hold| hold.bone == bone) {
             Some(hold) => self
                 .foot_contacts(hold, false)
@@ -967,12 +989,11 @@ impl World {
                 let previous = if end == 0 {
                     bone.previous_a
                 } else {
-                    hold.ball(bone.previous_a, bone.previous_b)
+                    bone.previous_b
                 };
                 self.push_from_floor(piece, previous, hold.impulse[end], h);
             }
-            self.warm_start_toe_hold(index, h);
-            self.warm_start_sprung_toes(index, piece, h);
+            self.warm_start_toes(index, piece, h);
         }
         self.foot_pieces = pieces;
     }
@@ -1043,11 +1064,7 @@ impl World {
                 self.bone_joints[index].hold =
                     subtract(joint.hold, scale(subtract(off, meant), LEARN_WEIGHT_RATE));
             }
-            // The toes' spring rests with them straight, whatever the floor
-            // bends them to under a foot standing on its ball: taught to
-            // hold them straight against it, they would press the floor
-            // with all their strength for as long as the fighter stands.
-            if joint.drive.stiffness <= 0.0 || self.toe_joint(index) {
+            if joint.drive.stiffness <= 0.0 {
                 continue;
             }
             if let Some(turn) = self.joint_turn(index) {

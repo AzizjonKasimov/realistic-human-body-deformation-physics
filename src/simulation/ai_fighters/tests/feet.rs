@@ -75,7 +75,7 @@ fn read(world: &World, body: usize, side: usize, foot: &mut Foot) {
     let h = world.materials.fixed_dt / world.materials.substeps as f64;
     let newtons = world.newtons() * h;
     let cm = world.mm_per_px() * 0.1;
-    let toes = hold.sprung;
+    let toes = hold.toes;
     let push = [
         -hold.impulse[0].y / newtons,
         -hold.impulse[1].y / newtons,
@@ -93,7 +93,7 @@ fn read(world: &World, body: usize, side: usize, foot: &mut Foot) {
         foot.newtons[part] += push[part];
     }
     let bone = world.bones[hold.bone];
-    let ball = hold.ball(bone.a, bone.b);
+    let ball = bone.b;
     let up = |place: Vec2, rest: f64| (world.floor_y - place.y - rest) * cm;
     let ankle = rig.hinge(Hinge::Ankle(Side::BOTH[side]));
     let joint = &world.bone_joints[ankle];
@@ -332,7 +332,7 @@ fn foot_line(world: &World, side: usize) -> String {
         -hold.impulse[0].y / newtons,
         -hold.impulse[1].y / newtons,
     );
-    if let Some(toes) = hold.sprung {
+    if let Some(toes) = hold.toes {
         line.push_str(&format!(
             ", the toes {:.0}, bent {:.0} deg up, their tip {:.1} cm up",
             -toes.impulse.y / newtons,

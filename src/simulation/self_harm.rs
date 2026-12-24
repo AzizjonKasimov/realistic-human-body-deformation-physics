@@ -71,22 +71,6 @@ struct Tally {
 /// without (`judge_bone_joints`).
 const NEAR_SLIPPING: f64 = 0.3;
 
-/// Whether joint `joint` is a foot's toes' (`toes.rs`): a foot's bone to
-/// its toes'.
-fn toe_joint(world: &World, joint: usize) -> bool {
-    let joint = &world.bone_joints[joint];
-    world.bones[joint.a].part == BonePart::Foot && world.bones[joint.b].part == BonePart::Foot
-}
-
-/// Whether a toe joint of fighter `body` turned `past` past its range, as
-/// `inspect::bent_joints` signs it, is bent up past it rather than curled
-/// under: up is the figure's counterclockwise, the window's clockwise for a
-/// fighter facing right and the other way for its mirror image.
-fn toes_bent_up(world: &World, body: usize, past: f64) -> bool {
-    let facing = world.fighter_frame(body).map_or(1.0, |frame| frame.facing);
-    -facing * past > 0.0
-}
-
 /// Whether a fighter is on its feet or down on a step, as `PHASES` lists
 /// them.
 fn phase(world: &World, body: usize) -> usize {
@@ -335,11 +319,7 @@ fn try_once(mut world: World, seed: u64, seconds: f64, tell: bool) -> (String, T
     let mut aims: Vec<Aims> = (0..fighters)
         .map(|body| Aims::new(seed * 2 + body as u64 + 1))
         .collect();
-    let joints = if super::reading::has_toes(&world, 0) {
-        ACTION_SIZE
-    } else {
-        super::training::POSE_JOINTS
-    };
+    let joints = super::training::POSE_JOINTS;
     // `RP_TRUNK=0` leaves a turning trunk as its stance holds it.
     let trunk = super::one_ai::turns_trunk(&world, 0)
         && std::env::var("RP_TRUNK").map_or(true, |value| value != "0");
@@ -499,23 +479,9 @@ fn try_once(mut world: World, seed: u64, seconds: f64, tell: bool) -> (String, T
                 .copied()
                 .unwrap_or(0);
             if tell && SERIOUS.contains(&kind.as_str()) {
-                // A toe joint's way of folding, as it stands now.
-                let way = match event.subject {
-                    Subject::Joint(joint) if toe_joint(&world, joint) => bent_joints(&world)
-                        .iter()
-                        .find(|bent| bent.joint == joint)
-                        .map_or("", |bent| {
-                            if toes_bent_up(&world, body, bent.past) {
-                                ", toes bent up"
-                            } else {
-                                ", toes curled under"
-                            }
-                        }),
-                    _ => "",
-                };
                 say!(
                     told,
-                    "  seed {seed}, {:.2} s: {kind} {what}, fighter {body} {}, by {:?} in {}: {:?} {:.2} against {:.2}{way}",
+                    "  seed {seed}, {:.2} s: {kind} {what}, fighter {body} {}, by {:?} in {}: {:?} {:.2} against {:.2}",
                     step as f64 * dt,
                     PHASES[was],
                     event.by,
@@ -603,9 +569,7 @@ fn try_once(mut world: World, seed: u64, seconds: f64, tell: bool) -> (String, T
             }
             say!(told, "{line}");
         }
-        // Joints folded past their ranges by a load, not by their muscles;
-        // the toes' by the way they fold, bent up as a foot tipped onto
-        // them bends them, or curled under it.
+        // Joints folded past their ranges by a load, not by their muscles.
         for bent in bent_joints(&world) {
             if bent.driven {
                 continue;
@@ -615,14 +579,7 @@ fn try_once(mut world: World, seed: u64, seconds: f64, tell: bool) -> (String, T
                 continue;
             }
             let degrees = bent.past.abs().to_degrees();
-            let mut name = without_fighter(joint_name(&world, bent.joint));
-            if toe_joint(&world, bent.joint) {
-                name += if toes_bent_up(&world, body, bent.past) {
-                    ", bent up"
-                } else {
-                    ", curled under"
-                };
-            }
+            let name = without_fighter(joint_name(&world, bent.joint));
             let entry = &mut tally.folds.entry(name).or_default()[phases[body]];
             entry.0 = entry.0.max(degrees);
             entry.1 += u32::from(degrees >= JOINT_FOLDS_DEG);
