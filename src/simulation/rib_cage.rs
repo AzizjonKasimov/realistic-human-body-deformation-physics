@@ -434,16 +434,6 @@ impl World {
         }
     }
 
-    /// Puts the bones fixed on bone `on` in their places on it
-    /// (`place_fixed_bones`), the others as they are.
-    pub(super) fn place_bones_fixed_on(&mut self, on: usize) {
-        for slot in 0..self.fixed_bones.len() {
-            if self.fixed_bones[slot].on == on {
-                self.place_fixed_bone(slot);
-            }
-        }
-    }
-
     fn place_fixed_bone(&mut self, slot: usize) {
         let fixed = self.fixed_bones[slot];
         let on = self.bones[fixed.on];

@@ -9,6 +9,9 @@ use crate::scenarios::{Gesture, Play, Scenario, SCENARIO_WIDTH};
 /// How long he stands before the blow comes, in steps.
 const STANDS: i32 = 60;
 
+/// The phase of a step in which a tool pushes him.
+const TOOL_PHASE: &str = "tool contact";
+
 /// What came of a blow: pushes in newton-seconds, across the window.
 #[derive(Clone, Debug, Default)]
 struct Told {
@@ -19,6 +22,9 @@ struct Told {
     hand: f64,
     lost: f64,
     got: f64,
+    /// What the phases of a step gave him that should balance by themselves,
+    /// those that gave him more than 1.
+    astray: Vec<(&'static str, f64)>,
     torn: i32,
     broken: i32,
     down: bool,
@@ -91,6 +97,7 @@ fn strike(scenario: &Scenario) -> Told {
         ..Told::default()
     };
     let mut before = 0.0;
+    world.weigh_pushes(true);
     for step in STANDS..scenario.frames() {
         let input = scenario.input(step, dt, above);
         if !input.down {
@@ -114,6 +121,11 @@ fn strike(scenario: &Scenario) -> Told {
         told.lost += momentum(swung - after) + drawn;
     }
     told.got = world.momenta()[0].x - before;
+    told.astray = (world.take_pushes().phases.iter())
+        .filter(|(name, _)| *name != TOOL_PHASE)
+        .map(|(name, given)| (*name, given.first().map_or(0.0, |given| given.x)))
+        .filter(|(_, given)| given.abs() > 1.0)
+        .collect();
     told
 }
 
@@ -154,7 +166,7 @@ fn print_struck() {
     for (&(tool, place, _, front, frames), told) in blows.iter().zip(&told) {
         let side = if front { "front" } else { "back" };
         println!(
-            "{:<26} {:>6.1} {:>9.1} {:>9.1} {:>9.1} {:>7.2}   {:>3} skin torn, {} broken{}",
+            "{:<26} {:>6.1} {:>9.1} {:>9.1} {:>9.1} {:>7.2}   {:>3} skin torn, {} broken{} {}",
             format!("{tool} {place} {side} /{frames}"),
             told.speed,
             told.hand,
@@ -163,7 +175,11 @@ fn print_struck() {
             told.got / told.lost,
             told.torn,
             told.broken,
-            if told.down { ", down" } else { "" }
+            if told.down { ", down" } else { "" },
+            (told.astray.iter())
+                .map(|(name, given)| format!("[{name} {given:+.1}]"))
+                .collect::<Vec<_>>()
+                .join(" ")
         );
         let sum = sums.entry(tool).or_default();
         *sum = (

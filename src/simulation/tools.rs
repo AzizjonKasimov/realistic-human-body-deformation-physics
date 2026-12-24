@@ -8,9 +8,10 @@
 //! hand along the handle of the hammer and bat.
 //!
 //! A tool is a solid object with momentum. The hand pulls it toward the pointer
-//! like a spring, no harder than an arm can push, and the body pushes back. A bat
-//! or hammer gives its momentum to the tissue and bone it shoves, so it slows and
-//! stops in the body instead of sweeping through it. A knife moves only through
+//! like a spring, no harder than an arm can push, and the body pushes back. What
+//! a bat, a hammer or a fist does to the flesh and the bones on its way is told
+//! by its sweep through them here; how he and the tool push each other away, by
+//! the solver (`press.rs`), as two solid bodies. A knife moves only through
 //! fibers it severs: it rests against skin it cannot cut until it moves fast
 //! enough or the hand presses hard enough, and bone stops it.
 //!
@@ -94,29 +95,24 @@ const FRACTURE_SPEED_LOSS: f64 = 0.45;
 const BRUISE_HALO: f64 = 2.2;
 /// Share of a blow's load that reaches the flesh around the face.
 const BRUISE_HALO_SHARE: f64 = 0.5;
-/// Share of the arm's full push a bat or hammer presses with; see
-/// `ToolHandling::press_share`.
-const PRESS_SHARE: f64 = 0.5;
+/// How a hand presses a knife that touches the body: its acceleration for each
+/// pixel the pointer is past it, up to what `hand_press_force` gives it, and the
+/// damping of its velocity, so that a light push rests on the skin and a harder
+/// one presses in. An arm draws the blunt tools instead (`press::Arm`).
+const BLADE_PRESS_DRIVE: f64 = 132.0;
+const BLADE_PRESS_DAMPING: f64 = 13.0;
 
 /// How a hand moves a tool. Carried or swung through the air, the hand grips
 /// it firmly: a stiff spring pulls it to where the hand will be and the grip
 /// damps any difference from the hand's own motion, so it moves with the
-/// pointer, only easing into sudden starts and stops. Touching the body, the
-/// arm presses it instead.
+/// pointer, only easing into sudden starts and stops. Touching the body, it is
+/// pressed instead.
 #[derive(Clone, Copy, Debug)]
 struct ToolHandling {
     /// Acceleration per pixel the tool would miss the hand by, and per unit of
     /// velocity it differs from the hand's, while it moves free.
     drive: f64,
     damping: f64,
-    /// Acceleration per pixel the pointer is past a tool touching the body, up
-    /// to `press_share` of `hand_press_force`, and velocity damping, so a
-    /// light push rests against the body and a harder one presses in.
-    press_drive: f64,
-    press_damping: f64,
-    /// Share of the arm's full push a tool presses with. A broad bat or hammer
-    /// face spreads a push the arm can only half put behind it.
-    press_share: f64,
     /// Fastest the striking part moves, in pixels per second. For the 1.75 m
     /// adult the figure stands for, 1,000 px/s is about 3.1 m/s
     /// (`docs/INJURY_REFERENCE.md`).
@@ -140,9 +136,6 @@ fn tool_handling(tool: ToolMode) -> ToolHandling {
         ToolMode::Sharp => ToolHandling {
             drive: 400.0,
             damping: 34.0,
-            press_drive: 132.0,
-            press_damping: 13.0,
-            press_share: 1.0,
             // The fastest slashes measured reach about 15 m/s (Bleetman et
             // al. 2003).
             max_speed: 4800.0,
@@ -155,9 +148,6 @@ fn tool_handling(tool: ToolMode) -> ToolHandling {
         ToolMode::Heavy => ToolHandling {
             drive: 600.0,
             damping: 42.0,
-            press_drive: 96.0,
-            press_damping: 14.0,
-            press_share: PRESS_SHARE,
             // About 10.6 m/s: no study has measured a sledgehammer swing, and
             // this is inside the energies people strike with (Sprenger et al.
             // 2016).
@@ -169,9 +159,6 @@ fn tool_handling(tool: ToolMode) -> ToolHandling {
         ToolMode::Blunt => ToolHandling {
             drive: 800.0,
             damping: 48.0,
-            press_drive: 118.0,
-            press_damping: 15.0,
-            press_share: PRESS_SHARE,
             // About 25 m/s: an ordinary man swings a bat at about 15.5 m/s,
             // trained hitters at over 30 (Guo et al. 2026; Escamilla et al.
             // 2009).
@@ -185,9 +172,6 @@ fn tool_handling(tool: ToolMode) -> ToolHandling {
         ToolMode::Fist => ToolHandling {
             drive: 800.0,
             damping: 48.0,
-            press_drive: 118.0,
-            press_damping: 15.0,
-            press_share: PRESS_SHARE,
             // About 10 m/s: an untrained man's hardest straight punch
             // averages 8.0 m/s and reaches 11.1 (Adamec et al. 2021).
             max_speed: 3200.0,
@@ -437,8 +421,10 @@ struct PointHit {
 struct Moving {
     flesh: Vec<Vec2>,
     bones: Vec<(Vec2, Vec2)>,
-    /// How far the sweep has shoved the ends of each bone out of its way so
-    /// far, in pixels.
+    /// How far the sweep has shoved the ends of each bone out of its way, in
+    /// pixels. In its own account alone: the bones stay where they lie, as the
+    /// solver moves them (`press.rs`), and break there. Moved by the sweep as
+    /// well, a broken arm's pieces lay up to 14 cm ahead of their flesh.
     shoved: Vec<(Vec2, Vec2)>,
 }
 
@@ -910,8 +896,8 @@ impl World {
         let appears_at_rest = !self.tool.present && input.vx == 0.0 && input.vy == 0.0;
         let gripped = pressed && (self.tool.present || regrip || appears_at_rest);
         self.tool.was_down = input.down;
-        // How hard the arm pushes the tool toward the pointer, which is what
-        // drives a knife through fibers.
+        // How hard the hand presses a knife toward the pointer, which is what
+        // drives it through fibers.
         let mut push = Vec2::default();
         let mut arm = None;
         let moved = match self.tool.last_hand {
@@ -951,21 +937,21 @@ impl World {
             };
             let lead = clamp_magnitude(subtract(target, self.tool.position), reach);
             push = clamp_magnitude(
-                scale(lead, handling.press_drive),
-                self.materials.hand_press_force * handling.press_share / strike.inertia,
+                scale(lead, BLADE_PRESS_DRIVE),
+                self.materials.hand_press_force / strike.inertia,
             );
-            let slip = subtract(self.tool.hand_velocity, self.tool.velocity);
             if pressing && input.tool != ToolMode::Sharp {
-                // The arm draws it through the step (`press.rs`).
+                // The arm draws it through the step's substeps.
                 arm = Some(self.arm_behind(target, self.tool.hand_velocity, reach));
             } else {
                 let accel = if pressing {
-                    subtract(push, scale(self.tool.velocity, handling.press_damping))
+                    subtract(push, scale(self.tool.velocity, BLADE_PRESS_DAMPING))
                 } else {
                     // Where the tool would miss the hand after this step if it
                     // kept its velocity, and how its velocity differs from the
                     // hand's.
                     let miss = subtract(lead, scale(self.tool.velocity, dt));
+                    let slip = subtract(self.tool.hand_velocity, self.tool.velocity);
                     add(scale(miss, handling.drive), scale(slip, handling.damping))
                 };
                 self.tool.velocity = add(self.tool.velocity, scale(accel, dt));
@@ -1513,11 +1499,11 @@ impl World {
         alongside
     }
 
-    /// A bat or hammer shoves the tissue and bone in its way and gives them its
-    /// momentum, so it slows and stops in the body instead of sweeping through.
-    /// Tissue then keeps pushing back on it while the solver runs. A firm belly
-    /// meets it as a solid body (`press.rs`), with the pushes of the step
-    /// before, `pressed_before`, to start with.
+    /// A bat, a hammer or a fist strikes the flesh and the bones on its way
+    /// through this step: its sweep loads, bruises, crushes and breaks them, as
+    /// it slows by what they take of it. Then the solver has it meet him where
+    /// he lay as the step began (`press.rs`), with `arm` behind it and the pushes
+    /// of the step before, `pressed_before`, to start with.
     fn move_blunt(
         &mut self,
         input: &InputState,
@@ -1551,7 +1537,7 @@ impl World {
         let places = self.places();
         let mut moving = self.moving(dt);
         if self.bones.iter().any(|bone| bone.fractured) {
-            // What each piece of a broken bone weighs (`shove_bones`).
+            // What each piece of a broken bone weighs (`strike_bones`).
             self.measure_bone_pieces();
         }
         for step in 1..=steps {
@@ -1578,7 +1564,7 @@ impl World {
                 Some(&moving),
             );
             let fractures_before = self.stats.fractured_bones;
-            let (bone, _) = self.shove_bones(
+            let (bone, _) = self.strike_bones(
                 &shape,
                 velocity,
                 impact,
@@ -1752,7 +1738,7 @@ impl World {
             #[cfg(test)]
             let bones_before: Vec<Vec2> = self.bones.iter().map(|bone| bone.a).collect();
             let (bone, bone_blow) =
-                self.shove_bones(&shape, velocity, impact, strike, dt, sub_dt, None);
+                self.strike_bones(&shape, velocity, impact, strike, dt, sub_dt, None);
             #[cfg(test)]
             {
                 for (index, before) in bones_before.iter().enumerate() {
@@ -2064,12 +2050,13 @@ impl World {
         (given, hardest)
     }
 
-    /// Pushes and loads bone the tool meets at one point of its motion, and
-    /// breaks it if the load is too much. `impact` is the tool's momentum, so
-    /// a tool merely resting on a bone does not load it. Returns the momentum
-    /// the bones took, and the hardest blow it struck one.
+    /// Loads the bones the tool meets at one point of its motion, and breaks one
+    /// whose load is too much; none of them moves here ([`Moving::shoved`]).
+    /// `impact` is the tool's momentum, so a tool merely resting on a bone does
+    /// not load it. Returns the momentum the bones took, and the hardest blow it
+    /// struck one.
     #[allow(clippy::too_many_arguments)]
-    fn shove_bones(
+    fn strike_bones(
         &mut self,
         shape: &ToolContactShape,
         velocity: Vec2,
@@ -2105,7 +2092,7 @@ impl World {
             }
             // A blunt tool cannot pass through bone: one the tool's axis has
             // run past within this sub-step still lies ahead of it, and is
-            // shoved the way the tool moves, not out behind it. A bone
+            // struck the way the tool moves, not from behind. A bone
             // farther behind was there before the sub-step, as a piece the
             // tool has come to rest on, and is pushed out the nearest way.
             if speed > EPSILON && dot(normal, velocity) < 0.0 {
@@ -2177,7 +2164,6 @@ impl World {
             }
             let depth = (shape.influence + bone.radius - dist).max(0.0);
             let contact = (1.0 - ((dist - bone.radius) / shape.influence).clamp(0.0, 1.0)).max(0.0);
-            // How hard the tool shoves and turns the bone it touches.
             let direct_load = impact * contact * strike.profile.bone_load_scale;
             if direct_load > self.materials.fragment_wake_load
                 || speed > self.materials.fragment_sleep_speed * 2.0

@@ -298,15 +298,6 @@ impl World {
         }
     }
 
-    /// The foot whose whole toes bone `bone` is, if it is any's, or the piece
-    /// of a broken one that carries them.
-    pub(super) fn foot_of_toes(&self, bone: usize) -> Option<usize> {
-        let on = self.fixed_bone(bone)?.on;
-        (self.foot_holds.iter())
-            .any(|hold| hold.toes.is_some_and(|toes| toes.bone == bone))
-            .then_some(on)
-    }
-
     /// Bends each fighter's toes as far as the floor bends them where their
     /// foot is now, or lets their spring and muscles bring them to rest as fast as they do
     /// over a substep `h` long, and turns their flesh with them
