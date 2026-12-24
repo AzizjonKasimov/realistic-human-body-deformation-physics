@@ -318,23 +318,53 @@ pub(super) mod tests {
         world
     }
 
-    /// Whenever such a blow comes, it cracks the skull, or it throws the head at
-    /// 100 g or a little more and rocks its owner more often than not (Towns et
-    /// al. 2026). Before a throw of the head counted, a skull that stood the
-    /// blow stood it unmoved.
-    #[test]
-    fn a_hammer_blow_the_skull_stands_rocks_its_owner_more_often_than_not() {
+    /// What the sledgehammer swung at the head over `steps` steps does at ten
+    /// moments, a sixth of a second apart: how often it cracks the skull, and
+    /// how often it rocks him where the skull stands it.
+    fn hammered_on_the_head(steps: u32) -> (usize, usize) {
         let felt = all_in_order(10, |index| {
             let wait = 60 + 10 * index;
-            let play =
-                format!("hammer:0.62,0.07:wait={wait}:down:0.02,0.07/12:wait=10:up:0.62,0.05/14");
+            let play = format!(
+                "hammer:0.62,0.07:wait={wait}:down:0.02,0.07/{steps}:wait=10:up:0.62,0.05/14"
+            );
             let world = struck_on_the_head(&play, 0.5);
-            let turning = world.head_blows(0).1.round();
-            (world.skull_cracked(0), world.rocked(0).0 > 0, turning)
+            (world.skull_cracked(0), world.rocked(0).0 > 0)
         });
-        let cracked = felt.iter().filter(|(cracked, ..)| *cracked).count();
-        let rocked = felt.iter().filter(|(_, rocked, _)| *rocked).count();
-        assert!(cracked + rocked > 5 && rocked > 0, "{felt:?}");
+        let cracked = felt.iter().filter(|(cracked, _)| *cracked).count();
+        let rocked = (felt.iter())
+            .filter(|(cracked, rocked)| *rocked && !*cracked)
+            .count();
+        println!("over {steps} steps: cracked {cracked} of 10 skulls, rocked {rocked}");
+        (cracked, rocked)
+    }
+
+    /// Whenever it comes, a swing of about 5.7 m/s cracks the skull. One of 4.9
+    /// it stands, but that throws the head at about 100 g, which concusses as
+    /// often as not (Towns et al. 2026), and rocks its owner. Before a throw of
+    /// the head counted, a skull that stood the blow stood it unmoved; and
+    /// while the skin's hold pushed the head up by 70 N
+    /// (`World::give_outline_back`), the faster swing cracked four of ten.
+    #[test]
+    fn a_hammer_blow_the_skull_stands_rocks_its_owner_as_often_as_not() {
+        let (cracked, _) = hammered_on_the_head(12);
+        assert!(
+            cracked >= 8,
+            "the fast swing cracked {cracked} of 10 skulls"
+        );
+        let (cracked, rocked) = hammered_on_the_head(14);
+        assert!(
+            cracked <= 2,
+            "the slower swing cracked {cracked} of 10 skulls"
+        );
+        assert!(rocked >= 4, "the slower swing rocked {rocked} of 10");
+    }
+
+    #[test]
+    #[ignore]
+    fn print_hammer_on_the_head() {
+        for steps in [11, 12, 13, 14, 15, 16, 18, 20] {
+            hammered_on_the_head(steps);
+        }
     }
 
     /// A head whose turning a blow changes by more than a knockout takes,

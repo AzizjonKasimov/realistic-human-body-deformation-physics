@@ -24,14 +24,17 @@ pub fn draw_body_layers(ctx: &Scene) {
             draw_bones(ctx, BonePass::Anatomy, only);
         } else {
             // Inside out: crushed flesh where the sheets are torn away, the
-            // bones, the muscle, then the skin. Bone shows only through
-            // openings in the flesh, or where a broken end sticks out of the
-            // body.
+            // bones, the muscle, the arteries a blow or a blade opened, then
+            // the skin. Bone shows only through openings in the flesh, or
+            // where a broken end sticks out of the body, and an artery only
+            // through a cut over it: drawn on top, a knife along the belly
+            // left the ends of the aorta lying on whole skin beside the cut.
             draw_crushed_flesh(ctx, pass);
             draw_cut_insides(ctx, &layers, pass);
             draw_bones(ctx, BonePass::Buried, only);
             draw_muscle_layer(ctx, &layers, pass);
             draw_cut_lips(ctx, &layers, pass, rp::TissueLayer::Muscle);
+            draw_major_vessels(ctx, only);
             draw_skin_layer(ctx, &layers, pass);
             draw_closed_cut_skin(ctx, &layers, pass);
         }
@@ -39,9 +42,6 @@ pub fn draw_body_layers(ctx: &Scene) {
 
         draw_skin_wounds(ctx, &layers, pass);
         draw_skin_blood(ctx, pass);
-        if !ctx.anatomy {
-            draw_major_vessels(ctx, only);
-        }
     }
     // Where each wound bleeds from is the simulation's bookkeeping, not
     // something an onlooker sees: its blood shows only once it is out.

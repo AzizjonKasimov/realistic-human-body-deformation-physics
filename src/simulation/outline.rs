@@ -359,7 +359,11 @@ impl World {
         for index in 0..self.points.len() {
             let point = self.points[index];
             let hold = self.point_holds[index];
-            if hold.wrap == Vec2::default() || point.pinned || !is_flesh(&self.flesh, index) {
+            if hold.wrap == Vec2::default()
+                || point.pinned
+                || !is_flesh(&self.flesh, index)
+                || self.has_come_off(index)
+            {
                 continue;
             }
             let binding = hold.posture;

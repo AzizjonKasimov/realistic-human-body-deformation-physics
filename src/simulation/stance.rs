@@ -667,6 +667,12 @@ impl World {
             if point.pinned || point.is_ghost() || self.moves_as_bone(index) {
                 continue;
             }
+            // A scrap cut off a side-view fighter falls: held to its place,
+            // it hung in the air beside him.
+            if self.has_come_off(index) {
+                self.point_holds[index].posture_impulse = Vec2::default();
+                continue;
+            }
             let turgor = turgor_by_body
                 .get(point.body as usize)
                 .copied()
@@ -754,6 +760,7 @@ impl World {
             if point.pinned
                 || point_hold.posture_impulse == Vec2::default()
                 || self.moves_as_bone(index)
+                || self.has_come_off(index)
             {
                 continue;
             }
