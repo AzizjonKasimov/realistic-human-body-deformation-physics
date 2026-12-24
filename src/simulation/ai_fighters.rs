@@ -1743,6 +1743,7 @@ pub(crate) mod tests {
     mod rises;
     mod rocked;
     mod sees_body;
+    mod slips;
     pub(crate) mod timing;
     mod walk;
     mod wrists;

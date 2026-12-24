@@ -2160,7 +2160,9 @@ impl World {
                 );
             }
             // A dent carries no momentum of its own ([`Dent`]).
-            if strike.dent.is_some() {
+            if strike.dent.is_some() && trying("dent_leaves_bones") {
+                (bone.a, bone.b) = (a_before, b_before);
+            } else if strike.dent.is_some() {
                 bone.previous_a = add(bone.previous_a, subtract(bone.a, a_before));
                 bone.previous_b = add(bone.previous_b, subtract(bone.b, b_before));
             }
