@@ -123,7 +123,11 @@ const INTERNAL_BLEED_MAX_BRUISE: f64 = 0.25;
 /// Fastest blood leaves a wound, in pixels per second.
 const MAX_BLOOD_SPEED: f64 = 560.0;
 const FRAGMENT_TISSUE_POINT_RADIUS_SCALE: f64 = 0.36;
-const FRAGMENT_TISSUE_RESISTANCE: f64 = 0.72;
+/// The share of an overlap with a broken piece of bone that the flesh closes in
+/// a pass, before how firm its layer is. Closing five times as much, the pieces
+/// of a leg or an arm a tool had broken pressed the skin over them open from
+/// inside: 486 torn stretches of it in 72 blows (`struck.rs`) against 308.
+const FRAGMENT_TISSUE_RESISTANCE: f64 = 0.144;
 const FRAGMENT_TISSUE_NORMAL_DAMPING: f64 = 0.58;
 const FRAGMENT_TISSUE_TANGENTIAL_FRICTION: f64 = 0.34;
 const FRAGMENT_TISSUE_ANGULAR_FRICTION: f64 = 0.18;
