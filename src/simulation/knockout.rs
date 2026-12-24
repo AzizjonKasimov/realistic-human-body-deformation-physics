@@ -191,11 +191,6 @@ impl World {
         );
     }
 
-    /// Whether `bone` is a side-view fighter's skull, whole or cracked.
-    pub(super) fn is_fighters_skull(&self, bone: &BoneSegment) -> bool {
-        bone.part == BonePart::Skull && self.side_fighter(bone.body as usize)
-    }
-
     /// Cracks side-view fighter's skull `index` by a blow of `load`, in the
     /// units of a bone's strength: it keeps its shape, as a skull broken by a
     /// blunt blow does under its scalp, and its owner is out for good, on the

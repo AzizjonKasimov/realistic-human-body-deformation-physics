@@ -2,23 +2,21 @@
 //! they play.
 
 use realistic_physics as rp;
-use rp::scenarios::{
-    run, scenario, Figure, Play, Scenario, Strike, SCENARIO_HEIGHT, SCENARIO_WIDTH,
-};
+use rp::scenarios::{run, scenario, Gesture, Play, Scenario, SCENARIO_WIDTH};
 use rp::sound::{Cue, CueKind, Foley, Heard, Mixdown, SoundBank};
 
 /// Everything a tuned scenario sounded like, step by step.
 fn hear_scenario(name: &str) -> Vec<Heard> {
-    hear(&scenario(name).unwrap_or_else(|| panic!("no scenario `{name}`")))
+    let scenario = scenario(name).unwrap_or_else(|| panic!("no scenario `{name}`"));
+    hear(&scenario).0
 }
 
-fn hear(scenario: &Scenario) -> Vec<Heard> {
+/// What a scenario sounded like, step by step, and the body it left.
+fn hear(scenario: &Scenario) -> (Vec<Heard>, rp::World) {
     let mut foley = Foley::new();
     let mut heard = Vec::new();
-    run(scenario, SCENARIO_WIDTH, SCENARIO_HEIGHT, |_, _, world| {
-        heard.push(foley.hear(world))
-    });
-    heard
+    let (world, _) = run(scenario, |_, _, world| heard.push(foley.hear(world)));
+    (heard, world)
 }
 
 fn cues(heard: &[Heard], kind: CueKind) -> Vec<Cue> {
@@ -38,7 +36,7 @@ fn strongest(heard: &[Heard], kind: CueKind) -> f32 {
 
 #[test]
 fn resting_body_makes_no_sound() {
-    let mut world = rp::create_layered_body(1280.0, 720.0, rp::Materials::default());
+    let mut world = rp::create_lone_boxer(rp::Materials::default());
     let mut foley = Foley::new();
     let dt = world.materials().fixed_dt;
     for _ in 0..120 {
@@ -50,9 +48,12 @@ fn resting_body_makes_no_sound() {
 
 #[test]
 fn blows_sound_as_hard_as_they_land() {
-    let slow = strongest(&hear_scenario("hammer_slow_push"), CueKind::Thud);
-    let moderate = strongest(&hear_scenario("hammer_moderate_swing"), CueKind::Thud);
-    let firm = strongest(&hear_scenario("hammer_firm_swing"), CueKind::Thud);
+    let slow = strongest(
+        &hear_scenario("boxer_hammer_pushed_into_the_belly"),
+        CueKind::Thud,
+    );
+    let moderate = strongest(&hear_scenario("boxer_hammer_on_the_belly"), CueKind::Thud);
+    let firm = strongest(&hear_scenario("boxer_hammer_on_the_thigh"), CueKind::Thud);
     assert!(
         slow > 0.0 && slow < 0.15,
         "a slow push should land with a faint thud, got {slow:.2}"
@@ -65,7 +66,7 @@ fn blows_sound_as_hard_as_they_land() {
 
 #[test]
 fn a_full_hammer_blow_thuds_cracks_and_whooshes() {
-    let heard = hear_scenario("torso_heavy_high");
+    let heard = hear_scenario("boxer_hammer_through_the_guard");
     assert!(
         strongest(&heard, CueKind::Thud) > 0.8,
         "a full blow should thud hard"
@@ -82,37 +83,9 @@ fn a_full_hammer_blow_thuds_cracks_and_whooshes() {
     );
 }
 
-/// The sandbox's boxer is struck by a tool, which sounds as it lands, though
-/// a boxer's own fists are heard as punches (v0.30 left every blow on him
-/// silent but for what it broke).
-#[test]
-fn a_tool_is_heard_landing_on_the_boxer() {
-    let hammer = hear_scenario("boxer_hammer_on_the_guard");
-    let hard = strongest(&hammer, CueKind::Thud);
-    assert!(hard > 0.3, "a sledgehammer on his guard thuds at {hard:.2}");
-    let bat = strongest(&hear_scenario("boxer_bat_on_the_belly"), CueKind::Thud);
-    assert!(bat > 0.3, "a bat on his belly thuds at {bat:.2}");
-    let knife = hear_scenario("boxer_knife_across_the_side");
-    assert!(cues(&knife, CueKind::Thud).is_empty(), "a knife thuds");
-    for (spec, kind) in [
-        ("fist:0.62,0.09:0.10,0.09:frames=6", CueKind::PunchHead),
-        ("fist:0.62,0.33:0.05,0.33:frames=6", CueKind::PunchBody),
-    ] {
-        let mut punch = Scenario::custom(Play::Swing(Strike::parse(spec).unwrap(), None));
-        punch.on = Figure::Boxer;
-        let heard = hear(&punch);
-        let landed = strongest(&heard, kind);
-        assert!(landed > 0.3, "{spec}: a {} of {landed:.2}", kind.name());
-        assert!(
-            cues(&heard, CueKind::Thud).is_empty(),
-            "{spec}: a fist thuds"
-        );
-    }
-}
-
 #[test]
 fn knife_slices_without_thuds() {
-    let heard = hear_scenario("torso_sharp_cut");
+    let heard = hear_scenario("boxer_knife_across_the_side");
     assert!(
         cues(&heard, CueKind::Thud).is_empty(),
         "a knife cut should not thud"
@@ -124,15 +97,25 @@ fn knife_slices_without_thuds() {
 }
 
 #[test]
-fn a_knife_cut_wells_blood_without_spatter() {
-    // The cut's blood wells onto the skin and runs down it; none flies off
-    // to land.
-    let heard = hear_scenario("torso_sharp_cut");
+fn a_knife_cut_wells_blood_without_spatter_unless_it_opens_an_artery() {
+    // Down the front of the thigh, through the skin and into the muscle: the
+    // cut's blood wells onto the skin and runs down it; none flies off to land.
+    let slash = "knife:0.60,0.60:wait=60:0.22,0.50/20:down:0.115,0.68/20:up:0.6,0.68/10:wait=60";
+    let slash = Scenario::custom(Play::Gesture(Gesture::parse(slash).unwrap()));
+    let (heard, cut) = hear(&slash);
+    let stats = cut.stats();
+    assert!(
+        stats.broken_skin > 5 && stats.vessel_lacerations == 0,
+        "the slash should cut skin and no artery: this test shows nothing"
+    );
     assert!(
         cues(&heard, CueKind::Spatter).is_empty(),
         "a knife cut's welling blood should not spatter: {:?}",
         cues(&heard, CueKind::Spatter)
     );
+    // An artery in the belly spurts.
+    let spurts = hear_scenario("boxer_knife_across_the_side");
+    assert!(!cues(&spurts, CueKind::Spatter).is_empty());
 }
 
 /// How hard a fist landing at `speed` m/s should sound: from a punch that only
@@ -302,8 +285,8 @@ fn fighters_moving_without_falling_make_no_fall_sound() {
 #[test]
 fn the_sandboxs_bare_fist_lands_as_a_punch() {
     for (name, kind) in [
-        ("punch_to_the_head", CueKind::PunchHead),
-        ("punch_to_the_ribs", CueKind::PunchBody),
+        ("boxer_fist_on_the_head", CueKind::PunchHead),
+        ("boxer_fist_on_the_body", CueKind::PunchBody),
     ] {
         let heard = hear_scenario(name);
         assert!(
@@ -323,12 +306,12 @@ fn the_sandboxs_bare_fist_lands_as_a_punch() {
 #[test]
 fn a_new_body_is_heard_silently() {
     // A reset swaps a hurt body for a fresh one; its counts start again.
-    let scenario = scenario("torso_heavy_high").expect("scenario");
-    let (hurt, _) = run(&scenario, SCENARIO_WIDTH, SCENARIO_HEIGHT, |_, _, _| {});
+    let scenario = scenario("boxer_hammer_through_the_guard").expect("scenario");
+    let (hurt, _) = run(&scenario, |_, _, _| {});
     assert!(hurt.stats().fractured_bones > 0);
     let mut foley = Foley::new();
     foley.hear(&hurt);
-    let mut fresh = rp::create_layered_body(1280.0, 720.0, rp::Materials::default());
+    let mut fresh = rp::create_lone_boxer(rp::Materials::default());
     let dt = fresh.materials().fixed_dt;
     fresh.step(dt, &rp::InputState::default(), 1280.0);
     assert_eq!(foley.hear(&fresh), Heard::default());

@@ -22,12 +22,6 @@ pub struct BodyState {
     /// Which limbs hang from a broken bone, their muscles let go, in the
     /// order of [`Limb::index`].
     pub(super) limp_limbs: [bool; 4],
-    /// The punch each arm of the front-view body is throwing, the viewer's
-    /// left arm first (`punch.rs`).
-    pub(super) punches: [Option<Punch>; 2],
-    /// How far its punches carry its hips the way they go, in pixels, from
-    /// where they are held (`stance.rs`).
-    pub(super) hip_shift: Vec2,
     /// Whether it was built as another body's mirror image
     /// ([`World::mirrored`]), so what was taken on a bone's left as the
     /// body was tuned is taken on its right.
@@ -39,7 +33,7 @@ pub struct BodyState {
     /// every body's together.
     pub skin_tears: i32,
     /// Its bones and joints by name, if it is a side-view fighter
-    /// (`fighter.rs`); `None` for the front-view body.
+    /// (`fighter.rs`); `None` for a body a test puts together.
     pub(super) fighter: Option<super::fighter::Rig>,
     /// What moves a side-view fighter (`mover.rs`).
     pub(super) mover: Option<super::mover::Mover>,
@@ -65,8 +59,6 @@ impl BodyState {
         Self {
             blood_volume: materials.blood_volume_capacity.max(0.0),
             limp_limbs: [false; 4],
-            punches: [None, None],
-            hip_shift: Vec2::default(),
             mirrored: false,
             fractures: [0; BONE_PARTS],
             skin_tears: 0,
@@ -185,7 +177,6 @@ impl World {
         let first = self.bodies.len();
         let points = self.points.len();
         let springs = self.springs.len();
-        let areas = self.areas.len();
         let triangles = self.triangles.len();
         let bones = self.bones.len();
         let covers = self.bone_covers.len();
@@ -268,10 +259,6 @@ impl World {
             (joint.a, joint.b) = (bone(joint.a), bone(joint.b));
             self.bone_joints.push(joint);
         }
-        for mut tendon in other.tendons {
-            (tendon.from.bone, tendon.to.bone) = (bone(tendon.from.bone), bone(tendon.to.bone));
-            self.tendons.push(tendon);
-        }
         for mut sleeve in other.sleeves {
             (sleeve.joint, sleeve.point) = (sleeve.joint + joints, point(sleeve.point));
             self.sleeves.push(sleeve);
@@ -279,12 +266,6 @@ impl World {
         for mut vessel in other.vessels {
             (vessel.anchor_a, vessel.anchor_b) = (anchor(vessel.anchor_a), anchor(vessel.anchor_b));
             self.vessels.push(vessel);
-        }
-        for mut cavity in other.cavities {
-            for index in &mut cavity.area_indices {
-                *index += areas;
-            }
-            self.cavities.push(cavity);
         }
         for mut organ in other.organs {
             organ.anchor_point = anchor(organ.anchor_point);
@@ -412,20 +393,12 @@ impl World {
                 each_way.swap(0, 1);
             }
         }
-        for tendon in &mut world.tendons {
-            tendon.from.sigma = -tendon.from.sigma;
-            tendon.to.sigma = -tendon.to.sigma;
-        }
         for vessel in &mut world.vessels {
             (vessel.a, vessel.b) = (place(vessel.a), place(vessel.b));
             (vessel.offset_a, vessel.offset_b) = (motion(vessel.offset_a), motion(vessel.offset_b));
         }
-        for cavity in &mut world.cavities {
-            cavity.centroid = place(cavity.centroid);
-        }
         for organ in &mut world.organs {
             organ.center = place(organ.center);
-            organ.anchor_offset = motion(organ.anchor_offset);
             organ.upright = motion(organ.upright);
             if let Some(on) = &mut organ.on {
                 on.place.1 = -on.place.1;
@@ -436,15 +409,12 @@ impl World {
         }
         for hold in &mut world.hip_holds {
             hold.home = place(hold.home);
-            hold.aim = motion(hold.aim);
             hold.impulse = motion(hold.impulse);
-            if let Some(carry) = &mut hold.carry {
-                carry.offset = motion(carry.offset);
-                carry.speed = motion(carry.speed);
-                carry.from_ankles = carry.from_ankles.map(motion);
-                // A mirror image turns the other way.
-                carry.tilt_impulse = -carry.tilt_impulse;
-            }
+            hold.offset = motion(hold.offset);
+            hold.speed = motion(hold.speed);
+            hold.from_ankles = hold.from_ankles.map(motion);
+            // A mirror image turns the other way.
+            hold.tilt_impulse = -hold.tilt_impulse;
         }
         for hold in &mut world.foot_holds {
             hold.planted = hold.planted.map(place);

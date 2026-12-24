@@ -760,28 +760,28 @@ mod tests {
     #[test]
     fn rows_cover_every_combination() {
         let axes = [
-            Axis::parse("punch_rise=0.2,0.3").unwrap(),
+            Axis::parse("floor_grip=0.2,0.3").unwrap(),
             Axis::parse("lead=0,4,8").unwrap(),
         ];
-        let written = Written::Gesture("fist:-1.3,0.95:wait={lead}:punch=right".to_string());
+        let written = Written::Gesture("fist:-1.0,0.95:wait={lead}:cross".to_string());
         let built = rows(&axes, Some(&written), &[]).unwrap();
         let values: Vec<String> = built.iter().map(|row| row.values.join(" ")).collect();
         assert_eq!(
             values,
             ["0.2 0", "0.2 4", "0.2 8", "0.3 0", "0.3 4", "0.3 8"]
         );
-        assert_eq!(built[4].base.punch_rise, 0.3);
-        assert_eq!(built[4].label, "punch_rise=0.3 lead=4");
+        assert_eq!(built[4].base.floor_grip, 0.3);
+        assert_eq!(built[4].label, "floor_grip=0.3 lead=4");
         let Play::Gesture(gesture) = built[4].scenarios[0].play else {
             panic!("a gesture was written");
         };
         let spec = gesture.to_string();
-        assert!(spec.contains(":wait=4:punch=right:"), "{spec}");
+        assert!(spec.contains(":wait=4:cross:"), "{spec}");
         // A name that is neither a setting nor a blank, a value a setting
         // cannot take, and a name given twice are refused before playing.
         let refused = [
-            vec![Axis::parse("punch_ris=0.2").unwrap()],
-            vec![Axis::parse("punch_rise=high").unwrap()],
+            vec![Axis::parse("floor_gri=0.2").unwrap()],
+            vec![Axis::parse("floor_grip=high").unwrap()],
             vec![
                 Axis::parse("lead=1").unwrap(),
                 Axis::parse("lead=2").unwrap(),

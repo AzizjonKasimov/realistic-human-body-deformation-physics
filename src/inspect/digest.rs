@@ -70,12 +70,12 @@ impl Fnv {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scenarios::{SCENARIO_HEIGHT, SCENARIO_WIDTH};
-    use crate::{create_layered_body, swing_power, InputState, Materials, ToolMode};
+    use crate::scenarios::SCENARIO_WIDTH;
+    use crate::{create_lone_boxer, swing_power, InputState, Materials, ToolMode};
 
     #[test]
     fn a_world_and_its_copy_agree_until_one_moves() {
-        let mut world = create_layered_body(SCENARIO_WIDTH, SCENARIO_HEIGHT, Materials::default());
+        let mut world = create_lone_boxer(Materials::default());
         let copy = world.clone();
         assert_eq!(digest(&world), digest(&copy));
         let dt = world.materials().fixed_dt;

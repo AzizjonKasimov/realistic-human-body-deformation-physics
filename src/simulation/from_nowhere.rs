@@ -10,7 +10,7 @@
 //! limp arm with a broken forearm swung over its owner's head for seconds.
 
 use super::*;
-use crate::scenarios::{run_on, Gesture, Play, Scenario, SCENARIO_HEIGHT, SCENARIO_WIDTH};
+use crate::scenarios::{run_on, Gesture, Play, Scenario, SCENARIO_WIDTH};
 
 /// What only the world outside a body can give it: gravity and the air's drag.
 const FROM_OUTSIDE: &str = "integrate";
@@ -23,13 +23,7 @@ fn pushes_in_the_air(gesture: &str) -> Vec<(&'static str, Vec2)> {
     let play = Play::Gesture(Gesture::parse(gesture).expect("a gesture"));
     let scenario = Scenario::custom(play);
     let body = create_lone_boxer(scenario.materials());
-    let (mut world, _) = run_on(
-        body,
-        &scenario,
-        SCENARIO_WIDTH,
-        SCENARIO_HEIGHT,
-        |_, _, _| {},
-    );
+    let (mut world, _) = run_on(body, &scenario, |_, _, _| {});
     let up = crate::world_frame().height * 3.0;
     let lift = |at: &mut Vec2| at.y -= up;
     for point in &mut world.points {

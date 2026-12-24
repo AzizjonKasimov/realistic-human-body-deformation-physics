@@ -168,10 +168,8 @@ impl World {
     /// (`outline_wrap_stale`), only a point beside the break is held anew:
     /// where all the skin round a point is whole, its hold is what it was.
     /// Measured again everywhere, it jumped wherever the flesh had been given
-    /// other lengths or stiffness since it was first measured, as round the
-    /// elbows (`rest_flesh_round_joints`), and one cut in a shin ripped the
-    /// skin of both elbows off its muscle, 21 times the fat's thickness
-    /// within a step, for the next punches to throw off.
+    /// another stiffness since it was first measured, as at the neck and the
+    /// back, and tore whole skin there.
     pub(super) fn measure_outline_wrap(&mut self, built: bool) {
         let homes: Vec<Vec2> = self.points.iter().map(|point| point.home).collect();
         let (force, broken) = self.skin_pull(&homes);
@@ -257,8 +255,7 @@ impl World {
     }
 
     /// The net pull the skin's springs and triangles that still hold real
-    /// flesh put on each point lying at `places`, resting at the lengths and
-    /// areas they had as the body was built (`SpringWear::relaxed`), and
+    /// flesh put on each point lying at `places`, and
     /// whether any of the skin at the point is broken. A piece of a cut
     /// reaching a ghost holds no flesh across the cut, and pulls nothing
     /// there.
@@ -266,7 +263,7 @@ impl World {
         let mut force = vec![Vec2::default(); self.points.len()];
         let mut broken = vec![false; self.points.len()];
         let real = |index: usize| !self.points[index].is_ghost();
-        for (spring, wear) in self.springs.iter().zip(&self.spring_wear) {
+        for spring in &self.springs {
             if spring.layer != TissueLayer::Skin {
                 continue;
             }
@@ -275,17 +272,13 @@ impl World {
                 broken[spring.b] = true;
                 continue;
             }
-            let as_built = Spring {
-                rest: spring.rest / wear.relaxed,
-                ..*spring
-            };
             let (a, b) = (places[spring.a], places[spring.b]);
             let along = subtract(b, a);
             let length = hypot(along.x, along.y);
             if length < EPSILON {
                 continue;
             }
-            let (stiffness, rest) = self.spring_stiffness_at(&as_built, length);
+            let (stiffness, rest) = self.spring_stiffness_at(spring, length);
             let pull = scale(along, stiffness / KG_PER_MASS * (length - rest) / length);
             force[spring.a] = add(force[spring.a], pull);
             force[spring.b] = subtract(force[spring.b], pull);
@@ -302,7 +295,7 @@ impl World {
                 continue;
             }
             let [a, b, c] = corners.map(|corner| places[corner]);
-            let rest_area = area.rest_area / f64::from(area.relaxed);
+            let rest_area = area.rest_area;
             let stiffness = area.stiffness / KG_PER_MASS / rest_area.abs();
             let squeeze = stiffness * (signed_area(a, b, c) - rest_area);
             let gradients = [
@@ -347,7 +340,7 @@ impl World {
         let turns = self.bone_turns();
         let answered = self.materials.skin_hold_answered;
         let mut answer: Vec<(u8, u8)> = (self.bones.iter())
-            .filter(|bone| (answered || bone.fractured) && self.side_fighter(bone.body as usize))
+            .filter(|bone| answered || bone.fractured)
             .map(|bone| (bone.body, bone.sheet))
             .collect();
         answer.dedup();
@@ -637,10 +630,8 @@ impl World {
             if !(bone.fractured || bone.splinter) || bone.open_break || bone.pinned {
                 continue;
             }
-            // A side-view fighter's skin holds every bone of it in
-            // (`skin_hold.rs`); a front-view body's limb bones meet only the
-            // skin held to them, which none is to a piece.
-            if self.skin_holds(&bone) && self.side_fighter(bone.body as usize) {
+            // The skin holds every other bone in (`skin_hold.rs`).
+            if self.skin_holds(&bone) {
                 continue;
             }
             // Each end and the middle, and how much of what moves it each end
@@ -1104,18 +1095,13 @@ mod tests {
     }
 
     /// Skin breaking somewhere changes the hold on the outline there and
-    /// nowhere else, on both bodies: measured again everywhere, the hold at
-    /// the front-view body's elbows, whose flesh is given a relaxed arm's
-    /// lengths once the hold was first measured, came out many times what it
-    /// was, and a side-view fighter's at the neck and back, whose flesh is
-    /// softened after it, a fraction.
+    /// nowhere else: measured again everywhere, the hold at the neck and the
+    /// back, whose flesh is softened once it was first measured, came out a
+    /// fraction of what it was.
     #[test]
     fn skin_breaking_somewhere_leaves_the_outline_held_elsewhere() {
-        let bodies = [
-            create_layered_body(1280.0, 720.0, Materials::default()),
-            create_side_fighters_at(Materials::default(), 1.2),
-        ];
-        for mut world in bodies {
+        let mut world = create_side_fighters_at(Materials::default(), 1.2);
+        {
             let before: Vec<Vec2> = world.point_holds.iter().map(|hold| hold.wrap).collect();
             let broken = skin_fiber_at(&world, BonePart::Shin);
             let (a, b) = (world.springs[broken].a, world.springs[broken].b);
@@ -1144,13 +1130,11 @@ mod tests {
         }
     }
 
-    /// Skin breaking at a shin leaves the skin of the arms on its muscle:
-    /// the hold at both elbows measured anew then, it ripped their skin off
-    /// 21 times the fat's thickness away within a step, on arms nothing had
-    /// touched, and the next punches threw it off.
+    /// Skin breaking at a shin leaves all the other skin on its muscle: the
+    /// hold measured anew elsewhere ripped skin off flesh nothing had touched.
     #[test]
-    fn skin_breaking_at_a_shin_loosens_no_skin_at_the_elbows() {
-        let mut world = create_layered_body(1280.0, 720.0, Materials::default());
+    fn skin_breaking_at_a_shin_loosens_no_skin_elsewhere() {
+        let mut world = create_lone_boxer(Materials::default());
         let dt = world.materials.fixed_dt;
         let broken = skin_fiber_at(&world, BonePart::Shin);
         world.break_spring(broken);

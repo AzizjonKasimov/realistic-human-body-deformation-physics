@@ -14,11 +14,11 @@
 //! fibers it severs: it rests against skin it cannot cut until it moves fast
 //! enough or the hand presses hard enough, and bone stops it.
 //!
-//! Tools meet only what is drawn: flesh torn away (points of the tissue sheets
+//! Tools meet only what is there: flesh torn away (points of the tissue sheets
 //! left in no live triangle, and the fibers between them; see
-//! `World::flesh_points`) and the spine, which lies behind the trunk, are not
-//! there for them, so a tool moves through a wound as freely as through the
-//! air and meets only its edges and the bone left in it.
+//! `World::flesh_points`) stops none, so a tool moves through a wound as freely
+//! as through the air and meets only its edges and the bone left in it. They
+//! pass the spine too, for now: a blow or a blade breaks no back yet.
 
 use super::bending::pressed_stretch;
 use super::soft::perpendicular;
@@ -351,7 +351,7 @@ pub struct ToolReach {
     /// Tissue points of flesh, and of flesh torn away, which nothing draws.
     pub flesh: usize,
     pub torn_away: usize,
-    /// Bones, and the spine apart, which is never drawn.
+    /// Bones, and the spine apart, which tools pass.
     pub bones: usize,
     pub spine: usize,
 }
@@ -1284,8 +1284,7 @@ impl World {
         let (to_edge, to_tip) = cutting_edge(to);
         for index in 0..self.bones.len() {
             let mut bone = self.bones[index];
-            // The spine lies behind the trunk, so a blade cutting the front of
-            // the chest or belly passes in front of it.
+            // Tools pass the spine.
             if bone.kind == BoneKind::Spine {
                 continue;
             }
@@ -2002,8 +2001,7 @@ impl World {
         for i in 0..initial_bone_count {
             let mut bone = self.bones[i];
             let (a_before, b_before) = (bone.a, bone.b);
-            // The spine lies behind the trunk, out of reach of a blow to the
-            // front of the body, and is never drawn.
+            // Tools pass the spine.
             if bone.kind == BoneKind::Spine || strike.spares.holds(bone.body, bone.sheet) {
                 continue;
             }
@@ -2066,7 +2064,7 @@ impl World {
             let (share, worst) = self.break_share(i, from, to, normal);
             let blow = force * share;
             bone.bear_break_load(blow, worst, normal, Actor::Tool);
-            if self.is_fighters_skull(&bone) {
+            if bone.part == BonePart::Skull {
                 self.strike_head(bone.body as usize, force);
             }
             self.debug.max_bone_load = self.debug.max_bone_load.max(bone.load);
@@ -2194,42 +2192,6 @@ impl World {
             .contact
             .iter()
             .flat_map(|contact| contact.candidates.iter().copied())
-    }
-
-    /// The points of flesh the tool's surface reaches over this substep,
-    /// within `slack` of it, as they stood when it began: what it presses on
-    /// now, not all it may reach this step (`pressed_points`), which on a thin
-    /// limb is the whole limb.
-    pub(super) fn points_touched(&self, slack: f64) -> Vec<usize> {
-        let progress = self.solver_progress;
-        let began = (progress - 1.0 / self.materials.substeps.max(1) as f64).max(0.0);
-        let Some(contact) = &self.tool.contact else {
-            return Vec::new();
-        };
-        let shift = self.tool.solver_shift;
-        let at = |progress: f64| ToolContactShape {
-            axis_start: add(
-                lerp(contact.start.axis_start, contact.shape.axis_start, progress),
-                shift,
-            ),
-            axis_end: add(
-                lerp(contact.start.axis_end, contact.shape.axis_end, progress),
-                shift,
-            ),
-            ..contact.shape
-        };
-        let (before, after) = (at(began), at(progress));
-        let reach = contact.shape.radius + 1.0 + slack;
-        contact
-            .candidates
-            .iter()
-            .copied()
-            .filter(|&index| {
-                let place = self.points[index].previous;
-                sample_point_contact(place, &before).distance <= reach
-                    || sample_point_contact(place, &after).distance <= reach
-            })
-            .collect()
     }
 
     /// Pushes the tissue `contact` touches out of its striking part, where

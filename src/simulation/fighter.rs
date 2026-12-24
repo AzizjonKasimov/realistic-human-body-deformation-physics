@@ -1,12 +1,12 @@
 //! A fighter's body, seen from the side and built to move: the figure of
-//! `crate::profile` in the same skin, fat, muscle, and bone as the sandbox's
-//! front-view body (`body.rs`), under the same injury rules.
+//! `crate::profile` in skin, fat, muscle, and bone. Two fight on the Fight
+//! page, and one stands alone in the sandbox.
 //!
-//! The front-view body is one sheet of flesh, which suits a body that stands
-//! to be struck but not one that fights: nothing can pass in front of
-//! anything else, and a joint that turns far stretches or bunches the flesh
-//! across it. A fighter is made of sheets lying over one another instead,
-//! the farthest from the viewer first (`Point::sheet`): each part of a limb
+//! One sheet of flesh for a whole body would not do for one that moves:
+//! nothing could pass in front of anything else, and a joint that turns far
+//! would stretch or bunch the flesh across it. So a fighter is made of sheets
+//! lying over one another, the farthest from the viewer first
+//! (`Point::sheet`): each part of a limb
 //! has flesh of its own on its own bone, rounded at both ends and
 //! overlapping the next part at the joint, and the trunk with the head is
 //! one sheet. The sheets of one body pass over each other freely; another
@@ -15,8 +15,7 @@
 //!
 //! Its skeleton turns in the plane a fight moves in. Every joint's range and
 //! its muscles' stiffness and strength are those of bending forward and
-//! back, not sideways as the front-view body's are. The shoulders and hips
-//! sit on the trunk beside the spine's line (`BoneJoint::seat`), and a
+//! back. The shoulders and hips sit on the trunk beside the spine's line (`BoneJoint::seat`), and a
 //! shoulder slides forward and back across the chest as the trunk turns
 //! toward or away from the viewer, which a side view shows only so.
 
@@ -35,8 +34,7 @@ use crate::profile::{self, Hinge, Joints, Part, Place, Side};
 
 /// How far each rib's root lies along the chest's spine, from its lower end,
 /// how far the rib reaches forward of it, in body heights, and how strong it
-/// is against `Materials::bone_fracture_impulse` (as the front-view body's
-/// four ribs a side).
+/// is against `Materials::bone_fracture_impulse`.
 const RIBS: [(f64, f64, f64); 4] = [
     (0.22, 0.086, 0.62),
     (0.40, 0.092, 0.66),
@@ -101,7 +99,7 @@ pub(super) const ANKLE_LIFT_RANGE: f64 = 0.40;
 /// isometric studies report (Harbo, Brincks, and Andersen 2012 for the limbs'
 /// joints; Vasavada, Li, and Delp 2001 for the neck; the trunk's extensors
 /// give about 250 N·m and its flexors about 150); `docs/INJURY_REFERENCE.md`
-/// lists them with the front-view body's.
+/// lists them.
 fn hinge_drive(hinge: Hinge) -> (f64, f64) {
     let strength = match hinge {
         Hinge::Back | Hinge::Mid => 300.0,
@@ -188,8 +186,7 @@ fn fastest(hinge: Hinge) -> f64 {
 }
 
 /// How far from its aim a fighter's joint is when its muscles pull their
-/// hardest, in radians (`hinge_drive`; `Materials::punch_full_pull` is the
-/// front-view body's).
+/// hardest, in radians (`hinge_drive`).
 const FULL_PULL: f64 = 0.25;
 
 /// The bones and joints of a side-view fighter, by their places in the
@@ -519,15 +516,7 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
             .map(|(from, to)| (at(from), at(to)))
             .collect();
         let first = world.points.len();
-        let skin = build_sheet_mesh(
-            &mut world,
-            frame,
-            &field,
-            TissueLayer::Skin,
-            0.0,
-            lattice,
-            false,
-        );
+        let skin = build_sheet_mesh(&mut world, frame, &field, TissueLayer::Skin, 0.0, lattice);
         let muscle = build_sheet_mesh(
             &mut world,
             frame,
@@ -535,7 +524,6 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
             TissueLayer::Muscle,
             spacing * MUSCLE_INSET_SCALE,
             lattice,
-            false,
         );
         for point in &mut world.points[first..] {
             point.sheet = sheet as u8;
@@ -543,16 +531,7 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
         let through_flesh = |from: Vec2, to: Vec2| reaches_through_flesh(&field, frame, from, to);
         let skin_edges = add_layer_springs(&mut world, &skin, TissueLayer::Skin, &lines);
         let muscle_edges = add_layer_springs(&mut world, &muscle, TissueLayer::Muscle, &lines);
-        // No midline to mirror the long fibers about: every guide lies to
-        // one side of a line far to the left.
-        add_long_fiber_springs(
-            &mut world,
-            &muscle,
-            &muscle_edges,
-            &lines,
-            -1.0e9,
-            &through_flesh,
-        );
+        add_long_fiber_springs(&mut world, &muscle, &muscle_edges, &lines, &through_flesh);
         add_layer_triangles(&mut world, &skin, &skin_edges, TissueLayer::Skin);
         add_layer_triangles(&mut world, &muscle, &muscle_edges, TissueLayer::Muscle);
         for outline in skin.outlines.iter().chain(&muscle.outlines) {
@@ -638,7 +617,7 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
         }
     }
     // What a blow meets over each bone.
-    cover::measure_side_bone_covers(&mut world, frame, &sheet_of_bone, &fields);
+    cover::measure_bone_covers(&mut world, frame, &sheet_of_bone, &fields);
 
     // Seen from the side a limb is as deep as it is wide, the trunk is wider
     // from side to side than it is deep (32.6 cm against 23.8 at the navel,
@@ -721,8 +700,6 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
         world.bones[foot].sole = sole;
         world.bones[toes.bones[side]].sole = (sole - (ball - tip) * frame.height).max(0.0);
     }
-    world.hold_hip(rig.pelvis, false);
-    world.hold_hip(rig.pelvis, true);
     for (side, foot) in rig.feet.into_iter().enumerate() {
         world.plant_foot(foot);
         let Some(toes) = rig.toes else {
@@ -790,9 +767,8 @@ fn foot_levels(world: &World, frame: BodyFrame) -> (f64, f64) {
 
 /// How many steps a new fighter settles under its own weight, its muscles
 /// learning to carry it all the while, and over how many of those it takes
-/// the weight, as the front-view body does (`body.rs`). It has no mirror
-/// image of itself to be kept even with, so it need not rest unlearning
-/// afterwards.
+/// the weight, easing in: all at once, the trunk drops onto the pelvis before
+/// the joints and muscles have learned to carry it.
 const SETTLE_STEPS: usize = 180;
 const WEIGHT_RAMP_STEPS: usize = 30;
 
@@ -802,10 +778,7 @@ const WEIGHT_RAMP_STEPS: usize = 30;
 ///
 /// Every bone of a chain runs from the point its own joint turns about to a
 /// joint's rest gap short of the next such point, on its own line: the next
-/// bone then starts in line with it however the joint is turned. The
-/// front-view body's forearm starts a gap down its own line from the elbow
-/// instead, which is inside the bend of its guard, so with the arm straight
-/// the forearm lies beside the upper arm's line.
+/// bone then starts in line with it however the joint is turned.
 fn add_side_skeleton(
     world: &mut World,
     frame: BodyFrame,
@@ -1402,7 +1375,7 @@ fn add_side_skeleton(
     }
 
     // The bones each sheet's flesh keeps its place on: the ribs move with
-    // the chest's spine and are left out, as in the front-view body.
+    // the chest's spine and are left out.
     let sheet_bones: Vec<Vec<usize>> = Part::FAR_TO_NEAR
         .iter()
         .map(|&part| match part {
@@ -1464,8 +1437,7 @@ fn add_side_skeleton(
 /// a part, and the part as a whole weighs what a man's does. How a limb
 /// swings and what a blow moves depend on it.
 fn weigh_parts(world: &mut World, rig: &Rig, sheet_of_bone: &[usize]) {
-    // The spine is three bones here and one in the front-view body, and the
-    // ribs stand for a whole chest's.
+    // The ribs stand for a whole chest's.
     for (bone, kilograms) in [(rig.lumbar, 0.5), (rig.thoracic, 0.6), (rig.cervical, 0.15)] {
         world.bones[bone].mass = kilograms / KG_PER_MASS;
     }
@@ -1778,15 +1750,6 @@ mod tests {
             world.bones.len(),
             world.bone_joints.len()
         );
-        for hold in &world.hip_holds {
-            let bone = world.bones[hold.bone];
-            let at = if hold.end_b { bone.b } else { bone.a };
-            println!(
-                "hip hold: off {} aim {}",
-                px(subtract(at, hold.home)),
-                px(hold.aim)
-            );
-        }
     }
 
     /// Shoves the first side-view fighter's trunk, back toward its rear foot

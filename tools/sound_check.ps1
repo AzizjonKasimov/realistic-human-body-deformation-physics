@@ -201,8 +201,8 @@ try {
         return $script:loudest
     }
 
-    # A sledgehammer swing from the left of the body into the chest, as
-    # hammer_firm_swing plays it in a 1280x720 window: 8 steps of 1/60 s.
+    # A sledgehammer swing from the left into the boxer's back, 8 steps of
+    # 1/60 s in a 1280x720 window.
     $swing = {
         $y = [int]($height * 0.358)
         $from = [int]($width * 0.366)

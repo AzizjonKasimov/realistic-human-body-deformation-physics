@@ -14,31 +14,31 @@ use super::*;
 use rp::BonePart;
 
 /// A cloth's darkest shade, at the body's outline, and its lightest, inside.
-type Shades = [(u8, u8, u8); 2];
+pub type Shades = [(u8, u8, u8); 2];
 
 /// The fighters' cloth, by body: the left fighter's blue, the right one's
 /// red.
-const CLOTH: [Shades; 2] = [
+pub(super) const CLOTH: [Shades; 2] = [
     [(24, 62, 128), (62, 128, 222)],
     [(124, 26, 30), (218, 58, 58)],
 ];
 /// The shorts' waistband and the boots' tops.
-const BAND: Shades = [(176, 172, 164), (240, 236, 228)];
+pub(super) const BAND: Shades = [(176, 172, 164), (240, 236, 228)];
 
 /// How far down the thigh the shorts reach, as a share of the way from the
 /// hip to the knee.
-const HEM: f64 = 0.60;
+pub(super) const HEM: f64 = 0.60;
 /// How far up from the hips the shorts reach, along the back and in lengths
 /// of the thigh, and where their waistband begins.
-const WAIST: f64 = 0.40;
-const BAND_BEGINS: f64 = 0.29;
+pub(super) const WAIST: f64 = 0.40;
+pub(super) const BAND_BEGINS: f64 = 0.29;
 /// Where along the forearm the wraps begin, from the elbow to the wrist:
 /// over the wrist, as a boxer's do, and on over the hand.
-const WRAP: f64 = 0.80;
+pub(super) const WRAP: f64 = 0.80;
 /// Where along the shin the boots begin, from the knee to the ankle, and
 /// where their top band ends.
-const BOOT: f64 = 0.62;
-const BOOT_BAND_ENDS: f64 = 0.70;
+pub(super) const BOOT: f64 = 0.62;
+pub(super) const BOOT_BAND_ENDS: f64 = 0.70;
 
 /// A stretch of a sheet of skin, measured along a line: from `begins` to
 /// `ends`, in lengths of the line.
@@ -188,12 +188,9 @@ pub(super) struct Cloth {
 }
 
 /// What each of `sheets`, all the world's sheets of flesh, wears, in their
-/// order. The front-view figure, one sheet of skin, wears nothing.
+/// order.
 pub(super) fn cut_out(world: &rp::World, sheets: &[(u8, u8)]) -> Vec<Cloth> {
     let mut clothes: Vec<Cloth> = sheets.iter().map(|_| Cloth::default()).collect();
-    if sheets.iter().all(|&(_, sheet)| sheet == 0) {
-        return clothes;
-    }
     let points = world.points();
     let mut skin: Vec<Vec<usize>> = vec![Vec::new(); sheets.len()];
     for (index, triangle) in world.triangles().iter().enumerate() {
@@ -321,9 +318,7 @@ impl Cloth {
 /// The cloth on the skin one pass draws, over the skin and under its
 /// outline.
 pub(super) fn draw_clothes(ctx: &Scene, pass: &PassParts) {
-    let Only::Sheet { body, sheet } = pass.only else {
-        return;
-    };
+    let Only { body, sheet } = pass.only;
     let Some(cloth) = ctx.rim.cloth_on(body, sheet) else {
         return;
     };
@@ -469,14 +464,5 @@ mod tests {
                 .count();
         }
         assert!(cut_cloth > 10, "the knife cut {cut_cloth} pieces of cloth");
-    }
-
-    /// The front-view figure, which the sandbox shows, wears nothing.
-    #[test]
-    fn the_front_view_figure_wears_nothing() {
-        let world = rp::create_layered_body_in(rp::world_frame(), rp::Materials::default());
-        let rim = SkinRim::of(&world);
-        assert!(!rim.sheets.is_empty());
-        assert!(rim.clothes.iter().all(|cloth| cloth.pieces.is_empty()));
     }
 }

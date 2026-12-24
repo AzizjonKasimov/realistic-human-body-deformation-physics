@@ -34,9 +34,7 @@ pub(crate) fn run_numbers(result: &ScenarioResult) -> Vec<(String, f64)> {
             result.blood_loss * rp::scenarios::BLOOD_VOLUME_ML,
         ),
         ("fastest_tissue".to_string(), result.max_point_speed),
-        ("fist_knocked".to_string(), result.max_fist_shift),
-        ("fist_off_guard".to_string(), result.final_fist_offset),
-        ("head_turn".to_string(), result.max_head_turn),
+        ("fastest_fist".to_string(), result.max_fist_speed),
         ("pieces_out".to_string(), f64::from(result.bone_pieces_out)),
         (
             "closed_pieces_out".to_string(),
@@ -944,20 +942,20 @@ mod tests {
             scenario,along,across,strength,kind,name,value\n\
             tap,0.0000,0.0000,1.00,band,in_band,1\n\
             tap,0.0000,0.0000,1.00,real,breaks_forearm,0\n\
-            tap,0.0000,0.0000,1.00,number,fist_knocked,13.0000\n\
+            tap,0.0000,0.0000,1.00,number,fastest_fist,13.0000\n\
             tap,0.0050,0.0000,1.00,band,in_band,0\n\
-            tap,0.0050,0.0000,1.00,band,max_fist_shift,1\n\
+            tap,0.0050,0.0000,1.00,band,max_fist_speed,1\n\
             tap,0.0050,0.0000,1.00,real,breaks_forearm,1\n\
-            tap,0.0050,0.0000,1.00,number,fist_knocked,9.0000\n";
+            tap,0.0050,0.0000,1.00,number,fastest_fist,9.0000\n";
         let runs = Runs::parse(text).unwrap();
         assert_eq!(runs.settings, "gravity=2");
         assert_eq!(runs.runs("tap"), 2);
         assert_eq!(runs.hits("tap", "band", "in_band"), 1);
-        assert_eq!(runs.hits("tap", "band", "max_fist_shift"), 1);
+        assert_eq!(runs.hits("tap", "band", "max_fist_speed"), 1);
         assert_eq!(runs.hits("tap", "real", "breaks_forearm"), 1);
         assert_eq!(runs.hits("tap", "real", "opens_skin"), 0);
         assert_eq!(
-            runs.value("tap", "fist_knocked", "0.0050,0.0000,1.00"),
+            runs.value("tap", "fastest_fist", "0.0050,0.0000,1.00"),
             Some(9.0)
         );
         assert!(Runs::parse("tap,1,2\n").is_err());

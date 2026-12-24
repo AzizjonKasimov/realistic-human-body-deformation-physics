@@ -30,16 +30,16 @@ no window shows. Opened by an AI agent's session, the viewer waits behind the
 other windows until it is picked in the taskbar (src\window.rs).
 
 .EXAMPLE
-.\tools\inspect.ps1 -Scenario bat_hard_forearm
+.\tools\inspect.ps1 -Scenario boxer_bat_hard_on_the_guard
 Step through the hard bat blow on the raised forearm.
 
 .EXAMPLE
-.\tools\inspect.ps1 -Strike "knife:0.331,0.406:-0.299,0.447:power=3:frames=8:windup=6:settle=87" -Frame 9
-A play random testing found, on the frame it broke the spine.
+.\tools\inspect.ps1 -Strike "knife:0.60,0.36:0.05,0.44:power=3:frames=8:windup=6:settle=87" -Frame 9
+A custom swing, on one of its frames.
 
 .EXAMPLE
-.\tools\inspect.ps1 -Scenario bat_hard_forearm -Frame 12 -Overlays stretch,events -Select bone:14 -Why -Shot output\inspect\forearm.png
-Save frame 12 with the skin's stretch, what happened, and what moved the forearm's piece.
+.\tools\inspect.ps1 -Scenario boxer_bat_hard_on_the_guard -Frame 78 -Overlays stretch,events -Select bone:37 -Why -Shot output\inspect\forearm.png
+Save frame 78 with the skin's stretch, what happened, and what moved the forearm's piece.
 #>
 param(
     [string]$Scenario = "",

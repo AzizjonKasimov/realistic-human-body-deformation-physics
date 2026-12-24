@@ -9,7 +9,7 @@
 //!
 //! A knocked-out fighter's joints have no damping of their own, which read as
 //! a mistake: a limp limb was meant to keep a quarter of its braced damping
-//! (`stance::LIMP_DAMPING_SHARE`). Tried so (2026-12-23), a quarter of a
+//! (as his back does, `spine::LIMP_DAMPING_SHARE`). Tried so (2026-12-23), a quarter of a
 //! fighter's is 10 N m s/rad at the knee, over ten times what a relaxed knee
 //! has: its lower leg sank to rest in 2.7 s and never swung back. With none,
 //! slowed only by the drag on its flesh and bones, it swings as a person's.

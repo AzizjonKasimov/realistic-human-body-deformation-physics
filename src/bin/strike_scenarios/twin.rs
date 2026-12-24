@@ -1,6 +1,6 @@
 //! Twin runs (`--twin mirrored` or `--twin across[=PX]`): one play on two
-//! copies of the body, one as tuned and one mirrored left to right or moved
-//! across the world, stepped side by side and compared on every frame. A rule
+//! copies of the body, one as tuned and one its mirror image or moved across
+//! the world, stepped side by side and compared on every frame. A rule
 //! that is not the same on the body's two sides, or that reads where
 //! something is in the world rather than what is happening to the body,
 //! makes the twins part on the step it acts: the report names that frame
@@ -9,10 +9,9 @@
 //! alike over the sweep; this says why not.
 //!
 //! The twins are compared by how far each point and bone has moved since
-//! the play began, mirrored for the mirrored twin, since the body at rest is
-//! itself a little uneven (the settle takes one side's joints before the
-//! other's). A third copy with the hand nudged a millionth of a pixel shows
-//! how far two runs drift apart on rounding alone.
+//! the play began, mirrored for the mirrored twin. A third copy with the hand
+//! nudged a millionth of a pixel shows how far two runs drift apart on rounding
+//! alone.
 
 use super::*;
 use rp::{BodyFrame, Traced, TracedStage, Vec2, World};
@@ -24,22 +23,19 @@ pub(crate) const MOVED_ACROSS_PX: f64 = 400.0 * 0.52;
 /// The way the twin is changed from the body as tuned.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum TwinWay {
-    /// The same body, the play mirrored.
-    Mirrored,
     /// The body's mirror image (`World::mirrored`), as a second fighter is
     /// built, the play mirrored: the two are solved in the same order, so
     /// they should part only by rounding.
-    MirroredBody,
+    Mirrored,
     /// Moved this many pixels across the world.
     Across(f64),
 }
 
 impl TwinWay {
-    /// Reads `mirrored`, `mirrored-body`, `across`, or `across=PX`.
+    /// Reads `mirrored`, `across`, or `across=PX`.
     pub(crate) fn parse(text: &str) -> Result<TwinWay, String> {
         match text.split_once('=') {
             None if text == "mirrored" => Ok(TwinWay::Mirrored),
-            None if text == "mirrored-body" => Ok(TwinWay::MirroredBody),
             None if text == "across" => Ok(TwinWay::Across(MOVED_ACROSS_PX)),
             Some(("across", px)) => px
                 .trim()
@@ -47,7 +43,7 @@ impl TwinWay {
                 .map(TwinWay::Across)
                 .map_err(|_| format!("--twin across=PX takes a number of pixels, got `{px}`")),
             _ => Err(format!(
-                "--twin takes mirrored, mirrored-body, across, or across=PX, got `{text}`"
+                "--twin takes mirrored, across, or across=PX, got `{text}`"
             )),
         }
     }
@@ -55,7 +51,6 @@ impl TwinWay {
     fn describe(self) -> String {
         match self {
             TwinWay::Mirrored => "mirrored left to right".to_string(),
-            TwinWay::MirroredBody => "built as its mirror image, the play mirrored".to_string(),
             TwinWay::Across(px) => format!("moved {px:.0} px across"),
         }
     }
@@ -73,7 +68,7 @@ impl Turn {
     /// The twin's place `at`, where the tuned body has it.
     fn place(self, at: Vec2) -> Vec2 {
         match self.way {
-            TwinWay::Mirrored | TwinWay::MirroredBody => Vec2 {
+            TwinWay::Mirrored => Vec2 {
                 x: 2.0 * self.middle - at.x,
                 y: at.y,
             },
@@ -87,7 +82,7 @@ impl Turn {
     /// The twin's motion or direction `by`, as the tuned body has it.
     fn motion(self, by: Vec2) -> Vec2 {
         match self.way {
-            TwinWay::Mirrored | TwinWay::MirroredBody => Vec2 { x: -by.x, y: by.y },
+            TwinWay::Mirrored => Vec2 { x: -by.x, y: by.y },
             TwinWay::Across(_) => by,
         }
     }
@@ -253,14 +248,9 @@ pub(crate) fn twin_runs(selected: &[Scenario], way: TwinWay, explain: Option<i32
 fn twin_run(scenario: &Scenario, way: TwinWay, explain: Option<i32>) {
     let materials = scenario.materials();
     let dt = materials.fixed_dt;
-    let tuned_frame = rp::body_frame(SCENARIO_WIDTH, SCENARIO_HEIGHT);
+    let tuned_frame = rp::world_frame();
     let (twin_frame, twin_width, twin_scenario) = match way {
         TwinWay::Mirrored => (tuned_frame, SCENARIO_WIDTH, scenario.mirrored()),
-        TwinWay::MirroredBody => (
-            tuned_frame,
-            SCENARIO_WIDTH,
-            scenario.mirrored_for_mirror_image(),
-        ),
         TwinWay::Across(px) => (
             BodyFrame {
                 origin: Vec2 {
@@ -279,11 +269,9 @@ fn twin_run(scenario: &Scenario, way: TwinWay, explain: Option<i32>) {
     };
     // A body standing elsewhere is the body built in the scenarios' place
     // and moved there (`World::move_across`), as a second fighter is.
-    let mut tuned = scenario
-        .on
-        .settled(SCENARIO_WIDTH, SCENARIO_HEIGHT, materials);
+    let mut tuned = settled_body(materials);
     let mut twin = match way {
-        TwinWay::MirroredBody => tuned.mirrored(tuned_frame.origin.x),
+        TwinWay::Mirrored => tuned.mirrored(tuned_frame.origin.x),
         _ => tuned.clone(),
     };
     if let TwinWay::Across(px) = way {
@@ -362,8 +350,7 @@ fn twin_run(scenario: &Scenario, way: TwinWay, explain: Option<i32>) {
             turn.place(theirs.position).y
         );
     }
-    // How far apart the twins' points were built, point for matching point:
-    // the figure's two halves mirror each other only as closely as its mesh.
+    // How far apart the twins' points were built, point for matching point.
     let built_apart = found
         .points
         .iter()

@@ -1,14 +1,12 @@
-//! Moved-body tests. The same blows on the body mirrored left to right,
-//! on its mirror image as a second fighter is built (`World::mirrored`), or
-//! on the body standing where either of two fighters stands, should hurt it
-//! alike,
-//! judged over the sweep's runs: a rule that differs is reading where
-//! something is in the world, or is not the same on the body's two sides,
-//! rather than what is happening to the body. And a body falling or
-//! drifting free, nothing touching it, should come to no harm, its flesh
-//! staying put on its bones: anything else is a rule judging motion against
-//! the world instead of against the flesh around it, as broken pieces were
-//! once damped against the world.
+//! Moved-body tests. The same blows on the body's mirror image, as a second
+//! fighter is built (`World::mirrored`), or on the body standing where either of
+//! two fighters stands, should hurt it alike, judged over the sweep's runs: a
+//! rule that differs is reading where something is in the world, or is not the
+//! same on the body's two sides, rather than what is happening to the body. And
+//! a body falling or drifting free, nothing touching it, should come to no harm,
+//! its flesh staying put on its bones: anything else is a rule judging motion
+//! against the world instead of against the flesh around it, as broken pieces
+//! were once damped against the world.
 //!
 //! Differences are judged as the sweep comparison judges them (`diff.rs`):
 //! how often each count and real-life outcome happened by Fisher's exact
@@ -16,7 +14,8 @@
 //! set beside its own mirror image or moved copy. With some 400 such tests
 //! a few come out unlikely by chance alone, so the same sweep aimed a
 //! millionth of a pixel off is judged too: how far runs part on chance
-//! alone, which the others are read against.
+//! alone, which the others are read against. His AI, which sees a world rounded
+//! another way, parts them sooner than the physics alone would.
 //!
 //! A body standing elsewhere is the scenarios' body moved there
 //! (`World::move_across`), as a second fighter is; `--twin` says why two
@@ -32,11 +31,10 @@ enum Moved {
     Same,
     /// Aimed a millionth of a pixel off: what chance alone does.
     Nudged,
-    Mirrored,
     /// The mirror image of the play on the body's mirror image, as the
     /// second fighter is built: solved in the same order, it differs only
     /// as rounding does.
-    MirrorImage,
+    Mirrored,
     /// Moved across the world, to its left half or its right.
     Left,
     Right,
@@ -47,11 +45,10 @@ enum Moved {
 const NUDGE: f64 = 2.0e-9;
 
 impl Moved {
-    const ALL: [Moved; 6] = [
+    const ALL: [Moved; 5] = [
         Moved::Same,
         Moved::Nudged,
         Moved::Mirrored,
-        Moved::MirrorImage,
         Moved::Left,
         Moved::Right,
     ];
@@ -72,10 +69,7 @@ impl Moved {
         match self {
             Moved::Same => "as tuned".to_string(),
             Moved::Nudged => "aimed a millionth of a pixel off (chance alone)".to_string(),
-            Moved::Mirrored => "mirrored left to right".to_string(),
-            Moved::MirrorImage => {
-                "mirrored on the body's mirror image (a second fighter)".to_string()
-            }
+            Moved::Mirrored => "mirrored left to right, as a second fighter".to_string(),
             Moved::Left | Moved::Right => format!("moved {:+.0} px across", self.across()),
         }
     }
@@ -86,7 +80,6 @@ impl Moved {
     fn scenario(self, scenario: &Scenario, along: f64, across: f64) -> Scenario {
         match self {
             Moved::Mirrored => scenario.shifted(along, across).mirrored(),
-            Moved::MirrorImage => scenario.shifted(along, across).mirrored_for_mirror_image(),
             Moved::Nudged => scenario.shifted(along + NUDGE, across),
             _ => scenario.shifted(along, across),
         }
@@ -101,7 +94,7 @@ struct Metric {
     floor: f64,
 }
 
-fn metrics() -> [Metric; 9] {
+fn metrics() -> [Metric; 8] {
     [
         Metric {
             name: "bones broken",
@@ -139,14 +132,9 @@ fn metrics() -> [Metric; 9] {
             floor: 250.0,
         },
         Metric {
-            name: "fist off its guard (px)",
-            value: |r| r.final_fist_offset,
-            floor: 6.0,
-        },
-        Metric {
-            name: "head turn (degrees)",
-            value: |r| r.max_head_turn,
-            floor: 5.0,
+            name: "times rocked or knocked out",
+            value: |r| f64::from(r.rocked + r.knocked_out),
+            floor: 1.0,
         },
     ]
 }
@@ -243,26 +231,31 @@ fn differences(
     found
 }
 
-/// Plays every selected scenario's sweep as tuned and moved each way, on
-/// all cores, and reports where a move changed what the blows did beyond
-/// chance; then lets a body fall and drift free. Or, as `share` says, plays
-/// a part of the runs, or reports parts played before.
-pub(crate) fn moved_body_tests(selected: &[Scenario], output_dir: &Path, share: &Share) {
+/// Plays every selected scenario's sweep, or its quick one, as tuned and
+/// moved each way, on all cores, and reports where a move changed what the
+/// blows did beyond chance; then lets a body fall and drift free. Or, as
+/// `share` says, plays a part of the runs, or reports parts played before.
+pub(crate) fn moved_body_tests(
+    selected: &[Scenario],
+    output_dir: &Path,
+    quick: bool,
+    share: &Share,
+) {
     let started = Instant::now();
     let mut jobs = Vec::new();
     for (index, _) in selected.iter().enumerate() {
         for (way, _) in Moved::ALL.iter().enumerate() {
-            for &strength in &SWEEP_STRENGTH {
-                for &along in &SWEEP_ALONG {
-                    for &across in &SWEEP_ACROSS {
-                        jobs.push((index, way, along, across, strength));
-                    }
-                }
+            for (along, across, strength) in sweep_variants(quick) {
+                jobs.push((index, way, along, across, strength));
             }
         }
     }
-    let tuned_frame = rp::body_frame(SCENARIO_WIDTH, SCENARIO_HEIGHT);
-    let set = format!("the moved-body tests of {}", named(selected));
+    let tuned_frame = rp::world_frame();
+    let set = format!(
+        "the {}moved-body tests of {}",
+        if quick { "quick " } else { "" },
+        named(selected)
+    );
     let Some(runs) = share.results(
         &set,
         &jobs,
@@ -273,7 +266,7 @@ pub(crate) fn moved_body_tests(selected: &[Scenario], output_dir: &Path, share: 
                 .scenario(&selected[index], along, across)
                 .with_bone_strength(strength);
             let mut body = scenario.body();
-            if moved == Moved::MirrorImage {
+            if moved == Moved::Mirrored {
                 body = body.mirrored(tuned_frame.origin.x);
             }
             let dx = moved.across();
@@ -285,8 +278,7 @@ pub(crate) fn moved_body_tests(selected: &[Scenario], output_dir: &Path, share: 
                 },
                 ..tuned_frame
             };
-            let (_, result) =
-                rp::scenarios::run_at(body, &scenario, frame, SCENARIO_WIDTH, |_, _, _| {});
+            let (_, result) = rp::scenarios::run_at(body, &scenario, frame, |_, _, _| {});
             let ok = scenario.violations(&result).is_empty();
             (result, ok)
         },
@@ -379,7 +371,7 @@ fn free_body_checks() -> Vec<String> {
 /// A body built in the scenarios' window, its hips let go and its floor
 /// taken away, set moving at `velocity`, after a second.
 fn free_body(name: &str, materials: rp::Materials, velocity: rp::Vec2) -> String {
-    let mut world = settled_body(SCENARIO_WIDTH, SCENARIO_HEIGHT, materials);
+    let mut world = settled_body(materials);
     world.release_hips();
     world.set_floor_y(f64::INFINITY);
     world.keep_journal();

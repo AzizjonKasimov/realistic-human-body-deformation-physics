@@ -348,13 +348,10 @@ impl World {
             .collect();
     }
 
-    /// Whether a side-view fighter's flesh `index` lies farther than `STRAYED`
-    /// from its place on its bones as the substep began.
+    /// Whether flesh `index` lies farther than `STRAYED` from its place on its
+    /// bones as the substep began.
     fn has_strayed(&self, index: usize) -> bool {
         let point = &self.points[index];
-        if !self.side_fighter(point.body as usize) {
-            return false;
-        }
         let binding = &self.point_holds[index].posture;
         let (mut place, mut held) = (Vec2::default(), 0.0);
         for slot in 0..2 {
@@ -857,7 +854,7 @@ mod tests {
     /// carries as before.
     #[test]
     fn a_bone_carries_no_flesh_that_has_come_loose() {
-        let mut world = create_layered_body(1280.0, 720.0, Materials::default());
+        let mut world = create_lone_boxer(Materials::default());
         let carried = |world: &mut World| -> Vec<bool> {
             world.measure_bone_pieces();
             let mut carried = vec![false; world.points.len()];
@@ -947,8 +944,8 @@ mod tests {
     /// while the fighter goes on jabbing at the air: its hand is held within
     /// a play of where the whole wrist held it (`solve_side_play`), and
     /// comes about half the wrist's rest gap further from the forearm at the
-    /// most. Held by the gap between its anchors alone, with the
-    /// sandbox's slack (`fighter_slip_play` 0), the same jabs pull the slack
+    /// most. Held by the gap between its anchors alone, with 18 px of
+    /// slack (`fighter_slip_play` 0), the same jabs pull the slack
     /// taut, which reads as a stretch, slips the wrist further, lengthens
     /// the slack, and tears it.
     #[test]

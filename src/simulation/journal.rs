@@ -59,8 +59,6 @@ pub enum EventKind {
     OrganHurt,
     OrganPierced,
     OrganRuptured,
-    /// The chest or belly burst under pressure.
-    CavityRuptured,
     /// A wound began to bleed, or a clotted one bled again.
     WoundOpened,
     WoundReopened,
@@ -108,7 +106,6 @@ impl EventKind {
             EventKind::OrganHurt => "organ hurt",
             EventKind::OrganPierced => "organ pierced",
             EventKind::OrganRuptured => "organ ruptured",
-            EventKind::CavityRuptured => "chest or belly burst",
             EventKind::WoundOpened => "wound opened",
             EventKind::WoundReopened => "wound reopened",
             EventKind::PunchTurnedBack => "punch turned back",
@@ -159,8 +156,6 @@ pub enum Actor {
     Bone(usize),
     /// The muscle pressed onto a bone.
     Flesh,
-    /// Pressure in the chest or belly.
-    Pressure,
 }
 
 /// The measure a rule judged by, which says how to read `Event::measure`

@@ -9,7 +9,8 @@
 //! ```text
 //! --inspect                       open the viewer
 //! --scenario NAME | --strike SPEC | --gesture SPEC
-//!                                 what to play (by default bat_hard_forearm)
+//!                                 what to play (by default
+//!                                 boxer_bat_hard_on_the_guard)
 //! --variant ALONG,ACROSS,STRENGTH one run of the sweep
 //! --frame N                       start on frame N
 //! --overlays LIST                 start with these drawn: stretch, muscle,
@@ -101,7 +102,7 @@ pub fn request() -> Option<InspectRequest> {
         return None;
     }
     let mut request = InspectRequest {
-        scenario: scenario("bat_hard_forearm").expect("a tuned scenario"),
+        scenario: scenario("boxer_bat_hard_on_the_guard").expect("a tuned scenario"),
         frame: None,
         overlays: Overlays {
             events: true,
@@ -281,7 +282,7 @@ impl Viewer {
     fn record(scenario: Scenario) -> Self {
         let mut app = AppState::new(screen_width() as f64, screen_height() as f64);
         app.hide_ui = true;
-        app.world = rp::create_layered_body_in(rp::world_frame(), scenario.materials());
+        app.world = rp::create_lone_boxer(scenario.materials());
         app.world.keep_journal();
         app.skin_rim = SkinRim::of(&app.world);
         let mut watchdogs = Watchdogs::new(&app.world);
@@ -800,9 +801,7 @@ fn event_color(kind: rp::EventKind) -> Color {
     match kind {
         BoneBroken | BoneBrokenOpen | ChipBrokenOff | WedgeBrokenOff => rgba(255, 245, 200, 255),
         JointTorn | JointSlipped | LimbWentLimp => rgba(255, 200, 60, 255),
-        ArteryCut | WoundOpened | WoundReopened | OrganRuptured | CavityRuptured => {
-            rgba(255, 60, 60, 255)
-        }
+        ArteryCut | WoundOpened | WoundReopened | OrganRuptured => rgba(255, 60, 60, 255),
         SkinTorn | SkinCut | SkinCrushed | TearRanOn | CutOpened | SkinPiercedByBone => {
             rgba(255, 140, 120, 255)
         }

@@ -186,16 +186,12 @@ fn feet_and_hips(world: &rp::World) -> Vec<String> {
 }
 
 /// Prints how the body holds its stance on `frame`: each joint's turn off
-/// the guard, in degrees, and its muscles' torque, in newton metres; how far
-/// the hips and the fists are from where they stood, the flesh from its
-/// place on the bones, and the bones farthest from where they were built;
-/// and the fastest tissue.
+/// where it was built, in degrees, and its muscles' torque, in newton metres;
+/// how far the fists are from where they stood, the flesh from its place on
+/// the bones, and the bones farthest from where they were built; and the
+/// fastest tissue.
 fn report_stance(name: &str, frame: i32, world: &rp::World, last_positions: &[rp::Vec2]) {
     let bones = world.bones();
-    let midline = bones
-        .iter()
-        .find(|bone| bone.part == rp::BonePart::Spine)
-        .map_or(0.0, |spine| spine.home_a.x);
     let mut joints = Vec::new();
     for (index, joint) in world.bone_joints().iter().enumerate() {
         let (Some(a), Some(b)) = (bones.get(joint.a), bones.get(joint.b)) else {
@@ -204,13 +200,6 @@ fn report_stance(name: &str, frame: i32, world: &rp::World, last_positions: &[rp
         if b.part == rp::BonePart::Rib && !joint.fracture_link {
             continue;
         }
-        let side = if b.home_b.x < midline - 1.0 {
-            "L "
-        } else if b.home_b.x > midline + 1.0 {
-            "R "
-        } else {
-            ""
-        };
         let turn = world.joint_turn(index).unwrap_or(0.0).to_degrees();
         let anchor = |bone: &rp::BoneSegment, t: f64| rp::Vec2 {
             x: bone.a.x + (bone.b.x - bone.a.x) * t,
@@ -239,31 +228,18 @@ fn report_stance(name: &str, frame: i32, world: &rp::World, last_positions: &[rp
         } else {
             String::new()
         };
-        // A joint a punch drives shows where its muscles aim it.
+        // A joint his moves drive shows where its muscles aim it.
         let aim = if joint.drive.swing != 0.0 {
             format!(" aims {:+.1}deg", joint.drive.swing.to_degrees())
         } else {
             String::new()
         };
         joints.push(format!(
-            "{side}{}-{} {turn:+.1}deg{aim} {:+.1}Nm{state}",
-            a.part.name(),
-            b.part.name(),
+            "{} {turn:+.1}deg{aim} {:+.1}Nm{state}",
+            rp::inspect::joint_name(world, index),
             world.joint_torque(index)
         ));
     }
-    let hips: Vec<String> = world
-        .hip_holds()
-        .iter()
-        .filter_map(|hold| {
-            let bone = bones.get(hold.bone)?;
-            let at = if hold.end_b { bone.b } else { bone.a };
-            Some(format!(
-                "{:.1}",
-                (at.x - hold.home.x).hypot(at.y - hold.home.y)
-            ))
-        })
-        .collect();
     let fists: Vec<String> = bones
         .iter()
         .filter(|bone| bone.part == rp::BonePart::Hand)
@@ -275,44 +251,8 @@ fn report_stance(name: &str, frame: i32, world: &rp::World, last_positions: &[rp
             )
         })
         .collect();
-    // How far the body leans off its mirror image: for each whole bone, how
-    // far its mirror image lies from the nearest whole bone.
-    let whole: Vec<&rp::BoneSegment> = bones
-        .iter()
-        .filter(|bone| !bone.fractured && !bone.splinter)
-        .collect();
-    let uneven = whole
-        .iter()
-        .map(|bone| {
-            let flip = |p: rp::Vec2| rp::Vec2 {
-                x: 2.0 * midline - p.x,
-                y: p.y,
-            };
-            let gap = |p: rp::Vec2, q: rp::Vec2| (p.x - q.x).hypot(p.y - q.y);
-            let (a, b) = (flip(bone.a), flip(bone.b));
-            let off = whole
-                .iter()
-                .map(|other| {
-                    (gap(other.a, a).max(gap(other.b, b))).min(gap(other.a, b).max(gap(other.b, a)))
-                })
-                .fold(f64::INFINITY, f64::min);
-            (off, bone.part)
-        })
-        .fold((0.0, rp::BonePart::Other), |best, here| {
-            if here.0 > best.0 {
-                here
-            } else {
-                best
-            }
-        });
     println!(
-        "{name} frame {frame}: most uneven bone {} off its mirror by {:.1} px",
-        uneven.1.name(),
-        uneven.0
-    );
-    println!(
-        "{name} frame {frame}: hips off {} px, fists off {} px, fastest tissue {:.0} px/s, outline contacts {} (deepest {:.1} px, between parts {:.1} px)",
-        hips.join(" "),
+        "{name} frame {frame}: fists off {} px, fastest tissue {:.0} px/s, outline contacts {} (deepest {:.1} px, between parts {:.1} px)",
         fists.join(" "),
         fastest_point_speed(world, last_positions),
         world.debug().outline_contacts,
@@ -358,25 +298,19 @@ fn report_stance(name: &str, frame: i32, world: &rp::World, last_positions: &[rp
     // farther end.
     let mut moved: Vec<(f64, String)> = bones
         .iter()
-        .filter(|bone| !bone.fractured && !bone.splinter)
-        .map(|bone| {
+        .enumerate()
+        .filter(|(_, bone)| !bone.fractured && !bone.splinter)
+        .map(|(index, bone)| {
             let off = |p: rp::Vec2, home: rp::Vec2| rp::Vec2 {
                 x: p.x - home.x,
                 y: p.y - home.y,
             };
             let (a, b) = (off(bone.a, bone.home_a), off(bone.b, bone.home_b));
-            let side = if bone.home_b.x < midline - 1.0 {
-                "L "
-            } else if bone.home_b.x > midline + 1.0 {
-                "R "
-            } else {
-                ""
-            };
             (
                 a.x.hypot(a.y).max(b.x.hypot(b.y)),
                 format!(
-                    "{side}{} a ({:+.1}, {:+.1}) b ({:+.1}, {:+.1})",
-                    bone.part.name(),
+                    "{} a ({:+.1}, {:+.1}) b ({:+.1}, {:+.1})",
+                    rp::inspect::bone_name(world, index),
                     a.x,
                     a.y,
                     b.x,

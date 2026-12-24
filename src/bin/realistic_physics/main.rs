@@ -430,7 +430,6 @@ fn step_simulation(app: &mut AppState, frame_dt: f64, audio: &mut rp::sound::Pla
             vy: 0.0,
             power: rp::swing_power(app.tool),
             tool: app.tool,
-            punches: [None; 2],
             moves,
         };
         app.world.capture_motion(&mut app.earlier);
@@ -998,13 +997,6 @@ fn draw_debug_panel(ctx: &RenderContext) {
             debug.max_wound_clot
         ),
         format!(
-            "cavity  pressure={:.2} collapse={:.2} events={} ruptures={}",
-            debug.max_cavity_pressure,
-            debug.max_cavity_collapse,
-            stats.cavity_pressure_events,
-            stats.cavity_ruptures
-        ),
-        format!(
             "organs  damage={:.2} events={} penetrations={} ribOrg={} ruptures={} fragVessel={}",
             debug.max_organ_damage,
             stats.organ_damage_events,
@@ -1031,10 +1023,8 @@ fn draw_debug_panel(ctx: &RenderContext) {
             materials.max_fragment_tissue_checks
         ),
         format!(
-            "support bone={}/{} pair={}/{} floor={}/{}",
-            debug.fragment_bone_damping_events,
+            "support bone={} pair={} floor={}/{}",
             debug.fragment_bone_resting_contacts,
-            debug.fragment_pair_damping_events,
             debug.fragment_pair_resting_contacts,
             debug.fragment_floor_contacts,
             debug.fragment_floor_resting_contacts
