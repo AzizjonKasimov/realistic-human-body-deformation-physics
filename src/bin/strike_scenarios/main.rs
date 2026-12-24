@@ -146,6 +146,9 @@
 //!                                     3 bone strengths) instead of 45, to see
 //!                                     which way a change goes in a fifth of the
 //!                                     time
+//!   --aims N                          a sweep of N runs a scenario, each aimed at a
+//!                                     place of its own up to 0.02 off, to see what
+//!                                     happens too seldom for the sweep's 15 aims
 //!   --diff A B                        set two sweeps side by side (folders that
 //!                                     hold their strike_sweep_runs.csv): every
 //!                                     band, real-life check, watchdog, and main
@@ -268,6 +271,8 @@ struct Options {
     sweep: bool,
     /// With the sweep, 9 runs a scenario instead of 45.
     quick: bool,
+    /// With the sweep, this many aims a scenario instead.
+    aims: Option<usize>,
     /// Two sweeps to set side by side instead of playing.
     diff: Option<(PathBuf, PathBuf)>,
     /// Record a lone scenario or custom play for the Rerun viewer.
@@ -519,7 +524,11 @@ fn main() {
             &selected,
             &output_dir,
             options.custom.is_some(),
-            options.quick,
+            match options.aims {
+                Some(count) => Runs::Aims(count),
+                None if options.quick => Runs::Quick,
+                None => Runs::Whole,
+            },
             &options.share,
         );
     } else if options.custom.is_some() {
@@ -601,6 +610,7 @@ fn parse_options() -> Result<Options, String> {
         settings: Vec::new(),
         race: Vec::new(),
         quick: false,
+        aims: None,
         diff: None,
         record: None,
         shrink: false,
@@ -614,6 +624,11 @@ fn parse_options() -> Result<Options, String> {
             "--quick" => {
                 options.sweep = true;
                 options.quick = true;
+            }
+            "--aims" => {
+                let count = args.next().and_then(|count| count.parse().ok());
+                options.sweep = true;
+                options.aims = Some(count.ok_or("--aims needs a number of runs")?);
             }
             "--diff" => {
                 let a = args.next().ok_or("--diff needs two sweeps' folders")?;
@@ -853,6 +868,7 @@ fn check_grid_options(options: &Options) -> Result<(), String> {
         (options.push.is_some(), "--push"),
         (options.phases, "--phases"),
         (options.sound.is_some(), "--sound"),
+        (options.aims.is_some(), "--aims"),
         (options.list, "--list"),
         (options.record.is_some(), "--record"),
         (
