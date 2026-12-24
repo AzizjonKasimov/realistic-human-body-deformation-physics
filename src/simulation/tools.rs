@@ -2002,6 +2002,8 @@ impl World {
         let mut given = Vec2::default();
         let mut hardest: f64 = 0.0;
         let initial_bone_count = self.bones.len();
+        // How far it shoved each foot by its own bone.
+        let mut feet_shoved: Vec<(usize, Vec2)> = Vec::new();
         for i in 0..initial_bone_count {
             let mut bone = self.bones[i];
             // Tools pass the spine.
@@ -2134,9 +2136,26 @@ impl World {
                 let reach = 1.0 / ((1.0 - middle).powi(2) + middle.powi(2));
                 // A fighter's fist moves no bone as it dents the flesh over it:
                 // its blow does ([`Dent`]).
-                if strike.dent.is_none() {
+                let foot = self.foot_of_toes(i).filter(|_| strike.dent.is_none());
+                if let Some(foot) = foot {
+                    // Toes pass a tool's shove on to their foot at the ball, as
+                    // far as it did not shove the foot itself. Shoved alone, as
+                    // light as they are, they gave the foot next to nothing of
+                    // it, and a bat swept at the foot went into its toes and
+                    // left it standing (2026-12-24).
+                    let own = (feet_shoved.iter())
+                        .find(|(shoved, _)| *shoved == foot)
+                        .map_or(Vec2::default(), |(_, own)| *own);
+                    if hypot(push.x, push.y) > hypot(own.x, own.y) {
+                        let foot = &mut self.bones[foot];
+                        foot.b = add(foot.b, subtract(push, own));
+                    }
+                } else if strike.dent.is_none() {
                     bone.a = add(bone.a, scale(push, (1.0 - middle) * reach));
                     bone.b = add(bone.b, scale(push, middle * reach));
+                    if bone.part == BonePart::Foot {
+                        feet_shoved.push((i, push));
+                    }
                 }
                 let mass = (bone.rest_length
                     * bone.radius
