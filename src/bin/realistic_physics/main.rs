@@ -1023,10 +1023,8 @@ fn draw_debug_panel(ctx: &RenderContext) {
             materials.max_fragment_tissue_checks
         ),
         format!(
-            "support bone={}/{} pair={}/{} floor={}/{}",
-            debug.fragment_bone_damping_events,
+            "support bone={} pair={} floor={}/{}",
             debug.fragment_bone_resting_contacts,
-            debug.fragment_pair_damping_events,
             debug.fragment_pair_resting_contacts,
             debug.fragment_floor_contacts,
             debug.fragment_floor_resting_contacts

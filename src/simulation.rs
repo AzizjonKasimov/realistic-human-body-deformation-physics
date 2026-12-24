@@ -383,11 +383,8 @@ pub struct Materials {
     pub skin_posture_hertz: f64,
     pub muscle_posture_hertz: f64,
     pub posture_damping_ratio: f64,
-    /// How firmly the hips are held where the body stands, as the frequency
-    /// at which the whole body would spring back on them, in hertz, and how
-    /// fast that dies away: legs hold a body up about this firmly, and the
-    /// body does not keep its own balance yet.
-    pub hip_hold_hertz: f64,
+    /// How fast a settling fighter's hips come to rest where its legs hold them
+    /// (`settling.rs`), as a damping ratio.
     pub hip_hold_damping_ratio: f64,
     /// How hard a side-view fighter's foot grips the floor, as a share of all
     /// the floor's push on it, its bone's and its flesh's: the shoe's
@@ -398,17 +395,10 @@ pub struct Materials {
     /// recording's 3.45, its feet sliding 1.1 m each while they stood, and one
     /// on 0.9 walked 3.21 m, its feet sliding 0.3 and 0.7 m.
     pub floor_grip: f64,
-    /// Whether a side-view fighter's skin holds every bone of it in
-    /// (`skin_hold.rs`), as it does; false leaves only its closed breaks'
-    /// pieces held in, near the skin, as the sandbox's body has them with
-    /// `skin_holds_front` false (`hold_closed_pieces_in_the_skin`), to set
-    /// the two beside each other.
+    /// Whether the skin holds every bone in (`skin_hold.rs`), as it does;
+    /// false leaves only the pieces of closed breaks held in, near the skin
+    /// (`hold_closed_pieces_in_the_skin`), to set the two beside each other.
     pub skin_holds_bones: bool,
-    /// Whether a front-view body's skin holds every bone of it in
-    /// (`skin_hold.rs`), by its own rules; false leaves only its closed
-    /// breaks' pieces held in (`hold_closed_pieces_in_the_skin`), to set
-    /// the two beside each other.
-    pub skin_holds_front: bool,
     /// Whether the floor lifts a side-view fighter's bone that sank below
     /// it back onto it with the flesh held to it (`constrain_to_world`), as
     /// every other push moves a fighter's bone; false lifts the bone alone,
@@ -829,13 +819,11 @@ pub struct Materials {
     /// (`bone_attachment_break_impulse`).
     pub bone_tie_tear_mm: f64,
     pub bone_tie_loaded_tear_mm: f64,
-    /// How stiffly a joint holds its bones together and within their range
-    /// of motion, as frequencies in hertz (Box2D's joints, 60 Hz at most a
-    /// quarter of the substep rate), and how heavily that is damped. A
-    /// side-view fighter's joints hold their range as firmly as a substep
-    /// allows (`World::solve_joint_limit`).
+    /// How stiffly a joint holds its bones together, as a frequency in hertz
+    /// (Box2D's joints, 60 Hz at most a quarter of the substep rate), and how
+    /// heavily that is damped. It holds them within their range of motion as
+    /// firmly as a substep allows (`World::solve_joint_limit`).
     pub bone_joint_hertz: f64,
-    pub bone_joint_angle_hertz: f64,
     pub bone_joint_damping_ratio: f64,
     pub bone_joint_subluxation_stretch: f64,
     pub bone_joint_subluxation_impulse: f64,
@@ -963,10 +951,8 @@ impl Default for Materials {
             skin_posture_hertz: 1.05,
             muscle_posture_hertz: 1.65,
             posture_damping_ratio: 0.2,
-            hip_hold_hertz: 6.0,
             floor_grip: 0.9,
             skin_holds_bones: true,
-            skin_holds_front: true,
             floor_lifts_flesh: true,
             fighter_slip_play: 0.6,
             stops_bear_floor: 1.0,
@@ -1112,7 +1098,6 @@ impl Default for Materials {
             bone_tie_loaded_tear_mm: 15.0,
             // Box2D's joint defaults.
             bone_joint_hertz: 60.0,
-            bone_joint_angle_hertz: 30.0,
             bone_joint_damping_ratio: 2.0,
             bone_joint_subluxation_stretch: 1.46,
             bone_joint_subluxation_impulse: 1650.0,
@@ -2024,7 +2009,6 @@ pub struct ContactDebug {
     /// Pushes the skin gave bones that reached it from inside, holding them
     /// in (`skin_hold.rs`).
     pub skin_held_bones: i32,
-    pub active: bool,
     pub down: bool,
     pub striker_position: Vec2,
     pub striker_velocity: Vec2,
@@ -2069,10 +2053,8 @@ pub struct ContactDebug {
     pub fragment_tears: i32,
     pub fragment_skin_punctures: i32,
     pub fragment_bone_contacts: i32,
-    pub fragment_bone_damping_events: i32,
     pub fragment_bone_resting_contacts: i32,
     pub fragment_pair_contacts: i32,
-    pub fragment_pair_damping_events: i32,
     pub fragment_pair_resting_contacts: i32,
     pub fragment_floor_contacts: i32,
     pub fragment_floor_resting_contacts: i32,
@@ -2136,7 +2118,6 @@ impl Default for ContactDebug {
         Self {
             skin_held_pieces: 0,
             skin_held_bones: 0,
-            active: false,
             down: false,
             striker_position: Vec2::default(),
             striker_velocity: Vec2::default(),
@@ -2177,10 +2158,8 @@ impl Default for ContactDebug {
             fragment_tears: 0,
             fragment_skin_punctures: 0,
             fragment_bone_contacts: 0,
-            fragment_bone_damping_events: 0,
             fragment_bone_resting_contacts: 0,
             fragment_pair_contacts: 0,
-            fragment_pair_damping_events: 0,
             fragment_pair_resting_contacts: 0,
             fragment_floor_contacts: 0,
             fragment_floor_resting_contacts: 0,
@@ -3229,7 +3208,6 @@ impl World {
         let striker_speed = hypot(input.vx, input.vy);
 
         self.debug = ContactDebug {
-            active: input.active,
             down: input.down,
             striker_position: Vec2 {
                 x: input.x,
@@ -9601,7 +9579,6 @@ mod tests {
         let after_spin =
             world.bones[upper].angular_velocity.abs() + world.bones[lower].angular_velocity.abs();
         assert_eq!(world.debug.fragment_pair_contacts, 1);
-        assert_eq!(world.debug.fragment_pair_damping_events, 1);
         assert!(
             after_closing < before_closing * 0.82,
             "pair damping should reduce closing velocity through an overlap"

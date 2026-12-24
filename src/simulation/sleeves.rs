@@ -59,11 +59,6 @@ struct SleeveLine {
 }
 
 impl World {
-    /// The cords of flesh across the joints.
-    pub fn sleeves(&self) -> &[Sleeve] {
-        &self.sleeves
-    }
-
     /// Hangs the flesh beyond joint `joint` on it, the body as it was built.
     pub(super) fn add_sleeve(&mut self, joint: usize) {
         let held = self.bone_joints[joint];

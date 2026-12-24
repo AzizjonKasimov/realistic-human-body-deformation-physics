@@ -743,12 +743,10 @@ pub struct ScenarioExpectations {
     pub opened_wounds: IntBand,
     pub final_free_fragments: IntBand,
     pub fragment_bone_contacts: IntBand,
-    pub fragment_bone_damping_events: IntBand,
     pub fragment_bone_resting_contacts: IntBand,
     pub sleeping_fragments: IntBand,
     pub sleep_events: IntBand,
     pub final_sleeping_fragments: IntBand,
-    pub fragment_pair_damping_events: IntBand,
     pub fragment_pair_resting_contacts: IntBand,
     pub fragment_floor_contacts: IntBand,
     pub fragment_floor_resting_contacts: IntBand,
@@ -872,8 +870,6 @@ pub enum Outcome {
     Bruises,
     /// A bone breaks and the skin opens over it.
     OpenFracture,
-    /// The skin splits though no bone breaks.
-    SplitsSkinWithoutBreak,
     /// A body that stands by itself is knocked out.
     KnocksOut,
     /// A blow concusses it, and it staggers.
@@ -894,9 +890,6 @@ impl Outcome {
             }
             Outcome::Bruises => result.contusion_events > 0,
             Outcome::OpenFracture => result.open_fractures > 0,
-            Outcome::SplitsSkinWithoutBreak => {
-                !Outcome::BreaksAnyBone.happened(result) && Outcome::OpensSkin.happened(result)
-            }
             Outcome::KnocksOut => result.knocked_out > 0,
             Outcome::Rocks => result.rocked > 0,
             Outcome::StandsOnABrokenShin => {
@@ -913,7 +906,6 @@ impl Outcome {
             Outcome::CutsArtery => "an artery is cut".to_string(),
             Outcome::Bruises => "the flesh bruises".to_string(),
             Outcome::OpenFracture => "a bone breaks open through the skin".to_string(),
-            Outcome::SplitsSkinWithoutBreak => "the skin splits over unbroken bone".to_string(),
             Outcome::KnocksOut => "he is knocked out".to_string(),
             Outcome::Rocks => "he is rocked".to_string(),
             Outcome::StandsOnABrokenShin => "he stands on a broken shin".to_string(),
@@ -929,7 +921,6 @@ impl Outcome {
             Outcome::CutsArtery => "cuts_artery".to_string(),
             Outcome::Bruises => "bruises".to_string(),
             Outcome::OpenFracture => "open_fracture".to_string(),
-            Outcome::SplitsSkinWithoutBreak => "splits_skin_without_break".to_string(),
             Outcome::KnocksOut => "knocks_out".to_string(),
             Outcome::Rocks => "rocks".to_string(),
             Outcome::StandsOnABrokenShin => "stands_on_a_broken_shin".to_string(),
@@ -1299,11 +1290,6 @@ impl Scenario {
                 e.fragment_bone_contacts,
             ),
             int(
-                "fragment_bone_damping_events",
-                r.fragment_bone_damping_events,
-                e.fragment_bone_damping_events,
-            ),
-            int(
                 "fragment_bone_resting_contacts",
                 r.fragment_bone_resting_contacts,
                 e.fragment_bone_resting_contacts,
@@ -1318,11 +1304,6 @@ impl Scenario {
                 "final_sleeping_fragments",
                 r.final_sleeping_fragments,
                 e.final_sleeping_fragments,
-            ),
-            int(
-                "fragment_pair_damping_events",
-                r.fragment_pair_damping_events,
-                e.fragment_pair_damping_events,
             ),
             int(
                 "fragment_pair_resting_contacts",
@@ -1479,10 +1460,8 @@ pub struct ScenarioResult {
     pub fragment_tears: i32,
     pub fragment_skin_punctures: i32,
     pub fragment_bone_contacts: i32,
-    pub fragment_bone_damping_events: i32,
     pub fragment_bone_resting_contacts: i32,
     pub fragment_pair_contacts: i32,
-    pub fragment_pair_damping_events: i32,
     pub fragment_pair_resting_contacts: i32,
     pub fragment_floor_contacts: i32,
     pub fragment_floor_resting_contacts: i32,
@@ -1647,10 +1626,8 @@ crate::words_of!(ScenarioResult {
     fragment_tears,
     fragment_skin_punctures,
     fragment_bone_contacts,
-    fragment_bone_damping_events,
     fragment_bone_resting_contacts,
     fragment_pair_contacts,
-    fragment_pair_damping_events,
     fragment_pair_resting_contacts,
     fragment_floor_contacts,
     fragment_floor_resting_contacts,
@@ -1824,10 +1801,8 @@ impl ScenarioResult {
         self.wound_reopens += debug.wound_reopens;
         self.max_active_blood_stains = self.max_active_blood_stains.max(debug.active_blood_stains);
         self.fragment_bone_contacts += debug.fragment_bone_contacts;
-        self.fragment_bone_damping_events += debug.fragment_bone_damping_events;
         self.fragment_bone_resting_contacts += debug.fragment_bone_resting_contacts;
         self.fragment_pair_contacts += debug.fragment_pair_contacts;
-        self.fragment_pair_damping_events += debug.fragment_pair_damping_events;
         self.fragment_pair_resting_contacts += debug.fragment_pair_resting_contacts;
         self.fragment_floor_contacts += debug.fragment_floor_contacts;
         self.fragment_floor_resting_contacts += debug.fragment_floor_resting_contacts;
