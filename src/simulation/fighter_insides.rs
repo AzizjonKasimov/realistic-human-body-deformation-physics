@@ -207,3 +207,93 @@ enum Beside {
     Back,
     Toward(Vec2),
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scenarios::{
+        inside_the_skin, run_on, Gesture, Play, Scenario, SCENARIO_HEIGHT, SCENARIO_WIDTH,
+    };
+
+    /// A lone boxer after `gesture`.
+    fn after(gesture: &str) -> World {
+        let play = Play::Gesture(Gesture::parse(gesture).expect("a gesture"));
+        let scenario = Scenario::custom(play);
+        let body = create_lone_boxer(scenario.materials());
+        let (world, _) = run_on(
+            body,
+            &scenario,
+            SCENARIO_WIDTH,
+            SCENARIO_HEIGHT,
+            |_, _, _| {},
+        );
+        world
+    }
+
+    /// Each organ and each stretch of artery lies inside his skin, as he stands
+    /// and as he lies on the floor after a fall, and no artery runs from one
+    /// part of him into another.
+    #[test]
+    fn his_insides_stay_inside_him() {
+        let standing = "fist:0.8,0.1:wait=60";
+        let fallen =
+            "bat:0.62,0.93:wait=60:down:0.10,0.93/10:down:-0.50,0.86/14:up:-0.62,0.60/14:wait=90";
+        for (how, play) in [("standing", standing), ("fallen", fallen)] {
+            let world = after(play);
+            assert_eq!(world.fighter_fallen(0), how == "fallen");
+            assert_eq!(world.organs.len(), 3);
+            assert!(
+                world.vessels.len() > 12,
+                "{} stretches",
+                world.vessels.len()
+            );
+            for organ in &world.organs {
+                let kind = organ.kind;
+                assert!(
+                    inside_the_skin(&world, organ.center),
+                    "{how}: his {kind:?} is out"
+                );
+            }
+            for (index, artery) in world.vessels.iter().enumerate() {
+                let [a, b] = [artery.anchor_a, artery.anchor_b].map(|at| &world.points[at]);
+                assert_eq!(a.sheet, b.sheet, "artery {index} runs between two parts");
+                for at in [artery.a, midpoint(artery.a, artery.b), artery.b] {
+                    let part = a.sheet;
+                    assert!(
+                        inside_the_skin(&world, at),
+                        "{how}: artery {index}, in sheet {part}, is out at {at:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A knife drawn across his side opens an artery of the trunk. One slashed
+    /// across the arm he holds before him, over the same trunk on the screen,
+    /// hurts nothing inside the trunk.
+    #[test]
+    fn a_blade_hurts_only_what_it_goes_into() {
+        let cut = |world: &World| -> Vec<u8> {
+            (world.vessels.iter())
+                .filter(|artery| artery.lacerated)
+                .map(|artery| world.points[artery.anchor_a].sheet)
+                .collect()
+        };
+        let side = after("knife:0.02,0.28:wait=60:down:0.09,0.42/16:up:0.5,0.5/14:wait=20");
+        let rig = side.bodies[0].fighter.clone().expect("a fighter");
+        let trunk = side.bones[rig.pelvis].sheet;
+        let arms: Vec<u8> = (rig.upper_arms.iter().chain(&rig.forearms))
+            .map(|&bone| side.bones[bone].sheet)
+            .collect();
+        assert!(cut(&side).contains(&trunk), "cut in {:?}", cut(&side));
+        let arm =
+            after("knife:0.62,0.30:wait=60:0.35,0.22/8:down:0.16,0.36/12:up:-0.2,0.45/10:wait=20");
+        assert!(arm.stats().broken_skin > 0, "the slash cut nothing");
+        assert!(
+            cut(&arm).iter().all(|sheet| arms.contains(sheet)),
+            "a slash on the arm cut arteries in {:?}",
+            cut(&arm)
+        );
+        assert_eq!(arm.stats().organ_damage_events, 0);
+    }
+}
