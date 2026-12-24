@@ -146,10 +146,11 @@ fn the_boxer_is_built_whole() {
         rp::BonePart::Hand,
         rp::BonePart::Thigh,
         rp::BonePart::Shin,
-        rp::BonePart::Foot,
     ] {
         assert_eq!(of(part), 2, "{}", part.name());
     }
+    // Each foot is a bone from the heel to the ball, and one for its toes.
+    assert_eq!(of(rp::BonePart::Foot), 4, "feet and toes");
     assert_eq!(world.organs().len(), 3);
     assert!(world.vessels().len() >= 14, "{}", world.vessels().len());
     let anatomy = rp::validate_anatomy(&world, 16);

@@ -810,11 +810,13 @@ impl World {
         // Where its feet stand now, for where the game and the other
         // fighter take it to stand (`World::fighter_stands`).
         let feet = self.fighter_feet(body);
+        let toes = one_ai::toes_asked(self, body, chosen)
+            .unwrap_or([turned[POSE_JOINTS], turned[POSE_JOINTS + 1]]);
         if let Some(mover) = self.bodies[body].mover.as_mut() {
             mover.driven = Some(Driven {
                 pose: rig.stance.pose(),
                 turns,
-                toes: [turned[POSE_JOINTS], turned[POSE_JOINTS + 1]],
+                toes,
                 trunk,
             });
             if let Some(feet) = feet {
@@ -853,6 +855,12 @@ impl World {
             // aims stands among its last action's, which stiff feet
             // leave unused (`ppo.TOLD`, `pair_env.DOWN_SEEN`). An AI
             // that has not practised getting up never reads that place.
+            // (What it asked of a whole foot's toes it does not see.)
+            if one_ai::whole_feet(self, body) {
+                for place in seen.iter_mut().skip(base + POSE_JOINTS).take(2) {
+                    *place = 0.0;
+                }
+            }
             if let Some(told) = seen.get_mut(base + POSE_JOINTS) {
                 if ai.down {
                     *told = 1.0;
@@ -1705,9 +1713,10 @@ impl World {
     fn fighter_feet(&self, body: usize) -> Option<[f64; 2]> {
         let rig = self.bodies.get(body)?.fighter.as_ref()?;
         let frame = self.fighter_frame(body)?;
+        let whole = rig.toes.is_some();
         Some(rig.feet.map(|foot| {
             let bone = &self.bones[foot];
-            profile::ball_under(frame.own(bone.a), frame.own(bone.b)).0
+            profile::ball_under(frame.own(bone.a), frame.own(bone.b), whole).0
         }))
     }
 }
@@ -1721,17 +1730,20 @@ pub(crate) mod tests {
     mod back;
     mod diagnosis;
     pub(crate) mod falls;
+    mod feet;
     mod hits;
     mod landings;
     mod leaning;
     mod mashing;
     mod muscles;
     mod one_leg;
+    mod reach;
     mod replay;
     mod ribs;
     mod rises;
     mod rocked;
     mod sees_body;
+    mod slips;
     pub(crate) mod timing;
     mod walk;
     mod wrists;
@@ -1907,9 +1919,9 @@ pub(crate) mod tests {
                 if bent.driven { " by its muscles" } else { "" }
             ));
         }
-        if let Some(toes) = world.toe_turns(body) {
+        if let Some(toes) = world.toes_bent(body) {
             parts.push(format!(
-                "toes turned {:.0} and {:.0} deg",
+                "toes bent {:.0} and {:.0} deg",
                 toes[0].to_degrees(),
                 toes[1].to_degrees()
             ));
@@ -1920,9 +1932,8 @@ pub(crate) mod tests {
             .and_then(|mover| mover.driven.as_ref())
         {
             parts.push(format!(
-                "the AI turning them {:.0} and {:.0} deg",
-                driven.toes[0].to_degrees(),
-                driven.toes[1].to_degrees()
+                "the AI asking {:.2} and {:.2} of them",
+                driven.toes[0], driven.toes[1]
             ));
         }
         let legs = |fighter: usize| -> Vec<usize> {
@@ -1931,7 +1942,7 @@ pub(crate) mod tests {
             };
             let mut bones = vec![rig.feet[0], rig.feet[1]];
             if let Some(toes) = rig.toes {
-                bones.extend(toes.bones);
+                bones.extend(toes);
             }
             bones
         };
@@ -2099,7 +2110,6 @@ pub(crate) mod tests {
         let sensed = |delay: usize| -> Vec<Vec<f32>> {
             let settings = vec![
                 ("boxer_stance".to_string(), "true".to_string()),
-                ("fighter_toes".to_string(), "false".to_string()),
                 ("ai_sense_delay".to_string(), delay.to_string()),
             ];
             let mut world =
@@ -2180,7 +2190,6 @@ pub(crate) mod tests {
         let fastest = |rise: f64| -> (f64, f64) {
             let settings = vec![
                 ("boxer_stance".to_string(), "true".to_string()),
-                ("fighter_toes".to_string(), "false".to_string()),
                 ("muscle_rise".to_string(), rise.to_string()),
             ];
             let mut world =
@@ -2259,7 +2268,6 @@ pub(crate) mod tests {
         let follows = |lag: f64| -> (f64, f64, f64) {
             let settings = vec![
                 ("boxer_stance".to_string(), "true".to_string()),
-                ("fighter_toes".to_string(), "false".to_string()),
                 ("muscle_lag".to_string(), lag.to_string()),
             ];
             let mut world =
@@ -4678,7 +4686,7 @@ landed,struck";
         };
         let readings = clip.readings(stance);
         let base = match stance {
-            profile::Stance::Boxer => profile::boxer_stance(),
+            profile::Stance::Boxer | profile::Stance::WholeFeet => profile::boxer_stance(),
             profile::Stance::Square => profile::square_stance(),
         };
         let recording = clip.recording();

@@ -14,6 +14,7 @@ mod cover;
 mod cut_off;
 mod cuts;
 mod fatigue;
+mod feet;
 mod feet_on_floor;
 mod fighter;
 mod fighter_insides;
@@ -67,7 +68,6 @@ mod stopped_ends;
 #[cfg(test)]
 mod struck;
 mod tissue;
-mod toes;
 mod tools;
 pub mod training;
 mod tuning;
@@ -81,6 +81,7 @@ pub use clash::FLESH_WAYS;
 pub use cover::Cover;
 pub use cuts::{OpenedCut, Piece, TriangleCut};
 pub use fatigue::{FatigueRates, MuscleGroup};
+pub use feet::FootToes;
 pub use feet_on_floor::{FeetOnFloor, FeetWatch};
 pub use fighter::{
     create_lone_boxer, create_side_fighter_in, create_side_fighters, create_side_fighters_at,
@@ -103,7 +104,6 @@ pub use sight::{Doing, LandedPunch, PunchKind, Punching, Stamina, Stepping, Stru
 pub use sleeves::Sleeve;
 pub use stance::{FootHold, JointDrive, Limb, PostureBinding};
 pub use tissue::SpringKind;
-pub use toes::{ToeHold, Toes};
 pub use tools::{swing_power, tool_geometry, tool_pose, ToolGeometry, ToolPose, ToolReach};
 pub use tuning::{apply_settings, parse_settings, trying};
 
@@ -446,14 +446,13 @@ pub struct Materials {
     /// better than one built with 0.40 (the README's Recorded Motion And The
     /// Movement AI). Read as the fighter is built.
     pub ankle_lift_range: f64,
-    /// Whether a side-view fighter's feet bend at the toes (`toes.rs`): a
-    /// bone for the toes on a joint at the ball of each foot, in the foot's
-    /// own flesh, the floor bearing the ball and the toes' tip. The first AIs
-    /// learned on such feet, since their rear ankle stood at its toes-up stop
-    /// on a third of their steps forward, rolling over a foot that could not
-    /// bend; the game's AI learned on stiff ones. Read as the fighter is
-    /// built.
-    pub fighter_toes: bool,
+    /// Whether a side-view fighter's feet are whole ones (`feet.rs`): the
+    /// heel bone, the arch and the metatarsals filling the foot down to its
+    /// ball, and toes that bend there on a spring as the floor bends them,
+    /// the whole foot taking every push on them. Without it a foot is one
+    /// straight rod that ends almost at its tip, on which a boxer's rear foot
+    /// stood like a dancer's. Read as the fighter is built.
+    pub fighter_whole_feet: bool,
     /// Whether a side-view fighter is built in a boxer's stance and stands
     /// in it (`profile::boxer_stance`): the hips between the feet and
     /// turned side-on, the rear leg reaching back nearly straight to a foot
@@ -605,21 +604,6 @@ pub struct Materials {
     /// strength each substep and the fighters fell where they stood. The
     /// game's fighters have it. Read as each substep solves the joints.
     pub muscle_speed_implicit: bool,
-    /// Whether a side-view fighter's foot that bends at its toes
-    /// (`fighter_toes`) rests on its heel as well as its ball, standing flat
-    /// on the floor, as a stiff foot does. The floor bears both ends of such
-    /// a foot's bone at one height, the pressed sole under its ball
-    /// (`BoneSegment::sole`), and the bone is built sloping, its heel end 1.7
-    /// to 2.1 cm higher than its ball: so a foot flat on the floor stands on
-    /// its ball alone, and its heel bears nothing until the foot has tipped
-    /// back about 7 degrees (`toes::tests::print_toes`: the floor bore a
-    /// standing fighter's heels with 0 N). With this, the heel rests as far
-    /// above the ball as it is built (`FootHold::heel_rest`), and a flat foot
-    /// bears on both. False as built: a movement AI trained on toes so
-    /// resting tracked its moves worse and fell twice as often, above all
-    /// standing (the README's Recorded Motion And The Movement AI); why is
-    /// not found. Read as the fighter is built.
-    pub feet_rest_flat: bool,
     /// How much a blow must change how fast a side-view fighter's head
     /// turns, within the blow, to knock it out, in radians a second; and how
     /// fast, from one substep to the next, in radians a second squared
@@ -968,7 +952,7 @@ impl Default for Materials {
             ankle_push_strength: fighter::ANKLE_STRENGTH,
             ankle_lift_strength: fighter::ANKLE_STRENGTH,
             ankle_lift_range: fighter::ANKLE_LIFT_RANGE,
-            fighter_toes: false,
+            fighter_whole_feet: false,
             boxer_stance: false,
             muscle_activation: false,
             muscle_speed_strength: false,
@@ -981,7 +965,6 @@ impl Default for Materials {
             muscle_rise: 0.0,
             muscle_lag: 0.0,
             muscle_speed_implicit: false,
-            feet_rest_flat: false,
             knockout_turn: knockout::KNOCKOUT_TURN,
             knockout_spin: knockout::KNOCKOUT_SPIN,
             knockout_seconds: rise::KNOCKOUT_SECONDS,
@@ -2394,6 +2377,11 @@ pub struct World {
     /// as thick as a body's keeps off them (`shaped_bones.rs`).
     bony_flesh: Vec<usize>,
     skin_on_bone: Vec<shaped_bones::SkinOnBone>,
+    /// The skin of each throat and nape and the skull over it
+    /// (`World::note_the_throat`), and where the two press on each other this
+    /// substep (`World::meet_the_throat`).
+    throat: Vec<(usize, usize)>,
+    skin_met: Vec<shaped_bones::SkinOnBone>,
     /// The places round shaped bones that the floor or a side of the world
     /// pushed this substep, and how hard (`shaped_bones.rs`).
     bones_on_the_ground: Vec<shaped_bones::OnTheGround>,
@@ -2624,6 +2612,8 @@ impl World {
             fixed_bones: Vec::new(),
             bony_flesh: Vec::new(),
             skin_on_bone: Vec::new(),
+            throat: Vec::new(),
+            skin_met: Vec::new(),
             bones_on_the_ground: Vec::new(),
             bones_in_skin_key: None,
             fat_ties_by_skin: Vec::new(),
@@ -2803,7 +2793,6 @@ impl World {
             impulse: [Vec2::default(); 2],
             grip: [0.0; 2],
             lifted: [false; 2],
-            ball_reach: 0.0,
             heel_rest: 0.0,
             toes: None,
         });
@@ -2840,11 +2829,18 @@ impl World {
     }
 
     /// Adds `point` held as `hold`, and returns its index: the two lists only
-    /// ever grow, together.
+    /// ever grow, together. The copy a tear or a cut makes of flesh inside a
+    /// solid bone is the bone's too, and moves with it (`carry_bony_flesh`):
+    /// counted as the bone's but carried by nothing, one ran 500 px off a
+    /// foot's toes while they went on turning it.
     fn push_point(&mut self, point: Point, hold: PointHold) -> usize {
+        let index = self.points.len();
+        if hold.bony && !point.is_ghost() {
+            self.bony_flesh.push(index);
+        }
         self.points.push(point);
         self.point_holds.push(hold);
-        self.points.len() - 1
+        index
     }
 
     pub fn springs(&self) -> &[Spring] {
@@ -7216,8 +7212,9 @@ impl World {
     /// sides by the flesh round it: an end that came nearer is pushed back
     /// out, the bone and its flesh moving and turning as one piece as the
     /// joints and the clash move them (`sides.rs`). A skull and a fist meet
-    /// the sides at their own outlines (`shaped_bones.rs`); the trunk is
-    /// stopped point by point.
+    /// the sides at their own outlines (`shaped_bones.rs`), as the toes of a
+    /// whole foot do, part of it (`feet.rs`); the trunk is stopped point by
+    /// point.
     fn hold_limbs_off_the_sides(&mut self, width: f64) {
         let mut pushed = false;
         for index in 0..self.bones.len() {
@@ -7230,7 +7227,7 @@ impl World {
                     | BonePart::Shin
                     | BonePart::Foot
             );
-            if !limb || bone.pinned || bone.shape > 0 || free_bone_fragment(bone) {
+            if !limb || bone.pinned || bone.fixed > 0 || free_bone_fragment(bone) {
                 continue;
             }
             let Some(piece) = self.bone_pieces.get(index).cloned().flatten() else {
@@ -7732,6 +7729,7 @@ impl World {
             }
         }
         self.split_stance_at_break(bone_index, second_index, break_t);
+        self.split_fixed_bones(bone_index);
         self.let_go_of_broken_limb(old.body as usize, old.limb, old.part);
         // The periosteum and the muscle round a break hold its pieces
         // together: they bend and shift at the break but do not come apart.
@@ -8658,9 +8656,11 @@ mod tests {
 
     /// The world's sides hold a side-view fighter's foot off by its flesh and
     /// push it back with it (`hold_limbs_off_the_sides`): pushed past the
-    /// left side, it comes back as long as it was, its flesh where it was on
-    /// it; stopped at the side alone, the foot's bone came out of its
-    /// flattened heel.
+    /// left side, it comes back no shorter than it was, its flesh where it was
+    /// on it; stopped at the side alone, the foot's bone came out of its
+    /// flattened heel. Pushed back this far at once it turns, and a push turns
+    /// a bone's ends along straight lines, which leaves it as much longer as
+    /// that turn makes it until its length is next solved (`solve_bones`).
     #[test]
     fn the_sides_hold_a_fighter_s_foot_off_with_its_flesh() {
         let past = 20.0;
@@ -8675,8 +8675,14 @@ mod tests {
         let bone = world.bones[foot];
         let nearest = bone.a.x.min(bone.b.x) - WORLD_SIDE_MARGIN;
         assert!(nearest > bone.flesh - 0.5, "the foot {nearest:.1} px off");
-        let shorter = 1.0 - distance(bone.a, bone.b) / distance(bone.home_a, bone.home_b);
-        assert!(shorter.abs() < 0.05, "the foot's bone {shorter:.3} shorter");
+        let way = |a: Vec2, b: Vec2| libm::atan2(b.y - a.y, b.x - a.x);
+        let turned = wrap_angle(way(bone.a, bone.b) - way(bone.previous_a, bone.previous_b));
+        let longer = distance(bone.a, bone.b) / distance(bone.home_a, bone.home_b) - 1.0;
+        let by_its_turn = 1.0 / libm::cos(turned) - 1.0;
+        assert!(
+            longer > -0.05 && longer < by_its_turn.max(0.05),
+            "the foot's bone {longer:+.3} longer, turned {turned:.2} rad"
+        );
         assert!(
             slipped < 0.2 * past,
             "the foot's ties slipped {slipped:.2} px further on average, moved back {past:.0} px"

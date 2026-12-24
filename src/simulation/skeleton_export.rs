@@ -22,9 +22,8 @@ use std::fmt::Write as _;
 
 /// The settings of the best AI so far (`output\movement_ai\fixed20\ais\
 /// settings.txt`), which `RP_SET` replaces.
-const FIXED20_SETTINGS: [&str; 7] = [
+const FIXED20_SETTINGS: [&str; 6] = [
     "boxer_stance=true",
-    "fighter_toes=false",
     "muscle_activation=true",
     "muscle_speed_strength=true",
     "joint_floor_passes=2",
@@ -413,7 +412,11 @@ fn print_skeleton() {
     // The soles: the flesh held mostly to each foot's bone, its lowest
     // points' span along the floor, in the fighter's own frame; and how high
     // above the floor the foot's hold bears each end of its bone, heel and
-    // ball (`BoneSegment::sole`, `FootHold::heel_rest`), in metres.
+    // ball (`BoneSegment::sole`, `FootHold::heel_rest`), in metres. And, of a
+    // whole foot, its toes (`feet.rs`): where they turn on it, the middle of the
+    // boot's round front over them and how far it reaches round it, how far they
+    // are bent up from straight and may be, in radians, and their spring's
+    // stiffness and damping, in N m a radian and N m s a radian.
     let _ = writeln!(out, "  \"feet\": [");
     for (side, &foot) in rig.feet.iter().enumerate() {
         let held: Vec<(f64, f64)> = world
@@ -436,11 +439,33 @@ fn print_skeleton() {
             .collect();
         let heel = near.iter().copied().fold(f64::INFINITY, f64::min);
         let toe = near.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let toes_text = world
+            .foot_holds
+            .iter()
+            .find(|hold| hold.bone == foot)
+            .and_then(|hold| hold.toes)
+            .map_or("null".to_string(), |toes| {
+                let bone = &world.bones[toes.bone];
+                format!(
+                    "{{\"bone\": {}, \"turns_at\": {}, \"front\": {}, \"round_m\": {:.6}, \"bent\": {:.6}, \"range\": {}, \"stiffness\": {}, \"damping\": {}, \"press\": {}, \"lift\": {}, \"muscle_seconds\": {}}}",
+                    toes.bone,
+                    pair(own(bone.a)),
+                    pair(own(world.toes_front(foot))),
+                    toes.round * m_per_px,
+                    toes.bent,
+                    numbers(&[-super::feet::TOES_DOWN, super::feet::TOES_UP]),
+                    super::feet::TOES_STIFFNESS,
+                    super::feet::TOES_STIFFNESS * super::feet::TOES_EASE,
+                    numbers(&super::feet::TOES_PRESS),
+                    super::feet::TOES_LIFT,
+                    super::feet::TOES_MUSCLE_SECONDS,
+                )
+            });
         let xs: Vec<f64> = held.iter().map(|p| p.0).collect();
         let ys: Vec<f64> = held.iter().map(|p| p.1).collect();
         let _ = writeln!(
             out,
-            "    {{\"bone\": {foot}, \"points\": {}, \"lowest\": {lowest:.6}, \"sole_span\": {}, \"x_span\": {}, \"y_span\": {}, \"rest_m\": {}}}{}",
+            "    {{\"bone\": {foot}, \"points\": {}, \"lowest\": {lowest:.6}, \"sole_span\": {}, \"x_span\": {}, \"y_span\": {}, \"rest_m\": {}, \"toes\": {toes_text}}}{}",
             held.len(),
             numbers(&[heel, toe]),
             numbers(&[

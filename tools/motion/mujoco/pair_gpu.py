@@ -90,6 +90,9 @@ STATE = ("p_guard", "p_set_off", "p_thrown", "p_bent_back", "p_back_paid", "p_co
 
 PI = wp.constant(math.pi)
 TWO_PI = wp.constant(2.0 * math.pi)
+# The toes' two places in an action (`fighter_env.TOES`), as a slice: a list of them would be copied
+# to the GPU at each use, which a captured graph cannot do.
+TOES = slice(fe.TOES[0], fe.TOES[-1] + 1)
 BLOW_SECONDS = wp.constant(pe.BLOW_SECONDS)
 BLOW_SPAN = wp.constant(pe.BLOW_SPAN)
 BLOW_SUBSTEPS = wp.constant(pe.BLOW_SUBSTEPS)
@@ -183,6 +186,7 @@ def _pre_step(
     act_new: wp.array2d(dtype=int), push_on: wp.array3d(dtype=int), push_hand: wp.array3d(dtype=int),
     push_at: wp.array3d(dtype=wp.vec3), push_way: wp.array3d(dtype=wp.vec3), push_momentum: wp.array3d(dtype=float),
     push_done: wp.array3d(dtype=int), shove: wp.array2d(dtype=float),
+    has_toes: int, toes_act: wp.array2d(dtype=int), toes_asked: wp.array3d(dtype=float),
 ):
     """What `PairPractice.step` does before each physics step, one thread a world."""
     w = wp.tid()
@@ -218,6 +222,9 @@ def _pre_step(
             for j in range(16):
                 ctrl[w, servo[k, j]] = aims[w, k, j]
                 ctrl[w, speed_act[k, j]] = aims[w, k, j]
+            if has_toes != 0:
+                for i in range(4):
+                    ctrl[w, toes_act[k, i]] = toes_asked[w, k, i]
             if turns_trunk != 0:
                 for i in range(4):
                     seat_wanted[w, k, i] = seat_aims[w, k, i]
@@ -729,6 +736,10 @@ class PairGpu:
         meta = sides[0].f.meta
         self.k_servo, self.k_speed = a(both(lambda s: s.f.servo)), a(both(lambda s: s.f.speed_act))
         self.k_seat = a(both(lambda s: s.f.seat_act) if self.turns_trunk else np.zeros((2, 4)))
+        # The toes' muscles, the lead foot's that press and that lift, then the rear's (`Fighter.set_toes`).
+        self.has_toes = sides[0].f.toes_act is not None
+        self.k_toes = a(both(lambda s: s.f.toes_act.reshape(-1)) if self.has_toes else np.zeros((2, 4)))
+        self.toes_most = _float(np.tile(sides[0].f.toes_most, 2) if self.has_toes else np.zeros(4), self.dev)
         # (A long muscle's places among the joints are never read, its tendon's are.)
         none = lambda places: np.where(places == fe.NO_JOINT, 0, places)  # noqa: E731
         self.k_jid, self.k_vadr = a(both(lambda s: none(s.f.jids))), a(both(lambda s: none(s.f.vadr)))
@@ -772,7 +783,7 @@ class PairGpu:
         v = lambda *shape: wp.zeros((W,) + shape, dtype=wp.vec3)  # noqa: E731
         # What the kernels read and write (the practice, (world, fighter, ...)).
         self.k_state = dict(
-            aims=f(2, J), seat_aims=f(2, 4), delay=i(2), seats=f(2, 4), seat_speeds=f(2, 4), seat_wanted=f(2, 4),
+            aims=f(2, J), toes_asked=f(2, 4), seat_aims=f(2, 4), delay=i(2), seats=f(2, 4), seat_speeds=f(2, 4), seat_wanted=f(2, 4),
             up=f(2, J), down=f(2, J), act=f(2, 2, J), act_new=i(2), push_on=i(2, 2), push_hand=i(2, 2),
             push_at=v(2, 2), push_way=v(2, 2), push_momentum=f(2, 2), push_done=i(2, 2), skull_angle=f(2),
             spins=f(2, RING), nspins=i(),
@@ -837,7 +848,7 @@ class PairGpu:
             self.ten_frcrange, d.qpos, d.act, m.actuator_gainprm, m.actuator_biasprm,
             s["aims"], s["seat_aims"], s["delay"], s["seats"], s["seat_speeds"], s["seat_wanted"], s["up"], s["down"],
             s["act"], s["act_new"], s["push_on"], s["push_hand"], s["push_at"], s["push_way"], s["push_momentum"],
-            s["push_done"], s["shove"]])
+            s["push_done"], s["shove"], int(self.has_toes), self.k_toes, s["toes_asked"]])
         mjw.step(m, d)
         wp.launch(_post_step, dim=self.W, inputs=[
             sub, h, PAY_MODES[self.pay],
@@ -1234,6 +1245,8 @@ class PairGpu:
         actions = actions.reshape(W, 2, -1)
         along = (actions[..., :J].clamp(-1.0, 1.0) + 1.0) / 2.0
         s["aims"].copy_(self.ranges[:, 0] + along * (self.ranges[:, 1] - self.ranges[:, 0]))
+        toes = actions[..., TOES]
+        s["toes_asked"].copy_(torch.stack([-toes, toes], dim=-1).clamp(0.0, 1.0).flatten(2))
         if self.turns_trunk:
             s["seat_aims"].copy_(self._seat_aims(actions))
         X = self.t_xpos
@@ -1381,6 +1394,10 @@ class PairGpu:
         weights = torch.where(self.first[..., None], 0.0,
                               torch.where(punch[..., None], self.punch_weights[hand_row], 1.0))
         jump = (weights * (actions[..., :J] - self.last[..., :J]) ** 2).mean(-1)
+        if self.has_toes:
+            # The toes' muscles priced as the other joints': the legs' weight, their work besides.
+            jump = jump + weights[..., fe.LEG_PLACES[0]] * ((actions[..., TOES] - self.last[..., TOES]) ** 2).sum(-1) / J
+            effort = effort + 2.0 * (self.toes_most * self.s["toes_asked"] ** 2).sum(-1) / self.total_strength
         eyes, ends = self._eyes_off(X), self._past_ends(X)
         apart = (X[:, self.hips_site[1], 0] - X[:, self.hips_site[0], 0]) / H
         crowd = torch.where(was_down.any(dim=1), 0.0, (self.crowding_room - apart).clamp(min=0.0))[:, None].expand(W, 2)

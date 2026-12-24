@@ -124,6 +124,9 @@ pub(super) struct FixedBone {
     /// (`stance::bone_frame`).
     a: (f64, f64),
     b: (f64, f64),
+    /// Where its far end lay there as the substep began: where it lies now,
+    /// but for toes, which bend on their foot (`feet.rs`).
+    b_began: (f64, f64),
     /// Whether its far end is held too, as a rib's is by its cartilage on the
     /// breastbone (`bending.rs`).
     pub(super) held_far: bool,
@@ -134,7 +137,7 @@ pub(super) struct FixedBone {
 /// The place `(tau, sigma)` in the frame of a bone from `a` to `b`
 /// (`stance::bone_frame`), or how fast it moves for ends moving at `a` and
 /// `b`.
-fn carried(a: Vec2, b: Vec2, (tau, sigma): (f64, f64)) -> Vec2 {
+pub(super) fn carried(a: Vec2, b: Vec2, (tau, sigma): (f64, f64)) -> Vec2 {
     let along = subtract(b, a);
     add(
         lerp(a, b, tau),
@@ -176,6 +179,7 @@ impl FixedBone {
         Self {
             a: (self.a.0, -self.a.1),
             b: (self.b.0, -self.b.1),
+            b_began: (self.b_began.0, -self.b_began.1),
             ..self
         }
     }
@@ -296,28 +300,32 @@ impl World {
         for (block, &count) in blocks.iter().rev().zip(&RIBS_BY_BLOCK) {
             for (rib, &bone) in cage.ribs.iter().enumerate().skip(first).take(count) {
                 // The last two float: nothing holds their ends.
-                self.fix_bone(bone, *block, rib < RIBS - 2);
+                self.fix_bone(bone, *block, rib < RIBS - 2, (-0.40, 0.40));
             }
             first += count;
         }
-        self.fix_bone(cage.breastbone, blocks[2], true);
+        self.fix_bone(cage.breastbone, blocks[2], true, (-0.40, 0.40));
     }
 
     /// Fixes bone `bone` on bone `on` where both lie as built, its `a` end the
-    /// nearer to it, to move as part of it from now on (`FixedBone`).
-    fn fix_bone(&mut self, bone: usize, on: usize, held_far: bool) {
+    /// nearer to it, to move as part of it from now on (`FixedBone`), its far
+    /// end held or not; once it breaks, what is left of it turns on the other
+    /// within `range`.
+    pub(super) fn fix_bone(&mut self, bone: usize, on: usize, held_far: bool, range: (f64, f64)) {
         let (own, other) = (self.bones[bone], self.bones[on]);
         let along = segment_t(own.home_a, other.home_a, other.home_b);
-        let Some(joint) = self.add_bone_joint(on, along, bone, 0.0, -0.40, 0.40) else {
+        let Some(joint) = self.add_bone_joint(on, along, bone, 0.0, range.0, range.1) else {
             return;
         };
         self.bone_joints[joint].fixed = true;
+        let b = bone_frame(other.home_a, other.home_b, own.home_b);
         self.fixed_bones.push(FixedBone {
             bone,
             on,
             joint,
             a: bone_frame(other.home_a, other.home_b, own.home_a),
-            b: bone_frame(other.home_a, other.home_b, own.home_b),
+            b,
+            b_began: b,
             held_far,
             at: [own.a, own.b],
         });
@@ -329,6 +337,22 @@ impl World {
     pub(super) fn fixed_bone(&self, bone: usize) -> Option<&FixedBone> {
         let place = self.bones.get(bone)?.fixed.checked_sub(1)?;
         self.fixed_bones.get(usize::from(place))
+    }
+
+    /// Bone `bone` where it is now: one fixed on another where that one
+    /// carries it, which a push has moved since it was last put in its place
+    /// (`place_fixed_bones`). Read from its own line, a foot's toes stayed
+    /// where they were as the floor pushed the foot by one place round them
+    /// after another, each giving the whole push again, and the foot burst as
+    /// it came down (`feet.rs`).
+    pub(super) fn bone_as_carried(&self, bone: usize) -> BoneSegment {
+        let mut segment = self.bones[bone];
+        if let Some(fixed) = self.fixed_bone(bone) {
+            let on = &self.bones[fixed.on];
+            segment.a = carried(on.a, on.b, fixed.a);
+            segment.b = carried(on.a, on.b, fixed.b);
+        }
+        segment
     }
 
     /// The bone that carries bone `bone`: the one it is fixed on, or itself.
@@ -348,22 +372,90 @@ impl World {
         }
     }
 
+    /// Moves what is fixed on bone `bone`, just broken in two, to the piece
+    /// that carries it now, where it lies: the one its joint went to
+    /// (`fracture_bone`), or none, if the break tore that joint. Left on the
+    /// first piece, a broken foot's toes hung on its heel, a third as long as
+    /// they are, and swung their skin round until it left at 575 m/s
+    /// (2026-12-24, `feet.rs`).
+    pub(super) fn split_fixed_bones(&mut self, bone: usize) {
+        for slot in 0..self.fixed_bones.len() {
+            let fixed = self.fixed_bones[slot];
+            let own = self.bones[fixed.bone];
+            if fixed.on != bone || usize::from(own.fixed) != slot + 1 {
+                continue;
+            }
+            let joint = &self.bone_joints[fixed.joint];
+            if joint.broken {
+                self.let_go_of_fixed_bone(fixed.bone);
+                continue;
+            }
+            let on = joint.a;
+            let piece = self.bones[on];
+            let b = bone_frame(piece.a, piece.b, own.b);
+            self.fixed_bones[slot] = FixedBone {
+                on,
+                a: bone_frame(piece.a, piece.b, own.a),
+                b,
+                b_began: b,
+                ..fixed
+            };
+            // The pieces of a broken bone are rods (`World::bone_shape`), and
+            // so is what they carry: solid still, a broken foot's toes and its
+            // light front piece shook each other until muscle left at 224 m/s.
+            self.bones[fixed.bone].shape = 0;
+        }
+    }
+
+    /// Moves the far end of the fixed bone `bone` to the place `b` in the frame
+    /// of the bone it is fixed on, where it is put next (`feet.rs`).
+    pub(super) fn move_fixed_end(&mut self, bone: usize, b: (f64, f64)) {
+        let slot = usize::from(self.bones[bone].fixed);
+        if let Some(fixed) = slot
+            .checked_sub(1)
+            .and_then(|slot| self.fixed_bones.get_mut(slot))
+        {
+            fixed.b = b;
+        }
+    }
+
+    /// Notes where each fixed bone's far end lies as the substep begins.
+    pub(super) fn begin_fixed_bones(&mut self) {
+        for fixed in &mut self.fixed_bones {
+            fixed.b_began = fixed.b;
+        }
+    }
+
     /// Puts each fixed bone where the bone it is fixed on carries it now, and
     /// where that carried it as the substep began.
     pub(super) fn place_fixed_bones(&mut self) {
         for slot in 0..self.fixed_bones.len() {
-            let fixed = self.fixed_bones[slot];
-            let on = self.bones[fixed.on];
-            let bone = &mut self.bones[fixed.bone];
-            if usize::from(bone.fixed) != slot + 1 {
-                continue;
-            }
-            bone.a = carried(on.a, on.b, fixed.a);
-            bone.b = carried(on.a, on.b, fixed.b);
-            bone.previous_a = carried(on.previous_a, on.previous_b, fixed.a);
-            bone.previous_b = carried(on.previous_a, on.previous_b, fixed.b);
-            self.fixed_bones[slot].at = [bone.a, bone.b];
+            self.place_fixed_bone(slot);
         }
+    }
+
+    /// Puts the bones fixed on bone `on` in their places on it
+    /// (`place_fixed_bones`), the others as they are.
+    pub(super) fn place_bones_fixed_on(&mut self, on: usize) {
+        for slot in 0..self.fixed_bones.len() {
+            if self.fixed_bones[slot].on == on {
+                self.place_fixed_bone(slot);
+            }
+        }
+    }
+
+    fn place_fixed_bone(&mut self, slot: usize) {
+        let fixed = self.fixed_bones[slot];
+        let on = self.bones[fixed.on];
+        let bone = &mut self.bones[fixed.bone];
+        if usize::from(bone.fixed) != slot + 1 {
+            return;
+        }
+        bone.a = carried(on.a, on.b, fixed.a);
+        bone.b = carried(on.a, on.b, fixed.b);
+        bone.previous_a = carried(on.previous_a, on.previous_b, fixed.a);
+        bone.previous_b = carried(on.previous_a, on.previous_b, fixed.b_began);
+        self.fixed_bones[slot].at = [bone.a, bone.b];
     }
 
     /// Gives what moved each fixed bone by itself since it was last put in its
@@ -397,6 +489,8 @@ impl World {
         if pushed {
             self.move_flesh_with_sides();
         }
+        // The toes bend as the floor bends them where their foot is now.
+        self.bend_toes(h);
         self.place_fixed_bones();
     }
 
@@ -588,18 +682,27 @@ mod tests {
 
     /// The ribs and the breastbone of both fighters, the second built as the
     /// first's mirror image, move as part of their own vertebrae: they stay
-    /// where they were built on them, however the fighters move.
+    /// where they were built on them, however the fighters move. So do the
+    /// toes of their feet, the only other bones fixed on another, where they
+    /// are bent to (`feet.rs`).
     #[test]
     fn ribs_stay_on_their_vertebrae() {
         let mut world = fighters(true, 0.60);
-        assert_eq!(world.fixed_bones.len(), 2 * (RIBS + 1));
+        let toes = |world: &World, fixed: &FixedBone| {
+            world.bones[fixed.on].part == BonePart::Foot && world.vertebra_name(fixed.on).is_none()
+        };
+        let feet = (world.fixed_bones.iter())
+            .filter(|fixed| toes(&world, fixed))
+            .count();
+        assert_eq!(feet, 4, "two toes for each fighter");
+        assert_eq!(world.fixed_bones.len() - feet, 2 * (RIBS + 1));
         let mut farthest = 0.0_f64;
         nod(&mut world, 1, |world| {
             for (slot, fixed) in world.fixed_bones.iter().enumerate() {
                 let (bone, on) = (world.bones[fixed.bone], world.bones[fixed.on]);
                 assert_eq!(bone.fixed as usize, slot + 1);
                 assert_eq!(bone.body, on.body);
-                assert!(world.vertebra_name(fixed.on).is_some());
+                assert!(world.vertebra_name(fixed.on).is_some() || toes(world, fixed));
                 for (end, place) in [(bone.a, fixed.a), (bone.b, fixed.b)] {
                     farthest = farthest.max(distance(end, carried(on.a, on.b, place)));
                 }

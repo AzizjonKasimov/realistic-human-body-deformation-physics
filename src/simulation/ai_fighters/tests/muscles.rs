@@ -145,12 +145,15 @@ fn an_ais_legs_give_what_they_are_asked() {
 /// pushes it as the muscles turn it, an AI's legs give near what they are
 /// asked. The limit above is wider than in the open for that push: over nine
 /// such plays the ankles gave 1.06, and one play alone up to 1.23. Without the
-/// fix the first test is for, these three gave 1.29 at the ankles and 0.80 at
-/// the knees (2026-12-22).
+/// fix the first test is for, three gave 1.29 at the ankles and 0.80 at the
+/// knees (2026-12-22). Nine plays since 2026-12-23, when the AI on whole feet
+/// stood with its hips off the sides on most steps of the first three, and
+/// twelve since 2026-12-24, when the hips of the AI that moves its toes were
+/// held on 59 steps of nine.
 #[test]
 fn an_ais_legs_give_it_with_their_backs_to_a_side_too() {
     let mut held = Given::default();
-    for play in all_in_order(3, |at| backed_to_the_sides([1.4, 1.6, 1.8][at])) {
+    for play in all_in_order(12, |at| backed_to_the_sides(1.4 + 0.05 * at as f64)) {
         held.add(&play[1]);
     }
     let (share, steps) = (held.share(), held.steps);
@@ -162,4 +165,164 @@ fn an_ais_legs_give_it_with_their_backs_to_a_side_too() {
             "the {name} gave {share:.2} of what they were asked"
         );
     }
+}
+
+/// How a foot stands as an ankle is measured: off the floor, borne by its heel
+/// too, or on its front alone.
+const STANDS: [&str; 3] = ["off the floor", "its heel down", "on its front alone"];
+
+/// What one kind of foot's ankles gave of what they were asked, and what each
+/// phase of the solver that runs once the muscles have pulled turned them by
+/// then, against the damping, as shares of what was asked.
+#[derive(Clone, Default)]
+struct Ankles {
+    together: f64,
+    squares: f64,
+    steps: usize,
+    after: Vec<(&'static str, f64)>,
+}
+
+impl Ankles {
+    fn took(&mut self, phase: &'static str, by: f64) {
+        match self.after.iter_mut().find(|(name, _)| *name == phase) {
+            Some((_, sum)) => *sum += by,
+            None => self.after.push((phase, by)),
+        }
+    }
+
+    fn add(&mut self, other: &Ankles) {
+        self.together += other.together;
+        self.squares += other.squares;
+        self.steps += other.steps;
+        for &(phase, by) in &other.after {
+            self.took(phase, by);
+        }
+    }
+}
+
+/// Prints what the ankles of the fighters the AI moves gave of what its aims
+/// asked of them (`given_of_asked`'s measure), each side's apart and by how
+/// the foot stood, and which phase of the solver took the rest: what turns a
+/// foot once its muscles have pulled, they pulled as if it did not (`cargo
+/// test --release --lib print_ankles_given -- --ignored --nocapture`,
+/// `RP_SEEDS=FROM-TO` for the fights, 1 to 6 if not, `RP_AIS` and `RP_SET` as
+/// every read-out).
+#[test]
+#[ignore = "prints what the ankles give of what they are asked; run with --ignored --nocapture"]
+fn print_ankles_given() {
+    let (from, to) = std::env::var("RP_SEEDS").map_or((1, 6), |text| {
+        let (from, to) = text.split_once('-').expect("RP_SEEDS=FROM-TO");
+        (from.parse().expect("a seed"), to.parse().expect("a seed"))
+    });
+    let seeds: Vec<u64> = (from..=to).collect();
+    let fights = all_in_order(seeds.len(), |at| ankles_in_a_fight(seeds[at]));
+    println!("fights {from} to {to}, 11 s each:");
+    for (side, name) in ["lead", "rear"].iter().enumerate() {
+        for (stands, how) in STANDS.iter().enumerate() {
+            let mut sum = Ankles::default();
+            for fight in &fights {
+                sum.add(&fight[side][stands]);
+            }
+            let share = |by: f64| by / sum.squares.max(1e-9);
+            println!(
+                "  {name} ankle, the foot {how}: gave {:.2} of what was asked on {} steps, {:.0} N m at a time",
+                share(sum.together),
+                sum.steps,
+                (sum.squares / sum.steps.max(1) as f64).sqrt()
+            );
+            let mut after = sum.after.clone();
+            after.sort_by(|p, q| q.1.abs().total_cmp(&p.1.abs()));
+            for (phase, by) in after.iter().filter(|(_, by)| share(*by).abs() >= 0.02) {
+                println!("      {:+.2} {phase}", share(*by));
+            }
+        }
+    }
+}
+
+/// `print_ankles_given` of check fight `seed`: by side, the lead first, and by
+/// `STANDS`.
+fn ankles_in_a_fight(seed: u64) -> [[Ankles; 3]; 2] {
+    let steps = 660;
+    let (_, _, fight) = fight_play(seed, steps);
+    let mut world = fighters();
+    let newton_metres = world.newton_metres();
+    let (dt, h) = (
+        world.materials.fixed_dt,
+        world.materials.fixed_dt / world.materials.substeps as f64,
+    );
+    let mut ankles: [[Ankles; 3]; 2] = Default::default();
+    let joints: Vec<(usize, usize, usize)> = (0..2)
+        .flat_map(|body| {
+            let (rig, _) = fighter_of(&world, body);
+            [2, 5].map(|leg| (body, leg / 3, rig.hinges[LEGS[leg]]))
+        })
+        .collect();
+    let traced: Vec<Traced> = joints
+        .iter()
+        .flat_map(|&(.., joint)| {
+            let joint = world.bone_joints[joint];
+            [Traced::Bone(joint.a), Traced::Bone(joint.b)]
+        })
+        .collect();
+    world.trace(&traced);
+    for index in 0..steps {
+        world.step(
+            dt,
+            &fight_input(&fight, index),
+            crate::scenarios::SCENARIO_WIDTH,
+        );
+        let stages = world.traced_stages();
+        let pulled = stages
+            .iter()
+            .filter(|stage| stage.phase == "joint muscles")
+            .map(|stage| stage.call)
+            .max()
+            .unwrap_or(usize::MAX);
+        for (slot, &(body, side, joint)) in joints.iter().enumerate() {
+            if index < 60 || !world.ai_moving(body) {
+                continue;
+            }
+            let joint = world.bone_joints[joint];
+            let turn = JointTurn::of(&joint, &world.bones);
+            let angle =
+                wrap_angle(turn.angle - joint.rest_angle - joint.drive.aim - joint.drive.swing);
+            let speed = turn.speed(&world.bones, h);
+            let asked = -(joint.drive.stiffness * angle
+                + joint.drive.damping * (speed - joint.drive.swing_speed));
+            if speed.abs() >= 0.3 || asked.abs() >= 0.6 * joint.drive.max_torque {
+                continue;
+            }
+            let (rig, _) = fighter_of(&world, body);
+            let hold = world
+                .foot_holds
+                .iter()
+                .find(|hold| hold.bone == rig.feet[side]);
+            let borne = hold.map_or([0.0; 3], |hold| {
+                [
+                    hold.impulse[0].y,
+                    hold.impulse[1].y,
+                    hold.toes.map_or(0.0, |toes| toes.impulse.y),
+                ]
+            });
+            let stands = match borne {
+                [heel, ..] if heel < 0.0 => 1,
+                [_, ball, toes] if ball < 0.0 || toes < 0.0 => 2,
+                _ => 0,
+            };
+            let of = &mut ankles[side][stands];
+            of.together += asked * joint.drive_impulse / (newton_metres * h);
+            of.squares += asked * asked;
+            of.steps += 1;
+            for stage in stages.iter().filter(|stage| stage.call > pulled) {
+                let way = match stage.target {
+                    target if target == 2 * slot => -1.0,
+                    target if target == 2 * slot + 1 => 1.0,
+                    _ => continue,
+                };
+                let turned = way * (stage.spin_after - stage.spin_before);
+                of.took(stage.phase, asked * joint.drive.damping * turned);
+            }
+        }
+    }
+    ankles
 }

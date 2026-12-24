@@ -300,7 +300,7 @@ impl World {
             .iter()
             .map(|hold| {
                 let bone = self.bones[hold.bone];
-                (bone.body as usize, bone.a, hold.ball(bone.a, bone.b))
+                (bone.body as usize, bone.a, bone.b)
             })
             .collect();
         self.foot_flesh_push.clear();

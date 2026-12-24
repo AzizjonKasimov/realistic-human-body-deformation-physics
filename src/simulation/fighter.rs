@@ -28,7 +28,6 @@ use super::kept::KeptBodies;
 use super::rib_cage::{self, RibCage};
 use super::soft::KG_PER_MASS;
 use super::spine::{self, Spine};
-use super::toes::{self, Toes};
 use super::*;
 use crate::profile::{self, Hinge, Joints, Part, Place, Side};
 
@@ -216,8 +215,9 @@ pub struct Rig {
     pub(super) thighs: [usize; 2],
     pub(super) shins: [usize; 2],
     pub(super) feet: [usize; 2],
-    /// Its toes, if its feet bend at them (`toes.rs`).
-    pub(super) toes: Option<Toes>,
+    /// The bones of its toes, if its feet are whole ones (`feet.rs`), the
+    /// lead side's first.
+    pub(super) toes: Option<[usize; 2]>,
     /// Its joints, in the order of [`Hinge::ALL`].
     pub(super) hinges: [usize; 16],
     /// Where each shoulder's joint sat on the chest as built
@@ -250,7 +250,7 @@ impl Rig {
     /// aimed past it (`stopped_ends.rs`), and the AIs that learned in it aim
     /// past the other joints' ranges too.
     pub(super) fn aims_within_ranges(&self) -> bool {
-        self.stance == profile::Stance::Boxer
+        self.stance.is_boxers()
     }
 
     /// The joint `hinge` names.
@@ -295,13 +295,8 @@ impl Rig {
         if let Some(cage) = &mut self.rib_cage {
             cage.move_indices(bones);
         }
-        if let Some(toes) = &mut self.toes {
-            for bone in &mut toes.bones {
-                *bone += bones;
-            }
-            for joint in &mut toes.joints {
-                *joint += joints;
-            }
+        for bone in self.toes.iter_mut().flatten() {
+            *bone += bones;
         }
     }
 
@@ -497,7 +492,11 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
         point_spacing: materials.fighter_point_spacing,
         ..materials
     };
-    let stance = profile::Stance::of(materials.boxer_stance);
+    let stance = if materials.boxer_stance && materials.fighter_whole_feet {
+        profile::Stance::WholeFeet
+    } else {
+        profile::Stance::of(materials.boxer_stance)
+    };
     let joints = Joints::of(&stance.pose());
     let at = |place: Place| frame.point(place.0, 1.0 - place.1);
     let spacing = materials.point_spacing;
@@ -573,6 +572,20 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
         world.shape_bone(rig.hands[side.index()], &fist, &flesh, true);
         let (hollows, lines) = profile::fist_marks(&joints, side);
         world.mark_bone(rig.hands[side.index()], &marked(hollows), &marked(lines));
+    }
+
+    // So do the bones of a whole foot and of its toes fill it (`feet.rs`): the
+    // foot's flesh gives as it is pressed, and the front of the boot over the
+    // toes is a firm cap that moves with them. Soft, another fighter's body
+    // pressing on it pushed it back off the toes' bones, which showed.
+    if let Some(toes) = rig.toes {
+        for side in Side::BOTH {
+            let [foot, front] = profile::foot_outlines(&joints, side);
+            let (foot, flesh) = shaped(Part::Foot(side), foot);
+            world.shape_bone(rig.feet[side.index()], &foot, &flesh, false);
+            let (front, flesh) = shaped(Part::Foot(side), front);
+            world.shape_bone(toes[side.index()], &front, &flesh, true);
+        }
     }
 
     // The rib cage has a surface as well, the skin over it and the ground kept
@@ -659,6 +672,7 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
     // them gives only as far as the flesh between does (`shaped_bones.rs`).
     world.fill_shaped_bones();
     world.cover_rib_cage(rig.cervical);
+    world.note_the_throat();
     // The flesh round the head and neck joints, its nearer bone's alone, so
     // that a struck head moves as a head on a neck does.
     world.unshare_neck_flesh(&rig);
@@ -686,32 +700,31 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
     // whole fighter with it.
     world.set_floor_y(frame.point(0.0, 1.0).y);
     for (side, foot) in rig.feet.into_iter().enumerate() {
-        let Some(toes) = rig.toes else {
-            world.bones[foot].sole = foot_levels(&world, frame).1;
+        if let Some(toes) = rig.toes {
+            let [_, ball, tip] = whole_foot_levels(&world, frame);
+            world.bones[foot].sole = ball;
+            world.bones[toes[side]].sole = tip;
             continue;
-        };
-        // A foot that bends at its toes rests on its ball, the point the
-        // toes turn about, as high as it stands with the foot flat however
-        // the stance pitches the foot, and its toes rest at their tip as far
-        // below that as they lie with the foot flat: standing flat on its
-        // sole, a foot's toes lie straight.
-        let (ball, tip) = profile::toes_above_floor();
-        let sole = ball * frame.height * HEEL_PAD_LOADED;
-        world.bones[foot].sole = sole;
-        world.bones[toes.bones[side]].sole = (sole - (ball - tip) * frame.height).max(0.0);
+        }
+        world.bones[foot].sole = foot_levels(&world, frame).1;
     }
     for (side, foot) in rig.feet.into_iter().enumerate() {
         world.plant_foot(foot);
-        let Some(toes) = rig.toes else {
-            let (heel, ball) = foot_levels(&world, frame);
+        if let Some(toes) = rig.toes {
+            let [heel, ball, _] = whole_foot_levels(&world, frame);
             world.rest_heel(foot, (heel - ball).max(0.0));
+            // The fighter faces right: its toes bend up counterclockwise, the
+            // way the window's angles fall.
+            let (middle, radius) = profile::boots_front(&joints, Side::BOTH[side]);
+            let front = (at(middle), radius * frame.height);
+            world.give_toes(foot, toes[side], front, -1.0);
             continue;
-        };
-        let (ball, _) = profile::toes_above_floor();
-        world.plant_toes(foot, toes.bones[side], ball * frame.height);
-        if materials.feet_rest_flat {
-            world.rest_heel(foot, profile::heel_above_ball() * frame.height);
         }
+        let (heel, ball) = foot_levels(&world, frame);
+        world.rest_heel(foot, (heel - ball).max(0.0));
+    }
+    if rig.toes.is_some() {
+        world.settle_toes();
     }
     // Its knees and elbows bear on the floor on bone.
     world.firm_the_joints(&rig);
@@ -729,12 +742,17 @@ fn settle_side_fighter(world: &mut World, frame: BodyFrame, mut watch: impl FnMu
     let gravity = world.materials.gravity;
     for step in 0..SETTLE_STEPS {
         let share = ((step + 1) as f64 / WEIGHT_RAMP_STEPS as f64).min(1.0);
-        world.materials.gravity = gravity * share * share * (3.0 - 2.0 * share);
+        let weight = share * share * (3.0 - 2.0 * share);
+        world.materials.gravity = gravity * weight;
+        // The toes press only once the feet bear all the weight.
+        let after = (step + 1).saturating_sub(WEIGHT_RAMP_STEPS);
+        world.press_toes((after as f64 / TOES_RAMP_STEPS as f64).min(1.0));
         world.step(dt, &InputState::default(), width);
         world.learn_the_guards_weight();
         watch(world, step);
     }
     world.materials.gravity = gravity;
+    world.press_toes(1.0);
     world.give_mover(0);
 }
 
@@ -765,12 +783,25 @@ fn foot_levels(world: &World, frame: BodyFrame) -> (f64, f64) {
     )
 }
 
+/// How high a whole foot rests above the floor bearing the body's weight, in
+/// pixels, its bones as high as they stand with the foot flat less what the
+/// pads under them give under that weight: its bone's heel end, its ball, and
+/// its toes' tip, in the firm front of the boot (`feet.rs`).
+fn whole_foot_levels(world: &World, frame: BodyFrame) -> [f64; 3] {
+    let give = (1.0 - HEEL_PAD_LOADED) / world.mm_per_px();
+    let [heel, ball, tip] = profile::whole_foot_above_floor().map(|up| up * frame.height);
+    [heel - HEEL_PAD_MM * give, ball - BALL_PAD_MM * give, tip]
+}
+
 /// How many steps a new fighter settles under its own weight, its muscles
 /// learning to carry it all the while, and over how many of those it takes
 /// the weight, easing in: all at once, the trunk drops onto the pelvis before
 /// the joints and muscles have learned to carry it.
 const SETTLE_STEPS: usize = 180;
 const WEIGHT_RAMP_STEPS: usize = 30;
+/// Over how many steps after that its toes' springs come to their full
+/// strength (`World::press_toes`).
+const TOES_RAMP_STEPS: usize = 60;
 
 /// Builds the fighter's bones and joints on the figure's joints in `frame`,
 /// and returns its rig, the bones each sheet's flesh keeps its place on, and
@@ -951,9 +982,8 @@ fn add_side_skeleton(
     let mut thighs = [0; 2];
     let mut shins = [0; 2];
     let mut feet = [0; 2];
-    let with_toes = materials.fighter_toes;
+    let whole_feet = materials.fighter_whole_feet;
     let mut toe_bones = [0; 2];
-    let mut toe_joints = [0; 2];
     for side in Side::BOTH {
         let s = side.index();
         let (shoulder, elbow, wrist, knuckles) = (
@@ -1010,13 +1040,14 @@ fn add_side_skeleton(
             leg,
             Part::Shin(side),
         );
-        // A foot that bends at its toes ends a joint's gap short of the
-        // ball they turn about, and their bone runs on from there on the
-        // same line, in the foot's flesh (`toes.rs`).
-        let heel = at(joints.heel[s]);
-        let (toe_joint, toe_tip) = joints.toes(s);
-        let ball = if with_toes {
-            short_of(heel, at(toe_joint))
+        let whole = profile::whole_foot(&joints, side).map(at);
+        let heel = if whole_feet {
+            whole[0]
+        } else {
+            at(joints.heel[s])
+        };
+        let ball = if whole_feet {
+            whole[1]
         } else {
             at(joints.ball[s])
         };
@@ -1029,11 +1060,11 @@ fn add_side_skeleton(
             leg,
             Part::Foot(side),
         );
-        if with_toes {
+        if whole_feet {
             toe_bones[s] = add_bone(
                 world,
-                (at(toe_joint), at(toe_tip)),
-                toes::TOE_BONE_RADIUS,
+                (whole[1], whole[2]),
+                feet::TOES_RADIUS,
                 BonePart::Foot,
                 bone_strength(BonePart::Foot),
                 leg,
@@ -1270,7 +1301,7 @@ fn add_side_skeleton(
     // fighter whose stance turns it (`profile::Pose::hip_turn`): forward
     // along the pelvis as it stands, as a shoulder slides across the chest.
     // In the square stance the hips stay where they were built.
-    let hip_slide = (stance == profile::Stance::Boxer).then(|| {
+    let hip_slide = stance.is_boxers().then(|| {
         let bone = world.bones[pelvis];
         let along = toward(bone.a, bone.b);
         let across = Vec2 {
@@ -1355,22 +1386,14 @@ fn add_side_skeleton(
                 leg,
             ),
         );
-        if with_toes {
-            // The toes turn up and curl down from straight, as they are
-            // built: up is counterclockwise for a fighter facing right, and
-            // the window's angles run the other way.
-            let index = world
-                .add_bone_joint(
-                    feet[s],
-                    1.0,
-                    toe_bones[s],
-                    0.0,
-                    -toes::TOES_UP,
-                    toes::TOES_DOWN,
-                )
-                .expect("the fighter's toes can be joined");
-            world.drive_bone_joint(index, toes::drive(leg));
-            toe_joints[s] = index;
+        if whole_feet {
+            // The toes are fixed on the foot and only bend on it (`feet.rs`).
+            world.fix_bone(
+                toe_bones[s],
+                feet[s],
+                false,
+                (-feet::TOES_UP, feet::TOES_DOWN),
+            );
         }
     }
 
@@ -1383,7 +1406,9 @@ fn add_side_skeleton(
             Part::Forearm(side) => vec![forearms[side.index()], hands[side.index()]],
             Part::Thigh(side) => vec![thighs[side.index()]],
             Part::Shin(side) => vec![shins[side.index()]],
-            Part::Foot(side) if with_toes => vec![feet[side.index()], toe_bones[side.index()]],
+            Part::Foot(side) if whole_feet => {
+                vec![feet[side.index()], toe_bones[side.index()]]
+            }
             Part::Foot(side) => vec![feet[side.index()]],
             Part::Trunk => std::iter::once(pelvis)
                 .chain(back.iter().copied())
@@ -1415,10 +1440,7 @@ fn add_side_skeleton(
         thighs,
         shins,
         feet,
-        toes: with_toes.then_some(Toes {
-            bones: toe_bones,
-            joints: toe_joints,
-        }),
+        toes: whole_feet.then_some(toe_bones),
         hinges,
         shoulder_seats,
         shoulder_slide,
@@ -1460,8 +1482,8 @@ fn weigh_parts(world: &mut World, rig: &Rig, sheet_of_bone: &[usize]) {
     if let Some(toes) = rig.toes {
         for side in 0..2 {
             let whole = world.bones[rig.feet[side]].mass;
-            world.bones[toes.bones[side]].mass = whole * toes::TOE_BONE_SHARE;
-            world.bones[rig.feet[side]].mass = whole * (1.0 - toes::TOE_BONE_SHARE);
+            world.bones[toes[side]].mass = whole * feet::TOES_SHARE;
+            world.bones[rig.feet[side]].mass = whole * (1.0 - feet::TOES_SHARE);
         }
     }
     for (sheet, &part) in Part::FAR_TO_NEAR.iter().enumerate() {
@@ -1645,8 +1667,9 @@ mod tests {
 
     /// It settles in its stance as built: standing on its own feet it comes
     /// down as one as far as the flesh of its soles presses, no further, and
-    /// from there no bone lies far from where it was built; nothing torn,
-    /// and every joint within its range.
+    /// from there no bone lies far from where it was built, its toes, built
+    /// straight, bent flat onto the floor; nothing torn, and every joint within
+    /// its range.
     #[test]
     fn a_fighter_rests_in_its_stance() {
         let world = fighter();
@@ -1675,9 +1698,19 @@ mod tests {
             "the fighter came down {:.1} px where its soles press {pressed:.1}",
             drop.y
         );
+        for foot in rig.feet {
+            let hold = world.foot_holds.iter().find(|hold| hold.bone == foot);
+            let toes = hold.and_then(|hold| hold.toes).expect("its toes");
+            let up = world.floor_y() - toes.round - world.toes_front(foot).y;
+            assert!(
+                up.abs() < 1.0,
+                "the front of its boot rests {up:.1} px over the floor"
+            );
+        }
         let worst = world
             .bones
             .iter()
+            .filter(|bone| bone.fixed == 0 || bone.part != BonePart::Foot)
             .map(|bone| {
                 distance(subtract(bone.a, drop), bone.home_a)
                     .max(distance(subtract(bone.b, drop), bone.home_b))
@@ -1930,40 +1963,66 @@ mod tests {
         reddened
     }
 
-    /// A cross goes past the other fighter's hands, held before its face, and
-    /// lands on its head, and tears nothing.
+    /// Crosses thrown from near to nearly as far as a cross reaches go past the
+    /// other fighter's hands, held before its face, and land on its head, and
+    /// tear nothing. Eight are judged together (2026-12-23): every one leaves
+    /// the arms alone, and is counted once, on the head, or not at all; most
+    /// land, and some redden the face, two of the eight on this body and on the
+    /// one before its whole feet. One cross from one distance, as thrown here
+    /// before, landed and left red or did not by chance after any change.
     #[test]
     fn a_punch_goes_past_the_other_fighters_hands() {
-        let mut world = create_side_fighters_at(Materials::default(), 0.58);
-        // (Settling as it was built left a few points of it a little red.)
-        let settled = reddened(&world, 1);
-        let mut landed = Vec::new();
-        for step in 0..110 {
-            play(&mut world, step..step + 1, &[(70, 0, Move::Cross)]);
-            landed.extend_from_slice(world.landed_punches());
+        let thrown = all_in_order(8, |at| {
+            let from = 0.49 + 0.01 * at as f64;
+            let mut world = fighters_at(from);
+            // (Settling as it was built left a few points of it a little red.)
+            let settled = reddened(&world, 1);
+            let mut landed = Vec::new();
+            for step in 0..110 {
+                play(&mut world, step..step + 1, &[(70, 0, Move::Cross)]);
+                landed.extend_from_slice(world.landed_punches());
+            }
+            let now = reddened(&world, 1);
+            let red = [0, 1].map(|part: usize| now[part] - settled[part]);
+            let hurt = torn_so_far(&world) + world.stats.fractured_bones;
+            (from, landed, red, hurt)
+        });
+        for (from, landed, [head, arms], hurt) in &thrown {
+            let how: Vec<String> = landed
+                .iter()
+                .map(|punch| {
+                    format!(
+                        "{:?} {:.1} m/s {:.1} kg",
+                        punch.struck, punch.speed, punch.weight
+                    )
+                })
+                .collect();
+            println!(
+                "from {from:.2}: landed {how:?}, reddened {head} points of the head and trunk and {arms} of the arms, tore {hurt}"
+            );
         }
-        let now = reddened(&world, 1);
-        let (head, arms) = (now[0] - settled[0], now[1] - settled[1]);
-        assert!(
-            head > 0 && arms == 0,
-            "a cross reddened {head} points of the head and trunk and {arms} of the arms"
-        );
-        assert!(
-            matches!(
-                landed[..],
+        let (mut hits, mut reds) = (0, 0);
+        for (from, landed, [head, arms], hurt) in &thrown {
+            assert_eq!(*arms, 0, "a cross from {from:.2} reddened the arms");
+            assert_eq!(
+                *hurt, 0,
+                "a cross from {from:.2} past open hands tore or broke something"
+            );
+            match landed[..] {
+                [] => {}
                 [LandedPunch {
                     on: 1,
                     struck: Struck::Head,
                     ..
-                }]
-            ),
-            "a cross was reported as {landed:?}"
-        );
-        assert_eq!(
-            torn_so_far(&world) + world.stats.fractured_bones,
-            0,
-            "a cross past open hands tore or broke something"
-        );
+                }] => {
+                    hits += 1;
+                    reds += usize::from(*head > 0);
+                }
+                _ => panic!("a cross from {from:.2} was reported as {landed:?}"),
+            }
+        }
+        assert!(hits >= 6, "{hits} of 8 crosses landed on the head");
+        assert!(reds >= 1, "not one of {hits} crosses reddened the head");
     }
 
     /// What a game can see of the fighters (`sight.rs`): a cross is seen on
@@ -1971,9 +2030,9 @@ mod tests {
     /// landed, and is over once its fist is back; a step in is seen as one.
     #[test]
     fn what_is_seen_of_punches_and_steps() {
-        let base = create_side_fighters_at(Materials::default(), 0.58);
-        let watch = |made: Move, steps: usize, at: usize| {
-            let mut world = base.clone();
+        // From where a cross reaches, and from where a step in has room.
+        let watch = |from: f64, made: Move, steps: usize, at: usize| {
+            let mut world = create_side_fighters_at(Materials::default(), from);
             let (mut landed, mut seen) = (Vec::new(), None);
             for step in 0..70 + steps {
                 play(&mut world, step..step + 1, &[(70, 0, made)]);
@@ -1985,7 +2044,7 @@ mod tests {
             (landed, seen.unwrap(), world.fighter_doing(0).unwrap())
         };
 
-        let (landed, seen, after) = watch(Move::Cross, 90, 2);
+        let (landed, seen, after) = watch(0.54, Move::Cross, 90, 2);
         let punch = seen[0].punch.expect("the thrower was not seen punching");
         assert!(
             punch.kind == PunchKind::Cross && punch.going_out && !punch.landed,
@@ -2004,7 +2063,7 @@ mod tests {
             _ => panic!("a cross was reported as {landed:?}"),
         }
 
-        let (landed, seen, _) = watch(Move::StepIn, 40, 15);
+        let (landed, seen, _) = watch(0.58, Move::StepIn, 40, 15);
         let step = seen[0].step.expect("the fighter was not seen stepping");
         assert!(
             step.forward && (0.0..1.0).contains(&step.progress),

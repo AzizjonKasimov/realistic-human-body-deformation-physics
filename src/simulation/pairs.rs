@@ -771,16 +771,14 @@ impl PairVecEnv {
 
 #[cfg(test)]
 mod tests {
-    use super::super::reading::has_toes;
     use super::super::training::ACTION_SIZE;
     use super::*;
 
     /// Prints, as one JSON object a line, what growing the one AI from one
     /// body to another needs to know of each (`tools/motion/grow_ai.py`):
-    /// the body the first one AI learned on (the square stance, on feet that
-    /// bend at the toes) and the body `RP_SET` describes (`NAME=VALUE`,
-    /// several separated by commas; a boxer's stance on stiff feet if not
-    /// given):
+    /// the body the AI learned on, which `RP_FROM` describes (`NAME=VALUE`,
+    /// several separated by commas; the square stance if not given), and the
+    /// body `RP_SET` describes (a boxer's stance if not given):
     /// each joint's turn range as the one AI's action spans it
     /// (`one_ai::turn_ranges`), the action that holds every joint at its
     /// stance's turn, and what a fighter settled in its stance sees at the
@@ -789,9 +787,8 @@ mod tests {
     #[test]
     #[ignore = "prints both bodies for growing the one AI; run with --ignored --nocapture"]
     fn print_bodies_for_growing() {
-        let new = std::env::var("RP_SET")
-            .unwrap_or_else(|_| "boxer_stance=true,fighter_toes=false".to_string());
-        let old = "fighter_toes=true".to_string();
+        let new = std::env::var("RP_SET").unwrap_or_else(|_| "boxer_stance=true".to_string());
+        let old = std::env::var("RP_FROM").unwrap_or_default();
         for (name, settings) in [("old", vec![old]), ("new", vec![new])] {
             let starts: Vec<World> = START_SPACINGS
                 .iter()
@@ -835,9 +832,8 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(",");
             println!(
-                "{{\"body\":\"{name}\",\"settings\":\"{}\",\"toes\":{},\"trunk\":{},\"ranges\":[{ranges_json}],\"stance_action\":[{}],\"seen\":[{seen_json}]}}",
+                "{{\"body\":\"{name}\",\"settings\":\"{}\",\"toes\":false,\"trunk\":{},\"ranges\":[{ranges_json}],\"stance_action\":[{}],\"seen\":[{seen_json}]}}",
                 settings.join(","),
-                has_toes(world, 0),
                 super::super::one_ai::turns_trunk(world, 0),
                 list(&action),
             );
@@ -854,8 +850,7 @@ mod tests {
             seed: 3,
             ..Practice::default()
         };
-        let settings = ["fighter_toes=true".to_string()];
-        let mut envs = PairVecEnv::new(2, 1, &settings, practice);
+        let mut envs = PairVecEnv::new(2, 1, &[], practice);
         let size = envs.observation_size();
         assert_eq!(size, super::super::one_ai::FREE_OBSERVATION);
         let act = envs.action_size();
@@ -892,10 +887,7 @@ mod tests {
     #[test]
     fn critic_inputs_follow_all_the_ai_sees() {
         use super::super::one_ai::CRITIC_INPUTS;
-        let settings = vec![
-            "boxer_stance=true".to_string(),
-            "fighter_toes=false".to_string(),
-        ];
+        let settings = vec!["boxer_stance=true".to_string()];
         let practice = Practice {
             last_action: true,
             seed: 5,
@@ -986,10 +978,7 @@ mod tests {
             seed: 7,
             ..Practice::default()
         };
-        let settings = vec![
-            "boxer_stance=true".to_string(),
-            "fighter_toes=false".to_string(),
-        ];
+        let settings = vec!["boxer_stance=true".to_string()];
         let mut whole = PairEnv::new(&settings, practice);
         let mut cut = whole.clone();
         whole.cut = false;

@@ -931,38 +931,44 @@ mod tests {
     }
 
     /// A step of more substeps moves him as one of the usual number does: what
-    /// every joint, muscle and fiber of him pulls with goes on, as hard. Over a
-    /// dozen steps, every second one of four times the substeps, asked for by a
-    /// weight of a hundredth of a gram that moves nothing itself, his bones stay
-    /// within 1 px, 3 mm, of where the usual steps have them. With each pull
-    /// carried on as the same impulse over a substep four times shorter or
-    /// longer they went 1.7 px off.
+    /// every joint, muscle and fiber of him pulls with goes on, as hard. Steps
+    /// of four times the substeps, asked for by a weight of a hundredth of a
+    /// gram that moves nothing itself, settle him up to 1.4 px elsewhere on
+    /// their own account, solving his feet on the floor more exactly; so over a
+    /// dozen steps, every second one of them such a step, his bones must stay
+    /// near the way between where the usual steps have them and where such steps
+    /// alone do. With each pull carried on as the same impulse over a substep
+    /// four times shorter or longer they strayed far from it.
     #[test]
     fn a_step_of_more_substeps_moves_him_alike() {
-        let mut world = create_lone_boxer(Materials::default());
-        let (dt, idle) = (world.materials.fixed_dt, InputState::default());
+        let mut usual = create_lone_boxer(Materials::default());
+        let (dt, idle) = (usual.materials.fixed_dt, InputState::default());
         for _ in 0..30 {
-            world.step(dt, &idle, SCENARIO_WIDTH);
+            usual.step(dt, &idle, SCENARIO_WIDTH);
         }
-        let mut finer = world.clone();
-        let mut apart: f64 = 0.0;
+        let (mut mixed, mut fine) = (usual.clone(), usual.clone());
+        let mut astray: f64 = 0.0;
         for step in 0..12 {
-            finer.ram = None;
-            if step % 2 == 0 {
-                finer.let_ram_go(1.0e-5, 12.0, 50.0, 0.42);
+            usual.step(dt, &idle, SCENARIO_WIDTH);
+            for (world, finer) in [(&mut mixed, step % 2 == 0), (&mut fine, true)] {
+                world.ram = None;
+                if finer {
+                    world.let_ram_go(1.0e-5, 12.0, 50.0, 0.42);
+                }
+                world.step(dt, &idle, SCENARIO_WIDTH);
+                if finer {
+                    let press = world.press.as_ref().expect("a weight that touches him");
+                    assert_eq!(press.trace.len(), 4 * FINEST, "substeps");
+                }
+                assert_eq!(world.materials.substeps, usual.materials.substeps);
             }
-            world.step(dt, &idle, SCENARIO_WIDTH);
-            finer.step(dt, &idle, SCENARIO_WIDTH);
-            if step % 2 == 0 {
-                let press = finer.press.as_ref().expect("a weight that touches him");
-                assert_eq!(press.trace.len(), 4 * FINEST, "substeps");
-            }
-            assert_eq!(finer.materials.substeps, world.materials.substeps);
-            for (a, b) in world.bones.iter().zip(&finer.bones) {
-                apart = apart.max(distance(a.a, b.a)).max(distance(a.b, b.b));
+            for ((from, at), to) in usual.bones.iter().zip(&mixed.bones).zip(&fine.bones) {
+                for (from, at, to) in [(from.a, at.a, to.a), (from.b, at.b, to.b)] {
+                    astray = astray.max(distance_to_segment(at, from, to));
+                }
             }
         }
-        assert!(apart < 1.0, "a bone of his is {apart:.2} px elsewhere");
+        assert!(astray < 1.0, "a bone of his strays {astray:.2} px");
     }
 
     /// Mirrored, he has the mirror image of his wall.

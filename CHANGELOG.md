@@ -2,6 +2,14 @@
 
 What each version of Realistic Physics changed, newest first. The game shows its version on the start screen and in its bottom-left corner, and every Short made from the game shows the version it was made with. Only the newest version is online.
 
+## v0.32 (2026-12-24)
+
+- The boxer has real feet: a heel, an arch, a ball and toes. With his back heel up, he stands on the ball of the foot with his toes flat on the floor. Before, his foot was one stiff piece, and he stood on its tip like a dancer.
+- The AI moves his toes by itself.
+- A bat swung at his feet takes the whole foot with it, and he goes down.
+- A hammer pushed slowly into him follows your hand gently and no longer jumps forward into him.
+- When he falls on the top of his head, his chin stops on his throat.
+
 ## v0.31 (2026-12-24)
 
 - The sandbox boxer's belly is as firm as a real one. A blow there dents it and leaves a bruise. Before, the tool sank in twice as deep, and the skin tore open even under a slow one.

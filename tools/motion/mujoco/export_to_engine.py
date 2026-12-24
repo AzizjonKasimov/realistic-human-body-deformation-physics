@@ -30,7 +30,8 @@ bias; so in training too, where batch norm reads each batch's own
 statistics, the actor computes about what it computes in play. The head
 keeps its rows' lengths (marked growing while under 1, as XQC lets a new
 row grow); the trunk's two outputs (18, 19) are its own (zero for an AI from
-before the trunk turned: the stance's turn), the toes' two (16, 17) zero.
+before the trunk turned: the stance's turn), what it asks of its toes' muscles in 16 and 17
+(zero for an AI from before it had them).
 """
 
 from __future__ import annotations
@@ -49,11 +50,13 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
 import export_policy  # noqa: E402
 import xqc  # noqa: E402
-from fighter_env import ACT, JOINTS, OBS, Practice  # noqa: E402
+from fighter_env import ACT, JOINTS, OBS, TOES, Practice  # noqa: E402
 from ppo import OUTS, engine_action, load_actor  # noqa: E402
 from ppo import Actor as PpoActor  # noqa: E402
 from ppo import Normaliser  # noqa: E402
 
+# Where each of the AI's outputs goes among the engine's.
+ROWS = list(range(JOINTS)) + [ACT - 2, ACT - 1] + TOES
 FIXED20 = Path(r"E:\PersonalProjects\realistic_physics\output\movement_ai\fixed20")
 EPS = 1e-3
 
@@ -100,9 +103,9 @@ def fold(actor: PpoActor, norm: Normaliser, moments: torch.Tensor, log_std: torc
         state[f"body.{at + 1}.weight"] = (length * torch.sqrt(var + EPS)).float()
         state[f"body.{at + 1}.bias"] = (length * mean + linear.bias.detach().double()).float()
         h = torch.relu(h @ w.T + linear.bias.detach().double())
-    # The AI's 18 outputs into the engine's 20: the joints' 16, the toes'
-    # two at zero, the trunk's two.
-    rows = list(range(JOINTS)) + [ACT - 2, ACT - 1]
+    # The AI's outputs into the engine's 20 (`ppo.engine_action`): the joints'
+    # 16, the trunk's two, the toes' two.
+    rows = ROWS
     mean_w = torch.zeros(ACT, xqc.ACTOR_WIDTH)
     mean_b = torch.zeros(ACT)
     mean_w[rows] = actor.mean.weight.detach()
@@ -185,7 +188,7 @@ def main():
     actor.eval()
     moments = played_moments(actor, norm, folder)
     log_std = torch.full((ACT,), float(np.log(0.05)))
-    log_std[list(range(JOINTS)) + [ACT - 2, ACT - 1]] = actor.log_std.detach()
+    log_std[ROWS] = actor.log_std.detach()
     state = fold(actor, norm, moments, log_std)
     worst = check(state, actor, norm, moments)
     print(f"folded actor within {worst:.1e} of the PPO actor ({len(moments):,} moments played in the copy, and random ones)")

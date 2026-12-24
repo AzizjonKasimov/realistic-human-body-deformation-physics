@@ -844,6 +844,7 @@ class PairPractice:
                 f = s.f
                 if sub == s.delay:
                     f.set_aims(aim)
+                    f.set_toes(a)
                     if f.turns_trunk:
                         s.seat_wanted = f.seat_aims(a)
                 if f.turns_trunk:
@@ -1132,6 +1133,10 @@ class PairPractice:
                 weights[TRUNK_PLACES + LEG_PLACES] = fe.PUNCH_BODY_JUMP
             jump = float(np.mean(weights * (action[:JOINTS] - s.last[:JOINTS]) ** 2))
             t = tally[k]
+            if s.f.toes_act is not None:
+                # The toes' muscles priced as the other joints': the legs' weight, their work besides.
+                jump += float(weights[LEG_PLACES[0]] * np.sum((action[fe.TOES] - s.last[fe.TOES]) ** 2) / JOINTS)
+                t["effort"] += steps * s.f.toes_effort(action)
             # How far its face is off the other's as the action ends (`EYES`).
             eyes = s.f.eyes_off(self.jaw(k))
             ends = s.f.past_ends()

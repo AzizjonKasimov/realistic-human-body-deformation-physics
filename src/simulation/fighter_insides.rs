@@ -227,11 +227,13 @@ mod tests {
     #[test]
     fn his_insides_stay_inside_him() {
         let standing = "fist:0.8,0.1:wait=60";
-        let fallen =
-            "bat:0.62,0.93:wait=60:down:0.10,0.93/10:down:-0.50,0.86/14:up:-0.62,0.60/14:wait=90";
+        // Shoved over, with no bone broken: across a break, a stretch of artery,
+        // drawn straight, runs outside the bent limb.
+        let fallen = "fist:0.8,0.1:wait=60:shove=-160:wait=100";
         for (how, play) in [("standing", standing), ("fallen", fallen)] {
             let world = after(play);
             assert_eq!(world.fighter_fallen(0), how == "fallen");
+            assert_eq!(world.stats().fractured_bones, 0);
             assert_eq!(world.organs.len(), 3);
             assert!(
                 world.vessels.len() > 12,

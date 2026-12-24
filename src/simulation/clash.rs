@@ -260,12 +260,12 @@ impl World {
         })
     }
 
-    /// Whether the fighter's fist on hand `index` goes too slowly over this
-    /// substep, `h` long, to land on what it meets, and so presses on it as
-    /// any limb does (`World::too_slow_to_land`).
-    fn fist_too_slow(&self, index: usize, h: f64) -> bool {
+    /// Whether the fighter's fist on hand `index` cannot land on what it meets
+    /// over this substep, `h` long, going too slowly or not the way it points,
+    /// and so presses on it as any limb does (`World::cannot_land`).
+    fn fist_cannot_land(&self, index: usize, h: f64) -> bool {
         self.bones.get(index).is_some_and(|hand| {
-            self.fist_in_flight(hand.body as usize, hand.limb) && self.too_slow_to_land(hand, h)
+            self.fist_in_flight(hand.body as usize, hand.limb) && self.cannot_land(hand, h)
         })
     }
 
@@ -287,10 +287,10 @@ impl World {
                     continue;
                 }
                 // A fist on its way out is left to its knuckles, which land
-                // on what it meets, unless it goes too slowly to land.
+                // on what it meets, unless it cannot land there.
                 let fists = [self.punching_fist(first), self.punching_fist(second)];
                 if fists[0] != fists[1]
-                    && !self.fist_too_slow(if fists[0] { first } else { second }, h)
+                    && !self.fist_cannot_land(if fists[0] { first } else { second }, h)
                 {
                     continue;
                 }
@@ -748,14 +748,19 @@ mod tests {
         (world, hand, skull, h)
     }
 
-    /// A fist on its way out that goes too slowly to land presses on the face
-    /// it touches as any limb does, bone on bone, and dents nothing; one going
-    /// fast enough lands, and leaves the bones alone. Left to its knuckles, a
+    /// A fist on its way out that goes too slowly to land, or not the way it
+    /// points, presses on the face it touches as any limb does, bone on bone,
+    /// and dents nothing; one going fast enough lands, and leaves the bones
+    /// alone. Left to its knuckles, a
     /// slow fist's bones passed the skull's while its knuckles pressed the
     /// skin in again on every substep, until the skull showed through it.
     #[test]
-    fn a_fist_too_slow_to_land_presses_on_the_skull() {
-        for (speed, meets, dents, lands) in [(1.0, true, false, false), (6.0, false, true, true)] {
+    fn a_fist_that_cannot_land_presses_on_the_skull() {
+        for (speed, meets, dents, lands) in [
+            (1.0, true, false, false),
+            (-6.0, true, false, false),
+            (6.0, false, true, true),
+        ] {
             let (mut world, hand, skull, h) = fist_on_a_face(speed);
             let case = format!("a fist at {speed} m/s");
             let limb = world.bones[hand].limb;

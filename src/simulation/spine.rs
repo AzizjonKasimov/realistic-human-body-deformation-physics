@@ -940,7 +940,6 @@ mod tests {
     fn weightless_fighter(spine: bool) -> World {
         let materials = training::ai_materials(&[
             "boxer_stance=true".to_string(),
-            "fighter_toes=false".to_string(),
             format!("fighter_spine={spine}"),
             "back_flesh_give=0.3".to_string(),
         ]);

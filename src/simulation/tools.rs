@@ -65,6 +65,14 @@ const BRUISE_PER_IMPULSE: f64 = 2.0;
 /// rather than swung, in seconds, so one that bounces off is not flung
 /// straight back at the body.
 const TOUCH_GRACE: f64 = 0.1;
+/// How fast a bat, a hammer or a fist that has touched the body and lost it
+/// again comes after the hand it fell behind, in metres a second, unless the
+/// hand itself moves faster: a reach, not a swing. A hammer pushed slowly at a
+/// boxer who gave way leapt the 13 cm it had fallen behind, and struck his
+/// belly at 2.7 m/s (2026-12-24, `blows_sound_as_hard_as_they_land`).
+const REACH_AFTER: f64 = 1.0;
+/// How near the hand such a tool has caught up with it, in pixels.
+const CAUGHT_UP: f64 = 4.0;
 /// Share of the newest pointer motion that goes into the hand's velocity each
 /// step; the rest smooths over uneven steps between pointer updates.
 const HAND_VELOCITY_UPDATE: f64 = 0.5;
@@ -368,6 +376,9 @@ pub(super) struct ToolBody {
     pub(super) heading: Vec2,
     /// Perpendicular to the heading, toward the hand on the hammer and bat.
     pub(super) side: Vec2,
+    /// It touched the body since the button went down, and has not caught up
+    /// with the hand since (`REACH_AFTER`).
+    fell_behind: bool,
     /// The tool was in tissue last step, so it resists turning.
     embedded: bool,
     /// The knife rests against a fiber or bone it could not get through.
@@ -398,6 +409,7 @@ impl Default for ToolBody {
             held: false,
             was_down: false,
             touch_grace: 0.0,
+            fell_behind: false,
             last_hand: None,
             hand_velocity: Vec2::default(),
             ghost: false,
@@ -442,6 +454,13 @@ impl Moving {
         (dot(subtract(velocity, away), velocity) / square).max(0.0)
     }
 
+    /// The sweep shoves the ends of bone `bone` by `a` and `b` out of its way.
+    fn shove(&mut self, bone: usize, a: Vec2, b: Vec2) {
+        if let Some(shoved) = self.shoved.get_mut(bone) {
+            *shoved = (add(shoved.0, a), add(shoved.1, b));
+        }
+    }
+
     /// How fast bone `bone` moves `t` along it; a piece broken off since goes
     /// with the tool that broke it, `velocity`.
     fn bone(&self, bone: usize, t: f64, velocity: Vec2) -> Vec2 {
@@ -475,8 +494,12 @@ struct ToolStrike {
 
 /// How a side-view fighter's fist presses in what it lands on, within the
 /// substep in which it touches the skin (`World::land_strikes`): it dents the
-/// flesh and bone under its knuckles, and the dent carries no momentum of its
-/// own, since its blow moves what it struck (`World::land_fist_blows`). Moved
+/// flesh under its knuckles, and the dent carries no momentum of its own and
+/// moves no bone, since its blow moves what it struck, over the 8 ms a punch's
+/// push lasts (`World::land_fist_blows`). Set aside by the dent as well, the
+/// chest's top jumped 7 to 17 mm in one substep, left its arms behind, and a
+/// shoulder slipped out of place in 6 of 400 random fights, against 1 without
+/// (2026-12-24, `print_joint_slips`). Moved
 /// by both, a struck head was pushed twice for the one hit, and turned 15 to
 /// 22 rad/s within a blow where either alone turned it 9 to 15 (2026-12-16,
 /// `print_hit_anatomy`).
@@ -959,6 +982,17 @@ impl World {
                 };
                 self.tool.velocity = add(self.tool.velocity, scale(accel, dt));
                 self.tool.velocity = clamp_magnitude(self.tool.velocity, handling.max_speed);
+            }
+            // It comes after the hand no faster than a reach once it has
+            // touched the body, until it is back with it.
+            let behind = hypot(lead.x, lead.y) > CAUGHT_UP;
+            self.tool.fell_behind = input.down
+                && input.tool != ToolMode::Sharp
+                && (pressing || self.tool.fell_behind && behind);
+            if self.tool.fell_behind && !pressing {
+                let hand = hypot(self.tool.hand_velocity.x, self.tool.hand_velocity.y);
+                let reach = REACH_AFTER * 1000.0 / self.mm_per_px();
+                self.tool.velocity = clamp_magnitude(self.tool.velocity, reach.max(hand));
             }
         }
 
@@ -2075,7 +2109,6 @@ impl World {
                 let (a, b) = moving.shoved.get(i).copied().unwrap_or_default();
                 (bone.a, bone.b) = (add(bone.a, a), add(bone.b, b));
             }
-            let (a_before, b_before) = (bone.a, bone.b);
             // Tools pass the spine.
             if bone.kind == BoneKind::Spine || strike.spares.holds(bone.body, bone.sheet) {
                 continue;
@@ -2213,52 +2246,23 @@ impl World {
                 );
                 let middle = (from + to) * 0.5;
                 let reach = 1.0 / ((1.0 - middle).powi(2) + middle.powi(2));
-                bone.a = add(bone.a, scale(push, (1.0 - middle) * reach));
-                bone.b = add(bone.b, scale(push, middle * reach));
+                if let Some(moving) = moving.as_deref_mut() {
+                    moving.shove(
+                        i,
+                        scale(push, (1.0 - middle) * reach),
+                        scale(push, middle * reach),
+                    );
+                }
                 let mass = (bone.rest_length
                     * bone.radius
                     * bone.radius
                     * self.materials.tool_bone_mass_scale)
                     .max(1.0);
                 given = add(given, scale(push, mass / dt));
-                let pressed = bone_point(bone, middle);
-                apply_bone_torque(
-                    &self.materials,
-                    &mut self.debug,
-                    &mut bone,
-                    pressed,
-                    Vec2 {
-                        x: normal.x * direct_load * 0.16 * strike.profile.rebound_scale
-                            + velocity.x
-                                * contact
-                                * strike.profile.bone_load_scale
-                                * 0.22
-                                * strike.profile.drag_scale,
-                        y: normal.y * direct_load * 0.16 * strike.profile.rebound_scale
-                            + velocity.y
-                                * contact
-                                * strike.profile.bone_load_scale
-                                * 0.22
-                                * strike.profile.drag_scale,
-                    },
-                );
-            }
-            // A dent carries no momentum of its own ([`Dent`]).
-            if strike.dent.is_some() {
-                bone.previous_a = add(bone.previous_a, subtract(bone.a, a_before));
-                bone.previous_b = add(bone.previous_b, subtract(bone.b, b_before));
             }
             let should_fracture =
                 self.can_fracture_bone(bone) && bone.break_load > bone.fracture_impulse;
-            if let Some(moving) = moving.as_deref_mut() {
-                // It stays where it lies: how it moves the solver tells. Here it
-                // is only out of the way of the rest of the sweep.
-                if let Some(shoved) = moving.shoved.get_mut(i) {
-                    *shoved = (subtract(bone.a, lies.a), subtract(bone.b, lies.b));
-                }
-                (bone.a, bone.b) = (lies.a, lies.b);
-                bone.angular_velocity = lies.angular_velocity;
-            }
+            (bone.a, bone.b) = (lies.a, lies.b);
             self.bones[i] = bone;
             if should_fracture {
                 self.fracture_bone(i, bone.break_t, normal, blow);
@@ -2401,5 +2405,69 @@ fn side_toward(heading: Vec2, previous: Vec2, outward: f64) -> Vec2 {
         perpendicular
     } else {
         scale(perpendicular, -1.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fighter's fist landing on another's chest presses its flesh in and
+    /// moves none of its bones: the blow does that, over the substeps after.
+    /// Set aside at once, the chest's top left its arms behind and its
+    /// shoulders slipped.
+    #[test]
+    fn a_landing_fist_sets_no_bone_aside() {
+        let mut world = create_lone_boxer(Materials::default());
+        let rig = world.bodies[0].fighter.clone().expect("a fighter");
+        let chest = world.bones[rig.thoracic];
+        let at = midpoint(chest.a, chest.b);
+        let metre = 1000.0 / world.mm_per_px();
+        // From in front of him, at a cross's speed, to the skin and on.
+        let ahead = Vec2 { x: 1.0, y: 0.0 };
+        let front = world
+            .points
+            .iter()
+            .filter(|point| {
+                (point.position.y - at.y).abs() < 0.02 * metre && point.sheet == chest.sheet
+            })
+            .map(|point| point.position.x)
+            .fold(at.x, f64::max);
+        let dt = world.materials.fixed_dt / 4.0;
+        let to = Vec2 { x: front, y: at.y };
+        let from = add(to, scale(ahead, 7.0 * dt * metre));
+        let bones: Vec<(Vec2, Vec2)> = world.bones.iter().map(|bone| (bone.a, bone.b)).collect();
+        let flesh: Vec<Vec2> = world.points.iter().map(|point| point.position).collect();
+        world.land_fist(
+            ThrownFist {
+                spares: Spared::default(),
+                weight: 1.0,
+                from,
+                to: add(to, scale(ahead, -0.02 * metre)),
+                heading: scale(ahead, -1.0),
+                dent: Dent {
+                    sink: 0.02 * metre,
+                    share: 0.25,
+                },
+            },
+            dt,
+        );
+        let pressed = world
+            .points
+            .iter()
+            .zip(&flesh)
+            .map(|(point, was)| distance(point.position, *was))
+            .fold(0.0, f64::max);
+        assert!(pressed > 0.0, "the fist pressed no flesh");
+        let loaded = world.bones.iter().any(|bone| bone.load > 0.0);
+        assert!(loaded, "no bone under the fist bore its load");
+        for (index, (bone, was)) in world.bones.iter().zip(&bones).enumerate() {
+            assert_eq!(
+                (bone.a, bone.b),
+                *was,
+                "bone {index}, {:?}, jumped",
+                bone.part
+            );
+        }
     }
 }

@@ -126,18 +126,21 @@ fn punch_strength(speed: f64) -> f32 {
 
 /// Two side-view fighters `spacing` body heights apart, played for `steps`
 /// steps with `script`'s moves (step, the body moving, the move), each step
-/// heard; also each step's landed punches, and whether the right fighter was
-/// down.
+/// heard; also each step's landed punches, whether the right fighter was
+/// down, and how high its lowest part was over the floor, its shins and feet
+/// left out, in body heights.
 fn hear_fight(
     materials: rp::Materials,
     spacing: f64,
     steps: usize,
     script: &[(usize, usize, rp::Move)],
-) -> (Vec<Heard>, Vec<Vec<rp::LandedPunch>>, Vec<bool>) {
+) -> (Vec<Heard>, Vec<Vec<rp::LandedPunch>>, Vec<bool>, Vec<f64>) {
     let mut world = rp::create_side_fighters_at(materials, spacing);
     let dt = world.materials().fixed_dt;
     let mut foley = Foley::new();
     let (mut heard, mut landed, mut down) = (Vec::new(), Vec::new(), Vec::new());
+    let mut low = Vec::new();
+    let height = rp::world_frame().height;
     for step in 0..steps {
         let mut input = rp::InputState::default();
         for (slot, &(_, body, made)) in script.iter().filter(|(at, ..)| *at == step).enumerate() {
@@ -147,8 +150,10 @@ fn hear_fight(
         heard.push(foley.hear(&world));
         landed.push(world.landed_punches().to_vec());
         down.push(world.fighter_fallen(1));
+        let lowest = world.fighter_low_point(1).expect("a fighter");
+        low.push((world.floor_y() - lowest) / height);
     }
-    (heard, landed, down)
+    (heard, landed, down, low)
 }
 
 fn punch_cues(step: &Heard) -> Vec<Cue> {
@@ -168,7 +173,7 @@ fn a_fighters_punch_sounds_as_hard_as_it_lands_on_what_it_struck() {
         (127, 0, rp::Move::Cross),
         (190, 0, rp::Move::Jab),
     ];
-    let (heard, landed, _) = hear_fight(
+    let (heard, landed, ..) = hear_fight(
         rp::Materials::default(),
         rp::SIDE_FIGHTER_SPACING,
         280,
@@ -220,32 +225,44 @@ fn a_fighters_punch_sounds_as_hard_as_it_lands_on_what_it_struck() {
 fn a_fallen_fighter_thuds_once_when_its_body_reaches_the_floor() {
     // Knocked out by a cross (the knockout limit lowered under what a cross
     // landed well gives, as the engine's own tests lower it) and shoved over
-    // backward: either way the body takes a moment to fall, and thuds as it
-    // lands, not as it goes down.
+    // backward, harder and harder: either way the body takes a moment to fall,
+    // and thuds as it lands, not as it goes down. It thuds again only for a
+    // fall of its own: one that was getting up again, its lowest part up off
+    // the floor (2026-12-23; one shove alone was judged before, and any change
+    // to the body made it a fall the fighter rose from or not).
     let knockout = rp::Materials {
         knockout_turn: 10.0,
         ..rp::Materials::default()
     };
-    for (how, materials, spacing, script) in [
-        ("knocked out", knockout, 0.54, [(70, 0, rp::Move::Cross)]),
-        (
-            "shoved over",
+    let mut plays = vec![(
+        "knocked out".to_string(),
+        knockout,
+        0.54,
+        [(70, 0, rp::Move::Cross)],
+    )];
+    for newton_seconds in [200, 220, 240, 260] {
+        plays.push((
+            format!("shoved over with {newton_seconds} N s"),
             rp::Materials::default(),
             rp::SIDE_FIGHTER_SPACING,
-            [(70, 1, rp::Move::Shoved(220))],
-        ),
-    ] {
-        let (heard, _, down) = hear_fight(materials, spacing, 200, &script);
+            [(70, 1, rp::Move::Shoved(newton_seconds))],
+        ));
+    }
+    for (how, materials, spacing, script) in plays {
+        let (heard, _, down, low) = hear_fight(materials, spacing, 200, &script);
         let falls: Vec<usize> = (0..heard.len())
             .filter(|&step| heard[step].cues.iter().any(|cue| cue.kind == CueKind::Fall))
             .collect();
         let went_down = down.iter().position(|&down| down);
         assert!(went_down.is_some(), "{how}: the fighter never went down");
-        assert_eq!(
-            falls.len(),
-            1,
-            "{how}: falls heard on steps {falls:?}, gone down on {went_down:?}"
-        );
+        assert!(!falls.is_empty(), "{how}: no fall was heard");
+        for pair in falls.windows(2) {
+            let rose = low[pair[0]..pair[1]].iter().copied().fold(0.0, f64::max);
+            assert!(
+                rose > 0.2,
+                "{how}: one fall heard twice, on steps {pair:?}, its lowest part {rose:.2} body heights up at the most between"
+            );
+        }
         assert!(
             falls[0] > 70 + 9,
             "{how}: the body thudded on step {}, as it went down rather than as it landed",
@@ -264,7 +281,7 @@ fn fighters_moving_without_falling_make_no_fall_sound() {
         (190, 0, rp::Move::StepOut),
         (250, 0, rp::Move::StepOut),
     ];
-    let (heard, _, down) = hear_fight(
+    let (heard, _, down, _) = hear_fight(
         rp::Materials::default(),
         rp::SIDE_FIGHTER_SPACING,
         330,

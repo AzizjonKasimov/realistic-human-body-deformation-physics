@@ -1,5 +1,4 @@
 boxer_stance=true
-fighter_toes=false
 muscle_activation=true
 muscle_speed_strength=true
 joint_floor_passes=2
@@ -14,3 +13,4 @@ back_flesh_give=0.3
 ai_sees_body=true
 ai_keeps_place=true
 fighter_rib_cage=true
+fighter_whole_feet=true

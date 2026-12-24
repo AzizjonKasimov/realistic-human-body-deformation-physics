@@ -207,7 +207,6 @@ pub struct Mover {
     /// the order of [`Hinge::ALL`], and where each end of the hips was put,
     /// from which the aims' speeds follow.
     last_turns: Option<[f64; 16]>,
-    last_toes: Option<[f64; 2]>,
     pub(super) last_hips: Option<[Vec2; 2]>,
     /// How the movement AI, or training, has its joints turned now
     /// (`ai_fighters.rs`, `training.rs`); none while it stands in its stance
@@ -222,9 +221,9 @@ pub(crate) struct Driven {
     /// How much further than the pose each joint is turned, in radians, in
     /// the order of [`Hinge::ALL`], the figure's way round.
     pub(crate) turns: [f64; 16],
-    /// How far to turn each foot's toes from straight, up positive, the
-    /// lead foot's first, in radians: for a fighter whose feet bend at them
-    /// (`toes.rs`), which no pose turns.
+    /// What is asked of each foot's toes' muscles, the lead foot's first,
+    /// from -1, pressing them down their hardest, to 1, lifting them
+    /// (`one_ai::toes_asked`); a fighter without whole feet has none.
     pub(crate) toes: [f64; 2],
     /// How far to turn the pelvis and slide the shoulders, set apart from
     /// the pose (`one_ai::trunk_turns`): turned through the pose, the hips
@@ -276,7 +275,6 @@ impl Mover {
             shoved: None,
             strike: None,
             last_turns: None,
-            last_toes: None,
             last_hips: None,
             driven: None,
         }
@@ -1124,27 +1122,24 @@ impl World {
             }
         }
         mover.last_turns = Some(turns);
-        // The toes of a foot that bends at them hang straight on their
-        // spring, turned only as far as a pose set from outside says
-        // (`Driven::toes`, `toes.rs`).
-        if let Some(toes) = rig.toes {
-            let asked = mover.driven.map_or([0.0; 2], |driven| driven.toes);
-            let was = mover.last_toes.unwrap_or(asked);
-            for side in Side::BOTH {
-                let s = side.index();
-                let limb = match side {
-                    Side::Lead => Limb::LeftLeg,
-                    Side::Rear => Limb::RightLeg,
-                };
-                if self.limp(body, limb) {
-                    continue;
-                }
-                if let Some(joint) = self.bone_joints.get_mut(toes.joints[s]) {
-                    joint.drive.swing = -frame.facing * asked[s];
-                    joint.drive.swing_speed = -frame.facing * (asked[s] - was[s]) / dt.max(EPSILON);
+        // The toes of a whole foot pressed or lifted by their own muscles
+        // (`feet.rs`).
+        for side in Side::BOTH {
+            let limb = match side {
+                Side::Lead => Limb::LeftLeg,
+                Side::Rear => Limb::RightLeg,
+            };
+            let asked = match &mover.driven {
+                Some(driven) if !self.limp(body, limb) => driven.toes[side.index()],
+                _ => 0.0,
+            };
+            for hold in &mut self.foot_holds {
+                if let (true, Some(toes)) =
+                    (hold.bone == rig.feet[side.index()], hold.toes.as_mut())
+                {
+                    toes.asked = asked;
                 }
             }
-            mover.last_toes = Some(asked);
         }
         // A shoulder slides across the chest from where it was built.
         let stance = mover.stance;
@@ -1251,15 +1246,13 @@ impl World {
                     continue;
                 }
                 if hold.toes.is_some() {
-                    // The ball of a foot that bends at its toes rests as
-                    // high as it was planted, the toes flat before it, and
-                    // its heel rises about it over the foot's own length to
-                    // its ball (`toes.rs`).
-                    let foot = self.bones[hold.bone];
-                    let length = distance(foot.a, hold.ball(foot.a, foot.b));
-                    let posed = distance(heel, ball).max(EPSILON);
-                    hold.planted[0] =
-                        add(hold.planted[1], scale(subtract(heel, ball), length / posed));
+                    // The ball of a whole foot rests as high as its pressed
+                    // pad holds it, whatever the pose pitches the foot by, its
+                    // toes flat before it (`feet.rs`).
+                    let [heel, ball, _] = profile::whole_foot(joints, profile::Side::BOTH[side])
+                        .map(|place| frame.world(place));
+                    hold.planted[1].y = self.floor_y - self.bones[hold.bone].sole;
+                    hold.planted[0] = add(hold.planted[1], subtract(heel, ball));
                     continue;
                 }
                 hold.planted[1].y = ball.y;
@@ -1284,11 +1277,7 @@ impl World {
             }
             let sole = self.floor_y - self.bones[hold.bone].sole;
             hold.planted[0].y = sole - hold.heel_rest;
-            // The ball of a foot that bends at its toes rests as high as it
-            // was planted (`toes.rs`).
-            if hold.toes.is_none() {
-                hold.planted[1].y = sole;
-            }
+            hold.planted[1].y = sole;
         }
     }
 
@@ -1309,7 +1298,7 @@ impl World {
     /// fist is still on its way and has landed on nothing yet: until it
     /// lands, the fist meets the other body only with its knuckles
     /// (`land_strikes`), unless it goes too slowly to land
-    /// (`World::too_slow_to_land`); once it has, it is a limb in the other's
+    /// (`World::cannot_land`); once it has, it is a limb in the other's
     /// way like any other (`clash.rs`), so it cannot sink into what it hit.
     /// Left to its knuckles alone while it followed through, a fist drove on
     /// into the head it had struck and dragged the skin of the face until it
@@ -1346,16 +1335,24 @@ impl World {
         hypot(sweep.x, sweep.y) / h.max(EPSILON) * self.mm_per_px() * 0.001
     }
 
-    /// Whether the fist on `hand` goes too slowly, over the substep `h` long,
-    /// to land on what it meets (`LANDING_SPEED`), and so presses on it as
-    /// any limb does: a contact too slow to count as a hit is still a
-    /// contact. Left to its knuckles, which then never landed, a cross
+    /// Whether the fist on `hand` cannot land on what it meets over the substep
+    /// `h` long, going too slowly (`LANDING_SPEED`) or not the way it points,
+    /// and so presses on it as any limb does: a contact that is no hit is still
+    /// a contact. Left to its knuckles, which then never landed, a cross
     /// setting off against a forehead that came forward into it pressed the
     /// skin in 3 px, down past the skull's outline, and bone showed through
-    /// whole skin (2026-12-22).
-    pub(super) fn too_slow_to_land(&self, hand: &BoneSegment, h: f64) -> bool {
-        let (from, to, _) = self.knuckles_swept(hand, Vec2 { x: 1.0, y: 0.0 });
-        self.swept_speed(subtract(to, from), h) <= LANDING_SPEED
+    /// whole skin (2026-12-22). So did a cross bent up at the wrist that came
+    /// forward and down over the top of a head at 2.3 m/s, its flesh pressed off
+    /// the hand's bone by the skull (2026-12-24).
+    pub(super) fn cannot_land(&self, hand: &BoneSegment, h: f64) -> bool {
+        let (from, to, heading) = self.knuckles_swept(hand, Vec2 { x: 1.0, y: 0.0 });
+        self.no_landing(subtract(to, from), heading, h)
+    }
+
+    /// Whether knuckles that went `sweep` in `h` seconds, the hand pointing
+    /// `heading`, land on nothing.
+    fn no_landing(&self, sweep: Vec2, heading: Vec2, h: f64) -> bool {
+        dot(sweep, heading) <= 0.0 || self.swept_speed(sweep, h) <= LANDING_SPEED
     }
 
     /// Gives `pieces` the momentum `push` at `at` as one rigid piece, over a
@@ -1647,7 +1644,7 @@ impl World {
     /// pressed against what it hit (`fist_in_flight`). Landing again on every
     /// step it followed through, the knuckles dragged the skin of the face
     /// until it split (15 of 42 crosses). A fist pushed backward lands on
-    /// nothing, nor does one going too slowly (`too_slow_to_land`).
+    /// nothing, nor does one going too slowly (`cannot_land`).
     fn sweep_to_a_touch(&self, body: usize, h: f64) -> Option<Sweep> {
         let state = &self.bodies[body];
         let (rig, mover) = (state.fighter.as_ref()?, state.mover.as_ref()?);
@@ -1664,7 +1661,7 @@ impl World {
         };
         let (from, to, heading) = self.knuckles_swept(bone, facing);
         let whole = subtract(to, from);
-        if dot(whole, heading) <= 0.0 || self.swept_speed(whole, h) <= LANDING_SPEED {
+        if self.no_landing(whole, heading, h) {
             return None;
         }
         let (touched_at, point, at) =

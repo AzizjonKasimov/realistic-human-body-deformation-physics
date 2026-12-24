@@ -247,6 +247,7 @@ impl World {
             &other.bone_shapes,
             &other.bony_flesh,
             &other.skin_on_bone,
+            &other.throat,
             points,
             bones,
         );
@@ -435,6 +436,7 @@ impl World {
                 })
                 .x;
                 toes.impulse = motion(toes.impulse);
+                toes.mirror();
             }
         }
         for end in &mut world.bony_ends {

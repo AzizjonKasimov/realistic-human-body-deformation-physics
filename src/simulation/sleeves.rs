@@ -16,7 +16,14 @@
 //! moves nothing in a body whose limbs are whole. A cord is solved as a
 //! one-sided soft constraint on its length, speculative while slack (Box2D
 //! v3's distance joint's upper limit, Erin Catto, MIT).
+//!
+//! The joint's end of a cord pulls its bone with all that moves with it, as
+//! the joints do (`sides.rs`). It pulled the bone's light line alone until
+//! 2026-12-24, and the chest's line took the ribs and the breastbone fixed on
+//! it along (`rib_cage.rs`) for nothing, so that a boxer in the air was pushed
+//! by up to 17 N from nowhere (`from_nowhere.rs`).
 
+use super::sides::BonePiece;
 use super::soft::{bone_place, perpendicular, speed_up_bone, Softness};
 use super::*;
 
@@ -26,8 +33,11 @@ const CORDS: usize = 6;
 /// How much farther from the joint than it was built a point gets before its
 /// cord pulls, in millimetres: what skin and muscle give before they pull
 /// hard, and what they are squeezed and shaken by in a brisk move, set by
-/// judgement.
-const SLACK_MM: f64 = 20.0;
+/// judgement. At 20, a punch pulled the cords of its shoulder taut, which,
+/// once they pulled the chest's whole weight, tore the skin off the upper arm
+/// in 36 of 36 runs of hammered punch keys, against none at 40 (2026-12-24,
+/// `hammering_the_punch_keys_puts_out_no_joint_and_hurts_little`).
+const SLACK_MM: f64 = 40.0;
 
 /// The hardest a cord pulls, in newtons: six share about a tonne.
 const STRENGTH: f64 = 1700.0;
@@ -47,13 +57,16 @@ pub struct Sleeve {
 }
 
 /// How a cord lies when the substep began: how long, along which line from
-/// the joint to its flesh, and how its joint's bone takes a pull.
+/// the joint to its flesh, and how its joint's bone takes a pull: with all
+/// that moves with it, `lever` from the middle of it, or, a bone with nothing
+/// on it, by its ends.
 struct SleeveLine {
     length: f64,
     normal: Vec2,
     bone: usize,
     tau: f64,
     sigma: f64,
+    piece: Option<(BonePiece, Vec2)>,
     /// How hard the two ends are to move apart.
     inverse_mass: f64,
 }
@@ -87,7 +100,8 @@ impl World {
         let joint = self.bone_joints.get(sleeve.joint)?;
         let (bone, point) = (self.bones.get(joint.a)?, self.points.get(sleeve.point)?);
         let (a, b) = bone_place(bone);
-        let along = subtract(point.previous, joint_seat(joint, bone, a, b));
+        let seat = joint_seat(joint, bone, a, b);
+        let along = subtract(point.previous, seat);
         let length = hypot(along.x, along.y);
         if length <= EPSILON {
             return None;
@@ -97,13 +111,26 @@ impl World {
         // A pull at the joint's place moves the bone's ends by their shares
         // of it, and turns the bone by the place's distance off its line.
         let reach = (1.0 - tau).powi(2) + tau.powi(2) + 2.0 * sigma.powi(2);
+        let normal = scale(along, 1.0 / length);
+        let piece = (self.bone_pieces.get(joint.a).cloned().flatten())
+            .filter(|_| !bone.pinned)
+            .map(|piece| {
+                let lever = subtract(seat, piece.centre);
+                (piece, lever)
+            });
+        let bone_inverse = piece
+            .as_ref()
+            .map_or(bone.inverse_end_mass() * reach, |(piece, lever)| {
+                1.0 / piece.mass + cross(*lever, normal).powi(2) / piece.inertia
+            });
         Some(SleeveLine {
             length,
-            normal: scale(along, 1.0 / length),
+            normal,
             bone: joint.a,
             tau,
             sigma,
-            inverse_mass: self.inverse_masses[sleeve.point] + bone.inverse_end_mass() * reach,
+            piece,
+            inverse_mass: self.inverse_masses[sleeve.point] + bone_inverse,
         })
     }
 
@@ -146,6 +173,7 @@ impl World {
             self.sleeves[index].impulse = total;
             self.pull_sleeve(&sleeve, &line, total - sleeve.impulse, h);
         }
+        self.move_flesh_with_sides();
     }
 
     /// Gives every cord the pull it ended the last substep with.
@@ -160,6 +188,7 @@ impl World {
                 None => self.sleeves[index].impulse = 0.0,
             }
         }
+        self.move_flesh_with_sides();
     }
 
     /// Gives `sleeve`'s flesh `impulse` along `line` and its joint's bone the
@@ -172,6 +201,10 @@ impl World {
         let point = &mut self.points[sleeve.point];
         let change = scale(push, self.inverse_masses[sleeve.point] * h);
         point.position = add(point.position, change);
+        if let Some((piece, lever)) = &line.piece {
+            self.push_piece(piece, *lever, scale(push, -1.0), h);
+            return;
+        }
         let bone = &mut self.bones[line.bone];
         let (w, turned) = (-bone.inverse_end_mass(), perpendicular(push));
         let change_a = scale(
@@ -218,9 +251,8 @@ mod tests {
 
     /// Every joint of the arms and legs has its cords, and none pulls while
     /// the boxer stands, is shoved over and gets up again. A punch going out
-    /// stretches the flesh at its shoulder and elbow about a centimetre past
-    /// their slack, and they bring it along with some 80 N at most, a
-    /// hundredth of what the skin round an elbow bears.
+    /// stretches the flesh at its shoulder and elbow about as far as their
+    /// slack, and they pull little at most.
     #[test]
     fn a_whole_body_s_sleeves_pull_only_in_a_punch_and_little() {
         let world = create_lone_boxer(Materials::default());

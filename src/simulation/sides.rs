@@ -242,14 +242,20 @@ impl World {
             }
             for slot in 0..2 {
                 let bone = hold.posture.bones[slot];
+                // Flesh on a bone fixed on another, as on a foot's toes
+                // (`feet.rs`), weighs in the other's piece and moves with it.
+                let on = self.carrier(bone);
                 let share = share_of(hold.posture.weights[slot]);
-                if let (Some(bucket), true) = (buckets.get_mut(bone), share > 0.0) {
+                if let (Some(bucket), true) = (buckets.get_mut(on), share > 0.0) {
                     add_to(
                         bucket,
                         point.mass * share,
-                        subtract(point.previous, middles[bone]),
+                        subtract(point.previous, middles[on]),
                     );
-                    self.side_flesh[bone].push((index, share));
+                    self.side_flesh[on].push((index, share));
+                    if on != bone {
+                        self.side_flesh[bone].push((index, share));
+                    }
                 }
             }
         }
@@ -318,7 +324,7 @@ impl World {
 
     /// Whether flesh `index` lies farther than `STRAYED` from its place on its
     /// bones as the substep began.
-    fn has_strayed(&self, index: usize) -> bool {
+    pub(super) fn has_strayed(&self, index: usize) -> bool {
         let point = &self.points[index];
         let binding = &self.point_holds[index].posture;
         let (mut place, mut held) = (Vec2::default(), 0.0);

@@ -24,8 +24,8 @@ What it sees, in order (`learner_health.py`'s names):
          have sent it (`pair_env.PLACES`, `one_ai::PlaceKept`; body heights), 0
          in a practice without places
 What it does: 20 numbers in [-1, 1], each of the first 16 a joint's aim from
-the low end of its range (-1) to the high (1); the toes' two (16, 17) are not
-read (stiff feet), and the trunk's two (18, 19) turn the pelvis and the
+the low end of its range (-1) to the high (1); the toes' two (16, 17) press
+a whole foot's toes down (-1) or lift them (1), and are not read on other feet, and the trunk's two (18, 19) turn the pelvis and the
 chest (`one_ai::trunk_turns`).
 """
 
@@ -52,6 +52,8 @@ MUSCLE_TIME_DEFAULT = 0.02
 MUSCLE_TIMES = (0.01, 0.05)
 
 ACT = 20
+# The toes' two places in an action, the lead foot's first (`one_ai::toes_asked`).
+TOES = [16, 17]
 JOINTS = 16
 FIGHT = 60  # what it sees of the fight, before its own last action
 # The parts of the other fighter's body it sees, in the engine's order
@@ -179,6 +181,13 @@ class Fighter:
         # The joints whose muscles weaken with speed, as the copy was built
         # (`build_model.SPEED_STRENGTH_JOINTS`).
         self.speed_strength_joints = meta.get("speed_strength_joints", SPEED_STRENGTH_JOINTS)
+        # The muscles of a whole foot's toes (`build_model.py`), each foot's that
+        # press and that lift, if the copy has them, and how hard each is.
+        self.toes_act = None
+        if meta.get("toes"):
+            self.toes_act = np.array([[m.actuator(f"{prefix}{side}_toes_{way}").id for way in ("press", "lift")]
+                                      for side in ("lead", "rear")])
+            self.toes_most = np.array([meta["toes"]["press"][2], meta["toes"]["lift"]])
         self.root_x = m.jnt_qposadr[m.joint(prefix + "root_x").id]
         self.root_z = m.jnt_qposadr[m.joint(prefix + "root_z").id]
 
@@ -382,6 +391,22 @@ class Fighter:
             hip_turn = stance + hip * (stance - HIP_TURNS[0])
         slide = CHEST_TURNED_IN * chest if chest >= 0.0 else CHEST_TURNED_OUT * (-chest)
         return np.array([slide[0], slide[1], hip_turn - stance, -(hip_turn - stance)]) * self.H
+
+    def set_toes(self, action: np.ndarray) -> None:
+        """The toes' muscles asked for what an action asks of them (`one_ai::toes_asked`)."""
+        if self.toes_act is not None:
+            self.data.ctrl[self.toes_act] = self.toes_asked(action)
+
+    def toes_asked(self, action: np.ndarray) -> np.ndarray:
+        """How much an action asks of each foot's toes' muscles that press and that lift, 0 to 1."""
+        asked = np.asarray(action, dtype=float)[TOES]
+        return np.clip(np.stack([-asked, asked], axis=-1), 0.0, 1.0)
+
+    def toes_effort(self, action: np.ndarray) -> float:
+        """What an action's asking of the toes adds to `effort`, out of the same strength."""
+        if self.toes_act is None:
+            return 0.0
+        return float(np.sum(self.toes_most * self.toes_asked(action) ** 2) / self.total_strength)
 
     def set_aims(self, aims: np.ndarray) -> None:
         self.data.ctrl[self.servo] = aims
@@ -890,6 +915,7 @@ class Practice:
             # The new aims a moment late (0 to 2 of the copy's steps).
             if sub == self.delay:
                 f.set_aims(aims)
+                f.set_toes(action)
                 if f.turns_trunk:
                     self.seat_wanted = f.seat_aims(action)
             if f.turns_trunk:
