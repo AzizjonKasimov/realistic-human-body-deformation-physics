@@ -363,7 +363,6 @@ impl World {
         // fiber for them each substep took a fiftieth of its step.
         let ghosts = self.points.iter().any(Point::is_ghost);
         self.split_step_into_substeps(substeps);
-        let round_pieces = self.flesh_round_pieces();
         for substep in 0..substeps {
             // Work kept from an earlier substep no longer holds.
             self.substeps_begun += 1;
@@ -522,9 +521,6 @@ impl World {
                     self.timed("bony flesh", |world| world.carry_bony_flesh(false));
                 }
             }
-            self.timed("pieces in flesh", |world| {
-                world.hold_pieces_in_flesh(&round_pieces, h)
-            });
             debug_assert!(
                 self.points
                     .iter()

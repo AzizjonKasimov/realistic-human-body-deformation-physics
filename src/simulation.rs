@@ -123,11 +123,7 @@ const INTERNAL_BLEED_MAX_BRUISE: f64 = 0.25;
 /// Fastest blood leaves a wound, in pixels per second.
 const MAX_BLOOD_SPEED: f64 = 560.0;
 const FRAGMENT_TISSUE_POINT_RADIUS_SCALE: f64 = 0.36;
-/// The share of an overlap with a broken piece of bone that the flesh closes in
-/// a pass, before how firm its layer is. Closing five times as much, the pieces
-/// of a smashed arm pressed the skin open from inside (650 torn stretches of
-/// it in 1,000 random blows against 972, 2026-12-24).
-const FRAGMENT_TISSUE_RESISTANCE: f64 = 0.144;
+const FRAGMENT_TISSUE_RESISTANCE: f64 = 0.72;
 const FRAGMENT_TISSUE_NORMAL_DAMPING: f64 = 0.58;
 const FRAGMENT_TISSUE_TANGENTIAL_FRICTION: f64 = 0.34;
 const FRAGMENT_TISSUE_ANGULAR_FRICTION: f64 = 0.18;
@@ -142,9 +138,6 @@ pub const MISSING_SPRING: usize = usize::MAX;
 pub const MISSING_POINT: usize = usize::MAX;
 pub const MISSING_COVER: usize = usize::MAX;
 pub const MISSING_BONE: usize = usize::MAX;
-/// How far off each other a joint's ends lie when it is out of joint, in
-/// millimetres: about a joint's width.
-const OUT_OF_JOINT_MM: f64 = 30.0;
 /// How hard a bone must be loaded to break, before `bone_strength` scales it
 /// for each part.
 const BONE_FRACTURE_IMPULSE: f64 = 2400.0;
@@ -5976,17 +5969,10 @@ impl World {
                     - self.materials.bone_joint_subluxation_angular)
                     .max(0.12))
             .clamp(0.0, 1.4);
-            // Its ends a joint's width off each other, it is out of place
-            // whichever way they went: a bone driven into the one it joins, or
-            // past it, stretches the joint by nothing.
-            let off = self.joint_slip_under_load(i).unwrap_or(0.0) * self.mm_per_px();
-            let off_its_place = off > press::tried("RP_OUT", OUT_OF_JOINT_MM);
             let subluxation_drive = stretch_subluxation
                 .max(impulse_subluxation)
-                .max(angular_subluxation)
-                .max(f64::from(off_its_place));
-            let loaded_subluxation = off_its_place
-                || impulse > self.materials.bone_joint_subluxation_impulse * 0.35
+                .max(angular_subluxation);
+            let loaded_subluxation = impulse > self.materials.bone_joint_subluxation_impulse * 0.35
                 || stretch_ratio
                     > (self.materials.bone_joint_subluxation_stretch
                         + self.materials.bone_joint_break_stretch)
@@ -6000,9 +5986,7 @@ impl World {
                     self.stats.bone_joint_subluxations += 1;
                     self.debug.bone_joint_subluxations += 1;
                     let center = midpoint(anchor_a, anchor_b);
-                    let (measure, value, limit) = if off_its_place {
-                        (Measure::Slip, off, OUT_OF_JOINT_MM)
-                    } else if angular_subluxation >= stretch_subluxation
+                    let (measure, value, limit) = if angular_subluxation >= stretch_subluxation
                         && angular_subluxation >= impulse_subluxation
                     {
                         (
@@ -6230,7 +6214,7 @@ impl World {
                 let correction = depth
                     * self.share_of_a_pass(
                         self.materials.fragment_repulsion_stiffness.max(0.1)
-                            * press::tried("RP_TENT", FRAGMENT_TISSUE_RESISTANCE)
+                            * FRAGMENT_TISSUE_RESISTANCE
                             * layer_resistance
                             * sharp_slip,
                     );
