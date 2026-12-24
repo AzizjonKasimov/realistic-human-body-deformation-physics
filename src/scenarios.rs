@@ -1706,7 +1706,10 @@ crate::words_of!(ScenarioResult {
     rocked,
 } without {
     last_positions: Vec::new(),
-    last_places: FleshPlaces(Vec::new()),
+    last_places: FleshPlaces {
+        places: Vec::new(),
+        his: Vec::new(),
+    },
     last_tool_axis: None,
     last_touching: false,
     touched_this_press: false,
@@ -2116,26 +2119,40 @@ pub fn tool_touching(world: &World) -> bool {
     debug.down && (debug.tissue_contacts > 0 || debug.bone_contacts > 0)
 }
 
+/// How many times as fast as his flesh a scrap torn away from it may go before
+/// it counts as flung.
+const SCRAP_MAY_GO: f64 = 2.0;
+
 /// Where each point of flesh is and where its place on his bones is
-/// ([`World::posture_target`]), to tell a step later how fast it was thrown.
+/// ([`World::posture_target`]), and which points are still part of him
+/// ([`World::flesh_points`]), to tell a step later how fast each was thrown.
 #[derive(Clone, Debug, Default)]
-pub struct FleshPlaces(Vec<(Vec2, Option<Vec2>)>);
+pub struct FleshPlaces {
+    places: Vec<(Vec2, Option<Vec2>)>,
+    his: Vec<bool>,
+}
 
 impl FleshPlaces {
     pub fn of(world: &World) -> Self {
         let points = world.points().iter().enumerate();
-        Self(
-            points
+        Self {
+            places: points
                 .map(|(index, point)| (point.position, world.posture_target(index)))
                 .collect(),
-        )
+            his: world.flesh_points(),
+        }
     }
 
     /// How fast point `point` has been thrown in the step since, in pixels a
     /// second: through the world, or past its place on the bones where that is
-    /// slower, as for the skin of a hand he swings.
+    /// slower, as for the skin of a hand he swings. A scrap torn away, which
+    /// nothing draws and no tool meets, counts `SCRAP_MAY_GO` times less: a few
+    /// grams on their last fiber are whipped along by a smashed forearm at up to
+    /// three and a half times a sledgehammer's speed, unseen (39 of the 43 of 300
+    /// blows through the guard that flung any; 2026-12-25).
     pub fn thrown(&self, world: &World, point: usize) -> f64 {
-        let (Some(now), Some(&(last, last_place))) = (world.points().get(point), self.0.get(point))
+        let (Some(now), Some(&(last, last_place))) =
+            (world.points().get(point), self.places.get(point))
         else {
             return 0.0;
         };
@@ -2150,7 +2167,12 @@ impl FleshPlaces {
             }
             _ => through,
         };
-        through.min(past) / world.materials().fixed_dt.max(1.0e-9)
+        let speed = through.min(past) / world.materials().fixed_dt.max(1.0e-9);
+        if self.his.get(point) == Some(&false) {
+            speed / SCRAP_MAY_GO
+        } else {
+            speed
+        }
     }
 }
 

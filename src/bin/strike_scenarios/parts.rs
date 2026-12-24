@@ -223,11 +223,17 @@ mod tests {
             .collect();
         assert_eq!(selected.len(), 2);
         let whole = Folder::new("whole");
-        sweep(&selected, &whole.0, false, true, &Share::All);
+        sweep(&selected, &whole.0, false, Runs::Quick, &Share::All);
         let parts: Vec<Folder> = (1..=3)
             .map(|part| {
                 let folder = Folder::new(&format!("part-{part}"));
-                sweep(&selected, &folder.0, false, true, &Share::Part(part, 3));
+                sweep(
+                    &selected,
+                    &folder.0,
+                    false,
+                    Runs::Quick,
+                    &Share::Part(part, 3),
+                );
                 folder
             })
             .collect();
@@ -237,7 +243,7 @@ mod tests {
             &selected,
             &join.0,
             false,
-            true,
+            Runs::Quick,
             &Share::Join(folders(&parts)),
         );
         let mut files: Vec<_> = fs::read_dir(&whole.0)
