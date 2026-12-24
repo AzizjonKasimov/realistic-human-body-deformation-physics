@@ -64,6 +64,8 @@ mod soft;
 mod spine;
 mod stance;
 mod stopped_ends;
+#[cfg(test)]
+mod struck;
 mod tissue;
 mod toes;
 mod tools;
@@ -2561,12 +2563,12 @@ pub struct World {
     /// (`settling.rs`), and what bears each one getting up (`rise.rs`).
     settling: Vec<Option<settling::Settling>>,
     rests: Vec<Option<rise::Rests>>,
-    /// Each bone a tool presses this substep, which its joints hold on its
-    /// light bone alone (`World::measure_tool_pressed`).
-    tool_pressed: Vec<bool>,
     /// The front wall of each firm belly (`belly.rs`), and the tool that
     /// presses one this step (`press.rs`).
     front_walls: Vec<belly::FrontWall>,
+    /// How many times over this step's usual substeps are split
+    /// (`World::finer_substeps`).
+    finer: usize,
     press: Option<press::Press>,
     /// A weight let go at a belly, to measure how it gives.
     #[cfg(test)]
@@ -2687,8 +2689,8 @@ impl World {
             side_bones: Vec::new(),
             settling: Vec::new(),
             rests: Vec::new(),
-            tool_pressed: Vec::new(),
             front_walls: Vec::new(),
+            finer: 1,
             press: None,
             #[cfg(test)]
             ram: None,
@@ -3278,7 +3280,9 @@ impl World {
         // spread through it, not from the instant a tool's push lands on a
         // few points.
         self.timed("springs", Self::judge_springs);
-        self.finish_tool_step(dt);
+        self.finish_tool_step();
+        #[cfg(test)]
+        self.land_ram(dt);
         self.timed("tears open", Self::open_tears);
 
         self.timed("anchors", |world| {
@@ -6087,6 +6091,21 @@ impl World {
         }
     }
 
+    /// The share of an overlap a contact is to close in one pass, where it
+    /// closes `share` of it in a pass of the usual substeps: in a step of more
+    /// substeps less, so that it closes as much of it in the same time
+    /// (`World::finer_substeps`). Closed as much in each of four times as many
+    /// passes, each a quarter as long, an overlap threw what overlapped apart
+    /// four times as fast.
+    fn share_of_a_pass(&self, share: f64) -> f64 {
+        let finer = self.finer as f64;
+        if self.finer <= 1 || press::tried("RP_FRAG", 1.0) <= 0.0 {
+            share
+        } else {
+            1.0 - libm::pow((1.0 - share).max(0.0), 1.0 / finer)
+        }
+    }
+
     fn solve_bone_fragment_tissue_contacts(&mut self) {
         let fragment_indices = self.budgeted_fragment_indices();
         if fragment_indices.is_empty() {
@@ -6094,6 +6113,16 @@ impl World {
         }
         let point_radius_base =
             (self.materials.point_spacing * FRAGMENT_TISSUE_POINT_RADIUS_SCALE).max(4.0);
+        // While a tool drives the pieces, an overlap parts no faster than this
+        // in a pass, as Box2D limits its contacts (`contactSpeed`): what is
+        // more only sets the two apart, as the pieces' contact with each other
+        // does. Flesh a hammer drove across a broken forearm went back 14 cm
+        // within a substep, and flew on at 27 m/s.
+        let most = if self.press.is_some() && press::tried("RP_PART", 1.0) > 0.0 {
+            press::PUSH_SPEED * 1000.0 / self.mm_per_px() * self.solver_dt
+        } else {
+            f64::INFINITY
+        };
         // Every pass moves the points, so each pass sorts them afresh.
         let mut point_grid = std::mem::take(&mut self.grid);
         point_grid.build_points(
@@ -6199,10 +6228,12 @@ impl World {
                 };
                 let sharp_slip = if bone.splinter { 0.78 } else { 1.0 };
                 let correction = depth
-                    * self.materials.fragment_repulsion_stiffness.max(0.1)
-                    * FRAGMENT_TISSUE_RESISTANCE
-                    * layer_resistance
-                    * sharp_slip;
+                    * self.share_of_a_pass(
+                        self.materials.fragment_repulsion_stiffness.max(0.1)
+                            * FRAGMENT_TISSUE_RESISTANCE
+                            * layer_resistance
+                            * sharp_slip,
+                    );
                 // Bone and flesh part by their masses, as the solver moves
                 // the ends of every constraint. Shared out in fixed parts, a
                 // heavy piece of bone pushed off light flesh climbed through
@@ -6216,8 +6247,11 @@ impl World {
                 let bone_velocity = subtract(anchor, previous_anchor);
                 let point_velocity = subtract(point.position, point.previous);
                 let relative_velocity = subtract(bone_velocity, point_velocity);
+                let thrown = correction.min(most);
+                let parted = scale(normal, correction - thrown);
                 self.points[point_index].position =
                     add(point.position, scale(normal, correction * point_share));
+                self.points[point_index].previous = add(point.previous, scale(parted, point_share));
                 // Where the point began the substep moved: the soft
                 // constraints' work kept for the substep no longer holds
                 // (`soft::SoftReuse`).
@@ -6249,9 +6283,10 @@ impl World {
                 apply_bone_anchor_delta(
                     &mut bone,
                     t,
-                    -normal.x * correction * bone_moves,
-                    -normal.y * correction * bone_moves,
+                    -normal.x * thrown * bone_moves,
+                    -normal.y * thrown * bone_moves,
                 );
+                shift_bone_anchor(&mut bone, t, scale(parted, -bone_moves));
                 let into = (contact * FRAGMENT_TISSUE_NORMAL_DAMPING * layer_resistance).min(0.86);
                 let along =
                     (contact * FRAGMENT_TISSUE_TANGENTIAL_FRICTION * layer_resistance).min(0.62);
@@ -6390,8 +6425,10 @@ impl World {
                     ((target_distance + contact_skin - closest.distance) * 0.10).max(0.0)
                 };
                 let correction = overlap
-                    * (self.materials.fragment_repulsion_stiffness * 0.92
-                        + self.materials.fragment_bone_rest_stiffness * rest_factor);
+                    * self.share_of_a_pass(
+                        self.materials.fragment_repulsion_stiffness * 0.92
+                            + self.materials.fragment_bone_rest_stiffness * rest_factor,
+                    );
                 let touching = [fragment_index, bone_index];
                 let at = [closest.t_a, closest.t_b];
                 let [fragment_share, support_share] = self.push_shares(touching, at);

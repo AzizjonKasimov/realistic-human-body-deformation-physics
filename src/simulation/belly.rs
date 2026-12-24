@@ -752,15 +752,16 @@ impl World {
         let sweep = press::Sweep {
             shapes: [shape(ram.at), shape(to)],
             way: [ram.at, to],
+            stiffness: f64::INFINITY,
         };
         let before = self.press.take();
-        self.press = self.press_belly(sweep, ram.velocity, ram.inertia, before);
+        self.press = self.meet_tool(sweep, ram.velocity, ram.inertia, None, before);
     }
 
     /// Moves a rod let go at the belly on to where the step took it.
-    pub(super) fn land_ram(&mut self, dt: f64) -> bool {
+    pub(super) fn land_ram(&mut self, dt: f64) {
         let Some(mut ram) = self.ram.take() else {
-            return false;
+            return;
         };
         let (at, velocity) = self
             .end_press()
@@ -784,7 +785,6 @@ impl World {
         }
         (ram.at, ram.velocity) = (at, velocity);
         self.ram = Some(ram);
-        true
     }
 }
 

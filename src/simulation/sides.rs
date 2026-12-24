@@ -178,47 +178,15 @@ impl World {
 
     /// Whether joint `index` holds its bones with their flesh this substep:
     /// any joint not torn or loosened by a break, slipped out of place or
-    /// not, between whole bones that move and that no tool presses
-    /// (`tool_pressed`). Held on its light bones alone once it had slipped,
-    /// a wrist let the hand's flesh fly off and tore apart.
+    /// not, between whole bones that move. Held on its light bones alone once
+    /// it had slipped, a wrist let the hand's flesh fly off and tore apart.
     fn holds_sides(&self, index: usize) -> bool {
         let joint = &self.bone_joints[index];
         self.joint_holds(joint)
             && [joint.a, joint.b].iter().all(|&bone| {
-                let pressed = self.tool_pressed.get(bone) == Some(&true);
                 let bone = &self.bones[bone];
-                !bone.pinned && !bone.splinter && !bone.fractured && !pressed
+                !bone.pinned && !bone.splinter && !bone.fractured
             })
-    }
-
-    /// Marks each hand and foot a tool presses this substep,
-    /// through the flesh held mostly to it: its joint holds it on its light
-    /// bone while it is pressed, as the tool shoves it out of its way by
-    /// where it is, whatever it weighs. Held with its flesh to a leg or an
-    /// arm as heavy as their flesh, a foot a bat swept along the floor
-    /// turned half round about its ankle and came out of its skin: 32 of 700
-    /// random bat blows left a whole bone outside the skin, 17 on light
-    /// bones. A longer bone keeps its flesh: held light while a hammer
-    /// pressed on the elbow, a broken arm fell 2 spacings into the chest. A
-    /// joint changing its hold so keeps what it carried in: started afresh,
-    /// the joints round a hammer pressed into a wound let go each time and
-    /// flung flesh in 6 of 45 runs.
-    fn measure_tool_pressed(&mut self) {
-        let mut pressed = vec![false; self.bones.len()];
-        for point in self.pressed_points() {
-            let binding = self.point_holds[point].posture;
-            for slot in 0..2 {
-                let bone = binding.bones[slot];
-                let end = self
-                    .bones
-                    .get(bone)
-                    .is_some_and(|bone| matches!(bone.part, BonePart::Hand | BonePart::Foot));
-                if binding.weights[slot] >= 0.5 && end {
-                    pressed[bone] = true;
-                }
-            }
-        }
-        self.tool_pressed = pressed;
     }
 
     /// Measures, as this substep begins, each bone with its share of the
@@ -381,7 +349,6 @@ impl World {
     /// (`measure_bone_pieces`).
     pub(super) fn measure_joint_sides(&mut self) {
         self.joint_sides.clear();
-        self.measure_tool_pressed();
         let piece = |bone: usize| self.bone_pieces.get(bone)?.clone();
         let sides: Vec<Option<JointSides>> = (0..self.bone_joints.len())
             .map(|index| {

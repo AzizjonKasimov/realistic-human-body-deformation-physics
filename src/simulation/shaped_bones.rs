@@ -56,7 +56,7 @@ use super::*;
 /// estimate of 50 to 70% is taken at its middle: 3.6 mm of the 6 over the
 /// forehead, 6.6 of the 11 over the chin. A clenched fist's skin gives none
 /// (`BoneShape::tight`).
-const FLESH_GIVES: f64 = 0.6;
+pub(super) const FLESH_GIVES: f64 = 0.6;
 /// How far from a shaped bone, in millimetres, skin still lies over it: past
 /// that, as behind the angle of the jaw over the neck, the flesh between is
 /// soft flesh of its own.
@@ -750,7 +750,7 @@ impl World {
 }
 
 /// Whether `at` lies inside the polygon `outline`, by the even-odd rule.
-fn inside(outline: &[Vec2], at: Vec2) -> bool {
+pub(super) fn inside(outline: &[Vec2], at: Vec2) -> bool {
     let count = outline.len();
     let mut within = false;
     for k in 0..count {
