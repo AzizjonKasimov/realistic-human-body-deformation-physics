@@ -531,7 +531,11 @@ impl World {
             // Whatever the floor and the skin pushed last, the skeletons end
             // the substep whole.
             self.timed("skeleton", |world| {
-                world.solve_skeletons(h);
+                if tuning::trying("late_end") {
+                    world.hand_on_pushes(h);
+                } else {
+                    world.solve_skeletons(h);
+                }
                 world.finish_skeletons(h);
             });
             debug_assert!(

@@ -84,6 +84,9 @@ pub(super) struct OneSkeleton {
     fighters: Vec<OnSkeleton>,
     /// Which of a fighter's bones each of the world's bones is.
     of_bone: Vec<Option<(usize, usize)>>,
+    /// What pushed each fighter's joints after its skeleton was solved last in
+    /// a substep, for the next one (`World::hand_on_pushes`).
+    owed: Vec<Vec<f64>>,
     /// Bones shoved from outside over this step, and how hard, all together,
     /// to the window's right, in newtons (`World::shove_on_skeleton`).
     shoves: Vec<(Vec<usize>, f64)>,
@@ -361,6 +364,7 @@ impl World {
             solved,
             fighters: fighters.into_iter().map(|(on, _, _)| on).collect(),
             of_bone,
+            owed: vec![Vec::new(); bodies.len()],
             shoves: Vec::new(),
         }));
     }
@@ -431,6 +435,11 @@ impl World {
             self.command_muscles(&mut one, f, h);
         }
         one.solved.begin();
+        for (fighter, owed) in one.solved.fighters.iter_mut().zip(&mut one.owed) {
+            for (pushed, owed) in fighter.pushed.iter_mut().zip(owed.drain(..)) {
+                *pushed += owed;
+            }
+        }
         let fall = Vec2 {
             x: 0.0,
             y: self.gravity_px() * h * h,
@@ -622,6 +631,59 @@ impl World {
         let Some(mut one) = self.one_skeleton.take() else {
             return;
         };
+        self.gather_pushes(&mut one, h);
+        one.solved.solve();
+        self.put_bones(&mut one);
+        self.one_skeleton = Some(one);
+        self.move_flesh_with_sides();
+        self.place_fixed_bones();
+    }
+
+    /// The last pass is done: what pushed the bones since they were put last is
+    /// owed to the next substep, and the bones and their flesh go back to where
+    /// they were put, so that the flesh ends the substep as it settled round
+    /// them.
+    pub(super) fn hand_on_pushes(&mut self, h: f64) {
+        if self.one_skeleton.is_none() {
+            return;
+        }
+        self.carry_fixed_bones(h);
+        let Some(mut one) = self.one_skeleton.take() else {
+            return;
+        };
+        let given: Vec<Vec<f64>> = (one.solved.fighters.iter())
+            .map(|fighter| fighter.pushed.clone())
+            .collect();
+        self.gather_pushes(&mut one, h);
+        for (f, given) in given.into_iter().enumerate() {
+            let now = &one.solved.fighters[f].pushed;
+            one.owed[f] = now
+                .iter()
+                .zip(&given)
+                .map(|(now, given)| now - given)
+                .collect();
+        }
+        for on in one
+            .fighters
+            .iter_mut()
+            .flat_map(|fighter| &mut fighter.bones)
+        {
+            if one.of_bone[on.bone].is_none() {
+                continue;
+            }
+            let bone = &mut self.bones[on.bone];
+            (bone.a, bone.b) = (on.put[0], on.put[1]);
+            self.side_motion[on.bone] = (scale(on.shoved.0, -1.0), -on.shoved.1);
+            on.shoved = (Vec2::default(), 0.0);
+        }
+        self.one_skeleton = Some(one);
+        self.move_flesh_with_sides();
+        self.place_fixed_bones();
+    }
+
+    /// Gives the skeletons what has pushed on their bones since they were put
+    /// last, in a substep `h` long.
+    fn gather_pushes(&self, one: &mut OneSkeleton, h: f64) {
         let metres = self.metres();
         for f in 0..one.fighters.len() {
             for index in 0..one.fighters[f].bones.len() {
@@ -640,7 +702,7 @@ impl World {
                     let with_flesh = moves(on.shoved, piece.centre, was[end]);
                     alone[end] = subtract(subtract(alone[end], on.put[end]), with_flesh);
                 }
-                self.push_skeleton_ends(&mut one, f, index, alone, bone.mass, h);
+                self.push_skeleton_ends(one, f, index, alone, bone.mass, h);
                 if on.shoved != (Vec2::default(), 0.0) {
                     let kg = piece.mass * soft::KG_PER_MASS;
                     let (shift, turn) = on.shoved;
@@ -657,11 +719,6 @@ impl World {
                 }
             }
         }
-        one.solved.solve();
-        self.put_bones(&mut one);
-        self.one_skeleton = Some(one);
-        self.move_flesh_with_sides();
-        self.place_fixed_bones();
     }
 
     /// Puts each skeleton's bones where the substep under way takes them, and
