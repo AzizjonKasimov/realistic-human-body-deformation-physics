@@ -888,6 +888,58 @@ mod tests {
         }
     }
 
+    /// The floor meets the round front of the boot whichever way the foot
+    /// stands on it, tipped from flat to well past upright: wherever the
+    /// straight toes' front would lie in the floor, it meets them, under that
+    /// front, and either bends them clear of it or bears the foot on them. Met
+    /// only under the end of the toes' bone, a foot tipped past upright stood on
+    /// the front of its boot with no grip, and a fighter told to step in again
+    /// and again slid backward on it.
+    #[test]
+    fn the_floor_meets_the_toes_however_the_foot_is_tipped() {
+        let mut world = fighters();
+        for body in 0..2 {
+            let (hold, bone, _) = foot(&world, body, 1);
+            let toes = hold.toes.unwrap();
+            let index = hold.bone;
+            let length = distance(bone.a, bone.b);
+            for tipped in (0..=130).step_by(10) {
+                // Heel up and over by `tipped` degrees, the way that bends its
+                // toes up, and the ball as high as leaves the straight toes'
+                // front 3 px in the floor.
+                let turn = -toes.up * f64::from(tipped).to_radians();
+                let ahead = -toes.up;
+                let along = Vec2 {
+                    x: ahead * libm::cos(turn),
+                    y: ahead * libm::sin(turn),
+                };
+                let mut ball = Vec2 { x: 640.0, y: 0.0 };
+                let heel = |ball: Vec2| subtract(ball, scale(along, length));
+                let front = rib_cage::carried(heel(ball), ball, toes.front);
+                ball.y = world.floor_y + 3.0 - toes.round - front.y;
+                let straight = FootToes { bent: 0.0, ..toes };
+                let hold = world.foot_holds.iter_mut().find(|hold| hold.bone == index);
+                hold.expect("the foot's hold").toes = Some(straight);
+                let foot = &mut world.bones[index];
+                (foot.a, foot.b) = (heel(ball), ball);
+                (foot.previous_a, foot.previous_b) = (foot.a, foot.b);
+                let hold = *(world.foot_holds.iter())
+                    .find(|hold| hold.bone == index)
+                    .expect("the foot's hold");
+                let met = world.toes_on_floor(&hold);
+                let (met, at) = met.unwrap_or_else(|| {
+                    panic!("fighter {body}'s foot, tipped {tipped} degrees, stands on nothing")
+                });
+                assert!(
+                    (at.y - world.floor_y - met.sunk).abs() < 0.5,
+                    "fighter {body}'s foot, tipped {tipped} degrees: its toes meet the floor {:.1} px off it, {:.1} px in",
+                    at.y - world.floor_y,
+                    met.sunk
+                );
+            }
+        }
+    }
+
     /// Two fighters on whole feet are built as each other's mirror images, their
     /// toes bent alike, and stand so: to within 3 px, as the game's fighters do
     /// on any feet (`two_fighters_the_ai_moves_stand_as_mirror_images`).
