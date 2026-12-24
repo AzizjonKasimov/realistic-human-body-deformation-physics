@@ -21,6 +21,7 @@
 //!   joints moved it before.
 
 use super::reading::fighter_of;
+use super::sides::BonePiece;
 use super::stance::speed_strength;
 use super::*;
 use crate::skeleton::{Model, Pulls, Skeletons};
@@ -67,6 +68,9 @@ pub(super) struct OneSkeleton {
     fighters: Vec<OnSkeleton>,
     /// Which of a fighter's bones each of the world's bones is.
     of_bone: Vec<Option<(usize, usize)>>,
+    /// Bones shoved from outside over this step, and how hard, all together,
+    /// to the window's right, in newtons (`World::shove_on_skeleton`).
+    shoves: Vec<(Vec<usize>, f64)>,
 }
 
 /// One fighter on its skeleton.
@@ -311,7 +315,39 @@ impl World {
             solved,
             fighters: fighters.into_iter().map(|(on, _, _)| on).collect(),
             of_bone,
+            shoves: Vec::new(),
         }));
+    }
+
+    /// Shoves the bones `trunk` of a fighter on a skeleton with their flesh
+    /// by `newton_seconds` to the window's right over the coming step, `dt`
+    /// long; false for a fighter on none.
+    pub(super) fn shove_on_skeleton(
+        &mut self,
+        trunk: &[usize],
+        newton_seconds: f64,
+        dt: f64,
+    ) -> bool {
+        let Some(one) = &mut self.one_skeleton else {
+            return false;
+        };
+        let on: Vec<usize> = trunk
+            .iter()
+            .copied()
+            .filter(|&bone| one.of_bone.get(bone).is_some_and(Option::is_some))
+            .collect();
+        if on.is_empty() {
+            return false;
+        }
+        one.shoves.push((on, newton_seconds / dt.max(EPSILON)));
+        true
+    }
+
+    /// The step is over, and what shoved its fighters with it.
+    pub(super) fn end_skeletons_step(&mut self) {
+        if let Some(one) = &mut self.one_skeleton {
+            one.shoves.clear();
+        }
     }
 
     /// Counts a push that moved bone `bone` with its flesh by `shift` and
@@ -377,6 +413,28 @@ impl World {
                 on.put = on.free;
                 let mass = bone.mass;
                 self.push_skeleton_ends(&mut one, f, index, late, mass, h);
+            }
+        }
+        // Each piece shoved by its weight's share.
+        let metres = self.metres();
+        for shove in 0..one.shoves.len() {
+            let (trunk, newtons) = one.shoves[shove].clone();
+            let pieces: Vec<&BonePiece> = trunk
+                .iter()
+                .filter_map(|&bone| self.bone_pieces.get(bone)?.as_ref())
+                .collect();
+            let all: f64 = pieces.iter().map(|piece| piece.mass).sum();
+            for piece in pieces {
+                let Some((f, index)) = one.of_bone[piece.bone] else {
+                    continue;
+                };
+                let link = one.fighters[f].bones[index].link;
+                let at = [
+                    piece.centre.x * metres,
+                    (self.floor_y - piece.centre.y) * metres,
+                ];
+                let push = [newtons * piece.mass / all.max(EPSILON), 0.0];
+                one.solved.fighters[f].push_at(&one.solved.model, link, at, push);
             }
         }
         self.one_skeleton = Some(one);

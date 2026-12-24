@@ -882,6 +882,9 @@ impl World {
                         && matches!(self.bones[bone].part, BonePart::Rib | BonePart::Breastbone))
             })
             .collect();
+        if self.shove_on_skeleton(&trunk, newton_seconds, dt) {
+            return;
+        }
         let points: Vec<usize> = (0..self.points.len())
             .filter(|&point| {
                 let held = &self.point_holds[point];
@@ -1900,6 +1903,14 @@ impl World {
         };
         let s = side.index();
         let arm = [rig.upper_arms[s], rig.forearms[s], rig.hands[s]];
+        // On a skeleton solved whole the hand takes it, and the arm and all
+        // behind it bear it through their joints.
+        if self.on_skeleton(arm[2]) {
+            if let Some(hand) = self.bone_pieces.get(arm[2]).cloned().flatten() {
+                self.push_piece(&hand, subtract(at, hand.centre), impulse, dt);
+            }
+            return;
+        }
         let sheets: Vec<u8> = arm
             .iter()
             .filter_map(|&bone| self.bones.get(bone).map(|bone| bone.sheet))

@@ -547,6 +547,7 @@ impl World {
             self.record_met();
         }
         self.join_substeps(substeps);
+        self.end_skeletons_step();
         if finer > 1 {
             self.materials.substeps = usual;
             self.scale_soft_impulses(finer as f64);
