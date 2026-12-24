@@ -2347,10 +2347,11 @@ pub fn tool_lag(world: &World, input: &InputState) -> f64 {
     libm::hypot(input.x - tool.x, input.y - tool.y)
 }
 
-/// The tool touched tissue or bone on the last step.
+/// The tool touched tissue or bone on the last step. It touches only while it
+/// is pressed; what touches in a fight, which has no tool, is a fighter's fist.
 pub fn tool_touching(world: &World) -> bool {
     let debug = world.debug();
-    debug.tissue_contacts > 0 || debug.bone_contacts > 0
+    debug.down && (debug.tissue_contacts > 0 || debug.bone_contacts > 0)
 }
 
 /// Fastest any free tissue point moved since it was at `last_positions` one

@@ -2,15 +2,20 @@
 //! they play.
 
 use realistic_physics as rp;
-use rp::scenarios::{run, scenario, SCENARIO_HEIGHT, SCENARIO_WIDTH};
+use rp::scenarios::{
+    run, scenario, Figure, Play, Scenario, Strike, SCENARIO_HEIGHT, SCENARIO_WIDTH,
+};
 use rp::sound::{Cue, CueKind, Foley, Heard, Mixdown, SoundBank};
 
 /// Everything a tuned scenario sounded like, step by step.
 fn hear_scenario(name: &str) -> Vec<Heard> {
-    let scenario = scenario(name).unwrap_or_else(|| panic!("no scenario `{name}`"));
+    hear(&scenario(name).unwrap_or_else(|| panic!("no scenario `{name}`")))
+}
+
+fn hear(scenario: &Scenario) -> Vec<Heard> {
     let mut foley = Foley::new();
     let mut heard = Vec::new();
-    run(&scenario, SCENARIO_WIDTH, SCENARIO_HEIGHT, |_, _, world| {
+    run(scenario, SCENARIO_WIDTH, SCENARIO_HEIGHT, |_, _, world| {
         heard.push(foley.hear(world))
     });
     heard
@@ -75,6 +80,34 @@ fn a_full_hammer_blow_thuds_cracks_and_whooshes() {
             .any(|step| step.beds.rush > 0.5 && !step.beds.sharp),
         "the swing should rush through the air before it lands"
     );
+}
+
+/// The sandbox's boxer is struck by a tool, which sounds as it lands, though
+/// a boxer's own fists are heard as punches (v0.30 left every blow on him
+/// silent but for what it broke).
+#[test]
+fn a_tool_is_heard_landing_on_the_boxer() {
+    let hammer = hear_scenario("boxer_hammer_on_the_guard");
+    let hard = strongest(&hammer, CueKind::Thud);
+    assert!(hard > 0.3, "a sledgehammer on his guard thuds at {hard:.2}");
+    let bat = strongest(&hear_scenario("boxer_bat_on_the_belly"), CueKind::Thud);
+    assert!(bat > 0.3, "a bat on his belly thuds at {bat:.2}");
+    let knife = hear_scenario("boxer_knife_across_the_side");
+    assert!(cues(&knife, CueKind::Thud).is_empty(), "a knife thuds");
+    for (spec, kind) in [
+        ("fist:0.62,0.09:0.10,0.09:frames=6", CueKind::PunchHead),
+        ("fist:0.62,0.33:0.05,0.33:frames=6", CueKind::PunchBody),
+    ] {
+        let mut punch = Scenario::custom(Play::Swing(Strike::parse(spec).unwrap(), None));
+        punch.on = Figure::Boxer;
+        let heard = hear(&punch);
+        let landed = strongest(&heard, kind);
+        assert!(landed > 0.3, "{spec}: a {} of {landed:.2}", kind.name());
+        assert!(
+            cues(&heard, CueKind::Thud).is_empty(),
+            "{spec}: a fist thuds"
+        );
+    }
 }
 
 #[test]

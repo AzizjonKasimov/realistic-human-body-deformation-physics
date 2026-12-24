@@ -303,13 +303,13 @@ impl Foley {
                 .powf(1.3) as f32;
         }
 
-        // Side-view fighters' fists are heard as their punches, not as a
-        // tool (one is parked far off in a fight, its speed nil).
-        let fighting = self.listen_to_fighters(world, &mut heard);
+        // The boxers' own fists are heard as their punches, and a tool on
+        // them, in the sandbox, as it lands.
+        self.listen_to_fighters(world, &mut heard);
         // On the step a tool lands the solver has already slowed it, so the
         // blow is as fast as the faster of the two steps. The sandbox's bare
         // fist lands as a punch, on the head or the body as it struck.
-        if now.touching && !last.touching && !sharp && !fighting {
+        if now.touching && !last.touching && !sharp {
             let speed = now.speed.max(last.speed);
             if debug.tool == ToolMode::Fist {
                 let frame = crate::world_frame();
@@ -357,15 +357,14 @@ impl Foley {
         heard
     }
 
-    /// Hears the side-view fighters, if the world has any, and says whether
-    /// it does: each punch that landed this step, as hard as its fist was
-    /// fast and as what it struck sounds; each punch that set off, as a
-    /// whoosh; and each fighter whose body reached the floor as it fell,
-    /// as hard as it was falling.
-    fn listen_to_fighters(&mut self, world: &World, heard: &mut Heard) -> bool {
+    /// Hears the side-view fighters, if the world has any: each punch that
+    /// landed this step, as hard as its fist was fast and as what it struck
+    /// sounds; each punch that set off, as a whoosh; and each fighter whose
+    /// body reached the floor as it fell, as hard as it was falling.
+    fn listen_to_fighters(&mut self, world: &World, heard: &mut Heard) {
         let bodies = world.body_count();
         if !(0..bodies).any(|body| world.fighter_doing(body).is_some()) {
-            return false;
+            return;
         }
         let dt = world.materials().fixed_dt;
         let metres = metres_per_pixel();
@@ -418,7 +417,6 @@ impl Foley {
         for (kind, strength) in cues {
             self.cue(heard, kind, strength);
         }
-        true
     }
 
     fn cue(&mut self, heard: &mut Heard, kind: CueKind, strength: f32) {
