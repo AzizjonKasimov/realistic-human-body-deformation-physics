@@ -759,6 +759,18 @@ def main():
                 f'    <position name="{prefix}{name}_seat_drive" joint="{prefix}{name}_seat" kp="{SEAT_SPRING:g}" '
                 f'kv="{SEAT_DAMPING:g}" forcerange="{-SEAT_FORCE:g} {SEAT_FORCE:g}" ctrlrange="-0.3 0.3"/>'
             )
+        # The muscles of a whole foot's toes (`feet.rs`): two for each foot, one
+        # that presses them down, harder the further they are bent up, and one
+        # that lifts them, each switched on from 0 to 1.
+        for side, foot in zip(("lead", "rear"), rig["feet"]):
+            toes = toes_of.get(foot)
+            if not toes or "press" not in toes:
+                continue
+            straight, more, most = toes["press"]
+            told = f'joint="{prefix}toes{foot}" dyntype="filterexact" dynprm="{toes["muscle_seconds"]}" ctrlrange="0 1"'
+            out.append(f'    <general name="{prefix}{side}_toes_press" {told} gaintype="affine" '
+                       f'gainprm="{-straight:g} {-more:g} 0" forcerange="{-most:g} 0"/>')
+            out.append(f'    <general name="{prefix}{side}_toes_lift" {told} gaintype="fixed" gainprm="{toes["lift"]:g}"/>')
         return out
 
     def tendons(prefixes) -> list[str]:
@@ -820,6 +832,7 @@ def main():
         "strength_down": [h["strength_down_turn"] for h in hinges],
         "max_torque": [h["max_torque"] for h in hinges],
         "fastest": [h["fastest"] for h in hinges],
+        "toes": next((toes for toes in toes_of.values() if "press" in toes), None),
         "speed_strength_joints": SPEED_STRENGTH_JOINTS,
         "firm_soles": firm,
         "switching_joints": SWITCHING_JOINTS,

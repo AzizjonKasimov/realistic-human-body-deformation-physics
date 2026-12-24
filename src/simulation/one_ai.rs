@@ -250,6 +250,30 @@ pub(crate) fn free_turns(world: &World, body: usize, action: &[f32]) -> [f64; AC
     turns
 }
 
+/// Whether side-view fighter `body` stands on whole feet, whose toes' own
+/// muscles the AI's action works (`toes_asked`).
+pub(crate) fn whole_feet(world: &World, body: usize) -> bool {
+    world.bodies[body]
+        .fighter
+        .as_ref()
+        .is_some_and(|rig| rig.sprung_toes.is_some())
+}
+
+/// What the one AI's action asks of the toes of a fighter on whole feet, the
+/// lead foot's first, in the toes' two places after the joints': -1 presses
+/// them down their hardest, 1 lifts them, 0 leaves them to their spring
+/// (`feet.rs`), as an AI that never learned to use them does. None for a
+/// fighter on other feet.
+pub(crate) fn toes_asked(world: &World, body: usize, action: &[f32]) -> Option<[f64; 2]> {
+    whole_feet(world, body).then(|| {
+        [0, 1].map(|side| {
+            action
+                .get(POSE_JOINTS + side)
+                .map_or(0.0, |&asked| f64::from(asked).clamp(-1.0, 1.0))
+        })
+    })
+}
+
 /// How many numbers the one AI's action holds past its joints' and its
 /// toes' places for a fighter whose trunk turns (one built in a boxer's
 /// stance, `Materials::boxer_stance`): how far it turns its pelvis and its

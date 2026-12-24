@@ -69,16 +69,31 @@ from fighter_env import ACT, JOINTS, LEG_PLACES, OBS, PLACE  # noqa: E402
 MASKED = [60 + 16, 60 + 17]
 TOLD = list(MASKED)
 # What the AI does: each joint's aim (16), then its pelvis's and chest's
-# turn, the engine's outputs 18 and 19 (its 16 and 17, the toes', zero).
-OUTS = JOINTS + 2
+# turn, the engine's outputs 18 and 19, then what it asks of its toes'
+# muscles, the engine's 16 and 17 (`fighter_env.TOES`): last, so that an AI
+# from before it had them goes on as it was, asking them nothing
+# (`load_actor`). A run with `--still-toes` leaves them out altogether, for a
+# control beside one with them, which must be known before anything is sized.
+STILL_TOES = "--still-toes" in sys.argv
+OUTS = JOINTS + 2 + (0 if STILL_TOES else 2)
 TRUNK_OUTS = [JOINTS, JOINTS + 1]
 
 
 def engine_action(a: torch.Tensor) -> torch.Tensor:
-    """The AI's 18 actions as the engine's 20 (`one_ai::free_turns`,
-    `trunk_turns`): the toes' two places zero."""
-    zeros = torch.zeros(a.shape[0], ACT - OUTS, device=a.device, dtype=a.dtype)
-    return torch.cat([a[:, :JOINTS], zeros, a[:, JOINTS:]], dim=1)
+    """The AI's actions as the engine's 20 (`one_ai::free_turns`,
+    `toes_asked`, `trunk_turns`): the toes' two places, its last, zero for
+    18 actions, without them."""
+    trunk, toes = a[:, JOINTS:JOINTS + 2], a[:, JOINTS + 2:]
+    if toes.shape[1] == 0:
+        toes = torch.zeros_like(trunk)
+    return torch.cat([a[:, :JOINTS], toes, trunk], dim=1)
+
+
+def with_toes(rows: torch.Tensor, value: float = 0.0) -> torch.Tensor:
+    """A saved AI's numbers for each of its outputs ((outputs, ...)), of one from before it had
+    its toes, with `value` for theirs."""
+    missing = OUTS - rows.shape[0]
+    return rows if missing <= 0 else torch.cat([rows, torch.full((missing, *rows.shape[1:]), value, device=rows.device)])
 JAB_SEEN, CROSS_SEEN, AGE_SEEN = 54, 55, 56
 # The info columns logged (`pair_env.INFO_NAMES`, by name), how hard each landing on the head
 # turned it and the weight behind its fist last.
@@ -239,21 +254,14 @@ class Critic(nn.Module):
 
 def load_actor(actor: Actor, state: dict) -> None:
     """`actor` set from a saved one; an AI from before the trunk turned (16
-    outputs) gets the trunk's two at zero (the stance's turn), their trial
-    noise as a new AI's, and one from before it saw the other's body
+    outputs) gets the trunk's two at zero (the stance's turn), and one from
+    before it had its toes theirs at zero (at rest), their trial noise as a
+    new AI's, and one from before it saw the other's body
     (`fighter_env.BODY_PARTS`) no weight on it (`widened`)."""
     state = {k: v.clone() for k, v in state.items()}
     state["body.0.weight"] = widened(state["body.0.weight"])
-    outs = state["mean.weight"].shape[0]
-    if outs < OUTS:
-        device = state["mean.weight"].device
-        weight = torch.zeros(OUTS, WIDTH, device=device)
-        weight[:outs] = state["mean.weight"]
-        bias = torch.zeros(OUTS, device=device)
-        bias[:outs] = state["mean.bias"]
-        log_std = torch.full((OUTS,), math.log(0.3), device=device)
-        log_std[:outs] = state["log_std"]
-        state["mean.weight"], state["mean.bias"], state["log_std"] = weight, bias, log_std
+    for name, value in (("mean.weight", 0.0), ("mean.bias", 0.0), ("log_std", math.log(0.3))):
+        state[name] = with_toes(state[name], value)
     actor.load_state_dict(state)
 
 
@@ -444,6 +452,8 @@ def main():
                              "(pair_env.CROWDING; 0: nothing, as before 2026-12-21)")
     parser.add_argument("--crowding-room", type=float, help="how far apart the hips are left free of it, in body heights "
                                                             "(pair_env.CROWDING_ROOM; 0.45 when left out)")
+    parser.add_argument("--still-toes", action="store_true",
+                        help="leave the toes of whole feet to their spring (`OUTS`), for a control beside a run that uses them")
     parser.add_argument("--places", action="store_true",
                         help="give each fighter a place of its own, which its steps' keys move as far back as in, and pay "
                              "every moment for standing there, in place of the key's speed (pair_env.PLACES)")
@@ -525,7 +535,7 @@ def main():
             if rises and TOLD[0] in newly_seen:
                 raise SystemExit(f"--rises: {args.init} has not learned to get up; make it one that has (riser.py, merge_riser.py)")
             if "down_log_std" in saved:
-                down_log_std.copy_(saved["down_log_std"])
+                down_log_std.copy_(with_toes(saved["down_log_std"], math.log(args.down_noise)))
     if args.arm_noise > 0.0:
         with torch.no_grad():
             arms = [4, 5, 6, 10, 11, 12]

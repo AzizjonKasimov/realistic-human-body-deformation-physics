@@ -48,6 +48,15 @@
 //! 70 degrees: 42 in walking, 58 on the balls of the feet with the heels raised
 //! (Nawoczenski, Baumhauer and Umberger 1999), and usually 70 to 90 bent up by
 //! hand.
+//!
+//! The toes' own muscles press them down or lift them as the AI asks (the
+//! user's decision, 2026-12-24), beside the spring: asked nothing, they hang
+//! on it. Like every push on the toes, the muscles' goes to the whole foot, so
+//! they cannot tear the toes off. Pressing, they give 6.3 N m with the toes
+//! straight and 14.2 with them bent up 25 to 45 degrees (Goldmann and
+//! Brueggemann 2012, doi:10.1111/j.1469-7580.2012.01524.x), here on a line
+//! between and on down; lifting, 0.58 of what they press with straight, as the
+//! big toe's 52 N up is to its 89 N down (doi:10.3390/s23104654).
 
 use super::soft::Softness;
 use super::stance::{bone_frame, SOLE_HOLDS};
@@ -63,6 +72,16 @@ pub(super) const TOES_DOWN: f64 = 0.52;
 /// nothing on them: the spring's damping over its stiffness.
 pub(super) const TOES_STIFFNESS: f64 = 8.0;
 pub(super) const TOES_EASE: f64 = 0.05;
+
+/// How hard the toes' muscles press them down at their hardest, in newton
+/// metres: straight, more for each radian they are bent up, and at most.
+pub(super) const TOES_PRESS: [f64; 3] = [6.3, 12.9, 14.2];
+/// How hard they lift them at their hardest, in newton metres.
+pub(super) const TOES_LIFT: f64 = 3.7;
+/// How long the toes' muscles take to follow what is asked of them by most of
+/// the way, in seconds: the AI's aims' lag (`Materials::muscle_lag`, 0.02) and
+/// a muscle's switching on (0.015) together.
+pub(super) const TOES_MUSCLE_SECONDS: f64 = 0.035;
 
 /// The least the toes' tip reaches across from the ball, as a share of their
 /// length, for how hard their spring presses it on the floor: toes standing
@@ -100,6 +119,11 @@ pub struct SprungToes {
     /// fighter settles, whose weight comes on little by little
     /// (`World::press_toes`).
     strength: f64,
+    /// What the AI asks of their muscles, from -1, pressing them down their
+    /// hardest, to 1, lifting them; and how far the muscles that press and
+    /// those that lift are switched on toward it, as shares of their strength.
+    pub asked: f64,
+    pub pull: [f64; 2],
     /// Where along the floor their front stands.
     pub planted: f64,
     /// The impulse the floor gave their front last substep, which warm starts
@@ -110,6 +134,33 @@ pub struct SprungToes {
 }
 
 impl SprungToes {
+    /// How hard the spring and the muscles press the toes down bent up by
+    /// `bent`, in newton metres (up, below 0), and how much harder for each
+    /// radian more.
+    fn presses(&self, bent: f64) -> (f64, f64) {
+        let [press, lift] = self.pull;
+        let [straight, more, most] = TOES_PRESS;
+        let (pressing, stiffer) = match press * (straight + more * bent) {
+            muscles if muscles <= 0.0 => (0.0, 0.0),
+            muscles if muscles >= most => (most, 0.0),
+            muscles => (muscles, press * more),
+        };
+        let spring = TOES_STIFFNESS * self.strength;
+        (
+            spring * bent + pressing - lift * TOES_LIFT,
+            spring + stiffer,
+        )
+    }
+
+    /// How far up the toes are bent with nothing on them: where their spring
+    /// and their muscles balance, straight with the muscles at rest.
+    fn rests(&self) -> f64 {
+        let [press, lift] = self.pull;
+        let [straight, more, _] = TOES_PRESS;
+        ((lift * TOES_LIFT - press * straight) / (TOES_STIFFNESS + press * more))
+            .clamp(-TOES_DOWN, TOES_UP)
+    }
+
     /// Where the place `at` on the toes, in the foot's frame with them
     /// straight, lies with them bent up by `bent`: turned about the foot's far
     /// end.
@@ -142,6 +193,8 @@ struct Met {
     /// How far the floor bends them from straight, up positive, for their
     /// front to lie on it: within their range.
     bent: f64,
+    /// Whether it pushes them up, or curls them under.
+    up: bool,
     /// How far their front lies in the floor, in pixels, the toes at the end of
     /// their range: 0 within it.
     sunk: f64,
@@ -176,6 +229,8 @@ impl World {
                     front,
                     round,
                     strength: 1.0,
+                    asked: 0.0,
+                    pull: [0.0; 2],
                     planted: bone.b.x,
                     impulse: Vec2::default(),
                     grip: 0.0,
@@ -185,7 +240,8 @@ impl World {
     }
 
     /// How the floor meets the toes `toes` of a foot whose bone lies from `a`
-    /// to `b`, or `None` where they lie clear of it straight. Of the two ways
+    /// to `b`, or `None` where they lie clear of it at rest
+    /// (`SprungToes::rests`). Of the two ways
     /// round that lift their front out of it, bent up or curled under,
     /// the floor turns them the way they point already, on this side of
     /// straight down or beyond it. Taking curled toes the way they were bent
@@ -201,7 +257,7 @@ impl World {
         // `length` times the sine of its angle below the ball.
         let room = (self.floor_y - toes.round - b.y) / length;
         let lies = libm::atan2(straight.y, straight.x);
-        if straight.y / length <= room {
+        if libm::sin(lies + toes.up * toes.rests()) <= room {
             return None;
         }
         let flat = libm::asin(room.clamp(-1.0, 1.0));
@@ -217,23 +273,33 @@ impl World {
         };
         Some(Met {
             bent,
+            up: needed > toes.rests(),
             sunk,
             reach: (length * libm::cos(lies_bent).abs()).max(LEAST_REACH * length),
         })
     }
 
-    /// Notes how far each fighter's toes are bent as the substep begins.
-    pub(super) fn begin_toes(&mut self) {
+    /// Notes how far each fighter's toes are bent as the substep, `h` long,
+    /// begins, and switches their muscles on or off toward what is asked of
+    /// them, no harder than the fighter's muscles have left.
+    pub(super) fn begin_toes(&mut self, h: f64) {
         self.begin_fixed_bones();
-        for hold in &mut self.foot_holds {
-            if let Some(toes) = &mut hold.sprung {
+        let along = 1.0 - libm::exp(-h / TOES_MUSCLE_SECONDS);
+        for index in 0..self.foot_holds.len() {
+            let body = self.bones[self.foot_holds[index].bone].body as usize;
+            let strength = self.muscle_strength(body) * self.rock_tone(body);
+            if let Some(toes) = &mut self.foot_holds[index].sprung {
                 toes.began = toes.bent;
+                let asked = [-toes.asked, toes.asked].map(|share| share.clamp(0.0, 1.0) * strength);
+                for (pull, asked) in toes.pull.iter_mut().zip(asked) {
+                    *pull += along * (asked - *pull);
+                }
             }
         }
     }
 
     /// Bends each fighter's toes as far as the floor bends them where their
-    /// foot is now, or lets their spring straighten them as fast as it does
+    /// foot is now, or lets their spring and muscles bring them to rest as fast as they do
     /// over a substep `h` long, and turns their flesh with them
     /// (`carry_fixed_bones`): a fibre's length of flesh that weighs next to
     /// nothing beside what stands on it, so nothing is asked for it.
@@ -247,9 +313,10 @@ impl World {
                 continue;
             }
             let foot = self.bones[hold.bone];
-            let eased = toes.began / (1.0 + h / TOES_EASE);
+            let rests = toes.rests();
+            let eased = rests + (toes.began - rests) / (1.0 + h / TOES_EASE);
             let bent = match self.toes_met(&toes, foot.a, foot.b) {
-                Some(met) if met.bent >= 0.0 => met.bent.max(eased),
+                Some(met) if met.up => met.bent.max(eased),
                 Some(met) => met.bent.min(eased),
                 None => eased,
             };
@@ -338,8 +405,8 @@ impl World {
 
     /// The floor pushes the front of the toes of the standing foot whose hold
     /// is `index` and whose piece is `piece` (`solve_foot_holds`), and the
-    /// foot takes the push where they stand on it: as hard as the spring at the
-    /// ball presses them down, bent as they are, and past the end of their
+    /// foot takes the push where they stand on it: as hard as the spring and the
+    /// muscles at the ball press them down, bent as they are, and past the end of their
     /// range as firmly as the floor holds an end of the foot up; never down,
     /// and across no harder than its grip.
     pub(super) fn solve_sprung_toes(&mut self, index: usize, piece: &sides::BonePiece, h: f64) {
@@ -358,11 +425,12 @@ impl World {
         let sinks = (rib_cage::carried(foot.a, foot.b, under).y - at.y) / h;
         let mass_y = 1.0 / self.give_to_floor(piece, at);
         let (firm, firm_damping) = self.foot_hold_spring();
-        let spring =
-            TOES_STIFFNESS * toes.strength * self.newton_metres() / (met.reach * met.reach);
-        // How far the spring is pressed, as the front would be in the floor
-        // with the toes straight.
-        let pressed = met.bent.abs() * met.reach;
+        let (moment, stiffness) = toes.presses(met.bent);
+        let spring = stiffness * self.newton_metres() / (met.reach * met.reach);
+        // How far the spring and the muscles are pressed, as the front would be
+        // in the floor with the toes at rest.
+        let against = if met.up { moment } else { -moment };
+        let pressed = against.max(0.0) / stiffness.max(EPSILON) * met.reach;
         let (stiffness, damping, error) = if met.sunk > 0.0 {
             (firm, firm_damping, met.sunk + spring * pressed / firm)
         } else {
@@ -616,6 +684,79 @@ mod tests {
         }
     }
 
+    /// Moves both fighters up by `up` pixels.
+    fn raise_body(world: &mut World, up: f64) {
+        for point in &mut world.points {
+            point.position.y -= up;
+            point.previous.y -= up;
+        }
+        for bone in &mut world.bones {
+            for at in [
+                &mut bone.a,
+                &mut bone.b,
+                &mut bone.previous_a,
+                &mut bone.previous_b,
+            ] {
+                at.y -= up;
+            }
+        }
+    }
+
+    /// How hard fighter 0's rear toes press the floor, in newton metres about the
+    /// ball, averaged over the last half of a second in its stance with its AI
+    /// asking `asked` of them, and how far they are bent then.
+    fn asked_of_the_toes(asked: f64, lifted_foot: bool) -> (f64, f64) {
+        let mut world = fighters();
+        let rear = foot(&world, 0, 1).0.bone;
+        let (mut newtons, mut bent) = (0.0, 0.0);
+        if lifted_foot {
+            // Hung in the air, with nothing to pull it down.
+            world.materials.gravity = 0.0;
+            raise_body(&mut world, 0.15 * STANDARD_FIGHTER);
+        }
+        for step in 0..60 {
+            if let Some(mover) = world.bodies[0].mover.as_mut() {
+                mover.driven = Some(Driven {
+                    pose: Stance::WholeFeet.pose(),
+                    turns: [0.0; 16],
+                    toes: [0.0, asked],
+                    trunk: None,
+                });
+            }
+            let dt = world.materials.fixed_dt;
+            world.step(dt, &InputState::default(), SCENARIO_WIDTH);
+            if step >= 30 {
+                let hold = foot(&world, 0, 1).0;
+                assert_eq!(hold.bone, rear);
+                newtons += borne(&world, &hold)[2] / 30.0;
+                bent += hold.sprung.unwrap().bent / 30.0;
+            }
+        }
+        (newtons, bent)
+    }
+
+    /// The toes press the floor harder when the AI presses with them and let it
+    /// go when it lifts them, and with the floor away they curl under and rise by
+    /// their own muscles, within their range, where they lay straight on their
+    /// spring alone.
+    #[test]
+    fn the_ai_presses_and_lifts_its_toes() {
+        let [pressed, still, lifted] =
+            [-1.0, 0.0, 1.0].map(|asked| asked_of_the_toes(asked, false).0);
+        assert!(
+            pressed > 1.4 * still && lifted < 0.7 * still,
+            "the floor bears the rear toes with {pressed:.0} N pressed, {still:.0} at rest, {lifted:.0} lifted"
+        );
+        let [curled, hanging, raised] =
+            [-1.0, 0.0, 1.0].map(|asked| asked_of_the_toes(asked, true).1.to_degrees());
+        assert!(
+            (-20.0..-12.0).contains(&curled)
+                && hanging.abs() < 3.0
+                && (20.0..29.0).contains(&raised),
+            "off the floor the toes stand {curled:.0} degrees pressed, {hanging:.0} at rest, {raised:.0} lifted"
+        );
+    }
+
     /// What pushes the toes pushes the whole foot: a push of a man's weight up
     /// and back on their flesh alone lifts the foot off the floor, the toes with
     /// it, their base at its ball and their length theirs. Hung on a joint, the
@@ -664,20 +805,7 @@ mod tests {
     fn a_foot_that_lands_fast_holds_together() {
         let mut world = fighters();
         let up = 0.05 * STANDARD_FIGHTER;
-        for point in &mut world.points {
-            point.position.y -= up;
-            point.previous.y -= up;
-        }
-        for bone in &mut world.bones {
-            for at in [
-                &mut bone.a,
-                &mut bone.b,
-                &mut bone.previous_a,
-                &mut bone.previous_b,
-            ] {
-                at.y -= up;
-            }
-        }
+        raise_body(&mut world, up);
         let px_per_m = 1000.0 / world.mm_per_px();
         world.set_body_velocity(Vec2 {
             x: 0.0,

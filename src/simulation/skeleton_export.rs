@@ -448,7 +448,7 @@ fn print_skeleton() {
             .map_or("null".to_string(), |toes| {
                 let bone = &world.bones[toes.bone];
                 format!(
-                    "{{\"bone\": {}, \"turns_at\": {}, \"front\": {}, \"round_m\": {:.6}, \"bent\": {:.6}, \"range\": {}, \"stiffness\": {}, \"damping\": {}}}",
+                    "{{\"bone\": {}, \"turns_at\": {}, \"front\": {}, \"round_m\": {:.6}, \"bent\": {:.6}, \"range\": {}, \"stiffness\": {}, \"damping\": {}, \"press\": {}, \"lift\": {}, \"muscle_seconds\": {}}}",
                     toes.bone,
                     pair(own(bone.a)),
                     pair(own(world.toes_front(foot))),
@@ -457,6 +457,9 @@ fn print_skeleton() {
                     numbers(&[-super::feet::TOES_DOWN, super::feet::TOES_UP]),
                     super::feet::TOES_STIFFNESS,
                     super::feet::TOES_STIFFNESS * super::feet::TOES_EASE,
+                    numbers(&super::feet::TOES_PRESS),
+                    super::feet::TOES_LIFT,
+                    super::feet::TOES_MUSCLE_SECONDS,
                 )
             });
         let xs: Vec<f64> = held.iter().map(|p| p.0).collect();

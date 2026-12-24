@@ -810,11 +810,13 @@ impl World {
         // Where its feet stand now, for where the game and the other
         // fighter take it to stand (`World::fighter_stands`).
         let feet = self.fighter_feet(body);
+        let toes = one_ai::toes_asked(self, body, chosen)
+            .unwrap_or([turned[POSE_JOINTS], turned[POSE_JOINTS + 1]]);
         if let Some(mover) = self.bodies[body].mover.as_mut() {
             mover.driven = Some(Driven {
                 pose: rig.stance.pose(),
                 turns,
-                toes: [turned[POSE_JOINTS], turned[POSE_JOINTS + 1]],
+                toes,
                 trunk,
             });
             if let Some(feet) = feet {
@@ -853,6 +855,12 @@ impl World {
             // aims stands among its last action's, which stiff feet
             // leave unused (`ppo.TOLD`, `pair_env.DOWN_SEEN`). An AI
             // that has not practised getting up never reads that place.
+            // (What it asked of a whole foot's toes it does not see.)
+            if one_ai::whole_feet(self, body) {
+                for place in seen.iter_mut().skip(base + POSE_JOINTS).take(2) {
+                    *place = 0.0;
+                }
+            }
             if let Some(told) = seen.get_mut(base + POSE_JOINTS) {
                 if ai.down {
                     *told = 1.0;
