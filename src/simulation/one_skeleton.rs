@@ -172,6 +172,12 @@ impl World {
         }
         let mut model = Model::read(SKELETON);
         model.step = self.materials.fixed_dt / self.materials.substeps.max(1) as f64;
+        if tuning::trying("firm_stops") {
+            for joint in &mut model.joints {
+                joint.stop.reference = [2.0 * model.step, 1.0];
+                joint.stop.impedance = [0.95, 0.99, 0.01, 0.5, 2.0];
+            }
+        }
         for place in STEADY {
             let joint = model.joint(HINGES[place]);
             if !tuning::trying("neck_weight") {
