@@ -459,8 +459,12 @@ struct ToolStrike {
 
 /// How a side-view fighter's fist presses in what it lands on, within the
 /// substep in which it touches the skin (`World::land_strikes`): it dents the
-/// flesh and bone under its knuckles, and the dent carries no momentum of its
-/// own, since its blow moves what it struck (`World::land_fist_blows`). Moved
+/// flesh under its knuckles, and the dent carries no momentum of its own and
+/// moves no bone, since its blow moves what it struck, over the 8 ms a punch's
+/// push lasts (`World::land_fist_blows`). Set aside by the dent as well, the
+/// chest's top jumped 7 to 17 mm in one substep, left its arms behind, and a
+/// shoulder slipped out of place in 6 of 400 random fights, against 1 without
+/// (2026-12-24, `print_joint_slips`). Moved
 /// by both, a struck head was pushed twice for the one hit, and turned 15 to
 /// 22 rad/s within a blow where either alone turned it 9 to 15 (2026-12-16,
 /// `print_hit_anatomy`).
@@ -2000,7 +2004,6 @@ impl World {
         let initial_bone_count = self.bones.len();
         for i in 0..initial_bone_count {
             let mut bone = self.bones[i];
-            let (a_before, b_before) = (bone.a, bone.b);
             // Tools pass the spine.
             if bone.kind == BoneKind::Spine || strike.spares.holds(bone.body, bone.sheet) {
                 continue;
@@ -2129,42 +2132,41 @@ impl World {
                 );
                 let middle = (from + to) * 0.5;
                 let reach = 1.0 / ((1.0 - middle).powi(2) + middle.powi(2));
-                bone.a = add(bone.a, scale(push, (1.0 - middle) * reach));
-                bone.b = add(bone.b, scale(push, middle * reach));
+                // A fighter's fist moves no bone as it dents the flesh over it:
+                // its blow does ([`Dent`]).
+                if strike.dent.is_none() {
+                    bone.a = add(bone.a, scale(push, (1.0 - middle) * reach));
+                    bone.b = add(bone.b, scale(push, middle * reach));
+                }
                 let mass = (bone.rest_length
                     * bone.radius
                     * bone.radius
                     * self.materials.tool_bone_mass_scale)
                     .max(1.0);
                 given = add(given, scale(push, mass / dt));
-                let pressed = bone_point(bone, middle);
-                apply_bone_torque(
-                    &self.materials,
-                    &mut self.debug,
-                    &mut bone,
-                    pressed,
-                    Vec2 {
-                        x: normal.x * direct_load * 0.16 * strike.profile.rebound_scale
-                            + velocity.x
-                                * contact
-                                * strike.profile.bone_load_scale
-                                * 0.22
-                                * strike.profile.drag_scale,
-                        y: normal.y * direct_load * 0.16 * strike.profile.rebound_scale
-                            + velocity.y
-                                * contact
-                                * strike.profile.bone_load_scale
-                                * 0.22
-                                * strike.profile.drag_scale,
-                    },
-                );
-            }
-            // A dent carries no momentum of its own ([`Dent`]).
-            if strike.dent.is_some() && trying("dent_leaves_bones") {
-                (bone.a, bone.b) = (a_before, b_before);
-            } else if strike.dent.is_some() {
-                bone.previous_a = add(bone.previous_a, subtract(bone.a, a_before));
-                bone.previous_b = add(bone.previous_b, subtract(bone.b, b_before));
+                if strike.dent.is_none() {
+                    let pressed = bone_point(bone, middle);
+                    apply_bone_torque(
+                        &self.materials,
+                        &mut self.debug,
+                        &mut bone,
+                        pressed,
+                        Vec2 {
+                            x: normal.x * direct_load * 0.16 * strike.profile.rebound_scale
+                                + velocity.x
+                                    * contact
+                                    * strike.profile.bone_load_scale
+                                    * 0.22
+                                    * strike.profile.drag_scale,
+                            y: normal.y * direct_load * 0.16 * strike.profile.rebound_scale
+                                + velocity.y
+                                    * contact
+                                    * strike.profile.bone_load_scale
+                                    * 0.22
+                                    * strike.profile.drag_scale,
+                        },
+                    );
+                }
             }
             let should_fracture =
                 self.can_fracture_bone(bone) && bone.break_load > bone.fracture_impulse;
@@ -2421,5 +2423,64 @@ mod tests {
             x > 20.0,
             "the point goes back out ahead of the tool, not out behind it: x = {x:.1}"
         );
+    }
+
+    /// A fighter's fist landing on another's chest presses its flesh in and
+    /// moves none of its bones: the blow does that, over the substeps after.
+    /// Set aside at once, the chest's top left its arms behind and its
+    /// shoulders slipped.
+    #[test]
+    fn a_landing_fist_sets_no_bone_aside() {
+        let mut world = create_lone_boxer(Materials::default());
+        let rig = world.bodies[0].fighter.clone().expect("a fighter");
+        let chest = world.bones[rig.thoracic];
+        let at = midpoint(chest.a, chest.b);
+        let metre = 1000.0 / world.mm_per_px();
+        // From in front of him, at a cross's speed, to the skin and on.
+        let ahead = Vec2 { x: 1.0, y: 0.0 };
+        let front = world
+            .points
+            .iter()
+            .filter(|point| {
+                (point.position.y - at.y).abs() < 0.02 * metre && point.sheet == chest.sheet
+            })
+            .map(|point| point.position.x)
+            .fold(at.x, f64::max);
+        let dt = world.materials.fixed_dt / 4.0;
+        let to = Vec2 { x: front, y: at.y };
+        let from = add(to, scale(ahead, 7.0 * dt * metre));
+        let bones: Vec<(Vec2, Vec2)> = world.bones.iter().map(|bone| (bone.a, bone.b)).collect();
+        let flesh: Vec<Vec2> = world.points.iter().map(|point| point.position).collect();
+        world.land_fist(
+            ThrownFist {
+                spares: Spared::default(),
+                weight: 1.0,
+                from,
+                to: add(to, scale(ahead, -0.02 * metre)),
+                heading: scale(ahead, -1.0),
+                dent: Dent {
+                    sink: 0.02 * metre,
+                    share: 0.25,
+                },
+            },
+            dt,
+        );
+        let pressed = world
+            .points
+            .iter()
+            .zip(&flesh)
+            .map(|(point, was)| distance(point.position, *was))
+            .fold(0.0, f64::max);
+        assert!(pressed > 0.0, "the fist pressed no flesh");
+        let loaded = world.bones.iter().any(|bone| bone.load > 0.0);
+        assert!(loaded, "no bone under the fist bore its load");
+        for (index, (bone, was)) in world.bones.iter().zip(&bones).enumerate() {
+            assert_eq!(
+                (bone.a, bone.b),
+                *was,
+                "bone {index}, {:?}, jumped",
+                bone.part
+            );
+        }
     }
 }
