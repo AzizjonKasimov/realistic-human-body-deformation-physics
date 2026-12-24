@@ -344,8 +344,17 @@ impl World {
     /// in where the step will carry them, as the step's prediction and the
     /// tool's shoves left them; each moves from where it began the step at
     /// that velocity instead, and ends with `previous` a step behind again.
+    ///
+    /// A step in which a tool strikes the belly fast takes more substeps than
+    /// the others (`World::finer_substeps`).
     pub(super) fn solve_motion(&mut self, dt: f64, width: f64, floor_y: f64) {
-        let substeps = self.materials.substeps.max(1);
+        let usual = self.materials.substeps.max(1);
+        let finer = self.finer_substeps(dt);
+        let substeps = usual * finer;
+        if finer > 1 {
+            self.materials.substeps = substeps;
+            self.scale_soft_impulses(1.0 / finer as f64);
+        }
         let h = dt / substeps as f64;
         // A cut makes its ghosts only once a step's motion is solved
         // (`cuts.rs`), so whether there are any holds for the whole step. A
@@ -360,8 +369,11 @@ impl World {
             self.solver_progress = (substep + 1) as f64 / substeps as f64;
             self.mark_trace_time(substep as f64 / substeps as f64);
             // How each fighter's head turns as the substep begins, from how
-            // it turned over the last (`knockout.rs`).
-            self.timed("heads", |world| world.watch_heads(h));
+            // it turned over the last (`knockout.rs`), watched as often in a
+            // step of more substeps.
+            if substep % finer == 0 {
+                self.timed("heads", |world| world.watch_heads(h, h * finer as f64));
+            }
             // Points, the outline's hold on them, the cuts' ghosts, then the
             // bones: each a phase of its own, so a trace names which moved
             // what. Each foot's flesh push over the last substep, for its
@@ -411,6 +423,8 @@ impl World {
             // Where bones may meet the skin round them from inside this
             // substep (`skin_hold.rs`).
             self.timed("bones in skin", |world| world.measure_skin_holds(h));
+            // Where a tool that presses the belly has got to (`press.rs`).
+            self.timed("tool contact", |world| world.begin_press(h));
             self.begin_shaped_bones();
             if self.materials.warm_starting {
                 self.warm_start_soft(h);
@@ -446,6 +460,14 @@ impl World {
                 // anything that presses the flesh: none of them reads where
                 // the flesh is, so it follows once for them all.
                 self.timed("flesh follows", Self::move_flesh_with_sides);
+                // The wall of the belly, with the tool that presses it.
+                let wall = if self.press.is_some() {
+                    "tool contact"
+                } else {
+                    "front wall"
+                };
+                self.timed(wall, |world| world.solve_front_walls(h));
+                self.timed("tool contact", |world| world.solve_press(h));
                 self.timed("tool contact", Self::solve_tool_contact);
                 self.timed("bones", Self::solve_bones);
                 self.timed("fragment-bone", Self::solve_bone_fragment_bone_contacts);
@@ -507,6 +529,10 @@ impl World {
             self.record_met();
         }
         self.join_substeps(substeps);
+        if finer > 1 {
+            self.materials.substeps = usual;
+            self.scale_soft_impulses(finer as f64);
+        }
         self.clashes.clear();
         self.foot_pieces.clear();
         self.bone_pieces.clear();
@@ -727,6 +753,10 @@ impl World {
         });
         self.timed("warm start: joints", |world| world.warm_start_joints(h));
         self.timed("warm start: sleeves", |world| world.warm_start_sleeves(h));
+        self.timed("warm start: front wall", |world| {
+            world.warm_start_front_walls(h)
+        });
+        self.timed("tool contact", |world| world.warm_start_press(h));
         self.timed("warm start: flesh follows", Self::move_flesh_with_sides);
     }
 
@@ -857,8 +887,62 @@ impl World {
         self.joint_sides = sides;
     }
 
+    /// Makes the impulse every soft constraint carries from substep to
+    /// substep `share` as large, as the substeps get so much shorter or
+    /// longer, so that each goes on pulling as hard.
+    fn scale_soft_impulses(&mut self, share: f64) {
+        for spring in &mut self.springs {
+            spring.impulse *= share;
+        }
+        for area in &mut self.areas {
+            area.impulse *= share;
+        }
+        for attachment in &mut self.attachments {
+            attachment.impulse *= share;
+        }
+        for attachment in &mut self.bone_attachments {
+            attachment.impulse = scale(attachment.impulse, share);
+        }
+        for hold in &mut self.point_holds {
+            hold.posture_impulse = scale(hold.posture_impulse, share);
+        }
+        for hold in &mut self.hip_holds {
+            hold.impulse = scale(hold.impulse, share);
+            hold.tilt_impulse *= share;
+        }
+        for hold in &mut self.foot_holds {
+            hold.impulse = hold.impulse.map(|impulse| scale(impulse, share));
+            hold.grip = hold.grip.map(|grip| grip * share);
+            if let Some(toes) = &mut hold.toes {
+                toes.impulse = scale(toes.impulse, share);
+                toes.grip *= share;
+            }
+        }
+        for end in &mut self.bony_ends {
+            end.impulse = scale(end.impulse, share);
+        }
+        for joint in &mut self.bone_joints {
+            joint.impulse *= share;
+            joint.hold_impulse = scale(joint.hold_impulse, share);
+            joint.angular_impulse *= share;
+            joint.drive_impulse *= share;
+        }
+        for sleeve in &mut self.sleeves {
+            sleeve.impulse *= share;
+        }
+        for wall in &mut self.front_walls {
+            wall.scale_impulses(share);
+        }
+        if let Some(press) = &mut self.press {
+            press.scale_impulses(share);
+        }
+    }
+
     /// Starts every soft constraint afresh, with no impulse carried over.
     fn forget_soft_impulses(&mut self) {
+        for wall in &mut self.front_walls {
+            wall.scale_impulses(0.0);
+        }
         for spring in &mut self.springs {
             spring.impulse = 0.0;
         }

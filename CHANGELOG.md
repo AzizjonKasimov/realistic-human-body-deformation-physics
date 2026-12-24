@@ -2,6 +2,11 @@
 
 What each version of Realistic Physics changed, newest first. The game shows its version on the start screen and in its bottom-left corner, and every Short made from the game shows the version it was made with. Only the newest version is online.
 
+## v0.31 (2026-12-24)
+
+- The sandbox boxer's belly is as firm as a real one. A blow there dents it and leaves a bruise. Before, the tool sank in twice as deep, and the skin tore open even under a slow one.
+- A hard swing of the sledgehammer into his belly now leaves it closed, or with a small tear or two, where it used to lie wide open.
+
 ## v0.30.2 (2026-12-24)
 
 - The app's icon shows the sandbox's new body.

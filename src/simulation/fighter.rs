@@ -1559,6 +1559,7 @@ pub fn create_lone_boxer(mut materials: Materials) -> World {
     let mut settings = super::ai_fighters::built_in_body();
     settings.extend(crate::scenarios::settings_given());
     materials.skin_hold_answered = true;
+    materials.firm_belly = true;
     crate::apply_settings(&mut materials, &settings).expect("settings checked as given");
     let body = kept_side_fighter(materials);
     let pair = side_fighters_from(body, SHADOW_AHEAD);
@@ -1580,6 +1581,9 @@ pub fn create_lone_boxer(mut materials: Materials) -> World {
         }
     }
     world.add_insides();
+    if world.materials.firm_belly {
+        world.firm_belly();
+    }
     world.hand_fighters_to_the_ais();
     world
 }

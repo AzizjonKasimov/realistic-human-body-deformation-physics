@@ -49,9 +49,6 @@ const THROWN_HARDER: &str =
 const BROKEN_SHIN: &str =
     "AAOS OrthoInfo: with a broken shin comes the inability to walk or bear weight on the leg";
 
-/// Why the engine cannot meet a check yet.
-const SOFT_BELLY: &str = "his belly gives way about twice as far as a real one, so the skin round the tool is stretched past what it bears";
-
 /// A [`RealCheck`] built as a constant, so a scenario's list of them lasts as
 /// long as the program.
 macro_rules! check {
@@ -185,6 +182,8 @@ const HAMMER_SLOWLY_ON_THE_GUARD: &[GestureStep] =
     &blow_at((0.40, 0.26), (0.05, 0.26), (60, 12, 110));
 const HAMMER_THROUGH_THE_GUARD: &[GestureStep] = &blow_at((0.80, 0.30), (0.0, 0.30), (60, 9, 120));
 const HAMMER_ON_THE_BELLY: &[GestureStep] = &blow_at((0.40, 0.42), (0.04, 0.42), (60, 16, 100));
+const HAMMER_HARD_ON_THE_BELLY: &[GestureStep] =
+    &blow_at((0.75, 0.42), (0.02, 0.42), (60, 16, 120));
 const BAT_ON_THE_SHIN: &[GestureStep] = &blow_at((0.55, 0.80), (0.05, 0.80), (60, 10, 110));
 const BAT_HARD_ON_THE_SHIN: &[GestureStep] = &blow_at((0.90, 0.82), (0.0, 0.82), (60, 6, 120));
 /// Brought down on his forehead over the fists he holds up.
@@ -529,6 +528,7 @@ pub fn scenarios() -> Vec<Scenario> {
             &[
                 check!(Bruises, Always, BRUISE),
                 check!(BreaksAnyBone, Rarely, RIBS),
+                check!(OpensSkin, Rarely, BLUNT_SPLIT),
             ],
         ),
         // A knife drawn across his side at about 1 m/s.
@@ -655,7 +655,23 @@ pub fn scenarios() -> Vec<Scenario> {
             &[
                 check!(Bruises, Always, BRUISE),
                 check!(BreaksAnyBone, Never, RIBS),
-                check!(OpensSkin, Rarely, BLUNT_SPLIT, gap: SOFT_BELLY),
+                check!(OpensSkin, Rarely, BLUNT_SPLIT),
+            ],
+        ),
+        // Swung there hard, at about 5 m/s, 56 J: it dents his belly and leaves
+        // it closed, as nothing hard lies behind it to split the skin on. His
+        // belly shows no higher than the head of the hammer between his elbow
+        // and his thigh, and in a third of the runs it catches the elbow too and
+        // breaks the forearm.
+        play(
+            "boxer_hammer_hard_on_the_belly",
+            "high",
+            ToolMode::Heavy,
+            HAMMER_HARD_ON_THE_BELLY,
+            struck,
+            &[
+                check!(Bruises, Always, BRUISE),
+                check!(OpensSkin, Rarely, BLUNT_SPLIT),
             ],
         ),
         // A bat into the front shin at about 6 m/s, 15 J.
@@ -734,7 +750,7 @@ pub fn scenarios() -> Vec<Scenario> {
             punched,
             &[
                 check!(Bruises, Usually, BRUISE),
-                check!(OpensSkin, Rarely, PUNCH_BODY_CUT, gap: SOFT_BELLY),
+                check!(OpensSkin, Rarely, PUNCH_BODY_CUT),
                 check!(Breaks(BonePart::Rib), Rarely, PUNCH_RIBS),
             ],
         ),

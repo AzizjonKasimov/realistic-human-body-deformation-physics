@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 
 mod ai_fighters;
+mod belly;
 mod bending;
 mod blood;
 mod bodies;
@@ -37,6 +38,7 @@ mod phases;
 mod pieces;
 pub mod policy;
 mod practice_pool;
+mod press;
 #[cfg(test)]
 mod properties;
 mod reading;
@@ -709,6 +711,13 @@ pub struct Materials {
     /// skin lies on does. Off as built, so that the game's fighters fight as
     /// they have; the lone boxer has it on (2026-12-24).
     pub skin_hold_answered: bool,
+    /// Whether the belly gives only as far as a real one (`belly.rs`): its
+    /// insides cannot be squeezed smaller, a wall holds them in from the
+    /// breastbone to the pubic bone, and a blunt tool meets it as a solid body
+    /// (`press.rs`). Off as built, so that the game's fighters, whom nobody
+    /// punches there, fight as they have; the lone boxer has it on
+    /// (2026-12-24).
+    pub firm_belly: bool,
     /// How many times as fast as holding still the side-view fighters' arm
     /// muscles tire shortening at their fastest, as they do throwing a punch
     /// (`fatigue.rs`): 1 at the rates measured on muscles holding still, and
@@ -989,6 +998,7 @@ impl Default for Materials {
             spine_stiffness: 1.0,
             fighter_rib_cage: false,
             skin_hold_answered: false,
+            firm_belly: false,
             muscle_fatigue: fatigue::FAST_FATIGUE,
             hip_hold_damping_ratio: 1.0,
             // Living skin's Young's modulus is about 0.5-0.6 MPa at small
@@ -1275,6 +1285,8 @@ pub struct PointHold {
     /// fighter's skull or clenched fist, and moves with it as part of it
     /// (`shaped_bones.rs`): its posture binds it to that bone alone.
     pub bony: bool,
+    /// Whether the point is of a firm belly's flesh (`belly.rs`).
+    pub belly: bool,
 }
 
 /// A fiber of tissue as the solver reads it on every pass of every substep:
@@ -2552,6 +2564,13 @@ pub struct World {
     /// Each bone a tool presses this substep, which its joints hold on its
     /// light bone alone (`World::measure_tool_pressed`).
     tool_pressed: Vec<bool>,
+    /// The front wall of each firm belly (`belly.rs`), and the tool that
+    /// presses one this step (`press.rs`).
+    front_walls: Vec<belly::FrontWall>,
+    press: Option<press::Press>,
+    /// A weight let go at a belly, to measure how it gives.
+    #[cfg(test)]
+    ram: Option<belly::Ram>,
 }
 
 impl Default for World {
@@ -2669,6 +2688,10 @@ impl World {
             settling: Vec::new(),
             rests: Vec::new(),
             tool_pressed: Vec::new(),
+            front_walls: Vec::new(),
+            press: None,
+            #[cfg(test)]
+            ram: None,
         }
     }
 
@@ -3232,6 +3255,8 @@ impl World {
         self.fresh_skin_cuts.clear();
         self.acting(Actor::Tool);
         self.timed("tool sweep", |world| world.move_tool(input, dt));
+        #[cfg(test)]
+        self.fly_ram(dt);
         self.acting(Actor::Tissue);
         self.timed("organs", |world| {
             world.update_organ_anchors();
