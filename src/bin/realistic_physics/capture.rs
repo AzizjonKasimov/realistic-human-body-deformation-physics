@@ -435,6 +435,9 @@ pub async fn run(request: CaptureRequest) {
             });
         }
         app.pointer_down = input.down;
+        if request.body_frame.is_none() && !request.side {
+            app.follow_body(width as f32, dt);
+        }
         if let Some(degrees) = request.bend {
             // Forward, held a moment, back through the stance, held, and up
             // again, as smoothly as a person bends.
