@@ -24,7 +24,7 @@ use super::reading::fighter_of;
 use super::sides::BonePiece;
 use super::stance::speed_strength;
 use super::*;
-use crate::skeleton::{Model, Pulls, Skeletons, Softness};
+use crate::skeleton::{Answer, Model, Pulls, Skeletons, Softness};
 
 /// The skeleton as MuJoCo compiled it from the engine's own
 /// (`tools/motion/mujoco/export_skeleton.py`).
@@ -52,22 +52,26 @@ const HINGES: [&str; 16] = [
 /// Those of them whose muscles do not weaken with speed in the practice
 /// (`build_model.SPEED_STRENGTH_JOINTS`): the neck's and the head's.
 const STEADY: [usize; 2] = [2, 3];
-/// How firmly the joints stop at the ends of their ranges, as today's own do:
-/// a level of the back with about 6,000 N m for each radian past it
-/// (`spine::STOP_STIFFNESS`), taking nearly all of a push at once and brought
-/// back as fast as a step allows; every other joint as a spring at a quarter
-/// of the substep rate (`World::solve_joint_limit`). The practice's copy stops
-/// them 3 to 18 times softer: a limp body lying on its folded back bent it 59
-/// degrees past its end (2026-12-25).
-const BACK_STOP: [f64; 5] = [0.95, 0.99, 0.01, 0.5, 2.0];
-const LIMB_STOP_SECONDS: f64 = 0.0119;
-/// The turning weight the practice's copy puts on the neck's and the head's
-/// joints (`build_model.NECK_ARMATURE`), to keep their muscles from shaking
-/// them step by step, in kg m²: none here, where those muscles build their
-/// force slowly (`JointDrive::rise`) and cannot. With it a blow of 16 N s on
-/// the jaw turned the head by 23 rad/s where the engine's own neck, fitted to
-/// real ones, lets it turn by 31 (`print_head_impulse`, 2026-12-25).
-const NECK_WEIGHT: f64 = 0.0;
+/// How firmly a joint stops at the ends of its range, as today's own do
+/// (`World::solve_joint_limit`, and a level of the back's ligaments,
+/// `spine::STOP_STIFFNESS`): nearly all of its turning past the end is taken
+/// within a substep, and it is brought back as fast as one allows. The
+/// practice's copy stops them 3 to 18 times softer: a limp body lying on its
+/// folded back bent it 59 degrees past its end, and a struck head went twice as
+/// far past its own and sprang back harder (2026-12-25).
+const STOP: [f64; 5] = [0.95, 0.99, 0.01, 0.5, 2.0];
+/// How much the neck's own discs and ligaments slow each of its two joints, in
+/// N m s/rad: models of the neck fitted to crash tests slow each of its 8 small
+/// joints from the chest to the skull by 1.5 (doi:10.1007/s11044-015-9461-z),
+/// and each joint here stands for four of them in a row. The practice's copy has
+/// a turning weight of 0.01 kg m² there instead, against its muscles' shaking
+/// (`build_model.NECK_ARMATURE`), which muscles that build their force slowly
+/// need not (`skeleton::Answer`); with it a blow of 16 N s on the jaw turned the
+/// head by 23 rad/s, where the engine's own neck, fitted to real ones, lets it
+/// turn by 31. With neither the head turned as fast as that but sprang back
+/// twice as far, and the flesh of the neck and the chest tore four times as
+/// often as it had (`print_head_impulse`, `print_torn_places`, 2026-12-25).
+const NECK_DAMPING: f64 = 0.375;
 /// The trunk's slides, the shoulders' and the hips', by their hinges' places.
 const SEATS: [usize; 4] = [4, 10, 7, 13];
 /// How long muscles take to switch on and off, in seconds
@@ -84,9 +88,6 @@ pub(super) struct OneSkeleton {
     fighters: Vec<OnSkeleton>,
     /// Which of a fighter's bones each of the world's bones is.
     of_bone: Vec<Option<(usize, usize)>>,
-    /// What pushed each fighter's joints after its skeleton was solved last in
-    /// a substep, for the next one (`World::hand_on_pushes`).
-    owed: Vec<Vec<f64>>,
     /// Bones shoved from outside over this step, and how hard, all together,
     /// to the window's right, in newtons (`World::shove_on_skeleton`).
     shoves: Vec<(Vec<usize>, f64)>,
@@ -184,35 +185,16 @@ impl World {
         }
         let mut model = Model::read(SKELETON);
         model.step = self.materials.fixed_dt / self.materials.substeps.max(1) as f64;
-        let back: Vec<usize> = model
-            .long_muscles
-            .iter()
-            .flat_map(|long| long.over.iter().map(|&(joint, _)| joint))
-            .collect();
-        for (index, joint) in model.joints.iter_mut().enumerate() {
-            joint.stop = if back.contains(&index) {
-                Softness {
-                    reference: [2.0 * model.step, 1.0],
-                    impedance: BACK_STOP,
-                }
-            } else {
-                Softness {
-                    reference: [LIMB_STOP_SECONDS, 1.0],
-                    ..joint.stop
-                }
+        for joint in &mut model.joints {
+            joint.stop = Softness {
+                reference: [2.0 * model.step, 1.0],
+                impedance: STOP,
             };
         }
         for place in STEADY {
             let joint = model.joint(HINGES[place]);
-            model.joints[joint].armature = if tuning::trying("neck_10") {
-                0.01
-            } else if tuning::trying("neck_4") {
-                0.004
-            } else if tuning::trying("neck_2") {
-                0.002
-            } else {
-                NECK_WEIGHT
-            };
+            let joint = &mut model.joints[joint];
+            (joint.armature, joint.damping) = (0.0, NECK_DAMPING);
         }
         let metres = self.metres();
         let floor_y = self.floor_y;
@@ -364,7 +346,6 @@ impl World {
             solved,
             fighters: fighters.into_iter().map(|(on, _, _)| on).collect(),
             of_bone,
-            owed: vec![Vec::new(); bodies.len()],
             shoves: Vec::new(),
         }));
     }
@@ -435,11 +416,6 @@ impl World {
             self.command_muscles(&mut one, f, h);
         }
         one.solved.begin();
-        for (fighter, owed) in one.solved.fighters.iter_mut().zip(&mut one.owed) {
-            for (pushed, owed) in fighter.pushed.iter_mut().zip(owed.drain(..)) {
-                *pushed += owed;
-            }
-        }
         let fall = Vec2 {
             x: 0.0,
             y: self.gravity_px() * h * h,
@@ -551,9 +527,17 @@ impl World {
                 [most, -least]
             };
             let [_, speed] = fighter.turned_by(model, hinge.pulls);
-            let asked = match hinge.pulls {
-                Pulls::Joint(_) => fighter.asked[hinge.servo] + fighter.asked[hinge.pace],
-                Pulls::LongMuscle(_) => fighter.asks(model, hinge.pulls),
+            // Muscles that build force slowly answer within the step
+            // (`skeleton::Answer`).
+            let rise = self.muscle_rise_of(joint);
+            let answering = match hinge.pulls {
+                Pulls::Joint(j) if rise > 0.0 => Some(j),
+                _ => None,
+            };
+            let asked = match (hinge.pulls, answering) {
+                (_, Some(j)) => fighter.answered[j][1],
+                (Pulls::Joint(_), _) => fighter.asked[hinge.servo] + fighter.asked[hinge.pace],
+                (Pulls::LongMuscle(_), _) => fighter.asks(model, hinge.pulls),
             };
             for (switched, wanted) in hinge.on.iter_mut().zip([(asked, up), (-asked, down)]) {
                 let wanted = if wanted.1 > 0.0 {
@@ -579,17 +563,13 @@ impl World {
             ];
             // No faster than they build force (`JointDrive::rise`): a struck
             // head moves off before its neck's muscles answer.
-            let rise = self.muscle_rise_of(joint);
-            if rise > 0.0 {
-                let given = match hinge.pulls {
-                    Pulls::Joint(j) => fighter.muscles[j],
-                    Pulls::LongMuscle(_) => fighter.pulls[hinge.servo] + fighter.pulls[hinge.pace],
-                };
-                let most = up.max(down) * h / rise;
+            if let Some(j) = answering {
+                let (given, most) = (fighter.answered[j][0], up.max(down) * h / rise);
                 now = now.map(|limit| limit.clamp(given - most, given + most));
             }
             match hinge.pulls {
-                Pulls::Joint(j) => fighter.strength[j] = Some(now),
+                // Answering muscles keep within their strength themselves.
+                Pulls::Joint(j) => fighter.strength[j] = answering.is_none().then_some(now),
                 Pulls::LongMuscle(long) => fighter.long_strength[long] = now,
             }
             let (stiffness, damping) = if self.muscles_let_go(body, drive.limb) {
@@ -600,13 +580,27 @@ impl World {
             let time = model.muscles[hinge.servo]
                 .switches
                 .map_or(1.0, |(time, _)| time);
+            fighter.told[hinge.servo] = aims[place];
+            fighter.told[hinge.pace] = aims[place];
+            if let Some(j) = answering {
+                let aim = model.muscles[hinge.servo]
+                    .switches
+                    .map_or(aims[place], |(_, slot)| fighter.switched[slot]);
+                fighter.answers[j] = Some(Answer {
+                    stiffness,
+                    damping,
+                    aim: [aim, (aims[place] - aim) / time],
+                    within: now,
+                });
+                fighter.gains[hinge.servo] = [[0.0; 3]; 2];
+                fighter.gains[hinge.pace] = [[0.0; 3]; 2];
+                continue;
+            }
             fighter.gains[hinge.servo] = [
                 [stiffness - damping / time, 0.0, 0.0],
                 [0.0, -stiffness, -damping],
             ];
             fighter.gains[hinge.pace] = [[damping / time, 0.0, 0.0], [0.0; 3]];
-            fighter.told[hinge.servo] = aims[place];
-            fighter.told[hinge.pace] = aims[place];
         }
         for &(muscle, joint, built, slide) in &on.seats {
             let slid = dot(subtract(self.bone_joints[joint].seat, built), slide);
@@ -634,48 +628,6 @@ impl World {
         self.gather_pushes(&mut one, h);
         one.solved.solve();
         self.put_bones(&mut one);
-        self.one_skeleton = Some(one);
-        self.move_flesh_with_sides();
-        self.place_fixed_bones();
-    }
-
-    /// The last pass is done: what pushed the bones since they were put last is
-    /// owed to the next substep, and the bones and their flesh go back to where
-    /// they were put, so that the flesh ends the substep as it settled round
-    /// them.
-    pub(super) fn hand_on_pushes(&mut self, h: f64) {
-        if self.one_skeleton.is_none() {
-            return;
-        }
-        self.carry_fixed_bones(h);
-        let Some(mut one) = self.one_skeleton.take() else {
-            return;
-        };
-        let given: Vec<Vec<f64>> = (one.solved.fighters.iter())
-            .map(|fighter| fighter.pushed.clone())
-            .collect();
-        self.gather_pushes(&mut one, h);
-        for (f, given) in given.into_iter().enumerate() {
-            let now = &one.solved.fighters[f].pushed;
-            one.owed[f] = now
-                .iter()
-                .zip(&given)
-                .map(|(now, given)| now - given)
-                .collect();
-        }
-        for on in one
-            .fighters
-            .iter_mut()
-            .flat_map(|fighter| &mut fighter.bones)
-        {
-            if one.of_bone[on.bone].is_none() {
-                continue;
-            }
-            let bone = &mut self.bones[on.bone];
-            (bone.a, bone.b) = (on.put[0], on.put[1]);
-            self.side_motion[on.bone] = (scale(on.shoved.0, -1.0), -on.shoved.1);
-            on.shoved = (Vec2::default(), 0.0);
-        }
         self.one_skeleton = Some(one);
         self.move_flesh_with_sides();
         self.place_fixed_bones();
@@ -772,7 +724,7 @@ impl World {
             };
             for (place, hinge) in on.hinges.iter().enumerate() {
                 let given = match hinge.pulls {
-                    Pulls::Joint(j) => fighter.muscles[j],
+                    Pulls::Joint(j) => fighter.muscles[j] + fighter.answered[j][0],
                     Pulls::LongMuscle(_) => fighter.pulls[hinge.servo] + fighter.pulls[hinge.pace],
                 };
                 let joint = &mut self.bone_joints[rig.hinges[place]];

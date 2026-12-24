@@ -446,8 +446,7 @@ impl World {
     /// So it is with every bone of a skeleton solved whole
     /// (`one_skeleton.rs`), none of which gives by itself.
     pub(super) fn vertebra(&self, bone: usize) -> bool {
-        self.vertebrae.get(bone) == Some(&true)
-            || (self.on_skeleton(bone) && !tuning::trying("light_bones"))
+        self.vertebrae.get(bone) == Some(&true) || self.on_skeleton(bone)
     }
 
     /// Gives `piece` the impulse `push` at `lever` from its centre of mass,

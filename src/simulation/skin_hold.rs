@@ -679,20 +679,15 @@ impl World {
             // pushed alone, a tenth of a kilogram, it was knocked 6 px out of
             // its slice and back each step until a back flew apart
             // (`self_harm::print_self_harm`, pairs, seed 14, 2026-12-19).
-            // So is every bone of a skeleton solved whole, which gives as its
-            // piece does or not at all.
-            let whole = if self.on_skeleton(hold.bone) {
-                self.bone_pieces.get(hold.bone).cloned().flatten()
-            } else {
-                self.vertebra(hold.bone)
-                    .then(|| self.side_piece(hold.bone))
-                    .flatten()
-            };
-            let slice = whole.map(|slice| {
-                let at = lerp(bone.previous_a, bone.previous_b, hold.along);
-                let lever = subtract(at, slice.centre);
-                (slice, lever)
-            });
+            let slice = self
+                .vertebra(hold.bone)
+                .then(|| self.side_piece(hold.bone))
+                .flatten()
+                .map(|slice| {
+                    let at = lerp(bone.previous_a, bone.previous_b, hold.along);
+                    let lever = subtract(at, slice.centre);
+                    (slice, lever)
+                });
             let bone_give = match &slice {
                 Some((slice, lever)) => {
                     1.0 / slice.mass + cross(*lever, hold.normal).powi(2) / slice.inertia

@@ -35,7 +35,7 @@ mod tests;
 
 pub use contacts::Contact;
 pub use model::{Grip, Joint, Link, LongMuscle, Model, Muscle, Pulls, Shape, Softness, Way};
-pub use motion::Fighter;
+pub use motion::{Answer, Fighter};
 
 /// A place, a way, a speed or a push: forward and up in a fighter's own frame,
 /// right and up in the world's.

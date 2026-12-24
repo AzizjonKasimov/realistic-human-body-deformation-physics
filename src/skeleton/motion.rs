@@ -69,6 +69,25 @@ fn work(motion: Motion, push: Push) -> f64 {
     motion.turn * push.turning + dot(motion.go, push.push)
 }
 
+/// The muscles of a joint that pull as the joint will stand and turn once the
+/// step is made, not as it did when the step began, and never harder than they
+/// can. A pull the step itself slows (`Fighter::slows`) is left out where the
+/// muscles are at their strength, as MuJoCo does, and muscles whose strength
+/// now is a narrow band, as of ones that build force slowly, are at it nearly
+/// always: the neck's then pulled one way in one step and the other way in the
+/// next, which came to nothing, and a struck head swung twice as far back
+/// (2026-12-25). Not MuJoCo's; solved as its soft constraints are
+/// (`solver::Kind::Answer`).
+#[derive(Clone, Copy, Debug)]
+pub struct Answer {
+    pub stiffness: f64,
+    pub damping: f64,
+    /// The turn they pull toward, and how fast that turns.
+    pub aim: [f64; 2],
+    /// The least and the most they pull with.
+    pub within: [f64; 2],
+}
+
 /// One fighter's skeleton, moving. Matrices over its joints are kept whole,
 /// row by row, the lower half filled: a joint shares mass only with the
 /// joints between it and the root (`Model::chains`).
@@ -104,6 +123,12 @@ pub struct Fighter {
     pub gains: Vec<[[f64; 3]; 2]>,
     pub strength: Vec<Option<[f64; 2]>>,
     pub long_strength: Vec<[f64; 2]>,
+    /// The joints with muscles that answer within the step, besides their
+    /// others: none, until the caller sets them.
+    pub answers: Vec<Option<Answer>>,
+    /// What those pulled with as the step was solved last, and what they were
+    /// asked to, before their strength held it back.
+    pub answered: Vec<[f64; 2]>,
 
     /// How each bone lies as the step begins.
     pub(super) lies: Vec<Lie>,
@@ -203,6 +228,8 @@ impl Fighter {
                 .iter()
                 .map(|long| long.strength)
                 .collect(),
+            answers: vec![None; joints],
+            answered: vec![[0.0; 2]; joints],
             lies: vec![Lie::default(); links],
             about: [0.0; 2],
             moves: vec![Motion::default(); joints],

@@ -21,8 +21,8 @@ const MOST_LINE_TURNS: usize = 50;
 const LEAST_TAKEN: f64 = 0.0001;
 const MOST_TAKEN: f64 = 0.9999;
 
-/// One ask: a joint's end (one way) or a contact (its push, its friction, and
-/// against rolling).
+/// One ask: a joint's end (one way), a joint's answering muscles, or a contact
+/// (its push, its friction, and against rolling).
 #[derive(Clone, Debug)]
 struct Ask {
     /// Its entries in `Solver::over`: the joints that move it, and how.
@@ -37,6 +37,9 @@ struct Ask {
 #[derive(Clone, Copy, Debug)]
 enum Kind {
     End,
+    /// Muscles that answer within the step (`super::Answer`), and the least and
+    /// most they pull with.
+    Answer([f64; 2]),
     /// Its cone's slope as solved (`mjContact.mu`) and what each way of
     /// friction may take of the push.
     Touch {
@@ -51,7 +54,7 @@ enum Kind {
 enum Zone {
     Free,
     Held,
-    /// Slipping: on the cone's side.
+    /// Slipping: on the cone's side, or, of muscles, at their strength.
     Slipping,
 }
 
@@ -153,6 +156,9 @@ impl Solver {
         let count = model.joints.len();
         let all = count * fighters.len();
         self.gather(model, fighters, contacts, first);
+        for fighter in fighters.iter_mut() {
+            fighter.answered.fill([0.0; 2]);
+        }
         if self.asks.is_empty() {
             for fighter in fighters {
                 fighter.gained.copy_from_slice(&fighter.free);
@@ -221,13 +227,18 @@ impl Solver {
                 .copy_from_slice(&self.gain[f * count..(f + 1) * count]);
             fighter.held.fill(0.0);
         }
-        for (ask, push) in self.asks.iter().zip(&self.pushes) {
+        for ((ask, push), short) in self.asks.iter().zip(&self.pushes).zip(&self.short) {
             for &(j, by) in &self.over[ask.entries.clone()] {
                 fighters[j / count].held[j % count] +=
                     by[0] * push[0] + by[1] * push[1] + by[2] * push[2];
             }
-            if let Kind::Touch { contact, .. } = ask.kind {
-                contacts[contact].push = *push;
+            match ask.kind {
+                Kind::End => {}
+                Kind::Touch { contact, .. } => contacts[contact].push = *push,
+                Kind::Answer(_) => {
+                    let (j, _) = self.over[ask.entries.start];
+                    fighters[j / count].answered[j % count] = [push[0], -ask.hold[0] * short[0]];
+                }
             }
         }
     }
@@ -266,6 +277,31 @@ impl Solver {
                         ],
                     });
                 }
+            }
+        }
+        for (f, fighter) in fighters.iter().enumerate() {
+            for (j, answer) in fighter.answers.iter().enumerate() {
+                let Some(answer) = answer else {
+                    continue;
+                };
+                // How much less they pull for each unit of gain, and what they
+                // would pull with none.
+                let falls = model.step * (answer.damping + model.step * answer.stiffness);
+                if falls <= TINY {
+                    continue;
+                }
+                let [aim, turning] = answer.aim;
+                let ahead = fighter.at[j] + model.step * fighter.speed[j];
+                let pull = answer.stiffness * (aim - ahead)
+                    + answer.damping * (turning - fighter.speed[j]);
+                let start = self.over.len();
+                self.over.push((f * count + j, [1.0, 0.0, 0.0]));
+                self.asks.push(Ask {
+                    entries: start..start + 1,
+                    kind: Kind::Answer(answer.within),
+                    hold: [falls, 0.0, 0.0],
+                    wants: [pull / falls, 0.0, 0.0],
+                });
             }
         }
         for (index, contact) in contacts.iter().enumerate() {
@@ -405,6 +441,11 @@ impl Solver {
                     let (j, by) = self.over[ask.entries.start];
                     let joints = model.joints.len();
                     format!("end of {} of fighter {} by {}: hold {:.5} wants {:.4} push {:.4}", model.joints[j % joints].name, j / joints, by[0], ask.hold[0], ask.wants[0], push[0])
+                }
+                Kind::Answer(within) => {
+                    let (j, _) = self.over[ask.entries.start];
+                    let joints = model.joints.len();
+                    format!("muscles of {} of fighter {} within {within:.4?}: push {:.4}", model.joints[j % joints].name, j / joints, push[0])
                 }
                 Kind::Touch { slope, friction, contact, .. } => {
                     let contact = &contacts[contact];
@@ -595,6 +636,19 @@ fn on_cone(ask: &Ask, slope: f64, friction: [f64; 2], short: [f64; 3]) -> [[f64;
     ]
 }
 
+/// The strength muscles asked for more than they have pull with, when their
+/// joint is `short` of the gain they want.
+fn at_strength(ask: &Ask, [least, most]: [f64; 2], short: f64) -> Option<f64> {
+    let asked = -ask.hold[0] * short;
+    if asked > most {
+        Some(most)
+    } else if asked < least {
+        Some(least)
+    } else {
+        None
+    }
+}
+
 /// How an ask is held when it is `short` of what it wants, what it pushes
 /// with, and what that costs (`updateEllipticScalar`).
 fn held(ask: &Ask, short: [f64; 3]) -> (Zone, [f64; 3], f64) {
@@ -607,15 +661,21 @@ fn held(ask: &Ask, short: [f64; 3]) -> (Zone, [f64; 3], f64) {
         }
         (Zone::Held, push, cost)
     };
-    let Kind::Touch {
-        slope, friction, ..
-    } = ask.kind
-    else {
-        return if short[0] < 0.0 {
-            whole()
-        } else {
-            (Zone::Free, [0.0; 3], 0.0)
-        };
+    let (slope, friction) = match ask.kind {
+        Kind::Touch {
+            slope, friction, ..
+        } => (slope, friction),
+        Kind::End if short[0] < 0.0 => return whole(),
+        Kind::End => return (Zone::Free, [0.0; 3], 0.0),
+        Kind::Answer(within) => {
+            return match at_strength(ask, within, short[0]) {
+                None => whole(),
+                Some(push) => {
+                    let cost = -push * short[0] - 0.5 * push * push / ask.hold[0];
+                    (Zone::Slipping, [push, 0.0, 0.0], cost)
+                }
+            }
+        }
     };
     let [[n, _], slip, [stiff, _]] = on_cone(ask, slope, friction, short);
     let far = (slip[0] * slip[0] + slip[1] * slip[1]).sqrt();
@@ -654,11 +714,16 @@ fn along(ask: &Ask, short: [f64; 3], changes: [f64; 3], far: f64) -> (f64, f64) 
             )
         })
     };
-    let Kind::Touch {
-        slope, friction, ..
-    } = ask.kind
-    else {
-        return if there[0] < 0.0 { whole() } else { (0.0, 0.0) };
+    let (slope, friction) = match ask.kind {
+        Kind::Touch {
+            slope, friction, ..
+        } => (slope, friction),
+        Kind::End if there[0] < 0.0 => return whole(),
+        Kind::End => return (0.0, 0.0),
+        Kind::Answer(within) => {
+            return at_strength(ask, within, there[0])
+                .map_or_else(whole, |push| (-push * changes[0], 0.0))
+        }
     };
     let [[n, _], slip, [stiff, _]] = on_cone(ask, slope, friction, there);
     let far_out = (slip[0] * slip[0] + slip[1] * slip[1]).sqrt();

@@ -316,14 +316,19 @@ fn print_head_impulse() {
                 .join("; ")
         };
         println!("  before: {}", joints_now(&world));
-        for step in 0..12 {
+        // `RP_NECK_STEPS=30` follows the neck that many steps, not only four.
+        let shown: usize = std::env::var("RP_NECK_STEPS")
+            .ok()
+            .and_then(|steps| steps.parse().ok())
+            .unwrap_or(4);
+        for step in 0..shown.max(12) {
             world.trace(&[
                 Traced::Bone(skull),
                 Traced::Bone(rig.cervical),
                 Traced::Bone(rig.thoracic),
             ]);
             step_world(&mut world, &[]);
-            if step < 4 {
+            if step < shown {
                 println!("  step {step}: {}", joints_now(&world));
             }
             for stage in world.traced_stages() {
@@ -334,6 +339,45 @@ fn print_head_impulse() {
                 }
             }
             world.trace(&[]);
+        }
+        // `RP_NECK_SPINS=1`: how fast the head, the neck and the chest turn as
+        // each substep begins, and which phases turned the head in it.
+        if std::env::var("RP_NECK_SPINS").is_ok() {
+            let starts = |target: usize| -> Vec<f64> {
+                let of = if target == 0 { &stages } else { &below };
+                (of.iter())
+                    .filter(|(_, stage)| stage.target == target && stage.phase == "integrate")
+                    .map(|(_, stage)| stage.spin_before)
+                    .collect()
+            };
+            let mut by: Vec<Vec<(&'static str, f64)>> = Vec::new();
+            for (_, stage) in &stages {
+                if stage.phase == "integrate" && by.last().is_none_or(|told| !told.is_empty()) {
+                    by.push(Vec::new());
+                }
+                let turned = stage.spin_after - stage.spin_before;
+                if let Some(told) = by.last_mut() {
+                    match told.iter_mut().find(|entry| entry.0 == stage.phase) {
+                        Some(entry) => entry.1 += turned,
+                        None => told.push((stage.phase, turned)),
+                    }
+                }
+            }
+            let spins = [0, 1, 2].map(starts);
+            for (substep, told) in by.iter().enumerate().take(26) {
+                let told: Vec<String> = (told.iter())
+                    .filter(|(_, turned)| turned.abs() >= 0.4)
+                    .map(|(phase, turned)| format!("{phase} {turned:+.1}"))
+                    .collect();
+                let at = |part: usize| spins[part].get(substep).copied().unwrap_or(0.0);
+                println!(
+                    "    {substep:>2}: head {:+6.1} neck {:+6.1} chest {:+5.1}   {}",
+                    at(0),
+                    at(1),
+                    at(2),
+                    told.join(", ")
+                );
+            }
         }
         for (target, name) in [(1, "neck"), (2, "chest")] {
             let begun: Vec<(f64, f64)> = below

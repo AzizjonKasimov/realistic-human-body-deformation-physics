@@ -509,8 +509,7 @@ impl World {
                 // where the floor has just put them, as many times as
                 // `Materials::joint_floor_passes` asks, the floor last.
                 // A skeleton solved whole has the floor in it.
-                let floor_passes = if self.one_skeleton.is_some() && !tuning::trying("floor_passes")
-                {
+                let floor_passes = if self.one_skeleton.is_some() {
                     0
                 } else {
                     self.materials.joint_floor_passes
@@ -531,11 +530,7 @@ impl World {
             // Whatever the floor and the skin pushed last, the skeletons end
             // the substep whole.
             self.timed("skeleton", |world| {
-                if tuning::trying("late_end") {
-                    world.hand_on_pushes(h);
-                } else {
-                    world.solve_skeletons(h);
-                }
+                world.solve_skeletons(h);
                 world.finish_skeletons(h);
             });
             debug_assert!(
