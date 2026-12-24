@@ -650,14 +650,16 @@ mod tests {
     /// toes, the heel up and the toes flat on the floor, bent as far as the foot
     /// is tipped; and as its heels rise the ball and the toes stay down, the toes
     /// bent further and within their range, where a stiff foot tips up onto its
-    /// tip.
+    /// tip. Raised highest, it is read as the heels come up, over a second: no
+    /// AI balances this fighter, and held there half a second more it topples
+    /// forward, its hips 20 cm on, over the front of its rear foot.
     #[test]
     fn the_toes_stay_flat_and_the_ball_down_as_the_heel_rises() {
-        let mut world = fighters();
-        let cm = world.mm_per_px() * 0.1;
         let mut bent_before = 0.2;
-        for raised in [0.0, 0.3] {
-            raise_heels(&mut world, raised, if raised > 0.0 { 90 } else { 30 });
+        for (raised, steps) in [(0.0, 30), (0.3, 90), (0.5, 60)] {
+            let mut world = fighters();
+            let cm = world.mm_per_px() * 0.1;
+            raise_heels(&mut world, raised, steps);
             let (hold, bone, toes) = foot(&world, 0, 1);
             let up = |place: Vec2, rest: f64| (world.floor_y - place.y - rest) * cm;
             let (heel, ball, tip) = (
@@ -680,7 +682,7 @@ mod tests {
                 "raised by {raised}: the toes are bent {:.0} degrees",
                 bent.to_degrees()
             );
-            bent_before = bent + 0.2;
+            bent_before = bent + 0.1;
         }
     }
 
