@@ -7,10 +7,9 @@ use super::*;
 pub fn draw_body_layers(ctx: &Scene) {
     let world = ctx.world;
 
-    // One pass for a world of front-view bodies; a side-view fighter's
-    // sheets each in a pass of their own, the farthest first (`passes`),
-    // each with its own share of the world worked out once for the frame
-    // (`layers.rs`).
+    // Each of a body's sheets in a pass of its own, the farthest first
+    // (`passes`), each with its own share of the world worked out once for
+    // the frame (`layers.rs`).
     let layers = Layers::of(ctx);
     for pass in &layers.passes {
         let only = pass.only;
@@ -241,7 +240,7 @@ pub(super) const PULP_FADE_FROM: f32 = 3.0;
 pub(super) const PULP_FADE_TO: f32 = 5.0;
 
 /// Flesh torn away from the sheets, crushed or torn through, as the pulped,
-/// bloodied flesh it is. The sheets are the body seen from the front, and a
+/// bloodied flesh it is. The sheets are the body seen from the side, and a
 /// real body keeps its depth under a wound: a crushed arm shows pulped
 /// muscle and broken bone, never a hole through to what lies behind it. It
 /// lies beneath the bones and the living muscle and skin, so it shows only

@@ -1505,8 +1505,7 @@ impl World {
     /// in the bone's own frame, so it turns with the bone; flesh and bone pull
     /// each other by their masses, and a blow to the flesh moves the bone in
     /// it. A piece of broken bone the flesh holds is held at the tie's own
-    /// frequency whatever it weighs. A side-view fighter's flesh feels the
-    /// pull back; the front-view body's does not, the piece only following it.
+    /// frequency whatever it weighs, and the flesh feels the pull back.
     fn solve_soft_bone_ties(&mut self, h: f64) {
         let zeta = self.materials.bone_tie_damping_ratio;
         for index in 0..self.bone_attachments.len() {

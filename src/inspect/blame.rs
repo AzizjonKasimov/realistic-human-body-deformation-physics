@@ -1,8 +1,9 @@
 //! What moved a point or a bone: each phase of each step is blamed for the
 //! part of the motion its pushes made. A phase that changed the velocity by
 //! dv at time t moved the thing dv times the time left by the window's end,
-//! so the phases' shares and the motion the thing already had add up to how
-//! far it went; for a bone, the same for how far it turned.
+//! and one that runs once the step is solved also moved it there and then, so
+//! the phases' shares and the motion the thing already had add up to how far
+//! it went; for a bone, the same for how far it turned.
 
 use crate::simulation::{Traced, TracedStage, Vec2, World};
 
@@ -200,11 +201,19 @@ fn blame_until(steps: &[(i32, Vec<TracedStage>)], target: usize, dt: f64, end: f
                 result.carried_turn = stage.spin_before * span;
             }
             let left = end - time;
-            let push = Vec2 {
-                x: (stage.velocity_after.x - stage.velocity_before.x) * left,
-                y: (stage.velocity_after.y - stage.velocity_before.y) * left,
+            // The solver carries out what the phases before and in it push; a
+            // phase after it, as a broken bone's tip pushing flesh aside, moves
+            // the thing itself.
+            let (moved, turned) = if stage.time >= 1.0 {
+                (stage.moved, stage.turned)
+            } else {
+                (Vec2::default(), 0.0)
             };
-            let turn = (stage.spin_after - stage.spin_before) * left;
+            let push = Vec2 {
+                x: (stage.velocity_after.x - stage.velocity_before.x) * left + moved.x,
+                y: (stage.velocity_after.y - stage.velocity_before.y) * left + moved.y,
+            };
+            let turn = (stage.spin_after - stage.spin_before) * left + turned;
             match result
                 .phases
                 .iter_mut()

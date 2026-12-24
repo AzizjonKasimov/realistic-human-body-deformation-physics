@@ -161,7 +161,7 @@ impl World {
 
     /// The nearest supports at or below and at or above `t` along bone
     /// `index`: its joints, the pinned ends of a pinned bone, and a rib's far
-    /// support past its outer end.
+    /// end, which its cartilage holds.
     fn supports_around(&self, index: usize, t: f64) -> (Option<f64>, Option<f64>) {
         let bone = &self.bones[index];
         let mut below: Option<f64> = None;
@@ -178,17 +178,11 @@ impl World {
             support(0.0);
             support(1.0);
         }
-        // A rib runs from the spine round the side of the chest to its
-        // cartilage on the breastbone. Seen from the front, the figure's rib
-        // runs from the spine out to the side, the middle of the real one,
-        // so the rib's other support lies as far again past its outer end.
-        // A side-view fighter's runs its whole length, its cartilage holding its
-        // end (`rib_cage.rs`), as its ribs hold the breastbone at both of its.
-        match self.fixed_bone(index) {
-            Some(fixed) if fixed.held_far => support(1.0),
-            Some(_) => {}
-            None if bone.kind == BoneKind::Rib && !bone.broken_end => support(2.0),
-            None => {}
+        // A rib runs from its vertebra round the side of the chest, and its
+        // cartilage holds its far end (`rib_cage.rs`), as the ribs hold the
+        // breastbone at both of its.
+        if self.fixed_bone(index).is_some_and(|fixed| fixed.held_far) {
+            support(1.0);
         }
         for joint in &self.bone_joints {
             if joint.broken || joint.muscle_only {
@@ -463,31 +457,34 @@ mod tests {
         );
     }
 
+    /// A rib held by its vertebra and its cartilage bends most midway, at the
+    /// side of the chest; the lowest two end in the flesh, and a blow on
+    /// their tip only turns them.
     #[test]
     fn a_rib_bends_most_at_the_side_of_the_chest() {
-        let mut world = World::new(Materials::default());
-        let spine = world.add_bone_segment(
-            Vec2 { x: 300.0, y: 100.0 },
-            Vec2 { x: 300.0, y: 300.0 },
-            7.0,
-            2000.0,
-            true,
-        );
-        let rib = world.add_bone_segment_with_kind(
-            Vec2 { x: 300.0, y: 150.0 },
-            Vec2 { x: 380.0, y: 170.0 },
-            3.4,
-            1200.0,
-            false,
-            BoneKind::Rib,
-        );
-        world.add_bone_joint(spine, 0.25, rib, 0.0, -0.4, 0.4);
-        // The figure's rib is the half from the spine to the side of the
-        // chest, so a blow on its outer end lands mid-rib.
-        let side = world.bending_share(rib, 1.0);
-        assert!((side - 1.0).abs() < 1.0e-12, "{side}");
-        let middle = world.bending_share(rib, 0.5);
-        assert!((middle - 0.75).abs() < 1.0e-12, "{middle}");
+        let world = create_lone_boxer(Materials::default());
+        let ribs: Vec<usize> = (0..world.bones.len())
+            .filter(|&bone| world.bones[bone].part == BonePart::Rib)
+            .collect();
+        assert_eq!(ribs.len(), 12);
+        let floating = ribs
+            .iter()
+            .filter(|&&rib| {
+                let held_far = world.fixed_bone(rib).is_some_and(|fixed| fixed.held_far);
+                let middle = world.bending_share(rib, 0.5);
+                let tip = world.bending_share(rib, 1.0);
+                assert!(
+                    tip < 1.0e-9,
+                    "rib {rib} bends by {tip} under a blow on its tip"
+                );
+                assert!(
+                    !held_far || (middle - 1.0).abs() < 1.0e-9,
+                    "rib {rib} bends by {middle} under a blow midway"
+                );
+                !held_far
+            })
+            .count();
+        assert_eq!(floating, 2, "a man's last two ribs float");
     }
 
     #[test]

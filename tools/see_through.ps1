@@ -16,7 +16,7 @@ if any capture has a hole. The captures play off the screen (src\window.rs).
 Every tuned scenario and the rest pose.
 
 .EXAMPLE
-.\tools\see_through.ps1 -Scenarios hammer_into_wound,torso_heavy_high -NoBuild
+.\tools\see_through.ps1 -Scenarios boxer_knife_across_the_side,boxer_hammer_through_the_guard -NoBuild
 Two scenarios, with the release builds already made.
 #>
 param(

@@ -213,7 +213,13 @@ mod tests {
     fn joined_parts_write_what_one_run_writes() {
         let selected: Vec<Scenario> = scenarios()
             .into_iter()
-            .filter(|scenario| ["hammer_first_touch", "knife_fast_slash"].contains(&scenario.name))
+            .filter(|scenario| {
+                [
+                    "boxer_first_touch_on_the_chest",
+                    "boxer_knife_across_the_side",
+                ]
+                .contains(&scenario.name)
+            })
             .collect();
         assert_eq!(selected.len(), 2);
         let whole = Folder::new("whole");

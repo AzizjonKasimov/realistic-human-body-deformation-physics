@@ -1,8 +1,7 @@
 //! What a tool can reach inside a side-view fighter: his lung, his liver, and
-//! his spleen, and the arteries that bleed fastest when they are cut. The
-//! front-view body's lie where they are seen from the front (`body.rs`); seen
-//! from the side, how deep each lies under the skin is where it is drawn, so a
-//! stab reaches it once the blade has gone that deep, and no sooner.
+//! his spleen, and the arteries that bleed fastest when they are cut. Seen
+//! from the side, each is drawn as deep under the skin as it lies, so a stab
+//! reaches it once the blade has gone that deep, and no sooner.
 //!
 //! An organ lies by one of his back's vertebrae and leans and falls with it
 //! (`OrganRegion::on`). An artery runs through the flesh, from one point of

@@ -33,7 +33,7 @@ pub struct BodyState {
     /// every body's together.
     pub skin_tears: i32,
     /// Its bones and joints by name, if it is a side-view fighter
-    /// (`fighter.rs`); `None` for the front-view body.
+    /// (`fighter.rs`); `None` for a body a test puts together.
     pub(super) fighter: Option<super::fighter::Rig>,
     /// What moves a side-view fighter (`mover.rs`).
     pub(super) mover: Option<super::mover::Mover>,
@@ -399,7 +399,6 @@ impl World {
         }
         for organ in &mut world.organs {
             organ.center = place(organ.center);
-            organ.anchor_offset = motion(organ.anchor_offset);
             organ.upright = motion(organ.upright);
             if let Some(on) = &mut organ.on {
                 on.place.1 = -on.place.1;

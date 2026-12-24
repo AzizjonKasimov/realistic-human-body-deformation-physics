@@ -42,7 +42,7 @@ pub enum Watchdog {
     JointApart,
     /// Living flesh turned inside out: a triangle facing the other way from
     /// how it was built, by at least a quarter of its area. Less is a crease
-    /// folding in the flat body's skin, as at the guard's armpit.
+    /// folding in the skin.
     InsideOut,
     /// The blood shown and the blood no longer shown do not add up to what
     /// was let out, or more was let out than lost.

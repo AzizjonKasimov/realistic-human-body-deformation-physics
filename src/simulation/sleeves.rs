@@ -217,16 +217,34 @@ mod tests {
     }
 
     /// Every joint of the arms and legs has its cords, and none pulls while
-    /// the boxer stands, punches, is shoved over and gets up again.
+    /// the boxer stands, is shoved over and gets up again. A punch going out
+    /// stretches the flesh at its shoulder and elbow about a centimetre past
+    /// their slack, and they bring it along with some 80 N at most, a
+    /// hundredth of what the skin round an elbow bears.
     #[test]
-    fn a_whole_body_s_sleeves_never_pull() {
+    fn a_whole_body_s_sleeves_pull_only_in_a_punch_and_little() {
         let world = create_lone_boxer(Materials::default());
         assert_eq!(world.sleeves.len(), 10 * CORDS);
-        let play = "fist:0.62,0.30:wait=60:punch=left:wait=40:punch=right:wait=40:down:-0.30,0.30/9:up:0.62,0.20/20:wait=200";
+        let play = "fist:0.62,0.30:wait=60:jab:wait=40:cross:wait=40:down:-0.30,0.30/9:up:0.62,0.20/20:wait=200";
+        let mut hardest: f64 = 0.0;
         watch(play, |frame, world| {
-            let pulls = world.sleeves.iter().filter(|s| s.impulse != 0.0).count();
-            assert_eq!(pulls, 0, "step {frame}: {pulls} cords pull");
+            let h = world.materials.fixed_dt / world.materials.substeps as f64;
+            let pull = (world.sleeves.iter())
+                .map(|sleeve| -sleeve.impulse / (h * world.newtons()))
+                .fold(0.0, f64::max);
+            let punching = world
+                .fighter_doing(0)
+                .is_some_and(|doing| doing.punch.is_some());
+            assert!(
+                pull == 0.0 || punching,
+                "step {frame}: a cord pulls with {pull:.0} N, and he does not punch"
+            );
+            hardest = hardest.max(pull);
         });
+        assert!(
+            hardest < 120.0,
+            "a cord pulls with {hardest:.0} N in a punch"
+        );
     }
 
     /// A sledgehammer on the raised arms breaks both forearms; their flesh

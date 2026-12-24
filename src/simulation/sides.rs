@@ -944,8 +944,8 @@ mod tests {
     /// while the fighter goes on jabbing at the air: its hand is held within
     /// a play of where the whole wrist held it (`solve_side_play`), and
     /// comes about half the wrist's rest gap further from the forearm at the
-    /// most. Held by the gap between its anchors alone, with the
-    /// sandbox's slack (`fighter_slip_play` 0), the same jabs pull the slack
+    /// most. Held by the gap between its anchors alone, with 18 px of
+    /// slack (`fighter_slip_play` 0), the same jabs pull the slack
     /// taut, which reads as a stretch, slips the wrist further, lengthens
     /// the slack, and tears it.
     #[test]

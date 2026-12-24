@@ -8,7 +8,7 @@ glance.
 With --columns, it sums up columns of a sweep CSV instead: each scenario's
 lowest, middle, and highest value of each, to see how a change spreads them.
 
-    python tools\\sweep_summary.py --columns max_head_turn,final_fist_drop [output\\strike_sweep.csv]
+    python tools\\sweep_summary.py --columns bone_fractures,skin_tears [output\\strike_sweep.csv]
 """
 import csv
 import re

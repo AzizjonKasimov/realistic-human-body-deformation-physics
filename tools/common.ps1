@@ -169,6 +169,20 @@ function Get-SideFightsSet([int]$Count, [int]$Seed, [string]$AiSetting = "") {
     return "side-fights-$Count-$Seed$(if ($AiSetting) { "-ai" })"
 }
 
+# The option that has commit $Sha's random blows and wild plays land on the
+# boxer: until engine v0.30 they landed on the front-view figure he replaced
+# unless it was given. Empty for a later commit, which has no other body.
+function Get-BoxerOption([string]$Sha) {
+    $tool = @(& git -C (Get-RepoRoot) show "${Sha}:src/bin/strike_scenarios/main.rs" 2>$null) -join "`n"
+    return $(if ($tool.Contains('"--boxer"')) { "--boxer" } else { "" })
+}
+
+# The name random blows are kept under (Get-Results): a commit's asked for with
+# Get-BoxerOption's option apart from its blows on the front-view figure.
+function Get-BlowsSet([int]$Count, [int]$Seed, [string]$BoxerOption = "") {
+    return "random-$Count$(if ($BoxerOption) { "-boxer" })\seed-$Seed"
+}
+
 # Runs $LockedScript while holding the lock $LockName, which every session's
 # tools on this PC share, so that two never build, play, or keep the same
 # thing at once: the second waits for the first, then finds it done. The

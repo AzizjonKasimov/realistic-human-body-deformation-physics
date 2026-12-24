@@ -14,11 +14,11 @@
 //! fibers it severs: it rests against skin it cannot cut until it moves fast
 //! enough or the hand presses hard enough, and bone stops it.
 //!
-//! Tools meet only what is drawn: flesh torn away (points of the tissue sheets
+//! Tools meet only what is there: flesh torn away (points of the tissue sheets
 //! left in no live triangle, and the fibers between them; see
-//! `World::flesh_points`) and the spine, which lies behind the trunk, are not
-//! there for them, so a tool moves through a wound as freely as through the
-//! air and meets only its edges and the bone left in it.
+//! `World::flesh_points`) stops none, so a tool moves through a wound as freely
+//! as through the air and meets only its edges and the bone left in it. They
+//! pass the spine too, for now: a blow or a blade breaks no back yet.
 
 use super::bending::pressed_stretch;
 use super::soft::perpendicular;
@@ -351,7 +351,7 @@ pub struct ToolReach {
     /// Tissue points of flesh, and of flesh torn away, which nothing draws.
     pub flesh: usize,
     pub torn_away: usize,
-    /// Bones, and the spine apart, which is never drawn.
+    /// Bones, and the spine apart, which tools pass.
     pub bones: usize,
     pub spine: usize,
 }
@@ -1284,8 +1284,7 @@ impl World {
         let (to_edge, to_tip) = cutting_edge(to);
         for index in 0..self.bones.len() {
             let mut bone = self.bones[index];
-            // The spine lies behind the trunk, so a blade cutting the front of
-            // the chest or belly passes in front of it.
+            // Tools pass the spine.
             if bone.kind == BoneKind::Spine {
                 continue;
             }
@@ -2002,8 +2001,7 @@ impl World {
         for i in 0..initial_bone_count {
             let mut bone = self.bones[i];
             let (a_before, b_before) = (bone.a, bone.b);
-            // The spine lies behind the trunk, out of reach of a blow to the
-            // front of the body, and is never drawn.
+            // Tools pass the spine.
             if bone.kind == BoneKind::Spine || strike.spares.holds(bone.body, bone.sheet) {
                 continue;
             }

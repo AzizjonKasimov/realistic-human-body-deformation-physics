@@ -1,7 +1,7 @@
-//! How the body holds its stance on its skeleton: its tissue keeps its place
-//! on the bones it lies over, the muscles across each joint hold the joint at
-//! the angle the guard sets, as stiffly and as strongly as a person's do, and
-//! the hips are held up, since the body does not keep its own balance yet.
+//! How a body stands on its skeleton: its tissue keeps its place on the bones
+//! it lies over, the muscles across each joint hold it at the angle they are
+//! aimed at, as stiffly and as strongly as a person's do, and the feet stand
+//! on the floor by its friction.
 //!
 //! The joints' muscles are rebuilt from Box2D's motor joint (Erin Catto, MIT:
 //! `src/motor_joint.c`): a soft spring toward a relative angle whose torque is
@@ -10,7 +10,7 @@
 //! Rouwe, MIT: `SpringPart.h`), so a joint is as stiff as the measured one
 //! however light its bones are against the flesh they carry. Each joint's
 //! stiffness, damping, and strength come from measurements of people
-//! (`body.rs`, `docs/INJURY_REFERENCE.md`).
+//! (`fighter.rs`, `docs/INJURY_REFERENCE.md`).
 
 use super::mover::round_to_range;
 use super::soft::{JointTurn, Softness, KG_PER_MASS};
@@ -59,8 +59,8 @@ pub struct JointDrive {
     /// learned as the body settles, so that the weight they carry leaves the
     /// joint at that angle (`learn_the_guards_weight`).
     pub aim: f64,
-    /// How much further the muscles aim the joint for now, in radians: out
-    /// toward a punch's pose while the arm throws one (`punch.rs`), else 0.
+    /// How much further the muscles aim the joint for now, in radians
+    /// (`mover.rs`).
     pub swing: f64,
     /// How fast that aim is turning, in radians a second: a side-view
     /// fighter's moves turn its joints' aims all the time (`mover.rs`), and
@@ -261,15 +261,10 @@ impl Limb {
     }
 }
 
-/// A foot standing on the floor, held where it stands as the friction under
-/// a foot bearing its share of the body's weight holds it. A front-view body
-/// is held up at the hips (`HipHold`), which carry its weight, so its feet
-/// press the floor too lightly for friction to hold them: as a punch
-/// shifted the hips, the legs swung from them like a pendulum, the feet
-/// sliding 40 cm and the near one lifting 8 cm. Held as a loaded foot is, a
-/// foot stays where it stands and the leg leans between it and the hips;
-/// pushed sideways harder than friction holds, it slides, and lifted harder
-/// than its share of the weight presses it down, it comes off the floor.
+/// A foot standing on the floor, held where it stands by the friction under
+/// it: it stays there while the leg leans over it, slides once it is pushed
+/// sideways harder than friction holds, and comes off the floor as it is
+/// lifted.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FootHold {
     /// The foot's bone, both of whose ends stand on the floor.
@@ -573,9 +568,8 @@ impl World {
             if let Some(&first) = near.first() {
                 nearest[0] = first;
             }
-            // A point on the midline lies as near each collarbone; taking
-            // the one built first, it held to the left side's alone, so where
-            // the next two lie alike it holds to its nearest bone only.
+            // Where the next two bones lie as near as each other, it holds
+            // to its nearest bone only, not to the one built first.
             let tied = |a: (f64, usize), b: (f64, usize)| (a.0 - b.0).abs() < body::TIE_DISTANCE;
             match (near.get(1), near.get(2)) {
                 (Some(&second), Some(&third)) if tied(second, third) => {}
@@ -1367,9 +1361,7 @@ mod tests {
     use super::*;
 
     /// A side-view fighter's arm hangs once its shoulder or its elbow has torn
-    /// apart, and holds itself up with its wrist torn. The rule looked for a
-    /// collarbone, which a fighter has none of, and its muscles went on
-    /// holding up an arm torn off its shoulder.
+    /// apart, and holds itself up with its wrist torn.
     #[test]
     fn a_fighters_arm_hangs_from_a_torn_shoulder_or_elbow() {
         const ARM: [BonePart; 3] = [BonePart::UpperArm, BonePart::Forearm, BonePart::Hand];

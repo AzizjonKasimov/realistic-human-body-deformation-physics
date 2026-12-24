@@ -350,8 +350,7 @@ fn twin_run(scenario: &Scenario, way: TwinWay, explain: Option<i32>) {
             turn.place(theirs.position).y
         );
     }
-    // How far apart the twins' points were built, point for matching point:
-    // the figure's two halves mirror each other only as closely as its mesh.
+    // How far apart the twins' points were built, point for matching point.
     let built_apart = found
         .points
         .iter()

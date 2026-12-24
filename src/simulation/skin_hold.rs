@@ -1003,7 +1003,9 @@ mod tests {
             .position(|bone| bone.part == BonePart::Hand)
             .expect("a hand");
         let bone = world.bones[hand];
-        let out = scale(normalized(subtract(bone.b, bone.a), Vec2::default()), 25.0);
+        // Out past the knuckles, no farther than a wound there reaches
+        // (`bone_in_a_wound`).
+        let out = scale(normalized(subtract(bone.b, bone.a), Vec2::default()), 20.0);
         world.bones[hand].a = add(bone.a, out);
         world.bones[hand].b = add(bone.b, out);
         assert_eq!(showing(&world, Shown::Whole), vec![hand]);

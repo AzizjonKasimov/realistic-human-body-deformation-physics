@@ -255,14 +255,11 @@ const KNIFE_ALONG_THE_ARM: &[GestureStep] = &[
 ];
 
 /// A knife driven from `from` to `to` in six steps, about 7 m/s, held there,
-/// and drawn back. The hand comes nearer first, as one that aims does, which
-/// turns the blade toward him.
-const fn stab_at(from: (f64, f64), to: (f64, f64)) -> [GestureStep; 9] {
+/// and drawn back. The hand comes nearer from `far` first, as one that aims
+/// does, which turns the blade toward him.
+const fn stab_at(far: (f64, f64), from: (f64, f64), to: (f64, f64)) -> [GestureStep; 9] {
     [
-        GestureStep::Move {
-            to: (from.0 + 0.40, from.1),
-            frames: 0,
-        },
+        GestureStep::Move { to: far, frames: 0 },
         GestureStep::Wait(10),
         GestureStep::Move {
             to: from,
@@ -280,9 +277,9 @@ const fn stab_at(from: (f64, f64), to: (f64, f64)) -> [GestureStep; 9] {
     ]
 }
 
-const KNIFE_SLASHES_THE_GUARD: &[GestureStep] = &stab_at((0.66, 0.28), (0.20, 0.28));
-const KNIFE_INTO_THE_BELLY: &[GestureStep] = &stab_at((0.55, 0.42), (0.12, 0.42));
-const KNIFE_INTO_THE_THIGH: &[GestureStep] = &stab_at((0.58, 0.60), (0.14, 0.60));
+const KNIFE_SLASHES_THE_GUARD: &[GestureStep] = &stab_at((1.06, 0.28), (0.66, 0.28), (0.20, 0.28));
+const KNIFE_INTO_THE_BELLY: &[GestureStep] = &stab_at((0.95, 0.42), (0.55, 0.42), (0.12, 0.42));
+const KNIFE_INTO_THE_THIGH: &[GestureStep] = &stab_at((0.98, 0.60), (0.58, 0.60), (0.14, 0.60));
 
 /// A tool carried across him and back with the button up.
 const CARRIED_ACROSS: &[GestureStep] = &[

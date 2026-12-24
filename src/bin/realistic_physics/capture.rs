@@ -53,8 +53,8 @@
 //!                            moment of a long play as one without it
 //! --side                     play on two side-view fighters facing each other
 //!                            (`rp::create_side_fighters`) rather than the
-//!                            sandbox's body, the gesture's moves alone and no
-//!                            tool in the world, as the Fight page plays them
+//!                            sandbox's lone one, the gesture's moves alone and
+//!                            no tool in the world, as the Fight page plays them
 //! --spacing S                with --side, stand them S body heights apart
 //! --side-tool                with --side, let the play's tool into the world,
 //!                            its places measured on the left fighter, to see
@@ -390,7 +390,7 @@ pub async fn run(request: CaptureRequest) {
         // The Fight page gives its fighters' world their moves and no tool
         // (`InputState::default()` with the moves), so a side-view play
         // keeps only its moves: a gesture's tool, held off to the side where
-        // the sandbox's body stands, touched a fighter stepping back in one
+        // the sandbox's boxer stands, touched a fighter stepping back in one
         // random AI fight in 40 and changed the fight (2026-12-11, fight 40
         // of `print_ai_falls`, which plays them without it).
         if request.side && !request.side_tool {

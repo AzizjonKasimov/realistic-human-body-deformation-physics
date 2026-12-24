@@ -152,11 +152,12 @@ fn visual_scenarios() -> Vec<VisualScenario> {
             intent: "cut",
             play: tuned("boxer_knife_across_the_side"),
             // A knife drawn across his side: a cut through skin and muscle that
-            // opens and breaks no bone.
+            // opens, reaches an artery of the belly, and breaks no bone.
             expectations: VisualExpectations {
                 min_skin_wound_edges: 8,
                 min_incision_segments: 8,
                 min_opened_cut_insides: 3,
+                min_lacerated_vessels: 1,
                 max_fractured_bones: Some(0),
                 ..VisualExpectations::default()
             },
@@ -168,9 +169,10 @@ fn visual_scenarios() -> Vec<VisualScenario> {
             // A full-force sledgehammer blow through his guard: the forearms
             // break, with deep bruising and torn muscle.
             expectations: VisualExpectations {
-                min_muscle_fiber_tears: 10,
-                min_bruised_points: 25,
-                min_fractured_bones: 1,
+                min_muscle_fiber_tears: 2,
+                min_failed_muscle_voids: 3,
+                min_bruised_points: 60,
+                min_fractured_bones: 2,
                 min_fracture_caps: 2,
                 ..VisualExpectations::default()
             },
@@ -182,9 +184,9 @@ fn visual_scenarios() -> Vec<VisualScenario> {
             // A fast slash into the forearms he holds up opens an artery, which
             // spurts, then bleeds steadily; no bone breaks.
             expectations: VisualExpectations {
-                min_skin_wound_edges: 8,
-                min_incision_segments: 8,
-                min_opened_cut_insides: 2,
+                min_skin_wound_edges: 15,
+                min_incision_segments: 15,
+                min_opened_cut_insides: 3,
                 min_lacerated_vessels: 1,
                 max_fractured_bones: Some(0),
                 ..VisualExpectations::default()

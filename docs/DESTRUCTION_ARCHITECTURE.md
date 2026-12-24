@@ -12,7 +12,7 @@ This project is aiming for physically grounded, game-feasible body destruction r
 
 1. **Skeleton and hard structure**
    - Segmented bones act as the rigid internal support.
-   - A low-resolution rib cage proxy protects the torso cavity/organs and fractures as bounded rib segments, giving chest strikes anatomical structure without simulating every rib in high detail.
+   - A rib cage of twelve ribs and a breastbone protects the organs and fractures as bounded rib segments, giving chest strikes anatomical structure without simulating every rib in high detail.
    - Bone joints constrain relative motion before breakage.
    - Joints should have an intermediate subluxation/dislocation state under traumatic stretch or overextension, adding slack and reduced correction before total separation.
    - First-time subluxation should leave local ligament/capsule damage in the surrounding tissue proxy, modeled as a small radius-limited load/contusion event rather than a full finite-element capsule solve.
@@ -53,8 +53,7 @@ This project is aiming for physically grounded, game-feasible body destruction r
    - Non-cutting impacts should accumulate persistent contusion/crush state from contact load so blunt trauma has visible aftermath even when tissue does not open.
    - Contusion/crush state should feed back into the soft-tissue constraints by locally softening springs and lowering tear thresholds, with clamps so repeated trauma changes material response without destabilizing the whole body.
    - Failed muscle volume proxies should produce capped crush-rupture bleeding events, tying visible voids to persistent fluid/wound evidence instead of leaving them purely visual.
-   - A low-resolution torso cavity should aggregate selected muscle area constraints into a scalar pressure/collapse state, giving deep compression a bounded internal-volume response without simulating individual organs. Non-heavy pressure/load caps should let medium blunt torso hits produce internal pressure and organ damage without opening the rupture path reserved for heavier trauma.
-   - Low-resolution organ proxies can sit inside that cavity as anchored ellipses with scalar damage/penetration/rupture state, so lungs/liver/spleen can react to pressure, load, fragments, and deep sharp paths without requiring organ meshes.
+   - Low-resolution organ proxies sit in the trunk as ellipses held on the spine, with scalar damage/penetration/rupture state, so the lung, liver, and spleen react to deep sharp paths and broken ribs' tips without requiring organ meshes. A cheap model of how a blow's pressure hurts them is still missing.
    - Major bleeding should come from a small, anchored vessel graph with pressure and one-shot laceration state, not from giving every tissue tear the same fluid behavior.
    - Persistent wound leakage should drain a finite body-level blood reserve, and remaining reserve should scale later wound pressure plus passive tissue turgor/area support so severe bleeding has systemic state without simulating circulation.
    - Fatigue should feed both local tear thresholds and muscle damage detail, with conservative production defaults and stronger focused tests proving repeated-load failure.
@@ -67,8 +66,7 @@ This project is aiming for physically grounded, game-feasible body destruction r
    - Muscle attaches to bones.
    - Skin-to-muscle attachments should fail differently when they are next to a cut edge, so flaps form from local load and cut geometry rather than random attachment breakage.
    - Wounds attach to moving tissue or bone features so fluid emission, clotting, and later rebleeding follow the damaged body.
-- Torso cavity pressure should push/load nearby muscle points and open at most capped internal rupture wounds under heavy localized trauma, while medium blunt, limb, and hip strikes should not masquerade as torso-cavity rupture.
-   - Organ rupture should require severe torso-cavity involvement, severe fractured-rib tip involvement, fragment involvement, or an explicit sharp/deep penetration gate, and should reuse the persistent wound/fluid system instead of creating a separate hidden damage channel.
+   - Organ rupture should require severe fractured-rib tip involvement, fragment involvement, or an explicit sharp/deep penetration gate, and should reuse the persistent wound/fluid system instead of creating a separate hidden damage channel.
    - Major vessel paths should follow nearby muscle anchors and open high-pressure muscle-layer wounds when deep sharp/heavy contact crosses them.
    - Fragment-driven vessel laceration should reuse the same pressure wound path as direct vessel cuts while preserving cause-specific telemetry.
    - Body-level blood reserve should remain a scalar pressure/turgor feedback, not a per-particle circulation network, until the game needs richer systemic injury.
@@ -101,8 +99,7 @@ This project is aiming for physically grounded, game-feasible body destruction r
 - Gate rib fracture counts separately from generic bone fracture counts so chest-structure tuning can change without hiding limb/skull fracture regressions or letting non-torso strikes break ribs.
 - Gate fracture marrow-source counts in heavy torso strikes so fracture bleeding remains tied to broken caps and does not collapse back to one-shot particles.
 - Gate fragment-bone contact in the long-settle strike so skeletal debris coupling remains covered by deterministic playback.
-- Gate fragment-bone damping and resting contacts in the long-settle strike so intact-body support remains covered by deterministic playback.
-- Gate fragment-pair damping events in the long-settle strike so pile stabilization remains covered by deterministic playback.
+- Gate fragment-bone resting contacts in the long-settle strike so intact-body support remains covered by deterministic playback.
 - Gate fragment-pair resting contacts in the long-settle strike so sustained debris support remains covered by deterministic playback.
 - Gate fragment-floor contacts and resting contacts in the long-settle strike so environment support remains covered by deterministic playback.
 - Gate blood stain deposits in the long-settle strike so fluid pooling remains covered by deterministic playback.
@@ -113,8 +110,6 @@ This project is aiming for physically grounded, game-feasible body destruction r
 - Gate fiber-aligned muscle tear counts separately from total muscle tears so anisotropic muscle damage cannot collapse back into a generic tear count.
 - Gate contusion events and tissue-softening telemetry in strike playback so blunt/crush trauma remains covered independently of open tearing.
 - Gate muscle crush-rupture counts in heavy strike playback so failed muscle voids remain coupled to physical bleeding.
-- Gate torso cavity pressure, collapse, and capped rupture counts in strike playback so internal-volume response remains covered without becoming a full organ/circulation simulation.
-- Gate medium blunt torso pressure separately from heavy torso rupture so cavity pressure can exist below the internal tearing threshold.
 - Gate organ damage, direct penetration, and capped organ rupture counts in strike playback so internal injury can progress while representative blunt, limb, and non-penetrating strikes do not become indiscriminate organ rupture.
 - Gate severe rib-organ puncture counts separately from direct organ penetrations so heavy chest trauma can produce rib-driven internal injury while medium torso, shoulder, limb, and sharp direct-cut scenarios keep distinct causal evidence.
 - Gate major vessel lacerations in sharp/heavy strike playback and gate zero lacerations in representative blunt strikes so pressure bleeding remains spatial and tool-dependent.

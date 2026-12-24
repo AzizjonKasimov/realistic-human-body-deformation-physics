@@ -1,7 +1,6 @@
 //! Names for what the inspection tools talk about, in words a person reads:
-//! where on the body, which bone or joint, and what did it. Left and right
-//! are as seen on screen; a side-view fighter's arms and legs are its lead
-//! ones, nearer the other fighter, and its rear ones.
+//! where on the body, which bone or joint, and what did it. A fighter's arms
+//! and legs are its lead ones, nearer the other fighter, and its rear ones.
 
 use crate::simulation::{
     Actor, BonePart, BoneSegment, Limb, Measure, OrganKind, Subject, TissueLayer, ToolMode, Vec2,

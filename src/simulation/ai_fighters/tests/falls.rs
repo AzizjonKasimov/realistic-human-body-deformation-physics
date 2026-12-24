@@ -535,7 +535,7 @@ pub(super) fn fight_play(seed: u64, steps: usize) -> (Vec<(usize, usize, Move)>,
 /// What gesture `play` gives the world at step `index`: its moves alone and no
 /// tool, as the Fight page gives its fighters' world and the capture mode a
 /// side-view play. The tool every gesture holds (a hammer off to the side,
-/// where the sandbox's body stands) is a body in the world: in fight 40 it
+/// where the sandbox's boxer stands) is a body in the world: in fight 40 it
 /// touched a fighter stepping back three times in its first 3 s, and the
 /// fight went on a step apart from the one played without it.
 pub(super) fn fight_input(play: &Gesture, index: usize) -> InputState {

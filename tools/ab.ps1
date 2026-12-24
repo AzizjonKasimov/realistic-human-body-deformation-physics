@@ -77,7 +77,7 @@ The same 2000 random blows from each of seeds 1, 2, and 3, with the code's
 old way and with a change behind trying("new_way").
 
 .EXAMPLE
-.\tools\ab.ps1 -B "gravity=2.867" -Only shoulder_blunt,bat_hard_swing -Quick
+.\tools\ab.ps1 -B "gravity=2.867" -Only boxer_bat_on_the_guard,boxer_hammer_on_the_guard -Quick
 The scenarios at full gravity against the old 0.29 g.
 
 .EXAMPLE

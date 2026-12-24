@@ -2,16 +2,21 @@
 //! they play.
 
 use realistic_physics as rp;
-use rp::scenarios::{run, scenario, SCENARIO_WIDTH};
+use rp::scenarios::{run, scenario, Gesture, Play, Scenario, SCENARIO_WIDTH};
 use rp::sound::{Cue, CueKind, Foley, Heard, Mixdown, SoundBank};
 
 /// Everything a tuned scenario sounded like, step by step.
 fn hear_scenario(name: &str) -> Vec<Heard> {
     let scenario = scenario(name).unwrap_or_else(|| panic!("no scenario `{name}`"));
+    hear(&scenario).0
+}
+
+/// What a scenario sounded like, step by step, and the body it left.
+fn hear(scenario: &Scenario) -> (Vec<Heard>, rp::World) {
     let mut foley = Foley::new();
     let mut heard = Vec::new();
-    run(&scenario, |_, _, world| heard.push(foley.hear(world)));
-    heard
+    let (world, _) = run(scenario, |_, _, world| heard.push(foley.hear(world)));
+    (heard, world)
 }
 
 fn cues(heard: &[Heard], kind: CueKind) -> Vec<Cue> {
@@ -92,15 +97,25 @@ fn knife_slices_without_thuds() {
 }
 
 #[test]
-fn a_knife_cut_wells_blood_without_spatter() {
-    // The cut's blood wells onto the skin and runs down it; none flies off
-    // to land.
-    let heard = hear_scenario("boxer_knife_across_the_side");
+fn a_knife_cut_wells_blood_without_spatter_unless_it_opens_an_artery() {
+    // Down the front of the thigh, through the skin and into the muscle: the
+    // cut's blood wells onto the skin and runs down it; none flies off to land.
+    let slash = "knife:0.60,0.60:wait=60:0.22,0.50/20:down:0.115,0.68/20:up:0.6,0.68/10:wait=60";
+    let slash = Scenario::custom(Play::Gesture(Gesture::parse(slash).unwrap()));
+    let (heard, cut) = hear(&slash);
+    let stats = cut.stats();
+    assert!(
+        stats.broken_skin > 5 && stats.vessel_lacerations == 0,
+        "the slash should cut skin and no artery: this test shows nothing"
+    );
     assert!(
         cues(&heard, CueKind::Spatter).is_empty(),
         "a knife cut's welling blood should not spatter: {:?}",
         cues(&heard, CueKind::Spatter)
     );
+    // An artery in the belly spurts.
+    let spurts = hear_scenario("boxer_knife_across_the_side");
+    assert!(!cues(&spurts, CueKind::Spatter).is_empty());
 }
 
 /// How hard a fist landing at `speed` m/s should sound: from a punch that only

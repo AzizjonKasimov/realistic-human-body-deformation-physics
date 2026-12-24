@@ -197,8 +197,7 @@ impl Default for OrganKind {
 pub enum BoneKind {
     Generic,
     Rib,
-    /// Runs down the back of the trunk, behind the chest and belly; the
-    /// front view draws it down the middle.
+    /// A part of the back. Tools pass it as yet (`tools.rs`).
     Spine,
 }
 
@@ -378,8 +377,8 @@ pub struct Materials {
     /// How firmly tissue keeps its place on the skeleton, as the frequency at
     /// which a point moved off it springs back, in hertz, and how fast that
     /// motion dies away, as a damping ratio: the tissue holding its shape
-    /// round the bones, which the flat body's sheets need where no bone is
-    /// near (`stance.rs`).
+    /// round the bones, which flat sheets need where no bone is near
+    /// (`stance.rs`).
     pub skin_posture_hertz: f64,
     pub muscle_posture_hertz: f64,
     pub posture_damping_ratio: f64,
@@ -408,10 +407,9 @@ pub struct Materials {
     /// lets its second bone's anchor wander from where the whole joint held
     /// it, in the joint's own rest gaps when it has slipped all the way
     /// (`BoneJoint::subluxation`), and in proportion before (`sides.rs`,
-    /// `solve_side_play`); 0 holds it as the sandbox's body's is held, by
-    /// the gap between its anchors alone and up to
-    /// `bone_joint_subluxation_slack` further apart, to set the two beside
-    /// each other.
+    /// `solve_side_play`); 0 holds it by the gap between its anchors alone,
+    /// up to `bone_joint_subluxation_slack` further apart, to set the two
+    /// beside each other.
     pub fighter_slip_play: f64,
     /// How much of the floor's push on a side-view fighter's hand or foot
     /// whose joint stands at its stop the piece before the joint takes with
@@ -748,7 +746,7 @@ pub struct Materials {
     /// faster the more the muscle is braced, as the guard's is. At 20 Hz,
     /// against the pinned joints of real gravity, a blow that turned the
     /// forearm about the elbow dragged its flesh off its bone, leaving the
-    /// bone outside the skin (`shoulder_blunt`, 21 of 45 sweep runs; none
+    /// bone outside the skin (21 of 45 runs of a bat on the shoulder; none
     /// at 30). The sole's skin and fat are bound to the foot's bones by
     /// fascia over little muscle, and hold them at the top of that range
     /// (`foot_tie_hertz`): tied as loosely, a bat's barrel catching the foot
@@ -912,13 +910,11 @@ pub struct Materials {
     pub fragment_repulsion_stiffness: f64,
     pub fragment_pair_normal_damping: f64,
     pub fragment_pair_tangential_friction: f64,
-    pub fragment_pair_angular_friction: f64,
     pub fragment_pair_rest_speed: f64,
     pub fragment_pair_rest_stiffness: f64,
     pub fragment_pair_rest_friction: f64,
     pub fragment_bone_normal_damping: f64,
     pub fragment_bone_tangential_friction: f64,
-    pub fragment_bone_angular_friction: f64,
     pub fragment_bone_rest_speed: f64,
     pub fragment_bone_rest_stiffness: f64,
     pub fragment_bone_rest_friction: f64,
@@ -1006,8 +1002,8 @@ impl Default for Materials {
             // tensed in, which run round the trunk and limbs, and a twelfth
             // across them (Deroy et al. 2017, dog skin; no human
             // measurement), short of where it stiffens (Rausch and Kuhl
-            // 2013). The flat body takes the smaller stretch both ways: its
-            // sheet has no back to wrap round, and pulled harder round the
+            // 2013). A flat sheet takes the smaller stretch both ways: it
+            // has no back to wrap round, and pulled harder round the
             // limbs than along them it did not balance, and slid over the
             // muscle.
             skin_prestretch_along: 1.08,
@@ -1169,13 +1165,11 @@ impl Default for Materials {
             fragment_repulsion_stiffness: 0.56,
             fragment_pair_normal_damping: 0.32,
             fragment_pair_tangential_friction: 0.16,
-            fragment_pair_angular_friction: 0.10,
             fragment_pair_rest_speed: 95.0,
             fragment_pair_rest_stiffness: 0.24,
             fragment_pair_rest_friction: 0.22,
             fragment_bone_normal_damping: 0.28,
             fragment_bone_tangential_friction: 0.14,
-            fragment_bone_angular_friction: 0.08,
             fragment_bone_rest_speed: 112.0,
             fragment_bone_rest_stiffness: 0.20,
             fragment_bone_rest_friction: 0.18,
@@ -1224,7 +1218,7 @@ pub struct Point {
     /// Which of its body's sheets of flesh it belongs to: a side-view
     /// fighter's trunk and each part of its limbs are sheets of their own,
     /// lying over one another, the farthest from the viewer numbered first
-    /// (`fighter.rs`); the front-view figure is one sheet, 0.
+    /// (`fighter.rs`).
     pub sheet: u8,
 }
 
@@ -1448,11 +1442,9 @@ pub struct OrganRegion {
     pub kind: OrganKind,
     pub center: Vec2,
     pub radius: Vec2,
+    /// The point of flesh nearest it, which tells whose it is.
     pub anchor_point: usize,
-    pub anchor_offset: Vec2,
-    /// The bone it lies by, in a side-view fighter, and leans and falls with
-    /// (`fighter_insides.rs`). The front-view body's hang on `anchor_point`,
-    /// and stay upright.
+    /// The bone it lies by, and leans and falls with (`fighter_insides.rs`).
     pub on: Option<OrganPlace>,
     /// Which way its height, `radius.y`, runs.
     pub upright: Vec2,
@@ -1471,7 +1463,6 @@ impl Default for OrganRegion {
             center: Vec2::default(),
             radius: Vec2 { x: 1.0, y: 1.0 },
             anchor_point: MISSING_ANCHOR,
-            anchor_offset: Vec2::default(),
             on: None,
             upright: Vec2 { x: 0.0, y: 1.0 },
             damage: 0.0,
@@ -3005,7 +2996,7 @@ impl World {
     }
 
     pub fn add_organ_region(&mut self, kind: OrganKind, center: Vec2, radius: Vec2) -> usize {
-        let (anchor_point, anchor_offset) = self.nearest_vessel_point_anchor(center);
+        let (anchor_point, _) = self.nearest_vessel_point_anchor(center);
         let index = self.organs.len();
         self.organs.push(OrganRegion {
             kind,
@@ -3015,7 +3006,6 @@ impl World {
                 y: radius.y.max(2.0),
             },
             anchor_point,
-            anchor_offset,
             ..OrganRegion::default()
         });
         index
@@ -4166,17 +4156,13 @@ impl World {
 
     fn update_organ_anchors(&mut self) {
         for organ in &mut self.organs {
-            if let Some(bone) = organ.on.and_then(|on| self.bones.get(on.bone)) {
-                let (tau, sigma) = organ.on.map_or((0.0, 0.0), |on| on.place);
+            let Some(on) = organ.on else {
+                continue;
+            };
+            if let Some(bone) = self.bones.get(on.bone) {
+                let (tau, sigma) = on.place;
                 organ.center = shaped_bones::on_bone(bone.a, bone.b, tau, sigma);
                 organ.upright = normalized(subtract(bone.b, bone.a), organ.upright);
-                continue;
-            }
-            if organ.anchor_point != MISSING_ANCHOR && organ.anchor_point < self.points.len() {
-                organ.center = add(
-                    self.points[organ.anchor_point].position,
-                    organ.anchor_offset,
-                );
             }
         }
     }
@@ -5281,8 +5267,8 @@ impl World {
             // even crushed skin must stretch about a third to split; muscle
             // fails across its fibers at about 15% (Takaza et al. 2013). The
             // limits are past how far the body holds the tissue at rest, as
-            // they were set against how often blows split skin in life: the
-            // flat body's skin strains more under a blow than a real one.
+            // they were set against how often blows split skin in life: flat
+            // skin strains more under a blow than a real body's.
             let load_tear_base = if spring.layer == TissueLayer::Skin {
                 SKIN_LOAD_TEAR_STRETCH
             } else {
@@ -8596,12 +8582,6 @@ mod tests {
         );
     }
 
-    fn average_fragment_speed(bone: BoneSegment) -> f64 {
-        let a_speed = distance(bone.a, bone.previous_a);
-        let b_speed = distance(bone.b, bone.previous_b);
-        (a_speed + b_speed) * 0.5
-    }
-
     fn average_fragment_velocity(bone: BoneSegment) -> Vec2 {
         Vec2 {
             x: ((bone.a.x - bone.previous_a.x) + (bone.b.x - bone.previous_b.x)) * 0.5,
@@ -8795,7 +8775,20 @@ mod tests {
         world.bones[bone_index].previous_b = Vec2 { x: 170.0, y: 100.0 };
         world.bones[bone_index].angular_velocity = 8.0;
 
-        let before_speed = average_fragment_speed(world.bones[bone_index]);
+        // How fast the piece slides past the flesh, and how fast the two move
+        // together, weighed.
+        let sliding = |world: &World| {
+            let (bone, point) = (world.bones[bone_index], world.points[point_index]);
+            let along = segment_t(point.position, bone.a, bone.b);
+            bone_anchor_velocity(bone, along).x - (point.position.x - point.previous.x)
+        };
+        let carried = |world: &World| {
+            let (bone, point) = (world.bones[bone_index], world.points[point_index]);
+            let bone_moves = 0.5 * (bone.a.x + bone.b.x - bone.previous_a.x - bone.previous_b.x);
+            2.0 * bone_moves / bone.inverse_end_mass()
+                + (point.position.x - point.previous.x) / point.inverse_mass()
+        };
+        let (slid, held) = (sliding(&world), carried(&world));
         world.solve_bone_fragment_tissue_contacts();
         let after_bone = world.bones[bone_index];
         let after_point = world.points[point_index];
@@ -8808,9 +8801,16 @@ mod tests {
             after_bone.a.y < 100.0 || after_bone.b.y < 100.0,
             "fragment should receive an opposing contact correction"
         );
+        // They brake each other by what each weighs, and push nothing from
+        // nowhere.
         assert!(
-            average_fragment_speed(after_bone) < before_speed * 0.95,
-            "fragment velocity should be damped by tissue friction"
+            sliding(&world) < slid * 0.95,
+            "the piece slides past the flesh as fast as before"
+        );
+        assert!(
+            (carried(&world) - held).abs() < held.abs() * 1.0e-6,
+            "the two move on together at {:.6}, not {held:.6}",
+            carried(&world)
         );
         assert!(
             after_bone.angular_velocity.abs() < 8.0,
@@ -9050,6 +9050,11 @@ mod tests {
                 1.0e9,
                 true,
             );
+            // A slack fiber joins it to flesh tied to the bone: flesh cut
+            // off has no place to keep (`cut_off.rs`).
+            let tied = world.add_point(Vec2 { x: 90.0, y: 100.0 }, TissueLayer::Muscle, false);
+            world.add_bone_attachment(tied, 0, 0.5);
+            world.add_spring(point, tied, TissueLayer::Skin, 0.0, 99.0, 9999.0, false);
             world.bind_posture(|_| vec![0]);
             world.points[point].position.x = 200.0;
             world.points[point].previous = world.points[point].position;
@@ -9536,14 +9541,13 @@ mod tests {
     }
 
     #[test]
-    fn fragment_pair_contact_damps_closing_velocity_and_spin() {
+    fn fragment_pair_contact_damps_closing_velocity() {
         let mut materials = Materials::default();
         materials.max_active_bone_fragments = 2;
         materials.max_fragment_pair_checks = 8;
         materials.fragment_repulsion_stiffness = 0.35;
         materials.fragment_pair_normal_damping = 0.72;
         materials.fragment_pair_tangential_friction = 0.24;
-        materials.fragment_pair_angular_friction = 0.35;
         let mut world = World::new(materials);
         let upper = world.add_bone_segment(
             Vec2 { x: 100.0, y: 100.0 },
@@ -9566,26 +9570,32 @@ mod tests {
         world.bones[upper].previous_b = Vec2 { x: 160.0, y: 94.0 };
         world.bones[lower].previous_a = Vec2 { x: 100.0, y: 112.0 };
         world.bones[lower].previous_b = Vec2 { x: 160.0, y: 112.0 };
-        world.bones[upper].angular_velocity = 8.0;
-        world.bones[lower].angular_velocity = -7.0;
+        // One is twice as heavy as the other.
+        world.bones[upper].mass *= 2.0;
         let normal = Vec2 { x: 0.0, y: -1.0 };
         let before_closing = pair_closing_speed(world.bones[upper], world.bones[lower], normal);
-        let before_spin =
-            world.bones[upper].angular_velocity.abs() + world.bones[lower].angular_velocity.abs();
+        // How the two move on together, weighed.
+        let carried = |world: &World| {
+            [upper, lower]
+                .iter()
+                .map(|&bone| world.bones[bone])
+                .map(|bone| average_fragment_velocity(bone).y / bone.inverse_end_mass())
+                .sum::<f64>()
+        };
+        let before = carried(&world);
 
         world.solve_bone_fragment_repulsion();
 
         let after_closing = pair_closing_speed(world.bones[upper], world.bones[lower], normal);
-        let after_spin =
-            world.bones[upper].angular_velocity.abs() + world.bones[lower].angular_velocity.abs();
         assert_eq!(world.debug.fragment_pair_contacts, 1);
         assert!(
             after_closing < before_closing * 0.82,
             "pair damping should reduce closing velocity through an overlap"
         );
         assert!(
-            after_spin < before_spin,
-            "pair contact should bleed angular jitter while fragments overlap"
+            (carried(&world) - before).abs() < before.abs() * 1.0e-6,
+            "they push each other from nowhere: {before:.6}, then {:.6}",
+            carried(&world)
         );
     }
 
@@ -9597,7 +9607,6 @@ mod tests {
         materials.fragment_repulsion_stiffness = 0.0;
         materials.fragment_pair_normal_damping = 0.0;
         materials.fragment_pair_tangential_friction = 0.0;
-        materials.fragment_pair_angular_friction = 0.0;
         materials.fragment_pair_rest_speed = 120.0;
         materials.fragment_pair_rest_stiffness = 0.65;
         materials.fragment_pair_rest_friction = 0.0;
@@ -9734,7 +9743,6 @@ mod tests {
         materials.fragment_repulsion_stiffness = 0.0;
         materials.fragment_bone_normal_damping = 0.0;
         materials.fragment_bone_tangential_friction = 0.0;
-        materials.fragment_bone_angular_friction = 0.0;
         materials.fragment_bone_rest_speed = 120.0;
         materials.fragment_bone_rest_stiffness = 0.70;
         materials.fragment_bone_rest_friction = 0.0;
@@ -9780,7 +9788,6 @@ mod tests {
         materials.fragment_repulsion_stiffness = 0.0;
         materials.fragment_bone_normal_damping = 0.0;
         materials.fragment_bone_tangential_friction = 0.0;
-        materials.fragment_bone_angular_friction = 0.0;
         materials.fragment_bone_rest_speed = 120.0;
         materials.fragment_bone_rest_stiffness = 0.70;
         materials.fragment_bone_rest_friction = 0.0;
