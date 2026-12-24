@@ -68,6 +68,8 @@ mod stance;
 mod stopped_ends;
 mod tissue;
 mod tools;
+#[cfg(test)]
+mod torn_places;
 pub mod training;
 mod tuning;
 
