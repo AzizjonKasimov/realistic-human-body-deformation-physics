@@ -6,17 +6,71 @@
 //! browser build too.
 
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 use crate::simulation::kept::KeptBodies;
 use crate::{
-    body_frame, create_layered_body, swing_power, BodyFrame, BonePart, BoneSegment, InputState,
-    Limb, Materials, Move, TissueLayer, ToolMode, Vec2, World, BONE_PARTS, MOVES_A_STEP,
+    body_frame, create_layered_body, create_lone_boxer, swing_power, BodyFrame, BonePart,
+    BoneSegment, InputState, Limb, Materials, Move, TissueLayer, ToolMode, Vec2, World, BONE_PARTS,
+    MOVES_A_STEP,
 };
 
 /// The settings the tools were given (`--set NAME=VALUE`), applied to every
 /// world a scenario, a random blow, or a moved-body test plays on.
 static SETTINGS: OnceLock<Vec<(String, String)>> = OnceLock::new();
+
+/// Whether custom and random plays stand a lone boxer ([`play_on_the_boxer`]).
+static BOXER: AtomicBool = AtomicBool::new(false);
+
+/// From now on every custom and random play stands a lone boxer
+/// ([`create_lone_boxer`]) where the front-view figure stood, its punches his
+/// jab (the left arm's) and his cross. The tuned scenarios each name their own.
+pub fn play_on_the_boxer() {
+    BOXER.store(true, Ordering::Relaxed);
+}
+
+/// The body a play is played on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Figure {
+    /// The front-view figure, which stands still in its guard.
+    FrontView,
+    /// The sandbox's lone boxer ([`create_lone_boxer`]).
+    Boxer,
+}
+
+impl Figure {
+    /// The one custom and random plays are on ([`play_on_the_boxer`]).
+    pub fn given() -> Figure {
+        if BOXER.load(Ordering::Relaxed) {
+            Figure::Boxer
+        } else {
+            Figure::FrontView
+        }
+    }
+
+    /// A body of it, settled under its weight.
+    fn fresh(self, width: f64, height: f64, materials: Materials) -> World {
+        match self {
+            Figure::FrontView => create_layered_body(width, height, materials),
+            Figure::Boxer => create_lone_boxer(materials),
+        }
+    }
+
+    /// A body of it for a window of `width` by `height` built from `materials`
+    /// and settled under its weight: a copy of the one built for them first
+    /// (`simulation/kept.rs`). The checks play thousands of runs from the same
+    /// body, and building it took half of a random blow and most of the
+    /// self-test.
+    pub fn settled(self, width: f64, height: f64, materials: Materials) -> World {
+        static BODIES: KeptBodies<(Figure, f64, f64, Materials)> = KeptBodies::new();
+        BODIES
+            .get((self, width, height, materials), || {
+                self.fresh(width, height, materials)
+            })
+            .clone()
+    }
+}
 
 /// Plays every scenario from now on with `settings` changed from the defaults
 /// (checked by [`crate::parse_settings`]). Only the first call counts.
@@ -337,6 +391,19 @@ impl Gesture {
     pub fn input(&self, frame: i32, body: BodyFrame) -> InputState {
         let ((u, v), down) = self.hand(frame);
         let hand = body.point(u, v);
+        let (mut punches, mut moves) = (self.punches(frame), self.moves(frame));
+        if BOXER.load(Ordering::Relaxed) {
+            for limb in std::mem::take(&mut punches).into_iter().flatten() {
+                let made = if limb == Limb::LeftArm {
+                    Move::Jab
+                } else {
+                    Move::Cross
+                };
+                if let Some(free) = moves.iter_mut().find(|made| made.is_none()) {
+                    *free = Some((0, made));
+                }
+            }
+        }
         InputState {
             active: true,
             down,
@@ -346,8 +413,8 @@ impl Gesture {
             vy: 0.0,
             power: self.power,
             tool: self.tool,
-            punches: self.punches(frame),
-            moves: self.moves(frame),
+            punches,
+            moves,
         }
     }
 
@@ -836,6 +903,10 @@ pub struct ScenarioExpectations {
     pub fist_drop: DoubleBand,
     /// The fastest a fist moved, in pixels per second: a punch's speed.
     pub fist_speed: DoubleBand,
+    /// Whether a body that stands by itself goes down, and whether it is down
+    /// when the play ends, 1 if so.
+    pub went_down: IntBand,
+    pub down_at_end: IntBand,
 }
 
 /// A tool whose axis turns more than this in one step has snapped round
@@ -922,6 +993,12 @@ pub enum Outcome {
     SplitsSkinWithoutBreak,
     /// A fist drops out of the guard: the arm hangs.
     DropsGuard,
+    /// A body that stands by itself is knocked out.
+    KnocksOut,
+    /// A blow concusses it, and it staggers.
+    Rocks,
+    /// A shin breaks, and it does not go down.
+    StandsOnABrokenShin,
 }
 
 /// How far from its place in the guard a fist ends when its arm hangs, in
@@ -946,6 +1023,11 @@ impl Outcome {
                 !Outcome::BreaksAnyBone.happened(result) && Outcome::OpensSkin.happened(result)
             }
             Outcome::DropsGuard => result.final_fist_offset >= GUARD_DROP_PX,
+            Outcome::KnocksOut => result.knocked_out > 0,
+            Outcome::Rocks => result.rocked > 0,
+            Outcome::StandsOnABrokenShin => {
+                Outcome::Breaks(BonePart::Shin).happened(result) && result.went_down == 0
+            }
         }
     }
 
@@ -959,6 +1041,9 @@ impl Outcome {
             Outcome::OpenFracture => "a bone breaks open through the skin".to_string(),
             Outcome::SplitsSkinWithoutBreak => "the skin splits over unbroken bone".to_string(),
             Outcome::DropsGuard => "a fist drops out of the guard".to_string(),
+            Outcome::KnocksOut => "he is knocked out".to_string(),
+            Outcome::Rocks => "he is rocked".to_string(),
+            Outcome::StandsOnABrokenShin => "he stands on a broken shin".to_string(),
         }
     }
 
@@ -973,6 +1058,9 @@ impl Outcome {
             Outcome::OpenFracture => "open_fracture".to_string(),
             Outcome::SplitsSkinWithoutBreak => "splits_skin_without_break".to_string(),
             Outcome::DropsGuard => "drops_guard".to_string(),
+            Outcome::KnocksOut => "knocks_out".to_string(),
+            Outcome::Rocks => "rocks".to_string(),
+            Outcome::StandsOnABrokenShin => "stands_on_a_broken_shin".to_string(),
         }
     }
 }
@@ -995,6 +1083,8 @@ pub struct Scenario {
     pub region: &'static str,
     pub intent: &'static str,
     pub play: Play,
+    /// The body it is played on.
+    pub on: Figure,
     /// Checks of the engine and of how the tools handle.
     pub expectations: ScenarioExpectations,
     /// What the play does in real life, from injury research.
@@ -1012,6 +1102,7 @@ impl Scenario {
             region: "custom",
             intent: "custom",
             play,
+            on: Figure::given(),
             expectations: ScenarioExpectations::default(),
             real: &[],
             bone_strength: 1.0,
@@ -1060,6 +1151,13 @@ impl Scenario {
             bone_strength: strength,
             ..*self
         }
+    }
+
+    /// The body it is played on in the scenarios' window, settled
+    /// ([`Figure::settled`]).
+    pub fn body(&self) -> World {
+        self.on
+            .settled(SCENARIO_WIDTH, SCENARIO_HEIGHT, self.materials())
     }
 
     /// The materials the scenario plays on: the defaults with the settings
@@ -1461,6 +1559,8 @@ impl Scenario {
             real("final_fist_offset", r.final_fist_offset, e.fist_offset),
             real("final_fist_drop", r.final_fist_drop, e.fist_drop),
             real("max_fist_speed", r.max_fist_speed, e.fist_speed),
+            int("went_down", r.went_down, e.went_down),
+            int("down_at_end", r.down_at_end, e.down_at_end),
         ];
         let mut problems: Vec<String> = checks.into_iter().flatten().collect();
         problems.extend(self.real_world_problems(r));
@@ -1651,6 +1751,12 @@ pub struct ScenarioResult {
     pub max_fist_speed: f64,
     /// Steps since the body first lost blood.
     pub bleed_frames: i32,
+    /// How a body that stands by itself fared, each 1 if so: it went down, was
+    /// down when the play ended, was knocked out; and how many blows rocked it.
+    pub went_down: i32,
+    pub down_at_end: i32,
+    pub knocked_out: i32,
+    pub rocked: i32,
     last_positions: Vec<Vec2>,
     last_tool_axis: Option<Vec2>,
     last_touching: bool,
@@ -1795,6 +1901,10 @@ crate::words_of!(ScenarioResult {
     final_fist_drop,
     max_fist_speed,
     bleed_frames,
+    went_down,
+    down_at_end,
+    knocked_out,
+    rocked,
 } without {
     last_positions: Vec::new(),
     last_tool_axis: None,
@@ -1840,6 +1950,13 @@ impl ScenarioResult {
         }
         self.max_tool_speed = self.max_tool_speed.max(debug.striker_speed);
         self.max_punch_speed = self.max_punch_speed.max(debug.punch_speed);
+        if moves_by_itself(world) {
+            self.max_punch_speed = self.max_punch_speed.max(LIVING_SPEED);
+        }
+        self.down_at_end = i32::from(world.fighter_fallen(0));
+        self.went_down = self.went_down.max(self.down_at_end);
+        self.knocked_out = self.knocked_out.max(i32::from(world.knocked_out(0)));
+        self.rocked = world.rocked(0).0 as i32;
         self.max_head_turn = self.max_head_turn.max(head_turn_degrees(world));
         for (shift, _) in fist_offsets(world, self.fists_at_start.unwrap_or_default()) {
             self.max_fist_shift = self.max_fist_shift.max(shift);
@@ -2151,22 +2268,14 @@ pub fn run(
     height: f64,
     observe: impl FnMut(i32, &InputState, &World),
 ) -> (World, ScenarioResult) {
-    let world = create_layered_body(width, height, scenario.materials());
+    let world = scenario.on.fresh(width, height, scenario.materials());
     run_on(world, scenario, width, height, observe)
 }
 
-/// A body for a window of `width` by `height` built from `materials` and
-/// settled under its weight, as [`create_layered_body`] builds it: a copy of
-/// the one built for them first (`simulation/kept.rs`). The checks play
-/// thousands of runs from the same body, and building it took half of a
-/// random blow and most of the self-test.
+/// The body custom and random plays are on ([`Figure::given`]) for a window of
+/// `width` by `height`, as [`Figure::settled`] keeps it.
 pub fn settled_body(width: f64, height: f64, materials: Materials) -> World {
-    static BODIES: KeptBodies<(f64, f64, Materials)> = KeptBodies::new();
-    BODIES
-        .get((width, height, materials), || {
-            create_layered_body(width, height, materials)
-        })
-        .clone()
+    Figure::given().settled(width, height, materials)
 }
 
 /// [`run`] on a body the caller made for that window from the scenario's
@@ -2203,6 +2312,17 @@ pub fn run_at(
     result.finish(&world);
     (world, result)
 }
+
+/// Whether a side-view fighter is in `world`, which stands, falls, and strikes
+/// by its own muscles.
+pub fn moves_by_itself(world: &World) -> bool {
+    (0..world.body_count()).any(|body| world.fighter_doing(body).is_some())
+}
+
+/// How fast a body that moves by itself moves its own flesh, in pixels a
+/// second, 7.5 m/s: a fighter's fist flies at 8 to 10, and its head comes down
+/// at 5 when it falls.
+pub const LIVING_SPEED: f64 = 2400.0;
 
 /// The direction the handle points from the bat's barrel or the hammer's
 /// head, or the knife's blade or the fist points, while a tool is in play.
@@ -2708,6 +2828,9 @@ macro_rules! check {
     };
 }
 
+// After the macro, which it uses.
+mod on_the_boxer;
+
 /// A knife slashed fast into the forearm raised in the guard, about 7 m/s,
 /// held there, and drawn back.
 const SLASH_INTO_THE_ARM_FAST: &[GestureStep] = &[
@@ -2852,7 +2975,7 @@ pub fn scenarios() -> Vec<Scenario> {
         settle_frames,
         power: swing_power(tool),
     };
-    vec![
+    let mut all = vec![
         Scenario {
             name: "torso_blunt_medium",
             region: "torso",
@@ -2864,6 +2987,7 @@ pub fn scenarios() -> Vec<Scenario> {
             // A bat swung at about 7 m/s, about 21 J, across the guard's elbow
             // into the chest: a moderate swing, since an ordinary man's hard
             // swing reaches 15.5 m/s.
+            on: Figure::FrontView,
             expectations: e,
             real: &[
                 check!(Bruises, Always, BRUISE),
@@ -2882,6 +3006,7 @@ pub fn scenarios() -> Vec<Scenario> {
             ),
             // The sledgehammer at its top speed, 10.6 m/s, about 250 J, through
             // the guard's elbow, the lower end of the upper arm, into the chest.
+            on: Figure::FrontView,
             expectations: e,
             real: &[
                 check!(Bruises, Always, BRUISE),
@@ -2905,6 +3030,7 @@ pub fn scenarios() -> Vec<Scenario> {
             // It misses the big vessels, so in its first second its blood
             // only wells out along it in beads, a few drops' worth; trickles
             // come once more has bled.
+            on: Figure::FrontView,
             expectations: ScenarioExpectations {
                 cut_openings: IntBand::at_least(2),
                 fluid_emitted: IntBand::at_least(1),
@@ -2927,6 +3053,7 @@ pub fn scenarios() -> Vec<Scenario> {
             // A bat brought down on the shoulder at about 7 m/s, about 18 J,
             // onto the outer collarbone, which lies right under the skin. It
             // comes down clear of the head, which slowed it before.
+            on: Figure::FrontView,
             expectations: e,
             real: &[
                 check!(Bruises, Always, BRUISE),
@@ -2947,6 +3074,7 @@ pub fn scenarios() -> Vec<Scenario> {
             // artery's blood comes out of the cut and runs along the skin, or
             // drips straight off where the cut faces down. It starts clear of
             // the shoulder's bones, which could catch the blade.
+            on: Figure::FrontView,
             expectations: ScenarioExpectations {
                 cut_openings: IntBand::at_least(1),
                 ..e
@@ -2963,6 +3091,7 @@ pub fn scenarios() -> Vec<Scenario> {
                 None,
             ),
             // The sledgehammer into the thigh at about 7.7 m/s, about 130 J.
+            on: Figure::FrontView,
             expectations: e,
             real: &[
                 check!(Bruises, Always, BRUISE),
@@ -2979,6 +3108,7 @@ pub fn scenarios() -> Vec<Scenario> {
                 None,
             ),
             // A bat into the shin at about 6 m/s, about 15 J.
+            on: Figure::FrontView,
             expectations: e,
             real: &[
                 check!(Bruises, Always, BRUISE),
@@ -3004,6 +3134,7 @@ pub fn scenarios() -> Vec<Scenario> {
                     60,
                 )),
             ),
+            on: Figure::FrontView,
             expectations: ScenarioExpectations {
                 // A fresh clot is weak, so the blow makes the cut bleed again.
                 wound_reopens: IntBand::range(1, 30),
@@ -3029,6 +3160,7 @@ pub fn scenarios() -> Vec<Scenario> {
             // The pieces of bone broken by a full-force sledgehammer blow to the
             // chest settle against the bones and flesh around them without
             // spinning or flying off.
+            on: Figure::FrontView,
             expectations: ScenarioExpectations {
                 final_free_fragments: IntBand::range(1, 40),
                 fragment_bone_contacts: IntBand::at_least(1),
@@ -3045,6 +3177,7 @@ pub fn scenarios() -> Vec<Scenario> {
             play: gesture(ToolMode::Blunt, CARRY_ACROSS),
             // A bat carried over the body with the button up stays upright in
             // the hand instead of turning with every move, and touches nothing.
+            on: Figure::FrontView,
             expectations: ScenarioExpectations {
                 contacts: IntBand::range(0, 0),
                 tool_turn: DoubleBand::range(0.0, 1.0),
@@ -3063,6 +3196,7 @@ pub fn scenarios() -> Vec<Scenario> {
             // along it nearly upright; it does not swing round into the body
             // like a spear. At about 1.6 m/s it carries about 1 J. It turns up
             // to about 45 degrees all told following the waist and the hip.
+            on: Figure::FrontView,
             expectations: ScenarioExpectations {
                 tool_turning: DoubleBand::range(0.0, 50.0),
                 ..held
@@ -3079,6 +3213,7 @@ pub fn scenarios() -> Vec<Scenario> {
             // the swing both ways instead of spinning round at the turn. It
             // turns up to about 45 degrees all told as it bounces off the
             // guard's elbow.
+            on: Figure::FrontView,
             expectations: ScenarioExpectations {
                 tool_turning: DoubleBand::range(0.0, 50.0),
                 ..held
@@ -3093,6 +3228,7 @@ pub fn scenarios() -> Vec<Scenario> {
             play: gesture(ToolMode::Heavy, DRAG_DOWN_THE_SIDE),
             // The sledgehammer dragged down the side stays as steady; at about
             // 1.7 m/s it carries about 6 J.
+            on: Figure::FrontView,
             expectations: held,
             real: &[check!(BreaksAnyBone, Never, FOREARM)],
             bone_strength: 1.0,
@@ -3104,6 +3240,7 @@ pub fn scenarios() -> Vec<Scenario> {
             play: gesture(ToolMode::Heavy, PUSH_INTO_CHEST_SLOWLY),
             // Pushed slowly into the side, about 1.2 m/s and 3 J, then held
             // there: at most a light bruise.
+            on: Figure::FrontView,
             expectations: ScenarioExpectations {
                 contacts: IntBand::at_least(1),
                 ..held
@@ -3121,6 +3258,7 @@ pub fn scenarios() -> Vec<Scenario> {
             play: gesture(ToolMode::Heavy, SWING_INTO_CHEST_MODERATELY),
             // Swung at about 2.5 m/s, about 14 J, into the guard's elbow and the
             // chest: a bruise.
+            on: Figure::FrontView,
             expectations: held,
             real: &[
                 check!(Bruises, Always, BRUISE),
@@ -3138,6 +3276,7 @@ pub fn scenarios() -> Vec<Scenario> {
             // chest: a deep bruise, and usually a broken forearm, which stands
             // in front of the upper arm in the guard and takes the blow at 2.7
             // times what breaks one.
+            on: Figure::FrontView,
             expectations: held,
             real: &[
                 check!(Bruises, Always, BRUISE),
@@ -3156,6 +3295,7 @@ pub fn scenarios() -> Vec<Scenario> {
             // A finger put down on the chest, far from where the hammer
             // rested, takes the hammer up there; it is not flung across
             // through the arm, and gripped inside the body it passes through.
+            on: Figure::FrontView,
             expectations: ScenarioExpectations {
                 contacts: IntBand::range(0, 0),
                 bone_fractures: IntBand::range(0, 0),
@@ -3175,6 +3315,7 @@ pub fn scenarios() -> Vec<Scenario> {
             // than appearing in the flesh and blasting it apart, as the first
             // touch on a phone used to, when it also rebuilt the body for
             // finger-sized buttons.
+            on: Figure::FrontView,
             expectations: ScenarioExpectations {
                 contacts: IntBand::range(0, 0),
                 bone_fractures: IntBand::range(0, 0),
@@ -3197,6 +3338,7 @@ pub fn scenarios() -> Vec<Scenario> {
             // it; where the arm keeps its guard, the elbow it smashed stops
             // the hammer short of the hand, up to about 57 px out (median
             // 3 px across the sweep).
+            on: Figure::FrontView,
             expectations: ScenarioExpectations {
                 contacts: IntBand::at_least(1),
                 final_lag: DoubleBand::range(0.0, 60.0),
@@ -3213,6 +3355,7 @@ pub fn scenarios() -> Vec<Scenario> {
             // The lighter bat swung at about 5 m/s, about 10 J, into the guard's
             // elbow: a bruise. Its barrel reaches up the raised forearm, which
             // half that energy rarely breaks.
+            on: Figure::FrontView,
             expectations: held,
             real: &[
                 check!(Bruises, Always, BRUISE),
@@ -3232,6 +3375,7 @@ pub fn scenarios() -> Vec<Scenario> {
             ),
             // An ordinary man's hard bat swing, about 16 m/s and 110 J, across
             // the guard's elbow into the chest.
+            on: Figure::FrontView,
             expectations: e,
             real: &[
                 check!(Bruises, Always, BRUISE),
@@ -3258,6 +3402,7 @@ pub fn scenarios() -> Vec<Scenario> {
             // barrel on the forearm and fist; level with the forearm's middle
             // it also struck the elbow below and broke the upper arm in 39
             // of 45 runs.
+            on: Figure::FrontView,
             expectations: e,
             real: &[
                 check!(Bruises, Always, BRUISE),
@@ -3277,6 +3422,7 @@ pub fn scenarios() -> Vec<Scenario> {
             ),
             // A bat at about 7 m/s, about 21 J, into the forearm raised in the
             // guard: about what breaks one.
+            on: Figure::FrontView,
             expectations: e,
             real: &[
                 check!(Bruises, Always, BRUISE),
@@ -3296,6 +3442,7 @@ pub fn scenarios() -> Vec<Scenario> {
             // The sledgehammer at about 3 m/s, about 20 J, into the forearm
             // raised in the guard: the blow that broke forearms in the
             // laboratory, where they were held still.
+            on: Figure::FrontView,
             expectations: e,
             real: &[
                 check!(Bruises, Always, BRUISE),
@@ -3316,6 +3463,7 @@ pub fn scenarios() -> Vec<Scenario> {
             // The same hard swing into the outside of the shin, about as much
             // as it takes: there the bone lies under about 30 mm of muscle,
             // which softens the blow (`cover.rs`).
+            on: Figure::FrontView,
             expectations: e,
             real: &[
                 check!(Bruises, Always, BRUISE),
@@ -3330,6 +3478,7 @@ pub fn scenarios() -> Vec<Scenario> {
             play: gesture(ToolMode::Sharp, SLASH_INTO_THE_ARM_FAST),
             // A knife slashed into the raised forearm at about 7 m/s, a real
             // slash's speed: it cuts deep but breaks no bone.
+            on: Figure::FrontView,
             expectations: steady,
             real: &[check!(OpensSkin, Always, SKIN_CUT)],
             bone_strength: 1.0,
@@ -3341,6 +3490,7 @@ pub fn scenarios() -> Vec<Scenario> {
             play: gesture(ToolMode::Sharp, THRUST_INTO_THE_THIGH_FAST),
             // A knife thrust into the thigh at about 7 m/s: it cuts deep but
             // breaks no bone.
+            on: Figure::FrontView,
             expectations: steady,
             real: &[check!(OpensSkin, Always, SKIN_CUT)],
             bone_strength: 1.0,
@@ -3359,6 +3509,7 @@ pub fn scenarios() -> Vec<Scenario> {
             // (normative range of motion), and the neck's muscles bring it
             // back; the skull holds, since its side breaks at about 5 kN
             // (Allsop et al. 1991).
+            on: Figure::FrontView,
             expectations: ScenarioExpectations {
                 head_turn: DoubleBand::range(6.0, 45.0),
                 ..e
@@ -3383,6 +3534,7 @@ pub fn scenarios() -> Vec<Scenario> {
             // the bones slide round each other), and the arm's muscles bring
             // it back into the guard within the next second and a half, as an
             // arm held against a push springs back (Bennett et al. 1992).
+            on: Figure::FrontView,
             expectations: ScenarioExpectations {
                 fist_shift: DoubleBand::range(10.0, f64::INFINITY),
                 fist_offset: DoubleBand::range(0.0, 16.0),
@@ -3403,6 +3555,7 @@ pub fn scenarios() -> Vec<Scenario> {
             // (about 90 J), into the side of the head above the guard's fist,
             // and straight back out. The head is knocked aside on the neck and
             // the skull holds.
+            on: Figure::FrontView,
             expectations: ScenarioExpectations {
                 head_turn: DoubleBand::range(6.0, 45.0),
                 ..punched
@@ -3421,6 +3574,7 @@ pub fn scenarios() -> Vec<Scenario> {
             play: gesture(ToolMode::Fist, PUNCH_ON_THE_GUARD),
             // The same punch into the forearm raised in the guard: it bruises
             // the arm and knocks it aside, and the arm's muscles bring it back.
+            on: Figure::FrontView,
             expectations: punched,
             real: &[
                 check!(Bruises, Usually, BRUISE),
@@ -3442,6 +3596,7 @@ pub fn scenarios() -> Vec<Scenario> {
             play: gesture(ToolMode::Fist, PUNCH_TO_THE_RIBS),
             // The same punch under the guard's elbow, into the side of the
             // chest over the lowest ribs.
+            on: Figure::FrontView,
             expectations: punched,
             real: &[
                 check!(Bruises, Usually, BRUISE),
@@ -3460,6 +3615,7 @@ pub fn scenarios() -> Vec<Scenario> {
             // brings the arm back into its guard. Its own muscles throw it,
             // as fast as an untrained man's hardest punch, and it hurts
             // nothing.
+            on: Figure::FrontView,
             expectations: ScenarioExpectations {
                 contacts: IntBand::range(0, 0),
                 fist_speed: DoubleBand::range(1829.0, 3562.0),
@@ -3479,6 +3635,7 @@ pub fn scenarios() -> Vec<Scenario> {
             intent: "punch",
             play: gesture(ToolMode::Heavy, PUNCH_LEFT),
             // The same punch with the left arm, out to the left.
+            on: Figure::FrontView,
             expectations: ScenarioExpectations {
                 contacts: IntBand::range(0, 0),
                 fist_speed: DoubleBand::range(1829.0, 3562.0),
@@ -3492,7 +3649,9 @@ pub fn scenarios() -> Vec<Scenario> {
             ],
             bone_strength: 1.0,
         },
-    ]
+    ];
+    all.extend(on_the_boxer::plays(e, held));
+    all
 }
 
 #[cfg(test)]

@@ -526,7 +526,7 @@ impl World {
 
     /// The piece a whole shaped bone `bone` moves as this substep, with the
     /// flesh held to it (`sides.rs`).
-    fn shaped_piece(&self, bone: usize) -> Option<BonePiece> {
+    pub(super) fn shaped_piece(&self, bone: usize) -> Option<BonePiece> {
         let segment = self.bones.get(bone)?;
         self.bone_surface(segment)?;
         self.bone_pieces.get(bone).cloned().flatten()

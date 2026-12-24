@@ -6,6 +6,8 @@
 //! came out of its flesh (2026-12-23). Each play is played twice, with the
 //! keys pressed and without, so what the punches add shows by itself.
 
+use std::panic::{self, AssertUnwindSafe};
+
 use super::*;
 use random::{Dice, Targets};
 use rp::inspect::{bone_name, joint_name, subject_name, subject_spec, Watchdog, Watchdogs};
@@ -283,12 +285,20 @@ fn farthest_flesh(world: &rp::World) -> f64 {
         .fold(0.0, f64::max)
 }
 
-/// Plays `play` and says what it did. A play whose flesh is four times as
-/// far off as it counts as thrown is over: nothing brings it back, and each
-/// step takes longer the farther it goes.
+/// Plays `play` and says what it did.
 pub(crate) fn play_wild(play: Play) -> WildResult {
+    let materials = Scenario::custom(play).materials();
+    play_wild_on(
+        settled_body(SCENARIO_WIDTH, SCENARIO_HEIGHT, materials),
+        play,
+    )
+}
+
+/// Plays `play` on the body of `world` and says what it did. A play whose
+/// flesh is four times as far off as it counts as thrown is over: nothing
+/// brings it back, and each step takes longer the farther it goes.
+fn play_wild_on(mut world: rp::World, play: Play) -> WildResult {
     let scenario = Scenario::custom(play);
-    let mut world = settled_body(SCENARIO_WIDTH, SCENARIO_HEIGHT, scenario.materials());
     let dt = world.materials().fixed_dt;
     let body = rp::body_frame(SCENARIO_WIDTH, SCENARIO_HEIGHT);
     let metres = world.mm_per_px() * 0.001 / dt;
@@ -298,7 +308,16 @@ pub(crate) fn play_wild(play: Play) -> WildResult {
     let mut fastest = (0.0, 0, 0);
     for frame in 0..scenario.frames() {
         let input = scenario.input(frame, dt, body);
-        world.step(dt, &input, SCENARIO_WIDTH);
+        // A body blown apart can stop the engine itself, once some number is
+        // none: the play ends there, told as flesh infinitely far off, and
+        // the rest of the set plays on.
+        let step = || world.step(dt, &input, SCENARIO_WIDTH);
+        if panic::catch_unwind(AssertUnwindSafe(step)).is_err() {
+            result.farthest = (f64::INFINITY, frame);
+            fastest.0 = f64::INFINITY;
+            fastest.1 = frame;
+            break;
+        }
         watchdogs.check(frame, &world);
         for trip in watchdogs.trips() {
             let rp::Subject::Bone(bone) = trip.subject else {
@@ -396,13 +415,15 @@ const FAULTS: [Fault; 6] = [
 /// pulled apart, and a piece of broken bone away from all flesh
 /// (`wild_plays.csv`, `wild_plays_report.txt`).
 ///
-/// Or, as `share` says, plays a part of them, or reports parts played before.
+/// Or, as `share` says, plays a part of them, or reports parts played before;
+/// or, with `list`, only writes each play's number and script.
 pub(crate) fn wild_plays(
     count: usize,
     seed: u64,
     tools: &[rp::ToolMode],
     output_dir: &Path,
     share: &Share,
+    list: bool,
 ) {
     let started = Instant::now();
     let targets = Targets::new();
@@ -418,6 +439,12 @@ pub(crate) fn wild_plays(
                 plays.push((tool, manner, index, false, still));
             }
         }
+    }
+    if list {
+        for (number, (.., play)) in plays.iter().enumerate() {
+            println!("{}|{play}", number + 1);
+        }
+        return;
     }
     let names: Vec<&str> = tools.iter().map(|&tool| tool_name(tool)).collect();
     let set = format!(
@@ -591,18 +618,38 @@ mod tests {
     /// had come off, and the whole body went with them.
     #[test]
     fn wild_plays_throw_no_flesh_faster_than_a_tool_could() {
-        let targets = Targets::new();
+        let figure = |play: Play| play_wild(play);
+        flesh_stays(&Targets::new(), &TOOLS[..2], figure);
+    }
+
+    /// Nor does the lone boxer's. Before his flesh held together as a real
+    /// body's does (`sleeves.rs`, `World::has_strayed`), it ran away in half
+    /// of the hammer's plays, and in some to where no memory could hold it.
+    #[test]
+    fn wild_plays_throw_none_of_the_boxers_flesh() {
+        let body = |materials| rp::create_lone_boxer(materials);
+        let boxer = |play: Play| play_wild_on(body(Scenario::custom(play).materials()), play);
+        flesh_stays(&Targets::of(body(rp::Materials::default())), &TOOLS, boxer);
+    }
+
+    /// Plays six wild plays with each of `tools` in each manner, aimed at
+    /// `targets`, each as `played` plays it.
+    fn flesh_stays(
+        targets: &Targets,
+        tools: &[rp::ToolMode],
+        played: impl Fn(Play) -> WildResult + Sync,
+    ) {
         let mut plays: Vec<Play> = Vec::new();
-        for tool in [rp::ToolMode::Sharp, rp::ToolMode::Heavy] {
+        for &tool in tools {
             for manner in Manner::ALL {
                 for seed in 101..107 {
                     let mut dice = Dice(seed * 7919);
-                    let [punching, _] = wild_play(&mut dice, &targets, tool, manner);
+                    let [punching, _] = wild_play(&mut dice, targets, tool, manner);
                     plays.push(punching);
                 }
             }
         }
-        let ran_away: Vec<String> = on_all_cores(&plays, |&play| play_wild(play))
+        let ran_away: Vec<String> = on_all_cores(&plays, |&play| played(play))
             .iter()
             .zip(&plays)
             .filter(|(result, _)| {

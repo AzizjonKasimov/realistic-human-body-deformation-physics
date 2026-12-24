@@ -331,28 +331,64 @@ impl World {
     /// with the bones the point keeps its place on, so it holds a raised or
     /// lowered limb's skin as it held it in the guard: one that turned with
     /// the outline itself would drive it round in a flutter.
+    ///
+    /// All round a straight limb these loads balance. They do not where a
+    /// back bends or a bone is in two, since they turn with either part, nor
+    /// where the skin is cut: a bent or a stabbed fighter was pushed by up to
+    /// 16% of his weight from nowhere, and a limp arm with a broken forearm
+    /// swung over his head. So what they give a side-view fighter's skin, the
+    /// bones under it take back, as the flesh it lies on would: all of the
+    /// lone boxer's (`Materials::skin_hold_answered`), and of the game's
+    /// fighters those in a sheet of flesh that holds a broken one.
     pub(super) fn pull_outline_round(&mut self, h: f64) {
         if self.outline_wrap_stale {
             self.measure_outline_wrap(false);
         }
         let turns = self.bone_turns();
+        let answered = self.materials.skin_hold_answered;
+        let mut answer: Vec<(u8, u8)> = (self.bones.iter())
+            .filter(|bone| (answered || bone.fractured) && self.side_fighter(bone.body as usize))
+            .map(|bone| (bone.body, bone.sheet))
+            .collect();
+        answer.dedup();
+        self.outline_back.clear();
+        if !answer.is_empty() {
+            self.outline_back
+                .resize(self.bones.len(), (Vec2::default(), 0.0));
+        }
         for index in 0..self.points.len() {
             let point = self.points[index];
             let hold = self.point_holds[index];
-            if hold.wrap == Vec2::default() || point.pinned || !is_flesh(&self.flesh, index) {
+            if hold.wrap == Vec2::default()
+                || point.pinned
+                || !is_flesh(&self.flesh, index)
+                || self.has_come_off(index)
+            {
                 continue;
             }
             let binding = hold.posture;
             let mut wrap = Vec2::default();
             let mut held = 0.0;
             for slot in 0..2 {
-                let Some(&(cos, sin)) = turns.get(binding.bones[slot]) else {
+                let bone = binding.bones[slot];
+                let Some(&(cos, sin)) = turns.get(bone) else {
                     continue;
                 };
                 let weight = binding.weights[slot];
-                wrap.x += weight * (hold.wrap.x * cos - hold.wrap.y * sin);
-                wrap.y += weight * (hold.wrap.x * sin + hold.wrap.y * cos);
+                let load = Vec2 {
+                    x: weight * (hold.wrap.x * cos - hold.wrap.y * sin),
+                    y: weight * (hold.wrap.x * sin + hold.wrap.y * cos),
+                };
+                wrap = add(wrap, load);
                 held += weight;
+                if answer.contains(&(point.body, point.sheet)) {
+                    let held = &self.bones[bone];
+                    let lever =
+                        subtract(point.previous, midpoint(held.previous_a, held.previous_b));
+                    let (push, turn) = &mut self.outline_back[bone];
+                    *push = subtract(*push, load);
+                    *turn -= cross(lever, load);
+                }
             }
             if held <= 0.0 {
                 wrap = hold.wrap;
@@ -360,6 +396,32 @@ impl World {
             let shift = scale(wrap, h * h / point.mass.max(EPSILON));
             self.points[index].position = add(point.position, shift);
         }
+    }
+
+    /// Gives the bones back what the outline's hold gave the skin over them
+    /// this substep (`pull_outline_round`), once it is known which carry
+    /// their flesh with them: those are pushed with it (`sides.rs`). Pushed
+    /// bare, a tenth of a kilogram of vertebra under two of flesh, a back flew
+    /// apart in a step.
+    pub(super) fn give_outline_back(&mut self, h: f64) {
+        let owed = std::mem::take(&mut self.outline_back);
+        for (bone, &(push, turn)) in owed.iter().enumerate() {
+            if push == Vec2::default() && turn == 0.0 {
+                continue;
+            }
+            let (push, turn) = (scale(push, h), turn * h);
+            if let Some(piece) = self.side_piece(bone).or_else(|| self.shaped_piece(bone)) {
+                let held = &self.bones[piece.bone];
+                let middle = midpoint(held.previous_a, held.previous_b);
+                self.push_piece(&piece, subtract(middle, piece.centre), push, h);
+                self.turn_piece(&piece, turn, h);
+            } else {
+                self.push_bare_bone(bone, push, turn, h);
+            }
+        }
+        self.outline_back = owed;
+        self.outline_back.clear();
+        self.move_flesh_with_sides();
     }
 
     /// How far each bone has turned since the body was built, as the cosine

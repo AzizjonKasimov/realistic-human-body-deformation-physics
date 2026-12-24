@@ -8,7 +8,9 @@ use std::collections::HashMap;
 use super::bare::{bare_bones, shows_through_whole_skin};
 use super::blame::BlameTarget;
 use super::names::{subject_name, subject_spec};
-use crate::scenarios::{inside_the_skin, BLOOD_VOLUME_ML, GUARD_DROP_PX};
+use crate::scenarios::{
+    inside_the_skin, moves_by_itself, BLOOD_VOLUME_ML, GUARD_DROP_PX, LIVING_SPEED,
+};
 use crate::simulation::{BonePart, Limb, Subject, Vec2, World, BONE_SHOWS_PX};
 
 /// What a watchdog checks.
@@ -252,6 +254,8 @@ const QUIET_FRAMES: i32 = 90;
 const RESTLESS_SPEED: f64 = 40.0;
 /// The slowest speed that counts as flung, in pixels per second.
 const FLUNG_FLOOR: f64 = 1000.0;
+/// The same for a body that moves by itself.
+const FLUNG_FLOOR_ALIVE: f64 = 2.0 * LIVING_SPEED;
 /// How far a triangle must reach, in square pixels, to say which way it
 /// faces.
 const FACING_AREA: f64 = 1.0;
@@ -380,7 +384,9 @@ impl Watchdogs {
         self.check_bare(frame, world);
         self.check_joints(frame, world);
         self.check_flesh(frame, world);
-        if self.quiet >= QUIET_FRAMES {
+        // A body that moves by itself is never at rest, nor its hands where
+        // they were built.
+        if self.quiet >= QUIET_FRAMES && !moves_by_itself(world) {
             self.check_rest(frame, world);
         }
         self.check_blood(frame, world);
@@ -390,7 +396,12 @@ impl Watchdogs {
     /// Nothing out of the numbers, and nothing thrown.
     fn check_motion(&mut self, frame: i32, world: &World) {
         let dt = world.materials().fixed_dt.max(1.0e-9);
-        let limit = (2.0 * self.fastest_tool).max(FLUNG_FLOOR);
+        let floor = if moves_by_itself(world) {
+            FLUNG_FLOOR_ALIVE
+        } else {
+            FLUNG_FLOOR
+        };
+        let limit = (2.0 * self.fastest_tool).max(floor);
         for (index, point) in world.points().iter().enumerate() {
             if !finite(point.position) {
                 self.trip(
@@ -525,8 +536,10 @@ impl Watchdogs {
             };
             // How far the second bone's end has moved from where it was built
             // on the first, any way: a joint held as a hinge can be pushed
-            // off its place sideways as well as pulled open.
-            let slip = world.joint_slip(index).unwrap_or(0.0);
+            // off its place sideways as well as pulled open. A side-view
+            // fighter's neck gives as a real one does, and is judged by the
+            // load it carries, as the engine judges it.
+            let slip = world.joint_slip_under_load(index).unwrap_or(0.0);
             if slip > spacing {
                 self.trip(
                     Watchdog::JointApart,

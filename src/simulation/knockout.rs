@@ -23,6 +23,10 @@
 //! al. 2020). A dummy's head took Olympic boxers' hardest straight punches to
 //! the chin at 6,343 ± 1,789 rad/s² (Walilko, Viano and Bir 2005).
 //!
+//! A blow hard enough to crack the skull (about 5 kN, `body.rs`), such as a
+//! sledgehammer's, puts its owner out too, however little it turned the head,
+//! and for good (`World::crack_skull`).
+//!
 //! Left out for now: the stiff arm two in three knocked-out fighters hold
 //! up for a few seconds as they fall (Hosseini and Lifshitz 2009).
 
@@ -150,7 +154,7 @@ impl World {
     /// go, the pull each carried with it, its legs no longer carry it, and it
     /// takes no more moves, lying limp for longer the further past the limit
     /// the blow went, until it comes to and gets up (`rise.rs`).
-    fn knock_out(&mut self, body: usize, measure: Measure, value: f64, limit: f64) {
+    pub(super) fn knock_out(&mut self, body: usize, measure: Measure, value: f64, limit: f64) {
         self.bodies[body].head.knocked_out = true;
         // Out for longer the harder the blow turned the head past the limit
         // (`rise.rs`).
@@ -187,6 +191,44 @@ impl World {
         );
     }
 
+    /// Whether `bone` is a side-view fighter's skull, whole or cracked.
+    pub(super) fn is_fighters_skull(&self, bone: &BoneSegment) -> bool {
+        bone.part == BonePart::Skull && self.side_fighter(bone.body as usize)
+    }
+
+    /// Cracks side-view fighter's skull `index` by a blow of `load`, in the
+    /// units of a bone's strength: it keeps its shape, as a skull broken by a
+    /// blunt blow does under its scalp, and its owner is out for good, on the
+    /// floor or on its feet.
+    pub(super) fn crack_skull(&mut self, index: usize, load: f64) {
+        let bone = self.bones[index];
+        let body = bone.body as usize;
+        if std::mem::replace(&mut self.bodies[body].skull_cracked, true) {
+            return;
+        }
+        self.count_fracture(body, bone.part, bone.kind, load);
+        self.note(
+            EventKind::BoneBroken,
+            Subject::Bone(index),
+            lerp(bone.a, bone.b, bone.break_t),
+            Some(bone.break_by),
+            Measure::Strength,
+            load / bone.fracture_impulse,
+            1.0,
+        );
+        self.knock_out(body, Measure::Load, load, bone.fracture_impulse);
+        if let Some(mover) = &mut self.bodies[body].mover {
+            mover.go_down(Down::knocked_out(f64::INFINITY));
+        }
+    }
+
+    /// Whether a blow has cracked body `body`'s skull.
+    pub fn skull_cracked(&self, body: usize) -> bool {
+        self.bodies
+            .get(body)
+            .is_some_and(|state| state.skull_cracked)
+    }
+
     /// Whether body `body` has been knocked out.
     pub fn knocked_out(&self, body: usize) -> bool {
         self.bodies
@@ -221,6 +263,50 @@ pub(super) mod tests {
     use super::*;
     use crate::scenarios::SCENARIO_WIDTH;
 
+    /// A lone boxer struck on the head by the tool of `play`, a gesture, and
+    /// watched for `seconds` after it.
+    fn struck_on_the_head(play: &str, seconds: f64) -> World {
+        use crate::scenarios::{Gesture, Play, Scenario};
+        let scenario = Scenario::custom(Play::Gesture(Gesture::parse(play).expect("a gesture")));
+        let mut world = create_lone_boxer(Materials::default());
+        let dt = world.materials.fixed_dt;
+        for frame in 0..scenario.frames() {
+            let input = scenario.input(frame, dt, crate::world_frame());
+            world.step(dt, &input, SCENARIO_WIDTH);
+        }
+        for _ in 0..(seconds / dt) as usize {
+            world.step(dt, &InputState::default(), SCENARIO_WIDTH);
+        }
+        world
+    }
+
+    /// A sledgehammer swung at the head, 4.5 kg at about 6 m/s, cracks the
+    /// skull, which about 5 kN break (Allsop et al. 1991; Raymond et al.
+    /// 2009), and puts its owner out: he goes down, and does not get up. The
+    /// skull keeps its shape. Rested on the head, the same hammer does
+    /// neither.
+    #[test]
+    fn a_sledgehammer_on_the_head_cracks_the_skull_and_puts_its_owner_out() {
+        let swung = struck_on_the_head(
+            "hammer:0.62,0.07:wait=90:down:0.02,0.07/12:wait=10:up:0.62,0.05/14",
+            20.0,
+        );
+        let skull = swung.bodies[0].fighter.as_ref().unwrap().skull;
+        assert!(swung.skull_cracked(0), "the skull is whole");
+        assert!(swung.knocked_out(0), "he is not knocked out");
+        assert!(swung.fighter_fallen(0), "he is on his feet 20 s later");
+        assert!(
+            swung.bone_shape(&swung.bones[skull]).is_some(),
+            "the skull lost its shape"
+        );
+        let rested = struck_on_the_head(
+            "hammer:0.62,0.07:wait=90:down:0.06,0.07/120:wait=10:up:0.62,0.05/30",
+            1.0,
+        );
+        assert!(!rested.skull_cracked(0), "a hammer pressed on cracked it");
+        assert!(!rested.knocked_out(0), "a hammer pressed on put him out");
+    }
+
     /// Two fighters that have stood for half a second.
     fn standing() -> World {
         let mut world = create_side_fighters(Materials::default());
@@ -230,6 +316,55 @@ pub(super) mod tests {
             world.step(dt, &InputState::default(), SCENARIO_WIDTH);
         }
         world
+    }
+
+    /// What the sledgehammer swung at the head over `steps` steps does at ten
+    /// moments, a sixth of a second apart: how often it cracks the skull, and
+    /// how often it rocks him where the skull stands it.
+    fn hammered_on_the_head(steps: u32) -> (usize, usize) {
+        let felt = all_in_order(10, |index| {
+            let wait = 60 + 10 * index;
+            let play = format!(
+                "hammer:0.62,0.07:wait={wait}:down:0.02,0.07/{steps}:wait=10:up:0.62,0.05/14"
+            );
+            let world = struck_on_the_head(&play, 0.5);
+            (world.skull_cracked(0), world.rocked(0).0 > 0)
+        });
+        let cracked = felt.iter().filter(|(cracked, _)| *cracked).count();
+        let rocked = (felt.iter())
+            .filter(|(cracked, rocked)| *rocked && !*cracked)
+            .count();
+        println!("over {steps} steps: cracked {cracked} of 10 skulls, rocked {rocked}");
+        (cracked, rocked)
+    }
+
+    /// Whenever it comes, a swing of about 5.7 m/s cracks the skull. One of 4.9
+    /// it stands, but that throws the head at about 100 g, which concusses as
+    /// often as not (Towns et al. 2026), and rocks its owner. Before a throw of
+    /// the head counted, a skull that stood the blow stood it unmoved; and
+    /// while the skin's hold pushed the head up by 70 N
+    /// (`World::give_outline_back`), the faster swing cracked four of ten.
+    #[test]
+    fn a_hammer_blow_the_skull_stands_rocks_its_owner_as_often_as_not() {
+        let (cracked, _) = hammered_on_the_head(12);
+        assert!(
+            cracked >= 8,
+            "the fast swing cracked {cracked} of 10 skulls"
+        );
+        let (cracked, rocked) = hammered_on_the_head(14);
+        assert!(
+            cracked <= 2,
+            "the slower swing cracked {cracked} of 10 skulls"
+        );
+        assert!(rocked >= 4, "the slower swing rocked {rocked} of 10");
+    }
+
+    #[test]
+    #[ignore]
+    fn print_hammer_on_the_head() {
+        for steps in [11, 12, 13, 14, 15, 16, 18, 20] {
+            hammered_on_the_head(steps);
+        }
     }
 
     /// A head whose turning a blow changes by more than a knockout takes,

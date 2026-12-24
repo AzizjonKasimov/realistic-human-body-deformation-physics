@@ -5,9 +5,7 @@
 use super::blame::{blame, blame_by_step, Blame, BlameTarget, PhasePush};
 use super::names::{place_name, subject_name};
 use crate::scenarios::{Scenario, SCENARIO_HEIGHT, SCENARIO_WIDTH};
-use crate::simulation::{
-    body_frame, create_layered_body, InputState, Subject, TracedStage, Vec2, World,
-};
+use crate::simulation::{body_frame, InputState, Subject, TracedStage, Vec2, World};
 
 /// A question: what moved `target` over frames `from` to `to`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,7 +130,7 @@ struct Followed {
 /// a piece a break makes; `idle`, with the tool kept out of play, as the
 /// body would be at rest.
 fn follow(scenario: &Scenario, why: Why, idle: bool) -> Option<Followed> {
-    let mut world = create_layered_body(SCENARIO_WIDTH, SCENARIO_HEIGHT, scenario.materials());
+    let mut world = scenario.body();
     let dt = world.materials().fixed_dt;
     let body = body_frame(SCENARIO_WIDTH, SCENARIO_HEIGHT);
     let last = why.to.min(scenario.frames() - 1);
@@ -234,6 +232,7 @@ fn phase_note(phase: &str) -> &'static str {
         "joint muscles" => " (the muscles across the joints)",
         "joints" => " (joints holding their bones)",
         "tendons" => " (the muscles and tendons across the joints)",
+        "sleeves" => " (the flesh across the joints)",
         "warm start: fibers" => " (the pull the springs carried in)",
         "warm start: areas" => " (the push the triangles carried in)",
         "warm start: fat" => " (the pull skin and muscle carried in)",
@@ -245,6 +244,7 @@ fn phase_note(phase: &str) -> &'static str {
         "warm start: joint muscles" => " (the pull the joint muscles carried in)",
         "warm start: joints" => " (the pull the joints carried in)",
         "warm start: tendons" => " (the pull the tendons carried in)",
+        "warm start: sleeves" => " (the pull the flesh across the joints carried in)",
         "bones" => " (bone lengths, breaks)",
         "world bounds" => " (floor and window)",
         _ => "",

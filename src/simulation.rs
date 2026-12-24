@@ -15,8 +15,11 @@ mod cuts;
 mod fatigue;
 mod feet_on_floor;
 mod fighter;
+mod fighter_insides;
 #[cfg(test)]
 mod folded_joints;
+#[cfg(test)]
+mod from_nowhere;
 mod grid;
 mod journal;
 pub(crate) mod kept;
@@ -31,6 +34,7 @@ mod one_ai;
 mod outline;
 mod pairs;
 mod phases;
+mod pieces;
 pub mod policy;
 mod practice_pool;
 #[cfg(test)]
@@ -52,6 +56,7 @@ mod sight;
 #[cfg(test)]
 mod skeleton_export;
 mod skin_hold;
+mod sleeves;
 mod soft;
 mod spine;
 mod stance;
@@ -76,7 +81,7 @@ pub use cuts::{OpenedCut, Piece, TriangleCut};
 pub use fatigue::{FatigueRates, MuscleGroup};
 pub use feet_on_floor::{FeetOnFloor, FeetWatch};
 pub use fighter::{
-    create_side_fighter_in, create_side_fighters, create_side_fighters_at,
+    create_lone_boxer, create_side_fighter_in, create_side_fighters, create_side_fighters_at,
     create_side_fighters_with, side_fighter_frames_at, side_fighters_from, Rig,
     SIDE_FIGHTER_SPACING,
 };
@@ -94,6 +99,7 @@ pub use side_fights::{
     SideFight, BONE_SHOWS_PX, JOINT_FOLDS_DEG, LIES_AFTER_SECONDS,
 };
 pub use sight::{Doing, LandedPunch, PunchKind, Punching, Stamina, Stepping, Struck};
+pub use sleeves::Sleeve;
 pub use stance::{FootHold, HipHold, JointDrive, Limb, PostureBinding};
 pub use tendons::{Muscle, Tendon, TendonEnd};
 pub use tissue::SpringKind;
@@ -726,6 +732,11 @@ pub struct Materials {
     /// (`fighter_spine`). Off as built, so that the AIs trained before it keep
     /// the chest they had (2026-12-23).
     pub fighter_rib_cage: bool,
+    /// Whether the bones under a side-view fighter's skin take back what the
+    /// skin's hold gives it (`World::pull_outline_round`), as the flesh the
+    /// skin lies on does. Off as built, so that the game's fighters fight as
+    /// they have; the lone boxer has it on (2026-12-24).
+    pub skin_hold_answered: bool,
     /// How many times as fast as holding still the side-view fighters' arm
     /// muscles tire shortening at their fastest, as they do throwing a punch
     /// (`fatigue.rs`): 1 at the rates measured on muscles holding still, and
@@ -1054,6 +1065,7 @@ impl Default for Materials {
             fighter_spine: false,
             spine_stiffness: 1.0,
             fighter_rib_cage: false,
+            skin_hold_answered: false,
             muscle_fatigue: fatigue::FAST_FATIGUE,
             hip_hold_damping_ratio: 1.0,
             // Living skin's Young's modulus is about 0.5-0.6 MPa at small
@@ -1582,6 +1594,12 @@ pub struct OrganRegion {
     pub radius: Vec2,
     pub anchor_point: usize,
     pub anchor_offset: Vec2,
+    /// The bone it lies by, in a side-view fighter, and leans and falls with
+    /// (`fighter_insides.rs`). The front-view body's hang on `anchor_point`,
+    /// and stay upright.
+    pub on: Option<OrganPlace>,
+    /// Which way its height, `radius.y`, runs.
+    pub upright: Vec2,
     pub damage: f64,
     pub pressure_damage: f64,
     pub load_damage: f64,
@@ -1599,6 +1617,8 @@ impl Default for OrganRegion {
             radius: Vec2 { x: 1.0, y: 1.0 },
             anchor_point: MISSING_ANCHOR,
             anchor_offset: Vec2::default(),
+            on: None,
+            upright: Vec2 { x: 0.0, y: 1.0 },
             damage: 0.0,
             pressure_damage: 0.0,
             load_damage: 0.0,
@@ -1607,6 +1627,28 @@ impl Default for OrganRegion {
             rib_punctured: false,
             ruptured: false,
         }
+    }
+}
+
+/// Where an organ lies on a bone: along it and across it, as shares of its
+/// length (`stance::bone_frame`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OrganPlace {
+    pub bone: usize,
+    pub place: (f64, f64),
+}
+
+impl OrganRegion {
+    /// How far `point` is from the organ's middle, squared: 1 at its surface.
+    fn depth_of(&self, point: Vec2) -> f64 {
+        let off = subtract(point, self.center);
+        let (up, across) = (
+            off.x * self.upright.x + off.y * self.upright.y,
+            off.x * self.upright.y - off.y * self.upright.x,
+        );
+        let dx = across / self.radius.x.max(EPSILON);
+        let dy = up / self.radius.y.max(EPSILON);
+        dx * dx + dy * dy
     }
 }
 
@@ -2468,6 +2510,12 @@ pub struct World {
     bone_joints: Vec<BoneJoint>,
     /// The muscles and tendons across the joints (`tendons.rs`).
     tendons: Vec<Tendon>,
+    /// The flesh across a side-view fighter's joints (`sleeves.rs`).
+    sleeves: Vec<Sleeve>,
+    /// What the outline's hold owes each bone this substep, as a push at its
+    /// middle and a turn about it (`World::give_outline_back`); empty when it
+    /// owes none.
+    outline_back: Vec<(Vec2, f64)>,
     vessels: Vec<VesselSegment>,
     cavities: Vec<CavityRegion>,
     organs: Vec<OrganRegion>,
@@ -2713,6 +2761,8 @@ impl World {
             bone_attachments: Vec::new(),
             bone_joints: Vec::new(),
             tendons: Vec::new(),
+            sleeves: Vec::new(),
+            outline_back: Vec::new(),
             vessels: Vec::new(),
             cavities: Vec::new(),
             organs: Vec::new(),
@@ -3577,6 +3627,11 @@ impl World {
     }
 
     fn can_fracture_bone(&self, bone: BoneSegment) -> bool {
+        // A fighter's skull cracks once and stays one piece, so it need not
+        // be long enough for two.
+        if self.is_fighters_skull(&bone) {
+            return !self.skull_cracked(bone.body as usize);
+        }
         self.can_fracture_bone_shape(bone) && self.fracture_budget_allows(bone)
     }
 
@@ -4377,6 +4432,12 @@ impl World {
 
     fn update_organ_anchors(&mut self) {
         for organ in &mut self.organs {
+            if let Some(bone) = organ.on.and_then(|on| self.bones.get(on.bone)) {
+                let (tau, sigma) = organ.on.map_or((0.0, 0.0), |on| on.place);
+                organ.center = shaped_bones::on_bone(bone.a, bone.b, tau, sigma);
+                organ.upright = normalized(subtract(bone.b, bone.a), organ.upright);
+                continue;
+            }
             if organ.anchor_point != MISSING_ANCHOR && organ.anchor_point < self.points.len() {
                 organ.center = add(
                     self.points[organ.anchor_point].position,
@@ -5216,10 +5277,20 @@ impl World {
             .fold(0.0, f64::max)
     }
 
+    /// Whether the flesh round `organ` is on sheet `sheet` of body `body`:
+    /// seen from the side, an arm that lies over the chest on the screen is
+    /// not in the lung.
+    fn lies_round(&self, organ: &OrganRegion, body: u8, sheet: u8) -> bool {
+        self.points
+            .get(organ.anchor_point)
+            .is_some_and(|point| (point.body, point.sheet) == (body, sheet))
+    }
+
     fn organ_local_point_load(&self, organ: OrganRegion) -> f64 {
         self.points
             .iter()
             .filter(|point| point.layer == TissueLayer::Muscle)
+            .filter(|point| self.lies_round(&organ, point.body, point.sheet))
             .filter(|point| point_in_organ(point.position, organ))
             .map(|point| point.load)
             .fold(0.0, f64::max)
@@ -5229,6 +5300,7 @@ impl World {
         self.bones
             .iter()
             .filter(|bone| bone.fractured || bone.splinter)
+            .filter(|bone| self.lies_round(&organ, bone.body, bone.sheet))
             .filter_map(|bone| {
                 let t = segment_t(organ.center, bone.a, bone.b);
                 let closest = bone_point(*bone, t);
@@ -5292,9 +5364,7 @@ impl World {
                 1.0
             };
             let path_point = lerp(previous_tip, tip, path_t);
-            let dx = (path_point.x - organ.center.x) / organ.radius.x.max(EPSILON);
-            let dy = (path_point.y - organ.center.y) / organ.radius.y.max(EPSILON);
-            let normalized_distance = (dx * dx + dy * dy).sqrt();
+            let normalized_distance = organ.depth_of(path_point).sqrt();
             let average_radius = ((organ.radius.x + organ.radius.y) * 0.5).max(1.0);
             let normalized_reach = (reach / average_radius).max(0.06);
             if normalized_distance > 1.0 + normalized_reach {
@@ -5535,7 +5605,8 @@ impl World {
                 break;
             }
             let vessel = self.vessels[index];
-            if vessel.lacerated {
+            let with = self.points.get(vessel.anchor_a);
+            if vessel.lacerated || with.is_some_and(|point| !bone.lies_in_flesh_of(point)) {
                 continue;
             }
 
@@ -6381,6 +6452,15 @@ impl World {
         }
     }
 
+    /// `joint` passes on part of what each of its bones carries, straining the
+    /// joint and the muscle on the bones; only blows, bone pieces, and the
+    /// flesh pressed onto a bone break it (`break_load`).
+    fn pass_on_load(&mut self, joint: &BoneJoint) {
+        let (a, b) = (joint.a, joint.b);
+        self.bones[a].load = self.bones[a].load.max(self.bones[b].load * 0.30);
+        self.bones[b].load = self.bones[b].load.max(self.bones[a].load * 0.30);
+    }
+
     /// Judges each joint each substep: how far it is stretched and bent past
     /// its range, whether it slips out of place or tears, and what it passes
     /// on between its bones (`soft.rs` holds it together).
@@ -6396,6 +6476,18 @@ impl World {
                 || joint.a >= self.bones.len()
                 || joint.b >= self.bones.len()
             {
+                continue;
+            }
+            // A back of vertebrae holds whatever strikes it. A blow to a real
+            // one takes about 10 kN to hurt it (even odds at 10.2, Bass et al.
+            // 2008, doi:10.1016/j.aap.2007.08.006; ribs broke at their necks
+            // under up to 10.5, Forman et al. 2015, doi:10.1016/
+            // j.jbiomech.2015.06.035), a hard swing of a
+            // sledgehammer, and far more to part it. Parted at one joint, a
+            // back was solved joint by joint rather than as the chain it is
+            // (`spine.rs`), and blew the body apart within a few steps.
+            if self.vertebra_name(joint.b).is_some() {
+                self.pass_on_load(&joint);
                 continue;
             }
             let a = self.bones[joint.a];
@@ -6542,15 +6634,7 @@ impl World {
             }
             self.debug.max_bone_joint_subluxation =
                 self.debug.max_bone_joint_subluxation.max(joint.subluxation);
-            // A joint passes on part of what each bone carries, straining
-            // the joint and the muscle on the bones; only blows, bone pieces,
-            // and the flesh pressed onto a bone break it (`break_load`).
-            self.bones[joint.a].load = self.bones[joint.a]
-                .load
-                .max(self.bones[joint.b].load * 0.30);
-            self.bones[joint.b].load = self.bones[joint.b]
-                .load
-                .max(self.bones[joint.a].load * 0.30);
+            self.pass_on_load(&joint);
             self.bone_joints[i] = joint;
         }
         for (center, load) in ligament_events {
@@ -6730,7 +6814,8 @@ impl World {
                 // heavy piece of bone pushed off light flesh climbed through
                 // it, and lifted a smashed arm with it.
                 let bone_weight = bone.inverse_end_mass() * ((1.0 - t) * (1.0 - t) + t * t);
-                let bone_share = bone_weight / (bone_weight + point.inverse_mass()).max(EPSILON);
+                let give = (bone_weight + point.inverse_mass()).max(EPSILON);
+                let bone_share = bone_weight / give;
                 let point_share = 1.0 - bone_share;
 
                 let previous_anchor = lerp(bone.previous_a, bone.previous_b, t);
@@ -6741,10 +6826,19 @@ impl World {
                     relative_velocity,
                     scale(normal, dot(relative_velocity, normal)),
                 );
-                let tissue_drag = clamp_magnitude(
-                    tangent_velocity,
-                    self.materials.point_spacing * 0.13 * contact,
-                );
+                // In a side-view fighter the two brake each other alike, by
+                // their masses. Each braked by its own reckoning, they pushed
+                // the limb they lie in with 13 N from nowhere, a third of an
+                // arm's weight.
+                let mutual = self.side_fighter(bone.body as usize);
+                let tissue_drag = if mutual {
+                    Vec2::default()
+                } else {
+                    clamp_magnitude(
+                        tangent_velocity,
+                        self.materials.point_spacing * 0.13 * contact,
+                    )
+                };
 
                 let point_position = add(
                     add(point.position, scale(normal, correction * point_share)),
@@ -6793,19 +6887,43 @@ impl World {
                         self.points[point_index].exposure.max(0.48 + contact * 0.34);
                 }
 
+                // What moves the bone's ends so that it takes as much of a push
+                // as the flesh does; moved by its share alone, one met at its
+                // middle takes half.
+                let bone_moves = if mutual {
+                    bone.inverse_end_mass() / give
+                } else {
+                    bone_share
+                };
                 apply_bone_anchor_delta(
                     &mut bone,
                     t,
-                    -normal.x * correction * bone_share,
-                    -normal.y * correction * bone_share,
+                    -normal.x * correction * bone_moves,
+                    -normal.y * correction * bone_moves,
                 );
-                damp_bone_velocity_against_contact(
-                    &mut bone,
-                    normal,
-                    point_velocity,
-                    (contact * FRAGMENT_TISSUE_NORMAL_DAMPING * layer_resistance).min(0.86),
-                    (contact * FRAGMENT_TISSUE_TANGENTIAL_FRICTION * layer_resistance).min(0.62),
-                );
+                let into = (contact * FRAGMENT_TISSUE_NORMAL_DAMPING * layer_resistance).min(0.86);
+                let along =
+                    (contact * FRAGMENT_TISSUE_TANGENTIAL_FRICTION * layer_resistance).min(0.62);
+                if mutual {
+                    let closing = dot(relative_velocity, normal).max(0.0);
+                    let braked = add(
+                        scale(normal, closing * into),
+                        scale(tangent_velocity, along),
+                    );
+                    let back = scale(braked, -bone_moves);
+                    apply_bone_anchor_delta(&mut bone, t, back.x, back.y);
+                    let point = &mut self.points[point_index];
+                    point.position =
+                        add(point.position, scale(braked, point.inverse_mass() / give));
+                } else {
+                    damp_bone_velocity_against_contact(
+                        &mut bone,
+                        normal,
+                        point_velocity,
+                        into,
+                        along,
+                    );
+                }
                 bone.angular_velocity *= (1.0
                     - contact * FRAGMENT_TISSUE_ANGULAR_FRICTION * layer_resistance)
                     .clamp(0.58, 1.0);
@@ -6944,8 +7062,14 @@ impl World {
                 let correction = overlap
                     * (self.materials.fragment_repulsion_stiffness * 0.92
                         + self.materials.fragment_bone_rest_stiffness * rest_factor);
-                let fragment_share = inv_fragment / inv_sum;
-                let support_share = inv_support / inv_sum;
+                let touching = [fragment_index, bone_index];
+                let at = [closest.t_a, closest.t_b];
+                let mutual = self.side_fighter(fragment.body as usize);
+                let [fragment_share, support_share] = if mutual {
+                    self.push_shares(touching, at)
+                } else {
+                    [inv_fragment / inv_sum, inv_support / inv_sum]
+                };
                 self.apply_bone_anchor_delta_idx(
                     fragment_index,
                     closest.t_a,
@@ -6968,7 +7092,10 @@ impl World {
                     * (self.materials.fragment_bone_tangential_friction
                         + self.materials.fragment_bone_rest_friction * rest_factor))
                     .min(0.54);
-                if normal_damping > EPSILON || tangential_friction > EPSILON {
+                if mutual {
+                    let braking = (normal_damping, tangential_friction);
+                    self.brake_past_each_other(touching, at, normal, relative_velocity, braking);
+                } else if normal_damping > EPSILON || tangential_friction > EPSILON {
                     if let Some(bone) = self.bones.get_mut(fragment_index) {
                         damp_bone_velocity_against_contact(
                             bone,
@@ -7163,8 +7290,13 @@ impl World {
                 let correction = overlap
                     * (self.materials.fragment_repulsion_stiffness
                         + self.materials.fragment_pair_rest_stiffness * rest_factor);
-                let share_a = inv_mass_a / inv_sum;
-                let share_b = inv_mass_b / inv_sum;
+                let at = [closest.t_a, closest.t_b];
+                let mutual = self.side_fighter(a.body as usize);
+                let [share_a, share_b] = if mutual {
+                    self.push_shares([i, j], at)
+                } else {
+                    [inv_mass_a / inv_sum, inv_mass_b / inv_sum]
+                };
                 // Overlapping pieces part without being thrown apart: the
                 // push moves them, and as Box2D relaxes its contacts, gives
                 // them no speed of its own. Resolved within one short
@@ -7186,7 +7318,10 @@ impl World {
                     * (self.materials.fragment_pair_tangential_friction
                         + self.materials.fragment_pair_rest_friction * rest_factor))
                     .min(0.62);
-                if normal_damping > EPSILON || tangential_friction > EPSILON {
+                if mutual {
+                    let braking = (normal_damping, tangential_friction);
+                    self.brake_past_each_other([i, j], at, normal, relative_velocity, braking);
+                } else if normal_damping > EPSILON || tangential_friction > EPSILON {
                     if let Some(bone) = self.bones.get_mut(i) {
                         damp_bone_velocity_against_contact(
                             bone,
@@ -7943,6 +8078,10 @@ impl World {
             return;
         }
         let candidate = self.bones[bone_index];
+        if self.is_fighters_skull(&candidate) {
+            self.crack_skull(bone_index, impulse);
+            return;
+        }
         if !self.can_fracture_bone_shape(candidate) {
             return;
         }
@@ -12104,9 +12243,7 @@ fn tool_organ_contact(
         shape.axis_end,
         segment_t(organ.center, shape.axis_start, shape.axis_end),
     );
-    let dx = (tool_point.x - organ.center.x) / organ.radius.x.max(EPSILON);
-    let dy = (tool_point.y - organ.center.y) / organ.radius.y.max(EPSILON);
-    let normalized_distance = (dx * dx + dy * dy).sqrt();
+    let normalized_distance = organ.depth_of(tool_point).sqrt();
     let average_radius = ((organ.radius.x + organ.radius.y) * 0.5).max(1.0);
     let reach = if shape.cutting_edge {
         extra_radius.max(0.0) + shape.influence * 0.55
@@ -12133,9 +12270,7 @@ fn tool_organ_contact(
 }
 
 fn point_in_organ(point: Vec2, organ: OrganRegion) -> bool {
-    let dx = (point.x - organ.center.x) / organ.radius.x.max(EPSILON);
-    let dy = (point.y - organ.center.y) / organ.radius.y.max(EPSILON);
-    dx * dx + dy * dy <= 1.0
+    organ.depth_of(point) <= 1.0
 }
 
 fn remap_joint_end(

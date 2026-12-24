@@ -222,13 +222,14 @@ impl JointDrive {
     }
 }
 
-/// How much of its braced damping a joint keeps in a limb hanging limp from a
-/// break: a relaxed joint is damped a few times less than a tensed one
-/// (Bennett et al. 1992; Gomi and Osu 1998, 0.76 N·m·s/rad at the relaxed
-/// elbow against several at a tensed one). A knocked-out fighter's joints keep
-/// none, and need none: the drag on its flesh and bones alone swings its lower
-/// leg as a relaxed person's (`relaxed.rs`), and a quarter of a fighter's,
-/// braced far stiffer than the sandbox's body, would stop it from swinging.
+/// How much of its braced damping a joint keeps in a limb of the front-view
+/// body hanging limp from a break: a relaxed joint is damped a few times less
+/// than a tensed one (Bennett et al. 1992; Gomi and Osu 1998, 0.76 N·m·s/rad
+/// at the relaxed elbow against several at a tensed one). A side-view
+/// fighter's keep none, knocked out or with the limb hurt, and need none: the
+/// drag on its flesh and bones alone swings its lower leg and its forearm as a
+/// relaxed person's (`relaxed.rs`), and a quarter of a fighter's, braced far
+/// stiffer, stopped them from swinging.
 pub(super) const LIMP_DAMPING_SHARE: f64 = 0.25;
 
 /// A limb, on the viewer's left or right, or none for the head and trunk.
@@ -666,6 +667,12 @@ impl World {
             if point.pinned || point.is_ghost() || self.moves_as_bone(index) {
                 continue;
             }
+            // A scrap cut off a side-view fighter falls: held to its place,
+            // it hung in the air beside him.
+            if self.has_come_off(index) {
+                self.point_holds[index].posture_impulse = Vec2::default();
+                continue;
+            }
             let turgor = turgor_by_body
                 .get(point.body as usize)
                 .copied()
@@ -753,6 +760,7 @@ impl World {
             if point.pinned
                 || point_hold.posture_impulse == Vec2::default()
                 || self.moves_as_bone(index)
+                || self.has_come_off(index)
             {
                 continue;
             }
@@ -1431,11 +1439,10 @@ impl World {
             // it (`sides.rs`).
             let pieces = sides.get(index).and_then(Option::as_ref);
             let mass = pieces.map_or(1.0 / turn.inverse_mass, |pieces| pieces.turning_mass(false));
-            // A limb hanging from a break holds no pose, but its relaxed
-            // muscles still damp how it swings.
+            // A limb hanging from a break holds no pose.
             let (stiffness, damping) =
                 if self.muscles_let_go(self.joint_body(&joint), joint.drive.limb) {
-                    (0.0, joint.drive.damping * LIMP_DAMPING_SHARE)
+                    (0.0, self.limp_damping(&joint))
                 } else {
                     (joint.drive.stiffness, joint.drive.damping)
                 };
@@ -1568,11 +1575,23 @@ impl World {
         let (Some((inner, _)), Some((outer, limb))) = (part(joint.a), part(joint.b)) else {
             return;
         };
-        if matches!(
-            (inner, outer),
-            (BonePart::Collarbone, BonePart::UpperArm) | (BonePart::UpperArm, BonePart::Forearm)
-        ) {
+        // An upper arm hangs on the collarbone, or on a side-view fighter's
+        // spine.
+        let shoulder = outer == BonePart::UpperArm;
+        let elbow = (inner, outer) == (BonePart::UpperArm, BonePart::Forearm);
+        if shoulder || elbow {
             self.let_limb_go(self.joint_body(joint), limb);
+        }
+    }
+
+    /// How much joint `joint`, its muscles let go, is damped: a side-view
+    /// fighter's not at all, as when it is knocked out, and another body's by
+    /// `LIMP_DAMPING_SHARE`.
+    fn limp_damping(&self, joint: &BoneJoint) -> f64 {
+        if self.side_fighter(self.joint_body(joint)) {
+            0.0
+        } else {
+            joint.drive.damping * LIMP_DAMPING_SHARE
         }
     }
 
@@ -1708,6 +1727,41 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A side-view fighter's arm hangs once its shoulder or its elbow has torn
+    /// apart, and holds itself up with its wrist torn. The rule looked for a
+    /// collarbone, which a fighter has none of, and its muscles went on
+    /// holding up an arm torn off its shoulder.
+    #[test]
+    fn a_fighters_arm_hangs_from_a_torn_shoulder_or_elbow() {
+        const ARM: [BonePart; 3] = [BonePart::UpperArm, BonePart::Forearm, BonePart::Hand];
+        for (first, hangs) in [(0, true), (1, true), (2, false)] {
+            for limb in [Limb::LeftArm, Limb::RightArm] {
+                let mut world = create_lone_boxer(Materials::default());
+                let of = |joint: &BoneJoint| {
+                    let bone = &world.bones[joint.b];
+                    (bone.part, bone.limb) == (ARM[first], limb)
+                };
+                let joint = world.bone_joints.iter().position(of).expect("a joint");
+                // All that hangs on the joint pulled three times its rest gap
+                // off it, it tears, and no other.
+                let away = 3.0 * world.bone_joints[joint].rest.max(1.0);
+                for bone in &mut world.bones {
+                    if bone.limb == limb && ARM[first..].contains(&bone.part) {
+                        bone.a.x += away;
+                        bone.b.x += away;
+                    }
+                }
+                world.judge_bone_joints();
+                let torn: Vec<usize> = (0..world.bone_joints.len())
+                    .filter(|&index| world.bone_joints[index].broken)
+                    .collect();
+                assert_eq!(torn, [joint], "torn at the {:?}", ARM[first]);
+                let limp = world.limp(0, limb);
+                assert_eq!(limp, hangs, "{limb:?}, torn at the {:?}", ARM[first]);
+            }
+        }
+    }
 
     /// A muscle whose strength goes with its speed gives, in a pass, the
     /// impulse whose own speed leaves it exactly that strong, or what it is

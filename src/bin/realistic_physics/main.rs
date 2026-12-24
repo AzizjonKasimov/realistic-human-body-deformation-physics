@@ -24,9 +24,8 @@ enum ViewMode {
 #[derive(Clone, Copy)]
 enum ControlAction {
     Tool(rp::ToolMode),
-    /// The body punches with its arm on that side of the screen
-    /// (`rp::World::throw_punch`).
-    Punch(rp::Limb),
+    /// He throws this punch.
+    Punch(rp::PunchKind),
     ToggleDebug,
     TogglePause,
     Reset,
@@ -36,8 +35,8 @@ enum ControlAction {
 }
 
 const KEY_CONTROLS: [(KeyCode, ControlAction); 11] = [
-    (KeyCode::Left, ControlAction::Punch(rp::Limb::LeftArm)),
-    (KeyCode::Right, ControlAction::Punch(rp::Limb::RightArm)),
+    (KeyCode::Left, ControlAction::Punch(rp::PunchKind::Jab)),
+    (KeyCode::Right, ControlAction::Punch(rp::PunchKind::Cross)),
     (KeyCode::H, ControlAction::Tool(rp::ToolMode::Heavy)),
     (KeyCode::B, ControlAction::Tool(rp::ToolMode::Blunt)),
     (KeyCode::S, ControlAction::Tool(rp::ToolMode::Sharp)),
@@ -106,10 +105,9 @@ struct AppState {
     /// While the browser's about card covers the app: whether the simulation
     /// ran before it opened, so it runs again once the card closes.
     about_open: Option<bool>,
-    /// The arms whose punch key or button was pressed since the last
-    /// simulation step, the left one's first: they punch on the next one, both
-    /// if both were pressed.
-    pending_punches: [Option<rp::Limb>; 2],
+    /// Whether the jab's and the cross's key or button was pressed since the
+    /// last simulation step: he throws them on the next one.
+    pending_punches: [bool; 2],
 }
 
 impl AppState {
@@ -144,7 +142,7 @@ impl AppState {
             hide_tool: false,
             about_requested: false,
             about_open: None,
-            pending_punches: [None; 2],
+            pending_punches: [false; 2],
         };
         app.fit_view(width as f32, height as f32);
         app.stepped_hand = app.view.to_world(app.pointer);
@@ -154,7 +152,7 @@ impl AppState {
 
     /// The body afresh, where the scenarios strike it.
     fn reset_body(&mut self) {
-        self.world = rp::create_layered_body_in(rp::world_frame(), rp::Materials::default());
+        self.world = rp::create_lone_boxer(rp::Materials::default());
         self.world.capture_motion(&mut self.earlier);
         self.skin_rim = SkinRim::of(&self.world);
         self.tool_blood = 0.0;
@@ -172,6 +170,18 @@ impl AppState {
             self.view = rp::View::fitting(rp::world_frame(), screen);
             self.view_for = now;
         }
+    }
+
+    /// Follows the body with the view in a window that shows only part of the
+    /// world (`rp::View::following`), but not while a tool is held against it:
+    /// the hand would move with the view, and push him along to the wall.
+    fn follow_body(&mut self, width: f32, seconds: f64) {
+        let points = self.world.points();
+        if self.pointer_down || points.is_empty() {
+            return;
+        }
+        let middle = points.iter().map(|p| p.position.x).sum::<f64>() / points.len() as f64;
+        self.view = self.view.following(middle, f64::from(width), seconds);
     }
 }
 
@@ -285,6 +295,7 @@ async fn run() {
             audio.click();
         }
         app.fit_view(screen_width(), screen_height());
+        app.follow_body(screen_width(), dt);
         step_simulation(&mut app, dt, &mut audio);
         audio.play(dt as f32, app.muted, app.running);
         // Draw the body between the last two simulation steps, so it moves
@@ -378,8 +389,8 @@ fn apply_control(app: &mut AppState, action: ControlAction) {
                 app.tool_blood = 0.0;
             }
         }
-        ControlAction::Punch(arm) => {
-            app.pending_punches[usize::from(arm == rp::Limb::RightArm)] = Some(arm);
+        ControlAction::Punch(kind) => {
+            app.pending_punches[usize::from(kind == rp::PunchKind::Cross)] = true;
         }
         ControlAction::ToggleDebug => app.debug_overlay = !app.debug_overlay,
         ControlAction::TogglePause => app.running = !app.running,
@@ -406,6 +417,10 @@ fn step_simulation(app: &mut AppState, frame_dt: f64, audio: &mut rp::sound::Pla
     let (from, to) = (app.stepped_hand, app.view.to_world(app.pointer));
     for step in 0..steps {
         let t = (step + 1) as f64 / steps as f64;
+        let [jab, cross] = std::mem::take(&mut app.pending_punches);
+        let mut moves = [None; rp::MOVES_A_STEP];
+        moves[0] = jab.then_some((0, rp::Move::Jab));
+        moves[1] = cross.then_some((0, rp::Move::Cross));
         let input = rp::InputState {
             active: true,
             down: app.pointer_down,
@@ -415,8 +430,8 @@ fn step_simulation(app: &mut AppState, frame_dt: f64, audio: &mut rp::sound::Pla
             vy: 0.0,
             power: rp::swing_power(app.tool),
             tool: app.tool,
-            punches: std::mem::take(&mut app.pending_punches),
-            moves: [None; rp::MOVES_A_STEP],
+            punches: [None; 2],
+            moves,
         };
         app.world.capture_motion(&mut app.earlier);
         step_world(app, &input);
@@ -639,7 +654,8 @@ impl ControlLayout {
 }
 
 fn control_hints(app: &AppState, palette: &Palette) -> [ControlHint; 12] {
-    let punching = |arm: rp::Limb| app.world.punch(0, arm).is_some();
+    let thrown = app.world.fighter_doing(0).and_then(|doing| doing.punch);
+    let punching = |kind| thrown.as_ref().is_some_and(|punch| punch.kind == kind);
     [
         ControlHint {
             key: "DRAG",
@@ -678,17 +694,17 @@ fn control_hints(app: &AppState, palette: &Palette) -> [ControlHint; 12] {
         },
         ControlHint {
             key: "LEFT",
-            label: HintLabel::Text("punch"),
+            label: HintLabel::Text("jab"),
             accent: palette.tool_accent,
-            active: punching(rp::Limb::LeftArm),
-            action: Some(ControlAction::Punch(rp::Limb::LeftArm)),
+            active: punching(rp::PunchKind::Jab),
+            action: Some(ControlAction::Punch(rp::PunchKind::Jab)),
         },
         ControlHint {
             key: "RIGHT",
-            label: HintLabel::Text("punch"),
+            label: HintLabel::Text("cross"),
             accent: palette.tool_accent,
-            active: punching(rp::Limb::RightArm),
-            action: Some(ControlAction::Punch(rp::Limb::RightArm)),
+            active: punching(rp::PunchKind::Cross),
+            action: Some(ControlAction::Punch(rp::PunchKind::Cross)),
         },
         ControlHint {
             key: "D",

@@ -50,7 +50,7 @@ fn hammering(dice: &mut Dice) -> Play {
 /// (`Watchdog::InsideOut`) is no hurt.
 fn hurt_by(play: Play) -> Vec<String> {
     let scenario = Scenario::custom(play);
-    let body = settled_body(SCENARIO_WIDTH, SCENARIO_HEIGHT, scenario.materials());
+    let body = scenario.body();
     let mut watchdogs = Watchdogs::new(&body);
     let (world, _) = run_on(
         body,

@@ -60,7 +60,8 @@ impl SweepRun {
         base: rp::Materials,
     ) -> SweepRun {
         let scenario = scenario.shifted(along, across).with_bone_strength(strength);
-        let body = settled_body(SCENARIO_WIDTH, SCENARIO_HEIGHT, scenario.materials_on(base));
+        let body =
+            (scenario.on).settled(SCENARIO_WIDTH, SCENARIO_HEIGHT, scenario.materials_on(base));
         let mut watchdogs = rp::inspect::Watchdogs::new(&body);
         let (world, result) = run_on(
             body,

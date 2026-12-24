@@ -59,6 +59,12 @@
 //!   --why triangle:N[:FROM-TO]        side) over frames FROM to TO: each
 //!                                     phase's share beyond what it does at
 //!                                     rest, and the frames that moved it most
+//!   --push FROM-TO                    instead, print how hard each phase pushed
+//!                                     the whole body on frames FROM to TO, in
+//!                                     newtons across and down: only the floor,
+//!                                     the tool, and gravity can, so what the
+//!                                     others add up to is a push from nowhere,
+//!                                     by which a limb lifts itself
 //!   --moved                           instead, the moved-body tests: replay each
 //!                                     scenario's sweep with the body mirrored and
 //!                                     moved across the window, report where the
@@ -105,7 +111,11 @@
 //!                                     without; report in how many flesh was
 //!                                     thrown out of the picture or flung, or
 //!                                     bone came out, and plays to replay
-//!                                     (wild_plays_report.txt, wild_plays.csv)
+//!                                     (wild_plays_report.txt, wild_plays.csv);
+//!                                     with --list, only write each play's
+//!                                     number and script, to replay the one
+//!                                     that --part K/N, N as many as there are,
+//!                                     plays by itself
 //!   --side-fights N --race NAME=VALUE
 //!                                     instead, play each of the N fights twice at
 //!                                     once on one thread, a step of each in turn,
@@ -132,6 +142,9 @@
 //!                                     default for every world played (gravity,
 //!                                     bone_joint_hertz, ...), to try a value
 //!                                     without rebuilding; repeatable
+//!   --boxer                           play on a lone boxer, the sandbox's new
+//!                                     character, in place of the figure; the
+//!                                     punch keys throw his jab and his cross
 //!   --try NAME[,NAME...]              switch the experiments named on
 //!                                     (`trying("name")` in the code), as the
 //!                                     RP_TRY environment variable does
@@ -240,7 +253,7 @@ use record::Recorder;
 use rp::scenarios::{
     active_fluid_count, fastest_point_speed, free_fragment_count, inside_the_skin, run_on,
     scenarios, settled_body, spinning_fragment_count, tool_axis, tool_lag, tool_name,
-    tool_touching, Gesture, Play, Scenario, ScenarioResult, Strike, SCENARIO_HEIGHT,
+    tool_touching, Figure, Gesture, Play, Scenario, ScenarioResult, Strike, SCENARIO_HEIGHT,
     SCENARIO_WIDTH,
 };
 use rp::sound::{wav_bytes, CueKind, Foley, Heard, Mixdown, SoundBank};
@@ -284,6 +297,8 @@ struct Options {
     watch: Watch,
     /// What moved a point, bone, fiber, or joint, instead of playing.
     why: Option<rp::inspect::Why>,
+    /// Print what each phase pushed the whole body by over these frames.
+    push: Option<(i32, i32)>,
     /// The moved-body tests instead of playing.
     moved: bool,
     /// How the runs of a long set are shared out: all played here, a part of
@@ -355,7 +370,7 @@ fn main() {
         println!("the fighters the AI moves are moved by the AIs in {folder}");
     }
 
-    if options.list {
+    if options.list && options.wild.is_none() {
         for scenario in scenarios() {
             println!("{:<30} {}", scenario.name, scenario.play);
         }
@@ -416,7 +431,14 @@ fn main() {
         } else {
             &wild::TOOLS[..]
         };
-        wild::wild_plays(count, options.seed, tools, &output_dir, &options.share);
+        wild::wild_plays(
+            count,
+            options.seed,
+            tools,
+            &output_dir,
+            &options.share,
+            options.list,
+        );
         return;
     }
     if let Some(count) = options.side_fights {
@@ -490,7 +512,18 @@ fn main() {
         }
         return;
     }
+    if let Some(frames) = options.push {
+        for scenario in &selected {
+            report_pushes(scenario, frames);
+        }
+        return;
+    }
     if options.moved {
+        // A body that moves by itself plays no two runs alike once it is
+        // mirrored or moved: its AI sees a world rounded another way.
+        let selected: Vec<Scenario> = (selected.into_iter())
+            .filter(|scenario| scenario.on == Figure::FrontView)
+            .collect();
         moved_body_tests(&selected, &output_dir, &options.share);
         return;
     }
@@ -571,6 +604,7 @@ fn parse_options() -> Result<Options, String> {
         mirrored: false,
         watch: Watch::default(),
         why: None,
+        push: None,
         moved: false,
         share: Share::All,
         twin: None,
@@ -650,13 +684,17 @@ fn parse_options() -> Result<Options, String> {
                 let spec = args.next().ok_or("--trace needs point:N or bone:N")?;
                 options.watch.trace = Some(parse_trace(&spec)?);
             }
-            "--energy" => {
-                let spec = args.next().ok_or("--energy needs FROM-TO")?;
-                options.watch.energy = Some(
-                    spec.split_once('-')
-                        .and_then(|(from, to)| Some((from.parse().ok()?, to.parse().ok()?)))
-                        .ok_or_else(|| format!("--energy takes FROM-TO, got `{spec}`"))?,
-                );
+            "--energy" | "--push" => {
+                let spec = args.next().ok_or_else(|| format!("{arg} needs FROM-TO"))?;
+                let frames = spec
+                    .split_once('-')
+                    .and_then(|(from, to)| Some((from.parse().ok()?, to.parse().ok()?)))
+                    .ok_or_else(|| format!("{arg} takes FROM-TO, got `{spec}`"))?;
+                if arg == "--push" {
+                    options.push = Some(frames);
+                } else {
+                    options.watch.energy = Some(frames);
+                }
             }
             "--stance" => {
                 let every = args.next().ok_or("--stance needs a number of frames")?;
@@ -669,6 +707,7 @@ fn parse_options() -> Result<Options, String> {
                 let item = args.next().ok_or("--set needs NAME=VALUE")?;
                 options.settings.push(item);
             }
+            "--boxer" => rp::scenarios::play_on_the_boxer(),
             "--try" => {
                 // As `RP_TRY` does, where no environment can be given, as on
                 // GitHub's computers (tools\\cloud_check.ps1). Nothing has
@@ -834,6 +873,7 @@ fn check_grid_options(options: &Options) -> Result<(), String> {
         (options.moved, "--moved"),
         (options.twin.is_some(), "--twin"),
         (options.why.is_some(), "--why"),
+        (options.push.is_some(), "--push"),
         (options.phases, "--phases"),
         (options.sound.is_some(), "--sound"),
         (options.list, "--list"),
@@ -958,6 +998,7 @@ fn play_custom(scenario: &Scenario, output_dir: &Path, watch: Watch, record: Opt
     let mut last_positions = Vec::new();
     let body = watch.body(scenario);
     let mut watchdogs = rp::inspect::Watchdogs::new(&body);
+    let mut fares = Fares::default();
     let mut recorder = record.and_then(|path| Recorder::start(path, scenario.name, &body));
     let (world, result) = run_on(
         body,
@@ -967,6 +1008,7 @@ fn play_custom(scenario: &Scenario, output_dir: &Path, watch: Watch, record: Opt
         |frame, input, world| {
             watch.report(scenario.name, frame, world, &last_positions);
             watchdogs.check(frame, world);
+            fares.look(frame, world);
             if let Some(recorder) = recorder.as_mut() {
                 recorder.frame(frame, world, watchdogs.trips());
             }
@@ -996,6 +1038,7 @@ fn play_custom(scenario: &Scenario, output_dir: &Path, watch: Watch, record: Opt
         println!("  {}", cut_quality(&result));
     }
     println!("  {}", steadiness(&result));
+    fares.report();
     report_pieces_out(&world);
     report_watchdogs(scenario, &world, watchdogs.trips());
     print_journal(&world);
@@ -1043,7 +1086,7 @@ fn listen(selected: &[Scenario], dir: &Path) {
                 let mut foley = Foley::new();
                 let mut mix = Mixdown::new(&bank, step_seconds);
                 let mut heard_all = Vec::new();
-                let body = settled_body(SCENARIO_WIDTH, SCENARIO_HEIGHT, scenario.materials());
+                let body = scenario.body();
                 run_on(
                     body,
                     scenario,
@@ -1129,7 +1172,7 @@ fn time_phases(selected: &[Scenario], output_dir: &Path) {
     let mut report = String::new();
     let mut scenario_lines = String::new();
     for scenario in selected {
-        let mut world = settled_body(SCENARIO_WIDTH, SCENARIO_HEIGHT, scenario.materials());
+        let mut world = scenario.body();
         world.time_phases(Some(now_ms));
         let (world, _) = run_on(
             world,

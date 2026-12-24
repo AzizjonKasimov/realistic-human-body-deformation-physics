@@ -52,6 +52,12 @@ pub struct BodyState {
     /// What blows to its head have done short of a knockout, if a side-view
     /// fighter (`rocked.rs`).
     pub(super) rocked: super::rocked::Rocked,
+    /// Whether a blow has cracked its skull, if a side-view fighter
+    /// (`World::crack_skull`).
+    pub(super) skull_cracked: bool,
+    /// Where each part of the fighter a lone one boxes stands, in its own
+    /// frame (`fighter::create_lone_boxer`): nobody is there.
+    pub(super) shadow: Option<super::one_ai::BodyPlaces>,
 }
 
 impl BodyState {
@@ -69,6 +75,8 @@ impl BodyState {
             head: Default::default(),
             ai: None,
             rocked: Default::default(),
+            skull_cracked: false,
+            shadow: None,
         }
     }
 }
@@ -264,6 +272,10 @@ impl World {
             (tendon.from.bone, tendon.to.bone) = (bone(tendon.from.bone), bone(tendon.to.bone));
             self.tendons.push(tendon);
         }
+        for mut sleeve in other.sleeves {
+            (sleeve.joint, sleeve.point) = (sleeve.joint + joints, point(sleeve.point));
+            self.sleeves.push(sleeve);
+        }
         for mut vessel in other.vessels {
             (vessel.anchor_a, vessel.anchor_b) = (anchor(vessel.anchor_a), anchor(vessel.anchor_b));
             self.vessels.push(vessel);
@@ -276,6 +288,9 @@ impl World {
         }
         for mut organ in other.organs {
             organ.anchor_point = anchor(organ.anchor_point);
+            if let Some(on) = &mut organ.on {
+                on.bone = bone(on.bone);
+            }
             self.organs.push(organ);
         }
         for mut outline in other.outlines {
@@ -411,6 +426,10 @@ impl World {
         for organ in &mut world.organs {
             organ.center = place(organ.center);
             organ.anchor_offset = motion(organ.anchor_offset);
+            organ.upright = motion(organ.upright);
+            if let Some(on) = &mut organ.on {
+                on.place.1 = -on.place.1;
+            }
         }
         for outline in &mut world.outlines {
             outline.mirror();

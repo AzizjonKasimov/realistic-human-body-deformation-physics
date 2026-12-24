@@ -397,6 +397,9 @@ impl World {
             self.timed("foot pieces", Self::measure_feet);
             self.timed("joint sides", Self::measure_joint_sides);
             self.timed("spines", |world| world.measure_spines(h));
+            if !self.outline_back.is_empty() {
+                self.timed("outline hold", |world| world.give_outline_back(h));
+            }
             // What holds a settling fighter up (`settling.rs`), before its
             // hold warm starts and pushes back on its feet; and what bears
             // one getting up (`rise.rs`).
@@ -427,6 +430,7 @@ impl World {
                 self.timed("fibers", |world| world.solve_soft_springs(h));
                 self.timed("fat", |world| world.solve_soft_attachments(h));
                 self.timed("muscle ties", |world| world.solve_soft_bone_ties(h));
+                self.timed("sleeves", |world| world.solve_sleeves(h));
                 self.timed("areas", |world| world.solve_soft_areas(h));
                 if pass == 0 {
                     self.timed("posture", |world| world.solve_posture(h));
@@ -727,6 +731,7 @@ impl World {
         });
         self.timed("warm start: joints", |world| world.warm_start_joints(h));
         self.timed("warm start: tendons", |world| world.warm_start_tendons(h));
+        self.timed("warm start: sleeves", |world| world.warm_start_sleeves(h));
         self.timed("warm start: flesh follows", Self::move_flesh_with_sides);
     }
 
@@ -1536,9 +1541,9 @@ impl World {
     /// Muscle is tied to the bone in it where it lay when the body was built,
     /// in the bone's own frame, so it turns with the bone; flesh and bone pull
     /// each other by their masses, and a blow to the flesh moves the bone in
-    /// it. A piece of broken bone the flesh holds only follows the flesh, at
-    /// the tie's own frequency whatever it weighs, and the flesh does not
-    /// feel it.
+    /// it. A piece of broken bone the flesh holds is held at the tie's own
+    /// frequency whatever it weighs. A side-view fighter's flesh feels the
+    /// pull back; the front-view body's does not, the piece only following it.
     fn solve_soft_bone_ties(&mut self, h: f64) {
         let zeta = self.materials.bone_tie_damping_ratio;
         for index in 0..self.bone_attachments.len() {
@@ -1634,11 +1639,36 @@ impl World {
         speed_up_bone(&mut self.bones[pulled], change_a, change_b, h);
     }
 
+    /// Gives bone `index`, and none of the flesh on it, the impulse `push` at
+    /// its middle and the angular impulse `turn` about it, over a substep `h`
+    /// long.
+    pub(super) fn push_bare_bone(&mut self, index: usize, push: Vec2, turn: f64, h: f64) {
+        let bone = &mut self.bones[index];
+        let (a, b) = bone_place(bone);
+        let along = subtract(b, a);
+        let about = scale(perpendicular(along), turn / dot(along, along).max(EPSILON));
+        let (w, half) = (bone.inverse_end_mass(), scale(push, 0.5));
+        let change_a = scale(subtract(half, about), w);
+        let change_b = scale(add(half, about), w);
+        speed_up_bone(bone, change_a, change_b, h);
+    }
+
     /// The bone the tie `attachment` pulls, and how it reaches it: its own,
     /// or, of one fixed on another, that other one (`rib_cage.rs`).
     fn bone_tie(&self, attachment: &BoneAttachment) -> (usize, BoneTie) {
-        let flesh = self.inverse_masses[attachment.point];
-        let tie = BoneTie::of(attachment, flesh, &self.bones[attachment.bone]);
+        let bone = &self.bones[attachment.bone];
+        // In the front-view body a piece the flesh holds follows it and does
+        // not drag it. A fighter's forearm, with no flesh across its elbow but
+        // its sleeve (`sleeves.rs`), then lifted itself: its pieces, pulled to
+        // the flesh by nothing that pulled back, drew the arm up by the elbow,
+        // and the arm the flesh, again and again.
+        let one_way = attachment.holds_piece && !self.side_fighter(bone.body as usize);
+        let flesh = if one_way {
+            0.0
+        } else {
+            self.inverse_masses[attachment.point]
+        };
+        let tie = BoneTie::of(attachment, flesh, bone);
         match self.fixed_bone(attachment.bone) {
             Some(fixed) => (fixed.on, tie.on_carrier(fixed, &self.bones[fixed.on])),
             None => (attachment.bone, tie),
@@ -1795,12 +1825,6 @@ impl BoneTie {
                 attachment.across / length,
                 Vec2::default(),
             )
-        };
-        // A piece the flesh holds follows it and does not drag it.
-        let point_inverse_mass = if attachment.holds_piece {
-            0.0
-        } else {
-            point_inverse_mass
         };
         let end_inverse_mass = bone.inverse_end_mass();
         let inverse_mass = point_inverse_mass
@@ -2161,6 +2185,45 @@ fn area_gradients(points: &[Point], area: &AreaConstraint) -> [Vec2; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A piece of a fighter's broken forearm and the flesh that holds it pull
+    /// each other alike. When only the piece felt the pull, the flesh, the
+    /// piece and the joint between them lifted the arm by themselves, and it
+    /// swung up in the air for as long as it was watched.
+    #[test]
+    fn a_piece_of_a_fighter_s_bone_and_its_flesh_pull_each_other_alike() {
+        let mut world = create_lone_boxer(Materials::default());
+        let piece = world.bodies[0]
+            .fighter
+            .as_ref()
+            .expect("a fighter")
+            .forearms[0];
+        world.fracture_bone(piece, 0.5, Vec2 { x: -1.0, y: 0.0 }, 1.0e4);
+        world.hold_piece_in_flesh(piece);
+        world.refresh_inverse_masses();
+        let held = world
+            .bone_attachments
+            .iter()
+            .position(|tie| tie.bone == piece && tie.holds_piece && !tie.broken)
+            .expect("flesh holds the piece");
+        let point = world.bone_attachments[held].point;
+        let (h, pull) = (1.0 / 240.0, Vec2 { x: 3.0, y: -2.0 });
+        let (flesh, bone) = (world.points[point], world.bones[piece]);
+        world.apply_bone_tie(held, pull, h);
+        let moved = |from: Vec2, to: Vec2| scale(subtract(to, from), 1.0 / h);
+        let on_flesh = scale(
+            moved(flesh.position, world.points[point].position),
+            1.0 / world.inverse_masses[point],
+        );
+        let after = world.bones[piece];
+        let on_bone = scale(
+            add(moved(bone.a, after.a), moved(bone.b, after.b)),
+            1.0 / bone.inverse_end_mass(),
+        );
+        for (got, given) in [(on_flesh, pull), (on_bone, scale(pull, -1.0))] {
+            assert!(distance(got, given) < 1.0e-6, "{got:?}, not {given:?}");
+        }
+    }
 
     /// A ball on a spring hanging from a pinned point, released stretched.
     fn spring_world(stiffness: f64, zeta: f64, substeps: usize) -> World {

@@ -100,6 +100,10 @@ pub fn shows_through_whole_skin(world: &World, bare: &BareBone) -> bool {
 
 /// The spacing of the places tested along a bone's axis, in pixels.
 const SAMPLE_SPACING: f64 = 1.0;
+/// The most places tested along one stretch of a bone: many more than the
+/// longest bone takes. One stretched across the world by a body blown apart
+/// was tested at every pixel, and the list of them took gigabytes.
+const MOST_SAMPLES: f64 = 2000.0;
 /// The side of the grid's cells the flesh is filed in, in pixels.
 const CELL: f64 = 12.0;
 /// How far from the world's middle the grid reaches at the most, in pixels.
@@ -223,7 +227,7 @@ pub fn bare_bones(world: &World) -> Vec<BareBone> {
             .into_iter()
             .flat_map(|(from, to)| {
                 let length = distance(from, to);
-                let samples = (length / SAMPLE_SPACING).ceil().max(1.0) as usize;
+                let samples = (length / SAMPLE_SPACING).ceil().clamp(1.0, MOST_SAMPLES) as usize;
                 (0..=samples).map(move |sample| {
                     (
                         lerp(from, to, sample as f64 / samples as f64),

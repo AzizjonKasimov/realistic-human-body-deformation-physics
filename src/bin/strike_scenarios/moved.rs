@@ -272,7 +272,7 @@ pub(crate) fn moved_body_tests(selected: &[Scenario], output_dir: &Path, share: 
             let scenario = moved
                 .scenario(&selected[index], along, across)
                 .with_bone_strength(strength);
-            let mut body = settled_body(SCENARIO_WIDTH, SCENARIO_HEIGHT, scenario.materials());
+            let mut body = scenario.body();
             if moved == Moved::MirrorImage {
                 body = body.mirrored(tuned_frame.origin.x);
             }

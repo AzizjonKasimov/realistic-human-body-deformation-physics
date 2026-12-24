@@ -5,6 +5,8 @@
 //! no one did. Every play is written out in the syntax `--strike` and
 //! `--gesture` read, rounded as written, so any of them replays exactly.
 
+use std::panic::{self, AssertUnwindSafe};
+
 use super::*;
 use rp::inspect::{Watchdog, Watchdogs};
 use rp::scenarios::GestureStep;
@@ -56,11 +58,15 @@ pub(crate) struct Targets {
 
 impl Targets {
     pub(crate) fn new() -> Self {
-        let body = settled_body(
+        Self::of(settled_body(
             SCENARIO_WIDTH,
             SCENARIO_HEIGHT,
             rp::scenarios::set_materials(),
-        );
+        ))
+    }
+
+    /// The places of `body`, standing where the scenarios stand one.
+    pub(crate) fn of(body: rp::World) -> Self {
         let frame = rp::body_frame(SCENARIO_WIDTH, SCENARIO_HEIGHT);
         let skin = body
             .points()
@@ -253,7 +259,7 @@ enum Breaks<'a> {
 /// Plays `play` and says whether it broke `what`.
 fn still_breaks(play: Play, what: Breaks) -> bool {
     let scenario = Scenario::custom(play);
-    let body = settled_body(SCENARIO_WIDTH, SCENARIO_HEIGHT, scenario.materials());
+    let body = scenario.body();
     let mut watchdogs = Watchdogs::new(&body);
     let (_, result) = run_on(
         body,
@@ -456,9 +462,9 @@ pub(crate) fn random_blows(
         "{count} random blows from seed {seed} with {}",
         names.join(", ")
     );
-    let Some(results) = share.results(&set, &plays, output_dir, |&play| {
+    let played = |play: Play| {
         let scenario = Scenario::custom(play);
-        let body = settled_body(SCENARIO_WIDTH, SCENARIO_HEIGHT, scenario.materials());
+        let body = scenario.body();
         let mut watchdogs = Watchdogs::new(&body);
         let (world, result) = run_on(
             body,
@@ -469,6 +475,14 @@ pub(crate) fn random_blows(
         );
         let broken = scenario.real_world_problems(&result);
         (result, broken, flagged(&world, watchdogs.trips()))
+    };
+    let Some(results) = share.results(&set, &plays, output_dir, |&play| {
+        // A body blown apart can stop the engine itself: that blow is told
+        // as one whose places were no numbers, and the rest are played on.
+        panic::catch_unwind(AssertUnwindSafe(|| played(play))).unwrap_or_else(|_| {
+            let stopped = (Watchdog::NotFinite, 0, "the engine stopped".to_string());
+            (ScenarioResult::default(), Vec::new(), vec![stopped])
+        })
     }) else {
         return;
     };
