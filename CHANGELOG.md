@@ -2,6 +2,14 @@
 
 What each version of Realistic Physics changed, newest first. The game shows its version on the start screen and in its bottom-left corner, and every Short made from the game shows the version it was made with. Only the newest version is online.
 
+## v0.30.2 (2026-12-24)
+
+- The app's icon shows the sandbox's new body.
+
+## v0.30.1 (2026-12-24)
+
+- The bat, the sledgehammer and the fist are heard again as they land on the sandbox's body. In v0.30 only what they broke made a sound.
+
 ## v0.30 (2026-12-24)
 
 - The sandbox has a new body: a boxer seen from the side, moved by the AI that moves the Fight page's boxers. He keeps his balance by himself, falls when a blow takes it, and gets up again. The body before him hung in its guard and could not fall.
