@@ -135,24 +135,8 @@ const HAMMER_ON_THE_HEAD_SLOWER: &[GestureStep] = &blow_at((0.62, 0.07), (0.02, 
 const BAT_ON_THE_BELLY: &[GestureStep] = &blow_at((0.62, 0.44), (0.04, 0.44), (8, 100));
 
 /// The knife set on his side and drawn down and forward across it.
-const KNIFE_ACROSS_THE_SIDE: &[GestureStep] = &[
-    GestureStep::Move {
-        to: (0.02, 0.28),
-        frames: 0,
-    },
-    GestureStep::Wait(STANDS),
-    GestureStep::Press(true),
-    GestureStep::Move {
-        to: (0.09, 0.42),
-        frames: 16,
-    },
-    GestureStep::Press(false),
-    GestureStep::Move {
-        to: (0.5, 0.5),
-        frames: 14,
-    },
-    GestureStep::Wait(80),
-];
+const KNIFE_ACROSS_THE_SIDE: &[GestureStep] =
+    &draw_along((-0.30, 0.17), (0.02, 0.29), (0.09, 0.45), 18);
 
 /// The bat drawn back along the floor through his front ankle.
 const BAT_SWEEPS_THE_FOOT: &[GestureStep] = &[
@@ -236,25 +220,37 @@ const FIST_ON_THE_GUARD: &[GestureStep] = &punch_at((0.68, 0.28), (0.22, 0.28));
 /// Under his elbows, over the lowest ribs.
 const FIST_ON_THE_BODY: &[GestureStep] = &punch_at((0.54, 0.40), (0.08, 0.40));
 
-/// The knife set on the front upper arm and drawn along it to the elbow.
-const KNIFE_ALONG_THE_ARM: &[GestureStep] = &[
-    GestureStep::Move {
-        to: (0.10, 0.235),
-        frames: 0,
-    },
-    GestureStep::Wait(STANDS),
-    GestureStep::Press(true),
-    GestureStep::Move {
-        to: (0.215, 0.36),
-        frames: 20,
-    },
-    GestureStep::Press(false),
-    GestureStep::Move {
-        to: (0.6, 0.5),
-        frames: 14,
-    },
-    GestureStep::Wait(100),
-];
+/// The knife set on the upper arm in front and drawn along it to the elbow.
+const KNIFE_ALONG_THE_ARM: &[GestureStep] =
+    &draw_along((-0.20, 0.06), (0.06, 0.24), (0.18, 0.38), 20);
+
+/// A knife set down at `from` and drawn to `to` in `frames` steps. The hand
+/// comes nearer from `far` first, as one that aims does, which turns the blade
+/// the way it is to cut: taken up where it is set down, it lay the other way,
+/// turned round in the cut, and hardly opened him.
+const fn draw_along(
+    far: (f64, f64),
+    from: (f64, f64),
+    to: (f64, f64),
+    frames: i32,
+) -> [GestureStep; 8] {
+    [
+        GestureStep::Move { to: far, frames: 0 },
+        GestureStep::Wait(STANDS - 50),
+        GestureStep::Move {
+            to: from,
+            frames: 50,
+        },
+        GestureStep::Press(true),
+        GestureStep::Move { to, frames },
+        GestureStep::Press(false),
+        GestureStep::Move {
+            to: (0.6, 0.5),
+            frames: 14,
+        },
+        GestureStep::Wait(100),
+    ]
+}
 
 /// A knife driven from `from` to `to` in six steps, about 7 m/s, held there,
 /// and drawn back. The hand comes nearer from `far` first, as one that aims
