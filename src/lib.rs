@@ -7,6 +7,7 @@ mod recorded;
 pub mod scenarios;
 mod silhouette;
 pub mod simulation;
+pub mod skeleton;
 #[cfg(test)]
 mod sketch;
 pub mod sound;

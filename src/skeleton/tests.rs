@@ -1,0 +1,315 @@
+use std::path::Path;
+
+use super::*;
+
+/// Moments of the real MuJoCo (`export_skeleton.py`): what each step starts
+/// from and what it made of it.
+struct Moments {
+    wide: usize,
+    numbers: Vec<f64>,
+}
+
+impl Moments {
+    fn read(path: &Path) -> Option<Self> {
+        let bytes = std::fs::read(path).ok()?;
+        let whole = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        let wide = whole(4);
+        let numbers = bytes[8..]
+            .chunks_exact(8)
+            .map(|eight| f64::from_le_bytes(eight.try_into().unwrap()))
+            .collect();
+        Some(Self { wide, numbers })
+    }
+}
+
+/// Hands out a moment's numbers in the order they were written.
+struct Take<'a>(&'a [f64]);
+
+impl<'a> Take<'a> {
+    fn next(&mut self, count: usize) -> &'a [f64] {
+        let (taken, rest) = self.0.split_at(count);
+        self.0 = rest;
+        taken
+    }
+}
+
+fn two(model: Model) -> Skeletons {
+    let places = [
+        (model.links[0].at[0], 1.0),
+        (model.links[0].at[0] + model.apart, -1.0),
+    ];
+    Skeletons::new(model, &places)
+}
+
+/// Sets both fighters' arms to touch as they do beside their fighter or while
+/// they punch.
+fn set_arms(skeletons: &mut Skeletons, striking: &[f64]) {
+    const BESIDE: [u32; 2] = [0, 1];
+    const STRIKING: [[u32; 2]; 2] = [[8, 49], [64, 7]];
+    let arms = [
+        ["bone24", "bone25", "bone26"],
+        ["bone31", "bone32", "bone33"],
+    ];
+    for (f, fighter) in skeletons.fighters.iter_mut().enumerate() {
+        for (a, arm) in arms.iter().enumerate() {
+            for (shape, bits) in skeletons.model.shapes.iter().zip(&mut fighter.bits) {
+                if arm.contains(&shape.name.as_str()) {
+                    *bits = if striking[f * 2 + a] > 0.5 {
+                        STRIKING[f]
+                    } else {
+                        BESIDE
+                    };
+                }
+            }
+        }
+    }
+}
+
+/// `cargo test --release --lib print_against_mujoco -- --ignored --nocapture`:
+/// each moment `export_skeleton.py` wrote, stepped here, and how far every
+/// part of the step lies from the real MuJoCo's.
+#[test]
+#[ignore = "reads output/skeleton, written by tools/motion/mujoco/export_skeleton.py"]
+fn print_against_mujoco() {
+    let dir = std::env::var_os("RP_SKELETON").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("output/skeleton"),
+        std::path::PathBuf::from,
+    );
+    let model = Model::read(
+        &std::fs::read_to_string(dir.join("skeleton.txt")).expect("output/skeleton/skeleton.txt"),
+    );
+    let moments = Moments::read(&dir.join("steps.bin")).expect("output/skeleton/steps.bin");
+    let (joints, muscles, switching) = (model.joints.len(), model.muscles.len(), model.switching);
+    let mut skeletons = two(model);
+    let names = [
+        "bias", "smooth", "gained", "held", "speed", "place", "switched",
+    ];
+    let mut worst = vec![(0.0f64, 0usize, 0usize); names.len()];
+    let mut middle: Vec<Vec<f64>> = vec![Vec::new(); names.len()];
+    let (mut wrong_contacts, mut turns, mut most_turns) = (0, 0, 0);
+    let steps = moments.numbers.len() / moments.wide;
+    for (step, moment) in moments.numbers.chunks_exact(moments.wide).enumerate() {
+        let mut take = Take(moment);
+        set_arms(&mut skeletons, take.next(4));
+        let (at, speed) = (take.next(2 * joints), take.next(2 * joints));
+        let (switched, told, warm) = (
+            take.next(2 * switching),
+            take.next(2 * muscles),
+            take.next(2 * joints),
+        );
+        for (f, fighter) in skeletons.fighters.iter_mut().enumerate() {
+            fighter
+                .at
+                .copy_from_slice(&at[f * joints..(f + 1) * joints]);
+            fighter
+                .speed
+                .copy_from_slice(&speed[f * joints..(f + 1) * joints]);
+            fighter
+                .switched
+                .copy_from_slice(&switched[f * switching..(f + 1) * switching]);
+            fighter
+                .told
+                .copy_from_slice(&told[f * muscles..(f + 1) * muscles]);
+            fighter
+                .gained
+                .copy_from_slice(&warm[f * joints..(f + 1) * joints]);
+        }
+        let began = (at, speed);
+        skeletons.step();
+        turns += skeletons.solver.turns;
+        most_turns = most_turns.max(skeletons.solver.turns);
+        let (at, speed, switched) = (
+            take.next(2 * joints),
+            take.next(2 * joints),
+            take.next(2 * switching),
+        );
+        let (gained, bias) = (take.next(2 * joints), take.next(2 * joints));
+        let (smooth, held) = (take.next(2 * joints), take.next(2 * joints));
+        let counts = take.next(2);
+        if std::env::var_os("RP_WHY").is_some() {
+            let mine: Vec<Vec<f64>> = skeletons
+                .fighters
+                .iter()
+                .map(|fighter| fighter.gained.clone())
+                .collect();
+            let off = (0..2 * joints)
+                .map(|j| (mine[j / joints][j % joints] - gained[j]).abs())
+                .fold(0.0, f64::max);
+            if off > 1e-3 {
+                let together = skeletons
+                    .contacts
+                    .iter()
+                    .any(|contact| contact.from.is_some());
+                let mut costs = [0.0; 2];
+                for (k, cost) in costs.iter_mut().enumerate() {
+                    for (f, fighter) in skeletons.fighters.iter_mut().enumerate() {
+                        fighter.gained.copy_from_slice(if k == 0 {
+                            &mine[f]
+                        } else {
+                            &gained[f * joints..(f + 1) * joints]
+                        });
+                        fighter
+                            .at
+                            .copy_from_slice(&began.0[f * joints..(f + 1) * joints]);
+                        fighter
+                            .speed
+                            .copy_from_slice(&began.1[f * joints..(f + 1) * joints]);
+                    }
+                    *cost = skeletons.solver.cost_of(
+                        &skeletons.model,
+                        &skeletons.fighters,
+                        &skeletons.contacts,
+                    );
+                }
+                if std::env::var("RP_WHY").is_ok_and(|asked| asked == step.to_string()) {
+                    for line in skeletons
+                        .solver
+                        .told_of(&skeletons.model, &skeletons.contacts)
+                    {
+                        println!("{line}");
+                    }
+                }
+                println!(
+                    "step {step}: off {off:.2e}, touching {together}, {} contacts, turns {}, cost here {:.9e}, of MuJoCo's answer {:.9e}",
+                    counts[0], skeletons.solver.turns, costs[0], costs[1]
+                );
+            }
+        }
+        if skeletons.contacts.len() != counts[0] as usize {
+            wrong_contacts += 1;
+        }
+        for (part, theirs) in [bias, smooth, gained, held, speed, at, switched]
+            .into_iter()
+            .enumerate()
+        {
+            let mut most = 0.0f64;
+            for (f, fighter) in skeletons.fighters.iter().enumerate() {
+                let mine: &[f64] = match part {
+                    0 => &fighter.bears,
+                    1 => &fighter.smooth,
+                    2 => &fighter.gained,
+                    3 => &fighter.held,
+                    4 => &fighter.speed,
+                    5 => &fighter.at,
+                    _ => &fighter.switched,
+                };
+                for (j, mine) in mine.iter().enumerate() {
+                    let off = (mine - theirs[f * mine_len(part, joints, switching) + j]).abs();
+                    most = most.max(off);
+                    if off > worst[part].0 || off.is_nan() {
+                        worst[part] = (off, step, f * 1000 + j);
+                    }
+                }
+            }
+            middle[part].push(most);
+        }
+    }
+    println!("{steps} steps; contacts counted otherwise in {wrong_contacts}; turns of the solver {:.1} on average, {most_turns} at most", turns as f64 / steps as f64);
+    for ((name, (most, step, at)), mut middle) in names.iter().zip(worst).zip(middle) {
+        middle.sort_by(f64::total_cmp);
+        println!(
+            "{name:9} off by {:9.2e} in the middle step, {:9.2e} in 95 of 100, {most:9.2e} at most (step {step}, fighter {}, {})",
+            middle[steps / 2],
+            middle[steps * 95 / 100],
+            at / 1000,
+            skeletons.model.joints.get(at % 1000).map_or("-", |joint| joint.name.as_str()),
+        );
+    }
+}
+
+fn mine_len(part: usize, joints: usize, switching: usize) -> usize {
+    if part == 6 {
+        switching
+    } else {
+        joints
+    }
+}
+
+/// `cargo test --release --lib print_runs_against_mujoco -- --ignored --nocapture`:
+/// whole runs of the real MuJoCo (`export_skeleton.py --every 1`) played here
+/// from the same start by the same commands, how far the two part, and what a
+/// step costs.
+#[test]
+#[ignore = "reads output/skeleton_runs, written by tools/motion/mujoco/export_skeleton.py --every 1"]
+fn print_runs_against_mujoco() {
+    let dir = std::env::var_os("RP_SKELETON_RUNS").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("output/skeleton_runs"),
+        std::path::PathBuf::from,
+    );
+    let model = Model::read(
+        &std::fs::read_to_string(dir.join("skeleton.txt"))
+            .expect("output/skeleton_runs/skeleton.txt"),
+    );
+    let moments = Moments::read(&dir.join("steps.bin")).expect("output/skeleton_runs/steps.bin");
+    let (joints, muscles, switching) = (model.joints.len(), model.muscles.len(), model.switching);
+    let step_seconds = model.step;
+    let mut skeletons = two(model);
+    let mut before: Option<Vec<f64>> = None;
+    let (mut run, mut step) = (0, 0);
+    // Steps with the two apart, then touching: how many, and their time.
+    let mut spent = [(0u32, std::time::Duration::ZERO); 2];
+    for moment in moments.numbers.chunks_exact(moments.wide) {
+        let mut take = Take(moment);
+        set_arms(&mut skeletons, take.next(4));
+        let (at, speed) = (take.next(2 * joints), take.next(2 * joints));
+        let (switched, told, warm) = (
+            take.next(2 * switching),
+            take.next(2 * muscles),
+            take.next(2 * joints),
+        );
+        let begins = before.as_ref().map_or(true, |before| before[..] != *at);
+        if begins {
+            run += 1;
+            step = 0;
+        }
+        for (f, fighter) in skeletons.fighters.iter_mut().enumerate() {
+            if begins {
+                fighter
+                    .at
+                    .copy_from_slice(&at[f * joints..(f + 1) * joints]);
+                fighter
+                    .speed
+                    .copy_from_slice(&speed[f * joints..(f + 1) * joints]);
+                fighter
+                    .switched
+                    .copy_from_slice(&switched[f * switching..(f + 1) * switching]);
+                fighter
+                    .gained
+                    .copy_from_slice(&warm[f * joints..(f + 1) * joints]);
+            }
+            fighter
+                .told
+                .copy_from_slice(&told[f * muscles..(f + 1) * muscles]);
+        }
+        let began = std::time::Instant::now();
+        skeletons.step();
+        let took = began.elapsed();
+        let touching = usize::from(
+            skeletons
+                .contacts
+                .iter()
+                .any(|contact| contact.from.is_some()),
+        );
+        spent[touching].0 += 1;
+        spent[touching].1 += took;
+        step += 1;
+        let theirs = take.next(2 * joints);
+        before = Some(theirs.to_vec());
+        let most = (0..2 * joints)
+            .map(|j| (skeletons.fighters[j / joints].at[j % joints] - theirs[j]).abs())
+            .fold(0.0, f64::max);
+        if [60, 120, 240, 480, 720, 960].contains(&step) {
+            println!(
+                "run {run}, after {:.2} s: the joint farthest off by {most:.2e}, {} contacts",
+                step as f64 * step_seconds,
+                skeletons.contacts.len()
+            );
+        }
+    }
+    for ((steps, time), how) in spent.into_iter().zip(["apart", "touching"]) {
+        println!(
+            "two fighters {how}: {:.1} microseconds a step over {steps} steps",
+            time.as_secs_f64() * 1e6 / f64::from(steps.max(1))
+        );
+    }
+}
