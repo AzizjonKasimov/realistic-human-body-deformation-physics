@@ -25,7 +25,7 @@ last one before it. A strip with an empty frame, as the app saves while the
 display sleeps, stops the sheet.
 
 .EXAMPLE
-.\tools\before_after.ps1 -Scenario boxer_bat_hard_on_the_guard -Every 12 -Frames 144 -Crop 520,30,480,590
+.\tools\before_after.ps1 -Scenario boxer_bat_hard_on_the_guard -Every 12 -Frames 144 -Crop 500,50,480,600
 A scenario both sides have, every 12 steps up to step 72, showing the body.
 
 .EXAMPLE

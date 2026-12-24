@@ -231,26 +231,31 @@ fn differences(
     found
 }
 
-/// Plays every selected scenario's sweep as tuned and moved each way, on
-/// all cores, and reports where a move changed what the blows did beyond
-/// chance; then lets a body fall and drift free. Or, as `share` says, plays
-/// a part of the runs, or reports parts played before.
-pub(crate) fn moved_body_tests(selected: &[Scenario], output_dir: &Path, share: &Share) {
+/// Plays every selected scenario's sweep, or its quick one, as tuned and
+/// moved each way, on all cores, and reports where a move changed what the
+/// blows did beyond chance; then lets a body fall and drift free. Or, as
+/// `share` says, plays a part of the runs, or reports parts played before.
+pub(crate) fn moved_body_tests(
+    selected: &[Scenario],
+    output_dir: &Path,
+    quick: bool,
+    share: &Share,
+) {
     let started = Instant::now();
     let mut jobs = Vec::new();
     for (index, _) in selected.iter().enumerate() {
         for (way, _) in Moved::ALL.iter().enumerate() {
-            for &strength in &SWEEP_STRENGTH {
-                for &along in &SWEEP_ALONG {
-                    for &across in &SWEEP_ACROSS {
-                        jobs.push((index, way, along, across, strength));
-                    }
-                }
+            for (along, across, strength) in sweep_variants(quick) {
+                jobs.push((index, way, along, across, strength));
             }
         }
     }
     let tuned_frame = rp::world_frame();
-    let set = format!("the moved-body tests of {}", named(selected));
+    let set = format!(
+        "the {}moved-body tests of {}",
+        if quick { "quick " } else { "" },
+        named(selected)
+    );
     let Some(runs) = share.results(
         &set,
         &jobs,

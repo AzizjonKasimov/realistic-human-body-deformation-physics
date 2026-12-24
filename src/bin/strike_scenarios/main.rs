@@ -67,7 +67,8 @@
 //!                                     and moved across the window, report where
 //!                                     the blows hurt it differently, and let a
 //!                                     body fall and drift free
-//!                                     (strike_moved_report.txt)
+//!                                     (strike_moved_report.txt); with --quick,
+//!                                     9 runs a scenario each way instead of 45
 //!   --part K/N                        with --sweep, --moved, --random, or
 //!                                     --side-fights, play only the Kth of N
 //!                                     parts of its runs, every Nth of them, and
@@ -503,7 +504,7 @@ fn main() {
         return;
     }
     if options.moved {
-        moved_body_tests(&selected, &output_dir, &options.share);
+        moved_body_tests(&selected, &output_dir, options.quick, &options.share);
         return;
     }
     if let Some(way) = options.twin {

@@ -158,27 +158,19 @@ pub struct Scene<'a> {
     pub pressing: bool,
 }
 
-/// Which flesh a pass over the world draws: all of it, or one sheet of one
-/// body. The sandbox's front-view body is one sheet, drawn in one pass. A
-/// side-view fighter's parts are sheets lying over one another
-/// (`rp::Point::sheet`), and each is drawn whole, inside out, before the
-/// next nearer one, so an arm in front of the chest covers the chest and
-/// its wounds.
+/// Which flesh a pass over the world draws: one sheet of one body. A
+/// body's parts are sheets lying over one another (`rp::Point::sheet`), and
+/// each is drawn whole, inside out, before the next nearer one, so an arm in
+/// front of the chest covers the chest and its wounds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Only {
-    All,
-    Sheet { body: u8, sheet: u8 },
+pub(crate) struct Only {
+    pub(crate) body: u8,
+    pub(crate) sheet: u8,
 }
 
 impl Only {
     pub(crate) fn holds(self, body: u8, sheet: u8) -> bool {
-        match self {
-            Only::All => true,
-            Only::Sheet {
-                body: only_body,
-                sheet: only_sheet,
-            } => body == only_body && sheet == only_sheet,
-        }
+        (self.body, self.sheet) == (body, sheet)
     }
 
     pub(crate) fn point(self, point: &rp::Point) -> bool {
@@ -189,19 +181,17 @@ impl Only {
         self.holds(bone.body, bone.sheet)
     }
 
-    /// Something held at a point of flesh, or at none.
+    /// Something held at a point of flesh.
     pub(crate) fn anchor(self, world: &rp::World, anchor: usize) -> bool {
-        self == Only::All
-            || world
-                .points()
-                .get(anchor)
-                .is_some_and(|point| self.point(point))
+        world
+            .points()
+            .get(anchor)
+            .is_some_and(|point| self.point(point))
     }
 }
 
-/// The passes that draw `world`'s flesh, in order: one for everything where
-/// every body is one sheet, or else each sheet of each body, body by body
-/// and each body's sheets from the farthest to the nearest. Two fighters
+/// The passes that draw `world`'s flesh, in order: each sheet of each body,
+/// body by body and each body's sheets from the farthest to the nearest. Two fighters
 /// stand in the same plane, so neither is in front: the one throwing a
 /// punch is drawn last, its fist over what it reaches for, and otherwise
 /// the first; and where both land, the other's landed forearm after it
@@ -213,9 +203,6 @@ pub(crate) fn passes(world: &rp::World, rim: &SkinRim) -> Vec<Only> {
 /// [`passes`] for a world whose sheets of flesh are `sheets`, each a body and
 /// a sheet of it, in any order.
 pub(crate) fn sheet_passes(world: &rp::World, sheets: &[(u8, u8)]) -> Vec<Only> {
-    if sheets.iter().all(|&(_, sheet)| sheet == 0) {
-        return vec![Only::All];
-    }
     let on_top = world.striking_body().unwrap_or(0) as u8;
     let over = world.fists_drawn_over();
     let mut sheets = sheets.to_vec();
@@ -228,7 +215,7 @@ pub(crate) fn sheet_passes(world: &rp::World, sheets: &[(u8, u8)]) -> Vec<Only> 
     });
     sheets
         .into_iter()
-        .map(|(body, sheet)| Only::Sheet { body, sheet })
+        .map(|(body, sheet)| Only { body, sheet })
         .collect()
 }
 

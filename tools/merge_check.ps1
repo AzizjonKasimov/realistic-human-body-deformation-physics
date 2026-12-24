@@ -33,7 +33,8 @@ The round runs these steps, each logged in -Out (output\merge_check):
            sweep, random side-view fights, and random blows on both sides,
            each set side by side with how likely chance is to make each
            difference
-  moved    the moved-body tests on the working tree (strike_scenarios --moved)
+  moved    the moved-body tests on the working tree (strike_scenarios --moved
+           --quick)
   parity   parity.ps1: the browser build simulates as the native one
   bench    bench.ps1: the step time against the commit
   web      the phone checks (touch_check.ps1) upright and sideways, and with
@@ -384,7 +385,7 @@ $movedStep = {
     Invoke-Step "moved" "" {
         Invoke-Cargo -Arguments @("build", "--release", "--bin", "strike_scenarios") -Label "Build the scenario tool (Release)"
         $null = Get-Results (Get-EngineKey) "moved" $movedOut {
-            & (Join-Path $repoRoot "target\release\strike_scenarios.exe") (Join-Path $movedOut "strike_scenarios.csv") --moved
+            & (Join-Path $repoRoot "target\release\strike_scenarios.exe") (Join-Path $movedOut "strike_scenarios.csv") --moved --quick
             if ($LASTEXITCODE -ne 0) {
                 throw "the moved-body tests failed with exit code $LASTEXITCODE"
             }

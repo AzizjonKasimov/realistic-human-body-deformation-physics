@@ -1393,6 +1393,37 @@ mod tests {
         }
     }
 
+    /// Told to jab and to cross, a boxer throws no punch with an arm that
+    /// hangs, and throws the other's as ever.
+    #[test]
+    fn a_limp_arm_throws_no_punch() {
+        for (hanging, thrown) in [
+            (None, [true, true]),
+            (Some(Limb::LeftArm), [false, true]),
+            (Some(Limb::RightArm), [true, false]),
+        ] {
+            let punches = [Move::Jab, Move::Cross].map(|made| {
+                let mut world = create_lone_boxer(Materials::default());
+                if let Some(arm) = hanging {
+                    world.let_limb_go(0, arm);
+                }
+                let dt = world.materials.fixed_dt;
+                // His AI takes him after 60 steps.
+                (0..100).any(|step| {
+                    let mut input = InputState::default();
+                    if step == 70 {
+                        input.moves[0] = Some((0, made));
+                    }
+                    world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
+                    world
+                        .fighter_doing(0)
+                        .is_some_and(|doing| doing.punch.is_some())
+                })
+            });
+            assert_eq!(punches, thrown, "his jab and his cross, {hanging:?} limp");
+        }
+    }
+
     /// A muscle whose strength goes with its speed gives, in a pass, the
     /// impulse whose own speed leaves it exactly that strong, or what it is
     /// asked if less (`JointDrive::give_at_own_speed`): at a joint turning

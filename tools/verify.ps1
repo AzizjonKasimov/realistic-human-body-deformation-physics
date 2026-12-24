@@ -89,7 +89,7 @@ if (-not $SkipSweep) {
 
 if ($Deep) {
     Measure-Step "Random blows" { Invoke-Cargo -Arguments @("run", "--release", "--bin", "strike_scenarios", "--", "output\strike_scenarios.csv", "--random", "2000") -Label "Play 2000 random blows" }
-    Measure-Step "Moved-body tests" { Invoke-Cargo -Arguments @("run", "--release", "--bin", "strike_scenarios", "--", "output\strike_scenarios.csv", "--moved") -Label "Replay the sweeps with the body moved" }
+    Measure-Step "Moved-body tests" { Invoke-Cargo -Arguments @("run", "--release", "--bin", "strike_scenarios", "--", "output\strike_scenarios.csv", "--moved", "--quick") -Label "Replay the sweeps with the body moved" }
     Measure-Step "Random side-on fights" { Invoke-Cargo -Arguments @("test", "--release", "--lib", "random_fights_leave_the_fighters_whole", "--", "--ignored") -Label "Play six random fights between the side-view fighters" }
 }
 

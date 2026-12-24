@@ -68,24 +68,16 @@ impl Layers {
                 drops: Vec::new(),
             })
             .collect();
-        // The pass that draws each sheet of each body: the one pass of a
-        // world drawn whole, or the sheet's own.
+        // The pass that draws each sheet of each body.
         let mut pass_of: Vec<[Option<usize>; 256]> = Vec::new();
-        let mut whole = None;
         for (index, pass) in passes.iter().enumerate() {
-            match pass.only {
-                Only::All => whole = Some(index),
-                Only::Sheet { body, sheet } => {
-                    let body = body as usize;
-                    if pass_of.len() <= body {
-                        pass_of.resize(body + 1, [None; 256]);
-                    }
-                    pass_of[body][sheet as usize] = Some(index);
-                }
+            let body = pass.only.body as usize;
+            if pass_of.len() <= body {
+                pass_of.resize(body + 1, [None; 256]);
             }
+            pass_of[body][pass.only.sheet as usize] = Some(index);
         }
-        let pass_at =
-            |body: u8, sheet: u8| whole.or_else(|| pass_of.get(body as usize)?[sheet as usize]);
+        let pass_at = |body: u8, sheet: u8| pass_of.get(body as usize)?[sheet as usize];
         let pass_of_point = |index: usize| {
             let point = &points[index];
             pass_at(point.body, point.sheet)
@@ -120,15 +112,12 @@ impl Layers {
                 passes[pass].cuts.push(index);
             }
         }
-        // A place on the skin belongs to its triangle's sheet; drawn whole, to
-        // the one pass, whatever triangle it names.
+        // A place on the skin belongs to its triangle's sheet.
         let pass_of_spot = |spot: rp::SkinSpot| {
-            whole.or_else(|| {
-                world
-                    .triangles()
-                    .get(spot.triangle)
-                    .and_then(|triangle| pass_of_point(triangle.a))
-            })
+            world
+                .triangles()
+                .get(spot.triangle)
+                .and_then(|triangle| pass_of_point(triangle.a))
         };
         for (index, trail) in world.blood_trails().iter().enumerate() {
             if let Some(pass) = pass_of_spot(trail.from) {

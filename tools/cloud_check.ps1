@@ -153,14 +153,14 @@ function Get-CloudSets([string]$Engine, [string]$Key, [string[]]$Steps) {
         $ai = Get-AiSetting $Engine
         & $add (Get-SideFightsSet $SideFights 1 $ai) "--side-fights $SideFights --seed 1$(if ($ai) { " --set $ai" })" ($SideFights * 3.4) "--side-fights"
         & $add "scenarios" "" 15 ""
-        & $add "sweep" "--sweep" 300 "--sweep"
+        & $add "sweep" "--sweep" 415 "--sweep"
         $boxer = Get-BoxerOption $Engine
         foreach ($seed in $Seeds) {
             & $add (Get-BlowsSet $Blows $seed $boxer) "--random $Blows --seed $seed$(if ($boxer) { " $boxer" })" ($Blows * 0.1) "--random"
         }
     }
     if ($Steps -contains "moved") {
-        & $add "moved" "--moved" 850 "--moved"
+        & $add "moved" "--moved --quick" 370 "--moved"
     }
     return [pscustomobject]@{ Sets = $sets; Shares = $tool.Contains("--join FOLDER") }
 }

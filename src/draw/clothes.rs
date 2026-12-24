@@ -188,12 +188,9 @@ pub(super) struct Cloth {
 }
 
 /// What each of `sheets`, all the world's sheets of flesh, wears, in their
-/// order. The front-view figure, one sheet of skin, wears nothing.
+/// order.
 pub(super) fn cut_out(world: &rp::World, sheets: &[(u8, u8)]) -> Vec<Cloth> {
     let mut clothes: Vec<Cloth> = sheets.iter().map(|_| Cloth::default()).collect();
-    if sheets.iter().all(|&(_, sheet)| sheet == 0) {
-        return clothes;
-    }
     let points = world.points();
     let mut skin: Vec<Vec<usize>> = vec![Vec::new(); sheets.len()];
     for (index, triangle) in world.triangles().iter().enumerate() {
@@ -321,9 +318,7 @@ impl Cloth {
 /// The cloth on the skin one pass draws, over the skin and under its
 /// outline.
 pub(super) fn draw_clothes(ctx: &Scene, pass: &PassParts) {
-    let Only::Sheet { body, sheet } = pass.only else {
-        return;
-    };
+    let Only { body, sheet } = pass.only;
     let Some(cloth) = ctx.rim.cloth_on(body, sheet) else {
         return;
     };
