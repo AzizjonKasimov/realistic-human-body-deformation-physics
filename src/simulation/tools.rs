@@ -448,7 +448,7 @@ impl Moving {
     fn meets(&self, point: usize, velocity: Vec2) -> f64 {
         let square = dot(velocity, velocity);
         let away = self.flesh.get(point).copied().unwrap_or_default();
-        if square <= EPSILON || super::press::tried("RP_MEET", 1.0) <= 0.0 {
+        if square <= EPSILON {
             return 1.0;
         }
         (dot(subtract(velocity, away), velocity) / square).max(0.0)
@@ -464,9 +464,6 @@ impl Moving {
     /// How fast bone `bone` moves `t` along it; a piece broken off since goes
     /// with the tool that broke it, `velocity`.
     fn bone(&self, bone: usize, t: f64, velocity: Vec2) -> Vec2 {
-        if super::press::tried("RP_MEET", 1.0) <= 0.0 {
-            return Vec2::default();
-        }
         (self.bones.get(bone)).map_or(velocity, |&(a, b)| lerp(a, b, t))
     }
 }
@@ -960,16 +957,7 @@ impl World {
             let slip = subtract(self.tool.hand_velocity, self.tool.velocity);
             if pressing && input.tool != ToolMode::Sharp {
                 // The arm draws it through the step (`press.rs`).
-                let newtons = self.newtons();
-                let metre = 1000.0 / self.mm_per_px();
-                arm = Some(Arm {
-                    hand: target,
-                    velocity: self.tool.hand_velocity,
-                    reach,
-                    stiffness: super::press::tried("RP_K", 640.0) * newtons / metre,
-                    damping: super::press::tried("RP_C", 80.0) * newtons / metre,
-                    strength: super::press::tried("RP_ARM", 200.0) * newtons,
-                });
+                arm = Some(self.arm_behind(target, self.tool.hand_velocity, reach));
             } else {
                 let accel = if pressing {
                     subtract(push, scale(self.tool.velocity, handling.press_damping))
@@ -1002,9 +990,8 @@ impl World {
         self.debug.striker_speed = speed;
         self.debug.striker_mass = mass;
         self.debug.impact = speed * mass;
-        let fade = super::press::tried("RP_FADE", 0.88);
         for bone in &mut self.bones {
-            bone.load *= fade;
+            bone.load *= 0.88;
             bone.break_load *= 0.88;
         }
 
@@ -1017,10 +1004,7 @@ impl World {
         self.turn_tool(input.down, dt);
         if input.tool == ToolMode::Sharp || !input.down {
             self.tool.ghost = false;
-        } else if gripped
-            || self.tool.ghost
-            || appears && super::press::tried("RP_GHOST", 1.0) > 0.0
-        {
+        } else if gripped || appears || self.tool.ghost {
             self.tool.ghost = self.blunt_overlaps_tissue(&start);
         }
         if !input.down || self.tool.ghost {
@@ -1594,8 +1578,15 @@ impl World {
                 Some(&moving),
             );
             let fractures_before = self.stats.fractured_bones;
-            let (bone, _) =
-                self.shove_bones(&shape, velocity, impact, strike, dt, sub_dt, Some(&mut moving));
+            let (bone, _) = self.shove_bones(
+                &shape,
+                velocity,
+                impact,
+                strike,
+                dt,
+                sub_dt,
+                Some(&mut moving),
+            );
             let given = add(tissue, bone);
             peak_blow = peak_blow.max(struck);
             self.lacerate_major_vessels_from_striker(input, &shape, blow);
@@ -1619,11 +1610,7 @@ impl World {
         // The sweep told what the blow does to him. How he and the tool move,
         // and how much of the blow each takes, the solver tells (`press.rs`).
         self.put_back(&places);
-        let inertia = if super::press::tried("RP_KG", 1.0) > 0.0 {
-            strike.mass_kg / KG_PER_MASS
-        } else {
-            strike.inertia
-        };
+        let inertia = strike.mass_kg / KG_PER_MASS;
         let from = self.tool.position;
         let drawn = arm.map_or(initial_velocity, |arm| {
             arm.draw(from, initial_velocity, inertia, dt, 0.0)
@@ -1640,13 +1627,7 @@ impl World {
             way: [from, to],
             stiffness: tool_stiffness(strike.tool),
         };
-        self.press = self.meet_tool(
-            sweep,
-            initial_velocity,
-            inertia,
-            arm,
-            pressed_before,
-        );
+        self.press = self.meet_tool(sweep, initial_velocity, inertia, arm, pressed_before);
         (self.tool.position, self.tool.velocity) = (to, drawn);
         self.tool.held = false;
     }
@@ -1659,7 +1640,12 @@ impl World {
                 .map(|point| speed(point.position, point.previous))
                 .collect(),
             bones: (self.bones.iter())
-                .map(|bone| (speed(bone.a, bone.previous_a), speed(bone.b, bone.previous_b)))
+                .map(|bone| {
+                    (
+                        speed(bone.a, bone.previous_a),
+                        speed(bone.b, bone.previous_b),
+                    )
+                })
                 .collect(),
             shoved: vec![Default::default(); self.bones.len()],
         }
@@ -1669,11 +1655,6 @@ impl World {
     /// in `hits` through its motion; returns how many it touched.
     fn take_blunt_hits(&mut self, hits: Vec<Option<PointHit>>, strike: ToolStrike) -> usize {
         let mut touched = 0;
-        let loads = if strike.dent.is_none() {
-            super::press::tried("RP_LOAD", 1.0)
-        } else {
-            1.0
-        };
         for (index, hit) in hits.into_iter().enumerate() {
             let Some(hit) = hit else {
                 continue;
@@ -1691,7 +1672,7 @@ impl World {
             };
             point.load = point
                 .load
-                .max(hit.load * strike.profile.tissue_load_scale * pressed * loads);
+                .max(hit.load * strike.profile.tissue_load_scale * pressed);
             let bruise = hit.load.max(hit.impulse * BRUISE_PER_IMPULSE);
             if apply_point_contusion(
                 point,

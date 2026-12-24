@@ -755,13 +755,7 @@ impl World {
             stiffness: f64::INFINITY,
         };
         let before = self.press.take();
-        self.press = self.meet_tool(
-            sweep,
-            ram.velocity,
-            ram.inertia,
-            None,
-            before,
-        );
+        self.press = self.meet_tool(sweep, ram.velocity, ram.inertia, None, before);
     }
 
     /// Moves a rod let go at the belly on to where the step took it.

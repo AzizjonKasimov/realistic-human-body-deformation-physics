@@ -467,11 +467,7 @@ impl World {
                 });
                 self.timed("joint muscles", |world| world.solve_joint_drives(h));
                 self.timed("limbs clash", |world| world.solve_clashes(h));
-                self.timed("tool contact", |world| {
-                    if press::tried("RP_FIRST", 1.0) > 0.0 {
-                        world.solve_press_on_bones(h)
-                    }
-                });
+                self.timed("tool contact", |world| world.solve_press_on_bones(h));
                 self.timed("joints", |world| world.solve_soft_joints(h));
                 // The bones the holds, the joints and their muscles moved
                 // this pass carry their flesh with them (`sides.rs`), before
@@ -485,13 +481,7 @@ impl World {
                     "front wall"
                 };
                 self.timed(wall, |world| world.solve_front_walls(h));
-                self.timed("tool contact", |world| {
-                    world.solve_press(h);
-                    if press::tried("RP_FIRST", 1.0) <= 0.0 {
-                        world.solve_press_on_bones(h);
-                        world.move_flesh_with_sides();
-                    }
-                });
+                self.timed("tool contact", |world| world.solve_press(h));
                 self.timed("bones", Self::solve_bones);
                 self.timed("fragment-bone", Self::solve_bone_fragment_bone_contacts);
                 self.timed("fragment-tissue", Self::solve_bone_fragment_tissue_contacts);
@@ -1489,7 +1479,7 @@ impl World {
             let line = if again {
                 self.soft_reuse.fibers[index]
             } else {
-                let line = self.fiber_line(&spring, self.tears_at(index), h);
+                let line = self.fiber_line(&spring, h);
                 if self.materials.reuse_soft_work {
                     self.soft_reuse.fibers[index] = line;
                 }
@@ -1510,22 +1500,9 @@ impl World {
         }
     }
 
-    /// How long fiber `index` is where it tears, while a tool presses him, or
-    /// no limit. It is judged once a step (`World::judge_springs`), and until
-    /// then pulls no harder than what tears it: a hammer dragged along his back
-    /// stretched the skin it caught many times past that within a step, which
-    /// pulled with thousands of newtons and flung a bit of it at 37 m/s.
-    fn tears_at(&self, index: usize) -> f64 {
-        if self.press.is_none() || press::tried("RP_HOLD", 1.0) <= 0.0 {
-            return f64::INFINITY;
-        }
-        let wear = &self.spring_wear[index];
-        self.springs[index].rest * wear.prestretch * wear.tear_stretch
-    }
-
-    /// What fiber `spring`, which tears `tears_at` long, works out this substep
-    /// from where its ends began it (`SoftLine`).
-    fn fiber_line(&self, spring: &Spring, tears_at: f64, h: f64) -> SoftLine {
+    /// What fiber `spring` works out this substep from where its ends began
+    /// it (`SoftLine`).
+    fn fiber_line(&self, spring: &Spring, h: f64) -> SoftLine {
         let (a, b) = (&self.points[spring.a], &self.points[spring.b]);
         let w = self.inverse_masses[spring.a] + self.inverse_masses[spring.b];
         if w <= EPSILON {
@@ -1536,8 +1513,7 @@ impl World {
         if length < EPSILON {
             return SoftLine::default();
         }
-        let held = length.min(tears_at);
-        let (stiffness, rest) = self.spring_stiffness_at(spring, held);
+        let (stiffness, rest) = self.spring_stiffness_at(spring, length);
         if stiffness <= 0.0 {
             return SoftLine::default();
         }
@@ -1545,7 +1521,7 @@ impl World {
         let softness = Softness::of_spring(stiffness, mass, self.spring_damping(spring), h);
         SoftLine {
             inverse_length: 1.0 / length,
-            terms: softness.terms(mass, held - rest),
+            terms: softness.terms(mass, length - rest),
         }
     }
 

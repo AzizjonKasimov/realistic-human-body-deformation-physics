@@ -1,13 +1,13 @@
-//! A blunt tool pressed on a firm belly (`belly.rs`), as one solid body on
-//! another: the push between them grows from substep to substep until the flesh
-//! keeps out of the tool, and the tool loses all that the flesh takes from it.
+//! A blunt tool meets him as one solid body meets another: the push between
+//! them grows from substep to substep until his flesh and his bones keep out
+//! of the tool, and he gets exactly what the tool loses.
 //!
-//! Elsewhere on the body a tool meets the flesh more loosely
-//! (`World::press_out_of`): each pass puts it half way out of the tool afresh,
-//! with no push carried from the pass before, and the tool is given back a
-//! seventh of what the flesh takes. Flesh as firm as a real belly's sank into
-//! such a tool in place of stopping it: made 16 times as firm, the belly still
-//! let a hammer 75 mm in, where it had let it 86.
+//! Until v0.33 a tool put the flesh it touched half way out of itself afresh in
+//! each pass, with no push carried from the pass before, was given back a
+//! seventh of what the flesh took, and set the bones aside by how deep it lay
+//! in them. Weighed in the air (`struck.rs`, 2026-12-24), he got 0.30 of what a
+//! sledgehammer lost to him, 0.64 of what a bat did, and in single blows
+//! nothing at all or half as much again.
 //!
 //! A contact is solved as Box2D v3 solves one (Erin Catto, MIT,
 //! `contact_solver.c`): its impulse gathers over the passes, only ever pushes,
@@ -15,37 +15,49 @@
 //! deeper within the substep. Where a tool presses the wall of the belly, the
 //! wall is solved with it (`World::solve_front_walls`).
 //!
+//! The flesh over a bone gives under a tool as a spring as stiff as the one
+//! that says how hard a blow lands on the bone (`cover::stiffness_over`), until
+//! it is pressed as flat as it gets; then the tool meets the bone. The bone
+//! takes the push with all the flesh held to it, as one piece (`sides.rs`).
+//!
+//! The tool weighs what a real one does (`tools::tool_mass_kg`), and the arm
+//! behind it pushes no harder than an arm can ([`Arm`]).
+//!
 //! A step a tool strikes in fast takes more substeps ([`World::finer_substeps`]):
 //! at 10 m/s it crosses 4 cm of flesh in one of the usual four, more than there
 //! is between two points of it, and tore the flesh apart that it should press.
 
 use super::bending::pressed_stretch;
 use super::cover::stiffness_over;
-use super::rib_cage::FixedBone;
 use super::shaped_bones::{inside, on_bone, FLESH_GIVES};
 use super::sides::BonePiece;
-use super::soft::{perpendicular, Softness};
+use super::soft::Softness;
 use super::stance::bone_frame;
 use super::*;
 
-/// How far a tool may go in a substep while it presses the belly, in
-/// millimetres, a fifth of the distance between two points of flesh; and the
-/// most times over a step's usual substeps are split for it.
+/// How far a tool may go in a substep while it presses him, in millimetres, a
+/// fifth of the distance between two points of flesh; and the most times over a
+/// step's usual substeps are split for it.
 const FINE_TRAVEL_MM: f64 = 7.0;
 pub(super) const FINEST: usize = 4;
 
-/// The fastest the belly is pushed out of a tool it lies inside of, in metres a
+/// The fastest he is pushed out of a tool he lies inside of, in metres a
 /// second: Box2D's `contactSpeed`, as the skin's own contact
 /// (`OUTLINE_PUSH_SPEED`). And the share of such an overlap pushed out in each
 /// substep.
 pub(super) const PUSH_SPEED: f64 = 3.0;
 const PUSH_SHARE: f64 = 0.25;
 
+/// How much of a blow's bounce the flesh over a bone swallows, as the share of
+/// the damping with which it would not bounce at all: struck, bone and tool
+/// part again at about a third of the speed they met at.
+const FLESH_DAMPING: f64 = 0.3;
+
 /// How thick the skin and the fat over the wall are where a tool presses them
 /// flat, in millimetres: about half of the 12 they are.
 const PRESSED_FAT_MM: f64 = 6.0;
 
-/// A tool in the solver, for the step it presses a belly in.
+/// A tool in the solver, for the step it presses him in.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Press {
     pub(super) touches: Vec<Touch>,
@@ -75,7 +87,7 @@ pub(super) struct Press {
     pub(super) drawn: Vec2,
 }
 
-/// A point of the belly's flesh that the tool touches, or may in this step.
+/// A point of his flesh that the tool touches, or may in this step.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Touch {
     point: usize,
@@ -115,10 +127,9 @@ fn bias_of(gap: f64, max_push: f64, h: f64) -> f64 {
 pub(super) struct BoneTouch {
     bone: usize,
     /// What the push moves: the bone, or the one it is fixed on, with the flesh
-    /// held to it (`sides.rs`), where on that bone it is pushed, and how far
+    /// held to it (`sides.rs`); where on that bone it is pushed, and how far
     /// that lies from the middle of what is moved.
     piece: BonePiece,
-    moves: Moves,
     place: (f64, f64),
     lever: Vec2,
     /// The way out of the tool, and how far out of it the bone lay as the
@@ -137,18 +148,6 @@ pub(super) struct BoneTouch {
     impulse: f64,
 }
 
-/// What a push on a bone moves ([`BoneTouch::piece`]).
-#[derive(Clone, Debug)]
-enum Moves {
-    /// A piece of a broken bone, without the flesh round it.
-    Bare,
-    /// The bone, or the one it is fixed on, with the flesh held to it.
-    Piece,
-    /// The blocks of his back that carry his rib cage, each with its slice of
-    /// the chest, as one: the cage spreads a blow over them.
-    Cage(Vec<BonePiece>),
-}
-
 /// How a bone lies out of a tool ([`World::bone_out_of`]).
 #[derive(Clone, Copy, Debug)]
 struct Out {
@@ -163,21 +162,30 @@ struct Out {
     real: f64,
 }
 
+/// How hard an arm pushes a tool against him at most, in newtons, and how it
+/// follows the hand: its pull for each metre the hand leads, and for each metre
+/// a second it goes faster. Men push with 110 to 200 N standing on a floor of
+/// ordinary grip, both hands on a handle at the height of the hips to the chest
+/// (`docs/INJURY_REFERENCE.md`, The arm behind a tool).
+const ARM_PUSH: f64 = 200.0;
+const ARM_STIFFNESS: f64 = 640.0;
+const ARM_DAMPING: f64 = 80.0;
+
 /// The arm behind a tool that touches him: it draws the tool after the hand as
 /// a spring and a damper do, no harder than an arm can push, as Box2D's mouse
 /// joint draws a body after the pointer (Erin Catto, MIT, `mouse_joint.c`).
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Arm {
     /// Where the hand is as the step ends, and how fast it goes.
-    pub(super) hand: Vec2,
-    pub(super) velocity: Vec2,
+    hand: Vec2,
+    velocity: Vec2,
     /// The farthest the hand leads: farther, it pulls no harder.
-    pub(super) reach: f64,
+    reach: f64,
     /// How stiffly it draws, how much it damps, and the most it pushes with,
     /// in the engine's units.
-    pub(super) stiffness: f64,
-    pub(super) damping: f64,
-    pub(super) strength: f64,
+    stiffness: f64,
+    damping: f64,
+    strength: f64,
 }
 
 impl Arm {
@@ -239,6 +247,20 @@ impl Press {
 }
 
 impl World {
+    /// The arm whose hand is at `hand` as the step ends and goes at `velocity`,
+    /// leading the tool by `reach` pixels at most.
+    pub(super) fn arm_behind(&self, hand: Vec2, velocity: Vec2, reach: f64) -> Arm {
+        let (newtons, metre) = (self.newtons(), 1000.0 / self.mm_per_px());
+        Arm {
+            hand,
+            velocity,
+            reach,
+            stiffness: ARM_STIFFNESS * newtons / metre,
+            damping: ARM_DAMPING * newtons / metre,
+            strength: ARM_PUSH * newtons,
+        }
+    }
+
     /// Where his flesh lies, before a tool sweeps through it.
     pub(super) fn places(&self) -> Vec<Vec2> {
         self.points.iter().map(|point| point.position).collect()
@@ -299,10 +321,8 @@ impl World {
             })
             .collect();
         let bones_ahead: Vec<usize> = (0..self.bones.len())
-            .filter(|&index| {
-                on_the_way
-                    .iter()
-                    .any(|shape| self.bone_out_of(index, shape, reach).is_some())
+            .filter(|&bone| {
+                (on_the_way.iter()).any(|shape| self.bone_out_of(bone, shape, reach).is_some())
             })
             .collect();
         let axis = |shape: &ToolContactShape, middle: Vec2| {
@@ -331,83 +351,91 @@ impl World {
         })
     }
 
-    /// How bone `index` lies out of the tool `shape` where it was as the
-    /// substep began. `None` for one farther than `reach` from the tool.
-    fn bone_out_of(&self, index: usize, shape: &ToolContactShape, reach: f64) -> Option<Out> {
+    /// How bone `index` lies out of the tool `shape`, where it was as the
+    /// substep began. `None` if the flesh over it lies farther than `near`
+    /// from the tool.
+    fn bone_out_of(&self, index: usize, shape: &ToolContactShape, near: f64) -> Option<Out> {
         let bone = &self.bones[index];
-        if let Some(surface) = self.bone_shape(bone) {
-            let places: Vec<Vec2> = (surface.outline.iter())
-                .map(|&(tau, sigma)| on_bone(bone.previous_a, bone.previous_b, tau, sigma))
-                .collect();
-            let length = distance(bone.previous_a, bone.previous_b);
-            let count = places.len();
-            let (pair, flesh) = (0..count)
-                .map(|k| {
-                    let next = (k + 1) % count;
-                    let pair = closest_segment_points(
-                        shape.axis_start,
-                        shape.axis_end,
-                        places[k],
-                        places[next],
-                    );
-                    let over = &surface.flesh;
-                    let flesh = over[k] + (over[next] - over[k]) * pair.t_b;
-                    (pair, flesh * length)
-                })
-                .min_by(|p, q| p.0.distance.total_cmp(&q.0.distance))?;
-            let within = inside(&places, pair.point_a);
-            let gap = if within {
-                -pair.distance
-            } else {
-                pair.distance
-            };
-            if gap > reach + flesh {
-                return None;
-            }
-            let out = subtract(pair.point_b, pair.point_a);
-            let normal = normalized(if within { scale(out, -1.0) } else { out }, shape.direction);
-            let along = segment_t(pair.point_b, bone.previous_a, bone.previous_b);
-            return Some(Out {
-                normal,
-                at: pair.point_b,
-                gap: gap - shape.radius - (1.0 - FLESH_GIVES) * flesh,
-                room: FLESH_GIVES * flesh,
-                real: self.bone_cover(index, along, scale(normal, -1.0)).real,
-            });
-        }
+        let out = match self.bone_shape(bone) {
+            Some(solid) => self.outline_out_of(index, solid, shape)?,
+            None => self.rod_out_of(index, shape, near)?,
+        };
+        (out.gap - out.room <= near).then_some(out)
+    }
+
+    /// How a bone that fills its flesh, a skull or a foot, lies out of the
+    /// tool by its outline (`shaped_bones.rs`).
+    fn outline_out_of(
+        &self,
+        index: usize,
+        solid: &BoneShape,
+        shape: &ToolContactShape,
+    ) -> Option<Out> {
+        let bone = &self.bones[index];
+        let (a, b) = (bone.previous_a, bone.previous_b);
+        let places: Vec<Vec2> = (solid.outline.iter())
+            .map(|&(tau, sigma)| on_bone(a, b, tau, sigma))
+            .collect();
+        let count = places.len();
+        let (pair, over) = (0..count)
+            .map(|k| {
+                let next = (k + 1) % count;
+                let (from, to) = (places[k], places[next]);
+                let pair = closest_segment_points(shape.axis_start, shape.axis_end, from, to);
+                let over = solid.flesh[k] + (solid.flesh[next] - solid.flesh[k]) * pair.t_b;
+                (pair, over * distance(a, b))
+            })
+            .min_by(|p, q| p.0.distance.total_cmp(&q.0.distance))?;
+        let side = if inside(&places, pair.point_a) {
+            -1.0
+        } else {
+            1.0
+        };
+        let out = scale(subtract(pair.point_b, pair.point_a), side);
+        let normal = normalized(out, shape.direction);
+        let along = segment_t(pair.point_b, a, b);
+        Some(Out {
+            normal,
+            at: pair.point_b,
+            gap: side * pair.distance - shape.radius - (1.0 - FLESH_GIVES) * over,
+            room: FLESH_GIVES * over,
+            real: self.bone_cover(index, along, scale(normal, -1.0)).real,
+        })
+    }
+
+    /// How a long bone, a rod with the flesh the figure has over it, lies out of
+    /// the tool.
+    fn rod_out_of(&self, index: usize, shape: &ToolContactShape, near: f64) -> Option<Out> {
+        let bone = &self.bones[index];
         let rod = BoneSegment {
             a: bone.previous_a,
             b: bone.previous_b,
             ..*bone
         };
-        let near = closest_segment_points(shape.axis_start, shape.axis_end, rod.a, rod.b);
-        if near.distance > reach + rod.radius + self.max_figure_cover() {
+        let nearest = closest_segment_points(shape.axis_start, shape.axis_end, rod.a, rod.b);
+        let touching = shape.radius + rod.radius;
+        if nearest.distance > near + touching + self.max_figure_cover() {
             return None;
         }
         // A tool lying along a bone presses the middle of the stretch it lies
-        // along (`shove_bones`).
+        // along.
         let (from, to) = pressed_stretch(
             shape.axis_start,
             shape.axis_end,
-            near.distance.max(shape.radius) + rod.radius,
+            nearest.distance.max(shape.radius) + rod.radius,
             &rod,
-            near.t_b,
+            nearest.t_b,
         );
         let along = (from + to) * 0.5;
         let at = lerp(rod.a, rod.b, along);
-        let on_tool = lerp(
-            shape.axis_start,
-            shape.axis_end,
-            segment_t(at, shape.axis_start, shape.axis_end),
-        );
+        let across = segment_t(at, shape.axis_start, shape.axis_end);
+        let on_tool = lerp(shape.axis_start, shape.axis_end, across);
         let normal = normalized(subtract(at, on_tool), shape.direction);
         let cover = self.bone_cover(index, along, scale(normal, -1.0));
-        let kept = (1.0 - FLESH_GIVES) * cover.figure;
-        let gap = distance(at, on_tool) - shape.radius - rod.radius - kept;
-        (gap <= reach).then_some(Out {
+        Some(Out {
             normal,
             at,
-            gap,
+            gap: distance(at, on_tool) - touching - (1.0 - FLESH_GIVES) * cover.figure,
             room: FLESH_GIVES * cover.figure,
             real: cover.real,
         })
@@ -465,14 +493,8 @@ impl World {
         press.bones = (press.bones_ahead.iter())
             .filter_map(|&bone| {
                 let mut touch = self.bone_touch(&press, bone, &shape, near)?;
-                // A light piece of a broken bone takes up the tool's speed within
-                // a pass or two. Carried on, the push that held it against its
-                // joint threw it ahead of the hammer at 13 m/s, and it threw the
-                // flesh before it.
-                let bare = matches!(touch.moves, Moves::Bare) && tried("RP_COLD", 1.0) > 0.0;
-                let before = (press.bones.iter())
-                    .find(|before| warm && !bare && before.bone == bone);
-                if let Some(before) = before {
+                let before = press.bones.iter().find(|before| before.bone == bone);
+                if let (true, Some(before)) = (warm, before) {
                     (touch.spring, touch.impulse) = (before.spring, before.impulse);
                 }
                 Some(touch)
@@ -481,8 +503,8 @@ impl World {
         self.press = Some(press);
     }
 
-    /// How `press`'s tool, `shape`, meets bone `bone` within a substep, if it
-    /// comes within `near` of it.
+    /// How `press`'s tool, `shape`, meets bone `bone` within a substep, if the
+    /// flesh over it comes within `near` of the tool.
     fn bone_touch(
         &self,
         press: &Press,
@@ -490,83 +512,27 @@ impl World {
         shape: &ToolContactShape,
         near: f64,
     ) -> Option<BoneTouch> {
-        let out = self.bone_out_of(bone, shape, near + 100.0)?;
-        let (piece, moves) = self.moved_by_a_push_on(bone)?;
+        let out = self.bone_out_of(bone, shape, near)?;
+        let piece = self.bone_pieces.get(self.carrier(bone))?.clone()?;
         let moved = &self.bones[piece.bone];
+        if moved.pinned {
+            return None;
+        }
         let lever = subtract(out.at, piece.centre);
         let turns = cross(lever, out.normal);
-        let gives = 1.0 / piece.mass + turns * turns / piece.inertia + 1.0 / press.inertia;
-        (out.gap - out.room <= near && !moved.pinned).then(|| BoneTouch {
+        Some(BoneTouch {
             bone,
-            moves,
             place: bone_frame(moved.previous_a, moved.previous_b, out.at),
-            piece,
             lever,
             normal: out.normal,
             gap: out.gap,
             room: out.room,
             stiffness: stiffness_over(self.bones[bone].part, press.stiffness, out.real),
-            gives,
+            gives: 1.0 / piece.mass + turns * turns / piece.inertia + 1.0 / press.inertia,
+            piece,
             spring: 0.0,
             impulse: 0.0,
         })
-    }
-
-    /// What a push on bone `bone` moves, all of it as one piece.
-    fn moved_by_a_push_on(&self, bone: usize) -> Option<(BonePiece, Moves)> {
-        let struck = &self.bones[bone];
-        let way = tried("RP_PIECE", 0.0);
-        if way == 2.0 && (struck.fractured || struck.splinter) {
-            return None;
-        }
-        let fleshed = (self.bone_pieces.get(bone))
-            .and_then(Option::as_ref)
-            .is_some_and(|piece| piece.mass > 1.5 * struck.mass);
-        if (struck.fractured || struck.splinter) && !(way == 1.0 && fleshed) {
-            // Its joint holds a piece of a broken bone without its flesh
-            // (`World::holds_sides`), and so it is pushed.
-            let length = distance_sq(struck.previous_a, struck.previous_b);
-            let piece = BonePiece {
-                bone,
-                mass: struck.mass,
-                centre: midpoint(struck.previous_a, struck.previous_b),
-                inertia: (struck.mass * length * 0.25).max(EPSILON),
-            };
-            return Some((piece, Moves::Bare));
-        }
-        let on = self.carrier(bone);
-        let piece = self.bone_pieces.get(on)?.clone()?;
-        let caged = |other: &&FixedBone| {
-            matches!(
-                self.bones[other.bone].part,
-                BonePart::Rib | BonePart::Breastbone
-            ) && self.bones[other.bone].body == struck.body
-                && self.bones[other.bone].fixed != 0
-        };
-        let mut blocks: Vec<usize> = (self.fixed_bones.iter().filter(caged))
-            .map(|other| other.on)
-            .collect();
-        blocks.dedup();
-        if !blocks.contains(&on) || tried("RP_CAGE", 1.0) <= 0.0 {
-            return Some((piece, Moves::Piece));
-        }
-        let blocks: Vec<BonePiece> = (blocks.iter())
-            .filter_map(|&block| self.bone_pieces.get(block)?.clone())
-            .collect();
-        let mass: f64 = blocks.iter().map(|block| block.mass).sum();
-        let centre = blocks.iter().fold(Vec2::default(), |sum, block| {
-            add(sum, scale(block.centre, block.mass / mass))
-        });
-        let inertia = (blocks.iter())
-            .map(|block| block.inertia + block.mass * distance_sq(block.centre, centre))
-            .sum();
-        let whole = BonePiece {
-            bone: on,
-            mass,
-            centre,
-            inertia,
-        };
-        Some((whole, Moves::Cage(blocks)))
     }
 
     /// Gives him the pushes the tool ended the last substep with.
@@ -581,7 +547,7 @@ impl World {
         for index in 0..press.bones.len() {
             let touch = &press.bones[index];
             let push = scale(touch.normal, touch.spring + touch.impulse);
-            self.push_bone(touch, push, h);
+            self.push_piece(&touch.piece, touch.lever, push, h);
             press.lose(push);
         }
         self.move_flesh_with_sides();
@@ -631,15 +597,13 @@ impl World {
                 touch.place.1,
             );
             let mut speed = dot(subtract(velocity, press.velocity), touch.normal);
+            let mass = 1.0 / touch.gives;
             // The flesh over it gives as a spring, from where the tool touches
             // the skin, until it is as flat as it gets.
             let pressed = (touch.gap - touch.room).max(-touch.room);
-            let mass = 1.0 / touch.gives;
             let mut spring = 0.0;
-            let bare = matches!(touch.moves, Moves::Bare) && tried("RP_NAKED", 1.0) > 0.0;
-            if !bare && tried("RP_SPRING", 1.0) > 0.0 && pressed + speed * h < 0.0 {
-                let zeta = tried("RP_ZETA", 0.3);
-                let softness = Softness::of_spring(touch.stiffness, mass, zeta, h);
+            if pressed + speed * h < 0.0 {
+                let softness = Softness::of_spring(touch.stiffness, mass, FLESH_DAMPING, h);
                 let more = softness.impulse(mass, speed, pressed, touch.spring);
                 spring = (touch.spring + more).max(0.0);
             }
@@ -647,30 +611,12 @@ impl World {
             let wanted = -(speed + bias_of(touch.gap, max_push, h)) * mass;
             let total = (touch.impulse + wanted).max(0.0);
             let push = scale(touch.normal, spring - touch.spring + total - touch.impulse);
-            self.push_bone(touch, push, h);
+            self.push_piece(&touch.piece, touch.lever, push, h);
             press.bones[index].spring = spring;
             press.bones[index].impulse = total;
             press.lose(push);
         }
         self.press = Some(press);
-    }
-
-    /// Gives the bone of `touch`, with what moves with it, `push`.
-    fn push_bone(&mut self, touch: &BoneTouch, push: Vec2, h: f64) {
-        let piece = &touch.piece;
-        match &touch.moves {
-            Moves::Bare => self.push_bare_bone(touch.bone, push, cross(touch.lever, push), h),
-            Moves::Piece => self.push_piece(piece, touch.lever, push, h),
-            Moves::Cage(blocks) => {
-                let shift = scale(push, h / piece.mass);
-                let turn = cross(touch.lever, push) * h / piece.inertia;
-                for block in blocks {
-                    let off = subtract(block.centre, piece.centre);
-                    let shift = add(shift, scale(perpendicular(off), turn));
-                    self.move_piece(block, shift, turn);
-                }
-            }
-        }
     }
 
     /// Pushes the point of `touch` out of the tool with `impulse`, and the tool

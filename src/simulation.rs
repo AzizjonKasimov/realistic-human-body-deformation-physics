@@ -123,7 +123,11 @@ const INTERNAL_BLEED_MAX_BRUISE: f64 = 0.25;
 /// Fastest blood leaves a wound, in pixels per second.
 const MAX_BLOOD_SPEED: f64 = 560.0;
 const FRAGMENT_TISSUE_POINT_RADIUS_SCALE: f64 = 0.36;
-const FRAGMENT_TISSUE_RESISTANCE: f64 = 0.72;
+/// The share of an overlap with a broken piece of bone that the flesh closes in
+/// a pass, before how firm its layer is. Closing five times as much, the pieces
+/// of a smashed arm pressed the skin open from inside (650 torn stretches of
+/// it in 1,000 random blows against 972, 2026-12-24).
+const FRAGMENT_TISSUE_RESISTANCE: f64 = 0.144;
 const FRAGMENT_TISSUE_NORMAL_DAMPING: f64 = 0.58;
 const FRAGMENT_TISSUE_TANGENTIAL_FRICTION: f64 = 0.34;
 const FRAGMENT_TISSUE_ANGULAR_FRICTION: f64 = 0.18;
@@ -138,6 +142,9 @@ pub const MISSING_SPRING: usize = usize::MAX;
 pub const MISSING_POINT: usize = usize::MAX;
 pub const MISSING_COVER: usize = usize::MAX;
 pub const MISSING_BONE: usize = usize::MAX;
+/// How far off each other a joint's ends lie when it is out of joint, in
+/// millimetres: about a joint's width.
+const OUT_OF_JOINT_MM: f64 = 30.0;
 /// How hard a bone must be loaded to break, before `bone_strength` scales it
 /// for each part.
 const BONE_FRACTURE_IMPULSE: f64 = 2400.0;
@@ -5308,9 +5315,7 @@ impl World {
             self.spring_wear[i].stress =
                 (self.spring_wear[i].stress * 0.28).max((body_stretch - 1.0).max(0.0));
             if body_stretch > tear_stretch
-                || (real
-                    && endpoint_load > tear_impulse * press::tried("RP_BEAR", 1.0)
-                    && body_stretch > load_tear_stretch)
+                || (real && endpoint_load > tear_impulse && body_stretch > load_tear_stretch)
             {
                 let midpoint = midpoint(a.position, b.position);
                 let tangent = normalized(delta, Vec2 { x: 1.0, y: 0.0 });
@@ -5904,19 +5909,6 @@ impl World {
             let overextension =
                 soft::past_range(relative_angle, (joint.min_angle, joint.max_angle)).abs();
             joint.torque_stress = (joint.torque_stress * 0.73).max(overextension);
-            // Pushed aside, or through the bone it joins, as far as a pull that
-            // tears it would draw it open, it is torn as well.
-            let slip = self.joint_slip(i).unwrap_or(0.0) / joint.rest.max(1.0);
-            let moved = if press::tried("RP_SLIP", 1.0) > 0.0 {
-                self.stretch_under_load(i, 1.0 + slip)
-            } else {
-                0.0
-            };
-            let stretch_ratio = if moved > self.materials.bone_joint_break_stretch {
-                stretch_ratio.max(moved)
-            } else {
-                stretch_ratio
-            };
             if stretch_ratio > self.materials.bone_joint_break_stretch
                 || (impulse > self.materials.bone_joint_break_impulse && stretch_ratio > 1.35)
             {
@@ -5984,10 +5976,17 @@ impl World {
                     - self.materials.bone_joint_subluxation_angular)
                     .max(0.12))
             .clamp(0.0, 1.4);
+            // Its ends a joint's width off each other, it is out of place
+            // whichever way they went: a bone driven into the one it joins, or
+            // past it, stretches the joint by nothing.
+            let off = self.joint_slip_under_load(i).unwrap_or(0.0) * self.mm_per_px();
+            let off_its_place = off > press::tried("RP_OUT", OUT_OF_JOINT_MM);
             let subluxation_drive = stretch_subluxation
                 .max(impulse_subluxation)
-                .max(angular_subluxation);
-            let loaded_subluxation = impulse > self.materials.bone_joint_subluxation_impulse * 0.35
+                .max(angular_subluxation)
+                .max(f64::from(off_its_place));
+            let loaded_subluxation = off_its_place
+                || impulse > self.materials.bone_joint_subluxation_impulse * 0.35
                 || stretch_ratio
                     > (self.materials.bone_joint_subluxation_stretch
                         + self.materials.bone_joint_break_stretch)
@@ -6001,7 +6000,9 @@ impl World {
                     self.stats.bone_joint_subluxations += 1;
                     self.debug.bone_joint_subluxations += 1;
                     let center = midpoint(anchor_a, anchor_b);
-                    let (measure, value, limit) = if angular_subluxation >= stretch_subluxation
+                    let (measure, value, limit) = if off_its_place {
+                        (Measure::Slip, off, OUT_OF_JOINT_MM)
+                    } else if angular_subluxation >= stretch_subluxation
                         && angular_subluxation >= impulse_subluxation
                     {
                         (
@@ -6109,12 +6110,10 @@ impl World {
     /// passes, each a quarter as long, an overlap threw what overlapped apart
     /// four times as fast.
     fn share_of_a_pass(&self, share: f64) -> f64 {
-        let finer = self.finer as f64;
-        if self.finer <= 1 || press::tried("RP_FRAG", 1.0) <= 0.0 {
-            share
-        } else {
-            1.0 - libm::pow((1.0 - share).max(0.0), 1.0 / finer)
+        if self.finer <= 1 {
+            return share;
         }
+        1.0 - libm::pow((1.0 - share).max(0.0), 1.0 / self.finer as f64)
     }
 
     fn solve_bone_fragment_tissue_contacts(&mut self) {
@@ -6124,15 +6123,6 @@ impl World {
         }
         let point_radius_base =
             (self.materials.point_spacing * FRAGMENT_TISSUE_POINT_RADIUS_SCALE).max(4.0);
-        // While a tool drives the pieces, an overlap parts no faster than this,
-        // as Box2D limits its contacts (`contactSpeed`): what is more only sets
-        // the two apart, as the pieces' contact with each other does. Flesh a hammer drove across a broken forearm went back 14 cm
-        // within a substep, and flew on at 27 m/s.
-        let most = if self.press.is_some() && press::tried("RP_PART", 1.0) > 0.0 {
-            press::PUSH_SPEED * 1000.0 / self.mm_per_px() * self.solver_dt
-        } else {
-            f64::INFINITY
-        };
         // Every pass moves the points, so each pass sorts them afresh.
         let mut point_grid = std::mem::take(&mut self.grid);
         point_grid.build_points(
@@ -6240,14 +6230,9 @@ impl World {
                 let correction = depth
                     * self.share_of_a_pass(
                         self.materials.fragment_repulsion_stiffness.max(0.1)
-                            * FRAGMENT_TISSUE_RESISTANCE
+                            * press::tried("RP_TENT", FRAGMENT_TISSUE_RESISTANCE)
                             * layer_resistance
-                            * sharp_slip
-                            * if point.layer == TissueLayer::Skin {
-                                press::tried("RP_TENT", 0.2)
-                            } else {
-                                press::tried("RP_BULGE", 0.2)
-                            },
+                            * sharp_slip,
                     );
                 // Bone and flesh part by their masses, as the solver moves
                 // the ends of every constraint. Shared out in fixed parts, a
@@ -6262,22 +6247,15 @@ impl World {
                 let bone_velocity = subtract(anchor, previous_anchor);
                 let point_velocity = subtract(point.position, point.previous);
                 let relative_velocity = subtract(bone_velocity, point_velocity);
-                let thrown = correction.min((most + dot(relative_velocity, normal)).max(0.0));
-                let parted = scale(normal, correction - thrown);
                 self.points[point_index].position =
                     add(point.position, scale(normal, correction * point_share));
-                self.points[point_index].previous = add(point.previous, scale(parted, point_share));
                 // Where the point began the substep moved: the soft
                 // constraints' work kept for the substep no longer holds
                 // (`soft::SoftReuse`).
                 self.places_moved += 1;
                 // A piece of bone pressing on the skin from inside tents it
                 // but does not load it toward tearing; a sharp chip does.
-                let side = self.press.is_some()
-                    && press::tried("RP_SIDE", 0.0) > 0.0
-                    && !bone.splinter
-                    && !(bone.broken_start && t < 0.15 || bone.broken_end && t > 0.85);
-                if (point.layer == TissueLayer::Muscle || bone.splinter) && !side {
+                if point.layer == TissueLayer::Muscle || bone.splinter {
                     self.points[point_index].load = self.points[point_index].load.max(
                         depth * 68.0 * layer_resistance
                             + contact * self.materials.fragment_damage_impulse * 0.30,
@@ -6302,10 +6280,9 @@ impl World {
                 apply_bone_anchor_delta(
                     &mut bone,
                     t,
-                    -normal.x * thrown * bone_moves,
-                    -normal.y * thrown * bone_moves,
+                    -normal.x * correction * bone_moves,
+                    -normal.y * correction * bone_moves,
                 );
-                shift_bone_anchor(&mut bone, t, scale(parted, -bone_moves));
                 let into = (contact * FRAGMENT_TISSUE_NORMAL_DAMPING * layer_resistance).min(0.86);
                 let along =
                     (contact * FRAGMENT_TISSUE_TANGENTIAL_FRICTION * layer_resistance).min(0.62);
@@ -6389,6 +6366,12 @@ impl World {
                 // The spine lies behind the trunk, behind whatever a blow to
                 // the front breaks loose, as it lies out of the tools' reach.
                 if support.kind == BoneKind::Spine || fragment.kind == BoneKind::Spine {
+                    continue;
+                }
+                // Nor does a piece push what is fixed on it, whose place is
+                // against it: the front of a broken foot and its toes shook each
+                // other out through the skin.
+                if self.carrier(bone_index) == fragment_index {
                     continue;
                 }
                 if !self.consume_fragment_bone_check() {
@@ -6739,26 +6722,12 @@ impl World {
             .map_or(travel, |flesh| subtract(travel, flesh));
         let speed = hypot(travel.x, travel.y).min(hypot(through.x, through.y))
             / self.materials.fixed_dt.max(EPSILON);
-        let borne = if press::tried("RP_TIP", 0.0) > 0.0 && self.press.is_some() {
-            0.0
-        } else {
-            bone.load * 0.22
-        };
-        let impulse = borne + speed * bone.radius * (if bone.splinter { 0.75 } else { 1.0 });
-        if impulse < self.materials.fragment_damage_impulse * 0.34
-            || press::tried("RP_NOTIPS", 0.0) > 0.0
-        {
+        let impulse =
+            bone.load * 0.22 + speed * bone.radius * (if bone.splinter { 0.75 } else { 1.0 });
+        if impulse < self.materials.fragment_damage_impulse * 0.34 {
             return;
         }
         self.debug.max_fragment_impulse = self.debug.max_fragment_impulse.max(impulse);
-        if press::tried("RP_TIPLOG", 0.0) > 0.0 {
-            let own = hypot(travel.x, travel.y);
-            let past = hypot(through.x, through.y);
-            eprintln!(
-                "TIP bone {bone_index} load {:.0} own {own:.1} past {past:.1} px, radius {radius:.0}",
-                bone.load
-            );
-        }
         let acted = self.acting(Actor::Bone(bone_index));
         let tip_normal = normalized(normal, Vec2 { x: 0.0, y: -1.0 });
         if bone.kind == BoneKind::Rib {
