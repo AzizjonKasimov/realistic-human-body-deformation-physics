@@ -520,7 +520,11 @@ impl World {
                 *sum = add(*sum, scale(travel, point.mass * per_second));
             }
         }
-        for bone in &self.bones {
+        self.add_waiting_flesh(&mut sums, per_second);
+        for index in 0..self.bones.len() {
+            // A bone fixed on another is put where that one carries it at the
+            // end of a pass (`rib_cage.rs`).
+            let bone = self.bone_as_carried(index);
             if bone.pinned {
                 continue;
             }
@@ -533,6 +537,33 @@ impl World {
             }
         }
         sums
+    }
+
+    /// Adds to `sums`, each body's momentum, that of the flesh waiting within a
+    /// substep to follow the bones a hold, a joint or a muscle has moved
+    /// (`move_flesh_with_sides`). Left out, what one phase gave showed half in
+    /// it and half in the one the flesh followed in, and no phase balanced.
+    fn add_waiting_flesh(&self, sums: &mut [Vec2], per_second: f64) {
+        for (bone, &(shift, turn)) in self.side_motion.iter().enumerate() {
+            let Some(Some(piece)) = self.bone_pieces.get(bone) else {
+                continue;
+            };
+            if shift == Vec2::default() && turn == 0.0 {
+                continue;
+            }
+            for &(index, share) in &self.side_flesh[bone] {
+                let point = &self.points[index];
+                let off = subtract(point.previous, piece.centre);
+                let quarter = Vec2 {
+                    x: -off.y,
+                    y: off.x,
+                };
+                let moved = add(shift, scale(quarter, turn));
+                if let Some(sum) = sums.get_mut(point.body as usize) {
+                    *sum = add(*sum, scale(moved, share * point.mass * per_second));
+                }
+            }
+        }
     }
 
     /// Notes what phase `name` pushed each body by, from how they moved
