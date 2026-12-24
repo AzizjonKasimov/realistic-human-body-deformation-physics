@@ -44,7 +44,7 @@ likely chance is to make each difference (random_diff.txt; both sides need
 strike_scenarios --random). -RandomSeeds picks other seeds.
 
 .EXAMPLE
-.\tools\compare.ps1 -Capture torso_heavy_high
+.\tools\compare.ps1 -Capture boxer_hammer_through_the_guard
 Also save app screenshots of that scenario from both sides in one contact
 sheet (both sides need the app's --capture mode).
 
@@ -232,19 +232,21 @@ $blowsName = "random-$Random"
 $baseBlows = Join-Path $baseResults $blowsName
 $currentBlows = Join-Path $currentResults $blowsName
 $baseHasBlows = Test-SourceHas "src/bin/strike_scenarios/main.rs" "--random"
-function Invoke-Blows([string]$Scenarios, [string]$Dir, [int]$BlowSeed, [string]$Label) {
+$baseBoxer = Get-BoxerOption $sha
+function Invoke-Blows([string]$Scenarios, [string]$Dir, [int]$BlowSeed, [string]$Label, [string]$BoxerOption = "") {
+    $arguments = @((Join-Path $Dir "strike_scenarios.csv"), "--random", $Random, "--seed", $BlowSeed) + @($BoxerOption | Where-Object { $_ })
     Invoke-Checked -Label "$Random random blows from seed $BlowSeed ($Label)" -Command {
-        & $Scenarios (Join-Path $Dir "strike_scenarios.csv") --random $Random --seed $BlowSeed
+        & $Scenarios @arguments
     }
 }
 if ($Random -gt 0) {
     foreach ($blowSeed in $seeds) {
-        $seedSet = "$blowsName\seed-$blowSeed"
+        $seedSet = Get-BlowsSet $Random $blowSeed
         $baseSeed = Join-Path $baseBlows "seed-$blowSeed"
         $currentSeed = Join-Path $currentBlows "seed-$blowSeed"
         if ($baseHasBlows) {
-            $null = Get-Results $baseKey $seedSet $baseSeed {
-                Invoke-Blows (Get-BaseBinary "strike_scenarios") $baseSeed $blowSeed "$Ref ($short)"
+            $null = Get-Results $baseKey (Get-BlowsSet $Random $blowSeed $baseBoxer) $baseSeed {
+                Invoke-Blows (Get-BaseBinary "strike_scenarios") $baseSeed $blowSeed "$Ref ($short)" $baseBoxer
             }
         }
         $null = Get-Results $currentKey $seedSet $currentSeed {
@@ -304,9 +306,9 @@ Add-Line "" -Headline
 $strikeHeadline = @(
     "bone_fractures", "rib_fractures", "skin_tears", "muscle_tears", "muscle_fiber_tears",
     "contusion_events", "skin_flap_detachments", "vessel_lacerations", "organ_penetrations",
-    "max_organ_damage", "cavity_pressure_events", "wound_reopens", "blood_loss", "final_free_fragments"
+    "max_organ_damage", "wound_reopens", "blood_loss", "final_free_fragments"
 )
-Compare-Rows -Title "Strike scenarios" -BasePath (Join-Path $baseResults "strike_summary.csv") -CurrentPath (Join-Path $currentResults "strike_summary.csv") -Key "scenario" -Skip @("scenario", "region", "intent", "tool") -Headline $strikeHeadline
+Compare-Rows -Title "Strike scenarios" -BasePath (Join-Path $baseResults "strike_summary.csv") -CurrentPath (Join-Path $currentResults "strike_summary.csv") -Key "scenario" -Skip @("scenario", "intent", "tool") -Headline $strikeHeadline
 
 $baseWarnings = @(Get-Content -LiteralPath (Join-Path $baseResults "strike_tuning_report.txt") | Where-Object { $_ -notmatch "^All strike" })
 $currentWarnings = @(Get-Content -LiteralPath (Join-Path $currentResults "strike_tuning_report.txt") | Where-Object { $_ -notmatch "^All strike" })

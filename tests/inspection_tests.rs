@@ -3,28 +3,20 @@
 //! what a blow did.
 
 use realistic_physics as rp;
-use rp::scenarios::{run_on, Play, Scenario, Strike, SCENARIO_HEIGHT, SCENARIO_WIDTH};
+use rp::scenarios::{run_on, Play, Scenario, Strike, SCENARIO_WIDTH};
 
-/// A hard bat swing across the raised forearm, as `bat_hard_forearm` swings
-/// it, cut short.
+/// A hard bat swing into the forearms he holds up, as
+/// `boxer_bat_hard_on_the_guard` swings it, cut short.
 fn hard_bat_on_the_forearm() -> Scenario {
-    let strike =
-        Strike::parse("bat:-0.700,0.190:0.200,0.190:power=2.1:frames=6:windup=6:settle=20")
-            .expect("a valid swing");
+    let strike = Strike::parse("bat:0.900,0.220:0.000,0.220:power=2.1:frames=6:windup=6:settle=20")
+        .expect("a valid swing");
     Scenario::custom(Play::Swing(strike, None))
 }
 
 fn play(scenario: &Scenario, watch: impl FnOnce(&mut rp::World)) -> rp::World {
-    let mut world = rp::create_layered_body(SCENARIO_WIDTH, SCENARIO_HEIGHT, scenario.materials());
+    let mut world = rp::create_lone_boxer(scenario.materials());
     watch(&mut world);
-    run_on(
-        world,
-        scenario,
-        SCENARIO_WIDTH,
-        SCENARIO_HEIGHT,
-        |_, _, _| {},
-    )
-    .0
+    run_on(world, scenario, |_, _, _| {}).0
 }
 
 /// Every point and bone where it is, bit for bit.
@@ -67,18 +59,29 @@ fn keeping_a_journal_or_a_trace_changes_nothing() {
 #[test]
 fn the_shares_of_a_motion_add_up_to_it() {
     let scenario = hard_bat_on_the_forearm();
-    let mut world = rp::create_layered_body(SCENARIO_WIDTH, SCENARIO_HEIGHT, scenario.materials());
-    let target = rp::inspect::BlameTarget::Point(82);
+    let mut world = rp::create_lone_boxer(scenario.materials());
+    // The skin at the front of the forearms, where the bat lands.
+    let struck = (0..world.points().len())
+        .filter(|&point| world.points()[point].layer == rp::TissueLayer::Skin)
+        .max_by(|&p, &q| {
+            let across = |point: usize| {
+                let at = world.points()[point].position;
+                at.x - (at.y - rp::world_frame().point(0.0, 0.25).y).abs()
+            };
+            across(p).total_cmp(&across(q))
+        })
+        .expect("he has skin");
+    let target = rp::inspect::BlameTarget::Point(struck);
     world.trace(&target.traced(&world));
-    let start = world.points()[82].position;
+    let start = world.points()[struck].position;
     let dt = world.materials().fixed_dt;
-    let body = rp::body_frame(SCENARIO_WIDTH, SCENARIO_HEIGHT);
+    let body = rp::world_frame();
     let mut steps = Vec::new();
     for frame in 0..scenario.frames() {
         world.step(dt, &scenario.input(frame, dt, body), SCENARIO_WIDTH);
         steps.push((frame, world.traced_stages().to_vec()));
     }
-    let end = world.points()[82].position;
+    let end = world.points()[struck].position;
     let total = rp::inspect::blame(&steps, 0, dt).total();
     let (moved_x, moved_y) = (end.x - start.x, end.y - start.y);
     assert!(
@@ -96,8 +99,7 @@ fn the_shares_of_a_motion_add_up_to_it() {
 /// A body nothing touches does nothing the watchdogs flag.
 #[test]
 fn a_body_at_rest_trips_no_watchdog() {
-    let mut world =
-        rp::create_layered_body(SCENARIO_WIDTH, SCENARIO_HEIGHT, rp::Materials::default());
+    let mut world = rp::create_lone_boxer(rp::Materials::default());
     let mut watchdogs = rp::inspect::Watchdogs::new(&world);
     let dt = world.materials().fixed_dt;
     for frame in 0..150 {

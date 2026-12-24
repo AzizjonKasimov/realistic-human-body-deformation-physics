@@ -67,13 +67,11 @@
 //! `--set` changes the fighters' `Materials` as `strike_scenarios --set`
 //! does, before they are built.
 //!
-//! It first writes one line, `rp_train obs=O act=A envs=N amp=K
-//! groups=0,...,N` (where each group's fighters begin and where the last
-//! ends), then answers commands, each one byte, with little-endian numbers:
+//! It first writes one line, `rp_train obs=O act=A envs=N groups=0,...,N`
+//! (where each group's fighters begin and where the last ends), then answers
+//! commands, each one byte, with little-endian numbers:
 //!
-//!   R            every fighter back to its start: N*O f32, what each sees,
-//!                then N u8, the move each is asked for, by its place in
-//!                `MOVES`
+//!   R            every fighter back to its start: N*O f32, what each sees
 //!   G + u8 g + n*A f32  the actions of group g's n fighters: its pairs are
 //!                stepped while the next commands are read; nothing is
 //!                answered. A group must be waited for before it is handed in
@@ -83,16 +81,9 @@
 //!                ended has started again, and this is from its start; one
 //!                whose move changed sees its new move); n*O f32, what each saw
 //!                as its action ended, in the move that played it
-//!                (`Stepped::seen_after`); n f32 rewards; n u8 (0 going on,
-//!                1 fell, 2 time up, 4 took no action: down or getting up,
-//!                with `--fight-on`); n u8, the move each is asked for now;
-//!                n*K f32, what each did over its action, for the judge of how
-//!                a person moves (`one_ai::amp_features`); and n u8, whether a
-//!                blow landed by it or on it lately, what it did then not to
-//!                be judged (`ai_fighters::BLOW_HOLD`)
-//!   A            what the recordings did over each thirtieth of a second
-//!                (`amp_reference`): u32 count, count*K f32, then count u8,
-//!                each one's move
+//!                (`Stepped::seen_after`); n f32 rewards; and n u8 (0 going
+//!                on, 1 fell, 2 time up, 4 took no action: down or getting
+//!                up, with `--fight-on`)
 //!   P            how the practice went since it was last asked: its falls,
 //!                knockouts, punches landing on a head and fighters hurting
 //!                themselves, each a fighter-minute
@@ -108,20 +99,13 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use realistic_physics::policy::Policy;
-use realistic_physics::training::{
-    ai_materials, amp_reference, Clip, Ended, PairVecEnv, Practice, Stepped, AMP_FEATURES,
-    CRITIC_INPUTS,
-};
+use realistic_physics::training::{Ended, PairVecEnv, Practice, Stepped, CRITIC_INPUTS};
 
 fn floats(out: &mut impl Write, values: &[f32]) -> io::Result<()> {
     for value in values {
         out.write_all(&value.to_le_bytes())?;
     }
     Ok(())
-}
-
-fn clip_numbers(clips: &[Clip]) -> Vec<u8> {
-    clips.iter().map(|clip| clip.index() as u8).collect()
 }
 
 /// The system's allocator, counting what is asked of it while `COUNTING` is
@@ -323,8 +307,6 @@ fn bench(
                     Some(Ended::Fell) => 1,
                     Some(Ended::TimeUp) => 2,
                 }]);
-                hash.bytes(stepped.clips[at].name().as_bytes());
-                hash.floats(&stepped.amp[at * AMP_FEATURES..(at + 1) * AMP_FEATURES]);
             }
             seen[fighters.start * size..fighters.end * size].copy_from_slice(&stepped.seen);
             steps += set.len();
@@ -440,8 +422,7 @@ fn floats_of(bytes: &[u8]) -> Vec<f32> {
 }
 
 /// What `W` answers: what each fighter sees, saw as its action ended, its
-/// reward, how its try went, its move, what it did for the judge, and whether
-/// a blow landed lately.
+/// reward, and how its try went.
 fn answer(out: &mut impl Write, stepped: &Stepped) -> io::Result<()> {
     floats(out, &stepped.seen)?;
     floats(out, &stepped.seen_after)?;
@@ -457,11 +438,7 @@ fn answer(out: &mut impl Write, stepped: &Stepped) -> io::Result<()> {
             Some(Ended::TimeUp) => 2,
         })
         .collect();
-    out.write_all(&flags)?;
-    out.write_all(&clip_numbers(&stepped.clips))?;
-    floats(out, &stepped.amp)?;
-    let blows: Vec<u8> = stepped.blows.iter().map(|&blow| u8::from(blow)).collect();
-    out.write_all(&blows)
+    out.write_all(&flags)
 }
 
 fn main() -> io::Result<()> {
@@ -561,7 +538,7 @@ fn main() -> io::Result<()> {
     let joints = envs.action_size();
     write!(
         out,
-        "rp_train obs={} act={joints} envs={count} amp={AMP_FEATURES}",
+        "rp_train obs={} act={joints} envs={count}",
         envs.observation_size()
     )?;
     if practice.critic_inputs {
@@ -584,7 +561,6 @@ fn main() -> io::Result<()> {
         match command_byte {
             b'R' => {
                 floats(&mut out, &envs.reset())?;
-                out.write_all(&clip_numbers(&envs.clips()))?;
             }
             b'G' | b'W' => {
                 input.read_exact(&mut command)?;
@@ -601,12 +577,6 @@ fn main() -> io::Result<()> {
                     continue;
                 }
                 answer(&mut out, &envs.wait(group))?;
-            }
-            b'A' => {
-                let (features, moves) = amp_reference(&ai_materials(&settings));
-                out.write_all(&(moves.len() as u32).to_le_bytes())?;
-                floats(&mut out, &features)?;
-                out.write_all(&moves)?;
             }
             b'P' => {
                 let line = envs.practice_line();

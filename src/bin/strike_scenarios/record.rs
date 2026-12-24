@@ -68,8 +68,6 @@ mod inner {
     pub(super) struct Inner {
         stream: RecordingStream,
         path: PathBuf,
-        /// Where each arm's fist stood when the play began.
-        fists_at_start: [rp::Vec2; 2],
         /// The watchdog trips already logged.
         trips_logged: usize,
         /// The journal events already logged.
@@ -133,7 +131,7 @@ mod inner {
             // The floor under the body, as wide as the body is tall, so the
             // view frames the body rather than the window.
             let floor = world.floor_y() as f32;
-            let body = rp::body_frame(SCENARIO_WIDTH, SCENARIO_HEIGHT);
+            let body = rp::world_frame();
             let (left, right) = (
                 body.point(-0.5, 0.0).x as f32,
                 body.point(0.5, 0.0).x as f32,
@@ -151,7 +149,6 @@ mod inner {
             Ok(Inner {
                 stream,
                 path: path.to_path_buf(),
-                fists_at_start: [rp::Vec2::default(); 2],
                 trips_logged: 0,
                 events_logged: 0,
                 last_positions: Vec::new(),
@@ -162,9 +159,6 @@ mod inner {
         }
 
         pub(super) fn frame(&mut self, frame: i32, world: &rp::World, trips: &[rp::inspect::Trip]) {
-            if frame == 0 {
-                self.fists_at_start = rp::scenarios::fists_off_their_place(world);
-            }
             self.stream.set_time_sequence("frame", i64::from(frame));
             self.stream
                 .set_duration_secs("time", f64::from(frame) * self.dt);
@@ -366,16 +360,6 @@ mod inner {
         }
 
         fn log_plots(&self, world: &rp::World, log: &dyn Fn(&str, &dyn rerun::AsComponents)) {
-            let at_start = self.fists_at_start;
-            let now = rp::scenarios::fists_off_their_place(world);
-            let knocks: Vec<f64> = (0..2)
-                .map(|arm| (now[arm].x - at_start[arm].x).hypot(now[arm].y - at_start[arm].y))
-                .collect();
-            log("plots/fist_knocked_px", &Scalars::new(knocks));
-            log(
-                "plots/head_turn_degrees",
-                &Scalars::new([rp::scenarios::head_turn_degrees(world)]),
-            );
             let fastest = world
                 .points()
                 .iter()
@@ -438,10 +422,6 @@ mod inner {
                 .map(|index| format!("{index} {}", rp::inspect::bone_name(world, index)))
                 .collect();
             for (path, names) in [
-                (
-                    "plots/fist_knocked_px",
-                    vec!["left".to_string(), "right".to_string()],
-                ),
                 ("plots/joint_slip_px", joints.clone()),
                 ("plots/joint_turn_degrees", joints),
                 ("plots/bone_load", bones.clone()),

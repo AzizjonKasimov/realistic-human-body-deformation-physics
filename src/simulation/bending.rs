@@ -97,10 +97,17 @@ impl World {
     /// it breaks it. Across a bone a blow bends it (`bending`); along it the
     /// bone takes several times the force (`along_share`); and at a long
     /// bone's end beside a joint the whole blow crushes the end
-    /// (`END_CRUSH_SHARE`).
+    /// (`END_CRUSH_SHARE`). A side-view fighter's skull is no beam but a shell
+    /// with a shape of its own (`shaped_bones.rs`): it caves in where it is
+    /// struck, under the whole blow, as heads broke under a small face
+    /// (Allsop et al. 1991). Bent as a rod held at the neck, it bore a fifth
+    /// of a blow near its top, and a sledgehammer at 10 m/s left it whole.
     pub(super) fn break_share(&self, index: usize, from: f64, to: f64, push: Vec2) -> (f64, f64) {
-        let (bend, worst) = self.bending(index, from, to);
         let bone = &self.bones[index];
+        if bone.part == BonePart::Skull {
+            return (1.0, ((from + to) * 0.5).clamp(0.0, 1.0));
+        }
+        let (bend, worst) = self.bending(index, from, to);
         let Some(along_share) = along_share(bone.part) else {
             return (bend, worst);
         };
@@ -112,7 +119,7 @@ impl World {
             worst
         } else {
             // Pressed along its length, a bone gives way in the middle of
-            // its span, as a collarbone buckles under a fall on the shoulder.
+            // its span.
             match self.supports_around(index, t) {
                 (Some(low), Some(high)) => (low + high) * 0.5,
                 _ => 0.5,
@@ -154,7 +161,7 @@ impl World {
 
     /// The nearest supports at or below and at or above `t` along bone
     /// `index`: its joints, the pinned ends of a pinned bone, and a rib's far
-    /// support past its outer end.
+    /// end, which its cartilage holds.
     fn supports_around(&self, index: usize, t: f64) -> (Option<f64>, Option<f64>) {
         let bone = &self.bones[index];
         let mut below: Option<f64> = None;
@@ -171,17 +178,11 @@ impl World {
             support(0.0);
             support(1.0);
         }
-        // A rib runs from the spine round the side of the chest to its
-        // cartilage on the breastbone. Seen from the front, the figure's rib
-        // runs from the spine out to the side, the middle of the real one,
-        // so the rib's other support lies as far again past its outer end.
-        // A side-view fighter's runs its whole length, its cartilage holding its
-        // end (`rib_cage.rs`), as its ribs hold the breastbone at both of its.
-        match self.fixed_bone(index) {
-            Some(fixed) if fixed.held_far => support(1.0),
-            Some(_) => {}
-            None if bone.kind == BoneKind::Rib && !bone.broken_end => support(2.0),
-            None => {}
+        // A rib runs from its vertebra round the side of the chest, and its
+        // cartilage holds its far end (`rib_cage.rs`), as the ribs hold the
+        // breastbone at both of its.
+        if self.fixed_bone(index).is_some_and(|fixed| fixed.held_far) {
+            support(1.0);
         }
         for joint in &self.bone_joints {
             if joint.broken || joint.muscle_only {
@@ -316,16 +317,10 @@ pub(super) fn butterfly_cap(normal: Vec2, dir: Vec2, side: f64) -> Vec2 {
 /// How much of a load along a bone, rather than across it, bears toward
 /// breaking it. Long bones take several times the force along their length
 /// that breaks them across (the lower leg 4.3-11.4 kN, Yoganandan et al.
-/// 1996, against 1-4 kN across); the curved collarbone about twice (1.5-2.4
-/// kN, Duprey et al. 2008 and Arregui-Dalmases et al. 2010, against
-/// 0.73-1.16, Kemper et al. 2006 and Untaroiu et al. 2009). Other bones take
-/// any blow as one across them: the figure's rib is the half of a real one
-/// from the spine round to the side, so a blow along it strikes the side of
-/// the chest across the real rib.
+/// 1996, against 1-4 kN across). Other bones take any blow as one across them.
 fn along_share(part: BonePart) -> Option<f64> {
     match part {
         BonePart::UpperArm | BonePart::Forearm | BonePart::Thigh | BonePart::Shin => Some(0.25),
-        BonePart::Collarbone => Some(0.5),
         _ => None,
     }
 }
@@ -333,13 +328,10 @@ fn along_share(part: BonePart) -> Option<f64> {
 /// How much of a bone at its start and at its end, as shares of its length
 /// as built, is an end a blow beside the joint can crush: each end of a long
 /// bone about as long as it is wide, 15% (the AO/OTA square rule, Meinberg
-/// et al. 2018); the outer fifth of a collarbone, which runs out from the
-/// breastbone, where 28% of collarbones break against 3% at its inner end
-/// (Robinson 1998).
+/// et al. 2018).
 fn end_zones(part: BonePart) -> (f64, f64) {
     match part {
         BonePart::UpperArm | BonePart::Forearm | BonePart::Thigh | BonePart::Shin => (0.15, 0.15),
-        BonePart::Collarbone => (0.0, 0.2),
         _ => (0.0, 0.0),
     }
 }
@@ -465,31 +457,34 @@ mod tests {
         );
     }
 
+    /// A rib held by its vertebra and its cartilage bends most midway, at the
+    /// side of the chest; the lowest two end in the flesh, and a blow on
+    /// their tip only turns them.
     #[test]
     fn a_rib_bends_most_at_the_side_of_the_chest() {
-        let mut world = World::new(Materials::default());
-        let spine = world.add_bone_segment(
-            Vec2 { x: 300.0, y: 100.0 },
-            Vec2 { x: 300.0, y: 300.0 },
-            7.0,
-            2000.0,
-            true,
-        );
-        let rib = world.add_bone_segment_with_kind(
-            Vec2 { x: 300.0, y: 150.0 },
-            Vec2 { x: 380.0, y: 170.0 },
-            3.4,
-            1200.0,
-            false,
-            BoneKind::Rib,
-        );
-        world.add_bone_joint(spine, 0.25, rib, 0.0, -0.4, 0.4);
-        // The figure's rib is the half from the spine to the side of the
-        // chest, so a blow on its outer end lands mid-rib.
-        let side = world.bending_share(rib, 1.0);
-        assert!((side - 1.0).abs() < 1.0e-12, "{side}");
-        let middle = world.bending_share(rib, 0.5);
-        assert!((middle - 0.75).abs() < 1.0e-12, "{middle}");
+        let world = create_lone_boxer(Materials::default());
+        let ribs: Vec<usize> = (0..world.bones.len())
+            .filter(|&bone| world.bones[bone].part == BonePart::Rib)
+            .collect();
+        assert_eq!(ribs.len(), 12);
+        let floating = ribs
+            .iter()
+            .filter(|&&rib| {
+                let held_far = world.fixed_bone(rib).is_some_and(|fixed| fixed.held_far);
+                let middle = world.bending_share(rib, 0.5);
+                let tip = world.bending_share(rib, 1.0);
+                assert!(
+                    tip < 1.0e-9,
+                    "rib {rib} bends by {tip} under a blow on its tip"
+                );
+                assert!(
+                    !held_far || (middle - 1.0).abs() < 1.0e-9,
+                    "rib {rib} bends by {middle} under a blow midway"
+                );
+                !held_far
+            })
+            .count();
+        assert_eq!(floating, 2, "a man's last two ribs float");
     }
 
     #[test]

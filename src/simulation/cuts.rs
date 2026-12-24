@@ -1427,7 +1427,6 @@ mod tests {
                 vy: 0.0,
                 power: swing_power(ToolMode::Sharp),
                 tool: ToolMode::Sharp,
-                punches: [None; 2],
                 moves: [None; MOVES_A_STEP],
             };
             world.step(dt, &input, 640.0);
@@ -1599,15 +1598,15 @@ mod tests {
     #[test]
     fn a_cut_arm_s_punches_run_its_cut_no_farther() {
         use crate::scenarios::{Gesture, Play, Scenario};
-        // The right wrist cut across, and the knife lifted clear; then the arm
-        // punches, five times.
+        // Both forearms cut across, and the knife lifted clear; then they punch,
+        // five times.
         let gesture = Gesture::parse(
-            "knife:0.600,0.190:wait=10:0.270,0.190/6:down:0.120,0.190/8:up:0.100,-0.200/6:wait=12:punch=right:wait=20:punch=right:wait=20:punch=right:wait=20:punch=right:wait=20:punch=right:wait=40:power=3",
+            "knife:0.600,0.300:wait=10:0.300,0.300/6:down:0.160,0.300/8:up:0.100,-0.110/6:wait=33:cross:wait=20:jab:wait=20:cross:wait=20:jab:wait=20:cross:wait=40:power=3",
         )
         .expect("a valid gesture");
-        let punches_from = 43;
+        let punches_from = 63;
         let scenario = Scenario::custom(Play::Gesture(gesture));
-        let mut world = create_layered_body(1280.0, 720.0, Materials::default());
+        let mut world = create_lone_boxer(Materials::default());
         let dt = world.materials.fixed_dt;
         let cut = |world: &World| world.spring_wear.iter().filter(|wear| wear.cut).count();
         let mut as_cut = 0;
@@ -1615,7 +1614,7 @@ mod tests {
             if frame == punches_from {
                 as_cut = cut(&world);
             }
-            let input = scenario.input(frame, dt, body_frame(1280.0, 720.0));
+            let input = scenario.input(frame, dt, crate::world_frame());
             world.step(dt, &input, 1280.0);
         }
         assert!(as_cut > 0, "the knife cut nothing: this test shows nothing");

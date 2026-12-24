@@ -1146,6 +1146,25 @@ impl World {
             }
             mover.last_toes = Some(asked);
         }
+        // The toes of a whole foot pressed or lifted by their own muscles
+        // (`feet.rs`).
+        for side in Side::BOTH {
+            let limb = match side {
+                Side::Lead => Limb::LeftLeg,
+                Side::Rear => Limb::RightLeg,
+            };
+            let asked = match &mover.driven {
+                Some(driven) if !self.limp(body, limb) => driven.toes[side.index()],
+                _ => 0.0,
+            };
+            for hold in &mut self.foot_holds {
+                if let (true, Some(toes)) =
+                    (hold.bone == rig.feet[side.index()], hold.sprung.as_mut())
+                {
+                    toes.asked = asked;
+                }
+            }
+        }
         // A shoulder slides across the chest from where it was built.
         let stance = mover.stance;
         let trunk = mover.driven.and_then(|driven| driven.trunk);

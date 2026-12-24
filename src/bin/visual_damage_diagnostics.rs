@@ -1,6 +1,6 @@
 use realistic_physics as rp;
 use rp::scenarios::{
-    bone_pieces_out, scenario, Play, Strike, BLOOD_VOLUME_ML, SCENARIO_HEIGHT, SCENARIO_WIDTH,
+    bone_pieces_out, scenario, Play, BLOOD_VOLUME_ML, SCENARIO_HEIGHT, SCENARIO_WIDTH,
 };
 use std::env;
 use std::fmt::Write as FmtWrite;
@@ -16,7 +16,7 @@ const PANEL_GAP: f64 = 24.0;
 struct VisualScenario {
     name: &'static str,
     intent: &'static str,
-    strike: Strike,
+    play: Play,
     expectations: VisualExpectations,
 }
 
@@ -38,8 +38,6 @@ struct VisualExpectations {
     max_fractured_bones: Option<usize>,
     min_rib_fractures: usize,
     min_fracture_caps: usize,
-    min_cavity_ruptures: usize,
-    min_cavity_pressure: f64,
     min_organ_penetrations: usize,
     min_rib_organ_punctures: usize,
     min_organ_ruptures: usize,
@@ -74,9 +72,6 @@ struct VisualMetrics {
     exposed_points: usize,
     final_free_fragments: usize,
     final_sleeping_fragments: usize,
-    cavity_ruptures: usize,
-    cavity_pressure: f64,
-    cavity_collapse: f64,
     organ_penetrations: usize,
     rib_organ_punctures: usize,
     organ_ruptures: usize,
@@ -116,11 +111,8 @@ fn main() {
     let mut captures = Vec::new();
     let mut warnings = Vec::new();
     for scenario in visual_scenarios() {
-        let (world, peak_cavity_pressure, peak_cavity_collapse, peak_organ_damage) =
-            run_scenario(&scenario);
+        let (world, peak_organ_damage) = run_scenario(&scenario);
         let mut metrics = inspect_visual_damage(&world);
-        metrics.cavity_pressure = metrics.cavity_pressure.max(peak_cavity_pressure);
-        metrics.cavity_collapse = metrics.cavity_collapse.max(peak_cavity_collapse);
         metrics.organ_damage = metrics.organ_damage.max(peak_organ_damage);
         validate_visual_metrics(&scenario, &metrics, &mut warnings);
         captures.push(VisualCapture {
@@ -145,79 +137,56 @@ fn main() {
     }
 }
 
-/// The swing of the tuned strike scenario with this name, so the captures
+/// The play of the tuned strike scenario with this name, so the captures
 /// replay exactly what the strike scenarios check.
-fn tuned_strike(name: &str) -> Strike {
-    match scenario(name).map(|scenario| scenario.play) {
-        Some(Play::Swing(strike, _)) => strike,
-        _ => panic!("no strike scenario named {name}"),
-    }
+fn tuned(name: &str) -> Play {
+    scenario(name)
+        .unwrap_or_else(|| panic!("no strike scenario named {name}"))
+        .play
 }
 
 fn visual_scenarios() -> Vec<VisualScenario> {
     vec![
         VisualScenario {
-            name: "torso_sharp_cut_visual",
+            name: "knife_across_the_side_visual",
             intent: "cut",
-            strike: tuned_strike("torso_sharp_cut"),
-            // A knife cut on the belly: a cut through skin and muscle that
-            // opens and reaches an organ, and breaks no bone. Like most
-            // slashes it stays clear of the major vessels (Steel et al. 2021),
-            // so its blood oozes, wells out, and runs down the skin in
-            // trickles.
+            play: tuned("boxer_knife_across_the_side"),
+            // A knife drawn across his side: a cut through skin and muscle that
+            // opens, reaches an artery of the belly, and breaks no bone.
             expectations: VisualExpectations {
                 min_skin_wound_edges: 8,
                 min_incision_segments: 8,
-                min_muscle_fiber_tears: 4,
                 min_opened_cut_insides: 3,
-                min_organ_penetrations: 1,
-                min_organ_damage: 0.4,
+                min_lacerated_vessels: 1,
                 max_fractured_bones: Some(0),
                 ..VisualExpectations::default()
             },
         },
         VisualScenario {
-            name: "torso_heavy_settle_visual",
-            intent: "settle",
-            strike: tuned_strike("torso_heavy_fragment_settle"),
-            // A full-force sledgehammer blow through the guard's elbow into
-            // the chest, left to settle: the arm breaks (ribs only
-            // sometimes), with deep bruising and torn muscle. The skin mostly
-            // holds over a closed break, so it bleeds a little, and that runs
-            // down the skin. Breaking the arm takes much of the blow, so the
-            // organs behind it are at most bruised, in some swings and not
-            // others (the sweep's organ damage). With the skin's real
-            // stiffness it splits in only a couple of places, and the chest's
-            // cavity takes a pressure the sweep spreads from about 0.04 to
-            // 0.34, this swing's near the low end.
+            name: "hammer_through_the_guard_visual",
+            intent: "blow",
+            play: tuned("boxer_hammer_through_the_guard"),
+            // A full-force sledgehammer blow through his guard: the forearms
+            // break, with deep bruising and torn muscle.
             expectations: VisualExpectations {
-                min_skin_wound_edges: 2,
-                min_muscle_fiber_tears: 10,
-                min_failed_muscle_voids: 15,
-                min_bruised_points: 25,
+                min_muscle_fiber_tears: 2,
+                min_failed_muscle_voids: 3,
+                min_bruised_points: 60,
                 min_fractured_bones: 2,
                 min_fracture_caps: 2,
-                min_cavity_pressure: 0.035,
                 ..VisualExpectations::default()
             },
         },
         VisualScenario {
-            name: "arm_sharp_cut_visual",
+            name: "knife_slashes_the_guard_visual",
             intent: "cut",
-            // `arm_sharp`'s own swing, whose cut is about the sweep's middle
-            // one. On the body built before it was mirror-even, the blade ran
-            // into the elbow's crease on this path and stalled there, so the
-            // capture was moved 9 mm across it; there the blade now slides
-            // along the arm and out of it, cutting less than most runs.
-            strike: tuned_strike("arm_sharp"),
-            // A knife drawn along the underside of the raised arm opens the
-            // artery that runs under the skin there, which spurts, then bleeds
-            // steadily; no bone breaks. The cut runs along the arm's muscle
-            // fibers, so it parts them rather than severing them.
+            play: tuned("boxer_knife_slashes_the_guard"),
+            // A fast slash into the forearms he holds up opens an artery, which
+            // spurts, then bleeds steadily; no bone breaks.
             expectations: VisualExpectations {
-                min_skin_wound_edges: 8,
+                min_skin_wound_edges: 15,
                 min_incision_segments: 15,
-                min_opened_cut_insides: 2,
+                min_opened_cut_insides: 3,
                 min_lacerated_vessels: 1,
                 max_fractured_bones: Some(0),
                 ..VisualExpectations::default()
@@ -226,27 +195,17 @@ fn visual_scenarios() -> Vec<VisualScenario> {
     ]
 }
 
-fn run_scenario(scenario: &VisualScenario) -> (rp::World, f64, f64, f64) {
-    let mut world = rp::create_layered_body(WIDTH, HEIGHT, rp::Materials::default());
+/// The world a play leaves, and the worst an organ was hurt.
+fn run_scenario(scenario: &VisualScenario) -> (rp::World, f64) {
+    let mut world = rp::create_lone_boxer(rp::Materials::default());
     let dt = world.materials().fixed_dt;
-    let mut peak_cavity_pressure: f64 = 0.0;
-    let mut peak_cavity_collapse: f64 = 0.0;
     let mut peak_organ_damage: f64 = 0.0;
-    let body = rp::body_frame(WIDTH, HEIGHT);
-    for frame in 0..scenario.strike.frames() {
-        let input = scenario.strike.input(frame, dt, body);
+    for frame in 0..scenario.play.frames() {
+        let input = scenario.play.input(frame, dt, rp::world_frame());
         world.step(dt, &input, WIDTH);
-        let debug = world.debug();
-        peak_cavity_pressure = peak_cavity_pressure.max(debug.max_cavity_pressure);
-        peak_cavity_collapse = peak_cavity_collapse.max(debug.max_cavity_collapse);
-        peak_organ_damage = peak_organ_damage.max(debug.max_organ_damage);
+        peak_organ_damage = peak_organ_damage.max(world.debug().max_organ_damage);
     }
-    (
-        world,
-        peak_cavity_pressure,
-        peak_cavity_collapse,
-        peak_organ_damage,
-    )
+    (world, peak_organ_damage)
 }
 
 fn inspect_visual_damage(world: &rp::World) -> VisualMetrics {
@@ -368,9 +327,6 @@ fn inspect_visual_damage(world: &rp::World) -> VisualMetrics {
     metrics.blood_shown_ml = world.blood_shown_ml();
     metrics.blood_unshown_ml = stats.blood_unshown_ml;
     metrics.bone_pieces_out = bone_pieces_out(world).max(0) as usize;
-    metrics.cavity_ruptures = world.stats().cavity_ruptures.max(0) as usize;
-    metrics.cavity_pressure = max_cavity_pressure(world);
-    metrics.cavity_collapse = max_cavity_collapse(world);
     metrics.organ_penetrations = world.stats().organ_penetrations.max(0) as usize;
     metrics.rib_organ_punctures = world.stats().rib_organ_punctures.max(0) as usize;
     metrics.organ_ruptures = world.stats().organ_ruptures.max(0) as usize;
@@ -473,20 +429,6 @@ fn validate_visual_metrics(
         "fracture_caps",
         metrics.fracture_caps,
         scenario.expectations.min_fracture_caps,
-        warnings,
-    );
-    check_min(
-        scenario,
-        "cavity_ruptures",
-        metrics.cavity_ruptures,
-        scenario.expectations.min_cavity_ruptures,
-        warnings,
-    );
-    check_min_f64(
-        scenario,
-        "cavity_pressure",
-        metrics.cavity_pressure,
-        scenario.expectations.min_cavity_pressure,
         warnings,
     );
     check_min(
@@ -1052,7 +994,7 @@ fn draw_label(out: &mut String, capture: &VisualCapture) {
         "<text class=\"small\" x=\"34\" y=\"44\">{} ({}, {})</text>",
         capture.scenario.name,
         capture.scenario.intent,
-        tool_name(capture.scenario.strike.tool)
+        tool_name(capture.scenario.play.tool())
     )
     .expect("write label title");
     writeln!(
@@ -1084,11 +1026,10 @@ fn draw_label(out: &mut String, capture: &VisualCapture) {
     .expect("write label line two");
     writeln!(
         out,
-        "<text class=\"muted\" x=\"34\" y=\"117\">stats skin={} muscle={} crush={} cavity={} organPen={} ribOrg={} organ={} flaps={} vessels={} fragV={} punctures={} sublux={} lig={} marrow={} wounds={} blood={:.2} turgor={:.2} cavityP={:.2} organD={:.2} loss={:.3}</text>",
+        "<text class=\"muted\" x=\"34\" y=\"117\">stats skin={} muscle={} crush={} organPen={} ribOrg={} organ={} flaps={} vessels={} fragV={} punctures={} sublux={} lig={} marrow={} wounds={} blood={:.2} turgor={:.2} organD={:.2} loss={:.3}</text>",
         stats.broken_skin,
         stats.broken_muscle,
         stats.muscle_crush_ruptures,
-        stats.cavity_ruptures,
         stats.organ_penetrations,
         stats.rib_organ_punctures,
         stats.organ_ruptures,
@@ -1102,7 +1043,6 @@ fn draw_label(out: &mut String, capture: &VisualCapture) {
         stats.opened_wounds,
         capture.world.blood_volume_fraction(),
         capture.world.blood_turgor_scale(),
-        metrics.cavity_pressure,
         metrics.organ_damage,
         stats.blood_loss
     )
@@ -1113,7 +1053,7 @@ fn write_summary(path: &Path, captures: &[VisualCapture]) -> std::io::Result<()>
     let mut out = BufWriter::new(File::create(path)?);
     writeln!(
         out,
-        "scenario,intent,tool,skin_wound_edges,incision_segments,wound_rim_edges,exposed_muscle_triangles,stats_muscle_fiber_tears,stats_joint_ligament_damage_events,failed_muscle_voids,opened_cut_insides,bruised_points,open_wound_sources,sealed_wound_sources,active_wound_sources,visible_fluid_particles,active_fluid_particles,visible_blood_stains,lacerated_vessels,fractured_bones,rib_fractures,fracture_caps,final_free_fragments,final_sleeping_fragments,bone_pieces_out,max_point_load,max_point_exposure,max_contusion,max_muscle_damage,stats_skin_tears,stats_muscle_tears,stats_muscle_crush_ruptures,stats_cavity_pressure_events,stats_cavity_ruptures,peak_cavity_pressure,peak_cavity_collapse,stats_organ_damage_events,stats_organ_penetrations,stats_rib_organ_punctures,stats_organ_ruptures,peak_organ_damage,stats_skin_flap_detachments,stats_vessel_lacerations,stats_fragment_vessel_lacerations,stats_fragment_skin_punctures,stats_bone_joint_subluxations,stats_fracture_marrow_sources,stats_contusion_events,stats_opened_wounds,stats_emitted_fluid,stats_wound_fluid,stats_blood_loss,final_blood_volume,final_blood_turgor,stats_blood_stain_deposits,visible_blood_trails,stats_skin_blood_drops,stats_blood_drips,stats_blood_trail_length,blood_lost_ml,blood_shed_ml,blood_shown_ml,blood_unshown_ml"
+        "scenario,intent,tool,skin_wound_edges,incision_segments,wound_rim_edges,exposed_muscle_triangles,stats_muscle_fiber_tears,stats_joint_ligament_damage_events,failed_muscle_voids,opened_cut_insides,bruised_points,open_wound_sources,sealed_wound_sources,active_wound_sources,visible_fluid_particles,active_fluid_particles,visible_blood_stains,lacerated_vessels,fractured_bones,rib_fractures,fracture_caps,final_free_fragments,final_sleeping_fragments,bone_pieces_out,max_point_load,max_point_exposure,max_contusion,max_muscle_damage,stats_skin_tears,stats_muscle_tears,stats_muscle_crush_ruptures,stats_organ_damage_events,stats_organ_penetrations,stats_rib_organ_punctures,stats_organ_ruptures,peak_organ_damage,stats_skin_flap_detachments,stats_vessel_lacerations,stats_fragment_vessel_lacerations,stats_fragment_skin_punctures,stats_bone_joint_subluxations,stats_fracture_marrow_sources,stats_contusion_events,stats_opened_wounds,stats_emitted_fluid,stats_wound_fluid,stats_blood_loss,final_blood_volume,final_blood_turgor,stats_blood_stain_deposits,visible_blood_trails,stats_skin_blood_drops,stats_blood_drips,stats_blood_trail_length,blood_lost_ml,blood_shed_ml,blood_shown_ml,blood_unshown_ml"
     )?;
     for capture in captures {
         let metrics = capture.metrics;
@@ -1121,7 +1061,7 @@ fn write_summary(path: &Path, captures: &[VisualCapture]) -> std::io::Result<()>
         let fields = [
             capture.scenario.name.to_string(),
             capture.scenario.intent.to_string(),
-            tool_name(capture.scenario.strike.tool).to_string(),
+            tool_name(capture.scenario.play.tool()).to_string(),
             metrics.skin_wound_edges.to_string(),
             metrics.incision_segments.to_string(),
             metrics.wound_rim_edges.to_string(),
@@ -1151,10 +1091,6 @@ fn write_summary(path: &Path, captures: &[VisualCapture]) -> std::io::Result<()>
             stats.broken_skin.to_string(),
             stats.broken_muscle.to_string(),
             stats.muscle_crush_ruptures.to_string(),
-            stats.cavity_pressure_events.to_string(),
-            stats.cavity_ruptures.to_string(),
-            format!("{:.5}", metrics.cavity_pressure),
-            format!("{:.5}", metrics.cavity_collapse),
             stats.organ_damage_events.to_string(),
             stats.organ_penetrations.to_string(),
             stats.rib_organ_punctures.to_string(),
@@ -1186,22 +1122,6 @@ fn write_summary(path: &Path, captures: &[VisualCapture]) -> std::io::Result<()>
         writeln!(out, "{}", fields.join(","))?;
     }
     Ok(())
-}
-
-fn max_cavity_pressure(world: &rp::World) -> f64 {
-    world
-        .cavities()
-        .iter()
-        .map(|cavity| cavity.pressure)
-        .fold(0.0, f64::max)
-}
-
-fn max_cavity_collapse(world: &rp::World) -> f64 {
-    world
-        .cavities()
-        .iter()
-        .map(|cavity| cavity.collapse)
-        .fold(0.0, f64::max)
 }
 
 fn max_organ_damage(world: &rp::World) -> f64 {

@@ -129,7 +129,7 @@ mod tests {
     #[test]
     fn a_second_fists_touch_is_the_next_frame() {
         let width = 1280.0;
-        let mut world = create_layered_body(width, 720.0, Materials::default());
+        let mut world = create_lone_boxer(Materials::default());
         let dt = world.materials.fixed_dt;
         let still = InputState::default();
         world.step(dt, &still, width);
@@ -163,8 +163,8 @@ mod tests {
 
     #[test]
     fn blending_draws_between_steps_and_restores_the_world() {
-        let (width, height) = (1280.0, 720.0);
-        let mut world = create_layered_body(width, height, Materials::default());
+        let width = 1280.0;
+        let mut world = create_lone_boxer(Materials::default());
         let dt = world.materials.fixed_dt;
         let hand = InputState {
             active: true,

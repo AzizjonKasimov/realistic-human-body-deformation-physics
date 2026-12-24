@@ -44,6 +44,32 @@ impl View {
         }
     }
 
+    /// This view of a window `width` pixels wide, `seconds` later, following a
+    /// body whose middle is at `middle` across the world: slowly while that is
+    /// in the middle fifth of the window, so a punch or a sway hardly moves it,
+    /// fast once it is not, and never past the world's sides. A phone held
+    /// upright shows a third of the world, and a body that falls or walks would
+    /// leave it. A window that shows the whole world stays where it is.
+    pub fn following(self, middle: f64, width: f64, seconds: f64) -> View {
+        let shown = width / self.scale;
+        if shown >= SCENARIO_WIDTH {
+            return self;
+        }
+        let half = shown * 0.5;
+        let centre = (width * 0.5 - self.offset.x) / self.scale;
+        let wanted = middle.clamp(half, SCENARIO_WIDTH - half);
+        let hurried = (middle - centre).abs() > shown * 0.1;
+        let slowness = if hurried { 0.2 } else { 1.5 };
+        let centre = centre + (wanted - centre) * seconds / (seconds + slowness);
+        View {
+            offset: Vec2 {
+                x: width * 0.5 - centre * self.scale,
+                y: self.offset.y,
+            },
+            ..self
+        }
+    }
+
     /// Where the world position `at` is drawn.
     pub fn to_screen(self, at: Vec2) -> Vec2 {
         Vec2 {
@@ -85,6 +111,32 @@ mod tests {
                 "({u}, {v}) drawn at {drawn:?}, not {wanted:?}"
             );
         }
+    }
+
+    /// A phone's view follows a body that falls out of it, until that is in its
+    /// middle again, and stops at the world's side; a punch's third of a second
+    /// hardly moves it, and a window as wide as the world never moves.
+    #[test]
+    fn a_narrow_view_follows_the_body_and_a_wide_one_stays() {
+        let phone = View::fitting(world_frame(), frame(195.0, 100.0, 530.0));
+        let after = |view: View, frames: usize, middle: f64, width: f64| {
+            (0..frames).fold(view, |view, _| view.following(middle, width, 1.0 / 60.0))
+        };
+        let drawn = |view: View, x: f64| view.to_screen(Vec2 { x, y: 0.0 }).x;
+        let punched = after(phone, 20, 660.0, 390.0);
+        let moved = (punched.offset.x - phone.offset.x).abs();
+        assert!(moved < 5.0, "a punch moved it by {moved:.1} px");
+        let falling = drawn(after(phone, 30, 900.0, 390.0), 900.0);
+        assert!((40.0..350.0).contains(&falling), "drawn at {falling}");
+        let followed = after(phone, 600, 900.0, 390.0);
+        let middle = drawn(followed, 900.0);
+        assert!((middle - 195.0).abs() < 5.0, "drawn at {middle}");
+        assert_eq!(followed.scale, phone.scale);
+        let at_the_side = after(phone, 600, 1270.0, 390.0);
+        let side = drawn(at_the_side, SCENARIO_WIDTH);
+        assert!((side - 390.0).abs() < 1.0, "the world's side is at {side}");
+        let wide = View::fitting(world_frame(), world_frame());
+        assert_eq!(after(wide, 600, 1200.0, SCENARIO_WIDTH), wide);
     }
 
     #[test]

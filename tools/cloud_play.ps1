@@ -102,8 +102,9 @@ foreach ($set in $named) {
         }
         continue
     }
-    # The parts are joined by the tool built here, whichever commit it is of:
-    # it refuses parts that a build that keeps other things of a run wrote.
+    # The parts are joined by the tool built here, whichever commit it is of.
+    # It refuses parts that a build that keeps other things of a run wrote, or
+    # options it does not know: the commit's own tool joins those.
     $tool = Join-Path $repoRoot "target\release\strike_scenarios.exe"
     $joins = @($played | ForEach-Object { "--join"; $_ })
     if (-not (Test-Path -LiteralPath $tool) -or @($played).Count -lt $Parts) {
@@ -112,6 +113,11 @@ foreach ($set in $named) {
     }
     $to = New-Item -ItemType Directory -Force (Join-Path $folder $set.Name)
     Write-Host "== $($set.Name): $($set.Options)"
-    & $tool (Join-Path $to "strike.csv") @($set.Options -split "\s+") @joins 2>&1 | Select-Object -First $Show | Write-Host
+    $arguments = @((Join-Path $to "strike.csv")) + @($set.Options -split "\s+") + $joins
+    $said = & $tool @arguments 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        $said = & (Get-CommitBinary $sha "$Engine's" "strike_scenarios") @arguments 2>&1
+    }
+    $said | Select-Object -First $Show | Write-Host
 }
 Write-Host "==> $folder"

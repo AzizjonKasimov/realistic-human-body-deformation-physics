@@ -2,6 +2,7 @@ pub mod draw;
 pub mod inspect;
 mod mesh;
 mod profile;
+#[cfg(test)]
 mod recorded;
 pub mod scenarios;
 mod silhouette;
@@ -14,7 +15,6 @@ mod view;
 pub mod window;
 pub mod words;
 
-pub use silhouette::silhouette_distance;
 pub use simulation::*;
 pub use version::version_label;
 pub use view::{world_frame, View};
@@ -41,7 +41,7 @@ mod tests {
     /// The browser build must simulate exactly like the native one, but the
     /// two runtimes differ in the last bit on many inputs (about a fifth of
     /// the bone angles' `atan2`s), which was enough to set
-    /// `hammer_into_wound` apart. The simulation calls the `libm` crate, the
+    /// one play in 44 apart. The simulation calls the `libm` crate, the
     /// same port, instead, so both builds compute alike.
     #[test]
     fn library_math_is_the_same_in_every_build() {

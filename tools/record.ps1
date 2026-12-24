@@ -42,11 +42,11 @@ never opens it, since its window would come up in front of everything, and
 prints the command that does.
 
 .EXAMPLE
-.\tools\record.ps1 -Scenario shoulder_blunt
-Record the bat brought down on the shoulder and open it.
+.\tools\record.ps1 -Scenario boxer_bat_on_the_head
+Record the bat brought down on his forehead and open it.
 
 .EXAMPLE
-.\tools\record.ps1 -Scenario shoulder_blunt -Set "gravity=2.867" -Name shoulder_old_gravity
+.\tools\record.ps1 -Scenario boxer_bat_on_the_head -Set "gravity=2.867" -Name head_old_gravity
 The same at the old 0.29 g, to open beside the first.
 #>
 param(

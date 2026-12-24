@@ -4,8 +4,8 @@ and plays it all faster, then writes it sixty times a second again.
     python tools/motion/edit_timing.py IN.csv OUT.csv --keep FROM TO
         [--squeeze FROM TO TIMES] [--speed TIMES] [--why TEXT]
 
-The user's directions (2026-12-05, reviewing the recordings the style judge
-learns from): train on the punches alone, not on the recorded boxer
+The user's directions (2026-12-05, reviewing the recordings the AI then
+learned its style from): train on the punches alone, not on the recorded boxer
 standing in his guard before them; leave out the end of stepping forward,
 where he stops and stands up; and step faster, as fast as real boxers do.
 `--keep` cuts the take to FROM-TO seconds; `--squeeze` plays FROM-TO (in the

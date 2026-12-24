@@ -281,12 +281,9 @@ mod tests {
     /// measured by and the fight's moves.
     #[test]
     fn a_run_and_a_fight_read_back_as_they_were_played() {
-        let scenario = crate::scenarios::scenario("knife_fast_slash").expect("the slash");
-        let (width, height) = (
-            crate::scenarios::SCENARIO_WIDTH,
-            crate::scenarios::SCENARIO_HEIGHT,
-        );
-        let (_, result) = crate::scenarios::run(&scenario, width, height, |_, _, _| {});
+        let scenario =
+            crate::scenarios::scenario("boxer_knife_slashes_the_guard").expect("the slash");
+        let (_, result) = crate::scenarios::run(&scenario, |_, _, _| {});
         assert!(result.skin_tears > 0 && result.max_tool_speed > 0.0);
         let line = to_line(&result);
         let read: crate::scenarios::ScenarioResult = from_line(&line).expect("a result");

@@ -10,13 +10,27 @@ use std::sync::OnceLock;
 
 use crate::simulation::kept::KeptBodies;
 use crate::{
-    body_frame, create_layered_body, swing_power, BodyFrame, BonePart, BoneSegment, InputState,
+    create_lone_boxer, swing_power, world_frame, BodyFrame, BonePart, BoneSegment, InputState,
     Limb, Materials, Move, TissueLayer, ToolMode, Vec2, World, BONE_PARTS, MOVES_A_STEP,
 };
+
+mod plays;
+pub use plays::scenarios;
 
 /// The settings the tools were given (`--set NAME=VALUE`), applied to every
 /// world a scenario, a random blow, or a moved-body test plays on.
 static SETTINGS: OnceLock<Vec<(String, String)>> = OnceLock::new();
+
+/// The sandbox's boxer ([`create_lone_boxer`]) built from `materials`: a copy of
+/// the one built from them first (`simulation/kept.rs`). The checks play
+/// thousands of runs from the same body, and building it took half of a random
+/// blow and most of the self-test.
+pub fn settled_body(materials: Materials) -> World {
+    static BODIES: KeptBodies<Materials> = KeptBodies::new();
+    BODIES
+        .get(materials, || create_lone_boxer(materials))
+        .clone()
+}
 
 /// Plays every scenario from now on with `settings` changed from the defaults
 /// (checked by [`crate::parse_settings`]). Only the first call counts.
@@ -116,7 +130,6 @@ impl Strike {
             },
             power: self.power,
             tool: self.tool,
-            punches: [None; 2],
             moves: [None; MOVES_A_STEP],
         }
     }
@@ -224,11 +237,8 @@ pub enum GestureStep {
     Press(bool),
     /// The hand stays still for this many steps.
     Wait(i32),
-    /// The body throws a punch with this arm on the next step, as its key or
-    /// button does in the app.
-    Punch(Limb),
-    /// Side-view fighter `0`, the left one, or `1` is told to make a move on
-    /// the next step (`World::command`).
+    /// Fighter `0`, the only or the left one, or `1` is told to make a move on
+    /// the next step (`World::command`), as its key or button does.
     Act(usize, Move),
 }
 
@@ -250,7 +260,7 @@ impl Gesture {
             .iter()
             .map(|step| match *step {
                 GestureStep::Move { frames, .. } | GestureStep::Wait(frames) => frames.max(0),
-                GestureStep::Press(_) | GestureStep::Punch(_) | GestureStep::Act(..) => 0,
+                GestureStep::Press(_) | GestureStep::Act(..) => 0,
             })
             .sum()
     }
@@ -267,7 +277,7 @@ impl Gesture {
         for step in self.steps {
             match *step {
                 GestureStep::Press(state) => down = state,
-                GestureStep::Punch(_) | GestureStep::Act(..) => {}
+                GestureStep::Act(..) => {}
                 GestureStep::Wait(frames) => {
                     if frame < elapsed + frames {
                         return (position, down);
@@ -291,9 +301,8 @@ impl Gesture {
         (position, down)
     }
 
-    /// The steps that fire on `frame`: a punch or a move fires on the first
-    /// frame after the steps before it, so several written one after another
-    /// fire together.
+    /// The steps that fire on `frame`: a move fires on the first frame after the
+    /// steps before it, so several written one after another fire together.
     fn firing(&self, frame: i32) -> impl Iterator<Item = GestureStep> + '_ {
         let mut elapsed = 0;
         self.steps.iter().filter_map(move |step| {
@@ -305,21 +314,8 @@ impl Gesture {
         })
     }
 
-    /// The arms that punch on `frame`, in the order written.
-    pub fn punches(&self, frame: i32) -> [Option<Limb>; 2] {
-        let mut punches = [None; 2];
-        let thrown = self.firing(frame).filter_map(|step| match step {
-            GestureStep::Punch(limb) => Some(limb),
-            _ => None,
-        });
-        for (slot, punch) in punches.iter_mut().zip(thrown) {
-            *slot = Some(punch);
-        }
-        punches
-    }
-
-    /// The moves side-view fighters are told to make on `frame`, by body, in
-    /// the order written.
+    /// The moves the fighters are told to make on `frame`, by body, in the
+    /// order written.
     pub fn moves(&self, frame: i32) -> [Option<(usize, Move)>; MOVES_A_STEP] {
         let mut moves = [None; MOVES_A_STEP];
         let made = self.firing(frame).filter_map(|step| match step {
@@ -346,7 +342,6 @@ impl Gesture {
             vy: 0.0,
             power: self.power,
             tool: self.tool,
-            punches: self.punches(frame),
             moves: self.moves(frame),
         }
     }
@@ -372,22 +367,10 @@ impl Gesture {
         }
     }
 
-    /// The same gesture mirrored left to right across the body's middle,
-    /// its steps leaked as [`Gesture::shifted`]'s are: a punch is thrown by
-    /// the arm on the other side.
+    /// The same gesture mirrored left to right across the body's middle, for a
+    /// body built as the mirror image of this one (`World::mirrored`), its steps
+    /// leaked as [`Gesture::shifted`]'s are.
     pub fn mirrored(&self) -> Gesture {
-        self.mirrored_with(true)
-    }
-
-    /// The same gesture mirrored left to right for a body built as the
-    /// mirror image of this one (`World::mirrored`), whose arms keep their
-    /// names on the other side: a punch is thrown by the arm of the same
-    /// name.
-    pub fn mirrored_for_mirror_image(&self) -> Gesture {
-        self.mirrored_with(false)
-    }
-
-    fn mirrored_with(&self, swap_arms: bool) -> Gesture {
         let steps: Vec<GestureStep> = self
             .steps
             .iter()
@@ -396,11 +379,6 @@ impl Gesture {
                     to: (-to.0, to.1),
                     frames,
                 },
-                GestureStep::Punch(limb) if swap_arms => GestureStep::Punch(match limb {
-                    Limb::LeftArm => Limb::RightArm,
-                    Limb::RightArm => Limb::LeftArm,
-                    other => other,
-                }),
                 other => other,
             })
             .collect();
@@ -412,12 +390,10 @@ impl Gesture {
 
     /// Parses `tool:` followed by steps separated by `:`: `u,v` puts the hand
     /// there at once, `u,v/N` moves it there over N steps, `down` and `up`
-    /// press and release the button, `wait=N` holds still for N steps, and
-    /// `punch=left` or `punch=right` throws a punch with the arm on that
-    /// side of the window.
-    /// Side-view fighters (`World::command`) are told `jab`, `cross`,
-    /// `step=in` and `step=out`, the second fighter with a 2 after the word
-    /// (`jab2`, `step2=out`).
+    /// press and release the button, and `wait=N` holds still for N steps.
+    /// The body (`World::command`) is told `jab`, `cross`, `step=in` and
+    /// `step=out`, the second of two fighters with a 2 after the word (`jab2`,
+    /// `step2=out`).
     /// `power=P` tries a strength other than the tool's swing power. For example
     /// `bat:-0.3,0.4:wait=10:down:0.05,0.4/12:wait=40:up:wait=30` hovers,
     /// presses, swings into the chest, leans there, and lets go.
@@ -444,8 +420,6 @@ impl Gesture {
             match part {
                 "down" => steps.push(GestureStep::Press(true)),
                 "up" => steps.push(GestureStep::Press(false)),
-                "punch=left" => steps.push(GestureStep::Punch(Limb::LeftArm)),
-                "punch=right" => steps.push(GestureStep::Punch(Limb::RightArm)),
                 _ => {
                     if let Some(act) = fighter_move(part) {
                         steps.push(act);
@@ -480,8 +454,7 @@ impl Gesture {
     }
 }
 
-/// The move `part` of a gesture tells a side-view fighter to make, if it is
-/// one: `jab`, `cross`, `step=in`, and `step=out`, the second fighter's with a
+/// The move `part` of a gesture tells a fighter to make, if it is one: `jab`, `cross`, `step=in`, and `step=out`, the second fighter's with a
 /// 2 after the word; and `shove=60`, a shove of 60 N s on its trunk from
 /// outside, back toward its rear foot (negative, forward).
 pub(crate) fn fighter_move(part: &str) -> Option<GestureStep> {
@@ -558,8 +531,6 @@ impl fmt::Display for Gesture {
                 GestureStep::Press(true) => write!(f, ":down")?,
                 GestureStep::Press(false) => write!(f, ":up")?,
                 GestureStep::Wait(frames) => write!(f, ":wait={frames}")?,
-                GestureStep::Punch(Limb::LeftArm) => write!(f, ":punch=left")?,
-                GestureStep::Punch(_) => write!(f, ":punch=right")?,
                 GestureStep::Act(body, made) => {
                     let who = if body == 0 {
                         "".to_string()
@@ -646,7 +617,8 @@ impl Play {
         }
     }
 
-    /// The play mirrored left to right across the body's middle.
+    /// The play mirrored left to right across the body's middle, for a body
+    /// built as the mirror image of this one (`World::mirrored`).
     pub fn mirrored(&self) -> Play {
         match self {
             Play::Swing(strike, followup) => Play::Swing(
@@ -654,16 +626,6 @@ impl Play {
                 followup.map(|followup| followup.mirrored()),
             ),
             Play::Gesture(gesture) => Play::Gesture(gesture.mirrored()),
-        }
-    }
-
-    /// The play mirrored left to right for a body built as the mirror
-    /// image of this one, whose arms keep their names
-    /// ([`Gesture::mirrored_for_mirror_image`]).
-    pub fn mirrored_for_mirror_image(&self) -> Play {
-        match self {
-            Play::Gesture(gesture) => Play::Gesture(gesture.mirrored_for_mirror_image()),
-            swing => swing.mirrored(),
         }
     }
 }
@@ -762,8 +724,6 @@ pub struct ScenarioExpectations {
     pub tear_propagations: IntBand,
     pub muscle_fiber_tears: IntBand,
     pub muscle_crush_ruptures: IntBand,
-    pub cavity_pressure_events: IntBand,
-    pub cavity_ruptures: IntBand,
     pub organ_damage_events: IntBand,
     pub organ_penetrations: IntBand,
     pub rib_organ_punctures: IntBand,
@@ -783,12 +743,10 @@ pub struct ScenarioExpectations {
     pub opened_wounds: IntBand,
     pub final_free_fragments: IntBand,
     pub fragment_bone_contacts: IntBand,
-    pub fragment_bone_damping_events: IntBand,
     pub fragment_bone_resting_contacts: IntBand,
     pub sleeping_fragments: IntBand,
     pub sleep_events: IntBand,
     pub final_sleeping_fragments: IntBand,
-    pub fragment_pair_damping_events: IntBand,
     pub fragment_pair_resting_contacts: IntBand,
     pub fragment_floor_contacts: IntBand,
     pub fragment_floor_resting_contacts: IntBand,
@@ -804,8 +762,6 @@ pub struct ScenarioExpectations {
     pub tissue_softening: DoubleBand,
     pub tissue_fatigue: DoubleBand,
     pub tissue_plasticity: DoubleBand,
-    pub cavity_pressure: DoubleBand,
-    pub cavity_collapse: DoubleBand,
     pub organ_damage: DoubleBand,
     pub blood_loss: DoubleBand,
     pub final_blood_volume: DoubleBand,
@@ -826,16 +782,12 @@ pub struct ScenarioExpectations {
     pub free_lag: DoubleBand,
     /// How far the tool may be from the hand at the end, in pixels.
     pub final_lag: DoubleBand,
-    /// The most the head turns on the neck off the guard, in degrees.
-    pub head_turn: DoubleBand,
-    /// The farthest a fist is knocked from its place in the guard, and how
-    /// far from it the farther fist ends, in pixels.
-    pub fist_shift: DoubleBand,
-    pub fist_offset: DoubleBand,
-    /// How far below its place in the guard the lower fist ends, in pixels.
-    pub fist_drop: DoubleBand,
     /// The fastest a fist moved, in pixels per second: a punch's speed.
     pub fist_speed: DoubleBand,
+    /// Whether a body that stands by itself goes down, and whether it is down
+    /// when the play ends, 1 if so.
+    pub went_down: IntBand,
+    pub down_at_end: IntBand,
 }
 
 /// A tool whose axis turns more than this in one step has snapped round
@@ -859,7 +811,7 @@ pub fn metres_per_px(body_height: f64) -> f64 {
 /// Metres per pixel in the scenarios' window, where the body is 561.6 px
 /// tall: about 3.1 mm.
 pub fn scenario_metres_per_px() -> f64 {
-    metres_per_px(body_frame(SCENARIO_WIDTH, SCENARIO_HEIGHT).height)
+    metres_per_px(world_frame().height)
 }
 
 /// How often something happens in real life. The sweep judges it over its
@@ -918,17 +870,13 @@ pub enum Outcome {
     Bruises,
     /// A bone breaks and the skin opens over it.
     OpenFracture,
-    /// The skin splits though no bone breaks.
-    SplitsSkinWithoutBreak,
-    /// A fist drops out of the guard: the arm hangs.
-    DropsGuard,
+    /// A body that stands by itself is knocked out.
+    KnocksOut,
+    /// A blow concusses it, and it staggers.
+    Rocks,
+    /// A shin breaks, and it does not go down.
+    StandsOnABrokenShin,
 }
-
-/// How far from its place in the guard a fist ends when its arm hangs, in
-/// pixels: about 7 cm, past how far its weight sags it in the guard (about 4
-/// cm) and where a struck arm comes back to. A hanging arm's forearm may fold
-/// up against it, so the fist need not end much lower.
-pub const GUARD_DROP_PX: f64 = 22.0;
 
 impl Outcome {
     /// Whether it happened in `result`.
@@ -942,10 +890,11 @@ impl Outcome {
             }
             Outcome::Bruises => result.contusion_events > 0,
             Outcome::OpenFracture => result.open_fractures > 0,
-            Outcome::SplitsSkinWithoutBreak => {
-                !Outcome::BreaksAnyBone.happened(result) && Outcome::OpensSkin.happened(result)
+            Outcome::KnocksOut => result.knocked_out > 0,
+            Outcome::Rocks => result.rocked > 0,
+            Outcome::StandsOnABrokenShin => {
+                Outcome::Breaks(BonePart::Shin).happened(result) && result.went_down == 0
             }
-            Outcome::DropsGuard => result.final_fist_offset >= GUARD_DROP_PX,
         }
     }
 
@@ -957,8 +906,9 @@ impl Outcome {
             Outcome::CutsArtery => "an artery is cut".to_string(),
             Outcome::Bruises => "the flesh bruises".to_string(),
             Outcome::OpenFracture => "a bone breaks open through the skin".to_string(),
-            Outcome::SplitsSkinWithoutBreak => "the skin splits over unbroken bone".to_string(),
-            Outcome::DropsGuard => "a fist drops out of the guard".to_string(),
+            Outcome::KnocksOut => "he is knocked out".to_string(),
+            Outcome::Rocks => "he is rocked".to_string(),
+            Outcome::StandsOnABrokenShin => "he stands on a broken shin".to_string(),
         }
     }
 
@@ -971,8 +921,9 @@ impl Outcome {
             Outcome::CutsArtery => "cuts_artery".to_string(),
             Outcome::Bruises => "bruises".to_string(),
             Outcome::OpenFracture => "open_fracture".to_string(),
-            Outcome::SplitsSkinWithoutBreak => "splits_skin_without_break".to_string(),
-            Outcome::DropsGuard => "drops_guard".to_string(),
+            Outcome::KnocksOut => "knocks_out".to_string(),
+            Outcome::Rocks => "rocks".to_string(),
+            Outcome::StandsOnABrokenShin => "stands_on_a_broken_shin".to_string(),
         }
     }
 }
@@ -992,7 +943,6 @@ pub struct RealCheck {
 #[derive(Clone, Copy, Debug)]
 pub struct Scenario {
     pub name: &'static str,
-    pub region: &'static str,
     pub intent: &'static str,
     pub play: Play,
     /// Checks of the engine and of how the tools handle.
@@ -1004,12 +954,15 @@ pub struct Scenario {
     pub bone_strength: f64,
 }
 
+/// Broken bone stays in the limb ([`Scenario::real_world_problems`]).
+const BONE_STAYS: &str =
+    "Hu et al. 2024: a bone segment thrown out of a limb is rare, from high-energy crashes";
+
 impl Scenario {
     /// One custom swing or gesture, with no bands to check.
     pub fn custom(play: Play) -> Scenario {
         Scenario {
             name: "custom",
-            region: "custom",
             intent: "custom",
             play,
             expectations: ScenarioExpectations::default(),
@@ -1036,19 +989,11 @@ impl Scenario {
     }
 
     /// The scenario mirrored left to right across the body's middle: the
-    /// mirror image of its blow on the mirror image of the body.
+    /// mirror image of its blow on the mirror image of the body
+    /// (`World::mirrored`).
     pub fn mirrored(&self) -> Scenario {
         Scenario {
             play: self.play.mirrored(),
-            ..*self
-        }
-    }
-
-    /// The scenario mirrored left to right for a body built as the mirror
-    /// image of this one (`World::mirrored`), whose arms keep their names.
-    pub fn mirrored_for_mirror_image(&self) -> Scenario {
-        Scenario {
-            play: self.play.mirrored_for_mirror_image(),
             ..*self
         }
     }
@@ -1060,6 +1005,11 @@ impl Scenario {
             bone_strength: strength,
             ..*self
         }
+    }
+
+    /// The body it is played on ([`settled_body`]).
+    pub fn body(&self) -> World {
+        settled_body(self.materials())
     }
 
     /// The materials the scenario plays on: the defaults with the settings
@@ -1217,11 +1167,10 @@ impl Scenario {
                 r.bone_pieces_out
             ));
         }
-        // Struck flesh moves at most twice as fast as the tool or the fist
-        // that hit it, the limit of a perfectly elastic collision; faster
-        // flesh is the simulation flinging it. A punching arm's own flesh
-        // moves with its fist.
-        let flesh_limit = (2.0 * r.max_tool_speed.max(r.max_punch_speed)).max(1000.0);
+        // Struck flesh moves at most twice as fast as the tool that hit it,
+        // the limit of a perfectly elastic collision; faster flesh is the
+        // simulation flinging it. His own moves fling it as fast too.
+        let flesh_limit = 2.0 * r.max_tool_speed.max(LIVING_SPEED);
         if r.max_point_speed > flesh_limit {
             problems.push(format!(
                 "flesh_speed={:.0} px/s, above {flesh_limit:.0}: twice the striker's speed",
@@ -1267,12 +1216,6 @@ impl Scenario {
                 r.muscle_crush_ruptures,
                 e.muscle_crush_ruptures,
             ),
-            int(
-                "cavity_pressure_events",
-                r.cavity_pressure_events,
-                e.cavity_pressure_events,
-            ),
-            int("cavity_ruptures", r.cavity_ruptures, e.cavity_ruptures),
             int(
                 "organ_damage_events",
                 r.organ_damage_events,
@@ -1329,16 +1272,6 @@ impl Scenario {
                 r.final_blood_turgor,
                 e.final_blood_turgor,
             ),
-            real(
-                "max_cavity_pressure",
-                r.max_cavity_pressure,
-                e.cavity_pressure,
-            ),
-            real(
-                "max_cavity_collapse",
-                r.max_cavity_collapse,
-                e.cavity_collapse,
-            ),
             real("max_organ_damage", r.max_organ_damage, e.organ_damage),
             int(
                 "fracture_marrow_sources",
@@ -1357,11 +1290,6 @@ impl Scenario {
                 e.fragment_bone_contacts,
             ),
             int(
-                "fragment_bone_damping_events",
-                r.fragment_bone_damping_events,
-                e.fragment_bone_damping_events,
-            ),
-            int(
                 "fragment_bone_resting_contacts",
                 r.fragment_bone_resting_contacts,
                 e.fragment_bone_resting_contacts,
@@ -1376,11 +1304,6 @@ impl Scenario {
                 "final_sleeping_fragments",
                 r.final_sleeping_fragments,
                 e.final_sleeping_fragments,
-            ),
-            int(
-                "fragment_pair_damping_events",
-                r.fragment_pair_damping_events,
-                e.fragment_pair_damping_events,
             ),
             int(
                 "fragment_pair_resting_contacts",
@@ -1456,11 +1379,9 @@ impl Scenario {
             real("max_point_speed", r.max_point_speed, e.point_speed),
             real("max_free_lag", r.max_free_lag, e.free_lag),
             real("final_lag", r.final_lag, e.final_lag),
-            real("max_head_turn", r.max_head_turn, e.head_turn),
-            real("max_fist_shift", r.max_fist_shift, e.fist_shift),
-            real("final_fist_offset", r.final_fist_offset, e.fist_offset),
-            real("final_fist_drop", r.final_fist_drop, e.fist_drop),
             real("max_fist_speed", r.max_fist_speed, e.fist_speed),
+            int("went_down", r.went_down, e.went_down),
+            int("down_at_end", r.down_at_end, e.down_at_end),
         ];
         let mut problems: Vec<String> = checks.into_iter().flatten().collect();
         problems.extend(self.real_world_problems(r));
@@ -1495,8 +1416,6 @@ pub struct ScenarioResult {
     pub tissue_plastic_events: i32,
     pub tear_propagations: i32,
     pub muscle_crush_ruptures: i32,
-    pub cavity_pressure_events: i32,
-    pub cavity_ruptures: i32,
     pub organ_damage_events: i32,
     pub organ_penetrations: i32,
     pub rib_organ_punctures: i32,
@@ -1541,10 +1460,8 @@ pub struct ScenarioResult {
     pub fragment_tears: i32,
     pub fragment_skin_punctures: i32,
     pub fragment_bone_contacts: i32,
-    pub fragment_bone_damping_events: i32,
     pub fragment_bone_resting_contacts: i32,
     pub fragment_pair_contacts: i32,
-    pub fragment_pair_damping_events: i32,
     pub fragment_pair_resting_contacts: i32,
     pub fragment_floor_contacts: i32,
     pub fragment_floor_resting_contacts: i32,
@@ -1561,8 +1478,6 @@ pub struct ScenarioResult {
     pub max_bone_joint_subluxation: f64,
     pub max_wound_pressure: f64,
     pub max_wound_clot: f64,
-    pub max_cavity_pressure: f64,
-    pub max_cavity_collapse: f64,
     pub max_organ_damage: f64,
     pub max_contusion: f64,
     pub max_tissue_softening: f64,
@@ -1636,21 +1551,17 @@ pub struct ScenarioResult {
     pub part_peak_load: [f64; BONE_PARTS],
     /// Fastest the tool moved, in pixels per second.
     pub max_tool_speed: f64,
-    /// Fastest a punching arm's fist moved, in pixels per second.
-    pub max_punch_speed: f64,
-    /// The most the head turned on the neck off the guard, in degrees.
-    pub max_head_turn: f64,
-    /// The farthest a fist was knocked from where it stood when the play
-    /// began, how far from there the farther fist ended, and how far below it
-    /// the lower fist ended, in pixels.
-    pub max_fist_shift: f64,
-    pub final_fist_offset: f64,
-    pub final_fist_drop: f64,
     /// Fastest a fist (the end of its hand's bone) moved from one step to
     /// the next, in pixels per second.
     pub max_fist_speed: f64,
     /// Steps since the body first lost blood.
     pub bleed_frames: i32,
+    /// How he fared, each 1 if so: he went down, was
+    /// down when the play ended, was knocked out; and how many blows rocked it.
+    pub went_down: i32,
+    pub down_at_end: i32,
+    pub knocked_out: i32,
+    pub rocked: i32,
     last_positions: Vec<Vec2>,
     last_tool_axis: Option<Vec2>,
     last_touching: bool,
@@ -1659,9 +1570,6 @@ pub struct ScenarioResult {
     blade_path: Vec<(Vec2, Vec2)>,
     last_tip: Option<Vec2>,
     last_cuts: i32,
-    /// How far each arm's fist stood from where it was built when the play
-    /// began, which the fist measures leave out.
-    fists_at_start: Option<[Vec2; 2]>,
     /// Where each arm's fist was on the last step.
     last_fists: Option<[Vec2; 2]>,
 }
@@ -1679,8 +1587,6 @@ crate::words_of!(ScenarioResult {
     tissue_plastic_events,
     tear_propagations,
     muscle_crush_ruptures,
-    cavity_pressure_events,
-    cavity_ruptures,
     organ_damage_events,
     organ_penetrations,
     rib_organ_punctures,
@@ -1720,10 +1626,8 @@ crate::words_of!(ScenarioResult {
     fragment_tears,
     fragment_skin_punctures,
     fragment_bone_contacts,
-    fragment_bone_damping_events,
     fragment_bone_resting_contacts,
     fragment_pair_contacts,
-    fragment_pair_damping_events,
     fragment_pair_resting_contacts,
     fragment_floor_contacts,
     fragment_floor_resting_contacts,
@@ -1740,8 +1644,6 @@ crate::words_of!(ScenarioResult {
     max_bone_joint_subluxation,
     max_wound_pressure,
     max_wound_clot,
-    max_cavity_pressure,
-    max_cavity_collapse,
     max_organ_damage,
     max_contusion,
     max_tissue_softening,
@@ -1788,13 +1690,12 @@ crate::words_of!(ScenarioResult {
     open_fractures,
     part_peak_load,
     max_tool_speed,
-    max_punch_speed,
-    max_head_turn,
-    max_fist_shift,
-    final_fist_offset,
-    final_fist_drop,
     max_fist_speed,
     bleed_frames,
+    went_down,
+    down_at_end,
+    knocked_out,
+    rocked,
 } without {
     last_positions: Vec::new(),
     last_tool_axis: None,
@@ -1803,7 +1704,6 @@ crate::words_of!(ScenarioResult {
     blade_path: Vec::new(),
     last_tip: None,
     last_cuts: 0,
-    fists_at_start: None,
     last_fists: None,
 });
 
@@ -1819,9 +1719,6 @@ impl ScenarioResult {
     /// Adds one step's events and peaks; `input` is what the step was played
     /// with.
     pub fn accumulate(&mut self, world: &World, input: &InputState) {
-        if self.fists_at_start.is_none() {
-            self.fists_at_start = Some(fists_off_their_place(world));
-        }
         self.accumulate_steadiness(world, input);
         let tip = world.current_tool_pose().map(|pose| pose.contact_end);
         let cuts = world.stats().broken_skin + world.stats().broken_muscle;
@@ -1839,11 +1736,10 @@ impl ScenarioResult {
             *count += fresh;
         }
         self.max_tool_speed = self.max_tool_speed.max(debug.striker_speed);
-        self.max_punch_speed = self.max_punch_speed.max(debug.punch_speed);
-        self.max_head_turn = self.max_head_turn.max(head_turn_degrees(world));
-        for (shift, _) in fist_offsets(world, self.fists_at_start.unwrap_or_default()) {
-            self.max_fist_shift = self.max_fist_shift.max(shift);
-        }
+        self.down_at_end = i32::from(world.fighter_fallen(0));
+        self.went_down = self.went_down.max(self.down_at_end);
+        self.knocked_out = self.knocked_out.max(i32::from(world.knocked_out(0)));
+        self.rocked = world.rocked(0).0 as i32;
         let fists = fist_places(world);
         if let Some(last) = self.last_fists {
             let dt = world.materials().fixed_dt.max(1.0e-9);
@@ -1882,8 +1778,6 @@ impl ScenarioResult {
             .max(debug.max_bone_joint_subluxation);
         self.max_wound_pressure = self.max_wound_pressure.max(debug.max_wound_pressure);
         self.max_wound_clot = self.max_wound_clot.max(debug.max_wound_clot);
-        self.max_cavity_pressure = self.max_cavity_pressure.max(debug.max_cavity_pressure);
-        self.max_cavity_collapse = self.max_cavity_collapse.max(debug.max_cavity_collapse);
         self.max_organ_damage = self.max_organ_damage.max(debug.max_organ_damage);
         self.max_contusion = self.max_contusion.max(debug.max_contusion);
         self.max_tissue_softening = self.max_tissue_softening.max(debug.max_tissue_softening);
@@ -1897,8 +1791,6 @@ impl ScenarioResult {
         self.wound_leaks += debug.wound_leaks;
         self.muscle_fiber_tears += debug.muscle_fiber_tears;
         self.muscle_crush_ruptures += debug.muscle_crush_ruptures;
-        self.cavity_pressure_events += debug.cavity_pressure_events;
-        self.cavity_ruptures += debug.cavity_ruptures;
         self.organ_damage_events += debug.organ_damage_events;
         self.organ_penetrations += debug.organ_penetrations;
         self.rib_organ_punctures += debug.rib_organ_punctures;
@@ -1909,10 +1801,8 @@ impl ScenarioResult {
         self.wound_reopens += debug.wound_reopens;
         self.max_active_blood_stains = self.max_active_blood_stains.max(debug.active_blood_stains);
         self.fragment_bone_contacts += debug.fragment_bone_contacts;
-        self.fragment_bone_damping_events += debug.fragment_bone_damping_events;
         self.fragment_bone_resting_contacts += debug.fragment_bone_resting_contacts;
         self.fragment_pair_contacts += debug.fragment_pair_contacts;
-        self.fragment_pair_damping_events += debug.fragment_pair_damping_events;
         self.fragment_pair_resting_contacts += debug.fragment_pair_resting_contacts;
         self.fragment_floor_contacts += debug.fragment_floor_contacts;
         self.fragment_floor_resting_contacts += debug.fragment_floor_resting_contacts;
@@ -1988,8 +1878,6 @@ impl ScenarioResult {
         self.tissue_plastic_events = stats.tissue_plastic_events;
         self.tear_propagations = stats.tear_propagations;
         self.muscle_crush_ruptures = stats.muscle_crush_ruptures;
-        self.cavity_pressure_events = stats.cavity_pressure_events;
-        self.cavity_ruptures = stats.cavity_ruptures;
         self.organ_damage_events = stats.organ_damage_events;
         self.organ_penetrations = stats.organ_penetrations;
         self.rib_organ_punctures = stats.rib_organ_punctures;
@@ -2030,10 +1918,6 @@ impl ScenarioResult {
         self.bone_pieces_out = bone_pieces_out(world);
         self.closed_pieces_out = closed_pieces_out(world);
         self.whole_bones_out = whole_bones_out(world);
-        for (shift, drop) in fist_offsets(world, self.fists_at_start.unwrap_or_default()) {
-            self.final_fist_offset = self.final_fist_offset.max(shift);
-            self.final_fist_drop = self.final_fist_drop.max(drop);
-        }
         self.struck_skin_tears = world.body_state(0).map_or(0, |state| state.skin_tears);
         self.measure_cut(world);
     }
@@ -2143,66 +2027,51 @@ fn point_along_path(path: &[(Vec2, Vec2)], along: f64) -> Vec2 {
     path[path.len() - 1].1
 }
 
-/// Plays `scenario` on a fresh body in a window of the given size, calling
-/// `observe` after every step, and returns the final world and the result.
+/// Plays `scenario` on a fresh body, calling `observe` after every step, and
+/// returns the final world and the result.
 pub fn run(
     scenario: &Scenario,
-    width: f64,
-    height: f64,
     observe: impl FnMut(i32, &InputState, &World),
 ) -> (World, ScenarioResult) {
-    let world = create_layered_body(width, height, scenario.materials());
-    run_on(world, scenario, width, height, observe)
+    run_on(create_lone_boxer(scenario.materials()), scenario, observe)
 }
 
-/// A body for a window of `width` by `height` built from `materials` and
-/// settled under its weight, as [`create_layered_body`] builds it: a copy of
-/// the one built for them first (`simulation/kept.rs`). The checks play
-/// thousands of runs from the same body, and building it took half of a
-/// random blow and most of the self-test.
-pub fn settled_body(width: f64, height: f64, materials: Materials) -> World {
-    static BODIES: KeptBodies<(f64, f64, Materials)> = KeptBodies::new();
-    BODIES
-        .get((width, height, materials), || {
-            create_layered_body(width, height, materials)
-        })
-        .clone()
-}
-
-/// [`run`] on a body the caller made for that window from the scenario's
+/// [`run`] on a body the caller made from the scenario's
 /// [`Scenario::materials`], such as one that times its phases
 /// ([`World::time_phases`]) or a copy of one built before ([`settled_body`]).
 pub fn run_on(
     world: World,
     scenario: &Scenario,
-    width: f64,
-    height: f64,
     observe: impl FnMut(i32, &InputState, &World),
 ) -> (World, ScenarioResult) {
-    run_at(world, scenario, body_frame(width, height), width, observe)
+    run_at(world, scenario, world_frame(), observe)
 }
 
-/// [`run_on`] on a body standing at `body` in a world `width` pixels wide,
-/// such as the scenarios' body moved across the world
-/// ([`World::move_across`]): the play is aimed at the body where it is.
+/// [`run_on`] on a body standing at `body`, such as the scenarios' body moved
+/// across the world ([`World::move_across`]): the play is aimed at the body
+/// where it is.
 pub fn run_at(
     mut world: World,
     scenario: &Scenario,
     body: BodyFrame,
-    width: f64,
     mut observe: impl FnMut(i32, &InputState, &World),
 ) -> (World, ScenarioResult) {
     let mut result = ScenarioResult::default();
     let dt = world.materials().fixed_dt;
     for frame in 0..scenario.frames() {
         let input = scenario.input(frame, dt, body);
-        world.step(dt, &input, width);
+        world.step(dt, &input, SCENARIO_WIDTH);
         result.accumulate(&world, &input);
         observe(frame, &input, &world);
     }
     result.finish(&world);
     (world, result)
 }
+
+/// How fast a body that moves by itself moves its own flesh, in pixels a
+/// second, 7.5 m/s: a fighter's fist flies at 8 to 10, and its head comes down
+/// at 5 when it falls.
+pub const LIVING_SPEED: f64 = 2400.0;
 
 /// The direction the handle points from the bat's barrel or the hammer's
 /// head, or the knife's blade or the fist points, while a tool is in play.
@@ -2227,10 +2096,11 @@ pub fn tool_lag(world: &World, input: &InputState) -> f64 {
     libm::hypot(input.x - tool.x, input.y - tool.y)
 }
 
-/// The tool touched tissue or bone on the last step.
+/// The tool touched tissue or bone on the last step. It touches only while it
+/// is pressed; what touches in a fight, which has no tool, is a fighter's fist.
 pub fn tool_touching(world: &World) -> bool {
     let debug = world.debug();
-    debug.tissue_contacts > 0 || debug.bone_contacts > 0
+    debug.down && (debug.tissue_contacts > 0 || debug.bone_contacts > 0)
 }
 
 /// Fastest any free tissue point moved since it was at `last_positions` one
@@ -2314,10 +2184,10 @@ pub fn bone_pieces_out(world: &World) -> i32 {
 
 /// Pieces of a closed break, the chips it broke off included, whose middle
 /// lies outside the skin. A closed break leaves the skin whole, so its
-/// pieces belong inside it, but a hard blow can squeeze the flat body's
-/// flesh off a broken bone and leave a piece bare beside the limb; this
-/// counts how often, for the sweep to report until the flesh holds them (an
-/// open break's pieces may poke out).
+/// pieces belong inside it, but a hard blow can squeeze the flesh off a
+/// broken bone and leave a piece bare beside the limb; this counts how often,
+/// for the sweep to report until the flesh holds them (an open break's pieces
+/// may poke out).
 pub fn closed_pieces_out(world: &World) -> i32 {
     world
         .bones()
@@ -2356,65 +2226,6 @@ pub fn inside_the_skin(world: &World, at: Vec2) -> bool {
         })
 }
 
-/// How far the head is turned on the neck off the guard, in degrees: the
-/// skull's angle against the spine's, now against when the body was built.
-pub fn head_turn_degrees(world: &World) -> f64 {
-    let bones = world.bones();
-    let first = |part: BonePart| bones.iter().find(|bone| bone.part == part);
-    let (Some(skull), Some(spine)) = (first(BonePart::Skull), first(BonePart::Spine)) else {
-        return 0.0;
-    };
-    let angle = |a: Vec2, b: Vec2| libm::atan2(b.y - a.y, b.x - a.x);
-    let now = angle(skull.a, skull.b) - angle(spine.a, spine.b);
-    let built = angle(skull.home_a, skull.home_b) - angle(spine.home_a, spine.home_b);
-    let mut turn = now - built;
-    while turn > std::f64::consts::PI {
-        turn -= 2.0 * std::f64::consts::PI;
-    }
-    while turn < -std::f64::consts::PI {
-        turn += 2.0 * std::f64::consts::PI;
-    }
-    turn.abs().to_degrees()
-}
-
-/// How far each fist is from where it stood when the play began, and how
-/// far below it, in pixels: the end of each hand's bone against where it was
-/// built, less how far it stood from there then (`at_start`, by arm, from
-/// [`fists_off_their_place`]).
-pub fn fist_offsets(world: &World, at_start: [Vec2; 2]) -> Vec<(f64, f64)> {
-    world
-        .bones()
-        .iter()
-        .filter(|bone| bone.part == BonePart::Hand && !bone.splinter)
-        .map(|bone| {
-            let start = arm_index(bone.limb).map_or(Vec2::default(), |arm| at_start[arm]);
-            let (dx, dy) = (
-                bone.b.x - bone.home_b.x - start.x,
-                bone.b.y - bone.home_b.y - start.y,
-            );
-            (libm::hypot(dx, dy), dy)
-        })
-        .collect()
-}
-
-/// How far each arm's fist stands from where it was built, the viewer's left
-/// arm first.
-pub fn fists_off_their_place(world: &World) -> [Vec2; 2] {
-    let mut off = [Vec2::default(); 2];
-    for bone in world.bones() {
-        if bone.part != BonePart::Hand || bone.splinter {
-            continue;
-        }
-        if let Some(arm) = arm_index(bone.limb) {
-            off[arm] = Vec2 {
-                x: bone.b.x - bone.home_b.x,
-                y: bone.b.y - bone.home_b.y,
-            };
-        }
-    }
-    off
-}
-
 /// Where each arm's fist is, the end of its hand's bone, the viewer's left
 /// arm first.
 pub fn fist_places(world: &World) -> [Vec2; 2] {
@@ -2423,20 +2234,13 @@ pub fn fist_places(world: &World) -> [Vec2; 2] {
         if bone.part != BonePart::Hand || bone.splinter {
             continue;
         }
-        if let Some(arm) = arm_index(bone.limb) {
-            places[arm] = bone.b;
+        match bone.limb {
+            Limb::LeftArm => places[0] = bone.b,
+            Limb::RightArm => places[1] = bone.b,
+            _ => {}
         }
     }
     places
-}
-
-/// Which arm a limb is, the viewer's left first.
-fn arm_index(limb: Limb) -> Option<usize> {
-    match limb {
-        Limb::LeftArm => Some(0),
-        Limb::RightArm => Some(1),
-        _ => None,
-    }
 }
 
 pub fn sleeping_fragment_count(world: &World) -> i32 {
@@ -2454,1047 +2258,6 @@ pub fn scenario(name: &str) -> Option<Scenario> {
         .find(|scenario| scenario.name == name)
 }
 
-/// A bat or hammer carried across the body and back with the button up.
-const CARRY_ACROSS: &[GestureStep] = &[
-    GestureStep::Move {
-        to: (-0.40, 0.30),
-        frames: 0,
-    },
-    GestureStep::Wait(5),
-    GestureStep::Move {
-        to: (0.40, 0.35),
-        frames: 30,
-    },
-    GestureStep::Move {
-        to: (-0.40, 0.50),
-        frames: 30,
-    },
-    GestureStep::Wait(10),
-];
-
-/// Pressed into the waist below the guard's elbow and the ribs, then dragged
-/// down the body to the hip and let go.
-const DRAG_DOWN_THE_SIDE: &[GestureStep] = &[
-    GestureStep::Move {
-        to: (-0.30, 0.40),
-        frames: 0,
-    },
-    GestureStep::Wait(10),
-    GestureStep::Press(true),
-    GestureStep::Move {
-        to: (-0.08, 0.40),
-        frames: 15,
-    },
-    GestureStep::Move {
-        to: (-0.08, 0.60),
-        frames: 60,
-    },
-    GestureStep::Wait(20),
-    GestureStep::Press(false),
-    GestureStep::Wait(30),
-];
-
-/// From outside the guard's elbow, through it, into the middle of the chest at
-/// about 400 px/s, leaning there, then letting go.
-const PUSH_INTO_CHEST_SLOWLY: &[GestureStep] = &push_into_chest(33);
-/// The same at about 800 px/s.
-const SWING_INTO_CHEST_MODERATELY: &[GestureStep] = &push_into_chest(16);
-/// The same at about 1600 px/s.
-const SWING_INTO_CHEST_FIRMLY: &[GestureStep] = &push_into_chest(8);
-
-const fn push_into_chest(frames: i32) -> [GestureStep; 7] {
-    [
-        GestureStep::Move {
-            to: (-0.35, 0.295),
-            frames: 0,
-        },
-        GestureStep::Wait(10),
-        GestureStep::Press(true),
-        GestureStep::Move {
-            to: (0.0, 0.295),
-            frames,
-        },
-        GestureStep::Wait(40),
-        GestureStep::Press(false),
-        GestureStep::Wait(60),
-    ]
-}
-
-/// The tool rests beside the body, then a finger is put down on the chest:
-/// the hand is there at once, with the button down.
-const FINGER_LANDS_ON_CHEST: &[GestureStep] = &[
-    GestureStep::Move {
-        to: (-0.45, 0.34),
-        frames: 0,
-    },
-    GestureStep::Wait(10),
-    GestureStep::Move {
-        to: (0.0, 0.34),
-        frames: 0,
-    },
-    GestureStep::Press(true),
-    GestureStep::Wait(20),
-    GestureStep::Press(false),
-    GestureStep::Wait(20),
-];
-
-/// A finger put down on the chest of a body nothing has touched yet, so the
-/// tool is taken up there for the first time with the button down.
-const FIRST_TOUCH_ON_CHEST: &[GestureStep] = &[
-    GestureStep::Move {
-        to: (0.0, 0.34),
-        frames: 0,
-    },
-    GestureStep::Press(true),
-    GestureStep::Wait(30),
-    GestureStep::Press(false),
-    GestureStep::Wait(20),
-];
-
-/// Swung across the chest and straight back.
-const SWING_ACROSS_AND_BACK: &[GestureStep] = &[
-    GestureStep::Move {
-        to: (-0.40, 0.335),
-        frames: 0,
-    },
-    GestureStep::Wait(10),
-    GestureStep::Press(true),
-    GestureStep::Move {
-        to: (0.30, 0.335),
-        frames: 10,
-    },
-    GestureStep::Move {
-        to: (-0.40, 0.335),
-        frames: 10,
-    },
-    GestureStep::Wait(10),
-    GestureStep::Press(false),
-    GestureStep::Wait(20),
-];
-
-/// Four hard sledgehammer blows through the arm into the chest, which smash a
-/// wound open in the outside of the arm, where they land; then the hammer is
-/// pressed outside the arm, dragged into the wound at about 550 px/s, and held
-/// there.
-const DRAG_INTO_A_WOUND: &[GestureStep] = &[
-    GestureStep::Move {
-        to: (-0.75, 0.325),
-        frames: 0,
-    },
-    GestureStep::Wait(10),
-    GestureStep::Press(true),
-    GestureStep::Move {
-        to: (0.0, 0.325),
-        frames: 8,
-    },
-    GestureStep::Wait(15),
-    GestureStep::Press(false),
-    GestureStep::Move {
-        to: (-0.75, 0.325),
-        frames: 20,
-    },
-    GestureStep::Wait(5),
-    GestureStep::Press(true),
-    GestureStep::Move {
-        to: (0.0, 0.325),
-        frames: 8,
-    },
-    GestureStep::Wait(15),
-    GestureStep::Press(false),
-    GestureStep::Move {
-        to: (-0.75, 0.325),
-        frames: 20,
-    },
-    GestureStep::Wait(5),
-    GestureStep::Press(true),
-    GestureStep::Move {
-        to: (0.0, 0.325),
-        frames: 8,
-    },
-    GestureStep::Wait(15),
-    GestureStep::Press(false),
-    GestureStep::Move {
-        to: (-0.75, 0.325),
-        frames: 20,
-    },
-    GestureStep::Wait(5),
-    GestureStep::Press(true),
-    GestureStep::Move {
-        to: (0.0, 0.325),
-        frames: 8,
-    },
-    GestureStep::Wait(15),
-    GestureStep::Press(false),
-    GestureStep::Move {
-        to: (-0.75, 0.325),
-        frames: 20,
-    },
-    GestureStep::Wait(30),
-    GestureStep::Press(true),
-    GestureStep::Move {
-        to: (-0.15, 0.325),
-        frames: 40,
-    },
-    GestureStep::Wait(20),
-];
-
-// The research behind the real-world checks, in short; `docs/INJURY_REFERENCE.md`
-// has the numbers and the sources in full. Energies assume a 4.5 kg
-// sledgehammer head, a 0.8 kg bat, and the figure as a 1.75 m adult. How
-// often a blow breaks a bone follows from its energy against the bone's
-// estimated breaking energy (collarbone 5 J, forearm 20 J, upper arm 90 J,
-// shin 100 J, thigh 120 J): at 4 times or more always, 2-4 times usually,
-// 0.5-2 times sometimes, 0.25-0.5 times rarely, below that never.
-const BRUISE: &str = "Desmoulin and Anderson 2007: half of 3.2 J blows bruise";
-const FOREARM: &str = "Begeman and Pratima 1999: 4.5 kg at 3 m/s, about 20 J, breaks forearms";
-const UPPER_ARM: &str =
-    "Santago et al. 2008: the upper arm takes 2.6 times the forearm's bending, roughly 90 J";
-const THIGH: &str =
-    "Kennedy et al. 2004: 123 J broke all 45 thigh bones held at both ends; Barnes et al. 2022: 47 J on a thigh only bruised";
-const SHIN: &str =
-    "Nyquist et al. 1985: the shin takes 3 times the forearm's bending, roughly 100 J";
-const COLLARBONE: &str =
-    "Kemper et al. 2006: the collarbone breaks at 0.73 kN, half a forearm's force";
-const RIBS: &str = "Kent and Patrie 2005: ribs break once the chest is pressed in about a third";
-const BAT_ASSAULTS: &str =
-    "Bryant et al. 1992: bats break the forearm most; Guo et al. 2026: an ordinary man's swing carries 112 J";
-const SHIN_BAT: &str = "Levy et al. 1994: bat blows break the shin";
-const SKIN_CUT: &str =
-    "Bleetman et al. 2003: slashes press up to 212 N; skin gives way far below that";
-const SHALLOW_SLASH: &str = "Steel et al. 2021: most slash wounds are shallow";
-const BONE_STAYS: &str =
-    "Hu et al. 2024: a bone segment thrown out of a limb is rare, from high-energy crashes";
-const BAT_OPEN: &str = "Bryant et al. 1992: a fifth of fractures from bat blows were open";
-const IRON_OPEN: &str =
-    "Nolan et al. 2000: 44% of fractures from clubs were open; Eames et al. 1997: 70% of iron-bar victims had open fractures";
-const SKULL: &str =
-    "Allsop et al. 1991: the side of the skull breaks at about 5 kN; AAFS 2018: 5.2 kN under bats";
-const ARM_DROPS: &str =
-    "Pecci and Kreher 2008; AAOS OrthoInfo: with a broken collarbone or arm bone the arm cannot be held up";
-const ARM_HELD: &str = "Bennett et al. 1992: an arm held against a push springs back";
-const BLUNT_SPLIT: &str =
-    "Sharkey et al. 2012: blunt blows split skin over bone; Barnes et al. 2022: 47 J left a thigh unsplit";
-const PUNCH_SKULL: &str =
-    "Raymond et al. 2009: the temple breaks at 5.6 kN, Walilko et al. 2005: a boxer's punch peaks at 3.4 kN; one-punch deaths come from the fall (Pilgrim et al. 2014)";
-const PUNCH_CUT: &str =
-    "Muzzi et al. 2022: 28% of bare-knuckle fighters had a facial cut over a whole bout of punches";
-const PUNCH_BODY_CUT: &str =
-    "Muzzi et al. 2022 list the cuts of 141 bare-knuckle bouts only on the face and the puncher's hand; Shepherd et al. 1990: two thirds of assault victims' cuts were on the face";
-const PUNCH_GUARD: &str =
-    "Muzzi et al. 2022 list no broken arm in 141 bare-knuckle bouts; Begeman and Pratima 1999: 1.37 kN breaks a forearm held at both ends";
-const PUNCH_RIBS: &str =
-    "Muzzi et al. 2022 list no broken rib in 141 bare-knuckle bouts; Viano et al. 1989: ribs broke under 240-1030 J side impacts";
-const PUNCH_SPEED: &str =
-    "Adamec et al. 2021: untrained men's hardest punch 8.0 +/- 1.2 m/s (5.7-11.1)";
-
-/// A [`RealCheck`] built as a constant, so a scenario's list of them lasts as
-/// long as the program.
-macro_rules! check {
-    ($outcome:expr, $often:expr, $source:expr) => {
-        RealCheck {
-            outcome: $outcome,
-            often: $often,
-            source: $source,
-            gap: "",
-        }
-    };
-    ($outcome:expr, $often:expr, $source:expr, gap: $gap:expr) => {
-        RealCheck {
-            outcome: $outcome,
-            often: $often,
-            source: $source,
-            gap: $gap,
-        }
-    };
-}
-
-/// A knife slashed fast into the forearm raised in the guard, about 7 m/s,
-/// held there, and drawn back.
-const SLASH_INTO_THE_ARM_FAST: &[GestureStep] = &[
-    GestureStep::Move {
-        to: (-0.42, 0.240),
-        frames: 0,
-    },
-    GestureStep::Wait(10),
-    GestureStep::Press(true),
-    GestureStep::Move {
-        to: (0.0, 0.240),
-        frames: 6,
-    },
-    GestureStep::Wait(60),
-    GestureStep::Move {
-        to: (-0.42, 0.240),
-        frames: 20,
-    },
-    GestureStep::Press(false),
-    GestureStep::Wait(30),
-];
-
-/// A knife thrust fast into the thigh, about 7 m/s, held there, and drawn back.
-const THRUST_INTO_THE_THIGH_FAST: &[GestureStep] = &[
-    GestureStep::Move {
-        to: (-0.30, 0.66),
-        frames: 0,
-    },
-    GestureStep::Wait(10),
-    GestureStep::Press(true),
-    GestureStep::Move {
-        to: (0.10, 0.66),
-        frames: 6,
-    },
-    GestureStep::Wait(40),
-    GestureStep::Move {
-        to: (-0.30, 0.66),
-        frames: 20,
-    },
-    GestureStep::Press(false),
-    GestureStep::Wait(40),
-];
-
-/// A fist thrown hard at the body from the side at `v` (body heights down
-/// from the crown), from `from` to `to` across it in six steps, about 8 m/s
-/// where it lands, and straight back out, as a punch is.
-const fn punch_at(v: f64, from: f64, to: f64) -> [GestureStep; 7] {
-    [
-        GestureStep::Move {
-            to: (from, v),
-            frames: 0,
-        },
-        GestureStep::Wait(10),
-        GestureStep::Press(true),
-        GestureStep::Move {
-            to: (to, v),
-            frames: 6,
-        },
-        GestureStep::Move {
-            to: (from, v),
-            frames: 10,
-        },
-        GestureStep::Press(false),
-        GestureStep::Wait(80),
-    ]
-}
-
-/// Into the side of the head, above the guard's fist.
-const PUNCH_TO_THE_HEAD: &[GestureStep] = &punch_at(0.06, -0.44, 0.0);
-/// Into the forearm raised in the guard.
-const PUNCH_ON_THE_GUARD: &[GestureStep] = &punch_at(0.24, -0.48, -0.04);
-/// Under the guard's elbow, into the side of the chest over the lowest ribs.
-const PUNCH_TO_THE_RIBS: &[GestureStep] = &punch_at(0.37, -0.46, -0.02);
-
-/// The figure throws a punch with one arm, the hammer carried well clear of
-/// it with the button up, and the arm comes back into its guard.
-const fn throw_punch(arm: Limb) -> [GestureStep; 4] {
-    [
-        GestureStep::Move {
-            to: (-0.6, 0.9),
-            frames: 0,
-        },
-        GestureStep::Wait(10),
-        GestureStep::Punch(arm),
-        // The body takes a second and a third to come back upright, then
-        // must stand still in its guard (`QUIET_FRAMES`).
-        GestureStep::Wait(200),
-    ]
-}
-
-const PUNCH_RIGHT: &[GestureStep] = &throw_punch(Limb::RightArm);
-const PUNCH_LEFT: &[GestureStep] = &throw_punch(Limb::LeftArm);
-
-/// The tuned scenarios, played in a 1280x720 window: scripted strikes and
-/// gestures played the way the app is. Each one checks what the play does in
-/// real life (`real`, from injury research), and that the engine and the tool
-/// in hand behave (`expectations`). Speeds are given for the 1.75 m adult the
-/// figure stands for.
-pub fn scenarios() -> Vec<Scenario> {
-    use Often::*;
-    use Outcome::*;
-    // Every scenario: the tool never snaps round.
-    let steady = ScenarioExpectations {
-        tool_turn: DoubleBand::range(0.0, 30.0),
-        tool_snaps: IntBand::range(0, 0),
-        ..ScenarioExpectations::default()
-    };
-    // A strike reaches the body, and broken bone does not sink into itself
-    // or spin wildly.
-    let e = ScenarioExpectations {
-        contacts: IntBand::at_least(1),
-        fragment_overlap: DoubleBand::range(0.0, 18.0),
-        bone_spin: DoubleBand::range(0.0, 38.0),
-        ..steady
-    };
-    // A bat or hammer in hand turns smoothly: no faster than it could swing
-    // round the hands, which is under 16 degrees a step even at full speed.
-    let held = ScenarioExpectations {
-        tool_turn: DoubleBand::range(0.0, 16.0),
-        tool_turning: DoubleBand::range(0.0, 45.0),
-        ..e
-    };
-    // A punch lands, and the fist that threw it turns no faster than its
-    // forearm can swing round behind it.
-    let punched = ScenarioExpectations {
-        contacts: IntBand::at_least(1),
-        ..steady
-    };
-    let gesture = |tool, steps| {
-        Play::Gesture(Gesture {
-            tool,
-            power: swing_power(tool),
-            steps,
-        })
-    };
-    let strike = |tool, start, end, strike_frames, settle_frames| Strike {
-        tool,
-        start,
-        end,
-        windup_frames: 6,
-        strike_frames,
-        settle_frames,
-        power: swing_power(tool),
-    };
-    vec![
-        Scenario {
-            name: "torso_blunt_medium",
-            region: "torso",
-            intent: "medium",
-            play: Play::Swing(
-                strike(ToolMode::Blunt, (-0.360, 0.315), (0.200, 0.315), 9, 60),
-                None,
-            ),
-            // A bat swung at about 7 m/s, about 21 J, across the guard's elbow
-            // into the chest: a moderate swing, since an ordinary man's hard
-            // swing reaches 15.5 m/s.
-            expectations: e,
-            real: &[
-                check!(Bruises, Always, BRUISE),
-                check!(Breaks(BonePart::UpperArm), Never, UPPER_ARM),
-                check!(Breaks(BonePart::Rib), Rarely, RIBS),
-            ],
-            bone_strength: 1.0,
-        },
-        Scenario {
-            name: "torso_heavy_high",
-            region: "torso",
-            intent: "high",
-            play: Play::Swing(
-                strike(ToolMode::Heavy, (-0.400, 0.325), (0.300, 0.325), 8, 60),
-                None,
-            ),
-            // The sledgehammer at its top speed, 10.6 m/s, about 250 J, through
-            // the guard's elbow, the lower end of the upper arm, into the chest.
-            expectations: e,
-            real: &[
-                check!(Bruises, Always, BRUISE),
-                check!(Breaks(BonePart::UpperArm), Usually, UPPER_ARM),
-                check!(Breaks(BonePart::Rib), Sometimes, RIBS),
-                check!(OpenFracture, Sometimes, IRON_OPEN),
-            ],
-            bone_strength: 1.0,
-        },
-        Scenario {
-            name: "torso_sharp_cut",
-            region: "torso",
-            intent: "cut",
-            play: Play::Swing(
-                strike(ToolMode::Sharp, (-0.040, 0.360), (0.060, 0.500), 16, 60),
-                None,
-            ),
-            // A knife drawn slowly down and across the belly, about 1 m/s, the
-            // blade trailing about 20 cm behind the hand, up toward the chest.
-            // The cut opens rather than leaving a line of torn skin.
-            // It misses the big vessels, so in its first second its blood
-            // only wells out along it in beads, a few drops' worth; trickles
-            // come once more has bled.
-            expectations: ScenarioExpectations {
-                cut_openings: IntBand::at_least(2),
-                fluid_emitted: IntBand::at_least(1),
-                ..e
-            },
-            real: &[
-                check!(OpensSkin, Always, SKIN_CUT),
-                check!(CutsArtery, Rarely, SHALLOW_SLASH),
-            ],
-            bone_strength: 1.0,
-        },
-        Scenario {
-            name: "shoulder_blunt",
-            region: "shoulder",
-            intent: "medium",
-            play: Play::Swing(
-                strike(ToolMode::Blunt, (-0.115, 0.050), (-0.115, 0.370), 6, 60),
-                None,
-            ),
-            // A bat brought down on the shoulder at about 7 m/s, about 18 J,
-            // onto the outer collarbone, which lies right under the skin. It
-            // comes down clear of the head, which slowed it before.
-            expectations: e,
-            real: &[
-                check!(Bruises, Always, BRUISE),
-                check!(Breaks(BonePart::Collarbone), Usually, COLLARBONE),
-            ],
-            bone_strength: 1.0,
-        },
-        Scenario {
-            name: "arm_sharp",
-            region: "arm",
-            intent: "cut",
-            play: Play::Swing(
-                strike(ToolMode::Sharp, (-0.115, 0.240), (-0.205, 0.315), 24, 72),
-                None,
-            ),
-            // A knife drawn slowly from the armpit along the underside of the
-            // upper arm raised in the guard, over the artery there. The
-            // artery's blood comes out of the cut and runs along the skin, or
-            // drips straight off where the cut faces down. It starts clear of
-            // the shoulder's bones, which could catch the blade.
-            expectations: ScenarioExpectations {
-                cut_openings: IntBand::at_least(1),
-                ..e
-            },
-            real: &[check!(OpensSkin, Always, SKIN_CUT)],
-            bone_strength: 1.0,
-        },
-        Scenario {
-            name: "hip_heavy",
-            region: "hip",
-            intent: "high",
-            play: Play::Swing(
-                strike(ToolMode::Heavy, (-0.340, 0.660), (0.100, 0.660), 7, 60),
-                None,
-            ),
-            // The sledgehammer into the thigh at about 7.7 m/s, about 130 J.
-            expectations: e,
-            real: &[
-                check!(Bruises, Always, BRUISE),
-                check!(Breaks(BonePart::Thigh), Sometimes, THIGH),
-            ],
-            bone_strength: 1.0,
-        },
-        Scenario {
-            name: "leg_blunt",
-            region: "leg",
-            intent: "medium",
-            play: Play::Swing(
-                strike(ToolMode::Blunt, (-0.300, 0.780), (0.050, 0.800), 7, 60),
-                None,
-            ),
-            // A bat into the shin at about 6 m/s, about 15 J.
-            expectations: e,
-            real: &[
-                check!(Bruises, Always, BRUISE),
-                check!(Breaks(BonePart::Shin), Never, SHIN),
-            ],
-            bone_strength: 1.0,
-        },
-        Scenario {
-            name: "thigh_cut_rebleed",
-            region: "leg",
-            intent: "rebleed",
-            // A knife cut down the outer thigh clots, then a bat swung into the
-            // thigh strikes the healed cut. The blade runs ahead of the hand, so
-            // the cut lies a little below the hand's path; the bat aims at its
-            // lower half.
-            play: Play::Swing(
-                strike(ToolMode::Sharp, (-0.086, 0.585), (-0.086, 0.685), 16, 260),
-                Some(strike(
-                    ToolMode::Blunt,
-                    (-0.340, 0.700),
-                    (0.100, 0.700),
-                    8,
-                    60,
-                )),
-            ),
-            expectations: ScenarioExpectations {
-                // A fresh clot is weak, so the blow makes the cut bleed again.
-                wound_reopens: IntBand::range(1, 30),
-                // The cut's blood beads and starts to run down the leg; one aim
-                // of the sweep opens a long cut that lets out little.
-                blood_trail_length: DoubleBand::range(10.0, f64::INFINITY),
-                ..e
-            },
-            real: &[
-                check!(OpensSkin, Always, SKIN_CUT),
-                check!(Bruises, Always, BRUISE),
-            ],
-            bone_strength: 1.0,
-        },
-        Scenario {
-            name: "torso_heavy_fragment_settle",
-            region: "torso",
-            intent: "settle",
-            play: Play::Swing(
-                strike(ToolMode::Heavy, (-0.400, 0.325), (0.300, 0.325), 8, 260),
-                None,
-            ),
-            // The pieces of bone broken by a full-force sledgehammer blow to the
-            // chest settle against the bones and flesh around them without
-            // spinning or flying off.
-            expectations: ScenarioExpectations {
-                final_free_fragments: IntBand::range(1, 40),
-                fragment_bone_contacts: IntBand::at_least(1),
-                fragment_pair_contacts: IntBand::at_least(1),
-                ..e
-            },
-            real: &[check!(Breaks(BonePart::UpperArm), Usually, UPPER_ARM)],
-            bone_strength: 1.0,
-        },
-        Scenario {
-            name: "bat_carried_steady",
-            region: "air",
-            intent: "steady",
-            play: gesture(ToolMode::Blunt, CARRY_ACROSS),
-            // A bat carried over the body with the button up stays upright in
-            // the hand instead of turning with every move, and touches nothing.
-            expectations: ScenarioExpectations {
-                contacts: IntBand::range(0, 0),
-                tool_turn: DoubleBand::range(0.0, 1.0),
-                tool_turning: DoubleBand::range(0.0, 1.0),
-                ..steady
-            },
-            real: &[],
-            bone_strength: 1.0,
-        },
-        Scenario {
-            name: "bat_drag_steady",
-            region: "torso",
-            intent: "steady",
-            play: gesture(ToolMode::Blunt, DRAG_DOWN_THE_SIDE),
-            // A bat pressed against the side and dragged down the body slides
-            // along it nearly upright; it does not swing round into the body
-            // like a spear. At about 1.6 m/s it carries about 1 J. It turns up
-            // to about 45 degrees all told following the waist and the hip.
-            expectations: ScenarioExpectations {
-                tool_turning: DoubleBand::range(0.0, 50.0),
-                ..held
-            },
-            real: &[check!(BreaksAnyBone, Never, FOREARM)],
-            bone_strength: 1.0,
-        },
-        Scenario {
-            name: "bat_swing_back_steady",
-            region: "torso",
-            intent: "steady",
-            play: gesture(ToolMode::Blunt, SWING_ACROSS_AND_BACK),
-            // A bat swung across the chest and back keeps its barrel across
-            // the swing both ways instead of spinning round at the turn. It
-            // turns up to about 45 degrees all told as it bounces off the
-            // guard's elbow.
-            expectations: ScenarioExpectations {
-                tool_turning: DoubleBand::range(0.0, 50.0),
-                ..held
-            },
-            real: &[check!(Bruises, Always, BRUISE)],
-            bone_strength: 1.0,
-        },
-        Scenario {
-            name: "hammer_drag_steady",
-            region: "torso",
-            intent: "steady",
-            play: gesture(ToolMode::Heavy, DRAG_DOWN_THE_SIDE),
-            // The sledgehammer dragged down the side stays as steady; at about
-            // 1.7 m/s it carries about 6 J.
-            expectations: held,
-            real: &[check!(BreaksAnyBone, Never, FOREARM)],
-            bone_strength: 1.0,
-        },
-        Scenario {
-            name: "hammer_slow_push",
-            region: "torso",
-            intent: "speed",
-            play: gesture(ToolMode::Heavy, PUSH_INTO_CHEST_SLOWLY),
-            // Pushed slowly into the side, about 1.2 m/s and 3 J, then held
-            // there: at most a light bruise.
-            expectations: ScenarioExpectations {
-                contacts: IntBand::at_least(1),
-                ..held
-            },
-            real: &[
-                check!(BreaksAnyBone, Never, FOREARM),
-                check!(OpensSkin, Never, BLUNT_SPLIT),
-            ],
-            bone_strength: 1.0,
-        },
-        Scenario {
-            name: "hammer_moderate_swing",
-            region: "torso",
-            intent: "speed",
-            play: gesture(ToolMode::Heavy, SWING_INTO_CHEST_MODERATELY),
-            // Swung at about 2.5 m/s, about 14 J, into the guard's elbow and the
-            // chest: a bruise.
-            expectations: held,
-            real: &[
-                check!(Bruises, Always, BRUISE),
-                check!(BreaksAnyBone, Never, FOREARM),
-                check!(OpensSkin, Rarely, BLUNT_SPLIT),
-            ],
-            bone_strength: 1.0,
-        },
-        Scenario {
-            name: "hammer_firm_swing",
-            region: "torso",
-            intent: "speed",
-            play: gesture(ToolMode::Heavy, SWING_INTO_CHEST_FIRMLY),
-            // Swung firmly, about 5 m/s and 54 J, into the guard's elbow and the
-            // chest: a deep bruise, and usually a broken forearm, which stands
-            // in front of the upper arm in the guard and takes the blow at 2.7
-            // times what breaks one.
-            expectations: held,
-            real: &[
-                check!(Bruises, Always, BRUISE),
-                check!(Breaks(BonePart::Forearm), Usually, FOREARM),
-                check!(SplitsSkinWithoutBreak, Rarely, BLUNT_SPLIT),
-                // A break it only just makes seldom comes out open.
-                check!(OpenFracture, Rarely, IRON_OPEN),
-            ],
-            bone_strength: 1.0,
-        },
-        Scenario {
-            name: "hammer_finger_lands",
-            region: "torso",
-            intent: "touch",
-            play: gesture(ToolMode::Heavy, FINGER_LANDS_ON_CHEST),
-            // A finger put down on the chest, far from where the hammer
-            // rested, takes the hammer up there; it is not flung across
-            // through the arm, and gripped inside the body it passes through.
-            expectations: ScenarioExpectations {
-                contacts: IntBand::range(0, 0),
-                bone_fractures: IntBand::range(0, 0),
-                skin_tears: IntBand::range(0, 0),
-                contusion_events: IntBand::range(0, 0),
-                ..steady
-            },
-            real: &[],
-            bone_strength: 1.0,
-        },
-        Scenario {
-            name: "hammer_first_touch",
-            region: "torso",
-            intent: "touch",
-            play: gesture(ToolMode::Heavy, FIRST_TOUCH_ON_CHEST),
-            // A tool first taken up inside the body passes through it rather
-            // than appearing in the flesh and blasting it apart, as the first
-            // touch on a phone used to, when it also rebuilt the body for
-            // finger-sized buttons.
-            expectations: ScenarioExpectations {
-                contacts: IntBand::range(0, 0),
-                bone_fractures: IntBand::range(0, 0),
-                skin_tears: IntBand::range(0, 0),
-                contusion_events: IntBand::range(0, 0),
-                ..steady
-            },
-            real: &[],
-            bone_strength: 1.0,
-        },
-        Scenario {
-            name: "hammer_into_wound",
-            region: "torso",
-            intent: "wound",
-            play: gesture(ToolMode::Heavy, DRAG_INTO_A_WOUND),
-            // Dragged into a wound its own blows smashed open and held there,
-            // the sledgehammer comes to the hand: flesh torn away is not there
-            // to hold it back, as it used to, like a swamp, 33 px behind. Where
-            // the blows left the arm's outer flesh whole, the hammer rests on
-            // it; where the arm keeps its guard, the elbow it smashed stops
-            // the hammer short of the hand, up to about 57 px out (median
-            // 3 px across the sweep).
-            expectations: ScenarioExpectations {
-                contacts: IntBand::at_least(1),
-                final_lag: DoubleBand::range(0.0, 60.0),
-                ..steady
-            },
-            real: &[],
-            bone_strength: 1.0,
-        },
-        Scenario {
-            name: "bat_firm_swing",
-            region: "torso",
-            intent: "speed",
-            play: gesture(ToolMode::Blunt, SWING_INTO_CHEST_FIRMLY),
-            // The lighter bat swung at about 5 m/s, about 10 J, into the guard's
-            // elbow: a bruise. Its barrel reaches up the raised forearm, which
-            // half that energy rarely breaks.
-            expectations: held,
-            real: &[
-                check!(Bruises, Always, BRUISE),
-                check!(Breaks(BonePart::UpperArm), Never, UPPER_ARM),
-                check!(Breaks(BonePart::Forearm), Rarely, FOREARM),
-                check!(OpensSkin, Rarely, BLUNT_SPLIT),
-            ],
-            bone_strength: 1.0,
-        },
-        Scenario {
-            name: "bat_hard_swing",
-            region: "torso",
-            intent: "high",
-            play: Play::Swing(
-                strike(ToolMode::Blunt, (-0.700, 0.315), (0.200, 0.315), 6, 60),
-                None,
-            ),
-            // An ordinary man's hard bat swing, about 16 m/s and 110 J, across
-            // the guard's elbow into the chest.
-            expectations: e,
-            real: &[
-                check!(Bruises, Always, BRUISE),
-                check!(Breaks(BonePart::UpperArm), Sometimes, BAT_ASSAULTS),
-                check!(OpenFracture, Rarely, BAT_OPEN),
-                // The arm takes the blow before the chest.
-                check!(Breaks(BonePart::Rib), Rarely, RIBS),
-            ],
-            bone_strength: 1.0,
-        },
-        Scenario {
-            name: "bat_hard_forearm",
-            region: "arm",
-            intent: "high",
-            play: Play::Swing(
-                strike(ToolMode::Blunt, (-0.700, 0.175), (0.200, 0.175), 6, 60),
-                None,
-            ),
-            // The same hard swing into the forearm raised in the guard, the
-            // bone bats break most often: a forearm raised to ward off a blow
-            // breaks (the nightstick fracture, the ulna broken by a blow it
-            // blocked). The upright bat's barrel hangs below the point the
-            // hand drives, so the swing runs level with the wrist to land the
-            // barrel on the forearm and fist; level with the forearm's middle
-            // it also struck the elbow below and broke the upper arm in 39
-            // of 45 runs.
-            expectations: e,
-            real: &[
-                check!(Bruises, Always, BRUISE),
-                check!(Breaks(BonePart::Forearm), Always, BAT_ASSAULTS),
-                check!(OpenFracture, Rarely, BAT_OPEN),
-                check!(DropsGuard, Always, ARM_DROPS),
-            ],
-            bone_strength: 1.0,
-        },
-        Scenario {
-            name: "bat_moderate_forearm",
-            region: "arm",
-            intent: "medium",
-            play: Play::Swing(
-                strike(ToolMode::Blunt, (-0.360, 0.240), (0.200, 0.240), 9, 60),
-                None,
-            ),
-            // A bat at about 7 m/s, about 21 J, into the forearm raised in the
-            // guard: about what breaks one.
-            expectations: e,
-            real: &[
-                check!(Bruises, Always, BRUISE),
-                check!(Breaks(BonePart::Forearm), Sometimes, FOREARM),
-                check!(OpenFracture, Rarely, BAT_OPEN),
-            ],
-            bone_strength: 1.0,
-        },
-        Scenario {
-            name: "hammer_forearm",
-            region: "arm",
-            intent: "medium",
-            play: Play::Swing(
-                strike(ToolMode::Heavy, (-0.300, 0.240), (0.050, 0.240), 12, 60),
-                None,
-            ),
-            // The sledgehammer at about 3 m/s, about 20 J, into the forearm
-            // raised in the guard: the blow that broke forearms in the
-            // laboratory, where they were held still.
-            expectations: e,
-            real: &[
-                check!(Bruises, Always, BRUISE),
-                check!(Breaks(BonePart::Forearm), Sometimes, FOREARM),
-                // A break it only just makes seldom comes out open.
-                check!(OpenFracture, Rarely, IRON_OPEN),
-            ],
-            bone_strength: 1.0,
-        },
-        Scenario {
-            name: "bat_hard_shin",
-            region: "leg",
-            intent: "high",
-            play: Play::Swing(
-                strike(ToolMode::Blunt, (-0.700, 0.830), (0.200, 0.830), 6, 60),
-                None,
-            ),
-            // The same hard swing into the outside of the shin, about as much
-            // as it takes: there the bone lies under about 30 mm of muscle,
-            // which softens the blow (`cover.rs`).
-            expectations: e,
-            real: &[
-                check!(Bruises, Always, BRUISE),
-                check!(Breaks(BonePart::Shin), Sometimes, SHIN_BAT),
-            ],
-            bone_strength: 1.0,
-        },
-        Scenario {
-            name: "knife_fast_slash",
-            region: "arm",
-            intent: "cut",
-            play: gesture(ToolMode::Sharp, SLASH_INTO_THE_ARM_FAST),
-            // A knife slashed into the raised forearm at about 7 m/s, a real
-            // slash's speed: it cuts deep but breaks no bone.
-            expectations: steady,
-            real: &[check!(OpensSkin, Always, SKIN_CUT)],
-            bone_strength: 1.0,
-        },
-        Scenario {
-            name: "knife_fast_thrust",
-            region: "leg",
-            intent: "cut",
-            play: gesture(ToolMode::Sharp, THRUST_INTO_THE_THIGH_FAST),
-            // A knife thrust into the thigh at about 7 m/s: it cuts deep but
-            // breaks no bone.
-            expectations: steady,
-            real: &[check!(OpensSkin, Always, SKIN_CUT)],
-            bone_strength: 1.0,
-        },
-        Scenario {
-            name: "bat_to_the_head",
-            region: "head",
-            intent: "stance",
-            play: Play::Swing(
-                strike(ToolMode::Blunt, (-0.400, -0.240), (0.100, 0.160), 9, 90),
-                None,
-            ),
-            // A bat at about 8 m/s, about 20 J, brought down on the side of
-            // the head over the guard's fist. The head is thrown aside on the
-            // neck, short of the neck's full sideways bend of about 42 degrees
-            // (normative range of motion), and the neck's muscles bring it
-            // back; the skull holds, since its side breaks at about 5 kN
-            // (Allsop et al. 1991).
-            expectations: ScenarioExpectations {
-                head_turn: DoubleBand::range(6.0, 45.0),
-                ..e
-            },
-            real: &[
-                check!(Bruises, Always, BRUISE),
-                check!(Breaks(BonePart::Skull), Rarely, SKULL),
-            ],
-            bone_strength: 1.0,
-        },
-        Scenario {
-            name: "bat_tap_on_the_guard",
-            region: "arm",
-            intent: "stance",
-            play: Play::Swing(
-                strike(ToolMode::Blunt, (-0.400, 0.240), (0.000, 0.240), 15, 90),
-                None,
-            ),
-            // A bat at about 3 m/s, about 4 J, into the forearm raised in the
-            // guard. It knocks the fist visibly aside, at least 10 px (about
-            // 3 cm; 13 px with the joints held as hinges, 16 px when they let
-            // the bones slide round each other), and the arm's muscles bring
-            // it back into the guard within the next second and a half, as an
-            // arm held against a push springs back (Bennett et al. 1992).
-            expectations: ScenarioExpectations {
-                fist_shift: DoubleBand::range(10.0, f64::INFINITY),
-                fist_offset: DoubleBand::range(0.0, 16.0),
-                ..e
-            },
-            real: &[
-                check!(BreaksAnyBone, Never, FOREARM),
-                check!(DropsGuard, Never, ARM_HELD),
-            ],
-            bone_strength: 1.0,
-        },
-        Scenario {
-            name: "punch_to_the_head",
-            region: "head",
-            intent: "punch",
-            play: gesture(ToolMode::Fist, PUNCH_TO_THE_HEAD),
-            // A hard bare-knuckle punch, about 8 m/s with 2.9 kg behind it
-            // (about 90 J), into the side of the head above the guard's fist,
-            // and straight back out. The head is knocked aside on the neck and
-            // the skull holds.
-            expectations: ScenarioExpectations {
-                head_turn: DoubleBand::range(6.0, 45.0),
-                ..punched
-            },
-            real: &[
-                check!(Bruises, Usually, BRUISE),
-                check!(OpensSkin, Rarely, PUNCH_CUT),
-                check!(Breaks(BonePart::Skull), Never, PUNCH_SKULL),
-            ],
-            bone_strength: 1.0,
-        },
-        Scenario {
-            name: "punch_on_the_guard",
-            region: "arm",
-            intent: "punch",
-            play: gesture(ToolMode::Fist, PUNCH_ON_THE_GUARD),
-            // The same punch into the forearm raised in the guard: it bruises
-            // the arm and knocks it aside, and the arm's muscles bring it back.
-            expectations: punched,
-            real: &[
-                check!(Bruises, Usually, BRUISE),
-                check!(OpensSkin, Rarely, PUNCH_BODY_CUT),
-                check!(Breaks(BonePart::Forearm), Never, PUNCH_GUARD),
-                check!(
-                    DropsGuard,
-                    Never,
-                    ARM_HELD,
-                    gap: "a blow this hard on the raised forearm tears the elbow, as the moderate bat's does: the bone's load and the soft joint's give pass the rule for a joint torn by a blow, and the forearm then swings loose"
-                ),
-            ],
-            bone_strength: 1.0,
-        },
-        Scenario {
-            name: "punch_to_the_ribs",
-            region: "torso",
-            intent: "punch",
-            play: gesture(ToolMode::Fist, PUNCH_TO_THE_RIBS),
-            // The same punch under the guard's elbow, into the side of the
-            // chest over the lowest ribs.
-            expectations: punched,
-            real: &[
-                check!(Bruises, Usually, BRUISE),
-                check!(OpensSkin, Rarely, PUNCH_BODY_CUT),
-                check!(Breaks(BonePart::Rib), Rarely, PUNCH_RIBS),
-            ],
-            bone_strength: 1.0,
-        },
-        Scenario {
-            name: "throws_a_punch_right",
-            region: "arm",
-            intent: "punch",
-            play: gesture(ToolMode::Heavy, PUNCH_RIGHT),
-            // The figure throws a straight punch with its right arm, out to
-            // its side at the height of a head beside it, into the air, and
-            // brings the arm back into its guard. Its own muscles throw it,
-            // as fast as an untrained man's hardest punch, and it hurts
-            // nothing.
-            expectations: ScenarioExpectations {
-                contacts: IntBand::range(0, 0),
-                fist_speed: DoubleBand::range(1829.0, 3562.0),
-                fist_offset: DoubleBand::range(0.0, 16.0),
-                ..steady
-            },
-            real: &[
-                check!(BreaksAnyBone, Never, PUNCH_SPEED),
-                check!(OpensSkin, Never, PUNCH_SPEED),
-                check!(DropsGuard, Never, ARM_HELD),
-            ],
-            bone_strength: 1.0,
-        },
-        Scenario {
-            name: "throws_a_punch_left",
-            region: "arm",
-            intent: "punch",
-            play: gesture(ToolMode::Heavy, PUNCH_LEFT),
-            // The same punch with the left arm, out to the left.
-            expectations: ScenarioExpectations {
-                contacts: IntBand::range(0, 0),
-                fist_speed: DoubleBand::range(1829.0, 3562.0),
-                fist_offset: DoubleBand::range(0.0, 16.0),
-                ..steady
-            },
-            real: &[
-                check!(BreaksAnyBone, Never, PUNCH_SPEED),
-                check!(OpensSkin, Never, PUNCH_SPEED),
-                check!(DropsGuard, Never, ARM_HELD),
-            ],
-            bone_strength: 1.0,
-        },
-    ]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3504,15 +2267,15 @@ mod tests {
     #[test]
     fn a_copied_body_plays_as_one_built_afresh() {
         let materials = Materials::default();
-        let mut fresh = create_layered_body(SCENARIO_WIDTH, SCENARIO_HEIGHT, materials);
-        let _first = settled_body(SCENARIO_WIDTH, SCENARIO_HEIGHT, materials);
-        let mut copy = settled_body(SCENARIO_WIDTH, SCENARIO_HEIGHT, materials);
-        let frame = body_frame(SCENARIO_WIDTH, SCENARIO_HEIGHT);
+        let mut fresh = create_lone_boxer(materials);
+        let _first = settled_body(materials);
+        let mut copy = settled_body(materials);
+        let frame = world_frame();
         let dt = materials.fixed_dt;
         for step in 0..40 {
-            // A hammer swung through the guard's elbow into the chest, so the
-            // copy is hurt as well as moved.
-            let at = frame.point(-0.40 + 0.04 * step as f64, 0.325);
+            // A hammer swung through his guard into the chest, so the copy is
+            // hurt as well as moved.
+            let at = frame.point(0.60 - 0.04 * step as f64, 0.30);
             let input = InputState {
                 active: true,
                 down: step >= 5,
@@ -3554,53 +2317,31 @@ mod tests {
         );
     }
 
-    /// The fist measures count from where each fist stood when the play
-    /// began, whatever it stood off its drawing then: measured from the
-    /// drawing, they took in the 10 px the fists sagged at rest in v0.9.
+    /// A gesture tells him his moves: `jab` and `cross` fire on the step after
+    /// the steps before them, read back as written, and stay the same arm's when
+    /// the gesture is mirrored for his mirror image.
     #[test]
-    fn fists_count_from_where_they_stood() {
-        let world = create_layered_body(SCENARIO_WIDTH, SCENARIO_HEIGHT, Materials::default());
-        let at_start = fists_off_their_place(&world);
-        for (shift, drop) in fist_offsets(&world, at_start) {
-            assert!(shift < 1e-9 && drop.abs() < 1e-9, "{shift} {drop}");
-        }
-        let stood_lower = [Vec2 { x: 0.0, y: 10.0 }; 2];
-        for ((shift, drop), off) in fist_offsets(&world, stood_lower).into_iter().zip(at_start) {
-            let expected = libm::hypot(off.x, off.y - 10.0);
-            assert!(
-                (shift - expected).abs() < 1e-9,
-                "{shift} against {expected}"
-            );
-            assert!((drop - (off.y - 10.0)).abs() < 1e-9);
-        }
-    }
-
-    /// A gesture can throw punches: `punch=left` and `punch=right` fire on
-    /// the step after the steps before them, read back as written, and swap
-    /// arms when the gesture is mirrored.
-    #[test]
-    fn gestures_throw_punches() {
-        let gesture =
-            Gesture::parse("fist:-0.4,0.3:wait=5:punch=right:wait=3:punch=left:wait=9").unwrap();
+    fn gestures_tell_him_his_moves() {
+        let gesture = Gesture::parse("fist:-0.4,0.3:wait=5:cross:wait=3:jab:wait=9").unwrap();
         assert_eq!(gesture.tool, ToolMode::Fist);
-        let thrown: Vec<(i32, Limb)> = (0..gesture.frames())
-            .flat_map(|frame| {
-                gesture
-                    .punches(frame)
-                    .into_iter()
-                    .flatten()
-                    .map(move |limb| (frame, limb))
-            })
-            .collect();
-        assert_eq!(thrown, vec![(5, Limb::RightArm), (8, Limb::LeftArm)]);
+        let told = |gesture: &Gesture| -> Vec<(i32, (usize, Move))> {
+            (0..gesture.frames())
+                .flat_map(|frame| {
+                    let moves = gesture.moves(frame).into_iter().flatten();
+                    moves.map(move |made| (frame, made))
+                })
+                .collect()
+        };
+        let moves = vec![(5, (0, Move::Cross)), (8, (0, Move::Jab))];
+        assert_eq!(told(&gesture), moves);
         assert_eq!(Gesture::parse(&gesture.to_string()).unwrap(), gesture);
-        let mirrored = gesture.mirrored();
-        assert_eq!(mirrored.punches(5)[0], Some(Limb::LeftArm));
-        assert_eq!(mirrored.punches(8)[0], Some(Limb::RightArm));
-        // Both arms punching on the same step both punch: holding one punch
-        // a step, the second was lost.
-        let both = Gesture::parse("fist:-0.4,0.3:wait=2:punch=right:punch=left:wait=4").unwrap();
-        assert_eq!(both.punches(2), [Some(Limb::RightArm), Some(Limb::LeftArm)]);
+        assert_eq!(told(&gesture.mirrored()), moves);
+        // Both on the same step are both told.
+        let both = Gesture::parse("fist:-0.4,0.3:wait=2:cross:jab:wait=4").unwrap();
+        assert_eq!(
+            both.moves(2)[..2],
+            [Some((0, Move::Cross)), Some((0, Move::Jab))]
+        );
     }
 
     #[test]
@@ -3667,7 +2408,7 @@ mod tests {
         assert!(down && (u - 0.1).abs() < 1.0e-12);
         assert_eq!(gesture.hand(5), ((0.4, 0.5), true));
         assert_eq!(gesture.hand(6), ((0.4, 0.5), false));
-        let body = body_frame(SCENARIO_WIDTH, SCENARIO_HEIGHT);
+        let body = world_frame();
         assert!(gesture.input(0, body).active);
     }
 
@@ -3682,11 +2423,11 @@ mod tests {
 
     #[test]
     fn scenario_input_holds_through_then_lets_go_and_plays_the_followup() {
-        let scenario = scenario("thigh_cut_rebleed").unwrap();
+        let scenario = scenario("boxer_cut_thigh_bleeds_again").unwrap();
         let dt = 1.0 / 60.0;
-        let body = body_frame(SCENARIO_WIDTH, SCENARIO_HEIGHT);
+        let body = world_frame();
         let Play::Swing(first, Some(followup)) = scenario.play else {
-            panic!("thigh_cut_rebleed plays two swings");
+            panic!("boxer_cut_thigh_bleeds_again plays two swings");
         };
         assert!(!scenario.input(first.windup_frames - 1, dt, body).down);
         assert!(scenario.input(first.windup_frames, dt, body).down);

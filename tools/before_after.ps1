@@ -25,27 +25,27 @@ last one before it. A strip with an empty frame, as the app saves while the
 display sleeps, stops the sheet.
 
 .EXAMPLE
-.\tools\before_after.ps1 -Scenario bat_hard_forearm -Every 12 -Frames 72 -Crop 400,30,480,590
+.\tools\before_after.ps1 -Scenario boxer_bat_hard_on_the_guard -Every 12 -Frames 144 -Crop 500,50,480,600
 A scenario both sides have, every 12 steps up to step 72, showing the body.
 
 .EXAMPLE
-.\tools\before_after.ps1 -Strike "bat:-0.4,-0.24:0.1,0.16:frames=9:settle=90" -Every 16 -Frames 96 -Name head
+.\tools\before_after.ps1 -Strike "bat:0.60,-0.10:0.05,0.10:frames=9:settle=90" -Every 16 -Frames 96 -Name head
 One custom swing on both sides.
 
 .EXAMPLE
-.\tools\before_after.ps1 -Scenario bat_hard_shin -Variant -0.0100,0.0000,1.25 -Every 1 -Frames 24 -Steps 16,18,19,20,22
+.\tools\before_after.ps1 -Scenario boxer_bat_hard_on_the_shin -Variant -0.0100,0.0000,0.80 -Every 1 -Frames 96 -Steps 72,76,80,84,92
 One run of the sweep, as the sweep report names it, around its blow.
 
 .EXAMPLE
-.\tools\before_after.ps1 -Scenario bat_tap_on_the_guard -RefScenario bat_moderate_forearm -Every 15
+.\tools\before_after.ps1 -Scenario boxer_bat_taps_the_guard -RefScenario boxer_bat_on_the_guard -Every 15
 A new scenario against the nearest one the commit has.
 
 .EXAMPLE
-.\tools\before_after.ps1 -Scenario punch_to_the_head -RefGesture "bat:-0.44,0.06:wait=10:down:0,0.06/6:-0.44,0.06/10:up:wait=80" -Every 6
+.\tools\before_after.ps1 -Scenario boxer_fist_on_the_head -RefGesture "bat:0.62,0.09:wait=10:down:0.10,0.09/6:0.62,0.09/10:up:wait=80" -Every 6
 A new scenario with a new tool against the bat swung the same way.
 
 .EXAMPLE
-.\tools\before_after.ps1 -Scenario punch_to_the_head -RefGesture "bat:-0.44,0.06:wait=10:down:0,0.06/6:-0.44,0.06/10:up:wait=80" -Every 1 -Frames 106 -Steps 14,16,18,21,40,106
+.\tools\before_after.ps1 -Scenario boxer_fist_on_the_head -RefGesture "bat:0.62,0.09:wait=10:down:0.10,0.09/6:0.62,0.09/10:up:wait=80" -Every 1 -Frames 106 -Steps 14,16,18,21,40,106
 The same, showing only the steps around the blow.
 #>
 param(

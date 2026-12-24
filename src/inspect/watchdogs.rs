@@ -8,8 +8,8 @@ use std::collections::HashMap;
 use super::bare::{bare_bones, shows_through_whole_skin};
 use super::blame::BlameTarget;
 use super::names::{subject_name, subject_spec};
-use crate::scenarios::{inside_the_skin, BLOOD_VOLUME_ML, GUARD_DROP_PX};
-use crate::simulation::{BonePart, Limb, Subject, Vec2, World, BONE_SHOWS_PX};
+use crate::scenarios::{inside_the_skin, BLOOD_VOLUME_ML, LIVING_SPEED};
+use crate::simulation::{Subject, Vec2, World, BONE_SHOWS_PX};
 
 /// What a watchdog checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -42,15 +42,8 @@ pub enum Watchdog {
     JointApart,
     /// Living flesh turned inside out: a triangle facing the other way from
     /// how it was built, by at least a quarter of its area. Less is a crease
-    /// folding in the flat body's skin, as at the guard's armpit.
+    /// folding in the skin.
     InsideOut,
-    /// Nothing has touched the body for a second and a half, and its tissue
-    /// is still moving faster than 40 px/s (about 12 cm/s).
-    Restless,
-    /// Nothing has touched the body for a second and a half, and an arm
-    /// with no broken bone or loosened joint holds its fist out of the
-    /// guard (`GUARD_DROP_PX`).
-    GuardLost,
     /// The blood shown and the blood no longer shown do not add up to what
     /// was let out, or more was let out than lost.
     BloodLedger,
@@ -73,7 +66,7 @@ impl crate::words::Words for Watchdog {
 
 impl Watchdog {
     /// Every watchdog, in the order reports list them.
-    pub const ALL: [Watchdog; 11] = [
+    pub const ALL: [Watchdog; 9] = [
         Watchdog::NotFinite,
         Watchdog::Flung,
         Watchdog::BoneLeftBody,
@@ -82,8 +75,6 @@ impl Watchdog {
         Watchdog::BoneShows,
         Watchdog::JointApart,
         Watchdog::InsideOut,
-        Watchdog::Restless,
-        Watchdog::GuardLost,
         Watchdog::BloodLedger,
     ];
 
@@ -98,8 +89,6 @@ impl Watchdog {
             Watchdog::BoneShows => "bone_shows",
             Watchdog::JointApart => "joint_apart",
             Watchdog::InsideOut => "inside_out",
-            Watchdog::Restless => "restless",
-            Watchdog::GuardLost => "guard_lost",
             Watchdog::BloodLedger => "blood_ledger",
         }
     }
@@ -122,8 +111,6 @@ impl Watchdog {
             Watchdog::BoneShows => "bone showing through whole skin",
             Watchdog::JointApart => "a whole joint pulled apart",
             Watchdog::InsideOut => "flesh turned inside out",
-            Watchdog::Restless => "still moving with nothing touching it",
-            Watchdog::GuardLost => "an unhurt arm out of its guard at rest",
             Watchdog::BloodLedger => "blood does not add up",
         }
     }
@@ -157,7 +144,7 @@ impl Watchdog {
     pub fn measure(self, value: f64, limit: f64) -> String {
         match self {
             Watchdog::NotFinite => "not a number".to_string(),
-            Watchdog::Flung | Watchdog::Restless => {
+            Watchdog::Flung => {
                 format!("{value:.0} px/s (limit {limit:.0})")
             }
             Watchdog::BoneLeftBody => format!("{value:.0} px from all flesh (limit {limit:.0})"),
@@ -169,7 +156,6 @@ impl Watchdog {
             Watchdog::InsideOut => {
                 format!("{:.0}% of its area turned over", value * 100.0)
             }
-            Watchdog::GuardLost => format!("fist {value:.0} px off (limit {limit:.0})"),
             Watchdog::BloodLedger => format!("{value:.6} ml off"),
         }
     }
@@ -245,13 +231,8 @@ pub fn watchdog_lines(world: &World, trips: &[Trip]) -> Vec<String> {
         .collect()
 }
 
-/// How long nothing must touch the body before it should be at rest, in
-/// frames.
-const QUIET_FRAMES: i32 = 90;
-/// The fastest tissue may move at rest, in pixels per second.
-const RESTLESS_SPEED: f64 = 40.0;
 /// The slowest speed that counts as flung, in pixels per second.
-const FLUNG_FLOOR: f64 = 1000.0;
+const FLUNG_FLOOR: f64 = 2.0 * LIVING_SPEED;
 /// How far a triangle must reach, in square pixels, to say which way it
 /// faces.
 const FACING_AREA: f64 = 1.0;
@@ -267,8 +248,6 @@ pub struct Watchdogs {
     fastest_tool: f64,
     /// The farthest any piece of broken bone got from all flesh so far.
     farthest_piece: f64,
-    /// Frames since the tool last touched the body.
-    quiet: i32,
     trips: Vec<Trip>,
     tripped: HashMap<(Watchdog, Subject), usize>,
 }
@@ -361,28 +340,12 @@ impl Watchdogs {
     /// Checks `world` as frame `frame` left it.
     pub fn check(&mut self, frame: i32, world: &World) {
         let debug = world.debug();
-        self.fastest_tool = self
-            .fastest_tool
-            .max(debug.striker_speed)
-            .max(debug.punch_speed);
-        // A body throwing a punch moves on purpose: it is not left alone to
-        // come to rest until it is upright again.
-        let punching = [Limb::LeftArm, Limb::RightArm]
-            .iter()
-            .any(|&arm| world.punch(0, arm).is_some());
-        if debug.tissue_contacts + debug.bone_contacts > 0 || punching {
-            self.quiet = 0;
-        } else {
-            self.quiet += 1;
-        }
+        self.fastest_tool = self.fastest_tool.max(debug.striker_speed);
         self.check_motion(frame, world);
         self.check_bones(frame, world);
         self.check_bare(frame, world);
         self.check_joints(frame, world);
         self.check_flesh(frame, world);
-        if self.quiet >= QUIET_FRAMES {
-            self.check_rest(frame, world);
-        }
         self.check_blood(frame, world);
         self.remember(world);
     }
@@ -525,8 +488,10 @@ impl Watchdogs {
             };
             // How far the second bone's end has moved from where it was built
             // on the first, any way: a joint held as a hinge can be pushed
-            // off its place sideways as well as pulled open.
-            let slip = world.joint_slip(index).unwrap_or(0.0);
+            // off its place sideways as well as pulled open. A side-view
+            // fighter's neck gives as a real one does, and is judged by the
+            // load it carries, as the engine judges it.
+            let slip = world.joint_slip_under_load(index).unwrap_or(0.0);
             if slip > spacing {
                 self.trip(
                     Watchdog::JointApart,
@@ -567,68 +532,6 @@ impl Watchdogs {
                     turned,
                     TURNED_OVER,
                 );
-            }
-        }
-    }
-
-    /// A body nothing has touched for a while is still, and holds its guard.
-    fn check_rest(&mut self, frame: i32, world: &World) {
-        let dt = world.materials().fixed_dt.max(1.0e-9);
-        let fastest = world
-            .points()
-            .iter()
-            .enumerate()
-            .filter(|(_, point)| !point.pinned)
-            .filter_map(|(index, point)| {
-                let last = self.last_points.get(index)?;
-                Some((index, span(point.position, *last) / dt))
-            })
-            .max_by(|p, q| p.1.total_cmp(&q.1));
-        if let Some((index, speed)) = fastest {
-            if speed > RESTLESS_SPEED {
-                self.trip(
-                    Watchdog::Restless,
-                    Subject::Point(index),
-                    frame,
-                    world.points()[index].position,
-                    speed,
-                    RESTLESS_SPEED,
-                );
-            }
-        }
-        for (body, arm) in (0..world.body_count())
-            .flat_map(|body| [Limb::LeftArm, Limb::RightArm].map(|arm| (body, arm)))
-        {
-            let of_body = |bone: usize| {
-                world
-                    .bones()
-                    .get(bone)
-                    .is_some_and(|bone| bone.body as usize == body)
-            };
-            let hurt = world.limp(body, arm)
-                || world.bone_joints().iter().any(|joint| {
-                    joint.drive.limb == arm
-                        && of_body(joint.a)
-                        && (joint.broken || joint.post_fracture_limited || joint.subluxated)
-                });
-            if hurt {
-                continue;
-            }
-            let fist = world.bones().iter().enumerate().find(|(_, bone)| {
-                bone.part == BonePart::Hand && bone.limb == arm && bone.body as usize == body
-            });
-            if let Some((index, bone)) = fist {
-                let off = span(bone.b, bone.home_b);
-                if off > GUARD_DROP_PX {
-                    self.trip(
-                        Watchdog::GuardLost,
-                        Subject::Bone(index),
-                        frame,
-                        bone.b,
-                        off,
-                        GUARD_DROP_PX,
-                    );
-                }
             }
         }
     }

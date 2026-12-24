@@ -15,7 +15,7 @@
 //!                                     was; with --sweep, their spread
 //!   --gesture TOOL:U,V[:STEP...]      the same for a gesture played the way the
 //!                                     app is (steps: U,V/N, down, up, wait=N,
-//!                                     punch=left, punch=right);
+//!                                     jab, cross, step=in, step=out);
 //!                                     writes strike_custom_frames.csv too
 //!   --sound DIR                       instead, write what each scenario (or the
 //!                                     custom swing) sounds like in the app as
@@ -27,9 +27,6 @@
 //!                                     its path, on bones STRENGTH times as strong
 //!                                     (the sweep CSV's first columns), to look
 //!                                     into a run the sweep found out of band
-//!   --mirrored                        play the selected scenarios mirrored left
-//!                                     to right, as the moved-body tests do,
-//!                                     to look into a run they found differs
 //!   --fastest SPEED                   also print each frame on which some tissue
 //!                                     moved faster than SPEED px/s: which point,
 //!                                     its layer, weight, and what holds it
@@ -46,8 +43,8 @@
 //!                                     on giving one energy is what flings it
 //!   --stance N                        also print, every N frames, how the body
 //!                                     holds its stance: each joint's turn off
-//!                                     the guard and its muscles' torque, the
-//!                                     hips' and fists' offsets, the flesh's
+//!                                     where it was built and its muscles'
+//!                                     torque, the fists' offsets, the flesh's
 //!                                     sag off its bones, and the fastest tissue
 //!   --journal                         also print what happened, frame by frame:
 //!                                     each injury, where, what did it, and the
@@ -59,11 +56,19 @@
 //!   --why triangle:N[:FROM-TO]        side) over frames FROM to TO: each
 //!                                     phase's share beyond what it does at
 //!                                     rest, and the frames that moved it most
+//!   --push FROM-TO                    instead, print how hard each phase pushed
+//!                                     the whole body on frames FROM to TO, in
+//!                                     newtons across and down: only the floor,
+//!                                     the tool, and gravity can, so what the
+//!                                     others add up to is a push from nowhere,
+//!                                     by which a limb lifts itself
 //!   --moved                           instead, the moved-body tests: replay each
-//!                                     scenario's sweep with the body mirrored and
-//!                                     moved across the window, report where the
-//!                                     blows hurt it differently, and let a body
-//!                                     fall and drift free (strike_moved_report.txt)
+//!                                     scenario's sweep on the body's mirror image
+//!                                     and moved across the window, report where
+//!                                     the blows hurt it differently, and let a
+//!                                     body fall and drift free
+//!                                     (strike_moved_report.txt); with --quick,
+//!                                     9 runs a scenario each way instead of 45
 //!   --part K/N                        with --sweep, --moved, --random, or
 //!                                     --side-fights, play only the Kth of N
 //!                                     parts of its runs, every Nth of them, and
@@ -73,15 +78,13 @@
 //!                                     report the parts in these folders, one
 //!                                     --join each, writing the same files as one
 //!                                     run of the whole set
-//!   --twin mirrored|mirrored-body|across[=PX]
-//!                                     instead, play each selected scenario
-//!                                     beside a twin of the body mirrored left
-//!                                     to right (the same body, or built as
-//!                                     its mirror image as a second fighter
-//!                                     is), or moved PX px across (208 by
-//!                                     default), compare them frame by frame,
-//!                                     and print, phase by phase, where they
-//!                                     first moved things differently: the
+//!   --twin mirrored|across[=PX]       instead, play each selected scenario
+//!                                     beside a twin: the play and the body
+//!                                     mirrored left to right, as a second
+//!                                     fighter is built, or moved PX px across
+//!                                     (208 by default), compare them frame by
+//!                                     frame, and print, phase by phase, where
+//!                                     they first moved things differently: the
 //!                                     rule that is lopsided or reads where
 //!                                     the body stands; --twin-frame N explains
 //!                                     frame N instead
@@ -100,12 +103,16 @@
 //!                                     (all four, or those --tools names), in
 //!                                     each of two manners, five seconds of the
 //!                                     tool dragged over the body or of a blow
-//!                                     now and then, each once with the two punch
+//!                                     now and then, each once with his punch
 //!                                     keys pressed all the while and once
 //!                                     without; report in how many flesh was
 //!                                     thrown out of the picture or flung, or
 //!                                     bone came out, and plays to replay
-//!                                     (wild_plays_report.txt, wild_plays.csv)
+//!                                     (wild_plays_report.txt, wild_plays.csv);
+//!                                     with --list, only write each play's
+//!                                     number and script, to replay the one
+//!                                     that --part K/N, N as many as there are,
+//!                                     plays by itself
 //!   --side-fights N --race NAME=VALUE
 //!                                     instead, play each of the N fights twice at
 //!                                     once on one thread, a step of each in turn,
@@ -172,9 +179,8 @@
 //!                                     the play (0, the start, by default): bones
 //!                                     where they lie and how far from where they
 //!                                     were built, joints turned and slipped,
-//!                                     tendons against their slack, arteries,
-//!                                     flesh slid off each bone; WHAT is bones,
-//!                                     joints, tendons, vessels, ties, flesh=N
+//!                                     arteries, flesh slid off each bone; WHAT
+//!                                     is bones, joints, vessels, ties, flesh=N
 //!                                     (the flesh held to bone N), held=N (all
 //!                                     that holds point N of the flesh), or all
 //!   --mesh U,V[,R][:FRAME]            draw the skin's and the muscle's triangles
@@ -240,8 +246,7 @@ use record::Recorder;
 use rp::scenarios::{
     active_fluid_count, fastest_point_speed, free_fragment_count, inside_the_skin, run_on,
     scenarios, settled_body, spinning_fragment_count, tool_axis, tool_lag, tool_name,
-    tool_touching, Gesture, Play, Scenario, ScenarioResult, Strike, SCENARIO_HEIGHT,
-    SCENARIO_WIDTH,
+    tool_touching, Gesture, Play, Scenario, ScenarioResult, Strike, SCENARIO_WIDTH,
 };
 use rp::sound::{wav_bytes, CueKind, Foley, Heard, Mixdown, SoundBank};
 use std::env;
@@ -278,12 +283,12 @@ struct Options {
     phases: bool,
     /// One sweep run to play: along, across, and bone strength.
     variant: Option<(f64, f64, f64)>,
-    /// Play the scenarios mirrored left to right.
-    mirrored: bool,
     /// What to watch while the scenarios play.
     watch: Watch,
     /// What moved a point, bone, fiber, or joint, instead of playing.
     why: Option<rp::inspect::Why>,
+    /// Print what each phase pushed the whole body by over these frames.
+    push: Option<(i32, i32)>,
     /// The moved-body tests instead of playing.
     moved: bool,
     /// How the runs of a long set are shared out: all played here, a part of
@@ -355,7 +360,7 @@ fn main() {
         println!("the fighters the AI moves are moved by the AIs in {folder}");
     }
 
-    if options.list {
+    if options.list && options.wild.is_none() {
         for scenario in scenarios() {
             println!("{:<30} {}", scenario.name, scenario.play);
         }
@@ -416,7 +421,14 @@ fn main() {
         } else {
             &wild::TOOLS[..]
         };
-        wild::wild_plays(count, options.seed, tools, &output_dir, &options.share);
+        wild::wild_plays(
+            count,
+            options.seed,
+            tools,
+            &output_dir,
+            &options.share,
+            options.list,
+        );
         return;
     }
     if let Some(count) = options.side_fights {
@@ -475,11 +487,6 @@ fn main() {
     };
     // Mirrored after the variant's shift, as the moved-body tests mirror
     // each run of the sweep.
-    let selected: Vec<Scenario> = if options.mirrored {
-        selected.iter().map(Scenario::mirrored).collect()
-    } else {
-        selected
-    };
     if options.phases {
         time_phases(&selected, &output_dir);
         return;
@@ -490,8 +497,14 @@ fn main() {
         }
         return;
     }
+    if let Some(frames) = options.push {
+        for scenario in &selected {
+            report_pushes(scenario, frames);
+        }
+        return;
+    }
     if options.moved {
-        moved_body_tests(&selected, &output_dir, &options.share);
+        moved_body_tests(&selected, &output_dir, options.quick, &options.share);
         return;
     }
     if let Some(way) = options.twin {
@@ -568,9 +581,9 @@ fn parse_options() -> Result<Options, String> {
         list: false,
         phases: false,
         variant: None,
-        mirrored: false,
         watch: Watch::default(),
         why: None,
+        push: None,
         moved: false,
         share: Share::All,
         twin: None,
@@ -650,13 +663,17 @@ fn parse_options() -> Result<Options, String> {
                 let spec = args.next().ok_or("--trace needs point:N or bone:N")?;
                 options.watch.trace = Some(parse_trace(&spec)?);
             }
-            "--energy" => {
-                let spec = args.next().ok_or("--energy needs FROM-TO")?;
-                options.watch.energy = Some(
-                    spec.split_once('-')
-                        .and_then(|(from, to)| Some((from.parse().ok()?, to.parse().ok()?)))
-                        .ok_or_else(|| format!("--energy takes FROM-TO, got `{spec}`"))?,
-                );
+            "--energy" | "--push" => {
+                let spec = args.next().ok_or_else(|| format!("{arg} needs FROM-TO"))?;
+                let frames = spec
+                    .split_once('-')
+                    .and_then(|(from, to)| Some((from.parse().ok()?, to.parse().ok()?)))
+                    .ok_or_else(|| format!("{arg} takes FROM-TO, got `{spec}`"))?;
+                if arg == "--push" {
+                    options.push = Some(frames);
+                } else {
+                    options.watch.energy = Some(frames);
+                }
             }
             "--stance" => {
                 let every = args.next().ok_or("--stance needs a number of frames")?;
@@ -692,7 +709,7 @@ fn parse_options() -> Result<Options, String> {
             "--dump" => {
                 let spec = args
                     .next()
-                    .ok_or("--dump needs bones, joints, tendons, vessels, ties, or all")?;
+                    .ok_or("--dump needs bones, joints, vessels, ties, or all")?;
                 options.watch.dump = Some(Dump::parse(&spec)?);
             }
             "--mesh" => {
@@ -717,7 +734,6 @@ fn parse_options() -> Result<Options, String> {
                 let folder = args.next().ok_or("--join needs a folder of a --part run")?;
                 options.share = options.share.and_join(PathBuf::from(folder))?;
             }
-            "--mirrored" => options.mirrored = true,
             "--twin" => {
                 let way = args.next().ok_or("--twin needs mirrored or across")?;
                 options.twin = Some(twin::TwinWay::parse(&way)?);
@@ -834,11 +850,11 @@ fn check_grid_options(options: &Options) -> Result<(), String> {
         (options.moved, "--moved"),
         (options.twin.is_some(), "--twin"),
         (options.why.is_some(), "--why"),
+        (options.push.is_some(), "--push"),
         (options.phases, "--phases"),
         (options.sound.is_some(), "--sound"),
         (options.list, "--list"),
         (options.record.is_some(), "--record"),
-        (options.mirrored, "--mirrored"),
         (
             options.watch.any(),
             "--journal, --fastest, --trace, --energy, --stance, --dump, or --mesh",
@@ -888,24 +904,17 @@ fn play_scenarios(
         let mut recorder = record
             .filter(|_| selected.len() == 1)
             .and_then(|path| Recorder::start(path, scenario.name, &body));
-        let (world, result) = run_on(
-            body,
-            scenario,
-            SCENARIO_WIDTH,
-            SCENARIO_HEIGHT,
-            |frame, input, world| {
-                watch.report(scenario.name, frame, world, &last_positions);
-                watchdogs.check(frame, world);
-                if let Some(recorder) = recorder.as_mut() {
-                    recorder.frame(frame, world, watchdogs.trips());
-                }
-                if write_error.is_none() {
-                    write_error =
-                        write_frame(&mut csv, scenario, frame, input, world, &mut last_positions)
-                            .err();
-                }
-            },
-        );
+        let (world, result) = run_on(body, scenario, |frame, input, world| {
+            watch.report(scenario.name, frame, world, &last_positions);
+            watchdogs.check(frame, world);
+            if let Some(recorder) = recorder.as_mut() {
+                recorder.frame(frame, world, watchdogs.trips());
+            }
+            if write_error.is_none() {
+                write_error =
+                    write_frame(&mut csv, scenario, frame, input, world, &mut last_positions).err();
+            }
+        });
         if let Some(recorder) = recorder {
             recorder.finish();
         }
@@ -958,31 +967,27 @@ fn play_custom(scenario: &Scenario, output_dir: &Path, watch: Watch, record: Opt
     let mut last_positions = Vec::new();
     let body = watch.body(scenario);
     let mut watchdogs = rp::inspect::Watchdogs::new(&body);
+    let mut fares = Fares::default();
     let mut recorder = record.and_then(|path| Recorder::start(path, scenario.name, &body));
-    let (world, result) = run_on(
-        body,
-        scenario,
-        SCENARIO_WIDTH,
-        SCENARIO_HEIGHT,
-        |frame, input, world| {
-            watch.report(scenario.name, frame, world, &last_positions);
-            watchdogs.check(frame, world);
-            if let Some(recorder) = recorder.as_mut() {
-                recorder.frame(frame, world, watchdogs.trips());
-            }
-            if write_error.is_none() {
-                write_error = write_frame(
-                    &mut frames,
-                    scenario,
-                    frame,
-                    input,
-                    world,
-                    &mut last_positions,
-                )
-                .err();
-            }
-        },
-    );
+    let (world, result) = run_on(body, scenario, |frame, input, world| {
+        watch.report(scenario.name, frame, world, &last_positions);
+        watchdogs.check(frame, world);
+        fares.look(frame, world);
+        if let Some(recorder) = recorder.as_mut() {
+            recorder.frame(frame, world, watchdogs.trips());
+        }
+        if write_error.is_none() {
+            write_error = write_frame(
+                &mut frames,
+                scenario,
+                frame,
+                input,
+                world,
+                &mut last_positions,
+            )
+            .err();
+        }
+    });
     if let Some(error) = write_error {
         panic!("write custom frames: {error}");
     }
@@ -996,6 +1001,7 @@ fn play_custom(scenario: &Scenario, output_dir: &Path, watch: Watch, record: Opt
         println!("  {}", cut_quality(&result));
     }
     println!("  {}", steadiness(&result));
+    fares.report();
     report_pieces_out(&world);
     report_watchdogs(scenario, &world, watchdogs.trips());
     print_journal(&world);
@@ -1043,18 +1049,12 @@ fn listen(selected: &[Scenario], dir: &Path) {
                 let mut foley = Foley::new();
                 let mut mix = Mixdown::new(&bank, step_seconds);
                 let mut heard_all = Vec::new();
-                let body = settled_body(SCENARIO_WIDTH, SCENARIO_HEIGHT, scenario.materials());
-                run_on(
-                    body,
-                    scenario,
-                    SCENARIO_WIDTH,
-                    SCENARIO_HEIGHT,
-                    |_, _, world| {
-                        let heard = foley.hear(world);
-                        mix.step(&heard);
-                        heard_all.push(heard);
-                    },
-                );
+                let body = scenario.body();
+                run_on(body, scenario, |_, _, world| {
+                    let heard = foley.hear(world);
+                    mix.step(&heard);
+                    heard_all.push(heard);
+                });
                 let samples = mix.finish();
                 let path = dir.join(format!("{}.wav", scenario.name));
                 fs::write(&path, wav_bytes(&samples)).expect("write sound");
@@ -1129,15 +1129,9 @@ fn time_phases(selected: &[Scenario], output_dir: &Path) {
     let mut report = String::new();
     let mut scenario_lines = String::new();
     for scenario in selected {
-        let mut world = settled_body(SCENARIO_WIDTH, SCENARIO_HEIGHT, scenario.materials());
+        let mut world = scenario.body();
         world.time_phases(Some(now_ms));
-        let (world, _) = run_on(
-            world,
-            scenario,
-            SCENARIO_WIDTH,
-            SCENARIO_HEIGHT,
-            |_, _, _| {},
-        );
+        let (world, _) = run_on(world, scenario, |_, _, _| {});
         let times = world.phase_times();
         scenario_lines.push_str(&format!(
             "  {:<30} {:>7.3} {:>8.3}\n",

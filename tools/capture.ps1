@@ -21,19 +21,19 @@ fails, naming the first step that differs, when they are not.
 Rest pose, normal and anatomy views, 1280x720.
 
 .EXAMPLE
-.\tools\capture.ps1 -Scenario torso_heavy_high
+.\tools\capture.ps1 -Scenario boxer_hammer_on_the_guard
 A tuned scenario (strike_scenarios --list shows them).
 
 .EXAMPLE
-.\tools\capture.ps1 -Strike "hammer:-0.26,0.34:0.30,0.34:frames=14" -Sizes 800x600,1280x720,390x844
+.\tools\capture.ps1 -Strike "hammer:0.70,0.30:0.05,0.30:frames=14" -Sizes 800x600,1280x720,390x844
 A custom swing in body coordinates at three window sizes.
 
 .EXAMPLE
-.\tools\capture.ps1 -Gesture "bat:-0.3,0.3:wait=10:down:-0.08,0.3/15:-0.08,0.6/60:up:wait=20" -Every 5 -View normal
+.\tools\capture.ps1 -Gesture "bat:-0.5,0.3:wait=10:down:-0.08,0.3/15:-0.08,0.6/60:up:wait=20" -Every 5 -View normal
 A gesture played the way the app is, saved every 5 steps as a film strip.
 
 .EXAMPLE
-.\tools\capture.ps1 -Gesture "hammer:-0.6,0.9:wait=5:punch=right:wait=40" -Every 2 -Set punch_elbow_bend=0.4
+.\tools\capture.ps1 -Gesture "hammer:-0.6,0.9:wait=5:cross:wait=40" -Every 2 -Set muscle_fatigue=0
 A punch filmed with a setting changed, to see a change before making it the default.
 #>
 param(
