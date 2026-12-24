@@ -298,12 +298,13 @@ impl World {
         }
     }
 
-    /// The foot whose whole toes bone `bone` is, if it is any's.
+    /// The foot whose whole toes bone `bone` is, if it is any's, or the piece
+    /// of a broken one that carries them.
     pub(super) fn foot_of_toes(&self, bone: usize) -> Option<usize> {
-        self.fixed_bone(bone)?;
+        let on = self.fixed_bone(bone)?.on;
         (self.foot_holds.iter())
-            .find(|hold| hold.sprung.is_some_and(|toes| toes.bone == bone))
-            .map(|hold| hold.bone)
+            .any(|hold| hold.sprung.is_some_and(|toes| toes.bone == bone))
+            .then_some(on)
     }
 
     /// Bends each fighter's toes as far as the floor bends them where their
@@ -317,7 +318,8 @@ impl World {
             let Some(toes) = hold.sprung else {
                 continue;
             };
-            if self.fixed_bone(toes.bone).is_none() {
+            // Broken toes, or those of a broken foot, stay as they are bent.
+            if self.carrier(toes.bone) != hold.bone {
                 continue;
             }
             let foot = self.bones[hold.bone];
@@ -835,6 +837,36 @@ mod tests {
             );
         }
         assert!(world.springs.iter().all(|spring| !spring.broken));
+    }
+
+    /// A foot that breaks leaves its toes on its front piece, at its end and as
+    /// long as they are, but for how the broken piece gives, and they stay there
+    /// as he falls.
+    #[test]
+    fn a_broken_foot_keeps_its_toes_on_its_front_piece() {
+        let mut world = fighters();
+        let (hold, _, before) = foot(&world, 0, 1);
+        let toes = hold.sprung.unwrap().bone;
+        let length = distance(before.a, before.b);
+        let ahead = Vec2 { x: 0.0, y: -1.0 };
+        world.fracture_bone(hold.bone, 0.45, ahead, 3000.0);
+        let front = world.bones.iter().rposition(|bone| {
+            bone.part == BonePart::Foot && bone.fractured && !bone.splinter && bone.broken_start
+        });
+        let front = front.expect("a front piece");
+        assert_ne!(front, hold.bone);
+        let dt = world.materials.fixed_dt;
+        for step in 0..60 {
+            assert_eq!(world.carrier(toes), front);
+            let (own, piece) = (world.bones[toes], world.bones[front]);
+            let (off, long) = (distance(own.a, piece.b), distance(own.a, own.b));
+            assert!(
+                off < 0.1 * length && (long - length).abs() < 0.25 * length,
+                "{step} steps on, the toes are {long:.1} px long, not {length:.1}, and \
+                 {off:.1} px off their foot"
+            );
+            world.step(dt, &InputState::default(), SCENARIO_WIDTH);
+        }
     }
 
     /// How tall a fighter is, in pixels.

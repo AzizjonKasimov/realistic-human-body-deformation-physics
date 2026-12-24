@@ -2150,6 +2150,10 @@ impl World {
                         let foot = &mut self.bones[foot];
                         foot.b = add(foot.b, subtract(push, own));
                     }
+                } else if strike.dent.is_none() && self.vertebra_name(i).is_some() {
+                    self.bones[i] = bone;
+                    self.shove_slice(i, push);
+                    bone = self.bones[i];
                 } else if strike.dent.is_none() {
                     bone.a = add(bone.a, scale(push, (1.0 - middle) * reach));
                     bone.b = add(bone.b, scale(push, middle * reach));
@@ -2195,6 +2199,32 @@ impl World {
             }
         }
         (given, hardest)
+    }
+
+    /// Shoves the back's bone `bone` with its whole slice of the body, the
+    /// flesh held to it, by the momentum with which `push` moves the bone
+    /// alone (`sides.rs`). Shoved alone, the chest's top went up to 11 px at
+    /// once under a hammer, left its flesh and its arms behind, tore a
+    /// shoulder and the muscle off itself, and skin left at 78 m/s
+    /// (2026-12-24, `wild_plays_throw_none_of_the_boxers_flesh`).
+    fn shove_slice(&mut self, bone: usize, push: Vec2) {
+        // Between two steps no piece is measured: this step's first shove does
+        // it, and the substeps measure theirs afresh.
+        if self.bone_pieces.is_empty() {
+            self.measure_bone_pieces();
+        }
+        let own = self.bones[bone].mass;
+        let whole = (self.bone_pieces.get(bone))
+            .and_then(Option::as_ref)
+            .map_or(own, |piece| piece.mass.max(own));
+        let shift = scale(push, own / whole.max(EPSILON));
+        let segment = &mut self.bones[bone];
+        segment.a = add(segment.a, shift);
+        segment.b = add(segment.b, shift);
+        for &(point, share) in self.side_flesh.get(bone).map_or(&[][..], Vec::as_slice) {
+            let point = &mut self.points[point];
+            point.position = add(point.position, scale(shift, share));
+        }
     }
 
     /// Tissue a blunt tool presses into pushes back on it, split by mass, so a

@@ -372,6 +372,37 @@ impl World {
         }
     }
 
+    /// Moves what is fixed on bone `bone`, just broken in two, to the piece
+    /// that carries it now, where it lies: the one its joint went to
+    /// (`fracture_bone`), or none, if the break tore that joint. Left on the
+    /// first piece, a broken foot's toes hung on its heel, a third as long as
+    /// they are, and swung their skin round until it left at 575 m/s
+    /// (2026-12-24, `feet.rs`).
+    pub(super) fn split_fixed_bones(&mut self, bone: usize) {
+        for slot in 0..self.fixed_bones.len() {
+            let fixed = self.fixed_bones[slot];
+            let own = self.bones[fixed.bone];
+            if fixed.on != bone || usize::from(own.fixed) != slot + 1 {
+                continue;
+            }
+            let joint = &self.bone_joints[fixed.joint];
+            if joint.broken {
+                self.let_go_of_fixed_bone(fixed.bone);
+                continue;
+            }
+            let on = joint.a;
+            let piece = self.bones[on];
+            let b = bone_frame(piece.a, piece.b, own.b);
+            self.fixed_bones[slot] = FixedBone {
+                on,
+                a: bone_frame(piece.a, piece.b, own.a),
+                b,
+                b_began: b,
+                ..fixed
+            };
+        }
+    }
+
     /// Moves the far end of the fixed bone `bone` to the place `b` in the frame
     /// of the bone it is fixed on, where it is put next (`feet.rs`).
     pub(super) fn move_fixed_end(&mut self, bone: usize, b: (f64, f64)) {

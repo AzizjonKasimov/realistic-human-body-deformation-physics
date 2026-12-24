@@ -7653,6 +7653,7 @@ impl World {
             }
         }
         self.split_stance_at_break(bone_index, second_index, break_t);
+        self.split_fixed_bones(bone_index);
         self.let_go_of_broken_limb(old.body as usize, old.limb, old.part);
         // The periosteum and the muscle round a break hold its pieces
         // together: they bend and shift at the break but do not come apart.
