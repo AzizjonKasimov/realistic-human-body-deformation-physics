@@ -1298,7 +1298,7 @@ impl World {
     /// fist is still on its way and has landed on nothing yet: until it
     /// lands, the fist meets the other body only with its knuckles
     /// (`land_strikes`), unless it goes too slowly to land
-    /// (`World::too_slow_to_land`); once it has, it is a limb in the other's
+    /// (`World::cannot_land`); once it has, it is a limb in the other's
     /// way like any other (`clash.rs`), so it cannot sink into what it hit.
     /// Left to its knuckles alone while it followed through, a fist drove on
     /// into the head it had struck and dragged the skin of the face until it
@@ -1335,16 +1335,24 @@ impl World {
         hypot(sweep.x, sweep.y) / h.max(EPSILON) * self.mm_per_px() * 0.001
     }
 
-    /// Whether the fist on `hand` goes too slowly, over the substep `h` long,
-    /// to land on what it meets (`LANDING_SPEED`), and so presses on it as
-    /// any limb does: a contact too slow to count as a hit is still a
-    /// contact. Left to its knuckles, which then never landed, a cross
+    /// Whether the fist on `hand` cannot land on what it meets over the substep
+    /// `h` long, going too slowly (`LANDING_SPEED`) or not the way it points,
+    /// and so presses on it as any limb does: a contact that is no hit is still
+    /// a contact. Left to its knuckles, which then never landed, a cross
     /// setting off against a forehead that came forward into it pressed the
     /// skin in 3 px, down past the skull's outline, and bone showed through
-    /// whole skin (2026-12-22).
-    pub(super) fn too_slow_to_land(&self, hand: &BoneSegment, h: f64) -> bool {
-        let (from, to, _) = self.knuckles_swept(hand, Vec2 { x: 1.0, y: 0.0 });
-        self.swept_speed(subtract(to, from), h) <= LANDING_SPEED
+    /// whole skin (2026-12-22). So did a cross bent up at the wrist that came
+    /// forward and down over the top of a head at 2.3 m/s, its flesh pressed off
+    /// the hand's bone by the skull (2026-12-24).
+    pub(super) fn cannot_land(&self, hand: &BoneSegment, h: f64) -> bool {
+        let (from, to, heading) = self.knuckles_swept(hand, Vec2 { x: 1.0, y: 0.0 });
+        self.no_landing(subtract(to, from), heading, h)
+    }
+
+    /// Whether knuckles that went `sweep` in `h` seconds, the hand pointing
+    /// `heading`, land on nothing.
+    fn no_landing(&self, sweep: Vec2, heading: Vec2, h: f64) -> bool {
+        dot(sweep, heading) <= 0.0 || self.swept_speed(sweep, h) <= LANDING_SPEED
     }
 
     /// Gives `pieces` the momentum `push` at `at` as one rigid piece, over a
@@ -1636,7 +1644,7 @@ impl World {
     /// pressed against what it hit (`fist_in_flight`). Landing again on every
     /// step it followed through, the knuckles dragged the skin of the face
     /// until it split (15 of 42 crosses). A fist pushed backward lands on
-    /// nothing, nor does one going too slowly (`too_slow_to_land`).
+    /// nothing, nor does one going too slowly (`cannot_land`).
     fn sweep_to_a_touch(&self, body: usize, h: f64) -> Option<Sweep> {
         let state = &self.bodies[body];
         let (rig, mover) = (state.fighter.as_ref()?, state.mover.as_ref()?);
@@ -1653,7 +1661,7 @@ impl World {
         };
         let (from, to, heading) = self.knuckles_swept(bone, facing);
         let whole = subtract(to, from);
-        if dot(whole, heading) <= 0.0 || self.swept_speed(whole, h) <= LANDING_SPEED {
+        if self.no_landing(whole, heading, h) {
             return None;
         }
         let (touched_at, point, at) =
