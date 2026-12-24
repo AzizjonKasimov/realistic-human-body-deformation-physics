@@ -2170,16 +2170,8 @@ impl World {
                         .find(|(shoved, _)| *shoved == foot)
                         .map_or(Vec2::default(), |(_, own)| *own);
                     if hypot(push.x, push.y) > hypot(own.x, own.y) {
-                        let foot = &mut self.bones[foot];
-                        let along = subtract(foot.b, foot.a);
-                        let long = hypot(along.x, along.y);
-                        foot.b = add(foot.b, subtract(push, own));
-                        // Pushed back along the foot, they take the heel with
-                        // them: the ball shoved alone squeezed the foot to a
-                        // tenth of its length, and it broke so.
-                        let along = subtract(foot.b, foot.a);
-                        let now = hypot(along.x, along.y).max(EPSILON);
-                        foot.a = add(foot.a, scale(along, (now - long) / now));
+                        let shift = subtract(push, own);
+                        self.shove_with_flesh(foot, shift);
                     }
                     feet_shoved.push((foot, own));
                 } else if strike.dent.is_none() && self.vertebra_name(i).is_some() {
@@ -2239,23 +2231,17 @@ impl World {
         (given, hardest)
     }
 
-    /// Shoves the back's bone `bone` with its whole slice of the body, the
-    /// flesh held to it, by the momentum with which `push` moves the bone
-    /// alone (`sides.rs`). Shoved alone, the chest's top went up to 11 px at
-    /// once under a hammer, left its flesh and its arms behind, tore a
-    /// shoulder and the muscle off itself, and skin left at 78 m/s
-    /// (2026-12-24, `wild_plays_throw_none_of_the_boxers_flesh`).
-    fn shove_slice(&mut self, bone: usize, push: Vec2) {
+    /// Moves bone `bone` by `shift` with the flesh held to it, each point by
+    /// its share of the bone: how a tool shoves a foot out of its way by its
+    /// toes. Moved alone, the bones left their skin behind, and a bat swept at
+    /// a foot left its toes outside it in 36 of 45 runs, against none
+    /// (2026-12-24, `boxer_bat_sweeps_the_foot`).
+    fn shove_with_flesh(&mut self, bone: usize, shift: Vec2) {
         // Between two steps no piece is measured: this step's first shove does
         // it, and the substeps measure theirs afresh.
         if self.bone_pieces.is_empty() {
             self.measure_bone_pieces();
         }
-        let own = self.bones[bone].mass;
-        let whole = (self.bone_pieces.get(bone))
-            .and_then(Option::as_ref)
-            .map_or(own, |piece| piece.mass.max(own));
-        let shift = scale(push, own / whole.max(EPSILON));
         let segment = &mut self.bones[bone];
         segment.a = add(segment.a, shift);
         segment.b = add(segment.b, shift);
@@ -2263,6 +2249,23 @@ impl World {
             let point = &mut self.points[point];
             point.position = add(point.position, scale(shift, share));
         }
+    }
+
+    /// Shoves the back's bone `bone` with its whole slice of the body, the
+    /// flesh held to it, by the momentum with which `push` moves the bone
+    /// alone (`sides.rs`). Shoved alone, the chest's top went up to 11 px at
+    /// once under a hammer, left its flesh and its arms behind, tore a
+    /// shoulder and the muscle off itself, and skin left at 78 m/s
+    /// (2026-12-24, `wild_plays_throw_none_of_the_boxers_flesh`).
+    fn shove_slice(&mut self, bone: usize, push: Vec2) {
+        if self.bone_pieces.is_empty() {
+            self.measure_bone_pieces();
+        }
+        let own = self.bones[bone].mass;
+        let whole = (self.bone_pieces.get(bone))
+            .and_then(Option::as_ref)
+            .map_or(own, |piece| piece.mass.max(own));
+        self.shove_with_flesh(bone, scale(push, own / whole.max(EPSILON)));
     }
 
     /// Tissue a blunt tool presses into pushes back on it, split by mass, so a

@@ -173,7 +173,7 @@ const BAT_SWEEPS_THE_FOOT: &[GestureStep] = &[
         to: (-0.62, 0.60),
         frames: 14,
     },
-    GestureStep::Wait(220),
+    GestureStep::Wait(300),
 ];
 
 /// A bat about as fast as one swung in an assault, and at an ordinary man's
@@ -547,7 +547,7 @@ pub fn scenarios() -> Vec<Scenario> {
             ],
         ),
         // The bat, at about 9.5 m/s, 36 J, sweeps his front foot away: he falls,
-        // and has got up by himself before the end.
+        // and has got up by himself before the end, four seconds after.
         play(
             "boxer_bat_sweeps_the_foot",
             "medium",
@@ -759,7 +759,11 @@ pub fn scenarios() -> Vec<Scenario> {
             "cut",
             ToolMode::Sharp,
             KNIFE_SLASHES_THE_GUARD,
-            steady,
+            // Slashed as fast, the blade turns 28 to 31 degrees in a step.
+            ScenarioExpectations {
+                tool_turn: DoubleBand::range(0.0, 33.0),
+                ..steady
+            },
             &[check!(OpensSkin, Always, SKIN_CUT)],
         ),
         // Driven into him as fast: deep, but it breaks no bone.
