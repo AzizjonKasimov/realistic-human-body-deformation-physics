@@ -700,33 +700,62 @@ fn step_findings(steps: &[StepFeet; 2]) -> Vec<Finding> {
     }]
 }
 
-/// The run's training log beside `RP_AIS` (`one_ai_log.csv`): falls and
-/// head hits a fighter-minute in practice, the first minute's and the last
-/// minute's.
-fn training_trend(folder: &std::path::Path) -> Option<((f64, f64), (f64, f64))> {
-    let text = std::fs::read_to_string(folder.parent()?.join("one_ai_log.csv")).ok()?;
-    let rows: Vec<(f64, f64, f64)> = text
-        .lines()
-        .skip(1)
+/// Falls and head hits a fighter-minute in practice, over the first minute of
+/// a training and over its last.
+type Trend = ((f64, f64), (f64, f64));
+
+/// What the run's training log beside `RP_AIS` (`one_ai_log.csv`) says.
+fn training_trend(folder: &std::path::Path) -> Option<Trend> {
+    trend_in(&std::fs::read_to_string(folder.parent()?.join("one_ai_log.csv")).ok()?)
+}
+
+/// What a training log says, its columns found by their names: the logs of
+/// 2026-12-24 and before have more of them, the style judge's.
+fn trend_in(log: &str) -> Option<Trend> {
+    let mut lines = log.lines();
+    let names: Vec<&str> = lines.next()?.split(',').collect();
+    let column = |name: &str| names.iter().position(|&each| each == name);
+    let minutes = column("minutes")?;
+    let falls = column("falls_a_minute")?;
+    let hits = column("head_hits_a_minute")?;
+    let rows: Vec<[f64; 3]> = lines
         .filter_map(|line| {
             let cells: Vec<&str> = line.split(',').collect();
-            Some((
-                cells.get(1)?.parse().ok()?,
-                cells.get(8)?.parse().ok()?,
-                cells.get(10)?.parse().ok()?,
-            ))
+            let read = |at: usize| cells.get(at)?.parse().ok();
+            Some([read(minutes)?, read(falls)?, read(hits)?])
         })
         .collect();
-    let last = rows.last()?.0;
+    let last = rows.last()?[0];
     let mean = |pick: &dyn Fn(f64) -> bool| -> (f64, f64) {
-        let part: Vec<&(f64, f64, f64)> = rows.iter().filter(|row| pick(row.0)).collect();
+        let part: Vec<&[f64; 3]> = rows.iter().filter(|row| pick(row[0])).collect();
         let n = part.len().max(1) as f64;
         (
-            part.iter().map(|row| row.1).sum::<f64>() / n,
-            part.iter().map(|row| row.2).sum::<f64>() / n,
+            part.iter().map(|row| row[1]).sum::<f64>() / n,
+            part.iter().map(|row| row[2]).sum::<f64>() / n,
         )
     };
     Some((mean(&|m| m <= 1.0), mean(&|m| m > last - 1.0)))
+}
+
+/// The check-up reads the same from a log as the trainer writes it now and
+/// from one with the style judge's columns, and nothing from one that lacks a
+/// column it needs.
+#[test]
+fn a_training_log_is_read_by_its_columns_names() {
+    let now = "round,minutes,samples,samples_per_s,task_reward,falls_a_minute,knockouts_a_minute,head_hits_a_minute,injuries_a_minute
+1,0.5,3072,200,0.7,2.0,0.1,4.0,0.01
+2,1.0,6144,200,0.7,4.0,0.1,6.0,0.02
+3,3.5,9216,200,0.7,9.0,0.1,1.0,0.03
+";
+    let before = "round,minutes,samples,samples_per_s,task_reward,style_reward,judge_real,judge_fake,falls_a_minute,knockouts_a_minute,head_hits_a_minute,injuries_a_minute
+1,0.5,3072,200,0.7,0.0,0.0,0.0,2.0,0.1,4.0,0.01
+2,1.0,6144,200,0.7,0.0,0.0,0.0,4.0,0.1,6.0,0.02
+3,3.5,9216,200,0.7,0.0,0.0,0.0,9.0,0.1,1.0,0.03
+";
+    let read = Some(((3.0, 5.0), (9.0, 1.0)));
+    assert_eq!(trend_in(now), read);
+    assert_eq!(trend_in(before), read);
+    assert_eq!(trend_in(&now.replace("falls_a_minute", "falls")), None);
 }
 
 /// The run's AI as saved each minute (`minute_K/ais` beside `RP_AIS`), in
