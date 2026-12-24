@@ -391,7 +391,6 @@ impl World {
             self.timed("bone joints", Self::judge_bone_joints);
             self.refresh_inverse_masses();
             self.timed("bone pieces", Self::measure_bone_pieces);
-            self.timed("punch sides", Self::measure_punches);
             self.timed("blows land", |world| world.land_fist_blows(h));
             self.timed("limbs meet", |world| world.measure_clashes(h));
             self.timed("foot pieces", Self::measure_feet);
@@ -435,15 +434,13 @@ impl World {
                 if pass == 0 {
                     self.timed("posture", |world| world.solve_posture(h));
                 }
-                self.timed("hip hold", |world| world.solve_hip_hold(h));
+                self.timed("hip hold", |world| world.hold_settling_hips(h));
                 self.timed("supports", |world| world.hold_supports_up(h));
                 self.timed("bony ends", |world| world.solve_bony_ends(h));
                 self.timed("foot hold", |world| world.solve_foot_holds(h));
                 self.timed("joint muscles", |world| world.solve_joint_drives(h));
-                self.timed("punch muscles", |world| world.solve_punch_drives(h));
                 self.timed("limbs clash", |world| world.solve_clashes(h));
                 self.timed("joints", |world| world.solve_soft_joints(h));
-                self.timed("tendons", |world| world.solve_tendons(h));
                 // The bones the holds, the joints and their muscles moved
                 // this pass carry their flesh with them (`sides.rs`), before
                 // anything that presses the flesh: none of them reads where
@@ -478,7 +475,7 @@ impl World {
                 // where the floor has just put them, as many times as
                 // `Materials::joint_floor_passes` asks, the floor last.
                 for _ in 0..self.materials.joint_floor_passes {
-                    self.timed("joints", |world| world.solve_fighters_joints(h));
+                    self.timed("joints", |world| world.solve_soft_joints(h));
                     self.timed("flesh follows", Self::move_flesh_with_sides);
                     self.timed("bones on the ground", |world| {
                         world.solve_shaped_bones_on_the_ground(width, floor_y, h)
@@ -716,7 +713,9 @@ impl World {
             world.warm_start_muscle_ties(h)
         });
         self.timed("warm start: posture", |world| world.warm_start_posture(h));
-        self.timed("warm start: hip hold", |world| world.warm_start_hip_hold(h));
+        self.timed("warm start: hip hold", |world| {
+            world.warm_start_settling_hips(h)
+        });
         self.timed("warm start: foot hold", |world| {
             world.warm_start_foot_holds(h)
         });
@@ -726,11 +725,7 @@ impl World {
         self.timed("warm start: joint muscles", |world| {
             world.warm_start_joint_drives(h)
         });
-        self.timed("warm start: punch muscles", |world| {
-            world.warm_start_punch_drives(h)
-        });
         self.timed("warm start: joints", |world| world.warm_start_joints(h));
-        self.timed("warm start: tendons", |world| world.warm_start_tendons(h));
         self.timed("warm start: sleeves", |world| world.warm_start_sleeves(h));
         self.timed("warm start: flesh follows", Self::move_flesh_with_sides);
     }
@@ -881,9 +876,7 @@ impl World {
         }
         for hold in &mut self.hip_holds {
             hold.impulse = Vec2::default();
-            if let Some(carry) = &mut hold.carry {
-                carry.tilt_impulse = 0.0;
-            }
+            hold.tilt_impulse = 0.0;
         }
         for hold in &mut self.foot_holds {
             hold.impulse = [Vec2::default(); 2];
@@ -897,9 +890,6 @@ impl World {
             joint.hold_impulse = Vec2::default();
             joint.angular_impulse = 0.0;
             joint.drive_impulse = 0.0;
-        }
-        for tendon in &mut self.tendons {
-            tendon.impulse = 0.0;
         }
     }
 
@@ -999,53 +989,6 @@ impl World {
     /// loosened holds like a slack rope, only once its bones pull past its
     /// slack, and lets them bend further.
     fn solve_soft_joints(&mut self, h: f64) {
-        self.solve_joints_of(h, false);
-    }
-
-    /// Holds the side-view fighters' joints as `solve_soft_joints` holds
-    /// every joint, once more, against where the floor has just put their
-    /// bones (`Materials::joint_floor_passes`).
-    fn solve_fighters_joints(&mut self, h: f64) {
-        self.solve_joints_of(h, true);
-    }
-
-    /// A side-view fighter's head or neck joint's own hold, where it is set
-    /// apart (`Materials::neck_pin_hertz` and `neck_pin_damping_ratio`, each
-    /// 0 for every joint's): those two settings as they stand, or `None` for
-    /// any other joint or when neither is set.
-    pub(super) fn neck_pin_setting(&self, index: usize) -> Option<(f64, f64)> {
-        let materials = &self.materials;
-        if materials.neck_pin_hertz <= 0.0
-            && materials.neck_pin_damping_ratio <= 0.0
-            && materials.head_pin_hertz <= 0.0
-            && materials.head_pin_damping_ratio <= 0.0
-        {
-            return None;
-        }
-        let joint = self.bone_joints.get(index)?;
-        let rig = self
-            .bones
-            .get(joint.a)
-            .and_then(|bone| self.bodies.get(bone.body as usize))
-            .and_then(|body| body.fighter.as_ref())?;
-        let neck = (materials.neck_pin_hertz, materials.neck_pin_damping_ratio);
-        if index == rig.hinge(crate::profile::Hinge::Head) {
-            // The head's joint: its own where set, else the neck's.
-            let own = |head: f64, neck: f64| if head > 0.0 { head } else { neck };
-            return Some((
-                own(materials.head_pin_hertz, neck.0),
-                own(materials.head_pin_damping_ratio, neck.1),
-            ));
-        }
-        if index != rig.hinge(crate::profile::Hinge::Neck) {
-            return None;
-        }
-        Some(neck)
-    }
-
-    /// `solve_soft_joints`, of the side-view fighters' joints alone with
-    /// `fighters_only`.
-    fn solve_joints_of(&mut self, h: f64, fighters_only: bool) {
         let cap = 0.25 / h;
         let zeta = self.materials.bone_joint_damping_ratio;
         // A back of vertebrae is solved as one, its muscles with it.
@@ -1056,14 +999,6 @@ impl World {
                 continue;
             }
             let joint = self.bone_joints[index];
-            if fighters_only
-                && !self
-                    .bones
-                    .get(joint.a)
-                    .is_some_and(|bone| self.side_fighter(bone.body as usize))
-            {
-                continue;
-            }
             let Some(hold) = self.joint_hold(&joint) else {
                 continue;
             };
@@ -1148,6 +1083,40 @@ impl World {
         self.joint_sides = sides;
     }
 
+    /// A side-view fighter's head or neck joint's own hold, where it is set
+    /// apart (`Materials::neck_pin_hertz` and `neck_pin_damping_ratio`, each
+    /// 0 for every joint's): those two settings as they stand, or `None` for
+    /// any other joint or when neither is set.
+    pub(super) fn neck_pin_setting(&self, index: usize) -> Option<(f64, f64)> {
+        let materials = &self.materials;
+        if materials.neck_pin_hertz <= 0.0
+            && materials.neck_pin_damping_ratio <= 0.0
+            && materials.head_pin_hertz <= 0.0
+            && materials.head_pin_damping_ratio <= 0.0
+        {
+            return None;
+        }
+        let joint = self.bone_joints.get(index)?;
+        let rig = self
+            .bones
+            .get(joint.a)
+            .and_then(|bone| self.bodies.get(bone.body as usize))
+            .and_then(|body| body.fighter.as_ref())?;
+        let neck = (materials.neck_pin_hertz, materials.neck_pin_damping_ratio);
+        if index == rig.hinge(crate::profile::Hinge::Head) {
+            // The head's joint: its own where set, else the neck's.
+            let own = |head: f64, neck: f64| if head > 0.0 { head } else { neck };
+            return Some((
+                own(materials.head_pin_hertz, neck.0),
+                own(materials.head_pin_damping_ratio, neck.1),
+            ));
+        }
+        if index != rig.hinge(crate::profile::Hinge::Neck) {
+            return None;
+        }
+        Some(neck)
+    }
+
     /// Joint `index`'s hold on its bones' turn, `hold` as it holds them now:
     /// it pushes them back once they turn past its range, turning `sides`,
     /// its bones with their flesh, where it holds them so.
@@ -1175,21 +1144,16 @@ impl World {
             return;
         }
         let zeta = self.materials.bone_joint_damping_ratio;
-        // A side-view fighter's stops hold as firmly as a substep allows
-        // (`cap`): a stop is a spring as stiff as its lighter piece is heavy,
-        // and at the sandbox body's 30 Hz the fighter's own weight bent its
+        // A stop holds as firmly as a substep allows (`cap`): it is a spring as
+        // stiff as its lighter piece is heavy, and at 30 Hz a fighter's own
+        // weight bent its
         // ankles and toes 50 to 68 degrees past their ranges until they
         // slipped and tore. Moved by random aims at full strength
         // (`self_harm::print_self_harm`, 48 tries of 10 s each), its joints
         // slipped or tore 17 times alone and 19 in pairs where at 30 Hz they
         // did 113 and 207 times: a body the AI moves must not be able to hurt
         // itself (the user's direction, 2026-12-05).
-        let hertz = if self.side_fighter(self.joint_body(&joint)) {
-            cap
-        } else {
-            self.materials.bone_joint_angle_hertz
-        };
-        let softness = Softness::new(2.0 * PI * (hertz * hold.loosened).min(cap), zeta, h);
+        let softness = Softness::new(2.0 * PI * (cap * hold.loosened).min(cap), zeta, h);
         let speed = turn.speed(&self.bones, h);
         let mass = sides.map_or(1.0 / turn.inverse_mass, |sides| sides.turning_mass(false));
         let mut impulse = softness.impulse(mass, speed, past, given);
@@ -1215,11 +1179,10 @@ impl World {
     }
 
     /// How far, in pixels, `joint` lets its second bone's anchor wander from
-    /// where it held it whole: a side-view fighter's joint slipped out of
-    /// place, by how far it has slipped (`Materials::fighter_slip_play`);
-    /// none for any other.
+    /// where it held it whole: one slipped out of place, by how far it has
+    /// slipped (`Materials::fighter_slip_play`).
     fn slip_play(&self, joint: &BoneJoint) -> f64 {
-        if joint.subluxated && self.side_fighter(self.joint_body(joint)) {
+        if joint.subluxated {
             self.materials.fighter_slip_play.max(0.0) * joint.rest * joint.subluxation
         } else {
             0.0
@@ -1657,18 +1620,11 @@ impl World {
     /// or, of one fixed on another, that other one (`rib_cage.rs`).
     fn bone_tie(&self, attachment: &BoneAttachment) -> (usize, BoneTie) {
         let bone = &self.bones[attachment.bone];
-        // In the front-view body a piece the flesh holds follows it and does
-        // not drag it. A fighter's forearm, with no flesh across its elbow but
-        // its sleeve (`sleeves.rs`), then lifted itself: its pieces, pulled to
-        // the flesh by nothing that pulled back, drew the arm up by the elbow,
-        // and the arm the flesh, again and again.
-        let one_way = attachment.holds_piece && !self.side_fighter(bone.body as usize);
-        let flesh = if one_way {
-            0.0
-        } else {
-            self.inverse_masses[attachment.point]
-        };
-        let tie = BoneTie::of(attachment, flesh, bone);
+        // A piece the flesh holds drags it as the flesh drags the piece. Held
+        // one way, a broken forearm lifted itself: its pieces, pulled to the
+        // flesh by nothing that pulled back, drew the arm up by the elbow, and
+        // the arm the flesh, again and again.
+        let tie = BoneTie::of(attachment, self.inverse_masses[attachment.point], bone);
         match self.fixed_bone(attachment.bone) {
             Some(fixed) => (fixed.on, tie.on_carrier(fixed, &self.bones[fixed.on])),
             None => (attachment.bone, tie),
@@ -2420,26 +2376,21 @@ mod tests {
         }
         let mut places_moved = 0;
         for name in [
-            "torso_heavy_fragment_settle",
-            "hammer_forearm",
-            "bat_hard_shin",
-            "knife_fast_slash",
-            "punch_to_the_head",
+            "boxer_hammer_through_the_guard",
+            "boxer_hammer_slowly_on_the_guard",
+            "boxer_bat_hard_on_the_shin",
+            "boxer_knife_slashes_the_guard",
+            "boxer_fist_on_the_head",
         ] {
             let scenario = crate::scenarios::scenario(name).unwrap();
-            let (width, height) = (
-                crate::scenarios::SCENARIO_WIDTH,
-                crate::scenarios::SCENARIO_HEIGHT,
-            );
             let play = |reuse: bool| {
                 let mut materials = scenario.materials();
                 materials.reuse_soft_work = reuse;
-                let world = create_layered_body(width, height, materials);
+                let world = create_lone_boxer(materials);
                 let mut steps = Vec::new();
-                let (world, _) =
-                    crate::scenarios::run_on(world, &scenario, width, height, |_, _, world| {
-                        steps.push(motion_bits(world));
-                    });
+                let (world, _) = crate::scenarios::run_on(world, &scenario, |_, _, world| {
+                    steps.push(motion_bits(world));
+                });
                 (steps, world.places_moved)
             };
             let (worked, _) = play(false);

@@ -2066,7 +2066,7 @@ impl World {
             let (share, worst) = self.break_share(i, from, to, normal);
             let blow = force * share;
             bone.bear_break_load(blow, worst, normal, Actor::Tool);
-            if self.is_fighters_skull(&bone) {
+            if bone.part == BonePart::Skull {
                 self.strike_head(bone.body as usize, force);
             }
             self.debug.max_bone_load = self.debug.max_bone_load.max(bone.load);
@@ -2194,42 +2194,6 @@ impl World {
             .contact
             .iter()
             .flat_map(|contact| contact.candidates.iter().copied())
-    }
-
-    /// The points of flesh the tool's surface reaches over this substep,
-    /// within `slack` of it, as they stood when it began: what it presses on
-    /// now, not all it may reach this step (`pressed_points`), which on a thin
-    /// limb is the whole limb.
-    pub(super) fn points_touched(&self, slack: f64) -> Vec<usize> {
-        let progress = self.solver_progress;
-        let began = (progress - 1.0 / self.materials.substeps.max(1) as f64).max(0.0);
-        let Some(contact) = &self.tool.contact else {
-            return Vec::new();
-        };
-        let shift = self.tool.solver_shift;
-        let at = |progress: f64| ToolContactShape {
-            axis_start: add(
-                lerp(contact.start.axis_start, contact.shape.axis_start, progress),
-                shift,
-            ),
-            axis_end: add(
-                lerp(contact.start.axis_end, contact.shape.axis_end, progress),
-                shift,
-            ),
-            ..contact.shape
-        };
-        let (before, after) = (at(began), at(progress));
-        let reach = contact.shape.radius + 1.0 + slack;
-        contact
-            .candidates
-            .iter()
-            .copied()
-            .filter(|&index| {
-                let place = self.points[index].previous;
-                sample_point_contact(place, &before).distance <= reach
-                    || sample_point_contact(place, &after).distance <= reach
-            })
-            .collect()
     }
 
     /// Pushes the tissue `contact` touches out of its striking part, where

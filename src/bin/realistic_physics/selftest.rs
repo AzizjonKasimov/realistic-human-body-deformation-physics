@@ -7,7 +7,7 @@
 //! puts the report in `window.__selftest` and its status line. Natively,
 //! `realistic_physics --selftest` prints the report as JSON and exits.
 
-use rp::scenarios::{run_on, scenarios, ScenarioResult, SCENARIO_HEIGHT, SCENARIO_WIDTH};
+use rp::scenarios::{run_on, scenarios, ScenarioResult};
 
 use super::*;
 
@@ -39,11 +39,9 @@ pub async fn run_all() {
 
         let body = scenario.body();
         let mut last = platform::now_ms();
-        let (width, height) = (SCENARIO_WIDTH, SCENARIO_HEIGHT);
-        let (_, result) = run_on(body, scenario, width, height, |frame, _, _| {
+        let (_, result) = run_on(body, scenario, |frame, _, _| {
             let now = platform::now_ms();
-            // The first interval also covers making the body ready, such as
-            // standing two fighters up for a fight.
+            // The first interval also covers making the body ready.
             if frame > 0 {
                 let step = now - last;
                 steps += 1;

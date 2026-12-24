@@ -60,16 +60,11 @@ impl SweepRun {
         base: rp::Materials,
     ) -> SweepRun {
         let scenario = scenario.shifted(along, across).with_bone_strength(strength);
-        let body =
-            (scenario.on).settled(SCENARIO_WIDTH, SCENARIO_HEIGHT, scenario.materials_on(base));
+        let body = settled_body(scenario.materials_on(base));
         let mut watchdogs = rp::inspect::Watchdogs::new(&body);
-        let (world, result) = run_on(
-            body,
-            &scenario,
-            SCENARIO_WIDTH,
-            SCENARIO_HEIGHT,
-            |frame, _, world| watchdogs.check(frame, world),
-        );
+        let (world, result) = run_on(body, &scenario, |frame, _, world| {
+            watchdogs.check(frame, world)
+        });
         let violations = scenario.violations(&result);
         let flagged = flagged(&world, watchdogs.trips());
         SweepRun {
@@ -481,10 +476,7 @@ fn sweep_summary(scenario: &Scenario, runs: &[&SweepRun], custom: bool) -> Strin
         spread("free lag", &|r| r.max_free_lag, 0),
         spread("final lag", &|r| r.final_lag, 0),
         spread("point speed", &|r| r.max_point_speed, 0),
-        spread("head turn", &|r| r.max_head_turn, 0),
-        spread("fist knocked", &|r| r.max_fist_shift, 0),
-        spread("fist off guard", &|r| r.final_fist_offset, 0),
-        spread("fist dropped", &|r| r.final_fist_drop, 0),
+        spread("fist speed", &|r| r.max_fist_speed, 0),
         spread("cut open", &|r| r.cut_openings as f64, 0),
         spread("blood trail", &|r| r.blood_trail_length, 0),
     ];

@@ -1,6 +1,5 @@
-//! The sandbox's own punch, its two keys hammered as players hammer them. The
-//! scenarios throw one punch each and the random blows none, but a player taps
-//! again before the last punch is home, with either arm or both at once.
+//! The sandbox's two punch keys, hammered as players hammer them: again before
+//! the last punch is home, his jab, his cross, or both at once.
 
 use super::*;
 use random::Dice;
@@ -13,9 +12,9 @@ const HAMMERED: i32 = 300;
 /// pause of 0.4 s.
 const WAITS: [i32; 10] = [2, 3, 4, 5, 6, 8, 10, 12, 16, 24];
 
-/// Random presses of the two punch keys, each the left arm's, the right's, or
-/// both at once, with the tool held clear of the body; then time for it to
-/// come back upright, a second and a third, and to stand still in its guard.
+/// Random presses of the two punch keys, each his jab's, his cross's, or both at
+/// once, with the tool held clear of him; then time to come back into his
+/// stance.
 fn hammering(dice: &mut Dice) -> Play {
     let mut steps = vec![
         GestureStep::Move {
@@ -28,10 +27,10 @@ fn hammering(dice: &mut Dice) -> Play {
     while frame < HAMMERED {
         let arms = dice.whole(1, 3);
         if arms != 2 {
-            steps.push(GestureStep::Punch(rp::Limb::LeftArm));
+            steps.push(GestureStep::Act(0, rp::Move::Jab));
         }
         if arms != 1 {
-            steps.push(GestureStep::Punch(rp::Limb::RightArm));
+            steps.push(GestureStep::Act(0, rp::Move::Cross));
         }
         let wait = dice.pick(&WAITS);
         steps.push(GestureStep::Wait(wait));
@@ -52,13 +51,9 @@ fn hurt_by(play: Play) -> Vec<String> {
     let scenario = Scenario::custom(play);
     let body = scenario.body();
     let mut watchdogs = Watchdogs::new(&body);
-    let (world, _) = run_on(
-        body,
-        &scenario,
-        SCENARIO_WIDTH,
-        SCENARIO_HEIGHT,
-        |frame, _, world| watchdogs.check(frame, world),
-    );
+    let (world, _) = run_on(body, &scenario, |frame, _, world| {
+        watchdogs.check(frame, world)
+    });
     let stats = world.stats();
     let mut hurt: Vec<String> = [
         ("joints torn", stats.broken_bone_joints),

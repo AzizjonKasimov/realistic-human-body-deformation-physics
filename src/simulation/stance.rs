@@ -222,16 +222,6 @@ impl JointDrive {
     }
 }
 
-/// How much of its braced damping a joint keeps in a limb of the front-view
-/// body hanging limp from a break: a relaxed joint is damped a few times less
-/// than a tensed one (Bennett et al. 1992; Gomi and Osu 1998, 0.76 N·m·s/rad
-/// at the relaxed elbow against several at a tensed one). A side-view
-/// fighter's keep none, knocked out or with the limb hurt, and need none: the
-/// drag on its flesh and bones alone swings its lower leg and its forearm as a
-/// relaxed person's (`relaxed.rs`), and a quarter of a fighter's, braced far
-/// stiffer, stopped them from swinging.
-pub(super) const LIMP_DAMPING_SHARE: f64 = 0.25;
-
 /// A limb, on the viewer's left or right, or none for the head and trunk.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Limb {
@@ -256,51 +246,19 @@ impl Limb {
     }
 
     /// Whether a break of a bone of `part` in this limb leaves it hanging:
-    /// with a broken collarbone, upper arm, or forearm a person cannot hold
+    /// with a broken upper arm or forearm a person cannot hold
     /// the arm up and holds it against the body (Pecci and Kreher 2008;
     /// AAOS OrthoInfo), and a broken thigh or shin bears no weight. A limb
     /// with a broken hand or foot still holds.
     fn falls_when_broken(self, part: BonePart) -> bool {
         match self {
-            Limb::LeftArm | Limb::RightArm => matches!(
-                part,
-                BonePart::Collarbone | BonePart::UpperArm | BonePart::Forearm
-            ),
+            Limb::LeftArm | Limb::RightArm => {
+                matches!(part, BonePart::UpperArm | BonePart::Forearm)
+            }
             Limb::LeftLeg | Limb::RightLeg => matches!(part, BonePart::Thigh | BonePart::Shin),
             Limb::None => false,
         }
     }
-}
-
-/// One end of the pelvis, held where it stood as the body was built: the
-/// hips are held up, since the body does not keep its own balance.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct HipHold {
-    pub bone: usize,
-    /// Which end of the bone: its `b` end, or else its `a` end.
-    pub end_b: bool,
-    pub home: Vec2,
-    /// How far from `home` the hold aims: learned as the body settles, so
-    /// that the body's weight leaves the hips at `home` rather than sunk
-    /// (`learn_the_guards_weight`).
-    pub aim: Vec2,
-    /// The impulse it gave last substep, which warm starts the next.
-    pub impulse: Vec2,
-    /// How a side-view fighter's hips are held while it settles instead
-    /// (`settling.rs`); `None` for hips held where they stood.
-    pub carry: Option<Carry>,
-}
-
-/// A leg standing on its foot, as its joints hold it (`World::standing_leg`):
-/// its knee and ankle joints, where each joint holds the bone beyond it as
-/// built, and where the foot's anchor stands now.
-struct StandingLeg {
-    knee: usize,
-    ankle: usize,
-    hip_built: Vec2,
-    knee_built: Vec2,
-    ankle_built: Vec2,
-    ankle_at: Vec2,
 }
 
 /// A foot standing on the floor, held where it stands as the friction under
@@ -777,232 +735,6 @@ impl World {
         }
     }
 
-    /// The hips are held where they stood, as firmly as legs hold up a body
-    /// (`Materials::hip_hold_hertz`): the body does not keep its own balance,
-    /// so it cannot fall. A side-view fighter's are held only while it
-    /// settles, in its own way (`hold_settling_hips`).
-    pub(super) fn solve_hip_hold(&mut self, h: f64) {
-        let (stiffness, damping) = self.hip_hold_spring();
-        for index in 0..self.hip_holds.len() {
-            let hold = self.hip_holds[index];
-            let Some(&bone) = self.bones.get(hold.bone).filter(|_| hold.carry.is_none()) else {
-                continue;
-            };
-            let w = bone.inverse_end_mass();
-            if w <= 0.0 {
-                continue;
-            }
-            let (place, previous) = if hold.end_b {
-                (bone.b, bone.previous_b)
-            } else {
-                (bone.a, bone.previous_a)
-            };
-            // The pelvis moves with its flesh, as its joints hold it
-            // (`sides.rs`): held on the bone's end alone while the joints
-            // moved bone and flesh as one, the flesh round the hips shook at
-            // 500 px/s standing still.
-            let piece = self.bone_pieces.get(hold.bone).cloned().flatten();
-            let lever = piece.as_ref().map(|piece| subtract(previous, piece.centre));
-            let masses = match (&piece, lever) {
-                (Some(piece), Some(lever)) => (
-                    1.0 / (1.0 / piece.mass + lever.y * lever.y / piece.inertia),
-                    1.0 / (1.0 / piece.mass + lever.x * lever.x / piece.inertia),
-                ),
-                _ => (1.0 / w, 1.0 / w),
-            };
-            // A punch carries the hips the way it goes (`punch.rs`), and they
-            // sink as far as the leg below needs to still reach its planted
-            // foot.
-            let mut shift = self.bodies[self.bone_body(hold.bone)].hip_shift;
-            shift.y += self.lunge_drop(&hold, shift.x);
-            let target = add(add(hold.home, hold.aim), shift);
-            let speed = scale(subtract(place, previous), 1.0 / h);
-            let error = subtract(previous, target);
-            let (soft_x, soft_y) = (
-                Softness::of_stiffness(stiffness, damping, masses.0, h),
-                Softness::of_stiffness(stiffness, damping, masses.1, h),
-            );
-            let impulse = Vec2 {
-                x: soft_x.impulse(masses.0, speed.x, error.x, hold.impulse.x),
-                y: soft_y.impulse(masses.1, speed.y, error.y, hold.impulse.y),
-            };
-            self.hip_holds[index].impulse = add(hold.impulse, impulse);
-            match (&piece, lever) {
-                (Some(piece), Some(lever)) => self.push_piece(piece, lever, impulse, h),
-                _ => self.push_hip(hold, scale(impulse, w * h)),
-            }
-        }
-        self.hold_settling_hips(h);
-    }
-
-    /// How far the end of the pelvis `hold` holds must sink, the hips
-    /// shifted `shift` pixels across, for the leg below it to still reach
-    /// its foot planted on the floor: a leg is no longer than it was built,
-    /// hip to ankle as its joints hold it (`standing_leg`), as a person
-    /// shifting their hips far to one side sinks into it. Held up at their
-    /// height, hips shifted a quarter metre across pulled the far foot off
-    /// the floor and tore its ankle.
-    pub(super) fn lunge_drop(&self, hold: &HipHold, shift: f64) -> f64 {
-        if shift == 0.0 {
-            return 0.0;
-        }
-        let leg = (0..self.bone_joints.len())
-            .filter(|&index| {
-                let joint = &self.bone_joints[index];
-                joint.a == hold.bone && (joint.t_a > 0.5) == hold.end_b
-            })
-            .find_map(|index| self.standing_leg(index));
-        let Some(leg) = leg else {
-            return 0.0;
-        };
-        let hip = add(leg.hip_built, hold.aim);
-        let length = distance(leg.hip_built, leg.ankle_built);
-        let across = (leg.ankle_at.x - (hip.x + shift)).abs().min(length);
-        let highest = leg.ankle_at.y - (length * length - across * across).sqrt();
-        (highest - hip.y).max(0.0)
-    }
-
-    /// The leg joint `hip` holds to the pelvis, where it stands on its foot
-    /// (`standing_foot`): its knee and ankle, where each of its joints
-    /// holds the bone beyond as built, and where the foot's holds its
-    /// anchor now. Each joint holds its second bone's anchor where it was
-    /// built on its first, so the thigh runs rigidly from its anchor at the
-    /// hip to the shin's at the knee, and the shin from there to the foot's
-    /// at the ankle; measured from the bones' own ends instead, a standing
-    /// leg came out 6 px longer than it is.
-    fn standing_leg(&self, hip: usize) -> Option<StandingLeg> {
-        let joined = |index: usize, a: BonePart, b: BonePart| {
-            let joint = &self.bone_joints[index];
-            matches!(
-                (self.bones.get(joint.a), self.bones.get(joint.b)),
-                (Some(x), Some(y)) if x.part == a && y.part == b
-            )
-        };
-        if !joined(hip, BonePart::Pelvis, BonePart::Thigh) {
-            return None;
-        }
-        let joint = self.bone_joints[hip];
-        let thigh = self.bones[joint.b];
-        let body = thigh.body as usize;
-        let find = |a: BonePart, b: BonePart| {
-            (0..self.bone_joints.len()).find(|&index| {
-                let other = &self.bone_joints[index];
-                other.drive.limb == thigh.limb
-                    && self.joint_body(other) == body
-                    && joined(index, a, b)
-            })
-        };
-        let knee = find(BonePart::Thigh, BonePart::Shin)?;
-        let ankle = find(BonePart::Shin, BonePart::Foot)?;
-        let hold = self.foot_holds.iter().find(|foot| {
-            self.bones
-                .get(foot.bone)
-                .is_some_and(|bone| bone.body == thigh.body && bone.limb == thigh.limb)
-        })?;
-        let foot = self.standing_foot(hold)?;
-        let (knee_joint, ankle_joint) = (self.bone_joints[knee], self.bone_joints[ankle]);
-        let shin = self.bones[knee_joint.b];
-        Some(StandingLeg {
-            knee,
-            ankle,
-            hip_built: lerp(thigh.home_a, thigh.home_b, joint.t_b),
-            knee_built: lerp(shin.home_a, shin.home_b, knee_joint.t_b),
-            ankle_built: lerp(foot.home_a, foot.home_b, ankle_joint.t_b),
-            ankle_at: lerp(hold.planted[0], hold.planted[1], ankle_joint.t_b),
-        })
-    }
-
-    /// While a punch carries the hips across, aims each standing leg's hip,
-    /// knee, and ankle so that the leg reaches from where its hip is now to
-    /// its foot planted on the floor, as a person's legs lean in under hips
-    /// shifted far to one side: the far leg straightens and the near one
-    /// bends, the thigh and shin solved as two sides of a triangle whose
-    /// third runs from hip to ankle (`standing_leg`), and the ankle keeps the
-    /// foot flat on the floor. Each angle is taken between two directions,
-    /// never from the window's axes, so a body and its mirror image aim their
-    /// legs as mirror images to the last bit. Held at the angles they stand
-    /// at, the hips' and knees' muscles, turning the legs with their flesh
-    /// (`sides.rs`), swung each leg out with the hips.
-    pub(super) fn lean_legs_in(&mut self) {
-        let turn_between = |from: Vec2, to: Vec2| libm::atan2(cross(from, to), dot(from, to));
-        for hip in 0..self.bone_joints.len() {
-            let joint = self.bone_joints[hip];
-            let (Some(pelvis), Some(thigh)) = (self.bones.get(joint.a), self.bones.get(joint.b))
-            else {
-                continue;
-            };
-            if pelvis.part != BonePart::Pelvis || thigh.part != BonePart::Thigh {
-                continue;
-            }
-            // A side-view fighter's legs are aimed by its moves (`mover.rs`).
-            if self
-                .bodies
-                .get(thigh.body as usize)
-                .is_some_and(|state| state.fighter.is_some())
-            {
-                continue;
-            }
-            let (pelvis, thigh) = (*pelvis, *thigh);
-            let shift = self
-                .bodies
-                .get(thigh.body as usize)
-                .map_or(Vec2::default(), |state| state.hip_shift);
-            let Some(leg) = self.standing_leg(hip) else {
-                continue;
-            };
-            let mut swings = [0.0; 3];
-            if shift != Vec2::default() {
-                let hip_at = lerp(thigh.a, thigh.b, joint.t_b);
-                let (t, s) = (
-                    distance(leg.hip_built, leg.knee_built),
-                    distance(leg.knee_built, leg.ankle_built),
-                );
-                let span =
-                    distance(hip_at, leg.ankle_at).clamp((t - s).abs() + 1.0e-6, t + s - 1.0e-6);
-                // The triangle's angle at the hip, between the thigh and the
-                // line to the ankle, and at the knee, between thigh and shin.
-                let at_hip =
-                    libm::acos(((t * t + span * span - s * s) / (2.0 * t * span)).clamp(-1.0, 1.0));
-                let at_knee =
-                    libm::acos(((t * t + s * s - span * span) / (2.0 * t * s)).clamp(-1.0, 1.0));
-                let thigh_built = subtract(leg.knee_built, leg.hip_built);
-                let shin_built = subtract(leg.ankle_built, leg.knee_built);
-                let side =
-                    turn_between(subtract(leg.ankle_built, leg.hip_built), thigh_built).signum();
-                let reach = subtract(leg.ankle_at, hip_at);
-                let (sin, cos) = (libm::sin(side * at_hip), libm::cos(side * at_hip));
-                let thigh_aim = Vec2 {
-                    x: reach.x * cos - reach.y * sin,
-                    y: reach.x * sin + reach.y * cos,
-                };
-                let bend_built = turn_between(thigh_built, shin_built);
-                let bend_aim = bend_built.signum() * (PI - at_knee);
-                let pelvis_tilt = turn_between(
-                    subtract(pelvis.home_b, pelvis.home_a),
-                    subtract(pelvis.b, pelvis.a),
-                );
-                let thigh_turn = turn_between(thigh_built, thigh_aim);
-                swings[0] = wrap_angle(thigh_turn - pelvis_tilt);
-                swings[1] = wrap_angle(bend_aim - bend_built);
-                // The foot stays as flat as it stood: the shin's turn undone.
-                swings[2] = -wrap_angle(thigh_turn + swings[1]);
-            }
-            for (index, swing) in [hip, leg.knee, leg.ankle].into_iter().zip(swings) {
-                self.bone_joints[index].drive.swing = swing;
-            }
-        }
-    }
-
-    /// Moves the end of the pelvis `hold` holds by `shift`.
-    fn push_hip(&mut self, hold: HipHold, shift: Vec2) {
-        let bone = &mut self.bones[hold.bone];
-        if hold.end_b {
-            bone.b = add(bone.b, shift);
-        } else {
-            bone.a = add(bone.a, shift);
-        }
-    }
-
     /// Lets go of the hips and the feet: nothing holds the body up any more,
     /// as when it is thrown or falls.
     pub fn release_hips(&mut self) {
@@ -1011,20 +743,15 @@ impl World {
     }
 
     /// Each foot standing on the floor is held where it stands
-    /// (`FootHold`): sideways no harder than the floor's friction under its
-    /// share of the body's weight, and down, never up (the floor holds it
-    /// up), no harder than that weight. Pushed harder, it slides and stands
-    /// where it ends up; lifted off the floor, nothing holds it until it
-    /// comes down again. A leg hanging limp bears no weight, and its foot
-    /// is not held.
+    /// (`FootHold`): pushed up by its sole and never down, and sideways no
+    /// harder than it grips the floor under the weight it bears. Pushed
+    /// harder, it slides and stands where it ends up; lifted off the floor,
+    /// nothing holds it until it comes down again. A leg hanging limp bears no
+    /// weight, and its foot is not held.
     pub(super) fn solve_foot_holds(&mut self, h: f64) {
         let (stiffness, damping) = self.foot_hold_spring();
-        // Half the body's weight on each foot and half of that on each end
-        // of its bone, as an impulse over the substep.
-        let weight = tissue::BODY_MASS_KG * self.materials.gravity * self.newtons() * 0.25 * h;
-        let friction = FOOT_FRICTION * weight;
         // The body's weight, as an impulse over the substep.
-        let weight_unit = weight * 4.0;
+        let weight = tissue::BODY_MASS_KG * self.materials.gravity * self.newtons() * h;
         let pieces = std::mem::take(&mut self.foot_pieces);
         for (index, piece) in pieces.iter().enumerate() {
             let hold = self.foot_holds[index];
@@ -1034,19 +761,14 @@ impl World {
             else {
                 continue;
             };
-            // A side-view fighter's foot grips by all the weight the floor
-            // bears of it, as a real foot does: its hold's push and the push
+            // A foot grips by all the weight the floor bears of it, as a real
+            // foot does: its hold's push and the push
             // on its flesh by each end, heel and ball, over the last substep
             // (`World::measure_foot_flesh`). It is not held down at all: the
             // floor only pushes. Gripping by its hold's push alone, a lead
             // foot standing on its heel's soft flesh gripped with a third to
             // a fifth of that, and slid.
-            let fighter = self.side_fighter(self.bones[hold.bone].body as usize);
-            let flesh = if fighter {
-                self.foot_flesh_push.get(index).copied().unwrap_or([0.0; 2])
-            } else {
-                [0.0; 2]
-            };
+            let flesh = self.foot_flesh_push.get(index).copied().unwrap_or([0.0; 2]);
             for end in 0..2 {
                 let bone = self.bones[hold.bone];
                 let (place, previous) = if end == 0 {
@@ -1079,15 +801,13 @@ impl World {
                 }
                 let given = hold.impulse[end];
                 let mut error = subtract(previous, planted);
-                // A fighter's foot stands on its sole: the floor pushes it up,
+                // A foot stands on its sole: the floor pushes it up,
                 // bone and flesh together, wherever its end sinks below the
                 // pressed sole (`BoneSegment::sole`), and never pulls it down.
                 // The heel of a foot that rests flat rests above the ball
                 // (`FootHold::heel_rest`).
-                if fighter {
-                    let rest = if end == 0 { hold.heel_rest } else { 0.0 };
-                    error.y = previous.y - (self.floor_y - bone.sole - rest);
-                }
+                let rest = if end == 0 { hold.heel_rest } else { 0.0 };
+                error.y = previous.y - (self.floor_y - bone.sole - rest);
                 let speed = scale(subtract(place, previous), 1.0 / h);
                 // How hard the foot, bone and flesh, is to move at this end,
                 // each way.
@@ -1102,14 +822,10 @@ impl World {
                     x: given.x + soft_x.impulse(mass_x, speed.x, error.x, given.x),
                     y: given.y + soft_y.impulse(mass_y, speed.y, error.y, given.y),
                 };
-                // The floor's push solved first, a fighter's foot grips by it.
-                let (up, friction) = if fighter {
-                    let up = pull.y.clamp(-SOLE_HOLDS * weight_unit, 0.0);
-                    let borne = (-up).max(0.0) + flesh[end];
-                    (up, self.materials.floor_grip * borne)
-                } else {
-                    (pull.y.clamp(0.0, weight), friction)
-                };
+                // The floor's push solved first, the foot grips by it.
+                let up = pull.y.clamp(-SOLE_HOLDS * weight, 0.0);
+                let borne = (-up).max(0.0) + flesh[end];
+                let friction = self.materials.floor_grip * borne;
                 let total = Vec2 {
                     x: pull.x.clamp(-friction, friction),
                     y: up,
@@ -1262,32 +978,6 @@ impl World {
         (leg * omega * omega / 2.0, 2.0 * leg * omega / 2.0)
     }
 
-    pub(super) fn warm_start_hip_hold(&mut self, h: f64) {
-        for index in 0..self.hip_holds.len() {
-            let hold = self.hip_holds[index];
-            let Some(&bone) = self.bones.get(hold.bone).filter(|_| hold.carry.is_none()) else {
-                continue;
-            };
-            let w = bone.inverse_end_mass();
-            if w <= 0.0 || hold.impulse == Vec2::default() {
-                continue;
-            }
-            let previous = if hold.end_b {
-                bone.previous_b
-            } else {
-                bone.previous_a
-            };
-            match self.bone_pieces.get(hold.bone).cloned().flatten() {
-                Some(piece) => {
-                    let lever = subtract(previous, piece.centre);
-                    self.push_piece(&piece, lever, hold.impulse, h);
-                }
-                None => self.push_hip(hold, scale(hold.impulse, w * h)),
-            }
-        }
-        self.warm_start_settling_hips(h);
-    }
-
     /// The muscles learn the guard's weight as a new body settles: on each
     /// step every held joint aims a share further past the angle it was
     /// built at, the way its weight turns it off, and the hold on the hips a
@@ -1356,41 +1046,6 @@ impl World {
                 self.bone_joints[index].drive.aim -= LEARN_WEIGHT_RATE * turn;
             }
         }
-        let sunk: Vec<Vec2> = self
-            .hip_holds
-            .iter()
-            .filter(|hold| hold.carry.is_none())
-            .filter_map(|hold| {
-                let bone = self.bones.get(hold.bone)?;
-                let at = if hold.end_b { bone.b } else { bone.a };
-                Some(subtract(at, hold.home))
-            })
-            .collect();
-        if sunk.is_empty() {
-            return;
-        }
-        let sunk = scale(
-            sunk.iter().fold(Vec2::default(), |sum, &end| add(sum, end)),
-            1.0 / sunk.len() as f64,
-        );
-        for hold in &mut self.hip_holds {
-            if hold.carry.is_none() {
-                hold.aim = subtract(hold.aim, scale(sunk, LEARN_WEIGHT_RATE));
-            }
-        }
-    }
-
-    /// The hold's stiffness and damping at each end of the pelvis, in the
-    /// engine's units: the whole body springs back on it at
-    /// `hip_hold_hertz`, damped by `hip_hold_damping_ratio`.
-    fn hip_hold_spring(&self) -> (f64, f64) {
-        let body = tissue::BODY_MASS_KG / KG_PER_MASS;
-        let omega = 2.0 * PI * self.materials.hip_hold_hertz;
-        let ends = self.hip_holds.len().max(1) as f64;
-        (
-            body * omega * omega / ends,
-            2.0 * self.materials.hip_hold_damping_ratio * body * omega / ends,
-        )
     }
 
     /// Whether body `body` is a side-view fighter whose muscles keep within
@@ -1425,10 +1080,9 @@ impl World {
                 self.bone_joints[index].drive_impulse = 0.0;
                 continue;
             }
-            // A punch's muscles move the whole limb or trunk (`punch.rs`),
-            // and a back of vertebrae's long ones are solved with its joints
+            // A back of vertebrae's long muscles are solved with its joints
             // (`spine.rs`).
-            if self.punch_drives(index) || self.in_spine(index) {
+            if self.in_spine(index) {
                 continue;
             }
             let turn = JointTurn::of(&joint, &self.bones);
@@ -1442,7 +1096,7 @@ impl World {
             // A limb hanging from a break holds no pose.
             let (stiffness, damping) =
                 if self.muscles_let_go(self.joint_body(&joint), joint.drive.limb) {
-                    (0.0, self.limp_damping(&joint))
+                    (0.0, 0.0)
                 } else {
                     (joint.drive.stiffness, joint.drive.damping)
                 };
@@ -1575,23 +1229,10 @@ impl World {
         let (Some((inner, _)), Some((outer, limb))) = (part(joint.a), part(joint.b)) else {
             return;
         };
-        // An upper arm hangs on the collarbone, or on a side-view fighter's
-        // spine.
         let shoulder = outer == BonePart::UpperArm;
         let elbow = (inner, outer) == (BonePart::UpperArm, BonePart::Forearm);
         if shoulder || elbow {
             self.let_limb_go(self.joint_body(joint), limb);
-        }
-    }
-
-    /// How much joint `joint`, its muscles let go, is damped: a side-view
-    /// fighter's not at all, as when it is knocked out, and another body's by
-    /// `LIMP_DAMPING_SHARE`.
-    fn limp_damping(&self, joint: &BoneJoint) -> f64 {
-        if self.side_fighter(self.joint_body(joint)) {
-            0.0
-        } else {
-            joint.drive.damping * LIMP_DAMPING_SHARE
         }
     }
 
@@ -1629,9 +1270,6 @@ impl World {
     pub(super) fn warm_start_joint_drives(&mut self, h: f64) {
         let sides = std::mem::take(&mut self.joint_sides);
         for index in 0..self.bone_joints.len() {
-            if self.punch_drives(index) {
-                continue;
-            }
             let joint = self.bone_joints[index];
             let body = self.joint_body(&joint);
             let strength = self.muscle_strength(body) * self.rock_tone(body);
@@ -1825,65 +1463,10 @@ mod tests {
         }
     }
 
-    /// However long a new body goes on learning its weight, it stands in the
-    /// guard as built: when the hips' hold learned to tilt the pelvis too,
-    /// the body rocked further each time and fell over within six seconds
-    /// at full gravity.
-    #[test]
-    fn learning_the_weight_longer_keeps_the_guard() {
-        let mut world = create_layered_body(1280.0, 720.0, Materials::default());
-        let dt = world.materials.fixed_dt;
-        for _ in 0..270 {
-            world.step(dt, &InputState::default(), 1280.0);
-            world.learn_the_guards_weight();
-        }
-        let worst = world
-            .bones
-            .iter()
-            .map(|bone| distance(bone.a, bone.home_a).max(distance(bone.b, bone.home_b)))
-            .fold(0.0, f64::max);
-        assert!(
-            worst < 2.0,
-            "a bone stands {worst:.1} px from where it was built"
-        );
-    }
-
-    /// A body punching keeps its feet where they stand, the legs leaning as
-    /// the hips go in: held up at the hips, its legs swung from them like a
-    /// pendulum, both feet sliding 40 cm the way the punch went and the near
-    /// one rising 8 cm.
-    #[test]
-    fn a_puncher_keeps_its_feet_on_the_floor() {
-        let mut world = create_layered_body(1280.0, 720.0, Materials::default());
-        let dt = world.materials.fixed_dt;
-        let feet: Vec<usize> = (0..world.bones.len())
-            .filter(|&index| world.bones[index].part == BonePart::Foot)
-            .collect();
-        let start: Vec<(Vec2, Vec2)> = feet
-            .iter()
-            .map(|&foot| (world.bones[foot].a, world.bones[foot].b))
-            .collect();
-        let (mut rose, mut slid) = (0.0_f64, 0.0_f64);
-        for step in 0..120 {
-            let input = InputState {
-                punches: [(step == 0).then_some(Limb::RightArm), None],
-                ..InputState::default()
-            };
-            world.step(dt, &input, 1280.0);
-            for (&foot, &(a, b)) in feet.iter().zip(&start) {
-                let bone = world.bones[foot];
-                rose = rose.max(a.y - bone.a.y).max(b.y - bone.b.y);
-                slid = slid.max((bone.a.x - a.x).abs()).max((bone.b.x - b.x).abs());
-            }
-        }
-        assert!(rose < 4.0, "a foot rose {rose:.1} px off the floor");
-        assert!(slid < 6.0, "a foot slid {slid:.1} px along the floor");
-    }
-
     /// A leg hanging limp bears no weight, and its foot is not held.
     #[test]
     fn a_limp_leg_stands_on_nothing() {
-        let mut world = create_layered_body(1280.0, 720.0, Materials::default());
+        let mut world = create_lone_boxer(Materials::default());
         let hold = world.foot_holds[0];
         assert!(world.standing_foot(&hold).is_some());
         let leg = world.bones[hold.bone].limb;

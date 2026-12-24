@@ -13,10 +13,9 @@
 //! by cords, each from a point of muscle to where the joint sits on the bone
 //! before it. The part turns about that place, so no turn of the joint
 //! stretches a cord: each is slack, `SLACK_MM` longer than it was built, and
-//! moves nothing in a body whose limbs are whole. Solved as the muscles
-//! across the front-view body's elbow are (`tendons.rs`): a one-sided soft
-//! constraint on a cord's length, speculative while slack (Box2D v3's
-//! distance joint's upper limit, Erin Catto, MIT).
+//! moves nothing in a body whose limbs are whole. A cord is solved as a
+//! one-sided soft constraint on its length, speculative while slack (Box2D
+//! v3's distance joint's upper limit, Erin Catto, MIT).
 
 use super::soft::{bone_place, perpendicular, speed_up_bone, Softness};
 use super::*;

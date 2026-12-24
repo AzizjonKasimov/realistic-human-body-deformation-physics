@@ -31,7 +31,6 @@ impl World {
     /// fighter, which nothing of its body reaches any more.
     pub(super) fn has_come_off(&self, index: usize) -> bool {
         self.cut_off.get(index) == Some(&true)
-            && self.side_fighter(self.points[index].body as usize)
     }
 
     /// Which points of flesh are cut or torn off their body: those no
@@ -71,15 +70,12 @@ impl World {
 mod tests {
     use super::*;
 
-    /// None of a whole body is cut off, on either body; a square of muscle
-    /// parted from all round it and from its bones is, and nothing else.
+    /// None of a whole body is cut off; a square of muscle parted from all
+    /// round it and from its bones is, and nothing else.
     #[test]
     fn a_whole_body_has_nothing_cut_off_and_a_parted_piece_is() {
-        let bodies = [
-            create_layered_body(1280.0, 720.0, Materials::default()),
-            create_side_fighters_at(Materials::default(), 1.2),
-        ];
-        for mut world in bodies {
+        let mut world = create_side_fighters_at(Materials::default(), 1.2);
+        {
             let off = world.flesh_cut_off();
             let count = off.iter().filter(|&&off| off).count();
             assert_eq!(count, 0, "{count} points of a whole body count as cut off");
@@ -127,17 +123,11 @@ mod tests {
     /// hung in the air beside his knee.
     #[test]
     fn a_scrap_cut_off_a_boxer_falls_to_the_floor() {
-        use crate::scenarios::{run_on, Gesture, Play, Scenario, SCENARIO_HEIGHT, SCENARIO_WIDTH};
+        use crate::scenarios::{run_on, Gesture, Play, Scenario};
         let stab = "knife:0.62,0.30:wait=60:down:0.03,0.34/10:wait=10:0.45,0.36/12:up:0.62,0.36/10:wait=90";
         let scenario = Scenario::custom(Play::Gesture(Gesture::parse(stab).expect("a gesture")));
         let body = create_lone_boxer(scenario.materials());
-        let (mut world, _) = run_on(
-            body,
-            &scenario,
-            SCENARIO_WIDTH,
-            SCENARIO_HEIGHT,
-            |_, _, _| {},
-        );
+        let (mut world, _) = run_on(body, &scenario, |_, _, _| {});
         world.measure_loose_flesh();
         let frame = crate::world_frame();
         let above_floor =

@@ -90,9 +90,7 @@ impl World {
         // the foot alone, it tore the ankle on the step of a knockout.
         self.foot_floor_shares.resize(self.bones.len(), 0.0);
         for bone in 0..self.bones.len() {
-            if self.bones[bone].part != BonePart::Foot
-                || !self.side_fighter(self.bones[bone].body as usize)
-            {
+            if self.bones[bone].part != BonePart::Foot {
                 continue;
             }
             let step = 1.0 / FOOT_HANDS_OVER;
@@ -110,8 +108,7 @@ impl World {
             };
             let joint = self.bone_joints[index];
             let outer = self.bones[joint.b];
-            if !self.side_fighter(outer.body as usize)
-                || !matches!(outer.part, BonePart::Hand | BonePart::Foot)
+            if !matches!(outer.part, BonePart::Hand | BonePart::Foot)
                 || (outer.part == BonePart::Foot && self.foot_floor_shares[joint.b] <= 0.0)
             {
                 continue;

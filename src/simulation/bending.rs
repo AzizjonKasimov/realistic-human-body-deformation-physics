@@ -104,7 +104,7 @@ impl World {
     /// of a blow near its top, and a sledgehammer at 10 m/s left it whole.
     pub(super) fn break_share(&self, index: usize, from: f64, to: f64, push: Vec2) -> (f64, f64) {
         let bone = &self.bones[index];
-        if self.is_fighters_skull(bone) {
+        if bone.part == BonePart::Skull {
             return (1.0, ((from + to) * 0.5).clamp(0.0, 1.0));
         }
         let (bend, worst) = self.bending(index, from, to);
@@ -119,7 +119,7 @@ impl World {
             worst
         } else {
             // Pressed along its length, a bone gives way in the middle of
-            // its span, as a collarbone buckles under a fall on the shoulder.
+            // its span.
             match self.supports_around(index, t) {
                 (Some(low), Some(high)) => (low + high) * 0.5,
                 _ => 0.5,
@@ -323,16 +323,10 @@ pub(super) fn butterfly_cap(normal: Vec2, dir: Vec2, side: f64) -> Vec2 {
 /// How much of a load along a bone, rather than across it, bears toward
 /// breaking it. Long bones take several times the force along their length
 /// that breaks them across (the lower leg 4.3-11.4 kN, Yoganandan et al.
-/// 1996, against 1-4 kN across); the curved collarbone about twice (1.5-2.4
-/// kN, Duprey et al. 2008 and Arregui-Dalmases et al. 2010, against
-/// 0.73-1.16, Kemper et al. 2006 and Untaroiu et al. 2009). Other bones take
-/// any blow as one across them: the figure's rib is the half of a real one
-/// from the spine round to the side, so a blow along it strikes the side of
-/// the chest across the real rib.
+/// 1996, against 1-4 kN across). Other bones take any blow as one across them.
 fn along_share(part: BonePart) -> Option<f64> {
     match part {
         BonePart::UpperArm | BonePart::Forearm | BonePart::Thigh | BonePart::Shin => Some(0.25),
-        BonePart::Collarbone => Some(0.5),
         _ => None,
     }
 }
@@ -340,13 +334,10 @@ fn along_share(part: BonePart) -> Option<f64> {
 /// How much of a bone at its start and at its end, as shares of its length
 /// as built, is an end a blow beside the joint can crush: each end of a long
 /// bone about as long as it is wide, 15% (the AO/OTA square rule, Meinberg
-/// et al. 2018); the outer fifth of a collarbone, which runs out from the
-/// breastbone, where 28% of collarbones break against 3% at its inner end
-/// (Robinson 1998).
+/// et al. 2018).
 fn end_zones(part: BonePart) -> (f64, f64) {
     match part {
         BonePart::UpperArm | BonePart::Forearm | BonePart::Thigh | BonePart::Shin => (0.15, 0.15),
-        BonePart::Collarbone => (0.0, 0.2),
         _ => (0.0, 0.0),
     }
 }

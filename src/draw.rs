@@ -15,6 +15,7 @@ mod body;
 mod bones;
 mod clothes;
 mod layers;
+mod picture;
 mod pieces;
 mod rim;
 mod shapes;
@@ -33,6 +34,7 @@ use shapes::*;
 
 pub use blood::draw_effects;
 pub use body::draw_body_layers;
+pub use picture::{picture_of_the_boxer, Shape};
 pub use rim::SkinRim;
 pub use shapes::{add, bone_point, draw_line_vec, length, mid, normalized, scale, sub, to_mq};
 pub use tools::draw_tool;

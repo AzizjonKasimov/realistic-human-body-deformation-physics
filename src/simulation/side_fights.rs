@@ -460,15 +460,15 @@ mod bare_tests {
         use crate::inspect::{bare_bones, shown};
         use crate::scenarios::{Gesture, Play, Scenario};
         let gesture = Gesture::parse(
-            "knife:-0.600,0.900:wait=10:-0.108,0.409/4:down:0.096,0.329/12:up:0.293,0.325/3:wait=30:power=3",
+            "knife:0.600,0.300:wait=10:0.300,0.300/6:down:0.160,0.310/12:up:0.100,-0.100/6:wait=30:power=3",
         )
         .expect("a valid gesture");
         let scenario = Scenario::custom(Play::Gesture(gesture));
-        let mut world = create_layered_body(1280.0, 720.0, Materials::default());
+        let mut world = create_lone_boxer(Materials::default());
         let dt = world.materials.fixed_dt;
         let mut in_wounds = 0;
         for frame in 0..scenario.frames() {
-            let input = scenario.input(frame, dt, body_frame(1280.0, 720.0));
+            let input = scenario.input(frame, dt, crate::world_frame());
             world.step(dt, &input, 1280.0);
             for bare in bare_bones(&world) {
                 match shown(&world, &bare) {

@@ -45,37 +45,12 @@
 //! outside the skin put back in after it, outside the solver, which flung
 //! bones across the ring.
 //!
-//! The sandbox's front-view body is held so too, by more rules that a body
-//! struck by tools, its limbs one sheet of flesh, needs. Held as a fighter
-//! once was, half its flesh's depth kept, a tool crushing flesh onto a bone
-//! pinched the skin against that depth, and a firm bat swing split the
-//! skin in every run of the sweep; flesh a heavy blow dents for good was
-//! pushed back out for ever, and the body never came to rest; a punch on a
-//! front-view fighter's guard passed its push through the hold straight to
-//! the forearm's bone and folded the arm down for good; and the skin of an
-//! elbow's inner crease, round both the forearm's bone and the upper arm's,
-//! was pushed two ways by them and tore. So (1) skin a tool's or a fist's
-//! surface reaches, or other skin presses (another body's, or its own
-//! across a fold), lets go of the bone under it: the bone may be pressed
-//! onto it, as a hammer crushes flesh onto bone, and what presses reaches
-//! the bone by its own contacts with bones (`tools.rs`, `clash.rs`); (2) a
-//! limb's bone meets only the skin held mostly to it, not its whole limb's;
-//! (3) skin turned over in a crease is no wall; and (4) the wall holds
-//! softly, as two limbs meeting do: held as firmly as a substep allows,
-//! even only once a bone was past it, the elbow's crease tore under every
-//! punch on the guard. A closed break's pieces, which no skin is held to,
-//! keep their own hold (`hold_closed_pieces_in_the_skin`).
+//! Skin round a broken vertebra or a rib's piece, which this holds nothing of,
+//! has its own hold (`hold_closed_pieces_in_the_skin`).
 
 use super::soft::{speed_up_bone, Softness};
 use super::*;
 
-/// How stiff a front-view body's skin's push on a bone that reaches it is,
-/// in hertz, and how damped: Box2D's contact softness, as two limbs meeting
-/// (`clash.rs`), capped at a quarter of the substep's rate as Box2D caps it.
-/// Held as firmly as a fighter's, the skin of the sandbox's elbow crease
-/// tore under every punch on the guard.
-const FRONT_HOLD_HERTZ: f64 = 30.0;
-const FRONT_HOLD_DAMPING_RATIO: f64 = 10.0;
 /// The fastest a bone found outside its skin is drawn back in, in metres a
 /// second: Box2D's `contactSpeed`, as the skin's own contacts push.
 const SKIN_HOLD_PUSH_SPEED: f64 = 3.0;
@@ -142,13 +117,12 @@ pub(super) struct BoneInSkin {
 }
 
 /// Which stretches of skin a place may meet: any (as the body was built),
-/// whole skin, whole skin not turned over in a crease, or whole skin not
-/// folded over onto its own flesh (`World::skin_edge_on_surface`).
+/// whole skin, or whole skin not folded over onto its own flesh
+/// (`World::skin_edge_on_surface`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Surface {
     Any,
     Whole,
-    Uncreased,
     Unfolded,
 }
 
@@ -169,22 +143,16 @@ struct NearestSkin {
 }
 
 impl World {
-    /// Whether the skin holds `bone` in: any bone the normal view draws, of
-    /// a side-view fighter or a front-view body, but the pieces of an open
-    /// break, which come out through the skin they cut.
+    /// Whether the skin holds `bone` in: any bone the normal view draws but
+    /// the pieces of an open break, which come out through the skin they cut.
     pub(super) fn skin_holds(&self, bone: &BoneSegment) -> bool {
-        let on = if self.side_fighter(bone.body as usize) {
-            self.materials.skin_holds_bones
-        } else {
-            self.materials.skin_holds_front
-        };
-        on && self.skin_could_hold(bone)
+        self.materials.skin_holds_bones && self.skin_could_hold(bone)
     }
 
-    /// Whether the skin would hold `bone` in with its body's setting on
-    /// (`skin_holds_bones`, `skin_holds_front`): what is worked out of it
-    /// once per mesh (`refresh_bones_in_skin`) whatever the setting, so that
-    /// turning it on partway into a play holds it. Never a bone fixed on
+    /// Whether the skin would hold `bone` in with `Materials::skin_holds_bones`
+    /// on: what is worked out of it once per mesh (`refresh_bones_in_skin`)
+    /// whatever the setting, so that turning it on partway into a play holds
+    /// it. Never a bone fixed on
     /// another, as a rib on its vertebrae: it moves with the chest's flesh as
     /// one piece and cannot leave it. Held so, a rib deep in the chest read as
     /// outside the skin folded over in the crease under a lowered chin, and
@@ -198,28 +166,16 @@ impl World {
             && bone.b.x.is_finite()
     }
 
-    /// Whether body `body` is a side-view fighter.
-    pub(super) fn side_fighter(&self, body: usize) -> bool {
-        self.bodies
-            .get(body)
-            .is_some_and(|state| state.fighter.is_some())
-    }
-
     /// Whether skin point `point` is of the skin round bone `index`: kept in
     /// its place by a bone of the same limb, or, for the head and trunk, by
     /// any bone of them. The same part alone, as a broken piece's skin is
     /// found (`skin_round`), found no skin round a rib: the chest's skin
-    /// keeps its place on the spine. A front-view body's limb bone meets
-    /// only skin held mostly to it: the limbs are one sheet of flesh, and
-    /// the skin of an elbow's inner crease, held to the forearm and the
-    /// upper arm both, was pushed two ways by their bones and tore, and at
-    /// rest the upper arm's bone lay against it.
+    /// keeps its place on the spine.
     fn skin_round_whole(&self, point: usize, index: usize) -> bool {
         let Some(hold) = self.point_holds.get(point) else {
             return false;
         };
         let bone = &self.bones[index];
-        let own = !self.side_fighter(bone.body as usize) && bone.limb != Limb::None;
         let binding = hold.posture;
         binding
             .bones
@@ -227,13 +183,10 @@ impl World {
             .zip(binding.weights)
             .any(|(&other, weight)| {
                 weight > 0.0
-                    && if own {
-                        other == index && weight >= 0.5
-                    } else {
-                        self.bones
-                            .get(other)
-                            .is_some_and(|other| other.body == bone.body && other.limb == bone.limb)
-                    }
+                    && self
+                        .bones
+                        .get(other)
+                        .is_some_and(|other| other.body == bone.body && other.limb == bone.limb)
             })
     }
 
@@ -415,7 +368,6 @@ impl World {
         self.refresh_bones_in_skin();
         let spacing = self.materials.point_spacing.max(1.0);
         let reach = SKIN_HOLD_REACH * spacing;
-        let pressed = self.pressed_skin();
         let mut holds = Vec::new();
         for (index, held) in self.bones_in_skin.iter().enumerate() {
             let Some(outline) = held.outline else {
@@ -425,9 +377,6 @@ impl World {
             if !self.skin_holds(&bone) {
                 continue;
             }
-            // A front-view body's skin lets go of a bone where something
-            // else presses it, and skin creased over is no wall there.
-            let yields = !self.side_fighter(bone.body as usize);
             let points = self.outlines[outline].points();
             let count = points.len();
             let samples = held.margins.len().saturating_sub(1).max(1);
@@ -446,11 +395,7 @@ impl World {
                     start,
                     at,
                     reach,
-                    if yields {
-                        Surface::Uncreased
-                    } else {
-                        Surface::Whole
-                    },
+                    Surface::Whole,
                     |point| point.previous,
                 );
                 let Some((mut found, position)) = nearest_found else {
@@ -458,7 +403,7 @@ impl World {
                 };
                 start = position;
                 let mut due = self.skin_hold_due(&bone, along, outline, &found, margin, h);
-                // A fighter's skin folded over onto its own flesh, as a hand
+                // Skin folded over onto its own flesh, as a hand
                 // slid back inside its forearm once the wrist tore folds it,
                 // has flesh on both sides and is no wall: the place meets the
                 // nearest stretch with nothing beyond it instead. Held to the
@@ -466,7 +411,6 @@ impl World {
                 // and its end stood out of the top of the fist for the rest
                 // of the fight.
                 if due
-                    && !yields
                     && !self
                         .skin_edge_on_surface(outline, found.edge, &|point: &Point| point.previous)
                 {
@@ -487,12 +431,6 @@ impl World {
                     continue;
                 }
                 let skin = [points[found.edge], points[(found.edge + 1) % count]];
-                if yields
-                    && (pressed.binary_search(&skin[0]).is_ok()
-                        || pressed.binary_search(&skin[1]).is_ok())
-                {
-                    continue;
-                }
                 holds.push(SkinHold {
                     bone: index,
                     along,
@@ -597,48 +535,6 @@ impl World {
         };
         let beyond = add(lerp(a, b, 0.5), scale(outward, FOLD_TEST_PX));
         self.winding(outline, beyond, place) == 0
-    }
-
-    /// Each point of flesh something else presses as this substep begins,
-    /// which lets go of a front-view body's bone under it: where a tool's
-    /// or a fist's surface reaches it (`points_touched`, within half a point
-    /// spacing; all the tool may reach this step covered a thin limb whole,
-    /// and the bone went out of its far side), and skin touching other skin
-    /// (`mark_skin_touching`), sorted, each once. Nothing, if no
-    /// front-view body is held.
-    fn pressed_skin(&self) -> Vec<usize> {
-        let front = self.materials.skin_holds_front
-            && (0..self.bodies.len()).any(|body| !self.side_fighter(body));
-        if !front {
-            return Vec::new();
-        }
-        let mut pressed = self.points_touched(0.5 * self.materials.point_spacing);
-        self.mark_skin_touching(&mut pressed);
-        pressed.sort_unstable();
-        pressed.dedup();
-        pressed
-    }
-
-    /// Adds to `marks` each skin point touching other skin as this substep
-    /// begins: a point and the stretch of outline it meets
-    /// (`outline_pairs`), of another body or of its own across a gap,
-    /// within a point spacing.
-    fn mark_skin_touching(&self, marks: &mut Vec<usize>) {
-        let touch = self.materials.point_spacing;
-        for pair in &self.outline_pairs {
-            let (point, edge, outline) = (pair.point, pair.edge, pair.outline);
-            let points = self.outlines[outline].points();
-            let count = points.len();
-            let (a, b) = (points[edge], points[next_around(edge, count)]);
-            let gap = distance_to_segment(
-                self.points[point].previous,
-                self.points[a].previous,
-                self.points[b].previous,
-            );
-            if gap <= touch {
-                marks.extend([point, a, b]);
-            }
-        }
     }
 
     fn point_velocity(&self, point: usize, h: f64) -> Vec2 {
@@ -755,11 +651,6 @@ impl World {
             return;
         }
         let firmness = Softness::new(2.0 * PI * 0.25 / h, WALL_DAMPING_RATIO, h);
-        let softness = Softness::new(
-            2.0 * PI * FRONT_HOLD_HERTZ.min(0.25 / h),
-            FRONT_HOLD_DAMPING_RATIO,
-            h,
-        );
         let max_push = SKIN_HOLD_PUSH_SPEED * 1000.0 / self.mm_per_px();
         for index in 0..self.skin_holds.len() {
             let hold = self.skin_holds[index];
@@ -809,12 +700,7 @@ impl World {
                 continue;
             }
             let mass = 1.0 / (bone_give + skin_give);
-            let held = if self.side_fighter(bone.body as usize) {
-                &firmness
-            } else {
-                &softness
-            };
-            let impulse = held.contact_impulse(mass, speed, gap, hold.impulse, max_push, h);
+            let impulse = firmness.contact_impulse(mass, speed, gap, hold.impulse, max_push, h);
             let total = (hold.impulse + impulse).max(0.0);
             let applied = total - hold.impulse;
             self.skin_holds[index].impulse = total;
@@ -842,10 +728,9 @@ impl World {
     /// far inside the skin `at` lies by the outline's way in there, an
     /// edge's own across it and, where its nearest is a corner, the way in
     /// between the corner's two edges, so a place just outside a rounded
-    /// end reads as outside. On a `Surface::Whole`, `Uncreased` or
-    /// `Unfolded`, a stretch of skin torn or cut, or of flesh torn away, is no
-    /// surface; on an `Uncreased` one neither is a stretch turned over in a
-    /// crease, nor on an `Unfolded` one a stretch folded over onto the flesh.
+    /// end reads as outside. On a `Surface::Whole` or `Unfolded`, a stretch of
+    /// skin torn or cut, or of flesh torn away, is no surface; on an `Unfolded`
+    /// one neither is a stretch folded over onto the flesh.
     fn nearest_skin(
         &self,
         outline: usize,
@@ -930,17 +815,6 @@ impl World {
             if surface == Surface::Unfolded && !self.skin_edge_on_surface(outline, edge, &place) {
                 continue;
             }
-            // A stretch of skin turned over in a crease faces into the body,
-            // as the skin's own contacts skip it (`solve_outline_contacts`).
-            if surface == Surface::Uncreased {
-                let (home_a, home_b) = (
-                    self.points[points[edge]].home,
-                    self.points[points[next_around(edge, count)]].home,
-                );
-                if dot(subtract(b, a), subtract(home_b, home_a)) <= 0.0 {
-                    continue;
-                }
-            }
             nearest = Some((gap, position, edge, t));
         }
         let (_, position, edge, t) = nearest?;
@@ -1014,43 +888,18 @@ mod tests {
         }
     }
 
-    /// Both kinds of body have their bones held in their skin, and each
-    /// kind's setting turns it off, leaving only closed breaks' pieces held
-    /// in (`hold_closed_pieces_in_the_skin`), to set the two beside each
-    /// other.
+    /// The bones are held in their skin, and the setting turns it off, leaving
+    /// only the pieces of a broken back or rib held in
+    /// (`hold_closed_pieces_in_the_skin`), to set the two beside each other.
     #[test]
-    fn every_body_s_bones_are_held_in_their_skin() {
-        let fighters = create_side_fighters(Materials::default());
-        assert!(fighters.bones.iter().any(|bone| fighters.skin_holds(bone)));
-        let sandbox = front_view();
-        assert!(sandbox.bones.iter().any(|bone| sandbox.skin_holds(bone)));
-        let mut off = Materials::default();
-        off.skin_holds_bones = false;
-        off.skin_holds_front = false;
-        let fighters = create_side_fighters(off);
-        assert!(fighters.bones.iter().all(|bone| !fighters.skin_holds(bone)));
-        let sandbox = create_layered_body(1280.0, 720.0, off);
-        assert!(sandbox.bones.iter().all(|bone| !sandbox.skin_holds(bone)));
-    }
-
-    fn front_view() -> World {
-        create_layered_body(1280.0, 720.0, Materials::default())
-    }
-
-    /// The sandbox's body settling into its guard and hanging there is
-    /// never pushed by its skin's hold either.
-    #[test]
-    fn the_skin_leaves_the_sandbox_body_at_rest_alone() {
-        let mut world = front_view();
-        let dt = world.materials.fixed_dt;
-        for step in 0..300 {
-            world.step(dt, &InputState::default(), crate::scenarios::SCENARIO_WIDTH);
-            assert_eq!(
-                world.debug().skin_held_bones,
-                0,
-                "the skin pushed a bone of the body at rest on step {step}"
-            );
-        }
+    fn the_bones_are_held_in_their_skin() {
+        let held = create_side_fighters(Materials::default());
+        assert!(held.bones.iter().any(|bone| held.skin_holds(bone)));
+        let off = create_side_fighters(Materials {
+            skin_holds_bones: false,
+            ..Materials::default()
+        });
+        assert!(off.bones.iter().all(|bone| !off.skin_holds(bone)));
     }
 
     /// Skin folded over onto its own flesh is no wall
@@ -1130,46 +979,13 @@ mod tests {
         }
     }
 
-    /// A front-view limb's bone meets only skin held to it: the skin of an
-    /// elbow's inner crease, held to the forearm and the upper arm both,
-    /// was pushed two ways by their bones and tore.
-    #[test]
-    fn a_front_view_limb_bone_meets_only_its_own_skin() {
-        let world = front_view();
-        let mut limb_bones = 0;
-        for index in 0..world.bones.len() {
-            let bone = world.bones[index];
-            if bone.limb == Limb::None || !world.skin_holds(&bone) {
-                continue;
-            }
-            limb_bones += 1;
-            let (outline, edges) = world.skin_round_bone(index);
-            let outline = outline.expect("a limb's bone has skin round it");
-            let points = world.outlines[outline].points();
-            for edge in edges {
-                for point in [points[edge], points[(edge + 1) % points.len()]] {
-                    let binding = world.point_holds[point].posture;
-                    assert!(
-                        binding
-                            .bones
-                            .iter()
-                            .zip(binding.weights)
-                            .any(|(&other, weight)| other == index && weight >= 0.5),
-                        "bone {index} meets skin point {point}, which is not held mostly to it"
-                    );
-                }
-            }
-        }
-        assert!(limb_bones >= 12, "only {limb_bones} limb bones held");
-    }
-
     /// The check for bone through whole skin (`inspect::shown`) sees a
     /// hand's bone moved out past its fist, and calls it a wound once the
     /// skin there is torn.
     #[test]
     fn a_bone_out_through_whole_skin_shows_and_in_a_wound_does_not() {
         use crate::inspect::{bare_bones, shown, Shown};
-        let mut world = create_layered_body(1280.0, 720.0, Materials::default());
+        let mut world = create_lone_boxer(Materials::default());
         let showing = |world: &World, kind: Shown| {
             bare_bones(world)
                 .iter()
@@ -1524,12 +1340,8 @@ mod print_tests {
     #[test]
     #[ignore]
     fn print_bones_in_skin() {
-        let materials = Materials::default();
-        for (name, world) in [
-            ("side fighters", create_side_fighters(materials)),
-            ("front view", create_layered_body(1280.0, 720.0, materials)),
-        ] {
-            println!("{name}:");
+        let world = create_side_fighters(Materials::default());
+        {
             let spacing = world.materials.point_spacing;
             for index in 0..world.bones.len() {
                 let bone = world.bones[index];

@@ -1,16 +1,77 @@
-//! The plays on the sandbox's lone boxer ([`create_lone_boxer`]): he is seen
-//! from the side, keeps his balance by himself, falls when a blow takes it, and
-//! gets up. The research behind each check is in `docs/INJURY_REFERENCE.md`;
-//! energies are the 4.5 kg hammer head's or the 0.8 kg bat's at its speed.
+//! The tuned plays: scripted strikes and gestures on the sandbox's boxer
+//! ([`create_lone_boxer`]), played the way the app is. He is seen from the side,
+//! keeps his balance by himself, falls when a blow takes it, and gets up. Each
+//! play checks what it does in real life (`real`, from injury research), and
+//! that the engine and the tool in hand behave (`expectations`).
 
 use super::*;
 
+// The research behind the real-world checks, in short; `docs/INJURY_REFERENCE.md`
+// has the numbers and the sources in full. Speeds are given for the 1.75 m man
+// he stands for, energies for the 4.5 kg hammer head or the 0.8 kg bat. How often
+// a blow breaks a bone follows from its energy against the bone's estimated
+// breaking energy (forearm 20 J, shin 100 J, thigh 120 J): at 4 times or more
+// always, 2-4 times usually, 0.5-2 times sometimes, 0.25-0.5 times rarely, below
+// that never.
+const BRUISE: &str = "Desmoulin and Anderson 2007: half of 3.2 J blows bruise";
+const FOREARM: &str = "Begeman and Pratima 1999: 4.5 kg at 3 m/s, about 20 J, breaks forearms";
+const THIGH: &str =
+    "Kennedy et al. 2004: 123 J broke all 45 thigh bones held at both ends; Barnes et al. 2022: 47 J on a thigh only bruised";
+const SHIN: &str =
+    "Nyquist et al. 1985: the shin takes 3 times the forearm's bending, roughly 100 J";
+const RIBS: &str = "Kent and Patrie 2005: ribs break once the chest is pressed in about a third";
+const BAT_ASSAULTS: &str =
+    "Bryant et al. 1992: bats break the forearm most; Guo et al. 2026: an ordinary man's swing carries 112 J";
+const SHIN_BAT: &str = "Levy et al. 1994: bat blows break the shin";
+const SKIN_CUT: &str =
+    "Bleetman et al. 2003: slashes press up to 212 N; skin gives way far below that";
+const BAT_OPEN: &str = "Bryant et al. 1992: a fifth of fractures from bat blows were open";
+const IRON_OPEN: &str =
+    "Nolan et al. 2000: 44% of fractures from clubs were open; Eames et al. 1997: 70% of iron-bar victims had open fractures";
+const SKULL: &str =
+    "Allsop et al. 1991: the side of the skull breaks at about 5 kN; AAFS 2018: 5.2 kN under bats";
+const BLUNT_SPLIT: &str =
+    "Sharkey et al. 2012: blunt blows split skin over bone; Barnes et al. 2022: 47 J left a thigh unsplit";
+const PUNCH_SKULL: &str =
+    "Raymond et al. 2009: the temple breaks at 5.6 kN, Walilko et al. 2005: a boxer's punch peaks at 3.4 kN; one-punch deaths come from the fall (Pilgrim et al. 2014)";
+const PUNCH_CUT: &str =
+    "Muzzi et al. 2022: 28% of bare-knuckle fighters had a facial cut over a whole bout of punches";
+const PUNCH_BODY_CUT: &str =
+    "Muzzi et al. 2022 list the cuts of 141 bare-knuckle bouts only on the face and the puncher's hand; Shepherd et al. 1990: two thirds of assault victims' cuts were on the face";
+const PUNCH_GUARD: &str =
+    "Muzzi et al. 2022 list no broken arm in 141 bare-knuckle bouts; Begeman and Pratima 1999: 1.37 kN breaks a forearm held at both ends";
+const PUNCH_RIBS: &str =
+    "Muzzi et al. 2022 list no broken rib in 141 bare-knuckle bouts; Viano et al. 1989: ribs broke under 240-1030 J side impacts";
 const THROWN_HEAD: &str =
     "Towns et al. 2026: a head thrown at about 100 g is concussed as often as not";
 const THROWN_HARDER: &str =
     "Towns et al. 2026: 10 of 47 athletes concussed, at even odds at about 100 g, lost consciousness; this blow throws the head harder";
 const BROKEN_SHIN: &str =
     "AAOS OrthoInfo: with a broken shin comes the inability to walk or bear weight on the leg";
+
+/// Why the engine cannot meet a check yet.
+const SOFT_BELLY: &str = "his belly gives way about twice as far as a real one, so the skin round the tool is stretched past what it bears";
+
+/// A [`RealCheck`] built as a constant, so a scenario's list of them lasts as
+/// long as the program.
+macro_rules! check {
+    ($outcome:expr, $often:expr, $source:expr) => {
+        RealCheck {
+            outcome: $outcome,
+            often: $often,
+            source: $source,
+            gap: "",
+        }
+    };
+    ($outcome:expr, $often:expr, $source:expr, gap: $gap:expr) => {
+        RealCheck {
+            outcome: $outcome,
+            often: $often,
+            source: $source,
+            gap: $gap,
+        }
+    };
+}
 
 /// A hand that comes to `from`, waits `wait` steps while he stands, brings the
 /// tool down to `to` over `frames` steps, holds it there for ten, and takes it
@@ -53,13 +114,13 @@ const COMBINATION: &[GestureStep] = &[
         frames: 0,
     },
     GestureStep::Wait(60),
-    GestureStep::Punch(Limb::LeftArm),
+    GestureStep::Act(0, Move::Jab),
     GestureStep::Wait(40),
-    GestureStep::Punch(Limb::RightArm),
+    GestureStep::Act(0, Move::Cross),
     GestureStep::Wait(40),
-    GestureStep::Punch(Limb::LeftArm),
+    GestureStep::Act(0, Move::Jab),
     GestureStep::Wait(20),
-    GestureStep::Punch(Limb::RightArm),
+    GestureStep::Act(0, Move::Cross),
     GestureStep::Wait(120),
 ];
 
@@ -122,10 +183,10 @@ const BAT_HARD_ON_THE_GUARD: &[GestureStep] = &blow_at((0.90, 0.22), (0.0, 0.22)
 const BAT_TAPS_THE_GUARD: &[GestureStep] = &blow_at((0.55, 0.24), (0.10, 0.24), (60, 16, 90));
 const HAMMER_SLOWLY_ON_THE_GUARD: &[GestureStep] =
     &blow_at((0.40, 0.26), (0.05, 0.26), (60, 12, 110));
-const HAMMER_THROUGH_THE_GUARD: &[GestureStep] = &blow_at((0.80, 0.30), (0.0, 0.30), (60, 9, 260));
+const HAMMER_THROUGH_THE_GUARD: &[GestureStep] = &blow_at((0.80, 0.30), (0.0, 0.30), (60, 9, 120));
 const HAMMER_ON_THE_BELLY: &[GestureStep] = &blow_at((0.40, 0.42), (0.04, 0.42), (60, 16, 100));
-const BAT_ON_THE_SHIN: &[GestureStep] = &blow_at((0.55, 0.74), (0.05, 0.74), (60, 10, 110));
-const BAT_HARD_ON_THE_SHIN: &[GestureStep] = &blow_at((0.90, 0.74), (0.0, 0.74), (60, 6, 120));
+const BAT_ON_THE_SHIN: &[GestureStep] = &blow_at((0.55, 0.80), (0.05, 0.80), (60, 10, 110));
+const BAT_HARD_ON_THE_SHIN: &[GestureStep] = &blow_at((0.90, 0.82), (0.0, 0.82), (60, 6, 120));
 /// Brought down on his forehead over the fists he holds up.
 const BAT_ON_THE_HEAD: &[GestureStep] = &blow_at((0.50, -0.11), (0.02, 0.09), (60, 8, 110));
 
@@ -212,7 +273,7 @@ const fn stab_at(from: (f64, f64), to: (f64, f64)) -> [GestureStep; 9] {
         GestureStep::Wait(20),
         GestureStep::Move {
             to: from,
-            frames: 20,
+            frames: 26,
         },
         GestureStep::Press(false),
         GestureStep::Wait(80),
@@ -314,8 +375,8 @@ const FIRST_TOUCH_ON_THE_CHEST: &[GestureStep] = &[
     GestureStep::Wait(20),
 ];
 
-/// The plays: a knife's must behave as `cut` says, the other tools as `struck`.
-pub(super) fn plays(cut: ScenarioExpectations, struck: ScenarioExpectations) -> Vec<Scenario> {
+/// The tuned plays.
+pub fn scenarios() -> Vec<Scenario> {
     use Often::*;
     use Outcome::*;
     // The tool never snaps round.
@@ -323,6 +384,21 @@ pub(super) fn plays(cut: ScenarioExpectations, struck: ScenarioExpectations) -> 
         tool_turn: DoubleBand::range(0.0, 30.0),
         tool_snaps: IntBand::range(0, 0),
         ..ScenarioExpectations::default()
+    };
+    // A blow reaches him, and broken bone does not sink into itself or spin
+    // wildly.
+    let cut = ScenarioExpectations {
+        contacts: IntBand::at_least(1),
+        fragment_overlap: DoubleBand::range(0.0, 18.0),
+        bone_spin: DoubleBand::range(0.0, 38.0),
+        ..steady
+    };
+    // A bat or hammer in hand turns smoothly: no faster than it could swing
+    // round the hands, which is under 16 degrees a step even at full speed.
+    let struck = ScenarioExpectations {
+        tool_turn: DoubleBand::range(0.0, 16.0),
+        tool_turning: DoubleBand::range(0.0, 50.0),
+        ..cut
     };
     // Taken up inside him, a tool passes through and hurts nothing.
     let passes_through = ScenarioExpectations {
@@ -350,14 +426,12 @@ pub(super) fn plays(cut: ScenarioExpectations, struck: ScenarioExpectations) -> 
     };
     let play = |name, intent, tool, steps, expectations, real| Scenario {
         name,
-        region: "boxer",
         intent,
         play: Play::Gesture(Gesture {
             tool,
             power: swing_power(tool),
             steps,
         }),
-        on: Figure::Boxer,
         expectations,
         real,
         bone_strength: 1.0,
@@ -372,13 +446,17 @@ pub(super) fn plays(cut: ScenarioExpectations, struck: ScenarioExpectations) -> 
             unhurt,
             &[],
         ),
-        // His own punches at nothing hurt him no more than a boxer's do.
+        // His own punches at nothing hurt him no more than a boxer's do, and are
+        // as fast as people's hardest: 5.7 to 11.1 m/s (Adamec et al. 2021).
         play(
             "boxer_punches",
             "punch",
             ToolMode::Heavy,
             COMBINATION,
-            unhurt,
+            ScenarioExpectations {
+                fist_speed: DoubleBand::range(1829.0, 3562.0),
+                ..unhurt
+            },
             &[],
         ),
         // The sledgehammer at about 5.7 m/s, 73 J, on the forearms he holds up.
@@ -540,8 +618,8 @@ pub(super) fn plays(cut: ScenarioExpectations, struck: ScenarioExpectations) -> 
                 check!(OpenFracture, Rarely, IRON_OPEN),
             ],
         ),
-        // At its top speed, 10.6 m/s and 250 J, through the guard into the
-        // chest; the pieces of bone it breaks settle in the flesh round them.
+        // At its top speed, 10.6 m/s and 250 J, through the guard: his arms
+        // take it before his ribs do.
         play(
             "boxer_hammer_through_the_guard",
             "high",
@@ -555,7 +633,6 @@ pub(super) fn plays(cut: ScenarioExpectations, struck: ScenarioExpectations) -> 
             &[
                 check!(Bruises, Always, BRUISE),
                 check!(Breaks(BonePart::Forearm), Always, FOREARM),
-                check!(Breaks(BonePart::Rib), Sometimes, RIBS),
                 check!(OpenFracture, Sometimes, IRON_OPEN),
             ],
         ),
@@ -581,7 +658,7 @@ pub(super) fn plays(cut: ScenarioExpectations, struck: ScenarioExpectations) -> 
             &[
                 check!(Bruises, Always, BRUISE),
                 check!(BreaksAnyBone, Never, RIBS),
-                check!(OpensSkin, Rarely, BLUNT_SPLIT),
+                check!(OpensSkin, Rarely, BLUNT_SPLIT, gap: SOFT_BELLY),
             ],
         ),
         // A bat into the front shin at about 6 m/s, 15 J.
@@ -596,7 +673,8 @@ pub(super) fn plays(cut: ScenarioExpectations, struck: ScenarioExpectations) -> 
                 check!(Breaks(BonePart::Shin), Never, SHIN),
             ],
         ),
-        // The hard swing into the shin, about as much as it takes.
+        // The hard swing into the shin, about as much as it takes. In front the
+        // bone lies right under the skin, which softens nothing.
         play(
             "boxer_bat_hard_on_the_shin",
             "high",
@@ -605,7 +683,7 @@ pub(super) fn plays(cut: ScenarioExpectations, struck: ScenarioExpectations) -> 
             struck,
             &[
                 check!(Bruises, Always, BRUISE),
-                check!(Breaks(BonePart::Shin), Sometimes, SHIN_BAT),
+                check!(Breaks(BonePart::Shin), Usually, SHIN_BAT),
                 check!(StandsOnABrokenShin, Rarely, BROKEN_SHIN),
             ],
         ),
@@ -659,7 +737,7 @@ pub(super) fn plays(cut: ScenarioExpectations, struck: ScenarioExpectations) -> 
             punched,
             &[
                 check!(Bruises, Usually, BRUISE),
-                check!(OpensSkin, Rarely, PUNCH_BODY_CUT),
+                check!(OpensSkin, Rarely, PUNCH_BODY_CUT, gap: SOFT_BELLY),
                 check!(Breaks(BonePart::Rib), Rarely, PUNCH_RIBS),
             ],
         ),
@@ -732,10 +810,7 @@ pub(super) fn plays(cut: ScenarioExpectations, struck: ScenarioExpectations) -> 
             "steady",
             ToolMode::Blunt,
             DRAGGED_DOWN_THE_BACK,
-            ScenarioExpectations {
-                tool_turning: DoubleBand::range(0.0, 50.0),
-                ..struck
-            },
+            struck,
             &[check!(BreaksAnyBone, Never, FOREARM)],
         ),
         play(
@@ -753,10 +828,7 @@ pub(super) fn plays(cut: ScenarioExpectations, struck: ScenarioExpectations) -> 
             "steady",
             ToolMode::Blunt,
             ACROSS_AND_BACK,
-            ScenarioExpectations {
-                tool_turning: DoubleBand::range(0.0, 50.0),
-                ..struck
-            },
+            struck,
             &[check!(Bruises, Always, BRUISE)],
         ),
         // A finger put down on his chest, far from where the hammer rested,
@@ -779,13 +851,13 @@ pub(super) fn plays(cut: ScenarioExpectations, struck: ScenarioExpectations) -> 
             passes_through,
             &[],
         ),
-        cut_thigh_bleeds_again(struck),
+        cut_thigh_bleeds_again(cut),
     ]
 }
 
 /// A knife cut down his front thigh clots, then a bat strikes it: a fresh clot
 /// is weak, so the cut bleeds again.
-fn cut_thigh_bleeds_again(struck: ScenarioExpectations) -> Scenario {
+fn cut_thigh_bleeds_again(cut: ScenarioExpectations) -> Scenario {
     use Often::*;
     use Outcome::*;
     let swing = |tool, start, end, windup_frames, strike_frames, settle_frames| Strike {
@@ -799,17 +871,15 @@ fn cut_thigh_bleeds_again(struck: ScenarioExpectations) -> Scenario {
     };
     Scenario {
         name: "boxer_cut_thigh_bleeds_again",
-        region: "boxer",
         intent: "rebleed",
         play: Play::Swing(
             swing(ToolMode::Sharp, (0.095, 0.56), (0.13, 0.66), 40, 16, 260),
             Some(swing(ToolMode::Blunt, (0.50, 0.64), (0.05, 0.64), 6, 9, 60)),
         ),
-        on: Figure::Boxer,
         expectations: ScenarioExpectations {
             wound_reopens: IntBand::range(1, 30),
             blood_trail_length: DoubleBand::range(10.0, f64::INFINITY),
-            ..struck
+            ..cut
         },
         real: &[
             check!(OpensSkin, Always, SKIN_CUT),

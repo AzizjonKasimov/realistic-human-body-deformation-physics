@@ -80,10 +80,10 @@ pub(crate) fn wild_play(
     while frame < PLAYED {
         let arms = dice.whole(1, 3);
         if arms != 2 {
-            steps.push(GestureStep::Punch(rp::Limb::LeftArm));
+            steps.push(GestureStep::Act(0, rp::Move::Jab));
         }
         if arms != 1 {
-            steps.push(GestureStep::Punch(rp::Limb::RightArm));
+            steps.push(GestureStep::Act(0, rp::Move::Cross));
         }
         let wait = dice.pick(&WAITS);
         let through = dice.pick(targets.skin());
@@ -132,7 +132,7 @@ pub(crate) fn wild_play(
     let still: Vec<GestureStep> = steps
         .iter()
         .copied()
-        .filter(|step| !matches!(step, GestureStep::Punch(_)))
+        .filter(|step| !matches!(step, GestureStep::Act(..)))
         .collect();
     [steps, still].map(|steps| {
         Play::Gesture(Gesture {
@@ -212,8 +212,6 @@ fn bone_state(world: &rp::World, index: usize) -> String {
     let body = usize::from(bone.body);
     if world.limp(body, bone.limb) {
         state.push("hanging".to_string());
-    } else if world.punch(body, bone.limb).is_some() {
-        state.push("punching".to_string());
     }
     if state.is_empty() {
         "whole".to_string()
@@ -275,7 +273,7 @@ fn farthest_flesh(world: &rp::World) -> f64 {
             let at = points[corner].position;
             let off = (at.x - SCENARIO_WIDTH * 0.5)
                 .abs()
-                .max((at.y - SCENARIO_HEIGHT * 0.5).abs());
+                .max((at.y - rp::scenarios::SCENARIO_HEIGHT * 0.5).abs());
             if off.is_finite() {
                 off
             } else {
@@ -288,10 +286,7 @@ fn farthest_flesh(world: &rp::World) -> f64 {
 /// Plays `play` and says what it did.
 pub(crate) fn play_wild(play: Play) -> WildResult {
     let materials = Scenario::custom(play).materials();
-    play_wild_on(
-        settled_body(SCENARIO_WIDTH, SCENARIO_HEIGHT, materials),
-        play,
-    )
+    play_wild_on(settled_body(materials), play)
 }
 
 /// Plays `play` on the body of `world` and says what it did. A play whose
@@ -300,7 +295,7 @@ pub(crate) fn play_wild(play: Play) -> WildResult {
 fn play_wild_on(mut world: rp::World, play: Play) -> WildResult {
     let scenario = Scenario::custom(play);
     let dt = world.materials().fixed_dt;
-    let body = rp::body_frame(SCENARIO_WIDTH, SCENARIO_HEIGHT);
+    let body = rp::world_frame();
     let metres = world.mm_per_px() * 0.001 / dt;
     let mut watchdogs = Watchdogs::new(&world);
     let mut last: Vec<rp::Vec2> = world.points().iter().map(|point| point.position).collect();

@@ -50,7 +50,7 @@ const FROM_OUTSIDE: [&str; 9] = [
 pub(crate) fn report_pushes(scenario: &Scenario, (from, to): (i32, i32)) {
     let mut world = scenario.body();
     let dt = world.materials().fixed_dt;
-    let body = rp::body_frame(SCENARIO_WIDTH, SCENARIO_HEIGHT);
+    let body = rp::world_frame();
     for frame in 0..=to {
         if frame == from {
             world.weigh_pushes(true);

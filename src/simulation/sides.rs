@@ -348,13 +348,10 @@ impl World {
             .collect();
     }
 
-    /// Whether a side-view fighter's flesh `index` lies farther than `STRAYED`
-    /// from its place on its bones as the substep began.
+    /// Whether flesh `index` lies farther than `STRAYED` from its place on its
+    /// bones as the substep began.
     fn has_strayed(&self, index: usize) -> bool {
         let point = &self.points[index];
-        if !self.side_fighter(point.body as usize) {
-            return false;
-        }
         let binding = &self.point_holds[index].posture;
         let (mut place, mut held) = (Vec2::default(), 0.0);
         for slot in 0..2 {
@@ -857,7 +854,7 @@ mod tests {
     /// carries as before.
     #[test]
     fn a_bone_carries_no_flesh_that_has_come_loose() {
-        let mut world = create_layered_body(1280.0, 720.0, Materials::default());
+        let mut world = create_lone_boxer(Materials::default());
         let carried = |world: &mut World| -> Vec<bool> {
             world.measure_bone_pieces();
             let mut carried = vec![false; world.points.len()];

@@ -48,7 +48,7 @@ impl World {
             0.5,
         );
         let organs = [
-            (OrganKind::RightLung, middle, chest, (58.0, 105.0)),
+            (OrganKind::Lung, middle, chest, (58.0, 105.0)),
             (OrganKind::Liver, low, before(low, 95.0), (60.0, 62.0)),
             (OrganKind::Spleen, low, before(low, 28.0), (24.0, 45.0)),
         ];
@@ -211,22 +211,14 @@ enum Beside {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scenarios::{
-        inside_the_skin, run_on, Gesture, Play, Scenario, SCENARIO_HEIGHT, SCENARIO_WIDTH,
-    };
+    use crate::scenarios::{inside_the_skin, run_on, Gesture, Play, Scenario};
 
     /// A lone boxer after `gesture`.
     fn after(gesture: &str) -> World {
         let play = Play::Gesture(Gesture::parse(gesture).expect("a gesture"));
         let scenario = Scenario::custom(play);
         let body = create_lone_boxer(scenario.materials());
-        let (world, _) = run_on(
-            body,
-            &scenario,
-            SCENARIO_WIDTH,
-            SCENARIO_HEIGHT,
-            |_, _, _| {},
-        );
+        let (world, _) = run_on(body, &scenario, |_, _, _| {});
         world
     }
 

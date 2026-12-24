@@ -15,14 +15,12 @@
 //! found that hip tissue cuts the peak force of a fall by about 71 N a
 //! millimetre, 27% at 30 mm, which this follows with h0 about 15 mm.
 //!
-//! The figure is a flat front view, so the flesh drawn between a tool and a
-//! bone is not always the flesh over the bone. Above the collarbone it draws
-//! the trapezius, which in a real shoulder lies behind the collarbone, whose
-//! top lies right under the skin. So a bone takes a blow from the moment the
-//! tool presses the skin over it in the figure (`Cover::figure`, measured
-//! from the figure's outline when the body is built), and how much the flesh
-//! softens the blow is set by what lies over that face of a real bone
-//! (`Cover::real`, from ultrasound and CT studies).
+//! The figure is flat, so the flesh drawn between a tool and a bone is not
+//! always the flesh over the bone. So a bone takes a blow from the moment the
+//! tool presses the skin over it in the figure (`Cover::figure`, measured from
+//! the figure's outline when the body is built), and how much the flesh softens
+//! the blow is set by what lies over that face of a real bone (`Cover::real`,
+//! from ultrasound and CT studies).
 
 use super::body::FOREARM_STRENGTH;
 use super::*;
@@ -106,13 +104,12 @@ pub struct Cover {
     pub real: f64,
 }
 
-/// What lies over a bone on a real person, in millimetres, on each face a
-/// front view can strike: away from the body's midline, toward it, from
-/// above, and from below.
+/// What lies over a bone on a real person, in millimetres, on each face a side
+/// view can strike: the front, the back, from above, and from below.
 #[derive(Clone, Copy, Debug)]
 struct Faces {
-    outer: f64,
-    inner: f64,
+    front: f64,
+    back: f64,
     top: f64,
     bottom: f64,
 }
@@ -120,92 +117,110 @@ struct Faces {
 impl Faces {
     const fn all(thickness: f64) -> Self {
         Self {
-            outer: thickness,
-            inner: thickness,
+            front: thickness,
+            back: thickness,
             top: thickness,
             bottom: thickness,
         }
     }
 
-    /// The flesh on the side toward `toward`, a unit direction, for a bone on
-    /// the side of the body `outward` (1 right of the midline, -1 left).
-    fn toward(self, toward: Vec2, outward: f64) -> f64 {
-        let out = toward.x * outward;
-        let up = -toward.y;
+    /// The flesh on the side toward `toward`, a unit direction, on a body that
+    /// faces the right of the window.
+    fn toward(self, toward: Vec2) -> f64 {
+        let (ahead, up) = (toward.x, -toward.y);
         let share = |part: f64| part.max(0.0) * part.max(0.0);
-        self.outer * share(out)
-            + self.inner * share(-out)
+        self.front * share(ahead)
+            + self.back * share(-ahead)
             + self.top * share(up)
             + self.bottom * share(-up)
-    }
-
-    fn average(self) -> f64 {
-        (self.outer + self.inner + self.top + self.bottom) * 0.25
     }
 }
 
 /// What lies over each part of the skeleton on the 70 kg adult the figure
-/// stands for (`docs/INJURY_REFERENCE.md`, How blows reach bone).
+/// stands for (`docs/INJURY_REFERENCE.md`, How blows reach bone). The trunk's
+/// are estimates: the spine's back lies under about 15 mm of skin and muscle
+/// and its front behind the whole belly, and the ribs' front under the chest's
+/// muscle.
 fn real_faces(part: BonePart) -> Faces {
     match part {
-        // The collarbone lies right under the skin along its length. No
-        // study has measured the skin, fat, and thin platysma over its top;
-        // 8 mm is a judgement. Beneath it lies the chest's pectoral muscle.
-        BonePart::Collarbone => Faces {
-            outer: 10.0,
-            inner: 10.0,
-            top: 8.0,
-            bottom: 20.0,
-        },
         // Skin and fat over the deltoid are about 8 mm in men and 12 in women
         // (Poland et al. 1997), over the deltoid itself.
         BonePart::UpperArm => Faces {
-            outer: 25.0,
-            inner: 30.0,
+            front: 25.0,
+            back: 25.0,
             top: 25.0,
             bottom: 10.0,
         },
         // The ulna's border lies under the skin, as does the far end of the
         // radius.
         BonePart::Forearm => Faces {
-            outer: 10.0,
-            inner: 6.0,
+            front: 8.0,
+            back: 8.0,
             top: 8.0,
             bottom: 6.0,
         },
         BonePart::Hand => Faces::all(5.0),
-        // The outer thigh's muscle and fat, and 35-38 mm over the hip's
-        // bony point (Town et al. 2023).
+        // 35-38 mm over the hip's bony point (Town et al. 2023).
         BonePart::Thigh => Faces {
-            outer: 40.0,
-            inner: 60.0,
+            front: 45.0,
+            back: 60.0,
             top: 35.0,
             bottom: 15.0,
         },
-        // Outside, the shin's front muscle alone is about 26 mm thick in
-        // young men and 22 in women (Martin-Rodriguez et al. 2023); its inner
-        // face lies under skin and fat only, about 9 mm in men and 16 in
-        // women of healthy weight (DuVall et al. 2025).
+        // The shin's front is its bare inner face, under skin and fat alone,
+        // about 9 mm in men of healthy weight (DuVall et al. 2025), with the
+        // calf behind it.
         BonePart::Shin => Faces {
-            outer: 30.0,
-            inner: 12.0,
+            front: 9.0,
+            back: 60.0,
             top: 15.0,
             bottom: 6.0,
         },
-        BonePart::Foot => Faces::all(6.0),
+        BonePart::Foot | BonePart::Skull => Faces::all(6.0),
         // The chest wall at the side is about 40 mm thick between the ribs
         // (Laan et al. 2016), so about 30 over a rib.
-        BonePart::Rib => Faces::all(30.0),
+        BonePart::Rib => Faces {
+            front: 20.0,
+            back: 30.0,
+            top: 30.0,
+            bottom: 30.0,
+        },
         // Skin and fat alone lie over the breastbone.
-        BonePart::Breastbone => Faces::all(12.0),
+        BonePart::Breastbone => Faces {
+            front: 12.0,
+            back: 60.0,
+            top: 30.0,
+            bottom: 30.0,
+        },
+        BonePart::Spine => Faces {
+            front: 60.0,
+            back: 15.0,
+            top: 30.0,
+            bottom: 30.0,
+        },
         BonePart::Pelvis => Faces {
-            outer: 35.0,
-            inner: 35.0,
+            front: 35.0,
+            back: 40.0,
             top: 25.0,
             bottom: 35.0,
         },
-        BonePart::Skull => Faces::all(6.0),
-        BonePart::Spine | BonePart::Other => Faces::all(30.0),
+        BonePart::Other => Faces::all(30.0),
+    }
+}
+
+/// What lies over a chip broken off a bone of `part`, in millimetres: about what
+/// lies over the bone, all round it.
+fn over_a_chip(part: BonePart) -> f64 {
+    match part {
+        BonePart::Hand => 5.0,
+        BonePart::Foot | BonePart::Skull => 6.0,
+        BonePart::Forearm => 7.5,
+        BonePart::Breastbone => 12.0,
+        BonePart::Shin => 15.75,
+        BonePart::UpperArm => 22.5,
+        BonePart::Rib | BonePart::Spine | BonePart::Other => 30.0,
+        BonePart::Pelvis => 32.5,
+        BonePart::Thigh => 37.5,
     }
 }
 
@@ -216,8 +231,7 @@ fn real_faces(part: BonePart) -> Faces {
 /// the blow's lever: from Winter's (2009) segment masses, lengths, and radii
 /// of gyration, 4.5 kg for the forearm with the hand, 18 for the upper arm
 /// with the forearm and hand, 8.7 for the shin with the foot, and 39 for the
-/// thigh with the leg below it. The collarbone and ribs are braced on the
-/// trunk.
+/// thigh with the leg below it. The ribs are braced on the trunk.
 fn struck_mass(part: BonePart) -> f64 {
     match part {
         BonePart::Hand => 0.5,
@@ -228,11 +242,7 @@ fn struck_mass(part: BonePart) -> f64 {
         BonePart::Thigh => 39.0,
         BonePart::Skull => 5.7,
         BonePart::Pelvis => 20.0,
-        BonePart::Collarbone
-        | BonePart::Rib
-        | BonePart::Breastbone
-        | BonePart::Spine
-        | BonePart::Other => 10.0,
+        BonePart::Rib | BonePart::Breastbone | BonePart::Spine | BonePart::Other => 10.0,
     }
 }
 
@@ -246,117 +256,12 @@ fn turned(direction: Vec2, turn: usize) -> Vec2 {
     }
 }
 
-/// Measures the flesh over every bone of a body built at `frame` on `field`:
-/// the figure's, out to its outline, and a real person's.
-pub(super) fn measure_bone_covers(world: &mut World, frame: BodyFrame, field: &SilhouetteField) {
-    let reach = world.materials.point_spacing * MAX_FIGURE_COVER;
-    let bones = world.bones.clone();
-    for (index, bone) in bones.iter().enumerate() {
-        let direction = normalized(subtract(bone.b, bone.a), Vec2 { x: 0.0, y: 1.0 });
-        let near: Vec<&BoneSegment> = bones
-            .iter()
-            .enumerate()
-            .filter(|&(other, near)| {
-                other != index
-                    && closest_segment_points(bone.a, bone.b, near.a, near.b).distance
-                        <= bone.radius + reach + near.radius
-            })
-            .map(|(_, near)| near)
-            .collect();
-        let faces = real_faces(bone.part);
-        let mut cover = BoneCover {
-            figure: [[0.0; COVER_DIRECTIONS]; COVER_STATIONS],
-            real: [[0.0; COVER_DIRECTIONS]; COVER_STATIONS],
-        };
-        for station in 0..COVER_STATIONS {
-            let t = station as f64 / (COVER_STATIONS - 1) as f64;
-            let center = lerp(bone.a, bone.b, t);
-            let outward = if frame.body_coords(center).0 >= 0.0 {
-                1.0
-            } else {
-                -1.0
-            };
-            for turn in 0..COVER_DIRECTIONS {
-                let toward = turned(direction, turn);
-                let surface = add(center, scale(toward, bone.radius));
-                cover.figure[station][turn] =
-                    figure_cover(frame, field, &near, surface, toward, reach);
-                cover.real[station][turn] = faces.toward(toward, outward);
-            }
-        }
-        world.bones[index].cover = world.bone_covers.len();
-        world.bone_covers.push(cover);
-    }
-}
-
-/// What lies over each part of the skeleton on a real person seen from the
-/// side, in millimetres, on each face a side view can strike: the front
-/// (`outer`), the back (`inner`), from above, and from below. The limbs'
-/// figures are `real_faces`' turned to the side; the trunk's are estimates
-/// from the same sources: the spine's back lies under about 15 mm of skin
-/// and muscle and its front behind the whole belly, the ribs' front under
-/// the chest's muscle, and the shin's front, its bare inner face, under skin
-/// and fat alone, with the calf behind it.
-fn side_faces(part: BonePart) -> Faces {
-    match part {
-        BonePart::UpperArm => Faces {
-            outer: 25.0,
-            inner: 25.0,
-            top: 25.0,
-            bottom: 10.0,
-        },
-        BonePart::Forearm => Faces {
-            outer: 8.0,
-            inner: 8.0,
-            top: 8.0,
-            bottom: 6.0,
-        },
-        BonePart::Thigh => Faces {
-            outer: 45.0,
-            inner: 60.0,
-            top: 35.0,
-            bottom: 15.0,
-        },
-        BonePart::Shin => Faces {
-            outer: 9.0,
-            inner: 60.0,
-            top: 15.0,
-            bottom: 6.0,
-        },
-        BonePart::Breastbone => Faces {
-            outer: 12.0,
-            inner: 60.0,
-            top: 30.0,
-            bottom: 30.0,
-        },
-        BonePart::Rib => Faces {
-            outer: 20.0,
-            inner: 30.0,
-            top: 30.0,
-            bottom: 30.0,
-        },
-        BonePart::Spine => Faces {
-            outer: 60.0,
-            inner: 15.0,
-            top: 30.0,
-            bottom: 30.0,
-        },
-        BonePart::Pelvis => Faces {
-            outer: 35.0,
-            inner: 40.0,
-            top: 25.0,
-            bottom: 35.0,
-        },
-        other => real_faces(other),
-    }
-}
-
-/// Measures the flesh over every bone of a side-view fighter built at
-/// `frame` (`fighter.rs`): the figure's, out to the outline of the bone's own
-/// sheet of flesh or to another bone of that sheet, and a real person's seen
-/// from the side. `sheet_of` names each bone's sheet and `fields` holds each
-/// sheet's figure. The fighter faces the right of the window as built.
-pub(super) fn measure_side_bone_covers(
+/// Measures the flesh over every bone of a body built at `frame` (`fighter.rs`):
+/// the figure's, out to the outline of the bone's own sheet of flesh or to
+/// another bone of that sheet, and a real person's. `sheet_of` names each bone's
+/// sheet and `fields` holds each sheet's figure. The body faces the right of the
+/// window as built.
+pub(super) fn measure_bone_covers(
     world: &mut World,
     frame: BodyFrame,
     sheet_of: &[usize],
@@ -380,7 +285,7 @@ pub(super) fn measure_side_bone_covers(
             })
             .map(|(_, near)| near)
             .collect();
-        let faces = side_faces(bone.part);
+        let faces = real_faces(bone.part);
         let mut cover = BoneCover {
             figure: [[0.0; COVER_DIRECTIONS]; COVER_STATIONS],
             real: [[0.0; COVER_DIRECTIONS]; COVER_STATIONS],
@@ -393,7 +298,7 @@ pub(super) fn measure_side_bone_covers(
                 let surface = add(center, scale(toward, bone.radius));
                 cover.figure[station][turn] =
                     figure_cover(frame, field, &near, surface, toward, reach);
-                cover.real[station][turn] = faces.toward(toward, 1.0);
+                cover.real[station][turn] = faces.toward(toward);
             }
         }
         world.bones[index].cover = world.bone_covers.len();
@@ -441,7 +346,7 @@ impl World {
         let Some(cover) = self.bone_covers.get(bone.cover) else {
             return Cover {
                 figure: 0.0,
-                real: real_faces(bone.part).average(),
+                real: over_a_chip(bone.part),
             };
         };
         let last = (COVER_STATIONS - 1) as f64;
@@ -525,56 +430,34 @@ mod tests {
     use super::*;
 
     fn body() -> World {
-        create_layered_body(1280.0, 720.0, Materials::default())
+        create_lone_boxer(Materials::default())
     }
 
-    fn part_index(world: &World, part: BonePart, left: bool) -> usize {
+    fn shin(world: &World) -> usize {
         world
             .bones
             .iter()
-            .position(|bone| bone.part == part && (bone.a.x < world.bones[0].a.x) == left)
-            .expect("the body has the part")
+            .position(|bone| bone.part == BonePart::Shin)
+            .expect("he has a shin")
     }
 
     #[test]
-    fn the_figure_draws_flesh_above_the_collarbone_that_a_real_shoulder_lacks() {
+    fn the_shin_has_the_calf_behind_it_and_little_in_front() {
         let world = body();
-        let collarbone = world
-            .bones
-            .iter()
-            .position(|bone| bone.part == BonePart::Collarbone)
-            .unwrap();
-        let up = Vec2 { x: 0.0, y: -1.0 };
-        // Over the outer collarbone, where a bat brought down on the
-        // shoulder lands.
-        let cover = world.bone_cover(collarbone, 0.75, up);
-        let mm = cover.figure * world.mm_per_px();
-        assert!(
-            mm > cover.real * 3.0,
-            "the figure draws the trapezius there: {mm:.0} mm against {:.0}",
-            cover.real
-        );
-        assert!(cover.real < 10.0, "{}", cover.real);
-    }
-
-    #[test]
-    fn the_shin_has_muscle_outside_and_little_inside() {
-        let world = body();
-        let shin = part_index(&world, BonePart::Shin, true);
-        // Straight out from the left shin's sides, which slant with the
-        // stance.
+        let shin = shin(&world);
+        // Straight out from the shin's front and back; a quarter turn from the
+        // way down it is ahead.
         let bone = world.bones[shin];
-        // Down the shin from the knee; a quarter turn from that is outward.
         let along = normalized(subtract(bone.b, bone.a), Vec2 { x: 0.0, y: 1.0 });
-        let out = Vec2 {
-            x: -along.y,
-            y: along.x,
+        let ahead = Vec2 {
+            x: along.y,
+            y: -along.x,
         };
-        let outside = world.bone_cover(shin, 0.5, out);
-        let inside = world.bone_cover(shin, 0.5, scale(out, -1.0));
-        assert!((outside.real - 30.0).abs() < 0.5, "{}", outside.real);
-        assert!((inside.real - 12.0).abs() < 0.5, "{}", inside.real);
-        assert!(outside.figure > 0.0 && inside.figure > 0.0);
+        let front = world.bone_cover(shin, 0.5, ahead);
+        let back = world.bone_cover(shin, 0.5, scale(ahead, -1.0));
+        assert!((front.real - 9.0).abs() < 1.0, "{}", front.real);
+        assert!((back.real - 60.0).abs() < 2.0, "{}", back.real);
+        assert!(front.figure > 0.0 && back.figure > 0.0);
     }
 
     #[test]
@@ -650,8 +533,8 @@ mod tests {
     #[test]
     fn pieces_of_a_broken_bone_keep_the_cover_of_where_they_lay() {
         let mut world = body();
-        let shin = part_index(&world, BonePart::Shin, true);
-        let outside = Vec2 { x: -1.0, y: 0.0 };
+        let shin = shin(&world);
+        let outside = Vec2 { x: 1.0, y: 0.0 };
         let whole = world.bone_cover(shin, 0.75, outside);
         let strength = world.bones[shin].fracture_impulse;
         world.bones[shin].break_load = strength * 1.2;

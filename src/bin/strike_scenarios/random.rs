@@ -58,16 +58,12 @@ pub(crate) struct Targets {
 
 impl Targets {
     pub(crate) fn new() -> Self {
-        Self::of(settled_body(
-            SCENARIO_WIDTH,
-            SCENARIO_HEIGHT,
-            rp::scenarios::set_materials(),
-        ))
+        Self::of(settled_body(rp::scenarios::set_materials()))
     }
 
     /// The places of `body`, standing where the scenarios stand one.
     pub(crate) fn of(body: rp::World) -> Self {
-        let frame = rp::body_frame(SCENARIO_WIDTH, SCENARIO_HEIGHT);
+        let frame = rp::world_frame();
         let skin = body
             .points()
             .iter()
@@ -261,13 +257,9 @@ fn still_breaks(play: Play, what: Breaks) -> bool {
     let scenario = Scenario::custom(play);
     let body = scenario.body();
     let mut watchdogs = Watchdogs::new(&body);
-    let (_, result) = run_on(
-        body,
-        &scenario,
-        SCENARIO_WIDTH,
-        SCENARIO_HEIGHT,
-        |frame, _, world| watchdogs.check(frame, world),
-    );
+    let (_, result) = run_on(body, &scenario, |frame, _, world| {
+        watchdogs.check(frame, world)
+    });
     match what {
         Breaks::Rule(rule) => scenario
             .real_world_problems(&result)
@@ -466,13 +458,9 @@ pub(crate) fn random_blows(
         let scenario = Scenario::custom(play);
         let body = scenario.body();
         let mut watchdogs = Watchdogs::new(&body);
-        let (world, result) = run_on(
-            body,
-            &scenario,
-            SCENARIO_WIDTH,
-            SCENARIO_HEIGHT,
-            |frame, _, world| watchdogs.check(frame, world),
-        );
+        let (world, result) = run_on(body, &scenario, |frame, _, world| {
+            watchdogs.check(frame, world)
+        });
         let broken = scenario.real_world_problems(&result);
         (result, broken, flagged(&world, watchdogs.trips()))
     };

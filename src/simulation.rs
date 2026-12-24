@@ -39,7 +39,6 @@ pub mod policy;
 mod practice_pool;
 #[cfg(test)]
 mod properties;
-mod punch;
 mod reading;
 #[cfg(test)]
 mod relaxed;
@@ -61,7 +60,6 @@ mod soft;
 mod spine;
 mod stance;
 mod stopped_ends;
-mod tendons;
 mod tissue;
 mod toes;
 mod tools;
@@ -72,9 +70,7 @@ mod tuning;
 pub use ai_fighters::use_ais_from;
 pub use blood::{BloodTrail, SkinSpot};
 pub use bodies::BodyState;
-pub use body::{
-    body_frame, body_frame_between, create_layered_body, create_layered_body_in, BodyFrame,
-};
+pub use body::{body_frame, body_frame_between, BodyFrame};
 pub use clash::FLESH_WAYS;
 pub use cover::Cover;
 pub use cuts::{OpenedCut, Piece, TriangleCut};
@@ -91,8 +87,7 @@ pub use mover::{Move, Mover};
 pub use phases::{
     EnergyGiven, EnergyPart, PhaseClock, PhaseTime, PhaseTimes, Pushes, Traced, TracedStage,
 };
-pub use punch::Punch;
-pub use settling::Carry;
+pub use settling::HipHold;
 pub use shaped_bones::BoneShape;
 pub use side_fights::{
     bone_in_a_wound, play_side_fight, play_side_fight_timed, race_side_fight, RandomMoves,
@@ -100,8 +95,7 @@ pub use side_fights::{
 };
 pub use sight::{Doing, LandedPunch, PunchKind, Punching, Stamina, Stepping, Struck};
 pub use sleeves::Sleeve;
-pub use stance::{FootHold, HipHold, JointDrive, Limb, PostureBinding};
-pub use tendons::{Muscle, Tendon, TendonEnd};
+pub use stance::{FootHold, JointDrive, Limb, PostureBinding};
 pub use tissue::SpringKind;
 pub use toes::{ToeHold, Toes};
 pub use tools::{swing_power, tool_geometry, tool_pose, ToolGeometry, ToolPose, ToolReach};
@@ -188,8 +182,7 @@ impl Default for ToolMode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OrganKind {
-    LeftLung,
-    RightLung,
+    Lung,
     Liver,
     Spleen,
 }
@@ -223,7 +216,6 @@ pub enum BonePart {
     Other,
     Skull,
     Spine,
-    Collarbone,
     Rib,
     Pelvis,
     UpperArm,
@@ -236,7 +228,7 @@ pub enum BonePart {
 }
 
 /// How many [`BonePart`]s there are.
-pub const BONE_PARTS: usize = 13;
+pub const BONE_PARTS: usize = 12;
 
 /// How exposed skin counts once the muscle under it has come away: below the
 /// 0.35 a gently moving piece of bone needs to cut it.
@@ -255,7 +247,6 @@ impl BonePart {
         BonePart::Other,
         BonePart::Skull,
         BonePart::Spine,
-        BonePart::Collarbone,
         BonePart::Rib,
         BonePart::Pelvis,
         BonePart::UpperArm,
@@ -276,7 +267,6 @@ impl BonePart {
             BonePart::Other => "other bone",
             BonePart::Skull => "skull",
             BonePart::Spine => "spine",
-            BonePart::Collarbone => "collarbone",
             BonePart::Rib => "rib",
             BonePart::Pelvis => "pelvis",
             BonePart::UpperArm => "upper arm",
@@ -293,11 +283,7 @@ impl BonePart {
     pub fn is_long_bone(self) -> bool {
         matches!(
             self,
-            BonePart::Collarbone
-                | BonePart::UpperArm
-                | BonePart::Forearm
-                | BonePart::Thigh
-                | BonePart::Shin
+            BonePart::UpperArm | BonePart::Forearm | BonePart::Thigh | BonePart::Shin
         )
     }
 }
@@ -312,9 +298,6 @@ pub struct InputState {
     pub vy: f64,
     pub power: f64,
     pub tool: ToolMode,
-    /// The arms the front-view body punches with on this step (`punch.rs`),
-    /// as its keys or buttons were pressed: either, or both.
-    pub punches: [Option<Limb>; 2],
     /// The moves side-view fighters are told to make on this step
     /// (`mover.rs`, `World::command`), each by a body, as players' keys or
     /// buttons tell them. A game passes every move here rather than calling
@@ -340,7 +323,6 @@ impl Default for InputState {
             vy: 0.0,
             power: 2.0,
             tool: ToolMode::Blunt,
-            punches: [None; 2],
             moves: [None; MOVES_A_STEP],
         }
     }
@@ -784,35 +766,6 @@ pub struct Materials {
     pub bone_tie_hertz: f64,
     pub foot_tie_hertz: f64,
     pub bone_tie_damping_ratio: f64,
-    /// How far past the guard the flesh round the elbow rests, in radians: a
-    /// relaxed elbow rests part way open (`rest_flesh_round_joints`); none
-    /// rests it in the guard, as the body is built.
-    pub elbow_rest_opening: f64,
-    /// How near a punch's pose, in radians, an arm throwing it goes on
-    /// pulling with all its strength (`punch.rs`): the muscles of a punch
-    /// are fully active, not braced as the guard's.
-    pub punch_full_pull: f64,
-    /// How long a punch takes to reach its pose, and to come back to the
-    /// guard, in seconds (`punch.rs`).
-    pub punch_out_seconds: f64,
-    pub punch_back_seconds: f64,
-    /// How far short of straight a punch leaves the elbow, and how far above
-    /// level the line from the shoulder to the fist rises, in radians
-    /// (`punch.rs`).
-    pub punch_elbow_bend: f64,
-    pub punch_rise: f64,
-    /// How far the trunk leans into a punch at the lower back, in radians,
-    /// and how long it takes to lean that far (`punch.rs`): seen from the
-    /// front, the body's turn into a straight punch, which carries the
-    /// shoulder toward what it hits, shows as a lean toward it.
-    pub punch_lean: f64,
-    pub punch_lean_seconds: f64,
-    /// How far a punch shifts the body's weight toward what it hits, in
-    /// metres (`punch.rs`): the hips go with it as the legs push.
-    pub punch_hip_shift: f64,
-    /// How long the body takes to come back upright and over its feet
-    /// after a punch, in seconds (`punch.rs`).
-    pub punch_recover_seconds: f64,
     pub muscle_fiber_rupture_damage_floor: f64,
     pub muscle_tear_stretch: f64,
     pub muscle_tear_impulse: f64,
@@ -836,20 +789,6 @@ pub struct Materials {
     pub muscle_crush_rupture_load_threshold: f64,
     pub muscle_crush_rupture_damage_threshold: f64,
     pub max_muscle_crush_ruptures_per_step: usize,
-    pub cavity_load_threshold: f64,
-    pub cavity_pressure_stiffness: f64,
-    pub cavity_pressure_load_scale: f64,
-    pub cavity_non_heavy_pressure_load_cap: f64,
-    pub cavity_pressure_decay: f64,
-    pub cavity_min_area_fraction: f64,
-    pub cavity_tissue_push: f64,
-    pub cavity_contusion_pressure: f64,
-    pub cavity_rupture_pressure: f64,
-    pub cavity_rupture_load_scale: f64,
-    pub cavity_non_heavy_rupture_load_scale: f64,
-    pub cavity_rupture_min_collapse: f64,
-    pub max_cavity_ruptures_per_step: usize,
-    pub organ_pressure_damage_threshold: f64,
     pub organ_load_damage_threshold: f64,
     pub organ_fragment_damage_threshold: f64,
     pub organ_penetration_impulse: f64,
@@ -1110,39 +1049,6 @@ impl Default for Materials {
             bone_tie_hertz: 30.0,
             foot_tie_hertz: 55.0,
             bone_tie_damping_ratio: 0.4,
-            // A relaxed elbow rests at 107 degrees, 10 either way (Wiegner and
-            // Watts 1986), 61 degrees more open than the guard's 46.
-            elbow_rest_opening: 1.06,
-            // Set so the fist reaches an untrained man's hardest straight
-            // punch, 8.0 +/- 1.2 m/s (Adamec et al. 2021).
-            punch_full_pull: 0.25,
-            // A straight punch lands about a tenth of a second after it
-            // starts (Atha et al. 1985: a fist travelled 0.49 m in 0.1 s);
-            // the guard leaves the fist about 0.33 m from where it lands, so
-            // it gets there sooner, at about the 8 m/s of an untrained man's
-            // hardest punch (Adamec et al. 2021). A whole punch takes 0.4 s
-            // or less (VencesBrito et al. 2011).
-            punch_out_seconds: 0.08,
-            punch_back_seconds: 0.2,
-            // A punch lands before the elbow locks, and at the height of the
-            // head of someone as tall standing beside.
-            punch_elbow_bend: 0.17,
-            punch_rise: 0.38,
-            // A straight punch carries the shoulder well toward what it
-            // hits, by the body's weight going forward and its turn; seen
-            // from the front, the hips shift and the trunk leans. Set so the
-            // fist reaches the head of someone standing 0.52 body heights
-            // away, at the trunk's own strength (`Joint::Back`), which takes
-            // a third of a second to lean it in. The lower back holds the
-            // trunk upright as the hips go in: before the feet were planted
-            // (`FootHold`), the hips and legs took the lower back's push of a
-            // 0.21 lean and swung, the trunk never leaning at all, and leaned
-            // on planted feet it carried the fist 12 px further than the
-            // punch was tuned to, driving through the guard.
-            punch_lean: 0.0,
-            punch_lean_seconds: 0.3,
-            punch_hip_shift: 0.15,
-            punch_recover_seconds: 1.0,
             muscle_fiber_rupture_damage_floor: 0.0,
             muscle_tear_stretch: 1.92,
             muscle_tear_impulse: 1180.0,
@@ -1168,20 +1074,6 @@ impl Default for Materials {
             muscle_crush_rupture_load_threshold: 820.0,
             muscle_crush_rupture_damage_threshold: 1.0,
             max_muscle_crush_ruptures_per_step: 5,
-            cavity_load_threshold: 560.0,
-            cavity_pressure_stiffness: 0.72,
-            cavity_pressure_load_scale: 0.34,
-            cavity_non_heavy_pressure_load_cap: 1.85,
-            cavity_pressure_decay: 2.8,
-            cavity_min_area_fraction: 0.70,
-            cavity_tissue_push: 0.34,
-            cavity_contusion_pressure: 0.46,
-            cavity_rupture_pressure: 0.80,
-            cavity_rupture_load_scale: 3.2,
-            cavity_non_heavy_rupture_load_scale: 2.05,
-            cavity_rupture_min_collapse: 0.05,
-            max_cavity_ruptures_per_step: 1,
-            organ_pressure_damage_threshold: 0.58,
             organ_load_damage_threshold: 1450.0,
             organ_fragment_damage_threshold: 760.0,
             organ_penetration_impulse: 980.0,
@@ -1466,11 +1358,6 @@ pub struct SpringWear {
     /// This edge is a lip of an opened tear, and `twin` is the edge across
     /// the opening from it; `MISSING_SPRING` otherwise.
     pub twin: usize,
-    /// How many times as long it rests as when the hold on its body's outline
-    /// was measured (`World::measure_outline_wrap`): the flesh round an elbow
-    /// is given a relaxed arm's lengths after that
-    /// (`World::rest_flesh_round_joints`).
-    pub relaxed: f64,
 }
 
 impl Default for SpringWear {
@@ -1487,7 +1374,6 @@ impl Default for SpringWear {
             cut: false,
             cut_at: 0.5,
             twin: MISSING_SPRING,
-            relaxed: 1.0,
         }
     }
 }
@@ -1505,10 +1391,6 @@ pub struct AreaConstraint {
     /// per metre a sheet of its tissue adds to that (`tissue.rs`).
     pub stiffness: f64,
     pub layer: TissueLayer,
-    /// How many times as large it rests as when the hold on its body's
-    /// outline was measured ([`SpringWear::relaxed`]). Half as fine as the
-    /// rest, it takes no room of its own in what the solver streams through.
-    pub relaxed: f32,
     /// The impulse it gave last substep, which warm starts the next.
     pub impulse: f64,
 }
@@ -1525,7 +1407,6 @@ impl Default for AreaConstraint {
             rest_area: 0.0,
             stiffness: 0.0,
             layer: TissueLayer::Skin,
-            relaxed: 1.0,
             impulse: 0.0,
         }
     }
@@ -1577,16 +1458,6 @@ impl Default for Triangle {
     }
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct CavityRegion {
-    pub area_indices: Vec<usize>,
-    pub rest_area: f64,
-    pub pressure: f64,
-    pub collapse: f64,
-    pub centroid: Vec2,
-    pub ruptured: bool,
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct OrganRegion {
     pub kind: OrganKind,
@@ -1601,7 +1472,6 @@ pub struct OrganRegion {
     /// Which way its height, `radius.y`, runs.
     pub upright: Vec2,
     pub damage: f64,
-    pub pressure_damage: f64,
     pub load_damage: f64,
     pub penetration_damage: f64,
     pub penetrated: bool,
@@ -1620,7 +1490,6 @@ impl Default for OrganRegion {
             on: None,
             upright: Vec2 { x: 0.0, y: 1.0 },
             damage: 0.0,
-            pressure_damage: 0.0,
             load_damage: 0.0,
             penetration_damage: 0.0,
             penetrated: false,
@@ -2134,8 +2003,6 @@ pub struct Stats {
     pub tissue_plastic_events: i32,
     pub tear_propagations: i32,
     pub muscle_crush_ruptures: i32,
-    pub cavity_pressure_events: i32,
-    pub cavity_ruptures: i32,
     pub organ_damage_events: i32,
     pub organ_penetrations: i32,
     pub rib_organ_punctures: i32,
@@ -2166,9 +2033,6 @@ pub struct ContactDebug {
     pub striker_mass: f64,
     pub tool: ToolMode,
     pub impact: f64,
-    /// How fast the fist of an arm throwing a punch moved this step, in
-    /// pixels per second (`punch.rs`).
-    pub punch_speed: f64,
     pub max_depth: f64,
     pub max_bone_load: f64,
     pub max_point_load: f64,
@@ -2181,8 +2045,6 @@ pub struct ContactDebug {
     pub max_bone_joint_subluxation: f64,
     pub max_wound_pressure: f64,
     pub max_wound_clot: f64,
-    pub max_cavity_pressure: f64,
-    pub max_cavity_collapse: f64,
     pub max_organ_damage: f64,
     pub blood_loss: f64,
     pub blood_volume_fraction: f64,
@@ -2256,8 +2118,6 @@ pub struct ContactDebug {
     pub muscle_fiber_tears: i32,
     pub tear_propagations: i32,
     pub muscle_crush_ruptures: i32,
-    pub cavity_pressure_events: i32,
-    pub cavity_ruptures: i32,
     pub organ_damage_events: i32,
     pub organ_penetrations: i32,
     pub rib_organ_punctures: i32,
@@ -2283,7 +2143,6 @@ impl Default for ContactDebug {
             strongest_contact: Vec2::default(),
             striker_speed: 0.0,
             striker_mass: 0.0,
-            punch_speed: 0.0,
             tool: ToolMode::Blunt,
             impact: 0.0,
             max_depth: 0.0,
@@ -2298,8 +2157,6 @@ impl Default for ContactDebug {
             max_bone_joint_subluxation: 0.0,
             max_wound_pressure: 0.0,
             max_wound_clot: 0.0,
-            max_cavity_pressure: 0.0,
-            max_cavity_collapse: 0.0,
             max_organ_damage: 0.0,
             blood_loss: 0.0,
             blood_volume_fraction: 1.0,
@@ -2362,8 +2219,6 @@ impl Default for ContactDebug {
             muscle_fiber_tears: 0,
             tear_propagations: 0,
             muscle_crush_ruptures: 0,
-            cavity_pressure_events: 0,
-            cavity_ruptures: 0,
             organ_damage_events: 0,
             organ_penetrations: 0,
             rib_organ_punctures: 0,
@@ -2481,15 +2336,6 @@ struct WoundAnchorCandidate {
     distance_sq: f64,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-struct CavityMetrics {
-    current_area: f64,
-    average_load: f64,
-    peak_load: f64,
-    centroid: Vec2,
-    samples: usize,
-}
-
 #[derive(Clone, Debug)]
 pub struct World {
     materials: Materials,
@@ -2508,8 +2354,6 @@ pub struct World {
     bone_covers: Vec<cover::BoneCover>,
     bone_attachments: Vec<BoneAttachment>,
     bone_joints: Vec<BoneJoint>,
-    /// The muscles and tendons across the joints (`tendons.rs`).
-    tendons: Vec<Tendon>,
     /// The flesh across a side-view fighter's joints (`sleeves.rs`).
     sleeves: Vec<Sleeve>,
     /// What the outline's hold owes each bone this substep, as a push at its
@@ -2517,7 +2361,6 @@ pub struct World {
     /// owes none.
     outline_back: Vec<(Vec2, f64)>,
     vessels: Vec<VesselSegment>,
-    cavities: Vec<CavityRegion>,
     organs: Vec<OrganRegion>,
     fluids: Vec<FluidParticle>,
     blood_stains: Vec<BloodStain>,
@@ -2760,11 +2603,9 @@ impl World {
             bone_covers: Vec::new(),
             bone_attachments: Vec::new(),
             bone_joints: Vec::new(),
-            tendons: Vec::new(),
             sleeves: Vec::new(),
             outline_back: Vec::new(),
             vessels: Vec::new(),
-            cavities: Vec::new(),
             organs: Vec::new(),
             fluids: Vec::new(),
             blood_stains: Vec::new(),
@@ -2907,9 +2748,6 @@ impl World {
         for organ in &mut self.organs {
             moved(&mut organ.center);
         }
-        for cavity in &mut self.cavities {
-            moved(&mut cavity.centroid);
-        }
         for hold in &mut self.hip_holds {
             moved(&mut hold.home);
         }
@@ -2954,27 +2792,6 @@ impl World {
                 bone.previous_b = subtract(bone.b, travel);
             }
         }
-    }
-
-    /// The ends of the pelvis held up where the body stands.
-    pub fn hip_holds(&self) -> &[HipHold] {
-        &self.hip_holds
-    }
-
-    /// Holds end `b` (or else `a`) of bone `bone` up where it lies now, as
-    /// the hips are held (`stance.rs`).
-    pub fn hold_hip(&mut self, bone: usize, end_b: bool) {
-        let Some(segment) = self.bones.get(bone) else {
-            return;
-        };
-        self.hip_holds.push(HipHold {
-            bone,
-            end_b,
-            home: if end_b { segment.b } else { segment.a },
-            aim: Vec2::default(),
-            impulse: Vec2::default(),
-            carry: None,
-        });
     }
 
     /// Holds bone `bone`, a foot, where it stands now, as the friction under
@@ -3076,10 +2893,6 @@ impl World {
 
     pub fn vessels(&self) -> &[VesselSegment] {
         &self.vessels
-    }
-
-    pub fn cavities(&self) -> &[CavityRegion] {
-        &self.cavities
     }
 
     pub fn organs(&self) -> &[OrganRegion] {
@@ -3210,53 +3023,6 @@ impl World {
             layer,
             ..AreaConstraint::default()
         });
-    }
-
-    pub fn add_cavity_from_areas(&mut self, area_indices: Vec<usize>) -> usize {
-        let mut filtered = Vec::new();
-        let mut rest_area = 0.0;
-        let mut weighted_centroid = Vec2::default();
-        for index in area_indices {
-            if index >= self.areas.len() {
-                continue;
-            }
-            let area = self.areas[index];
-            if area.layer != TissueLayer::Muscle {
-                continue;
-            }
-            let weight = area.rest_area.abs();
-            if weight <= EPSILON {
-                continue;
-            }
-            let centroid = Vec2 {
-                x: (self.points[area.a].home.x
-                    + self.points[area.b].home.x
-                    + self.points[area.c].home.x)
-                    / 3.0,
-                y: (self.points[area.a].home.y
-                    + self.points[area.b].home.y
-                    + self.points[area.c].home.y)
-                    / 3.0,
-            };
-            weighted_centroid.x += centroid.x * weight;
-            weighted_centroid.y += centroid.y * weight;
-            rest_area += weight;
-            filtered.push(index);
-        }
-        if filtered.is_empty() || rest_area <= EPSILON {
-            return MISSING_ANCHOR;
-        }
-        let centroid = scale(weighted_centroid, 1.0 / rest_area);
-        let index = self.cavities.len();
-        self.cavities.push(CavityRegion {
-            area_indices: filtered,
-            rest_area,
-            pressure: 0.0,
-            collapse: 0.0,
-            centroid,
-            ruptured: false,
-        });
-        index
     }
 
     pub fn add_organ_region(&mut self, kind: OrganKind, center: Vec2, radius: Vec2) -> usize {
@@ -3444,9 +3210,6 @@ impl World {
         // The fighters the movement AI moves choose their moves first, from
         // the world as it stands between two steps, as they learned to.
         self.timed("ai moves", Self::drive_ai_fighters);
-        // Where the punching fists stood as the step began, to tell how fast
-        // they moved over it.
-        let fists = self.punching_fists();
         self.landed_punches.clear();
         self.impact = self.impact_next.take();
         #[cfg(test)]
@@ -3502,14 +3265,10 @@ impl World {
         self.acting(Actor::Tissue);
         self.timed("organs", |world| {
             world.update_organ_anchors();
-            world.update_cavities(dt);
             world.update_organs(dt);
         });
         self.timed("wounds", Self::disturb_wounds_from_loaded_tissue);
         self.timed("outline pairs", Self::gather_outline_pairs);
-        for limb in input.punches.into_iter().flatten() {
-            self.throw_punch(0, limb);
-        }
         // Before any fighter's move changes what its arms are doing.
         self.note_passing_parts();
         // A rocked fighter takes its keys late (`rocked.rs`).
@@ -3518,11 +3277,8 @@ impl World {
         for (body, made) in self.take_keys_late(moves) {
             self.command(body, made);
         }
-        self.timed("punches", |world| world.drive_punches(dt));
-        self.timed("legs", Self::lean_legs_in);
         self.timed("moves", |world| world.drive_movers(dt));
         self.solve_motion(dt, width, floor_y);
-        self.debug.punch_speed = self.punch_speed(&fists, dt);
         // Tissue tears from how far it is stretched once the step's push has
         // spread through it, not from the instant a tool's push lands on a
         // few points.
@@ -3629,7 +3385,7 @@ impl World {
     fn can_fracture_bone(&self, bone: BoneSegment) -> bool {
         // A fighter's skull cracks once and stays one piece, so it need not
         // be long enough for two.
-        if self.is_fighters_skull(&bone) {
+        if bone.part == BonePart::Skull {
             return !self.skull_cracked(bone.body as usize);
         }
         self.can_fracture_bone_shape(bone) && self.fracture_budget_allows(bone)
@@ -4861,291 +4617,16 @@ impl World {
         }
     }
 
-    fn update_cavities(&mut self, dt: f64) {
-        if self.cavities.is_empty() {
-            return;
-        }
-
-        let mut rupture_events = Vec::new();
-        for index in 0..self.cavities.len() {
-            let area_indices = self.cavities[index].area_indices.clone();
-            let metrics = self.cavity_metrics(&area_indices);
-            if metrics.samples == 0 {
-                continue;
-            }
-
-            let rest_area = self.cavities[index].rest_area.max(EPSILON);
-            let area_fraction = (metrics.current_area / rest_area).clamp(0.0, 1.35);
-            let min_fraction = self.materials.cavity_min_area_fraction.clamp(0.35, 0.96);
-            let collapse =
-                ((1.0 - area_fraction) / (1.0 - min_fraction).max(EPSILON)).clamp(0.0, 1.0);
-            let load_drive_cap = if self.debug.tool == ToolMode::Heavy {
-                2.4
-            } else {
-                self.materials
-                    .cavity_non_heavy_pressure_load_cap
-                    .clamp(0.4, 2.4)
-            };
-            let load_drive = ((metrics.peak_load - self.materials.cavity_load_threshold)
-                / self.materials.cavity_load_threshold.max(1.0))
-            .clamp(0.0, load_drive_cap)
-                * self.materials.cavity_pressure_load_scale.max(0.0);
-            let target_pressure = (collapse * self.materials.cavity_pressure_stiffness.max(0.0)
-                + load_drive)
-                .clamp(0.0, 3.0);
-            let decay = (1.0 - dt * self.materials.cavity_pressure_decay.max(0.0)).clamp(0.0, 1.0);
-            let pressure = (self.cavities[index].pressure * decay)
-                .max(target_pressure)
-                .clamp(0.0, 3.0);
-            let stored_collapse = (self.cavities[index].collapse * decay)
-                .max(collapse)
-                .clamp(0.0, 1.0);
-
-            self.cavities[index].pressure = pressure;
-            self.cavities[index].collapse = stored_collapse;
-            self.cavities[index].centroid = metrics.centroid;
-            self.debug.max_cavity_pressure = self.debug.max_cavity_pressure.max(pressure);
-            self.debug.max_cavity_collapse = self.debug.max_cavity_collapse.max(stored_collapse);
-
-            if pressure > 0.02 {
-                self.apply_cavity_pressure_to_points(
-                    &area_indices,
-                    metrics.centroid,
-                    pressure,
-                    stored_collapse,
-                    metrics.average_load,
-                );
-            }
-
-            if pressure >= self.materials.cavity_contusion_pressure {
-                self.stats.cavity_pressure_events += 1;
-                self.debug.cavity_pressure_events += 1;
-            }
-
-            let heavy_impact_drive = self.debug.tool == ToolMode::Heavy
-                && self.debug.impact
-                    >= self.materials.cavity_load_threshold
-                        * self.materials.cavity_rupture_load_scale.max(1.0)
-                        * 2.0;
-            let rupture_load_scale = if self.debug.tool == ToolMode::Heavy {
-                self.materials.cavity_rupture_load_scale.max(0.0)
-            } else {
-                self.materials.cavity_rupture_load_scale.max(0.0)
-                    * self.materials.cavity_non_heavy_rupture_load_scale.max(1.0)
-            };
-            if !self.cavities[index].ruptured
-                && pressure >= self.materials.cavity_rupture_pressure
-                && stored_collapse >= self.materials.cavity_rupture_min_collapse
-                && (metrics.peak_load >= self.materials.cavity_load_threshold * rupture_load_scale
-                    || heavy_impact_drive)
-                && rupture_events.len() < self.materials.max_cavity_ruptures_per_step
-            {
-                self.cavities[index].ruptured = true;
-                let (site, normal) = self.cavity_rupture_site(&area_indices, metrics.centroid);
-                rupture_events.push((site, normal, pressure, stored_collapse));
-            }
-        }
-
-        for (position, normal, pressure, collapse) in rupture_events {
-            self.bleed_fresh_injury(
-                position,
-                2 + (pressure * 3.0).clamp(0.0, 6.0) as i32,
-                0.82 + pressure.min(1.4) * 0.12,
-            );
-            self.open_wound(
-                position,
-                normal,
-                TissueLayer::Muscle,
-                pressure * (0.82 + collapse * 0.28),
-                2.05 + collapse * 0.45,
-                0.96 + collapse * 0.22,
-            );
-            self.stats.cavity_ruptures += 1;
-            self.debug.cavity_ruptures += 1;
-            self.note(
-                EventKind::CavityRuptured,
-                Subject::Nothing,
-                position,
-                Some(Actor::Pressure),
-                Measure::Pressure,
-                pressure,
-                self.materials.cavity_rupture_pressure,
-            );
-        }
-    }
-
-    fn cavity_metrics(&self, area_indices: &[usize]) -> CavityMetrics {
-        let mut metrics = CavityMetrics::default();
-        let mut weighted_centroid = Vec2::default();
-        let mut centroid_weight = 0.0;
-        let mut load_sum = 0.0;
-        for &area_index in area_indices {
-            if area_index >= self.areas.len() {
-                continue;
-            }
-            let area = self.areas[area_index];
-            if area.layer != TissueLayer::Muscle
-                || area.a >= self.points.len()
-                || area.b >= self.points.len()
-                || area.c >= self.points.len()
-            {
-                continue;
-            }
-            let a = self.points[area.a];
-            let b = self.points[area.b];
-            let c = self.points[area.c];
-            let current_area = signed_area(a.position, b.position, c.position).abs();
-            let weight = area.rest_area.abs().max(current_area).max(1.0);
-            let centroid = Vec2 {
-                x: (a.position.x + b.position.x + c.position.x) / 3.0,
-                y: (a.position.y + b.position.y + c.position.y) / 3.0,
-            };
-            metrics.current_area += current_area;
-            weighted_centroid.x += centroid.x * weight;
-            weighted_centroid.y += centroid.y * weight;
-            centroid_weight += weight;
-            let area_load = a.load.max(b.load).max(c.load);
-            load_sum += area_load;
-            metrics.peak_load = metrics.peak_load.max(area_load);
-            metrics.samples += 1;
-        }
-        if metrics.samples > 0 {
-            metrics.centroid = scale(weighted_centroid, 1.0 / centroid_weight.max(EPSILON));
-            metrics.average_load = load_sum / metrics.samples as f64;
-        }
-        metrics
-    }
-
-    fn apply_cavity_pressure_to_points(
-        &mut self,
-        area_indices: &[usize],
-        centroid: Vec2,
-        pressure: f64,
-        collapse: f64,
-        _average_load: f64,
-    ) {
-        let mut point_indices = HashSet::new();
-        for &area_index in area_indices {
-            if let Some(area) = self.areas.get(area_index) {
-                point_indices.insert(area.a);
-                point_indices.insert(area.b);
-                point_indices.insert(area.c);
-            }
-        }
-
-        let push = pressure
-            * self.materials.cavity_tissue_push.max(0.0)
-            * (0.35 + collapse.clamp(0.0, 1.0) * 0.65);
-        let pressure_ratio = pressure / self.materials.cavity_contusion_pressure.max(0.1);
-        let cavity_load =
-            self.materials.cavity_load_threshold * pressure_ratio.clamp(0.0, 2.2) * 0.38;
-        for point_index in point_indices {
-            if point_index >= self.points.len() || self.points[point_index].pinned {
-                continue;
-            }
-            let fallback = subtract(self.points[point_index].home, centroid);
-            let direction = normalized(
-                subtract(self.points[point_index].position, centroid),
-                fallback,
-            );
-            self.points[point_index].position.x += direction.x * push;
-            self.points[point_index].position.y += direction.y * push;
-            self.points[point_index].load = self.points[point_index].load.max(cavity_load);
-            if pressure >= self.materials.cavity_contusion_pressure {
-                let contusion_load =
-                    self.materials.contusion_load_threshold * pressure_ratio.clamp(0.0, 2.2) * 0.74;
-                if apply_point_contusion(
-                    &mut self.points[point_index],
-                    self.materials,
-                    contusion_load,
-                    0.58,
-                ) {
-                    self.stats.contusion_events += 1;
-                    self.debug.contusion_events += 1;
-                    self.note(
-                        EventKind::Bruised,
-                        Subject::Point(point_index),
-                        self.points[point_index].position,
-                        Some(Actor::Pressure),
-                        Measure::Load,
-                        contusion_load,
-                        self.materials.contusion_load_threshold,
-                    );
-                    self.debug.max_contusion = self
-                        .debug
-                        .max_contusion
-                        .max(self.points[point_index].contusion);
-                }
-            }
-        }
-    }
-
-    fn cavity_rupture_site(&self, area_indices: &[usize], fallback_centroid: Vec2) -> (Vec2, Vec2) {
-        let mut best_score = f64::NEG_INFINITY;
-        let mut best_site = fallback_centroid;
-        let mut best_normal = Vec2 { x: 0.0, y: -1.0 };
-        for &area_index in area_indices {
-            if area_index >= self.areas.len() {
-                continue;
-            }
-            let area = self.areas[area_index];
-            if area.layer != TissueLayer::Muscle
-                || area.a >= self.points.len()
-                || area.b >= self.points.len()
-                || area.c >= self.points.len()
-            {
-                continue;
-            }
-            let a = self.points[area.a];
-            let b = self.points[area.b];
-            let c = self.points[area.c];
-            let load = (a.load + b.load + c.load) / 3.0;
-            let contusion = (a.contusion + b.contusion + c.contusion) / 3.0;
-            let compression = (1.0
-                - signed_area(a.position, b.position, c.position).abs()
-                    / area.rest_area.abs().max(EPSILON))
-            .max(0.0);
-            let score =
-                load + contusion * self.materials.cavity_load_threshold + compression * 220.0;
-            if score <= best_score {
-                continue;
-            }
-            let site = Vec2 {
-                x: (a.position.x + b.position.x + c.position.x) / 3.0,
-                y: (a.position.y + b.position.y + c.position.y) / 3.0,
-            };
-            let ab = subtract(b.position, a.position);
-            let ac = subtract(c.position, a.position);
-            let normal = normalized(
-                Vec2 {
-                    x: -(ab.y + ac.y * 0.45),
-                    y: ab.x + ac.x * 0.45 - 0.35,
-                },
-                normalized(subtract(site, fallback_centroid), Vec2 { x: 0.0, y: -1.0 }),
-            );
-            best_score = score;
-            best_site = site;
-            best_normal = normal;
-        }
-        (best_site, best_normal)
-    }
-
     fn update_organs(&mut self, dt: f64) {
         if self.organs.is_empty() {
             return;
         }
 
-        let mut rupture_events = Vec::new();
         for index in 0..self.organs.len() {
             let organ = self.organs[index];
-            let pressure = self.organ_cavity_pressure(organ);
-            let cavity_collapse = self.organ_cavity_collapse(organ);
             let local_load = self.organ_local_point_load(organ);
             let fragment_load = self.organ_fragment_load(organ);
 
-            let pressure_damage = ((pressure - self.materials.organ_pressure_damage_threshold)
-                / self.materials.organ_pressure_damage_threshold.max(EPSILON))
-            .clamp(0.0, 2.4);
             let load_damage = ((local_load.max(fragment_load)
                 - self.materials.organ_load_damage_threshold)
                 / self.materials.organ_load_damage_threshold.max(EPSILON))
@@ -5155,18 +4636,16 @@ impl World {
                 / self.materials.organ_fragment_damage_threshold.max(EPSILON))
             .clamp(0.0, 2.5);
             let kind_scale = match organ.kind {
-                OrganKind::LeftLung | OrganKind::RightLung => 1.10,
+                OrganKind::Lung => 1.10,
                 OrganKind::Liver => 1.0,
                 OrganKind::Spleen => 1.24,
             };
-            let delta = (pressure_damage * 0.46 + load_damage * 0.42 + fragment_damage * 0.72)
+            let delta = (load_damage * 0.42 + fragment_damage * 0.72)
                 * self.materials.organ_damage_rate.max(0.0)
                 * (dt * 60.0).clamp(0.25, 2.0)
                 * kind_scale;
             if delta > 0.0005 {
                 self.organs[index].damage = (self.organs[index].damage + delta).min(1.8);
-                self.organs[index].pressure_damage =
-                    self.organs[index].pressure_damage.max(pressure_damage);
                 self.organs[index].load_damage = self.organs[index]
                     .load_damage
                     .max(load_damage.max(fragment_damage));
@@ -5176,11 +4655,7 @@ impl World {
                     EventKind::OrganHurt,
                     Subject::Organ(index),
                     organ.center,
-                    Some(if pressure_damage >= load_damage.max(fragment_damage) {
-                        Actor::Pressure
-                    } else {
-                        Actor::Tissue
-                    }),
+                    Some(Actor::Tissue),
                     Measure::Damage,
                     self.organs[index].damage,
                     self.materials.organ_rupture_damage,
@@ -5188,45 +4663,11 @@ impl World {
             }
             self.debug.max_organ_damage =
                 self.debug.max_organ_damage.max(self.organs[index].damage);
-
-            let heavy_cavity_drive = self.debug.tool == ToolMode::Heavy
-                && pressure >= self.materials.organ_pressure_damage_threshold * 1.15
-                && cavity_collapse >= self.materials.cavity_rupture_min_collapse;
-            let cavity_rupture_drive = self.debug.tool == ToolMode::Heavy
-                && self.stats.cavity_ruptures > 0
-                && pressure >= self.materials.organ_pressure_damage_threshold * 0.75;
-            let fragment_drive = fragment_damage >= 1.0
-                && pressure >= self.materials.organ_pressure_damage_threshold
-                && cavity_collapse >= self.materials.cavity_rupture_min_collapse;
-            if !self.organs[index].ruptured
-                && self.organs[index].damage >= self.materials.organ_rupture_damage
-                && (heavy_cavity_drive || cavity_rupture_drive || fragment_drive)
-                && rupture_events.len() < self.materials.max_organ_ruptures_per_step
-                && self.stats.organ_ruptures as usize + rupture_events.len()
-                    < self.materials.max_total_organ_ruptures
-            {
-                self.organs[index].ruptured = true;
-                let direction = normalized(
-                    subtract(self.organs[index].center, self.nearest_body_center()),
-                    Vec2 { x: 0.0, y: -1.0 },
-                );
-                rupture_events.push((
-                    self.organs[index].center,
-                    direction,
-                    self.organs[index].damage,
-                    pressure,
-                ));
-            }
-        }
-
-        for (position, direction, damage, pressure) in rupture_events {
-            self.open_organ_rupture(position, direction, damage, pressure);
         }
     }
 
-    fn open_organ_rupture(&mut self, position: Vec2, direction: Vec2, damage: f64, pressure: f64) {
-        let bleed_pressure = self.materials.organ_bleed_pressure
-            * (0.82 + pressure.max(0.0) * 0.28 + damage.min(1.5) * 0.22);
+    fn open_organ_rupture(&mut self, position: Vec2, direction: Vec2, damage: f64) {
+        let bleed_pressure = self.materials.organ_bleed_pressure * (0.82 + damage.min(1.5) * 0.22);
         self.bleed_fresh_injury(
             position,
             3 + (damage * 3.0).clamp(0.0, 5.0) as i32,
@@ -5251,30 +4692,6 @@ impl World {
             damage,
             self.materials.organ_rupture_damage,
         );
-    }
-
-    fn organ_cavity_pressure(&self, organ: OrganRegion) -> f64 {
-        self.cavities
-            .iter()
-            .map(|cavity| {
-                let dx = (organ.center.x - cavity.centroid.x) / (organ.radius.x * 3.2).max(1.0);
-                let dy = (organ.center.y - cavity.centroid.y) / (organ.radius.y * 3.4).max(1.0);
-                let influence = (1.0 - (dx * dx + dy * dy).sqrt() * 0.34).clamp(0.0, 1.0);
-                cavity.pressure * influence * (0.74 + cavity.collapse * 0.36)
-            })
-            .fold(0.0, f64::max)
-    }
-
-    fn organ_cavity_collapse(&self, organ: OrganRegion) -> f64 {
-        self.cavities
-            .iter()
-            .map(|cavity| {
-                let dx = (organ.center.x - cavity.centroid.x) / (organ.radius.x * 3.2).max(1.0);
-                let dy = (organ.center.y - cavity.centroid.y) / (organ.radius.y * 3.4).max(1.0);
-                let influence = (1.0 - (dx * dx + dy * dy).sqrt() * 0.34).clamp(0.0, 1.0);
-                cavity.collapse * influence
-            })
-            .fold(0.0, f64::max)
     }
 
     /// Whether the flesh round `organ` is on sheet `sheet` of body `body`:
@@ -5392,7 +4809,7 @@ impl World {
 
             let severity = ((drive - threshold) / threshold).clamp(0.0, 2.4);
             let kind_scale = match organ.kind {
-                OrganKind::LeftLung | OrganKind::RightLung => 1.18,
+                OrganKind::Lung => 1.18,
                 OrganKind::Liver => 0.88,
                 OrganKind::Spleen => 0.94,
             };
@@ -5434,27 +4851,13 @@ impl World {
                     add(scale(travel_dir, 0.72), scale(tip_normal, 0.28)),
                     travel_dir,
                 );
-                rupture_events.push((path_point, direction, new_damage, 0.0));
+                rupture_events.push((path_point, direction, new_damage));
             }
         }
 
-        for (position, direction, damage, pressure) in rupture_events {
-            self.open_organ_rupture(position, direction, damage, pressure);
+        for (position, direction, damage) in rupture_events {
+            self.open_organ_rupture(position, direction, damage);
         }
-    }
-
-    fn nearest_body_center(&self) -> Vec2 {
-        if self.cavities.is_empty() {
-            if self.points.is_empty() {
-                return Vec2::default();
-            }
-            let sum = self
-                .points
-                .iter()
-                .fold(Vec2::default(), |sum, point| add(sum, point.position));
-            return scale(sum, 1.0 / self.points.len() as f64);
-        }
-        self.cavities[0].centroid
     }
 
     fn lacerate_major_vessels_from_striker(
@@ -5720,7 +5123,7 @@ impl World {
 
             let severity = ((drive - threshold) / threshold).clamp(0.0, 2.2);
             let kind_scale = match organ.kind {
-                OrganKind::LeftLung | OrganKind::RightLung => 0.92,
+                OrganKind::Lung => 0.92,
                 OrganKind::Liver => 1.04,
                 OrganKind::Spleen => 1.18,
             };
@@ -5763,14 +5166,14 @@ impl World {
                 if dot(direction, shape.direction) < -0.25 {
                     direction = normalized(add(direction, scale(shape.direction, 0.30)), direction);
                 }
-                rupture_events.push((site, direction, new_damage, 0.0));
+                rupture_events.push((site, direction, new_damage));
             }
 
             penetrations += 1;
         }
 
-        for (position, direction, damage, pressure) in rupture_events {
-            self.open_organ_rupture(position, direction, damage, pressure);
+        for (position, direction, damage) in rupture_events {
+            self.open_organ_rupture(position, direction, damage);
         }
     }
 
@@ -6822,47 +6225,8 @@ impl World {
                 let bone_velocity = subtract(anchor, previous_anchor);
                 let point_velocity = subtract(point.position, point.previous);
                 let relative_velocity = subtract(bone_velocity, point_velocity);
-                let tangent_velocity = subtract(
-                    relative_velocity,
-                    scale(normal, dot(relative_velocity, normal)),
-                );
-                // In a side-view fighter the two brake each other alike, by
-                // their masses. Each braked by its own reckoning, they pushed
-                // the limb they lie in with 13 N from nowhere, a third of an
-                // arm's weight.
-                let mutual = self.side_fighter(bone.body as usize);
-                let tissue_drag = if mutual {
-                    Vec2::default()
-                } else {
-                    clamp_magnitude(
-                        tangent_velocity,
-                        self.materials.point_spacing * 0.13 * contact,
-                    )
-                };
-
-                let point_position = add(
-                    add(point.position, scale(normal, correction * point_share)),
-                    scale(
-                        tissue_drag,
-                        if point.layer == TissueLayer::Skin {
-                            0.10
-                        } else {
-                            0.22
-                        },
-                    ),
-                );
-                self.points[point_index].position = point_position;
-                self.points[point_index].previous = add(
-                    point.previous,
-                    scale(
-                        tissue_drag,
-                        if point.layer == TissueLayer::Skin {
-                            0.04
-                        } else {
-                            0.10
-                        },
-                    ),
-                );
+                self.points[point_index].position =
+                    add(point.position, scale(normal, correction * point_share));
                 // Where the point began the substep moved: the soft
                 // constraints' work kept for the substep no longer holds
                 // (`soft::SoftReuse`).
@@ -6890,11 +6254,7 @@ impl World {
                 // What moves the bone's ends so that it takes as much of a push
                 // as the flesh does; moved by its share alone, one met at its
                 // middle takes half.
-                let bone_moves = if mutual {
-                    bone.inverse_end_mass() / give
-                } else {
-                    bone_share
-                };
+                let bone_moves = bone.inverse_end_mass() / give;
                 apply_bone_anchor_delta(
                     &mut bone,
                     t,
@@ -6904,26 +6264,19 @@ impl World {
                 let into = (contact * FRAGMENT_TISSUE_NORMAL_DAMPING * layer_resistance).min(0.86);
                 let along =
                     (contact * FRAGMENT_TISSUE_TANGENTIAL_FRICTION * layer_resistance).min(0.62);
-                if mutual {
-                    let closing = dot(relative_velocity, normal).max(0.0);
-                    let braked = add(
-                        scale(normal, closing * into),
-                        scale(tangent_velocity, along),
-                    );
-                    let back = scale(braked, -bone_moves);
-                    apply_bone_anchor_delta(&mut bone, t, back.x, back.y);
-                    let point = &mut self.points[point_index];
-                    point.position =
-                        add(point.position, scale(braked, point.inverse_mass() / give));
-                } else {
-                    damp_bone_velocity_against_contact(
-                        &mut bone,
-                        normal,
-                        point_velocity,
-                        into,
-                        along,
-                    );
-                }
+                // The two brake each other alike, by their masses. Each braked
+                // by its own reckoning, they pushed the limb they lie in with
+                // 13 N from nowhere, a third of an arm's weight.
+                let parting = dot(relative_velocity, normal);
+                let sliding = subtract(relative_velocity, scale(normal, parting));
+                let braked = add(
+                    scale(normal, parting.max(0.0) * into),
+                    scale(sliding, along),
+                );
+                let back = scale(braked, -bone_moves);
+                apply_bone_anchor_delta(&mut bone, t, back.x, back.y);
+                let point = &mut self.points[point_index];
+                point.position = add(point.position, scale(braked, point.inverse_mass() / give));
                 bone.angular_velocity *= (1.0
                     - contact * FRAGMENT_TISSUE_ANGULAR_FRICTION * layer_resistance)
                     .clamp(0.58, 1.0);
@@ -7045,31 +6398,12 @@ impl World {
                 } else {
                     ((target_distance + contact_skin - closest.distance) * 0.10).max(0.0)
                 };
-                let fragment_mass =
-                    bone_contact_mass(fragment, if fragment.splinter { 0.35 } else { 1.0 });
-                let support_mass = bone_contact_mass(support, 2.8);
-                let inv_fragment = 1.0 / fragment_mass;
-                let inv_support = if support.pinned {
-                    0.0
-                } else {
-                    1.0 / support_mass
-                };
-                let inv_sum = inv_fragment + inv_support;
-                if inv_sum <= EPSILON {
-                    continue;
-                }
-
                 let correction = overlap
                     * (self.materials.fragment_repulsion_stiffness * 0.92
                         + self.materials.fragment_bone_rest_stiffness * rest_factor);
                 let touching = [fragment_index, bone_index];
                 let at = [closest.t_a, closest.t_b];
-                let mutual = self.side_fighter(fragment.body as usize);
-                let [fragment_share, support_share] = if mutual {
-                    self.push_shares(touching, at)
-                } else {
-                    [inv_fragment / inv_sum, inv_support / inv_sum]
-                };
+                let [fragment_share, support_share] = self.push_shares(touching, at);
                 self.apply_bone_anchor_delta_idx(
                     fragment_index,
                     closest.t_a,
@@ -7092,39 +6426,8 @@ impl World {
                     * (self.materials.fragment_bone_tangential_friction
                         + self.materials.fragment_bone_rest_friction * rest_factor))
                     .min(0.54);
-                if mutual {
-                    let braking = (normal_damping, tangential_friction);
-                    self.brake_past_each_other(touching, at, normal, relative_velocity, braking);
-                } else if normal_damping > EPSILON || tangential_friction > EPSILON {
-                    if let Some(bone) = self.bones.get_mut(fragment_index) {
-                        damp_bone_velocity_against_contact(
-                            bone,
-                            scale(normal, -1.0),
-                            velocity_support,
-                            normal_damping,
-                            tangential_friction,
-                        );
-                        bone.angular_velocity *= (1.0
-                            - contact
-                                * (self.materials.fragment_bone_angular_friction
-                                    + self.materials.fragment_bone_rest_friction
-                                        * rest_factor
-                                        * 0.30))
-                            .clamp(0.76, 1.0);
-                    }
-                    if !support.pinned {
-                        if let Some(bone) = self.bones.get_mut(bone_index) {
-                            damp_bone_velocity_against_contact(
-                                bone,
-                                normal,
-                                velocity_fragment,
-                                normal_damping * 0.45,
-                                tangential_friction * 0.45,
-                            );
-                        }
-                    }
-                    self.debug.fragment_bone_damping_events += 1;
-                }
+                let braking = (normal_damping, tangential_friction);
+                self.brake_past_each_other(touching, at, normal, relative_velocity, braking);
                 let contact_load = overlap * 84.0 + closing_speed * fragment.radius.max(1.0) * 0.24;
 
                 self.bones[fragment_index].load =
@@ -7259,18 +6562,6 @@ impl World {
                     ),
                 );
                 let overlap = target_distance - closest.distance;
-                let mass_a =
-                    (a.rest_length * a.radius * a.radius * (if a.splinter { 0.35 } else { 1.0 }))
-                        .max(1.0);
-                let mass_b =
-                    (b.rest_length * b.radius * b.radius * (if b.splinter { 0.35 } else { 1.0 }))
-                        .max(1.0);
-                let inv_mass_a = 1.0 / mass_a;
-                let inv_mass_b = 1.0 / mass_b;
-                let inv_sum = inv_mass_a + inv_mass_b;
-                if inv_sum <= EPSILON {
-                    continue;
-                }
                 let velocity_a = bone_anchor_velocity(a, closest.t_a);
                 let velocity_b = bone_anchor_velocity(b, closest.t_b);
                 let relative_velocity = subtract(velocity_a, velocity_b);
@@ -7291,12 +6582,7 @@ impl World {
                     * (self.materials.fragment_repulsion_stiffness
                         + self.materials.fragment_pair_rest_stiffness * rest_factor);
                 let at = [closest.t_a, closest.t_b];
-                let mutual = self.side_fighter(a.body as usize);
-                let [share_a, share_b] = if mutual {
-                    self.push_shares([i, j], at)
-                } else {
-                    [inv_mass_a / inv_sum, inv_mass_b / inv_sum]
-                };
+                let [share_a, share_b] = self.push_shares([i, j], at);
                 // Overlapping pieces part without being thrown apart: the
                 // push moves them, and as Box2D relaxes its contacts, gives
                 // them no speed of its own. Resolved within one short
@@ -7318,44 +6604,8 @@ impl World {
                     * (self.materials.fragment_pair_tangential_friction
                         + self.materials.fragment_pair_rest_friction * rest_factor))
                     .min(0.62);
-                if mutual {
-                    let braking = (normal_damping, tangential_friction);
-                    self.brake_past_each_other([i, j], at, normal, relative_velocity, braking);
-                } else if normal_damping > EPSILON || tangential_friction > EPSILON {
-                    if let Some(bone) = self.bones.get_mut(i) {
-                        damp_bone_velocity_against_contact(
-                            bone,
-                            scale(normal, -1.0),
-                            velocity_b,
-                            normal_damping,
-                            tangential_friction,
-                        );
-                        bone.angular_velocity *= (1.0
-                            - contact
-                                * (self.materials.fragment_pair_angular_friction
-                                    + self.materials.fragment_pair_rest_friction
-                                        * rest_factor
-                                        * 0.35))
-                            .clamp(0.72, 1.0);
-                    }
-                    if let Some(bone) = self.bones.get_mut(j) {
-                        damp_bone_velocity_against_contact(
-                            bone,
-                            normal,
-                            velocity_a,
-                            normal_damping,
-                            tangential_friction,
-                        );
-                        bone.angular_velocity *= (1.0
-                            - contact
-                                * (self.materials.fragment_pair_angular_friction
-                                    + self.materials.fragment_pair_rest_friction
-                                        * rest_factor
-                                        * 0.35))
-                            .clamp(0.72, 1.0);
-                    }
-                    self.debug.fragment_pair_damping_events += 1;
-                }
+                let braking = (normal_damping, tangential_friction);
+                self.brake_past_each_other([i, j], at, normal, relative_velocity, braking);
                 if resting_contact {
                     self.debug.fragment_pair_resting_contacts += 1;
                 }
@@ -7868,7 +7118,7 @@ impl World {
     fn lift_sunk_bones_with_flesh(&mut self, floor_y: f64) {
         for index in 0..self.bones.len() {
             let bone = self.bones[index];
-            if bone.pinned || free_bone_fragment(bone) || !self.side_fighter(bone.body as usize) {
+            if bone.pinned || free_bone_fragment(bone) {
                 continue;
             }
             let sinks = [(bone.a.y - floor_y).max(0.0), (bone.b.y - floor_y).max(0.0)];
@@ -7915,12 +7165,7 @@ impl World {
                     | BonePart::Shin
                     | BonePart::Foot
             );
-            if !limb
-                || bone.pinned
-                || bone.shape > 0
-                || free_bone_fragment(bone)
-                || !self.side_fighter(bone.body as usize)
-            {
+            if !limb || bone.pinned || bone.shape > 0 || free_bone_fragment(bone) {
                 continue;
             }
             let Some(piece) = self.bone_pieces.get(index).cloned().flatten() else {
@@ -8078,7 +7323,7 @@ impl World {
             return;
         }
         let candidate = self.bones[bone_index];
-        if self.is_fighters_skull(&candidate) {
+        if candidate.part == BonePart::Skull {
             self.crack_skull(bone_index, impulse);
             return;
         }
@@ -8422,7 +7667,6 @@ impl World {
             }
         }
         self.split_stance_at_break(bone_index, second_index, break_t);
-        self.split_tendons_at_break(bone_index, second_index, break_t);
         self.let_go_of_broken_limb(old.body as usize, old.limb, old.part);
         // The periosteum and the muscle round a break hold its pieces
         // together: they bend and shift at the break but do not come apart.
@@ -9899,206 +9143,6 @@ mod tests {
     }
 
     #[test]
-    fn compressed_muscle_cavity_builds_pressure_and_pushes_tissue() {
-        let mut materials = Materials::default();
-        materials.cavity_pressure_stiffness = 0.90;
-        materials.cavity_contusion_pressure = 0.24;
-        materials.cavity_rupture_pressure = 2.0;
-        let mut world = World::new(materials);
-        let a = world.add_point(Vec2 { x: 100.0, y: 100.0 }, TissueLayer::Muscle, false);
-        let b = world.add_point(Vec2 { x: 200.0, y: 100.0 }, TissueLayer::Muscle, false);
-        let c = world.add_point(Vec2 { x: 100.0, y: 200.0 }, TissueLayer::Muscle, false);
-        world.add_spring(a, b, TissueLayer::Muscle, 1.0, 99.0, 9999.0, false);
-        world.add_spring(b, c, TissueLayer::Muscle, 1.0, 99.0, 9999.0, false);
-        world.add_spring(c, a, TissueLayer::Muscle, 1.0, 99.0, 9999.0, false);
-        world.add_area(a, b, c, TissueLayer::Muscle, 0.6);
-        let cavity = world.add_cavity_from_areas(vec![0]);
-
-        world.points[c].position.y = 128.0;
-        let compressed_y = world.points[c].position.y;
-        world.update_cavities(world.materials.fixed_dt);
-
-        assert_ne!(cavity, MISSING_ANCHOR);
-        assert!(
-            world.cavities[cavity].pressure > 0.45,
-            "compressed internal volume should build bounded pressure"
-        );
-        assert!(
-            world.cavities[cavity].collapse > 0.60,
-            "cavity should report a meaningful collapse ratio"
-        );
-        assert!(
-            world.points[c].position.y > compressed_y,
-            "cavity pressure should push compressed tissue back outward"
-        );
-        assert!(world.points[c].load > 0.0);
-        assert!(world.stats.cavity_pressure_events > 0);
-        assert!(world.debug.max_cavity_pressure >= world.cavities[cavity].pressure);
-    }
-
-    #[test]
-    fn high_cavity_pressure_opens_capped_internal_rupture_wound() {
-        let mut materials = Materials::default();
-        materials.max_fluid_particles = 32;
-        materials.max_wound_sources = 8;
-        materials.cavity_pressure_stiffness = 1.15;
-        materials.cavity_rupture_pressure = 0.42;
-        materials.cavity_rupture_load_scale = 1.0;
-        materials.max_cavity_ruptures_per_step = 1;
-        let mut world = World::new(materials);
-        world.debug.tool = ToolMode::Heavy;
-        world.debug.impact = 5000.0;
-        let a = world.add_point(Vec2 { x: 100.0, y: 100.0 }, TissueLayer::Muscle, false);
-        let b = world.add_point(Vec2 { x: 200.0, y: 100.0 }, TissueLayer::Muscle, false);
-        let c = world.add_point(Vec2 { x: 100.0, y: 200.0 }, TissueLayer::Muscle, false);
-        world.add_spring(a, b, TissueLayer::Muscle, 1.0, 99.0, 9999.0, false);
-        world.add_spring(b, c, TissueLayer::Muscle, 1.0, 99.0, 9999.0, false);
-        world.add_spring(c, a, TissueLayer::Muscle, 1.0, 99.0, 9999.0, false);
-        world.add_area(a, b, c, TissueLayer::Muscle, 0.6);
-        let cavity = world.add_cavity_from_areas(vec![0]);
-
-        world.points[c].position.y = 120.0;
-        world.points[a].load = 980.0;
-        world.points[b].load = 980.0;
-        world.points[c].load = 980.0;
-        world.update_cavities(world.materials.fixed_dt);
-        world.update_cavities(world.materials.fixed_dt);
-
-        assert_ne!(cavity, MISSING_ANCHOR);
-        assert!(world.cavities[cavity].ruptured);
-        assert_eq!(world.stats.cavity_ruptures, 1);
-        assert_eq!(world.debug.cavity_ruptures, 1);
-        assert!(
-            world
-                .wounds
-                .iter()
-                .any(|wound| wound.layer == TissueLayer::Muscle),
-            "cavity rupture should use the persistent muscle wound path"
-        );
-        // The wound it opened bleeds at the rate of what tore; with no skin
-        // over it, out of the body.
-        world.update_wounds(1.0);
-        assert!(world.stats.emitted_fluid_particles + world.stats.internal_bleeding > 0);
-    }
-
-    #[test]
-    fn medium_blunt_cavity_pressure_does_not_open_internal_rupture() {
-        let mut materials = Materials::default();
-        materials.max_fluid_particles = 32;
-        materials.max_wound_sources = 8;
-        materials.cavity_pressure_stiffness = 0.72;
-        materials.cavity_rupture_pressure = 0.80;
-        materials.cavity_rupture_load_scale = 3.2;
-        materials.cavity_non_heavy_pressure_load_cap = 1.85;
-        materials.cavity_non_heavy_rupture_load_scale = 2.05;
-        let mut world = World::new(materials);
-        world.debug.tool = ToolMode::Blunt;
-        world.debug.impact = 2800.0;
-        let a = world.add_point(Vec2 { x: 100.0, y: 100.0 }, TissueLayer::Muscle, false);
-        let b = world.add_point(Vec2 { x: 200.0, y: 100.0 }, TissueLayer::Muscle, false);
-        let c = world.add_point(Vec2 { x: 100.0, y: 200.0 }, TissueLayer::Muscle, false);
-        world.add_spring(a, b, TissueLayer::Muscle, 1.0, 99.0, 9999.0, false);
-        world.add_spring(b, c, TissueLayer::Muscle, 1.0, 99.0, 9999.0, false);
-        world.add_spring(c, a, TissueLayer::Muscle, 1.0, 99.0, 9999.0, false);
-        world.add_area(a, b, c, TissueLayer::Muscle, 0.6);
-        let cavity = world.add_cavity_from_areas(vec![0]);
-
-        world.points[c].position.y = 195.0;
-        world.points[a].load = 1900.0;
-        world.points[b].load = 1900.0;
-        world.points[c].load = 1900.0;
-        world.update_cavities(world.materials.fixed_dt);
-        world.update_cavities(world.materials.fixed_dt);
-
-        assert_ne!(cavity, MISSING_ANCHOR);
-        assert!(
-            world.cavities[cavity].pressure < world.materials.cavity_rupture_pressure,
-            "medium blunt cavity pressure should stay below the internal rupture threshold"
-        );
-        assert!(!world.cavities[cavity].ruptured);
-        assert_eq!(world.stats.cavity_ruptures, 0);
-        assert_eq!(world.debug.cavity_ruptures, 0);
-        assert!(
-            world.stats.cavity_pressure_events > 0,
-            "medium blunt compression should still produce internal pressure telemetry"
-        );
-    }
-
-    #[test]
-    fn cavity_pressure_accumulates_organ_damage_without_immediate_rupture() {
-        let mut materials = Materials::default();
-        materials.organ_pressure_damage_threshold = 0.20;
-        materials.organ_rupture_damage = 5.0;
-        materials.organ_damage_rate = 0.40;
-        let mut world = World::new(materials);
-        world.cavities.push(CavityRegion {
-            pressure: 0.82,
-            collapse: 0.18,
-            centroid: Vec2 { x: 100.0, y: 100.0 },
-            rest_area: 1.0,
-            ..CavityRegion::default()
-        });
-        let organ = world.add_organ_region(
-            OrganKind::Liver,
-            Vec2 { x: 106.0, y: 104.0 },
-            Vec2 { x: 30.0, y: 24.0 },
-        );
-
-        world.update_organs(world.materials.fixed_dt);
-
-        assert!(
-            world.organs[organ].damage > 0.0,
-            "organ pressure proxy should accumulate internal injury state"
-        );
-        assert!(!world.organs[organ].ruptured);
-        assert!(world.stats.organ_damage_events > 0);
-        assert!(world.debug.max_organ_damage >= world.organs[organ].damage);
-    }
-
-    #[test]
-    fn severe_organ_damage_opens_internal_bleeding_wound() {
-        let mut materials = Materials::default();
-        materials.max_fluid_particles = 32;
-        materials.max_wound_sources = 8;
-        materials.organ_pressure_damage_threshold = 0.10;
-        materials.organ_rupture_damage = 0.15;
-        materials.organ_damage_rate = 1.0;
-        materials.max_organ_ruptures_per_step = 1;
-        let mut world = World::new(materials);
-        world.cavities.push(CavityRegion {
-            pressure: 1.2,
-            collapse: 0.24,
-            centroid: Vec2 { x: 100.0, y: 100.0 },
-            rest_area: 1.0,
-            ..CavityRegion::default()
-        });
-        let organ = world.add_organ_region(
-            OrganKind::Spleen,
-            Vec2 { x: 108.0, y: 104.0 },
-            Vec2 { x: 28.0, y: 22.0 },
-        );
-        world.debug.tool = ToolMode::Heavy;
-        world.debug.impact = 6000.0;
-
-        world.update_organs(world.materials.fixed_dt);
-
-        assert!(world.organs[organ].ruptured);
-        assert_eq!(world.stats.organ_ruptures, 1);
-        assert_eq!(world.debug.organ_ruptures, 1);
-        assert!(
-            world
-                .wounds
-                .iter()
-                .any(|wound| wound.layer == TissueLayer::Muscle),
-            "organ rupture should reuse persistent internal muscle wound sources"
-        );
-        // The wound it opened bleeds at the rate of what tore; with no skin
-        // over it, out of the body.
-        world.update_wounds(1.0);
-        assert!(world.stats.emitted_fluid_particles + world.stats.internal_bleeding > 0);
-    }
-
-    #[test]
     fn sharp_striker_penetrates_organ_and_opens_internal_bleeding_wound() {
         let mut materials = Materials::default();
         materials.max_fluid_particles = 32;
@@ -10127,7 +9171,6 @@ mod tests {
                 vy: 0.0,
                 power: 2.0,
                 tool: ToolMode::Sharp,
-                punches: [None; 2],
                 moves: [None; MOVES_A_STEP],
             },
         );
@@ -10170,7 +9213,6 @@ mod tests {
                 vy: 0.0,
                 power: 4.0,
                 tool: ToolMode::Blunt,
-                punches: [None; 2],
                 moves: [None; MOVES_A_STEP],
             },
         );
@@ -10193,7 +9235,7 @@ mod tests {
         let mut world = World::new(materials);
 
         let organ = world.add_organ_region(
-            OrganKind::RightLung,
+            OrganKind::Lung,
             Vec2 { x: 100.0, y: 100.0 },
             Vec2 { x: 22.0, y: 18.0 },
         );
@@ -10241,7 +9283,7 @@ mod tests {
         let mut world = World::new(materials);
 
         let organ = world.add_organ_region(
-            OrganKind::RightLung,
+            OrganKind::Lung,
             Vec2 { x: 100.0, y: 100.0 },
             Vec2 { x: 22.0, y: 18.0 },
         );
@@ -11046,7 +10088,6 @@ mod tests {
                 vy: 0.0,
                 power: 2.0,
                 tool: ToolMode::Blunt,
-                punches: [None; 2],
                 moves: [None; MOVES_A_STEP],
             },
         );
@@ -11139,7 +10180,6 @@ mod tests {
                 vy: 0.0,
                 power: swing_power(tool),
                 tool,
-                punches: [None; 2],
                 moves: [None; MOVES_A_STEP],
             };
             world.step(dt, &input, 640.0);
@@ -11205,7 +10245,6 @@ mod tests {
                 vy: 0.0,
                 power: 2.0,
                 tool: ToolMode::Blunt,
-                punches: [None; 2],
                 moves: [None; MOVES_A_STEP],
             },
         );
@@ -11470,7 +10509,6 @@ mod tests {
                 vy: 0.0,
                 power: 3.0,
                 tool: ToolMode::Sharp,
-                punches: [None; 2],
                 moves: [None; MOVES_A_STEP],
             },
         );
@@ -11514,7 +10552,6 @@ mod tests {
                 vy: 0.0,
                 power: 1.0,
                 tool: ToolMode::Blunt,
-                punches: [None; 2],
                 moves: [None; MOVES_A_STEP],
             },
         );
@@ -12382,60 +11419,6 @@ fn fragment_tissue_fallback_normal(bone: BoneSegment, point: Vec2, t: f64) -> Ve
     normal
 }
 
-/// Damps how fast `bone` moves against what it presses on across `normal`,
-/// which travels `against` in the same time: into it, and along it. Damped
-/// against the world instead, a broken piece lying in a limb stood still in
-/// the air, and held the limb up with it once the body stood free.
-fn damp_bone_velocity_against_contact(
-    bone: &mut BoneSegment,
-    normal: Vec2,
-    against: Vec2,
-    normal_damping: f64,
-    tangential_damping: f64,
-) {
-    if bone.pinned {
-        return;
-    }
-    damp_bone_endpoint_velocity(
-        bone.a,
-        &mut bone.previous_a,
-        normal,
-        against,
-        normal_damping,
-        tangential_damping,
-    );
-    damp_bone_endpoint_velocity(
-        bone.b,
-        &mut bone.previous_b,
-        normal,
-        against,
-        normal_damping,
-        tangential_damping,
-    );
-}
-
-fn damp_bone_endpoint_velocity(
-    current: Vec2,
-    previous: &mut Vec2,
-    normal: Vec2,
-    against: Vec2,
-    normal_damping: f64,
-    tangential_damping: f64,
-) {
-    let velocity = subtract(subtract(current, *previous), against);
-    let normal_speed = dot(velocity, normal);
-    let normal_velocity = scale(normal, normal_speed);
-    let tangent_velocity = subtract(velocity, normal_velocity);
-    let kept_normal = if normal_speed > 0.0 {
-        scale(normal_velocity, 1.0 - normal_damping.clamp(0.0, 0.94))
-    } else {
-        normal_velocity
-    };
-    let kept_tangent = scale(tangent_velocity, 1.0 - tangential_damping.clamp(0.0, 0.84));
-    let damped = add(kept_normal, kept_tangent);
-    *previous = subtract(current, add(damped, against));
-}
-
 fn point_in_triangle(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
     let d1 = (p.x - b.x) * (a.y - b.y) - (a.x - b.x) * (p.y - b.y);
     let d2 = (p.x - c.x) * (b.y - c.y) - (b.x - c.x) * (p.y - c.y);
@@ -12643,10 +11626,6 @@ fn awake_free_bone_fragment(bone: BoneSegment) -> bool {
 
 fn fragment_endpoint_speed(bone: BoneSegment, dt: f64) -> f64 {
     distance(bone.a, bone.previous_a).max(distance(bone.b, bone.previous_b)) / dt.max(EPSILON)
-}
-
-fn bone_contact_mass(bone: BoneSegment, scale: f64) -> f64 {
-    (bone.rest_length * bone.radius.max(1.0) * bone.radius.max(1.0) * scale.max(0.1)).max(1.0)
 }
 
 /// Whether the blade has only just been at flesh that bears `load`, which dies

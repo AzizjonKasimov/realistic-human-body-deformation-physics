@@ -14,7 +14,6 @@ mod view;
 pub mod window;
 pub mod words;
 
-pub use silhouette::silhouette_distance;
 pub use simulation::*;
 pub use version::version_label;
 pub use view::{world_frame, View};

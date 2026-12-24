@@ -430,7 +430,6 @@ fn step_simulation(app: &mut AppState, frame_dt: f64, audio: &mut rp::sound::Pla
             vy: 0.0,
             power: rp::swing_power(app.tool),
             tool: app.tool,
-            punches: [None; 2],
             moves,
         };
         app.world.capture_motion(&mut app.earlier);
@@ -996,13 +995,6 @@ fn draw_debug_panel(ctx: &RenderContext) {
             stats.wound_reopens,
             debug.max_wound_pressure,
             debug.max_wound_clot
-        ),
-        format!(
-            "cavity  pressure={:.2} collapse={:.2} events={} ruptures={}",
-            debug.max_cavity_pressure,
-            debug.max_cavity_collapse,
-            stats.cavity_pressure_events,
-            stats.cavity_ruptures
         ),
         format!(
             "organs  damage={:.2} events={} penetrations={} ribOrg={} ruptures={} fragVessel={}",

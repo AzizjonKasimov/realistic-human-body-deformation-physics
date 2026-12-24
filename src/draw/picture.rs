@@ -1,0 +1,139 @@
+//! The boxer standing in his stance as shapes rather than as a simulated body,
+//! for a picture of him outside the simulation: the browser version's app icon
+//! (`src/bin/make_icons.rs`).
+
+use std::sync::OnceLock;
+
+use super::clothes::{Shades, BAND, BAND_BEGINS, BOOT, BOOT_BAND_ENDS, CLOTH, HEM, WAIST, WRAP};
+use crate::profile::{part_distance, Joints, Part, Stance, THIGH};
+
+/// A place in the figure's own frame: forward of his hips, and above the floor.
+type Place = (f64, f64);
+
+/// One shape of the picture at one place, in body heights.
+#[derive(Clone, Copy, Debug)]
+pub struct Shape {
+    /// How far outside the shape the place lies; negative inside.
+    pub distance: f64,
+    /// How far outside the part of him the shape lies on, which shades it.
+    pub part: f64,
+    /// Its darkest shade and its lightest, or none for skin.
+    pub cloth: Option<Shades>,
+}
+
+/// The shapes of the picture at `u` forward of his hips and `v` down from the
+/// top of his head, the farthest from the viewer first, each over those before
+/// it.
+pub fn picture_of_the_boxer(u: f64, v: f64) -> Vec<Shape> {
+    static JOINTS: OnceLock<Joints> = OnceLock::new();
+    let joints = JOINTS.get_or_init(|| Joints::of(&Stance::Boxer.pose()));
+    let place = (u, 1.0 - v);
+    let mut shapes = Vec::with_capacity(20);
+    for part in Part::FAR_TO_NEAR {
+        let distance = part_distance(part, joints, place);
+        shapes.push(Shape {
+            distance,
+            part: distance,
+            cloth: None,
+        });
+        shapes.extend(
+            worn(part, joints)
+                .into_iter()
+                .map(|(cloth, stretch)| Shape {
+                    distance: distance.max(stretch.beyond(place)),
+                    part: distance,
+                    cloth: Some(cloth),
+                }),
+        );
+    }
+    shapes
+}
+
+/// A stretch along a line, from `begins` to `ends` in lengths of the line.
+struct Stretch {
+    from: Place,
+    to: Place,
+    begins: f64,
+    ends: f64,
+}
+
+impl Stretch {
+    /// How far past the stretch's nearer end `place` lies along the line;
+    /// negative between them.
+    fn beyond(&self, place: Place) -> f64 {
+        let way = (self.to.0 - self.from.0, self.to.1 - self.from.1);
+        let long = libm::hypot(way.0, way.1);
+        let off = (place.0 - self.from.0, place.1 - self.from.1);
+        let along = (off.0 * way.0 + off.1 * way.1) / long;
+        (self.begins * long - along).max(along - self.ends * long)
+    }
+}
+
+/// What `part` wears, as the fighters' clothes are cut (`clothes.rs`).
+fn worn(part: Part, joints: &Joints) -> Vec<(Shades, Stretch)> {
+    let cloth = CLOTH[0];
+    let all = f64::INFINITY;
+    let stretch = |from: Place, to: Place, begins: f64, ends: f64| Stretch {
+        from,
+        to,
+        begins,
+        ends,
+    };
+    match part {
+        Part::UpperArm(_) => Vec::new(),
+        Part::Thigh(side) => {
+            let (hip, knee) = (joints.hip[side.index()], joints.knee[side.index()]);
+            vec![(cloth, stretch(hip, knee, -all, HEM))]
+        }
+        Part::Forearm(side) => {
+            let (elbow, wrist) = (joints.elbow[side.index()], joints.wrist[side.index()]);
+            vec![(cloth, stretch(elbow, wrist, WRAP, all))]
+        }
+        Part::Shin(side) => {
+            let (knee, ankle) = (joints.knee[side.index()], joints.ankle[side.index()]);
+            vec![
+                (cloth, stretch(knee, ankle, BOOT, all)),
+                (BAND, stretch(knee, ankle, BOOT, BOOT_BAND_ENDS)),
+            ]
+        }
+        Part::Foot(side) => {
+            let (heel, ball) = (joints.heel[side.index()], joints.ball[side.index()]);
+            vec![(cloth, stretch(heel, ball, -all, all))]
+        }
+        Part::Trunk => {
+            // Up from the hips along the lower back, in lengths of the thigh.
+            let back = (
+                joints.waist.0 - joints.sacrum.0,
+                joints.waist.1 - joints.sacrum.1,
+            );
+            let long = THIGH / libm::hypot(back.0, back.1);
+            let up = (joints.hips.0 + back.0 * long, joints.hips.1 + back.1 * long);
+            vec![
+                (cloth, stretch(joints.hips, up, -all, WAIST)),
+                (BAND, stretch(joints.hips, up, BAND_BEGINS, WAIST)),
+            ]
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The nearest shape a place lies in.
+    fn on(u: f64, v: f64) -> Option<Shape> {
+        picture_of_the_boxer(u, v)
+            .into_iter()
+            .rfind(|shape| shape.distance < 0.0)
+    }
+
+    /// He stands with skin on his face, cloth on his hips and his boots, and
+    /// nothing above his head.
+    #[test]
+    fn the_picture_is_of_a_dressed_boxer() {
+        assert!(on(0.07, 0.08).expect("his face").cloth.is_none());
+        assert!(on(0.0, 0.50).expect("his hips").cloth.is_some());
+        assert!(on(0.12, 0.97).expect("his front foot").cloth.is_some());
+        assert!(on(0.07, -0.05).is_none());
+    }
+}
