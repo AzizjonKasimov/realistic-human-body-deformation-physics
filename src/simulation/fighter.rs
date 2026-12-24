@@ -515,7 +515,20 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
             .map(|(from, to)| (at(from), at(to)))
             .collect();
         let first = world.points.len();
-        let skin = build_sheet_mesh(&mut world, frame, &field, TissueLayer::Skin, 0.0, lattice);
+        // The skin of the head has a point at each turn of the face.
+        let turns: Vec<Vec2> = match part {
+            Part::Trunk => profile::face_turns(&joints).into_iter().map(at).collect(),
+            _ => Vec::new(),
+        };
+        let skin = build_sheet_mesh(
+            &mut world,
+            frame,
+            &field,
+            TissueLayer::Skin,
+            0.0,
+            lattice,
+            &turns,
+        );
         let muscle = build_sheet_mesh(
             &mut world,
             frame,
@@ -523,6 +536,7 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
             TissueLayer::Muscle,
             spacing * MUSCLE_INSET_SCALE,
             lattice,
+            &[],
         );
         for point in &mut world.points[first..] {
             point.sheet = sheet as u8;
@@ -668,6 +682,8 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
             .cloned()
             .unwrap_or_default()
     });
+    // The chin's flesh on the jaw, not on the neck (`face_flesh.rs`).
+    world.hold_the_chin(rig.skull);
     // The flesh inside the skull and the fists is bone, and the skin over
     // them gives only as far as the flesh between does (`shaped_bones.rs`).
     world.fill_shaped_bones();
@@ -676,6 +692,8 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
     // The flesh round the head and neck joints, its nearer bone's alone, so
     // that a struck head moves as a head on a neck does.
     world.unshare_neck_flesh(&rig);
+    // The skin of the throat is loose (`face_flesh.rs`).
+    world.loosen_the_throat(rig.skull, rig.cervical);
     // The neck's flesh as soft as it is set (`Materials::neck_flesh_give`).
     if materials.neck_flesh_give > 0.0 && materials.neck_flesh_give != 1.0 {
         world.soften_neck_flesh(&rig, materials.neck_flesh_give);
@@ -1577,9 +1595,14 @@ const SHADOW_AHEAD: f64 = 0.8;
 /// scenarios stand a body. Nobody stands before it, and the AI has only ever
 /// practised against somebody, so it boxes its shadow: it sees another
 /// fighter in its stance `SHADOW_AHEAD` before it, where nothing is.
-pub fn create_lone_boxer(mut materials: Materials) -> World {
+pub fn create_lone_boxer(materials: Materials) -> World {
+    lone_boxer_on(materials, crate::scenarios::settings_given())
+}
+
+/// [`create_lone_boxer`] with the settings `changed` laid over his body.
+pub(super) fn lone_boxer_on(mut materials: Materials, changed: Vec<(String, String)>) -> World {
     let mut settings = super::ai_fighters::built_in_body();
-    settings.extend(crate::scenarios::settings_given());
+    settings.extend(changed);
     materials.skin_hold_answered = true;
     materials.firm_belly = true;
     crate::apply_settings(&mut materials, &settings).expect("settings checked as given");
@@ -1644,6 +1667,7 @@ mod tests {
     use super::super::ai_fighters::{built_in_body, tests::fighters_at};
     use super::*;
     use crate::simulation::on_all_cores::{all_in_order, in_order, say};
+    use crate::simulation::side_fights::fastest_bone;
 
     /// One fighter as the game builds each of its two.
     fn fighter() -> World {
@@ -2169,19 +2193,6 @@ mod tests {
         /// What each fighter's feet did on the floor while it stood on them
         /// (`FeetOnFloor`).
         feet: [FeetOnFloor; 2],
-    }
-
-    /// How fast the fastest end of any bone moved over the last step `dt`
-    /// long, in metres a second.
-    fn fastest_bone(world: &World, dt: f64) -> f64 {
-        world
-            .bones
-            .iter()
-            .map(|bone| distance(bone.a, bone.previous_a).max(distance(bone.b, bone.previous_b)))
-            .fold(0.0, f64::max)
-            / dt
-            * world.mm_per_px()
-            * 0.001
     }
 
     /// How far apart two fighters' hips are, in metres.

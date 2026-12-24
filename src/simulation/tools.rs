@@ -1432,7 +1432,12 @@ impl World {
         };
         // The cut's blood wells out of the wound it opens, at the rate of
         // what it cut (`update_wounds`).
-        self.bleed_fresh_injury(center, if skin { 6 } else { 4 }, strike.profile.fluid_scale);
+        self.bleed_fresh_injury(
+            center,
+            if skin { 6 } else { 4 },
+            strike.profile.fluid_scale,
+            self.points[spring.a].part(),
+        );
         self.open_wound(
             center,
             normal,
@@ -2492,11 +2497,13 @@ impl World {
                 },
                 spring.layer,
                 pressure,
+                a.part(),
             ));
         }
-        for (center, normal, layer, pressure) in events {
+        for (center, normal, layer, pressure, part) in events {
             let skin = layer == TissueLayer::Skin;
-            self.bleed_fresh_injury(center, if skin { 6 } else { 4 }, profile.fluid_scale);
+            let count = if skin { 6 } else { 4 };
+            self.bleed_fresh_injury(center, count, profile.fluid_scale, part);
             self.open_wound(
                 center,
                 normal,

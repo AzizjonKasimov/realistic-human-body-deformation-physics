@@ -35,6 +35,62 @@ pub(crate) fn resample_loop(outline: &[P2], spacing: f64) -> Vec<P2> {
     result
 }
 
+/// Points along a closed polyline as [`resample_loop`] spaces them, but with one
+/// at each of `turns`, places on it, and those between two of them spaced
+/// evenly, as near `spacing` apart as fits.
+pub(crate) fn resample_loop_through(outline: &[P2], spacing: f64, turns: &[P2]) -> Vec<P2> {
+    let n = outline.len();
+    if turns.is_empty() || n < 3 {
+        return resample_loop(outline, spacing);
+    }
+    // How far along the outline each of its corners lies, once round.
+    let mut along = vec![0.0; n + 1];
+    for i in 0..n {
+        along[i + 1] = along[i] + distance(outline[i], outline[(i + 1) % n]);
+    }
+    let round = along[n];
+    let place = |at: f64| -> P2 {
+        let at = at % round;
+        let i = along.partition_point(|&corner| corner <= at).clamp(1, n) - 1;
+        let long = (along[i + 1] - along[i]).max(1.0e-12);
+        let t = ((at - along[i]) / long).clamp(0.0, 1.0);
+        let (a, b) = (outline[i], outline[(i + 1) % n]);
+        (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
+    };
+    // Where along it the turns lie, in order.
+    let mut stops: Vec<(f64, P2)> = turns
+        .iter()
+        .map(|&turn| {
+            let nearest = (0..n)
+                .map(|i| {
+                    let (a, b) = (outline[i], outline[(i + 1) % n]);
+                    let edge = (b.0 - a.0, b.1 - a.1);
+                    let long = edge.0 * edge.0 + edge.1 * edge.1;
+                    let off = (turn.0 - a.0) * edge.0 + (turn.1 - a.1) * edge.1;
+                    let t = (off / long.max(1.0e-12)).clamp(0.0, 1.0);
+                    let gap = distance(turn, (a.0 + edge.0 * t, a.1 + edge.1 * t));
+                    (gap, along[i] + (along[i + 1] - along[i]) * t)
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            (nearest.map_or(0.0, |found| found.1), turn)
+        })
+        .collect();
+    stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut result = Vec::new();
+    for (k, &(from, turn)) in stops.iter().enumerate() {
+        let next = stops[(k + 1) % stops.len()].0;
+        let long = if k + 1 == stops.len() {
+            next + round - from
+        } else {
+            next - from
+        };
+        let pieces = (long / spacing).round().max(1.0) as usize;
+        result.push(turn);
+        result.extend((1..pieces).map(|step| place(from + long * step as f64 / pieces as f64)));
+    }
+    result
+}
+
 /// Hexagonal lattice covering the box, with vertical edges so muscle fibers
 /// along limbs and the torso find well-aligned springs. A column runs down the
 /// box's center line, so the lattice mirrors across it.

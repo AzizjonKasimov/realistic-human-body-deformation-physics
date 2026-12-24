@@ -344,8 +344,8 @@ pub(super) fn draw_shaded_skin(ctx: &Scene, layers: &Layers, pass: &PassParts) {
             continue;
         }
         if triangle.cut.is_some() {
-            let colors = [triangle.a, triangle.b, triangle.c]
-                .map(|index| skin_point_color(ctx, shown_point(points, index)));
+            let colors =
+                [triangle.a, triangle.b, triangle.c].map(|index| skin_colour_at(ctx, index));
             push_piece(&mut mesh, world, triangle, colors);
             continue;
         }
@@ -359,7 +359,7 @@ pub(super) fn draw_shaded_skin(ctx: &Scene, layers: &Layers, pass: &PassParts) {
                     0.0,
                     0.0,
                     0.0,
-                    skin_point_color(ctx, point),
+                    skin_colour_at(ctx, index),
                 ));
             }
             mesh.indices.push(vertex_of[index]);
@@ -368,8 +368,12 @@ pub(super) fn draw_shaded_skin(ctx: &Scene, layers: &Layers, pass: &PassParts) {
     draw_mesh(&mesh);
     forget_vertices(&mut vertex_of, &pass.triangles, triangles);
     drop(vertex_of);
+    let face = ctx.rim.face_on(pass.only.body, pass.only.sheet);
+    if let Some(face) = face {
+        face.draw_skin_past_edges(ctx);
+    }
     draw_clothes(ctx, pass);
-    draw_skin_rim(ctx, layers, pass);
+    draw_skin_rim(ctx, layers, pass, face);
 }
 
 /// How far a broken skin spring's ends have pulled apart, relative to its rest
@@ -404,7 +408,6 @@ pub(super) fn skin_opening(world: &rp::World, triangle: &rp::Triangle) -> f32 {
 /// and fades away only as the edges separate.
 pub(super) fn draw_closed_cut_skin(ctx: &Scene, layers: &Layers, pass: &PassParts) {
     let world = ctx.world;
-    let points = world.points();
     let triangles = world.triangles();
     let mut mesh = Mesh {
         vertices: Vec::new(),
@@ -424,8 +427,7 @@ pub(super) fn draw_closed_cut_skin(ctx: &Scene, layers: &Layers, pass: &PassPart
             continue;
         }
         let colors = [triangle.a, triangle.b, triangle.c].map(|index| {
-            let point = shown_point(points, index);
-            let mut color = mix(skin_point_color(ctx, point), ctx.palette.blood_mid, 0.18);
+            let mut color = mix(skin_colour_at(ctx, index), ctx.palette.blood_mid, 0.18);
             color.a *= closed;
             color
         });
@@ -437,27 +439,30 @@ pub(super) fn draw_closed_cut_skin(ctx: &Scene, layers: &Layers, pass: &PassPart
 /// Soft shading strips just inside the silhouette plus a thin outline. Kept
 /// separate from the mesh colors because thin wrists and ankles are meshed only
 /// from outline points, so per-point shading alone would leave them dark.
-pub(super) fn draw_skin_rim(ctx: &Scene, layers: &Layers, pass: &PassParts) {
+///
+/// On the head the outline runs along its own curve (`Face::bend`), and the
+/// face is painted over the shading and under the outline.
+pub(super) fn draw_skin_rim(ctx: &Scene, layers: &Layers, pass: &PassParts, face: Option<&Face>) {
     let world = ctx.world;
     let points = world.points();
     let springs = world.springs();
     let rim = ctx.rim;
     // This pass's whole edges, in order.
-    let edges: Vec<&OutlineEdge> = pass
+    let edges: Vec<(&OutlineEdge, Option<&Bend>)> = pass
         .rim_edges
         .iter()
-        .map(|&index| &rim.edges[index])
-        .filter(|edge| !springs[edge.spring].broken)
+        .map(|&index| (&rim.edges[index], face.and_then(|face| face.bend(index))))
+        .filter(|(edge, _)| !springs[edge.spring].broken)
         .collect();
     // Each point's inward direction, summed from no direction over this
     // pass's edges at it, as a fresh slot for each point would.
     let mut inward = layers.inward.borrow_mut();
-    for edge in &edges {
+    for (edge, _) in &edges {
         let spring = springs[edge.spring];
         inward[spring.a] = rp::Vec2 { x: 0.0, y: 0.0 };
         inward[spring.b] = rp::Vec2 { x: 0.0, y: 0.0 };
     }
-    for edge in &edges {
+    for (edge, _) in &edges {
         let spring = springs[edge.spring];
         let normal = inward_normal(points, spring, edge.inner_point, |p| p.position);
         inward[spring.a] = add(inward[spring.a], normal);
@@ -471,14 +476,28 @@ pub(super) fn draw_skin_rim(ctx: &Scene, layers: &Layers, pass: &PassParts) {
             indices: Vec::new(),
             texture: None,
         };
-        for edge in &edges {
+        for (edge, bend) in &edges {
             let spring = springs[edge.spring];
             let base = mesh.vertices.len() as u16;
-            for index in [spring.a, spring.b] {
+            let ends = [spring.a, spring.b].map(|index| {
                 let position = points[index].position;
+                // Narrower on the head, where it would run over the face.
+                let width = width * (1.0 - 0.5 * rim.heads[index] as f64);
                 let depth = width.min(rim.reach[index] as f64 * reach_share);
                 let direction = normalized(inward[index], rp::Vec2 { x: 0.0, y: 0.0 });
-                let inner = add(position, scale(direction, depth));
+                (position, add(position, scale(direction, depth)))
+            });
+            // The edge's two ends, or the places of the head's outline past it.
+            let stops = bend.map_or(2, |bend| bend.places.len());
+            for stop in 0..stops {
+                let (position, inner) = match bend {
+                    None => ends[stop],
+                    Some(bend) => {
+                        let along = bend.places[stop].0 as f64;
+                        let inner = add(scale(ends[0].1, 1.0 - along), scale(ends[1].1, along));
+                        (bend.place(stop, points), inner)
+                    }
+                };
                 mesh.vertices.push(Vertex::new(
                     position.x as f32,
                     position.y as f32,
@@ -496,20 +515,33 @@ pub(super) fn draw_skin_rim(ctx: &Scene, layers: &Layers, pass: &PassParts) {
                     with_alpha(ctx.palette.skin_shade, 0.0),
                 ));
             }
-            mesh.indices.extend_from_slice(&[
-                base,
-                base + 2,
-                base + 1,
-                base + 1,
-                base + 2,
-                base + 3,
-            ]);
+            for stop in 1..stops as u16 {
+                let base = base + 2 * (stop - 1);
+                mesh.indices.extend_from_slice(&[
+                    base,
+                    base + 2,
+                    base + 1,
+                    base + 1,
+                    base + 2,
+                    base + 3,
+                ]);
+            }
         }
         draw_mesh(&mesh);
     }
+    if let Some(face) = face {
+        face.draw(ctx);
+    }
 
     let outline = with_alpha(ctx.palette.skin_outline, 0.78);
-    for edge in &edges {
+    for (edge, bend) in &edges {
+        if let Some(bend) = bend {
+            for stop in 1..bend.places.len() {
+                let ends = [stop - 1, stop].map(|stop| bend.place(stop, points));
+                draw_line_vec(ends[0], ends[1], 1.4, outline);
+            }
+            continue;
+        }
         let spring = springs[edge.spring];
         draw_line_vec(
             points[spring.a].position,
@@ -524,8 +556,11 @@ pub(super) fn draw_skin_rim(ctx: &Scene, layers: &Layers, pass: &PassParts) {
 /// red where a blow landed, and bruised as far as the bruise shows yet (see
 /// `bruises.rs`: a bruise darkens over hours, so a fresh blow leaves a red
 /// mark).
-pub(super) fn skin_point_color(ctx: &Scene, point: &rp::Point) -> Color {
-    let depth = smoothstep(0.0, 22.0, point.surface_depth as f32);
+pub(super) fn skin_colour_at(ctx: &Scene, index: usize) -> Color {
+    let point = shown_point(ctx.world.points(), index);
+    // The head is lit evenly: its shading is painted on (`face.rs`).
+    let head = ctx.rim.heads.get(index).copied().unwrap_or(0.0);
+    let depth = smoothstep(0.0, 22.0, point.surface_depth as f32).max(head);
     let heat = (point.load / 1300.0).clamp(0.0, 1.0) as f32;
     let mut color = mix(ctx.palette.skin_mid, ctx.palette.skin_light, depth);
     color = mix(color, ctx.palette.skin_heat, heat * 0.85);

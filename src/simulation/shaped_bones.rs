@@ -399,6 +399,7 @@ impl World {
                 let Some((surface, gap)) = nearest_on_outline(&outline, flesh.home) else {
                     continue;
                 };
+                let reach = self.nose_reach(index, point).unwrap_or(reach);
                 if gap > reach || gap <= EPSILON {
                     continue;
                 }
@@ -983,7 +984,7 @@ pub(super) fn on_bone(a: Vec2, b: Vec2, tau: f64, sigma: f64) -> Vec2 {
 }
 
 /// Triangles that fill the simple polygon `places`, by ear clipping.
-fn fill_outline(places: &[Vec2]) -> Vec<[u16; 3]> {
+pub(crate) fn fill_outline(places: &[Vec2]) -> Vec<[u16; 3]> {
     let count = places.len();
     if count < 3 {
         return Vec::new();
@@ -1038,7 +1039,8 @@ mod tests {
     /// A fighter's skull and fists are filled with bone. The skin over the
     /// skull keeps flesh as thick as a man's off it, 6 mm over the crown and
     /// forehead and 11-12 at the mouth and chin; the skin of a clenched
-    /// fist, 3.5 mm over the knuckles, is tight on its bones and part of it.
+    /// fist, 3.5 mm over the knuckles, is tight on its bones and part of it. The
+    /// tip of the nose alone stands further out, as a real one does.
     #[test]
     fn a_fighter_s_skull_and_fists_are_bone_under_thin_skin() {
         let world = create_side_fighters(Materials::default());
@@ -1062,12 +1064,17 @@ mod tests {
                         && world.points[point].surface_depth <= 0.5
                 })
                 .count();
-            let skin: Vec<f64> = world
-                .skin_on_bone
-                .iter()
-                .filter(|held| held.bone == bone)
-                .map(|held| held.floor / (1.0 - FLESH_GIVES) * mm)
-                .collect();
+            // The tip of the nose stands out on gristle, apart from the rest.
+            let off = |nose: bool| -> Vec<f64> {
+                world
+                    .skin_on_bone
+                    .iter()
+                    .filter(|held| held.bone == bone)
+                    .filter(|held| world.nose_reach(bone, held.point).is_some() == nose)
+                    .map(|held| held.floor / (1.0 - FLESH_GIVES) * mm)
+                    .collect()
+            };
+            let (skin, nose) = (off(false), off(true));
             let thinnest = skin.iter().copied().fold(f64::INFINITY, f64::min);
             let thickest = skin.iter().copied().fold(0.0, f64::max);
             println!(
@@ -1077,6 +1084,7 @@ mod tests {
             );
             assert!(bony.len() >= 10, "{name}: {}", bony.len());
             if tight {
+                assert!(nose.is_empty(), "{name}: a nose on a fist");
                 assert!(
                     skin.is_empty() && bony_skin >= 6,
                     "{name}: {} {bony_skin}",
@@ -1091,6 +1099,10 @@ mod tests {
                 assert!(
                     thinnest > 1.0 && thickest <= SKIN_ON_BONE_MM,
                     "{name}: {thinnest} {thickest}"
+                );
+                assert!(
+                    nose.len() == 1 && (24.0..32.0).contains(&nose[0]),
+                    "the tip of the nose lies {nose:?} mm off the skull"
                 );
             }
         }

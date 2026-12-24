@@ -162,7 +162,7 @@ impl Corner {
 /// The part of `polygon`, its corners as weights on a triangle's, where
 /// `value`, which changes evenly over the triangle, is not negative
 /// (Sutherland and Hodgman, "Reentrant polygon clipping", 1974).
-fn clip(polygon: &[[f64; 3]], value: impl Fn(&[f64; 3]) -> f64) -> Vec<[f64; 3]> {
+pub(super) fn clip(polygon: &[[f64; 3]], value: impl Fn(&[f64; 3]) -> f64) -> Vec<[f64; 3]> {
     let mut kept = Vec::with_capacity(polygon.len() + 1);
     for (index, from) in polygon.iter().enumerate() {
         let to = &polygon[(index + 1) % polygon.len()];
