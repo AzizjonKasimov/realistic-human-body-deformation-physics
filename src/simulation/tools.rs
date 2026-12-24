@@ -20,7 +20,9 @@
 //! as through the air and meets only its edges and the bone left in it. They
 //! pass the spine too, for now: a blow or a blade breaks no back yet.
 
+use super::belly::BELLY_PRESSED;
 use super::bending::pressed_stretch;
+use super::press::{Press, Sweep};
 use super::soft::perpendicular;
 use super::*;
 
@@ -859,6 +861,7 @@ impl World {
     pub(super) fn move_tool(&mut self, input: &InputState, dt: f64) {
         self.tool.contact = None;
         self.tool.solver_shift = Vec2::default();
+        let pressed_before = self.press.take();
         self.blunt_knock.clear();
         self.blunt_knock.resize(self.points.len(), 0.0);
         if !input.active {
@@ -1027,7 +1030,7 @@ impl World {
         if input.tool == ToolMode::Sharp {
             self.move_blade(input, strike, &start, push, dt);
         } else {
-            self.move_blunt(input, strike, &start, dt);
+            self.move_blunt(input, strike, &start, pressed_before, dt);
         }
     }
 
@@ -1517,12 +1520,15 @@ impl World {
 
     /// A bat or hammer shoves the tissue and bone in its way and gives them its
     /// momentum, so it slows and stops in the body instead of sweeping through.
-    /// Tissue then keeps pushing back on it while the solver runs.
+    /// Tissue then keeps pushing back on it while the solver runs. A firm belly
+    /// meets it as a solid body (`press.rs`), with the pushes of the step
+    /// before, `pressed_before`, to start with.
     fn move_blunt(
         &mut self,
         input: &InputState,
         strike: ToolStrike,
         start_pose: &ToolPose,
+        pressed_before: Option<Press>,
         dt: f64,
     ) {
         let start = contact_shape(start_pose);
@@ -1546,6 +1552,7 @@ impl World {
         let mut shape = start;
         let mut peak_blow: f64 = 0.0;
         let outward = self.outward();
+        let belly = self.belly_places();
         for step in 1..=steps {
             let t = step as f64 / steps as f64;
             center = add(center, scale(velocity, sub_dt));
@@ -1577,10 +1584,6 @@ impl World {
                 break;
             }
         }
-        self.tool.position = center;
-        self.tool.velocity = velocity;
-        self.tool.held = false;
-
         let touched = self.take_blunt_hits(hits, strike);
         self.tool.embedded = touched > 0;
         if peak_blow > 0.0 {
@@ -1589,6 +1592,31 @@ impl World {
         if strike.profile.crush_tear_scale > 0.0 && peak_blow > 0.0 {
             self.crush_tear_under_tool(strike.profile, &shape, peak_blow, Spared::default());
         }
+        if !belly.is_empty() {
+            // What of the blow the belly takes, it takes in the solver.
+            let taken = scale(self.put_belly_back(&belly, dt), 1.0 / strike.inertia);
+            let fastest = hypot(initial_velocity.x, initial_velocity.y);
+            let kept = clamp_magnitude(add(velocity, taken), fastest);
+            let from = self.tool.position;
+            let to = add(from, scale(kept, dt));
+            let end = contact_shape(&tool_pose(
+                strike.tool,
+                to,
+                self.tool.heading,
+                self.tool.side,
+            ));
+            let sweep = Sweep {
+                shapes: [start, end],
+                way: [from, to],
+            };
+            self.press = self.press_belly(sweep, kept, strike.inertia, pressed_before);
+            if self.press.is_some() {
+                (center, velocity, shape) = (to, kept, end);
+            }
+        }
+        self.tool.position = center;
+        self.tool.velocity = velocity;
+        self.tool.held = false;
 
         let reach = shape.influence + self.materials.point_spacing;
         let candidates: Vec<usize> = self
@@ -1598,6 +1626,7 @@ impl World {
             .filter(|&(index, point)| {
                 !point.pinned
                     && is_flesh(&self.flesh, index)
+                    && !self.point_holds[index].belly
                     && (sample_point_contact(point.position, &shape).distance <= reach
                         || sample_point_contact(point.previous, &start).distance <= reach)
             })
@@ -1626,7 +1655,15 @@ impl World {
             let point = &mut self.points[index];
             // A blow bruises what it knocks hard, but a broad face spreads its
             // force, so it loads the tissue toward tearing far less.
-            point.load = point.load.max(hit.load * strike.profile.tissue_load_scale);
+            // Nothing hard lies behind a firm belly's front to press it against.
+            let pressed = if self.point_holds[index].belly {
+                BELLY_PRESSED
+            } else {
+                1.0
+            };
+            point.load = point
+                .load
+                .max(hit.load * strike.profile.tissue_load_scale * pressed);
             let bruise = hit.load.max(hit.impulse * BRUISE_PER_IMPULSE);
             if apply_point_contusion(
                 point,
@@ -2276,7 +2313,16 @@ impl World {
         let Some(contact) = self.tool.contact.take() else {
             return;
         };
-        self.tool.solver_shift = self.press_out_of(&contact, self.tool.solver_shift);
+        let before = self.tool.solver_shift;
+        self.tool.solver_shift = match self.held_back() {
+            // A tool the belly holds back presses the rest from where it is.
+            Some(back) => {
+                let pushed = subtract(self.press_out_of(&contact, back), back);
+                self.shift_press(pushed);
+                add(before, pushed)
+            }
+            None => self.press_out_of(&contact, before),
+        };
         self.tool.contact = Some(contact);
     }
 
@@ -2344,7 +2390,16 @@ impl World {
 
     /// Applies the solver's push-back to the tool, partly as a rebound.
     pub(super) fn finish_tool_step(&mut self, dt: f64) {
+        #[cfg(test)]
+        if self.land_ram(dt) {
+            return;
+        }
         let shift = self.tool.solver_shift;
+        if let Some((at, velocity)) = self.end_press() {
+            self.tool.position = at;
+            self.tool.velocity = add(velocity, scale(shift, TOOL_REBOUND / dt.max(EPSILON)));
+            return;
+        }
         if hypot(shift.x, shift.y) <= EPSILON {
             return;
         }
@@ -2356,7 +2411,9 @@ impl World {
     }
 
     /// A heavy head can split tissue it crushes against bone and itself;
-    /// `blow` is how hard it hit.
+    /// `blow` is how hard it hit. The front of a firm belly has nothing hard
+    /// behind it to be crushed against: it gives way whole, and tears only
+    /// where it is stretched too far.
     fn crush_tear_under_tool(
         &mut self,
         profile: ToolProfile,
@@ -2372,6 +2429,9 @@ impl World {
                 || !self.spring_in_flesh(spring)
                 || spares.holds(self.points[spring.a].body, self.points[spring.a].sheet)
             {
+                continue;
+            }
+            if self.point_holds[spring.a].belly && self.point_holds[spring.b].belly {
                 continue;
             }
             let a = self.points[spring.a];

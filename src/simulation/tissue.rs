@@ -23,7 +23,7 @@ use super::*;
 /// the body, in kilograms per cubic metre (ICRU 44 via NIST).
 const SKIN_DENSITY: f64 = 1090.0;
 const FAT_DENSITY: f64 = 950.0;
-const SOFT_TISSUE_DENSITY: f64 = 1050.0;
+pub(super) const SOFT_TISSUE_DENSITY: f64 = 1050.0;
 /// How far a limb's skin runs around it for each width the figure shows:
 /// pi for a round limb, 2.9 for the belly (94 cm around and 32.6 cm across in
 /// ANSUR II).

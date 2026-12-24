@@ -259,6 +259,12 @@ impl World {
             (joint.a, joint.b) = (bone(joint.a), bone(joint.b));
             self.bone_joints.push(joint);
         }
+        self.front_walls.extend(
+            other
+                .front_walls
+                .into_iter()
+                .map(|wall| wall.moved(points, springs, bones)),
+        );
         for mut sleeve in other.sleeves {
             (sleeve.joint, sleeve.point) = (sleeve.joint + joints, point(sleeve.point));
             self.sleeves.push(sleeve);
@@ -370,6 +376,9 @@ impl World {
         }
         for fixed in &mut world.fixed_bones {
             *fixed = fixed.mirrored();
+        }
+        for wall in &mut world.front_walls {
+            wall.mirror();
         }
         for tie in &mut world.bone_attachments {
             tie.offset = motion(tie.offset);

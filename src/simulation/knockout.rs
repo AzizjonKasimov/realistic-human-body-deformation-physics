@@ -121,10 +121,11 @@ impl HeadSpin {
 
 impl World {
     /// Watches how each side-view fighter's head turns as a substep `h`
-    /// long begins, from how its skull turned over the last: a fighter still
+    /// long begins, from how its skull turned over the last, `since` seconds
+    /// after it last did, a step's usual substep: a fighter still
     /// on its feet whose head a blow turns past `Materials::knockout_turn` or
     /// `Materials::knockout_spin` is knocked out.
-    pub(super) fn watch_heads(&mut self, h: f64) {
+    pub(super) fn watch_heads(&mut self, h: f64, since: f64) {
         let (turn_limit, spin_limit) = (self.materials.knockout_turn, self.materials.knockout_spin);
         for body in 0..self.bodies.len() {
             let Some(skull) = self.bodies[body].fighter.as_ref().map(|rig| rig.skull) else {
@@ -136,7 +137,7 @@ impl World {
             let angle = |a: Vec2, b: Vec2| libm::atan2(b.y - a.y, b.x - a.x);
             let spin =
                 wrap_angle(angle(bone.a, bone.b) - angle(bone.previous_a, bone.previous_b)) / h;
-            let (jolt, change) = self.bodies[body].head.watch(spin, h);
+            let (jolt, change) = self.bodies[body].head.watch(spin, since);
             if !self.bodies[body].head.knocked_out && !self.fighter_fallen(body) {
                 if change > turn_limit {
                     self.knock_out(body, Measure::Turn, change, turn_limit);
@@ -372,10 +373,10 @@ pub(super) mod tests {
             // Its turning changed by `share` of the limit within the blow,
             // over a substep: far slower than the other limit.
             let mut world = standing();
-            world.watch_heads(h);
+            world.watch_heads(h, h);
             let now = world.bodies[1].head.recent[BLOW_SUBSTEPS - 1];
             world.bodies[1].head.recent = [now - share * KNOCKOUT_TURN; BLOW_SUBSTEPS];
-            world.watch_heads(h);
+            world.watch_heads(h, h);
             assert_eq!(
                 world.knocked_out(1),
                 out,
@@ -385,10 +386,10 @@ pub(super) mod tests {
             // substep to the next, with no limit on how much.
             let mut world = standing();
             world.materials.knockout_turn = f64::INFINITY;
-            world.watch_heads(h);
+            world.watch_heads(h, h);
             let now = world.bodies[1].head.recent[BLOW_SUBSTEPS - 1];
             world.bodies[1].head.recent = [now - share * KNOCKOUT_SPIN * h; BLOW_SUBSTEPS];
-            world.watch_heads(h);
+            world.watch_heads(h, h);
             assert_eq!(
                 world.knocked_out(1),
                 out,
