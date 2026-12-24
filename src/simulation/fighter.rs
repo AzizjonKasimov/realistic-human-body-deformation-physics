@@ -672,6 +672,7 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
     // them gives only as far as the flesh between does (`shaped_bones.rs`).
     world.fill_shaped_bones();
     world.cover_rib_cage(rig.cervical);
+    world.note_the_throat();
     // The flesh round the head and neck joints, its nearer bone's alone, so
     // that a struck head moves as a head on a neck does.
     world.unshare_neck_flesh(&rig);

@@ -2375,6 +2375,11 @@ pub struct World {
     /// as thick as a body's keeps off them (`shaped_bones.rs`).
     bony_flesh: Vec<usize>,
     skin_on_bone: Vec<shaped_bones::SkinOnBone>,
+    /// The skin of each throat and nape and the skull over it
+    /// (`World::note_the_throat`), and where the two press on each other this
+    /// substep (`World::meet_the_throat`).
+    throat: Vec<(usize, usize)>,
+    skin_met: Vec<shaped_bones::SkinOnBone>,
     /// The places round shaped bones that the floor or a side of the world
     /// pushed this substep, and how hard (`shaped_bones.rs`).
     bones_on_the_ground: Vec<shaped_bones::OnTheGround>,
@@ -2605,6 +2610,8 @@ impl World {
             fixed_bones: Vec::new(),
             bony_flesh: Vec::new(),
             skin_on_bone: Vec::new(),
+            throat: Vec::new(),
+            skin_met: Vec::new(),
             bones_on_the_ground: Vec::new(),
             bones_in_skin_key: None,
             fat_ties_by_skin: Vec::new(),

@@ -247,6 +247,7 @@ impl World {
             &other.bone_shapes,
             &other.bony_flesh,
             &other.skin_on_bone,
+            &other.throat,
             points,
             bones,
         );

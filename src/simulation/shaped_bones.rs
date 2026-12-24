@@ -41,6 +41,10 @@
 //! it is the chest's wall, lying over the ribs in a side view, and stays flesh.
 //! The skin over it is kept off the part nearest under it, whatever bone the
 //! skin hangs on (`cover_rib_cage`).
+//!
+//! The skin of the throat and the nape hangs on the neck and the chest and is
+//! kept off the skull where the two come together (`meet_the_throat`): a
+//! chin pressed down on a throat stops on it.
 
 use super::sides::BonePiece;
 use super::soft::Softness;
@@ -65,6 +69,13 @@ const FLESH_GIVES: f64 = 0.6;
 /// ball: nearer, it held the ball off its pad.
 const CAP_GIVES: f64 = 0.3;
 const CAP_BEGINS: f64 = 0.6;
+/// How far from the skull, in millimetres, skin that hangs on the neck or the
+/// chest lies as built that a head bent hard onto it reaches: down the throat
+/// to the top of the breastbone, and down the nape.
+const THROAT_MM: f64 = 110.0;
+/// How thick the flesh of the throat stays under a chin pressed into it, in
+/// millimetres: what is left of the chin's own 11 (`FLESH_GIVES`).
+const THROAT_KEEPS_MM: f64 = 4.4;
 /// How far from a shaped bone, in millimetres, skin still lies over it: past
 /// that, as behind the angle of the jaw over the neck, the flesh between is
 /// soft flesh of its own.
@@ -287,6 +298,7 @@ impl World {
         other: &[BoneShape],
         bony: &[usize],
         skin: &[SkinOnBone],
+        throat: &[(usize, usize)],
         first_point: usize,
         first_bone: usize,
     ) {
@@ -305,6 +317,8 @@ impl World {
                 bone: held.bone + first_bone,
                 ..held
             }));
+        self.throat
+            .extend((throat.iter()).map(|&(point, bone)| (point + first_point, bone + first_bone)));
     }
 
     /// Mirrors what lies across the bones of the skin over them, as the
@@ -568,6 +582,104 @@ impl World {
             held.impulse = 0.0;
         }
         self.bones_on_the_ground.clear();
+        self.meet_the_throat();
+    }
+
+    /// Finds the skin of each throat and nape (`Self::throat`) that the skull
+    /// over it presses as the substep begins, and the place on the skull's
+    /// surface that does, which that skin is then kept off as the skin over the
+    /// skull is (`solve_skin_on_bone`). Hanging on the neck, it met nothing: a
+    /// fighter that fell on the top of its head had its chin driven 45 px down
+    /// the throat, and the jaw showed through its whole skin (3 of 294
+    /// one-minute bouts, 2026-12-24).
+    fn meet_the_throat(&mut self) {
+        self.skin_met.clear();
+        let mut met = Vec::new();
+        let keeps = THROAT_KEEPS_MM / self.mm_per_px();
+        let mut last: Option<(usize, Vec<Vec2>)> = None;
+        for &(point, index) in &self.throat {
+            let bone = self.bones[index];
+            let at = self.points[point].previous;
+            // The skull is about three times as long as its bone's rod is.
+            let middle = lerp(bone.previous_a, bone.previous_b, 0.5);
+            let far = 2.0 * distance(bone.previous_a, bone.previous_b) + keeps;
+            if distance_sq(at, middle) > far * far {
+                continue;
+            }
+            if last.as_ref().map_or(true, |&(of, _)| of != index) {
+                let Some(shape) = self.bone_shape(&bone) else {
+                    continue;
+                };
+                let (a, b) = (bone.previous_a, bone.previous_b);
+                let places = (shape.outline.iter()).map(|&(tau, sigma)| on_bone(a, b, tau, sigma));
+                last = Some((index, places.collect()));
+            }
+            let Some((_, outline)) = &last else {
+                continue;
+            };
+            let Some((surface, gap)) = nearest_on_outline(outline, at) else {
+                continue;
+            };
+            let within = inside(outline, at);
+            if gap <= EPSILON || (gap > 2.0 * keeps && !within) {
+                continue;
+            }
+            let side = if within { -1.0 } else { 1.0 };
+            let out = scale(subtract(at, surface), side / gap);
+            let line = subtract(bone.previous_b, bone.previous_a);
+            let along = normalized(line, Vec2 { x: 0.0, y: -1.0 });
+            let (tau, sigma) = bone_frame(bone.previous_a, bone.previous_b, surface);
+            met.push(SkinOnBone {
+                point,
+                bone: index,
+                tau,
+                sigma,
+                out: (dot(out, along), dot(out, perpendicular(along))),
+                floor: keeps,
+                impulse: 0.0,
+            });
+        }
+        self.skin_met = met;
+    }
+
+    /// Notes the skin of the throat and the nape under each skull
+    /// (`Self::throat`): the trunk's skin within `THROAT_MM` of it as built
+    /// that no part of the skull carries or keeps off it already. Called once
+    /// the flesh is bound to the bones (`bind_posture`).
+    pub(super) fn note_the_throat(&mut self) {
+        let reach = THROAT_MM / self.mm_per_px();
+        for index in 0..self.bones.len() {
+            let bone = self.bones[index];
+            if bone.part != BonePart::Skull {
+                continue;
+            }
+            let Some(shape) = self.bone_shape(&bone) else {
+                continue;
+            };
+            let places = (shape.outline.iter())
+                .map(|&(tau, sigma)| on_bone(bone.home_a, bone.home_b, tau, sigma));
+            let outline: Vec<Vec2> = places.collect();
+            for (point, flesh) in self.points.iter().enumerate() {
+                if (flesh.body, flesh.sheet) != (bone.body, bone.sheet)
+                    || flesh.layer != TissueLayer::Skin
+                    || flesh.surface_depth > 0.5
+                    || flesh.pinned
+                    || flesh.is_ghost()
+                {
+                    continue;
+                }
+                let binding = self.point_holds[point].posture;
+                let on_skull =
+                    (0..2).any(|slot| binding.bones[slot] == index && binding.weights[slot] >= 0.5);
+                let kept_off = (self.skin_on_bone.iter())
+                    .any(|held| held.point == point && held.bone == index);
+                let near =
+                    nearest_on_outline(&outline, flesh.home).is_some_and(|(_, gap)| gap <= reach);
+                if near && !on_skull && !kept_off {
+                    self.throat.push((point, index));
+                }
+            }
+        }
     }
 
     /// Holds each shaped bone off the floor and inside the world's sides by
@@ -679,22 +791,27 @@ impl World {
     /// pressed nearer the bone than its flesh gives pushes the bone with all
     /// its flesh as one piece (`push_piece`), and is pushed back out by it.
     pub(super) fn solve_skin_on_bone(&mut self, h: f64) {
-        if self.skin_on_bone.is_empty() {
+        if self.skin_on_bone.is_empty() && self.skin_met.is_empty() {
             return;
         }
         let firmness = Softness::new(2.0 * PI * 0.25 / h, 1.0, h);
         let max_push = PUSH_OUT_SPEED * 1000.0 / self.mm_per_px();
         let mut pushed = false;
-        for index in 0..self.skin_on_bone.len() {
-            let held = self.skin_on_bone[index];
+        let over = self.skin_on_bone.len();
+        for index in 0..over + self.skin_met.len() {
+            let held = match index.checked_sub(over) {
+                None => self.skin_on_bone[index],
+                Some(met) => self.skin_met[met],
+            };
             let skin_give = self.inverse_masses[held.point];
             if skin_give <= 0.0 {
                 continue;
             }
             // Skin torn away from over the bone lies over it no more: a scrap
             // flying off a foot was thrown on by its toes, wherever it was, to
-            // 450 m/s (2026-12-24).
-            if self.has_strayed(held.point) {
+            // 450 m/s (2026-12-24). Skin met where it lies now, however far it has
+            // slid, is there.
+            if index < over && self.has_strayed(held.point) {
                 continue;
             }
             let Some(piece) = self.shaped_piece(held.bone) else {
@@ -726,7 +843,10 @@ impl World {
             let impulse = firmness.contact_impulse(mass, speed, gap, held.impulse, max_push, h);
             let total = (held.impulse + impulse).max(0.0);
             let applied = total - held.impulse;
-            self.skin_on_bone[index].impulse = total;
+            match index.checked_sub(over) {
+                None => self.skin_on_bone[index].impulse = total,
+                Some(met) => self.skin_met[met].impulse = total,
+            }
             if applied == 0.0 {
                 continue;
             }
@@ -1051,5 +1171,62 @@ mod tests {
             })
             .sum();
         assert!((area - 6.0).abs() < 1.0e-9, "{area}");
+    }
+
+    /// A chin driven down into the throat stops on its skin: with a fighter's
+    /// head driven at its chest at 3 m/s for a fifth of a second, as when it
+    /// falls on its crown, no skin of the throat gets past the skull's surface by
+    /// more than 2 px, where with nothing between them it got 12 px in and the
+    /// jaw showed.
+    #[test]
+    fn a_chin_stops_on_the_throat() {
+        let deepest = |meets: bool| {
+            let body = super::super::ai_fighters::built_in_body();
+            let mut world = create_side_fighters_with(Materials::default(), 1.2, &body);
+            for body in &mut world.bodies {
+                body.ai = None;
+            }
+            assert!(!world.throat.is_empty(), "no skin of a throat is noted");
+            let throat = world.throat.clone();
+            if !meets {
+                world.throat.clear();
+            }
+            let dt = world.materials.fixed_dt;
+            let rig = world.bodies[0].fighter.clone().expect("a fighter");
+            let mut deepest: f64 = 0.0;
+            for _ in 0..12 {
+                // The skull with all it carries, on toward the chest.
+                let toward = normalized(
+                    subtract(world.bones[rig.thoracic].b, world.bones[rig.skull].b),
+                    Vec2 { x: 0.0, y: 1.0 },
+                );
+                let travel = scale(toward, 3.0 * 1000.0 / world.mm_per_px() * dt);
+                for (point, hold) in world.points.iter_mut().zip(&world.point_holds) {
+                    if hold.posture.bones[0] == rig.skull && hold.posture.weights[0] > 0.5 {
+                        point.previous = subtract(point.position, travel);
+                    }
+                }
+                let skull = &mut world.bones[rig.skull];
+                skull.previous_a = subtract(skull.a, travel);
+                skull.previous_b = subtract(skull.b, travel);
+                world.step(dt, &InputState::default(), SCENARIO_WIDTH);
+                let outline = world.bone_outline(&world.bones[rig.skull]);
+                for &(point, _) in throat.iter().filter(|&&(_, bone)| bone == rig.skull) {
+                    let at = world.points[point].position;
+                    if inside(&outline, at) {
+                        let (_, deep) = nearest_on_outline(&outline, at).expect("an outline");
+                        deepest = deepest.max(deep);
+                    }
+                }
+            }
+            deepest
+        };
+        let (met, unmet) = (deepest(true), deepest(false));
+        println!("the throat's skin {met:.1} px inside the skull, {unmet:.1} with nothing between");
+        assert!(
+            met < 2.0,
+            "the throat's skin is {met:.1} px inside the skull"
+        );
+        assert!(unmet > 6.0, "the test's blow is too soft: {unmet:.1} px");
     }
 }
