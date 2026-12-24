@@ -24,7 +24,7 @@ use super::reading::fighter_of;
 use super::sides::BonePiece;
 use super::stance::speed_strength;
 use super::*;
-use crate::skeleton::{Model, Pulls, Skeletons};
+use crate::skeleton::{Model, Pulls, Skeletons, Softness};
 
 /// The skeleton as MuJoCo compiled it from the engine's own
 /// (`tools/motion/mujoco/export_skeleton.py`).
@@ -52,6 +52,15 @@ const HINGES: [&str; 16] = [
 /// Those of them whose muscles do not weaken with speed in the practice
 /// (`build_model.SPEED_STRENGTH_JOINTS`): the neck's and the head's.
 const STEADY: [usize; 2] = [2, 3];
+/// How firmly the joints stop at the ends of their ranges, as today's own do:
+/// a level of the back with about 6,000 N m for each radian past it
+/// (`spine::STOP_STIFFNESS`), taking nearly all of a push at once and brought
+/// back as fast as a step allows; every other joint as a spring at a quarter
+/// of the substep rate (`World::solve_joint_limit`). The practice's copy stops
+/// them 3 to 18 times softer: a limp body lying on its folded back bent it 59
+/// degrees past its end (2026-12-25).
+const BACK_STOP: [f64; 5] = [0.95, 0.99, 0.01, 0.5, 2.0];
+const LIMB_STOP_SECONDS: f64 = 0.0119;
 /// The turning weight the practice's copy puts on the neck's and the head's
 /// joints (`build_model.NECK_ARMATURE`), to keep their muscles from shaking
 /// them step by step, in kg m²: none here, where those muscles build their
@@ -172,11 +181,23 @@ impl World {
         }
         let mut model = Model::read(SKELETON);
         model.step = self.materials.fixed_dt / self.materials.substeps.max(1) as f64;
-        if tuning::trying("firm_stops") {
-            for joint in &mut model.joints {
-                joint.stop.reference = [2.0 * model.step, 1.0];
-                joint.stop.impedance = [0.95, 0.99, 0.01, 0.5, 2.0];
-            }
+        let back: Vec<usize> = model
+            .long_muscles
+            .iter()
+            .flat_map(|long| long.over.iter().map(|&(joint, _)| joint))
+            .collect();
+        for (index, joint) in model.joints.iter_mut().enumerate() {
+            joint.stop = if back.contains(&index) {
+                Softness {
+                    reference: [2.0 * model.step, 1.0],
+                    impedance: BACK_STOP,
+                }
+            } else {
+                Softness {
+                    reference: [LIMB_STOP_SECONDS, 1.0],
+                    ..joint.stop
+                }
+            };
         }
         for place in STEADY {
             let joint = model.joint(HINGES[place]);
