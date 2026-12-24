@@ -66,6 +66,14 @@ const BRUISE_PER_IMPULSE: f64 = 2.0;
 /// rather than swung, in seconds, so one that bounces off is not flung
 /// straight back at the body.
 const TOUCH_GRACE: f64 = 0.1;
+/// How fast a bat, a hammer or a fist that has touched the body and lost it
+/// again comes after the hand it fell behind, in metres a second, unless the
+/// hand itself moves faster: a reach, not a swing. A hammer pushed slowly at a
+/// boxer who gave way leapt the 13 cm it had fallen behind, and struck his
+/// belly at 2.7 m/s (2026-12-24, `blows_sound_as_hard_as_they_land`).
+const REACH_AFTER: f64 = 1.0;
+/// How near the hand such a tool has caught up with it, in pixels.
+const CAUGHT_UP: f64 = 4.0;
 /// Share of the newest pointer motion that goes into the hand's velocity each
 /// step; the rest smooths over uneven steps between pointer updates.
 const HAND_VELOCITY_UPDATE: f64 = 0.5;
@@ -369,6 +377,9 @@ pub(super) struct ToolBody {
     pub(super) heading: Vec2,
     /// Perpendicular to the heading, toward the hand on the hammer and bat.
     pub(super) side: Vec2,
+    /// It touched the body since the button went down, and has not caught up
+    /// with the hand since (`REACH_AFTER`).
+    fell_behind: bool,
     /// The tool was in tissue last step, so it resists turning.
     embedded: bool,
     /// The knife rests against a fiber or bone it could not get through.
@@ -404,6 +415,7 @@ impl Default for ToolBody {
             held: false,
             was_down: false,
             touch_grace: 0.0,
+            fell_behind: false,
             last_hand: None,
             hand_velocity: Vec2::default(),
             ghost: false,
@@ -970,6 +982,17 @@ impl World {
             };
             self.tool.velocity = add(self.tool.velocity, scale(accel, dt));
             self.tool.velocity = clamp_magnitude(self.tool.velocity, handling.max_speed);
+            // It comes after the hand no faster than a reach once it has
+            // touched the body, until it is back with it.
+            let behind = hypot(lead.x, lead.y) > CAUGHT_UP;
+            self.tool.fell_behind = input.down
+                && input.tool != ToolMode::Sharp
+                && (pressing || self.tool.fell_behind && behind);
+            if self.tool.fell_behind && !pressing {
+                let hand = hypot(self.tool.hand_velocity.x, self.tool.hand_velocity.y);
+                let reach = REACH_AFTER * 1000.0 / self.mm_per_px();
+                self.tool.velocity = clamp_magnitude(self.tool.velocity, reach.max(hand));
+            }
         }
 
         let speed = hypot(self.tool.velocity.x, self.tool.velocity.y);
