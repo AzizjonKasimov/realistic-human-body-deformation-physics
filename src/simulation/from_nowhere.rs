@@ -3,11 +3,13 @@
 //! the air, where only his weight and the air can, tells whether a phase of
 //! the solver breaks that. Tests only.
 //!
-//! Two kinds did. The skin's hold (`World::pull_outline_round`) pushed skin
+//! Three kinds did. The skin's hold (`World::pull_outline_round`) pushed skin
 //! and nothing back, so a boxer who bent, knelt, or was cut leaned on an
 //! invisible hand, by up to 16% of his weight; and the contacts of a broken
 //! bone's pieces moved each side by a reckoning of its own (`pieces.rs`), so a
-//! limp arm with a broken forearm swung over its owner's head for seconds.
+//! limp arm with a broken forearm swung over its owner's head for seconds. And
+//! the cords that hold a limb's flesh at its joint pulled the chest by its
+//! light line alone, which took the ribs along for nothing (`sleeves.rs`).
 
 use super::*;
 use crate::scenarios::{run_on, Gesture, Play, Scenario, SCENARIO_WIDTH};
@@ -54,9 +56,11 @@ fn pushes_in_the_air(gesture: &str) -> Vec<(&'static str, Vec2)> {
         .collect()
 }
 
-/// A lone boxer left alone, stabbed in the belly, and with a forearm smashed.
-const PLAYS: [(&str, &str); 3] = [
+/// A lone boxer left alone, for a second and for longer, stabbed in the belly,
+/// and with a forearm smashed.
+const PLAYS: [(&str, &str); 4] = [
     ("whole", "fist:0.62,0.30:wait=60"),
+    ("whole after a long stance", "fist:0.62,0.30:wait=200"),
     (
         "stabbed in the belly",
         "knife:0.62,0.36:wait=60:down:0.03,0.36/10:wait=20:0.45,0.36/12:up:0.62,0.36/10:wait=40",
@@ -76,12 +80,13 @@ fn of_his_own(pushes: &[(&'static str, Vec2)]) -> Vec2 {
 }
 
 /// A whole boxer's parts push him by under 2 N; the skin's hold alone, with
-/// nothing pushing back, did by 49, and by 92 once he was stabbed. A hurt one
-/// is still pushed by up to 31 N, 4% of his weight, from where a cut or a
-/// break runs; what does it is not found yet.
+/// nothing pushing back, did by 49, and by 92 once he was stabbed, and the
+/// cords at his joints by 17 after a long stance. A stabbed one is still pushed
+/// by some 20 N, 3% of his weight, all of it as the fibres give again what
+/// they pulled with a substep before; why is not found yet.
 #[test]
 fn nothing_inside_a_boxer_pushes_him_as_a_whole() {
-    let limits = [5.0, 45.0, 45.0];
+    let limits = [5.0, 5.0, 45.0, 5.0];
     let pushed = on_all_cores::all_in_order(PLAYS.len(), |index| {
         of_his_own(&pushes_in_the_air(PLAYS[index].1))
     });
@@ -100,6 +105,8 @@ fn nothing_inside_a_boxer_pushes_him_as_a_whole() {
 fn print_pushes_in_the_air() {
     let told = on_all_cores::all_in_order(PLAYS.len(), |index| {
         let (what, gesture) = PLAYS[index];
+        let wait = std::env::var("RP_WAIT").map(|wait| format!("fist:0.62,0.30:wait={wait}"));
+        let gesture = wait.as_deref().unwrap_or(gesture);
         let mut pushes = pushes_in_the_air(gesture);
         pushes.sort_by(|a, b| hypot(b.1.x, b.1.y).total_cmp(&hypot(a.1.x, a.1.y)));
         let within = of_his_own(&pushes);
@@ -115,4 +122,23 @@ fn print_pushes_in_the_air() {
         )
     });
     println!("{}", told.join("\n"));
+}
+
+/// How hard a whole boxer's parts push him from nowhere as he is lifted off
+/// the floor at one moment after another of his stance.
+#[test]
+#[ignore = "prints pushes from nowhere over many moments; run with --ignored --nocapture"]
+fn print_pushes_over_moments() {
+    let waits: Vec<usize> = (0..24).map(|k| 30 + 10 * k).collect();
+    let sizes = on_all_cores::all_in_order(waits.len(), |index| {
+        let pushes = pushes_in_the_air(&format!("fist:0.62,0.30:wait={}", waits[index]));
+        let push = of_his_own(&pushes);
+        hypot(push.x, push.y)
+    });
+    for (wait, size) in waits.iter().zip(&sizes) {
+        println!("lifted after {wait} steps: {size:.1} N");
+    }
+    let mean = sizes.iter().sum::<f64>() / sizes.len() as f64;
+    let most = sizes.iter().copied().fold(0.0, f64::max);
+    println!("{mean:.1} N on average, {most:.1} at most");
 }
