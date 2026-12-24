@@ -179,16 +179,21 @@ impl World {
     /// Whether joint `index` holds its bones with their flesh this substep:
     /// any joint not torn or loosened by a break, slipped out of place or
     /// not, between bones that move, a piece of a broken arm or leg bone as well
-    /// as a whole one. Held on its light bones alone once it had slipped, a
+    /// as a whole one, and the link between such a bone's two pieces
+    /// (`fracture_bone`). Held on its light bones alone once it had slipped, a
     /// wrist let the hand's flesh fly off and tore apart; and an elbow whose
     /// forearm a hammer had just broken let the piece it held go 3 cm off its
     /// place, and tore, in 45 of 45 runs (`boxer_hammer_on_the_guard`;
-    /// 2026-12-25). The flesh round a rib hangs on the whole cage: held with its
-    /// share of it, a broken one was spun round its joint and burst his side
-    /// open.
+    /// 2026-12-25). The link has to weigh a piece as the joint at its other end
+    /// does: pulling the light bone alone, it and the knee drove the short piece
+    /// between them ever faster, and the leg burst at 60 m/s two seconds after
+    /// the blow; 16 of 1,536 wild plays flung flesh, and 7 since. The flesh round
+    /// a rib hangs on the whole cage: held with its share of it, a broken one was
+    /// spun round its joint and burst his side open.
     fn holds_sides(&self, index: usize) -> bool {
         let joint = &self.bone_joints[index];
-        self.joint_holds(joint)
+        let links = joint.fracture_link && !joint.broken;
+        (links || self.joint_holds(joint))
             && [joint.a, joint.b].iter().all(|&bone| {
                 let bone = &self.bones[bone];
                 let of_the_cage = matches!(bone.part, BonePart::Rib | BonePart::Breastbone);
@@ -970,6 +975,38 @@ mod tests {
             torn,
             "held by its gap alone, the slipped wrist no longer tears: this test shows nothing"
         );
+    }
+
+    /// The link between the pieces of a broken shin weighs each as the joint at
+    /// its other end does, the knee and the ankle: with its flesh. Weighing them
+    /// apart, the link and the knee drove the piece between them ever faster
+    /// (`holds_sides`).
+    #[test]
+    fn a_break_weighs_its_pieces_as_their_joints_do() {
+        let mut world = create_lone_boxer(Materials::default());
+        let rig = world.bodies[0].fighter.clone().expect("a fighter");
+        let shin = rig.shins[Side::Rear.index()];
+        let strong = world.bones[shin].fracture_impulse;
+        world.fracture_bone(shin, 0.3, Vec2 { x: 1.0, y: 0.0 }, strong * 1.1);
+        let link = (world.bone_joints.iter())
+            .position(|joint| joint.fracture_link)
+            .expect("its pieces are linked");
+        world.measure_bone_pieces();
+        world.measure_joint_sides();
+        let pieces = |joint: usize| -> Vec<(usize, f64)> {
+            let sides = world.joint_sides[joint].as_ref();
+            let sides = sides.expect("it holds its bones with their flesh");
+            (sides.pieces().iter())
+                .map(|piece| (piece.bone, piece.mass))
+                .collect()
+        };
+        let halves = pieces(link);
+        assert_eq!(halves[0], pieces(rig.hinge(Hinge::Knee(Side::Rear)))[1]);
+        assert_eq!(halves[1], pieces(rig.hinge(Hinge::Ankle(Side::Rear)))[0]);
+        for (bone, mass) in halves {
+            let own = world.bones[bone].mass;
+            assert!(mass > 2.0 * own, "{mass:.1} with its flesh, {own:.1} alone");
+        }
     }
 
     /// A side-view fighter's neck held at its own, softer rate, as a real

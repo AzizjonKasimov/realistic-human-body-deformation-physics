@@ -275,7 +275,7 @@ const fn stab_at(far: (f64, f64), from: (f64, f64), to: (f64, f64)) -> [GestureS
     ]
 }
 
-const KNIFE_SLASHES_THE_GUARD: &[GestureStep] = &stab_at((1.06, 0.28), (0.66, 0.28), (0.20, 0.28));
+const KNIFE_SLASHES_THE_GUARD: &[GestureStep] = &stab_at((1.06, 0.32), (0.66, 0.32), (0.16, 0.32));
 const KNIFE_INTO_THE_BELLY: &[GestureStep] = &stab_at((0.95, 0.42), (0.55, 0.42), (0.12, 0.42));
 const KNIFE_INTO_THE_THIGH: &[GestureStep] = &stab_at((0.98, 0.60), (0.58, 0.60), (0.14, 0.60));
 
