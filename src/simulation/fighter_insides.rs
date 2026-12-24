@@ -228,7 +228,7 @@ mod tests {
     fn his_insides_stay_inside_him() {
         let standing = "fist:0.8,0.1:wait=60";
         let fallen =
-            "bat:0.62,0.93:wait=60:down:0.10,0.93/10:down:-0.50,0.86/14:up:-0.62,0.60/14:wait=90";
+            "hammer:0.62,0.80:wait=60:down:0.10,0.80/10:down:-0.50,0.75/14:up:-0.62,0.60/14:wait=90";
         for (how, play) in [("standing", standing), ("fallen", fallen)] {
             let world = after(play);
             assert_eq!(world.fighter_fallen(0), how == "fallen");

@@ -249,8 +249,9 @@ mod tests {
     /// Every joint of the arms and legs has its cords, and none pulls while
     /// the boxer stands, is shoved over and gets up again. A punch going out
     /// stretches the flesh at its shoulder and elbow about a centimetre past
-    /// their slack, and they bring it along with some 80 N at most, a
-    /// hundredth of what the skin round an elbow bears.
+    /// their slack, and they bring it along with some 180 N at most, a
+    /// fiftieth of what the skin round an elbow bears (80 while the chest's
+    /// light line gave way to them, until 2026-12-24).
     #[test]
     fn a_whole_body_s_sleeves_pull_only_in_a_punch_and_little() {
         let world = create_lone_boxer(Materials::default());
@@ -272,7 +273,7 @@ mod tests {
             hardest = hardest.max(pull);
         });
         assert!(
-            hardest < 120.0,
+            hardest < 250.0,
             "a cord pulls with {hardest:.0} N in a punch"
         );
     }
