@@ -48,7 +48,7 @@ const FROM_OUTSIDE: [&str; 9] = [
 /// bones and leave their flesh to follow in a phase of its own, and balance
 /// only together.
 pub(crate) fn report_pushes(scenario: &Scenario, (from, to): (i32, i32)) {
-    let mut world = settled_body(SCENARIO_WIDTH, SCENARIO_HEIGHT, scenario.materials());
+    let mut world = scenario.body();
     let dt = world.materials().fixed_dt;
     let body = rp::body_frame(SCENARIO_WIDTH, SCENARIO_HEIGHT);
     for frame in 0..=to {

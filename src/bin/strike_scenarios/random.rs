@@ -259,7 +259,7 @@ enum Breaks<'a> {
 /// Plays `play` and says whether it broke `what`.
 fn still_breaks(play: Play, what: Breaks) -> bool {
     let scenario = Scenario::custom(play);
-    let body = settled_body(SCENARIO_WIDTH, SCENARIO_HEIGHT, scenario.materials());
+    let body = scenario.body();
     let mut watchdogs = Watchdogs::new(&body);
     let (_, result) = run_on(
         body,
@@ -464,7 +464,7 @@ pub(crate) fn random_blows(
     );
     let played = |play: Play| {
         let scenario = Scenario::custom(play);
-        let body = settled_body(SCENARIO_WIDTH, SCENARIO_HEIGHT, scenario.materials());
+        let body = scenario.body();
         let mut watchdogs = Watchdogs::new(&body);
         let (world, result) = run_on(
             body,

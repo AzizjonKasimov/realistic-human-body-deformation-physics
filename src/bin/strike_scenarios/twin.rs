@@ -279,7 +279,9 @@ fn twin_run(scenario: &Scenario, way: TwinWay, explain: Option<i32>) {
     };
     // A body standing elsewhere is the body built in the scenarios' place
     // and moved there (`World::move_across`), as a second fighter is.
-    let mut tuned = settled_body(SCENARIO_WIDTH, SCENARIO_HEIGHT, materials);
+    let mut tuned = scenario
+        .on
+        .settled(SCENARIO_WIDTH, SCENARIO_HEIGHT, materials);
     let mut twin = match way {
         TwinWay::MirroredBody => tuned.mirrored(tuned_frame.origin.x),
         _ => tuned.clone(),

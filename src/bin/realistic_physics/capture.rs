@@ -87,7 +87,7 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process;
 
-use rp::scenarios::{scenario, tool_name, tool_touching, Gesture, Play, Scenario, Strike};
+use rp::scenarios::{scenario, tool_name, tool_touching, Figure, Gesture, Play, Scenario, Strike};
 use rp::sound::{wav_bytes, Foley, Mixdown, SoundBank};
 
 use super::*;
@@ -339,7 +339,7 @@ pub async fn run(request: CaptureRequest) {
     }
     let world = if request.side {
         Some(rp::create_side_fighters_at(materials, request.spacing))
-    } else if request.boxer {
+    } else if request.boxer || request.play.is_some_and(|play| play.on == Figure::Boxer) {
         Some(rp::create_lone_boxer(materials))
     } else if request.play.is_some() {
         // Bones as strong as the play asks, for a run of the sweep.

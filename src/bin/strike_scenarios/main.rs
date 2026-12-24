@@ -253,7 +253,7 @@ use record::Recorder;
 use rp::scenarios::{
     active_fluid_count, fastest_point_speed, free_fragment_count, inside_the_skin, run_on,
     scenarios, settled_body, spinning_fragment_count, tool_axis, tool_lag, tool_name,
-    tool_touching, Gesture, Play, Scenario, ScenarioResult, Strike, SCENARIO_HEIGHT,
+    tool_touching, Figure, Gesture, Play, Scenario, ScenarioResult, Strike, SCENARIO_HEIGHT,
     SCENARIO_WIDTH,
 };
 use rp::sound::{wav_bytes, CueKind, Foley, Heard, Mixdown, SoundBank};
@@ -519,6 +519,11 @@ fn main() {
         return;
     }
     if options.moved {
+        // A body that moves by itself plays no two runs alike once it is
+        // mirrored or moved: its AI sees a world rounded another way.
+        let selected: Vec<Scenario> = (selected.into_iter())
+            .filter(|scenario| scenario.on == Figure::FrontView)
+            .collect();
         moved_body_tests(&selected, &output_dir, &options.share);
         return;
     }
@@ -1081,7 +1086,7 @@ fn listen(selected: &[Scenario], dir: &Path) {
                 let mut foley = Foley::new();
                 let mut mix = Mixdown::new(&bank, step_seconds);
                 let mut heard_all = Vec::new();
-                let body = settled_body(SCENARIO_WIDTH, SCENARIO_HEIGHT, scenario.materials());
+                let body = scenario.body();
                 run_on(
                     body,
                     scenario,
@@ -1167,7 +1172,7 @@ fn time_phases(selected: &[Scenario], output_dir: &Path) {
     let mut report = String::new();
     let mut scenario_lines = String::new();
     for scenario in selected {
-        let mut world = settled_body(SCENARIO_WIDTH, SCENARIO_HEIGHT, scenario.materials());
+        let mut world = scenario.body();
         world.time_phases(Some(now_ms));
         let (world, _) = run_on(
             world,
