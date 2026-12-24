@@ -178,17 +178,21 @@ impl World {
 
     /// Whether joint `index` holds its bones with their flesh this substep:
     /// any joint not torn or loosened by a break, slipped out of place or
-    /// not, between bones that move, a piece of a broken one as well as a whole
-    /// one. Held on its light bones alone once it had slipped, a wrist let the
-    /// hand's flesh fly off and tore apart; and an elbow whose forearm a hammer
-    /// had just broken let the piece it held go 3 cm off its place, and tore,
-    /// in 45 of 45 runs (`boxer_hammer_on_the_guard`; 2026-12-25).
+    /// not, between bones that move, a piece of a broken arm or leg bone as well
+    /// as a whole one. Held on its light bones alone once it had slipped, a
+    /// wrist let the hand's flesh fly off and tore apart; and an elbow whose
+    /// forearm a hammer had just broken let the piece it held go 3 cm off its
+    /// place, and tore, in 45 of 45 runs (`boxer_hammer_on_the_guard`;
+    /// 2026-12-25). The flesh round a rib hangs on the whole cage: held with its
+    /// share of it, a broken one was spun round its joint and burst his side
+    /// open.
     fn holds_sides(&self, index: usize) -> bool {
         let joint = &self.bone_joints[index];
         self.joint_holds(joint)
             && [joint.a, joint.b].iter().all(|&bone| {
                 let bone = &self.bones[bone];
-                !bone.pinned && !bone.splinter
+                let of_the_cage = matches!(bone.part, BonePart::Rib | BonePart::Breastbone);
+                !bone.pinned && !bone.splinter && !(bone.fractured && of_the_cage)
             })
     }
 
