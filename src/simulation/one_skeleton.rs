@@ -61,9 +61,9 @@ const STEADY: [usize; 2] = [2, 3];
 /// far past its own and sprang back harder (2026-12-25).
 const STOP: [f64; 5] = [0.95, 0.99, 0.01, 0.5, 2.0];
 /// How much the neck's own discs and ligaments slow each of its two joints, in
-/// N m s/rad: models of the neck fitted to crash tests slow each of its 8 small
-/// joints from the chest to the skull by 1.5 (doi:10.1007/s11044-015-9461-z),
-/// and each joint here stands for four of them in a row. The practice's copy has
+/// N m s/rad: 0.19 for the two in a row, where a model of the neck slows its 8
+/// small joints from the chest to the skull by 0.78 to 2.75 each, 0.17 in a row
+/// (PMC6023174, Table 1; a model's settings, not measured). The practice's copy has
 /// a turning weight of 0.01 kg m² there instead, against its muscles' shaking
 /// (`build_model.NECK_ARMATURE`), which muscles that build their force slowly
 /// need not (`skeleton::Answer`); with it a blow of 16 N s on the jaw turned the
