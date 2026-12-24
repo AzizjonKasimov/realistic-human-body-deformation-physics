@@ -297,7 +297,7 @@ impl Hammer {
 
 /// How far outside him a place lies, in body heights; negative on him.
 fn figure_distance(p: Vec2) -> f64 {
-    rp::draw::picture_of_the_boxer(p.0, p.1)
+    rp::draw::picture_of_the_boxer(p.0, p.1, 0.002)
         .iter()
         .map(|shape| shape.distance)
         .fold(f64::INFINITY, f64::min)
@@ -353,13 +353,16 @@ fn draw(icon: &Icon, hammer: &Hammer) -> (Vec<u8>, f64) {
             color = mix(color, GLOW, glow * glow);
 
             let backdrop = color;
-            for shape in rp::draw::picture_of_the_boxer(p.0, p.1) {
+            for shape in rp::draw::picture_of_the_boxer(p.0, p.1, pixel) {
                 // Skin and cloth darken toward each part's outline, as the
                 // game shades them.
                 let [dark, light] = shape.cloth.map_or([SKIN_BASE, SKIN_LIGHT], |shades| {
                     shades.map(|(r, g, b)| [f64::from(r), f64::from(g), f64::from(b)])
                 });
-                let shade = mix(dark, light, smoothstep(0.0, 0.02, -shape.part));
+                let mut shade = mix(dark, light, smoothstep(0.0, 0.02, -shape.part));
+                if let Some([r, g, b, thick]) = shape.paint {
+                    shade = mix(shade, [r, g, b].map(|channel| channel * 255.0), thick);
+                }
                 paint(&mut color, shade, shape.distance, pixel);
                 let line = 0.0016_f64.max(0.5 * pixel);
                 paint(

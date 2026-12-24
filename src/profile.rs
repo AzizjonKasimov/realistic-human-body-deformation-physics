@@ -26,6 +26,7 @@
 
 use std::f64::consts::PI;
 
+use crate::face;
 use crate::silhouette::{capsule, smooth_union, Circle, Landmark, SilhouetteField};
 
 /// A place in the fighter's own frame: forward of where it stands, and above
@@ -52,7 +53,7 @@ const PELVIS: Place = (-0.022, 0.058);
 const LUMBAR: Place = (-0.012, 0.102);
 const THORACIC: Place = (0.010, 0.148);
 const CERVICAL: Place = (0.018, 0.060);
-const SKULL: Place = (0.008, 0.074);
+pub(crate) const SKULL: Place = (0.008, 0.074);
 /// How far a back of vertebrae (`Joints::back_joints`) bulges forward at the
 /// middle of the lower back and back at the middle of the chest, standing
 /// upright: the height of an arc as long as each turning 50 degrees and 36,
@@ -142,19 +143,17 @@ const TOES_BONES_MM: [Place; 12] = [
     (119.0, -26.0),
 ];
 
-/// Where the flesh of the trunk and head is centred on each bone, from the
+/// Where the flesh of the trunk and neck is centred on each bone, from the
 /// bone's lower joint with the bone upright, and how far it reaches round
 /// there. The buttocks and the back of the hips, the waist, the chest, the
-/// top of the chest under the shoulders, the neck, and the head's crown and
-/// jaw.
+/// top of the chest under the shoulders, and the neck. The head has a shape of
+/// its own (`crate::face`).
 const HIPS_FLESH: Circle = ((-0.012, 0.028), 0.068);
 const WAIST_FLESH: Circle = ((0.034, 0.052), 0.056);
 const CHEST_FLESH: Circle = ((0.048, 0.070), 0.070);
 const SHOULDERS_FLESH: Circle = ((0.036, 0.122), 0.045);
 const NECK_LOW: Circle = ((0.020, 0.008), 0.031);
 const NECK_HIGH: Circle = ((0.030, 0.054), 0.030);
-const CROWN: Circle = ((0.016, 0.042), 0.056);
-const JAW: Circle = ((0.036, -0.005), 0.036);
 
 /// Limb radii at the joint each part starts from and at the joint it ends at.
 const UPPER_ARM_RADII: (f64, f64) = (0.034, 0.027);
@@ -410,12 +409,9 @@ impl Joints {
         joints
     }
 
-    /// Where the middle of the head is: between the crown and the jaw.
+    /// Where the middle of the head is.
     pub(crate) fn head(&self) -> Place {
-        let lean = self.leans[4];
-        let crown = plus(self.skull_base, leaned(CROWN.0, lean));
-        let jaw = plus(self.skull_base, leaned(JAW.0, lean));
-        times(plus(crown, jaw), 0.5)
+        plus(self.skull_base, leaned(face::middle(), self.leans[4]))
     }
 
     /// Where a shoulder would sit with the trunk square to the viewer, the
@@ -848,21 +844,6 @@ pub(crate) fn keep_the_weight(pose: &mut Pose, stance: &Pose) {
     }
 }
 
-/// How thick the flesh over the skull is where a side view shows it, in
-/// body heights (living men measured by ultrasound, De Greef et al. 2006,
-/// doi:10.1016/j.forsciint.2006.02.034; Stephan and Simpson 2008): the scalp
-/// and the forehead about 6 mm, the bridge of the nose 7, the upper lip 12,
-/// the chin 11, under the chin 7.5, and over the angle of the jaw about 14.
-const SCALP: f64 = 6.0 / 1750.0;
-const UPPER_LIP: f64 = 12.0 / 1750.0;
-const CHIN: f64 = 11.0 / 1750.0;
-const UNDER_CHIN: f64 = 7.5 / 1750.0;
-const JAW_ANGLE: f64 = 14.0 / 1750.0;
-/// Where the jaw's joint sits from the base of the skull, the head upright:
-/// just in front of the ear, a centimetre or so in front of the ear's
-/// opening (anatomy texts), which lies a little behind the middle of the
-/// head's length.
-const JAW_JOINT: Place = (0.008, 0.009);
 /// The bones of a clenched fist under its skin, in body heights: about 3.5
 /// mm of skin and tendon over the knuckles and the backs of the fingers
 /// folded under them (no study measures it; skin of the back of the hand
@@ -871,63 +852,32 @@ const JAW_JOINT: Place = (0.008, 0.009);
 const KNUCKLE_SKIN: f64 = 3.5 / 1750.0;
 const WRIST_BONES: f64 = 0.010;
 
-/// The skull seen from the side under the head's flesh: the cranium, the
-/// face, and the jaw held clenched to it, as a boxer's is behind a
-/// mouthguard, as places round its outline in the figure's frame with the
-/// figure's joints at `joints`, counterclockwise. The mannequin's head has
-/// no nose or lips, so the bone follows its outline in, as deep as the
-/// flesh over each part of a real skull lies.
-pub(crate) fn skull_outline(joints: &Joints) -> Vec<Place> {
-    let (crown, crown_radius) = CROWN;
-    let (jaw, jaw_radius) = JAW;
-    let round = |centre: Place, radius: f64, angle: f64| {
-        plus(
-            centre,
-            (radius * libm::cos(angle), radius * libm::sin(angle)),
-        )
-    };
-    let mut upright: Vec<Place> = Vec::new();
-    // Over the brow and the crown to the back of the head.
-    let (brow, occiput) = (-0.30, 3.85);
-    let arcs = 18;
-    for k in 0..=arcs {
-        let angle = brow + (occiput - brow) * k as f64 / arcs as f64;
-        upright.push(round(crown, crown_radius - SCALP, angle));
-    }
-    // Under the back of the skull to the bone behind the ear, up in front
-    // of it to the jaw's joint, and down the back of the jaw to its angle.
-    upright.extend([
-        (-0.012, -0.001),
-        (-0.004, -0.004),
-        (0.004, 0.004),
-        JAW_JOINT,
-        (0.010, -0.002),
-    ]);
-    // Along the jaw's lower edge from its angle, under the chin, to the
-    // chin, the flesh thinning from the angle to under the chin and
-    // thickening again on the chin.
-    let (angle_at, under, chin_at) = (-2.60, -PI / 2.0, -0.25);
-    let jaw_arcs = 10;
-    for k in 0..=jaw_arcs {
-        let angle = angle_at + (chin_at - angle_at) * k as f64 / jaw_arcs as f64;
-        let flesh = if angle < under {
-            JAW_ANGLE + (UNDER_CHIN - JAW_ANGLE) * (angle - angle_at) / (under - angle_at)
-        } else {
-            UNDER_CHIN + (CHIN - UNDER_CHIN) * (angle - under) / (chin_at - under)
-        };
-        upright.push(round(jaw, jaw_radius - flesh, angle));
-    }
-    // Up the face, behind the mouth and the upper lip, to the brow.
-    let face = crown.0 + crown_radius;
-    upright.extend([
-        (face - UPPER_LIP, -0.003),
-        (face - UPPER_LIP, 0.008),
-        (face - CHIN, 0.017),
-    ]);
-    upright
+/// `places` on the head, from the base of the skull with the head upright, in
+/// the figure's frame with the figure's joints at `joints`.
+fn on_the_head(places: Vec<Place>, joints: &Joints) -> Vec<Place> {
+    places
         .into_iter()
         .map(|place| plus(joints.skull_base, leaned(place, joints.leans[4])))
         .collect()
+}
+
+/// The skull seen from the side under the head's flesh (`face::skull`), as
+/// places round its outline in the figure's frame with the figure's joints at
+/// `joints`, counterclockwise.
+pub(crate) fn skull_outline(joints: &Joints) -> Vec<Place> {
+    on_the_head(face::skull(), joints)
+}
+
+/// Where `place`, in the figure's frame, lies on the head (`crate::face`): from
+/// the base of the skull with the head upright, in body heights.
+pub(crate) fn place_on_the_head(place: Place, joints: &Joints) -> Place {
+    leaned(minus(place, joints.skull_base), -joints.leans[4])
+}
+
+/// The turns of the face's outline, where the mesh of the skin has points
+/// (`face::turns`), in the figure's frame.
+pub(crate) fn face_turns(joints: &Joints) -> Vec<Place> {
+    on_the_head(face::turns().to_vec(), joints)
 }
 
 /// The bones of the fist on `side` seen from the side under its skin: the
@@ -977,64 +927,17 @@ fn arc(centre: Place, radius: (f64, f64), from: f64, to: f64, count: usize) -> V
         .collect()
 }
 
-/// What a drawing shows on the skull besides its outline
-/// (`skull_outline`), so it reads as a skull seen from the side: its
-/// hollows, the eye socket, the opening of the nose, and the ear's; and its
-/// lines, the edge of the jaw against the skull from the front teeth back
-/// along them and up to its joint in front of the ear, the teeth, and the
-/// cheekbone's arch. Places in the figure's frame, as the outline's. They
-/// are where an adult's lie on a head this size (anatomy texts' side views:
-/// the socket about a third of the way down the face and 15 to 20 mm behind
-/// the brow, the nose's opening under it, the teeth level with the mouth);
-/// the simulation does nothing with them.
+/// What a drawing shows on the skull besides its outline: its hollows and its
+/// lines (`face::skull_marks`), in the figure's frame, as the outline's.
 pub(crate) fn skull_marks(joints: &Joints) -> (Vec<Vec<Place>>, Vec<Vec<Place>>) {
-    let face = CROWN.0 .0 + CROWN.1;
-    let mouth = JAW.0 .1 + 0.001;
-    let front = face - UPPER_LIP;
-    let socket = arc((face - 0.0185, 0.0315), (0.0062, 0.0082), 0.0, 2.0 * PI, 12);
-    let nose = vec![
-        (front - 0.0006, 0.0200),
-        (front - 0.0085, 0.0120),
-        (front - 0.0006, 0.0075),
-    ];
-    let ear = arc((0.0035, 0.0125), (0.0021, 0.0021), 0.0, 2.0 * PI, 8);
-    // The jaw's upper edge: along the teeth, up the front of its branch to
-    // the tip the chewing muscle pulls on, and through the notch behind it
-    // to the head that sits in the joint.
-    let jaw = vec![
-        (front, mouth),
-        (front - 0.013, mouth - 0.0008),
-        (front - 0.025, mouth),
-        (0.0310, 0.0025),
-        (0.0262, 0.0092),
-        (0.0195, 0.0068),
-        (0.0125, 0.0096),
-        JAW_JOINT,
-    ];
-    let mut lines = vec![jaw];
-    // The teeth, upper and lower, each a short stroke across the line
-    // where they meet.
-    for k in 0..6 {
-        let x = front - 0.0015 - 0.0042 * k as f64;
-        lines.push(vec![(x, mouth + 0.0026), (x, mouth - 0.0026)]);
-    }
-    // The cheekbone's arch, from under the socket back to the ear.
-    lines.push(vec![
-        (face - 0.0215, 0.0205),
-        (0.0340, 0.0178),
-        (0.0140, 0.0170),
-    ]);
     let placed = |marks: Vec<Vec<Place>>| -> Vec<Vec<Place>> {
         marks
             .into_iter()
-            .map(|mark| {
-                mark.into_iter()
-                    .map(|place| plus(joints.skull_base, leaned(place, joints.leans[4])))
-                    .collect()
-            })
+            .map(|mark| on_the_head(mark, joints))
             .collect()
     };
-    (placed(vec![socket, nose, ear]), placed(lines))
+    let (hollows, lines) = face::skull_marks();
+    (placed(hollows), placed(lines))
 }
 
 /// What a drawing shows on the bones of the fist on `side` besides their
@@ -1114,8 +1017,8 @@ fn field_place(place: Place) -> Landmark {
 
 /// The signed distance, in body heights, from `p` to the outline of `part`
 /// with the figure's joints at `joints`; negative inside.
-pub(crate) fn part_distance(part: Part, joints: &Joints, p: Place) -> f64 {
-    let p = field_place(p);
+pub(crate) fn part_distance(part: Part, joints: &Joints, place: Place) -> f64 {
+    let p = field_place(place);
     let round = |at: Place, radius: f64| -> Circle { (field_place(at), radius) };
     let limb = |from: Place, to: Place, radii: (f64, f64)| {
         capsule(p, round(from, radii.0), round(to, radii.1))
@@ -1159,20 +1062,19 @@ pub(crate) fn part_distance(part: Part, joints: &Joints, p: Place) -> f64 {
             let on = |joint: Place, lean: f64, shape: Circle| {
                 round(plus(joint, leaned(shape.0, lean)), shape.1)
             };
-            let [pelvis, lumbar, thorax, neck, head] = joints.leans;
+            let [pelvis, lumbar, thorax, neck, _] = joints.leans;
             let hips = on(joints.hips, pelvis, HIPS_FLESH);
             let waist = on(joints.sacrum, lumbar, WAIST_FLESH);
             let chest = on(joints.waist, thorax, CHEST_FLESH);
             let shoulders = on(joints.waist, thorax, SHOULDERS_FLESH);
             let neck_low = on(joints.neck, neck, NECK_LOW);
             let neck_high = on(joints.neck, neck, NECK_HIGH);
-            let crown = on(joints.skull_base, head, CROWN);
-            let jaw = on(joints.skull_base, head, JAW);
             let mut trunk = capsule(p, hips, waist);
             for (from, to) in [(waist, chest), (chest, shoulders)] {
                 trunk = smooth_union(trunk, capsule(p, from, to), TRUNK_BLEND);
             }
-            let head = capsule(p, crown, jaw);
+            // The head with its face, from the base of the skull.
+            let head = face::distance(place_on_the_head(place, joints));
             let neck = capsule(p, neck_low, neck_high);
             smooth_union(smooth_union(trunk, neck, NECK_BLEND), head, NECK_BLEND)
         }

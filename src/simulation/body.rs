@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 
 use super::*;
-use crate::mesh::{delaunay, hex_lattice, resample_loop, P2};
+use crate::mesh::{delaunay, hex_lattice, resample_loop_through, P2};
 use crate::silhouette::SilhouetteField;
 
 /// Outline points are spaced this many point spacings apart.
@@ -128,7 +128,9 @@ pub(super) struct LayerMesh {
 /// Meshes one tissue sheet: evenly spaced points along its outline plus a
 /// hexagonal interior lattice, Delaunay-triangulated and trimmed to the shape.
 /// The lattice is laid over `lattice`, the body coordinates (`u`, then `v`)
-/// the sheet lies within.
+/// the sheet lies within. The outline has a point at each of `turns`, places on
+/// it in the world.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_sheet_mesh(
     world: &mut World,
     frame: BodyFrame,
@@ -136,6 +138,7 @@ pub(super) fn build_sheet_mesh(
     layer: TissueLayer,
     inset: f64,
     lattice: ((f64, f64), (f64, f64)),
+    turns: &[Vec2],
 ) -> LayerMesh {
     let spacing = world.materials.point_spacing;
     let lattice_edge = spacing * LATTICE_EDGE_SCALE;
@@ -146,6 +149,7 @@ pub(super) fn build_sheet_mesh(
         -field.distance(u, v) * frame.height
     };
 
+    let turns: Vec<P2> = turns.iter().map(|turn| (turn.x, turn.y)).collect();
     let mut candidates: Vec<P2> = Vec::new();
     // For each outline point, the next point along its outline loop.
     let mut next_on_outline: Vec<usize> = Vec::new();
@@ -159,7 +163,8 @@ pub(super) fn build_sheet_mesh(
             })
             .collect();
         let first = candidates.len();
-        let resampled = resample_loop(&world_outline, spacing * BOUNDARY_SPACING_SCALE);
+        let resampled =
+            resample_loop_through(&world_outline, spacing * BOUNDARY_SPACING_SCALE, &turns);
         let count = resampled.len();
         candidates.extend(resampled);
         next_on_outline.extend((0..count).map(|k| first + (k + 1) % count));

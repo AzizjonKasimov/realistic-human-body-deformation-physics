@@ -9,6 +9,7 @@ P is the scripted player, O the computer's fighter. Only reads the files.
 """
 
 import math
+import random
 import re
 import sys
 
@@ -76,6 +77,33 @@ def two_means(first, second):
     return 1.0 if error == 0.0 else math.erfc(abs(a - b) / error / math.sqrt(2.0))
 
 
+def two_players(first, second):
+    """How often chance alone parts the shares of the player's punches that
+    counted in two sets of bouts at least this far: the bouts of each level are
+    dealt out to the two sides again and again. A bout's punches land or miss
+    together, so they cannot be told from chance one by one."""
+    dice, tries = random.Random(0), 2000
+    levels = sorted({bout["bout"][0] for bout in first + second})
+    apart = lambda a, b: abs(counted(a) - counted(b))
+    seen, further = apart(first, second), 0
+    for _ in range(tries):
+        dealt = ([], [])
+        for level in levels:
+            of_level = [[bout for bout in side if bout["bout"][0] == level] for side in (first, second)]
+            pool = of_level[0] + of_level[1]
+            dice.shuffle(pool)
+            dealt[0].extend(pool[: len(of_level[0])])
+            dealt[1].extend(pool[len(of_level[0]) :])
+        further += apart(*dealt) >= seen - 1e-12
+    return further / tries
+
+
+def counted(bouts):
+    """The share of the player's punches in `bouts` that landed hard enough to
+    count."""
+    return sum(bout["counted"][0] for bout in bouts) / max(1, sum(bout["thrown"][0] for bout in bouts))
+
+
 def chance(p):
     return "" if p is None else f"   chance alone: {100 * p:.0f} times in 100" if p >= 0.01 else "   chance alone: under 1 time in 100"
 
@@ -124,6 +152,17 @@ def main(sides):
         speeds = [[bout["speed"][fighter] for bout in bouts if bout["clean"][fighter]] for _, bouts, *_ in played]
         p = two_means(*speeds) if len(played) == 2 and all(speeds) else None
         row(f"{who} speed of a clean punch, m/s", [f"{sum(v) / max(1, len(v)):.2f}" for v in speeds], p)
+    # By player, since each fights its own way, and by the punches that count:
+    # the light touches among the clean ones score nothing and move with the
+    # shape of a head (2026-12-25: a face took the jabbing player's clean punches
+    # from 86 to 80 of 100, and those that count stayed as they were).
+    print("P's punches that counted, of those thrown")
+    for player in sorted({bout["bout"][1] for bout in played[0][1]}):
+        fought = [[bout for bout in bouts if bout["bout"][1] == player] for _, bouts, *_ in played]
+        if not any(bout["thrown"][0] for bouts in fought for bout in bouts):
+            continue
+        p = two_players(*fought) if len(fought) == 2 else None
+        row(f"  {player}", [f"{100 * counted(bouts):.1f}%" for bouts in fought], p)
     share("P won", lambda bout: bout["winner"] == 0)
     share("O won", lambda bout: bout["winner"] == 1)
     share("ended before the bell", lambda bout: bout["early"])

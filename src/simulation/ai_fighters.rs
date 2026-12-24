@@ -1731,6 +1731,7 @@ pub(crate) mod tests {
     mod diagnosis;
     pub(crate) mod falls;
     mod feet;
+    pub(crate) mod hammered;
     mod hits;
     mod landings;
     mod leaning;

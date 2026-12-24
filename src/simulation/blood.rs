@@ -208,9 +208,11 @@ impl World {
     /// Blood at `center` that wells out rather than spurting: onto the skin
     /// at the wound, or the lip below it, where it beads and runs down, a
     /// drop (`BLOOD_DROP_ML`) at a time. It comes out along the wound, up to
-    /// about `spread` pixels either way. Under unbroken skin it bruises, and
+    /// about `spread` pixels either way. Under unbroken skin it bruises
+    /// `part`, the part of a body that bleeds (`Point::part`), and
     /// where no skin is near it falls as drops (see `release_blood`). Returns
     /// how many drops welled onto the skin.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn well_blood(
         &mut self,
         center: Vec2,
@@ -219,12 +221,13 @@ impl World {
         speed: f64,
         spread: f64,
         intensity: f64,
+        part: (u8, u8),
     ) -> i32 {
         if self.materials.max_fluid_particles == 0 || count <= 0 {
             return 0;
         }
         if self.sealed_under_skin(center) {
-            self.bleed_under_skin(center, count, intensity);
+            self.bleed_under_skin(center, count, intensity, part);
             return 0;
         }
         let mut grid = std::mem::take(&mut self.grid);
@@ -268,7 +271,15 @@ impl World {
         }
         self.grid = grid;
         if welled < count {
-            self.release_blood(center, direction, count - welled, speed, spread, intensity);
+            self.release_blood(
+                center,
+                direction,
+                count - welled,
+                speed,
+                spread,
+                intensity,
+                part,
+            );
         }
         welled
     }
@@ -784,11 +795,40 @@ mod tests {
             .collect()
     }
 
+    /// Blood that stays under the skin bruises the part of the body that bled,
+    /// not another part that lies over it on the screen, as an arm held before
+    /// a face does, nor the other fighter's.
+    #[test]
+    fn blood_under_the_skin_stays_in_the_part_that_bled() {
+        let mut world = skin_strip(4, 4);
+        for point in &mut world.points {
+            point.pinned = false;
+        }
+        // The same skin again as another part of this body, and as another's.
+        let strip = world.points.clone();
+        for (body, sheet) in [(0, 1), (1, 0)] {
+            (world.points).extend(strip.iter().map(|&point| Point {
+                body,
+                sheet,
+                ..point
+            }));
+        }
+        world.bleed_under_skin(Vec2 { x: 215.0, y: 95.0 }, 4, 1.0, (0, 0));
+        let bruised = |part: (u8, u8)| {
+            (world.points.iter())
+                .filter(|point| point.part() == part && point.contusion > 0.0)
+                .count()
+        };
+        assert!(bruised((0, 0)) >= 4, "the blood bruised nothing");
+        assert_eq!(bruised((0, 1)), 0, "it bruised another part of the body");
+        assert_eq!(bruised((1, 0)), 0, "it bruised the other body");
+    }
+
     #[test]
     fn one_drop_beads_and_more_blood_starts_it_running() {
         let mut world = skin_strip(4, 12);
         let start = Vec2 { x: 215.0, y: 95.0 };
-        world.well_blood(start, Vec2 { x: 0.0, y: 1.0 }, 1, 60.0, 1.35, 1.0);
+        world.well_blood(start, Vec2 { x: 0.0, y: 1.0 }, 1, 60.0, 1.35, 1.0, (0, 0));
         let bead = drops_on_skin(&world)[0];
         assert!(bead.volume < PIN_ML, "one drop of blood beads");
         run(&mut world, 30);
@@ -798,7 +838,7 @@ mod tests {
             "a bead of one drop should stay pinned"
         );
         for _ in 0..4 {
-            world.well_blood(start, Vec2 { x: 0.0, y: 1.0 }, 1, 60.0, 1.35, 1.0);
+            world.well_blood(start, Vec2 { x: 0.0, y: 1.0 }, 1, 60.0, 1.35, 1.0, (0, 0));
             run(&mut world, 1);
         }
         run(&mut world, 30);
@@ -813,7 +853,7 @@ mod tests {
     fn a_running_drop_gives_its_trail_blood() {
         let mut world = skin_strip(4, 12);
         let start = Vec2 { x: 215.0, y: 95.0 };
-        world.well_blood(start, Vec2 { x: 0.0, y: 1.0 }, 1, 60.0, 1.35, 1.0);
+        world.well_blood(start, Vec2 { x: 0.0, y: 1.0 }, 1, 60.0, 1.35, 1.0, (0, 0));
         let index = world.fluids.iter().position(|f| f.life > 0.0).unwrap();
         world.fluids[index].volume = RUN_ML;
         run(&mut world, 30);
@@ -841,6 +881,7 @@ mod tests {
             60.0,
             1.35,
             1.0,
+            (0, 0),
         );
         let index = world.fluids.iter().position(|f| f.life > 0.0).unwrap();
         world.fluids[index].volume = RUN_ML;
@@ -869,6 +910,7 @@ mod tests {
             60.0,
             2.0,
             1.0,
+            (0, 0),
         );
         assert!(drops_on_skin(&world).is_empty());
         assert_eq!(world.stats.emitted_fluid_particles, 3);
@@ -884,6 +926,7 @@ mod tests {
             60.0,
             1.35,
             1.0,
+            (0, 0),
         );
         let before = drops_on_skin(&world)[0].position;
         for point in &mut world.points {
@@ -939,6 +982,7 @@ mod tests {
                 60.0,
                 1.35,
                 1.0,
+                (0, 0),
             );
             world.release_blood(
                 Vec2 { x: 400.0, y: 100.0 },
@@ -947,6 +991,7 @@ mod tests {
                 120.0,
                 2.0,
                 1.0,
+                (0, 0),
             );
             run(&mut world, 20);
         }

@@ -572,7 +572,9 @@ mod tests {
     use super::*;
     use crate::profile::Hinge;
     use crate::scenarios::SCENARIO_WIDTH;
+    use crate::simulation::ai_fighters::tests::hammered::hammered;
     use crate::simulation::mover::Driven;
+    use crate::simulation::on_all_cores::all_in_order;
 
     /// Two of the game's fighters `spacing` body heights apart, with a whole
     /// rib cage or, without `caged`, the four ribs before it.
@@ -711,47 +713,80 @@ mod tests {
     }
 
     /// A fighter's head brought down onto its chest leaves the chest's flesh
-    /// where it is. With the four loose ribs, the top one read as outside the
-    /// skin folded over in the crease under the chin, and the rule that keeps
-    /// bones inside the skin threw the muscle there centimetres a step
-    /// (`skin_hold.rs`).
+    /// where it is, and tears none of it.
     #[test]
     fn a_chin_on_the_chest_throws_no_muscle() {
-        let thrown = |caged: bool| {
-            // Out of each other's reach.
-            let mut world = fighters(caged, 1.2);
-            let mm = world.mm_per_px();
-            let mut farthest = 0.0_f64;
-            nod(&mut world, 3, |world| {
-                for tie in &world.bone_attachments {
-                    let part = world.bones[tie.bone].part;
-                    if matches!(part, BonePart::Rib | BonePart::Breastbone | BonePart::Spine)
-                        && !tie.broken
-                    {
-                        farthest = farthest.max(world.bone_tie_slip(tie) * mm);
-                    }
+        // Out of each other's reach.
+        let mut world = fighters(true, 1.2);
+        let mm = world.mm_per_px();
+        let mut farthest = 0.0_f64;
+        nod(&mut world, 3, |world| {
+            for tie in &world.bone_attachments {
+                let part = world.bones[tie.bone].part;
+                if matches!(part, BonePart::Rib | BonePart::Breastbone | BonePart::Spine)
+                    && !tie.broken
+                {
+                    farthest = farthest.max(world.bone_tie_slip(tie) * mm);
                 }
-            });
-            let torn = world.stats.broken_muscle + world.stats.broken_skin;
-            println!("caged {caged}: muscle {farthest:.0} mm off its bone at the most, {torn} fibres torn");
-            (farthest, torn)
-        };
-        let (_, torn) = thrown(true);
+            }
+        });
+        let torn = world.stats.broken_muscle + world.stats.broken_skin;
+        println!("muscle {farthest:.0} mm off its bone at the most, {torn} fibres torn");
         assert_eq!(torn, 0, "bringing the chin down tore the chest");
-        let (loose, torn) = thrown(false);
         assert!(
-            loose > 30.0 || torn > 0,
-            "the loose ribs throw no muscle here: this test shows nothing"
+            farthest < 25.0,
+            "it pulled muscle {farthest:.0} mm off its bone"
+        );
+    }
+
+    /// The sandbox's boxer, his punch keys hammered, tucks his chin again and
+    /// again, and hurts himself in 2 of 96 bursts of five seconds. With the four
+    /// loose ribs before the whole cage it was 30 of 48: the top one read as
+    /// outside the skin folded over in the crease under the chin, and the rule
+    /// that keeps bones inside the skin threw the muscle there centimetres a
+    /// step (`skin_hold.rs`). (A nod alone showed that too, until the skull began
+    /// to stop on the skin of the throat, `meet_the_throat`, and kept it from
+    /// folding over.)
+    #[test]
+    fn a_whole_rib_cage_bears_its_owners_punches() {
+        let hurt = |caged: bool| {
+            let bursts = all_in_order(12, |seed| {
+                let cage = vec![("fighter_rib_cage".to_string(), caged.to_string())];
+                let boxer = fighter::lone_boxer_on(Materials::default(), cage);
+                hammered(boxer, seed as u64 + 1).gave.len()
+            });
+            println!("caged {caged}: gave way in each burst {bursts:?}");
+            bursts.iter().filter(|&&gave| gave > 0).count()
+        };
+        let (caged, loose) = (hurt(true), hurt(false));
+        assert!(caged <= 3, "he hurt himself in {caged} of 12 bursts");
+        assert!(
+            loose >= 4,
+            "loose ribs hurt him in {loose} of 12 alone: this shows nothing"
         );
     }
 
     /// A limp fighter lies on its rib cage, whether it falls on its front or on
     /// its back: the floor holds the cage up with the flesh over it between,
-    /// and no rib and no breastbone comes out through the skin.
+    /// and no rib and no breastbone comes out through the skin. Most that are
+    /// shoved back sit down and stay sitting, so several are, each after
+    /// standing a little longer, and every fall is checked. (One shove back
+    /// stood here before, which laid a fighter on its back or not by chance
+    /// after any change to its body.)
     #[test]
     fn a_fallen_fighter_lies_on_its_ribs() {
-        // Shoved forward as it goes limp, and back.
-        for (stands, shove) in [(0, -60.0), (86, 40.0)] {
+        // For how many steps it stands, and how it is shoved as it goes limp,
+        // forward below 0.
+        let falls = [
+            (0, -60.0),
+            (72, 30.0),
+            (75, 30.0),
+            (78, 30.0),
+            (81, 30.0),
+            (84, 30.0),
+        ];
+        let lowest = all_in_order(falls.len(), |at| {
+            let (stands, shove) = falls[at];
             let mut world = fighters(true, 1.3);
             let dt = world.materials.fixed_dt;
             let mm = world.mm_per_px();
@@ -772,19 +807,25 @@ mod tests {
                     let part = world.bones[bare.bone].part;
                     assert!(
                         !matches!(part, BonePart::Rib | BonePart::Breastbone),
-                        "shoved {shove}: a {} came {:.0} mm out of the skin on step {step}",
+                        "limp after {stands} steps, shoved {shove}: a {} came {:.0} mm out of the skin on step {step}",
                         part.name(),
                         bare.out * mm
                     );
                 }
             }
-            println!("shoved {shove}: the lowest rib came {lowest:.0} mm from the floor");
-            assert!(
-                world.fighter_fallen(0) && lowest < 150.0,
-                "it did not fall on its chest"
-            );
-            assert!(lowest > 5.0, "a rib sank {:.0} mm into the floor", -lowest);
+            assert!(world.fighter_fallen(0), "it did not fall");
+            lowest
+        });
+        for ((stands, shove), lowest) in falls.iter().zip(&lowest) {
+            println!("limp after {stands} steps, shoved {shove}: the lowest rib came {lowest:.0} mm from the floor");
+            assert!(*lowest > 5.0, "a rib sank {:.0} mm into the floor", -lowest);
         }
+        let lay = |back: bool| {
+            (falls.iter().zip(&lowest))
+                .any(|((_, shove), lowest)| (*shove > 0.0) == back && *lowest < 150.0)
+        };
+        assert!(lay(false), "it did not fall on its front");
+        assert!(lay(true), "none of them fell on its back");
     }
 
     /// A rib that breaks comes off the vertebrae: its two pieces move by

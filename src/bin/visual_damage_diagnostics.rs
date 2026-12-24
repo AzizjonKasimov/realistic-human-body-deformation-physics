@@ -7,10 +7,20 @@ use std::fmt::Write as FmtWrite;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write as IoWrite};
 use std::path::{Path, PathBuf};
+use std::thread;
 
 const WIDTH: f64 = SCENARIO_WIDTH;
 const HEIGHT: f64 = SCENARIO_HEIGHT;
 const PANEL_GAP: f64 = 24.0;
+
+/// How far each play is moved along and across, in body heights, as the sweep
+/// moves it; the first of all, not moved, is the one drawn. How much one cut
+/// opens turns on the smallest thing: the knife across his side left 6 to 24
+/// edges of open skin at the one aim, from one version to the next, while over
+/// all of them it cut as much. So what a play has to show is judged by the
+/// middle of them all.
+const AIMS_ALONG: [f64; 5] = [0.0, -0.010, -0.005, 0.005, 0.010];
+const AIMS_ACROSS: [f64; 3] = [0.0, -0.005, 0.005];
 
 #[derive(Clone, Copy)]
 struct VisualScenario {
@@ -111,15 +121,9 @@ fn main() {
     let mut captures = Vec::new();
     let mut warnings = Vec::new();
     for scenario in visual_scenarios() {
-        let (world, peak_organ_damage) = run_scenario(&scenario);
-        let mut metrics = inspect_visual_damage(&world);
-        metrics.organ_damage = metrics.organ_damage.max(peak_organ_damage);
-        validate_visual_metrics(&scenario, &metrics, &mut warnings);
-        captures.push(VisualCapture {
-            scenario,
-            world,
-            metrics,
-        });
+        let mut plays = play_aims(&scenario);
+        validate_visual_metrics(&scenario, &plays, &mut warnings);
+        captures.push(plays.swap_remove(0));
     }
 
     fs::write(&svg_path, build_svg(&captures)).expect("write damage visual SVG");
@@ -193,6 +197,39 @@ fn visual_scenarios() -> Vec<VisualScenario> {
             },
         },
     ]
+}
+
+/// The play at every aim, the tuned one first.
+fn play_aims(scenario: &VisualScenario) -> Vec<VisualCapture> {
+    let aims = AIMS_ACROSS
+        .iter()
+        .flat_map(|&across| AIMS_ALONG.iter().map(move |&along| (along, across)));
+    thread::scope(|scope| {
+        let plays: Vec<_> = aims
+            .map(|(along, across)| {
+                let aimed = VisualScenario {
+                    play: scenario.play.shifted(along, across),
+                    ..*scenario
+                };
+                scope.spawn(move || capture(aimed))
+            })
+            .collect();
+        plays
+            .into_iter()
+            .map(|play| play.join().expect("a play failed"))
+            .collect()
+    })
+}
+
+fn capture(scenario: VisualScenario) -> VisualCapture {
+    let (world, peak_organ_damage) = run_scenario(&scenario);
+    let mut metrics = inspect_visual_damage(&world);
+    metrics.organ_damage = metrics.organ_damage.max(peak_organ_damage);
+    VisualCapture {
+        scenario,
+        world,
+        metrics,
+    }
 }
 
 /// The world a play leaves, and the worst an organ was hurt.
@@ -336,130 +373,110 @@ fn inspect_visual_damage(world: &rp::World) -> VisualMetrics {
 
 fn validate_visual_metrics(
     scenario: &VisualScenario,
-    metrics: &VisualMetrics,
+    plays: &[VisualCapture],
     warnings: &mut Vec<String>,
 ) {
-    check_min(
-        scenario,
-        "skin_wound_edges",
-        metrics.skin_wound_edges,
-        scenario.expectations.min_skin_wound_edges,
-        warnings,
-    );
-    check_min(
-        scenario,
-        "incision_segments",
-        metrics.incision_segments,
-        scenario.expectations.min_incision_segments,
-        warnings,
-    );
-    check_min(
-        scenario,
-        "muscle_fiber_tears",
-        metrics.muscle_fiber_tears,
-        scenario.expectations.min_muscle_fiber_tears,
-        warnings,
-    );
-    check_min(
-        scenario,
-        "joint_ligament_damage_events",
-        metrics.joint_ligament_damage_events,
-        scenario.expectations.min_joint_ligament_damage_events,
-        warnings,
-    );
-    check_min(
-        scenario,
-        "failed_muscle_voids",
-        metrics.failed_muscle_voids,
-        scenario.expectations.min_failed_muscle_voids,
-        warnings,
-    );
-    check_min(
-        scenario,
-        "opened_cut_insides",
-        metrics.opened_cut_insides,
-        scenario.expectations.min_opened_cut_insides,
-        warnings,
-    );
-    check_min(
-        scenario,
-        "bruised_points",
-        metrics.bruised_points,
-        scenario.expectations.min_bruised_points,
-        warnings,
-    );
-    check_min(
-        scenario,
-        "lacerated_vessels",
-        metrics.lacerated_vessels,
-        scenario.expectations.min_lacerated_vessels,
-        warnings,
-    );
-    check_min(
-        scenario,
-        "fragment_vessel_lacerations",
-        metrics.fragment_vessel_lacerations,
-        scenario.expectations.min_fragment_vessel_lacerations,
-        warnings,
-    );
-    check_min(
-        scenario,
-        "fractured_bones",
-        metrics.fractured_bones,
-        scenario.expectations.min_fractured_bones,
-        warnings,
-    );
-    if let Some(maximum) = scenario.expectations.max_fractured_bones {
-        if metrics.fractured_bones > maximum {
-            warnings.push(format!(
-                "{}: fractured_bones={} above allowed {}",
-                scenario.name, metrics.fractured_bones, maximum
-            ));
-        }
+    let wanted = &scenario.expectations;
+    let counts: [(&str, fn(&VisualMetrics) -> usize, usize); 15] = [
+        (
+            "skin_wound_edges",
+            |seen| seen.skin_wound_edges,
+            wanted.min_skin_wound_edges,
+        ),
+        (
+            "incision_segments",
+            |seen| seen.incision_segments,
+            wanted.min_incision_segments,
+        ),
+        (
+            "muscle_fiber_tears",
+            |seen| seen.muscle_fiber_tears,
+            wanted.min_muscle_fiber_tears,
+        ),
+        (
+            "joint_ligament_damage_events",
+            |seen| seen.joint_ligament_damage_events,
+            wanted.min_joint_ligament_damage_events,
+        ),
+        (
+            "failed_muscle_voids",
+            |seen| seen.failed_muscle_voids,
+            wanted.min_failed_muscle_voids,
+        ),
+        (
+            "opened_cut_insides",
+            |seen| seen.opened_cut_insides,
+            wanted.min_opened_cut_insides,
+        ),
+        (
+            "bruised_points",
+            |seen| seen.bruised_points,
+            wanted.min_bruised_points,
+        ),
+        (
+            "lacerated_vessels",
+            |seen| seen.lacerated_vessels,
+            wanted.min_lacerated_vessels,
+        ),
+        (
+            "fragment_vessel_lacerations",
+            |seen| seen.fragment_vessel_lacerations,
+            wanted.min_fragment_vessel_lacerations,
+        ),
+        (
+            "fractured_bones",
+            |seen| seen.fractured_bones,
+            wanted.min_fractured_bones,
+        ),
+        (
+            "rib_fractures",
+            |seen| seen.rib_fractures,
+            wanted.min_rib_fractures,
+        ),
+        (
+            "fracture_caps",
+            |seen| seen.fracture_caps,
+            wanted.min_fracture_caps,
+        ),
+        (
+            "organ_penetrations",
+            |seen| seen.organ_penetrations,
+            wanted.min_organ_penetrations,
+        ),
+        (
+            "rib_organ_punctures",
+            |seen| seen.rib_organ_punctures,
+            wanted.min_rib_organ_punctures,
+        ),
+        (
+            "organ_ruptures",
+            |seen| seen.organ_ruptures,
+            wanted.min_organ_ruptures,
+        ),
+    ];
+    for (name, count, minimum) in counts {
+        check_min(scenario, name, plays, count, minimum, warnings);
     }
-    check_min(
-        scenario,
-        "rib_fractures",
-        metrics.rib_fractures,
-        scenario.expectations.min_rib_fractures,
-        warnings,
-    );
-    check_min(
-        scenario,
-        "fracture_caps",
-        metrics.fracture_caps,
-        scenario.expectations.min_fracture_caps,
-        warnings,
-    );
-    check_min(
-        scenario,
-        "organ_penetrations",
-        metrics.organ_penetrations,
-        scenario.expectations.min_organ_penetrations,
-        warnings,
-    );
-    check_min(
-        scenario,
-        "rib_organ_punctures",
-        metrics.rib_organ_punctures,
-        scenario.expectations.min_rib_organ_punctures,
-        warnings,
-    );
-    check_min(
-        scenario,
-        "organ_ruptures",
-        metrics.organ_ruptures,
-        scenario.expectations.min_organ_ruptures,
-        warnings,
-    );
     check_min_f64(
         scenario,
         "organ_damage",
-        metrics.organ_damage,
-        scenario.expectations.min_organ_damage,
+        plays,
+        |seen| seen.organ_damage,
+        wanted.min_organ_damage,
         warnings,
     );
-    check_drawn_matches_physics(scenario, metrics, warnings);
+    // What must never happen is judged in every play.
+    for play in plays {
+        if let Some(maximum) = wanted.max_fractured_bones {
+            if play.metrics.fractured_bones > maximum {
+                warnings.push(format!(
+                    "{}: fractured_bones={} above allowed {} ({})",
+                    scenario.name, play.metrics.fractured_bones, maximum, play.scenario.play
+                ));
+            }
+        }
+        check_drawn_matches_physics(&play.scenario, &play.metrics, warnings);
+    }
 }
 
 /// What is drawn must match what the simulation says happened, neither more
@@ -503,13 +520,17 @@ fn check_drawn_matches_physics(
 fn check_min_f64(
     scenario: &VisualScenario,
     name: &str,
-    value: f64,
+    plays: &[VisualCapture],
+    read: fn(&VisualMetrics) -> f64,
     minimum: f64,
     warnings: &mut Vec<String>,
 ) {
+    let mut values: Vec<f64> = plays.iter().map(|play| read(&play.metrics)).collect();
+    values.sort_by(f64::total_cmp);
+    let value = values[values.len() / 2];
     if value < minimum {
         warnings.push(format!(
-            "{}: {name}={value:.3} below minimum {minimum:.3}",
+            "{}: {name}={value:.3} below minimum {minimum:.3}, the middle of {values:.3?}",
             scenario.name
         ));
     }
@@ -518,14 +539,25 @@ fn check_min_f64(
 fn check_min(
     scenario: &VisualScenario,
     name: &str,
-    value: usize,
+    plays: &[VisualCapture],
+    count: fn(&VisualMetrics) -> usize,
     minimum: usize,
     warnings: &mut Vec<String>,
 ) {
+    if minimum == 0 {
+        return;
+    }
+    let mut counts: Vec<usize> = plays.iter().map(|play| count(&play.metrics)).collect();
+    counts.sort_unstable();
+    let value = counts[counts.len() / 2];
+    println!(
+        "{}: {name}={value}, at least {minimum} wanted, the middle of {counts:?}",
+        scenario.name
+    );
     if value < minimum {
         warnings.push(format!(
-            "{}: {}={} below required {}",
-            scenario.name, name, value, minimum
+            "{}: {name}={value} below required {minimum}, the middle of {counts:?}",
+            scenario.name
         ));
     }
 }
