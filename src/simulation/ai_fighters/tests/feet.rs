@@ -38,6 +38,10 @@ struct Foot {
     bent: Vec<f64>,
     /// The steps its ankle stood within 3 degrees of its toes-up end.
     ankle_up: u32,
+    /// How far its toes' muscles that press and that lift were switched on, as
+    /// shares of their strength, on each step the floor bore it.
+    pressing: Vec<f64>,
+    lifting: Vec<f64>,
 }
 
 impl Foot {
@@ -53,6 +57,8 @@ impl Foot {
         }
         self.tipped.extend(&other.tipped);
         self.bent.extend(&other.bent);
+        self.pressing.extend(&other.pressing);
+        self.lifting.extend(&other.lifting);
     }
 }
 
@@ -79,6 +85,10 @@ fn read(world: &World, body: usize, side: usize, foot: &mut Foot) {
         return;
     }
     foot.borne += 1;
+    if let Some(toes) = toes {
+        foot.pressing.push(100.0 * toes.pull[0]);
+        foot.lifting.push(100.0 * toes.pull[1]);
+    }
     for part in 0..3 {
         foot.newtons[part] += push[part];
     }
@@ -205,6 +215,13 @@ fn print_feet() {
             mean(foot.raised_newtons, foot.raised),
             told(&foot.tipped),
         );
+        if !foot.pressing.is_empty() {
+            println!(
+                "    its toes' muscles pressing with {} percent of their strength, lifting with {}",
+                told(&foot.pressing),
+                told(&foot.lifting),
+            );
+        }
         if !foot.bent.is_empty() {
             println!(
                 "    its toes then bent up {} degrees, flat on the floor on {:.0}%, bent as far as they go on {:.0}%",
