@@ -7866,17 +7866,25 @@ impl World {
         self.hold_piece_in_flesh(self.bones.len() - 1);
     }
 
-    /// Holds a piece just broken off a bone in the flesh around it, as a real
-    /// fragment stays in the limb (a segment thrown clear is rare, from
-    /// high-energy crashes; Hu et al. 2024): the muscle points nearest it that
-    /// are still flesh are attached to it where they lie along it. Torn far
-    /// enough, they let it go as other attachments do.
     /// How much of a step's motion a kick given now makes: within a substep
     /// a velocity spans only the substep.
     pub(super) fn kick_share(&self) -> f64 {
         (self.solver_dt / self.materials.fixed_dt.max(EPSILON)).clamp(0.0, 1.0)
     }
 
+    /// Holds a piece just broken off a bone in the flesh around it, as a real
+    /// fragment stays in the limb (a segment thrown clear is rare, from
+    /// high-energy crashes; Hu et al. 2024): the muscle points nearest it that
+    /// are still flesh are attached to it where they lie along it. Torn far
+    /// enough, they let it go as other attachments do.
+    ///
+    /// Only the flesh of its own limb holds it, not what lies before or behind
+    /// that as he is seen from the side: three in four of the hard hammer blows
+    /// on his guard left a piece of the forearm held by his chest or back, and
+    /// one broken arm in seven hung there, behind him, two seconds later
+    /// (`print_hanging`, 2026-12-25). Held by its own part of the limb alone, a
+    /// forearm's piece at the elbow, where the flesh is mostly torn, left the
+    /// body in 14 of 600 blows, against 4.
     pub(super) fn hold_piece_in_flesh(&mut self, bone_index: usize) {
         let Some(&bone) = self.bones.get(bone_index) else {
             return;
@@ -7891,17 +7899,25 @@ impl World {
         // in the gap between forearm and upper arm as the elbow opened. The
         // larger pieces keep the nearest flesh: held by their own bone's
         // flesh, the pieces of a smashed arm were dragged out after it.
-        let on_own_bone = |index: usize| {
+        let carrying = |index: usize| {
             let binding = self.point_holds[index].posture;
             let slot = usize::from(binding.weights[1] > binding.weights[0]);
-            self.bones
-                .get(binding.bones[slot])
-                .is_some_and(|own| own.part == bone.part && own.limb == bone.limb)
+            self.bones.get(binding.bones[slot])
+        };
+        let on_own_bone = |index: usize| {
+            carrying(index).is_some_and(|own| own.part == bone.part && own.limb == bone.limb)
+        };
+        let on_own_limb = |index: usize| {
+            self.points[index].body == bone.body
+                && carrying(index).is_none_or(|own| own.limb == bone.limb)
         };
         let near_flesh = |crushed: bool| {
             let mut near = Vec::new();
             for (index, point) in self.points.iter().enumerate() {
-                if point.layer != TissueLayer::Muscle || point.is_ghost() || flesh[index] == crushed
+                if point.layer != TissueLayer::Muscle
+                    || point.is_ghost()
+                    || flesh[index] == crushed
+                    || !on_own_limb(index)
                 {
                     continue;
                 }
