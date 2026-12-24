@@ -2379,6 +2379,58 @@ fn side_toward(heading: Vec2, previous: Vec2, outward: f64) -> Vec2 {
 mod tests {
     use super::*;
 
+    /// A tool taken up before the boxer or behind him points at him. While it
+    /// looked for the backbone of the body before him, every tool pointed to
+    /// the right, and a fist thrown at his front was drawn coming out of his
+    /// back.
+    #[test]
+    fn a_tool_taken_up_on_either_side_of_him_points_at_him() {
+        let frame = crate::world_frame();
+        for tool in [ToolMode::Fist, ToolMode::Sharp] {
+            for (u, toward) in [(0.5, -1.0), (-0.5, 1.0)] {
+                let mut world = create_lone_boxer(Materials::default());
+                let hand = frame.point(u, 0.3);
+                let input = InputState {
+                    active: true,
+                    tool,
+                    x: hand.x,
+                    y: hand.y,
+                    ..InputState::default()
+                };
+                let dt = world.materials.fixed_dt;
+                world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
+                assert_eq!(world.tool.heading.x, toward, "{tool:?} taken up at {u}");
+            }
+        }
+    }
+
+    /// A tool strikes flesh as hard as it runs into it: not at all what goes
+    /// along before it as fast, and harder what comes to meet it. Judged by its
+    /// own speed, an arm the hammer drove along was struck as hard again in
+    /// each step, and broken again.
+    #[test]
+    fn a_tool_strikes_as_hard_as_it_runs_into_him() {
+        let tool = Vec2 { x: 1000.0, y: 0.0 };
+        for (goes, meets) in [
+            (0.0, 1.0),
+            (500.0, 0.5),
+            (1000.0, 0.0),
+            (2000.0, 0.0),
+            (-500.0, 1.5),
+        ] {
+            let moving = Moving {
+                flesh: vec![Vec2 { x: goes, y: 300.0 }],
+                bones: Vec::new(),
+                shoved: Vec::new(),
+            };
+            let told = moving.meets(0, tool);
+            assert!(
+                (told - meets).abs() < 1.0e-9,
+                "flesh going at {goes} is met at {told} of the tool's speed"
+            );
+        }
+    }
+
     /// A fighter's fist landing on another's chest presses its flesh in and
     /// moves none of its bones: the blow does that, over the substeps after.
     /// Set aside at once, the chest's top left its arms behind and its

@@ -1169,12 +1169,15 @@ impl Scenario {
         }
         // Struck flesh moves at most twice as fast as the tool that hit it,
         // the limit of a perfectly elastic collision; faster flesh is the
-        // simulation flinging it. His own moves fling it as fast too.
+        // simulation flinging it. His own moves fling it as fast too. Flesh
+        // that goes with its bone is not flung, however fast he throws an arm
+        // out to catch himself: the bones' speed is watched by itself
+        // (`Watchdog::Flung`).
         let flesh_limit = 2.0 * r.max_tool_speed.max(LIVING_SPEED);
-        if r.max_point_speed > flesh_limit {
+        if r.max_thrown_speed > flesh_limit {
             problems.push(format!(
                 "flesh_speed={:.0} px/s, above {flesh_limit:.0}: twice the striker's speed",
-                r.max_point_speed
+                r.max_thrown_speed
             ));
         }
         problems
@@ -1520,6 +1523,9 @@ pub struct ScenarioResult {
     pub contact_toggles: i32,
     /// Fastest any tissue point moved, in pixels per second.
     pub max_point_speed: f64,
+    /// The fastest flesh was thrown past the bones it hangs on
+    /// ([`FleshPlaces::thrown`]).
+    pub max_thrown_speed: f64,
     /// Farthest the tool trailed the hand while it touched nothing, in
     /// pixels: how tightly it follows the pointer.
     pub max_free_lag: f64,
@@ -1563,6 +1569,7 @@ pub struct ScenarioResult {
     pub knocked_out: i32,
     pub rocked: i32,
     last_positions: Vec<Vec2>,
+    last_places: FleshPlaces,
     last_tool_axis: Option<Vec2>,
     last_touching: bool,
     touched_this_press: bool,
@@ -1677,6 +1684,7 @@ crate::words_of!(ScenarioResult {
     tool_turning,
     contact_toggles,
     max_point_speed,
+    max_thrown_speed,
     max_free_lag,
     final_lag,
     blade_path_length,
@@ -1698,6 +1706,7 @@ crate::words_of!(ScenarioResult {
     rocked,
 } without {
     last_positions: Vec::new(),
+    last_places: FleshPlaces(Vec::new()),
     last_tool_axis: None,
     last_touching: false,
     touched_this_press: false,
@@ -1862,6 +1871,10 @@ impl ScenarioResult {
         self.max_point_speed = self
             .max_point_speed
             .max(fastest_point_speed(world, &self.last_positions));
+        self.max_thrown_speed = (0..world.points().len())
+            .map(|point| self.last_places.thrown(world, point))
+            .fold(self.max_thrown_speed, f64::max);
+        self.last_places = FleshPlaces::of(world);
         self.last_positions.clear();
         self.last_positions
             .extend(world.points().iter().map(|point| point.position));
@@ -2101,6 +2114,44 @@ pub fn tool_lag(world: &World, input: &InputState) -> f64 {
 pub fn tool_touching(world: &World) -> bool {
     let debug = world.debug();
     debug.down && (debug.tissue_contacts > 0 || debug.bone_contacts > 0)
+}
+
+/// Where each point of flesh is and where its place on his bones is
+/// ([`World::posture_target`]), to tell a step later how fast it was thrown.
+#[derive(Clone, Debug, Default)]
+pub struct FleshPlaces(Vec<(Vec2, Option<Vec2>)>);
+
+impl FleshPlaces {
+    pub fn of(world: &World) -> Self {
+        let points = world.points().iter().enumerate();
+        Self(
+            points
+                .map(|(index, point)| (point.position, world.posture_target(index)))
+                .collect(),
+        )
+    }
+
+    /// How fast point `point` has been thrown in the step since, in pixels a
+    /// second: through the world, or past its place on the bones where that is
+    /// slower, as for the skin of a hand he swings.
+    pub fn thrown(&self, world: &World, point: usize) -> f64 {
+        let (Some(now), Some(&(last, last_place))) = (world.points().get(point), self.0.get(point))
+        else {
+            return 0.0;
+        };
+        if now.pinned {
+            return 0.0;
+        }
+        let gone = (now.position.x - last.x, now.position.y - last.y);
+        let through = libm::hypot(gone.0, gone.1);
+        let past = match (world.posture_target(point), last_place) {
+            (Some(place), Some(last)) => {
+                libm::hypot(gone.0 - (place.x - last.x), gone.1 - (place.y - last.y))
+            }
+            _ => through,
+        };
+        through.min(past) / world.materials().fixed_dt.max(1.0e-9)
+    }
 }
 
 /// Fastest any free tissue point moved since it was at `last_positions` one

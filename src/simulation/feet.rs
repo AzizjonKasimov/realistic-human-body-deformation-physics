@@ -855,6 +855,30 @@ mod tests {
         }
     }
 
+    /// The front piece of a broken foot does not push the toes fixed on it,
+    /// which lie against it by their place there. Pushed off it in every pass
+    /// and put back on it, they shook each other out through the skin: in 33 of
+    /// 1,000 random blows on the sandbox's boxer a whole bone lay outside it,
+    /// most of them toes.
+    #[test]
+    fn a_broken_foots_front_piece_leaves_its_toes_where_they_are() {
+        let mut world = fighters();
+        let (hold, _, _) = foot(&world, 0, 1);
+        let toes = hold.toes.unwrap().bone;
+        let ahead = Vec2 { x: 0.0, y: -1.0 };
+        world.fracture_bone(hold.bone, 0.45, ahead, 3000.0);
+        let (own, front) = (world.bones[toes], world.bones[world.carrier(toes)]);
+        assert!(front.fractured);
+        let apart = closest_segment_points(own.a, own.b, front.a, front.b).distance;
+        assert!(
+            apart < own.radius + front.radius,
+            "they lie {apart:.1} px apart"
+        );
+        world.solve_bone_fragment_bone_contacts();
+        let now = world.bones[toes];
+        assert_eq!((now.a, now.b), (own.a, own.b));
+    }
+
     /// How tall a fighter is, in pixels.
     const STANDARD_FIGHTER: f64 = 561.6;
 

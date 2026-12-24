@@ -644,3 +644,99 @@ impl World {
         Some((at, press.velocity))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::soft::KG_PER_MASS;
+    use super::super::tools::{swing_power, tool_geometry, tool_mass_kg};
+    use super::*;
+    use crate::scenarios::SCENARIO_WIDTH;
+
+    /// A tool runs past no flesh in its way, however fast: a light bit of it
+    /// goes ahead of the bat, and one far heavier than the bat stops it.
+    /// Pushed out the nearest way by where it lay as a substep ended, flesh the
+    /// bat's middle had run past came out behind it, and a braced forearm's
+    /// skin was dragged back across its bone and tore.
+    #[test]
+    fn a_tool_runs_past_no_flesh_in_its_way() {
+        for (kilograms, substeps) in [(0.01, 1), (0.01, 4), (50.0, 1), (50.0, 4)] {
+            let mut world = World::new(Materials {
+                substeps,
+                gravity: 0.0,
+                ..Materials::default()
+            });
+            let (from, y) = (600.0, 300.0);
+            let point = world.add_point(Vec2 { x: 620.0, y }, TissueLayer::Skin, false);
+            world.points[point].mass = kilograms / KG_PER_MASS;
+            let tool = ToolMode::Blunt;
+            let dt = world.materials.fixed_dt;
+            // The bat's middle goes 40 px in a step, far past where it lay.
+            let speed = 40.0 / dt;
+            for step in 1..=6 {
+                let input = InputState {
+                    active: true,
+                    down: true,
+                    tool,
+                    power: swing_power(tool),
+                    x: from + 40.0 * f64::from(step),
+                    y,
+                    vx: speed,
+                    ..InputState::default()
+                };
+                world.step(dt, &input, SCENARIO_WIDTH);
+                let ahead = world.points[point].position.x - world.tool.position.x;
+                assert!(
+                    ahead > 0.8 * tool_geometry(tool).contact_radius,
+                    "{kilograms} kg of flesh lies {ahead:.1} px ahead of the bat after \
+                     {step} steps of {substeps} substeps"
+                );
+            }
+        }
+    }
+
+    /// The arm behind a tool that is held up pushes with an arm's push and no
+    /// more, however far the hand leads; and it brings a tool that is free to
+    /// the hand, a tenth of the way past it at the most.
+    #[test]
+    fn an_arm_pushes_no_harder_than_an_arm_can() {
+        let world = create_lone_boxer(Materials::default());
+        let metre = 1000.0 / world.mm_per_px();
+        let h = world.materials.fixed_dt / world.materials.substeps as f64;
+        let still = Vec2::default();
+        for tool in [ToolMode::Heavy, ToolMode::Blunt, ToolMode::Fist] {
+            let inertia = tool_mass_kg(tool) / KG_PER_MASS;
+            let far = world.arm_behind(
+                Vec2 {
+                    x: 2.0 * metre,
+                    y: 0.0,
+                },
+                still,
+                0.5 * metre,
+            );
+            let held = far.draw(still, still, inertia, h, 0.0);
+            let push = held.x * inertia / h / world.newtons();
+            assert!(
+                push <= ARM_PUSH + 1.0e-6,
+                "{tool:?} pushed with {push:.0} N"
+            );
+            assert!(push > 0.5 * ARM_PUSH, "{tool:?} pushed with {push:.0} N");
+
+            let hand = Vec2 {
+                x: 0.4 * metre,
+                y: 0.0,
+            };
+            let arm = world.arm_behind(hand, still, 0.5 * metre);
+            let (mut at, mut velocity, mut farthest) = (still, still, 0.0_f64);
+            for _ in 0..480 {
+                velocity = arm.draw(at, velocity, inertia, h, 0.0);
+                at = add(at, scale(velocity, h));
+                farthest = farthest.max(at.x);
+            }
+            assert!(farthest < 1.1 * hand.x, "{tool:?} went {farthest:.0} px");
+            assert!(
+                (at.x - hand.x).abs() < 0.01 * metre,
+                "{tool:?} stayed {at:?}"
+            );
+        }
+    }
+}

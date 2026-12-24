@@ -4,10 +4,11 @@
 use super::soft::KG_PER_MASS;
 use super::tools::tool_mass_kg;
 use super::*;
-use crate::scenarios::{Gesture, Play, Scenario, SCENARIO_WIDTH};
+use crate::scenarios::{FleshPlaces, Gesture, Play, Scenario, SCENARIO_WIDTH};
 
-/// How long he stands before the blow comes, in steps.
-const STANDS: i32 = 60;
+/// How long he stands before the blow comes, in steps: until he stands still,
+/// as before every play (`scenarios/plays.rs`).
+const STANDS: i32 = 100;
 
 /// The phase of a step in which a tool pushes him.
 const TOOL_PHASE: &str = "tool contact";
@@ -116,7 +117,11 @@ fn strike(scenario: &Scenario) -> Told {
         } else {
             told.hand += momentum(swung - was);
         }
-        let drawn = world.press.as_ref().map_or(0.0, |press| press.drawn.x) * KG_PER_MASS / metre;
+        // With nothing of him near it, the hand alone moves it.
+        let drawn = match &world.press {
+            Some(press) => press.drawn.x * KG_PER_MASS / metre,
+            None => momentum(after - swung),
+        };
         told.hand += drawn;
         told.lost += momentum(swung - after) + drawn;
     }
@@ -127,6 +132,74 @@ fn strike(scenario: &Scenario) -> Told {
         .filter(|(_, given)| given.abs() > 1.0)
         .collect();
     told
+}
+
+/// He gets what a tool loses to him, wherever it strikes him, to within a
+/// twentieth: weighed in the air, where nothing else pushes him. Until v0.33
+/// he got 0.30 of what a sledgehammer lost, and 0.64 of what a bat did.
+#[test]
+fn he_gets_what_a_tool_loses() {
+    let blows = [
+        ("hammer", 0.10, true),
+        ("hammer", 0.24, false),
+        ("hammer", 0.42, true),
+        ("hammer", 0.60, false),
+        ("bat", 0.10, false),
+        ("bat", 0.24, true),
+        ("bat", 0.60, true),
+        ("fist", 0.10, true),
+        ("fist", 0.24, false),
+        ("fist", 0.42, true),
+    ];
+    let told = on_all_cores::all_in_order(blows.len(), |index| {
+        let (tool, down, front) = blows[index];
+        strike(&blow(tool, down, front, 14))
+    });
+    for ((tool, down, front), told) in blows.iter().zip(&told) {
+        let blow = format!("the {tool} {down} down, from the front {front}");
+        assert!(told.lost.abs() > 20.0, "{blow}, lost {:.1}", told.lost);
+        let share = told.got / told.lost;
+        assert!(
+            (share - 1.0).abs() < 0.05,
+            "{blow}: he got {share:.2} of it"
+        );
+    }
+}
+
+/// A firm blow of the sledgehammer on his guard breaks a forearm, and leaves
+/// the joints at its ends whole. Held there by its light bone alone, while the
+/// hammer pushed it with all its flesh, the broken forearm's upper piece went
+/// 3 cm off its elbow, which tore in 45 of 45 runs.
+#[test]
+fn a_forearm_broken_in_the_guard_keeps_its_joints() {
+    let mut plays = crate::scenarios::scenarios().into_iter();
+    let play = plays.find(|play| play.name == "boxer_hammer_on_the_guard");
+    let (world, _) = crate::scenarios::run(&play.expect("the play"), |_, _, _| {});
+    assert!(world.stats.fractured_bones > 0);
+    assert_eq!(world.stats.broken_bone_joints, 0);
+    assert_eq!(world.stats.bone_joint_subluxations, 0);
+}
+
+/// Flesh counts as thrown by how fast it goes past the bones it hangs on: not
+/// that of a body that goes with its bones, however fast, as the skin of a hand
+/// he throws out to catch himself, and all of it where a point leaves its
+/// place.
+#[test]
+fn flesh_is_thrown_past_its_bones() {
+    let mut world = create_lone_boxer(Materials::default());
+    let dt = world.materials.fixed_dt;
+    let before = FleshPlaces::of(&world);
+    let fastest = |world: &World| {
+        (0..world.points.len())
+            .map(|point| before.thrown(world, point) * dt)
+            .fold(0.0, f64::max)
+    };
+    world.move_across(100.0);
+    assert!(fastest(&world) < 1.0e-6, "{}", fastest(&world));
+    world.move_across(-100.0);
+    world.points[0].position.y -= 100.0;
+    assert!((fastest(&world) - 100.0).abs() < 1.0e-6);
+    assert!((before.thrown(&world, 0) * dt - 100.0).abs() < 1.0e-6);
 }
 
 /// The places struck, from the crown down in body heights.
