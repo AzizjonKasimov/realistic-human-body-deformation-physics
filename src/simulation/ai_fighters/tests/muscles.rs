@@ -147,11 +147,13 @@ fn an_ais_legs_give_what_they_are_asked() {
 /// such plays the ankles gave 1.06, and one play alone up to 1.23. Without the
 /// fix the first test is for, three gave 1.29 at the ankles and 0.80 at the
 /// knees (2026-12-22). Nine plays since 2026-12-23, when the AI on whole feet
-/// stood with its hips off the sides on most steps of the first three.
+/// stood with its hips off the sides on most steps of the first three, and
+/// twelve since 2026-12-24, when the hips of the AI that moves its toes were
+/// held on 59 steps of nine.
 #[test]
 fn an_ais_legs_give_it_with_their_backs_to_a_side_too() {
     let mut held = Given::default();
-    for play in all_in_order(9, |at| backed_to_the_sides(1.4 + 0.05 * at as f64)) {
+    for play in all_in_order(12, |at| backed_to_the_sides(1.4 + 0.05 * at as f64)) {
         held.add(&play[1]);
     }
     let (share, steps) = (held.share(), held.steps);

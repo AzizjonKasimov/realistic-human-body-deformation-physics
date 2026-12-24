@@ -432,6 +432,9 @@ pub(super) mod tests {
         woke_at: Option<usize>,
         lay: [f64; 2],
         hung: f64,
+        /// The hardest a muscle of its limbs pulled while it was out, in newton
+        /// metres.
+        pulled: f64,
         /// The step it stood on its feet again on, and whether it went down
         /// once more while it was watched.
         up_at: Option<usize>,
@@ -500,6 +503,13 @@ pub(super) mod tests {
             {
                 seen.punched_down = Some(step);
             }
+            if world.knocked_out(1) && seen.out_at.is_some() {
+                let h = dt / world.materials.substeps as f64;
+                let pulled = rigs[1].hinges.map(|joint| {
+                    world.bone_joints[joint].drive_impulse.abs() / (world.newton_metres() * h)
+                });
+                seen.pulled = pulled.into_iter().fold(seen.pulled, f64::max);
+            }
             if world.knocked_out(1) && seen.out_at.is_none() {
                 seen.out_at = Some(step);
             }
@@ -560,12 +570,13 @@ pub(super) mod tests {
     /// a limp fighter comes to rest, flat or propped on its own folded limbs
     /// with its head high, changes with where the jab came from and with any
     /// change to the body, so how it lies and how it stands again are judged on
-    /// average. On sound bodies its joints hang 46 to 52 degrees from its
-    /// stance (54 to 59 before its feet were whole ones), against 1 to 4 where
-    /// its muscles go on holding the stance and 30 to 40 where they hold it as
-    /// it falls; its hips lie 30 to 42 cm up and its head 16 to 38; it is on its
-    /// feet after 1.4 to 2.3 s, and then its hips are up to 5 cm lower than
-    /// before and the other's 8 to 11.
+    /// average. On sound bodies its joints hang 46 to 56 degrees from how it
+    /// stood, against 1 to 4 where its muscles go on holding the stance; its hips
+    /// lie 25 to 40 cm up and its head 11 to 46; it is on its feet after 1.8 to
+    /// 3.3 s, and then its hips are up to 7 cm lower than before. Muscles that go
+    /// on holding it as it falls show in none of these since its AI practised on
+    /// whole feet (53 to 55 degrees, 2026-12-24), where they had read 30 to 40, so
+    /// what its muscles pull with while it is out is asked for itself: nothing.
     pub(in crate::simulation) fn judge_knockouts_by_a_jab(changed: &Changed) -> Judged {
         let played = all_in_order(JABBED_FROM.len(), |index| {
             knocked_out_by_a_jab(changed, JABBED_FROM[index])
@@ -603,6 +614,12 @@ pub(super) mod tests {
                     )
                 },
             );
+            judged.ask(seen.pulled < 0.01, || {
+                format!(
+                    "{named}, a muscle pulled with {:.1} N m while it was out",
+                    seen.pulled
+                )
+            });
             judged.ask(rose.is_some() && !seen.out, || {
                 format!("{named}, it was not on its feet {UP_WITHIN:.0} s after it came to")
             });
@@ -625,7 +642,7 @@ pub(super) mod tests {
         let lay = [0, 1].map(|part: usize| mean(&|seen| seen.lay[part]));
         let hung = mean(&|seen| seen.hung);
         judged.number(
-            hung > 47.0 && lay[0] < 45.0 && lay[1] < 55.0,
+            hung > 42.0 && lay[0] < 45.0 && lay[1] < 55.0,
             format!(
                 "limp, its joints hang {hung:.0} degrees from its stance on average, its hips lie {:.0} cm up and its head {:.0}",
                 lay[0], lay[1]
