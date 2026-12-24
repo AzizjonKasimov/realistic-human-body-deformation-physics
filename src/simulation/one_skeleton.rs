@@ -174,7 +174,9 @@ impl World {
         model.step = self.materials.fixed_dt / self.materials.substeps.max(1) as f64;
         for place in STEADY {
             let joint = model.joint(HINGES[place]);
-            model.joints[joint].armature = NECK_WEIGHT;
+            if !tuning::trying("neck_weight") {
+                model.joints[joint].armature = NECK_WEIGHT;
+            }
         }
         let metres = self.metres();
         let floor_y = self.floor_y;

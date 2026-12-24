@@ -509,7 +509,8 @@ impl World {
                 // where the floor has just put them, as many times as
                 // `Materials::joint_floor_passes` asks, the floor last.
                 // A skeleton solved whole has the floor in it.
-                let floor_passes = if self.one_skeleton.is_some() {
+                let floor_passes = if self.one_skeleton.is_some() && !tuning::trying("floor_passes")
+                {
                     0
                 } else {
                     self.materials.joint_floor_passes
