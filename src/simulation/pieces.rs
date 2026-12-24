@@ -49,4 +49,88 @@ impl World {
         self.apply_bone_anchor_delta_idx(bones[0], at[0], back.x, back.y);
         self.apply_bone_anchor_delta_idx(bones[1], at[1], on.x, on.y);
     }
+
+    /// The flesh round each end of each piece of a broken bone as a step begins,
+    /// which holds it through the step's substeps (`hold_pieces_in_flesh`).
+    pub(super) fn flesh_round_pieces(&self) -> Vec<Embedded> {
+        let reach = self.materials.fragment_contact_radius;
+        let mut round = Vec::new();
+        for (index, bone) in self.bones.iter().enumerate() {
+            if !(bone.fractured || bone.splinter) || bone.pinned || bone.sleeping {
+                continue;
+            }
+            for (end, at) in [bone.a, bone.b].into_iter().enumerate() {
+                let flesh: Vec<usize> = (self.points.iter().enumerate())
+                    .filter(|(point, flesh)| {
+                        distance_sq(flesh.position, at) < reach * reach
+                            && bone.lies_in_flesh_of(flesh)
+                            && !flesh.pinned
+                            && is_flesh(&self.flesh, *point)
+                    })
+                    .map(|(point, _)| point)
+                    .collect();
+                let mass: f64 = flesh.iter().map(|&point| self.points[point].mass).sum();
+                if mass > EPSILON {
+                    round.push(Embedded {
+                        bone: index,
+                        end,
+                        flesh,
+                        mass,
+                    });
+                }
+            }
+        }
+        round
+    }
+
+    /// Holds each piece of a broken bone in the flesh `round` it, over a substep
+    /// `h` long: it takes up how that flesh moves within a few milliseconds, and
+    /// the flesh what the piece loses, each end for itself. A piece lies in
+    /// muscle as in thick mud: it takes some 200 N to draw a finger's length of
+    /// bone through it at any speed, which stops 50 grams within a millimetre.
+    /// Held by nothing but the ties the break had left it, the pieces of an arm a
+    /// hammer had flung back rattled in it at 1 to 3 m/s for half a second, and
+    /// cut it open from inside.
+    pub(super) fn hold_pieces_in_flesh(&mut self, round: &[Embedded], h: f64) {
+        let share = 1.0 - libm::exp(-h / press::tried("RP_MUD", 0.002));
+        for held in round {
+            let bone = &self.bones[held.bone];
+            let (now, was) = if held.end == 0 {
+                (bone.a, bone.previous_a)
+            } else {
+                (bone.b, bone.previous_b)
+            };
+            let half = bone.mass * 0.5;
+            let flesh = (held.flesh.iter()).fold(Vec2::default(), |sum, &point| {
+                let point = &self.points[point];
+                let moved = subtract(point.position, point.previous);
+                add(sum, scale(moved, point.mass / held.mass))
+            });
+            let past = subtract(flesh, subtract(now, was));
+            let given = scale(past, share * half * held.mass / (half + held.mass));
+            let bone = &mut self.bones[held.bone];
+            let end = if held.end == 0 {
+                &mut bone.a
+            } else {
+                &mut bone.b
+            };
+            *end = add(*end, scale(given, 1.0 / half));
+            for &point in &held.flesh {
+                let point = &mut self.points[point];
+                point.position = subtract(point.position, scale(given, 1.0 / held.mass));
+            }
+        }
+    }
+}
+
+/// An end of a piece of a broken bone and the flesh round it, which holds it
+/// (`World::hold_pieces_in_flesh`).
+#[derive(Clone, Debug)]
+pub(super) struct Embedded {
+    bone: usize,
+    /// Its `a` end, 0, or its `b` end, 1.
+    end: usize,
+    /// The points of flesh round it, and what they weigh together.
+    flesh: Vec<usize>,
+    mass: f64,
 }

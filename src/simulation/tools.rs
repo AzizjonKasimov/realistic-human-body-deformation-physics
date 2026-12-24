@@ -417,6 +417,41 @@ struct PointHit {
     depth: f64,
 }
 
+/// How his flesh and his bones move as a step begins, in pixels a second: a
+/// tool strikes them only as hard as it runs into them. Judged by the tool's own
+/// speed, an arm the hammer drove along before it was struck as hard again in
+/// each step, and broken again.
+#[derive(Clone, Debug)]
+struct Moving {
+    flesh: Vec<Vec2>,
+    bones: Vec<(Vec2, Vec2)>,
+    /// How far the sweep has shoved the ends of each bone out of its way so
+    /// far, in pixels.
+    shoved: Vec<(Vec2, Vec2)>,
+}
+
+impl Moving {
+    /// How fast a tool going at `velocity` runs into flesh `point` the way it
+    /// goes, as a share of its speed.
+    fn meets(&self, point: usize, velocity: Vec2) -> f64 {
+        let square = dot(velocity, velocity);
+        let away = self.flesh.get(point).copied().unwrap_or_default();
+        if square <= EPSILON || super::press::tried("RP_MEET", 1.0) <= 0.0 {
+            return 1.0;
+        }
+        (dot(subtract(velocity, away), velocity) / square).max(0.0)
+    }
+
+    /// How fast bone `bone` moves `t` along it; a piece broken off since goes
+    /// with the tool that broke it, `velocity`.
+    fn bone(&self, bone: usize, t: f64, velocity: Vec2) -> Vec2 {
+        if super::press::tried("RP_MEET", 1.0) <= 0.0 {
+            return Vec2::default();
+        }
+        (self.bones.get(bone)).map_or(velocity, |&(a, b)| lerp(a, b, t))
+    }
+}
+
 /// One step's physical values for the tool in hand.
 #[derive(Clone, Copy, Debug)]
 struct ToolStrike {
@@ -1496,6 +1531,7 @@ impl World {
         let mut peak_blow: f64 = 0.0;
         let outward = self.outward();
         let places = self.places();
+        let mut moving = self.moving(dt);
         if self.bones.iter().any(|bone| bone.fractured) {
             // What each piece of a broken bone weighs (`shove_bones`).
             self.measure_bone_pieces();
@@ -1513,13 +1549,21 @@ impl World {
             // momentum; flesh is crushed and bruised by its energy.
             let impact = strike.mass * speed;
             let blow = impact * speed / FIRM_SWING_SPEED;
-            let tissue = self.shove_tissue(&shape, velocity, blow, strike, dt, sub_dt, &mut hits);
+            let (tissue, struck) = self.shove_tissue(
+                &shape,
+                velocity,
+                blow,
+                strike,
+                dt,
+                sub_dt,
+                &mut hits,
+                Some(&moving),
+            );
             let fractures_before = self.stats.fractured_bones;
-            let (bone, _) = self.shove_bones(&shape, velocity, impact, strike, dt, sub_dt);
+            let (bone, _) =
+                self.shove_bones(&shape, velocity, impact, strike, dt, sub_dt, Some(&mut moving));
             let given = add(tissue, bone);
-            if hypot(given.x, given.y) > EPSILON {
-                peak_blow = peak_blow.max(blow);
-            }
+            peak_blow = peak_blow.max(struck);
             self.lacerate_major_vessels_from_striker(input, &shape, blow);
             velocity = subtract(velocity, scale(given, 1.0 / strike.inertia));
             if self.stats.fractured_bones > fractures_before {
@@ -1562,15 +1606,40 @@ impl World {
             way: [from, to],
             stiffness: tool_stiffness(strike.tool),
         };
-        self.press = self.meet_tool(sweep, initial_velocity, inertia, arm, pressed_before);
+        self.press = self.meet_tool(
+            sweep,
+            initial_velocity,
+            inertia,
+            arm,
+            pressed_before,
+        );
         (self.tool.position, self.tool.velocity) = (to, drawn);
         self.tool.held = false;
+    }
+
+    /// How he moves as a step `dt` long begins ([`Moving`]).
+    fn moving(&self, dt: f64) -> Moving {
+        let speed = |now: Vec2, before: Vec2| scale(subtract(now, before), 1.0 / dt);
+        Moving {
+            flesh: (self.points.iter())
+                .map(|point| speed(point.position, point.previous))
+                .collect(),
+            bones: (self.bones.iter())
+                .map(|bone| (speed(bone.a, bone.previous_a), speed(bone.b, bone.previous_b)))
+                .collect(),
+            shoved: vec![Default::default(); self.bones.len()],
+        }
     }
 
     /// Loads and bruises each point a blunt strike knocked, by what gathered
     /// in `hits` through its motion; returns how many it touched.
     fn take_blunt_hits(&mut self, hits: Vec<Option<PointHit>>, strike: ToolStrike) -> usize {
         let mut touched = 0;
+        let loads = if strike.dent.is_none() {
+            super::press::tried("RP_LOAD", 1.0)
+        } else {
+            1.0
+        };
         for (index, hit) in hits.into_iter().enumerate() {
             let Some(hit) = hit else {
                 continue;
@@ -1588,7 +1657,7 @@ impl World {
             };
             point.load = point
                 .load
-                .max(hit.load * strike.profile.tissue_load_scale * pressed);
+                .max(hit.load * strike.profile.tissue_load_scale * pressed * loads);
             let bruise = hit.load.max(hit.impulse * BRUISE_PER_IMPULSE);
             if apply_point_contusion(
                 point,
@@ -1662,11 +1731,13 @@ impl World {
             let speed = hypot(velocity.x, velocity.y);
             let impact = strike.mass * speed;
             let blow = impact * speed / FIRM_SWING_SPEED;
-            let tissue = self.shove_tissue(&shape, velocity, blow, strike, dt, sub_dt, &mut hits);
+            let (tissue, _) =
+                self.shove_tissue(&shape, velocity, blow, strike, dt, sub_dt, &mut hits, None);
             let fractures_before = self.stats.fractured_bones;
             #[cfg(test)]
             let bones_before: Vec<Vec2> = self.bones.iter().map(|bone| bone.a).collect();
-            let (bone, bone_blow) = self.shove_bones(&shape, velocity, impact, strike, dt, sub_dt);
+            let (bone, bone_blow) =
+                self.shove_bones(&shape, velocity, impact, strike, dt, sub_dt, None);
             #[cfg(test)]
             {
                 for (index, before) in bones_before.iter().enumerate() {
@@ -1906,9 +1977,11 @@ impl World {
     }
 
     /// Pushes tissue out of the tool at one point of its motion and drags it
-    /// along. Returns the momentum the tissue took. `blow` is how hard the
-    /// tool hits at this speed. What happened to each point gathers in `hits`,
-    /// so load and bruising are recorded once per point.
+    /// along. Returns the momentum the tissue took, and the hardest it was
+    /// struck. `blow` is how hard the tool hits at this speed what stands
+    /// still, and `moving` how he moves as the step begins. What happened to
+    /// each point gathers in `hits`, so load and bruising are recorded once per
+    /// point.
     #[allow(clippy::too_many_arguments)]
     fn shove_tissue(
         &mut self,
@@ -1919,8 +1992,10 @@ impl World {
         dt: f64,
         sub_dt: f64,
         hits: &mut [Option<PointHit>],
-    ) -> Vec2 {
+        moving: Option<&Moving>,
+    ) -> (Vec2, f64) {
         let mut given = Vec2::default();
+        let mut hardest: f64 = 0.0;
         // Momentum knocked into a point bruises it in step with the blow's
         // energy, so a tool pressed in slowly bruises far less than a blow.
         let bruising_share = hypot(velocity.x, velocity.y) / FIRM_SWING_SPEED;
@@ -1956,24 +2031,29 @@ impl World {
             }
             let momentum = scale(moved, point.mass / dt);
             given = add(given, momentum);
+            // Flesh that gives way before the tool is struck the softer for it.
+            let meets = moving.map_or(1.0, |moving| moving.meets(index, velocity));
+            let blow = blow * meets * meets;
+            hardest = hardest.max(blow);
             let hit = hits[index].get_or_insert_with(PointHit::default);
             hit.depth += depth;
             hit.load = hit
                 .load
                 .max(blow * (hit.depth / shape.influence).min(1.0) * strength);
-            hit.impulse += hypot(momentum.x, momentum.y) * bruising_share;
+            hit.impulse += hypot(momentum.x, momentum.y) * bruising_share * meets;
             if depth > self.debug.max_depth {
                 self.debug.max_depth = depth;
                 self.debug.strongest_contact = point.position;
             }
         }
-        given
+        (given, hardest)
     }
 
     /// Pushes and loads bone the tool meets at one point of its motion, and
     /// breaks it if the load is too much. `impact` is the tool's momentum, so
     /// a tool merely resting on a bone does not load it. Returns the momentum
     /// the bones took, and the hardest blow it struck one.
+    #[allow(clippy::too_many_arguments)]
     fn shove_bones(
         &mut self,
         shape: &ToolContactShape,
@@ -1982,13 +2062,19 @@ impl World {
         strike: ToolStrike,
         dt: f64,
         sub_dt: f64,
+        mut moving: Option<&mut Moving>,
     ) -> (Vec2, f64) {
         let speed = hypot(velocity.x, velocity.y);
         let mut given = Vec2::default();
         let mut hardest: f64 = 0.0;
         let initial_bone_count = self.bones.len();
         for i in 0..initial_bone_count {
-            let mut bone = self.bones[i];
+            let lies = self.bones[i];
+            let mut bone = lies;
+            if let Some(moving) = moving.as_deref() {
+                let (a, b) = moving.shoved.get(i).copied().unwrap_or_default();
+                (bone.a, bone.b) = (add(bone.a, a), add(bone.b, b));
+            }
             let (a_before, b_before) = (bone.a, bone.b);
             // Tools pass the spine.
             if bone.kind == BoneKind::Spine || strike.spares.holds(bone.body, bone.sheet) {
@@ -2028,6 +2114,8 @@ impl World {
             if meets <= 0.0 && !touches {
                 continue;
             }
+            let gives_way =
+                (moving.as_deref()).map_or(Vec2::default(), |moving| moving.bone(i, t, velocity));
             let struck = if strike.dent.is_none() {
                 self.mass_struck(i)
             } else {
@@ -2038,7 +2126,7 @@ impl World {
                 struck,
                 strike.mass_kg,
                 tool_stiffness(strike.tool),
-                dot(velocity, normal).max(0.0),
+                dot(subtract(velocity, gives_way), normal).max(0.0),
                 cover.real,
             );
             let force = meets * blow.force;
@@ -2066,6 +2154,7 @@ impl World {
             if !touches {
                 let should_fracture =
                     self.can_fracture_bone(bone) && bone.break_load > bone.fracture_impulse;
+                (bone.a, bone.b) = (lies.a, lies.b);
                 self.bones[i] = bone;
                 if should_fracture {
                     self.fracture_bone(i, bone.break_t, normal, blow);
@@ -2161,9 +2250,24 @@ impl World {
             }
             let should_fracture =
                 self.can_fracture_bone(bone) && bone.break_load > bone.fracture_impulse;
+            if let Some(moving) = moving.as_deref_mut() {
+                // It stays where it lies: how it moves the solver tells. Here it
+                // is only out of the way of the rest of the sweep.
+                if let Some(shoved) = moving.shoved.get_mut(i) {
+                    *shoved = (subtract(bone.a, lies.a), subtract(bone.b, lies.b));
+                }
+                (bone.a, bone.b) = (lies.a, lies.b);
+                bone.angular_velocity = lies.angular_velocity;
+            }
             self.bones[i] = bone;
             if should_fracture {
                 self.fracture_bone(i, bone.break_t, normal, blow);
+                if let Some(moving) = moving.as_deref_mut() {
+                    // Its pieces are as far out of the way as it was.
+                    let (a, b) = moving.shoved.get(i).copied().unwrap_or_default();
+                    let middle = midpoint(a, b);
+                    moving.shoved.resize(self.bones.len(), (middle, middle));
+                }
             }
         }
         (given, hardest)

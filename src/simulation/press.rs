@@ -239,25 +239,16 @@ impl Press {
 }
 
 impl World {
-    /// Where he lies, before a tool sweeps through him: his flesh, and his
-    /// bones with how they spin.
-    pub(super) fn places(&self) -> (Vec<Vec2>, Vec<BoneSegment>) {
-        let flesh = self.points.iter().map(|point| point.position).collect();
-        (flesh, self.bones.clone())
+    /// Where his flesh lies, before a tool sweeps through it.
+    pub(super) fn places(&self) -> Vec<Vec2> {
+        self.points.iter().map(|point| point.position).collect()
     }
 
-    /// Puts his flesh and his bones back to `places`: the sweep tells what a
-    /// blow does to what it passes, and the solver how he moves and how much of
-    /// the blow he takes. A bone the sweep broke stays as it broke.
-    pub(super) fn put_back(&mut self, (flesh, bones): &(Vec<Vec2>, Vec<BoneSegment>)) {
-        for (point, &place) in self.points.iter_mut().zip(flesh) {
+    /// Puts his flesh back to `places`: the sweep tells what a blow does to what
+    /// it passes, and the solver how he moves and how much of the blow he takes.
+    pub(super) fn put_back(&mut self, places: &[Vec2]) {
+        for (point, &place) in self.points.iter_mut().zip(places) {
             point.position = place;
-        }
-        for (bone, before) in self.bones.iter_mut().zip(bones) {
-            if bone.fracture_generation == before.fracture_generation {
-                (bone.a, bone.b) = (before.a, before.b);
-                bone.angular_velocity = before.angular_velocity;
-            }
         }
     }
 
@@ -474,7 +465,13 @@ impl World {
         press.bones = (press.bones_ahead.iter())
             .filter_map(|&bone| {
                 let mut touch = self.bone_touch(&press, bone, &shape, near)?;
-                let before = (press.bones.iter()).find(|before| warm && before.bone == bone);
+                // A light piece of a broken bone takes up the tool's speed within
+                // a pass or two. Carried on, the push that held it against its
+                // joint threw it ahead of the hammer at 13 m/s, and it threw the
+                // flesh before it.
+                let bare = matches!(touch.moves, Moves::Bare) && tried("RP_COLD", 1.0) > 0.0;
+                let before = (press.bones.iter())
+                    .find(|before| warm && !bare && before.bone == bone);
                 if let Some(before) = before {
                     (touch.spring, touch.impulse) = (before.spring, before.impulse);
                 }
@@ -518,7 +515,14 @@ impl World {
     /// What a push on bone `bone` moves, all of it as one piece.
     fn moved_by_a_push_on(&self, bone: usize) -> Option<(BonePiece, Moves)> {
         let struck = &self.bones[bone];
-        if struck.fractured || struck.splinter {
+        let way = tried("RP_PIECE", 0.0);
+        if way == 2.0 && (struck.fractured || struck.splinter) {
+            return None;
+        }
+        let fleshed = (self.bone_pieces.get(bone))
+            .and_then(Option::as_ref)
+            .is_some_and(|piece| piece.mass > 1.5 * struck.mass);
+        if (struck.fractured || struck.splinter) && !(way == 1.0 && fleshed) {
             // Its joint holds a piece of a broken bone without its flesh
             // (`World::holds_sides`), and so it is pushed.
             let length = distance_sq(struck.previous_a, struck.previous_b);
@@ -629,10 +633,11 @@ impl World {
             let mut speed = dot(subtract(velocity, press.velocity), touch.normal);
             // The flesh over it gives as a spring, from where the tool touches
             // the skin, until it is as flat as it gets.
-            let pressed = touch.gap - touch.room;
+            let pressed = (touch.gap - touch.room).max(-touch.room);
             let mass = 1.0 / touch.gives;
             let mut spring = 0.0;
-            if tried("RP_SPRING", 1.0) > 0.0 && pressed + speed * h < 0.0 {
+            let bare = matches!(touch.moves, Moves::Bare) && tried("RP_NAKED", 1.0) > 0.0;
+            if !bare && tried("RP_SPRING", 1.0) > 0.0 && pressed + speed * h < 0.0 {
                 let zeta = tried("RP_ZETA", 0.3);
                 let softness = Softness::of_spring(touch.stiffness, mass, zeta, h);
                 let more = softness.impulse(mass, speed, pressed, touch.spring);
