@@ -400,6 +400,10 @@ impl World {
                 b_began: b,
                 ..fixed
             };
+            // The pieces of a broken bone are rods (`World::bone_shape`), and
+            // so is what they carry: solid still, a broken foot's toes and its
+            // light front piece shook each other until muscle left at 224 m/s.
+            self.bones[fixed.bone].shape = 0;
         }
     }
 
@@ -426,18 +430,32 @@ impl World {
     /// where that carried it as the substep began.
     pub(super) fn place_fixed_bones(&mut self) {
         for slot in 0..self.fixed_bones.len() {
-            let fixed = self.fixed_bones[slot];
-            let on = self.bones[fixed.on];
-            let bone = &mut self.bones[fixed.bone];
-            if usize::from(bone.fixed) != slot + 1 {
-                continue;
-            }
-            bone.a = carried(on.a, on.b, fixed.a);
-            bone.b = carried(on.a, on.b, fixed.b);
-            bone.previous_a = carried(on.previous_a, on.previous_b, fixed.a);
-            bone.previous_b = carried(on.previous_a, on.previous_b, fixed.b_began);
-            self.fixed_bones[slot].at = [bone.a, bone.b];
+            self.place_fixed_bone(slot);
         }
+    }
+
+    /// Puts the bones fixed on bone `on` in their places on it
+    /// (`place_fixed_bones`), the others as they are.
+    pub(super) fn place_bones_fixed_on(&mut self, on: usize) {
+        for slot in 0..self.fixed_bones.len() {
+            if self.fixed_bones[slot].on == on {
+                self.place_fixed_bone(slot);
+            }
+        }
+    }
+
+    fn place_fixed_bone(&mut self, slot: usize) {
+        let fixed = self.fixed_bones[slot];
+        let on = self.bones[fixed.on];
+        let bone = &mut self.bones[fixed.bone];
+        if usize::from(bone.fixed) != slot + 1 {
+            return;
+        }
+        bone.a = carried(on.a, on.b, fixed.a);
+        bone.b = carried(on.a, on.b, fixed.b);
+        bone.previous_a = carried(on.previous_a, on.previous_b, fixed.a);
+        bone.previous_b = carried(on.previous_a, on.previous_b, fixed.b_began);
+        self.fixed_bones[slot].at = [bone.a, bone.b];
     }
 
     /// Gives what moved each fixed bone by itself since it was last put in its

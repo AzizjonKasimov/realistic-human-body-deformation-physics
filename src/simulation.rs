@@ -2834,11 +2834,18 @@ impl World {
     }
 
     /// Adds `point` held as `hold`, and returns its index: the two lists only
-    /// ever grow, together.
+    /// ever grow, together. The copy a tear or a cut makes of flesh inside a
+    /// solid bone is the bone's too, and moves with it (`carry_bony_flesh`):
+    /// counted as the bone's but carried by nothing, one ran 500 px off a
+    /// foot's toes while they went on turning it.
     fn push_point(&mut self, point: Point, hold: PointHold) -> usize {
+        let index = self.points.len();
+        if hold.bony && !point.is_ghost() {
+            self.bony_flesh.push(index);
+        }
         self.points.push(point);
         self.point_holds.push(hold);
-        self.points.len() - 1
+        index
     }
 
     pub fn springs(&self) -> &[Spring] {

@@ -356,7 +356,7 @@ impl World {
 
     /// Whether flesh `index` lies farther than `STRAYED` from its place on its
     /// bones as the substep began.
-    fn has_strayed(&self, index: usize) -> bool {
+    pub(super) fn has_strayed(&self, index: usize) -> bool {
         let point = &self.points[index];
         let binding = &self.point_holds[index].posture;
         let (mut place, mut held) = (Vec2::default(), 0.0);

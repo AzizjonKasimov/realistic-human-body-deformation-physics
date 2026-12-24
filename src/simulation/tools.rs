@@ -2148,8 +2148,17 @@ impl World {
                         .map_or(Vec2::default(), |(_, own)| *own);
                     if hypot(push.x, push.y) > hypot(own.x, own.y) {
                         let foot = &mut self.bones[foot];
+                        let along = subtract(foot.b, foot.a);
+                        let long = hypot(along.x, along.y);
                         foot.b = add(foot.b, subtract(push, own));
+                        // Pushed back along the foot, they take the heel with
+                        // them: the ball shoved alone squeezed the foot to a
+                        // tenth of its length, and it broke so.
+                        let along = subtract(foot.b, foot.a);
+                        let now = hypot(along.x, along.y).max(EPSILON);
+                        foot.a = add(foot.a, scale(along, (now - long) / now));
                     }
+                    feet_shoved.push((foot, own));
                 } else if strike.dent.is_none() && self.vertebra_name(i).is_some() {
                     self.bones[i] = bone;
                     self.shove_slice(i, push);
@@ -2197,6 +2206,12 @@ impl World {
             if should_fracture {
                 self.fracture_bone(i, bone.break_t, normal, blow);
             }
+        }
+        // The toes go with their foot, out of the tool's way. Left where they
+        // were, they passed the same shove on again with each stretch of the
+        // tool's way, and a hammer threw the foot 35 cm in a step.
+        for (foot, _) in feet_shoved {
+            self.place_bones_fixed_on(foot);
         }
         (given, hardest)
     }

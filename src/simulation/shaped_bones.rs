@@ -691,6 +691,12 @@ impl World {
             if skin_give <= 0.0 {
                 continue;
             }
+            // Skin torn away from over the bone lies over it no more: a scrap
+            // flying off a foot was thrown on by its toes, wherever it was, to
+            // 450 m/s (2026-12-24).
+            if self.has_strayed(held.point) {
+                continue;
+            }
             let Some(piece) = self.shaped_piece(held.bone) else {
                 continue;
             };

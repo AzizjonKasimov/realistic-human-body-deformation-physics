@@ -33,8 +33,11 @@ const CORDS: usize = 6;
 /// How much farther from the joint than it was built a point gets before its
 /// cord pulls, in millimetres: what skin and muscle give before they pull
 /// hard, and what they are squeezed and shaken by in a brisk move, set by
-/// judgement.
-const SLACK_MM: f64 = 20.0;
+/// judgement. At 20, a punch pulled the cords of its shoulder taut, which,
+/// once they pulled the chest's whole weight, tore the skin off the upper arm
+/// in 36 of 36 runs of hammered punch keys, against none at 40 (2026-12-24,
+/// `hammering_the_punch_keys_puts_out_no_joint_and_hurts_little`).
+const SLACK_MM: f64 = 40.0;
 
 /// The hardest a cord pulls, in newtons: six share about a tonne.
 const STRENGTH: f64 = 1700.0;
@@ -248,10 +251,8 @@ mod tests {
 
     /// Every joint of the arms and legs has its cords, and none pulls while
     /// the boxer stands, is shoved over and gets up again. A punch going out
-    /// stretches the flesh at its shoulder and elbow about a centimetre past
-    /// their slack, and they bring it along with some 180 N at most, a
-    /// fiftieth of what the skin round an elbow bears (80 while the chest's
-    /// light line gave way to them, until 2026-12-24).
+    /// stretches the flesh at its shoulder and elbow about as far as their
+    /// slack, and they pull little at most.
     #[test]
     fn a_whole_body_s_sleeves_pull_only_in_a_punch_and_little() {
         let world = create_lone_boxer(Materials::default());
@@ -273,7 +274,7 @@ mod tests {
             hardest = hardest.max(pull);
         });
         assert!(
-            hardest < 250.0,
+            hardest < 120.0,
             "a cord pulls with {hardest:.0} N in a punch"
         );
     }
