@@ -120,6 +120,58 @@ fn steps_as_mujoco_does() {
     );
 }
 
+/// How deep, in millimetres, the deepest shape of a fighter but its light toes
+/// goes into the floor that comes down on it at `speed` m/s, its lowest `off` metres
+/// over it to begin with: with a floor that stops it ahead (`Model::stops_ahead`), or as MuJoCo's.
+fn deepest_in_the_floor(ahead: bool, speed: f64, off: f64) -> f64 {
+    let mut model = Model::read(include_str!("../trained/skeleton.txt"));
+    model.stops_ahead = ahead;
+    let mut skeletons = Skeletons::new(model, &[(0.0, 1.0)]);
+    let lowest = |skeletons: &Skeletons| {
+        let fighter = &skeletons.fighters[0];
+        (skeletons.model.shapes.iter())
+            .filter(|shape| !shape.name.ends_with("_2"))
+            .flat_map(|shape| {
+                shape
+                    .ends
+                    .map(|end| fighter.place_on(&skeletons.model, shape.link, end)[1] - shape.round)
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
+    // The root's slide up and down.
+    let down = lowest(&skeletons) - off;
+    skeletons.fighters[0].at[1] -= down;
+    skeletons.fighters[0].speed[1] = -speed;
+    skeletons.place();
+    assert!((lowest(&skeletons) - off).abs() < 1e-9);
+    let mut deepest = 0.0f64;
+    for _ in 0..12 {
+        skeletons.step();
+        skeletons.place();
+        deepest = deepest.max(-lowest(&skeletons));
+    }
+    1000.0 * deepest
+}
+
+/// The floor stops a foot at its surface: a fighter that comes down on its feet
+/// with its whole weight goes into it as far as the floor gives under that, half as
+/// far as MuJoCo has it, whose contacts begin once two shapes overlap, so that a
+/// foot goes on for a step first (12 mm against 6 at 2 m/s, 19 against 6 at 4).
+#[test]
+fn the_floor_stops_a_foot_before_it_goes_in() {
+    for (speed, off) in [(1.0, 0.001), (2.0, 0.002), (4.0, 0.005)] {
+        let (ahead, mujoco) = (
+            deepest_in_the_floor(true, speed, off),
+            deepest_in_the_floor(false, speed, off),
+        );
+        println!("{speed} m/s: {ahead:.2} mm, as MuJoCo {mujoco:.2}");
+        assert!(
+            ahead < 0.65 * mujoco,
+            "coming down at {speed} m/s it went {ahead:.1} mm in, and {mujoco:.1} as MuJoCo has it"
+        );
+    }
+}
+
 /// How fast, in rad/s, a head thrown back at `thrown` springs forward in the next
 /// tenth of a second, its muscles able to change their pull by all of it only
 /// in 0.08 s: with muscles that answer within the step (`Answer`), or held to

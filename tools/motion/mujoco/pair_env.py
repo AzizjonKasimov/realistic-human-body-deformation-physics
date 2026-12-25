@@ -202,6 +202,17 @@ FIST_REACH = 0.022
 # landing and the game does not. The AI had so never learned to avoid it, and of the
 # jabs of a player who only jabs 37% counted in the game's bouts.
 FIST_WAY = True
+# With `STRAIGHT` over 0 (`ppo.py --straight DEGREES`, the cosine of them), a landing is
+# paid by how straight it lands: in full while the fist flies within so many degrees of
+# the way it points and of the way its forearm does, whichever is further off, less the
+# further off, nothing at a right angle. (By the fist alone, bending the wrist down would
+# earn as much as bringing the elbow behind it.) The rule
+# above alone leaves the AI at its edge: the one practised without it landed its jabs
+# 82 to 88 degrees off at almost every distance, the fist pointing 30 to 60 degrees up
+# as it came forward and down like a hammer (its crosses 71 to 87), so that whether the
+# game counted one hung on a degree or two (2026-12-26). A boxer's fist lands behind its
+# own knuckles, the forearm behind it.
+STRAIGHT = 0.0
 # The neck's and the head's muscles switch on as the engine's do
 # (`fighter_env.switch_muscles`): with them, and the blow and the knuckles'
 # landing above, the same AI's landings on the head turned it 1.88 rad/s for
@@ -294,6 +305,12 @@ def cube_share(turn: float, after: float) -> float:
     soon = damage_share(KNOCKOUT_TURN, after)
     chance = 1.0 / (1.0 + math.exp(-ROCK_SLOPE * (turn - ROCK_EVEN_ODDS)))
     return CUBE_SCALE * min(turn / KNOCKOUT_TURN, 1.0) ** 3 * soon + ROCK_WEIGHT * chance * soon
+
+
+def straight_share(straight: float) -> float:
+    """How much of its pay a landing earns whose fist flew at an angle with the
+    cosine `straight` to the way it and its forearm point (`STRAIGHT`)."""
+    return min(max(straight / STRAIGHT, 0.0), 1.0) if STRAIGHT > 0.0 else 1.0
 
 
 def blow_turn(spins: list, start: int) -> float:
@@ -490,6 +507,8 @@ class Side:
         self.knuckles = [f.site(hand, "b") for hand in rig["hands"]]
         # The other end of each hand's bone: the way from it to the knuckles is where the fist points.
         self.hand_roots = [f.site(hand, "a") for hand in rig["hands"]]
+        # And each forearm's ends, from the elbow on.
+        self.fore_ends = [(f.site(fore, "a"), f.site(fore, "b")) for fore in rig["forearms"]]
         # Each arm's upper arm, forearm and hand, as bodies (`weight_behind_fist`).
         self.arm_parts = [np.array([int(m.site_bodyid[f.site(bone, "a")]) for bone in bones])
                           for bones in zip(rig["upper_arms"], rig["forearms"], rig["hands"])]
@@ -893,8 +912,12 @@ class PairPractice:
                     speed = float(np.linalg.norm(moved)) / (h if FIST_WAY else h * (sub % 4 + 1))
                     if speed <= LANDING_SPEED:
                         continue
-                    if FIST_WAY and float(moved @ (p - d.site_xpos[s.hand_roots[punch.hand]])) <= 0.0:
+                    along = lambda way: float(moved @ way) / max(float(np.linalg.norm(moved) * np.linalg.norm(way)), 1e-12)  # noqa: E731
+                    straight = along(p - d.site_xpos[s.hand_roots[punch.hand]])
+                    if FIST_WAY and straight <= 0.0:
                         continue
+                    elbow, wrist = s.fore_ends[punch.hand]
+                    punch.landed_straight = min(straight, along(d.site_xpos[wrist] - d.site_xpos[elbow]))
                     punch.landed_speed = speed
                     punch.landed_after = punch.age
                     punch.landed_weight = self.weight_behind_fist(s, punch.hand, moved)
@@ -1025,7 +1048,7 @@ class PairPractice:
                 turn = blow_turn(o.spins, start)
                 punch.head_turn = turn
                 share = {"rock": rock_share, "hard": hard_share, "cube": cube_share}.get(self.pay, damage_share)
-                punch.landing_paid = fe.LANDING_PAY * share(turn, punch.landed_after)
+                punch.landing_paid = fe.LANDING_PAY * share(turn, punch.landed_after) * straight_share(punch.landed_straight)
                 s.owed += punch.landing_paid
                 if turn >= KNOCKOUT_TURN:
                     self.knocked_out = True
@@ -1181,12 +1204,13 @@ class PairPractice:
                     "punched": 0.0, "guard_hit": 0.0, "guard_hit_speed": 0.0, "paid": paid,
                     "unasked": t["unasked"] / steps, "head_turn": 0.0, "landing_weight": 0.0, "eyes": eyes, "ends": ends,
                     "down": float(was_down[k]), "rose": float(rose[k]), "crowd": crowd,
-                    "place_off": abs(off) if self.places else 0.0, "tiring": t["tiring"] / steps}
+                    "place_off": abs(off) if self.places else 0.0, "tiring": t["tiring"] / steps, "straight": 0.0}
             if punch is not None and punch.landing_paid is not None and not getattr(punch, "counted", False):
                 punch.counted = True
                 info["landed"], info["landing_speed"] = 1.0, punch.landed_speed
                 info["head_turn"] = getattr(punch, "head_turn", 0.0)
                 info["landing_weight"] = punch.landed_weight
+                info["straight"] = punch.landed_straight
             pays.append(pay)
             infos.append(info)
         for k, (s, info) in enumerate(zip(self.sides, infos)):
@@ -1295,7 +1319,7 @@ class PairPractice:
 
 INFO_NAMES = ("task", "effort", "guard", "jump", "speed", "move", "proper", "landed", "landing_speed", "punched",
               "guard_hit", "guard_hit_speed", "shaping", "head_turn", "landing_weight", "body_speed", "eyes", "ends",
-              "down", "rose", "crowd", "place_off", "tiring")
+              "down", "rose", "crowd", "place_off", "tiring", "straight")
 
 
 class PairList:

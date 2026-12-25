@@ -65,6 +65,11 @@ import warp as wp
 import fighter_env as fe
 import pair_env as pe
 
+# Built without the backward pass that Warp makes of every kernel for gradients (nothing here
+# asks for any), and with short loops alone written out: 5 s in place of 270 to 550 each time a
+# rule or one of its numbers changed (2026-12-26).
+wp.set_module_options({"enable_backward": False, "max_unroll": 4})
+
 J = fe.JOINTS
 # MJWarp's actuators' parameters.
 vec10 = mjw._src.types.vec10f
@@ -107,6 +112,7 @@ ROCK_EVEN_ODDS = wp.constant(pe.ROCK_EVEN_ODDS)
 ROCK_SLOPE = wp.constant(pe.ROCK_SLOPE)
 ROCK_WEIGHT = wp.constant(pe.ROCK_WEIGHT)
 CUBE_SCALE = wp.constant(pe.CUBE_SCALE)
+STRAIGHT = wp.constant(pe.STRAIGHT)
 MUSCLE_ON = wp.constant(fe.MUSCLE_ON_SECONDS)
 MUSCLE_OFF = wp.constant(fe.MUSCLE_OFF_SECONDS)
 HILL = wp.constant(fe.HILL_CURVATURE)
@@ -162,6 +168,14 @@ def _share(pay_mode: int, turn: float, after: float) -> float:
     if pay_mode == 3:
         return CUBE_SCALE * hard * hard * hard * soon + ROCK_WEIGHT * chance * soon
     return hard * hard * soon + ROCK_WEIGHT * chance * soon
+
+
+@wp.func
+def _straight_share(straight: float) -> float:
+    # `pair_env.straight_share`.
+    if STRAIGHT <= 0.0:
+        return 1.0
+    return wp.clamp(straight / STRAIGHT, 0.0, 1.0)
 
 
 @wp.kernel
@@ -385,7 +399,7 @@ def _post_step(
     body_rootid: wp.array(dtype=int), punch_weight: wp.array(dtype=float), arm_weight: int,
     arm_body: wp.array2d(dtype=int), arm_passes: int, arm_geom: wp.array3d(dtype=int),
     beside_bits: wp.array2d(dtype=int), contype: wp.array2d(dtype=int), conaffinity: wp.array2d(dtype=int),
-    fist_way: int, hand_root: wp.array2d(dtype=int),
+    fist_way: int, hand_root: wp.array2d(dtype=int), fore_ends: wp.array3d(dtype=int),
     # MJWarp's arrays.
     site_xpos: wp.array2d(dtype=wp.vec3), geom_xpos: wp.array2d(dtype=wp.vec3), geom_xquat: wp.array2d(dtype=wp.quat),
     geom_size: wp.array2d(dtype=wp.vec3), xipos: wp.array2d(dtype=wp.vec3), xpos: wp.array2d(dtype=wp.vec3),
@@ -398,8 +412,9 @@ def _post_step(
     p_landed_after: wp.array2d(dtype=float), p_age: wp.array2d(dtype=float), p_id: wp.array2d(dtype=int),
     p_paid_on: wp.array2d(dtype=int), p_paid: wp.array2d(dtype=float), p_head_turn: wp.array2d(dtype=float),
     knuckles_then: wp.array3d(dtype=wp.vec3), arm_then: wp.array3d(dtype=wp.vec3),
-    p_landed_weight: wp.array2d(dtype=float), blow_on: wp.array3d(dtype=int), blow_start: wp.array3d(dtype=int),
-    blow_punch: wp.array3d(dtype=int), blow_after: wp.array3d(dtype=float), push_on: wp.array3d(dtype=int),
+    p_landed_weight: wp.array2d(dtype=float), p_straight: wp.array2d(dtype=float), blow_on: wp.array3d(dtype=int), blow_start: wp.array3d(dtype=int),
+    blow_punch: wp.array3d(dtype=int), blow_after: wp.array3d(dtype=float), blow_straight: wp.array3d(dtype=float),
+    push_on: wp.array3d(dtype=int),
     push_hand: wp.array3d(dtype=int), push_at: wp.array3d(dtype=wp.vec3), push_way: wp.array3d(dtype=wp.vec3),
     push_momentum: wp.array3d(dtype=float), push_done: wp.array3d(dtype=int), owed: wp.array2d(dtype=float),
     knocked_out: wp.array(dtype=int), crowded: wp.array(dtype=int),
@@ -432,14 +447,19 @@ def _post_step(
             along = wp.clamp(wp.dot(point - a, ba) / wp.max(wp.dot(ba, ba), 1e-12), 0.0, 1.0)
             if wp.length(point - (a + along * ba)) - size[0] <= FIST_REACH:
                 moved = point - knuckles_then[w, k, hand]
+                points = point - site_xpos[w, hand_root[k, hand]]
+                straight = wp.dot(moved, points) / wp.max(wp.length(moved) * wp.length(points), 1e-12)
                 since = h * float(sub % 4 + 1)
                 lands = True
                 if fist_way != 0:
                     # Only while it goes the way it points (`pair_env.FIST_WAY`).
                     since = h
-                    lands = wp.dot(moved, point - site_xpos[w, hand_root[k, hand]]) > 0.0
+                    lands = straight > 0.0
                 speed = wp.length(moved) / since
                 if lands and speed > LANDING_SPEED:
+                    fore = site_xpos[w, fore_ends[k, hand, 1]] - site_xpos[w, fore_ends[k, hand, 0]]
+                    straight = wp.min(straight, wp.dot(moved, fore) / wp.max(wp.length(moved) * wp.length(fore), 1e-12))
+                    p_straight[w, k] = straight
                     p_landed[w, k] = 1
                     p_landed_sub[w, k] = sub
                     p_landed_speed[w, k] = speed
@@ -514,6 +534,7 @@ def _post_step(
                         blow_start[w, o, slot] = n - 1 - sub % 4
                         blow_punch[w, o, slot] = p_id[w, k]
                         blow_after[w, o, slot] = p_age[w, k]
+                        blow_straight[w, o, slot] = straight
     # Each blow measured in full is paid to its striker by the damage it did (`_measure_blows`).
     for o in range(2):
         for i in range(2):
@@ -530,7 +551,7 @@ def _post_step(
                             lo = wp.min(lo, x)
                         turn = wp.max(turn, hi - lo)
                     k = 1 - o
-                    paid = LANDING_PAY * _share(pay_mode, turn, blow_after[w, o, i])
+                    paid = LANDING_PAY * _share(pay_mode, turn, blow_after[w, o, i]) * _straight_share(blow_straight[w, o, i])
                     if p_on[w, k] != 0 and p_id[w, k] == blow_punch[w, o, i]:
                         p_head_turn[w, k] = turn
                         p_paid_on[w, k] = 1
@@ -850,6 +871,7 @@ class PairGpu:
         self.k_rise = a(sides[0].f.rise if len(self.answering) else [1.0], wp.float32)
         self.pulls_plain = _float(answer_at < 0, self.dev)
         self.k_fist_way, self.k_hand_root = int(pe.FIST_WAY), a(both(lambda s: s.hand_roots))
+        self.k_fore_ends = a(both(lambda s: s.fore_ends))
         self.ten_frcrange = m.tendon_actfrcrange if gpu.ntendon else wp.zeros((W, 1), dtype=wp.vec2)
         self.t_ten_frc = t(self.ten_frcrange)
         self.k_fastest = a(self.ref.fastest, wp.float32)
@@ -890,8 +912,8 @@ class PairGpu:
             spins=f(2, RING), nspins=i(),
             p_on=i(2), p_hand=i(2), p_landed=i(2), p_landed_sub=i(2), p_landed_speed=f(2), p_landed_after=f(2),
             p_age=f(2), p_id=i(2), p_paid_on=i(2), p_paid=f(2), p_head_turn=f(2), knuckles_then=v(2, 2),
-            arm_then=v(2, 6), p_landed_weight=f(2),
-            blow_on=i(2, 2), blow_start=i(2, 2), blow_punch=i(2, 2), blow_after=f(2, 2), owed=f(2),
+            arm_then=v(2, 6), p_landed_weight=f(2), p_straight=f(2),
+            blow_on=i(2, 2), blow_start=i(2, 2), blow_punch=i(2, 2), blow_after=f(2, 2), blow_straight=f(2, 2), owed=f(2),
             knocked_out=i(), crowded=i(), shove=f(2),
         )
         # Their torch views (the same memory).
@@ -969,12 +991,12 @@ class PairGpu:
             self.k_facing, self.k_skull_a, self.k_skull_b, self.k_head_geom, self.k_head_body, self.k_knuckle,
             self.k_rootid, self.k_punch_weight, self.k_arm_weight, self.k_arm_body,
             self.k_arm_passes, self.k_arm_geom, self.k_beside_bits, self.contype, self.conaffinity,
-            self.k_fist_way, self.k_hand_root,
+            self.k_fist_way, self.k_hand_root, self.k_fore_ends,
             d.site_xpos, d.geom_xpos, d.geom_xquat, m.geom_size, d.xipos, d.xpos, d.cvel, d.subtree_com, m.body_mass,
             m.body_inertia,
             s["skull_angle"], s["spins"], s["nspins"], s["p_on"], s["p_hand"], s["p_landed"], s["p_landed_sub"],
             s["p_landed_speed"], s["p_landed_after"], s["p_age"], s["p_id"], s["p_paid_on"], s["p_paid"],
-            s["p_head_turn"], s["knuckles_then"], s["arm_then"], s["p_landed_weight"], s["blow_on"], s["blow_start"], s["blow_punch"], s["blow_after"],
+            s["p_head_turn"], s["knuckles_then"], s["arm_then"], s["p_landed_weight"], s["p_straight"], s["blow_on"], s["blow_start"], s["blow_punch"], s["blow_after"], s["blow_straight"],
             s["push_on"], s["push_hand"], s["push_at"], s["push_way"], s["push_momentum"], s["push_done"],
             s["owed"], s["knocked_out"], s["crowded"]])
         if sub % 4 == 3:
@@ -1541,7 +1563,8 @@ class PairGpu:
                 "guard_hit_speed": zero, "head_turn": torch.where(counted, s["p_head_turn"], 0.0), "shaping": zero,
                 "landing_weight": torch.where(counted, s["p_landed_weight"], 0.0), "eyes": eyes, "ends": ends,
                 "down": was_down.float(), "rose": rose.float(), "crowd": crowd,
-                "place_off": off.abs() if self.places else zero, "tiring": tiring / 2}
+                "place_off": off.abs() if self.places else zero, "tiring": tiring / 2,
+                "straight": torch.where(counted, s["p_straight"], 0.0)}
         self._clock("pay")
         # Their places moved by the steps' keys that came over the action, then the moves.
         self._keep_place(X)
@@ -1655,7 +1678,7 @@ class PairGpu:
         s["p_hand"].copy_(torch.where(began, new_hand.int(), s["p_hand"]))
         for name in ("p_landed", "p_paid_on"):
             s[name].copy_(s[name] * (1 - b32))
-        for name in ("p_landed_speed", "p_landed_weight", "p_landed_after", "p_paid", "p_head_turn"):
+        for name in ("p_landed_speed", "p_landed_weight", "p_straight", "p_landed_after", "p_paid", "p_head_turn"):
             s[name].copy_(torch.where(began, 0.0, s[name]))
         self.p_age = torch.where(began, 0.0, self.p_age)
         self.p_landed_after = torch.where(began, 0.0, self.p_landed_after)

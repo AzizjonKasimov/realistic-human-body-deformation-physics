@@ -143,6 +143,10 @@ pub struct Model {
     pub gravity: f64,
     /// How much harder than a contact's push its friction holds.
     pub friction_hold: f64,
+    /// Whether the floor stops a shape that would pass into it over the coming
+    /// step, at its surface, and not only one that has passed (`contacts::find`).
+    /// Not MuJoCo's, so false as read.
+    pub stops_ahead: bool,
     pub floor_bits: [u32; 2],
     pub floor: Grip,
     /// How far apart two fighters' hips are as built.
@@ -209,6 +213,7 @@ impl Model {
             step: 0.0,
             gravity: 0.0,
             friction_hold: 1.0,
+            stops_ahead: false,
             floor_bits: [0, 0],
             floor: Grip {
                 holds_rolling: false,

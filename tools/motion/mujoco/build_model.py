@@ -106,8 +106,8 @@ STOP_TAKES = "0.95 0.99 0.01 0.5 2"
 # has no weight of its own for either). With these the floor bears every shape as
 # firmly as a joint stops, and one fighter meets the other about as softly as with
 # MuJoCo's own 0.02 s, as flesh does.
-SHAPE_SECONDS, SHAPE_TAKES = 0.016, "0.9 0.95 0.001 0.5 2"
-FLOOR_SECONDS, FLOOR_TAKES = 0.0005, "0.9999 0.9999 0.001 0.5 2"
+SHAPE_SECONDS, SHAPE_TAKES = 0.016, "0.9 0.99 0.001 0.5 2"
+FLOOR_SECONDS, FLOOR_TAKES = 0.0005, "0.9999 0.99 0.001 0.5 2"
 # How much harder than the floor's push its friction holds (MuJoCo's
 # impratio, with elliptic cones): at 1, MuJoCo's soft friction let a planted
 # rear foot creep back 45 cm in 3 s at a fifth of its grip.

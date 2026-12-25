@@ -776,6 +776,9 @@ class Punch:
         self.proper_done = False
         self.landed_speed = None
         self.landed_weight = None
+        # The cosine of the angle between where the fist went and where it or its forearm
+        # pointed, whichever was further off.
+        self.landed_straight = 0.0
         self.landed_after = None
         self.landing_paid = None
         self.back_paid = False

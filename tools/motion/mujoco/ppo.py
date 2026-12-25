@@ -99,7 +99,7 @@ JAB_SEEN, CROSS_SEEN, AGE_SEEN = 54, 55, 56
 # turned it and the weight behind its fist last.
 INFO = ["task", "effort", "guard", "jump", "speed", "move", "proper", "landed", "landing_speed", "punched",
         "guard_hit", "guard_hit_speed", "head_turn", "landing_weight", "body_speed", "eyes", "ends", "down", "rose", "crowd",
-        "place_off", "tiring"]
+        "place_off", "tiring", "straight"]
 NORM_EPS = 1e-3  # as `xqc.Norms`'s batch norm
 WIDTH, DEPTH = 256, 4  # as `xqc.Actor` (ACTOR_WIDTH, ACTOR_DEPTH)
 
@@ -435,6 +435,9 @@ def main():
     parser.add_argument("--fist-any-way", action="store_true",
                         help="a fist lands whichever way it goes, as before 2026-12-26, for a control: not only while it goes "
                              "the way it points (pair_env.FIST_WAY, as the game's)")
+    parser.add_argument("--straight", type=float, default=0.0, metavar="DEGREES",
+                        help="pay a landing in full only while the fist flies within so many degrees of the way it and its "
+                             "forearm point, less the further off, nothing at a right angle (pair_env.STRAIGHT; 0: however it flies)")
     parser.add_argument("--step-pay", choices=["hips", "body"], default="hips",
                         help="pay a step by how fast the hips go (as before) or the whole body's centre of mass, "
                              "so that bending forward no longer pays as a step back (pair_env.STEP_PAY)")
@@ -580,6 +583,8 @@ def main():
     if args.fixed_weight:
         pair_env.ARM_WEIGHT = False
     pair_env.FIST_WAY = not args.fist_any_way
+    # (Before pair_gpu is imported, as LANDING_PAY above.)
+    pair_env.STRAIGHT = math.cos(math.radians(args.straight)) if args.straight > 0.0 else 0.0
     pair_env.STEP_PAY = args.step_pay
     pair_env.PUNCH_STILL = not args.punch_hips_free
     pair_env.PUSHES = args.pushes
@@ -666,7 +671,7 @@ def main():
                      "punches_per_min", "landed_share", "landing_speed", "proper_pay", "guard_hit_share", "guard_hit_speed",
                      "valued_on", "head_turn", "landing_weight", "advance_body_speed", "retreat_body_speed",
                      "eyes_off", "past_ends", "down_share", "rises_per_min", "down_noise", "crowd_cm",
-                     "place_off_cm", "tiring"])
+                     "place_off_cm", "tiring", "landed_off_degrees"])
     down_std = down_log_std if rises else None
     start = time.perf_counter()
     samples, update = 0, 0
@@ -844,6 +849,9 @@ def main():
         row += [float(info[info[:, 17] < 0.5, 20].mean()) * 175.0]
         # And how fast its arms tired (`pair_env.TIRING`).
         row += [float(info[info[:, 17] < 0.5, 21].mean())]
+        # And how far off the way they point the fists flew as they landed (`pair_env.STRAIGHT`), degrees.
+        straight = np.clip(info[info[:, 7] > 0, 22], -1.0, 1.0)
+        row += [float(np.degrees(np.arccos(straight)).mean()) if landed else float("nan")]
         writer.writerow([f"{v:.5g}" if isinstance(v, float) else v for v in row])
         log.flush()
         if update % 10 == 1:
@@ -853,7 +861,7 @@ def main():
                   f"(the whole body {row[26]:+.2f} and {row[27]:+.2f}), "
                   f"noise {row[14]:.2f}, lr {lr:.1e}; punches {row[17]:.0f}/min landing {row[18]:.0%} at {row[19]:.1f} m/s, "
                   f"on the guard {row[21]:.0%} at {row[22]:.1f} m/s, head turned {row[24]:.1f} rad/s a landing "
-                  f"({row[25]:.2f} kg behind the fist), "
+                  f"({row[25]:.2f} kg behind the fist, flying {row[36]:.0f} deg off the way the arm points), "
                   f"proper {row[20]:.2f}, face off {np.degrees(row[28]):.0f} deg, past the joints' ends {row[29]:.2f} rad, too near by {row[33]:.1f} cm, off its place by {row[34]:.1f} cm, arms tiring {row[35]:.3f}; rollout {timing[0]:.2f} s ({waited:.2f} waiting on the copies), "
                   f"update {timing[1]:.2f} s"
                   + (f"; down {row[30]:.0%} of the time, up again {row[31]:.1f} times a fighter-minute, noise down "

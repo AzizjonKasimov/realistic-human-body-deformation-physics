@@ -372,7 +372,12 @@ impl Solver {
                 },
                 hold: [1.0 / soft, 1.0 / across_soft, last_hold],
                 wants: [
-                    -damping * speed[0] - spring * taken * contact.apart,
+                    if contact.apart > 0.0 {
+                        // Just as fast as it reaches the floor by the step's end.
+                        -(speed[0] + contact.apart / model.step) / model.step
+                    } else {
+                        -damping * speed[0] - spring * taken * contact.apart
+                    },
                     -damping * speed[1],
                     if last > 0.0 { -damping * speed[2] } else { 0.0 },
                 ],

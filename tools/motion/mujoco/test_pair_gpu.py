@@ -159,6 +159,7 @@ def load_practice(gpu: PairGpu, worlds) -> None:
                     host["p_landed"][w, k] = punch.landed_after is not None
                     host["p_landed_speed"][w, k] = punch.landed_speed or 0.0
                     host["p_landed_weight"][w, k] = punch.landed_weight or 0.0
+                    host["p_straight"][w, k] = punch.landed_straight
                     host["p_landed_after"][w, k] = torch_state["p_landed_after"][w, k] = punch.landed_after or 0.0
                     host["p_paid_on"][w, k] = punch.landing_paid is not None
                     host["p_paid"][w, k] = punch.landing_paid or 0.0
@@ -174,6 +175,7 @@ def load_practice(gpu: PairGpu, worlds) -> None:
                     host["blow_start"][w, k, i] = start
                     host["blow_punch"][w, k, i] = 1 if punched is striker.punch else -1
                     host["blow_after"][w, k, i] = punched.landed_after
+                    host["blow_straight"][w, k, i] = punched.landed_straight
                 # Blows being passed on by this fighter's punches.
                 host["push_on"][w, k] = 0
                 if len(side.pushing) > 2:

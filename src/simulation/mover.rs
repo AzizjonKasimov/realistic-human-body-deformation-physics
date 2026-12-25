@@ -489,6 +489,9 @@ pub(crate) struct LandingTrace {
     pub(super) touch: usize,
     pub(super) hand: usize,
     pub(super) pressed: super::tools::Pressed,
+    /// Its knuckles' whole way over the substep, and the way it points.
+    pub(super) flew: Vec2,
+    pub(super) heading: Vec2,
 }
 
 /// How a part of a body stands to another body's punches and limbs. Seen
@@ -1629,6 +1632,8 @@ impl World {
                 touch: sweep.point,
                 hand: sweep.hand,
                 pressed: landing.pressed,
+                flew: sweep.whole,
+                heading: sweep.heading,
             });
             let on = self.bones[sweep.bone].body as usize;
             let struck = self.part_of_fighter(on, sweep.bone);

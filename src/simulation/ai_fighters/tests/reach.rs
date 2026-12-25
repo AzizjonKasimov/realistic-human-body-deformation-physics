@@ -250,11 +250,10 @@ fn print_what_stops_a_fist() {
         step_world(&mut world, if step == 1 { &keys } else { &[] });
         let stages = world.traced_stages().to_vec();
         world.trace(&[]);
-        if step < 7 {
-            continue;
-        }
         let bone = &world.bones[hand];
-        let jaw = world.bones[rigs[1].skull].b;
+        // The skull's lower end, where the punches aim.
+        let jaw = world.bones[rigs[1].skull].a;
+        let hips = world.bones[rigs[0].pelvis].b;
         let mut phases: Vec<(&str, f64, f64)> = Vec::new();
         for stage in &stages {
             let gained = subtract(stage.velocity_after, stage.velocity_before);
@@ -271,9 +270,12 @@ fn print_what_stops_a_fist() {
         let points = libm::atan2(bone.a.y - bone.b.y, bone.b.x - bone.a.x).to_degrees();
         let landed = world.landed_punches().iter().any(|punch| punch.by == 0);
         println!(
-            "step {step:2}: fist {:+5.1} {:+5.1} cm from the jaw, going {:+5.1} {:+5.1} m/s, points {points:+4.0} deg{}: {}",
+            "step {step:2}: fist {:+5.1} {:+5.1} cm from the jaw ({:5.1} up, its own hips {:+5.1} {:5.1} up), going {:+5.1} {:+5.1} m/s, points {points:+4.0} deg{}: {}",
             100.0 * metres * (bone.b.x - jaw.x),
             100.0 * metres * (jaw.y - bone.b.y),
+            100.0 * metres * (world.floor_y - jaw.y),
+            100.0 * metres * (hips.x - jaw.x),
+            100.0 * metres * (world.floor_y - hips.y),
             (bone.b.x - bone.previous_b.x) * metres / dt,
             (bone.previous_b.y - bone.b.y) * metres / dt,
             if landed { ", LANDED" } else { "" },
@@ -291,5 +293,72 @@ fn print_what_stops_a_fist() {
                 );
             }
         }
+    }
+}
+
+/// Prints how straight the punches of random fights land (`RP_FIGHTS` of them, 40,
+/// from `RP_FIRST`, 1; `RP_AIS` for a run's AI, `RP_SET` for settings): how many
+/// degrees off the way the fist points, and off the way its forearm does, the
+/// knuckles fly as they touch, and how fast, the jabs and the crosses apart. A
+/// fist that flies 90 degrees or more off lands on nothing (`World::no_landing`), so
+/// punches near it count or not by a hair (2026-12-26; `cargo test --release --lib
+/// print_how_straight_fists_land -- --ignored --nocapture`).
+#[test]
+#[ignore = "prints how straight punches land; run with --ignored --nocapture"]
+fn print_how_straight_fists_land() {
+    let number = |name: &str, otherwise: usize| -> usize {
+        std::env::var(name).map_or(otherwise, |value| value.parse().expect("a number"))
+    };
+    let (fights, first) = (number("RP_FIGHTS", 40), number("RP_FIRST", 1));
+    let off = |a: Vec2, b: Vec2| {
+        let far = libm::hypot(a.x, a.y) * libm::hypot(b.x, b.y);
+        libm::acos((dot(a, b) / far.max(1e-12)).clamp(-1.0, 1.0)).to_degrees()
+    };
+    let played = all_in_order(fights, |index| {
+        let mut world = fighters();
+        let dt = world.materials.fixed_dt;
+        let mut moves = RandomMoves::new((first + index) as u64);
+        let mut landed: [Vec<[f64; 3]>; 2] = [Vec::new(), Vec::new()];
+        for _ in 0..1200 {
+            let mut input = InputState::default();
+            for (body, made) in moves.next_step().into_iter().enumerate() {
+                input.moves[body] = made.map(|made| (body, made));
+            }
+            world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
+            for trace in &world.landings_traced {
+                let rig = fighter_of(&world, trace.body).0;
+                let side = usize::from(trace.hand == rig.hands[1]);
+                let fore = world.bones[rig.forearms[side]];
+                landed[side].push([
+                    off(trace.flew, trace.heading),
+                    off(trace.flew, subtract(fore.b, fore.a)),
+                    trace.speed,
+                ]);
+            }
+        }
+        landed
+    });
+    for (side, name) in ["jabs", "crosses"].into_iter().enumerate() {
+        let mut all: Vec<[f64; 3]> = (played.iter())
+            .flat_map(|landed| landed[side].iter().copied())
+            .collect();
+        if all.is_empty() {
+            println!("{name}: none landed");
+            continue;
+        }
+        let count = all.len() as f64;
+        let speed = all.iter().map(|one| one[2]).sum::<f64>() / count;
+        let share = |most: f64| {
+            100.0 * all.iter().filter(|one| one[0].max(one[1]) <= most).count() as f64 / count
+        };
+        let shares = [30.0, 45.0, 60.0, 75.0].map(share);
+        all.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let fist = all[all.len() / 2][0];
+        all.sort_by(|a, b| a[1].total_cmp(&b[1]));
+        let forearm = all[all.len() / 2][1];
+        println!(
+            "{name}: {} landed at {speed:.2} m/s; in the middle {fist:.0} degrees off the way the fist points and {forearm:.0} off the forearm's; both within 30, 45, 60 and 75: {:.0}, {:.0}, {:.0} and {:.0}%",
+            all.len(), shares[0], shares[1], shares[2], shares[3]
+        );
     }
 }

@@ -168,6 +168,8 @@ impl World {
         }
         let mut model = Model::read(SKELETON);
         model.step = self.materials.fixed_dt / self.materials.substeps.max(1) as f64;
+        // The flesh stops at the floor, and so must the bones in it.
+        model.stops_ahead = true;
         let metres = self.metres();
         let floor_y = self.floor_y;
         let in_metres = |at: Vec2| [at.x * metres, (floor_y - at.y) * metres];

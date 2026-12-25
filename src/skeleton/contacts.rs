@@ -14,7 +14,8 @@ pub struct Contact {
     /// shapes cross each other: MuJoCo then pushes them apart out of the
     /// picture's plane, so that in it they only rub.
     pub way: Vec2,
-    /// How far apart the two are: less than nothing, since they touch.
+    /// How far apart the two are: less than nothing, since they touch, but for
+    /// a shape the floor may have to stop (`Model::stops_ahead`).
     pub apart: f64,
     pub grip: Grip,
     /// What the last step pushed with along `way`, across it (a quarter turn
@@ -53,7 +54,7 @@ pub(super) fn find(model: &Model, fighters: &[Fighter], contacts: &mut Vec<Conta
             // The far end first, as `mjc_PlaneCapsule` takes them.
             for &middle in both.iter().rev() {
                 let apart = middle[1] - shape.round;
-                if apart < 0.0 {
+                if apart < 0.0 || may_pass_in(model, fighter, shape.link, middle, apart) {
                     contacts.push(Contact {
                         from: None,
                         on: (f, s),
@@ -107,6 +108,27 @@ pub(super) fn find(model: &Model, fighters: &[Fighter], contacts: &mut Vec<Conta
                 }
             }
         }
+    }
+}
+
+/// How near the floor a shape may come over a step, as it goes when the step
+/// begins, for the solver to see to it that it does not pass in, in metres: a foot
+/// whose heel comes down is tipped by that, and its ball slams down within the
+/// same step.
+const AHEAD: f64 = 0.02;
+
+/// Whether what is `apart` over the floor at `middle` on bone `link` may pass into
+/// it over the coming step (`Model::stops_ahead`). MuJoCo's contacts begin once two
+/// shapes overlap: a foot stamped down at 4 m/s was 17 mm in the floor before that
+/// began to stop it, and in the game, whose flesh stops at the floor, its bone
+/// showed through its sole for that step (2026-12-26).
+fn may_pass_in(model: &Model, fighter: &Fighter, link: usize, middle: Vec2, apart: f64) -> bool {
+    model.stops_ahead && {
+        let own = fighter.own(model, middle);
+        let rises: f64 = (model.moved_by[link].iter())
+            .map(|&j| fighter.speed_of(j, own)[1] * fighter.speed[j])
+            .sum();
+        apart + model.step * rises < AHEAD
     }
 }
 
