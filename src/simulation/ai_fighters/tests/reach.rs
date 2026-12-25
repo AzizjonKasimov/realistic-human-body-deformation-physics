@@ -96,3 +96,202 @@ fn print_reach() {
         );
     }
 }
+
+/// One of a run of jabs: how far apart the two stood at its key, the speed it
+/// landed on the head at and how long after the key, in steps, and what of the
+/// other fighter's pressed on its arm on the way there, and how hard against
+/// its way, in newton-seconds.
+struct InARow {
+    apart: f64,
+    landed: Option<(f64, usize)>,
+    pressed: Vec<(String, f64)>,
+}
+
+/// `count` jabs, or crosses, thrown `every` steps from `spacing` body heights,
+/// at a fighter told nothing.
+fn in_a_row(settings: &str, made: Move, spacing: f64, count: usize, every: usize) -> Vec<InARow> {
+    let mut set = ai_settings();
+    set.extend(crate::parse_settings(&[settings.to_owned()]).expect("a side's settings"));
+    let materials = Materials {
+        reuse_soft_work: true,
+        ..Materials::default()
+    };
+    let mut world = with_ais(create_side_fighters_with(materials, spacing, &set));
+    for _ in 0..STANDING {
+        step_world(&mut world, &[]);
+    }
+    let height = crate::world_frame().height;
+    let rig = fighter_of(&world, 0).0;
+    let side = usize::from(made == Move::Cross);
+    let arm = [rig.upper_arms[side], rig.forearms[side], rig.hands[side]];
+    let substeps = world.materials.substeps as f64;
+    let mut found = Vec::new();
+    for _ in 0..count {
+        let stands = [0, 1].map(|body| world.fighter_stands(body).expect("a fighter"));
+        let mut thrown = InARow {
+            apart: (stands[1] - stands[0]) / height,
+            landed: None,
+            pressed: Vec::new(),
+        };
+        for step in 0..every {
+            let keys = [(0, made)];
+            step_world(&mut world, if step == 0 { &keys } else { &[] });
+            let hit = (world.landed_punches().iter())
+                .find(|punch| punch.by == 0 && punch.struck == Struck::Head)
+                .map(|punch| punch.speed);
+            if let (Some(speed), None) = (hit, thrown.landed) {
+                thrown.landed = Some((speed, step + 1));
+            }
+            if thrown.landed.is_some() {
+                continue;
+            }
+            for (first, second, push) in world.clash_pushes() {
+                let (by, back) = if arm.contains(&first) {
+                    (second, -push.x)
+                } else if arm.contains(&second) {
+                    (first, push.x)
+                } else {
+                    continue;
+                };
+                let name =
+                    crate::inspect::bone_name(&world, by).replace("the right fighter's ", "");
+                match thrown.pressed.iter_mut().find(|(known, _)| *known == name) {
+                    Some((_, sum)) => *sum += back * substeps,
+                    None => thrown.pressed.push((name, back * substeps)),
+                }
+            }
+        }
+        found.push(thrown);
+    }
+    found
+}
+
+/// Prints how punches thrown one after another land from near, where a player
+/// who only jabs fights, on each side of `RP_SIDES`
+/// (`apart::print_how_far_apart`): `RP_COUNT` of them (8), `RP_EVERY` steps
+/// apart (60), jabs unless `RP_CROSS=1` (`cargo test --release --lib
+/// print_punches_in_a_row -- --ignored --nocapture`).
+#[test]
+#[ignore = "prints how punches in a row land; run with --ignored --nocapture"]
+fn print_punches_in_a_row() {
+    let number = |name: &str, otherwise: usize| -> usize {
+        std::env::var(name).map_or(otherwise, |value| value.parse().expect("a number"))
+    };
+    let (count, every) = (number("RP_COUNT", 8), number("RP_EVERY", 60));
+    let made = if std::env::var("RP_CROSS").is_ok() {
+        Move::Cross
+    } else {
+        Move::Jab
+    };
+    let sides: Vec<String> = std::env::var("RP_SIDES")
+        .unwrap_or_else(|_| "one_skeleton=false;one_skeleton=true".into())
+        .split(';')
+        .map(str::to_owned)
+        .collect();
+    let spacings = [0.42, 0.44, 0.46, 0.48, 0.50, 0.52, 0.54, 0.56];
+    let all = all_in_order(sides.len() * spacings.len(), |index| {
+        let (side, at) = (index / spacings.len(), index % spacings.len());
+        in_a_row(&sides[side], made, spacings[at], count, every)
+    });
+    for (side, name) in sides.iter().enumerate() {
+        println!(
+            "{name}: {made:?}s in a row; apart at the key, m/s on the head after so many steps"
+        );
+        for (at, spacing) in spacings.iter().enumerate() {
+            let line: Vec<String> = all[side * spacings.len() + at]
+                .iter()
+                .map(|thrown| {
+                    let how = thrown.landed.map_or("missed".to_owned(), |(speed, after)| {
+                        format!("{speed:.1} after {after}")
+                    });
+                    let pressed: Vec<String> = (thrown.pressed.iter())
+                        .filter(|(_, sum)| sum.abs() >= 0.3)
+                        .map(|(by, sum)| format!("{by} {sum:+.1}"))
+                        .collect();
+                    let by = if pressed.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" [{}]", pressed.join(", "))
+                    };
+                    format!("{:.3} {how}{by}", thrown.apart)
+                })
+                .collect();
+            println!("  {spacing:.2}: {}", line.join(" | "));
+        }
+    }
+}
+
+/// Prints what stops a punch's fist on its way: from `RP_FROM` body heights
+/// (0.48), each step from the punch's setting off, where its fist is from the
+/// other's jaw, how fast it goes and the way it points, and how much each phase
+/// of the step changed its speed, in metres a second forward and up (`RP_CROSS`
+/// for a cross, `RP_SET` for settings; `cargo test --release --lib
+/// print_what_stops_a_fist -- --ignored --nocapture`).
+#[test]
+#[ignore = "prints what stops a punch's fist; run with --ignored --nocapture"]
+fn print_what_stops_a_fist() {
+    let spacing = std::env::var("RP_FROM").map_or(0.48, |value| value.parse().expect("a distance"));
+    let made = if std::env::var("RP_CROSS").is_ok() {
+        Move::Cross
+    } else {
+        Move::Jab
+    };
+    let mut world = fighters_at(spacing);
+    for _ in 0..STANDING {
+        step_world(&mut world, &[]);
+    }
+    let rigs = [0, 1].map(|body| fighter_of(&world, body).0);
+    let hand = rigs[0].hands[usize::from(made == Move::Cross)];
+    let metres = world.mm_per_px() * 0.001;
+    let dt = world.materials.fixed_dt;
+    for step in 1..=20 {
+        world.trace(&[crate::simulation::Traced::Bone(hand)]);
+        let keys = [(0, made)];
+        step_world(&mut world, if step == 1 { &keys } else { &[] });
+        let stages = world.traced_stages().to_vec();
+        world.trace(&[]);
+        if step < 7 {
+            continue;
+        }
+        let bone = &world.bones[hand];
+        let jaw = world.bones[rigs[1].skull].b;
+        let mut phases: Vec<(&str, f64, f64)> = Vec::new();
+        for stage in &stages {
+            let gained = subtract(stage.velocity_after, stage.velocity_before);
+            let (x, y) = (gained.x * metres, -gained.y * metres);
+            match phases.iter_mut().find(|(name, ..)| *name == stage.phase) {
+                Some((_, sum_x, sum_y)) => (*sum_x, *sum_y) = (*sum_x + x, *sum_y + y),
+                None => phases.push((stage.phase, x, y)),
+            }
+        }
+        phases.retain(|(_, x, y)| x.abs().max(y.abs()) >= 0.4);
+        let told: Vec<String> = (phases.iter())
+            .map(|(name, x, y)| format!("{name} {x:+.1} {y:+.1}"))
+            .collect();
+        let points = (bone.a.y - bone.b.y)
+            .atan2(bone.b.x - bone.a.x)
+            .to_degrees();
+        let landed = world.landed_punches().iter().any(|punch| punch.by == 0);
+        println!(
+            "step {step:2}: fist {:+5.1} {:+5.1} cm from the jaw, going {:+5.1} {:+5.1} m/s, points {points:+4.0} deg{}: {}",
+            100.0 * metres * (bone.b.x - jaw.x),
+            100.0 * metres * (jaw.y - bone.b.y),
+            (bone.b.x - bone.previous_b.x) * metres / dt,
+            (bone.previous_b.y - bone.b.y) * metres / dt,
+            if landed { ", LANDED" } else { "" },
+            told.join("; ")
+        );
+        for (first, second, push) in world.clash_pushes() {
+            if first == hand || second == hand {
+                let name = |bone| crate::inspect::bone_name(&world, bone);
+                println!(
+                    "        {} on {}: {:+.2} {:+.2} N s",
+                    name(second),
+                    name(first),
+                    push.x,
+                    -push.y
+                );
+            }
+        }
+    }
+}
