@@ -104,10 +104,14 @@ FIRM_SECONDS = 2.0 * TIMESTEP
 STOP_TAKES = "0.95 0.99 0.01 0.5 2"
 # MuJoCo bears two shapes on each other midway between what the two ask for (4.1
 # has no weight of its own for either). With these the floor bears every shape as
-# firmly as a joint stops, and one fighter meets the other about as softly as with
-# MuJoCo's own 0.02 s, as flesh does.
-SHAPE_SECONDS, SHAPE_TAKES = 0.016, "0.9 0.99 0.001 0.5 2"
-FLOOR_SECONDS, FLOOR_TAKES = 0.0005, "0.9999 0.99 0.001 0.5 2"
+# fast as a joint stops, and one fighter meets the other about as softly as with
+# MuJoCo's own 0.02 s, as flesh does. No firmer than so: where the floor took 0.99 of a
+# push at once, 0.975 here, a few of 2,048 worlds a minute blew up on the GPU, in its
+# single precision, and an AI learned nothing but no numbers from them (2026-12-26).
+# What the game's floor lacks for that it makes up by stopping a foot before it goes
+# in (`src/skeleton`, `Model::stops_ahead`).
+SHAPE_SECONDS, SHAPE_TAKES = 0.016, "0.9 0.95 0.001 0.5 2"
+FLOOR_SECONDS, FLOOR_TAKES = 0.0005, "0.9999 0.9999 0.001 0.5 2"
 # How much harder than the floor's push its friction holds (MuJoCo's
 # impratio, with elliptic cones): at 1, MuJoCo's soft friction let a planted
 # rear foot creep back 45 cm in 3 s at a fifth of its grip.

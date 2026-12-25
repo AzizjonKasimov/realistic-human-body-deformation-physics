@@ -1552,6 +1552,8 @@ class PairGpu:
             # Down, for how far up it is.
             task = torch.where(was_down, paid + pe.RISE_PAY * self._rise_share(X, hips_z), task)
             pay = torch.where(was_down, task - pe.RISE_EFFORT * effort / 2 - pe.RISE_JUMP * jump, pay)
+        # A world that broke, a joint of it no number any more, pays nothing and begins again.
+        pay = torch.where(finite[:, None], pay, 0.0)
         self.last = actions.clone()
         counted = punch & paid_on & ~self.p_counted
         self.p_counted |= counted
@@ -1614,7 +1616,7 @@ class PairGpu:
         again = (ended | ran_out.any(dim=1)) if self.rises else done.any(dim=1)
         final = torch.where(again[:, None, None], o, 0.0)
         names = pe.INFO_NAMES
-        infos = torch.stack([info[name] for name in names], dim=-1)
+        infos = torch.stack([info[name] for name in names], dim=-1).nan_to_num(0.0, 0.0, 0.0)
         self._clock("sights and tries' ends")
         self._shoves()
         # Every action, whether or not any try ended (those not begun again stay as they are): a

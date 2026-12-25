@@ -60,6 +60,9 @@ try {
     Invoke-Checked -Label "Its copy in MuJoCo" -Command {
         & $python -I tools\motion\mujoco\build_model.py --skeleton (Join-Path $Out "skeleton.json") --out $Out
     }
+    # The ways its fighters lie on the floor as a try of practice begins, of the body
+    # before (lying.py): made anew by the next practice that needs them.
+    Remove-Item -LiteralPath (Join-Path $Out "lying.npz") -ErrorAction Ignore
     Invoke-Checked -Label "MuJoCo compiles and plays it" -Command {
         & $python -I tools\motion\mujoco\export_skeleton.py --pair (Join-Path $Out "pair.xml") --out $Out --keep src\skeleton\moments.bin
     }

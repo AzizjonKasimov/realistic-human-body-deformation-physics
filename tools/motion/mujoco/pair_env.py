@@ -1195,6 +1195,8 @@ class PairPractice:
                 # business.
                 task = paid + RISE_PAY * self.rise_share(s)
                 pay = task - RISE_EFFORT * t["effort"] / steps - RISE_JUMP * jump
+            if broke:
+                pay = 0.0
             s.last = action.copy()
             # `paid` is the punch's landing and coming-back pay within `task`,
             # `unasked` the straight arms' cost before its price: for
