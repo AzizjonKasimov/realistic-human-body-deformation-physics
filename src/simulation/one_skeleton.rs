@@ -782,6 +782,86 @@ mod tests {
         )
     }
 
+    /// Each bone the skeleton moves as the engine's piece of it, the bone with
+    /// its flesh, against the skeleton's link: its kilograms, how far apart
+    /// their middles lie, in millimetres, and how hard each is to turn about
+    /// its own, in kg cm2; read as the fighters stand in their first step.
+    fn weighed(world: &mut World) -> Vec<(String, [f64; 2], f64, [f64; 2])> {
+        world.measure_bone_pieces();
+        let metres = world.metres();
+        let one = world.one_skeleton.as_ref().expect("its skeletons");
+        let (on, fighter) = (&one.fighters[0], &one.solved.fighters[0]);
+        let model = &one.solved.model;
+        (on.bones.iter())
+            .filter(|on| one.of_bone[on.bone].is_some())
+            .map(|on| {
+                let piece = world.bone_pieces[on.bone].as_ref().expect("its piece");
+                let link = &model.links[on.link];
+                let middle = fighter.place_on(model, on.link, link.centre);
+                let apart = libm::hypot(
+                    piece.centre.x * metres - middle[0],
+                    (world.floor_y - piece.centre.y) * metres - middle[1],
+                );
+                let kg = soft::KG_PER_MASS;
+                // A foot's toes are a link of their own here, and one piece
+                // with it in the engine.
+                let toes: f64 = (one.fighters[0].bones.iter())
+                    .filter(|toes| {
+                        toes.bone != on.bone
+                            && one.of_bone[toes.bone].is_none()
+                            && world.carrier(toes.bone) == on.bone
+                    })
+                    .map(|toes| model.links[toes.link].mass)
+                    .sum();
+                (
+                    crate::inspect::bone_name(world, on.bone),
+                    [piece.mass * kg, link.mass + toes],
+                    1000.0 * apart,
+                    [
+                        piece.inertia * kg * metres * metres * 1e4,
+                        link.turning * 1e4,
+                    ],
+                )
+            })
+            .collect()
+    }
+
+    /// `cargo test --release --lib print_pieces_against_links -- --ignored
+    /// --nocapture`: what each bone with its flesh weighs in the engine and in
+    /// the skeleton solved whole (`weighed`).
+    #[test]
+    #[ignore = "prints what the skeleton weighs against the engine; run with --ignored --nocapture"]
+    fn print_pieces_against_links() {
+        println!("bone: kg in the engine and in the skeleton, mm between their middles, kg cm2 to turn in each");
+        for (name, [mass, link_mass], apart, [turning, link_turning]) in
+            weighed(&mut fighters(true))
+        {
+            println!(
+                "  {name:<34} {mass:6.3} {link_mass:6.3} ({:+5.1}%)  {apart:5.1} mm  {turning:7.1} {link_turning:7.1} ({:+5.1}%)",
+                100.0 * (link_mass / mass - 1.0),
+                100.0 * (link_turning / turning - 1.0),
+            );
+        }
+    }
+
+    /// The skeleton moves bones that weigh what the engine's do with their
+    /// flesh, and are as hard to turn: a head measured before the boxers had
+    /// faces was 7% easier to turn, a neck 12%, and punches turned heads
+    /// farther (2026-12-25). After a change to the body that fails this,
+    /// `tools/motion/mujoco/refresh_skeleton.ps1` measures it anew.
+    #[test]
+    fn the_skeleton_weighs_what_the_engine_moves() {
+        for (name, [mass, link_mass], _, [turning, link_turning]) in weighed(&mut fighters(true)) {
+            let (heavier, harder) = (link_mass / mass - 1.0, link_turning / turning - 1.0);
+            assert!(
+                heavier.abs() < 0.005 && harder.abs() < 0.03,
+                "{name}: {:+.1}% as heavy, {:+.1}% as hard to turn",
+                100.0 * heavier,
+                100.0 * harder
+            );
+        }
+    }
+
     /// `cargo test --release --lib print_standing_on_skeletons -- --ignored
     /// --nocapture`: two fighters told nothing for four seconds, their
     /// skeletons solved joint by joint and whole.

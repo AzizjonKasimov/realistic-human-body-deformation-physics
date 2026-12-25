@@ -65,6 +65,15 @@ record = ["dep:rerun"]
 [patch.crates-io]
 quad-snd = { path = "vendor/quad-snd" }
 
+# For trying a change again and again (`cargo test --profile quick --lib ...`): a
+# changed file is built in seconds, where a release build takes over a minute,
+# and plays as fast, bit for bit alike (2026-12-25: 3.5 s against 80, and four
+# fights the same to the last digit).
+[profile.quick]
+inherits = "release"
+incremental = true
+codegen-units = 16
+
 # `cargo test` (verify.ps1's tests) builds the tests optimized, keeping the
 # dev profile's debug assertions and overflow checks: the same results (Rust
 # keeps floating point exact at every optimization level), in a fraction of
