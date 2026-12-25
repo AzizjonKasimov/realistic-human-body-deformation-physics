@@ -268,9 +268,7 @@ fn print_what_stops_a_fist() {
         let told: Vec<String> = (phases.iter())
             .map(|(name, x, y)| format!("{name} {x:+.1} {y:+.1}"))
             .collect();
-        let points = (bone.a.y - bone.b.y)
-            .atan2(bone.b.x - bone.a.x)
-            .to_degrees();
+        let points = libm::atan2(bone.a.y - bone.b.y, bone.b.x - bone.a.x).to_degrees();
         let landed = world.landed_punches().iter().any(|punch| punch.by == 0);
         println!(
             "step {step:2}: fist {:+5.1} {:+5.1} cm from the jaw, going {:+5.1} {:+5.1} m/s, points {points:+4.0} deg{}: {}",
