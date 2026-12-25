@@ -1728,6 +1728,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::profile::Joints;
 
+    mod apart;
     mod back;
     mod diagnosis;
     pub(crate) mod falls;

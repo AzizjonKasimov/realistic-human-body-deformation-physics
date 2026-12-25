@@ -32,7 +32,12 @@ as the engine's `print_one_leg` does (2026-12-20, the user: "the AI stands on
 one leg and somehow slides forward and pushes the opponent"): the share of the
 steps on one foot, how fast that foot slides, and how hard the floor bears it
 and pushes it along. A foot that slides forward with the body's weight on it
-and no push back from the floor is a fault of the floor. Read-only.
+and no push back from the floor is a fault of the floor.
+
+`--apart` reads how far apart the copy's fighters stand and what they were
+doing as they came nearer or went farther, as the engine's
+`print_how_far_apart` does (2026-12-25: on the skeleton solved whole the game's
+fighters stood farther apart than on today's). Read-only.
 """
 
 from __future__ import annotations
@@ -177,7 +182,76 @@ def feet_summary(rows: np.ndarray) -> None:
                   f"pushed it {foot[which, 7].mean():+.2f} of the weight forward on average")
 
 
-def play(policy: Path, folder: Path, seeds: list[int], spacing: float, feet: bool = False) -> list[dict]:
+# As `print_how_far_apart` reads the engine's fights: what a fighter was doing,
+# the first that holds, and how long a blow counts, in the engine's steps.
+DOING = ("just hit", "its punch just landed", "punching", "stepping in", "stepping back", "standing")
+JUST = 30
+
+
+class Apart:
+    """Reads after each of the engine's steps how far forward each fighter went
+    (body heights) and what it was doing, and the hips' distance each second."""
+
+    def __init__(self, world):
+        self.world, self.steps = world, 0
+        self.forward, self.time = np.zeros(len(DOING)), np.zeros(len(DOING))
+        self.gaps = []
+        self.hit, self.landed = [-JUST, -JUST], [-JUST, -JUST]
+        self.known = [None, None]
+        self.stood = [world.stands_at(k) for k in range(2)]
+
+    def read(self):
+        import fighter_env as fe
+        import pair_env as pe
+
+        for k, s in enumerate(self.world.sides):
+            punch = s.punch
+            if punch is not None and punch.landed_after is not None and self.known[k] is not punch:
+                self.known[k] = punch
+                self.landed[k] = self.hit[1 - k] = self.steps
+        for k, s in enumerate(self.world.sides):
+            at = self.world.stands_at(k)
+            if self.steps - self.hit[k] < JUST:
+                doing = 0
+            elif self.steps - self.landed[k] < JUST:
+                doing = 1
+            elif s.move in (pe.JAB, pe.CROSS):
+                doing = 2
+            elif s.move == fe.ADVANCE:
+                doing = 3
+            elif s.move == fe.RETREAT:
+                doing = 4
+            else:
+                doing = 5
+            self.forward[doing] += at - self.stood[k]
+            self.time[doing] += 1.0 / 60.0
+            self.stood[k] = at
+        if self.steps % 60 == 59:
+            self.gaps.append(self.world.apart())
+        self.steps += 1
+
+
+def apart_summary(fights: list[dict]) -> None:
+    """Prints what `print_how_far_apart` prints of the engine's fights; each
+    fight counts to its end, a fall's or a knockout's, scaled to 20 s."""
+    cm = 175.0
+    fighters = 2 * sum(f["apart"].steps for f in fights) / ENGINE_STEPS
+    gaps = []
+    for second in range(0, 20, 2):
+        still = [f["apart"].gaps[second] for f in fights if len(f["apart"].gaps) > second]
+        gaps.append(f"{np.mean(still):.2f}" if still else "-")
+    every = [gap for f in fights for gap in f["apart"].gaps]
+    print(f"  hips apart every 2 s from 1 s on, in body heights: {' '.join(gaps)}; on average {np.mean(every):.3f}")
+    thrown, landed = (sum(sum(f[what]) for f in fights) for what in ("punches", "landed"))
+    print(f"  punches thrown {thrown}, landed {landed} ({100 * landed / max(thrown, 1):.0f}%)")
+    for at, what in enumerate(DOING):
+        took = sum(f["apart"].time[at] for f in fights) / fighters
+        went = cm * sum(f["apart"].forward[at] for f in fights) / fighters
+        print(f"  {what:<24} {took:5.2f} s  {went:+7.1f} cm  {went / max(took, 1e-9):+6.1f} cm/s")
+
+
+def play(policy: Path, folder: Path, seeds: list[int], spacing: float, feet: bool = False,
+         apart: bool = False) -> list[dict]:
     """Plays each fight in the copy to its first fall, a knockout, or its end."""
     import torch
     import pair_env as pe
@@ -202,10 +276,12 @@ def play(policy: Path, folder: Path, seeds: list[int], spacing: float, feet: boo
         script = engine_keys(seed)
         step = [0]
         watch = Feet(world) if feet else None
+        gaps = Apart(world) if apart else None
 
-        def press(world=world, script=script, step=step, watch=watch):
-            if watch is not None:
-                watch.read()
+        def press(world=world, script=script, step=step, watch=watch, gaps=gaps):
+            for reader in (watch, gaps):
+                if reader is not None:
+                    reader.read()
             if step[0] < len(script):
                 for s, key in zip(world.sides, script[step[0]]):
                     if key != pe.NO_KEY:
@@ -230,6 +306,9 @@ def play(policy: Path, folder: Path, seeds: list[int], spacing: float, feet: boo
                 break
         if watch is not None:
             fight["feet"] = np.array([(seed, *row) for row in watch.rows])
+        if gaps is not None:
+            gaps.world, gaps.known = None, None
+            fight["apart"] = gaps
         fights.append(fight)
         who = "none" if fight["fell"] is None else "+".join("left right".split()[k] for k in fight["fell"])
         at = "" if fight["at"] is None else f" at {fight['at']:.2f} s"
@@ -272,6 +351,7 @@ def main():
     p.add_argument("--spacing", type=float, default=SPACING, help="body heights apart at the start")
     p.add_argument("--engine", type=Path, help="print_ai_falls's falls.csv for the same AI and fights")
     p.add_argument("--feet", action="store_true", help="also read how they stand on one foot and slide on it")
+    p.add_argument("--apart", action="store_true", help="also read how far apart they stand and what moves them")
     p.add_argument("--workers", type=int, default=1, help="fights played at once")
     args = p.parse_args()
     if "-" in args.seeds:
@@ -283,10 +363,10 @@ def main():
     if args.workers > 1:
         shares = [share for share in (seeds[k::args.workers] for k in range(args.workers)) if share]
         with ProcessPoolExecutor(len(shares)) as pool:
-            runs = [pool.submit(play, args.policy, args.folder, share, args.spacing, args.feet) for share in shares]
+            runs = [pool.submit(play, args.policy, args.folder, share, args.spacing, args.feet, args.apart) for share in shares]
             fights = sorted((f for run in runs for f in run.result()), key=lambda f: f["seed"])
     else:
-        fights = play(args.policy, args.folder, seeds, args.spacing, args.feet)
+        fights = play(args.policy, args.folder, seeds, args.spacing, args.feet, args.apart)
     copy_firsts = {f["seed"]: (f["at"] if f["fell"] is not None else None) for f in fights}
     knockouts = {f["seed"]: f["at"] for f in fights if f["knockout"]}
     summary("the copy", copy_firsts, seeds, knockouts)
@@ -294,6 +374,8 @@ def main():
         print(f"  a knockout ended {len(knockouts)} of the copy's fights before any fall")
     if args.feet:
         feet_summary(np.concatenate([f["feet"] for f in fights]))
+    if args.apart:
+        apart_summary(fights)
     if args.engine:
         engine = engine_first_falls(args.engine)
         summary("the engine", {s: engine[s][0] if s in engine else None for s in seeds}, seeds)
