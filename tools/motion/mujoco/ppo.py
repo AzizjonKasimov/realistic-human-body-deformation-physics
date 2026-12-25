@@ -432,6 +432,9 @@ def main():
                         help="a boxer's 2.9 kg behind every cross and 1.3 behind every jab (pair_env.PUNCH_WEIGHT), as before "
                              "2026-12-16, for a control: not the weight the arm carries along the punch (pair_env.ARM_WEIGHT, "
                              "as the engine's AI fighters')")
+    parser.add_argument("--fist-any-way", action="store_true",
+                        help="a fist lands whichever way it goes, as before 2026-12-26, for a control: not only while it goes "
+                             "the way it points (pair_env.FIST_WAY, as the game's)")
     parser.add_argument("--step-pay", choices=["hips", "body"], default="hips",
                         help="pay a step by how fast the hips go (as before) or the whole body's centre of mass, "
                              "so that bending forward no longer pays as a step back (pair_env.STEP_PAY)")
@@ -576,6 +579,7 @@ def main():
 
     if args.fixed_weight:
         pair_env.ARM_WEIGHT = False
+    pair_env.FIST_WAY = not args.fist_any_way
     pair_env.STEP_PAY = args.step_pay
     pair_env.PUNCH_STILL = not args.punch_hips_free
     pair_env.PUSHES = args.pushes

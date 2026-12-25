@@ -52,7 +52,8 @@ import numpy as np
 
 import fighter_env as fe
 from fighter_env import (ACT, ACTION_SECONDS, ARM_PLACES, CROSS, JAB, JOINTS, LEG_PLACES, NECK_AND_HEAD, OBS,
-                         STEPS_PER_ACTION, TRUNK_PLACES, Fighter, Punch, back_share, landing_share, strength_shares)
+                         STEPS_PER_ACTION, TRUNK_PLACES, Fighter, Punch, back_share, landing_share, step_physics,
+                         strength_shares)
 
 # How far apart the hips stand as a try starts, in body heights, one drawn
 # at random (`pairs::START_SPACINGS`).
@@ -191,6 +192,16 @@ BLOW_SECONDS = 0.008
 # 0 m/s, where the engine's same jab landed at 5.5 m/s (2026-12-14).
 LANDING_SPEED = 2.0
 FIST_REACH = 0.022
+# With `FIST_WAY`, as the game's fighters since 2026-12-24 (`World::no_landing`), a
+# fist lands only while its knuckles go the way it points, and how fast they go, which
+# way, and the weight behind them are read over the one physics step in which they
+# touch, as the game reads its substep. Off (`ppo.py --fist-any-way`, a control), any
+# way at all, read since the engine's step began, as before 2026-12-26: from 0.43 to
+# 0.49 body heights a jab's arm is still bent and its fist points up at 60 to 80
+# degrees while it goes forward and down under the chin, which the practice took for a
+# landing and the game does not. The AI had so never learned to avoid it, and of the
+# jabs of a player who only jabs 37% counted in the game's bouts.
+FIST_WAY = True
 # The neck's and the head's muscles switch on as the engine's do
 # (`fighter_env.switch_muscles`): with them, and the blow and the knuckles'
 # landing above, the same AI's landings on the head turned it 1.88 rad/s for
@@ -477,6 +488,8 @@ class Side:
         self.head_body = int(m.geom_bodyid[self.head_geom])
         self.hand_bodies = [int(m.geom_bodyid[g]) for g in self.hand_geoms]
         self.knuckles = [f.site(hand, "b") for hand in rig["hands"]]
+        # The other end of each hand's bone: the way from it to the knuckles is where the fist points.
+        self.hand_roots = [f.site(hand, "a") for hand in rig["hands"]]
         # Each arm's upper arm, forearm and hand, as bodies (`weight_behind_fist`).
         self.arm_parts = [np.array([int(m.site_bodyid[f.site(bone, "a")]) for bone in bones])
                           for bones in zip(rig["upper_arms"], rig["forearms"], rig["hands"])]
@@ -584,12 +597,7 @@ class PairPractice:
         s.up, s.down = self.up0 * strength, self.down0 * strength
         tight = r.uniform(0.8, 1.2) if vary else 1.0
         T = r.uniform(*fe.MUSCLE_TIMES) if vary else fe.MUSCLE_TIME_DEFAULT
-        K, D = self.K * tight, self.D * tight
-        m.actuator_gainprm[f.servo, 0] = K - D / T
-        m.actuator_biasprm[f.servo, 1] = -K
-        m.actuator_biasprm[f.servo, 2] = -D
-        m.actuator_dynprm[f.servo, 0] = T
-        m.actuator_gainprm[f.speed_act, 0] = D / T
+        f.tune(self.K * tight, self.D * tight, T)
         m.geom_friction[s.soles, 0] = r.uniform(*fe.SOLE_GRIP) if vary else self.base["friction"][s.soles[0], 0]
         load = s.extra * (r.uniform(0.5, 1.5) if vary else 1.0)
         if vary:
@@ -656,8 +664,8 @@ class PairPractice:
             s.punch, s.first_after_key = None, False
             s.keys = []
             s.last = np.zeros(ACT, dtype=np.float32)
-            s.knuckles_then = [d.site_xpos[k].copy() for k in s.knuckles]
-            s.arm_then = [d.xipos[parts].copy() for parts in s.arm_parts]
+            self._where_arms_are(s)
+            s.knuckles_began = s.knuckles_then
             s.seats, s.seat_speeds, s.seat_wanted = np.zeros(4), np.zeros(4), np.zeros(4)
             if s.f.turns_trunk:
                 d.ctrl[s.f.seat_act] = 0.0
@@ -821,6 +829,14 @@ class PairPractice:
         step = np.where(too_fast, (s.seat_speeds + np.sign(change) * most) * dt, step)
         s.seat_speeds = step / dt
 
+    def _where_arms_are(self, s: Side) -> None:
+        """Where side `s`'s knuckles and its arms' parts are, which a landing is
+        measured from (`FIST_WAY`: the physics step's beginning, else the engine
+        step's)."""
+        d = self.data
+        s.knuckles_then = [d.site_xpos[k].copy() for k in s.knuckles]
+        s.arm_then = [d.xipos[parts].copy() for parts in s.arm_parts]
+
     # -- an action ------------------------------------------------------
     def step(self, actions: np.ndarray):
         """Plays one action of each fighter (`actions`, 2 rows of 20); gives
@@ -835,6 +851,7 @@ class PairPractice:
         tally = [{"effort": 0.0, "guard": 0.0, "unasked": 0.0, "proper": 0.0, "tiring": 0.0} for _ in sides]
         steps = 0
         h = m.opt.timestep
+        strengths = [(s.up, s.down) for s in sides]
         for sub in range(STEPS_PER_ACTION):
             self._push_blows()
             for s in sides:
@@ -853,11 +870,13 @@ class PairPractice:
                     s.seats = s.seats + s.seat_speeds * h
                     d.ctrl[f.seat_act] = s.seats
                 shares = strength_shares(f.speeds() / self.fastest, f.speed_strength_joints)
+                if s.activation is None:
+                    f.begin_answering(s.up, s.down)
                 wanted = f.asked()
                 s.activation = fe.switch_muscles(s.activation, wanted, s.up, s.down, h, s.switching)
                 shares = shares * s.activation.reshape(-1)
                 f.set_strength(s.up * shares[:JOINTS], s.down * shares[JOINTS:])
-            mujoco.mj_step(m, d)
+            step_physics(m, d, [s.f for s in sides], strengths)
             if self.on_physics_step is not None:
                 self.on_physics_step()
             for s in sides:
@@ -870,13 +889,16 @@ class PairPractice:
                     continue
                 if self.knuckles_reach(s, punch.hand, self.other(k)) <= FIST_REACH:
                     p = d.site_xpos[s.knuckles[punch.hand]]
-                    speed = float(np.linalg.norm(p - s.knuckles_then[punch.hand])) / (h * (sub % 4 + 1))
+                    moved = p - s.knuckles_then[punch.hand]
+                    speed = float(np.linalg.norm(moved)) / (h if FIST_WAY else h * (sub % 4 + 1))
                     if speed <= LANDING_SPEED:
+                        continue
+                    if FIST_WAY and float(moved @ (p - d.site_xpos[s.hand_roots[punch.hand]])) <= 0.0:
                         continue
                     punch.landed_speed = speed
                     punch.landed_after = punch.age
-                    punch.landed_weight = self.weight_behind_fist(s, punch.hand, p - s.knuckles_then[punch.hand])
-                    self._start_blow(s, self.other(k), punch, p - s.knuckles_then[punch.hand])
+                    punch.landed_weight = self.weight_behind_fist(s, punch.hand, moved)
+                    self._start_blow(s, self.other(k), punch, moved)
                     if LANDED_ARM_PASSES:
                         self.arm_strikes(s, punch.hand, False)
                     if self.pay in ("damage", "rock", "hard", "cube"):
@@ -885,6 +907,9 @@ class PairPractice:
                         o.blows.append((len(o.spins) - 1 - sub % 4, s, punch))
             if self.pay in ("damage", "rock", "hard", "cube"):
                 self._measure_blows()
+            if FIST_WAY or sub % 4 == 3:
+                for s in sides:
+                    self._where_arms_are(s)
             if sub % 4 == 3:
                 # A step of the engine (1/60 s) has played: what its practice
                 # reads each step, and the players' keys.
@@ -916,7 +941,7 @@ class PairPractice:
 
     def weight_behind_fist(self, s: Side, hand: int, moved: np.ndarray) -> float:
         """The weight behind side `s`'s fist of `hand`, its knuckles having
-        moved `moved` since this engine step began (`ARM_WEIGHT`), as the
+        moved `moved` since `_where_arms_are` (`ARM_WEIGHT`), as the
         engine's (`World::weight_behind_fist`) over its substep: each of the
         arm's upper arm, forearm and hand moved through that time along the
         fist's way, by its mass, over the knuckles' own move that way, no less
@@ -1025,10 +1050,9 @@ class PairPractice:
 
     def _engine_step(self, k: int, s: Side, tally: dict) -> None:
         d, f = self.data, s.f
-        speeds = [float(np.linalg.norm(d.site_xpos[q] - then)) / (4 * self.model.opt.timestep)
-                  for q, then in zip(s.knuckles, s.knuckles_then)]
-        s.knuckles_then = [d.site_xpos[q].copy() for q in s.knuckles]
-        s.arm_then = [d.xipos[parts].copy() for parts in s.arm_parts]
+        now = [d.site_xpos[q].copy() for q in s.knuckles]
+        speeds = [float(np.linalg.norm(q - then)) / (4 * self.model.opt.timestep) for q, then in zip(now, s.knuckles_began)]
+        s.knuckles_began = now
         punch = s.punch
         hand = punch.hand if punch is not None else None
         if punch is not None and punch.age < fe.PUNCH_EFFORT_FREE:

@@ -95,6 +95,9 @@ def wrap(angle):
 # of vertebrae: used as an index, it stops the program rather than reading
 # some other joint.
 NO_JOINT = 2**31 - 1
+# More than any muscle gives (N m): an answering joint's pull is held within its
+# strength by `Fighter.answer`, not by MuJoCo.
+NO_LIMIT = 1e6
 
 
 class LongMuscle:
@@ -190,6 +193,14 @@ class Fighter:
             self.toes_most = np.array([meta["toes"]["press"][2], meta["toes"]["lift"]])
         self.root_x = m.jnt_qposadr[m.joint(prefix + "root_x").id]
         self.root_z = m.jnt_qposadr[m.joint(prefix + "root_z").id]
+        # The hinges whose muscles answer within the step (`answer`), if the copy
+        # names any, and how long each takes to change its pull by its whole
+        # strength; what they gave last and were asked for.
+        told = meta.get("answering", {})
+        self.answering = np.array([k for k, name in enumerate(meta["hinge_names"]) if name in told], dtype=int)
+        self.rise = np.array([told[meta["hinge_names"][k]] for k in self.answering])
+        self.given, self.wanted = np.zeros(len(self.answering)), np.zeros(len(self.answering))
+        self.pulling = np.array([k for k in self.single if k not in self.answering], dtype=int)
 
     # -- reading -------------------------------------------------------
     def own(self, site: int) -> np.ndarray:
@@ -272,15 +283,98 @@ class Fighter:
             asked[k] = (m.actuator_gainprm[servo, 0] * d.act[m.actuator_actadr[servo]]
                         + m.actuator_gainprm[speed, 0] * d.ctrl[speed]
                         + bias[0] + bias[1] * d.qpos[muscle.qadr].sum() + bias[2] * d.qvel[muscle.vadr].sum())
+        asked[self.answering] = self.wanted
         return asked
 
     def set_strength(self, up: np.ndarray, down: np.ndarray) -> None:
         """The most each hinge's muscles give now, up its turn and down it."""
-        m, one = self.model, self.single
+        m, one = self.model, self.pulling
         m.jnt_actfrcrange[self.jids[one], 1] = up[one]
         m.jnt_actfrcrange[self.jids[one], 0] = -down[one]
         for k, muscle in self.long.items():
             m.tendon_actfrcrange[muscle.tendon] = (-down[k], up[k])
+        self.now = (up[self.answering], down[self.answering])
+
+    def tune(self, K: np.ndarray, D: np.ndarray, T: float) -> None:
+        """Each hinge's muscles as stiff as `K` and as damped as `D`, their aims
+        following what the AI asks with the time constant `T` (`build_model.py`'s
+        `actuators`)."""
+        m, a = self.model, self.answering
+        m.actuator_gainprm[self.servo, 0] = K - D / T
+        m.actuator_biasprm[self.servo, 1] = -K
+        m.actuator_biasprm[self.servo, 2] = -D
+        m.actuator_dynprm[self.servo, 0] = T
+        m.actuator_gainprm[self.speed_act, 0] = D / T
+        if len(a):
+            # The answering ones pull in the solver alone (`answer`): a row of its
+            # own for each, set anew each step, and all of them solved together
+            # (MuJoCo's islands keep copies of the rows).
+            for actuators in (self.servo[a], self.speed_act[a]):
+                m.actuator_gainprm[actuators, 0] = 0.0
+                m.actuator_biasprm[actuators, :3] = 0.0
+            m.dof_frictionloss[self.vadr[a]] = 1.0
+            m.jnt_actfrcrange[self.jids[a]] = (-NO_LIMIT, NO_LIMIT)
+            m.opt.disableflags |= int(mujoco.mjtDisableBit.mjDSBL_ISLAND)
+        self.tuned = (K[a], D[a], T)
+
+    def _answers(self) -> tuple[np.ndarray, np.ndarray]:
+        """What the answering hinges' muscles ask for, held still over the step, and
+        how much less they pull for each unit their joint speeds up."""
+        m, d, a = self.model, self.data, self.answering
+        K, D, T = self.tuned
+        h = m.opt.timestep
+        turn, speed = d.qpos[self.qadr[a]], d.qvel[self.vadr[a]]
+        aim, told = d.act[m.actuator_actadr[self.servo[a]]], d.ctrl[self.servo[a]]
+        return K * (aim - (turn + h * speed)) + D * ((told - aim) / T - speed), h * (D + h * K)
+
+    def begin_answering(self, up: np.ndarray, down: np.ndarray) -> None:
+        """The answering muscles, of strengths `up` and `down`, already pulling with
+        what the joints ask as they stand and turn now."""
+        a = self.answering
+        if len(a):
+            self.wanted = self._answers()[0]
+            self.given = np.clip(self.wanted, -down[a], up[a])
+
+    def answer(self, up: np.ndarray, down: np.ndarray) -> None:
+        """The pull of the answering hinges' muscles, of strengths `up` and `down`, set
+        for the step being made, between `mj_step1` and `mj_step2`: as the joint will
+        stand and turn once the step is made, not as it did when the step began, no
+        harder than they are switched on for (`set_strength`) and no further from what
+        they gave last than they can go in a step (`rise`). As the game's skeleton has
+        it (`src/skeleton`, `Answer`), and for the same reason: MuJoCo damps muscles
+        within the step only while they pull under their strength, and muscles held to
+        a narrow band are at its edge nearly always, so that their pull turned round a
+        step late and shook the head. Each is a row of MuJoCo's friction in a joint:
+        a pull that falls as the joint speeds up, held between two limits, the middle
+        of which the servo gives."""
+        a = self.answering
+        if not len(a):
+            return
+        m, d = self.model, self.data
+        most = np.maximum(up[a], down[a]) * m.opt.timestep / self.rise
+        high = np.clip(self.now[0], self.given - most, self.given + most)
+        low = np.clip(-self.now[1], self.given - most, self.given + most)
+        pull, falls = self._answers()
+        middle, half = (low + high) / 2.0, np.maximum((high - low) / 2.0, 1e-6)
+        m.actuator_biasprm[self.servo[a], 0] = middle
+        rows = np.flatnonzero(d.efc_type == int(mujoco.mjtConstraint.mjCNSTR_FRICTION_DOF))
+        at = {int(d.efc_id[row]): row for row in rows}
+        rows = np.array([at[int(dof)] for dof in self.vadr[a]])
+        d.efc_D[rows], d.efc_R[rows] = falls, 1.0 / falls
+        d.efc_aref[rows] = (pull - middle) / falls
+        d.efc_frictionloss[rows] = half
+        self.answered_by = (pull, falls, middle, half)
+
+    def answered(self) -> None:
+        """What the answering muscles were asked for and gave over the step just made."""
+        a = self.answering
+        if not len(a):
+            return
+        pull, falls, middle, half = self.answered_by
+        self.wanted = pull - falls * self.data.qacc[self.vadr[a]]
+        self.given = np.clip(self.wanted, middle - half, middle + half)
+        # Read as every other muscle's pull is (`effort`).
+        self.data.actuator_force[self.servo[a]] = self.given
 
     def eyes_off(self, other: np.ndarray) -> float:
         """How far the face is turned up or down from the other fighter's, at
@@ -447,6 +541,20 @@ class Fighter:
         self.turn_to()
         self.data.act[self.model.actuator_actadr[self.servo]] = 0.0
         self.set_aims(np.zeros(JOINTS))
+
+
+def step_physics(m, d, fighters, strengths) -> None:
+    """A physics step of `fighters`, each of `strengths` (up, down), their answering
+    muscles solved in it (`Fighter.answer`)."""
+    if not any(len(f.answering) for f in fighters):
+        mujoco.mj_step(m, d)
+        return
+    mujoco.mj_step1(m, d)
+    for f, (up, down) in zip(fighters, strengths):
+        f.answer(up, down)
+    mujoco.mj_step2(m, d)
+    for f in fighters:
+        f.answered()
 
 
 # Practice ----------------------------------------------------------------
@@ -749,12 +857,7 @@ class Practice:
         tight = r.uniform(0.8, 1.2) if vary else 1.0
         T = r.uniform(*MUSCLE_TIMES) if vary else MUSCLE_TIME_DEFAULT
         K, D = self.K * tight, self.D * tight
-        servo, speed = self.f.servo, self.f.speed_act
-        m.actuator_gainprm[servo, 0] = K - D / T
-        m.actuator_biasprm[servo, 1] = -K
-        m.actuator_biasprm[servo, 2] = -D
-        m.actuator_dynprm[servo, 0] = T
-        m.actuator_gainprm[speed, 0] = D / T
+        self.f.tune(K, D, T)
         grip = r.uniform(*SOLE_GRIP) if vary else self.base["friction"][self.soles[0], 0]
         m.geom_friction[self.soles, 0] = grip
         load = self.extra * (r.uniform(0.5, 1.5) if vary else 1.0)
@@ -928,7 +1031,9 @@ class Practice:
             v = f.speeds() / self.fastest
             shares = strength_shares(v, f.speed_strength_joints)
             f.set_strength(self.up * shares[:JOINTS], self.down * shares[JOINTS:])
-            mujoco.mj_step(m, d)
+            if self.time == 0.0 and sub == 0:
+                f.begin_answering(self.up, self.down)
+            step_physics(m, d, [f], [(self.up, self.down)])
             if punch is not None and punch.landed_after is None:
                 on_head = self.fist_on_head(punch.hand)
                 on_guard = not on_head and not punch.proper_done and self.fist_on_guard(punch.hand)

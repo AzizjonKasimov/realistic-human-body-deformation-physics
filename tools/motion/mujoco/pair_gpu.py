@@ -11,7 +11,8 @@ Rows, columns and meanings are `PairList`'s: rows 2w and 2w + 1 are world
 w's two fighters, its first fighter's first; a world whose try ended begins again within `step`,
 its fighters' last sight of the old try in `final`. Every rule is `PairPractice`'s:
 - each physics step (a Warp kernel before MJWarp's step, `_pre_step`, and one after, `_post_step`,
-  the eight steps of an action captured in one CUDA graph): the blows under way pushed on, the
+  the eight steps of an action captured in one CUDA graph; for the muscles that answer within the
+  step, `Fighter.answer`, one in the middle of it, `_answer`): the blows under way pushed on, the
   aims set a moment late, the trunk's seats, each joint's muscles switched on as asked and no
   stronger than their speed lets them, the step, the heads' turning, a punch landing and its blow
   begun, and the blows measured and paid;
@@ -187,6 +188,10 @@ def _pre_step(
     push_at: wp.array3d(dtype=wp.vec3), push_way: wp.array3d(dtype=wp.vec3), push_momentum: wp.array3d(dtype=float),
     push_done: wp.array3d(dtype=int), shove: wp.array2d(dtype=float),
     has_toes: int, toes_act: wp.array2d(dtype=int), toes_asked: wp.array3d(dtype=float),
+    # The muscles that answer within the step (`_answer`): each hinge's place among them, or -1.
+    answer_at: wp.array(dtype=int), qadr: wp.array2d(dtype=int), a_k: wp.array3d(dtype=float),
+    a_d: wp.array3d(dtype=float), a_t: wp.array2d(dtype=float), a_asked: wp.array3d(dtype=float),
+    a_given: wp.array3d(dtype=float), a_now: wp.array3d(dtype=wp.vec2),
 ):
     """What `PairPractice.step` does before each physics step, one thread a world."""
     w = wp.tid()
@@ -267,8 +272,19 @@ def _pre_step(
                     v = qvel[w, vadr[k, j]] / fastest[j]
             a_up = float(1.0)
             a_down = float(1.0)
+            answers = answer_at[j]
+            if answers >= 0 and fresh != 0:
+                # Already pulling as asked (`Fighter.begin_answering`).
+                turns = qvel[w, vadr[k, j]]
+                aim = filtered[w, filtered_at[servo[k, j]]]
+                asks = (a_k[w, k, answers] * (aim - qpos[w, qadr[k, j]] - h * turns)
+                        + a_d[w, k, answers] * ((ctrl[w, servo[k, j]] - aim) / a_t[w, k] - turns))
+                a_asked[w, k, answers] = asks
+                a_given[w, k, answers] = wp.clamp(asks, -down[w, k, j], up[w, k, j])
             if switching[j] != 0:
                 wanted = actuator_force[w, servo[k, j]] + actuator_force[w, speed_act[k, j]]
+                if answers >= 0:
+                    wanted = a_asked[w, k, answers]
                 if t >= 0:
                     # A long muscle's from where it stands (`Fighter.asked`).
                     a = servo[k, j]
@@ -296,9 +312,68 @@ def _pre_step(
             limits = wp.vec2(-down[w, k, j] * _speed_strength(-v) * a_down, up[w, k, j] * _speed_strength(v) * a_up)
             if t >= 0:
                 ten_frcrange[w, t] = limits
+            elif answers >= 0:
+                a_now[w, k, answers] = limits
             else:
                 frcrange[w, jid[k, j]] = limits
         act_new[w, k] = 0
+
+
+@wp.kernel
+def _answer(
+    h: float, joint: wp.array(dtype=int), rise: wp.array(dtype=float), servo: wp.array2d(dtype=int),
+    qadr: wp.array2d(dtype=int), vadr: wp.array2d(dtype=int), filtered_at: wp.array(dtype=int),
+    qpos: wp.array2d(dtype=float), qvel: wp.array2d(dtype=float), filtered: wp.array2d(dtype=float),
+    ctrl: wp.array2d(dtype=float), friction_row: wp.array2d(dtype=int), bias: wp.array2d(dtype=vec10),
+    efc_d: wp.array2d(dtype=float), efc_aref: wp.array2d(dtype=float), efc_frictionloss: wp.array2d(dtype=float),
+    up: wp.array3d(dtype=float), down: wp.array3d(dtype=float), a_k: wp.array3d(dtype=float),
+    a_d: wp.array3d(dtype=float), a_t: wp.array2d(dtype=float), a_given: wp.array3d(dtype=float),
+    a_now: wp.array3d(dtype=wp.vec2), a_pull: wp.array3d(dtype=float), a_within: wp.array3d(dtype=wp.vec2),
+):
+    """`Fighter.answer`, one thread for each answering hinge of each fighter of each world, between
+    MJWarp's `step1`, which makes the solver's rows, and `step2`, which solves them."""
+    w, k, i = wp.tid()
+    j = joint[i]
+    a, dof = servo[k, j], vadr[k, j]
+    most = wp.max(up[w, k, j], down[w, k, j]) * h / rise[i]
+    given = a_given[w, k, i]
+    now = a_now[w, k, i]
+    low = wp.clamp(now[0], given - most, given + most)
+    high = wp.clamp(now[1], given - most, given + most)
+    stiff, damp = a_k[w, k, i], a_d[w, k, i]
+    aim, turns = filtered[w, filtered_at[a]], qvel[w, dof]
+    pull = stiff * (aim - qpos[w, qadr[k, j]] - h * turns) + damp * ((ctrl[w, a] - aim) / a_t[w, k] - turns)
+    falls = h * (damp + h * stiff)
+    middle, half = (low + high) / 2.0, wp.max((high - low) / 2.0, 1e-6)
+    gives = bias[w, a]
+    gives[0] = middle
+    bias[w, a] = gives
+    row = friction_row[w, dof]
+    if row >= 0:
+        efc_d[w, row] = falls
+        efc_aref[w, row] = (pull - middle) / falls
+        efc_frictionloss[w, row] = half
+    a_pull[w, k, i] = pull
+    a_within[w, k, i] = wp.vec2(middle - half, middle + half)
+
+
+@wp.kernel
+def _answered(
+    h: float, joint: wp.array(dtype=int), servo: wp.array2d(dtype=int), vadr: wp.array2d(dtype=int),
+    qacc: wp.array2d(dtype=float), a_k: wp.array3d(dtype=float), a_d: wp.array3d(dtype=float),
+    a_pull: wp.array3d(dtype=float), a_within: wp.array3d(dtype=wp.vec2),
+    a_asked: wp.array3d(dtype=float), a_given: wp.array3d(dtype=float), actuator_force: wp.array2d(dtype=float),
+):
+    """`Fighter.answered`, after the step."""
+    w, k, i = wp.tid()
+    j = joint[i]
+    falls = h * (a_d[w, k, i] + h * a_k[w, k, i])
+    asked = a_pull[w, k, i] - falls * qacc[w, vadr[k, j]]
+    within = a_within[w, k, i]
+    given = wp.clamp(asked, within[0], within[1])
+    a_asked[w, k, i] = asked
+    a_given[w, k, i] = given
+    actuator_force[w, servo[k, j]] = given
 
 
 @wp.kernel
@@ -310,6 +385,7 @@ def _post_step(
     body_rootid: wp.array(dtype=int), punch_weight: wp.array(dtype=float), arm_weight: int,
     arm_body: wp.array2d(dtype=int), arm_passes: int, arm_geom: wp.array3d(dtype=int),
     beside_bits: wp.array2d(dtype=int), contype: wp.array2d(dtype=int), conaffinity: wp.array2d(dtype=int),
+    fist_way: int, hand_root: wp.array2d(dtype=int),
     # MJWarp's arrays.
     site_xpos: wp.array2d(dtype=wp.vec3), geom_xpos: wp.array2d(dtype=wp.vec3), geom_xquat: wp.array2d(dtype=wp.quat),
     geom_size: wp.array2d(dtype=wp.vec3), xipos: wp.array2d(dtype=wp.vec3), xpos: wp.array2d(dtype=wp.vec3),
@@ -356,8 +432,14 @@ def _post_step(
             along = wp.clamp(wp.dot(point - a, ba) / wp.max(wp.dot(ba, ba), 1e-12), 0.0, 1.0)
             if wp.length(point - (a + along * ba)) - size[0] <= FIST_REACH:
                 moved = point - knuckles_then[w, k, hand]
-                speed = wp.length(moved) / (h * float(sub % 4 + 1))
-                if speed > LANDING_SPEED:
+                since = h * float(sub % 4 + 1)
+                lands = True
+                if fist_way != 0:
+                    # Only while it goes the way it points (`pair_env.FIST_WAY`).
+                    since = h
+                    lands = wp.dot(moved, point - site_xpos[w, hand_root[k, hand]]) > 0.0
+                speed = wp.length(moved) / since
+                if lands and speed > LANDING_SPEED:
                     p_landed[w, k] = 1
                     p_landed_sub[w, k] = sub
                     p_landed_speed[w, k] = speed
@@ -374,7 +456,7 @@ def _post_step(
                     way = wp.vec3(moved[0], 0.0, moved[2])
                     size_way = wp.length(way)
                     # The weight behind the fist (`weight_behind_fist`): its upper arm, forearm and
-                    # hand moved along the fist's way since this engine step began, by mass, over the
+                    # hand moved along the fist's way since `knuckles_then`, by mass, over the
                     # knuckles' own move, between the hand's mass and the arm's.
                     weight = punch_weight[hand]
                     if size_way >= 1e-9:
@@ -457,8 +539,8 @@ def _post_step(
                     if turn >= KNOCKOUT_TURN:
                         knocked_out[w] = 1
                     blow_on[w, o, i] = 0
-    # A step of the engine: where the knuckles were, for the next landings' speed.
-    if sub % 4 == 3:
+    # Where the knuckles were, for the next landings' speed (`PairPractice._where_arms_are`).
+    if fist_way != 0 or sub % 4 == 3:
         for k in range(2):
             for hand in range(2):
                 knuckles_then[w, k, hand] = site_xpos[w, knuckle[k, hand]]
@@ -589,6 +671,7 @@ class PairGpu:
         # The hinges with a joint of their own, and the long muscles of a back of vertebrae: each
         # one's joints, what share of a bend each takes and where each stands settled.
         self.single = _long(f0.single, dev)
+        self.answers_j = _long(f0.answering, dev)
         self.qadr = _long(both(lambda s: s.f.qadr[s.f.single]), dev)
         self.vadr = _long(both(lambda s: s.f.vadr[s.f.single]), dev)
         # The arms' joints, which tire: each one's place, arm, speed, rate and fastest (`PairPractice.tire`).
@@ -679,6 +762,12 @@ class PairGpu:
     def _load_model(self, mjm, sides, nconmax: int, njmax: int) -> None:
         W, dev = self.W, self.dev
         gpu = mujoco.MjModel.from_xml_path(str(self.folder / "pair.xml"))
+        # The hinges whose muscles answer within the step (`Fighter.answer`): a row of the solver's
+        # for each, and no limit of MuJoCo's.
+        self.answering = sides[0].f.answering
+        for s in sides:
+            gpu.dof_frictionloss[s.f.vadr[self.answering]] = 1.0
+            gpu.jnt_actfrcrange[s.f.jids[self.answering]] = (-fe.NO_LIMIT, fe.NO_LIMIT)
         # Every pair any world may let touch: each arm's geoms with their striking bits too.
         for s in sides:
             for arm in s.arm_geoms:
@@ -753,6 +842,14 @@ class PairGpu:
                 crossed_at[k, j, : len(muscle.qadr)] = muscle.qadr
         self.k_crossed, self.k_crossed_at = a(crossed), a(crossed_at)
         self.k_filtered_at = a(gpu.actuator_actadr)
+        answer_at = np.full(J, -1)
+        answer_at[self.answering] = np.arange(len(self.answering))
+        self.k_answer_at, self.k_qadr = a(answer_at), a(both(lambda s: none(s.f.qadr)))
+        # (Never launched with none: a place kept, since Warp takes no empty array.)
+        self.k_answer = a(self.answering if len(self.answering) else [0])
+        self.k_rise = a(sides[0].f.rise if len(self.answering) else [1.0], wp.float32)
+        self.pulls_plain = _float(answer_at < 0, self.dev)
+        self.k_fist_way, self.k_hand_root = int(pe.FIST_WAY), a(both(lambda s: s.hand_roots))
         self.ten_frcrange = m.tendon_actfrcrange if gpu.ntendon else wp.zeros((W, 1), dtype=wp.vec2)
         self.t_ten_frc = t(self.ten_frcrange)
         self.k_fastest = a(self.ref.fastest, wp.float32)
@@ -782,7 +879,11 @@ class PairGpu:
         i = lambda *shape: wp.zeros((W,) + shape, dtype=wp.int32)  # noqa: E731
         v = lambda *shape: wp.zeros((W,) + shape, dtype=wp.vec3)  # noqa: E731
         # What the kernels read and write (the practice, (world, fighter, ...)).
+        answers = max(len(self.answering), 1)
         self.k_state = dict(
+            a_k=f(2, answers), a_d=f(2, answers), a_t=f(2), a_asked=f(2, answers), a_given=f(2, answers),
+            a_pull=f(2, answers), a_now=wp.zeros((W, 2, answers), dtype=wp.vec2),
+            a_within=wp.zeros((W, 2, answers), dtype=wp.vec2),
             aims=f(2, J), toes_asked=f(2, 4), seat_aims=f(2, 4), delay=i(2), seats=f(2, 4), seat_speeds=f(2, 4), seat_wanted=f(2, 4),
             up=f(2, J), down=f(2, J), act=f(2, 2, J), act_new=i(2), push_on=i(2, 2), push_hand=i(2, 2),
             push_at=v(2, 2), push_way=v(2, 2), push_momentum=f(2, 2), push_done=i(2, 2), skull_angle=f(2),
@@ -848,13 +949,27 @@ class PairGpu:
             self.ten_frcrange, d.qpos, d.act, m.actuator_gainprm, m.actuator_biasprm,
             s["aims"], s["seat_aims"], s["delay"], s["seats"], s["seat_speeds"], s["seat_wanted"], s["up"], s["down"],
             s["act"], s["act_new"], s["push_on"], s["push_hand"], s["push_at"], s["push_way"], s["push_momentum"],
-            s["push_done"], s["shove"], int(self.has_toes), self.k_toes, s["toes_asked"]])
-        mjw.step(m, d)
+            s["push_done"], s["shove"], int(self.has_toes), self.k_toes, s["toes_asked"],
+            self.k_answer_at, self.k_qadr, s["a_k"], s["a_d"], s["a_t"], s["a_asked"], s["a_given"], s["a_now"]])
+        if len(self.answering):
+            mjw.step1(m, d)
+            hinges = (self.W, 2, len(self.answering))
+            wp.launch(_answer, dim=hinges, inputs=[
+                h, self.k_answer, self.k_rise, self.k_servo, self.k_qadr, self.k_vadr, self.k_filtered_at, d.qpos, d.qvel,
+                d.act, d.ctrl, d.dof_frictionadr, m.actuator_biasprm, d.efc.D, d.efc.aref, d.efc.frictionloss,
+                s["up"], s["down"], s["a_k"], s["a_d"], s["a_t"], s["a_given"], s["a_now"], s["a_pull"], s["a_within"]])
+            mjw.step2(m, d)
+            wp.launch(_answered, dim=hinges, inputs=[
+                h, self.k_answer, self.k_servo, self.k_vadr, d.qacc, s["a_k"], s["a_d"], s["a_pull"], s["a_within"],
+                s["a_asked"], s["a_given"], d.actuator_force])
+        else:
+            mjw.step(m, d)
         wp.launch(_post_step, dim=self.W, inputs=[
             sub, h, PAY_MODES[self.pay],
             self.k_facing, self.k_skull_a, self.k_skull_b, self.k_head_geom, self.k_head_body, self.k_knuckle,
             self.k_rootid, self.k_punch_weight, self.k_arm_weight, self.k_arm_body,
             self.k_arm_passes, self.k_arm_geom, self.k_beside_bits, self.contype, self.conaffinity,
+            self.k_fist_way, self.k_hand_root,
             d.site_xpos, d.geom_xpos, d.geom_xquat, m.geom_size, d.xipos, d.xpos, d.cvel, d.subtree_com, m.body_mass,
             m.body_inertia,
             s["skull_angle"], s["spins"], s["nspins"], s["p_on"], s["p_hand"], s["p_landed"], s["p_landed_sub"],
@@ -1063,8 +1178,15 @@ class PairGpu:
             put(self.t_mass, self.base_mass[b] * scale[:, k], (every, b))
             put(self.t_inertia, self.base_inertia[b] * scale[:, k, :, None], (every, b))
             K, D = self.K0 * tight[:, k], self.D0 * tight[:, k]
+            if len(self.answering):
+                # Those that answer pull in the solver alone (`Fighter.tune`).
+                put(s["a_k"], K[:, self.answers_j], (every, k))
+                put(s["a_d"], D[:, self.answers_j], (every, k))
+                put(s["a_t"], T[:, k, 0], (every, k))
+                K, D = K * self.pulls_plain, D * self.pulls_plain
             servo, speed = self.servo[k], self.speed_act[k]
             put(self.t_gain, K - D / T[:, k], (every, servo, 0))
+            put(self.t_bias, torch.zeros_like(K), (every, servo, 0))
             put(self.t_bias, -K, (every, servo, 1))
             put(self.t_bias, -D, (every, servo, 2))
             put(self.t_dyn, T[:, k].expand(W, J), (every, servo, 0))

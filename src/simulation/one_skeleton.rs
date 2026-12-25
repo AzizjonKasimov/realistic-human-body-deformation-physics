@@ -1,6 +1,9 @@
 //! The side-view fighters' skeletons moved whole (`crate::skeleton`), as
 //! MuJoCo moves the copy of them their AI practises in, in place of joint by
-//! joint (`Materials::one_skeleton`; a trial of 2026-12-25).
+//! joint (`Materials::one_skeleton`; a trial of 2026-12-25). It is the very
+//! skeleton they practise on: how much its parts weigh, how firmly its joints
+//! stop and the floor bears it, and how its neck is slowed are all read from the
+//! file the practice's copy is written into (`SKELETON`).
 //!
 //! Joint by joint, a fighter's bones are held to each other by soft ties
 //! (`soft.rs`, `sides.rs`, `spine.rs`), its muscles turn two of them against
@@ -24,7 +27,7 @@ use super::reading::fighter_of;
 use super::sides::BonePiece;
 use super::stance::speed_strength;
 use super::*;
-use crate::skeleton::{Answer, Model, Pulls, Skeletons, Softness};
+use crate::skeleton::{Answer, Model, Pulls, Skeletons};
 
 /// The skeleton as MuJoCo compiled it from the engine's own
 /// (`tools/motion/mujoco/export_skeleton.py`).
@@ -52,32 +55,6 @@ const HINGES: [&str; 16] = [
 /// Those of them whose muscles do not weaken with speed in the practice
 /// (`build_model.SPEED_STRENGTH_JOINTS`): the neck's and the head's.
 const STEADY: [usize; 2] = [2, 3];
-/// How firmly a joint stops at the ends of its range, as today's own do
-/// (`World::solve_joint_limit`, and a level of the back's ligaments,
-/// `spine::STOP_STIFFNESS`): nearly all of its turning past the end is taken
-/// within a substep, and it is brought back as fast as one allows. The
-/// practice's copy stops them 3 to 18 times softer: a limp body lying on its
-/// folded back bent it 59 degrees past its end, and a struck head went twice as
-/// far past its own and sprang back harder (2026-12-25).
-const STOP: [f64; 5] = [0.95, 0.99, 0.01, 0.5, 2.0];
-/// How firmly the floor bears the skeleton's shapes, as firmly as its joints
-/// stop: the flesh cannot go under the floor, so a bone that sinks into it comes
-/// out through the sole. The practice's floor gives: a foot stamped down at the
-/// end of a cross sank 12 mm for a moment, and its bone showed through whole
-/// skin in 4 of 400 random fights (2026-12-25).
-const FLOOR: [f64; 5] = [0.95, 0.99, 0.001, 0.5, 2.0];
-/// How much the neck's own discs and ligaments slow each of its two joints, in
-/// N m s/rad: 0.19 for the two in a row, where a model of the neck slows its 8
-/// small joints from the chest to the skull by 0.78 to 2.75 each, 0.17 in a row
-/// (PMC6023174, Table 1; a model's settings, not measured). The practice's copy has
-/// a turning weight of 0.01 kg m² there instead, against its muscles' shaking
-/// (`build_model.NECK_ARMATURE`), which muscles that build their force slowly
-/// need not (`skeleton::Answer`); with it a blow of 16 N s on the jaw turned the
-/// head by 23 rad/s, where the engine's own neck, fitted to real ones, lets it
-/// turn by 31. With neither the head turned as fast as that but sprang back
-/// twice as far, and the flesh of the neck and the chest tore several times as
-/// often as it had (`print_head_impulse`, `print_torn_places`, 2026-12-25).
-const NECK_DAMPING: f64 = 0.375;
 /// The trunk's slides, the shoulders' and the hips', by their hinges' places.
 const SEATS: [usize; 4] = [4, 10, 7, 13];
 /// How long muscles take to switch on and off, in seconds
@@ -191,25 +168,6 @@ impl World {
         }
         let mut model = Model::read(SKELETON);
         model.step = self.materials.fixed_dt / self.materials.substeps.max(1) as f64;
-        for joint in &mut model.joints {
-            joint.stop = Softness {
-                reference: [2.0 * model.step, 1.0],
-                impedance: STOP,
-            };
-        }
-        let floor = Softness {
-            reference: [2.0 * model.step, 1.0],
-            impedance: FLOOR,
-        };
-        model.floor.softness = floor;
-        for shape in &mut model.shapes {
-            shape.grip.softness = floor;
-        }
-        for place in STEADY {
-            let joint = model.joint(HINGES[place]);
-            let joint = &mut model.joints[joint];
-            (joint.armature, joint.damping) = (0.0, NECK_DAMPING);
-        }
         let metres = self.metres();
         let floor_y = self.floor_y;
         let in_metres = |at: Vec2| [at.x * metres, (floor_y - at.y) * metres];
@@ -900,9 +858,10 @@ mod tests {
         most
     }
 
-    /// A foot that comes down hard keeps its bone in its sole (`FLOOR`): at 3 and
-    /// 3.5 m/s no bone shows, where on the practice's softer floor 2.0 and 2.9
-    /// pixels of it did (3 is what the fights' check counts).
+    /// A foot that comes down hard keeps its bone in its sole: at 3 and 3.5 m/s no
+    /// bone shows, where on a floor as soft as the practice's was until 2026-12-26
+    /// (`build_model.FLOOR_SECONDS`) 2.0 and 2.9 pixels of it did (3 is what the
+    /// fights' check counts).
     #[test]
     fn a_stamping_foot_keeps_its_bone_in_its_sole() {
         for speed in [3.0, 3.5] {
@@ -978,9 +937,27 @@ mod tests {
         }
     }
 
+    /// Each of the left fighter's joints on its skeleton: how far it is turned,
+    /// in degrees, and what its muscles pull with, in newton metres up its turn.
+    fn pulls(world: &World) -> String {
+        let one = world.one_skeleton.as_ref().expect("its skeletons");
+        let (on, fighter) = (&one.fighters[0], &one.solved.fighters[0]);
+        let joints = HINGES.iter().zip(&on.hinges).map(|(name, hinge)| {
+            let [turn, _] = fighter.turned_by(&one.solved.model, hinge.pulls);
+            let given = match hinge.pulls {
+                Pulls::Joint(j) => fighter.muscles[j] + fighter.answered[j][0],
+                Pulls::LongMuscle(_) => fighter.pulls[hinge.servo] + fighter.pulls[hinge.pace],
+            };
+            format!("{name} {:+.2} {given:+.2}", turn.to_degrees())
+        });
+        joints.collect::<Vec<_>>().join(", ")
+    }
+
     /// `cargo test --release --lib print_standing_on_skeletons -- --ignored
     /// --nocapture`: two fighters told nothing for four seconds, their
-    /// skeletons solved joint by joint and whole.
+    /// skeletons solved joint by joint and whole; and how the left one's joints
+    /// stand and pull on the whole one, to set beside the practice's copy told
+    /// nothing (`stance_pulls.py`).
     #[test]
     #[ignore = "prints how the fighters stand; run with --ignored --nocapture"]
     fn print_standing_on_skeletons() {
@@ -994,6 +971,9 @@ mod tests {
                 if step < 3 || step % 20 == 19 {
                     let lines = [0, 1].map(|body| told(&world, body, starts[body]));
                     println!("{:4}: {} | {}", step + 1, lines[0], lines[1]);
+                    if on && step < 60 {
+                        println!("      {}", pulls(&world));
+                    }
                 }
             }
         }

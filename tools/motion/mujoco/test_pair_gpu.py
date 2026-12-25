@@ -137,6 +137,9 @@ def load_practice(gpu: PairGpu, worlds) -> None:
                 else:
                     host["act_new"][w, k] = 0
                     host["act"][w, k] = side.activation
+                if len(side.f.answering):
+                    host["a_k"][w, k], host["a_d"][w, k], host["a_t"][w, k] = side.f.tuned
+                    host["a_given"][w, k], host["a_asked"][w, k] = side.f.given, side.f.wanted
                 host["seats"][w, k], host["seat_speeds"][w, k] = side.seats, side.seat_speeds
                 host["seat_wanted"][w, k] = side.seat_wanted
                 host["skull_angle"][w, k] = side.skull_angle

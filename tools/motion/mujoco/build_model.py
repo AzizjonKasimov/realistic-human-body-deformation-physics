@@ -46,14 +46,21 @@ slides forward and up and turns, every joint turns about the same axis):
   which touch nothing else of it but the floor.
 - the soft flesh's hold on the wrists, which leaves the engine's short of
   their aims, as a spring and a damper (`FLESH_HOLD`), and turning mass on
-  the wrists, the back and the neck, whose muscles would otherwise shake
-  them from step to step (`WRIST_ARMATURE`, `BACK_ARMATURE`).
+  the wrists and the back, whose muscles would otherwise shake them from
+  step to step (`WRIST_ARMATURE`, `BACK_ARMATURE`);
+- the ends of the joints' ranges and the floor as firm as the game's
+  (`FIRM_SECONDS`), and a neck slowed by its discs and ligaments
+  (`NECK_DAMPING`), whose muscles build their force slowly: the joints of the
+  meta's `answering`, whose pull the gym solves within the step
+  (`fighter_env.Fighter.answer`).
 - a back of vertebrae (`Materials::fighter_spine`, the export's `spine`,
   2026-12-19): each of its nine joints a hinge with its own range and its
   discs' and ligaments' spring, and its two long muscles, in the places of
   the rods' hinges among the AI's 16, MuJoCo's fixed tendons: a servo on the
   sum of the joints a muscle crosses, pulling each of them alike, as the
   engine's do (`spine.rs`).
+The game's own fighters stand on this very skeleton (`one_skeleton.rs`, through
+`export_skeleton.py`), so what is set here holds for both; change it here alone.
 Not copied: the soft flesh and joints otherwise (the neck's and head's hold
 among them), tiring. The muscles' strength falling with speed
 (`muscle_speed_strength`) and, in the pair, their switching on and off
@@ -86,10 +93,21 @@ MUSCLE_TIME = 0.02
 TIMESTEP = 1.0 / 240.0
 # The sole's spheres: how thick, in metres.
 SOLE_RADIUS = 0.012
-# How stiffly the floor holds the soles: MuJoCo's contact time constant, in
-# seconds (its default, 0.02, let the soles sink 15 to 24 mm under the
-# fighter's weight; it must stay above two of the copy's steps).
-SOLE_CONTACT = 0.01
+# How firmly a joint stops at the ends of its range and the floor bears what
+# lies on it: within the two steps MuJoCo allows at least (`solref`), nearly all
+# of it at once (`solimp`). MuJoCo's own are 3 to 18 times softer: in the game a
+# limp body lying on its folded back bent it 59 degrees past its end, a struck
+# head went twice as far past its own and sprang back harder, and a foot stamped
+# down at the end of a cross sank 12 mm into the floor, its bone showing through
+# its sole (2026-12-25).
+FIRM_SECONDS = 2.0 * TIMESTEP
+STOP_TAKES = "0.95 0.99 0.01 0.5 2"
+# MuJoCo bears two shapes on each other midway between what the two ask for (4.1
+# has no weight of its own for either). With these the floor bears every shape as
+# firmly as a joint stops, and one fighter meets the other about as softly as with
+# MuJoCo's own 0.02 s, as flesh does.
+SHAPE_SECONDS, SHAPE_TAKES = 0.016, "0.9 0.95 0.001 0.5 2"
+FLOOR_SECONDS, FLOOR_TAKES = 0.0005, "0.9999 0.9999 0.001 0.5 2"
 # How much harder than the floor's push its friction holds (MuJoCo's
 # impratio, with elliptic cones): at 1, MuJoCo's soft friction let a planted
 # rear foot creep back 45 cm in 3 s at a fifth of its grip.
@@ -139,8 +157,8 @@ FLESH_HOLD = {"lead_wrist": (15.9, 1.15), "rear_wrist": (15.9, 1.15)}
 # speed their pull leaves lets them (`JointDrive::give_at_own_speed`).
 WRIST_ARMATURE = 0.0046
 WRIST_JOINTS = {"lead_wrist", "rear_wrist"}
-# Turning mass added to the back's two bends and to the neck's and head's
-# joints (armature, kg m^2), for the same fault (2026-12-19). MuJoCo damps a
+# Turning mass added to the back's two bends (armature, kg m^2), for the same
+# fault, which the neck had too (2026-12-19). MuJoCo damps a
 # muscle over the step itself only while it pulls under its strength; one
 # asked for more pulls its full strength for the whole step, and where the
 # pieces between two muscles are light enough (under half the damping times
@@ -152,12 +170,19 @@ WRIST_JOINTS = {"lead_wrist", "rear_wrist"}
 # `hold_check.py`; 0.013 with these), and the rods' back swung 93% past an
 # aim that the engine's settles at within 20%. Reckoned through a bend's
 # joints together, 0.1 is a few hundredths of the trunk's own turning mass.
-# The neck's is as little as does it: the scripted jab's landings turn the
-# struck head by 12.3 rad/s on average with 0.01, 15.6 with none, 10.1 with
-# 0.02, and 13.5 in the engine (`replay.py --blows`).
 BACK_ARMATURE = 0.1
-NECK_ARMATURE = 0.01
 BACK_JOINTS = {"lower_back", "middle_back"}
+# How much the neck's own discs and ligaments slow each of its two joints, in
+# N m s/rad: 0.19 for the two in a row, where a model of the neck slows its 8
+# small joints from the chest to the skull by 0.78 to 2.75 each, 0.17 in a row
+# (PMC6023174, Table 1; a model's settings, not measured). Until 2026-12-26 the
+# copy had a turning mass of 0.01 kg m^2 there instead, for the fault above, which
+# muscles solved within the step do not have (`fighter_env.Fighter.answer`): with
+# it a blow of 16 N s on the jaw turned the game's head by 23 rad/s, where the
+# engine's own neck, fitted to real ones, let it turn by 31. With neither the head
+# turned as fast as that but sprang back twice as far, and the flesh of the neck
+# and the chest tore several times as often as it had.
+NECK_DAMPING = 0.375
 NECK_JOINTS = {"neck", "head"}
 # How far a soft-pinned joint (the export's `pin`) may part before it stops,
 # in metres: the engine's soft hold has no stop, but its fibres tear long
@@ -416,13 +441,15 @@ def main():
     lines.append(f'  <compiler angle="radian" autolimits="true"/>')
     lines.append(f'  <option timestep="{TIMESTEP:.8f}" integrator="implicitfast" cone="elliptic" impratio="{IMPRATIO}" gravity="0 0 {-s["materials"]["gravity"]:.5f}"/>')
     lines.append('  <default>')
-    lines.append('    <geom contype="2" conaffinity="1" condim="3" friction="%.3f 0.005 0.0001" rgba="0.75 0.62 0.52 1"/>' % friction_rest)
-    lines.append('    <joint type="hinge" axis="0 -1 0" limited="true" actuatorfrclimited="true"/>')
+    lines.append('    <geom contype="2" conaffinity="1" condim="3" friction="%.3f 0.005 0.0001" solref="%g 1" solimp="%s" '
+                 'rgba="0.75 0.62 0.52 1"/>' % (friction_rest, SHAPE_SECONDS, SHAPE_TAKES))
+    lines.append(f'    <joint type="hinge" axis="0 -1 0" limited="true" actuatorfrclimited="true" '
+                 f'solreflimit="{FIRM_SECONDS:.10f} 1" solimplimit="{STOP_TAKES}"/>')
     lines.append('  </default>')
     lines.append('  <visual><global offwidth="1600" offheight="1200"/></visual>')
     lines.append('  <worldbody>')
     lines.append('    <light pos="0 -4 3" dir="0 1 -0.6" diffuse="0.9 0.9 0.9"/>')
-    lines.append(f'    <geom name="floor" type="plane" size="20 2 0.1" contype="1" conaffinity="1" friction="0.1 0.005 0.0001" solref="{SOLE_CONTACT} 1" rgba="0.35 0.35 0.38 1"/>')
+    lines.append(f'    <geom name="floor" type="plane" size="20 2 0.1" contype="1" conaffinity="1" friction="0.1 0.005 0.0001" solref="{FLOOR_SECONDS:g} 1" solimp="{FLOOR_TAKES}" rgba="0.35 0.35 0.38 1"/>')
     # A side view drawn flat, as the engine draws its fighters (orthographic,
     # 2.2 m tall), following the hips.
     lines.append('    <camera name="side" mode="trackcom" pos="0 -6 0.95" xyaxes="1 0 0 0 0 1" projection="orthographic" fovy="2.2"/>')
@@ -554,7 +581,7 @@ def main():
             f'stiffness="{toes["stiffness"]:.6g}" damping="{toes["damping"]:.6g}" armature="{TOES_ARMATURE:g}" actuatorfrclimited="false"/>',
             f'{indent}  <geom name="{name}" type="capsule" fromto="0 0 0 {fmt(tip - ball)}" size="{THINNEST}" contype="0" conaffinity="0"/>',
             f'{indent}  <geom name="{prefix}sole{foot}_2" type="sphere" pos="{fmt(tip - ball)}" size="{toes["round_m"]:.6f}" '
-            f'friction="{friction_feet:.3f} 0.005 0.0001" solref="{SOLE_CONTACT} 1" rgba="0.3 0.3 0.3 1"{touch}/>',
+            f'friction="{friction_feet:.3f} 0.005 0.0001" rgba="0.3 0.3 0.3 1"{touch}/>',
             f"{indent}</body>",
         ]
 
@@ -628,7 +655,7 @@ def main():
             if hinge in BACK_JOINTS:
                 extra += f' armature="{BACK_ARMATURE:g}"'
             if hinge in NECK_JOINTS:
-                extra += f' armature="{NECK_ARMATURE:g}"'
+                extra += f' damping="{NECK_DAMPING:g}"'
             if hinge in FLESH_HOLD:
                 spring, damper = FLESH_HOLD[hinge]
                 extra += f' stiffness="{spring:g}" springref="{h["turn"]:.6f}" damping="{damper:g}"'
@@ -652,7 +679,7 @@ def main():
                 roll = (f' condim="6"', f"{friction_feet * float(rests[index][at]):.6f}") if firm else ("", "0.0001")
                 out.append(
                     f'{inner}<geom name="{prefix}sole{index}_{at}" type="sphere" pos="{fmt(point - o)}" size="{sole_radius(index, at)}" '
-                    f'friction="{friction_feet:.3f} 0.005 {roll[1]}" solref="{SOLE_CONTACT} 1"{roll[0]} rgba="0.3 0.3 0.3 1"{touch}/>'
+                    f'friction="{friction_feet:.3f} 0.005 {roll[1]}"{roll[0]} rgba="0.3 0.3 0.3 1"{touch}/>'
                 )
             if index in toes_of:
                 out += toes_block(toes_of[index], index, o, inner, prefix, sole_bits)
@@ -836,6 +863,9 @@ def main():
         "speed_strength_joints": SPEED_STRENGTH_JOINTS,
         "firm_soles": firm,
         "switching_joints": SWITCHING_JOINTS,
+        # The hinges whose muscles take time to change how hard they pull, and how
+        # long by their whole strength (`JointDrive::rise`), in seconds.
+        "answering": {name: h["rise"] for name, h in zip(HINGE_NAMES, hinges) if h["rise"] > 0.0},
         # The angle between each hinge's two bones, as the copy is written,
         # less the turn the engine read there: turn = angle - this.
         "rest_own": [
