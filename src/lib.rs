@@ -1,4 +1,5 @@
 pub mod draw;
+mod face;
 pub mod inspect;
 mod mesh;
 mod profile;

@@ -200,6 +200,18 @@ pub fn bone_in_a_wound(world: &World, bone: &BoneSegment, at: Vec2) -> bool {
     })
 }
 
+/// The fastest an end of any bone moved over the step of `dt` seconds just taken,
+/// in metres a second. The tests of the fights measure by it too: worked out in
+/// another order there, it differed in its last digit now and then.
+pub(super) fn fastest_bone(world: &World, dt: f64) -> f64 {
+    (world.bones.iter())
+        .map(|bone| distance(bone.a, bone.previous_a).max(distance(bone.b, bone.previous_b)))
+        .fold(0.0, f64::max)
+        / dt
+        * world.mm_per_px()
+        * 0.001
+}
+
 /// Plays random fight `seed` for `seconds` between two side-view fighters
 /// built on `materials`, and says what it did.
 pub fn play_side_fight(seed: u64, seconds: f64, materials: Materials) -> SideFight {
@@ -249,14 +261,7 @@ pub fn play_side_fight_timed(
         world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
         let checked = clock.map(|clock| clock());
         feet.after_step(&world);
-        let fastest = world
-            .bones
-            .iter()
-            .map(|bone| distance(bone.a, bone.previous_a).max(distance(bone.b, bone.previous_b)))
-            .fold(0.0, f64::max)
-            / dt
-            * metres;
-        fight.fastest = fight.fastest.max(fastest);
+        fight.fastest = fight.fastest.max(fastest_bone(&world, dt));
         for (body, stray) in crate::inspect::strays(&world).iter().take(2).enumerate() {
             if stray.off > fight.flesh_off_px[body] {
                 fight.flesh_off_px[body] = stray.off;

@@ -20,6 +20,7 @@ Figures marked *checked* were read in the source itself while writing these test
 | Strikes with rods | Men 14.0-35.5 m/s, women 10.4-28.3 m/s at the peak | Trinh et al. 2018, ["Maximum striking velocities in strikes with steel rods"](https://doi.org/10.1007/s00414-017-1734-z). *Checked.* |
 | Energy of a strike | Average 67-312 J for men, 30-203 J for women, by the object swung | Sprenger et al. 2016, ["The influence of striking object characteristics on the impact energy"](https://doi.org/10.1007/s00414-015-1268-1). *Checked.* |
 | Knife slash | Up to 14.9 m/s (95th percentile 9.9) and 212 N | Bleetman et al. 2003, ["Wounding patterns and human performance in knife attacks"](https://doi.org/10.1016/j.jcfm.2003.09.005). *Checked.* |
+| The arm behind a tool | Men push forward with both hands with 110 N where the floor gives little grip, 200 N on a floor of ordinary grip (friction about 0.6), and 310 N where it grips well (over 0.9); with one hand and the shoulder braced, 240 N. 30 young men pushed a handle with 155-169 N at 0.5-1.3 m above the floor and 115 N at 1.6 m (friction 0.48). The engine's arm pushes with 200 N at most | [FAA Human Factors Design Standard, chapter 14](https://hf.tc.faa.gov/hfds/download-hfds/hfds_pdfs/Ch14_Anthropometry_and_biomechanics_Oct2009.pdf), Exhibit 14.5.3.1, from MIL-HDBK-759B; Chen et al. 2011, [Industrial Health 49:696](https://www.jniosh.johas.go.jp/en/indu_hel/doc/IH_49_6_696.pdf). *Checked.* |
 | Sledgehammer | No study measured a sledgehammer swing. The scenarios take a hard swing as about 10 m/s, inside the energies people deliver | - |
 | Punch | Untrained men's hardest punch 8.0 ± 1.2 m/s (5.7-11.1), with about 2.9 kg behind it ([Punches](#punches)) | Adamec et al. 2021. *Checked.* |
 
@@ -107,6 +108,9 @@ In the engine a break comes out open only when the blow goes far enough past the
 | Slash depth | Most facial slash and stab injuries were superficial; 16 of 214 people had a significant vessel injury | Steel et al. 2021, ["A 10-year study of penetrating head and neck injury"](https://pmc.ncbi.nlm.nih.gov/articles/PMC8215095/). *Checked.* |
 | Cuts gape | Skin is under tension, so a cut opens as it is released | Wu et al. 2012, "Interactive residual stress modeling for soft tissue simulation". *Checked.* |
 | Flesh over the skull | Living men measured by ultrasound: the scalp and the forehead about 6 mm, the bridge of the nose 7, the upper lip 12, the chin 11, under the chin 7.5, over the angle of the jaw about 14 | De Greef et al. 2006, [Forensic Sci Int](https://doi.org/10.1016/j.forsciint.2006.02.034); Stephan and Simpson 2008. *From a research summary.* |
+| The shape of a man's head | 2,543 men at work in the US, 1754 mm tall on average: 122.7 mm from the chin to the root of the nose, the nose 52.0 long and standing out 21.1, the head 197.3 long | Zhuang and Bradtmiller 2005, [J Occup Environ Hyg](https://doi.org/10.1080/15459620500324727). *Checked (its Table VI).* |
+| How far a head tips | Young men bend their heads through about 130 degrees from front to back, some 60 of them back, so the skin of the throat must be loose | Sforza et al. 2002, [Clin Biomech](https://doi.org/10.1016/s0268-0033(02)00071-2). *Checked (abstract).* |
+| The nose under a blow | It is as likely as not to break at 450 to 850 N; before its bone bears the blow, the gristle in front takes under 3% of an impact of 4 to 16 J. The fighters' nose gives and springs back, and does not break yet | Cormier et al. 2010, [PMC3242551](https://pmc.ncbi.nlm.nih.gov/articles/PMC3242551/). *Checked.* |
 | Flesh over the knuckles | No study measures it: the skin of the back of the hand is 1-1.5 mm thick and the extensor tendon's hood over a knuckle 1.5-2, about 3.5 mm in all | An estimate from those parts. |
 | How far flesh over bone gives | Skin and fat stiffen sharply as they are pressed, the faster the more, and the face's flesh is only a short cushion in front of the bone; no study gives how far it gives before bone meets bone, taken as 50-70% of its thickness | Comley and Fleck 2012, [Int J Impact Eng](https://doi.org/10.1016/j.ijimpeng.2011.12.009); Huempfner-Hierl et al. 2015, [Head Face Med](https://doi.org/10.1186/s13005-015-0078-5). *From a research summary.* |
 
@@ -114,12 +118,12 @@ In the engine a break comes out open only when the blow goes far enough past the
 
 | Weight | How deep it goes | Into a belly of 21 to 27 kN/m |
 | --- | --- | --- |
-| Sledgehammer, 5.6 kg with the arms' share, 2.5 m/s, 17 J | 56 mm (99 before) | 36 to 41, and more for its soft first 45 mm |
-| The same at 5 m/s, 70 J | 78 mm (125) | 72 to 82 |
-| The same at 10 m/s, 280 J | 118 mm (180) | 144 to 163, less at a speed at which a belly is firmer |
-| Fist, 2.9 kg, 8.5 m/s, 105 J | 92 mm (154) | 88 to 100 |
-| Bar, 32 kg, 3 m/s, 144 J | 100 mm (165) | 103 to 117 |
-| Cavanaugh's bar, 32 kg, 6.1 m/s | 1.0, 1.5 and 2.2 kN at 40, 60 and 80 mm; before, it went through him at 1.1 kN | 0.8 to 1.1, 1.3 to 1.6, and 1.7 to 2.2 kN |
+| Sledgehammer, 5.6 kg with the arms' share, 2.5 m/s, 17 J | 51 mm (99 before) | 36 to 41, and more for its soft first 45 mm |
+| The same at 5 m/s, 70 J | 72 mm (125) | 72 to 82 |
+| The same at 10 m/s, 280 J | 109 mm (180) | 144 to 163, less at a speed at which a belly is firmer |
+| Fist, 2.9 kg, 8.5 m/s, 105 J | 91 mm (154) | 88 to 100 |
+| Bar, 32 kg, 3 m/s, 144 J | 89 mm (165) | 103 to 117 |
+| Cavanaugh's bar, 32 kg, 6.1 m/s | 1.3, 1.6 and 2.0 kN at 40, 60 and 80 mm; before, it went through him at 1.1 kN | 0.8 to 1.1, 1.3 to 1.6, and 1.7 to 2.2 kN |
 
 Past about 10 cm the rod nears his backbone and he pushes back harder. Whole pieces cut from the front wall of dead bodies stretch 11 to 32% at 16 N (Junge et al. 2001, [Hernia](https://doi.org/10.1007/s100290100019)), and the sheath of its straight muscles is 14 cm wide and 22 cm long from the breastbone to the pubic bone (DeGeorge et al. 2017, [Ann Plast Surg](https://doi.org/10.1097/SAP.0000000000001029)); a boxer's muscles tense his more. Blunt blows split skin over bone, and nothing hard lies behind the front of a belly: a blow presses its flesh a fifth as hard as flesh over bone, by the root of the two stiffnesses (24 and 600 kN/m), and crushes none of it. So a slow hammer, a bat and a fist leave it closed in all of 45 runs each, and a hard swing of the hammer in most.
 
@@ -324,11 +328,12 @@ The engine draws an injury the way it would look on a real person, neither toned
 - **Bleeding follows what was cut.** Wounds that miss arteries bleed at most 10 ml a minute each (grades 1-2), an open fracture's marrow at most 50, and a cut artery at least 10. The rate is the average since the body first lost blood (`ScenarioResult::bleeding_ml_per_min`), shared among the wounds open at once unless an artery is cut, since the scale grades each bleeding site.
 - **A knife never breaks a long bone** (upper arm, forearm, thigh, shin).
 - **Broken bone stays in the body.** No piece of broken bone may end up more than three point spacings (about 11 cm) from all flesh (`bone_pieces_out`); at worst a broken end pokes out through the skin. A segment thrown clear of a limb comes only from high-energy injuries (Hu et al. 2024). A closed break's pieces belong inside the skin, as does every whole bone; the sweep reports how often one ends up outside it (`closed_pieces_out`, `whole_bones_out`), since a hard blow can still squeeze the flesh off a bone, but does not yet fail a run for it.
-- **Struck flesh moves at most twice as fast as the tool that hit it,** the limit of a perfectly elastic collision; faster flesh means the simulation flung it. When the boxer punches, his fist counts as the tool, since his own flesh moves as fast as his fist.
+- **Struck flesh moves at most twice as fast as the tool that hit it,** the limit of a perfectly elastic collision; faster flesh means the simulation flung it. It counts by how fast it goes past the bones it hangs on (`ScenarioResult::max_thrown_speed`), so the skin of a hand he throws out to catch himself is not flung, however fast the hand goes; a scrap already torn away, which nothing draws and no tool meets, counts half (`FleshPlaces::thrown`): on its last fiber it is whipped along faster, unseen; a whole bone that goes too fast trips the watchdog `flung` by itself.
 
 ## How the scenarios use this
 
 - Each scenario whose play can injure lists what it does in real life, and every scenario follows the rules above. Each check says how often an outcome happens: never, rarely (in at most a third of runs), sometimes (in some runs but not all), usually (in at least half), or always.
+- Every blow comes once he stands still (`STANDS` in `src/scenarios/plays.rs`, 1.7 s in). The AI takes him after a second, and for a quarter of a second his arms jump into its guard at up to 2.4 m/s; until 2026-12-25 most blows came just then, and met a guard that came to meet them. The random blows and the wild plays still strike him from his first moment on.
 - One run can only judge never and always. The sweep (`strike_scenarios --sweep`) judges the rest over 45 replays of each scenario: the swing moved slightly along and across its path, on bones 20% weaker, as tuned, and 25% stronger, since real bones differ that much between people.
 - Counts with no real-world meaning, like torn mesh links or skin flaps, are not checked. `compare.ps1` still reports every change in them, so a change can be looked at in captures.
 - A check the engine cannot meet yet is marked as a known gap, with why. The sweep reports known gaps on their own and does not count them as mismatches. None is open: the last two, both because the boxer's belly gave way twice as far as a real one, closed on 2026-12-24 ([Flesh and skin](#flesh-and-skin), The belly).

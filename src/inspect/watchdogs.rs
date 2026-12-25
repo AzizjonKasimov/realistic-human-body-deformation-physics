@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use super::bare::{bare_bones, shows_through_whole_skin};
 use super::blame::BlameTarget;
 use super::names::{subject_name, subject_spec};
-use crate::scenarios::{inside_the_skin, BLOOD_VOLUME_ML, LIVING_SPEED};
+use crate::scenarios::{inside_the_skin, FleshPlaces, BLOOD_VOLUME_ML, LIVING_SPEED};
 use crate::simulation::{Subject, Vec2, World, BONE_SHOWS_PX};
 
 /// What a watchdog checks.
@@ -243,7 +243,7 @@ const TURNED_OVER: f64 = 0.25;
 /// The watchdogs over one run, fed each frame with [`Watchdogs::check`].
 #[derive(Clone, Debug, Default)]
 pub struct Watchdogs {
-    last_points: Vec<Vec2>,
+    last_flesh: FleshPlaces,
     last_bones: Vec<Vec2>,
     fastest_tool: f64,
     /// The farthest any piece of broken bone got from all flesh so far.
@@ -292,7 +292,7 @@ impl Watchdogs {
     }
 
     fn remember(&mut self, world: &World) {
-        self.last_points = world.points().iter().map(|point| point.position).collect();
+        self.last_flesh = FleshPlaces::of(world);
         self.last_bones = world
             .bones()
             .iter()
@@ -366,11 +366,10 @@ impl Watchdogs {
                 );
                 continue;
             }
-            let Some(&last) = self.last_points.get(index) else {
-                continue;
-            };
-            let speed = span(point.position, last) / dt;
-            if !point.pinned && speed > limit {
+            // The skin of a hand he swings goes as fast as its bone, which is
+            // watched below: only what is thrown past its bones counts here.
+            let speed = self.last_flesh.thrown(world, index);
+            if speed > limit {
                 self.trip(
                     Watchdog::Flung,
                     Subject::Point(index),

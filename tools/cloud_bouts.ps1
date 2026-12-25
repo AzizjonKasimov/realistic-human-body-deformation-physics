@@ -14,8 +14,9 @@ leave this PC free: six more seeds on both sides, 252 one-minute bouts, took
 about 10 minutes.
 
 Both engine commits, and the game's, must be on GitHub: commit and push the
-engine's branch first. Prints each side's punches, winners, early ends, falls,
-and bone shown (each with its bout and second, to replay here with RP_LEVEL,
+engine's branch first. Prints each side's punches, how many of each scripted
+player's landed hard enough to count, winners, early ends, falls, and bone
+shown (each with its bout and second, to replay here with RP_LEVEL,
 RP_PLAYER and RP_SEED), with how often chance alone would part the two that
 far (tools\bouts_sum.py). Only starts a run on GitHub and writes what it played
 to -Out; needs gh, signed in, and Python (py -3).

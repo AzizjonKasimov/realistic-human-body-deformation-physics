@@ -160,26 +160,67 @@ pub(crate) fn sweep_variants(quick: bool) -> Vec<(f64, f64, f64)> {
         .collect()
 }
 
-/// Replays each scenario as each of [`sweep_variants`] plays it, on all
-/// cores, and reports the spread; or, as `share` says, plays a part of the
-/// runs, or reports parts played before.
+/// How far `--aims` moves each swing either way, along its path and across it,
+/// in body heights: twice as far as the sweep.
+const AIMS_REACH: f64 = 0.02;
+
+/// Which runs a sweep plays of each scenario.
+#[derive(Clone, Copy)]
+pub(crate) enum Runs {
+    Whole,
+    Quick,
+    /// This many, each aimed at a place of its own.
+    Aims(usize),
+}
+
+impl Runs {
+    /// Each run as (along, across, strength). `Aims` spreads its runs evenly
+    /// over the spot whatever their number (Roberts's R2 sequence), on bones of
+    /// each strength in turn.
+    fn variants(self) -> Vec<(f64, f64, f64)> {
+        let count = match self {
+            Runs::Whole => return sweep_variants(false),
+            Runs::Quick => return sweep_variants(true),
+            Runs::Aims(count) => count,
+        };
+        let place = |run: usize, step: f64| {
+            // As --variant reads it back from the CSV.
+            let place = ((run as f64 + 0.5) * step).fract() * 2.0 - 1.0;
+            (place * AIMS_REACH * 1.0e4).round() / 1.0e4
+        };
+        (0..count)
+            .map(|run| {
+                (
+                    place(run, 0.754_877_666_246_693),
+                    place(run, 0.569_840_290_998_053),
+                    SWEEP_STRENGTH[run % SWEEP_STRENGTH.len()],
+                )
+            })
+            .collect()
+    }
+}
+
+/// Replays each scenario as each of `played`'s runs, on all cores, and reports
+/// the spread; or, as `share` says, plays a part of the runs, or reports parts
+/// played before.
 pub(crate) fn sweep(
     selected: &[Scenario],
     output_dir: &Path,
     custom: bool,
-    quick: bool,
+    played: Runs,
     share: &Share,
 ) {
-    let variants = sweep_variants(quick);
+    let variants = played.variants();
     let jobs: Vec<(usize, (f64, f64, f64))> = (0..selected.len())
         .flat_map(|index| variants.iter().map(move |&variant| (index, variant)))
         .collect();
     let base = rp::scenarios::set_materials();
-    let set = format!(
-        "a {}sweep of {}",
-        if quick { "quick " } else { "" },
-        named(selected)
-    );
+    let kind = match played {
+        Runs::Whole => "a sweep".to_string(),
+        Runs::Quick => "a quick sweep".to_string(),
+        Runs::Aims(count) => format!("a sweep of {count} aims"),
+    };
+    let set = format!("{kind} of {}", named(selected));
     let Some(runs) = share.results(&set, &jobs, output_dir, |&(index, variant)| {
         SweepRun::play(index, &selected[index], variant, base)
     }) else {
@@ -243,10 +284,14 @@ pub(crate) fn sweep(
             settings.join(", ")
         ));
     }
-    if quick {
-        report.push_str(
+    match played {
+        Runs::Whole => {}
+        Runs::Quick => report.push_str(
             "Quick sweep: 9 runs a scenario (3 along, 3 bone strengths); the full sweep judges a change.\n",
-        );
+        ),
+        Runs::Aims(count) => report.push_str(&format!(
+            "{count} aims a scenario, up to {AIMS_REACH} body heights off either way; the full sweep judges a change.\n",
+        )),
     }
     let mut mismatches = Vec::new();
     let mut gaps = Vec::new();

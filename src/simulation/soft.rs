@@ -350,6 +350,7 @@ impl World {
     pub(super) fn solve_motion(&mut self, dt: f64, width: f64, floor_y: f64) {
         let usual = self.materials.substeps.max(1);
         let finer = self.finer_substeps(dt);
+        self.finer = finer;
         let substeps = usual * finer;
         if finer > 1 {
             self.materials.substeps = substeps;
@@ -466,6 +467,7 @@ impl World {
                 });
                 self.timed("joint muscles", |world| world.solve_joint_drives(h));
                 self.timed("limbs clash", |world| world.solve_clashes(h));
+                self.timed("tool contact", |world| world.solve_press_on_bones(h));
                 self.timed("joints", |world| world.solve_soft_joints(h));
                 // The bones the holds, the joints and their muscles moved
                 // this pass carry their flesh with them (`sides.rs`), before
@@ -480,7 +482,6 @@ impl World {
                 };
                 self.timed(wall, |world| world.solve_front_walls(h));
                 self.timed("tool contact", |world| world.solve_press(h));
-                self.timed("tool contact", Self::solve_tool_contact);
                 self.timed("bones", Self::solve_bones);
                 self.timed("fragment-bone", Self::solve_bone_fragment_bone_contacts);
                 self.timed("fragment-tissue", Self::solve_bone_fragment_tissue_contacts);
@@ -555,6 +556,7 @@ impl World {
         self.join_substeps(substeps);
         self.end_skeletons_step();
         if finer > 1 {
+            self.finer = 1;
             self.materials.substeps = usual;
             self.scale_soft_impulses(finer as f64);
         }
@@ -570,7 +572,6 @@ impl World {
         self.loose_flesh.clear();
         self.side_flesh.clear();
         self.side_bones.clear();
-        self.tool_pressed.clear();
         self.solver_dt = dt;
         self.solver_progress = 1.0;
         self.mark_trace_time(1.0);

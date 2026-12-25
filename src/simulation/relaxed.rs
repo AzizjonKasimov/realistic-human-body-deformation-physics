@@ -379,3 +379,46 @@ fn print_limp_arms() {
     });
     println!("{}", told.join("\n"));
 }
+
+/// A knocked-out fighter's head hangs: with its trunk held as it stands, the chin
+/// sinks toward the chest and stays there. Relaxed men's necks bend to the end of
+/// their range under less than 10 N m (McGill et al. 1994,
+/// doi:10.1016/0268-0033(94)90021-3), and the head, its middle in front of the
+/// neck, weighs on it with 1.5 N m upright and more the further it leans. While
+/// the pull that holds the skin's outline pushed the skull and nothing back
+/// (`World::pull_outline_round`), it held the head up with twice its weight: a
+/// limp head came 25 degrees forward, one with a face 13 back, and a knocked-out
+/// boxer sat on as if he hung by his hair.
+#[test]
+fn a_knocked_out_fighters_head_hangs_forward() {
+    let mut world = create_side_fighters_with(Materials::default(), 1.3, &built_in_body());
+    world.drop_fighter(0, 60.0, 0.0);
+    let rig = world.bodies[0].fighter.clone().expect("a fighter");
+    let hangs = [rig.skull, rig.cervical];
+    for (index, bone) in world.bones.iter_mut().enumerate() {
+        bone.pinned |= bone.body == 0 && !hangs.contains(&index);
+    }
+    for (point, hold) in world.points.iter_mut().zip(&world.point_holds) {
+        point.pinned |= point.body == 0 && !hangs.contains(&hold.posture.bones[0]);
+    }
+    let lean = |world: &World| {
+        let skull = world.bones[rig.skull];
+        libm::atan2(skull.b.x - skull.a.x, skull.a.y - skull.b.y).to_degrees()
+    };
+    let stood = lean(&world);
+    let dt = world.materials.fixed_dt;
+    let mut leaned = Vec::new();
+    for _ in 0..4 {
+        for _ in 0..30 {
+            world.step(dt, &InputState::default(), crate::scenarios::SCENARIO_WIDTH);
+        }
+        leaned.push(lean(&world) - stood);
+    }
+    println!("each half second, the head leans further forward by {leaned:.0?} degrees");
+    for forward in &leaned[1..] {
+        assert!(
+            (15.0..70.0).contains(forward),
+            "the head hangs {forward:.0} degrees further forward than it stood"
+        );
+    }
+}

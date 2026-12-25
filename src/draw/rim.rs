@@ -32,6 +32,10 @@ pub struct SkinRim {
     pub(super) sheets: Vec<(u8, u8)>,
     /// What each of `sheets` wears.
     pub(super) clothes: Vec<Cloth>,
+    /// The fighters' faces (`face.rs`).
+    faces: Vec<Face>,
+    /// Per point: how much it is the head's (`face::heads`).
+    pub(super) heads: Vec<f32>,
 }
 
 impl SkinRim {
@@ -52,6 +56,16 @@ impl SkinRim {
     pub(super) fn cloth_on(&self, body: u8, sheet: u8) -> Option<&Cloth> {
         let of = self.sheets.binary_search(&(body, sheet)).ok()?;
         self.clothes.get(of)
+    }
+
+    #[cfg(test)]
+    pub(super) fn faces(&self) -> &[Face] {
+        &self.faces
+    }
+
+    /// The face on sheet `sheet` of body `body`'s flesh, if it holds the head.
+    pub(super) fn face_on(&self, body: u8, sheet: u8) -> Option<&Face> {
+        self.faces.iter().find(|face| face.of == (body, sheet))
     }
 }
 
@@ -158,6 +172,8 @@ fn skin_rim(world: &rp::World) -> SkinRim {
     sheets.sort_unstable();
     sheets.dedup();
     let clothes = cut_out(world, &sheets);
+    let heads = heads(world, &sheets);
+    let faces = paint_faces(world, &sheets, &edges, &edge_triangles);
     SkinRim {
         version: world.topology_version(),
         edges,
@@ -165,6 +181,8 @@ fn skin_rim(world: &rp::World) -> SkinRim {
         edge_triangles,
         sheets,
         clothes,
+        faces,
+        heads,
     }
 }
 

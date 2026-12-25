@@ -13,6 +13,7 @@ mod clash;
 mod cover;
 mod cut_off;
 mod cuts;
+mod face_flesh;
 mod fatigue;
 mod feet;
 mod feet_on_floor;
@@ -66,6 +67,8 @@ mod soft;
 mod spine;
 mod stance;
 mod stopped_ends;
+#[cfg(test)]
+mod struck;
 mod tissue;
 mod tools;
 #[cfg(test)]
@@ -96,6 +99,7 @@ pub use phases::{
     EnergyGiven, EnergyPart, PhaseClock, PhaseTime, PhaseTimes, Pushes, Traced, TracedStage,
 };
 pub use settling::HipHold;
+pub(crate) use shaped_bones::fill_outline;
 pub use shaped_bones::BoneShape;
 pub use side_fights::{
     bone_in_a_wound, play_side_fight, play_side_fight_timed, race_side_fight, RandomMoves,
@@ -124,7 +128,11 @@ const INTERNAL_BLEED_MAX_BRUISE: f64 = 0.25;
 /// Fastest blood leaves a wound, in pixels per second.
 const MAX_BLOOD_SPEED: f64 = 560.0;
 const FRAGMENT_TISSUE_POINT_RADIUS_SCALE: f64 = 0.36;
-const FRAGMENT_TISSUE_RESISTANCE: f64 = 0.72;
+/// The share of an overlap with a broken piece of bone that the flesh closes in
+/// a pass, before how firm its layer is. Closing five times as much, the pieces
+/// of a leg or an arm a tool had broken pressed the skin over them open from
+/// inside: 486 torn stretches of it in 72 blows (`struck.rs`) against 308.
+const FRAGMENT_TISSUE_RESISTANCE: f64 = 0.144;
 const FRAGMENT_TISSUE_NORMAL_DAMPING: f64 = 0.58;
 const FRAGMENT_TISSUE_TANGENTIAL_FRICTION: f64 = 0.34;
 const FRAGMENT_TISSUE_ANGULAR_FRICTION: f64 = 0.18;
@@ -700,7 +708,8 @@ pub struct Materials {
     /// Whether the bones under a side-view fighter's skin take back what the
     /// skin's hold gives it (`World::pull_outline_round`), as the flesh the
     /// skin lies on does. Off as built, so that the game's fighters fight as
-    /// they have; the lone boxer has it on (2026-12-24).
+    /// they have; the lone boxer has it on (2026-12-24), and so does any fighter
+    /// while it is knocked out.
     pub skin_hold_answered: bool,
     /// Whether the belly gives only as far as a real one (`belly.rs`): its
     /// insides cannot be squeezed smaller, a wall holds them in from the
@@ -1226,6 +1235,11 @@ pub struct Point {
 }
 
 impl Point {
+    /// The body it is of, and which part of that body: its sheet of flesh.
+    fn part(&self) -> (u8, u8) {
+        (self.body, self.sheet)
+    }
+
     /// A cut's ghost of a point rather than flesh (see `ghost_of`).
     pub fn is_ghost(&self) -> bool {
         self.ghost_of != MISSING_POINT
@@ -2560,12 +2574,12 @@ pub struct World {
     /// (`settling.rs`), and what bears each one getting up (`rise.rs`).
     settling: Vec<Option<settling::Settling>>,
     rests: Vec<Option<rise::Rests>>,
-    /// Each bone a tool presses this substep, which its joints hold on its
-    /// light bone alone (`World::measure_tool_pressed`).
-    tool_pressed: Vec<bool>,
     /// The front wall of each firm belly (`belly.rs`), and the tool that
     /// presses one this step (`press.rs`).
     front_walls: Vec<belly::FrontWall>,
+    /// How many times over this step's usual substeps are split
+    /// (`World::finer_substeps`).
+    finer: usize,
     press: Option<press::Press>,
     /// A weight let go at a belly, to measure how it gives.
     #[cfg(test)]
@@ -2689,8 +2703,8 @@ impl World {
             side_bones: Vec::new(),
             settling: Vec::new(),
             rests: Vec::new(),
-            tool_pressed: Vec::new(),
             front_walls: Vec::new(),
+            finer: 1,
             press: None,
             #[cfg(test)]
             ram: None,
@@ -3286,7 +3300,9 @@ impl World {
         // spread through it, not from the instant a tool's push lands on a
         // few points.
         self.timed("springs", Self::judge_springs);
-        self.finish_tool_step(dt);
+        self.finish_tool_step();
+        #[cfg(test)]
+        self.land_ram(dt);
         self.timed("tears open", Self::open_tears);
 
         self.timed("anchors", |world| {
@@ -3682,15 +3698,19 @@ impl World {
     }
 
     /// Blood that cannot get out pools in the tissue around `center` and
-    /// shows as a darker bruise in the skin over it.
-    fn bleed_under_skin(&mut self, center: Vec2, count: i32, intensity: f64) {
+    /// shows as a darker bruise in the skin over it: the skin of `part`, the
+    /// part of a body that bleeds (`Point::part`), and no other. An arm held
+    /// before a face lies over it on the screen alone. When all the skin in
+    /// reach was bruised, muscle that gave way at a nape under a punch
+    /// reddened both of its owner's arms, and the fist that had struck him.
+    fn bleed_under_skin(&mut self, center: Vec2, count: i32, intensity: f64, part: (u8, u8)) {
         let reach = self.materials.point_spacing * INTERNAL_BLEED_REACH;
         let amount = (f64::from(count) * INTERNAL_BLEED_BRUISE * intensity.clamp(0.35, 1.35))
             .min(INTERNAL_BLEED_MAX_BRUISE);
         let mut bruised = false;
         let mut max_contusion: f64 = 0.0;
         for point in &mut self.points {
-            if point.layer != TissueLayer::Skin || point.pinned {
+            if point.layer != TissueLayer::Skin || point.pinned || point.part() != part {
                 continue;
             }
             let d = distance(point.position, center);
@@ -3719,19 +3739,19 @@ impl World {
         }
     }
 
-    /// The first bleeding of a fresh tear, break, or rupture, up to what fresh
-    /// injuries may bleed this step, in drops. Under unbroken skin it bruises
-    /// the flesh there. Where the skin is open nothing extra comes out: the
+    /// The first bleeding of a fresh tear, break, or rupture in `part` of a body
+    /// (`Point::part`), up to what fresh injuries may bleed this step, in
+    /// drops. Under unbroken skin it bruises the flesh there. Where the skin is open nothing extra comes out: the
     /// wound the injury opens bleeds at the rate of what was cut
     /// (`update_wounds`), so no more blood shows than the body loses.
-    fn bleed_fresh_injury(&mut self, center: Vec2, count: i32, intensity: f64) {
+    fn bleed_fresh_injury(&mut self, center: Vec2, count: i32, intensity: f64, part: (u8, u8)) {
         let count = count.min(self.materials.max_fresh_blood_per_step - self.fresh_blood_used);
         if count <= 0 {
             return;
         }
         self.fresh_blood_used += count;
         if self.sealed_under_skin(center) {
-            self.bleed_under_skin(center, count, intensity);
+            self.bleed_under_skin(center, count, intensity, part);
         }
     }
 
@@ -3739,7 +3759,8 @@ impl World {
     /// (`BLOOD_DROP_ML`) each, flying off along `direction` at about `speed`
     /// pixels a second from up to about `spread` pixels either way along the
     /// wound, where the skin over it is broken; under unbroken skin it goes
-    /// into the tissue as a bruise.
+    /// into the tissue of `part`, which bleeds (`Point::part`), as a bruise.
+    #[allow(clippy::too_many_arguments)]
     fn release_blood(
         &mut self,
         center: Vec2,
@@ -3748,12 +3769,13 @@ impl World {
         speed: f64,
         spread: f64,
         intensity: f64,
+        part: (u8, u8),
     ) {
         if self.materials.max_fluid_particles == 0 || count <= 0 {
             return;
         }
         if self.sealed_under_skin(center) {
-            self.bleed_under_skin(center, count, intensity);
+            self.bleed_under_skin(center, count, intensity, part);
             return;
         }
 
@@ -4493,6 +4515,17 @@ impl World {
         }
     }
 
+    /// The part of a body a wound is in (`Point::part`): its flesh's or bone's.
+    fn wound_part(&self, wound: &WoundSource) -> (u8, u8) {
+        if let Some(point) = self.points.get(wound.anchor_point) {
+            point.part()
+        } else if let Some(bone) = self.bones.get(wound.anchor_bone) {
+            (bone.body, bone.sheet)
+        } else {
+            (0, 0)
+        }
+    }
+
     fn update_wounds(&mut self, dt: f64) {
         let mut emissions = Vec::new();
         let mut drained_ml = vec![0.0; self.bodies.len()];
@@ -4501,13 +4534,21 @@ impl World {
             .iter()
             .map(|wound| self.wound_body(wound))
             .collect();
+        let wound_parts: Vec<(u8, u8)> = self
+            .wounds
+            .iter()
+            .map(|wound| self.wound_part(wound))
+            .collect();
         let pressures: Vec<f64> = (0..self.bodies.len())
             .map(|body| self.blood_pressure_scale(body))
             .collect();
         self.debug.blood_loss = self.stats.blood_loss;
         self.debug.blood_volume_fraction = self.blood_volume_fraction_of(0);
         self.debug.blood_turgor_scale = self.blood_turgor_scale_of(0);
-        for (wound, &body) in self.wounds.iter_mut().zip(&wound_bodies) {
+        for ((wound, &body), &part) in (self.wounds.iter_mut())
+            .zip(&wound_bodies)
+            .zip(&wound_parts)
+        {
             if !wound.active {
                 continue;
             }
@@ -4562,6 +4603,7 @@ impl World {
                     0.58 + wound.depth * 0.42 + spray * 0.18,
                     spray,
                     wound.kind,
+                    part,
                 ));
             }
             wound.pressure = (wound.pressure
@@ -4591,7 +4633,7 @@ impl World {
             self.drain_blood_ml(body, ml);
         }
         let mut leak_left = self.materials.max_wound_leak_per_step;
-        for (position, direction, count, speed, radius, intensity, spray, kind) in emissions {
+        for (position, direction, count, speed, radius, intensity, spray, kind, part) in emissions {
             let count = count.min(leak_left);
             if count <= 0 {
                 break;
@@ -4606,9 +4648,9 @@ impl World {
             // A fresh wound under pressure spurts; otherwise blood wells out
             // onto the skin and runs down it.
             if spray > blood::WELLING_SPRAY {
-                self.release_blood(position, direction, count, speed, radius, intensity);
+                self.release_blood(position, direction, count, speed, radius, intensity, part);
             } else {
-                self.well_blood(position, direction, count, speed, radius, intensity);
+                self.well_blood(position, direction, count, speed, radius, intensity, part);
             }
             let emitted = self.stats.emitted_fluid_particles - before;
             self.stats.wound_fluid_particles += emitted;
@@ -4665,12 +4707,13 @@ impl World {
         }
     }
 
-    fn open_organ_rupture(&mut self, position: Vec2, direction: Vec2, damage: f64) {
+    fn open_organ_rupture(&mut self, position: Vec2, direction: Vec2, damage: f64, part: (u8, u8)) {
         let bleed_pressure = self.materials.organ_bleed_pressure * (0.82 + damage.min(1.5) * 0.22);
         self.bleed_fresh_injury(
             position,
             3 + (damage * 3.0).clamp(0.0, 5.0) as i32,
             0.92 + damage.min(1.5) * 0.16,
+            part,
         );
         self.open_wound(
             position,
@@ -4850,12 +4893,14 @@ impl World {
                     add(scale(travel_dir, 0.72), scale(tip_normal, 0.28)),
                     travel_dir,
                 );
-                rupture_events.push((path_point, direction, new_damage));
+                rupture_events.push((path_point, direction, new_damage, index));
             }
         }
 
-        for (position, direction, damage) in rupture_events {
-            self.open_organ_rupture(position, direction, damage);
+        for (position, direction, damage, organ) in rupture_events {
+            let round = self.points.get(self.organs[organ].anchor_point);
+            let part = round.map_or((0, 0), Point::part);
+            self.open_organ_rupture(position, direction, damage, part);
         }
     }
 
@@ -5165,14 +5210,16 @@ impl World {
                 if dot(direction, shape.direction) < -0.25 {
                     direction = normalized(add(direction, scale(shape.direction, 0.30)), direction);
                 }
-                rupture_events.push((site, direction, new_damage));
+                rupture_events.push((site, direction, new_damage, index));
             }
 
             penetrations += 1;
         }
 
-        for (position, direction, damage) in rupture_events {
-            self.open_organ_rupture(position, direction, damage);
+        for (position, direction, damage, organ) in rupture_events {
+            let round = self.points.get(self.organs[organ].anchor_point);
+            let part = round.map_or((0, 0), Point::part);
+            self.open_organ_rupture(position, direction, damage, part);
         }
     }
 
@@ -5369,6 +5416,7 @@ impl World {
                         1.12,
                         1350.0,
                         0.55,
+                        a.part(),
                     ));
                 } else {
                     self.stats.broken_muscle += 1;
@@ -5387,6 +5435,7 @@ impl World {
                         0.86,
                         1250.0,
                         0.86,
+                        a.part(),
                     ));
                 }
                 self.bump_point_exposure_load(spring.a, 1.0, endpoint_load * 0.35);
@@ -5404,12 +5453,14 @@ impl World {
             intensity,
             pressure_div,
             depth,
+            part,
         ) in events
         {
             self.bleed_fresh_injury(
                 midpoint,
                 base_count + (load / load_div).clamp(0.0, 8.0) as i32,
                 intensity,
+                part,
             );
             self.open_wound(midpoint, normal, layer, load / pressure_div, radius, depth);
         }
@@ -5525,12 +5576,18 @@ impl World {
             );
             self.bump_point_exposure_load(spring.a, 1.0, endpoint_load * 0.22);
             self.bump_point_exposure_load(spring.b, 1.0, endpoint_load * 0.22);
-            events.push((midpoint(a.position, b.position), normal, endpoint_load));
+            events.push((
+                midpoint(a.position, b.position),
+                normal,
+                endpoint_load,
+                a.part(),
+            ));
         }
         self.open_blade_cuts();
 
-        for (midpoint, normal, load) in events {
-            self.bleed_fresh_injury(midpoint, 2 + (load / 1250.0).clamp(0.0, 4.0) as i32, 0.48);
+        for (midpoint, normal, load, part) in events {
+            let count = 2 + (load / 1250.0).clamp(0.0, 4.0) as i32;
+            self.bleed_fresh_injury(midpoint, count, 0.48, part);
             self.open_wound(
                 midpoint,
                 normal,
@@ -5678,11 +5735,17 @@ impl World {
             );
             self.bump_point_exposure_load(attachment.skin_point, 1.0, load * 0.18);
             self.bump_point_exposure_load(attachment.muscle_point, 1.0, load * 0.24);
-            events.push((midpoint(skin.position, muscle.position), normal, load));
+            events.push((
+                midpoint(skin.position, muscle.position),
+                normal,
+                load,
+                skin.part(),
+            ));
         }
 
-        for (point, normal, load) in events {
-            self.bleed_fresh_injury(point, 1 + (load / 1450.0).clamp(0.0, 3.0) as i32, 0.62);
+        for (point, normal, load, part) in events {
+            let count = 1 + (load / 1450.0).clamp(0.0, 3.0) as i32;
+            self.bleed_fresh_injury(point, count, 0.62, part);
             self.open_wound(point, normal, TissueLayer::Muscle, load / 1750.0, 1.5, 0.62);
         }
     }
@@ -5734,11 +5797,13 @@ impl World {
                         y: skin.position.y - muscle.position.y - 0.4,
                     },
                     impulse,
+                    skin.part(),
                 ));
             }
         }
-        for (point, normal, impulse) in events {
-            self.bleed_fresh_injury(point, 3 + (impulse / 1200.0).clamp(0.0, 5.0) as i32, 0.78);
+        for (point, normal, impulse, part) in events {
+            let count = 3 + (impulse / 1200.0).clamp(0.0, 5.0) as i32;
+            self.bleed_fresh_injury(point, count, 0.78, part);
             self.open_wound(
                 point,
                 normal,
@@ -5835,14 +5900,16 @@ impl World {
                         y: point.position.y - raw_anchor.y - 0.35,
                     },
                     impulse,
+                    point.part(),
                 ));
                 self.bones[attachment.bone] = bone;
                 continue;
             }
             self.bones[attachment.bone] = bone;
         }
-        for (point, normal, impulse) in events {
-            self.bleed_fresh_injury(point, 4 + (impulse / 1050.0).clamp(0.0, 7.0) as i32, 0.94);
+        for (point, normal, impulse, part) in events {
+            let count = 4 + (impulse / 1050.0).clamp(0.0, 7.0) as i32;
+            self.bleed_fresh_injury(point, count, 0.94, part);
             self.open_wound(
                 point,
                 normal,
@@ -6099,6 +6166,19 @@ impl World {
         }
     }
 
+    /// The share of an overlap a contact is to close in one pass, where it
+    /// closes `share` of it in a pass of the usual substeps: in a step of more
+    /// substeps less, so that it closes as much of it in the same time
+    /// (`World::finer_substeps`). Closed as much in each of four times as many
+    /// passes, each a quarter as long, an overlap threw what overlapped apart
+    /// four times as fast.
+    fn share_of_a_pass(&self, share: f64) -> f64 {
+        if self.finer <= 1 {
+            return share;
+        }
+        1.0 - libm::pow((1.0 - share).max(0.0), 1.0 / self.finer as f64)
+    }
+
     fn solve_bone_fragment_tissue_contacts(&mut self) {
         let fragment_indices = self.budgeted_fragment_indices();
         if fragment_indices.is_empty() {
@@ -6211,10 +6291,12 @@ impl World {
                 };
                 let sharp_slip = if bone.splinter { 0.78 } else { 1.0 };
                 let correction = depth
-                    * self.materials.fragment_repulsion_stiffness.max(0.1)
-                    * FRAGMENT_TISSUE_RESISTANCE
-                    * layer_resistance
-                    * sharp_slip;
+                    * self.share_of_a_pass(
+                        self.materials.fragment_repulsion_stiffness.max(0.1)
+                            * FRAGMENT_TISSUE_RESISTANCE
+                            * layer_resistance
+                            * sharp_slip,
+                    );
                 // Bone and flesh part by their masses, as the solver moves
                 // the ends of every constraint. Shared out in fixed parts, a
                 // heavy piece of bone pushed off light flesh climbed through
@@ -6402,8 +6484,10 @@ impl World {
                     ((target_distance + contact_skin - closest.distance) * 0.10).max(0.0)
                 };
                 let correction = overlap
-                    * (self.materials.fragment_repulsion_stiffness * 0.92
-                        + self.materials.fragment_bone_rest_stiffness * rest_factor);
+                    * self.share_of_a_pass(
+                        self.materials.fragment_repulsion_stiffness * 0.92
+                            + self.materials.fragment_bone_rest_stiffness * rest_factor,
+                    );
                 let touching = [fragment_index, bone_index];
                 let at = [closest.t_a, closest.t_b];
                 let [fragment_share, support_share] = self.push_shares(touching, at);
@@ -6776,6 +6860,7 @@ impl World {
                     } else {
                         0.56
                     },
+                    point.part(),
                 ));
             }
         }
@@ -6834,7 +6919,8 @@ impl World {
                     self.stats.fragment_skin_punctures += 1;
                     self.debug.fragment_tears += 1;
                     self.debug.fragment_skin_punctures += 1;
-                    spring_events.push((mid, TissueLayer::Skin, puncture_drive));
+                    let part = self.points[spring.a].part();
+                    spring_events.push((mid, TissueLayer::Skin, puncture_drive, part));
                     continue;
                 }
             }
@@ -6877,7 +6963,8 @@ impl World {
             }
             self.stats.fragment_tissue_tears += 1;
             self.debug.fragment_tears += 1;
-            spring_events.push((mid, spring.layer, impulse));
+            let part = self.points[spring.a].part();
+            spring_events.push((mid, spring.layer, impulse, part));
         }
 
         for i in 0..self.bone_attachments.len() {
@@ -6910,7 +6997,7 @@ impl World {
             self.stats.broken_bone_attachments += 1;
             self.stats.fragment_tissue_tears += 1;
             self.debug.fragment_tears += 1;
-            spring_events.push((point.position, TissueLayer::Muscle, impulse));
+            spring_events.push((point.position, TissueLayer::Muscle, impulse, point.part()));
         }
 
         for i in 0..self.triangles.len() {
@@ -6966,7 +7053,7 @@ impl World {
             self.bones[bone_index] = bone;
         }
 
-        for (position, direction, layer, impulse, radius, depth) in emissions {
+        for (position, direction, layer, impulse, radius, depth, part) in emissions {
             self.bleed_fresh_injury(
                 position,
                 1 + (impulse / 1200.0).clamp(0.0, 4.0) as i32,
@@ -6975,6 +7062,7 @@ impl World {
                 } else {
                     0.92
                 },
+                part,
             );
             self.open_wound(
                 position,
@@ -6990,7 +7078,7 @@ impl World {
                 depth,
             );
         }
-        for (mid, layer, impulse) in spring_events {
+        for (mid, layer, impulse, part) in spring_events {
             let direction = Vec2 {
                 x: mid.x - tip.x + tip_normal.x * 0.5,
                 y: mid.y - tip.y + tip_normal.y * 0.5 - 0.18,
@@ -7003,6 +7091,7 @@ impl World {
                 } else {
                     0.82
                 },
+                part,
             );
             self.open_wound(
                 mid,
@@ -7292,16 +7381,17 @@ impl World {
                         },
                         Vec2 { x: 0.0, y: -1.0 },
                     );
-                    rupture_events.push((centroid, raw_normal, rupture_drive, damage));
+                    rupture_events.push((centroid, raw_normal, rupture_drive, damage, a.part()));
                 }
             }
         }
 
-        for (position, normal, load, damage) in rupture_events {
+        for (position, normal, load, damage, part) in rupture_events {
             self.bleed_fresh_injury(
                 position,
                 2 + (load / 1200.0).clamp(0.0, 5.0) as i32,
                 0.76 + damage.min(1.35) * 0.18,
+                part,
             );
             self.open_wound(
                 position,
@@ -7332,6 +7422,10 @@ impl World {
             return;
         }
         if !self.can_fracture_bone_shape(candidate) {
+            return;
+        }
+        if candidate.part == BonePart::Foot && self.bone_shape(&candidate).is_some() {
+            self.crack_foot(bone_index, impulse);
             return;
         }
         if !self.fracture_budget_allows(candidate) {
@@ -7724,7 +7818,8 @@ impl World {
             return;
         }
 
-        self.bleed_fresh_injury(crack, 10 + (load / 720.0).clamp(0.0, 16.0) as i32, 1.28);
+        let count = 10 + (load / 720.0).clamp(0.0, 16.0) as i32;
+        self.bleed_fresh_injury(crack, count, 1.28, (old.body, old.sheet));
         self.open_wound(
             crack,
             blood_direction,
@@ -7853,17 +7948,25 @@ impl World {
         self.hold_piece_in_flesh(self.bones.len() - 1);
     }
 
-    /// Holds a piece just broken off a bone in the flesh around it, as a real
-    /// fragment stays in the limb (a segment thrown clear is rare, from
-    /// high-energy crashes; Hu et al. 2024): the muscle points nearest it that
-    /// are still flesh are attached to it where they lie along it. Torn far
-    /// enough, they let it go as other attachments do.
     /// How much of a step's motion a kick given now makes: within a substep
     /// a velocity spans only the substep.
     pub(super) fn kick_share(&self) -> f64 {
         (self.solver_dt / self.materials.fixed_dt.max(EPSILON)).clamp(0.0, 1.0)
     }
 
+    /// Holds a piece just broken off a bone in the flesh around it, as a real
+    /// fragment stays in the limb (a segment thrown clear is rare, from
+    /// high-energy crashes; Hu et al. 2024): the muscle points nearest it that
+    /// are still flesh are attached to it where they lie along it. Torn far
+    /// enough, they let it go as other attachments do.
+    ///
+    /// Only the flesh of its own limb holds it, not what lies before or behind
+    /// that as he is seen from the side: three in four of the hard hammer blows
+    /// on his guard left a piece of the forearm held by his chest or back, and
+    /// one broken arm in seven hung there, behind him, two seconds later
+    /// (`print_hanging`, 2026-12-25). Held by its own part of the limb alone, a
+    /// forearm's piece at the elbow, where the flesh is mostly torn, left the
+    /// body in 14 of 600 blows, against 4.
     pub(super) fn hold_piece_in_flesh(&mut self, bone_index: usize) {
         let Some(&bone) = self.bones.get(bone_index) else {
             return;
@@ -7878,17 +7981,25 @@ impl World {
         // in the gap between forearm and upper arm as the elbow opened. The
         // larger pieces keep the nearest flesh: held by their own bone's
         // flesh, the pieces of a smashed arm were dragged out after it.
-        let on_own_bone = |index: usize| {
+        let carrying = |index: usize| {
             let binding = self.point_holds[index].posture;
             let slot = usize::from(binding.weights[1] > binding.weights[0]);
-            self.bones
-                .get(binding.bones[slot])
-                .is_some_and(|own| own.part == bone.part && own.limb == bone.limb)
+            self.bones.get(binding.bones[slot])
+        };
+        let on_own_bone = |index: usize| {
+            carrying(index).is_some_and(|own| own.part == bone.part && own.limb == bone.limb)
+        };
+        let on_own_limb = |index: usize| {
+            self.points[index].body == bone.body
+                && carrying(index).is_none_or(|own| own.limb == bone.limb)
         };
         let near_flesh = |crushed: bool| {
             let mut near = Vec::new();
             for (index, point) in self.points.iter().enumerate() {
-                if point.layer != TissueLayer::Muscle || point.is_ghost() || flesh[index] == crushed
+                if point.layer != TissueLayer::Muscle
+                    || point.is_ghost()
+                    || flesh[index] == crushed
+                    || !on_own_limb(index)
                 {
                     continue;
                 }
@@ -7987,7 +8098,7 @@ impl World {
     /// the break and bruise the flesh around it, the flesh the bone lies in
     /// (`BoneSegment::lies_in_flesh_of`), while the skin and the bleeding
     /// stay inside.
-    fn bruise_tissue_around_fracture(
+    pub(super) fn bruise_tissue_around_fracture(
         &mut self,
         bone: &BoneSegment,
         center: Vec2,
@@ -8242,6 +8353,7 @@ impl World {
                 pos,
                 base_count + (impulse / div).clamp(0.0, 9.0) as i32,
                 intensity,
+                (bone.body, bone.sheet),
             );
             self.open_wound(pos, dir, layer, impulse / pressure_div, radius, depth);
         }
@@ -11077,6 +11189,7 @@ mod tests {
             90.0,
             3.0,
             1.0,
+            (0, 0),
         );
         for _ in 0..60 {
             world.predict_step(world.materials.fixed_dt, 220.0, 120.0);
@@ -11109,6 +11222,7 @@ mod tests {
             120.0,
             2.0,
             1.0,
+            (0, 0),
         );
         assert_eq!(world.fluids.len(), 1);
         assert!(

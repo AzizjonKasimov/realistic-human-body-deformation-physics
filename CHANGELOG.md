@@ -2,6 +2,20 @@
 
 What each version of Realistic Physics changed, newest first. The game shows its version on the start screen and in its bottom-left corner, and every Short made from the game shows the version it was made with. Only the newest version is online.
 
+## v0.34 (2026-12-25)
+
+- The sandbox boxer gets the whole push of what hits him. Before, he got only a third of a sledgehammer's push. Now a hard blow throws him back or takes a leg from under him, and he goes down more often.
+- His skin holds far better: the bat and the sledgehammer tear it open about a sixth as often, a punch on his guard no longer splits it, and a broken arm or shin mostly stays closed, with the pieces inside.
+- The bare fist points at him from both sides. Since v0.30, a punch from the front was drawn the wrong way round.
+- A broken foot stays in one piece, and its bones almost never come out through the skin.
+
+## v0.33 (2026-12-25)
+
+- The boxers have faces: a brow, a nose, lips and a chin, shaped as real men's are, with a skull to match under them. One has short dark hair, the other a shaved head and a beard.
+- A fist hits the nose or the chin itself. A boxer's eyes shut as something strikes his head, stay shut while he is knocked out, and look heavy for a while after a hard blow.
+- The skin of the throat is loose, as a real one is, so it tears less often when the head is thrown back.
+- A bruise stays on the part of the body that was hurt. Before, a blow on the head could redden the arms too, and even the fist that threw it.
+
 ## v0.32 (2026-12-24)
 
 - The boxer has real feet: a heel, an arch, a ball and toes. With his back heel up, he stands on the ball of the foot with his toes flat on the floor. Before, his foot was one stiff piece, and he stood on its tip like a dancer.

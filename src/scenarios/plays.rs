@@ -70,20 +70,26 @@ macro_rules! check {
     };
 }
 
-/// A hand that comes to `from`, waits `wait` steps while he stands, brings the
+/// How many steps he stands before a blow comes, until he stands still. The AI
+/// takes him on step 60, and both his arms jump into its guard for a quarter
+/// of a second, at up to 2.4 m/s: every blow came just then until 2026-12-25,
+/// and met a guard that came to meet it.
+const STANDS: i32 = 100;
+
+/// A hand that comes to `from`, waits while he stands (`STANDS`), brings the
 /// tool down to `to` over `frames` steps, holds it there for ten, and takes it
 /// back, and what comes of it is watched for `after` steps.
 const fn blow_at(
     from: (f64, f64),
     to: (f64, f64),
-    (wait, frames, after): (i32, i32, i32),
+    (frames, after): (i32, i32),
 ) -> [GestureStep; 8] {
     [
         GestureStep::Move {
             to: from,
             frames: 0,
         },
-        GestureStep::Wait(wait),
+        GestureStep::Wait(STANDS),
         GestureStep::Press(true),
         GestureStep::Move { to, frames },
         GestureStep::Wait(10),
@@ -110,7 +116,7 @@ const COMBINATION: &[GestureStep] = &[
         to: (-0.7, 0.05),
         frames: 0,
     },
-    GestureStep::Wait(60),
+    GestureStep::Wait(STANDS),
     GestureStep::Act(0, Move::Jab),
     GestureStep::Wait(40),
     GestureStep::Act(0, Move::Cross),
@@ -121,33 +127,16 @@ const COMBINATION: &[GestureStep] = &[
     GestureStep::Wait(120),
 ];
 
-const HAMMER_ON_THE_GUARD: &[GestureStep] = &blow_at((0.62, 0.26), (0.0, 0.26), (60, 12, 110));
-const HAMMER_ON_THE_SHIN: &[GestureStep] = &blow_at((0.62, 0.73), (0.04, 0.73), (60, 12, 120));
-const HAMMER_ON_THE_THIGH: &[GestureStep] = &blow_at((0.62, 0.60), (0.02, 0.60), (60, 12, 120));
-const HAMMER_ON_THE_HEAD: &[GestureStep] = &blow_at((0.62, 0.07), (0.02, 0.07), (80, 12, 120));
-const HAMMER_ON_THE_HEAD_SLOWER: &[GestureStep] =
-    &blow_at((0.62, 0.07), (0.02, 0.07), (80, 14, 90));
-const BAT_ON_THE_BELLY: &[GestureStep] = &blow_at((0.62, 0.44), (0.04, 0.44), (60, 8, 100));
+const HAMMER_ON_THE_GUARD: &[GestureStep] = &blow_at((0.62, 0.26), (0.0, 0.26), (12, 110));
+const HAMMER_ON_THE_SHIN: &[GestureStep] = &blow_at((0.62, 0.73), (0.04, 0.73), (12, 120));
+const HAMMER_ON_THE_THIGH: &[GestureStep] = &blow_at((0.62, 0.60), (0.02, 0.60), (12, 120));
+const HAMMER_ON_THE_HEAD: &[GestureStep] = &blow_at((0.62, 0.07), (0.02, 0.07), (12, 120));
+const HAMMER_ON_THE_HEAD_SLOWER: &[GestureStep] = &blow_at((0.62, 0.07), (0.02, 0.07), (14, 90));
+const BAT_ON_THE_BELLY: &[GestureStep] = &blow_at((0.62, 0.44), (0.04, 0.44), (8, 100));
 
 /// The knife set on his side and drawn down and forward across it.
-const KNIFE_ACROSS_THE_SIDE: &[GestureStep] = &[
-    GestureStep::Move {
-        to: (0.02, 0.28),
-        frames: 0,
-    },
-    GestureStep::Wait(60),
-    GestureStep::Press(true),
-    GestureStep::Move {
-        to: (0.09, 0.42),
-        frames: 16,
-    },
-    GestureStep::Press(false),
-    GestureStep::Move {
-        to: (0.5, 0.5),
-        frames: 14,
-    },
-    GestureStep::Wait(80),
-];
+const KNIFE_ACROSS_THE_SIDE: &[GestureStep] =
+    &draw_along((-0.30, 0.17), (0.02, 0.29), (0.09, 0.45), 18);
 
 /// The bat drawn back along the floor through his front ankle.
 const BAT_SWEEPS_THE_FOOT: &[GestureStep] = &[
@@ -155,7 +144,7 @@ const BAT_SWEEPS_THE_FOOT: &[GestureStep] = &[
         to: (0.62, 0.93),
         frames: 0,
     },
-    GestureStep::Wait(60),
+    GestureStep::Wait(STANDS),
     GestureStep::Press(true),
     GestureStep::Move {
         to: (0.10, 0.93),
@@ -175,19 +164,17 @@ const BAT_SWEEPS_THE_FOOT: &[GestureStep] = &[
 
 /// A bat about as fast as one swung in an assault, and at an ordinary man's
 /// hardest, into the forearms he holds up.
-const BAT_ON_THE_GUARD: &[GestureStep] = &blow_at((0.62, 0.24), (0.0, 0.24), (60, 10, 110));
-const BAT_HARD_ON_THE_GUARD: &[GestureStep] = &blow_at((0.90, 0.22), (0.0, 0.22), (60, 6, 120));
-const BAT_TAPS_THE_GUARD: &[GestureStep] = &blow_at((0.55, 0.24), (0.10, 0.24), (60, 16, 90));
-const HAMMER_SLOWLY_ON_THE_GUARD: &[GestureStep] =
-    &blow_at((0.40, 0.26), (0.05, 0.26), (60, 12, 110));
-const HAMMER_THROUGH_THE_GUARD: &[GestureStep] = &blow_at((0.80, 0.30), (0.0, 0.30), (60, 9, 120));
-const HAMMER_ON_THE_BELLY: &[GestureStep] = &blow_at((0.40, 0.42), (0.04, 0.42), (60, 16, 100));
-const HAMMER_HARD_ON_THE_BELLY: &[GestureStep] =
-    &blow_at((0.75, 0.42), (0.02, 0.42), (60, 16, 120));
-const BAT_ON_THE_SHIN: &[GestureStep] = &blow_at((0.55, 0.80), (0.05, 0.80), (60, 10, 110));
-const BAT_HARD_ON_THE_SHIN: &[GestureStep] = &blow_at((0.90, 0.82), (0.0, 0.82), (60, 6, 120));
+const BAT_ON_THE_GUARD: &[GestureStep] = &blow_at((0.62, 0.24), (0.0, 0.24), (10, 110));
+const BAT_HARD_ON_THE_GUARD: &[GestureStep] = &blow_at((0.90, 0.22), (0.0, 0.22), (6, 120));
+const BAT_TAPS_THE_GUARD: &[GestureStep] = &blow_at((0.55, 0.24), (0.10, 0.24), (16, 90));
+const HAMMER_SLOWLY_ON_THE_GUARD: &[GestureStep] = &blow_at((0.40, 0.26), (0.05, 0.26), (12, 110));
+const HAMMER_THROUGH_THE_GUARD: &[GestureStep] = &blow_at((0.80, 0.30), (0.0, 0.30), (9, 120));
+const HAMMER_ON_THE_BELLY: &[GestureStep] = &blow_at((0.40, 0.42), (0.04, 0.42), (16, 100));
+const HAMMER_HARD_ON_THE_BELLY: &[GestureStep] = &blow_at((0.75, 0.42), (0.02, 0.42), (16, 120));
+const BAT_ON_THE_SHIN: &[GestureStep] = &blow_at((0.55, 0.80), (0.05, 0.80), (10, 110));
+const BAT_HARD_ON_THE_SHIN: &[GestureStep] = &blow_at((0.90, 0.82), (0.0, 0.82), (6, 120));
 /// Brought down on his forehead over the fists he holds up.
-const BAT_ON_THE_HEAD: &[GestureStep] = &blow_at((0.50, -0.11), (0.02, 0.09), (60, 8, 110));
+const BAT_ON_THE_HEAD: &[GestureStep] = &blow_at((0.50, -0.11), (0.02, 0.09), (8, 110));
 
 /// The hammer leant on his belly and held there.
 const HAMMER_PUSHED_INTO_THE_BELLY: &[GestureStep] = &[
@@ -195,7 +182,7 @@ const HAMMER_PUSHED_INTO_THE_BELLY: &[GestureStep] = &[
         to: (0.40, 0.42),
         frames: 0,
     },
-    GestureStep::Wait(60),
+    GestureStep::Wait(STANDS),
     GestureStep::Press(true),
     GestureStep::Move {
         to: (0.05, 0.42),
@@ -214,7 +201,7 @@ const fn punch_at(from: (f64, f64), to: (f64, f64)) -> [GestureStep; 7] {
             to: from,
             frames: 0,
         },
-        GestureStep::Wait(60),
+        GestureStep::Wait(STANDS),
         GestureStep::Press(true),
         GestureStep::Move { to, frames: 6 },
         GestureStep::Move {
@@ -233,25 +220,37 @@ const FIST_ON_THE_GUARD: &[GestureStep] = &punch_at((0.68, 0.28), (0.22, 0.28));
 /// Under his elbows, over the lowest ribs.
 const FIST_ON_THE_BODY: &[GestureStep] = &punch_at((0.54, 0.40), (0.08, 0.40));
 
-/// The knife set on the front upper arm and drawn along it to the elbow.
-const KNIFE_ALONG_THE_ARM: &[GestureStep] = &[
-    GestureStep::Move {
-        to: (0.10, 0.235),
-        frames: 0,
-    },
-    GestureStep::Wait(60),
-    GestureStep::Press(true),
-    GestureStep::Move {
-        to: (0.215, 0.36),
-        frames: 20,
-    },
-    GestureStep::Press(false),
-    GestureStep::Move {
-        to: (0.6, 0.5),
-        frames: 14,
-    },
-    GestureStep::Wait(100),
-];
+/// The knife set on the upper arm in front and drawn along it to the elbow.
+const KNIFE_ALONG_THE_ARM: &[GestureStep] =
+    &draw_along((-0.20, 0.06), (0.06, 0.24), (0.18, 0.38), 20);
+
+/// A knife set down at `from` and drawn to `to` in `frames` steps. The hand
+/// comes nearer from `far` first, as one that aims does, which turns the blade
+/// the way it is to cut: taken up where it is set down, it lay the other way,
+/// turned round in the cut, and hardly opened him.
+const fn draw_along(
+    far: (f64, f64),
+    from: (f64, f64),
+    to: (f64, f64),
+    frames: i32,
+) -> [GestureStep; 8] {
+    [
+        GestureStep::Move { to: far, frames: 0 },
+        GestureStep::Wait(STANDS - 50),
+        GestureStep::Move {
+            to: from,
+            frames: 50,
+        },
+        GestureStep::Press(true),
+        GestureStep::Move { to, frames },
+        GestureStep::Press(false),
+        GestureStep::Move {
+            to: (0.6, 0.5),
+            frames: 14,
+        },
+        GestureStep::Wait(100),
+    ]
+}
 
 /// A knife driven from `from` to `to` in six steps, about 7 m/s, held there,
 /// and drawn back. The hand comes nearer from `far` first, as one that aims
@@ -259,7 +258,7 @@ const KNIFE_ALONG_THE_ARM: &[GestureStep] = &[
 const fn stab_at(far: (f64, f64), from: (f64, f64), to: (f64, f64)) -> [GestureStep; 9] {
     [
         GestureStep::Move { to: far, frames: 0 },
-        GestureStep::Wait(10),
+        GestureStep::Wait(STANDS - 50),
         GestureStep::Move {
             to: from,
             frames: 50,
@@ -276,7 +275,7 @@ const fn stab_at(far: (f64, f64), from: (f64, f64), to: (f64, f64)) -> [GestureS
     ]
 }
 
-const KNIFE_SLASHES_THE_GUARD: &[GestureStep] = &stab_at((1.06, 0.28), (0.66, 0.28), (0.20, 0.28));
+const KNIFE_SLASHES_THE_GUARD: &[GestureStep] = &stab_at((1.06, 0.32), (0.66, 0.32), (0.16, 0.32));
 const KNIFE_INTO_THE_BELLY: &[GestureStep] = &stab_at((0.95, 0.42), (0.55, 0.42), (0.12, 0.42));
 const KNIFE_INTO_THE_THIGH: &[GestureStep] = &stab_at((0.98, 0.60), (0.58, 0.60), (0.14, 0.60));
 
@@ -304,7 +303,7 @@ const DRAGGED_DOWN_THE_BACK: &[GestureStep] = &[
         to: (-0.30, 0.25),
         frames: 0,
     },
-    GestureStep::Wait(60),
+    GestureStep::Wait(STANDS),
     GestureStep::Press(true),
     GestureStep::Move {
         to: (-0.07, 0.25),
@@ -325,7 +324,7 @@ const ACROSS_AND_BACK: &[GestureStep] = &[
         to: (0.55, 0.42),
         frames: 0,
     },
-    GestureStep::Wait(60),
+    GestureStep::Wait(STANDS),
     GestureStep::Press(true),
     GestureStep::Move {
         to: (-0.15, 0.42),

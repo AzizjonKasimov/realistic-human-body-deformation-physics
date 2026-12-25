@@ -279,33 +279,129 @@ mod tests {
         );
     }
 
-    /// A sledgehammer on the raised arms breaks both forearms; their flesh
-    /// stays at the elbows, and two seconds later the arms hang. It slid off
-    /// the bone, 10 cm from them, and with it the hand.
+    /// Two seconds after a sledgehammer swung at his guard from `from` body
+    /// heights in front of him in `frames` steps, `blows` times, each at its
+    /// height and on its step: how far down each arm that has let go points, of
+    /// its length, and how many blows left a piece of bone held by the flesh of
+    /// another limb or of his body.
+    fn after_the_guard(from: f64, frames: i32, blows: &[(f64, i32)]) -> (Vec<f64>, usize) {
+        let told = super::super::on_all_cores::all_in_order(blows.len(), |index| {
+            let (down, wait) = blows[index];
+            let play = format!(
+                "hammer:{from},{down}:wait={wait}:down:0.00,{down}/{frames}:wait=10:up:0.62,0.24/14:wait=120"
+            );
+            let (mut hang, mut astray) = (Vec::new(), false);
+            watch(&play, |_, world| {
+                let rig = world.bodies[0].fighter.as_ref().expect("a fighter");
+                hang.clear();
+                for side in Side::BOTH {
+                    let arm = &world.bones[rig.upper_arms[side.index()]];
+                    if world.limp(0, arm.limb) && !world.fighter_fallen(0) {
+                        hang.push((arm.b.y - arm.a.y) / arm.rest_length);
+                    }
+                }
+                astray = (world.bone_attachments.iter())
+                    .filter(|tie| tie.holds_piece && !tie.broken)
+                    .any(|tie| {
+                        let by = world.point_holds[tie.point].posture.bones[0];
+                        world.bones[by].limb != world.bones[tie.bone].limb
+                    });
+            });
+            (hang, astray)
+        });
+        let astray = told.iter().filter(|(_, astray)| *astray).count();
+        (
+            told.into_iter().flat_map(|(hang, _)| hang).collect(),
+            astray,
+        )
+    }
+
+    /// An arm a sledgehammer has smashed as he held it before his chest hangs
+    /// two seconds later, none of its pieces held by the flesh of his body
+    /// behind it. Pinned to his back by them, one in seven stayed up there.
+    #[test]
+    fn a_smashed_arm_hangs_by_its_own_flesh() {
+        let blows: Vec<(f64, i32)> = [0.22, 0.24, 0.26, 0.28, 0.30, 0.32]
+            .iter()
+            .flat_map(|&down| [(down, 100), (down, 121)])
+            .collect();
+        let (hanging, astray) = after_the_guard(0.80, 9, &blows);
+        assert_eq!(astray, 0, "a piece of an arm is held by his body");
+        assert!(hanging.len() >= 6, "only {} arms let go", hanging.len());
+        let up = hanging.iter().filter(|&&down| down < 0.5).count();
+        assert!(
+            10 * up <= hanging.len(),
+            "the upper arms point down by {hanging:.2?} of their length"
+        );
+    }
+
+    /// How often a smashed arm stays up, and a piece of it is held by another
+    /// limb or his body, for swings at his guard from firm to as hard as they go.
+    #[test]
+    #[ignore = "a read-out, half a minute"]
+    fn print_hanging() {
+        let blows: Vec<(f64, i32)> = [0.22, 0.24, 0.26, 0.28, 0.30, 0.32]
+            .iter()
+            .flat_map(|&down| (0..6).map(move |late| (down, 100 + 7 * late)))
+            .collect();
+        for (from, frames) in [(0.62, 12), (0.70, 10), (0.80, 9)] {
+            let (hanging, astray) = after_the_guard(from, frames, &blows);
+            let up = hanging.iter().filter(|&&down| down < 0.5).count();
+            println!(
+                "from {from} in {frames} steps: {up} of {} limp arms stay up; {astray} of {} blows leave a piece held by another limb or his body",
+                hanging.len(),
+                blows.len()
+            );
+        }
+    }
+
+    /// A sledgehammer on the raised arms breaks a forearm or both; their flesh
+    /// stays at the elbows, and two seconds later an arm that has let go hangs.
+    /// It slid off the bone, 10 cm from them, and with it the hand. Judged over
+    /// eight blows, as the arms let go in some.
     #[test]
     fn a_broken_forearm_s_flesh_stays_at_the_elbow() {
-        let play = "hammer:0.62,0.26:wait=60:down:0.00,0.26/12:wait=10:up:0.62,0.24/14:wait=160";
-        let mut widest: f64 = 0.0;
-        let mut broken = 0;
-        let mut hang = [0.0; 2];
-        watch(play, |_, world| {
-            let rig = world.bodies[0].fighter.as_ref().expect("a fighter");
-            for side in Side::BOTH {
-                let elbow = rig.hinge(Hinge::Elbow(side));
-                let forearm = world.bones[rig.forearms[side.index()]].sheet;
-                widest = widest.max(gap(world, elbow, forearm));
-                let arm = &world.bones[rig.upper_arms[side.index()]];
-                hang[side.index()] = (arm.b.y - arm.a.y) / arm.rest_length;
-            }
-            broken = world.bodies[0].fractures[BonePart::Forearm.index()];
+        let blows: Vec<(f64, i32)> = [0.23, 0.24, 0.25, 0.26]
+            .iter()
+            .flat_map(|&down| [(down, 100), (down, 120)])
+            .collect();
+        let told = super::super::on_all_cores::all_in_order(blows.len(), |index| {
+            let (down, wait) = blows[index];
+            let play = format!(
+                "hammer:0.62,{down}:wait={wait}:down:0.00,{down}/12:wait=10:up:0.62,0.24/14:wait=160"
+            );
+            let (mut widest, mut broken) = (0.0_f64, 0);
+            let mut hang = Vec::new();
+            watch(&play, |_, world| {
+                let rig = world.bodies[0].fighter.as_ref().expect("a fighter");
+                hang.clear();
+                for side in Side::BOTH {
+                    let elbow = rig.hinge(Hinge::Elbow(side));
+                    let forearm = world.bones[rig.forearms[side.index()]].sheet;
+                    widest = widest.max(gap(world, elbow, forearm));
+                    let arm = &world.bones[rig.upper_arms[side.index()]];
+                    if world.limp(0, arm.limb) && !world.fighter_fallen(0) {
+                        hang.push((arm.b.y - arm.a.y) / arm.rest_length);
+                    }
+                }
+                broken = world.bodies[0].fractures[BonePart::Forearm.index()];
+            });
+            (broken, widest, hang)
         });
-        let widest = widest * create_lone_boxer(Materials::default()).mm_per_px() / 10.0;
-        assert!(broken > 0, "no forearm broke: this test shows nothing");
-        assert!(widest < 6.0, "the flesh was {widest:.0} cm from its elbow");
-        let down = hang.iter().all(|&down| down > 0.5);
+        let cm = create_lone_boxer(Materials::default()).mm_per_px() / 10.0;
+        let mut hanging = Vec::new();
+        for ((down, wait), (broken, widest, hang)) in blows.iter().zip(told) {
+            let blow = format!("{down} down after {wait} steps");
+            assert!(broken > 0, "{blow}: no forearm broke, which shows nothing");
+            let widest = widest * cm;
+            assert!(widest < 6.0, "{blow}: flesh {widest:.0} cm from its elbow");
+            hanging.extend(hang);
+        }
+        let up = hanging.iter().filter(|&&down| down < 0.5).count();
+        assert!(hanging.len() >= 6, "only {} arms let go", hanging.len());
         assert!(
-            down,
-            "the upper arms point down by {hang:.2?} of their length"
+            10 * up <= hanging.len(),
+            "the upper arms point down by {hanging:.2?} of their length"
         );
     }
 }

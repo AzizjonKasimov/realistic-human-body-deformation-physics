@@ -298,13 +298,32 @@ impl World {
         }
     }
 
-    /// The foot whose whole toes bone `bone` is, if it is any's, or the piece
-    /// of a broken one that carries them.
-    pub(super) fn foot_of_toes(&self, bone: usize) -> Option<usize> {
-        let on = self.fixed_bone(bone)?.on;
-        (self.foot_holds.iter())
-            .any(|hold| hold.toes.is_some_and(|toes| toes.bone == bone))
-            .then_some(on)
+    /// Breaks whole foot `index` by a blow of `load`, in the units of a bone's
+    /// strength: it keeps its shape, held by its many bones, the ligaments
+    /// between them, its sole and the boot round it, as a skull cracked under its
+    /// scalp does, and still bears him (`Limb::falls_when_broken`). Broken in two
+    /// as a long bone is, its halves slid apart on 2 cm of slack and left the
+    /// toes bare: a whole bone lay outside his skin in 62 of 384 wild plays, most
+    /// of them a foot's or its toes', and in 10 with feet that keep their shape
+    /// (2026-12-25).
+    pub(super) fn crack_foot(&mut self, index: usize, load: f64) {
+        let bone = self.bones[index];
+        let acted = self.acting(Actor::Bone(index));
+        let crack = lerp(bone.a, bone.b, bone.break_t);
+        self.bones[index].fracture_generation = self.materials.max_bone_fracture_depth;
+        self.bones[index].break_load = 0.0;
+        self.note(
+            EventKind::BoneBroken,
+            Subject::Bone(index),
+            crack,
+            Some(bone.break_by),
+            Measure::Strength,
+            load / bone.fracture_impulse,
+            1.0,
+        );
+        self.bruise_tissue_around_fracture(&bone, crack, bone.radius, load);
+        self.count_fracture(bone.body as usize, bone.part, bone.kind, load);
+        self.acting(acted);
     }
 
     /// Bends each fighter's toes as far as the floor bends them where their
@@ -852,31 +871,33 @@ mod tests {
         assert!(world.springs.iter().all(|spring| !spring.broken));
     }
 
-    /// A foot that breaks leaves its toes on its front piece, at its end and as
-    /// long as they are, but for how the broken piece gives, and they stay there
-    /// as he falls.
+    /// A foot that breaks keeps its shape, its toes at its end and as long as
+    /// they are, as he falls; it is broken once, whatever strikes it again.
     #[test]
-    fn a_broken_foot_keeps_its_toes_on_its_front_piece() {
+    fn a_broken_foot_keeps_its_shape_and_its_toes() {
         let mut world = fighters();
-        let (hold, _, before) = foot(&world, 0, 1);
+        let (hold, whole, before) = foot(&world, 0, 1);
         let toes = hold.toes.unwrap().bone;
+        let bones = world.bones.len();
         let length = distance(before.a, before.b);
         let ahead = Vec2 { x: 0.0, y: -1.0 };
         world.fracture_bone(hold.bone, 0.45, ahead, 3000.0);
-        let front = world.bones.iter().rposition(|bone| {
-            bone.part == BonePart::Foot && bone.fractured && !bone.splinter && bone.broken_start
-        });
-        let front = front.expect("a front piece");
-        assert_ne!(front, hold.bone);
+        assert_eq!(world.bodies[0].fractures[BonePart::Foot.index()], 1);
+        assert!(!world.can_fracture_bone(world.bones[hold.bone]));
         let dt = world.materials.fixed_dt;
         for step in 0..60 {
-            assert_eq!(world.carrier(toes), front);
-            let (own, piece) = (world.bones[toes], world.bones[front]);
-            let (off, long) = (distance(own.a, piece.b), distance(own.a, own.b));
+            assert_eq!(world.bones.len(), bones, "it came apart");
+            assert_eq!(world.carrier(toes), hold.bone);
+            let (own, foot) = (world.bones[toes], world.bones[hold.bone]);
+            assert!(world.bone_shape(&foot).is_some());
+            let (off, long) = (distance(own.a, foot.b), distance(own.a, own.b));
+            let stretched = distance(foot.a, foot.b) / distance(whole.a, whole.b);
             assert!(
-                off < 0.1 * length && (long - length).abs() < 0.25 * length,
+                off < 0.1 * length
+                    && (long - length).abs() < 0.25 * length
+                    && (stretched - 1.0).abs() < 0.05,
                 "{step} steps on, the toes are {long:.1} px long, not {length:.1}, and \
-                 {off:.1} px off their foot"
+                 {off:.1} px off their foot, {stretched:.2} times its length"
             );
             world.step(dt, &InputState::default(), SCENARIO_WIDTH);
         }

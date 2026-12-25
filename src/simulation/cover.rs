@@ -23,6 +23,7 @@
 //! from ultrasound and CT studies).
 
 use super::body::FOREARM_STRENGTH;
+use super::soft::KG_PER_MASS;
 use super::*;
 use crate::silhouette::SilhouetteField;
 
@@ -232,7 +233,7 @@ fn over_a_chip(part: BonePart) -> f64 {
 /// of gyration, 4.5 kg for the forearm with the hand, 18 for the upper arm
 /// with the forearm and hand, 8.7 for the shin with the foot, and 39 for the
 /// thigh with the leg below it. The ribs are braced on the trunk.
-fn struck_mass(part: BonePart) -> f64 {
+pub(super) fn struck_mass(part: BonePart) -> f64 {
     match part {
         BonePart::Hand => 0.5,
         BonePart::Forearm => 4.5,
@@ -244,6 +245,37 @@ fn struck_mass(part: BonePart) -> f64 {
         BonePart::Pelvis => 20.0,
         BonePart::Rib | BonePart::Breastbone | BonePart::Spine | BonePart::Other => 10.0,
     }
+}
+
+/// The same with nothing beyond the part to hold straight, the bone of the
+/// forearm or the shin broken: its own mass turning about the joint above it,
+/// from the same measurements.
+fn struck_mass_alone(part: BonePart) -> f64 {
+    match part {
+        BonePart::UpperArm => 2.3,
+        BonePart::Thigh => 8.2,
+        _ => struck_mass(part),
+    }
+}
+
+/// How stiffly a tool that gives as a spring of `tool_stiffness` newtons a
+/// metre meets a bone of `part` under `cover_mm` of flesh, in newtons a metre:
+/// the flesh, the tool, and for a rib the cage it is part of, each a spring in
+/// series (see the module notes).
+pub(super) fn stiffness_over(part: BonePart, tool_stiffness: f64, cover_mm: f64) -> f64 {
+    let softening = (1.0 / (1.0 + cover_mm.max(0.0) / COVER_SOFTENING_MM))
+        .sqrt()
+        .max(MIN_COVER_SHARE);
+    let flesh = BARE_BONE_STIFFNESS * softening * softening;
+    let cage = if matches!(part, BonePart::Rib | BonePart::Breastbone) {
+        RIB_CAGE_STIFFNESS
+    } else {
+        f64::INFINITY
+    };
+    1.0 / [flesh, tool_stiffness, cage]
+        .iter()
+        .map(|&spring| 1.0 / spring)
+        .sum::<f64>()
 }
 
 /// The direction `turn` steps around from `direction`.
@@ -375,37 +407,50 @@ impl World {
         }
     }
 
-    /// The blow a tool of `tool_mass` kilograms puts on a bone of `part`
-    /// under `cover_mm` of flesh, driving into it at `speed` pixels a second
-    /// (see the module notes). The tool itself gives as a spring of
-    /// `tool_stiffness` newtons a metre in series, infinitely stiff for steel
-    /// and wood.
+    /// The mass, in kilograms, that a tool's blow on bone `index` meets: a
+    /// piece of a broken bone's own with the flesh on it, which nothing holds
+    /// against the blow, and a whole bone's with what of the limb beyond it is
+    /// whole.
+    pub(super) fn mass_struck(&self, index: usize) -> f64 {
+        let bone = &self.bones[index];
+        if bone.fractured {
+            let piece = self.bone_pieces.get(index).and_then(Option::as_ref);
+            let mass = piece.map_or(bone.mass, |piece| piece.mass);
+            return (mass * KG_PER_MASS).min(struck_mass(bone.part));
+        }
+        let beyond = match bone.part {
+            BonePart::UpperArm => BonePart::Forearm,
+            BonePart::Thigh => BonePart::Shin,
+            _ => return struck_mass(bone.part),
+        };
+        let broken = self.bones.iter().any(|other| {
+            other.fractured
+                && other.part == beyond
+                && (other.body, other.limb) == (bone.body, bone.limb)
+        });
+        if broken {
+            struck_mass_alone(bone.part)
+        } else {
+            struck_mass(bone.part)
+        }
+    }
+
+    /// The blow a tool of `tool_mass` kilograms puts on a bone of `part` that
+    /// meets it with `part_mass` ([`World::mass_struck`]) under `cover_mm` of
+    /// flesh, driving into it at `speed` pixels a second (see the module notes).
+    /// The tool itself gives as a spring of `tool_stiffness` newtons a metre in
+    /// series, infinitely stiff for steel and wood.
     pub(super) fn blow_on_bone(
         &self,
         part: BonePart,
+        part_mass: f64,
         tool_mass: f64,
         tool_stiffness: f64,
         speed: f64,
         cover_mm: f64,
     ) -> Blow {
-        let part_mass = struck_mass(part);
         let mass = tool_mass * part_mass / (tool_mass + part_mass).max(EPSILON);
-        let softening = (1.0 / (1.0 + cover_mm.max(0.0) / COVER_SOFTENING_MM))
-            .sqrt()
-            .max(MIN_COVER_SHARE);
-        let flesh = BARE_BONE_STIFFNESS * softening * softening;
-        // The flesh, the tool, and for a rib the cage it is part of, each a
-        // spring in series.
-        let cage = if matches!(part, BonePart::Rib | BonePart::Breastbone) {
-            RIB_CAGE_STIFFNESS
-        } else {
-            f64::INFINITY
-        };
-        let stiffness = 1.0
-            / [flesh, tool_stiffness, cage]
-                .iter()
-                .map(|&spring| 1.0 / spring)
-                .sum::<f64>();
+        let stiffness = stiffness_over(part, tool_stiffness, cover_mm);
         let metres_per_second = speed.max(0.0) * self.mm_per_px() * 0.001;
         Blow {
             force: metres_per_second * (stiffness * mass).sqrt() * LOAD_PER_NEWTON,
@@ -460,19 +505,28 @@ mod tests {
         assert!(front.figure > 0.0 && back.figure > 0.0);
     }
 
+    /// The force of a blow on a whole bone of `part` (`World::blow_on_bone`).
+    fn blow(
+        world: &World,
+        part: BonePart,
+        tool_mass: f64,
+        tool_stiffness: f64,
+        speed: f64,
+        cover: f64,
+    ) -> f64 {
+        let mass = struck_mass(part);
+        world
+            .blow_on_bone(part, mass, tool_mass, tool_stiffness, speed, cover)
+            .force
+    }
+
     #[test]
     fn a_blow_grows_with_speed_and_softens_under_flesh() {
         let world = body();
-        let slow = world
-            .blow_on_bone(BonePart::Forearm, 0.8, f64::INFINITY, 1000.0, 10.0)
-            .force;
-        let fast = world
-            .blow_on_bone(BonePart::Forearm, 0.8, f64::INFINITY, 2000.0, 10.0)
-            .force;
+        let slow = blow(&world, BonePart::Forearm, 0.8, f64::INFINITY, 1000.0, 10.0);
+        let fast = blow(&world, BonePart::Forearm, 0.8, f64::INFINITY, 2000.0, 10.0);
         assert!((fast / slow - 2.0).abs() < 1.0e-9, "{}", fast / slow);
-        let covered = world
-            .blow_on_bone(BonePart::Forearm, 0.8, f64::INFINITY, 1000.0, 25.0)
-            .force;
+        let covered = blow(&world, BonePart::Forearm, 0.8, f64::INFINITY, 1000.0, 25.0);
         let share = covered / slow;
         let expected: f64 =
             ((1.0 + 10.0 / COVER_SOFTENING_MM) / (1.0 + 25.0 / COVER_SOFTENING_MM)).sqrt();
@@ -480,12 +534,8 @@ mod tests {
             (share - expected).abs() < 1.0e-9,
             "{share} against {expected}"
         );
-        let thick = world
-            .blow_on_bone(BonePart::Forearm, 0.8, f64::INFINITY, 1000.0, 500.0)
-            .force;
-        let bare = world
-            .blow_on_bone(BonePart::Forearm, 0.8, f64::INFINITY, 1000.0, 0.0)
-            .force;
+        let thick = blow(&world, BonePart::Forearm, 0.8, f64::INFINITY, 1000.0, 500.0);
+        let bare = blow(&world, BonePart::Forearm, 0.8, f64::INFINITY, 1000.0, 0.0);
         assert!((thick / bare - MIN_COVER_SHARE).abs() < 1.0e-9);
     }
 
@@ -495,12 +545,8 @@ mod tests {
     #[test]
     fn a_striker_that_gives_strikes_bone_more_softly() {
         let world = body();
-        let rigid = world
-            .blow_on_bone(BonePart::Forearm, 2.9, f64::INFINITY, 2500.0, 8.0)
-            .force;
-        let fist = world
-            .blow_on_bone(BonePart::Forearm, 2.9, 40_000.0, 2500.0, 8.0)
-            .force;
+        let rigid = blow(&world, BonePart::Forearm, 2.9, f64::INFINITY, 2500.0, 8.0);
+        let fist = blow(&world, BonePart::Forearm, 2.9, 40_000.0, 2500.0, 8.0);
         let flesh = BARE_BONE_STIFFNESS / (1.0 + 8.0 / COVER_SOFTENING_MM);
         let expected = (40_000.0 / (flesh + 40_000.0)).sqrt();
         assert!(
@@ -514,19 +560,11 @@ mod tests {
     fn a_heavy_tool_spends_more_of_its_blow_moving_a_light_limb() {
         let world = body();
         let speed = 1000.0;
-        let hammer_on_hand = world
-            .blow_on_bone(BonePart::Hand, 4.5, f64::INFINITY, speed, 5.0)
-            .force;
-        let hammer_on_thigh = world
-            .blow_on_bone(BonePart::Thigh, 4.5, f64::INFINITY, speed, 5.0)
-            .force;
+        let hammer_on_hand = blow(&world, BonePart::Hand, 4.5, f64::INFINITY, speed, 5.0);
+        let hammer_on_thigh = blow(&world, BonePart::Thigh, 4.5, f64::INFINITY, speed, 5.0);
         assert!(hammer_on_hand < hammer_on_thigh * 0.5);
-        let bat_on_hand = world
-            .blow_on_bone(BonePart::Hand, 0.8, f64::INFINITY, speed, 5.0)
-            .force;
-        let bat_on_thigh = world
-            .blow_on_bone(BonePart::Thigh, 0.8, f64::INFINITY, speed, 5.0)
-            .force;
+        let bat_on_hand = blow(&world, BonePart::Hand, 0.8, f64::INFINITY, speed, 5.0);
+        let bat_on_thigh = blow(&world, BonePart::Thigh, 0.8, f64::INFINITY, speed, 5.0);
         assert!(bat_on_hand > bat_on_thigh * 0.6);
     }
 

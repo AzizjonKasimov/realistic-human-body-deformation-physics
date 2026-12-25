@@ -332,15 +332,22 @@ impl World {
     /// swung over his head. So what they give a side-view fighter's skin, the
     /// bones under it take back, as the flesh it lies on would: all of the
     /// lone boxer's (`Materials::skin_hold_answered`), and of the game's
-    /// fighters those in a sheet of flesh that holds a broken one.
+    /// fighters those in a sheet of flesh that holds a broken one, and all of
+    /// one that is knocked out. Standing, its AI has learned to bear them; limp,
+    /// it hung by them: they pull its head up with 70 to 80 N, where the head
+    /// weighs 42. With faces, whose noses and chins make them stronger, 34 of 47
+    /// heads were still over 45 cm up a second and a half after a knockout in 400
+    /// random fights, and 22 of 45 since it takes them back (2026-12-25).
     pub(super) fn pull_outline_round(&mut self, h: f64) {
         if self.outline_wrap_stale {
             self.measure_outline_wrap(false);
         }
         let turns = self.bone_turns();
-        let answered = self.materials.skin_hold_answered;
+        let answered: Vec<bool> = (0..self.bodies.len())
+            .map(|body| self.materials.skin_hold_answered || self.knocked_out(body))
+            .collect();
         let mut answer: Vec<(u8, u8)> = (self.bones.iter())
-            .filter(|bone| answered || bone.fractured)
+            .filter(|bone| bone.fractured || answered.get(usize::from(bone.body)) == Some(&true))
             .map(|bone| (bone.body, bone.sheet))
             .collect();
         answer.dedup();

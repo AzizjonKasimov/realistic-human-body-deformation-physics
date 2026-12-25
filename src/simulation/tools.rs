@@ -8,9 +8,10 @@
 //! hand along the handle of the hammer and bat.
 //!
 //! A tool is a solid object with momentum. The hand pulls it toward the pointer
-//! like a spring, no harder than an arm can push, and the body pushes back. A bat
-//! or hammer gives its momentum to the tissue and bone it shoves, so it slows and
-//! stops in the body instead of sweeping through it. A knife moves only through
+//! like a spring, no harder than an arm can push, and the body pushes back. What
+//! a bat, a hammer or a fist does to the flesh and the bones on its way is told
+//! by its sweep through them here; how he and the tool push each other away, by
+//! the solver (`press.rs`), as two solid bodies. A knife moves only through
 //! fibers it severs: it rests against skin it cannot cut until it moves fast
 //! enough or the hand presses hard enough, and bone stops it.
 //!
@@ -22,8 +23,9 @@
 
 use super::belly::BELLY_PRESSED;
 use super::bending::pressed_stretch;
-use super::press::{Press, Sweep};
-use super::soft::perpendicular;
+use super::cover::struck_mass;
+use super::press::{Arm, Press, Sweep};
+use super::soft::{perpendicular, KG_PER_MASS};
 use super::*;
 
 /// Below this speed a tool keeps its orientation instead of turning to follow
@@ -57,10 +59,6 @@ const MAX_TOOL_SUBSTEPS: usize = 12;
 /// metres (`World::fist_touch`): a pixel or so on the screen, within the
 /// 0.5 cm that `print_landings_seen` takes for touching.
 const FIST_TOUCH_METRES: f64 = 0.004;
-/// How firmly tissue pushes back out of a blunt tool in each solver pass.
-const TOOL_CONTACT_STIFFNESS: f64 = 0.5;
-/// Share of the tissue's push-back that becomes the tool's rebound velocity.
-const TOOL_REBOUND: f64 = 0.6;
 /// Bruising load per unit of momentum a blow gives a point of tissue, so a
 /// point knocked hard is bruised while one pressed slowly is not.
 const BRUISE_PER_IMPULSE: f64 = 2.0;
@@ -97,29 +95,24 @@ const FRACTURE_SPEED_LOSS: f64 = 0.45;
 const BRUISE_HALO: f64 = 2.2;
 /// Share of a blow's load that reaches the flesh around the face.
 const BRUISE_HALO_SHARE: f64 = 0.5;
-/// Share of the arm's full push a bat or hammer presses with; see
-/// `ToolHandling::press_share`.
-const PRESS_SHARE: f64 = 0.5;
+/// How a hand presses a knife that touches the body: its acceleration for each
+/// pixel the pointer is past it, up to what `hand_press_force` gives it, and the
+/// damping of its velocity, so that a light push rests on the skin and a harder
+/// one presses in. An arm draws the blunt tools instead (`press::Arm`).
+const BLADE_PRESS_DRIVE: f64 = 132.0;
+const BLADE_PRESS_DAMPING: f64 = 13.0;
 
 /// How a hand moves a tool. Carried or swung through the air, the hand grips
 /// it firmly: a stiff spring pulls it to where the hand will be and the grip
 /// damps any difference from the hand's own motion, so it moves with the
-/// pointer, only easing into sudden starts and stops. Touching the body, the
-/// arm presses it instead.
+/// pointer, only easing into sudden starts and stops. Touching the body, it is
+/// pressed instead.
 #[derive(Clone, Copy, Debug)]
 struct ToolHandling {
     /// Acceleration per pixel the tool would miss the hand by, and per unit of
     /// velocity it differs from the hand's, while it moves free.
     drive: f64,
     damping: f64,
-    /// Acceleration per pixel the pointer is past a tool touching the body, up
-    /// to `press_share` of `hand_press_force`, and velocity damping, so a
-    /// light push rests against the body and a harder one presses in.
-    press_drive: f64,
-    press_damping: f64,
-    /// Share of the arm's full push a tool presses with. A broad bat or hammer
-    /// face spreads a push the arm can only half put behind it.
-    press_share: f64,
     /// Fastest the striking part moves, in pixels per second. For the 1.75 m
     /// adult the figure stands for, 1,000 px/s is about 3.1 m/s
     /// (`docs/INJURY_REFERENCE.md`).
@@ -143,9 +136,6 @@ fn tool_handling(tool: ToolMode) -> ToolHandling {
         ToolMode::Sharp => ToolHandling {
             drive: 400.0,
             damping: 34.0,
-            press_drive: 132.0,
-            press_damping: 13.0,
-            press_share: 1.0,
             // The fastest slashes measured reach about 15 m/s (Bleetman et
             // al. 2003).
             max_speed: 4800.0,
@@ -158,9 +148,6 @@ fn tool_handling(tool: ToolMode) -> ToolHandling {
         ToolMode::Heavy => ToolHandling {
             drive: 600.0,
             damping: 42.0,
-            press_drive: 96.0,
-            press_damping: 14.0,
-            press_share: PRESS_SHARE,
             // About 10.6 m/s: no study has measured a sledgehammer swing, and
             // this is inside the energies people strike with (Sprenger et al.
             // 2016).
@@ -172,9 +159,6 @@ fn tool_handling(tool: ToolMode) -> ToolHandling {
         ToolMode::Blunt => ToolHandling {
             drive: 800.0,
             damping: 48.0,
-            press_drive: 118.0,
-            press_damping: 15.0,
-            press_share: PRESS_SHARE,
             // About 25 m/s: an ordinary man swings a bat at about 15.5 m/s,
             // trained hitters at over 30 (Guo et al. 2026; Escamilla et al.
             // 2009).
@@ -188,9 +172,6 @@ fn tool_handling(tool: ToolMode) -> ToolHandling {
         ToolMode::Fist => ToolHandling {
             drive: 800.0,
             damping: 48.0,
-            press_drive: 118.0,
-            press_damping: 15.0,
-            press_share: PRESS_SHARE,
             // About 10 m/s: an untrained man's hardest straight punch
             // averages 8.0 m/s and reaches 11.1 (Adamec et al. 2021).
             max_speed: 3200.0,
@@ -374,7 +355,7 @@ pub(super) struct ToolBody {
     pub(super) present: bool,
     /// The point the hand drives, in the middle of the striking part.
     pub(super) position: Vec2,
-    velocity: Vec2,
+    pub(super) velocity: Vec2,
     /// Direction the tool faces; it follows the motion when free.
     pub(super) heading: Vec2,
     /// Perpendicular to the heading, toward the hand on the hammer and bat.
@@ -392,16 +373,11 @@ pub(super) struct ToolBody {
     /// last did; see `TOUCH_GRACE`.
     touch_grace: f64,
     /// Where the hand was last step, and how fast it moves.
-    last_hand: Option<Vec2>,
+    pub(super) last_hand: Option<Vec2>,
     hand_velocity: Vec2,
     /// A bat or hammer gripped while inside the body passes through it until
     /// it is clear; it cannot appear in flesh and blast it apart.
     ghost: bool,
-    /// A blunt tool's contact this step, which the solver keeps resolving so
-    /// the tissue pushes back on the tool.
-    contact: Option<ToolSolverContact>,
-    /// How far the tissue has pushed the tool back during this step's solver.
-    solver_shift: Vec2,
 }
 
 impl Default for ToolBody {
@@ -421,21 +397,8 @@ impl Default for ToolBody {
             last_hand: None,
             hand_velocity: Vec2::default(),
             ghost: false,
-            contact: None,
-            solver_shift: Vec2::default(),
         }
     }
-}
-
-#[derive(Clone, Debug)]
-pub(super) struct ToolSolverContact {
-    /// The striking part where the step began and where it ends; the solver
-    /// moves it from one to the other through the substeps (`soft.rs`).
-    start: ToolContactShape,
-    pub(super) shape: ToolContactShape,
-    pub(super) inertia: f64,
-    /// Tissue points close enough to touch the tool this step.
-    candidates: Vec<usize>,
 }
 
 /// What one tool step did to a tissue point it touched.
@@ -448,6 +411,47 @@ struct PointHit {
     /// How far the tool pressed into the point over the step's sub-steps, so
     /// the load does not depend on how finely the motion is divided.
     depth: f64,
+}
+
+/// How his flesh and his bones move as a step begins, in pixels a second: a
+/// tool strikes them only as hard as it runs into them. Judged by the tool's own
+/// speed, an arm the hammer drove along before it was struck as hard again in
+/// each step, and broken again.
+#[derive(Clone, Debug)]
+struct Moving {
+    flesh: Vec<Vec2>,
+    bones: Vec<(Vec2, Vec2)>,
+    /// How far the sweep has shoved the ends of each bone out of its way, in
+    /// pixels. In its own account alone: the bones stay where they lie, as the
+    /// solver moves them (`press.rs`), and break there. Moved by the sweep as
+    /// well, a broken arm's pieces lay up to 14 cm ahead of their flesh.
+    shoved: Vec<(Vec2, Vec2)>,
+}
+
+impl Moving {
+    /// How fast a tool going at `velocity` runs into flesh `point` the way it
+    /// goes, as a share of its speed.
+    fn meets(&self, point: usize, velocity: Vec2) -> f64 {
+        let square = dot(velocity, velocity);
+        let away = self.flesh.get(point).copied().unwrap_or_default();
+        if square <= EPSILON {
+            return 1.0;
+        }
+        (dot(subtract(velocity, away), velocity) / square).max(0.0)
+    }
+
+    /// The sweep shoves the ends of bone `bone` by `a` and `b` out of its way.
+    fn shove(&mut self, bone: usize, a: Vec2, b: Vec2) {
+        if let Some(shoved) = self.shoved.get_mut(bone) {
+            *shoved = (add(shoved.0, a), add(shoved.1, b));
+        }
+    }
+
+    /// How fast bone `bone` moves `t` along it; a piece broken off since goes
+    /// with the tool that broke it, `velocity`.
+    fn bone(&self, bone: usize, t: f64, velocity: Vec2) -> Vec2 {
+        (self.bones.get(bone)).map_or(velocity, |&(a, b)| lerp(a, b, t))
+    }
 }
 
 /// One step's physical values for the tool in hand.
@@ -625,41 +629,6 @@ fn segment_crossing(a0: Vec2, a1: Vec2, b0: Vec2, b1: Vec2) -> Option<(f64, f64)
     ((0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u)).then_some((t, u))
 }
 
-/// The side of the tool's axis a point came from, as a unit vector across
-/// the axis, if the axis ran past it while the point moved from `then`
-/// (against the tool at `before`) to `now` (against the tool at `shape`):
-/// beside the axis both times, but on its other side now. Past either end
-/// of the axis the point only rounds it.
-fn side_crossed(
-    then: Vec2,
-    before: &ToolContactShape,
-    now: Vec2,
-    shape: &ToolContactShape,
-) -> Option<Vec2> {
-    let t_then = segment_t(then, before.axis_start, before.axis_end);
-    let t_now = segment_t(now, shape.axis_start, shape.axis_end);
-    if t_then <= 0.0 || t_then >= 1.0 || t_now <= 0.0 || t_now >= 1.0 {
-        return None;
-    }
-    let along = subtract(shape.axis_end, shape.axis_start);
-    let across = Vec2 {
-        x: -along.y,
-        y: along.x,
-    };
-    let offset_then = subtract(then, lerp(before.axis_start, before.axis_end, t_then));
-    let offset_now = subtract(now, lerp(shape.axis_start, shape.axis_end, t_now));
-    let (side_then, side_now) = (dot(offset_then, across), dot(offset_now, across));
-    if side_then * side_now >= 0.0 {
-        return None;
-    }
-    let side = normalized(across, shape.blade_normal);
-    Some(if side_then > 0.0 {
-        side
-    } else {
-        scale(side, -1.0)
-    })
-}
-
 /// The part of `velocity` along `along`, scaled by `keep`.
 fn slide_along(velocity: Vec2, along: Vec2, keep: f64) -> Vec2 {
     let along = normalized(along, Vec2 { x: 1.0, y: 0.0 });
@@ -823,13 +792,10 @@ impl World {
         }
     }
 
-    /// The midline of the body nearest `x` across the world: where its spine
-    /// stands.
+    /// The midline of the body nearest `x` across the world.
     fn nearest_midline(&self, x: f64) -> Option<f64> {
-        self.bones
-            .iter()
-            .filter(|bone| bone.kind == BoneKind::Spine && !bone.fractured && !bone.splinter)
-            .map(|spine| (spine.a.x + spine.b.x) * 0.5)
+        (0..self.bodies.len())
+            .filter_map(|body| self.midline_of(body))
             .min_by(|p, q| (p - x).abs().total_cmp(&(q - x).abs()))
     }
 
@@ -859,8 +825,6 @@ impl World {
     /// body resists. `input.x`/`y` is where the hand is. While the button is up
     /// the tool only follows the pointer and passes over the body.
     pub(super) fn move_tool(&mut self, input: &InputState, dt: f64) {
-        self.tool.contact = None;
-        self.tool.solver_shift = Vec2::default();
         let pressed_before = self.press.take();
         self.blunt_knock.clear();
         self.blunt_knock.resize(self.points.len(), 0.0);
@@ -932,9 +896,10 @@ impl World {
         let appears_at_rest = !self.tool.present && input.vx == 0.0 && input.vy == 0.0;
         let gripped = pressed && (self.tool.present || regrip || appears_at_rest);
         self.tool.was_down = input.down;
-        // How hard the arm pushes the tool toward the pointer, which is what
-        // drives a knife through fibers.
+        // How hard the hand presses a knife toward the pointer, which is what
+        // drives it through fibers.
         let mut push = Vec2::default();
+        let mut arm = None;
         let moved = match self.tool.last_hand {
             Some(last) => scale(subtract(target, last), 1.0 / dt.max(EPSILON)),
             None => Vec2 {
@@ -948,7 +913,8 @@ impl World {
             moved
         };
         self.tool.last_hand = Some(target);
-        if !self.tool.present {
+        let appears = !self.tool.present;
+        if appears {
             // A tool appears at the hand already moving with it, so a scripted
             // strike can begin mid-swing.
             self.tool.present = true;
@@ -971,20 +937,26 @@ impl World {
             };
             let lead = clamp_magnitude(subtract(target, self.tool.position), reach);
             push = clamp_magnitude(
-                scale(lead, handling.press_drive),
-                self.materials.hand_press_force * handling.press_share / strike.inertia,
+                scale(lead, BLADE_PRESS_DRIVE),
+                self.materials.hand_press_force / strike.inertia,
             );
-            let accel = if pressing {
-                subtract(push, scale(self.tool.velocity, handling.press_damping))
+            if pressing && input.tool != ToolMode::Sharp {
+                // The arm draws it through the step's substeps.
+                arm = Some(self.arm_behind(target, self.tool.hand_velocity, reach));
             } else {
-                // Where the tool would miss the hand after this step if it kept
-                // its velocity, and how its velocity differs from the hand's.
-                let miss = subtract(lead, scale(self.tool.velocity, dt));
-                let slip = subtract(self.tool.hand_velocity, self.tool.velocity);
-                add(scale(miss, handling.drive), scale(slip, handling.damping))
-            };
-            self.tool.velocity = add(self.tool.velocity, scale(accel, dt));
-            self.tool.velocity = clamp_magnitude(self.tool.velocity, handling.max_speed);
+                let accel = if pressing {
+                    subtract(push, scale(self.tool.velocity, BLADE_PRESS_DAMPING))
+                } else {
+                    // Where the tool would miss the hand after this step if it
+                    // kept its velocity, and how its velocity differs from the
+                    // hand's.
+                    let miss = subtract(lead, scale(self.tool.velocity, dt));
+                    let slip = subtract(self.tool.hand_velocity, self.tool.velocity);
+                    add(scale(miss, handling.drive), scale(slip, handling.damping))
+                };
+                self.tool.velocity = add(self.tool.velocity, scale(accel, dt));
+                self.tool.velocity = clamp_magnitude(self.tool.velocity, handling.max_speed);
+            }
             // It comes after the hand no faster than a reach once it has
             // touched the body, until it is back with it.
             let behind = hypot(lead.x, lead.y) > CAUGHT_UP;
@@ -1018,10 +990,19 @@ impl World {
         self.turn_tool(input.down, dt);
         if input.tool == ToolMode::Sharp || !input.down {
             self.tool.ghost = false;
-        } else if gripped || self.tool.ghost {
+        } else if gripped || appears || self.tool.ghost {
             self.tool.ghost = self.blunt_overlaps_tissue(&start);
         }
         if !input.down || self.tool.ghost {
+            if let Some(arm) = arm {
+                self.tool.velocity = arm.draw(
+                    self.tool.position,
+                    self.tool.velocity,
+                    strike.mass_kg / KG_PER_MASS,
+                    dt,
+                    0.0,
+                );
+            }
             self.tool.position = add(self.tool.position, scale(self.tool.velocity, dt));
             self.tool.embedded = false;
             self.tool.held = false;
@@ -1030,7 +1011,7 @@ impl World {
         if input.tool == ToolMode::Sharp {
             self.move_blade(input, strike, &start, push, dt);
         } else {
-            self.move_blunt(input, strike, &start, pressed_before, dt);
+            self.move_blunt(input, strike, &start, arm, pressed_before, dt);
         }
     }
 
@@ -1432,7 +1413,12 @@ impl World {
         };
         // The cut's blood wells out of the wound it opens, at the rate of
         // what it cut (`update_wounds`).
-        self.bleed_fresh_injury(center, if skin { 6 } else { 4 }, strike.profile.fluid_scale);
+        self.bleed_fresh_injury(
+            center,
+            if skin { 6 } else { 4 },
+            strike.profile.fluid_scale,
+            self.points[spring.a].part(),
+        );
         self.open_wound(
             center,
             normal,
@@ -1518,16 +1504,17 @@ impl World {
         alongside
     }
 
-    /// A bat or hammer shoves the tissue and bone in its way and gives them its
-    /// momentum, so it slows and stops in the body instead of sweeping through.
-    /// Tissue then keeps pushing back on it while the solver runs. A firm belly
-    /// meets it as a solid body (`press.rs`), with the pushes of the step
-    /// before, `pressed_before`, to start with.
+    /// A bat, a hammer or a fist strikes the flesh and the bones on its way
+    /// through this step: its sweep loads, bruises, crushes and breaks them, as
+    /// it slows by what they take of it. Then the solver has it meet him where
+    /// he lay as the step began (`press.rs`), with `arm` behind it and the pushes
+    /// of the step before, `pressed_before`, to start with.
     fn move_blunt(
         &mut self,
         input: &InputState,
         strike: ToolStrike,
         start_pose: &ToolPose,
+        arm: Option<Arm>,
         pressed_before: Option<Press>,
         dt: f64,
     ) {
@@ -1552,7 +1539,12 @@ impl World {
         let mut shape = start;
         let mut peak_blow: f64 = 0.0;
         let outward = self.outward();
-        let belly = self.belly_places();
+        let places = self.places();
+        let mut moving = self.moving(dt);
+        if self.bones.iter().any(|bone| bone.fractured) {
+            // What each piece of a broken bone weighs (`strike_bones`).
+            self.measure_bone_pieces();
+        }
         for step in 1..=steps {
             let t = step as f64 / steps as f64;
             center = add(center, scale(velocity, sub_dt));
@@ -1566,13 +1558,28 @@ impl World {
             // momentum; flesh is crushed and bruised by its energy.
             let impact = strike.mass * speed;
             let blow = impact * speed / FIRM_SWING_SPEED;
-            let tissue = self.shove_tissue(&shape, velocity, blow, strike, dt, sub_dt, &mut hits);
+            let (tissue, struck) = self.shove_tissue(
+                &shape,
+                velocity,
+                blow,
+                strike,
+                dt,
+                sub_dt,
+                &mut hits,
+                Some(&moving),
+            );
             let fractures_before = self.stats.fractured_bones;
-            let (bone, _) = self.shove_bones(&shape, velocity, impact, strike, dt, sub_dt);
+            let (bone, _) = self.strike_bones(
+                &shape,
+                velocity,
+                impact,
+                strike,
+                dt,
+                sub_dt,
+                Some(&mut moving),
+            );
             let given = add(tissue, bone);
-            if hypot(given.x, given.y) > EPSILON {
-                peak_blow = peak_blow.max(blow);
-            }
+            peak_blow = peak_blow.max(struck);
             self.lacerate_major_vessels_from_striker(input, &shape, blow);
             velocity = subtract(velocity, scale(given, 1.0 / strike.inertia));
             if self.stats.fractured_bones > fractures_before {
@@ -1580,7 +1587,6 @@ impl World {
             }
             if dot(velocity, initial_velocity) <= 0.0 {
                 // The body has taken all of the swing's momentum.
-                velocity = Vec2::default();
                 break;
             }
         }
@@ -1592,53 +1598,47 @@ impl World {
         if strike.profile.crush_tear_scale > 0.0 && peak_blow > 0.0 {
             self.crush_tear_under_tool(strike.profile, &shape, peak_blow, Spared::default());
         }
-        if !belly.is_empty() {
-            // What of the blow the belly takes, it takes in the solver.
-            let taken = scale(self.put_belly_back(&belly, dt), 1.0 / strike.inertia);
-            let fastest = hypot(initial_velocity.x, initial_velocity.y);
-            let kept = clamp_magnitude(add(velocity, taken), fastest);
-            let from = self.tool.position;
-            let to = add(from, scale(kept, dt));
-            let end = contact_shape(&tool_pose(
-                strike.tool,
-                to,
-                self.tool.heading,
-                self.tool.side,
-            ));
-            let sweep = Sweep {
-                shapes: [start, end],
-                way: [from, to],
-            };
-            self.press = self.press_belly(sweep, kept, strike.inertia, pressed_before);
-            if self.press.is_some() {
-                (center, velocity, shape) = (to, kept, end);
-            }
-        }
-        self.tool.position = center;
-        self.tool.velocity = velocity;
+        // The sweep told what the blow does to him. How he and the tool move,
+        // and how much of the blow each takes, the solver tells (`press.rs`).
+        self.put_back(&places);
+        let inertia = strike.mass_kg / KG_PER_MASS;
+        let from = self.tool.position;
+        let drawn = arm.map_or(initial_velocity, |arm| {
+            arm.draw(from, initial_velocity, inertia, dt, 0.0)
+        });
+        let to = add(from, scale(drawn, dt));
+        let end = contact_shape(&tool_pose(
+            strike.tool,
+            to,
+            self.tool.heading,
+            self.tool.side,
+        ));
+        let sweep = Sweep {
+            shapes: [start, end],
+            way: [from, to],
+            stiffness: tool_stiffness(strike.tool),
+        };
+        self.press = self.meet_tool(sweep, initial_velocity, inertia, arm, pressed_before);
+        (self.tool.position, self.tool.velocity) = (to, drawn);
         self.tool.held = false;
+    }
 
-        let reach = shape.influence + self.materials.point_spacing;
-        let candidates: Vec<usize> = self
-            .points
-            .iter()
-            .enumerate()
-            .filter(|&(index, point)| {
-                !point.pinned
-                    && is_flesh(&self.flesh, index)
-                    && !self.point_holds[index].belly
-                    && (sample_point_contact(point.position, &shape).distance <= reach
-                        || sample_point_contact(point.previous, &start).distance <= reach)
-            })
-            .map(|(index, _)| index)
-            .collect();
-        if !candidates.is_empty() {
-            self.tool.contact = Some(ToolSolverContact {
-                start,
-                shape,
-                inertia: strike.inertia,
-                candidates,
-            });
+    /// How he moves as a step `dt` long begins ([`Moving`]).
+    fn moving(&self, dt: f64) -> Moving {
+        let speed = |now: Vec2, before: Vec2| scale(subtract(now, before), 1.0 / dt);
+        Moving {
+            flesh: (self.points.iter())
+                .map(|point| speed(point.position, point.previous))
+                .collect(),
+            bones: (self.bones.iter())
+                .map(|bone| {
+                    (
+                        speed(bone.a, bone.previous_a),
+                        speed(bone.b, bone.previous_b),
+                    )
+                })
+                .collect(),
+            shoved: vec![Default::default(); self.bones.len()],
         }
     }
 
@@ -1737,11 +1737,13 @@ impl World {
             let speed = hypot(velocity.x, velocity.y);
             let impact = strike.mass * speed;
             let blow = impact * speed / FIRM_SWING_SPEED;
-            let tissue = self.shove_tissue(&shape, velocity, blow, strike, dt, sub_dt, &mut hits);
+            let (tissue, _) =
+                self.shove_tissue(&shape, velocity, blow, strike, dt, sub_dt, &mut hits, None);
             let fractures_before = self.stats.fractured_bones;
             #[cfg(test)]
             let bones_before: Vec<Vec2> = self.bones.iter().map(|bone| bone.a).collect();
-            let (bone, bone_blow) = self.shove_bones(&shape, velocity, impact, strike, dt, sub_dt);
+            let (bone, bone_blow) =
+                self.strike_bones(&shape, velocity, impact, strike, dt, sub_dt, None);
             #[cfg(test)]
             {
                 for (index, before) in bones_before.iter().enumerate() {
@@ -1981,9 +1983,11 @@ impl World {
     }
 
     /// Pushes tissue out of the tool at one point of its motion and drags it
-    /// along. Returns the momentum the tissue took. `blow` is how hard the
-    /// tool hits at this speed. What happened to each point gathers in `hits`,
-    /// so load and bruising are recorded once per point.
+    /// along. Returns the momentum the tissue took, and the hardest it was
+    /// struck. `blow` is how hard the tool hits at this speed what stands
+    /// still, and `moving` how he moves as the step begins. What happened to
+    /// each point gathers in `hits`, so load and bruising are recorded once per
+    /// point.
     #[allow(clippy::too_many_arguments)]
     fn shove_tissue(
         &mut self,
@@ -1994,8 +1998,10 @@ impl World {
         dt: f64,
         sub_dt: f64,
         hits: &mut [Option<PointHit>],
-    ) -> Vec2 {
+        moving: Option<&Moving>,
+    ) -> (Vec2, f64) {
         let mut given = Vec2::default();
+        let mut hardest: f64 = 0.0;
         // Momentum knocked into a point bruises it in step with the blow's
         // energy, so a tool pressed in slowly bruises far less than a blow.
         let bruising_share = hypot(velocity.x, velocity.y) / FIRM_SWING_SPEED;
@@ -2031,25 +2037,31 @@ impl World {
             }
             let momentum = scale(moved, point.mass / dt);
             given = add(given, momentum);
+            // Flesh that gives way before the tool is struck the softer for it.
+            let meets = moving.map_or(1.0, |moving| moving.meets(index, velocity));
+            let blow = blow * meets * meets;
+            hardest = hardest.max(blow);
             let hit = hits[index].get_or_insert_with(PointHit::default);
             hit.depth += depth;
             hit.load = hit
                 .load
                 .max(blow * (hit.depth / shape.influence).min(1.0) * strength);
-            hit.impulse += hypot(momentum.x, momentum.y) * bruising_share;
+            hit.impulse += hypot(momentum.x, momentum.y) * bruising_share * meets;
             if depth > self.debug.max_depth {
                 self.debug.max_depth = depth;
                 self.debug.strongest_contact = point.position;
             }
         }
-        given
+        (given, hardest)
     }
 
-    /// Pushes and loads bone the tool meets at one point of its motion, and
-    /// breaks it if the load is too much. `impact` is the tool's momentum, so
-    /// a tool merely resting on a bone does not load it. Returns the momentum
-    /// the bones took, and the hardest blow it struck one.
-    fn shove_bones(
+    /// Loads the bones the tool meets at one point of its motion, and breaks one
+    /// whose load is too much; none of them moves here ([`Moving::shoved`]).
+    /// `impact` is the tool's momentum, so a tool merely resting on a bone does
+    /// not load it. Returns the momentum the bones took, and the hardest blow it
+    /// struck one.
+    #[allow(clippy::too_many_arguments)]
+    fn strike_bones(
         &mut self,
         shape: &ToolContactShape,
         velocity: Vec2,
@@ -2057,15 +2069,19 @@ impl World {
         strike: ToolStrike,
         dt: f64,
         sub_dt: f64,
+        mut moving: Option<&mut Moving>,
     ) -> (Vec2, f64) {
         let speed = hypot(velocity.x, velocity.y);
         let mut given = Vec2::default();
         let mut hardest: f64 = 0.0;
         let initial_bone_count = self.bones.len();
-        // How far it shoved each foot by its own bone.
-        let mut feet_shoved: Vec<(usize, Vec2)> = Vec::new();
         for i in 0..initial_bone_count {
-            let mut bone = self.bones[i];
+            let lies = self.bones[i];
+            let mut bone = lies;
+            if let Some(moving) = moving.as_deref() {
+                let (a, b) = moving.shoved.get(i).copied().unwrap_or_default();
+                (bone.a, bone.b) = (add(bone.a, a), add(bone.b, b));
+            }
             // Tools pass the spine.
             if bone.kind == BoneKind::Spine || strike.spares.holds(bone.body, bone.sheet) {
                 continue;
@@ -2081,7 +2097,7 @@ impl World {
             }
             // A blunt tool cannot pass through bone: one the tool's axis has
             // run past within this sub-step still lies ahead of it, and is
-            // shoved the way the tool moves, not out behind it. A bone
+            // struck the way the tool moves, not from behind. A bone
             // farther behind was there before the sub-step, as a piece the
             // tool has come to rest on, and is pushed out the nearest way.
             if speed > EPSILON && dot(normal, velocity) < 0.0 {
@@ -2104,11 +2120,19 @@ impl World {
             if meets <= 0.0 && !touches {
                 continue;
             }
+            let gives_way =
+                (moving.as_deref()).map_or(Vec2::default(), |moving| moving.bone(i, t, velocity));
+            let struck = if strike.dent.is_none() {
+                self.mass_struck(i)
+            } else {
+                struck_mass(bone.part)
+            };
             let blow = self.blow_on_bone(
                 bone.part,
+                struck,
                 strike.mass_kg,
                 tool_stiffness(strike.tool),
-                dot(velocity, normal).max(0.0),
+                dot(subtract(velocity, gives_way), normal).max(0.0),
                 cover.real,
             );
             let force = meets * blow.force;
@@ -2136,6 +2160,7 @@ impl World {
             if !touches {
                 let should_fracture =
                     self.can_fracture_bone(bone) && bone.break_load > bone.fracture_impulse;
+                (bone.a, bone.b) = (lies.a, lies.b);
                 self.bones[i] = bone;
                 if should_fracture {
                     self.fracture_bone(i, bone.break_t, normal, blow);
@@ -2144,7 +2169,6 @@ impl World {
             }
             let depth = (shape.influence + bone.radius - dist).max(0.0);
             let contact = (1.0 - ((dist - bone.radius) / shape.influence).clamp(0.0, 1.0)).max(0.0);
-            // How hard the tool shoves and turns the bone it touches.
             let direct_load = impact * contact * strike.profile.bone_load_scale;
             if direct_load > self.materials.fragment_wake_load
                 || speed > self.materials.fragment_sleep_speed * 2.0
@@ -2194,33 +2218,12 @@ impl World {
                 );
                 let middle = (from + to) * 0.5;
                 let reach = 1.0 / ((1.0 - middle).powi(2) + middle.powi(2));
-                // A fighter's fist moves no bone as it dents the flesh over it:
-                // its blow does ([`Dent`]).
-                let foot = self.foot_of_toes(i).filter(|_| strike.dent.is_none());
-                if let Some(foot) = foot {
-                    // Toes pass a tool's shove on to their foot at the ball, as
-                    // far as it did not shove the foot itself. Shoved alone, as
-                    // light as they are, they gave the foot next to nothing of
-                    // it, and a bat swept at the foot went into its toes and
-                    // left it standing (2026-12-24).
-                    let own = (feet_shoved.iter())
-                        .find(|(shoved, _)| *shoved == foot)
-                        .map_or(Vec2::default(), |(_, own)| *own);
-                    if hypot(push.x, push.y) > hypot(own.x, own.y) {
-                        let shift = subtract(push, own);
-                        self.shove_with_flesh(foot, shift);
-                    }
-                    feet_shoved.push((foot, own));
-                } else if strike.dent.is_none() && self.vertebra_name(i).is_some() {
-                    self.bones[i] = bone;
-                    self.shove_slice(i, push);
-                    bone = self.bones[i];
-                } else if strike.dent.is_none() {
-                    bone.a = add(bone.a, scale(push, (1.0 - middle) * reach));
-                    bone.b = add(bone.b, scale(push, middle * reach));
-                    if bone.part == BonePart::Foot {
-                        feet_shoved.push((i, push));
-                    }
+                if let Some(moving) = moving.as_deref_mut() {
+                    moving.shove(
+                        i,
+                        scale(push, (1.0 - middle) * reach),
+                        scale(push, middle * reach),
+                    );
                 }
                 let mass = (bone.rest_length
                     * bone.radius
@@ -2228,186 +2231,30 @@ impl World {
                     * self.materials.tool_bone_mass_scale)
                     .max(1.0);
                 given = add(given, scale(push, mass / dt));
-                if strike.dent.is_none() {
-                    let pressed = bone_point(bone, middle);
-                    apply_bone_torque(
-                        &self.materials,
-                        &mut self.debug,
-                        &mut bone,
-                        pressed,
-                        Vec2 {
-                            x: normal.x * direct_load * 0.16 * strike.profile.rebound_scale
-                                + velocity.x
-                                    * contact
-                                    * strike.profile.bone_load_scale
-                                    * 0.22
-                                    * strike.profile.drag_scale,
-                            y: normal.y * direct_load * 0.16 * strike.profile.rebound_scale
-                                + velocity.y
-                                    * contact
-                                    * strike.profile.bone_load_scale
-                                    * 0.22
-                                    * strike.profile.drag_scale,
-                        },
-                    );
-                }
             }
             let should_fracture =
                 self.can_fracture_bone(bone) && bone.break_load > bone.fracture_impulse;
+            (bone.a, bone.b) = (lies.a, lies.b);
             self.bones[i] = bone;
             if should_fracture {
                 self.fracture_bone(i, bone.break_t, normal, blow);
+                if let Some(moving) = moving.as_deref_mut() {
+                    // Its pieces are as far out of the way as it was.
+                    let (a, b) = moving.shoved.get(i).copied().unwrap_or_default();
+                    let middle = midpoint(a, b);
+                    moving.shoved.resize(self.bones.len(), (middle, middle));
+                }
             }
-        }
-        // The toes go with their foot, out of the tool's way. Left where they
-        // were, they passed the same shove on again with each stretch of the
-        // tool's way, and a hammer threw the foot 35 cm in a step.
-        for (foot, _) in feet_shoved {
-            self.place_bones_fixed_on(foot);
         }
         (given, hardest)
     }
 
-    /// Moves bone `bone` by `shift` with the flesh held to it, each point by
-    /// its share of the bone: how a tool shoves a foot out of its way by its
-    /// toes. Moved alone, the bones left their skin behind, and a bat swept at
-    /// a foot left its toes outside it in 36 of 45 runs, against none
-    /// (2026-12-24, `boxer_bat_sweeps_the_foot`).
-    fn shove_with_flesh(&mut self, bone: usize, shift: Vec2) {
-        // Between two steps no piece is measured: this step's first shove does
-        // it, and the substeps measure theirs afresh.
-        if self.bone_pieces.is_empty() {
-            self.measure_bone_pieces();
-        }
-        let segment = &mut self.bones[bone];
-        segment.a = add(segment.a, shift);
-        segment.b = add(segment.b, shift);
-        for &(point, share) in self.side_flesh.get(bone).map_or(&[][..], Vec::as_slice) {
-            let point = &mut self.points[point];
-            point.position = add(point.position, scale(shift, share));
-        }
-    }
-
-    /// Shoves the back's bone `bone` with its whole slice of the body, the
-    /// flesh held to it, by the momentum with which `push` moves the bone
-    /// alone (`sides.rs`). Shoved alone, the chest's top went up to 11 px at
-    /// once under a hammer, left its flesh and its arms behind, tore a
-    /// shoulder and the muscle off itself, and skin left at 78 m/s
-    /// (2026-12-24, `wild_plays_throw_none_of_the_boxers_flesh`).
-    fn shove_slice(&mut self, bone: usize, push: Vec2) {
-        if self.bone_pieces.is_empty() {
-            self.measure_bone_pieces();
-        }
-        let own = self.bones[bone].mass;
-        let whole = (self.bone_pieces.get(bone))
-            .and_then(Option::as_ref)
-            .map_or(own, |piece| piece.mass.max(own));
-        self.shove_with_flesh(bone, scale(push, own / whole.max(EPSILON)));
-    }
-
-    /// Tissue a blunt tool presses into pushes back on it, split by mass, so a
-    /// tool held against the body sinks only as deep as the tissue gives way.
-    /// Through the substeps the tool moves from where the step began to where
-    /// it ends, as the tissue does.
-    pub(super) fn solve_tool_contact(&mut self) {
-        let Some(contact) = self.tool.contact.take() else {
-            return;
-        };
-        let before = self.tool.solver_shift;
-        self.tool.solver_shift = match self.held_back() {
-            // A tool the belly holds back presses the rest from where it is.
-            Some(back) => {
-                let pushed = subtract(self.press_out_of(&contact, back), back);
-                self.shift_press(pushed);
-                add(before, pushed)
-            }
-            None => self.press_out_of(&contact, before),
-        };
-        self.tool.contact = Some(contact);
-    }
-
-    /// The points of flesh the tool presses on through this step's substeps.
-    pub(super) fn pressed_points(&self) -> impl Iterator<Item = usize> + '_ {
-        self.tool
-            .contact
-            .iter()
-            .flat_map(|contact| contact.candidates.iter().copied())
-    }
-
-    /// Pushes the tissue `contact` touches out of its striking part, where
-    /// the solver has moved it to this pass, split by mass with it; `shift` is
-    /// how far the tissue has pushed it back so far this step, and the
-    /// return how far now.
-    fn press_out_of(&mut self, contact: &ToolSolverContact, shift: Vec2) -> Vec2 {
-        let progress = self.solver_progress;
-        let began = (progress - 1.0 / self.materials.substeps.max(1) as f64).max(0.0);
-        let at = |progress: f64| ToolContactShape {
-            axis_start: add(
-                lerp(contact.start.axis_start, contact.shape.axis_start, progress),
-                shift,
-            ),
-            axis_end: add(
-                lerp(contact.start.axis_end, contact.shape.axis_end, progress),
-                shift,
-            ),
-            ..contact.shape
-        };
-        let (shape, before) = (at(progress), at(began));
-        let surface = shape.radius + 1.0;
-        let tool_weight = 1.0 / contact.inertia.max(EPSILON);
-        let mut pushed_back = Vec2::default();
-        for &index in &contact.candidates {
-            let point = &mut self.points[index];
-            let mut point_contact = sample_point_contact(point.position, &shape);
-            let mut depth = surface - point_contact.distance;
-            if depth <= 0.0 {
-                continue;
-            }
-            // Tissue the tool's axis ran past since the substep began, held
-            // back by the flesh it is part of, still lies on the side it
-            // came from and goes back out there, ahead of the tool, as a fast
-            // tool shoves a bone (`shove_bones`); pushed out the nearest way,
-            // out behind the tool, a braced forearm's skin was dragged back
-            // across its bone and tore.
-            if let Some(side) = side_crossed(point.previous, &before, point.position, &shape) {
-                point_contact.normal = side;
-                depth = surface + point_contact.distance;
-            }
-            let correction = depth * TOOL_CONTACT_STIFFNESS;
-            let point_weight = 1.0 / point.mass.max(EPSILON);
-            let point_share = point_weight / (point_weight + tool_weight);
-            point.position = add(
-                point.position,
-                scale(point_contact.normal, correction * point_share),
-            );
-            pushed_back = subtract(
-                pushed_back,
-                scale(point_contact.normal, correction * (1.0 - point_share)),
-            );
-        }
-        add(shift, pushed_back)
-    }
-
-    /// Applies the solver's push-back to the tool, partly as a rebound.
-    pub(super) fn finish_tool_step(&mut self, dt: f64) {
-        #[cfg(test)]
-        if self.land_ram(dt) {
-            return;
-        }
-        let shift = self.tool.solver_shift;
+    /// Puts the tool where he let it go in this step, as fast as he left it.
+    pub(super) fn finish_tool_step(&mut self) {
         if let Some((at, velocity)) = self.end_press() {
             self.tool.position = at;
-            self.tool.velocity = add(velocity, scale(shift, TOOL_REBOUND / dt.max(EPSILON)));
-            return;
+            self.tool.velocity = velocity;
         }
-        if hypot(shift.x, shift.y) <= EPSILON {
-            return;
-        }
-        self.tool.position = add(self.tool.position, shift);
-        self.tool.velocity = add(
-            self.tool.velocity,
-            scale(shift, TOOL_REBOUND / dt.max(EPSILON)),
-        );
     }
 
     /// A heavy head can split tissue it crushes against bone and itself;
@@ -2492,11 +2339,13 @@ impl World {
                 },
                 spring.layer,
                 pressure,
+                a.part(),
             ));
         }
-        for (center, normal, layer, pressure) in events {
+        for (center, normal, layer, pressure, part) in events {
             let skin = layer == TissueLayer::Skin;
-            self.bleed_fresh_injury(center, if skin { 6 } else { 4 }, profile.fluid_scale);
+            let count = if skin { 6 } else { 4 };
+            self.bleed_fresh_injury(center, count, profile.fluid_scale, part);
             self.open_wound(
                 center,
                 normal,
@@ -2537,42 +2386,56 @@ fn side_toward(heading: Vec2, previous: Vec2, outward: f64) -> Vec2 {
 mod tests {
     use super::*;
 
-    /// A bat's striking part standing upright at `x`.
-    fn upright_at(x: f64) -> ToolContactShape {
-        ToolContactShape {
-            axis_start: Vec2 { x, y: 40.0 },
-            axis_end: Vec2 { x, y: -40.0 },
-            direction: Vec2 { x: 1.0, y: 0.0 },
-            blade_normal: Vec2 { x: 1.0, y: 0.0 },
-            radius: 12.0,
-            influence: 17.0,
-            cutting_edge: false,
+    /// A tool taken up before the boxer or behind him points at him. While it
+    /// looked for the backbone of the body before him, every tool pointed to
+    /// the right, and a fist thrown at his front was drawn coming out of his
+    /// back.
+    #[test]
+    fn a_tool_taken_up_on_either_side_of_him_points_at_him() {
+        let frame = crate::world_frame();
+        for tool in [ToolMode::Fist, ToolMode::Sharp] {
+            for (u, toward) in [(0.5, -1.0), (-0.5, 1.0)] {
+                let mut world = create_lone_boxer(Materials::default());
+                let hand = frame.point(u, 0.3);
+                let input = InputState {
+                    active: true,
+                    tool,
+                    x: hand.x,
+                    y: hand.y,
+                    ..InputState::default()
+                };
+                let dt = world.materials.fixed_dt;
+                world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
+                assert_eq!(world.tool.heading.x, toward, "{tool:?} taken up at {u}");
+            }
         }
     }
 
+    /// A tool strikes flesh as hard as it runs into it: not at all what goes
+    /// along before it as fast, and harder what comes to meet it. Judged by its
+    /// own speed, an arm the hammer drove along was struck as hard again in
+    /// each step, and broken again.
     #[test]
-    fn tissue_the_tool_runs_past_goes_out_ahead_of_it() {
-        let mut world = World::new(Materials {
-            substeps: 1,
-            ..Materials::default()
-        });
-        let point = world.add_point(Vec2 { x: 10.0, y: 0.0 }, TissueLayer::Skin, false);
-        // Held back by its flesh, the point fell behind the tool's axis
-        // while the tool ran from x = 0 to x = 20 within the substep.
-        world.points[point].position = Vec2 { x: 18.0, y: 0.0 };
-        world.tool.contact = Some(ToolSolverContact {
-            start: upright_at(0.0),
-            shape: upright_at(20.0),
-            inertia: 1000.0,
-            candidates: vec![point],
-        });
-        world.solver_progress = 1.0;
-        world.solve_tool_contact();
-        let x = world.points[point].position.x;
-        assert!(
-            x > 20.0,
-            "the point goes back out ahead of the tool, not out behind it: x = {x:.1}"
-        );
+    fn a_tool_strikes_as_hard_as_it_runs_into_him() {
+        let tool = Vec2 { x: 1000.0, y: 0.0 };
+        for (goes, meets) in [
+            (0.0, 1.0),
+            (500.0, 0.5),
+            (1000.0, 0.0),
+            (2000.0, 0.0),
+            (-500.0, 1.5),
+        ] {
+            let moving = Moving {
+                flesh: vec![Vec2 { x: goes, y: 300.0 }],
+                bones: Vec::new(),
+                shoved: Vec::new(),
+            };
+            let told = moving.meets(0, tool);
+            assert!(
+                (told - meets).abs() < 1.0e-9,
+                "flesh going at {goes} is met at {told} of the tool's speed"
+            );
+        }
     }
 
     /// A fighter's fist landing on another's chest presses its flesh in and
