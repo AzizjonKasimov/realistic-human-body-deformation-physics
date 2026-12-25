@@ -60,6 +60,12 @@ const STEADY: [usize; 2] = [2, 3];
 /// folded back bent it 59 degrees past its end, and a struck head went twice as
 /// far past its own and sprang back harder (2026-12-25).
 const STOP: [f64; 5] = [0.95, 0.99, 0.01, 0.5, 2.0];
+/// How firmly the floor bears the skeleton's shapes, as firmly as its joints
+/// stop: the flesh cannot go under the floor, so a bone that sinks into it comes
+/// out through the sole. The practice's floor gives: a foot stamped down at the
+/// end of a cross sank 12 mm for a moment, and its bone showed through whole
+/// skin in 4 of 400 random fights (2026-12-25).
+const FLOOR: [f64; 5] = [0.95, 0.99, 0.001, 0.5, 2.0];
 /// How much the neck's own discs and ligaments slow each of its two joints, in
 /// N m s/rad: 0.19 for the two in a row, where a model of the neck slows its 8
 /// small joints from the chest to the skull by 0.78 to 2.75 each, 0.17 in a row
@@ -190,6 +196,14 @@ impl World {
                 reference: [2.0 * model.step, 1.0],
                 impedance: STOP,
             };
+        }
+        let floor = Softness {
+            reference: [2.0 * model.step, 1.0],
+            impedance: FLOOR,
+        };
+        model.floor.softness = floor;
+        for shape in &mut model.shapes {
+            shape.grip.softness = floor;
         }
         for place in STEADY {
             let joint = model.joint(HINGES[place]);
@@ -859,6 +873,108 @@ mod tests {
                 100.0 * heavier,
                 100.0 * harder
             );
+        }
+    }
+
+    /// The farthest a bone of its feet shows out of a fighter's skin, in pixels,
+    /// on the frames after it comes down on the floor at `speed` m/s.
+    fn shown_as_it_lands(speed: f64) -> f64 {
+        let mut world = fighters(true);
+        let dt = world.materials.fixed_dt;
+        for _ in 0..30 {
+            world.step(dt, &InputState::default(), SCENARIO_WIDTH);
+        }
+        let one = world.one_skeleton.as_mut().expect("its skeletons");
+        // The hips' own slide up and down.
+        one.solved.fighters[0].speed[1] = -speed;
+        let feet = fighter_of(&world, 0).0.feet;
+        let mut most = 0.0f64;
+        for _ in 0..12 {
+            world.step(dt, &InputState::default(), SCENARIO_WIDTH);
+            for found in crate::inspect::bare_bones(&world) {
+                if feet.contains(&world.carrier(found.bone)) {
+                    most = most.max(found.out);
+                }
+            }
+        }
+        most
+    }
+
+    /// A foot that comes down hard keeps its bone in its sole (`FLOOR`): at 3 and
+    /// 3.5 m/s no bone shows, where on the practice's softer floor 2.0 and 2.9
+    /// pixels of it did (3 is what the fights' check counts).
+    #[test]
+    fn a_stamping_foot_keeps_its_bone_in_its_sole() {
+        for speed in [3.0, 3.5] {
+            let shown = shown_as_it_lands(speed);
+            assert!(
+                shown < 1.0,
+                "coming down at {speed} m/s, its bone showed {shown:.1} px"
+            );
+        }
+    }
+
+    /// `cargo test --release --lib print_sinks_in_the_floor -- --ignored
+    /// --nocapture`: how deep the skeleton's shapes sink into the floor in
+    /// random fights (`RP_FIGHTS`, 16, from `RP_FIRST`, 1), in millimetres: the
+    /// steps each part spent deeper than 4, 7 and 10, and its deepest. The flesh
+    /// stops at the floor, so a foot's bone that sinks 9 shows under its sole.
+    #[test]
+    #[ignore = "prints how deep the bones sink into the floor; run with --ignored --nocapture"]
+    fn print_sinks_in_the_floor() {
+        let number = |name: &str, otherwise: usize| -> usize {
+            std::env::var(name).map_or(otherwise, |value| value.parse().expect("a number"))
+        };
+        let (fights, first) = (number("RP_FIGHTS", 16), number("RP_FIRST", 1));
+        let mut settings = crate::simulation::ai_fighters::tests::ai_settings();
+        settings.push(("one_skeleton".into(), "true".into()));
+        let played = crate::simulation::on_all_cores::all_in_order(fights, |index| {
+            let mut world =
+                create_side_fighters_with(Materials::default(), SIDE_FIGHTER_SPACING, &settings);
+            let mut moves = side_fights::RandomMoves::new((first + index) as u64);
+            let dt = world.materials.fixed_dt;
+            let mut parts = std::collections::BTreeMap::<String, ([u32; 3], f64)>::new();
+            let mut down = 0u32;
+            for _ in 0..1200 {
+                let mut input = InputState::default();
+                for (body, made) in moves.next_step().into_iter().enumerate() {
+                    input.moves[body] = made.map(|made| (body, made));
+                }
+                world.step(dt, &input, SCENARIO_WIDTH);
+                down += (0..2).filter(|&body| world.fighter_fallen(body)).count() as u32;
+                let one = world.one_skeleton.as_ref().expect("its skeletons");
+                for contact in &one.solved.contacts {
+                    let (None, (_, shape)) = (contact.from, contact.on) else {
+                        continue;
+                    };
+                    let deep = -1000.0 * contact.apart;
+                    let part = parts
+                        .entry(one.solved.model.shapes[shape].name.clone())
+                        .or_default();
+                    for (count, least) in part.0.iter_mut().zip([4.0, 7.0, 10.0]) {
+                        *count += u32::from(deep > least);
+                    }
+                    part.1 = part.1.max(deep);
+                }
+            }
+            (parts, down)
+        });
+        let mut all = std::collections::BTreeMap::<String, ([u32; 3], f64)>::new();
+        for (parts, _) in &played {
+            for (name, (counts, most)) in parts {
+                let sum = all.entry(name.clone()).or_default();
+                for (sum, count) in sum.0.iter_mut().zip(counts) {
+                    *sum += count;
+                }
+                sum.1 = sum.1.max(*most);
+            }
+        }
+        let down: u32 = played.iter().map(|(_, down)| down).sum();
+        println!("{fights} fights; a fighter down on {down} steps; steps deeper than 4, 7 and 10 mm, and the deepest:");
+        let mut all: Vec<_> = all.into_iter().collect();
+        all.sort_by(|a, b| b.1 .1.total_cmp(&a.1 .1));
+        for (name, ([a, b, c], most)) in all.iter().filter(|(_, (_, most))| *most > 4.0) {
+            println!("  {name:<12} {a:5} {b:5} {c:5}   {most:5.1} mm");
         }
     }
 
