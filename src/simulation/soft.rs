@@ -172,6 +172,10 @@ impl SoftLine {
 pub(super) struct SoftArea {
     terms: ImpulseTerms,
     acts: bool,
+    /// How fast it may still shrink before the substep squeezes it to
+    /// `Materials::flesh_least_share` of its rest, in square pixels a second
+    /// (`squeeze.rs`); endless with no such wall.
+    room: f64,
 }
 
 /// The tissue's soft constraints judge themselves from where their points
@@ -428,6 +432,7 @@ impl World {
             // Where a tool that presses the belly has got to (`press.rs`).
             self.timed("tool contact", |world| world.begin_press(h));
             self.begin_shaped_bones();
+            self.begin_area_walls();
             if self.materials.warm_starting {
                 self.warm_start_soft(h);
             } else {
@@ -534,6 +539,10 @@ impl World {
                 world.solve_skeletons(h);
                 world.finish_skeletons(h);
             });
+            // Nor does any flesh end it turned over (`squeeze.rs`).
+            if self.materials.flesh_never_folds {
+                self.timed("flesh unfolded", Self::keep_flesh_unfolded);
+            }
             debug_assert!(
                 self.points
                     .iter()
@@ -1798,6 +1807,14 @@ impl World {
                 let w = self.inverse_masses[corner];
                 speed_up(&mut self.points[corner], scale(gradient, w * impulse), h);
             }
+            // Before anything pushed it this pass it was about to be squeezed
+            // to nearly nothing, or its wall has pushed it already.
+            if held.room < f64::INFINITY
+                && (area.rest_area.signum() * speed + held.room < 0.0
+                    || self.area_walls[index] > 0.0)
+            {
+                self.hold_area_off(index, &gradients, held.room, h);
+            }
         }
     }
 
@@ -1829,15 +1846,33 @@ impl World {
             place(&self.points[area.b]),
             place(&self.points[area.c]),
         );
-        let error = signed_area(pa, pb, pc) - area.rest_area;
+        let now = signed_area(pa, pb, pc);
         let mass = 1.0 / weight;
         // Stiffness per unit area change, from the sheet's modulus over the
         // triangle's rest area (`tissue.rs`).
         let stiffness = area.stiffness * turgor / area.rest_area.abs().max(1.0);
+        let keeps_volume = self.materials.flesh_keeps_volume;
+        let (stiffness, error) = if keeps_volume {
+            squeeze::squeezed(stiffness, now, area.rest_area)
+        } else {
+            (stiffness, now - area.rest_area)
+        };
         let softness = Softness::of_spring(stiffness, mass, self.area_damping(area), h);
+        let mut terms = softness.terms(mass, error);
+        if keeps_volume {
+            let most = self.springs_back_at(gradients);
+            terms.bias = terms.bias.clamp(-most, most);
+        }
+        let least = self.materials.flesh_least_share;
+        let room = if least > 0.0 {
+            ((now / area.rest_area - least) * area.rest_area.abs() / h).max(0.0)
+        } else {
+            f64::INFINITY
+        };
         SoftArea {
-            terms: softness.terms(mass, error),
+            terms,
             acts: true,
+            room,
         }
     }
 
@@ -2230,11 +2265,16 @@ impl JointTurn {
 /// The gradient of a triangle's signed area with respect to each corner,
 /// where the corners were when the substep began.
 fn area_gradients(points: &[Point], area: &AreaConstraint) -> [Vec2; 3] {
-    let (a, b, c) = (
+    area_gradients_at(
         place(&points[area.a]),
         place(&points[area.b]),
         place(&points[area.c]),
-    );
+    )
+}
+
+/// The gradient of the signed area of a triangle with corners at `a`, `b`, and
+/// `c` with respect to each.
+pub(super) fn area_gradients_at(a: Vec2, b: Vec2, c: Vec2) -> [Vec2; 3] {
     [
         Vec2 {
             x: (b.y - c.y) * 0.5,

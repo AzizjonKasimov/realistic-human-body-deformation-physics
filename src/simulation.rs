@@ -20,6 +20,8 @@ mod feet_on_floor;
 mod fighter;
 mod fighter_insides;
 #[cfg(test)]
+mod folded_flesh;
+#[cfg(test)]
 mod folded_joints;
 #[cfg(test)]
 mod from_nowhere;
@@ -65,6 +67,7 @@ mod skin_hold;
 mod sleeves;
 mod soft;
 mod spine;
+mod squeeze;
 mod stance;
 mod stopped_ends;
 #[cfg(test)]
@@ -693,6 +696,16 @@ pub struct Materials {
     /// over its feet in a boxer's crouch where the engine's tipped back over
     /// its rear foot (the user's eye, 2026-12-18; `stand_check.py`).
     pub back_flesh_give: f64,
+    /// Whether squeezed flesh pushes back as flesh that keeps its volume does,
+    /// ever harder the smaller it gets (`squeeze.rs`), rather than in
+    /// proportion.
+    pub flesh_keeps_volume: bool,
+    /// The share of its rest area below which no motion within a substep
+    /// squeezes a triangle of flesh (`squeeze.rs`); 0 for no such wall.
+    pub flesh_least_share: f64,
+    /// Whether flesh a substep would leave turned over is put right as it ends
+    /// (`squeeze.rs`).
+    pub flesh_never_folds: bool,
     /// Whether a side-view fighter's back is built of vertebrae (`spine.rs`):
     /// five in the lower back and the chest's twelve in three blocks, each
     /// turning on the next within a real level's range, bent by
@@ -1000,6 +1013,9 @@ impl Default for Materials {
             skull_pivot_raise_mm: 0.0,
             neck_flesh_give: 0.0,
             back_flesh_give: 0.0,
+            flesh_keeps_volume: false,
+            flesh_least_share: 0.0,
+            flesh_never_folds: false,
             fighter_spine: false,
             spine_stiffness: 1.0,
             fighter_rib_cage: false,
@@ -2025,6 +2041,12 @@ pub struct ContactDebug {
     /// Pushes the skin gave bones that reached it from inside, holding them
     /// in (`skin_hold.rs`).
     pub skin_held_bones: i32,
+    /// How often a triangle of flesh was kept from being squeezed to nothing
+    /// this step, how many a substep left folded and were put right, and how
+    /// many were not (`squeeze.rs`).
+    pub flesh_held_off: i32,
+    pub flesh_unfolded: i32,
+    pub flesh_left_folded: i32,
     pub down: bool,
     pub striker_position: Vec2,
     pub striker_velocity: Vec2,
@@ -2134,6 +2156,9 @@ impl Default for ContactDebug {
         Self {
             skin_held_pieces: 0,
             skin_held_bones: 0,
+            flesh_held_off: 0,
+            flesh_unfolded: 0,
+            flesh_left_folded: 0,
             down: false,
             striker_position: Vec2::default(),
             striker_velocity: Vec2::default(),
@@ -2500,6 +2525,10 @@ pub struct World {
     /// has moved where a point began its substep, which say whether that
     /// work still holds.
     soft_reuse: soft::SoftReuse,
+    /// The push each triangle's wall has given this substep, by its place in
+    /// `areas`, and those that have (`squeeze.rs`).
+    area_walls: Vec<f64>,
+    areas_held_off: Vec<usize>,
     substeps_begun: u64,
     places_moved: u64,
     /// The time a velocity spans in the solver's passes: a substep while the
@@ -2679,6 +2708,8 @@ impl World {
             grid: grid::SpatialGrid::default(),
             inverse_masses: Vec::new(),
             soft_reuse: soft::SoftReuse::default(),
+            area_walls: Vec::new(),
+            areas_held_off: Vec::new(),
             substeps_begun: 0,
             places_moved: 0,
             solver_dt: materials.fixed_dt,
