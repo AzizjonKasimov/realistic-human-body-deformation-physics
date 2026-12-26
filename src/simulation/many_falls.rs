@@ -132,6 +132,16 @@ pub(super) const BODIES: [&str; 14] = [
     "ankle_push_strength=120,ankle_lift_strength=120",
 ];
 
+/// Those of [`BODIES`] that `changed` can be laid over: a skeleton solved whole
+/// is of the game's body, bone for bone, and cannot move one with fewer.
+pub(super) fn bodies_for(changed: &Changed) -> Vec<&'static str> {
+    let by_joints = changed.contains(&joint_by_joint()[0]);
+    BODIES
+        .into_iter()
+        .filter(|body| by_joints || !body.contains("fighter_rib_cage=false"))
+        .collect()
+}
+
 /// Plays the tests that judge many falls ([`TESTS`]) on the game's body and
 /// on bodies built slightly another way ([`BODIES`]), and prints what each
 /// judges and whether what it asks holds (`cargo test --release --lib
@@ -161,7 +171,7 @@ fn print_judged_falls() {
     let tell = said("RP_TELL").is_some();
     for (name, judge) in TESTS.iter().filter(|(name, _)| name.contains(&only)) {
         println!("{name}:");
-        for body in BODIES.iter().skip(part - 1).step_by(parts) {
+        for body in bodies_for(&laid).into_iter().skip(part - 1).step_by(parts) {
             let mut changed =
                 crate::parse_settings(&[body.to_string()]).expect("a body's settings");
             changed.extend_from_slice(&laid);

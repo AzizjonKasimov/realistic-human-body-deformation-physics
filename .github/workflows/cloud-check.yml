@@ -274,7 +274,8 @@ jobs:
         run: |
           set +e -uo pipefail
           cd "$GITHUB_WORKSPACE/engine"
-          cargo build --release --bin realistic_physics || exit 1
+          cargo build --release --bin realistic_physics --bin fight_digest || exit 1
+          cargo build --release --target wasm32-unknown-unknown --bin fight_digest || exit 1
           # The native app opens a window, on a screen that is not there.
           xvfb-run -a pwsh -NoProfile -File tools/parity.ps1 -SkipBuild -Browser "$(which google-chrome)" -Out "$GITHUB_WORKSPACE/out"
           echo "$?" > "$GITHUB_WORKSPACE/out/exit.txt"

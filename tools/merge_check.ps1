@@ -940,7 +940,7 @@ Add-Step $must "The tests and verify.ps1" "verify" @(
     if ($testResults) { "$(& $countOf $testResults 'passed') passed, $(& $countOf $testResults 'failed') failed, $(& $countOf $testResults 'ignored') ignored" }
     if ($exits["verify"] -ne 0) { @(Get-Lines $verifyLog "^test \S+ \.\.\. FAILED") | Select-Object -First 10 }
 )
-Add-Step $must "The browser build simulates as the native one" "parity" (Get-Lines (Join-Path $repoRoot "output\parity\report.txt") "scenarios match exactly")
+Add-Step $must "The browser build simulates as the native one" "parity" (Get-Lines (Join-Path $repoRoot "output\parity\report.txt") "match exactly")
 $webLog = Join-Path $Out "web.log"
 $phones = Get-Lines $webLog "^Touch on a "
 # With -Fight, its controls' lines too: how much of the phones' page an iPhone
@@ -1031,7 +1031,7 @@ Add-BoutDrift "The game's bouts: falls and joints"
 Add-Step $drift "The moved-body tests" "moved" (Get-Lines (Join-Path $movedOut "strike_moved_report.txt") "scenarios differ under 1%")
 Add-Step $drift "Speed" "bench" @(
     Get-Lines (Join-Path $benchOut "report.txt") "^Speedup"
-    Get-Lines (Join-Path $repoRoot "output\parity\report.txt") "^Step time"
+    Get-Lines (Join-Path $repoRoot "output\parity\report.txt") "step time"
 )
 
 $verdict = [System.Collections.Generic.List[string]]::new()

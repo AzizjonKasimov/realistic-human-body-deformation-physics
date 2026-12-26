@@ -38,6 +38,10 @@ path = "src/bin/see_through.rs"
 name = "make_icons"
 path = "src/bin/make_icons.rs"
 
+[[bin]]
+name = "fight_digest"
+path = "src/bin/fight_digest.rs"
+
 [dependencies]
 # Trigonometry that comes out the same natively and in the browser; see
 # "Check Browser Parity" in README.md.

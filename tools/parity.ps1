@@ -16,6 +16,11 @@ two self-tests play at once, so each one's step time is a little longer than
 alone. It runs on Linux too, where GitHub's computers check the build that goes
 live (.github/workflows/cloud-check.yml).
 
+The self-test plays the sandbox's boxer. The game's two fighters have an AI and
+skeletons of their own, so it then plays some of their random fights too,
+natively and built for the browser (src\bin\fight_digest.rs, in Node, whose
+engine is Edge's and Chrome's), and each must end the same to the last bit.
+
 With -Live it plays ?selftest on the live site instead, which GitHub builds
 on Linux, and compares it with this checkout's native self-test: run it once
 a push to main has deployed (live_check.ps1 runs it with its other checks).
@@ -232,6 +237,37 @@ if (-not $SkipBuild) {
     }
 }
 
+# Plays the game's random fights 1 to `$GameFights`, natively and built for the
+# browser, all at once, and returns each with both fingerprints and step times.
+$GameFights = 4
+$GameFightSteps = 900
+function Invoke-GameFights {
+    $native = Join-Path $repoRoot "target/release/fight_digest$(if ($IsWindows) { '.exe' })"
+    $built = Join-Path $repoRoot "target/wasm32-unknown-unknown/release/fight_digest.wasm"
+    if (-not $SkipBuild -or -not (Test-Path -LiteralPath $native) -or -not (Test-Path -LiteralPath $built)) {
+        Invoke-Cargo -Arguments @("build", "--release", "--bin", "fight_digest") -Label "Build the game's fights natively (Release)"
+        Invoke-Cargo -Arguments @("build", "--release", "--target", "wasm32-unknown-unknown", "--bin", "fight_digest") `
+            -Label "Build the game's fights for the browser (wasm32, Release)"
+    }
+    if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+        throw "The game's fights play in Node, which is not here (https://nodejs.org)."
+    }
+    $player = Join-Path $PSScriptRoot "fight_digest.mjs"
+    $jobs = foreach ($seed in 1..$GameFights) {
+        Start-ThreadJob -ThrottleLimit (2 * $GameFights) {
+            $here = "$(& $using:native $using:seed $using:GameFightSteps)" -split " "
+            if ($LASTEXITCODE -ne 0) { throw "The game's fight $using:seed failed natively." }
+            [pscustomobject]@{ Seed = $using:seed; In = "native"; Digest = $here[0]; Ms = [double]$here[1] }
+        }
+        Start-ThreadJob -ThrottleLimit (2 * $GameFights) {
+            $there = "$(& node $using:player $using:built $using:seed $using:GameFightSteps)" -split " "
+            if ($LASTEXITCODE -ne 0) { throw "The game's fight $using:seed failed built for the browser." }
+            [pscustomobject]@{ Seed = $using:seed; In = "browser"; Digest = $there[0]; Ms = [double]$there[1] }
+        }
+    }
+    return $jobs | Receive-Job -Wait -AutoRemoveJob
+}
+
 $app = Join-Path $repoRoot "target/release/realistic_physics$(if ($IsWindows) { '.exe' })"
 if (-not (Test-Path -LiteralPath $app)) {
     throw "No native build at $app; run without -SkipBuild."
@@ -301,6 +337,24 @@ $lines.Add(("{0} of {1} scenarios match exactly." -f ($names.Count - $mismatched
 $lines.Add(("Step time: native {0:N2} ms on average ({1:N2} max), {4} {2:N2} ms ({3:N2} max)." -f `
     $native.avg_step_ms, $native.max_step_ms, $web.avg_step_ms, $web.max_step_ms, $side))
 $lines.Add(("Self-test in band: native {0}, {2} {1}." -f $native.passed, $web.passed, $side))
+if (-not $Live) {
+    Write-Host ""
+    Write-Host "==> $GameFights of the game's random fights, natively and built for the browser"
+    $fights = Invoke-GameFights | Group-Object Seed | Sort-Object { [int]$_.Name }
+    $apart = 0
+    foreach ($fight in $fights) {
+        $here, $there = "native", "browser" | ForEach-Object { $in = $_; $fight.Group | Where-Object In -eq $in }
+        if ($here.Digest -ne $there.Digest) {
+            $apart++
+            $lines.Add("the game's fight $($fight.Name)       DIFFERS: ends $($here.Digest) native, $($there.Digest) browser")
+        }
+    }
+    $mismatched += $apart
+    $times = $fights.Group | Group-Object In -AsHashTable
+    $lines.Add("$($GameFights - $apart) of $GameFights of the game's fights match exactly, $GameFightSteps steps each.")
+    $lines.Add(("The game's step time, all at once: native {0:N2} ms on average, browser {1:N2} ms." -f `
+        ($times.native.Ms | Measure-Object -Average).Average, ($times.browser.Ms | Measure-Object -Average).Average))
+}
 if ($visits) {
     $lines.Add($visits.Line)
 }

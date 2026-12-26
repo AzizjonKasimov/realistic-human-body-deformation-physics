@@ -258,7 +258,7 @@ impl World {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use super::super::many_falls::{fighters_on, joint_by_joint, Changed, Judged, BODIES};
+    use super::super::many_falls::{bodies_for, fighters_on, joint_by_joint, Changed, Judged};
     use super::super::on_all_cores::all_in_order;
     use super::super::side_fights::JOINT_FOLDS_DEG;
     use super::*;
@@ -385,7 +385,9 @@ pub(super) mod tests {
     /// joint the farthest on average over the bodies, and on how many of them
     /// by 5 degrees or more (`cargo test --release --lib
     /// print_falls_onto_ends -- --ignored --nocapture`; some four minutes on
-    /// one of GitHub's computers, `tools\cloud_readout.ps1`).
+    /// one of GitHub's computers, `tools\cloud_readout.ps1`; `RP_SET` lays
+    /// settings over every body, `one_skeleton=false` for joints solved one by
+    /// one).
     #[test]
     #[ignore = "searches many falls for those that fold a wrist or an ankle; run with --ignored --nocapture"]
     fn print_falls_onto_ends() {
@@ -398,8 +400,14 @@ pub(super) mod tests {
             }
         }
         let mut folded = vec![[(0.0, 0); HINGES.len()]; falls.len()];
-        for body in BODIES {
-            let changed = crate::parse_settings(&[body.to_string()]).expect("a body's settings");
+        let laid = std::env::var("RP_SET").map_or(Vec::new(), |set| {
+            crate::parse_settings(&[set]).expect("RP_SET takes NAME=VALUE")
+        });
+        let bodies = bodies_for(&laid);
+        for body in &bodies {
+            let mut changed =
+                crate::parse_settings(&[body.to_string()]).expect("a body's settings");
+            changed.extend_from_slice(&laid);
             let mut stood = fighters_on(&changed, 1.0);
             let dt = stood.materials.fixed_dt;
             for _ in 0..STANDS {
@@ -410,7 +418,7 @@ pub(super) mod tests {
             });
             for (sums, fall) in folded.iter_mut().zip(&played) {
                 for (sum, (past, _)) in sums.iter_mut().zip(fall) {
-                    sum.0 += past / BODIES.len() as f64;
+                    sum.0 += past / bodies.len() as f64;
                     sum.1 += usize::from(*past >= 5.0);
                 }
             }
@@ -418,7 +426,7 @@ pub(super) mod tests {
         for (place, hinge) in HINGES.iter().enumerate() {
             let mut order: Vec<usize> = (0..falls.len()).collect();
             order.sort_by(|&p, &q| folded[q][place].0.total_cmp(&folded[p][place].0));
-            println!("{hinge:?}, pushed alone, over {} bodies:", BODIES.len());
+            println!("{hinge:?}, pushed alone, over {} bodies:", bodies.len());
             for &index in order.iter().take(14) {
                 let ((made, delay, shove), (past, bodies)) = (falls[index], folded[index][place]);
                 println!("  {made:?} {delay} steps, {shove:+.0} N s: {past:.1} degrees, 5 or more on {bodies}");

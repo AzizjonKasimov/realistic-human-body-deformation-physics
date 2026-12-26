@@ -161,6 +161,37 @@ mod tests {
         }
     }
 
+    /// A fight drawn between its steps, as the game draws every fight, goes as
+    /// one never drawn, to the last bit: the skeletons that move the fighters
+    /// keep a place of their own for every bone (`one_skeleton.rs`).
+    #[test]
+    fn a_fight_drawn_between_its_steps_goes_as_one_never_drawn() {
+        let width = crate::scenarios::SCENARIO_WIDTH;
+        let mut fights = [true, false].map(|drawn| {
+            let world = many_falls::fighters_on(&[], 0.6);
+            (drawn, world, MotionSnapshot::default())
+        });
+        for (drawn, world, earlier) in &mut fights {
+            let mut moves = side_fights::RandomMoves::new(5);
+            let dt = world.materials.fixed_dt;
+            for step in 0..200 {
+                let mut input = InputState::default();
+                for (body, made) in moves.next_step().into_iter().enumerate() {
+                    input.moves[body] = made.map(|made| (body, made));
+                }
+                world.capture_motion(earlier);
+                world.step(dt, &input, width);
+                if *drawn {
+                    let mut actual = MotionSnapshot::default();
+                    world.blend_motion(earlier, f64::from(step % 4) / 4.0, &mut actual);
+                    world.restore_motion(&actual);
+                }
+            }
+        }
+        let [drawn, never] = fights.map(|(_, world, _)| crate::inspect::digest(&world));
+        assert_eq!(drawn, never);
+    }
+
     #[test]
     fn blending_draws_between_steps_and_restores_the_world() {
         let width = 1280.0;
