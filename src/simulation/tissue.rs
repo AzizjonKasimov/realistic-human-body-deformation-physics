@@ -379,12 +379,14 @@ impl World {
     pub(super) fn spring_stiffness_at(&self, spring: &Spring, length: f64) -> (f64, f64) {
         if spring.loose > 1.0 && length > spring.rest {
             let loose = f64::from(spring.loose);
-            if length <= spring.rest * loose {
-                return (spring.stiffness * SLACK, length);
+            let (stiffness, off) =
+                loose_flesh::drawn_out(spring.stiffness, length, spring.rest, loose);
+            if off <= 0.0 {
+                return (stiffness, length);
             }
             let whole = Spring {
                 rest: spring.rest * loose,
-                stiffness: spring.stiffness / loose,
+                stiffness,
                 loose: 1.0,
                 ..*spring
             };
@@ -431,11 +433,6 @@ impl World {
         (length - attachment.rest).abs() / thickness.max(EPSILON)
     }
 }
-
-/// How stiff a slack fiber is taken to be, as a share of what it is drawn out:
-/// next to nothing, so that the solver takes back what it gave while it was
-/// taut, where a fiber of no stiffness would be left as it was.
-const SLACK: f64 = 1.0e-9;
 
 /// How many passes the stretched skin takes to settle as the body is built.
 const SKIN_SETTLE_PASSES: usize = 300;

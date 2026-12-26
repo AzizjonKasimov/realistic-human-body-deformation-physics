@@ -1432,6 +1432,9 @@ pub struct AreaConstraint {
     /// per metre a sheet of its tissue adds to that (`tissue.rs`).
     pub stiffness: f64,
     pub layer: TissueLayer,
+    /// How many times as large as it was drawn it is, over a joint, as its
+    /// fibers are longer (`Spring::loose`); 1 for all other flesh.
+    pub loose: f32,
     /// The impulse it gave last substep, which warm starts the next.
     pub impulse: f64,
 }
@@ -1448,6 +1451,7 @@ impl Default for AreaConstraint {
             rest_area: 0.0,
             stiffness: 0.0,
             layer: TissueLayer::Skin,
+            loose: 1.0,
             impulse: 0.0,
         }
     }
