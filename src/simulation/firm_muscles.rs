@@ -172,6 +172,29 @@ impl OfMuscle {
     }
 }
 
+/// How far off its place a point rests as a substep begins, and how fast that
+/// moves (`OfMuscle::off`), as the solver reads it for every fiber and triangle:
+/// small, so that the whole body's stays close at hand.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Moved {
+    off: [f32; 2],
+    speed: [f32; 2],
+}
+
+impl Moved {
+    fn of(off: Vec2, speed: Vec2) -> Self {
+        Self {
+            off: [off.x as f32, off.y as f32],
+            speed: [speed.x as f32, speed.y as f32],
+        }
+    }
+}
+
+/// How far `by` goes along `way`.
+fn along(way: Vec2, by: [f32; 2]) -> f64 {
+    way.x * f64::from(by[0]) + way.y * f64::from(by[1])
+}
+
 /// How many times as stiff again as at rest its muscle's work makes a fiber, or a
 /// triangle's hold on its area, and how long or how large its bones have it.
 #[derive(Clone, Copy, Debug, Default)]
@@ -579,8 +602,7 @@ impl World {
             })
             .collect();
         self.flesh_off.clear();
-        self.flesh_off
-            .resize(self.points.len(), (Vec2::default(), Vec2::default()));
+        self.flesh_off.resize(self.points.len(), Moved::default());
         for index in 0..self.points.len() {
             let hold = &self.point_holds[index];
             let of = hold.of_muscle;
@@ -592,7 +614,7 @@ impl World {
             if self.has_come_loose(index) {
                 let of = &mut self.point_holds[index].of_muscle;
                 (of.off, of.speed) = (from, Vec2::default());
-                self.flesh_off[index] = (from, Vec2::default());
+                self.flesh_off[index] = Moved::of(from, Vec2::default());
                 continue;
             }
             let point = &mut self.points[index];
@@ -612,20 +634,21 @@ impl World {
             point.position = add(point.position, scale(more, h));
             let of = &mut self.point_holds[index].of_muscle;
             (of.off, of.speed) = (from, speed);
-            self.flesh_off[index] = (from, speed);
+            self.flesh_off[index] = Moved::of(from, speed);
         }
     }
 
-    /// How much farther apart points `a` and `b`, `length` apart along `along`,
-    /// rest than as built, as their muscles have moved them, and how fast that
-    /// grows: what is no strain on what joins them.
-    pub(super) fn muscles_part(&self, a: usize, b: usize, along: Vec2, length: f64) -> (f64, f64) {
+    /// How much farther apart points `a` and `b`, `length` apart along `way`, rest
+    /// than as built, as their muscles have moved them, and how fast that grows:
+    /// what is no strain on the fiber that joins them.
+    pub(super) fn muscles_part(&self, a: usize, b: usize, way: Vec2, length: f64) -> (f64, f64) {
         let (Some(a), Some(b)) = (self.flesh_off.get(a), self.flesh_off.get(b)) else {
             return (0.0, 0.0);
         };
+        let between = |a: [f32; 2], b: [f32; 2]| [b[0] - a[0], b[1] - a[1]];
         (
-            dot(along, subtract(b.0, a.0)) / length,
-            dot(along, subtract(b.1, a.1)) / length,
+            along(way, between(a.off, b.off)) / length,
+            along(way, between(a.speed, b.speed)) / length,
         )
     }
 
@@ -635,9 +658,9 @@ impl World {
         let mut grown = (0.0, 0.0);
         if !self.flesh_off.is_empty() {
             for (corner, &gradient) in corners.into_iter().zip(gradients) {
-                let (off, speed) = self.flesh_off[corner];
-                grown.0 += dot(gradient, off);
-                grown.1 += dot(gradient, speed);
+                let moved = &self.flesh_off[corner];
+                grown.0 += along(gradient, moved.off);
+                grown.1 += along(gradient, moved.speed);
             }
         }
         grown
@@ -720,32 +743,38 @@ impl World {
         }
         let firm = |point: usize| self.point_holds[point].of_muscle.firm;
         let place = |point: usize| self.flesh_places[point];
-        let springs = (self.springs.iter()).map(|spring| {
-            let more = match spring.layer {
-                TissueLayer::Muscle => 0.5 * (firm(spring.a) + firm(spring.b)),
-                TissueLayer::Skin => 0.0,
-            };
-            if more <= 0.0 {
-                return Firm::default();
-            }
-            let held = distance(place(spring.a), place(spring.b)) as f32;
-            Firm { more, held }
-        });
-        self.firm_springs.clear();
-        self.firm_springs.extend(springs);
-        let areas = (self.areas.iter()).map(|area| {
-            let more = match area.layer {
-                TissueLayer::Muscle => (firm(area.a) + firm(area.b) + firm(area.c)) / 3.0,
-                TissueLayer::Skin => 0.0,
-            };
-            if more <= 0.0 {
-                return Firm::default();
-            }
-            let held = signed_area(place(area.a), place(area.b), place(area.c)) as f32;
-            Firm { more, held }
-        });
-        self.firm_areas.clear();
-        self.firm_areas.extend(areas);
+        // The fibers on one step and the triangles on the next: neither a muscle's
+        // work nor its bones' pose goes far in a sixtieth of a second.
+        let step = self.substeps_begun / self.materials.substeps.max(1) as u64;
+        if step.is_multiple_of(2) {
+            let firmed = (self.springs.iter()).map(|spring| {
+                let more = match spring.layer {
+                    TissueLayer::Muscle => 0.5 * (firm(spring.a) + firm(spring.b)),
+                    TissueLayer::Skin => 0.0,
+                };
+                if more <= 0.0 {
+                    return Firm::default();
+                }
+                let held = distance(place(spring.a), place(spring.b)) as f32;
+                Firm { more, held }
+            });
+            self.firm_springs.clear();
+            self.firm_springs.extend(firmed);
+        } else {
+            let firmed = (self.areas.iter()).map(|area| {
+                let more = match area.layer {
+                    TissueLayer::Muscle => (firm(area.a) + firm(area.b) + firm(area.c)) / 3.0,
+                    TissueLayer::Skin => 0.0,
+                };
+                if more <= 0.0 {
+                    return Firm::default();
+                }
+                let held = signed_area(place(area.a), place(area.b), place(area.c)) as f32;
+                Firm { more, held }
+            });
+            self.firm_areas.clear();
+            self.firm_areas.extend(firmed);
+        }
     }
 }
 

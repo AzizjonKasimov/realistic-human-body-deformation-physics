@@ -2413,7 +2413,7 @@ pub struct World {
     /// How far off its place each point's muscle has it rest as the substep
     /// begins, and how fast that moves, index for index (`OfMuscle::off`); empty
     /// in such a world too.
-    flesh_off: Vec<(Vec2, Vec2)>,
+    flesh_off: Vec<firm_muscles::Moved>,
     /// What the outline's hold owes each bone this substep, as a push at its
     /// middle and a turn about it (`World::give_outline_back`); empty when it
     /// owes none.

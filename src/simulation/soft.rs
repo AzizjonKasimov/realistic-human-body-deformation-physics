@@ -1627,16 +1627,12 @@ impl World {
             return SoftLine::default();
         }
         let mass = 1.0 / w;
-        let (parted, parting) =
-            self.muscles_part(attachment.skin_point, attachment.muscle_point, along, length);
-        let shear = self.fat_shear(attachment, length - parted);
+        let shear = self.fat_shear(attachment, length);
         let stiffness = attachment.stiffness * self.fat_stiffening(shear);
         let softness = Softness::of_spring(stiffness, mass, self.materials.fat_damping_ratio, h);
-        let mut terms = softness.terms(mass, length - parted - attachment.rest);
-        terms.bias -= parting;
         SoftLine {
             inverse_length: 1.0 / length,
-            terms,
+            terms: softness.terms(mass, length - attachment.rest),
         }
     }
 
