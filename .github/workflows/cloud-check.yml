@@ -5,7 +5,9 @@
 #
 #   play       a part of each long set of runs (strike_scenarios --part K/N):
 #              the PC joins the parts and keeps each set by the code that
-#              played it (common.ps1, Get-Results), as if it had played it
+#              played it (common.ps1, Get-Results), as if it had played it.
+#              With another commit beside it (base) it plays the set on both at
+#              the same moment, for tools\cloud_play.ps1's timings
 #   bouts      the game's bout trial, a level of the opponent; also for
 #              tools\cloud_bouts.ps1, which names the seeds to play (seeds)
 #              and the engine's settings (set)
@@ -26,8 +28,9 @@
 # The computers play the engine bit for bit as the PC does (2026-12-17 and
 # 2026-12-22: the same SHA-256 of side-view fights and random blows on Linux
 # x64 and ARM and on Windows). The ARM ones (ubuntu-24.04-arm)
-# have four real cores and all run alike; of the x64 ones many are 1.7 times
-# slower. Standard ones are free on a public repository, 20 jobs at once on
+# have four real cores and come in two speeds (the same fights took 7.0 and 9.0 ms
+# a step, 2026-12-26), so what is timed plays on one of them together; of the x64
+# ones many are 1.7 times slower. Standard ones are free on a public repository, 20 jobs at once on
 # the free plan.
 name: Cloud check
 run-name: Cloud check ${{ inputs.id }}
@@ -73,7 +76,7 @@ jobs:
           path: engine
 
       - name: The engine to time it against
-        if: matrix.kind == 'bench'
+        if: matrix.base
         uses: actions/checkout@v7
         with:
           ref: ${{ matrix.base }}
@@ -114,6 +117,7 @@ jobs:
           # A line each: the set's folder, a tab, and strike_scenarios' options.
           SETS: ${{ matrix.sets }}
           PART: ${{ matrix.part }}
+          BASE: ${{ matrix.base }}
         run: |
           set +e -uo pipefail
           out="$GITHUB_WORKSPACE/out"
@@ -124,6 +128,11 @@ jobs:
             bins="$bins --bin visual_damage_diagnostics --bin anatomy_diagnostics"
           fi
           cargo build --release $bins || exit 1
+          tool="$GITHUB_WORKSPACE/engine/target/release/strike_scenarios"
+          if [ -n "$BASE" ]; then
+            mv "$tool" "$GITHUB_WORKSPACE/engine-tool" && tool="$GITHUB_WORKSPACE/engine-tool"
+            (cd "$GITHUB_WORKSPACE/base" && cargo build --release --bin strike_scenarios --target-dir "$GITHUB_WORKSPACE/engine/target") || exit 1
+          fi
           play() {
             local set=$1 args=$2 dir="$out/$1" start=$(date +%s)
             if [ "$set" = scenarios ]; then
@@ -133,7 +142,12 @@ jobs:
               ./target/release/visual_damage_diagnostics "$dir/damage_visual_debug.svg" > "$dir/visual.txt" 2>&1
               ./target/release/anatomy_diagnostics "$dir/anatomy_debug.svg" > "$dir/anatomy.txt" 2>&1
             else
-              ./target/release/strike_scenarios "$dir/strike_scenarios.csv" $args ${PART:+--part "$PART"} || return 1
+              if [ -n "$BASE" ]; then
+                mkdir -p "$dir/base"
+                ./target/release/strike_scenarios "$dir/base/strike_scenarios.csv" $args > "$dir/base/said.txt" 2>&1 &
+              fi
+              "$tool" "$dir/strike_scenarios.csv" $args ${PART:+--part "$PART"} || return 1
+              if [ -n "$BASE" ]; then wait $! || return 1; fi
             fi
             echo "PLAYED $set in $(( $(date +%s) - start )) s"
           }
