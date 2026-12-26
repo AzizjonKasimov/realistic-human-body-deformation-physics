@@ -152,11 +152,15 @@ fn print_legs_given() {
 
 /// The AI's legs give what their aims ask of them, as the MuJoCo copy's do;
 /// switched on only as far as one more round of the solver would bring them,
-/// the hips and the ankles gave much less.
+/// the hips and the ankles gave much less. Judged from eight fights together:
+/// 48 together gave 0.93 to 0.95 at each joint on two sound bodies, and one
+/// alone 0.73 to 1.08 (`print_legs_given`, 2026-12-26).
 #[test]
 fn an_ais_legs_give_what_they_are_asked() {
-    // Check fight 3.
-    let given = given_in_fight(3);
+    let mut given = Given::default();
+    for fight in all_in_order(8, |at| given_in_fight(1 + at as u64)) {
+        given.add(&fight);
+    }
     let (share, steps) = (given.share(), given.steps);
     println!("hips, knees, ankles gave {share:.2?} of what was asked on {steps:?} steps");
     for ((name, share), steps) in ["hips", "knees", "ankles"].iter().zip(share).zip(steps) {
