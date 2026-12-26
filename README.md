@@ -460,7 +460,7 @@ $env:RP_FIBERS = "1768,309"; cargo test --profile quick --lib print_flesh_holds 
 
 What a fighter does himself should not tear him (2026-12-26, on the game's fighters; off for the sandbox's boxer). Three things did, and each has its rule:
 
-- The muscle over a joint was as long as it was drawn, in a guard with the chin down: the strip from the breastbone to the neck was drawn out to three times that as the head went back. It is as long as the joint's whole range needs now, and slack until it is drawn out (`Materials::flesh_spans_joints`, `src/simulation/loose_flesh.rs`).
+- The muscle over a joint was as long as it was drawn, in a guard with the chin down: the strip from the breastbone to the neck was drawn out to three times that as the head went back. Muscle that a joint would tear within its own range is as long as the whole range needs now, and slack until it is drawn out (`Materials::flesh_spans_joints`, `src/simulation/loose_flesh.rs`).
 - A punch that had landed and slid on, as the other fighter's head came forward over the arm, was held to be inside the head, and its skin was pushed back out through the face while the fist went on. Once its wrist is inside the outline of the head or the neck, the arm is beside it and passes, as two arms already do (`Materials::arms_slide_past`, `World::note_arms_slid_past`).
 - Each of the neck's two joints gave 5 cm along the neck, so in a fall on the top of the head the neck went in past the foot of the skull. It stops now where it is set to (`Materials::neck_pin_room_mm`).
 

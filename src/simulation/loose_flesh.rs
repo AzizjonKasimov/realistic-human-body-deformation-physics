@@ -9,10 +9,15 @@
 //! far it is stretched over the range of the joints it crosses (Winby, Lloyd
 //! and Kirk 2008, doi:10.1016/j.jbiomech.2008.03.008).
 //!
-//! So here each fiber of muscle between two bones is as long as the farthest its
-//! joints take its ends apart ([`World::longest_over_joints`]), less what real
-//! muscle is still stretched there ([`MUSCLE_AT_THE_END`]). Slack, it pulls on
-//! nothing ([`World::spring_stiffness_at`]) and does not tear.
+//! So here each fiber of muscle that its joints would tear within their own range
+//! is as long as the farthest they take its ends apart
+//! ([`World::longest_over_joints`]), less what real muscle is still stretched
+//! there ([`MUSCLE_AT_THE_END`]). Slack, it pulls on nothing
+//! ([`World::spring_stiffness_at`]) and does not tear. Those are the strip down
+//! the front of a fighter's neck. The rest is as long as drawn: made slack too, by
+//! a fifth to two fifths, the muscle over the joints of the back let a limp body
+//! come to rest sitting folded, its head 60 cm up or higher, in 62 of 104 falls of
+//! a knocked-out fighter where it did in 36 (`print_judged_falls`, 2026-12-26).
 //!
 //! The skin needs none of this but on the throat (`face_flesh.rs`): it slides
 //! over the fat, and shares a joint's bend out along the limb, as real skin
@@ -48,9 +53,9 @@ impl Spring {
 }
 
 impl World {
-    /// Makes each fiber of muscle over a joint as long as the joint's range
-    /// needs (`Materials::flesh_spans_joints`). Called once the flesh is bound
-    /// to the bones and the joints are made.
+    /// Makes each fiber of muscle that its joints would tear within their range as
+    /// long as the range needs (`Materials::flesh_spans_joints`). Called once the
+    /// flesh is bound to the bones and the joints are made.
     pub(super) fn loosen_flesh_over_joints(&mut self) {
         let mut ways = HashMap::new();
         for index in 0..self.springs.len() {
@@ -58,7 +63,9 @@ impl World {
                 continue;
             }
             let (longest, _) = self.longest_over_joints(index, &mut ways);
-            self.springs[index].loose = (longest / MUSCLE_AT_THE_END).max(1.0) as f32;
+            if longest > self.spring_wear[index].tear_stretch {
+                self.springs[index].loose = (longest / MUSCLE_AT_THE_END) as f32;
+            }
         }
     }
 
@@ -184,14 +191,13 @@ mod tests {
     use super::*;
     use crate::inspect::{joint_name, subject_name};
 
-    /// The muscle over a fighter's joints is long enough for all of their
-    /// ranges: with every joint as far as it goes, none is stretched further than
-    /// real muscle is there. As long as it was drawn, the strip from the
-    /// breastbone to the neck was drawn out to three times its length, where
-    /// muscle tears at about twice.
+    /// No joint of a fighter tears its muscle within its own range: with every
+    /// joint as far as it goes, none is stretched near what it bears. As long as it
+    /// was drawn, the strip from the breastbone to the neck was drawn out to three
+    /// times its length, where muscle tears at about twice.
     #[test]
-    fn muscle_over_a_joint_is_as_long_as_its_range_needs() {
-        let most_drawn_out = |spans: bool| -> f64 {
+    fn no_joint_tears_its_muscle_within_its_range() {
+        let nearest_to_tearing = |spans: bool| -> f64 {
             let changed = [("flesh_spans_joints".into(), spans.to_string())];
             let world = many_falls::fighters_on(&changed, SIDE_FIGHTER_SPACING);
             let mut ways = HashMap::new();
@@ -199,17 +205,15 @@ mod tests {
                 .filter(|&index| world.springs[index].layer == TissueLayer::Muscle)
                 .map(|index| {
                     let (longest, _) = world.longest_over_joints(index, &mut ways);
-                    world.springs[index].past_its_slack(longest)
+                    let stretched = world.springs[index].past_its_slack(longest);
+                    stretched / world.spring_wear[index].tear_stretch
                 })
-                .fold(1.0, f64::max)
+                .fold(0.0, f64::max)
         };
-        let most = most_drawn_out(true);
-        assert!(
-            most < MUSCLE_AT_THE_END + 1.0e-6,
-            "drawn out {most:.3} times"
-        );
-        let without = most_drawn_out(false);
-        assert!(without > 2.5, "as drawn, drawn out {without:.2} times");
+        let most = nearest_to_tearing(true);
+        assert!(most < 0.9, "stretched to {most:.2} of what it bears");
+        let without = nearest_to_tearing(false);
+        assert!(without > 1.3, "as drawn, to {without:.2} of what it bears");
     }
 
     /// A slack fiber pulls on nothing until it is drawn out, then as the longer

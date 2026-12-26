@@ -707,9 +707,9 @@ pub struct Materials {
     /// fighters have it (`src/trained/free_settings.txt`); the sandbox's boxer,
     /// whose belly is fitted to real ones without it (`belly.rs`), not yet.
     pub flesh_keeps_shape: bool,
-    /// Whether a side-view fighter's muscle over a joint is long enough for the
-    /// joint's whole range (`loose_flesh.rs`), and hangs slack where the joint
-    /// is bent the other way, rather than as long as it was drawn.
+    /// Whether a side-view fighter's muscle that a joint would tear within its own
+    /// range is long enough for the whole of it (`loose_flesh.rs`), and hangs slack
+    /// where the joint is bent the other way, rather than as long as it was drawn.
     pub flesh_spans_joints: bool,
     /// Whether a punch that has landed and slid on until its wrist is inside the
     /// other fighter's head or neck, as a side view shows an arm beside it, goes
