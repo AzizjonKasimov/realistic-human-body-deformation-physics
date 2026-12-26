@@ -1838,7 +1838,7 @@ impl World {
         // Stiffness per unit area change, from the sheet's modulus over the
         // triangle's rest area (`tissue.rs`).
         let stiffness = area.stiffness * turgor / area.rest_area.abs().max(1.0);
-        let keeps_volume = self.materials.flesh_keeps_volume;
+        let keeps_volume = self.materials.flesh_keeps_volume && self.all_flesh(area);
         let (stiffness, error) = if keeps_volume {
             squeeze::squeezed(stiffness, now, area.rest_area)
         } else {

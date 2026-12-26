@@ -78,6 +78,15 @@ impl World {
         SPRINGS_BACK_AT * 1000.0 / self.mm_per_px() * longest
     }
 
+    /// Whether triangle `area` is flesh all over, no piece of one a knife cut,
+    /// whose corners across the cut hold none (`Point::ghost_of`).
+    pub(super) fn all_flesh(&self, area: &AreaConstraint) -> bool {
+        !tuning::trying("whole_triangles_only")
+            || [area.a, area.b, area.c]
+                .into_iter()
+                .all(|corner| !self.points[corner].is_ghost())
+    }
+
     /// Triangle `index`'s share of its rest area as this substep began and as it
     /// ends, if it ends it folded: under `LEFT_SHARE`, and smaller than it began.
     /// A triangle torn apart is no flesh that could fold.
@@ -91,7 +100,8 @@ impl World {
         }
         let [a, b, c] = corners.map(|corner| self.points[corner].previous);
         let was = signed_area(a, b, c) / area.rest_area;
-        (now < was.min(LEFT_SHARE) - ROUNDING && self.area_alive(area)).then_some((was, now))
+        (now < was.min(LEFT_SHARE) - ROUNDING && self.area_alive(area) && self.all_flesh(area))
+            .then_some((was, now))
     }
 
     /// Leaves no triangle of flesh folded as the substep ends (`folded`): pushes
