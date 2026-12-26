@@ -29,6 +29,7 @@ mod grid;
 mod journal;
 pub(crate) mod kept;
 mod knockout;
+mod loose_flesh;
 #[cfg(test)]
 mod many_falls;
 mod motion;
@@ -658,6 +659,14 @@ pub struct Materials {
     /// not by how far they give under it (`World::stretch_under_load`).
     pub neck_pin_hertz: f64,
     pub neck_pin_damping_ratio: f64,
+    /// How far each of the two neck joints of a fighter on a skeleton solved
+    /// whole gives along the neck before it stops, either way, in millimetres
+    /// (0: the 50 the practice's copy gives it, `PIN_ROOM` of `build_model.py`,
+    /// as across the neck). The game's fighters have 9: a real neck pushed along
+    /// itself has given 18 when it breaks (Pintar et al. 1995). With 50, a
+    /// fighter's that landed on the top of his head went in past the foot of the
+    /// skull, up to 6 cm, and threw the flesh between out (2026-12-26).
+    pub neck_pin_room_mm: f64,
     /// `neck_pin_hertz` and `neck_pin_damping_ratio` for the head's joint
     /// alone, the skull on the neck (0: as `neck_pin_*`). Both neck joints at
     /// 17 Hz let the struck head move almost as if free, but a fighter the AI
@@ -702,6 +711,16 @@ pub struct Materials {
     /// fighters have it (`src/trained/free_settings.txt`); the sandbox's boxer,
     /// whose belly is fitted to real ones without it (`belly.rs`), not yet.
     pub flesh_keeps_shape: bool,
+    /// Whether a side-view fighter's muscle that a joint would tear within its own
+    /// range is long enough for the whole of it (`loose_flesh.rs`), and hangs slack
+    /// where the joint is bent the other way, rather than as long as it was drawn.
+    /// The game's fighters have it.
+    pub flesh_spans_joints: bool,
+    /// Whether a punch that has landed and slid on until its wrist is inside the
+    /// other fighter's head or neck, as a side view shows an arm beside it, goes
+    /// on past it (`World::note_arms_slid_past`), rather than having its skin
+    /// pushed back out of it. The game's fighters have it.
+    pub arms_slide_past: bool,
     /// Whether a side-view fighter's back is built of vertebrae (`spine.rs`):
     /// five in the lower back and the chest's twelve in three blocks, each
     /// turning on the next within a real level's range, bent by
@@ -1004,12 +1023,15 @@ impl Default for Materials {
             rock_dazed_seconds: rocked::ROCK_DAZED_SECONDS,
             neck_pin_hertz: 0.0,
             neck_pin_damping_ratio: 0.0,
+            neck_pin_room_mm: 0.0,
             head_pin_hertz: 0.0,
             head_pin_damping_ratio: 0.0,
             skull_pivot_raise_mm: 0.0,
             neck_flesh_give: 0.0,
             back_flesh_give: 0.0,
             flesh_keeps_shape: false,
+            flesh_spans_joints: false,
+            arms_slide_past: false,
             fighter_spine: false,
             spine_stiffness: 1.0,
             fighter_rib_cage: false,
@@ -1328,6 +1350,10 @@ pub struct Spring {
     pub kind: SpringKind,
     pub layer: TissueLayer,
     pub broken: bool,
+    /// How many times as long as it was drawn it is: muscle that a joint would
+    /// tear within its own range is long enough for all of it, and hangs slack in
+    /// the pose the body was drawn in (`loose_flesh.rs`); 1 for all other flesh.
+    pub loose: f32,
     /// The impulse it gave last substep, which warm starts the next.
     pub impulse: f64,
 }
@@ -1342,6 +1368,7 @@ impl Default for Spring {
             kind: SpringKind::Skin,
             layer: TissueLayer::Skin,
             broken: false,
+            loose: 1.0,
             impulse: 0.0,
         }
     }
@@ -5272,7 +5299,8 @@ impl World {
             let mut stretch_ratio = len / spring.rest.max(EPSILON);
             // Tissue tires, sets, and strains past how far the body holds it
             // at rest, and tears past what it can bear.
-            let mut body_stretch = stretch_ratio / wear.prestretch.max(EPSILON);
+            let mut body_stretch =
+                spring.past_its_slack(stretch_ratio / wear.prestretch.max(EPSILON));
             let endpoint_load = a.load.max(b.load);
             let contusion = a.contusion.max(b.contusion).clamp(0.0, 1.0);
             // A fiber to a cut's ghost only holds a piece of a cut triangle in
@@ -5353,7 +5381,8 @@ impl World {
                         self.materials.tissue_plastic_stretch_threshold,
                     );
                     stretch_ratio = len / new_rest.max(EPSILON);
-                    body_stretch = stretch_ratio / wear.prestretch.max(EPSILON);
+                    body_stretch =
+                        spring.past_its_slack(stretch_ratio / wear.prestretch.max(EPSILON));
                 }
             }
             self.debug.max_tissue_plasticity = self

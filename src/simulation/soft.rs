@@ -390,6 +390,7 @@ impl World {
                 }
             });
             self.timed("integrate", |world| world.integrate_bones(h, substeps));
+            self.note_arms_slid_past();
             // A joint's seat sliding over its bone moves on (`BoneJoint::seat`).
             for joint in &mut self.bone_joints {
                 if joint.seat_speed != Vec2::default() {

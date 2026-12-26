@@ -5,8 +5,8 @@
 //! random fights some flesh lay inside out on a fifth of the steps, nearly all
 //! of it at the throat, and 47% of the skin's fibers torn and 69% of the
 //! muscle's lay beside such a fold, where 1 to 2% would by chance
-//! (`print_folded_flesh`, 2026-12-26). In 100 random fights it now tears 93
-//! fibers of muscle where it tore 363, and 90 of skin where it tore 171.
+//! (`print_folded_flesh`, 2026-12-26). In 100 random fights it then tore 85
+//! fibers of muscle where it had torn 363, and 83 of skin where it had torn 171.
 //!
 //! Two things keep it the right way round:
 //! - It pushes back as flesh that keeps its volume does (`squeezed`). Such a

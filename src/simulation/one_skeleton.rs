@@ -60,6 +60,9 @@ const HINGES: [&str; 16] = [
 const STEADY: [usize; 2] = [2, 3];
 /// The trunk's slides, the shoulders' and the hips', by their hinges' places.
 const SEATS: [usize; 4] = [4, 10, 7, 13];
+/// The slides that let the two joints of the neck give along it, the neck's on
+/// the chest and the head's on the neck; the other two let them give across.
+const ALONG_THE_NECK: [&str; 2] = ["neck_pin0", "head_pin1"];
 /// How long muscles take to switch on and off, in seconds
 /// (`stance::JointDrive::activation`).
 const SWITCH_ON: f64 = 0.015;
@@ -520,6 +523,15 @@ impl World {
             return;
         };
         one.solved.model.gravity = self.materials.gravity;
+        // How far the neck gives along itself (`Materials::neck_pin_room_mm`).
+        if self.materials.neck_pin_room_mm > 0.0 {
+            let room = self.materials.neck_pin_room_mm * 0.001;
+            for joint in &mut one.solved.model.joints {
+                if ALONG_THE_NECK.contains(&joint.name.as_str()) {
+                    joint.range = Some([-room, room]);
+                }
+            }
+        }
         for f in 0..one.fighters.len() {
             one.solved.fighters[f].pushed.fill(0.0);
             self.command_muscles(&mut one, f, h);
@@ -917,6 +929,180 @@ mod tests {
         let mut settings = built_in_body();
         settings.push(("one_skeleton".into(), on.to_string()));
         create_side_fighters_with(Materials::default(), SIDE_FIGHTER_SPACING, &settings)
+    }
+
+    /// Prints how far the two joints of the neck give, in millimetres, the
+    /// neck's on the chest and the head's on the neck, in random fights: the
+    /// most in the quarter second after each punch on the head of a fighter that
+    /// stands through it, the most of each second otherwise standing, and the
+    /// most of each time it is down; the fights it gave the furthest along itself
+    /// in, with the step; and how much the head shakes on a fighter that stands
+    /// and was not struck, as the middle size of its speed's change from one step
+    /// to the next (`cargo test --release --lib print_neck_give -- --ignored
+    /// --nocapture`; `RP_FIGHTS`, `RP_FIRST`, `RP_SECONDS` and `RP_SET` as
+    /// `print_torn_places` takes them).
+    #[test]
+    #[ignore]
+    fn print_neck_give() {
+        use crate::simulation::on_all_cores::in_order;
+        let number = |name: &str| -> Option<f64> { std::env::var(name).ok()?.parse().ok() };
+        let fights = number("RP_FIGHTS").map_or(16, |fights| fights as usize);
+        let first = number("RP_FIRST").map_or(1, |first| first as u64);
+        let seconds = number("RP_SECONDS").unwrap_or(20.0);
+        const WHEN: [&str; 3] = ["struck on the head", "standing otherwise", "down"];
+        let mut all: [Vec<[f64; 4]>; 3] = Default::default();
+        let mut furthest: Vec<(f64, usize, u64)> = Vec::new();
+        let mut shakes = (0.0f64, 0usize);
+        let settings = crate::simulation::ai_fighters::tests::ai_settings();
+        in_order(
+            fights,
+            |index| neck_gives_in(&settings, first + index as u64, seconds),
+            |index, (found, (most, step), (shake, steps))| {
+                furthest.push((most, step, first + index as u64));
+                shakes = (shakes.0 + shake, shakes.1 + steps);
+                for (sum, more) in all.iter_mut().zip(found) {
+                    sum.extend(more);
+                }
+            },
+        );
+        println!("how far the neck's joints give, mm, over {fights} fights of {seconds:.0} s:");
+        for (when, found) in WHEN.iter().zip(&all) {
+            for (joint, name) in ["neck, along", "head, along", "neck, across", "head, across"]
+                .iter()
+                .enumerate()
+            {
+                let mut most: Vec<f64> = found.iter().map(|give| give[joint]).collect();
+                most.sort_by(f64::total_cmp);
+                let at = |share: f64| {
+                    let place = (share * most.len().saturating_sub(1) as f64) as usize;
+                    most.get(place).copied().unwrap_or(0.0)
+                };
+                println!(
+                    "  {when:<20} {name:<18} {:>5} times: half of them over {:.1}, a tenth over {:.1}, a hundredth over {:.1}, most {:.1}",
+                    most.len(),
+                    at(0.5),
+                    at(0.9),
+                    at(0.99),
+                    at(1.0)
+                );
+            }
+        }
+        furthest.sort_by(|p, q| q.0.total_cmp(&p.0));
+        let worst: Vec<String> = (furthest.iter().take(8))
+            .map(|(most, step, seed)| format!("fight {seed}, step {step}: {most:.0}"))
+            .collect();
+        println!("  the furthest along the neck: {}", worst.join("; "));
+        println!(
+            "  the head standing, not struck: its speed changes by {:.3} m/s a step, over {} steps",
+            (shakes.0 / shakes.1.max(1) as f64).sqrt(),
+            shakes.1
+        );
+    }
+
+    /// The most the neck's joints gave at each of `print_neck_give`'s times in
+    /// fight `seed`, on fighters with `settings`; the most either gave along the
+    /// neck, and the step; and the squares of how far the speed of a head that
+    /// stood and was not struck changed at each step, summed, and those steps.
+    fn neck_gives_in(
+        settings: &[(String, String)],
+        seed: u64,
+        seconds: f64,
+    ) -> ([Vec<[f64; 4]>; 3], (f64, usize), (f64, usize)) {
+        let mut world = crate::simulation::many_falls::fighters_on(settings, SIDE_FIGHTER_SPACING);
+        let mut furthest = (0.0f64, 0);
+        let mut shakes = (0.0f64, 0);
+        let mut heads = [[Vec2::default(); 2]; 2];
+        let dt = world.materials.fixed_dt;
+        let window = (0.25 / dt) as usize;
+        let mut moves = crate::simulation::side_fights::RandomMoves::new(seed);
+        let mut found: [Vec<[f64; 4]>; 3] = Default::default();
+        // Of each fighter: when it was struck last, when its present time began
+        // and which it is, and the most its joints gave in it.
+        let mut struck = [None; 2];
+        let mut now = [(1usize, 0usize, [0.0f64; 4]); 2];
+        for step in 1..=(seconds / dt) as usize {
+            let mut input = InputState::default();
+            for (body, made) in moves.next_step().into_iter().enumerate() {
+                input.moves[body] = made.map(|made| (body, made));
+            }
+            world.step(dt, &input, SCENARIO_WIDTH);
+            for punch in world.landed_punches() {
+                if format!("{:?}", punch.struck) == "Head" {
+                    struck[punch.on] = Some(step);
+                }
+            }
+            let one = world.one_skeleton.as_ref().expect("fighters on skeletons");
+            for (on, fighter) in one.fighters.iter().zip(&one.solved.fighters) {
+                let gives = ["neck_pin0", "head_pin1", "neck_pin1", "head_pin0"].map(|name| {
+                    let joints = one.solved.model.joints.iter().enumerate();
+                    joints
+                        .filter(|(_, joint)| joint.name.starts_with(name))
+                        .map(|(j, _)| fighter.at[j] * fighter.at[j])
+                        .sum::<f64>()
+                        .sqrt()
+                        * 1000.0
+                });
+                let body = on.body;
+                let when = if world.fighter_fallen(body) {
+                    2
+                } else if struck[body].is_some_and(|at| step - at < window) {
+                    0
+                } else {
+                    1
+                };
+                let (last, since, most) = &mut now[body];
+                let over = *last != when
+                    || (when == 1 && step - *since >= (1.0 / dt) as usize)
+                    || (when == 0 && struck[body] == Some(step));
+                if over {
+                    found[*last].push(*most);
+                    (*last, *since, *most) = (when, step, [0.0; 4]);
+                }
+                for (most, give) in most.iter_mut().zip(gives) {
+                    *most = most.max(give);
+                }
+                // Where the middle of its head was these two steps.
+                let (rig, _) = fighter_of(&world, body);
+                let skull = world.bones[rig.skull];
+                let head = midpoint(skull.a, skull.b);
+                let [before, then] = heads[body];
+                heads[body] = [then, head];
+                if when == 1 && step > 2 {
+                    let change = subtract(subtract(head, then), subtract(then, before));
+                    let speed = hypot(change.x, change.y) * world.metres() / dt;
+                    shakes = (shakes.0 + speed * speed, shakes.1 + 1);
+                }
+                let along = gives[0].max(gives[1]);
+                if along > furthest.0 {
+                    furthest = (along, step);
+                }
+            }
+        }
+        for (last, _, most) in now {
+            found[last].push(most);
+        }
+        (found, furthest, shakes)
+    }
+
+    /// A neck pushed along itself, as a fighter's is that lands on the top of his
+    /// head, stops where a real one breaks (`Materials::neck_pin_room_mm`): in the
+    /// random fights whose falls pushed it the furthest, with nothing torn off it.
+    /// With the 5 cm each of its joints had, the neck went in past the foot of the
+    /// skull, and what flesh lay between was thrown out and torn.
+    #[test]
+    fn a_neck_pushed_along_itself_stops_as_a_real_one_does() {
+        const FIGHTS: [(u64, f64); 3] = [(61, 4.4), (104, 4.2), (25, 3.8)];
+        let furthest = |changed: &[(String, String)]| -> f64 {
+            let gives = crate::simulation::on_all_cores::all_in_order(FIGHTS.len(), |index| {
+                let (seed, seconds) = FIGHTS[index];
+                neck_gives_in(changed, seed, seconds).1 .0
+            });
+            gives.into_iter().fold(0.0, f64::max)
+        };
+        let most = furthest(&[]);
+        assert!(most < 25.0, "it gave {most:.0} mm");
+        let without = furthest(&[("neck_pin_room_mm".into(), "0".into())]);
+        assert!(without > 40.0, "without its stop, {without:.0} mm");
     }
 
     /// How a fighter stands, in a line: its hips' height and place and its

@@ -38,8 +38,9 @@ pub(crate) fn share_of_built(world: &World, triangle: &Triangle) -> Option<f64> 
 
 /// The flesh of body `body` round `middle`, within `reach` pixels, as a line
 /// of JSON for `tools/draw_flesh.py`: every living triangle (its layer, its
-/// share of its built area, its corners), every bone, and every fiber torn.
-fn flesh_json(world: &World, step: usize, body: u8, middle: Vec2, reach: f64) -> String {
+/// share of its built area, its corners), every bone, the outline of each with
+/// a shape of its own, and every fiber torn.
+pub(super) fn flesh_json(world: &World, step: usize, body: u8, middle: Vec2, reach: f64) -> String {
     let near = |at: Vec2| (at.x - middle.x).abs() < reach && (at.y - middle.y).abs() < reach;
     let place = |at: Vec2| format!("[{:.2},{:.2}]", at.x, at.y);
     let triangles: Vec<String> = (world.triangles.iter().enumerate())
@@ -62,6 +63,15 @@ fn flesh_json(world: &World, step: usize, body: u8, middle: Vec2, reach: f64) ->
         .filter(|bone| bone.body == body && (near(bone.a) || near(bone.b)))
         .map(|bone| format!("[{},{},{:.1}]", place(bone.a), place(bone.b), bone.radius))
         .collect();
+    let shapes: Vec<String> = (world.bones.iter())
+        .filter(|bone| bone.body == body && world.bone_shape(bone).is_some())
+        .map(|bone| world.bone_outline(bone))
+        .filter(|outline| outline.iter().any(|&at| near(at)))
+        .map(|outline| {
+            let places: Vec<String> = outline.into_iter().map(place).collect();
+            format!("[{}]", places.join(","))
+        })
+        .collect();
     let torn: Vec<String> = (world.springs.iter())
         .filter(|spring| spring.broken)
         .map(|spring| (&world.points[spring.a], &world.points[spring.b]))
@@ -69,10 +79,11 @@ fn flesh_json(world: &World, step: usize, body: u8, middle: Vec2, reach: f64) ->
         .map(|(a, b)| format!("[{},{}]", place(a.position), place(b.position)))
         .collect();
     format!(
-        "{{\"step\":{step},\"body\":{body},\"middle\":{},\"reach\":{reach},\"triangles\":[{}],\"bones\":[{}],\"torn\":[{}]}}",
+        "{{\"step\":{step},\"body\":{body},\"middle\":{},\"reach\":{reach},\"triangles\":[{}],\"bones\":[{}],\"shapes\":[{}],\"torn\":[{}]}}",
         place(middle),
         triangles.join(","),
         bones.join(","),
+        shapes.join(","),
         torn.join(",")
     )
 }

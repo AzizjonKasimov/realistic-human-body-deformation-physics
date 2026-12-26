@@ -119,14 +119,48 @@ fn backed_to_the_sides(spacing: f64) -> [Given; 2] {
     })
 }
 
+/// `given_of_asked` in the first eleven seconds of random fight `seed`, on the
+/// steps on which no side of the world held the leg.
+fn given_in_fight(seed: u64) -> Given {
+    let (_, _, fight) = fight_play(seed, 660);
+    let [given, _] = given_of_asked(fighters(), 660, |index| fight_input(&fight, index));
+    given
+}
+
+/// Prints what the legs of the fighters the AI moves gave of what its aims
+/// asked of them, fight by fight and together, to tell a change of the body
+/// from the chance of one fight (`cargo test --release --lib print_legs_given
+/// -- --ignored --nocapture`, `RP_SEEDS=FROM-TO` for the fights, 1 to 24 if
+/// not, `RP_AIS` and `RP_SET` as every read-out).
+#[test]
+#[ignore = "prints what the legs give of what they are asked; run with --ignored --nocapture"]
+fn print_legs_given() {
+    let (from, to) = std::env::var("RP_SEEDS").map_or((1, 24), |text| {
+        let (from, to) = text.split_once('-').expect("RP_SEEDS=FROM-TO");
+        (from.parse().expect("a seed"), to.parse().expect("a seed"))
+    });
+    let seeds: Vec<u64> = (from..=to).collect();
+    let fights = all_in_order(seeds.len(), |at| given_in_fight(seeds[at]));
+    println!("hips, knees, ankles gave, of what was asked, on so many steps:");
+    let mut all = Given::default();
+    for (seed, given) in seeds.iter().zip(&fights) {
+        println!("  fight {seed}: {:.2?} on {:?}", given.share(), given.steps);
+        all.add(given);
+    }
+    println!("together: {:.3?} on {:?}", all.share(), all.steps);
+}
+
 /// The AI's legs give what their aims ask of them, as the MuJoCo copy's do;
 /// switched on only as far as one more round of the solver would bring them,
-/// the hips and the ankles gave much less.
+/// the hips and the ankles gave much less. Judged from eight fights together:
+/// 48 together gave 0.93 to 0.95 at each joint on two sound bodies, and one
+/// alone 0.73 to 1.08 (`print_legs_given`, 2026-12-26).
 #[test]
 fn an_ais_legs_give_what_they_are_asked() {
-    // Ten seconds of check fight 3.
-    let (_, _, fight) = fight_play(3, 660);
-    let [given, _] = given_of_asked(fighters(), 660, |index| fight_input(&fight, index));
+    let mut given = Given::default();
+    for fight in all_in_order(8, |at| given_in_fight(1 + at as u64)) {
+        given.add(&fight);
+    }
     let (share, steps) = (given.share(), given.steps);
     println!("hips, knees, ankles gave {share:.2?} of what was asked on {steps:?} steps");
     for ((name, share), steps) in ["hips", "knees", "ankles"].iter().zip(share).zip(steps) {

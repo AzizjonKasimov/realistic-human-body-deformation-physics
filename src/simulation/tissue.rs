@@ -374,17 +374,28 @@ impl World {
     /// How stiff `spring` is at length `length`, in newtons per metre, and the
     /// length it pulls toward there: tissue is soft at first and stiffens
     /// sharply once its collagen straightens, as a J-shaped curve.
+    /// Slack flesh pulls on nothing until it is drawn out (`Spring::loose`), and
+    /// then as the longer fiber it is. All of it here, since the solver asks for
+    /// every fiber on every pass: a function of its own for slack flesh made that
+    /// loop 30 to 40% slower (2026-12-26).
+    #[inline]
     pub(super) fn spring_stiffness_at(&self, spring: &Spring, length: f64) -> (f64, f64) {
+        let (mut stiffness, mut rest) = (spring.stiffness, spring.rest);
+        if spring.loose > 1.0 && length > rest {
+            let loose = f64::from(spring.loose);
+            rest *= loose;
+            if length <= rest {
+                return (stiffness * SLACK, length);
+            }
+            stiffness /= loose;
+        }
         let (onset, ratio) = self.materials.stiffening(spring.kind);
-        if ratio <= 1.0 || length <= spring.rest * onset {
-            return (spring.stiffness, spring.rest);
+        if ratio <= 1.0 || length <= rest * onset {
+            return (stiffness, rest);
         }
         // Past the onset the spring is `ratio` times as stiff, and pulls
         // toward the length at which that line would carry no load.
-        (
-            spring.stiffness * ratio,
-            spring.rest * (onset - (onset - 1.0) / ratio),
-        )
+        (stiffness * ratio, rest * (onset - (onset - 1.0) / ratio))
     }
 
     /// How fast a spring's motion along it dies away, as a damping ratio.
@@ -416,6 +427,11 @@ impl World {
         (length - attachment.rest).abs() / thickness.max(EPSILON)
     }
 }
+
+/// How stiff a slack fiber is taken to be, as a share of what it is drawn out:
+/// next to nothing, so that the solver takes back what it gave while it was
+/// taut, where a fiber of no stiffness would be left as it was.
+const SLACK: f64 = 1.0e-9;
 
 /// How many passes the stretched skin takes to settle as the body is built.
 const SKIN_SETTLE_PASSES: usize = 300;

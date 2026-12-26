@@ -725,6 +725,74 @@ impl World {
         self.passing_parts = passing;
     }
 
+    /// Notes, as a substep has moved them, which arms have slid past the other
+    /// fighter's head or neck (`Materials::arms_slide_past`): a forearm and fist
+    /// whose punch has landed and whose wrist lies inside the outline of the
+    /// other's skin, above the foot of the neck. A head is no wider than two
+    /// fists, and an arm seen from the side inside it is beside it; the two go
+    /// on passing each other until they are clear (`note_passing_parts`). Held
+    /// to be in it, an arm that a head came forward over had its skin pushed
+    /// back out through the face, 3 to 4 cm up the arm within a step, while the
+    /// fist went on: it tore behind the fist 79 times in 128 random fights, 64
+    /// of them at the skull (2026-12-26). The blow itself is the fist's to give,
+    /// and is given (`land_fist_blows`).
+    pub(super) fn note_arms_slid_past(&mut self) {
+        if !self.materials.arms_slide_past {
+            return;
+        }
+        // Each fighter's arms whose punches have landed, by the wrist; and each
+        // one's neck, and the part of it that its head and neck are of.
+        let mut landed: Vec<((u8, u8), Vec2)> = Vec::new();
+        let mut heads: Vec<((u8, u8), Vec2, Vec2)> = Vec::new();
+        for (body, state) in self.bodies.iter().enumerate() {
+            let Some(rig) = &state.fighter else {
+                continue;
+            };
+            let neck = self.bones[rig.cervical];
+            heads.push(((body as u8, neck.sheet), neck.a, neck.b));
+            for side in Side::BOTH {
+                let hand = self.bones[rig.hands[side.index()]];
+                if self.punch_landed(body, hand.limb) {
+                    landed.push(((body as u8, hand.sheet), hand.a));
+                }
+            }
+        }
+        for (arm, wrist) in landed {
+            for &(head, foot, top) in &heads {
+                let above = dot(subtract(wrist, foot), subtract(top, foot)) > 0.0;
+                if head.0 == arm.0 || !above || self.passing(arm, head) {
+                    continue;
+                }
+                let within = self.outlines.iter().any(|outline| {
+                    let first = &self.points[outline.points()[0]];
+                    let skin = first.layer == TissueLayer::Skin;
+                    let places = outline.points().iter();
+                    skin && first.part() == head
+                        && shaped_bones::inside(
+                            &places
+                                .map(|&point| self.points[point].position)
+                                .collect::<Vec<Vec2>>(),
+                            wrist,
+                        )
+                });
+                if within {
+                    let pair = if arm <= head {
+                        [arm, head]
+                    } else {
+                        [head, arm]
+                    };
+                    self.passing_parts.push(pair);
+                }
+            }
+        }
+    }
+
+    /// Whether two parts of two fighters that met as the step began have slid
+    /// past each other since (`note_arms_slid_past`).
+    pub(super) fn slid_past(&self, a: &Point, b: &Point) -> bool {
+        self.materials.arms_slide_past && self.passing(a.part(), b.part())
+    }
+
     /// What a fist fighter `body` throws with the arm on `side` leaves
     /// alone as it lands: its own body, the other bodies' arms, and whatever
     /// that arm's forearm and hand are passing already
@@ -2114,6 +2182,43 @@ mod fist_weight_tests {
             whole * KG_PER_MASS,
             weight * KG_PER_MASS,
             mass(&still, hand) * KG_PER_MASS
+        );
+    }
+
+    /// A punch that has landed and slides on past a head takes its skin with it:
+    /// in the random fights whose arms the other's head came forward over soonest,
+    /// no skin tears behind a fist, where some tears in each with the arm held to
+    /// be in the head.
+    #[test]
+    fn an_arm_that_slides_past_a_head_keeps_its_skin() {
+        const FIGHTS: [(u64, usize); 5] = [(40, 118), (44, 132), (42, 180), (61, 180), (55, 212)];
+        let torn = |changed: &[(String, String)]| -> Vec<usize> {
+            on_all_cores::all_in_order(FIGHTS.len(), |index| {
+                let (seed, steps) = FIGHTS[index];
+                let mut world = many_falls::fighters_on(changed, SIDE_FIGHTER_SPACING);
+                let mut moves = side_fights::RandomMoves::new(seed);
+                let dt = world.materials.fixed_dt;
+                for _ in 0..steps {
+                    let mut input = InputState::default();
+                    for (body, made) in moves.next_step().into_iter().enumerate() {
+                        input.moves[body] = made.map(|made| (body, made));
+                    }
+                    world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
+                }
+                let of_an_arm = |spring: &&Spring| {
+                    let sheet = world.points[spring.a].sheet;
+                    spring.layer == TissueLayer::Skin && fighter::arm_of_sheet(sheet).is_some()
+                };
+                (world.springs.iter().filter(of_an_arm))
+                    .filter(|spring| spring.broken)
+                    .count()
+            })
+        };
+        assert_eq!(torn(&[]), [0; FIGHTS.len()]);
+        let without = torn(&[("arms_slide_past".into(), "false".into())]);
+        assert!(
+            without.iter().all(|&torn| torn > 0),
+            "without it, {without:?} torn"
         );
     }
 }

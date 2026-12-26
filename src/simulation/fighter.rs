@@ -694,6 +694,11 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
     world.unshare_neck_flesh(&rig);
     // The skin of the throat is loose (`face_flesh.rs`).
     world.loosen_the_throat(rig.skull, rig.cervical);
+    // And the muscle that a joint would tear within its range is as long as the
+    // range needs (`loose_flesh.rs`).
+    if materials.flesh_spans_joints {
+        world.loosen_flesh_over_joints();
+    }
     // The neck's flesh as soft as it is set (`Materials::neck_flesh_give`).
     if materials.neck_flesh_give > 0.0 && materials.neck_flesh_give != 1.0 {
         world.soften_neck_flesh(&rig, materials.neck_flesh_give);
