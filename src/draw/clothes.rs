@@ -13,18 +13,6 @@ use std::collections::HashMap;
 use super::*;
 use rp::BonePart;
 
-/// A cloth's darkest shade, at the body's outline, and its lightest, inside.
-pub type Shades = [(u8, u8, u8); 2];
-
-/// The fighters' cloth, by body: the left fighter's blue, the right one's
-/// red.
-pub(super) const CLOTH: [Shades; 2] = [
-    [(24, 62, 128), (62, 128, 222)],
-    [(124, 26, 30), (218, 58, 58)],
-];
-/// The shorts' waistband and the boots' tops.
-pub(super) const BAND: Shades = [(176, 172, 164), (240, 236, 228)];
-
 /// How far down the thigh the shorts reach, as a share of the way from the
 /// hip to the knee.
 pub(super) const HEM: f64 = 0.60;
@@ -76,10 +64,10 @@ impl Along {
     }
 }
 
-/// What sheet `sheet` of fighter `body` wears, each stretch over the ones
-/// before it.
-fn worn(world: &rp::World, body: u8, sheet: u8) -> Vec<(Along, Shades)> {
-    let Some(&cloth) = CLOTH.get(body as usize) else {
+/// What sheet `sheet` of fighter `body` wears of its kit in `kits`, each
+/// stretch over the ones before it.
+fn worn(world: &rp::World, kits: &[Kit], body: u8, sheet: u8) -> Vec<(Along, Shades)> {
+    let Some(&Kit { cloth, band, .. }) = kits.get(body as usize) else {
         return Vec::new();
     };
     let bone = |part: BonePart| world.bone_as_built(body, sheet, part);
@@ -93,7 +81,7 @@ fn worn(world: &rp::World, body: u8, sheet: u8) -> Vec<(Along, Shades)> {
     if let Some(shin) = bone(BonePart::Shin) {
         return vec![
             (Along::bone(shin, BOOT, all), cloth),
-            (Along::bone(shin, BOOT, BOOT_BAND_ENDS), BAND),
+            (Along::bone(shin, BOOT, BOOT_BAND_ENDS), band),
         ];
     }
     if let Some(foot) = bone(BonePart::Foot) {
@@ -113,7 +101,7 @@ fn worn(world: &rp::World, body: u8, sheet: u8) -> Vec<(Along, Shades)> {
         let long = length(sub(knee, hip));
         return vec![
             (Along::new(up, long, -all, WAIST), cloth),
-            (Along::new(up, long, BAND_BEGINS, WAIST), BAND),
+            (Along::new(up, long, BAND_BEGINS, WAIST), band),
         ];
     }
     Vec::new()
@@ -187,9 +175,9 @@ pub(super) struct Cloth {
     pieces: Vec<(usize, [u16; 3])>,
 }
 
-/// What each of `sheets`, all the world's sheets of flesh, wears, in their
-/// order.
-pub(super) fn cut_out(world: &rp::World, sheets: &[(u8, u8)]) -> Vec<Cloth> {
+/// What each of `sheets`, all the world's sheets of flesh, wears of its body's
+/// kit in `kits`, in their order.
+pub(super) fn cut_out(world: &rp::World, kits: &[Kit], sheets: &[(u8, u8)]) -> Vec<Cloth> {
     let mut clothes: Vec<Cloth> = sheets.iter().map(|_| Cloth::default()).collect();
     let points = world.points();
     let mut skin: Vec<Vec<usize>> = vec![Vec::new(); sheets.len()];
@@ -203,7 +191,7 @@ pub(super) fn cut_out(world: &rp::World, sheets: &[(u8, u8)]) -> Vec<Cloth> {
         }
     }
     for ((cloth, skin), &(body, sheet)) in clothes.iter_mut().zip(&skin).zip(sheets) {
-        for (along, shades) in worn(world, body, sheet) {
+        for (along, shades) in worn(world, kits, body, sheet) {
             cloth.lay(world, skin, &along, shades);
         }
     }
@@ -383,7 +371,7 @@ mod tests {
                     })
                     .sum();
                 // The band lies over the cloth it is part of.
-                let band = BAND.map(|(r, g, b)| rgba(r, g, b, 250));
+                let band = Kit::LEFT.band.map(|(r, g, b)| rgba(r, g, b, 250));
                 let grey = |corner: u16| {
                     let colour = cloth.corners[corner as usize].colour;
                     colour.r >= band[0].r && colour.g >= band[0].g && colour.b >= band[0].b
@@ -436,14 +424,53 @@ mod tests {
         }
     }
 
+    /// A kit with no blue in it, where the left fighter's own is all blue and
+    /// white.
+    const GREEN: Kit = Kit {
+        cloth: [(0, 90, 0), (0, 200, 0)],
+        band: [(200, 200, 0), (250, 250, 0)],
+        ..Kit::RIGHT
+    };
+
+    /// Whether all that body `body` wears is `GREEN`'s.
+    fn in_green(rim: &SkinRim, body: u8) -> bool {
+        let worn: Vec<Color> = (rim.sheets.iter())
+            .zip(&rim.clothes)
+            .filter(|((of, _), _)| *of == body)
+            .flat_map(|(_, cloth)| cloth.corners.iter().map(|corner| corner.colour))
+            .collect();
+        assert!(!worn.is_empty(), "fighter {body} wears nothing");
+        let blue = worn.iter().filter(|colour| colour.b > 0.02).count();
+        assert!(
+            blue == 0 || blue == worn.len(),
+            "fighter {body} wears both kits' colours"
+        );
+        blue == 0
+    }
+
+    /// Each fighter wears the kit he is given, and only that.
+    #[test]
+    fn each_fighter_wears_his_own_kit() {
+        let world = rp::create_side_fighters(rp::Materials::default());
+        for (kits, green) in [
+            ([Kit::LEFT, GREEN], [false, true]),
+            ([GREEN, Kit::LEFT], [true, false]),
+        ] {
+            let rim = SkinRim::wearing(&world, &kits);
+            assert_eq!([in_green(&rim, 0), in_green(&rim, 1)], green);
+        }
+    }
+
     /// A knife drawn through the shorts cuts them and leaves them on: as much
     /// of his skin lies under cloth as before. Every bit of the skin's mesh
-    /// the blade had crossed was bare, a patch far wider than the cut.
+    /// the blade had crossed was bare, a patch far wider than the cut. And he
+    /// goes on wearing the kit he was given, cut out of the new mesh.
     #[test]
     fn a_cut_leaves_the_cloth_on_both_its_sides() {
         use rp::scenarios::{Gesture, Play, Scenario, SCENARIO_WIDTH};
         let mut world = rp::create_lone_boxer(rp::Materials::default());
         let before = covered(&world);
+        let mut given = SkinRim::wearing(&world, &[GREEN]);
         let play = "knife:0.42,0.36:wait=5:0.24,0.47/6:down:-0.14,0.52/14:up:-0.42,0.40/10";
         let scenario = Scenario::custom(Play::Gesture(Gesture::parse(play).expect("a gesture")));
         let dt = world.materials().fixed_dt;
@@ -464,5 +491,7 @@ mod tests {
                 .count();
         }
         assert!(cut_cloth > 10, "the knife cut {cut_cloth} pieces of cloth");
+        given.refresh(&world);
+        assert!(in_green(&given, 0), "the cut gave him another kit");
     }
 }
