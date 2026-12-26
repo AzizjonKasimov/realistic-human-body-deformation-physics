@@ -609,6 +609,12 @@ impl World {
             .map(|turgor| turgor.max(0.0).sqrt())
             .collect();
         let slices = self.vertebrae_slices();
+        // Working flesh keeps to where its place is (`firm_muscles.rs`).
+        let mut places = std::mem::take(&mut self.flesh_places);
+        places.clear();
+        if self.materials.muscles_firm_up {
+            places.extend(self.points.iter().map(|point| point.previous));
+        }
         for index in 0..self.points.len() {
             let point = self.points[index];
             // A ghost is not flesh of its own and has no place to keep, and
@@ -644,6 +650,9 @@ impl World {
             ) else {
                 continue;
             };
+            if let Some(place) = places.get_mut(index) {
+                *place = hold.target;
+            }
             let omega = 2.0 * PI * hertz;
             // As stiff as the point is heavy, whatever the bones weigh.
             let stiffness = point.mass * KG_PER_MASS * omega * omega;
@@ -664,6 +673,7 @@ impl World {
             self.point_holds[index].posture_impulse = add(given, impulse);
             self.apply_posture(index, &hold, impulse, h);
         }
+        self.flesh_places = places;
     }
 
     /// Gives point `index` the impulse `impulse` toward its place, and its

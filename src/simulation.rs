@@ -2404,7 +2404,16 @@ pub struct World {
     sleeves: Vec<Sleeve>,
     /// How much stiffer its muscle's work makes each fiber, index for index;
     /// empty in a world whose muscles do not firm up (`firm_muscles.rs`).
-    firm_springs: Vec<firm_muscles::FirmFiber>,
+    firm_springs: Vec<firm_muscles::Firm>,
+    /// The same of each triangle's hold on its area.
+    firm_areas: Vec<firm_muscles::Firm>,
+    /// Where the bones have each point's place, as the last substep found them
+    /// (`World::solve_posture`): what working flesh keeps to.
+    flesh_places: Vec<Vec2>,
+    /// How far off its place each point's muscle has it rest as the substep
+    /// begins, and how fast that moves, index for index (`OfMuscle::off`); empty
+    /// in such a world too.
+    flesh_off: Vec<(Vec2, Vec2)>,
     /// What the outline's hold owes each bone this substep, as a push at its
     /// middle and a turn about it (`World::give_outline_back`); empty when it
     /// owes none.
@@ -2647,6 +2656,10 @@ pub struct World {
     /// A weight let go at a belly, to measure how it gives.
     #[cfg(test)]
     ram: Option<belly::Ram>,
+    /// For the tests of what a muscle's work does: how hard every muscle pulls,
+    /// whatever its joints ask of it.
+    #[cfg(test)]
+    pub(super) muscles_held: Option<f64>,
 }
 
 impl Default for World {
@@ -2672,6 +2685,9 @@ impl World {
             bone_joints: Vec::new(),
             sleeves: Vec::new(),
             firm_springs: Vec::new(),
+            firm_areas: Vec::new(),
+            flesh_places: Vec::new(),
+            flesh_off: Vec::new(),
             outline_back: Vec::new(),
             vessels: Vec::new(),
             organs: Vec::new(),
@@ -2773,6 +2789,8 @@ impl World {
             press: None,
             #[cfg(test)]
             ram: None,
+            #[cfg(test)]
+            muscles_held: None,
         }
     }
 
@@ -5308,6 +5326,9 @@ impl World {
             if len < EPSILON {
                 continue;
             }
+            // Its muscle moving where it rests strains it by nothing
+            // (`firm_muscles.rs`).
+            let len = len - self.muscles_part(spring.a, spring.b, delta, len).0;
             let mut stretch_ratio = len / spring.rest.max(EPSILON);
             // Tissue tires, sets, and strains past how far the body holds it
             // at rest, and tears past what it can bear.

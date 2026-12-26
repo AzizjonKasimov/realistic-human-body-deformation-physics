@@ -362,7 +362,7 @@ impl World {
         // fight, with no knife, never has any, and looking through every
         // fiber for them each substep took a fiftieth of its step.
         let ghosts = self.points.iter().any(Point::is_ghost);
-        self.timed("firm muscles", |world| world.firm_fibers(dt));
+        self.timed("firm muscles", Self::firm_flesh);
         self.split_step_into_substeps(substeps);
         for substep in 0..substeps {
             // Work kept from an earlier substep no longer holds.
@@ -1539,7 +1539,9 @@ impl World {
         if length < EPSILON {
             return SoftLine::default();
         }
-        let (mut stiffness, mut rest) = self.spring_stiffness_at(spring, length);
+        // The ends rest where their muscles have them (`firm_muscles.rs`).
+        let (parted, parting) = self.muscles_part(spring.a, spring.b, along, length);
+        let (mut stiffness, mut rest) = self.spring_stiffness_at(spring, length - parted);
         if let Some(firm) = self.firm_springs.get(index) {
             (stiffness, rest) = firm.with(stiffness, rest, spring.stiffness);
         }
@@ -1548,9 +1550,11 @@ impl World {
         }
         let mass = 1.0 / w;
         let softness = Softness::of_spring(stiffness, mass, self.spring_damping(spring), h);
+        let mut terms = softness.terms(mass, length - parted - rest);
+        terms.bias -= parting;
         SoftLine {
             inverse_length: 1.0 / length,
-            terms: softness.terms(mass, length - rest),
+            terms,
         }
     }
 
@@ -1623,12 +1627,16 @@ impl World {
             return SoftLine::default();
         }
         let mass = 1.0 / w;
-        let shear = self.fat_shear(attachment, length);
+        let (parted, parting) =
+            self.muscles_part(attachment.skin_point, attachment.muscle_point, along, length);
+        let shear = self.fat_shear(attachment, length - parted);
         let stiffness = attachment.stiffness * self.fat_stiffening(shear);
         let softness = Softness::of_spring(stiffness, mass, self.materials.fat_damping_ratio, h);
+        let mut terms = softness.terms(mass, length - parted - attachment.rest);
+        terms.bias -= parting;
         SoftLine {
             inverse_length: 1.0 / length,
-            terms: softness.terms(mass, length - attachment.rest),
+            terms,
         }
     }
 
@@ -1799,7 +1807,7 @@ impl World {
             let held = if again {
                 self.soft_reuse.areas[index]
             } else {
-                let held = self.area_hold(&area, &gradients, &turgor_by_body, h);
+                let held = self.area_hold(index, &area, &gradients, &turgor_by_body, h);
                 if self.materials.reuse_soft_work {
                     self.soft_reuse.areas[index] = held;
                 }
@@ -1822,12 +1830,13 @@ impl World {
         }
     }
 
-    /// What triangle `area` works out this substep from where its corners
-    /// began it, the gradient of its area at each corner `gradients`
+    /// What triangle `index`, `area`, works out this substep from where its
+    /// corners began it, the gradient of its area at each corner `gradients`
     /// (`area_gradients`), its body's flesh as firm as `turgor_by_body` says
     /// (`SoftArea`).
     fn area_hold(
         &self,
+        index: usize,
         area: &AreaConstraint,
         gradients: &[Vec2; 3],
         turgor_by_body: &[f64],
@@ -1850,23 +1859,31 @@ impl World {
             place(&self.points[area.b]),
             place(&self.points[area.c]),
         );
-        let now = signed_area(pa, pb, pc);
+        // As it would be without what its corners' muscles do to it
+        // (`firm_muscles.rs`).
+        let (grown, growing) = self.muscles_grow(corners, gradients);
+        let now = signed_area(pa, pb, pc) - grown;
         let mass = 1.0 / weight;
         // Stiffness per unit area change, from the sheet's modulus over the
         // triangle's rest area (`tissue.rs`).
-        let stiffness = area.stiffness * turgor / area.rest_area.abs().max(1.0);
+        let mut stiffness = area.stiffness * turgor / area.rest_area.abs().max(1.0);
+        let mut rest = area.rest_area;
+        if let Some(firm) = self.firm_areas.get(index) {
+            (stiffness, rest) = firm.with(stiffness, rest, stiffness);
+        }
         let keeps_shape = self.materials.flesh_keeps_shape;
         let (stiffness, error) = if keeps_shape {
-            squeeze::squeezed(stiffness, now, area.rest_area)
+            squeeze::squeezed(stiffness, now, rest)
         } else {
-            (stiffness, now - area.rest_area)
+            (stiffness, now - rest)
         };
         let softness = Softness::of_spring(stiffness, mass, self.area_damping(area), h);
         let mut terms = softness.terms(mass, error);
-        if keeps_shape && now / area.rest_area < squeeze::LAW_HOLDS_TO {
+        if keeps_shape && now / rest < squeeze::LAW_HOLDS_TO {
             let most = self.springs_back_at(gradients);
             terms.bias = terms.bias.clamp(-most, most);
         }
+        terms.bias -= growing;
         SoftArea { terms, acts: true }
     }
 

@@ -675,19 +675,25 @@ pub(super) struct Ram {
     velocity: Vec2,
     inertia: f64,
     radius: f64,
-    /// Where its middle was as it first touched him, and the back then.
+    /// Where its middle was as it first touched him, and the back then: the bone
+    /// behind what it presses.
     from: f64,
     back: f64,
+    behind: Option<usize>,
     /// How long it has pressed him, in seconds; how far it has gone into him,
     /// in millimetres, his back's own way back left out; and how hard he pushed
     /// it, in newtons: substep by substep.
-    pushed: Vec<(f64, f64, f64)>,
+    pub(super) pushed: Vec<(f64, f64, f64)>,
 }
 
 #[cfg(test)]
 impl World {
-    /// Where his backbone is at the height of `y`, across the world.
-    fn back_at(&self, y: f64) -> f64 {
+    /// Where his backbone, or bone `behind`, is at the height of `y`, across the
+    /// world.
+    fn back_at(&self, y: f64, behind: Option<usize>) -> f64 {
+        if let Some(bone) = behind.map(|bone| &self.bones[bone]) {
+            return lerp(bone.a, bone.b, segment_t(Vec2 { x: bone.a.x, y }, bone.a, bone.b)).x;
+        }
         let near = |bone: &&BoneSegment| {
             bone.part == BonePart::Spine && (midpoint(bone.a, bone.b).y - y).abs() < 40.0
         };
@@ -700,17 +706,29 @@ impl World {
     /// Lets a rod of `kg`, `radius_mm` thick from its middle, go at his front
     /// `down` body heights below his crown, at `speed` metres a second.
     fn let_ram_go(&mut self, kg: f64, speed: f64, radius_mm: f64, down: f64) {
+        self.let_ram_go_at(None, (kg, speed, radius_mm), down);
+    }
+
+    /// The same at the front of what lies over his bone `behind`, or of his belly.
+    pub(super) fn let_ram_go_at(
+        &mut self,
+        behind: Option<usize>,
+        (kg, speed, radius_mm): (f64, f64, f64),
+        down: f64,
+    ) {
         let px = 1.0 / self.mm_per_px();
         let frame = crate::world_frame();
         let y = frame.origin.y + down * frame.height;
         let radius = radius_mm * px;
         let trunk = self.bodies[0].fighter.as_ref().expect("a fighter").pelvis;
-        let trunk = self.bones[trunk].sheet;
+        let trunk = self.bones[behind.unwrap_or(trunk)].sheet;
         // Where its middle is as it first touches his skin.
         let mut from = f64::MIN;
         for spring in &self.springs {
             let ends = [spring.a, spring.b].map(|end| &self.points[end]);
-            if spring.layer != TissueLayer::Skin || ends.iter().any(|end| end.sheet != trunk) {
+            if spring.layer != TissueLayer::Skin
+                || (ends.iter()).any(|end| end.sheet != trunk || end.body != 0)
+            {
                 continue;
             }
             for step in 0..=10 {
@@ -730,7 +748,8 @@ impl World {
             inertia: kg / KG_PER_MASS,
             radius,
             from,
-            back: self.back_at(y),
+            back: self.back_at(y, behind),
+            behind,
             pushed: Vec::new(),
         });
     }
@@ -774,7 +793,7 @@ impl World {
         let mm = self.mm_per_px();
         let h = dt / (trace.len() - 1).max(1) as f64;
         let before = ram.pushed.last().map_or(0.0, |last| last.0);
-        let back = ram.back - self.back_at(ram.at.y);
+        let back = ram.back - self.back_at(ram.at.y, ram.behind);
         for (step, pair) in trace.windows(2).enumerate() {
             let force = (pair[1].1.x - pair[0].1.x) / h * ram.inertia * KG_PER_MASS * mm * 0.001;
             ram.pushed.push((
