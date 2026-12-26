@@ -349,73 +349,103 @@ fn print_folded_flesh() {
     }
 }
 
-/// Prints how the corners of the triangles `RP_TRIANGLES` (their numbers, by
-/// commas) are held as a fight begins: which bones carry them, how firmly, and
-/// what they weigh (`cargo test --release --lib print_triangle_holds --
-/// --ignored --nocapture`).
+/// How point `index` is held: which bones carry it, how firmly, and what it
+/// weighs, as a line.
+fn held(world: &World, index: usize) -> String {
+    let (point, hold) = (&world.points[index], &world.point_holds[index]);
+    let bones: Vec<String> = (0..2)
+        .filter(|&slot| hold.posture.weights[slot] > 0.0)
+        .map(|slot| {
+            let bone = hold.posture.bones[slot];
+            let name = crate::inspect::bone_name(world, bone);
+            format!("{:.2} {name} (bone {bone})", hold.posture.weights[slot])
+        })
+        .collect();
+    let ties: Vec<String> = (world.bone_attachments.iter())
+        .filter(|tie| tie.point == index)
+        .map(|tie| {
+            format!(
+                "{} (bone {})",
+                crate::inspect::bone_name(world, tie.bone),
+                tie.bone
+            )
+        })
+        .collect();
+    format!(
+        "point {index} at {:.0},{:.0}: {:?}, {:.0} g, {:.0} px deep, held {}{}{}",
+        point.home.x,
+        point.home.y,
+        point.layer,
+        point.mass * 100.0,
+        point.surface_depth,
+        bones.join(" and "),
+        if hold.bony { ", part of the bone" } else { "" },
+        if ties.is_empty() {
+            String::new()
+        } else {
+            format!(", tied to {}", ties.join(" and "))
+        },
+    )
+}
+
+/// Prints how the corners of the triangles `RP_TRIANGLES` and the ends of the
+/// fibers `RP_FIBERS` (their numbers, by commas) are held as a fight begins,
+/// and all flesh within `RP_NEAR` pixels of point `RP_POINT`
+/// (`cargo test --release --lib print_flesh_holds -- --ignored --nocapture`).
 #[test]
 #[ignore]
-fn print_triangle_holds() {
+fn print_flesh_holds() {
     let world = ai_fighters::tests::fighters_set_from(0, SIDE_FIGHTER_SPACING);
-    let asked = std::env::var("RP_TRIANGLES").unwrap_or_default();
-    for index in asked
-        .split(',')
-        .filter_map(|index| index.parse::<usize>().ok())
-    {
+    let asked = |name: &str| -> Vec<usize> {
+        let list = std::env::var(name).unwrap_or_default();
+        list.split(',')
+            .filter_map(|index| index.parse().ok())
+            .collect()
+    };
+    for index in asked("RP_FIBERS") {
+        let Some(spring) = world.springs.get(index) else {
+            continue;
+        };
+        println!(
+            "fiber {index}, {}: {:.1} px, {:?}, {:.0} N/m, tears at {:.2}",
+            subject_name(&world, Subject::Spring(index)),
+            spring.rest * world.spring_wear[index].prestretch,
+            spring.kind,
+            spring.stiffness,
+            world.spring_wear[index].tear_stretch,
+        );
+        for end in [spring.a, spring.b] {
+            println!("  {}", held(&world, end));
+        }
+    }
+    for index in asked("RP_TRIANGLES") {
         let Some(triangle) = world.triangles.get(index) else {
             continue;
         };
         let corners = [triangle.a, triangle.b, triangle.c];
         let [a, b, c] = corners.map(|corner| world.points[corner].home);
         println!(
-            "triangle {index}, {}: {:.0} square px as built, stands at {:.2} of it",
+            "triangle {index}, {}: {:.0} square px as built",
             subject_name(&world, Subject::Triangle(index)),
             signed_area(a, b, c).abs(),
-            share_of_built(&world, triangle).unwrap_or(f64::NAN),
         );
         for corner in corners {
-            let (point, hold) = (&world.points[corner], &world.point_holds[corner]);
-            let held: Vec<String> = (0..2)
-                .filter(|&slot| hold.posture.weights[slot] > 0.0)
-                .map(|slot| {
-                    format!(
-                        "{:.2} {}",
-                        hold.posture.weights[slot],
-                        crate::inspect::bone_name(&world, hold.posture.bones[slot])
-                    )
-                })
-                .collect();
-            let ties: Vec<String> = (world.bone_attachments.iter())
-                .filter(|tie| tie.point == corner)
-                .map(|tie| crate::inspect::bone_name(&world, tie.bone))
-                .collect();
-            println!(
-                "  point {corner}: {:.0} g, {:.0} px deep, held {}{}{}",
-                point.mass * 100.0,
-                point.surface_depth,
-                held.join(" and "),
-                if hold.bony { ", part of the bone" } else { "" },
-                if ties.is_empty() {
-                    String::new()
-                } else {
-                    format!(", tied to {}", ties.join(" and "))
-                },
-            );
+            println!("  {}", held(&world, corner));
         }
-        for (name, edge) in [
-            ("ab", triangle.edge_ab),
-            ("bc", triangle.edge_bc),
-            ("ca", triangle.edge_ca),
-        ] {
-            if let Some(spring) = world.springs.get(edge) {
-                println!(
-                    "  side {name}: fiber {edge}, {:.1} px, {:?}, {:.0} N/m",
-                    spring.rest, spring.kind, spring.stiffness
-                );
-            }
-        }
-        if let Some(area) = (world.areas.iter()).find(|area| [area.a, area.b, area.c] == corners) {
-            println!("  area: {:.0} N/m", area.stiffness);
+    }
+    let near = asked("RP_NEAR").first().copied().unwrap_or(40) as f64;
+    for index in asked("RP_POINT") {
+        let middle = world.points[index];
+        let mut round: Vec<usize> = (0..world.points.len())
+            .filter(|&other| {
+                let point = &world.points[other];
+                point.part() == middle.part() && distance(point.home, middle.home) < near
+            })
+            .collect();
+        round.sort_by(|&p, &q| world.points[p].home.y.total_cmp(&world.points[q].home.y));
+        println!("flesh within {near:.0} px of point {index}, from the top down:");
+        for other in round {
+            println!("  {}", held(&world, other));
         }
     }
 }
