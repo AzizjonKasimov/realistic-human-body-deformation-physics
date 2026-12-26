@@ -158,6 +158,9 @@ if ($PageOnly) {
     $miniquad = $crateScripts | Where-Object { $_.Package -eq "miniquad" }
     Repair-MiniquadKeys (Join-Path $siteDir "gl.js") $miniquad.Crate $miniquad.Version
 }
+# The license of MuJoCo, from whose source src/skeleton is rebuilt: it asks to
+# go wherever that code goes, the built program included.
+Copy-Item -LiteralPath (Join-Path $repoRoot "LICENSES/MuJoCo-Apache-2.0.txt") -Destination $siteDir
 # The page's own visit counting (web/analytics.js), which sends only from the
 # published site.
 Copy-Item -LiteralPath (Join-Path $repoRoot "web/analytics.js") -Destination $siteDir
