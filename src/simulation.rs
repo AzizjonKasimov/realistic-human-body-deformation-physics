@@ -700,9 +700,6 @@ pub struct Materials {
     /// ever harder the smaller it gets (`squeeze.rs`), rather than in
     /// proportion.
     pub flesh_keeps_volume: bool,
-    /// The share of its rest area below which no motion within a substep
-    /// squeezes a triangle of flesh (`squeeze.rs`); 0 for no such wall.
-    pub flesh_least_share: f64,
     /// Whether flesh a substep would leave turned over is put right as it ends
     /// (`squeeze.rs`).
     pub flesh_never_folds: bool,
@@ -1014,7 +1011,6 @@ impl Default for Materials {
             neck_flesh_give: 0.0,
             back_flesh_give: 0.0,
             flesh_keeps_volume: false,
-            flesh_least_share: 0.0,
             flesh_never_folds: false,
             fighter_spine: false,
             spine_stiffness: 1.0,
@@ -2041,10 +2037,8 @@ pub struct ContactDebug {
     /// Pushes the skin gave bones that reached it from inside, holding them
     /// in (`skin_hold.rs`).
     pub skin_held_bones: i32,
-    /// How often a triangle of flesh was kept from being squeezed to nothing
-    /// this step, how many a substep left folded and were put right, and how
-    /// many were not (`squeeze.rs`).
-    pub flesh_held_off: i32,
+    /// How many triangles of flesh a substep of this step left folded and were
+    /// put right, and how many were not (`squeeze.rs`).
     pub flesh_unfolded: i32,
     pub flesh_left_folded: i32,
     pub down: bool,
@@ -2156,7 +2150,6 @@ impl Default for ContactDebug {
         Self {
             skin_held_pieces: 0,
             skin_held_bones: 0,
-            flesh_held_off: 0,
             flesh_unfolded: 0,
             flesh_left_folded: 0,
             down: false,
@@ -2525,10 +2518,6 @@ pub struct World {
     /// has moved where a point began its substep, which say whether that
     /// work still holds.
     soft_reuse: soft::SoftReuse,
-    /// The push each triangle's wall has given this substep, by its place in
-    /// `areas`, and those that have (`squeeze.rs`).
-    area_walls: Vec<f64>,
-    areas_held_off: Vec<usize>,
     substeps_begun: u64,
     places_moved: u64,
     /// The time a velocity spans in the solver's passes: a substep while the
@@ -2708,8 +2697,6 @@ impl World {
             grid: grid::SpatialGrid::default(),
             inverse_masses: Vec::new(),
             soft_reuse: soft::SoftReuse::default(),
-            area_walls: Vec::new(),
-            areas_held_off: Vec::new(),
             substeps_begun: 0,
             places_moved: 0,
             solver_dt: materials.fixed_dt,

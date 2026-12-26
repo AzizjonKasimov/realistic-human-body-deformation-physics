@@ -7,7 +7,7 @@
 //! and 69% of the muscle's lay beside such a fold, where 1 to 2% would by
 //! chance (`print_folded_flesh`, 2026-12-26).
 //!
-//! Three things keep it the right way round:
+//! Two things keep it the right way round:
 //! - It pushes back as flesh that keeps its volume does (`squeezed`). Such a
 //!   sheet, free to bulge out of the picture, grows thicker as its area
 //!   shrinks to a share `J` of its rest, and pushes with `mu t (1 - 1 / J^3)`:
@@ -18,15 +18,9 @@
 //!   and spring models had their "altitude springs" for the same fault
 //!   (Cooper and Maddock 1997, "Preventing collapse within mass-spring-damper
 //!   models of deformable objects").
-//! - A motion that would squeeze it past `LEAST_SHARE` within the substep is
-//!   stopped there in the solver's passes (`hold_area_off`), as Box2D v3
-//!   stops a fast contact before it overlaps (Erin Catto, MIT: speculative
-//!   contacts), each corner giving by its weight, one inside a skull or a fist
-//!   as heavily as that whole piece.
 //! - What the passes still left turned over as the substep ended is put right
 //!   (`keep_flesh_unfolded`).
 
-use super::sides::BonePiece;
 use super::soft::area_gradients_at;
 use super::*;
 
@@ -37,8 +31,10 @@ const LAW_HOLDS_TO: f64 = 0.2;
 /// The fastest squeezed flesh springs back, in metres a second: Box2D's
 /// `contactSpeed`, as the skin's own contacts push.
 const SPRINGS_BACK_AT: f64 = 3.0;
-/// The share of its rest area a triangle found smaller as the substep ends is
-/// pushed back to, or to what it was as the substep began, if that was less.
+/// The share of its rest area below which a triangle is pushed back open as
+/// the substep ends, and the share it is pushed to; or one that began the
+/// substep smaller, if it shrank still more, to that much more than it had.
+const LEFT_SHARE: f64 = 0.04;
 const KEPT_SHARE: f64 = 0.05;
 /// How often the triangles are gone through as the substep ends, each push on
 /// one moving corners its neighbours share.
@@ -72,74 +68,8 @@ impl World {
         SPRINGS_BACK_AT * 1000.0 / self.mm_per_px() * longest
     }
 
-    /// Begins a substep with no triangle's wall having pushed yet.
-    pub(super) fn begin_area_walls(&mut self) {
-        for index in self.areas_held_off.drain(..) {
-            self.area_walls[index] = 0.0;
-        }
-        self.area_walls.resize(self.areas.len(), 0.0);
-    }
-
-    /// Stops triangle `index` from shrinking faster than `room`, in square
-    /// pixels a second, its area growing with its corners by `gradients`: a
-    /// push that only pushes it open, given in all since the substep began.
-    pub(super) fn hold_area_off(&mut self, index: usize, gradients: &[Vec2; 3], room: f64, h: f64) {
-        let area = self.areas[index];
-        let way = area.rest_area.signum();
-        let corners = [area.a, area.b, area.c];
-        let pieces: [Option<BonePiece>; 3] = corners.map(|corner| self.bony_piece(corner));
-        let mut speed = 0.0;
-        let mut weight = 0.0;
-        for slot in 0..3 {
-            let (point, gradient) = (&self.points[corners[slot]], gradients[slot]);
-            speed += dot(gradient, subtract(point.position, point.previous)) / h;
-            let Some(piece) = &pieces[slot] else {
-                weight += self.inverse_masses[corners[slot]] * dot(gradient, gradient);
-                continue;
-            };
-            // Corners inside one skull or fist push it as one.
-            let same = |other: usize| {
-                (pieces[other].as_ref()).is_some_and(|other| other.bone == piece.bone)
-            };
-            if (0..slot).any(same) {
-                continue;
-            }
-            let (mut push, mut turn) = (Vec2::default(), 0.0);
-            for other in (slot..3).filter(|&other| same(other)) {
-                let lever = subtract(self.points[corners[other]].previous, piece.centre);
-                push = add(push, gradients[other]);
-                turn += cross(lever, gradients[other]);
-            }
-            weight += dot(push, push) / piece.mass + turn * turn / piece.inertia;
-        }
-        if weight <= EPSILON {
-            return;
-        }
-        let given = self.area_walls[index];
-        let impulse = (-(way * speed + room) / weight).max(-given);
-        if impulse == 0.0 {
-            return;
-        }
-        if given == 0.0 {
-            self.areas_held_off.push(index);
-        }
-        self.area_walls[index] = given + impulse;
-        for slot in 0..3 {
-            let push = scale(gradients[slot], way * impulse * h);
-            match &pieces[slot] {
-                Some(piece) => self.push_piece_at(piece, corners[slot], push),
-                None => {
-                    let w = self.inverse_masses[corners[slot]];
-                    let point = &mut self.points[corners[slot]];
-                    point.position = add(point.position, scale(push, w));
-                }
-            }
-        }
-        self.debug.flesh_held_off += 1;
-    }
-
     /// Pushes every triangle of flesh the substep leaves smaller than
-    /// `KEPT_SHARE` of its rest, and smaller than it began, back open: its
+    /// `LEFT_SHARE` of its rest, and smaller than it began, back open: its
     /// corners apart along their heights by their weights, which moves none of
     /// its weight as a whole and turns none of it. Flesh inside a skull or a
     /// fist stays where that is.
@@ -151,14 +81,15 @@ impl World {
                 let corners = [area.a, area.b, area.c];
                 let [a, b, c] = corners.map(|corner| self.points[corner].position);
                 let now = signed_area(a, b, c) / area.rest_area;
-                if now.is_nan() || now >= KEPT_SHARE {
+                if now.is_nan() || now >= LEFT_SHARE {
                     continue;
                 }
                 let [a0, b0, c0] = corners.map(|corner| self.points[corner].previous);
-                let kept = (signed_area(a0, b0, c0) / area.rest_area).min(KEPT_SHARE);
-                if now >= kept - 1.0e-9 || !self.area_alive(&area) {
+                let was = signed_area(a0, b0, c0) / area.rest_area;
+                if now >= was.min(LEFT_SHARE) || !self.area_alive(&area) {
                     continue;
                 }
+                let kept = (was + (KEPT_SHARE - LEFT_SHARE)).min(KEPT_SHARE);
                 let gradients = area_gradients_at(a, b, c);
                 let weights = corners.map(|corner| {
                     if self.moves_as_bone(corner) {

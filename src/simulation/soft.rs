@@ -172,10 +172,6 @@ impl SoftLine {
 pub(super) struct SoftArea {
     terms: ImpulseTerms,
     acts: bool,
-    /// How fast it may still shrink before the substep squeezes it to
-    /// `Materials::flesh_least_share` of its rest, in square pixels a second
-    /// (`squeeze.rs`); endless with no such wall.
-    room: f64,
 }
 
 /// The tissue's soft constraints judge themselves from where their points
@@ -432,7 +428,6 @@ impl World {
             // Where a tool that presses the belly has got to (`press.rs`).
             self.timed("tool contact", |world| world.begin_press(h));
             self.begin_shaped_bones();
-            self.begin_area_walls();
             if self.materials.warm_starting {
                 self.warm_start_soft(h);
             } else {
@@ -1807,14 +1802,6 @@ impl World {
                 let w = self.inverse_masses[corner];
                 speed_up(&mut self.points[corner], scale(gradient, w * impulse), h);
             }
-            // Before anything pushed it this pass it was about to be squeezed
-            // to nearly nothing, or its wall has pushed it already.
-            if held.room < f64::INFINITY
-                && (area.rest_area.signum() * speed + held.room < 0.0
-                    || self.area_walls[index] > 0.0)
-            {
-                self.hold_area_off(index, &gradients, held.room, h);
-            }
         }
     }
 
@@ -1863,17 +1850,7 @@ impl World {
             let most = self.springs_back_at(gradients);
             terms.bias = terms.bias.clamp(-most, most);
         }
-        let least = self.materials.flesh_least_share;
-        let room = if least > 0.0 {
-            ((now / area.rest_area - least) * area.rest_area.abs() / h).max(0.0)
-        } else {
-            f64::INFINITY
-        };
-        SoftArea {
-            terms,
-            acts: true,
-            room,
-        }
+        SoftArea { terms, acts: true }
     }
 
     /// How far the flesh of `attachment` sits off its place on its bone, in

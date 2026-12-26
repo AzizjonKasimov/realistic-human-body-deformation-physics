@@ -103,9 +103,9 @@ struct Folded {
     by_chance: [f64; 2],
     /// Of the fibers torn: how many times as long as a step before, summed.
     pulled: Vec<f64>,
-    /// How often a triangle was held off, put right, and left folded as a
-    /// substep ended (`squeeze.rs`).
-    kept: [i64; 3],
+    /// How many triangles were put right as a substep ended, and how many
+    /// stayed folded (`squeeze.rs`).
+    kept: [i64; 2],
 }
 
 /// Plays random fight `seed` for `seconds` and watches its flesh.
@@ -132,11 +132,9 @@ fn folded_in(seed: u64, seconds: f64) -> Folded {
         }
         world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
         let debug = world.debug();
-        for (sum, count) in (found.kept.iter_mut()).zip([
-            debug.flesh_held_off,
-            debug.flesh_unfolded,
-            debug.flesh_left_folded,
-        ]) {
+        for (sum, count) in
+            (found.kept.iter_mut()).zip([debug.flesh_unfolded, debug.flesh_left_folded])
+        {
             *sum += i64::from(count);
         }
         ever.resize(world.triangles.len(), false);
@@ -307,10 +305,9 @@ fn print_folded_flesh() {
         100.0 * all.steps_inside_out as f64 / steps
     );
     println!(
-        "  at each step on average: held off {:.2} times, put right as a substep ended {:.3}, left folded {:.4}",
+        "  at each step on average: put right as a substep ended {:.3}, left folded {:.4}",
         all.kept[0] as f64 / steps,
         all.kept[1] as f64 / steps,
-        all.kept[2] as f64 / steps,
     );
     for (kind, name) in ["skin", "muscle"].into_iter().enumerate() {
         println!(

@@ -98,7 +98,6 @@ named_settings!(
     neck_flesh_give,
     back_flesh_give,
     flesh_keeps_volume,
-    flesh_least_share,
     flesh_never_folds,
     fighter_spine,
     spine_stiffness,
