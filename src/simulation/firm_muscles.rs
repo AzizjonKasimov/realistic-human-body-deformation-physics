@@ -1060,32 +1060,28 @@ mod tests {
         assert!((0.35..0.6).contains(&share), "{share:.2} of as far");
     }
 
-    /// A weight let go at the front of a fighter, whose skeleton is held where it
-    /// stands, and whose muscles all pull with `pull` of their strength: how long
-    /// it has pressed, how far it has gone in, in millimetres, and how hard he
-    /// pushed it, in newtons (`belly::Ram::pushed`).
-    fn pressed(at: &str, weight: (f64, f64, f64), pull: f64) -> Vec<(f64, f64, f64)> {
+    /// A rod of `kg`, `radius_mm` thick from its middle, let go at `speed` metres a
+    /// second at the belly of a fighter whose skeleton is held where it stands and
+    /// whose muscles all pull with `pull` of their strength: how long it has
+    /// pressed, how far it has gone in, in millimetres, and how hard he pushed it,
+    /// in newtons (`belly::Ram::pushed`).
+    fn pressed(rod: (f64, f64, f64), pull: f64) -> Vec<(f64, f64, f64)> {
         let mut world = fighters();
         world.muscles_held = Some(pull);
         let (dt, idle) = (world.materials.fixed_dt, InputState::default());
-        let rig = world.bodies[0].fighter.clone().expect("a fighter");
+        let lumbar = world.bodies[0].fighter.as_ref().expect("a fighter").lumbar;
         world.hold_skeleton_but(&[]);
         for _ in 0..30 {
             world.step(dt, &idle, crate::scenarios::SCENARIO_WIDTH);
         }
-        let (bone, down) = match at {
-            "thigh" => (rig.thighs[0], 0.60),
-            "belly" => (rig.lumbar, 0.42),
-            other => panic!("no weight is let go at a {other}"),
-        };
-        world.let_ram_go_at(Some(bone), weight, down);
+        world.let_ram_go_at(Some(lumbar), rod, 0.42);
         for _ in 0..24 {
             world.step(dt, &idle, crate::scenarios::SCENARIO_WIDTH);
         }
-        world.ram.as_ref().expect("a weight").pushed.clone()
+        world.ram.as_ref().expect("a rod").pushed.clone()
     }
 
-    /// How hard he pushed as the weight was first `deep` millimetres in.
+    /// How hard he pushed as the rod was first `deep` millimetres in.
     fn push_at(pushed: &[(f64, f64, f64)], deep: f64) -> Option<f64> {
         (pushed.windows(2).find(|pair| pair[1].1 >= deep)).map(|pair| {
             let share = (deep - pair[0].1) / (pair[1].1 - pair[0].1).max(EPSILON);
@@ -1093,145 +1089,127 @@ mod tests {
         })
     }
 
-    /// Prints how a fighter's thigh and belly push back at a heavy weight that
-    /// presses slowly and at one that strikes, by how hard their muscles pull
-    /// (`cargo test --release --lib print_pressed_muscles -- --ignored
-    /// --nocapture`). Beside it, what was measured in people: a belly tensed to a
-    /// third of its strength pushed back 2.2 to 2.9 times as hard as a relaxed one
-    /// 25 to 30 mm in (Remus et al. 2024); a working leg 2 times (Bosnic, Rasoulian
-    /// and Brandon 2022, doi:10.1016/j.jbiomech.2022.111032); and a thigh tensed to
-    /// 60% or more, struck by a ball of 3.9 kg at 4.4 to 5.6 m/s, 11% harder at the
-    /// most, that 11% sooner, taking up 15% less of its energy (Tsui and Pain 2018,
-    /// doi:10.1016/j.jbiomech.2017.11.032).
+    /// A rod that presses slowly, as a thumb does: heavy, so that what it presses
+    /// does not stop it.
+    const PRESSES: (f64, f64, f64) = (60.0, 0.4, 30.0);
+
+    /// A belly tensed to a third of its strength pushes back at what presses it
+    /// two to four times as hard as a relaxed one, 30 and 40 mm in, as in people:
+    /// 2.2 to 2.9 times, 25 to 30 mm in (Remus et al. 2024). With the muscles'
+    /// work left out of it, as before, no harder.
+    #[test]
+    fn a_tensed_belly_pushes_back_as_a_real_one() {
+        let (relaxed, tensed) = (pressed(PRESSES, 0.0), pressed(PRESSES, 1.0 / 3.0));
+        for deep in [30.0, 40.0] {
+            let [relaxed, tensed] =
+                [&relaxed, &tensed].map(|pushed| push_at(pushed, deep).expect("a rod so far in"));
+            let times = tensed / relaxed;
+            assert!(
+                (2.0..4.0).contains(&times),
+                "{times:.1} times, {deep} mm in"
+            );
+        }
+        let deepest =
+            |pushed: &[(f64, f64, f64)]| pushed.iter().map(|push| push.1).fold(0.0, f64::max);
+        assert!(deepest(&tensed) < 0.7 * deepest(&relaxed));
+    }
+
+    /// A limp fighter's flesh swings farther on its bones than one's whose muscles
+    /// work: over the same knockout fall, more than twice as far on the thighs.
+    /// Neither parts from them: where the bones carry it is never left by more than
+    /// a muscle's depth lets it.
+    #[test]
+    fn a_limp_fighters_flesh_swings_farther() {
+        let swung = |pull: Option<f64>| -> f64 {
+            let mut world = fighters();
+            let (dt, idle) = (world.materials.fixed_dt, InputState::default());
+            let mm = world.mm_per_px();
+            for _ in 0..70 {
+                world.step(dt, &idle, crate::scenarios::SCENARIO_WIDTH);
+            }
+            world.knock_out(0, Measure::Turn, 40.0, 34.0);
+            world.muscles_held = pull;
+            let mut farthest = 0.0f64;
+            for _ in 0..90 {
+                world.step(dt, &idle, crate::scenarios::SCENARIO_WIDTH);
+                for muscle in &world.bodies[0].muscles {
+                    let lag = muscle.lags(LAGS_AT_MOST_MM / mm);
+                    let far = hypot(lag.x, lag.y) * mm;
+                    assert!(far <= (muscle.deep * mm * LAGS_AT_MOST).min(LAGS_AT_MOST_MM));
+                    if muscle.name.ends_with("of the thigh") {
+                        farthest = farthest.max(far);
+                    }
+                }
+            }
+            farthest
+        };
+        let (limp, working) = (swung(None), swung(Some(0.6)));
+        assert!(limp > 8.0, "limp, by {limp:.1} mm");
+        assert!(
+            limp > 2.0 * working,
+            "limp {limp:.1} mm, working {working:.1}"
+        );
+    }
+
+    /// Its mirror image's muscles work as a fighter's own do: each has the same
+    /// flesh, turns its joints the other way round, and lies on the other side.
+    #[test]
+    fn a_mirrored_fighter_has_the_same_muscles() {
+        let world = fighters();
+        let [left, right] = [0, 1].map(|body| &world.bodies[body].muscles);
+        assert_eq!(left.len(), 21);
+        assert_eq!(left.len(), right.len());
+        for (one, other) in left.iter().zip(right) {
+            assert_eq!((one.name, one.deep), (other.name, other.deep));
+            assert_eq!(one.middle.1, -other.middle.1);
+            for (&(place, way, share), &mirrored) in one.works.iter().zip(&other.works) {
+                assert_eq!((place, 1 - way, share), mirrored);
+            }
+        }
+        // What bends the elbow lies before the upper arm, and works as it bends.
+        let elbow = place(Hinge::Elbow(Side::Lead));
+        for (body, muscles) in [(0, left), (1, right)] {
+            let biceps = muscles.iter().find(|muscle| muscle.name == "biceps");
+            let (_, way, _) = biceps.expect("a biceps").works[0];
+            let joint = world.bodies[body]
+                .fighter
+                .as_ref()
+                .expect("a fighter")
+                .hinges[elbow];
+            let joint = &world.bone_joints[joint];
+            // Bent, the hand comes up to the shoulder: the way of less room from
+            // a guard, whose elbow is already bent.
+            let room = [joint.max_angle, -joint.min_angle];
+            assert!(room[way] < room[1 - way], "{room:?}, way {way}");
+        }
+    }
+
+    /// Prints how a fighter's belly pushes back at a rod that presses it slowly and
+    /// at one that strikes, by how hard its muscles pull (`cargo test --release
+    /// --lib print_pressed_muscles -- --ignored --nocapture`).
     #[test]
     #[ignore]
     fn print_pressed_muscles() {
-        let weights = [
-            ("pressed by 60 kg at 0.4 m/s", (60.0, 0.4, 30.0)),
-            ("struck by a ball of 3.9 kg at 5 m/s", (3.9, 5.0, 110.0)),
-        ];
-        for at in ["thigh", "belly"] {
-            for (name, weight) in weights {
-                println!("a {at} {name}:");
-                for pull in [0.0, 1.0 / 3.0, 0.6, 1.0] {
-                    let pushed = pressed(at, weight, pull);
-                    let hardest = (pushed.iter()).max_by(|p, q| p.2.total_cmp(&q.2));
-                    let &(when, _, most) = hardest.expect("it pressed him");
-                    let deepest = pushed.iter().map(|push| push.1).fold(0.0, f64::max);
-                    let tell = |deep: f64| match push_at(&pushed, deep) {
-                        Some(force) => format!("{force:>6.0}"),
-                        None => "     -".into(),
-                    };
-                    println!(
-                        "  pulling {pull:.2}: 5, 10, 15, 20, 30 and 40 mm in he pushes with {} N; at most {most:>6.0} N, after {:>5.1} ms; {deepest:>5.1} mm in at the deepest",
-                        [5.0, 10.0, 15.0, 20.0, 30.0, 40.0].map(tell).join(" "),
-                        when * 1000.0,
-                    );
-                }
+        for (name, rod) in [
+            ("pressed by 60 kg at 0.4 m/s", PRESSES),
+            ("struck by 2.9 kg at 6 m/s", (2.9, 6.0, 30.0)),
+        ] {
+            println!("a belly {name}:");
+            for pull in [0.0, 1.0 / 3.0, 0.6, 1.0] {
+                let pushed = pressed(rod, pull);
+                let hardest = (pushed.iter()).max_by(|p, q| p.2.total_cmp(&q.2));
+                let &(when, _, most) = hardest.expect("it pressed him");
+                let deepest = pushed.iter().map(|push| push.1).fold(0.0, f64::max);
+                let tell = |deep: f64| match push_at(&pushed, deep) {
+                    Some(force) => format!("{force:>6.0}"),
+                    None => "     -".into(),
+                };
+                println!(
+                    "  pulling {pull:.2}: 10, 20, 30 and 40 mm in he pushes with {} N; at most {most:>6.0} N, after {:>5.1} ms; {deepest:>5.1} mm in at the deepest",
+                    [10.0, 20.0, 30.0, 40.0].map(tell).join(" "),
+                    when * 1000.0,
+                );
             }
-        }
-    }
-
-    /// Prints how far each muscle of a fighter swings on its bone, the most of
-    /// every ten steps, with how hard it pulls then, over steps `RP_FROM` to `RP_TO`
-    /// of fight `RP_FIRST` (`RP_BODY`, 0 for the left fighter; `RP_AIS` with
-    /// `RP_SET=muscles_firm_up=true` and `RP_SET_AT` for the moment it begins).
-    #[test]
-    #[ignore]
-    fn print_muscles_swinging() {
-        let number = |name: &str, or: usize| -> usize {
-            (std::env::var(name).ok()).map_or(or, |value| value.parse().expect("a number"))
-        };
-        let (body, set_at) = (number("RP_BODY", 1), number("RP_SET_AT", 0));
-        let (from, to) = (number("RP_FROM", 915), number("RP_TO", 1000));
-        let mut world = ai_fighters::tests::fighters_set_from(set_at, SIDE_FIGHTER_SPACING);
-        let (dt, mm) = (world.materials.fixed_dt, world.mm_per_px());
-        let mut moves = RandomMoves::new(number("RP_FIRST", 8) as u64);
-        let count = world.bodies[body].muscles.len();
-        let mut most = vec![(0.0f64, 0.0f64); count];
-        println!(
-            "steps  {}",
-            (world.bodies[body].muscles.iter())
-                .map(|muscle| format!("{:>10.9}", muscle.name))
-                .collect::<String>()
-        );
-        for step in 1..=to {
-            if step == set_at && set_at > 0 {
-                let set = std::env::var("RP_SET").expect("RP_SET with RP_SET_AT");
-                for (name, value) in crate::parse_settings(&[set]).expect("settings") {
-                    world.set_setting(&name, &value).expect("a setting");
-                }
-            }
-            let mut input = InputState::default();
-            for (body, made) in moves.next_step().into_iter().enumerate() {
-                input.moves[body] = made.map(|made| (body, made));
-            }
-            world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
-            if step < from {
-                continue;
-            }
-            for (most, muscle) in most.iter_mut().zip(&world.bodies[body].muscles) {
-                let lag = muscle.lags(LAGS_AT_MOST_MM / mm);
-                let far = hypot(lag.x, lag.y) * mm;
-                if far >= most.0 {
-                    *most = (far, muscle.pull);
-                }
-            }
-            if step % 10 == 0 {
-                let told: String = (most.iter())
-                    .map(|(far, pull)| format!("{far:>5.1}/{pull:.2}"))
-                    .collect();
-                println!("{step:>5}  {told}");
-                most.fill((0.0, 0.0));
-            }
-        }
-    }
-
-    /// Prints a fighter's muscles: how much flesh each has, how deep it is, and
-    /// how fast it rings at rest and pulling its hardest
-    /// (`cargo test --release --lib print_the_muscles -- --ignored --nocapture`).
-    #[test]
-    #[ignore]
-    fn print_the_muscles() {
-        let changed = [("muscles_firm_up".into(), "true".into())];
-        let world = many_falls::fighters_on(&changed, SIDE_FIGHTER_SPACING);
-        let mm = world.mm_per_px();
-        let runs = world.shear_runs_at();
-        println!(
-            "{} points, {} fibers, {} bodies; a wave of shear runs at {:.2} m/s in relaxed muscle",
-            world.points.len(),
-            world.springs.len(),
-            world.bodies.len(),
-            runs * mm * 0.001
-        );
-        for (place, muscle) in world.bodies[0].muscles.iter().enumerate() {
-            let of: Vec<&PointHold> = (world.points.iter().zip(&world.point_holds))
-                .filter(|(point, hold)| {
-                    point.body == 0 && usize::from(hold.of_muscle.muscle) == place + 1
-                })
-                .map(|(_, hold)| hold)
-                .collect();
-            let most = of
-                .iter()
-                .map(|hold| hold.of_muscle.lags)
-                .fold(0.0, f32::max);
-            let swells = (of.iter())
-                .map(|hold| hold.of_muscle.swells.abs())
-                .fold(0.0, f32::max);
-            let hertz = runs / (4.0 * muscle.deep);
-            println!(
-                "  {:<20} {:>4} points, {:>4.0} mm deep, rings at {:>4.1} Hz, {:>4.1} at its hardest; lags by {most:.2} of its middle at most, swells {:.1} mm; works at {}",
-                muscle.name,
-                of.len(),
-                muscle.deep * mm,
-                hertz,
-                hertz * (1.0 + FIRMS).sqrt(),
-                f64::from(swells) * mm,
-                (muscle.works.iter())
-                    .map(|&(place, way, share)| format!("{:?} {way} {share}", Hinge::ALL[place]))
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            );
         }
     }
 
