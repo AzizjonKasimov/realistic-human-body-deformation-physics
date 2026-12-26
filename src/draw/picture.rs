@@ -4,8 +4,9 @@
 
 use std::sync::OnceLock;
 
-use super::clothes::{Shades, BAND, BAND_BEGINS, BOOT, BOOT_BAND_ENDS, CLOTH, HEM, WAIST, WRAP};
+use super::clothes::{BAND_BEGINS, BOOT, BOOT_BAND_ENDS, HEM, WAIST, WRAP};
 use super::face::painted_at;
+use super::kit::{Kit, Shades};
 use crate::face::MM;
 use crate::profile::{part_distance, place_on_the_head, Joints, Part, Stance, THIGH};
 
@@ -108,7 +109,7 @@ impl Stretch {
 
 /// What `part` wears, as the fighters' clothes are cut (`clothes.rs`).
 fn worn(part: Part, joints: &Joints) -> Vec<(Shades, Stretch)> {
-    let cloth = CLOTH[0];
+    let Kit { cloth, band, .. } = Kit::LEFT;
     let all = f64::INFINITY;
     let stretch = |from: Place, to: Place, begins: f64, ends: f64| Stretch {
         from,
@@ -130,7 +131,7 @@ fn worn(part: Part, joints: &Joints) -> Vec<(Shades, Stretch)> {
             let (knee, ankle) = (joints.knee[side.index()], joints.ankle[side.index()]);
             vec![
                 (cloth, stretch(knee, ankle, BOOT, all)),
-                (BAND, stretch(knee, ankle, BOOT, BOOT_BAND_ENDS)),
+                (band, stretch(knee, ankle, BOOT, BOOT_BAND_ENDS)),
             ]
         }
         Part::Foot(side) => {
@@ -147,7 +148,7 @@ fn worn(part: Part, joints: &Joints) -> Vec<(Shades, Stretch)> {
             let up = (joints.hips.0 + back.0 * long, joints.hips.1 + back.1 * long);
             vec![
                 (cloth, stretch(joints.hips, up, -all, WAIST)),
-                (BAND, stretch(joints.hips, up, BAND_BEGINS, WAIST)),
+                (band, stretch(joints.hips, up, BAND_BEGINS, WAIST)),
             ]
         }
     }

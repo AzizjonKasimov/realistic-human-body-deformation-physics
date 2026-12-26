@@ -303,6 +303,18 @@ impl World {
             .map_or((0, 0.0), |state| state.rocked.blows)
     }
 
+    /// How far the punch that has just landed on side-view fighter `body`'s
+    /// head has changed the head's turning so far, in radians a second, while
+    /// its blow still passes; 0 before one lands and once it has been measured
+    /// ([`World::head_blows`]). Most of it comes within the step after the
+    /// landing's, two before the measure is done.
+    pub fn head_blow_so_far(&self, body: usize) -> f64 {
+        self.bodies
+            .get(body)
+            .and_then(|state| state.rocked.watch)
+            .map_or(0.0, |(_, most)| most)
+    }
+
     /// The share of their tone body `body`'s muscles have, rocked: all of
     /// them alike, as a knockout takes them all (`knockout.rs`); 1 for a
     /// fighter never rocked, past its daze, or down (getting up has its own

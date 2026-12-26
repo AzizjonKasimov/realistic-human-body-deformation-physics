@@ -36,19 +36,31 @@ pub struct SkinRim {
     faces: Vec<Face>,
     /// Per point: how much it is the head's (`face::heads`).
     pub(super) heads: Vec<f32>,
+    /// How each body's boxer looks.
+    kits: Vec<Kit>,
 }
 
 impl SkinRim {
     /// The silhouette edge of `world`'s skin as its mesh is now.
     pub fn of(world: &rp::World) -> SkinRim {
-        skin_rim(world)
+        SkinRim::wearing(world, &Kit::BOXERS)
+    }
+
+    /// The same, with `kits` saying how each body's boxer looks.
+    pub fn wearing(world: &rp::World, kits: &[Kit]) -> SkinRim {
+        skin_rim(world, kits.to_vec())
+    }
+
+    /// The shades of body `body`'s skin.
+    pub(super) fn skin_of(&self, body: u8) -> Shades {
+        self.kits.get(body as usize).unwrap_or(&Kit::LEFT).skin
     }
 
     /// Builds it again if `world`'s mesh changed since: a cut that opened
     /// rejoined the mesh.
     pub fn refresh(&mut self, world: &rp::World) {
         if self.version != world.topology_version() {
-            *self = skin_rim(world);
+            *self = skin_rim(world, std::mem::take(&mut self.kits));
         }
     }
 
@@ -95,7 +107,7 @@ pub(super) fn inward_normal(
 
 /// The skin's outline: springs that border only one skin triangle, and how far
 /// across the body each outline point can see along its inward direction.
-fn skin_rim(world: &rp::World) -> SkinRim {
+fn skin_rim(world: &rp::World, kits: Vec<Kit>) -> SkinRim {
     let points = world.points();
     let springs = world.springs();
     let mut owners: Vec<(u8, usize)> = vec![(0, 0); springs.len()];
@@ -171,9 +183,9 @@ fn skin_rim(world: &rp::World) -> SkinRim {
         .collect();
     sheets.sort_unstable();
     sheets.dedup();
-    let clothes = cut_out(world, &sheets);
+    let clothes = cut_out(world, &kits, &sheets);
     let heads = heads(world, &sheets);
-    let faces = paint_faces(world, &sheets, &edges, &edge_triangles);
+    let faces = paint_faces(world, &kits, &sheets, &edges, &edge_triangles);
     SkinRim {
         version: world.topology_version(),
         edges,
@@ -183,6 +195,7 @@ fn skin_rim(world: &rp::World) -> SkinRim {
         clothes,
         faces,
         heads,
+        kits,
     }
 }
 

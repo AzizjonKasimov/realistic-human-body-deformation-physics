@@ -2171,7 +2171,10 @@ mod tests {
                 struck: Struck::Head,
                 speed,
                 weight,
-            }] if (4.0..12.0).contains(&speed) && (0.5..5.0).contains(&weight) => {}
+                at,
+            }] if (4.0..12.0).contains(&speed)
+                && (0.5..5.0).contains(&weight)
+                && (0.0..=1.0).contains(&at) => {}
             _ => panic!("a cross was reported as {landed:?}"),
         }
 

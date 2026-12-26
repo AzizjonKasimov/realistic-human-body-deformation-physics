@@ -556,6 +556,11 @@ impl World {
             // it, and a substep's, 3 cm, past a fist its arm was pulling back.
             let share = 1.0 / substeps as f64;
             self.timed("strikes land", |world| world.land_strikes(h, share));
+            // Where everything stood through the step, for slow motion
+            // (`World::blend_motion_along`); at its end the world itself is.
+            if substep + 1 < substeps {
+                self.add_to_path(self.solver_progress);
+            }
             // The joints' muscles tire by what they pulled this substep, and
             // recover (`fatigue.rs`).
             self.timed("muscles tire", |world| world.tire_muscles(h));

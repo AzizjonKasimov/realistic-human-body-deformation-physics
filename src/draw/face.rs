@@ -22,36 +22,6 @@ use crate::face::{self, MM};
 
 type Place = (f64, f64);
 
-/// How a boxer wears his hair and his beard.
-#[derive(Clone, Copy)]
-struct Look {
-    /// The colour of his hair, his brows, and his beard.
-    hair: (u8, u8, u8),
-    /// Whether he has hair on his head, and how far it stands off, in
-    /// millimetres.
-    head: Option<f64>,
-    /// How thick his beard is, from 0 to 1.
-    beard: f32,
-}
-
-/// The two boxers' looks, by body: one with short dark hair and one with a
-/// shaved head and a beard, told apart at a glance, small on a phone too.
-fn look_of(body: u8) -> Look {
-    if body == 0 {
-        Look {
-            hair: (40, 28, 24),
-            head: Some(4.5),
-            beard: 0.0,
-        }
-    } else {
-        Look {
-            hair: (62, 40, 31),
-            head: None,
-            beard: 0.74,
-        }
-    }
-}
-
 /// How near the head's outline, in millimetres, an edge of its skin must end to
 /// be drawn along it: past that the skin is the neck's.
 const ON_THE_OUTLINE: f64 = 4.0;
@@ -201,7 +171,7 @@ const HAIR_ENDS: [Place; 20] = [
 pub(super) fn painted_at(at: Place) -> Color {
     static PAINT: std::sync::OnceLock<Vec<Paint>> = std::sync::OnceLock::new();
     let paint = PAINT.get_or_init(|| {
-        let mut paint = drawing(look_of(0), &Palette::default());
+        let mut paint = drawing(Kit::LEFT, &Palette::default());
         paint.always.0.append(&mut paint.open.0);
         paint.always.0
     });
@@ -253,7 +223,8 @@ struct Drawing {
     shut: Painter,
 }
 
-fn drawing(look: Look, palette: &Palette) -> Drawing {
+/// The face of a boxer in `look`.
+fn drawing(look: Kit, palette: &Palette) -> Drawing {
     let mut face = Painter::default();
     let tint = |(r, g, b): (u8, u8, u8), alpha: f32| with_alpha(rgba(r, g, b, 255), alpha);
     let shade = |alpha: f32| with_alpha(palette.skin_shade, alpha);
@@ -335,7 +306,7 @@ fn drawing(look: Look, palette: &Palette) -> Drawing {
         (28.5, 26.0),
         (30.0, 44.0),
     ]);
-    face.fill(&ear[1..], with_alpha(palette.skin_light, 1.0));
+    face.fill(&ear[1..], tint(look.skin[1], 1.0));
     face.soft((19.0, 27.0), (10.0, 14.0), 0.0, shade(0.95));
     let fold = curve(&[
         (24.0, 48.0),
@@ -681,10 +652,11 @@ pub(super) fn heads(world: &rp::World, sheets: &[(u8, u8)]) -> Vec<f32> {
     heads
 }
 
-/// The faces of the fighters in `world`, whose sheets of flesh are `sheets`, on
-/// the skin's outline `edges`.
+/// The faces of the fighters in `world`, by their `kits`, whose sheets of flesh
+/// are `sheets`, on the skin's outline `edges`.
 pub(super) fn paint_faces(
     world: &rp::World,
+    kits: &[Kit],
     sheets: &[(u8, u8)],
     edges: &[OutlineEdge],
     edge_triangles: &[[usize; 2]],
@@ -694,6 +666,7 @@ pub(super) fn paint_faces(
             let axes = world.head_as_built(body, sheet)?;
             Some(paint_face(
                 world,
+                kits.get(body as usize).copied().unwrap_or(Kit::RIGHT),
                 (body, sheet),
                 axes,
                 edges,
@@ -705,6 +678,7 @@ pub(super) fn paint_faces(
 
 fn paint_face(
     world: &rp::World,
+    look: Kit,
     of: (u8, u8),
     [base, forward, up]: [rp::Vec2; 3],
     edges: &[OutlineEdge],
@@ -712,7 +686,6 @@ fn paint_face(
 ) -> Face {
     let points = world.points();
     let springs = world.springs();
-    let look = look_of(of.0);
     let dot = |a: rp::Vec2, b: rp::Vec2| a.x * b.x + a.y * b.y;
     let height = dot(up, up) * MM;
     let on_head = |point: usize| -> Place {
@@ -798,7 +771,7 @@ fn paint_face(
 /// whose ends and whose triangle's third corner lie at `home` on the head: each
 /// place how far along the edge and as weights on the three; none where the
 /// edge is not the head's.
-fn run_past(outline: &[Place], home: [Place; 3], look: Look) -> Option<Vec<(f64, [f64; 3])>> {
+fn run_past(outline: &[Place], home: [Place; 3], look: Kit) -> Option<Vec<(f64, [f64; 3])>> {
     let count = outline.len();
     // The nearest place of the outline: which of its edges, and how far along.
     let nearest = |at: Place| -> (f64, f64) {
@@ -864,7 +837,7 @@ fn run_past(outline: &[Place], home: [Place; 3], look: Look) -> Option<Vec<(f64,
 }
 
 /// How far the hair stands off the head at `at` on its outline, in millimetres.
-fn hair_on(look: Look, at: Place) -> f64 {
+fn hair_on(look: Kit, at: Place) -> f64 {
     let Some(thick) = look.head else {
         return 0.0;
     };
@@ -1006,7 +979,7 @@ mod tests {
         let points = world.points();
         let mm = 1750.0 / rp::world_frame().height;
         for face in rim.faces() {
-            let hair = look_of(face.of.0).head.unwrap_or(0.0);
+            let hair = Kit::BOXERS[face.of.0 as usize].head.unwrap_or(0.0);
             for bend in face.bends.values() {
                 let [a, b, _] = bend.on.map(|point| points[point].position);
                 let way = normalized(sub(b, a), rp::Vec2 { x: 1.0, y: 0.0 });

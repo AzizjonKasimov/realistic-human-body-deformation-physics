@@ -562,7 +562,8 @@ pub(super) fn skin_colour_at(ctx: &Scene, index: usize) -> Color {
     let head = ctx.rim.heads.get(index).copied().unwrap_or(0.0);
     let depth = smoothstep(0.0, 22.0, point.surface_depth as f32).max(head);
     let heat = (point.load / 1300.0).clamp(0.0, 1.0) as f32;
-    let mut color = mix(ctx.palette.skin_mid, ctx.palette.skin_light, depth);
+    let [mid, light] = (ctx.rim.skin_of(point.body)).map(|(r, g, b)| rgba(r, g, b, 250));
+    let mut color = mix(mid, light, depth);
     color = mix(color, ctx.palette.skin_heat, heat * 0.85);
     color = mix(
         color,

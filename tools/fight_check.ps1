@@ -236,7 +236,9 @@ function Read-Trial([string]$File, [string]$Side) {
             continue
         }
         $fields = @($line.Trim() -split "\s+")
-        if ($fields.Count -lt 5 -or $fields[0] -notin "easy", "normal", "hard") {
+        # Lines that only name a bout, as the next printout's do before its
+        # header (since Fight v0.23), have no outcomes in the third column.
+        if ($fields.Count -lt 5 -or $fields[0] -notin "easy", "normal", "hard" -or $fields[2] -notmatch "^\d+/\d+/\d+$") {
             continue
         }
         $outcomes = $fields[2].Split("/")

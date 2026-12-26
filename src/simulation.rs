@@ -2484,6 +2484,9 @@ pub struct World {
     /// The same as another fist touched, when one step has two: drawn for the
     /// next step, or that fist would never be seen to touch.
     impact_next: Option<motion::MotionSnapshot>,
+    /// Where everything stood through the last step, while that is kept for
+    /// drawing it slowly ([`World::keep_path`]).
+    path: Option<Box<motion::MotionPath>>,
     /// For the read-outs (`print_landings_seen`): each fist that landed this
     /// step and what it met (`mover.rs`).
     #[cfg(test)]
@@ -2708,6 +2711,7 @@ impl World {
             fist_blows: Vec::new(),
             impact: None,
             impact_next: None,
+            path: None,
             #[cfg(test)]
             landings_traced: Vec::new(),
             #[cfg(test)]
@@ -3290,6 +3294,7 @@ impl World {
         self.timed("ai moves", Self::drive_ai_fighters);
         self.landed_punches.clear();
         self.impact = self.impact_next.take();
+        self.begin_path();
         #[cfg(test)]
         self.landings_traced.clear();
         #[cfg(test)]
