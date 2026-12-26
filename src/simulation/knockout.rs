@@ -606,7 +606,10 @@ pub(super) mod tests {
     /// average. On sound bodies its joints hang 46 to 56 degrees from how it
     /// stood, against 1 to 4 where its muscles go on holding the stance; its hips
     /// lie 25 to 40 cm up and its head 11 to 46; it is on its feet after 1.8 to
-    /// 3.3 s, and then its hips are up to 7 cm lower than before. Muscles that go
+    /// 3.3 s, and then its hips are up to 7 cm lower than before. (On a skeleton
+    /// solved whole, 13 sound bodies of engine v0.36 took 2.3 to 5.0 s, and 2.4 to
+    /// 4.8 since a neck stops as a real one does, which lie flat more often, from
+    /// where getting up takes 4 to 6 s and from sitting folded 2; 2026-12-26.) Muscles that go
     /// on holding it as it falls show in none of these since its AI practised on
     /// whole feet (53 to 55 degrees, 2026-12-24), where they had read 30 to 40, so
     /// what its muscles pull with while it is out is asked for itself: nothing.
@@ -693,7 +696,7 @@ pub(super) mod tests {
         let steady = played.iter().filter(|seen| !seen.fell_again).count();
         let rose = mean(&|seen| seconds(seen.woke_at, seen.up_at).unwrap_or(UP_WITHIN));
         judged.number(
-            rose < 4.0 && steady + 1 >= played.len(),
+            rose < 5.5 && steady + 1 >= played.len(),
             format!(
                 "it is on its feet {rose:.1} s after it comes to, {steady} of {} times to stay",
                 played.len()

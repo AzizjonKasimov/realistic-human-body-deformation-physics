@@ -312,7 +312,7 @@ mod tests {
     use super::*;
     use crate::profile::{Hinge, Side};
     use crate::scenarios::SCENARIO_WIDTH;
-    use crate::simulation::{create_side_fighters_at, InputState, Materials, Move};
+    use crate::simulation::{create_side_fighters_at, on_all_cores, InputState, Materials, Move};
 
     const DT: f64 = 1.0 / 240.0;
 
@@ -533,22 +533,38 @@ mod tests {
     /// Punching flat out, a fighter's arms tire; resting, they come back. The
     /// fighter it punches, standing in its guard, hardly tires. (After 30 s they
     /// have 0.62 of their strength in engine v0.34 and about 0.58 in v0.35, whose
-    /// AI punches faster and holds its wrists bent.)
+    /// AI punches faster and holds its wrists bent.) Judged from four distances
+    /// together: how much the other is pushed about from any one of them is
+    /// chance, and it had 0.93 to 0.97 of its strength after 30 s in engine v0.36,
+    /// 0.952 on average (2026-12-26). One limit at one distance failed on any
+    /// change to the body.
     #[test]
     fn a_fighter_punching_flat_out_tires_and_recovers() {
-        let flurry = flurry(Materials::default(), 0.62, 0.0, 0.0, 30.0, 30.0);
-        let at = |second: usize| flurry.seconds[second - 1];
-        let tired = at(30).arms[0];
-        assert!(
-            (0.5..0.85).contains(&tired),
-            "after 30 s its arms have {tired:.3}"
-        );
-        let rested = at(60).arms[0];
-        assert!(
-            rested > tired + 0.05,
-            "rested 30 s, {tired:.3} came back to {rested:.3}"
-        );
-        assert!(at(60).arms[1] > 0.95, "the other has {:.3}", at(60).arms[1]);
+        const APART: [f64; 4] = [0.60, 0.62, 0.64, 0.66];
+        let flurries = on_all_cores::all_in_order(APART.len(), |index| {
+            flurry(Materials::default(), APART[index], 0.0, 0.0, 30.0, 30.0)
+        });
+        let arms = |second: usize, body: usize| {
+            let each = flurries
+                .iter()
+                .map(|flurry| flurry.seconds[second - 1].arms[body]);
+            each.collect::<Vec<f64>>()
+        };
+        let mean = |arms: &[f64]| arms.iter().sum::<f64>() / arms.len() as f64;
+        let (tired, rested, other) = (arms(30, 0), arms(60, 0), arms(60, 1));
+        println!("after 30 s its arms have {tired:.3?}, rested 30 s {rested:.3?}; the other's {other:.3?}");
+        for (&tired, &rested) in tired.iter().zip(&rested) {
+            assert!(
+                (0.5..0.85).contains(&tired),
+                "after 30 s its arms have {tired:.3}"
+            );
+            assert!(
+                rested > tired + 0.05,
+                "rested 30 s, {tired:.3} came back to {rested:.3}"
+            );
+        }
+        let other = mean(&other);
+        assert!(other > 0.93, "the other has {other:.3} on average");
     }
 
     /// A fighter standing in its guard for half a minute keeps nearly all

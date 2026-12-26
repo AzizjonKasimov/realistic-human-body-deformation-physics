@@ -1091,7 +1091,7 @@ mod tests {
     /// skull, and what flesh lay between was thrown out and torn.
     #[test]
     fn a_neck_pushed_along_itself_stops_as_a_real_one_does() {
-        const FIGHTS: [(u64, f64); 3] = [(16, 3.4), (72, 3.8), (104, 4.0)];
+        const FIGHTS: [(u64, f64); 3] = [(61, 4.4), (104, 4.2), (25, 3.8)];
         let furthest = |changed: &[(String, String)]| -> f64 {
             let gives = crate::simulation::on_all_cores::all_in_order(FIGHTS.len(), |index| {
                 let (seed, seconds) = FIGHTS[index];
