@@ -659,9 +659,13 @@ pub struct Materials {
     /// not by how far they give under it (`World::stretch_under_load`).
     pub neck_pin_hertz: f64,
     pub neck_pin_damping_ratio: f64,
-    /// How far each neck joint of a fighter on a skeleton solved whole gives
-    /// before it stops, each way along and across, in millimetres (0: the 50
-    /// the practice's copy gives it, `PIN_ROOM` of `build_model.py`).
+    /// How far each of the two neck joints of a fighter on a skeleton solved
+    /// whole gives along the neck before it stops, either way, in millimetres
+    /// (0: the 50 the practice's copy gives it, `PIN_ROOM` of `build_model.py`,
+    /// as across the neck). The game's fighters have 9: a real neck pushed along
+    /// itself has given 18 when it breaks (Pintar et al. 1995). With 50, a
+    /// fighter's that landed on the top of his head went in past the foot of the
+    /// skull, up to 6 cm, and threw the flesh between out (2026-12-26).
     pub neck_pin_room_mm: f64,
     /// `neck_pin_hertz` and `neck_pin_damping_ratio` for the head's joint
     /// alone, the skull on the neck (0: as `neck_pin_*`). Both neck joints at
@@ -710,11 +714,12 @@ pub struct Materials {
     /// Whether a side-view fighter's muscle that a joint would tear within its own
     /// range is long enough for the whole of it (`loose_flesh.rs`), and hangs slack
     /// where the joint is bent the other way, rather than as long as it was drawn.
+    /// The game's fighters have it.
     pub flesh_spans_joints: bool,
     /// Whether a punch that has landed and slid on until its wrist is inside the
     /// other fighter's head or neck, as a side view shows an arm beside it, goes
     /// on past it (`World::note_arms_slid_past`), rather than having its skin
-    /// pushed back out of it.
+    /// pushed back out of it. The game's fighters have it.
     pub arms_slide_past: bool,
     /// Whether a side-view fighter's back is built of vertebrae (`spine.rs`):
     /// five in the lower back and the chest's twelve in three blocks, each
@@ -1345,9 +1350,9 @@ pub struct Spring {
     pub kind: SpringKind,
     pub layer: TissueLayer,
     pub broken: bool,
-    /// How many times as long as it was drawn it is: over a joint, flesh is
-    /// long enough for the joint's whole range, and hangs slack in the pose
-    /// the body was drawn in (`loose_flesh.rs`); 1 for all other flesh.
+    /// How many times as long as it was drawn it is: muscle that a joint would
+    /// tear within its own range is long enough for all of it, and hangs slack in
+    /// the pose the body was drawn in (`loose_flesh.rs`); 1 for all other flesh.
     pub loose: f32,
     /// The impulse it gave last substep, which warm starts the next.
     pub impulse: f64,

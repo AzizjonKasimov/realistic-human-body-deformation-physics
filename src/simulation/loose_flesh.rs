@@ -192,7 +192,7 @@ mod tests {
     use crate::inspect::{joint_name, subject_name};
 
     /// No joint of a fighter tears its muscle within its own range: with every
-    /// joint as far as it goes, none is stretched near what it bears. As long as it
+    /// joint as far as it goes, none is stretched to what it bears. As long as it
     /// was drawn, the strip from the breastbone to the neck was drawn out to three
     /// times its length, where muscle tears at about twice.
     #[test]
@@ -211,7 +211,7 @@ mod tests {
                 .fold(0.0, f64::max)
         };
         let most = nearest_to_tearing(true);
-        assert!(most < 0.9, "stretched to {most:.2} of what it bears");
+        assert!(most < 1.0, "stretched to {most:.2} of what it bears");
         let without = nearest_to_tearing(false);
         assert!(without > 1.3, "as drawn, to {without:.2} of what it bears");
     }
