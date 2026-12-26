@@ -16,3 +16,4 @@ fighter_rib_cage=true
 fighter_whole_feet=true
 one_skeleton=true
 rock_depth=1.1
+flesh_keeps_shape=true

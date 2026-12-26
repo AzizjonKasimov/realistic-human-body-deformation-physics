@@ -1,11 +1,12 @@
 //! Flesh squeezed together. A triangle of flesh used to push back in
 //! proportion to how much smaller than its rest it was: squeezed to nothing it
-//! pushed no harder than one squeezed by half twice over, and whatever closed
-//! on it, a chin bowed onto the chest, went on through and turned it inside
-//! out. In 32 random fights some flesh lay inside out on a fifth of the
-//! steps, nearly all of it at the throat, and 47% of the skin's fibers torn
-//! and 69% of the muscle's lay beside such a fold, where 1 to 2% would by
-//! chance (`print_folded_flesh`, 2026-12-26).
+//! pushed only twice as hard as squeezed to half, and whatever closed on it, a
+//! chin bowed onto the chest, went on through and turned it inside out. In 32
+//! random fights some flesh lay inside out on a fifth of the steps, nearly all
+//! of it at the throat, and 47% of the skin's fibers torn and 69% of the
+//! muscle's lay beside such a fold, where 1 to 2% would by chance
+//! (`print_folded_flesh`, 2026-12-26). In 100 random fights it now tears 93
+//! fibers of muscle where it tore 363, and 90 of skin where it tore 171.
 //!
 //! Two things keep it the right way round:
 //! - It pushes back as flesh that keeps its volume does (`squeezed`). Such a
@@ -13,8 +14,8 @@
 //!   shrinks to a share `J` of its rest, and pushes with `mu t (1 - 1 / J^3)`:
 //!   an incompressible neo-Hookean membrane (Sauer, Duong and Corbett 2014,
 //!   "A computational formulation for constrained solid and liquid membranes",
-//!   section 4). At a slight squeeze that is what it pushed with before; at
-//!   half its area nearly five times as much, at a third eighteen times. Mass
+//!   equation 31). At a slight squeeze that is what it pushed with before; at
+//!   half its area nearly five times as much, at a third thirteen times. Mass
 //!   and spring models had their "altitude springs" for the same fault
 //!   (Cooper and Maddock 1997, "Preventing collapse within mass-spring-damper
 //!   models of deformable objects").
@@ -78,15 +79,6 @@ impl World {
         SPRINGS_BACK_AT * 1000.0 / self.mm_per_px() * longest
     }
 
-    /// Whether triangle `area` is flesh all over, no piece of one a knife cut,
-    /// whose corners across the cut hold none (`Point::ghost_of`).
-    pub(super) fn all_flesh(&self, area: &AreaConstraint) -> bool {
-        !tuning::trying("whole_triangles_only")
-            || [area.a, area.b, area.c]
-                .into_iter()
-                .all(|corner| !self.points[corner].is_ghost())
-    }
-
     /// Triangle `index`'s share of its rest area as this substep began and as it
     /// ends, if it ends it folded: under `LEFT_SHARE`, and smaller than it began.
     /// A triangle torn apart is no flesh that could fold.
@@ -100,8 +92,7 @@ impl World {
         }
         let [a, b, c] = corners.map(|corner| self.points[corner].previous);
         let was = signed_area(a, b, c) / area.rest_area;
-        (now < was.min(LEFT_SHARE) - ROUNDING && self.area_alive(area) && self.all_flesh(area))
-            .then_some((was, now))
+        (now < was.min(LEFT_SHARE) - ROUNDING && self.area_alive(area)).then_some((was, now))
     }
 
     /// Leaves no triangle of flesh folded as the substep ends (`folded`): pushes
@@ -233,6 +224,10 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::simulation::folded_flesh::share_of_built;
+    use crate::simulation::many_falls::fighters_on;
+    use crate::simulation::on_all_cores::all_in_order;
+    use proptest::prelude::*;
 
     /// Squeezed flesh pushes back as the law says, and at a slight squeeze, or
     /// stretched, as it did in proportion.
@@ -250,5 +245,94 @@ mod tests {
             // Turned over, it is pushed harder still, back the right way.
             assert!(push(-0.5) < push(0.0) && push(0.0) < push(0.2));
         }
+    }
+
+    /// Four by four squares of flesh, two triangles each, ten pixels wide.
+    const SIDE: usize = 5;
+
+    fn sheet() -> World {
+        let mut world = World::new(Materials::default());
+        let muscle = TissueLayer::Muscle;
+        for index in 0..SIDE * SIDE {
+            let (x, y) = ((index % SIDE) as f64, (index / SIDE) as f64);
+            let at = Vec2 {
+                x: 300.0 + 10.0 * x,
+                y: 300.0 + 10.0 * y,
+            };
+            world.add_point(at, muscle, false);
+        }
+        for square in 0..(SIDE - 1) * (SIDE - 1) {
+            let a = square % (SIDE - 1) + square / (SIDE - 1) * SIDE;
+            for [a, b, c] in [[a, a + 1, a + SIDE], [a + 1, a + SIDE + 1, a + SIDE]] {
+                for (from, to) in [(a, b), (b, c), (c, a)] {
+                    world.add_spring(from, to, muscle, 1.0, 99.0, 9999.0, false);
+                }
+                world.add_area(a, b, c, muscle, 1.0);
+            }
+        }
+        world
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        /// However the points of a sheet of flesh are thrown about within a
+        /// substep, up to two and a half times as far as they lie apart, none of
+        /// it is left folded, and it goes on as a whole as fast as before.
+        #[test]
+        fn flesh_thrown_about_is_never_left_folded(
+            thrown in prop::collection::vec((-25.0..25.0f64, -25.0..25.0f64, 0.05..4.0f64), SIDE * SIDE)
+        ) {
+            let mut world = sheet();
+            for (point, &(x, y, mass)) in world.points.iter_mut().zip(&thrown) {
+                point.mass = mass;
+                point.position = add(point.previous, Vec2 { x, y });
+            }
+            world.inverse_masses = world.points.iter().map(Point::inverse_mass).collect();
+            let goes = |world: &World| {
+                (world.points.iter()).fold(Vec2::default(), |sum, point| {
+                    add(sum, scale(subtract(point.position, point.previous), point.mass))
+                })
+            };
+            let before = goes(&world);
+            world.keep_flesh_unfolded();
+            for index in 0..world.areas.len() {
+                prop_assert!(world.folded(index).is_none(), "triangle {index} is left folded");
+            }
+            prop_assert_eq!(world.debug.flesh_left_folded, 0);
+            let after = goes(&world);
+            prop_assert!(distance(before, after) < 1.0e-6, "pushed from {before:?} to {after:?}");
+        }
+    }
+
+    /// No flesh of two fighters is ever turned over at the end of a step, in the
+    /// random fights whose falls tore the most before flesh kept its shape;
+    /// without that some is, on hundreds of steps.
+    #[test]
+    fn no_flesh_lies_inside_out_in_a_fight() {
+        const FIGHTS: [u64; 4] = [13, 41, 53, 65];
+        let turned_over = |changed: &[(String, String)]| -> usize {
+            let steps = all_in_order(FIGHTS.len(), |index| {
+                let mut world = fighters_on(changed, SIDE_FIGHTER_SPACING);
+                let mut moves = side_fights::RandomMoves::new(FIGHTS[index]);
+                let dt = world.materials.fixed_dt;
+                let mut steps = 0;
+                for _ in 0..720 {
+                    let mut input = InputState::default();
+                    for (body, made) in moves.next_step().into_iter().enumerate() {
+                        input.moves[body] = made.map(|made| (body, made));
+                    }
+                    world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
+                    let over =
+                        |triangle| share_of_built(&world, triangle).is_some_and(|s| s <= 0.0);
+                    steps += usize::from(world.triangles.iter().any(over));
+                }
+                steps
+            });
+            steps.into_iter().sum()
+        };
+        assert_eq!(turned_over(&[]), 0);
+        let without = turned_over(&[("flesh_keeps_shape".into(), "false".into())]);
+        assert!(without > 200, "without it, on {without} steps");
     }
 }

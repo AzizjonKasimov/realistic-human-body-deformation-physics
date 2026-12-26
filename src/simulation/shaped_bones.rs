@@ -1263,10 +1263,9 @@ mod tests {
     /// head driven at its chest at 3 m/s for a fifth of a second, as when it
     /// falls on its crown, no skin of the throat gets past the skull's surface by
     /// more than 2 px, where with nothing between them it got 12 px in and the
-    /// jaw showed. On a skeleton solved whole, as the game's fighters have, this
-    /// push drives the chin harder, and it gets 2.7 px in, less than shows (3);
-    /// in random fights it is in deeper than 1 px less often there than joint by
-    /// joint, on 18 steps in 48 fights against 43 (`print_chins_in_throats`).
+    /// jaw showed. "Nothing between them" is without the throat's flesh keeping
+    /// its shape too, which alone stops the chin 6 px in
+    /// (`squeeze.rs`).
     #[test]
     fn a_chin_stops_on_the_throat() {
         let deepest = |changed: &[(String, String)], meets: bool| {
@@ -1303,8 +1302,10 @@ mod tests {
             deepest
         };
         let by_joints = super::super::many_falls::joint_by_joint();
-        for (changed, most) in [(&[][..], 3.0), (&by_joints[..], 2.0)] {
-            let (met, unmet) = (deepest(changed, true), deepest(changed, false));
+        for (changed, most) in [(&[][..], 2.0), (&by_joints[..], 2.0)] {
+            let mut folds = changed.to_vec();
+            folds.push(("flesh_keeps_shape".into(), "false".into()));
+            let (met, unmet) = (deepest(changed, true), deepest(&folds, false));
             println!(
                 "{changed:?}: the throat's skin {met:.1} px inside the skull, {unmet:.1} with nothing between"
             );

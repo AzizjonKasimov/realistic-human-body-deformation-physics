@@ -696,13 +696,12 @@ pub struct Materials {
     /// over its feet in a boxer's crouch where the engine's tipped back over
     /// its rear foot (the user's eye, 2026-12-18; `stand_check.py`).
     pub back_flesh_give: f64,
-    /// Whether squeezed flesh pushes back as flesh that keeps its volume does,
-    /// ever harder the smaller it gets (`squeeze.rs`), rather than in
-    /// proportion.
-    pub flesh_keeps_volume: bool,
-    /// Whether flesh a substep would leave turned over is put right as it ends
-    /// (`squeeze.rs`).
-    pub flesh_never_folds: bool,
+    /// Whether flesh keeps its shape (`squeeze.rs`): squeezed, it pushes back as
+    /// flesh that keeps its volume does, ever harder the smaller it gets, rather
+    /// than in proportion, and none of it ends a substep turned over. The game's
+    /// fighters have it (`src/trained/free_settings.txt`); the sandbox's boxer,
+    /// whose belly is fitted to real ones without it (`belly.rs`), not yet.
+    pub flesh_keeps_shape: bool,
     /// Whether a side-view fighter's back is built of vertebrae (`spine.rs`):
     /// five in the lower back and the chest's twelve in three blocks, each
     /// turning on the next within a real level's range, bent by
@@ -1010,8 +1009,7 @@ impl Default for Materials {
             skull_pivot_raise_mm: 0.0,
             neck_flesh_give: 0.0,
             back_flesh_give: 0.0,
-            flesh_keeps_volume: true,
-            flesh_never_folds: true,
+            flesh_keeps_shape: false,
             fighter_spine: false,
             spine_stiffness: 1.0,
             fighter_rib_cage: false,

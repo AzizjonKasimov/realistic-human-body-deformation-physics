@@ -535,7 +535,7 @@ impl World {
                 world.finish_skeletons(h);
             });
             // Nor does any flesh end it turned over (`squeeze.rs`).
-            if self.materials.flesh_never_folds {
+            if self.materials.flesh_keeps_shape {
                 self.timed("flesh unfolded", Self::keep_flesh_unfolded);
             }
             debug_assert!(
@@ -1838,15 +1838,15 @@ impl World {
         // Stiffness per unit area change, from the sheet's modulus over the
         // triangle's rest area (`tissue.rs`).
         let stiffness = area.stiffness * turgor / area.rest_area.abs().max(1.0);
-        let keeps_volume = self.materials.flesh_keeps_volume && self.all_flesh(area);
-        let (stiffness, error) = if keeps_volume {
+        let keeps_shape = self.materials.flesh_keeps_shape;
+        let (stiffness, error) = if keeps_shape {
             squeeze::squeezed(stiffness, now, area.rest_area)
         } else {
             (stiffness, now - area.rest_area)
         };
         let softness = Softness::of_spring(stiffness, mass, self.area_damping(area), h);
         let mut terms = softness.terms(mass, error);
-        if keeps_volume && now / area.rest_area < squeeze::LAW_HOLDS_TO {
+        if keeps_shape && now / area.rest_area < squeeze::LAW_HOLDS_TO {
             let most = self.springs_back_at(gradients);
             terms.bias = terms.bias.clamp(-most, most);
         }
