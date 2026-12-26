@@ -458,6 +458,21 @@ $env:RP_FIBERS = "1768,309"; cargo test --profile quick --lib print_flesh_holds 
 
 `print_folded_flesh` counts the triangles turned over or squeezed flat in random fights, where they are, and how many of the fibers torn lay beside one against how many would by chance (`RP_SET=flesh_keeps_shape=false` for the flesh as it was); with `RP_DRAW` it writes the moment of each fight with the most flesh folded over, which `tools/draw_flesh.py` draws triangle by triangle. `print_flesh_holds` tells which bones hold the ends of a fiber (`RP_FIBERS`), the corners of a triangle (`RP_TRIANGLES`), or all flesh round a point (`RP_POINT`, `RP_NEAR` pixels), which shows why a place tears that `print_torn_places` names.
 
+What a fighter does himself should not tear him (2026-12-26, on the game's fighters; off for the sandbox's boxer). Three things did, and each has its rule:
+
+- The muscle over a joint was as long as it was drawn, in a guard with the chin down: the strip from the breastbone to the neck was drawn out to three times that as the head went back. It is as long as the joint's whole range needs now, and slack until it is drawn out (`Materials::flesh_spans_joints`, `src/simulation/loose_flesh.rs`).
+- A punch that had landed and slid on, as the other fighter's head came forward over the arm, was held to be inside the head, and its skin was pushed back out through the face while the fist went on. Once its wrist is inside the outline of the head or the neck, the arm is beside it and passes, as two arms already do (`Materials::arms_slide_past`, `World::note_arms_slid_past`).
+- Each of the neck's two joints gave 5 cm along the neck, so in a fall on the top of the head the neck went in past the foot of the skull. It stops now where it is set to (`Materials::neck_pin_room_mm`).
+
+```powershell
+$env:RP_EACH = "1"; cargo test --profile quick --lib print_torn_places -- --ignored --nocapture
+$env:RP_SEED = "32"; $env:RP_FIBER = "309"; $env:RP_FROM = "497"; $env:RP_DRAW = "$PWD\output\tear.jsonl"; cargo test --profile quick --lib print_torn_places -- --ignored --nocapture; py -3 tools\draw_flesh.py output\tear.jsonl output\tear.png
+cargo test --profile quick --lib print_flesh_over_joints -- --ignored --nocapture
+cargo test --profile quick --lib print_neck_give -- --ignored --nocapture
+```
+
+`print_torn_places` with `RP_EACH=1` tells what stretched each fiber that tore: how far its bones alone would have, how far off them its ends lay, along their bone and across it, how the joints between them were bent, what the arm's punch was doing, and which flesh of the other fighter pressed on it and which way. With `RP_DRAW` it writes twelve moments of one fight round one fiber, with both fighters, for `tools/draw_flesh.py`, and tells which of their parts meet and which pass each other. `print_flesh_over_joints` tells how far each joint's range stretches the flesh over it, and `print_neck_give` how far the neck's joints give, along it and across, after a punch on the head, standing, and down.
+
 ## Controls
 
 - Left-drag to swing the selected tool into the body. The tool moves with your pointer like a tool held firmly in hand: swing from outside the body for a hard hit, or hold the tool against the body and keep dragging past it to press harder. The ring marks where your hand is. Damage comes from the tool's shape and weight, its speed when it lands, and how hard you press; it grows steeply with speed, so slow moves only bruise.

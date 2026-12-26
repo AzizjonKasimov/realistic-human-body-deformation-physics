@@ -934,10 +934,12 @@ mod tests {
     /// neck's on the chest and the head's on the neck, in random fights: the
     /// most in the quarter second after each punch on the head of a fighter that
     /// stands through it, the most of each second otherwise standing, and the
-    /// most of each time it is down; and the fights it gave the furthest along
-    /// itself in, with the step (`cargo test --release --lib print_neck_give --
-    /// --ignored --nocapture`; `RP_FIGHTS`, `RP_FIRST`, `RP_SECONDS` and `RP_SET`
-    /// as `print_torn_places` takes them).
+    /// most of each time it is down; the fights it gave the furthest along itself
+    /// in, with the step; and how much the head shakes on a fighter that stands
+    /// and was not struck, as the middle size of its speed's change from one step
+    /// to the next (`cargo test --release --lib print_neck_give -- --ignored
+    /// --nocapture`; `RP_FIGHTS`, `RP_FIRST`, `RP_SECONDS` and `RP_SET` as
+    /// `print_torn_places` takes them).
     #[test]
     #[ignore]
     fn print_neck_give() {
@@ -949,12 +951,14 @@ mod tests {
         const WHEN: [&str; 3] = ["struck on the head", "standing otherwise", "down"];
         let mut all: [Vec<[f64; 4]>; 3] = Default::default();
         let mut furthest: Vec<(f64, usize, u64)> = Vec::new();
+        let mut shakes = (0.0f64, 0usize);
         let settings = crate::simulation::ai_fighters::tests::ai_settings();
         in_order(
             fights,
             |index| neck_gives_in(&settings, first + index as u64, seconds),
-            |index, (found, (most, step))| {
+            |index, (found, (most, step), (shake, steps))| {
                 furthest.push((most, step, first + index as u64));
+                shakes = (shakes.0 + shake, shakes.1 + steps);
                 for (sum, more) in all.iter_mut().zip(found) {
                     sum.extend(more);
                 }
@@ -987,18 +991,26 @@ mod tests {
             .map(|(most, step, seed)| format!("fight {seed}, step {step}: {most:.0}"))
             .collect();
         println!("  the furthest along the neck: {}", worst.join("; "));
+        println!(
+            "  the head standing, not struck: its speed changes by {:.3} m/s a step, over {} steps",
+            (shakes.0 / shakes.1.max(1) as f64).sqrt(),
+            shakes.1
+        );
     }
 
     /// The most the neck's joints gave at each of `print_neck_give`'s times in
-    /// fight `seed`, on fighters with `settings`; and the most either gave along
-    /// the neck, and the step.
+    /// fight `seed`, on fighters with `settings`; the most either gave along the
+    /// neck, and the step; and the squares of how far the speed of a head that
+    /// stood and was not struck changed at each step, summed, and those steps.
     fn neck_gives_in(
         settings: &[(String, String)],
         seed: u64,
         seconds: f64,
-    ) -> ([Vec<[f64; 4]>; 3], (f64, usize)) {
+    ) -> ([Vec<[f64; 4]>; 3], (f64, usize), (f64, usize)) {
         let mut world = crate::simulation::many_falls::fighters_on(settings, SIDE_FIGHTER_SPACING);
         let mut furthest = (0.0f64, 0);
+        let mut shakes = (0.0f64, 0);
+        let mut heads = [[Vec2::default(); 2]; 2];
         let dt = world.materials.fixed_dt;
         let window = (0.25 / dt) as usize;
         let mut moves = crate::simulation::side_fights::RandomMoves::new(seed);
@@ -1048,6 +1060,17 @@ mod tests {
                 for (most, give) in most.iter_mut().zip(gives) {
                     *most = most.max(give);
                 }
+                // Where the middle of its head was these two steps.
+                let (rig, _) = fighter_of(&world, body);
+                let skull = world.bones[rig.skull];
+                let head = midpoint(skull.a, skull.b);
+                let [before, then] = heads[body];
+                heads[body] = [then, head];
+                if when == 1 && step > 2 {
+                    let change = subtract(subtract(head, then), subtract(then, before));
+                    let speed = hypot(change.x, change.y) * world.metres() / dt;
+                    shakes = (shakes.0 + speed * speed, shakes.1 + 1);
+                }
                 let along = gives[0].max(gives[1]);
                 if along > furthest.0 {
                     furthest = (along, step);
@@ -1057,7 +1080,7 @@ mod tests {
         for (last, _, most) in now {
             found[last].push(most);
         }
-        (found, furthest)
+        (found, furthest, shakes)
     }
 
     /// A neck pushed along itself, as a fighter's is that lands on the top of his
@@ -1067,7 +1090,7 @@ mod tests {
     /// skull, and what flesh lay between was thrown out and torn.
     #[test]
     fn a_neck_pushed_along_itself_stops_as_a_real_one_does() {
-        const FIGHTS: [(u64, f64); 3] = [(72, 4.5), (72, 4.5), (72, 4.5)];
+        const FIGHTS: [(u64, f64); 3] = [(16, 3.4), (72, 3.8), (104, 4.0)];
         let furthest = |changed: &[(String, String)]| -> f64 {
             let gives = crate::simulation::on_all_cores::all_in_order(FIGHTS.len(), |index| {
                 let (seed, seconds) = FIGHTS[index];
