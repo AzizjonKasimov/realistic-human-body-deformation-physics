@@ -2169,4 +2169,41 @@ mod fist_weight_tests {
             mass(&still, hand) * KG_PER_MASS
         );
     }
+
+    /// A punch that has landed and slides on past a head takes its skin with it:
+    /// in the random fights whose arms the other's head came forward over soonest,
+    /// no skin tears behind a fist, where some tears in each with the arm held to
+    /// be in the head.
+    #[test]
+    fn an_arm_that_slides_past_a_head_keeps_its_skin() {
+        const FIGHTS: [(u64, usize); 5] = [(40, 150), (44, 150), (67, 160), (17, 170), (5, 190)];
+        let torn = |changed: &[(String, String)]| -> Vec<usize> {
+            on_all_cores::all_in_order(FIGHTS.len(), |index| {
+                let (seed, steps) = FIGHTS[index];
+                let mut world = many_falls::fighters_on(changed, SIDE_FIGHTER_SPACING);
+                let mut moves = side_fights::RandomMoves::new(seed);
+                let dt = world.materials.fixed_dt;
+                for _ in 0..steps {
+                    let mut input = InputState::default();
+                    for (body, made) in moves.next_step().into_iter().enumerate() {
+                        input.moves[body] = made.map(|made| (body, made));
+                    }
+                    world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
+                }
+                let of_an_arm = |spring: &&Spring| {
+                    let sheet = world.points[spring.a].sheet;
+                    spring.layer == TissueLayer::Skin && fighter::arm_of_sheet(sheet).is_some()
+                };
+                (world.springs.iter().filter(of_an_arm))
+                    .filter(|spring| spring.broken)
+                    .count()
+            })
+        };
+        assert_eq!(torn(&[]), [0; FIGHTS.len()]);
+        let without = torn(&[("arms_slide_past".into(), "false".into())]);
+        assert!(
+            without.iter().all(|&torn| torn > 0),
+            "without it, {without:?} torn"
+        );
+    }
 }

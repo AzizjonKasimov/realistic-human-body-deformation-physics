@@ -934,9 +934,10 @@ mod tests {
     /// neck's on the chest and the head's on the neck, in random fights: the
     /// most in the quarter second after each punch on the head of a fighter that
     /// stands through it, the most of each second otherwise standing, and the
-    /// most of each time it is down (`cargo test --release --lib
-    /// print_neck_give -- --ignored --nocapture`; `RP_FIGHTS`, `RP_FIRST`,
-    /// `RP_SECONDS` and `RP_SET` as `print_torn_places` takes them).
+    /// most of each time it is down; and the fights it gave the furthest along
+    /// itself in, with the step (`cargo test --release --lib print_neck_give --
+    /// --ignored --nocapture`; `RP_FIGHTS`, `RP_FIRST`, `RP_SECONDS` and `RP_SET`
+    /// as `print_torn_places` takes them).
     #[test]
     #[ignore]
     fn print_neck_give() {
@@ -947,10 +948,13 @@ mod tests {
         let seconds = number("RP_SECONDS").unwrap_or(20.0);
         const WHEN: [&str; 3] = ["struck on the head", "standing otherwise", "down"];
         let mut all: [Vec<[f64; 4]>; 3] = Default::default();
+        let mut furthest: Vec<(f64, usize, u64)> = Vec::new();
+        let settings = crate::simulation::ai_fighters::tests::ai_settings();
         in_order(
             fights,
-            |index| neck_gives_in(first + index as u64, seconds),
-            |_, found| {
+            |index| neck_gives_in(&settings, first + index as u64, seconds),
+            |index, (found, (most, step))| {
+                furthest.push((most, step, first + index as u64));
                 for (sum, more) in all.iter_mut().zip(found) {
                     sum.extend(more);
                 }
@@ -978,13 +982,23 @@ mod tests {
                 );
             }
         }
+        furthest.sort_by(|p, q| q.0.total_cmp(&p.0));
+        let worst: Vec<String> = (furthest.iter().take(8))
+            .map(|(most, step, seed)| format!("fight {seed}, step {step}: {most:.0}"))
+            .collect();
+        println!("  the furthest along the neck: {}", worst.join("; "));
     }
 
     /// The most the neck's joints gave at each of `print_neck_give`'s times in
-    /// fight `seed`.
-    fn neck_gives_in(seed: u64, seconds: f64) -> [Vec<[f64; 4]>; 3] {
-        let mut world =
-            crate::simulation::ai_fighters::tests::fighters_set_from(0, SIDE_FIGHTER_SPACING);
+    /// fight `seed`, on fighters with `settings`; and the most either gave along
+    /// the neck, and the step.
+    fn neck_gives_in(
+        settings: &[(String, String)],
+        seed: u64,
+        seconds: f64,
+    ) -> ([Vec<[f64; 4]>; 3], (f64, usize)) {
+        let mut world = crate::simulation::many_falls::fighters_on(settings, SIDE_FIGHTER_SPACING);
+        let mut furthest = (0.0f64, 0);
         let dt = world.materials.fixed_dt;
         let window = (0.25 / dt) as usize;
         let mut moves = crate::simulation::side_fights::RandomMoves::new(seed);
@@ -1034,12 +1048,37 @@ mod tests {
                 for (most, give) in most.iter_mut().zip(gives) {
                     *most = most.max(give);
                 }
+                let along = gives[0].max(gives[1]);
+                if along > furthest.0 {
+                    furthest = (along, step);
+                }
             }
         }
         for (last, _, most) in now {
             found[last].push(most);
         }
-        found
+        (found, furthest)
+    }
+
+    /// A neck pushed along itself, as a fighter's is that lands on the top of his
+    /// head, stops where a real one breaks (`Materials::neck_pin_room_mm`): in the
+    /// random fights whose falls pushed it the furthest, with nothing torn off it.
+    /// With the 5 cm each of its joints had, the neck went in past the foot of the
+    /// skull, and what flesh lay between was thrown out and torn.
+    #[test]
+    fn a_neck_pushed_along_itself_stops_as_a_real_one_does() {
+        const FIGHTS: [(u64, f64); 3] = [(72, 4.5), (72, 4.5), (72, 4.5)];
+        let furthest = |changed: &[(String, String)]| -> f64 {
+            let gives = crate::simulation::on_all_cores::all_in_order(FIGHTS.len(), |index| {
+                let (seed, seconds) = FIGHTS[index];
+                neck_gives_in(changed, seed, seconds).1 .0
+            });
+            gives.into_iter().fold(0.0, f64::max)
+        };
+        let most = furthest(&[]);
+        assert!(most < 25.0, "it gave {most:.0} mm");
+        let without = furthest(&[("neck_pin_room_mm".into(), "0".into())]);
+        assert!(without > 40.0, "without its stop, {without:.0} mm");
     }
 
     /// How a fighter stands, in a line: its hips' height and place and its

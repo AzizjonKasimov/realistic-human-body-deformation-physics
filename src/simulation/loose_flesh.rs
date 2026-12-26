@@ -184,6 +184,65 @@ mod tests {
     use super::*;
     use crate::inspect::{joint_name, subject_name};
 
+    /// The muscle over a fighter's joints is long enough for all of their
+    /// ranges: with every joint as far as it goes, none is stretched further than
+    /// real muscle is there. As long as it was drawn, the strip from the
+    /// breastbone to the neck was drawn out to three times its length, where
+    /// muscle tears at about twice.
+    #[test]
+    fn muscle_over_a_joint_is_as_long_as_its_range_needs() {
+        let most_drawn_out = |spans: bool| -> f64 {
+            let changed = [("flesh_spans_joints".into(), spans.to_string())];
+            let world = many_falls::fighters_on(&changed, SIDE_FIGHTER_SPACING);
+            let mut ways = HashMap::new();
+            (0..world.springs.len())
+                .filter(|&index| world.springs[index].layer == TissueLayer::Muscle)
+                .map(|index| {
+                    let (longest, _) = world.longest_over_joints(index, &mut ways);
+                    world.springs[index].past_its_slack(longest)
+                })
+                .fold(1.0, f64::max)
+        };
+        let most = most_drawn_out(true);
+        assert!(
+            most < MUSCLE_AT_THE_END + 1.0e-6,
+            "drawn out {most:.3} times"
+        );
+        let without = most_drawn_out(false);
+        assert!(without > 2.5, "as drawn, drawn out {without:.2} times");
+    }
+
+    /// A slack fiber pulls on nothing until it is drawn out, then as the longer
+    /// fiber it is: as hard as one drawn taut that is stretched as far. Squeezed,
+    /// it pushes back as before.
+    #[test]
+    fn a_slack_fiber_pulls_on_nothing_until_it_is_drawn_out() {
+        let world = World::new(Materials::default());
+        let taut = Spring {
+            rest: 10.0,
+            stiffness: 100.0,
+            kind: SpringKind::Fiber,
+            layer: TissueLayer::Muscle,
+            ..Spring::default()
+        };
+        let slack = Spring { loose: 2.0, ..taut };
+        let pull = |spring: &Spring, length: f64| {
+            let (stiffness, rest) = world.spring_stiffness_at(spring, length);
+            stiffness * (length - rest)
+        };
+        for length in [10.5, 15.0, 20.0] {
+            assert_eq!(pull(&slack, length), 0.0, "at {length}");
+        }
+        for stretch in [1.05, 1.3, 1.8] {
+            let (longer, shorter) = (pull(&slack, 20.0 * stretch), pull(&taut, 10.0 * stretch));
+            assert!(shorter > 0.0 && (longer - shorter).abs() < 1.0e-9);
+        }
+        assert_eq!(pull(&slack, 8.0), pull(&taut, 8.0));
+        for (drawn, stretched) in [(0.8, 0.8), (1.0, 1.0), (1.7, 1.0), (3.0, 1.5)] {
+            assert_eq!(slack.past_its_slack(drawn), stretched);
+        }
+    }
+
     /// Prints the fibers that the joints between their ends stretch the most as
     /// they turn through their ranges, by joint, and how many are stretched how
     /// far (`cargo test --release --lib print_flesh_over_joints -- --ignored
