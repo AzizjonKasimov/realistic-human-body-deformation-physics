@@ -6,7 +6,7 @@
 //!
 //! A muscle gets stiffer in a straight line with how hard it pulls, up to all
 //! it has (Ateş et al. 2015, doi:10.1016/j.jelekin.2015.02.005). So one number,
-//! how hard each muscle pulls ([`World::pull_of`], from what moves the joints it
+//! how hard each muscle pulls ([`World::joints_pull`], from what moves the joints it
 //! crosses: `JointDrive`), makes its flesh [`FIRMS`] times stiffer still at its
 //! hardest than at rest. That one number fits what was measured in people:
 //! - A belly tensed to a third of its strength pushed back 2.2 to 2.9 times as

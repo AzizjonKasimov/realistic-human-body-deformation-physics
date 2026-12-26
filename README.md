@@ -475,6 +475,24 @@ cargo test --profile quick --lib print_neck_give -- --ignored --nocapture
 
 `print_torn_places` with `RP_EACH=1` tells what stretched each fiber that tore: how far its bones alone would have, how far off them its ends lay, along their bone and across it, how the joints between them were bent, what the arm's punch was doing, and which flesh of the other fighter pressed on it and which way. With `RP_DRAW` it writes twelve moments of one fight round one fiber, with both fighters, for `tools/draw_flesh.py`, and tells which of their parts meet and which pass each other. `print_flesh_over_joints` tells how far each joint's range stretches the flesh over it, and `print_neck_give` how far the neck's joints give, along it and across, after a punch on the head, standing, and down.
 
+A fighter's muscle is as hard as it works (2026-12-26, on the game's fighters; off for the sandbox's boxer; `Materials::muscles_firm_up`, `src/simulation/firm_muscles.rs`). Flesh was as soft whatever its muscle did and moved with its bone as one piece: in 16 random fights that of the arms and legs moved under a millimetre on the bone, but for the forearm's. Now one number for each of a fighter's 21 muscles, how hard it pulls out of all it can, makes its flesh up to eleven times as stiff as at rest, as measured in people ([Physical tissue](docs/INJURY_REFERENCE.md#physical-tissue)). It shows in three ways:
+
+- The flesh swings on after a jolt and rings until that has died away: 2 to 8 mm on the arms and legs of a fighter who boxes, 13 to 23 mm on one who falls knocked out, whose muscles have all let go. His bones do not feel it, so his joints, his punches and a struck head move as they did.
+- Struck or pressed, it gives less: a belly tensed to a third of its strength pushes back 2.6 to 3.5 times as hard as a relaxed one.
+- It is thicker, by 4 to 8 mm on the arms and legs.
+
+It is little to the eye: in a knockout fall the edge of the body lies about 1 cm from where it lay before. `--capture` with `--view working` shows which muscle works, the skin over it the redder the harder.
+
+```powershell
+cargo test --profile quick --lib print_working_muscles -- --ignored --nocapture
+cargo test --profile quick --lib print_the_muscles -- --ignored --nocapture
+cargo test --profile quick --lib print_pressed_muscles -- --ignored --nocapture
+$env:RP_FIRST = "14"; $env:RP_FROM = "780"; $env:RP_TO = "850"; cargo test --profile quick --lib print_muscles_swinging -- --ignored --nocapture
+.\target\release\realistic_physics.exe --capture output\working\frame.png --side --ai-fight 14 --view working --frames 850 --from 700 --every 1 --no-ui --no-label
+```
+
+`print_working_muscles` tells how hard each joint's muscles pull in random fights, and how far their flesh moves on the bones, by what the fighter is doing; `print_the_muscles` how deep each muscle is, how fast it rings, how far it swells and which joints work it; `print_pressed_muscles` how a belly pushes back, by how hard it is tensed; `print_muscles_swinging` how far each muscle of one fighter swings over the steps of one fight; and `print_one_muscle` one muscle step by step.
+
 ## Controls
 
 - Left-drag to swing the selected tool into the body. The tool moves with your pointer like a tool held firmly in hand: swing from outside the body for a hard hit, or hold the tool against the body and keep dragging past it to press harder. The ring marks where your hand is. Damage comes from the tool's shape and weight, its speed when it lands, and how hard you press; it grows steeply with speed, so slow moves only bruise.
