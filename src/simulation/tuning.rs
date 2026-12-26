@@ -100,6 +100,7 @@ named_settings!(
     flesh_keeps_shape,
     flesh_spans_joints,
     fighter_forearm_bones,
+    arms_slide_past,
     fighter_spine,
     spine_stiffness,
     fighter_rib_cage,

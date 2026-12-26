@@ -145,6 +145,29 @@ fn joints_between(world: &World, from: &[usize], to: &[usize]) -> Vec<usize> {
     Vec::new()
 }
 
+/// What the punch of the arm that point `index` is of does, if it is throwing
+/// one.
+fn how_its_punch_goes(world: &World, index: usize) -> &'static str {
+    let point = &world.points[index];
+    let body = usize::from(point.body);
+    let Some(side) = fighter::arm_of_sheet(point.sheet) else {
+        return "";
+    };
+    let Some(rig) = (world.bodies.get(body)).and_then(|state| state.fighter.as_ref()) else {
+        return "";
+    };
+    let limb = world.bones[rig.hands[side.index()]].limb;
+    if world.fist_in_flight(body, limb) {
+        "its punch on its way, "
+    } else if world.punch_landed(body, limb) {
+        "its punch landed, "
+    } else if world.striking(body, limb) {
+        "its punch coming back unlanded, "
+    } else {
+        "no punch of it, "
+    }
+}
+
 /// Which flesh of the other fighter the skin at point `index` lies in, or has in
 /// it, and how deep: the bone each hangs on, and which way it pushes this skin,
 /// as the share of that push along the bone this skin hangs on.
@@ -241,11 +264,12 @@ fn what_stretches(world: &World, index: usize) -> String {
         })
         .collect();
     format!(
-        "its bones alone {:.2}, ends off them {} and {} px; {}; pressed by {}",
+        "its bones alone {:.2}, ends off them {} and {} px; {}; {}pressed by {}",
         distance(at_a, at_b) / (spring.rest * wear.prestretch).max(EPSILON),
         off(a, at_a, &bones_a),
         off(b, at_b, &bones_b),
         bent.join(", "),
+        how_its_punch_goes(world, a),
         [a, b].map(|end| pressed_by(world, end)).join(" / "),
     )
 }

@@ -811,7 +811,9 @@ impl World {
                 let count = outline.points.len();
                 let ia = outline.points[pair.edge];
                 let ib = outline.points[(pair.edge + 1) % count];
-                if (self.points[pair.point].body != self.points[ia].body) != crossing {
+                if (self.points[pair.point].body != self.points[ia].body) != crossing
+                    || (crossing && self.slid_past(&self.points[pair.point], &self.points[ia]))
+                {
                     continue;
                 }
                 let Some((normal, t, separation)) = self.outline_overlap(pair, max_depth) else {
@@ -991,7 +993,8 @@ impl World {
             let outline = &self.outlines[pair.outline];
             let ia = outline.points[pair.edge];
             let ib = outline.points[(pair.edge + 1) % outline.points.len()];
-            if self.points[pair.point].body == self.points[ia].body {
+            let (point, other) = (&self.points[pair.point], &self.points[ia]);
+            if point.body == other.body || self.slid_past(point, other) {
                 continue;
             }
             let pieces =

@@ -711,6 +711,11 @@ pub struct Materials {
     /// (`profile::forearm_bones`), which what presses their skin meets after a
     /// little flesh, rather than one rod in the middle of 4 cm of it.
     pub fighter_forearm_bones: bool,
+    /// Whether a punch that has landed and slid on until its wrist is inside the
+    /// other fighter's head or neck, as a side view shows an arm beside it, goes
+    /// on past it (`World::note_arms_slid_past`), rather than having its skin
+    /// pushed back out of it.
+    pub arms_slide_past: bool,
     /// Whether a side-view fighter's back is built of vertebrae (`spine.rs`):
     /// five in the lower back and the chest's twelve in three blocks, each
     /// turning on the next within a real level's range, bent by
@@ -1021,6 +1026,7 @@ impl Default for Materials {
             flesh_keeps_shape: false,
             flesh_spans_joints: false,
             fighter_forearm_bones: false,
+            arms_slide_past: false,
             fighter_spine: false,
             spine_stiffness: 1.0,
             fighter_rib_cage: false,
