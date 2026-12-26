@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 
 use super::journal::{EventKind, Subject};
-use super::many_falls::{Changed, Judged};
+use super::many_falls::{joint_by_joint, Changed, Judged};
 use super::one_ai::TRUNK_AIMS;
 use super::side_fights::JOINT_FOLDS_DEG;
 use super::training::ACTION_SIZE;
@@ -735,6 +735,7 @@ const ARM_SECONDS: f64 = 3.0;
 #[test]
 fn a_fighter_lying_on_its_arm_keeps_its_shoulder() {
     judge_lying_on_an_arm(&[]).settle();
+    judge_lying_on_an_arm(&joint_by_joint()).settle();
 }
 
 /// Which try slips a joint changes with any change to the body, and only one
@@ -765,6 +766,18 @@ pub(super) fn judge_lying_on_an_arm(changed: &Changed) -> Judged {
         all
     };
     let held = thrashed("as built", None);
+    // A skeleton solved whole slips at no joint, however it is held.
+    if start(Company::Alone, changed).one_skeleton.is_some() {
+        judged.number(
+            held.self_inflicted() == 0 && held.near_slipping() == 0,
+            format!(
+                "in {ARM_TRIES} tries {} joints or bones gave way and joints were near slipping on {} steps",
+                held.self_inflicted(),
+                held.near_slipping()
+            ),
+        );
+        return judged;
+    }
     let once = thrashed("held once a pass", Some("0"));
     let (near, near_once) = (held.near_slipping(), once.near_slipping());
     judged.number(

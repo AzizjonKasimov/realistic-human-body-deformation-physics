@@ -21,6 +21,7 @@ use std::collections::BTreeMap;
 use super::*;
 use crate::inspect::{bare_bones, bone_name, shown, Shown};
 use crate::simulation::journal::{Event, EventKind, Subject};
+use crate::simulation::many_falls::{fighters_on, joint_by_joint};
 use crate::simulation::on_all_cores::in_order;
 
 /// How far apart the fighters stand, hip to hip, in body heights: the one
@@ -356,11 +357,16 @@ fn a_fighter_down_stays_with_its_ai() {
 /// Let go limp onto its knees and its front, a fighter never has a knee's
 /// joint sink to the floor, as its flesh alone would let it (`bony_ends.rs`),
 /// however hard it tips over: the knee comes down onto the bone that bears it
-/// and stops there, 29 mm up at the least, and rests with it higher.
+/// and stops there, 29 mm up at the least, and rests with it higher. A skeleton
+/// solved whole, as the game's fighters have, bears on a knee 53 mm round and
+/// as firm as bone, and on nothing but flesh with that taken from the floor.
 #[test]
 fn a_knee_on_the_floor_bears_on_bone() {
-    let lowest = |tipped: f64| {
-        let mut world = fighters_at(APART);
+    let lowest = |changed: &[(String, String)], bears: bool, tipped: f64| {
+        let mut world = fighters_on(changed, APART);
+        if !bears {
+            world.lift_knees_off_the_floor();
+        }
         for _ in 0..LET_GO {
             step_world(&mut world, &[]);
         }
@@ -376,14 +382,21 @@ fn a_knee_on_the_floor_bears_on_bone() {
         }
         lowest
     };
-    let falls = crate::simulation::on_all_cores::all_in_order(4, |at| {
-        lowest([-10.0, -20.0, -30.0, -40.0][at])
-    });
-    println!("a knee's joint over the floor at the lowest, mm: {falls:.0?}");
-    for up in falls {
-        assert!(
-            (25.0..52.0).contains(&up),
-            "a knee's joint came down to {up:.0} mm over the floor"
-        );
+    let by_joints = joint_by_joint();
+    for (kind, changed, bears, wanted) in [
+        ("solved whole", &[][..], true, 48.0..54.0),
+        ("borne by flesh alone", &[][..], false, 0.0..25.0),
+        ("joint by joint", &by_joints[..], true, 25.0..52.0),
+    ] {
+        let falls = crate::simulation::on_all_cores::all_in_order(4, |at| {
+            lowest(changed, bears, [-10.0, -20.0, -30.0, -40.0][at])
+        });
+        println!("{kind}: a knee's joint over the floor at the lowest, mm: {falls:.0?}");
+        for up in falls {
+            assert!(
+                wanted.contains(&up),
+                "{kind}: a knee's joint came down to {up:.0} mm over the floor"
+            );
+        }
     }
 }

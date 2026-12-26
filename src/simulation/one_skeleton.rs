@@ -25,6 +25,7 @@
 
 use super::reading::fighter_of;
 use super::sides::BonePiece;
+use super::spine::LIMP_DAMPING_SHARE;
 use super::stance::speed_strength;
 use super::*;
 use crate::skeleton::{Answer, Model, Pulls, Skeletons};
@@ -61,6 +62,29 @@ const SEATS: [usize; 4] = [4, 10, 7, 13];
 /// (`stance::JointDrive::activation`).
 const SWITCH_ON: f64 = 0.015;
 const SWITCH_OFF: f64 = 0.05;
+/// What slows a limb's joint whose muscles have let go, in newton metre seconds
+/// a radian: what its own tissues do in a relaxed person. Without it a
+/// knocked-out fighter's leg swung on and on, each swing as wide as the one
+/// before, where a relaxed person's keeps about 0.8 of it (`relaxed.rs`, found on
+/// 2026-12-26). Joints solved one by one need none: there the drag on the flesh
+/// slows the limb, which here only follows its bones.
+/// - A whole relaxed arm swinging about its shoulder is slowed by 0.39, a leg
+///   about its hip by 2.24 (16 men, Minetti et al. 2020,
+///   doi:10.1098/rspb.2020.1410).
+/// - The knee and the elbow: what has the lower leg and the forearm swing as
+///   relaxed people's do (`relaxed.rs`).
+/// - The ankle: enough for a hanging foot not to flap; ours, not measured. The
+///   wrist's own spring and slowing are the skeleton's always.
+fn limp_damping(place: usize) -> f64 {
+    match HINGES[place].split_once('_') {
+        Some((_, "shoulder")) => 0.39,
+        Some((_, "elbow")) => 0.05,
+        Some((_, "hip")) => 2.24,
+        Some((_, "knee")) => 0.3,
+        Some((_, "ankle")) => 0.1,
+        _ => 0.0,
+    }
+}
 
 type Metres = crate::skeleton::Vec2;
 
@@ -89,6 +113,9 @@ struct OnSkeleton {
     /// Each whole foot's toes: its hold, their joint, and the muscles that
     /// press and that lift them.
     toes: Vec<(usize, usize, [usize; 2])>,
+    /// Each of its shapes that a foot stands on: the shape, the foot's hold,
+    /// and which end of the foot it is, its heel, its ball or its toes.
+    soles: Vec<(usize, usize, usize)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -242,6 +269,17 @@ impl World {
                 }
                 found
             });
+            let mut soles = Vec::new();
+            for (hold, held) in self.foot_holds.iter().enumerate() {
+                if self.bones[held.bone].body as usize != body {
+                    continue;
+                }
+                for end in 0..3 {
+                    let name = format!("sole{}_{end}", held.bone - first);
+                    let shape = model.shapes.iter().position(|shape| shape.name == name);
+                    soles.extend(shape.map(|shape| (shape, hold, end)));
+                }
+            }
             // Where its hips are: the root's own place, from the pelvis's
             // ends as they lie.
             let way = |from: Metres, to: Metres, facing: f64| {
@@ -286,6 +324,7 @@ impl World {
                     hinges,
                     seats,
                     toes,
+                    soles,
                 },
                 at,
                 aims,
@@ -348,6 +387,96 @@ impl World {
         true
     }
 
+    /// Sets the skeletons moving with their bodies thrown whole at `velocity`,
+    /// in pixels a second (`World::set_body_velocity`).
+    pub(super) fn throw_skeletons(&mut self, velocity: Vec2) {
+        let metres = self.metres();
+        let h = self.materials.fixed_dt / self.materials.substeps.max(1) as f64;
+        let Some(one) = &mut self.one_skeleton else {
+            return;
+        };
+        for (on, fighter) in one.fighters.iter_mut().zip(&mut one.solved.fighters) {
+            // The hips' own slides, forward and up, and nothing turning.
+            fighter.speed.fill(0.0);
+            fighter.speed[0] = velocity.x * on.facing * metres;
+            fighter.speed[1] = -velocity.y * metres;
+            for bone in &mut on.bones {
+                bone.went = [scale(velocity, h); 2];
+            }
+        }
+    }
+
+    /// Has the floor pass the first skeleton's shins, and so the knees at their
+    /// tops, for the test of what a knee on the floor bears on.
+    #[cfg(test)]
+    pub(super) fn lift_knees_off_the_floor(&mut self) {
+        let shins = fighter_of(self, 0).0.shins;
+        if let Some(one) = &mut self.one_skeleton {
+            let of_bones = one.fighters[0].bones.iter();
+            let links: Vec<usize> = of_bones
+                .filter(|on| shins.contains(&on.bone))
+                .map(|on| on.link)
+                .collect();
+            let fighter = &mut one.solved.fighters[0];
+            for (shape, bits) in one.solved.model.shapes.iter().zip(&mut fighter.bits) {
+                if links.contains(&shape.link) {
+                    *bits = [0; 2];
+                }
+            }
+        }
+    }
+
+    /// Has the joints' ends give as MuJoCo's do as it comes, as in the practice's
+    /// copy until 2026-12-26, for the tests of how firm they are.
+    #[cfg(test)]
+    pub(super) fn soften_joint_ends(&mut self) {
+        if let Some(one) = &mut self.one_skeleton {
+            for joint in &mut one.solved.model.joints {
+                joint.stop = crate::skeleton::Softness {
+                    reference: [0.02, 1.0],
+                    impedance: [0.9, 0.95, 0.001, 0.5, 2.0],
+                };
+            }
+        }
+    }
+
+    /// Holds every joint of the skeletons where it is, their hips too, but for
+    /// those that move the bones `free`, as a table's edge holds a thigh: made
+    /// too heavy to move.
+    #[cfg(test)]
+    pub(super) fn hold_skeleton_but(&mut self, free: &[usize]) {
+        if let Some(one) = &mut self.one_skeleton {
+            let of_bones = one.fighters[0].bones.iter();
+            let links: Vec<usize> = of_bones
+                .filter(|on| free.contains(&on.bone))
+                .map(|on| on.link)
+                .collect();
+            for joint in &mut one.solved.model.joints {
+                if !links.contains(&joint.link) {
+                    joint.armature = 1e9;
+                }
+            }
+        }
+    }
+
+    /// Moves the skeletons up by `up` pixels with their bodies moved by hand.
+    #[cfg(test)]
+    pub(super) fn raise_skeletons(&mut self, up: f64) {
+        let metres = self.metres();
+        let Some(one) = &mut self.one_skeleton else {
+            return;
+        };
+        for (on, fighter) in one.fighters.iter_mut().zip(&mut one.solved.fighters) {
+            fighter.at[1] += up * metres;
+            for bone in &mut on.bones {
+                for end in bone.put.iter_mut().chain(&mut bone.free) {
+                    end.y -= up;
+                }
+            }
+        }
+        one.solved.place();
+    }
+
     /// The step is over, and what shoved its fighters with it.
     pub(super) fn end_skeletons_step(&mut self) {
         if let Some(one) = &mut self.one_skeleton {
@@ -385,6 +514,7 @@ impl World {
         let Some(mut one) = self.one_skeleton.take() else {
             return;
         };
+        one.solved.model.gravity = self.materials.gravity;
         for f in 0..one.fighters.len() {
             one.solved.fighters[f].pushed.fill(0.0);
             self.command_muscles(&mut one, f, h);
@@ -395,7 +525,8 @@ impl World {
             y: self.gravity_px() * h * h,
         };
         let substeps = self.materials.substeps.max(1) as f64;
-        let keep = libm::pow(self.materials.bone_damping, 1.0 / substeps);
+        let bone_keeps = libm::pow(self.materials.bone_damping, 1.0 / substeps);
+        let flesh_keeps = 1.0 / (1.0 + h * self.materials.linear_drag);
         for f in 0..one.fighters.len() {
             for index in 0..one.fighters[f].bones.len() {
                 let on = &mut one.fighters[f].bones[index];
@@ -407,9 +538,17 @@ impl World {
                 let now = [bone.a, bone.b];
                 let mut late = [Vec2::default(); 2];
                 for end in 0..2 {
-                    on.free[end] = add(add(on.put[end], scale(on.went[end], keep)), fall);
-                    let off = subtract(now[end], on.free[end]);
+                    // By itself the bone went a little slower (`integrate_bones`);
+                    // whatever else moved it pushed it.
+                    let goes = |keeps: f64| add(add(on.put[end], scale(on.went[end], keeps)), fall);
+                    let off = subtract(now[end], goes(bone_keeps));
                     late[end] = subtract(off, subtract(was[end], on.put[end]));
+                    // The flesh held to it is moved with it from where that went
+                    // by itself (`integrate_points`), which is slowed less.
+                    // Moved from where the bone went, the flesh of every limb ran
+                    // on ahead of its bone and drew it along, and a limp leg
+                    // swung on and on (2026-12-26).
+                    on.free[end] = goes(flesh_keeps);
                 }
                 on.shoved = (Vec2::default(), 0.0);
                 on.carried = (Vec2::default(), 0.0);
@@ -546,7 +685,8 @@ impl World {
                 Pulls::Joint(j) => fighter.strength[j] = answering.is_none().then_some(now),
                 Pulls::LongMuscle(long) => fighter.long_strength[long] = now,
             }
-            let (stiffness, damping) = if self.muscles_let_go(body, drive.limb) {
+            let let_go = self.muscles_let_go(body, drive.limb);
+            let (stiffness, damping) = if let_go {
                 (0.0, 0.0)
             } else {
                 (drive.stiffness * tone, drive.damping)
@@ -567,6 +707,23 @@ impl World {
                     within: now,
                 });
                 fighter.gains[hinge.servo] = [[0.0; 3]; 2];
+                fighter.gains[hinge.pace] = [[0.0; 3]; 2];
+                continue;
+            }
+            // Its muscles let go, a joint is only slowed, by its own tissues,
+            // which no muscle's strength bounds.
+            if let_go {
+                let slowed = match hinge.pulls {
+                    Pulls::Joint(j) => {
+                        fighter.strength[j] = None;
+                        limp_damping(place)
+                    }
+                    Pulls::LongMuscle(long) => {
+                        fighter.long_strength[long] = [f64::NEG_INFINITY, f64::INFINITY];
+                        drive.damping * LIMP_DAMPING_SHARE
+                    }
+                };
+                fighter.gains[hinge.servo] = [[0.0; 3], [0.0, 0.0, -slowed]];
                 fighter.gains[hinge.pace] = [[0.0; 3]; 2];
                 continue;
             }
@@ -685,12 +842,14 @@ impl World {
     }
 
     /// The substep `h` long is done: the skeletons go on to where it took
-    /// them, and their muscles' work is told to what reads it (`fatigue.rs`).
+    /// them, their muscles' work is told to what reads it (`fatigue.rs`), and
+    /// what the floor bore their feet with to the feet's holds.
     pub(super) fn finish_skeletons(&mut self, h: f64) {
         let Some(mut one) = self.one_skeleton.take() else {
             return;
         };
         one.solved.finish();
+        self.note_floor_under_feet(&one, h);
         let newton_metres = self.newton_metres();
         for (on, fighter) in one.fighters.iter().zip(&one.solved.fighters) {
             let Some(rig) = self.bodies[on.body].fighter.as_ref() else {
@@ -712,6 +871,35 @@ impl World {
             }
         }
         self.one_skeleton = Some(one);
+    }
+
+    /// Notes in each foot's hold what the floor pushed its heel, its ball and
+    /// its toes with over the substep `h` long, and the most it would have held
+    /// them across with. The holds of joints solved one by one push the feet
+    /// themselves (`solve_foot_holds`); here they only tell it, to what reads
+    /// how a foot stands (`feet_on_floor.rs`).
+    fn note_floor_under_feet(&mut self, one: &OneSkeleton, h: f64) {
+        let newton = self.newtons() * h;
+        for (f, on) in one.fighters.iter().enumerate() {
+            for &(shape, hold, end) in &on.soles {
+                let (mut push, mut grip) = (Vec2::default(), 0.0);
+                for contact in &one.solved.contacts {
+                    if contact.from.is_some() || contact.on != (f, shape) {
+                        continue;
+                    }
+                    let [up, across, _] = contact.push;
+                    push.x += contact.across()[0] * across * newton;
+                    push.y -= up * newton;
+                    grip += contact.grip.slide * up * newton;
+                }
+                let hold = &mut self.foot_holds[hold];
+                if end < 2 {
+                    (hold.impulse[end], hold.grip[end]) = (push, grip);
+                } else if let Some(toes) = &mut hold.toes {
+                    (toes.impulse, toes.grip) = (push, grip);
+                }
+            }
+        }
     }
 }
 
@@ -936,6 +1124,157 @@ mod tests {
         all.sort_by(|a, b| b.1 .1.total_cmp(&a.1 .1));
         for (name, ([a, b, c], most)) in all.iter().filter(|(_, (_, most))| *most > 4.0) {
             println!("  {name:<12} {a:5} {b:5} {c:5}   {most:5.1} mm");
+        }
+    }
+
+    /// `cargo test --release --lib print_bones_near_breaking -- --ignored
+    /// --nocapture`: how near random fights (`RP_FIGHTS`, 32, from `RP_FIRST`, 1;
+    /// `RP_SET` for settings) come to breaking a bone: for each kind of bone the
+    /// hardest load it bore, as a share of the one that breaks it. A skeleton
+    /// solved whole does not come apart (`World::crack_in_place`).
+    #[test]
+    #[ignore = "prints how near fights come to breaking a bone; run with --ignored --nocapture"]
+    fn print_bones_near_breaking() {
+        let number = |name: &str, otherwise: usize| -> usize {
+            std::env::var(name).map_or(otherwise, |value| value.parse().expect("a number"))
+        };
+        let (fights, first) = (number("RP_FIGHTS", 32), number("RP_FIRST", 1));
+        let settings = crate::simulation::ai_fighters::tests::ai_settings();
+        let played = crate::simulation::on_all_cores::all_in_order(fights, |index| {
+            let mut world =
+                create_side_fighters_with(Materials::default(), SIDE_FIGHTER_SPACING, &settings);
+            let mut moves = side_fights::RandomMoves::new((first + index) as u64);
+            let dt = world.materials.fixed_dt;
+            let mut most = std::collections::BTreeMap::<String, (f64, usize)>::new();
+            let mut broken = 0;
+            for step in 0..1200 {
+                let mut input = InputState::default();
+                for (body, made) in moves.next_step().into_iter().enumerate() {
+                    input.moves[body] = made.map(|made| (body, made));
+                }
+                world.step(dt, &input, SCENARIO_WIDTH);
+                for bone in &world.bones {
+                    let share = bone.break_load / bone.fracture_impulse.max(EPSILON);
+                    let kept = most.entry(format!("{:?}", bone.part)).or_default();
+                    if share > kept.0 {
+                        *kept = (share, step);
+                    }
+                }
+                broken = world.bones.iter().filter(|bone| bone.fractured).count();
+            }
+            (most, broken)
+        });
+        let mut all = std::collections::BTreeMap::<String, Vec<(f64, usize, usize)>>::new();
+        for (index, (most, broken)) in played.iter().enumerate() {
+            if *broken > 0 {
+                println!("fight {}: {broken} pieces of broken bone", first + index);
+            }
+            for (part, &(share, step)) in most {
+                let shares = all.entry(part.clone()).or_default();
+                shares.push((share, first + index, step));
+            }
+        }
+        println!("{fights} fights: the hardest load on each kind of bone as a share of what breaks it, the hardest three (fight, step), and the middle fight's");
+        for (part, mut shares) in all {
+            shares.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let hardest: Vec<String> = (shares.iter().take(3))
+                .map(|(share, fight, step)| format!("{share:.2} ({fight}, {step})"))
+                .collect();
+            let middle = shares[shares.len() / 2].0;
+            println!("  {part:<12} {}   middle {middle:.2}", hardest.join("  "));
+        }
+    }
+
+    /// `cargo test --release --lib print_breaks_in_fights -- --ignored
+    /// --nocapture`: what becomes of a fight as one of its bones breaks
+    /// (`RP_SIDES`, the settings side by side, `;` between them): each kind of
+    /// bone broken in the left fighter a second and a half in, and for three
+    /// seconds after it the fastest flesh, how far flesh strays off its bones
+    /// and stretches, the steps bone shows through whole skin, and how the
+    /// fighter ends.
+    #[test]
+    #[ignore = "prints what becomes of a fight as a bone breaks; run with --ignored --nocapture"]
+    fn print_breaks_in_fights() {
+        type Pick = fn(&super::super::fighter::Rig) -> usize;
+        let bones: [(&str, Pick); 11] = [
+            ("no bone", |_| usize::MAX),
+            ("forearm", |rig| rig.forearms[0]),
+            ("rear upper arm", |rig| rig.upper_arms[1]),
+            ("thigh", |rig| rig.thighs[0]),
+            ("rear shin", |rig| rig.shins[1]),
+            ("hand", |rig| rig.hands[0]),
+            ("foot", |rig| rig.feet[0]),
+            ("chest", |rig| rig.thoracic),
+            ("neck", |rig| rig.cervical),
+            ("fifth rib", |rig| rig.rib_cage.expect("its ribs").ribs[4]),
+            ("tenth rib", |rig| rig.rib_cage.expect("its ribs").ribs[9]),
+        ];
+        let sides = std::env::var("RP_SIDES").unwrap_or_else(|_| "one_skeleton=true".into());
+        let sides: Vec<Vec<(String, String)>> = (sides.split(';'))
+            .map(|side| crate::parse_settings(&[side.to_string()]).expect("RP_SIDES's settings"))
+            .collect();
+        let told = crate::simulation::on_all_cores::all_in_order(bones.len() * sides.len(), |at| {
+            let ((name, pick), side) = (bones[at / sides.len()], &sides[at % sides.len()]);
+            let mut settings = built_in_body();
+            settings.extend(side.iter().cloned());
+            let mut world = create_side_fighters_with(Materials::default(), 0.6, &settings);
+            let dt = world.materials.fixed_dt;
+            let metres = world.metres();
+            let mut moves = side_fights::RandomMoves::new(3);
+            let (mut fastest, mut shown, mut off, mut stretched) = (0.0f64, 0, 0.0f64, 0.0f64);
+            let mut not_a_number = None;
+            for step in 0..270 {
+                if step == 90 {
+                    let bone = pick(&fighter_of(&world, 0).0);
+                    if let Some(broken) = world.bones.get(bone).copied() {
+                        let hard = broken.fracture_impulse * 1.2;
+                        world.bones[bone].break_load = hard;
+                        world.fracture_bone(bone, 0.5, Vec2 { x: -1.0, y: 0.0 }, hard);
+                    }
+                }
+                let mut input = InputState::default();
+                for (body, made) in moves.next_step().into_iter().enumerate() {
+                    input.moves[body] = made.map(|made| (body, made));
+                }
+                world.step(dt, &input, SCENARIO_WIDTH);
+                if step < 90 {
+                    continue;
+                }
+                let finite = world
+                    .points
+                    .iter()
+                    .all(|point| point.position.y.is_finite());
+                if !finite {
+                    not_a_number = Some(step);
+                    break;
+                }
+                for point in world.points.iter().filter(|point| point.body == 0) {
+                    fastest = fastest.max(distance(point.position, point.previous) * metres / dt);
+                }
+                let strays = crate::inspect::strays(&world);
+                off = off.max(strays[0].off);
+                stretched = stretched.max(strays[0].stretched);
+                shown += u32::from(
+                    crate::inspect::bare_bones(&world)
+                        .iter()
+                        .any(|found| world.bones[found.bone].body == 0 && found.out >= 3.0),
+                );
+            }
+            let ends = if let Some(step) = not_a_number {
+                format!("NOT A NUMBER on step {step}")
+            } else if world.fighter_fallen(0) {
+                "down".into()
+            } else {
+                "on its feet".into()
+            };
+            let side: Vec<String> = side
+                .iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect();
+            format!("  {name:<15} {:<22} flesh {fastest:5.1} m/s, off its bones {off:5.1} px, stretched {stretched:5.1} px; bone shown on {shown} steps; {ends}", side.join(","))
+        });
+        for line in told {
+            println!("{line}");
         }
     }
 

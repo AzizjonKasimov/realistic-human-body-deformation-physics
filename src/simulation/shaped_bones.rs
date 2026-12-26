@@ -1189,6 +1189,76 @@ mod tests {
         assert!((area - 6.0).abs() < 1.0e-9, "{area}");
     }
 
+    /// How deep the skin of fighter `body`'s throat is inside its skull's surface,
+    /// at the deepest, in pixels; 0 for none.
+    fn throat_in_skull(world: &World, throat: &[(usize, usize)], body: usize) -> f64 {
+        let skull = world.bodies[body]
+            .fighter
+            .as_ref()
+            .expect("a fighter")
+            .skull;
+        let outline = world.bone_outline(&world.bones[skull]);
+        (throat.iter())
+            .filter(|&&(_, bone)| bone == skull)
+            .map(|&(point, _)| world.points[point].position)
+            .filter(|&at| inside(&outline, at))
+            .filter_map(|at| nearest_on_outline(&outline, at))
+            .fold(0.0, |most: f64, (_, deep)| most.max(deep))
+    }
+
+    /// `cargo test --release --lib print_chins_in_throats -- --ignored
+    /// --nocapture`: how deep the chin goes into the skin of the throat in random
+    /// fights (`RP_FIGHTS`, 24, from `RP_FIRST`, 1), on several settings side by
+    /// side (`RP_SIDES`, `;` between them; the game's fighters and two joint by
+    /// joint if not): the steps deeper than 0.5, 1, 2 and 3 px, and the deepest
+    /// three with their fights and steps.
+    #[test]
+    #[ignore = "prints how deep chins go into throats; run with --ignored --nocapture"]
+    fn print_chins_in_throats() {
+        let number = |name: &str, otherwise: usize| -> usize {
+            std::env::var(name).map_or(otherwise, |value| value.parse().expect("a number"))
+        };
+        let (fights, first) = (number("RP_FIGHTS", 24), number("RP_FIRST", 1));
+        let sides = std::env::var("RP_SIDES")
+            .unwrap_or_else(|_| "one_skeleton=true;one_skeleton=false".into());
+        for side in sides.split(';') {
+            let changed = crate::parse_settings(&[side.to_string()]).expect("RP_SIDES's settings");
+            let stood = super::super::many_falls::fighters_on(&changed, SIDE_FIGHTER_SPACING);
+            let throat = stood.throat.clone();
+            let played = super::super::on_all_cores::all_in_order(fights, |index| {
+                let mut world = stood.clone();
+                let mut moves = super::super::side_fights::RandomMoves::new((first + index) as u64);
+                let dt = world.materials.fixed_dt;
+                let (mut steps, mut deepest) = ([0u32; 4], (0.0, 0));
+                for step in 0..1200 {
+                    let mut input = InputState::default();
+                    for (body, made) in moves.next_step().into_iter().enumerate() {
+                        input.moves[body] = made.map(|made| (body, made));
+                    }
+                    world.step(dt, &input, SCENARIO_WIDTH);
+                    for body in 0..2 {
+                        let deep = throat_in_skull(&world, &throat, body);
+                        for (count, least) in steps.iter_mut().zip([0.5, 1.0, 2.0, 3.0]) {
+                            *count += u32::from(deep > least);
+                        }
+                        if deep > deepest.0 {
+                            deepest = (deep, step);
+                        }
+                    }
+                }
+                (steps, deepest)
+            });
+            let steps: Vec<u32> = (0..4)
+                .map(|least| played.iter().map(|fight| fight.0[least]).sum())
+                .collect();
+            let mut worst: Vec<(f64, usize, usize)> = (played.iter().enumerate())
+                .map(|(index, fight)| (fight.1 .0, first + index, fight.1 .1))
+                .collect();
+            worst.sort_by(|a, b| b.0.total_cmp(&a.0));
+            println!("{side}: {fights} fights; steps with the throat's skin deeper in the skull than 0.5, 1, 2, 3 px: {steps:?}; deepest (px, fight, step) {:.1?}", &worst[..worst.len().min(4)]);
+        }
+    }
+
     /// A chin driven down into the throat stops on its skin: with a fighter's
     /// head driven at its chest at 3 m/s for a fifth of a second, as when it
     /// falls on its crown, no skin of the throat gets past the skull's surface by
@@ -1226,14 +1296,7 @@ mod tests {
                 skull.previous_a = subtract(skull.a, travel);
                 skull.previous_b = subtract(skull.b, travel);
                 world.step(dt, &InputState::default(), SCENARIO_WIDTH);
-                let outline = world.bone_outline(&world.bones[rig.skull]);
-                for &(point, _) in throat.iter().filter(|&&(_, bone)| bone == rig.skull) {
-                    let at = world.points[point].position;
-                    if inside(&outline, at) {
-                        let (_, deep) = nearest_on_outline(&outline, at).expect("an outline");
-                        deepest = deepest.max(deep);
-                    }
-                }
+                deepest = deepest.max(throat_in_skull(&world, &throat, 0));
             }
             deepest
         };

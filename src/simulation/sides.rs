@@ -936,14 +936,14 @@ mod tests {
     /// most. Held by the gap between its anchors alone, with 18 px of
     /// slack (`fighter_slip_play` 0), the same jabs pull the slack
     /// taut, which reads as a stretch, slips the wrist further, lengthens
-    /// the slack, and tears it.
+    /// the slack, and tears it. (Joints solved one by one: a skeleton solved
+    /// whole slips at none.)
     #[test]
     fn a_fighter_s_slipped_wrist_stays_in_its_socket() {
         let jabbing = |play: f64| {
-            let mut materials = Materials::default();
-            materials.fighter_slip_play = play;
             // Out of each other's reach.
-            let mut world = create_side_fighters_at(materials, 1.2);
+            let mut world = many_falls::fighters_on(&many_falls::joint_by_joint(), 1.2);
+            world.materials.fighter_slip_play = play;
             let rig = world.bodies[0].fighter.clone().unwrap();
             let wrist = rig.hinge(Hinge::Wrist(Side::Lead));
             world.bone_joints[wrist].subluxated = true;
@@ -1019,14 +1019,14 @@ mod tests {
     /// (`World::stretch_under_load`): its anchors pulled twice their rest
     /// gap apart, which slips the neck held as every joint, it holds; pulled
     /// as far as its hold then carries the load that slips the other, it
-    /// slips too.
+    /// slips too. (Joints solved one by one.)
     #[test]
     fn a_soft_neck_slips_by_its_load_not_by_its_give() {
         let slipped = |hertz: f64, stretch: f64| {
-            let mut settings = super::super::ai_fighters::built_in_body();
+            let mut settings = many_falls::joint_by_joint();
             settings.push(("neck_pin_hertz".to_string(), hertz.to_string()));
             // Out of each other's reach.
-            let mut world = create_side_fighters_with(Materials::default(), 1.2, &settings);
+            let mut world = many_falls::fighters_on(&settings, 1.2);
             let rig = world.bodies[0].fighter.clone().unwrap();
             let neck = rig.hinge(Hinge::Neck);
             let joint = world.bone_joints[neck];

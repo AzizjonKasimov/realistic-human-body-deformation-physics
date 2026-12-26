@@ -15,6 +15,7 @@
 //! slowed only by the drag on its flesh and bones, it swings as a person's.
 
 use super::ai_fighters::built_in_body;
+use super::many_falls::joint_by_joint;
 use super::*;
 
 /// How far from hanging straight down the lower leg is let go, in degrees, as
@@ -105,13 +106,16 @@ enum Swings {
 
 /// Knocks a fighter out, or lets its lead arm go, turns it in the air and
 /// lets go of its lead lower leg or forearm, everything else of it held. (The
-/// rear ones swing alike.)
-fn let_go(what: Swings) -> Swung {
+/// rear ones swing alike.) `changed` is laid over its body: on a skeleton solved
+/// whole, as the game's fighters are, or `joint_by_joint`.
+fn let_go(what: Swings, changed: &[(String, String)]) -> Swung {
     let mut materials = Materials {
         reuse_soft_work: true,
         ..Materials::default()
     };
-    crate::apply_settings(&mut materials, &built_in_body()).expect("the AI's own settings");
+    for laid in [&built_in_body()[..], changed] {
+        crate::apply_settings(&mut materials, laid).expect("the AI's own settings");
+    }
     let mut world = create_side_fighter_in(crate::world_frame(), materials);
     let dt = world.materials.fixed_dt;
     let rig = world.bodies[0].fighter.clone().expect("a fighter");
@@ -138,6 +142,7 @@ fn let_go(what: Swings) -> Swung {
         y: world.floor_y() - 300.0 - knee.y,
     };
     turn_fighter(&mut world, knee, lean, up);
+    world.put_on_skeletons();
     match what {
         Swings::LowerLeg => world.drop_fighter(0, f64::INFINITY, 0.0),
         Swings::Forearm => world.let_limb_go(0, world.bones[leg[0]].limb),
@@ -162,13 +167,18 @@ fn let_go(what: Swings) -> Swung {
         })
         .map(|index| (index, world.points[index].position))
         .collect();
-    for (index, _) in &bones {
-        world.bones[*index].mass *= 1000.0;
-    }
+    let whole = materials.one_skeleton;
     let stiff = stiff_period(&world, &leg, world.bones[leg[0]].a);
+    if whole {
+        world.hold_skeleton_but(&leg);
+    } else {
+        for (index, _) in &bones {
+            world.bones[*index].mass *= 1000.0;
+        }
+    }
     let mut angles = vec![hangs(&world)];
     for _ in 0..(WATCHED / dt) as usize {
-        for &(index, [a, b]) in &bones {
+        for &(index, [a, b]) in bones.iter().filter(|_| !whole) {
             let bone = &mut world.bones[index];
             (bone.a, bone.b) = (a, b);
             (bone.previous_a, bone.previous_b) = (lifted(a), lifted(b));
@@ -216,16 +226,20 @@ fn let_go(what: Swings) -> Swung {
 /// al.; 0.70 to 0.81 within a standard deviation of those). The fighter's goes
 /// 1.8 to 1.9 times as far and keeps 0.81 to 0.83, on its own body and on six
 /// built slightly another way. With a hundredth of its braced damping it kept
-/// 0.61, and with a quarter it did not swing back.
+/// 0.61, and with a quarter it did not swing back. The game's fighters, and one
+/// whose joints are solved one by one, as the sandbox's boxer's are.
 #[test]
 fn a_knocked_out_fighters_leg_swings_as_a_relaxed_persons() {
-    let swung = let_go(Swings::LowerLeg);
-    let told = swung.told();
-    assert!((1.6..2.0).contains(&swung.first), "{told}");
-    assert!((0.70..0.87).contains(&swung.kept), "{told}");
-    // Its weight alone turns it, or this is no test of its joints: through this
-    // wide an angle a stiff leg takes 1.05 times as long as through a small one.
-    assert!((1.0..1.2).contains(&swung.slower), "{told}");
+    for changed in [Vec::new(), joint_by_joint()] {
+        let swung = let_go(Swings::LowerLeg, &changed);
+        let told = swung.told();
+        assert!((1.6..2.0).contains(&swung.first), "{changed:?}: {told}");
+        assert!((0.70..0.87).contains(&swung.kept), "{changed:?}: {told}");
+        // Its weight alone turns it, or this is no test of its joints: through
+        // this wide an angle a stiff leg takes 1.05 times as long as through a
+        // small one.
+        assert!((1.0..1.2).contains(&swung.slower), "{changed:?}: {told}");
+    }
 }
 
 /// The forearm of an arm that hangs from a break, or from a torn shoulder,
@@ -235,10 +249,12 @@ fn a_knocked_out_fighters_leg_swings_as_a_relaxed_persons() {
 /// and never swung back.
 #[test]
 fn a_limp_arms_forearm_swings_as_a_relaxed_persons() {
-    let swung = let_go(Swings::Forearm);
-    let told = swung.told();
-    assert!((1.6..2.0).contains(&swung.first), "{told}");
-    assert!((0.70..0.90).contains(&swung.kept), "{told}");
+    for changed in [Vec::new(), joint_by_joint()] {
+        let swung = let_go(Swings::Forearm, &changed);
+        let told = swung.told();
+        assert!((1.6..2.0).contains(&swung.first), "{changed:?}: {told}");
+        assert!((0.70..0.90).contains(&swung.kept), "{changed:?}: {told}");
+    }
 }
 
 /// What is wrong with an arm that hangs limp.

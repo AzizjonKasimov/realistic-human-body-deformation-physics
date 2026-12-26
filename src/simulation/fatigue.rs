@@ -310,6 +310,7 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::profile::{Hinge, Side};
     use crate::scenarios::SCENARIO_WIDTH;
     use crate::simulation::{create_side_fighters_at, InputState, Materials, Move};
 
@@ -318,6 +319,8 @@ mod tests {
     /// A second of a fighter punching again and again.
     #[derive(Clone, Copy, Debug, Default)]
     struct Second {
+        /// What the most tired of each fighter's shoulders' muscles have left.
+        shoulders: [f64; 2],
         /// Both fighters' arms' strength left as it ended, the puncher's
         /// first.
         arms: [f64; 2],
@@ -428,6 +431,18 @@ mod tests {
                         .map_or(1.0, |stamina| stamina.both())
                 };
                 second.arms = [both(0), both(1)];
+                second.shoulders = [0, 1].map(|body| {
+                    let rig = world.bodies[body].fighter.as_ref().expect("a fighter");
+                    let sides = [Side::Lead, Side::Rear];
+                    (sides.iter())
+                        .flat_map(|&side| {
+                            world.bone_joints[rig.hinge(Hinge::Shoulder(side))]
+                                .drive
+                                .muscles
+                        })
+                        .map(|muscles| muscles.capacity())
+                        .fold(1.0, f64::min)
+                });
                 seconds.push(std::mem::take(&mut second));
             }
         }
@@ -478,16 +493,18 @@ mod tests {
             punching,
             resting,
         );
-        println!("second  arms left (puncher, other)  thrown  landed  landing m/s");
+        println!("second  arms left (puncher, other)  thrown  landed  landing m/s  their most tired shoulder muscles");
         for (index, second) in flurry.seconds.iter().enumerate() {
             println!(
-                "{:6}  {:>8.3} {:>8.3}             {:>6}  {:>6}  {:>6.2}",
+                "{:6}  {:>8.3} {:>8.3}             {:>6}  {:>6}  {:>6.2}       {:>8.3} {:>8.3}",
                 index + 1,
                 second.arms[0],
                 second.arms[1],
                 second.thrown,
                 second.landed,
                 second.landing_speed(),
+                second.shoulders[0],
+                second.shoulders[1],
             );
         }
     }
@@ -514,14 +531,16 @@ mod tests {
     }
 
     /// Punching flat out, a fighter's arms tire; resting, they come back. The
-    /// fighter it punches, standing in its guard, hardly tires.
+    /// fighter it punches, standing in its guard, hardly tires. (After 30 s they
+    /// have 0.62 of their strength in engine v0.34 and about 0.58 in v0.35, whose
+    /// AI punches faster and holds its wrists bent.)
     #[test]
     fn a_fighter_punching_flat_out_tires_and_recovers() {
         let flurry = flurry(Materials::default(), 0.62, 0.0, 0.0, 30.0, 30.0);
         let at = |second: usize| flurry.seconds[second - 1];
         let tired = at(30).arms[0];
         assert!(
-            (0.6..0.85).contains(&tired),
+            (0.5..0.85).contains(&tired),
             "after 30 s its arms have {tired:.3}"
         );
         let rested = at(60).arms[0];
@@ -533,12 +552,19 @@ mod tests {
     }
 
     /// A fighter standing in its guard for half a minute keeps nearly all
-    /// its strength: holding the arms up asks little of the shoulders.
+    /// its strength: holding the arms up asks little of the shoulders. The arms
+    /// as a whole have 0.98 left at the least in engine v0.34, and 0.977 in v0.35,
+    /// whose AI holds its wrists bent against their own spring.
     #[test]
     fn a_fighter_standing_in_its_guard_hardly_tires() {
         let flurry = flurry(Materials::default(), 0.78, 0.0, 0.0, 0.0, 30.0);
-        let arms = flurry.seconds[29].arms;
-        assert!(arms.iter().all(|&left| left > 0.98), "{arms:?}");
+        let last = flurry.seconds[29];
+        assert!(
+            last.shoulders.iter().all(|&left| left > 0.95),
+            "the most tired of the shoulders' muscles have {:?}",
+            last.shoulders
+        );
+        assert!(last.arms.iter().all(|&left| left > 0.97), "{:?}", last.arms);
     }
 
     /// Rested all at once, tired muscles come back as far as they do resting

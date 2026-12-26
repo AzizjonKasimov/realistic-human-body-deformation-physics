@@ -13,7 +13,7 @@
 //! bodies ([`BODIES`]), and what it reads with the fault the test is for put
 //! back. `print_judged_falls` measures both again. Tests only.
 
-use super::ai_fighters::built_in_body;
+use super::ai_fighters::{built_in_body, sandbox_ai, sandbox_body, trained_ai};
 use super::*;
 
 /// Settings laid over the body the game's fighters have, as `NAME=VALUE`
@@ -60,16 +60,36 @@ impl Judged {
     }
 }
 
+/// What has [`fighters_on`] build fighters whose joints are solved one by one,
+/// as the sandbox's boxer's are, and not on a skeleton solved whole, as the
+/// game's fighters are since engine v0.35 (`one_skeleton.rs`): for the tests of
+/// those joints, which slip, tear and give where the skeleton's cannot.
+pub(super) fn joint_by_joint() -> Vec<(String, String)> {
+    vec![("one_skeleton".into(), "false".into())]
+}
+
 /// The game's two fighters, `spacing` body heights apart, on the body they
-/// have in the game with `changed` laid over it.
+/// have in the game with `changed` laid over it; or, [`joint_by_joint`], two
+/// built and moved as the sandbox's boxer is.
 pub(super) fn fighters_on(changed: &Changed, spacing: f64) -> World {
-    let mut settings = built_in_body();
+    let mut last = changed
+        .iter()
+        .rev()
+        .filter(|(name, _)| name == "one_skeleton");
+    let by_joints = last.next().is_some_and(|(_, value)| value == "false");
+    let (mut settings, ai) = if by_joints {
+        (sandbox_body(), sandbox_ai())
+    } else {
+        (built_in_body(), trained_ai())
+    };
     settings.extend_from_slice(changed);
     let materials = Materials {
         reuse_soft_work: true,
         ..Materials::default()
     };
-    create_side_fighters_with(materials, spacing, &settings)
+    let mut world = create_side_fighters_with(materials, spacing, &settings);
+    world.hand_fighters_to(ai);
+    world
 }
 
 /// A test that judges many falls, on the game's body with settings laid over.

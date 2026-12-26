@@ -2805,6 +2805,7 @@ impl World {
                 bone.previous_b = subtract(bone.b, travel);
             }
         }
+        self.throw_skeletons(velocity);
     }
 
     /// Holds bone `bone`, a foot, where it stands now, as the friction under
@@ -7426,8 +7427,9 @@ impl World {
         if !self.can_fracture_bone_shape(candidate) {
             return;
         }
-        if candidate.part == BonePart::Foot && self.bone_shape(&candidate).is_some() {
-            self.crack_foot(bone_index, impulse);
+        let whole_foot = candidate.part == BonePart::Foot && self.bone_shape(&candidate).is_some();
+        if whole_foot || self.on_skeleton(bone_index) {
+            self.crack_in_place(bone_index, impulse);
             return;
         }
         if !self.fracture_budget_allows(candidate) {
@@ -8632,18 +8634,17 @@ mod tests {
         );
     }
 
-    /// A side-view fighter of `materials` with the bone `which` names moved
+    /// A side-view fighter of `world`'s with the bone `which` names moved
     /// `by` and its flesh with it by its share, then taken back by the floor
     /// and the world's sides: the world, the bone, and how much further, on
     /// average, the ties of the flesh held wholly to it slipped off their
     /// places on it. Flesh shared with the bone beyond its joint follows that
     /// one too, and is left out.
     fn slip_taken_back(
-        materials: Materials,
+        mut world: World,
         which: fn(&fighter::Rig) -> usize,
         by: impl Fn(&World, &BoneSegment) -> Vec2,
     ) -> (World, usize, f64) {
-        let mut world = fighter::create_side_fighters(materials);
         world.measure_bone_pieces();
         let index = which(world.bodies[0].fighter.as_ref().expect("a fighter"));
         let bone = world.bones[index];
@@ -8680,18 +8681,18 @@ mod tests {
     /// into the floor with its flesh, as a knee forced past its range turns
     /// it in, comes back up with its flesh where it was on it, its muscle
     /// ties no further off their places; lifted alone (`floor_lifts_flesh`
-    /// false), its end came out of its flesh as far as it had sunk.
+    /// false), its end came out of its flesh as far as it had sunk. (Of joints
+    /// solved one by one: the floor is in a skeleton solved whole, and
+    /// `a_stamping_foot_keeps_its_bone_in_its_sole` asks this of it.)
     #[test]
     fn the_floor_lifts_a_fighter_s_sunken_bone_with_its_flesh() {
         let sink = 10.0;
         let slips = [true, false].map(|floor_lifts_flesh| {
-            let materials = Materials {
-                floor_lifts_flesh,
-                ..Materials::default()
-            };
+            let mut fighters = many_falls::fighters_on(&many_falls::joint_by_joint(), 0.78);
+            fighters.materials.floor_lifts_flesh = floor_lifts_flesh;
             // Down until its lower end lies `sink` below the floor.
             let (world, shin, slipped) = slip_taken_back(
-                materials,
+                fighters,
                 |rig| rig.shins[1],
                 |world, bone| Vec2 {
                     x: 0.0,
@@ -8720,29 +8721,31 @@ mod tests {
     #[test]
     fn the_sides_hold_a_fighter_s_foot_off_with_its_flesh() {
         let past = 20.0;
-        let (world, foot, slipped) = slip_taken_back(
-            Materials::default(),
-            |rig| rig.feet[1],
-            |_, bone| Vec2 {
-                x: WORLD_SIDE_MARGIN - past - bone.a.x.min(bone.b.x),
-                y: 0.0,
-            },
-        );
-        let bone = world.bones[foot];
-        let nearest = bone.a.x.min(bone.b.x) - WORLD_SIDE_MARGIN;
-        assert!(nearest > bone.flesh - 0.5, "the foot {nearest:.1} px off");
-        let way = |a: Vec2, b: Vec2| libm::atan2(b.y - a.y, b.x - a.x);
-        let turned = wrap_angle(way(bone.a, bone.b) - way(bone.previous_a, bone.previous_b));
-        let longer = distance(bone.a, bone.b) / distance(bone.home_a, bone.home_b) - 1.0;
-        let by_its_turn = 1.0 / libm::cos(turned) - 1.0;
-        assert!(
-            longer > -0.05 && longer < by_its_turn.max(0.05),
-            "the foot's bone {longer:+.3} longer, turned {turned:.2} rad"
-        );
-        assert!(
-            slipped < 0.2 * past,
-            "the foot's ties slipped {slipped:.2} px further on average, moved back {past:.0} px"
-        );
+        for changed in [Vec::new(), many_falls::joint_by_joint()] {
+            let (world, foot, slipped) = slip_taken_back(
+                many_falls::fighters_on(&changed, 0.78),
+                |rig| rig.feet[1],
+                |_, bone| Vec2 {
+                    x: WORLD_SIDE_MARGIN - past - bone.a.x.min(bone.b.x),
+                    y: 0.0,
+                },
+            );
+            let bone = world.bones[foot];
+            let nearest = bone.a.x.min(bone.b.x) - WORLD_SIDE_MARGIN;
+            assert!(nearest > bone.flesh - 0.5, "the foot {nearest:.1} px off");
+            let way = |a: Vec2, b: Vec2| libm::atan2(b.y - a.y, b.x - a.x);
+            let turned = wrap_angle(way(bone.a, bone.b) - way(bone.previous_a, bone.previous_b));
+            let longer = distance(bone.a, bone.b) / distance(bone.home_a, bone.home_b) - 1.0;
+            let by_its_turn = 1.0 / libm::cos(turned) - 1.0;
+            assert!(
+                longer > -0.05 && longer < by_its_turn.max(0.05),
+                "the foot's bone {longer:+.3} longer, turned {turned:.2} rad"
+            );
+            assert!(
+                slipped < 0.2 * past,
+                "the foot's ties slipped {slipped:.2} px further on average, moved back {past:.0} px"
+            );
+        }
     }
 
     fn average_fragment_velocity(bone: BoneSegment) -> Vec2 {

@@ -1987,17 +1987,91 @@ mod tests {
         reddened
     }
 
+    /// `cargo test --release --lib print_reddened_faces -- --ignored
+    /// --nocapture`: how red and bruised random fights (`RP_FIGHTS`, 24, from
+    /// `RP_FIRST`, 1) leave the heads, on several settings side by side
+    /// (`RP_SIDES`, `;` between them; the game's fighters and two joint by joint if
+    /// not): for each second counted punches on heads, how many points of a
+    /// head are red, and how deep the bruises go; and the arms' strength left.
+    #[test]
+    #[ignore = "prints how red fights leave the heads; run with --ignored --nocapture"]
+    fn print_reddened_faces() {
+        let number = |name: &str, otherwise: usize| -> usize {
+            std::env::var(name).map_or(otherwise, |value| value.parse().expect("a number"))
+        };
+        let (fights, first) = (number("RP_FIGHTS", 24), number("RP_FIRST", 1));
+        let sides = std::env::var("RP_SIDES")
+            .unwrap_or_else(|_| "one_skeleton=true;one_skeleton=false".into());
+        for side in sides.split(';') {
+            let changed = crate::parse_settings(&[side.to_string()]).expect("RP_SIDES's settings");
+            let stood = super::super::many_falls::fighters_on(&changed, SIDE_FIGHTER_SPACING);
+            let settled = [0, 1].map(|body| reddened(&stood, body)[0]);
+            let played = all_in_order(fights, |index| {
+                let mut world = stood.clone();
+                let mut moves = super::super::side_fights::RandomMoves::new((first + index) as u64);
+                let dt = world.materials.fixed_dt;
+                let (mut punches, mut fast) = (0, 0.0);
+                for _ in 0..1200 {
+                    let mut input = InputState::default();
+                    for (body, made) in moves.next_step().into_iter().enumerate() {
+                        input.moves[body] = made.map(|made| (body, made));
+                    }
+                    world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
+                    for punch in world.landed_punches() {
+                        if punch.struck == Struck::Head {
+                            punches += 1;
+                            fast += punch.speed;
+                        }
+                    }
+                }
+                let red = [0, 1].map(|body| reddened(&world, body)[0]);
+                let deep: f64 = (world.points.iter())
+                    .filter(|point| arm_of_sheet(point.sheet).is_none())
+                    .map(|point| point.contusion)
+                    .sum();
+                let arms =
+                    [0, 1].map(|body| world.fighter_stamina(body).map_or(1.0, |left| left.both()));
+                (punches, fast, red, deep, arms)
+            });
+            let punches: usize = played.iter().map(|fight| fight.0).sum();
+            let fast: f64 = played.iter().map(|fight| fight.1).sum();
+            let red: usize = (played.iter())
+                .map(|fight| {
+                    (0..2)
+                        .map(|body| fight.2[body] - settled[body].min(fight.2[body]))
+                        .sum::<usize>()
+                })
+                .sum();
+            let deep: f64 = played.iter().map(|fight| fight.3).sum();
+            let arms: f64 = played
+                .iter()
+                .map(|fight| fight.4[0] + fight.4[1])
+                .sum::<f64>()
+                / (2 * fights) as f64;
+            println!(
+                "{side}: {fights} fights, {punches} punches on heads at {:.2} m/s; {red} points of heads and trunks red at the end ({:.2} a punch), bruised by {deep:.1} in all ({:.3} a punch); arms with {arms:.3} of their strength",
+                fast / punches.max(1) as f64,
+                red as f64 / punches.max(1) as f64,
+                deep / punches.max(1) as f64
+            );
+        }
+    }
+
     /// Crosses thrown from near to nearly as far as a cross reaches go past the
     /// other fighter's hands, held before its face, and land on its head, and
-    /// tear nothing. Eight are judged together (2026-12-23): every one leaves
+    /// tear nothing. Many are judged together (2026-12-23): every one leaves
     /// the arms alone, and is counted once, on the head, or not at all; most
-    /// land, and some redden the face, two of the eight on this body and on the
-    /// one before its whole feet. One cross from one distance, as thrown here
-    /// before, landed and left red or did not by chance after any change.
+    /// land, and some redden the face. One cross from one distance, as thrown
+    /// here before, landed and left red or did not by chance after any change;
+    /// and of eight, two or three reddened the face on the bodies before engine
+    /// v0.35 and none on its, whose fights leave as many red places for each
+    /// punch on the head, 2.8 against 2.5 (`print_reddened_faces`): so
+    /// twenty-four are thrown.
     #[test]
     fn a_punch_goes_past_the_other_fighters_hands() {
-        let thrown = all_in_order(8, |at| {
-            let from = 0.49 + 0.01 * at as f64;
+        const CROSSES: usize = 24;
+        let thrown = all_in_order(CROSSES, |at| {
+            let from = 0.47 + 0.004 * at as f64;
             let mut world = fighters_at(from);
             // (Settling as it was built left a few points of it a little red.)
             let settled = reddened(&world, 1);
@@ -2045,7 +2119,10 @@ mod tests {
                 _ => panic!("a cross from {from:.2} was reported as {landed:?}"),
             }
         }
-        assert!(hits >= 6, "{hits} of 8 crosses landed on the head");
+        assert!(
+            4 * hits >= 3 * CROSSES,
+            "{hits} of {CROSSES} crosses landed on the head"
+        );
         assert!(reds >= 1, "not one of {hits} crosses reddened the head");
     }
 

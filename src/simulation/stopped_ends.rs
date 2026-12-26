@@ -258,7 +258,7 @@ impl World {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use super::super::many_falls::{fighters_on, Changed, Judged, BODIES};
+    use super::super::many_falls::{fighters_on, joint_by_joint, Changed, Judged, BODIES};
     use super::super::on_all_cores::all_in_order;
     use super::super::side_fights::JOINT_FOLDS_DEG;
     use super::*;
@@ -324,7 +324,9 @@ pub(super) mod tests {
     /// past its range in `fall`, its own muscles not pushing it there, in
     /// degrees, and whether it slips out of place or tears. `stood` are two
     /// fighters that have stood for `STANDS`; the floor pushes a hand or foot
-    /// at its stop with the piece before its joint, or `alone`.
+    /// at its stop with the piece before its joint, or `alone`; on a skeleton
+    /// solved whole, whose joints' ends hold with all behind them, `alone` has
+    /// them give as MuJoCo's do as it comes (`World::soften_joint_ends`).
     fn knocked_down(
         stood: &World,
         (made, delay, shove): Fall,
@@ -333,6 +335,7 @@ pub(super) mod tests {
         let mut world = stood.clone();
         if alone {
             world.materials.stops_bear_floor = 0.0;
+            world.soften_joint_ends();
         }
         let rig = world.bodies[1].fighter.clone().expect("a fighter");
         let joints = HINGES.map(|hinge| rig.hinge(hinge));
@@ -366,10 +369,13 @@ pub(super) mod tests {
     /// its stop, so that the wrists and the ankles stay near their ranges.
     /// Pushed alone, the hand or the foot is turned on past them by the body's
     /// weight: a fighter of before, knocked out onto its outstretched arm,
-    /// folded its wrist 65 degrees past its range, and it tore.
+    /// folded its wrist 65 degrees past its range, and it tore. The game's
+    /// fighters, and two whose joints are solved one by one, as the sandbox's
+    /// boxer's are.
     #[test]
     fn a_fighter_knocked_out_onto_a_hand_or_a_foot_keeps_its_joint_near_its_range() {
         judge_falls_onto_ends(&[]).settle();
+        judge_falls_onto_ends(&joint_by_joint()).settle();
     }
 
     /// Finds falls for `FALLS` again, once a new AI's fighters fall otherwise:
