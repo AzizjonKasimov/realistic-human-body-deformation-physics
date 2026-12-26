@@ -48,8 +48,15 @@
 //! have passed; meanwhile it takes the keys later, and for the rest of the
 //! fight a little later than before. Nothing is scripted: the muscles give
 //! less, and whether the fighter dips, staggers, or goes down is the
-//! physics's and the AI's. How deep the lapse goes and how long each part
-//! lasts no study measures: they are the game's, tuned on films.
+//! physics's and the AI's. How long each part lasts no study measures: that
+//! is the game's, tuned on films. How deep the lapse goes
+//! (`Materials::rock_depth`) is set so that about as many dazes end on the
+//! floor as real ones do: the 60 fights' doctors saw 120 concussions, 46 of
+//! them by a knockdown among other signs, 38 in 100 (30 to 47, by so few;
+//! read off Figures 1 and 3 of their preprint, doi:10.1101/
+//! 2020.04.28.20073221). In 126 one-minute bouts of the game (2026-12-26), a
+//! fighter was down within three seconds of 44 in 100 with the game's 1.1, and
+//! of 23 in 100 with 1.
 
 use super::*;
 

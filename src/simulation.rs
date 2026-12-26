@@ -632,8 +632,10 @@ pub struct Materials {
     pub knockout_more_seconds: f64,
     /// How much a blow must change how fast the head turns, in radians a
     /// second, to rock a fighter at even odds (Rowson et al. 2012's 28.3);
-    /// how long a rocked fighter's muscles lose their tone, in seconds; and
-    /// how long it stays dazed (`rocked.rs`).
+    /// how much of its muscles' tone it then loses for each share of
+    /// `knockout_turn` that blow turned its head by (1: four fifths of it
+    /// after a blow that came four fifths of the way to a knockout); how long
+    /// it loses it, in seconds; and how long it stays dazed (`rocked.rs`).
     pub rock_even_odds: f64,
     pub rock_depth: f64,
     pub rock_lapse_seconds: f64,
