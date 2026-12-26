@@ -629,7 +629,7 @@ Which part of a step a change made slower, in the scenarios and in fights, it te
 .\tools\cloud_play.ps1 -Sets "scenes: --phases", "fights: --side-fights 4 --phases --set reuse_soft_work=true" -Engine origin/main, HEAD
 ```
 
-With several commits, a set that times the phases of a step (`--phases`, see [Measure Speed](#measure-speed)) plays on the first and on each other one at the same moment on one computer, since these computers come in two speeds, and prints their phases side by side, the one whose time changed most first. Phones have ARM processors, as these computers do: a change that made the fibers' phase 40% slower on them (2026-12-26) had not shown on this PC.
+With several commits, a set that times the phases of a step (`--phases`, see [Measure Speed](#measure-speed)) plays on the first and on each other one at the same moment on one computer, since these computers come in two speeds, and prints their phases side by side, the one whose time changed most first. Phones have ARM processors, as these computers do: a change that made the fibers' phase 40 to 67% slower on them, and a step 9% (2026-12-26), had not shown on this PC.
 
 The engine's own read-outs (its ignored `print_*` tests), or any other test of its library, run there with:
 
