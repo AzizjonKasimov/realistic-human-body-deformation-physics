@@ -2,6 +2,13 @@
 
 What each version of Human Physics changed, newest first. The game shows its version on the start screen and in its bottom-left corner, and every Short made from the game shows the version it was made with. Only the newest version is online.
 
+## v0.37 (2026-12-26)
+
+- The boxers of Fist of Newton almost never tear their own skin and muscle any more when they punch or fall. In 128 test fights, 19 of their fibers tore where no punch had just hit, before 178.
+- An arm that slides past a head now passes beside it. Before, its skin was pushed out through the face, and the skin behind the fist tore.
+- The muscle down the front of the neck is long enough for how far a head goes back. In a fall on the head, the neck stops after about 2 cm, as far as a real one gives before it breaks. Before, it went 5 to 6 cm into the skull.
+- The sandbox's boxer is as before.
+
 ## v0.36 (2026-12-26)
 
 - The flesh of the boxers in Fist of Newton keeps its shape, as real flesh does: the more it is squeezed, the harder it pushes back, and it no longer turns inside out. Before, the chin went through the soft throat when a boxer bowed his head.
