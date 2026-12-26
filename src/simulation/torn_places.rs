@@ -24,8 +24,10 @@ const WHEN: [&str; 4] = ["against the other", "standing clear", "falling", "down
 /// print_torn_places -- --ignored --nocapture`). `RP_FIGHTS` (default 16),
 /// `RP_FIRST`, `RP_SEED`, and `RP_SECONDS` (default 20) choose the fights, and
 /// `RP_SET` the settings, as `print_folded_joints` takes them. `RP_EACH=1`
-/// prints each tear too: its step, the fiber, how far it was stretched, and
-/// how long before it that fighter was last struck.
+/// prints each tear too: its step, the fiber, how far it was stretched, how
+/// long before it that fighter was last struck, and what stretched it: how far
+/// its bones alone would have, how far off them its ends lay, and how the
+/// joints between them were bent ([`on_its_bones`]).
 #[test]
 #[ignore]
 fn print_torn_places() {
@@ -90,6 +92,97 @@ fn print_torn_places() {
     println!("  the most: {}", most.join(", "));
 }
 
+/// Where the bones alone would have the flesh at point `index` now: at its
+/// tie to one, midway between its ties to several, or where its place on the
+/// skeleton is; and the bones that have it there.
+fn on_its_bones(world: &World, index: usize) -> Option<(Vec2, Vec<usize>)> {
+    let ties: Vec<(Vec2, usize)> = (world.bone_attachments.iter())
+        .filter(|tie| tie.point == index && !tie.broken)
+        .map(|tie| {
+            let bone = &world.bones[tie.bone];
+            let length = bone.rest_length.max(EPSILON);
+            let (tau, sigma) = (tie.t + tie.along / length, tie.across / length);
+            (shaped_bones::on_bone(bone.a, bone.b, tau, sigma), tie.bone)
+        })
+        .collect();
+    if ties.is_empty() {
+        let posture = world.point_holds[index].posture;
+        let bones = (0..2).filter(|&slot| posture.weights[slot] > 0.05);
+        return Some((
+            world.posture_target(index)?,
+            bones.map(|slot| posture.bones[slot]).collect(),
+        ));
+    }
+    let share = 1.0 / ties.len() as f64;
+    let middle = (ties.iter()).fold(Vec2::default(), |sum, tie| add(sum, scale(tie.0, share)));
+    Some((middle, ties.into_iter().map(|(_, bone)| bone).collect()))
+}
+
+/// The joints between the bones `from` and the bones `to`, on the shortest way.
+fn joints_between(world: &World, from: &[usize], to: &[usize]) -> Vec<usize> {
+    let mut ways: Vec<(usize, Vec<usize>)> = from.iter().map(|&bone| (bone, Vec::new())).collect();
+    let mut at = 0;
+    while at < ways.len() {
+        let (bone, way) = ways[at].clone();
+        if to.contains(&bone) && !way.is_empty() {
+            return way;
+        }
+        for (index, joint) in world.bone_joints.iter().enumerate() {
+            let next = match bone {
+                _ if joint.muscle_only || joint.broken => continue,
+                bone if bone == joint.a => joint.b,
+                bone if bone == joint.b => joint.a,
+                _ => continue,
+            };
+            if !ways.iter().any(|(seen, _)| *seen == next) {
+                ways.push((next, way.iter().copied().chain([index]).collect()));
+            }
+        }
+        at += 1;
+    }
+    Vec::new()
+}
+
+/// What stretches fiber `index` now, as a line ([`on_its_bones`]).
+fn what_stretches(world: &World, index: usize) -> String {
+    let (spring, wear) = (&world.springs[index], &world.spring_wear[index]);
+    let ends = [spring.a, spring.b].map(|end| on_its_bones(world, end).map(|on| (end, on)));
+    let [Some((a, (at_a, bones_a))), Some((b, (at_b, bones_b)))] = ends else {
+        return String::from("no bone has it");
+    };
+    let off = |end: usize, at: Vec2| distance(world.points[end].position, at);
+    let mut between = joints_between(world, &bones_a, &bones_b);
+    for bones in [&bones_a, &bones_b] {
+        // An end that two bones share lies over the joint between them.
+        if let [p, q] = bones[..] {
+            between.extend(joints_between(world, &[p], &[q]));
+        }
+    }
+    between.sort_unstable();
+    between.dedup();
+    let bent: Vec<String> = (between.into_iter())
+        .filter(|&joint| !world.bone_joints[joint].fixed)
+        .map(|index| {
+            let joint = &world.bone_joints[index];
+            let turn = soft::JointTurn::of(joint, &world.bones);
+            format!(
+                "{} {:+.0} of {:.0} to {:.0}",
+                crate::inspect::joint_name(world, index),
+                wrap_angle(turn.angle - joint.rest_angle).to_degrees(),
+                joint.min_angle.to_degrees(),
+                joint.max_angle.to_degrees(),
+            )
+        })
+        .collect();
+    format!(
+        "its bones alone {:.2}, ends off them {:.1} and {:.1} px; {}",
+        distance(at_a, at_b) / (spring.rest * wear.prestretch).max(EPSILON),
+        off(a, at_a),
+        off(b, at_b),
+        bent.join(", "),
+    )
+}
+
 /// The fibers torn in fight `seed`, `seconds` long: "skin, hips" and so on,
 /// each with how many tore at each time of [`WHEN`], and a line for each tear.
 fn torn_in(seed: u64, seconds: f64) -> (BTreeMap<String, [u32; 4]>, String) {
@@ -144,7 +237,7 @@ fn torn_in(seed: u64, seconds: f64) -> (BTreeMap<String, [u32; 4]>, String) {
             let side = usize::from(body);
             say!(
                 lines,
-                "    fight {seed}, step {step}: {} [{index}], {:?} {:.2} (limit {:.2}), {}; struck {} steps before, on the {}",
+                "    fight {seed}, step {step}: {} [{index}], {:?} {:.2} (limit {:.2}), {}; struck {} steps before, on the {}; {}",
                 subject_name(&world, event.subject),
                 event.measure,
                 event.value,
@@ -152,6 +245,7 @@ fn torn_in(seed: u64, seconds: f64) -> (BTreeMap<String, [u32; 4]>, String) {
                 WHEN[when],
                 step - struck[side].0,
                 struck[side].1,
+                what_stretches(&world, index),
             );
             let place = subject_name(&world, event.subject);
             let place = place
