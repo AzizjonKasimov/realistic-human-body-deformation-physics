@@ -1,6 +1,6 @@
-# Realistic Physics
+# Human Physics
 
-A no-engine 2D physics sandbox rewritten in Rust. The simulation is kept separate from the renderer so the physics model can be tested, tuned, and shipped on more than one platform, including the web.
+A 2D physics engine for the human body, and a sandbox to try it in, rewritten in Rust with no ready-made engine underneath. Until December 2026 it was called Realistic Physics, the name older videos show. The simulation is kept separate from the renderer so the physics model can be tested, tuned, and shipped on more than one platform, including the web.
 
 **[Play it in your browser](https://azizjonkasimov.github.io/realistic-human-body-deformation-physics/)**: nothing to download, and the simulation runs entirely on your own device. To keep it one tap away, [install it as an app](#install-it-as-an-app) on your phone or computer.
 
@@ -13,7 +13,7 @@ See [docs/DESTRUCTION_ARCHITECTURE.md](docs/DESTRUCTION_ARCHITECTURE.md) for the
 
 ## Demo Videos
 
-[![Watch the latest Realistic Physics video on YouTube](https://img.youtube.com/vi/YSuN8D9t4ZI/hqdefault.jpg)](https://www.youtube.com/watch?v=YSuN8D9t4ZI)
+[![Watch the latest Human Physics video on YouTube](https://img.youtube.com/vi/YSuN8D9t4ZI/hqdefault.jpg)](https://www.youtube.com/watch?v=YSuN8D9t4ZI)
 
 - [I Made My Body Physics Engine More Realistic With Claude Opus 5.5](https://www.youtube.com/watch?v=YSuN8D9t4ZI) (October 2026, v0.4): damage that follows the speed of a blow, the mannequin body, and the browser version.
 - [My Body Physics Engine Got a Big Update](https://youtube.com/shorts/L87wyjLrdNE) (October 2026, v0.4): a 20-second Short rendered by the app itself.

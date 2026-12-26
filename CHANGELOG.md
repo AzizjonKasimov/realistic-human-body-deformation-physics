@@ -1,11 +1,15 @@
 # What's New
 
-What each version of Realistic Physics changed, newest first. The game shows its version on the start screen and in its bottom-left corner, and every Short made from the game shows the version it was made with. Only the newest version is online.
+What each version of Human Physics changed, newest first. The game shows its version on the start screen and in its bottom-left corner, and every Short made from the game shows the version it was made with. Only the newest version is online.
 
 ## v0.35 (2026-12-26)
 
 - The boxers of Fist of Newton have a new skeleton. All its joints are worked out together, as in MuJoCo, the program their AI learned in, so they move here as they learned to. More of their punches land.
 - The sandbox's boxer moves as before.
+
+## v0.34.2 (2026-12-26)
+
+- The engine has a new name: Human Physics. Until now it was called Realistic Physics. Nothing in the simulation changed.
 
 ## v0.34.1 (2026-12-26)
 

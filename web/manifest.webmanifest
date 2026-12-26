@@ -1,7 +1,7 @@
 {
   "id": "./",
-  "name": "Realistic Physics",
-  "short_name": "Realistic Physics",
+  "name": "Human Physics",
+  "short_name": "Human Physics",
   "description": "A 2D simulation of realistic injuries: skin, muscle and bone stretch, tear, break and bleed through real physics, checked against published injury research.",
   "lang": "en",
   "start_url": "./",
