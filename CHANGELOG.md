@@ -2,6 +2,13 @@
 
 What each version of Human Physics changed, newest first. The game shows its version on the start screen and in its bottom-left corner, and every Short made from the game shows the version it was made with. Only the newest version is online.
 
+## v0.39 (2026-12-26)
+
+- The muscles of the boxers in Fist of Newton get hard when they work, as real ones do: the harder a muscle pulls, the less its flesh gives and swings. A tensed belly pushes back about 3 times as hard as a relaxed one. Before, both were equally soft.
+- Their flesh swings a little on the bones after a jolt: 2 to 8 mm on the arms and legs while they box, and 1 to 2 cm on the legs and the belly of a boxer who falls knocked out, since all his muscles let go. Before, most of it moved less than 1 mm.
+- Punches land as often and as hard as before.
+- The sandbox's boxer is as before.
+
 ## v0.38 (2026-12-26)
 
 - The boxing game, Fist of Newton, has six opponents, each with his own look and his own way to fight, a ring with a crowd, and slow motion for the really hard hits.
