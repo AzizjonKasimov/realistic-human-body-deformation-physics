@@ -472,8 +472,7 @@ fn draw_app(app: &AppState) {
     let ctx = RenderContext {
         app,
         palette: Palette {
-            skin_at_work: (app.view_mode == ViewMode::Working)
-                .then_some(rgba(214, 34, 24, 250)),
+            skin_at_work: (app.view_mode == ViewMode::Working).then_some(rgba(214, 34, 24, 250)),
             ..Palette::default()
         },
         width: screen_width(),

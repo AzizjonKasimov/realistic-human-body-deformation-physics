@@ -362,7 +362,7 @@ impl World {
         // fight, with no knife, never has any, and looking through every
         // fiber for them each substep took a fiftieth of its step.
         let ghosts = self.points.iter().any(Point::is_ghost);
-        self.timed("firm muscles", Self::firm_flesh);
+        self.timed("firm muscles", |world| world.firm_flesh(h));
         self.split_step_into_substeps(substeps);
         for substep in 0..substeps {
             // Work kept from an earlier substep no longer holds.
@@ -1666,12 +1666,15 @@ impl World {
             // Where the flesh rests off its place as its muscle shakes, and how
             // much firmer the muscle's work holds it there (`firm_muscles.rs`).
             let of = &self.point_holds[attachment.point].of_muscle;
-            let error = subtract(subtract(place(&point), tie.target(a, b)), of.off);
+            let error = subtract(subtract(place(&point), tie.target(a, b)), of.moved.off());
             let bone_velocity = tie.anchor(
                 scale(subtract(bone.a, bone.previous_a), 1.0 / h),
                 scale(subtract(bone.b, bone.previous_b), 1.0 / h),
             );
-            let speed = subtract(subtract(velocity(&point, h), bone_velocity), of.speed);
+            let speed = subtract(
+                subtract(velocity(&point, h), bone_velocity),
+                of.moved.speed(),
+            );
             let firmer = of.tie_firmness();
             // A bone of the hips or a leg is pulled with its flesh, as heavy
             // as the piece its joints move it as (`World::side_piece`).

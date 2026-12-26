@@ -609,10 +609,12 @@ impl World {
             .map(|turgor| turgor.max(0.0).sqrt())
             .collect();
         let slices = self.vertebrae_slices();
-        // Working flesh keeps to where its place is (`firm_muscles.rs`).
-        let mut places = std::mem::take(&mut self.flesh_places);
-        places.clear();
-        if self.materials.muscles_firm_up {
+        // Working flesh keeps to where its place is (`firm_muscles.rs`), as the
+        // step's last substep finds it.
+        let mut places = Vec::new();
+        if self.materials.muscles_firm_up && self.solver_progress >= 1.0 {
+            places = std::mem::take(&mut self.flesh_places);
+            places.clear();
             places.extend(self.points.iter().map(|point| point.previous));
         }
         for index in 0..self.points.len() {
@@ -659,11 +661,11 @@ impl World {
             let mass = 1.0 / hold.inverse_mass;
             let softness = Softness::of_spring(stiffness, mass, zeta, h);
             // Off its place as its muscle shakes it (`firm_muscles.rs`).
-            let of = &point_hold.of_muscle;
-            let error = subtract(subtract(point.previous, hold.target), of.off);
+            let moved = &point_hold.of_muscle.moved;
+            let error = subtract(subtract(point.previous, hold.target), moved.off());
             let speed = subtract(
                 scale(subtract(point.position, point.previous), 1.0 / h),
-                add(hold.velocity, of.speed),
+                add(hold.velocity, moved.speed()),
             );
             let given = point_hold.posture_impulse;
             let impulse = Vec2 {
@@ -673,7 +675,9 @@ impl World {
             self.point_holds[index].posture_impulse = add(given, impulse);
             self.apply_posture(index, &hold, impulse, h);
         }
-        self.flesh_places = places;
+        if !places.is_empty() {
+            self.flesh_places = places;
+        }
     }
 
     /// Gives point `index` the impulse `impulse` toward its place, and its

@@ -692,7 +692,12 @@ impl World {
     /// world.
     fn back_at(&self, y: f64, behind: Option<usize>) -> f64 {
         if let Some(bone) = behind.map(|bone| &self.bones[bone]) {
-            return lerp(bone.a, bone.b, segment_t(Vec2 { x: bone.a.x, y }, bone.a, bone.b)).x;
+            return lerp(
+                bone.a,
+                bone.b,
+                segment_t(Vec2 { x: bone.a.x, y }, bone.a, bone.b),
+            )
+            .x;
         }
         let near = |bone: &&BoneSegment| {
             bone.part == BonePart::Spine && (midpoint(bone.a, bone.b).y - y).abs() < 40.0

@@ -311,7 +311,7 @@ impl World {
                 rig.move_indices(bones, joints);
             }
             for muscle in &mut state.muscles {
-                muscle.move_indices(bones, joints);
+                muscle.move_indices(bones);
             }
             self.bodies.push(state);
         }

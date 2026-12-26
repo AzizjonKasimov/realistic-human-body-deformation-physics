@@ -2407,13 +2407,12 @@ pub struct World {
     firm_springs: Vec<firm_muscles::Firm>,
     /// The same of each triangle's hold on its area.
     firm_areas: Vec<firm_muscles::Firm>,
-    /// Where the bones have each point's place, as the last substep found them
+    /// Where the bones have each point's place, as the step's last substep found them
     /// (`World::solve_posture`): what working flesh keeps to.
     flesh_places: Vec<Vec2>,
-    /// How far off its place each point's muscle has it rest as the substep
-    /// begins, and how fast that moves, index for index (`OfMuscle::off`); empty
-    /// in such a world too.
-    flesh_off: Vec<firm_muscles::Moved>,
+    /// How far off its place each point's muscle has it rest, index for index
+    /// (`OfMuscle::moved`); empty in such a world too.
+    flesh_moved: Vec<firm_muscles::Moved>,
     /// What the outline's hold owes each bone this substep, as a push at its
     /// middle and a turn about it (`World::give_outline_back`); empty when it
     /// owes none.
@@ -2687,7 +2686,7 @@ impl World {
             firm_springs: Vec::new(),
             firm_areas: Vec::new(),
             flesh_places: Vec::new(),
-            flesh_off: Vec::new(),
+            flesh_moved: Vec::new(),
             outline_back: Vec::new(),
             vessels: Vec::new(),
             organs: Vec::new(),
@@ -5328,7 +5327,11 @@ impl World {
             }
             // Its muscle moving where it rests strains it by nothing
             // (`firm_muscles.rs`).
-            let len = len - self.muscles_part(spring.a, spring.b, delta, len).0;
+            let len = if len > spring.rest {
+                len - self.muscles_part(spring.a, spring.b, delta, len).0
+            } else {
+                len
+            };
             let mut stretch_ratio = len / spring.rest.max(EPSILON);
             // Tissue tires, sets, and strains past how far the body holds it
             // at rest, and tears past what it can bear.
