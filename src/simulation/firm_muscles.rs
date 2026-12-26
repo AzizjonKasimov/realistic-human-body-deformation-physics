@@ -1213,6 +1213,109 @@ mod tests {
         }
     }
 
+    /// Prints how far each muscle of a fighter swings on its bone, the most of
+    /// every ten steps, with how hard it pulls then, over steps `RP_FROM` to `RP_TO`
+    /// of fight `RP_FIRST` (`RP_BODY`, 0 for the left fighter; `RP_AIS` with
+    /// `RP_SET=muscles_firm_up=true` and `RP_SET_AT` for the moment it begins).
+    #[test]
+    #[ignore]
+    fn print_muscles_swinging() {
+        let number = |name: &str, or: usize| -> usize {
+            (std::env::var(name).ok()).map_or(or, |value| value.parse().expect("a number"))
+        };
+        let (body, set_at) = (number("RP_BODY", 1), number("RP_SET_AT", 0));
+        let (from, to) = (number("RP_FROM", 915), number("RP_TO", 1000));
+        let mut world = ai_fighters::tests::fighters_set_from(set_at, SIDE_FIGHTER_SPACING);
+        let (dt, mm) = (world.materials.fixed_dt, world.mm_per_px());
+        let mut moves = RandomMoves::new(number("RP_FIRST", 8) as u64);
+        let count = world.bodies[body].muscles.len();
+        let mut most = vec![(0.0f64, 0.0f64); count];
+        println!(
+            "steps  {}",
+            (world.bodies[body].muscles.iter())
+                .map(|muscle| format!("{:>10.9}", muscle.name))
+                .collect::<String>()
+        );
+        for step in 1..=to {
+            if step == set_at && set_at > 0 {
+                let set = std::env::var("RP_SET").expect("RP_SET with RP_SET_AT");
+                for (name, value) in crate::parse_settings(&[set]).expect("settings") {
+                    world.set_setting(&name, &value).expect("a setting");
+                }
+            }
+            let mut input = InputState::default();
+            for (body, made) in moves.next_step().into_iter().enumerate() {
+                input.moves[body] = made.map(|made| (body, made));
+            }
+            world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
+            if step < from {
+                continue;
+            }
+            for (most, muscle) in most.iter_mut().zip(&world.bodies[body].muscles) {
+                let lag = muscle.lags(LAGS_AT_MOST_MM / mm);
+                let far = hypot(lag.x, lag.y) * mm;
+                if far >= most.0 {
+                    *most = (far, muscle.pull);
+                }
+            }
+            if step % 10 == 0 {
+                let told: String = (most.iter())
+                    .map(|(far, pull)| format!("{far:>5.1}/{pull:.2}"))
+                    .collect();
+                println!("{step:>5}  {told}");
+                most.fill((0.0, 0.0));
+            }
+        }
+    }
+
+    /// Prints a fighter's muscles: how much flesh each has, how deep it is, and
+    /// how fast it rings at rest and pulling its hardest
+    /// (`cargo test --release --lib print_the_muscles -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn print_the_muscles() {
+        let changed = [("muscles_firm_up".into(), "true".into())];
+        let world = many_falls::fighters_on(&changed, SIDE_FIGHTER_SPACING);
+        let mm = world.mm_per_px();
+        let runs = world.shear_runs_at();
+        println!(
+            "{} points, {} fibers, {} bodies; a wave of shear runs at {:.2} m/s in relaxed muscle",
+            world.points.len(),
+            world.springs.len(),
+            world.bodies.len(),
+            runs * mm * 0.001
+        );
+        for (place, muscle) in world.bodies[0].muscles.iter().enumerate() {
+            let of: Vec<&PointHold> = (world.points.iter().zip(&world.point_holds))
+                .filter(|(point, hold)| {
+                    point.body == 0 && usize::from(hold.of_muscle.muscle) == place + 1
+                })
+                .map(|(_, hold)| hold)
+                .collect();
+            let most = of
+                .iter()
+                .map(|hold| hold.of_muscle.lags)
+                .fold(0.0, f32::max);
+            let swells = (of.iter())
+                .map(|hold| hold.of_muscle.swells.abs())
+                .fold(0.0, f32::max);
+            let hertz = runs / (4.0 * muscle.deep);
+            println!(
+                "  {:<20} {:>4} points, {:>4.0} mm deep, rings at {:>4.1} Hz, {:>4.1} at its hardest; lags by {most:.2} of its middle at most, swells {:.1} mm; works at {}",
+                muscle.name,
+                of.len(),
+                muscle.deep * mm,
+                hertz,
+                hertz * (1.0 + FIRMS).sqrt(),
+                f64::from(swells) * mm,
+                (muscle.works.iter())
+                    .map(|&(place, way, share)| format!("{:?} {way} {share}", Hinge::ALL[place]))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+        }
+    }
+
     /// Prints, step by step, one muscle of the fighter that throws a punch: how
     /// hard it pulls, how fast its bone goes, how far its flesh lags by its own
     /// reckoning and how far the skin over it really is off its place
