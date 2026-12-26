@@ -1013,7 +1013,7 @@ impl World {
 }
 
 /// The outward normal of the outline edge from `a` to `b`.
-fn outward_normal(a: Vec2, b: Vec2, outward: f64) -> Option<Vec2> {
+pub(super) fn outward_normal(a: Vec2, b: Vec2, outward: f64) -> Option<Vec2> {
     let along = subtract(b, a);
     let length = hypot(along.x, along.y);
     (length > EPSILON).then(|| Vec2 {

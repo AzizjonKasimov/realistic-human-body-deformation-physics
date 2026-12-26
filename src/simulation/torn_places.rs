@@ -145,6 +145,63 @@ fn joints_between(world: &World, from: &[usize], to: &[usize]) -> Vec<usize> {
     Vec::new()
 }
 
+/// Which flesh of the other fighter the skin at point `index` lies in, or has in
+/// it, and how deep: the bone each hangs on, and which way it pushes this skin,
+/// as the share of that push along the bone this skin hangs on.
+fn pressed_by(world: &World, index: usize) -> String {
+    let hangs_on = |point: usize| world.point_holds[point].posture.bones[0];
+    let own = &world.bones[hangs_on(index)];
+    let along = normalized(subtract(own.b, own.a), Vec2 { x: 1.0, y: 0.0 });
+    let mut found = Vec::new();
+    for outline in &world.outlines {
+        let points = outline.points();
+        for (edge, &a) in points.iter().enumerate() {
+            let b = points[(edge + 1) % points.len()];
+            if world.points[a].layer != TissueLayer::Skin {
+                continue;
+            }
+            let mut lies_in = |point: usize, sign: f64, other: usize| {
+                let (p, q) = (world.points[a].position, world.points[b].position);
+                let line = subtract(q, p);
+                let Some(out) = outline::outward_normal(p, q, outline.outward()) else {
+                    return;
+                };
+                let off = subtract(world.points[point].position, p);
+                let share = dot(off, line) / dot(line, line).max(EPSILON);
+                let deep = -dot(off, out);
+                if (0.0..=1.0).contains(&share) && deep > 0.5 && deep < 32.0 {
+                    found.push(format!(
+                        "{} {deep:.0} deep, {:+.1} along",
+                        crate::inspect::bone_name(world, hangs_on(other)),
+                        sign * dot(out, along)
+                    ));
+                }
+            };
+            let part = |point: usize| (world.points[point].body, world.points[point].sheet);
+            if part(a).0 != part(index).0 && world.parts_meet(part(index), part(a)) {
+                lies_in(index, 1.0, a);
+            }
+            if a == index || b == index {
+                for (point, flesh) in world.points.iter().enumerate() {
+                    if flesh.body != part(index).0
+                        && flesh.layer == TissueLayer::Skin
+                        && flesh.surface_depth < 0.5
+                        && world.parts_meet(part(index), part(point))
+                    {
+                        lies_in(point, -1.0, point);
+                    }
+                }
+            }
+        }
+    }
+    found.dedup();
+    if found.is_empty() {
+        String::from("nothing")
+    } else {
+        found.join(" and ")
+    }
+}
+
 /// What stretches fiber `index` now, as a line ([`on_its_bones`]).
 fn what_stretches(world: &World, index: usize) -> String {
     let (spring, wear) = (&world.springs[index], &world.spring_wear[index]);
@@ -152,7 +209,14 @@ fn what_stretches(world: &World, index: usize) -> String {
     let [Some((a, (at_a, bones_a))), Some((b, (at_b, bones_b)))] = ends else {
         return String::from("no bone has it");
     };
-    let off = |end: usize, at: Vec2| distance(world.points[end].position, at);
+    // How far an end lies off its bones, along the first of them from its `a`
+    // end to its `b`, and across it.
+    let off = |end: usize, at: Vec2, bones: &[usize]| {
+        let bone = &world.bones[bones[0]];
+        let along = normalized(subtract(bone.b, bone.a), Vec2 { x: 1.0, y: 0.0 });
+        let gone = subtract(world.points[end].position, at);
+        format!("{:+.1} {:+.1}", dot(gone, along), cross(along, gone))
+    };
     let mut between = joints_between(world, &bones_a, &bones_b);
     for bones in [&bones_a, &bones_b] {
         // An end that two bones share lies over the joint between them.
@@ -177,11 +241,12 @@ fn what_stretches(world: &World, index: usize) -> String {
         })
         .collect();
     format!(
-        "its bones alone {:.2}, ends off them {:.1} and {:.1} px; {}",
+        "its bones alone {:.2}, ends off them {} and {} px; {}; pressed by {}",
         distance(at_a, at_b) / (spring.rest * wear.prestretch).max(EPSILON),
-        off(a, at_a),
-        off(b, at_b),
+        off(a, at_a, &bones_a),
+        off(b, at_b, &bones_b),
         bent.join(", "),
+        [a, b].map(|end| pressed_by(world, end)).join(" / "),
     )
 }
 
