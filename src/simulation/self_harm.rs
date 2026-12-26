@@ -255,7 +255,7 @@ fn start(company: Company, settings: &[(String, String)]) -> World {
         Company::Alone => fighter,
         Company::Pair(spacing) => side_fighters_from(&fighter, spacing),
     };
-    world.hand_fighters_to_the_ais();
+    world.hand_fighters_to(super::ai_fighters::trained_ai());
     let dt = world.materials.fixed_dt;
     let trace = std::env::var("RP_TRACE").is_ok();
     for step in 0..SETTLE_STEPS {

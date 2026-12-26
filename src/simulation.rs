@@ -508,7 +508,9 @@ pub struct Materials {
     pub joint_floor_passes: usize,
     /// The side-view fighters' skeletons solved whole, as MuJoCo solves the
     /// copy of them their AI practises in, rather than joint by joint
-    /// (`one_skeleton.rs`); a trial, off as built.
+    /// (`one_skeleton.rs`). The game's fighters have it since v0.35
+    /// (`src/trained/free_settings.txt`); the sandbox's boxer, whose bones
+    /// break and come out of joint under the tools, has not.
     pub one_skeleton: bool,
     /// How many of its actions late a movement AI senses its fighter's body
     /// and the other fighter (`World::sensed_late`), where its move, the

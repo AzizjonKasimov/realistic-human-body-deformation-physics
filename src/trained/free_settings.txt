@@ -14,3 +14,4 @@ ai_sees_body=true
 ai_keeps_place=true
 fighter_rib_cage=true
 fighter_whole_feet=true
+one_skeleton=true

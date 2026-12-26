@@ -1583,7 +1583,7 @@ pub fn create_side_fighters_with(
 ) -> World {
     crate::apply_settings(&mut materials, settings).expect("settings checked as given");
     let mut world = side_fighters_from(kept_side_fighter(materials), spacing);
-    world.hand_fighters_to_the_ais();
+    world.hand_fighters_to(super::ai_fighters::trained_ai());
     world
 }
 
@@ -1601,7 +1601,7 @@ pub fn create_lone_boxer(materials: Materials) -> World {
 
 /// [`create_lone_boxer`] with the settings `changed` laid over his body.
 pub(super) fn lone_boxer_on(mut materials: Materials, changed: Vec<(String, String)>) -> World {
-    let mut settings = super::ai_fighters::built_in_body();
+    let mut settings = super::ai_fighters::sandbox_body();
     settings.extend(changed);
     materials.skin_hold_answered = true;
     materials.firm_belly = true;
@@ -1629,7 +1629,7 @@ pub(super) fn lone_boxer_on(mut materials: Materials, changed: Vec<(String, Stri
     if world.materials.firm_belly {
         world.firm_belly();
     }
-    world.hand_fighters_to_the_ais();
+    world.hand_fighters_to(super::ai_fighters::sandbox_ai());
     world
 }
 
@@ -2718,7 +2718,7 @@ mod tests {
         let mut kept = create_side_fighters_at(materials, spacing);
         let body = create_side_fighter_in(crate::world_frame(), kept.materials);
         let mut fresh = side_fighters_from(&body, spacing);
-        fresh.hand_fighters_to_the_ais();
+        fresh.hand_fighters_to(super::super::ai_fighters::trained_ai());
         let alike = |kept: &World, fresh: &World, when: &str| {
             let differ = first_difference(&format!("{kept:?}"), &format!("{fresh:?}"));
             assert!(differ.is_none(), "{when}: {}", differ.unwrap());

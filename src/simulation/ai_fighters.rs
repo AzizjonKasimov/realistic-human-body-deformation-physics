@@ -7,6 +7,11 @@
 //! practising in pairs (`pairs.rs`, and `tools/motion/mujoco`); the mirrored
 //! second fighter is moved as the mirror image of the first.
 //!
+//! The sandbox's boxer has an AI and a body of his own (`sandbox_ai`,
+//! `sandbox_body`): those the game's fighters had until engine v0.35, when
+//! they were put on a skeleton solved whole (`one_skeleton.rs`), which cannot
+//! yet break or come out of joint as his does under the tools.
+//!
 //! The game tells a fighter its moves (`World::command`), and every key goes
 //! straight to the AI, with no rule of the game's around it: a jab or a cross
 //! is asked of the AI at its next action, whatever the fighter is doing, a
@@ -159,20 +164,33 @@ fn settings_in(text: &str) -> Vec<(String, String)> {
 /// read-outs build their fighters with their runs' own settings
 /// (`create_side_fighters_with`).
 pub(crate) fn built_in_body() -> Vec<(String, String)> {
+    body_beside(include_str!("../trained/free_settings.txt"))
+}
+
+/// The body the sandbox's boxer is built on (`fighter::create_lone_boxer`),
+/// the one his own AI learned on (`sandbox_ai`), or, when a tool chose
+/// another AI (`use_ais_from`), its.
+pub(crate) fn sandbox_body() -> Vec<(String, String)> {
+    body_beside(include_str!("../trained/sandbox_settings.txt"))
+}
+
+/// The settings `beside` an AI built in, or those of the AI a tool chose.
+fn body_beside(beside: &str) -> Vec<(String, String)> {
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(chosen) = CHOSEN_AI.get() {
         return chosen.body.clone();
     }
-    settings_in(include_str!("../trained/free_settings.txt"))
+    settings_in(beside)
 }
 
 /// The AI built into the engine for the game's fighters, read once: the
 /// one AI for all moves (`src/trained/free.bin`, `one_ai.rs`; since engine
-/// v0.25 run drive_aim, 2026-12-21: practised in pairs in the MuJoCo copy of
-/// its body, `built_in_body`, its punches paid by what they do to the head,
-/// its fighter got up off the floor by itself), or the AI a tool chose
-/// (`use_ais_from`). Only a world whose fighters it moves reaches it, so a
-/// build that never makes one, such as the sandbox's page, leaves it out.
+/// v0.35 run skel1_same, 2026-12-26: practised in pairs in MuJoCo on the very
+/// skeleton that moves its body, `built_in_body`, its punches paid by what
+/// they do to the head, its fighter got up off the floor by itself), or the
+/// AI a tool chose (`use_ais_from`). Only a world whose fighters it moves
+/// reaches it, so a build that never makes one, such as the sandbox's page,
+/// leaves it out.
 pub(super) fn trained_ai() -> &'static Policy {
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(chosen) = CHOSEN_AI.get() {
@@ -181,6 +199,22 @@ pub(super) fn trained_ai() -> &'static Policy {
     static AI: std::sync::OnceLock<Policy> = std::sync::OnceLock::new();
     AI.get_or_init(|| {
         Policy::from_bytes(include_bytes!("../trained/free.bin")).expect("a trained AI")
+    })
+}
+
+/// The AI built into the engine for the sandbox's boxer
+/// (`src/trained/sandbox.bin`: run toes1_moved, 2026-12-24, which moved the
+/// game's fighters too until engine v0.35), or the AI a tool chose. The Fight
+/// page, which never builds him, leaves it out as his page does the
+/// fighters'.
+pub(super) fn sandbox_ai() -> &'static Policy {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(chosen) = CHOSEN_AI.get() {
+        return &chosen.ai;
+    }
+    static AI: std::sync::OnceLock<Policy> = std::sync::OnceLock::new();
+    AI.get_or_init(|| {
+        Policy::from_bytes(include_bytes!("../trained/sandbox.bin")).expect("a trained AI")
     })
 }
 
@@ -418,9 +452,9 @@ impl std::fmt::Debug for AiMover {
 }
 
 impl AiMover {
-    fn new() -> AiMover {
+    fn new(policy: &'static Policy) -> AiMover {
         AiMover {
-            policy: trained_ai(),
+            policy,
             clip: Clip::Stand,
             settling: SETTLE_STEPS,
             action: None,
@@ -460,13 +494,13 @@ impl AiMover {
 }
 
 impl World {
-    /// Hands every side-view fighter in the world to the AI
+    /// Hands every side-view fighter in the world to the AI `policy`
     /// (`create_side_fighters_with`): it stands a second in its stance, its
     /// hips held, and the AI moves it from then on.
-    pub(super) fn hand_fighters_to_the_ais(&mut self) {
+    pub(super) fn hand_fighters_to(&mut self, policy: &'static Policy) {
         for state in &mut self.bodies {
             if state.fighter.is_some() && state.mover.is_some() {
-                state.ai = Some(AiMover::new());
+                state.ai = Some(AiMover::new(policy));
             }
         }
         self.put_on_skeletons();
