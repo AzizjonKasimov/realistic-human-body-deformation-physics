@@ -1,9 +1,12 @@
 //! The side-view fighters' skeletons moved whole (`crate::skeleton`), as
 //! MuJoCo moves the copy of them their AI practises in, in place of joint by
-//! joint (`Materials::one_skeleton`; a trial of 2026-12-25). It is the very
-//! skeleton they practise on: how much its parts weigh, how firmly its joints
-//! stop and the floor bears it, and how its neck is slowed are all read from the
-//! file the practice's copy is written into (`SKELETON`).
+//! joint (`Materials::one_skeleton`; the game's fighters since v0.35,
+//! 2026-12-26, and not the sandbox's boxer). It is the very skeleton they
+//! practise on: how much its parts weigh, how firmly its joints stop and the
+//! floor bears it, and how its neck is slowed are all read from the file the
+//! practice's copy is written into (`SKELETON`). What the practice never meets,
+//! a joint whose muscles have let go (`limp_damping`) and a bone that breaks
+//! (`World::crack_in_place`), is the engine's own.
 //!
 //! Joint by joint, a fighter's bones are held to each other by soft ties
 //! (`soft.rs`, `sides.rs`, `spine.rs`), its muscles turn two of them against
@@ -25,7 +28,6 @@
 
 use super::reading::fighter_of;
 use super::sides::BonePiece;
-use super::spine::LIMP_DAMPING_SHARE;
 use super::stance::speed_strength;
 use super::*;
 use crate::skeleton::{Answer, Model, Pulls, Skeletons};
@@ -73,8 +75,9 @@ const SWITCH_OFF: f64 = 0.05;
 ///   doi:10.1098/rspb.2020.1410).
 /// - The knee and the elbow: what has the lower leg and the forearm swing as
 ///   relaxed people's do (`relaxed.rs`).
-/// - The ankle: enough for a hanging foot not to flap; ours, not measured. The
-///   wrist's own spring and slowing are the skeleton's always.
+/// - The ankle: enough for a hanging foot not to flap; ours, not measured.
+/// - The wrists, the neck and the back's vertebrae are always slowed by the
+///   skeleton's own.
 fn limp_damping(place: usize) -> f64 {
     match HINGES[place].split_once('_') {
         Some((_, "shoulder")) => 0.39,
@@ -713,17 +716,10 @@ impl World {
             // Its muscles let go, a joint is only slowed, by its own tissues,
             // which no muscle's strength bounds.
             if let_go {
-                let slowed = match hinge.pulls {
-                    Pulls::Joint(j) => {
-                        fighter.strength[j] = None;
-                        limp_damping(place)
-                    }
-                    Pulls::LongMuscle(long) => {
-                        fighter.long_strength[long] = [f64::NEG_INFINITY, f64::INFINITY];
-                        drive.damping * LIMP_DAMPING_SHARE
-                    }
-                };
-                fighter.gains[hinge.servo] = [[0.0; 3], [0.0, 0.0, -slowed]];
+                if let Pulls::Joint(j) = hinge.pulls {
+                    fighter.strength[j] = None;
+                }
+                fighter.gains[hinge.servo] = [[0.0; 3], [0.0, 0.0, -limp_damping(place)]];
                 fighter.gains[hinge.pace] = [[0.0; 3]; 2];
                 continue;
             }
@@ -855,8 +851,13 @@ impl World {
             let Some(rig) = self.bodies[on.body].fighter.as_ref() else {
                 continue;
             };
+            let limp = rig
+                .hinges
+                .map(|joint| self.muscles_let_go(on.body, self.bone_joints[joint].drive.limb));
             for (place, hinge) in on.hinges.iter().enumerate() {
                 let given = match hinge.pulls {
+                    // What slows a limp joint is no muscle (`limp_damping`).
+                    _ if limp[place] => 0.0,
                     Pulls::Joint(j) => fighter.muscles[j] + fighter.answered[j][0],
                     Pulls::LongMuscle(_) => fighter.pulls[hinge.servo] + fighter.pulls[hinge.pace],
                 };

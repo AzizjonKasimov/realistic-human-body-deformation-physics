@@ -140,7 +140,7 @@ const STOP_STIFFNESS: f64 = 6000.0;
 /// at a tensed one). The limbs' joints keep none and need none: the drag on
 /// their flesh and bones alone swings a limp shin and forearm as a relaxed
 /// person's (`relaxed.rs`).
-pub(super) const LIMP_DAMPING_SHARE: f64 = 0.25;
+const LIMP_DAMPING_SHARE: f64 = 0.25;
 
 /// The bones and joints of a back of vertebrae in the world's lists, from the
 /// sacrum up, each bone with the joint under it.

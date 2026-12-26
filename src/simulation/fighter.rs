@@ -1839,6 +1839,7 @@ mod tests {
             .ok()
             .and_then(|spacing| spacing.parse().ok())
             .unwrap_or(1.0);
+        let at: usize = std::env::var("RP_AT").map_or(120, |at| at.parse().expect("a step"));
         let base = fighters_at(spacing);
         let shoves: Vec<(&str, f64, f64)> = [("back", 1.0), ("forward", -1.0)]
             .iter()
@@ -1848,7 +1849,7 @@ mod tests {
             shoves.len(),
             |index| {
                 let (name, way, impulse) = shoves[index];
-                shove_told(base.clone(), name, way * impulse, every)
+                shove_told(base.clone(), name, way * impulse, at, every)
             },
             |_, told| print!("{told}"),
         );
@@ -1861,22 +1862,23 @@ mod tests {
         mut world: World,
         name: &str,
         newton_seconds: f64,
+        at: usize,
         every: Option<usize>,
     ) -> String {
         let mut told = String::new();
         let dt = world.materials.fixed_dt;
         let cm = world.mm_per_px() * 0.1;
         let rig = world.bodies[0].fighter.clone().unwrap();
-        play(&mut world, 0..120, &[]);
+        play(&mut world, 0..at, &[]);
         let feet_home = rig.feet.map(|foot| world.bones[foot].b.x);
         let (mut farthest_foot, mut fell, mut up_after) = (0.0_f64, false, None);
-        let shove = [(120, 0, Move::Shoved(newton_seconds.round() as i32))];
-        for step in 120..120 + (6.0 / dt).round() as usize {
+        let shove = [(at, 0, Move::Shoved(newton_seconds.round() as i32))];
+        for step in at..at + (6.0 / dt).round() as usize {
             play(&mut world, step..step + 1, &shove);
             let down = world.fighter_fallen(0);
             fell |= down;
             if fell && !down && up_after.is_none() {
-                up_after = Some((step - 120) as f64 * dt);
+                up_after = Some((step - at) as f64 * dt);
             }
             if !fell {
                 for (home, &foot) in feet_home.iter().zip(&rig.feet) {

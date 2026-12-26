@@ -452,10 +452,12 @@ mod tests {
     use super::*;
 
     /// A thigh broken twice is still found as it was built: what is drawn by
-    /// it, such as a fighter's shorts, stays where it was.
+    /// it, such as a fighter's shorts, stays where it was. (Joints solved one by
+    /// one: a bone of a skeleton solved whole cracks and stays whole,
+    /// `World::crack_in_place`.)
     #[test]
     fn a_broken_bone_is_found_as_it_was_built() {
-        let mut world = create_side_fighters(Materials::default());
+        let mut world = many_falls::fighters_on(&many_falls::joint_by_joint(), 0.78);
         let right = |bone: &&BoneSegment| bone.body == 1 && bone.part == BonePart::Thigh;
         let thigh = *world.bones.iter().find(right).expect("a thigh");
         let built = world.bone_as_built(1, thigh.sheet, BonePart::Thigh);

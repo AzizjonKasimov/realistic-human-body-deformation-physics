@@ -229,7 +229,9 @@ fn a_fallen_fighter_thuds_once_when_its_body_reaches_the_floor() {
     // and thuds as it lands, not as it goes down. It thuds again only for a
     // fall of its own: one that was getting up again, its lowest part up off
     // the floor (2026-12-23; one shove alone was judged before, and any change
-    // to the body made it a fall the fighter rose from or not).
+    // to the body made it a fall the fighter rose from or not). They stand nearer
+    // each other than a fight begins, with room behind the one shoved: from there
+    // the world's side caught him on his feet (2026-12-26).
     let knockout = rp::Materials {
         knockout_turn: 10.0,
         ..rp::Materials::default()
@@ -244,7 +246,7 @@ fn a_fallen_fighter_thuds_once_when_its_body_reaches_the_floor() {
         plays.push((
             format!("shoved over with {newton_seconds} N s"),
             rp::Materials::default(),
-            rp::SIDE_FIGHTER_SPACING,
+            0.4,
             [(70, 1, rp::Move::Shoved(newton_seconds))],
         ));
     }

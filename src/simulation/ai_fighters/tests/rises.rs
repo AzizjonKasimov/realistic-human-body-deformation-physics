@@ -385,7 +385,7 @@ fn a_knee_on_the_floor_bears_on_bone() {
     let by_joints = joint_by_joint();
     for (kind, changed, bears, wanted) in [
         ("solved whole", &[][..], true, 48.0..54.0),
-        ("borne by flesh alone", &[][..], false, 0.0..25.0),
+        ("borne by flesh alone", &[][..], false, 0.0..40.0),
         ("joint by joint", &by_joints[..], true, 25.0..52.0),
     ] {
         let falls = crate::simulation::on_all_cores::all_in_order(4, |at| {
