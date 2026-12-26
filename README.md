@@ -550,7 +550,7 @@ A change is ready to merge when what it set out to do works and nothing that mus
 
 The second is the round for a release of the engine and the Fight game: against what is live, with the game's side too. Add `-Cloud` to run nearly all of it on GitHub's computers at once, when the engine's branch and the game's are pushed ([Checks On GitHub's Computers](#checks-on-githubs-computers)): about 7 minutes instead of an hour and more.
 
-What must hold: the tests and `verify.ps1`; the browser build simulating as the native one (`parity.ps1`) and still running smoothly on a phone (`touch_check.ps1`, upright and sideways); and, no worse beyond chance, the scenarios' bands and real-life checks across the sweep, the rules every play follows in random blows, and the watchdogs for a body that breaks (a place that is not a number, broken bone gone from the body, a whole bone outside the skin, a whole joint pulled apart, blood that does not add up) in the sweep and in 2000 random blows from each of three seeds. Clearly worse means a significance test flags it (`*`: chance makes a difference that large under 5% of the time, `**` under 1%), and a real-life check a few runs could flip is reported as borderline, not held. The rest may drift and is reported: the other watchdogs, struck flesh faster than twice the tool, the injuries random blows do, the sweep's medians, random fights set fight against fight, the moved-body tests, and the step time against the commit.
+What must hold: the tests and `verify.ps1`; the browser build simulating as the native one (`parity.ps1`) and still running smoothly on a phone (`touch_check.ps1`, upright and sideways); and, no worse beyond chance, the scenarios' bands and real-life checks across the sweep, the rules every play follows in random blows, and the watchdogs for a body that breaks (a place that is not a number, broken bone gone from the body, a whole bone outside the skin, a whole joint pulled apart, blood that does not add up) in the sweep and in 2000 random blows from each of three seeds. Clearly worse means a significance test flags it (`*`: chance makes a difference that large under 5% of the time, `**` under 1%), and a real-life check a few runs could flip is reported as borderline, not held. The rest may drift and is reported: the other watchdogs, struck flesh faster than twice the tool, the injuries random blows do, the sweep's medians, random fights set fight against fight, the moved-body tests, and the step time against the commit, which reads `LOOK` when a step takes over 3% longer.
 
 Two rules hold for the fighters with no allowance for chance. No bone shows through a fighter's unbroken skin: it must read 0 in the 100 random side-view fights and, with `-Fight`, on every step of the game's 63 one-minute bouts, whose tests must also pass on the working tree's engine. The bouts' falls, folded joints, and joints left out or torn are reported beside the commit's.
 
@@ -621,7 +621,15 @@ Any plays of the scenario tool run there too, several sets beside each other:
 .\tools\cloud_play.ps1 -Sets "now: --wild 24", "tried: --wild 24 --try new_way", "fights: --side-fights 100"
 ```
 
-Each set is `NAME: OPTIONS`, the options as `strike_scenarios` takes them, played on the last commit unless `-Engine` names another, on a computer of its own, or shared out over `-Parts` of them for a long one, whose parts the built `strike_scenarios` here joins. It keeps what each set wrote in `output\cloud_play\RUN\NAME` and prints the start of its report. Use it to try a change several ways at once: a set of 384 wild plays (`--wild 24`), or of 50 fights, takes about four minutes, the build included.
+Each set is `NAME: OPTIONS`, the options as `strike_scenarios` takes them, played on the last commit unless `-Engine` names another, or several, on a computer of its own, or shared out over `-Parts` of them for a long one, whose parts the built `strike_scenarios` here joins. It keeps what each set wrote in `output\cloud_play\RUN\NAME` and prints the start of its report. Use it to try a change several ways at once: a set of 384 wild plays (`--wild 24`), or of 50 fights, takes about four minutes, the build included.
+
+Which part of a step a change made slower, in the scenarios and in fights, it tells in about three minutes:
+
+```powershell
+.\tools\cloud_play.ps1 -Sets "scenes: --phases", "fights: --side-fights 4 --phases --set reuse_soft_work=true" -Engine origin/main, HEAD
+```
+
+With several commits, a set that times the phases of a step (`--phases`, see [Measure Speed](#measure-speed)) plays on the first and on each other one at the same moment on one computer, since these computers come in two speeds, and prints their phases side by side, the one whose time changed most first. Phones have ARM processors, as these computers do: a change that made the fibers' phase 40% slower on them (2026-12-26) had not shown on this PC.
 
 The engine's own read-outs (its ignored `print_*` tests), or any other test of its library, run there with:
 

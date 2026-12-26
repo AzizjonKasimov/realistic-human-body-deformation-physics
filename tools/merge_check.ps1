@@ -1029,10 +1029,18 @@ if ($null -ne $sideRows) {
 }
 Add-BoutDrift "The game's bouts: falls and joints"
 Add-Step $drift "The moved-body tests" "moved" (Get-Lines (Join-Path $movedOut "strike_moved_report.txt") "scenarios differ under 1%")
+$speed = Get-Lines (Join-Path $benchOut "report.txt") "^Speedup"
 Add-Step $drift "Speed" "bench" @(
-    Get-Lines (Join-Path $benchOut "report.txt") "^Speedup"
+    $speed
     Get-Lines (Join-Path $repoRoot "output\parity\report.txt") "step time"
 )
+# Both builds are timed at the same moment, so two as fast as each other come out
+# within 1%. The first round of v0.37 (2026-12-26) read 0.92x, for a function that
+# was no longer built into the solver's loop, and called itself ready.
+if ("$speed" -match "^Speedup: ([\d.]+)x" -and [double]$Matches[1] -lt 0.97 -and $exits["bench"] -eq 0) {
+    $rows[$rows.Count - 1].Verdict = "LOOK"
+    $rows[$rows.Count - 1].Details += "a step takes over 3% longer: is it meant to? .\tools\cloud_play.ps1 -Sets `"scenes: --phases`" -Engine $Ref, HEAD tells which part of it"
+}
 
 $verdict = [System.Collections.Generic.List[string]]::new()
 if ($stale) {
@@ -1070,7 +1078,7 @@ foreach ($group in $must, $drift) {
     }
 }
 $blocking = @($rows | Where-Object { $_.Group -eq $must -and $_.Verdict -in "WORSE", "FAILED", "not run" })
-$looks = @($rows | Where-Object { $_.Group -eq $must -and $_.Verdict -eq "LOOK" })
+$looks = @($rows | Where-Object { $_.Verdict -eq "LOOK" })
 $verdict.Add("")
 if ($blocking) {
     $verdict.Add("Not ready by the good-enough rule: $(($blocking | ForEach-Object { $_.Check.ToLower() + ' ' + $_.Verdict.ToLower() }) -join '; '). Fix what got worse before asking to merge, or check in if no fix is in sight; with many things compared, a lone * may be chance, so play it again with other seeds before chasing it.")

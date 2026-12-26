@@ -31,9 +31,10 @@
 $CloudRepo = "AzizjonKasimov/realistic-human-body-deformation-physics"
 $CloudGameRepo = "AzizjonKasimov/realistic-physics-fight"
 $CloudWorkflow = "cloud-check.yml"
-# Four real cores, all alike and as fast as the best of the others, of which
-# many are 1.7 times slower (2026-12-22: 12 side-view fights in 36 to 37 s on
-# each of four, against 35 to 62 s on x64 ones).
+# Four real cores, as fast as the best of the others, of which many are 1.7
+# times slower (2026-12-22: 12 side-view fights in 36 to 37 s on each of four,
+# against 35 to 62 s on x64 ones). They come in two speeds, a quarter apart
+# (2026-12-26), so two builds are timed on one of them at the same moment.
 $CloudComputer = "ubuntu-24.04-arm"
 # The browsers come with the x64 ones alone.
 $CloudBrowserComputer = "ubuntu-latest"
