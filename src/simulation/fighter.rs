@@ -588,17 +588,6 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
         world.mark_bone(rig.hands[side.index()], &marked(hollows), &marked(lines));
     }
 
-    // The two bones of a forearm are half as wide as it is, and reach to the
-    // fist's.
-    if materials.fighter_forearm_bones {
-        for side in Side::BOTH {
-            let [back, front] = profile::forearm_bones(&joints, side);
-            let first = back.len();
-            let (places, flesh) = shaped(Part::Forearm(side), [back, front].concat());
-            world.hollow_bone(rig.forearms[side.index()], &places, &flesh, first);
-        }
-    }
-
     // So do the bones of a whole foot and of its toes fill it (`feet.rs`): the
     // foot's flesh gives as it is pressed, and the front of the boot over the
     // toes is a firm cap that moves with them. Soft, another fighter's body
@@ -619,7 +608,7 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
         let blocks = spine.bones[spine::LUMBAR..].iter().rev();
         for (&block, [back, front]) in blocks.zip(rib_cage::surfaces(&joints)) {
             let (places, flesh) = shaped(Part::Trunk, [back.clone(), front].concat());
-            world.hollow_bone(block, &places, &flesh, back.len());
+            world.cage_bone(block, &places, &flesh, back.len());
         }
     }
 
@@ -699,7 +688,6 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
     // them gives only as far as the flesh between does (`shaped_bones.rs`).
     world.fill_shaped_bones();
     world.cover_rib_cage(rig.cervical);
-    world.cover_forearms();
     world.note_the_throat();
     // The flesh round the head and neck joints, its nearer bone's alone, so
     // that a struck head moves as a head on a neck does.

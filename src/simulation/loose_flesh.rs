@@ -10,10 +10,9 @@
 //! and Kirk 2008, doi:10.1016/j.jbiomech.2008.03.008).
 //!
 //! So here each fiber of muscle between two bones is as long as the farthest its
-//! joints take its ends apart, and each triangle as large as they make it
-//! ([`World::most_over_joints`]), less what real muscle is still stretched there
-//! ([`MUSCLE_AT_THE_END`]). Slack, it pulls on nothing ([`drawn_out`]) and does
-//! not tear.
+//! joints take its ends apart ([`World::longest_over_joints`]), less what real
+//! muscle is still stretched there ([`MUSCLE_AT_THE_END`]). Slack, it pulls on
+//! nothing ([`World::spring_stiffness_at`]) and does not tear.
 //!
 //! The skin needs none of this but on the throat (`face_flesh.rs`): it slides
 //! over the fat, and shares a joint's bend out along the limb, as real skin
@@ -30,28 +29,11 @@ use super::*;
 /// fifth of that length.
 const MUSCLE_AT_THE_END: f64 = 1.2;
 
-/// How stiff slack flesh is taken to be, as a share of what it is drawn out:
-/// next to nothing, so that the solver takes back what it gave while it was
-/// taut, where flesh of no stiffness would be left as it was.
-const SLACK: f64 = 1.0e-9;
-
 /// How many places of a joint's range its flesh is measured at, ends and all.
 const PLACES: usize = 9;
 
 /// The bones that carry a point, each with its share of it.
 type Carried = Vec<(usize, f64)>;
-
-/// How stiff flesh `loose` times as long, or as large, as it was drawn is where
-/// it is `now` and was drawn `rest`, and how far past its slack that is, for
-/// flesh as stiff as `stiffness` were it as long as drawn: slack, it pulls on
-/// nothing, and then as the longer piece it is.
-pub(super) fn drawn_out(stiffness: f64, now: f64, rest: f64, loose: f64) -> (f64, f64) {
-    if now / rest <= loose {
-        (stiffness * SLACK, 0.0)
-    } else {
-        (stiffness / loose, now - rest * loose)
-    }
-}
 
 impl Spring {
     /// How far the fiber is stretched, of its whole length, when it is `drawn`
@@ -66,25 +48,17 @@ impl Spring {
 }
 
 impl World {
-    /// Makes each fiber of muscle over a joint as long, and each triangle of it
-    /// as large, as the joint's range needs (`Materials::flesh_spans_joints`).
-    /// Called once the flesh is bound to the bones and the joints are made.
+    /// Makes each fiber of muscle over a joint as long as the joint's range
+    /// needs (`Materials::flesh_spans_joints`). Called once the flesh is bound
+    /// to the bones and the joints are made.
     pub(super) fn loosen_flesh_over_joints(&mut self) {
         let mut ways = HashMap::new();
-        let loose = |most: f64| (most / MUSCLE_AT_THE_END).max(1.0) as f32;
         for index in 0..self.springs.len() {
-            let spring = self.springs[index];
-            if spring.layer == TissueLayer::Muscle {
-                let (most, _) = self.most_over_joints(&[spring.a, spring.b], &mut ways);
-                self.springs[index].loose = loose(most);
+            if self.springs[index].layer != TissueLayer::Muscle {
+                continue;
             }
-        }
-        for index in 0..self.areas.len() {
-            let area = self.areas[index];
-            if area.layer == TissueLayer::Muscle {
-                let (most, _) = self.most_over_joints(&[area.a, area.b, area.c], &mut ways);
-                self.areas[index].loose = loose(most);
-            }
+            let (longest, _) = self.longest_over_joints(index, &mut ways);
+            self.springs[index].loose = (longest / MUSCLE_AT_THE_END).max(1.0) as f32;
         }
     }
 
@@ -137,23 +111,18 @@ impl World {
         ways
     }
 
-    /// The longest the joints between them make a fiber between the points
-    /// `ends`, or the largest a triangle of them, each joint anywhere in its range
-    /// and the points where their bones carry them, as a share of how it was
-    /// built; and the joints.
-    pub(super) fn most_over_joints(
+    /// The farthest the joints between them take the ends of fiber `index`
+    /// apart, each joint anywhere in its range and its ends where their bones
+    /// carry them, as a share of how far apart they were built; and the joints.
+    pub(super) fn longest_over_joints(
         &self,
-        ends: &[usize],
+        index: usize,
         ways: &mut HashMap<usize, Vec<Option<Vec<(usize, f64)>>>>,
     ) -> (f64, Vec<usize>) {
-        let homes: Vec<Vec2> = ends.iter().map(|&end| self.points[end].home).collect();
-        let size = |places: &[Vec2]| match places {
-            [a, b] => distance(*a, *b),
-            [a, b, c] => signed_area(*a, *b, *c).abs(),
-            _ => 0.0,
-        };
-        let built = size(&homes);
-        let ends: Vec<Carried> = ends.iter().map(|&end| self.carriers(end)).collect();
+        let spring = &self.springs[index];
+        let (a, b) = (self.points[spring.a].home, self.points[spring.b].home);
+        let built = distance(a, b);
+        let ends = [spring.a, spring.b].map(|end| self.carriers(end));
         let Some(&(root, _)) = ends[0].first() else {
             return (1.0, Vec::new());
         };
@@ -193,7 +162,7 @@ impl World {
             }
             at
         };
-        let mut most = built;
+        let mut longest = built;
         let mut turns = vec![0.0; joints.len()];
         for pose in 0..PLACES.pow(joints.len() as u32) {
             let mut left = pose;
@@ -203,12 +172,10 @@ impl World {
                 *turn = held.min_angle + (held.max_angle - held.min_angle) * along;
                 left /= PLACES;
             }
-            let places: Vec<Vec2> = (homes.iter().zip(&ends))
-                .map(|(&home, carried)| placed(home, carried, &turns))
-                .collect();
-            most = most.max(size(&places));
+            let apart = distance(placed(a, &ends[0], &turns), placed(b, &ends[1], &turns));
+            longest = longest.max(apart);
         }
-        (most / built, joints)
+        (longest / built, joints)
     }
 }
 
@@ -232,8 +199,7 @@ mod tests {
             if world.points[world.springs[index].a].body != 0 {
                 continue;
             }
-            let ends = [world.springs[index].a, world.springs[index].b];
-            let (longest, joints) = world.most_over_joints(&ends, &mut ways);
+            let (longest, joints) = world.longest_over_joints(index, &mut ways);
             if joints.is_empty() {
                 continue;
             }

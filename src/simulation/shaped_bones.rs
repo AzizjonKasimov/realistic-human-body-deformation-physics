@@ -95,9 +95,6 @@ const HELD_BY_TOES: f64 = 0.6;
 /// How far from a rib cage, in millimetres, skin still lies over it, under
 /// the muscles of the chest and the back.
 const SKIN_ON_CAGE_MM: f64 = 60.0;
-/// How far from the two bones of a forearm, in millimetres, skin still lies over
-/// them, under its muscles.
-const SKIN_ON_FOREARM_MM: f64 = 32.0;
 /// The fastest the skin over a shaped bone pressed past its floor, or the
 /// bone pressed into the floor or a side of the world, is pushed back out,
 /// in metres a second: Box2D's `contactSpeed`, as the skin holds bones in
@@ -139,11 +136,10 @@ pub struct BoneShape {
     pub flesh: Vec<f64>,
     pub triangles: Vec<[u16; 3]>,
     pub tight: bool,
-    /// For a part of a rib cage or a forearm's two bones, how many places of its
-    /// outline, the first, run along its back; the rest run down its front. Such
-    /// a surface is hollow: the flesh inside it, which lies beside those bones as
-    /// seen here, stays flesh, and no drawing fills it (`rib_cage.rs`). `None`
-    /// for a solid bone.
+    /// For a part of a rib cage, how many places of its outline, the first,
+    /// run along its back; the rest run down its front. Such a part is hollow:
+    /// the flesh inside it stays flesh, and no drawing fills it
+    /// (`rib_cage.rs`). `None` for a solid bone.
     pub back: Option<usize>,
     pub hollows: Vec<Vec<(f64, f64)>>,
     pub lines: Vec<Vec<(f64, f64)>>,
@@ -193,16 +189,10 @@ impl World {
         self.bones[index].shape = self.bone_shapes.len() as u16;
     }
 
-    /// Gives bone `index` a hollow surface, that of the part of a rib cage it
-    /// carries or of the two bones of a forearm, the first `back` of its places
-    /// along its back, as `shape_bone` gives a bone its shape.
-    pub(super) fn hollow_bone(
-        &mut self,
-        index: usize,
-        places: &[Vec2],
-        flesh: &[f64],
-        back: usize,
-    ) {
+    /// Gives bone `index` the hollow surface of the part of a rib cage it
+    /// carries, the first `back` of its places along its back, as `shape_bone`
+    /// gives a bone its shape.
+    pub(super) fn cage_bone(&mut self, index: usize, places: &[Vec2], flesh: &[f64], back: usize) {
         self.shape_bone(index, places, flesh, false);
         if let Some(shape) = self.bone_shapes.last_mut() {
             shape.back = Some(back);
@@ -450,11 +440,22 @@ impl World {
     /// (`bind_posture`).
     pub(super) fn cover_rib_cage(&mut self, neck: usize) {
         let reach = SKIN_ON_CAGE_MM / self.mm_per_px();
-        let mut lines = Vec::new();
+        // The back and the front of each part, as built.
+        let mut lines: Vec<(usize, bool, Vec<Vec2>)> = Vec::new();
         for (index, bone) in self.bones.iter().enumerate() {
-            if bone.part != BonePart::Forearm {
-                lines.extend(self.hollow_lines(index));
-            }
+            let Some(shape) = self.bone_surface(bone) else {
+                continue;
+            };
+            let Some(back) = shape.back else {
+                continue;
+            };
+            let places: Vec<Vec2> = shape
+                .outline
+                .iter()
+                .map(|&(tau, sigma)| on_bone(bone.home_a, bone.home_b, tau, sigma))
+                .collect();
+            lines.push((index, true, places[..back].to_vec()));
+            lines.push((index, false, places[back..].to_vec()));
         }
         let Some(&(first, ..)) = lines.first() else {
             return;
@@ -491,71 +492,6 @@ impl World {
             };
             if gap > EPSILON && gap <= reach && !(back && hangs_on == neck) {
                 self.keep_skin_off(point, index, surface, gap);
-            }
-        }
-    }
-
-    /// The back and the front of bone `index`'s hollow surface as the body was
-    /// built, if it has one (`hollow_bone`): the bone, whether it is the back,
-    /// and its places.
-    fn hollow_lines(&self, index: usize) -> Vec<(usize, bool, Vec<Vec2>)> {
-        let bone = &self.bones[index];
-        let Some((shape, back)) =
-            (self.bone_surface(bone)).and_then(|shape| Some((shape, shape.back?)))
-        else {
-            return Vec::new();
-        };
-        let places: Vec<Vec2> = shape
-            .outline
-            .iter()
-            .map(|&(tau, sigma)| on_bone(bone.home_a, bone.home_b, tau, sigma))
-            .collect();
-        vec![
-            (index, true, places[..back].to_vec()),
-            (index, false, places[back..].to_vec()),
-        ]
-    }
-
-    /// Keeps the skin round each forearm off its two bones
-    /// (`profile::forearm_bones`), as the skin over a rib cage is kept off that:
-    /// each point of it within `SKIN_ON_FOREARM_MM` that is not a clenched
-    /// fist's own. With one rod in the middle of the forearm, a chin or a chest
-    /// that a punch slid along pressed the skin behind the fist 3 cm in, and
-    /// tore it from the fist: 68 of the 102 fibers of skin torn in 128 random
-    /// fights (2026-12-26). Called once the flesh is bound to the bones
-    /// (`bind_posture`) and the fists' is made bone (`fill_shaped_bones`).
-    pub(super) fn cover_forearms(&mut self) {
-        let reach = SKIN_ON_FOREARM_MM / self.mm_per_px();
-        for index in 0..self.bones.len() {
-            let bone = self.bones[index];
-            if bone.part != BonePart::Forearm {
-                continue;
-            }
-            for (_, _, line) in self.hollow_lines(index) {
-                // The line's own side of the forearm.
-                let side = |at: Vec2| bone_frame(bone.home_a, bone.home_b, at).1 > 0.0;
-                let Some(own) = line.first().map(|&place| side(place)) else {
-                    continue;
-                };
-                for point in 0..self.points.len() {
-                    let skin = self.points[point];
-                    if (skin.body, skin.sheet) != (bone.body, bone.sheet)
-                        || skin.layer != TissueLayer::Skin
-                        || skin.surface_depth > 0.5
-                        || skin.pinned
-                        || skin.is_ghost()
-                        || self.point_holds[point].bony
-                        || side(skin.home) != own
-                    {
-                        continue;
-                    }
-                    match nearest_on_line(&line, skin.home) {
-                        Some((surface, gap)) if gap > EPSILON && gap <= reach => {
-                            self.keep_skin_off(point, index, surface, gap);
-                        }
-                        _ => {}
-                    }
-                }
             }
         }
     }

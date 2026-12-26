@@ -711,10 +711,6 @@ pub struct Materials {
     /// joint's whole range (`loose_flesh.rs`), and hangs slack where the joint
     /// is bent the other way, rather than as long as it was drawn.
     pub flesh_spans_joints: bool,
-    /// Whether a side-view fighter's forearms have the width of their two bones
-    /// (`profile::forearm_bones`), which what presses their skin meets after a
-    /// little flesh, rather than one rod in the middle of 4 cm of it.
-    pub fighter_forearm_bones: bool,
     /// Whether a punch that has landed and slid on until its wrist is inside the
     /// other fighter's head or neck, as a side view shows an arm beside it, goes
     /// on past it (`World::note_arms_slid_past`), rather than having its skin
@@ -1030,7 +1026,6 @@ impl Default for Materials {
             back_flesh_give: 0.0,
             flesh_keeps_shape: false,
             flesh_spans_joints: false,
-            fighter_forearm_bones: false,
             arms_slide_past: false,
             fighter_spine: false,
             spine_stiffness: 1.0,
@@ -1432,9 +1427,6 @@ pub struct AreaConstraint {
     /// per metre a sheet of its tissue adds to that (`tissue.rs`).
     pub stiffness: f64,
     pub layer: TissueLayer,
-    /// How many times as large as it was drawn it is, over a joint, as its
-    /// fibers are longer (`Spring::loose`); 1 for all other flesh.
-    pub loose: f32,
     /// The impulse it gave last substep, which warm starts the next.
     pub impulse: f64,
 }
@@ -1451,7 +1443,6 @@ impl Default for AreaConstraint {
             rest_area: 0.0,
             stiffness: 0.0,
             layer: TissueLayer::Skin,
-            loose: 1.0,
             impulse: 0.0,
         }
     }

@@ -60,6 +60,9 @@ const HINGES: [&str; 16] = [
 const STEADY: [usize; 2] = [2, 3];
 /// The trunk's slides, the shoulders' and the hips', by their hinges' places.
 const SEATS: [usize; 4] = [4, 10, 7, 13];
+/// The slides that let the two joints of the neck give along it, the neck's on
+/// the chest and the head's on the neck; the other two let them give across.
+const ALONG_THE_NECK: [&str; 2] = ["neck_pin0", "head_pin1"];
 /// How long muscles take to switch on and off, in seconds
 /// (`stance::JointDrive::activation`).
 const SWITCH_ON: f64 = 0.015;
@@ -203,7 +206,7 @@ impl World {
         if self.materials.neck_pin_room_mm > 0.0 {
             let room = self.materials.neck_pin_room_mm * 0.001;
             for joint in &mut model.joints {
-                if joint.name.contains("_pin") {
+                if ALONG_THE_NECK.contains(&joint.name.as_str()) {
                     joint.range = Some([-room, room]);
                 }
             }
@@ -943,7 +946,7 @@ mod tests {
         let first = number("RP_FIRST").map_or(1, |first| first as u64);
         let seconds = number("RP_SECONDS").unwrap_or(20.0);
         const WHEN: [&str; 3] = ["struck on the head", "standing otherwise", "down"];
-        let mut all: [Vec<[f64; 2]>; 3] = Default::default();
+        let mut all: [Vec<[f64; 4]>; 3] = Default::default();
         in_order(
             fights,
             |index| neck_gives_in(first + index as u64, seconds),
@@ -955,7 +958,10 @@ mod tests {
         );
         println!("how far the neck's joints give, mm, over {fights} fights of {seconds:.0} s:");
         for (when, found) in WHEN.iter().zip(&all) {
-            for (joint, name) in ["neck on the chest", "head on the neck"].iter().enumerate() {
+            for (joint, name) in ["neck, along", "head, along", "neck, across", "head, across"]
+                .iter()
+                .enumerate()
+            {
                 let mut most: Vec<f64> = found.iter().map(|give| give[joint]).collect();
                 most.sort_by(f64::total_cmp);
                 let at = |share: f64| {
@@ -976,17 +982,17 @@ mod tests {
 
     /// The most the neck's joints gave at each of `print_neck_give`'s times in
     /// fight `seed`.
-    fn neck_gives_in(seed: u64, seconds: f64) -> [Vec<[f64; 2]>; 3] {
+    fn neck_gives_in(seed: u64, seconds: f64) -> [Vec<[f64; 4]>; 3] {
         let mut world =
             crate::simulation::ai_fighters::tests::fighters_set_from(0, SIDE_FIGHTER_SPACING);
         let dt = world.materials.fixed_dt;
         let window = (0.25 / dt) as usize;
         let mut moves = crate::simulation::side_fights::RandomMoves::new(seed);
-        let mut found: [Vec<[f64; 2]>; 3] = Default::default();
+        let mut found: [Vec<[f64; 4]>; 3] = Default::default();
         // Of each fighter: when it was struck last, when its present time began
         // and which it is, and the most its joints gave in it.
         let mut struck = [None; 2];
-        let mut now = [(1usize, 0usize, [0.0f64; 2]); 2];
+        let mut now = [(1usize, 0usize, [0.0f64; 4]); 2];
         for step in 1..=(seconds / dt) as usize {
             let mut input = InputState::default();
             for (body, made) in moves.next_step().into_iter().enumerate() {
@@ -1000,7 +1006,7 @@ mod tests {
             }
             let one = world.one_skeleton.as_ref().expect("fighters on skeletons");
             for (on, fighter) in one.fighters.iter().zip(&one.solved.fighters) {
-                let gives = ["neck_pin", "head_pin"].map(|name| {
+                let gives = ["neck_pin0", "head_pin1", "neck_pin1", "head_pin0"].map(|name| {
                     let joints = one.solved.model.joints.iter().enumerate();
                     joints
                         .filter(|(_, joint)| joint.name.starts_with(name))
@@ -1023,7 +1029,7 @@ mod tests {
                     || (when == 0 && struck[body] == Some(step));
                 if over {
                     found[*last].push(*most);
-                    (*last, *since, *most) = (when, step, [0.0; 2]);
+                    (*last, *since, *most) = (when, step, [0.0; 4]);
                 }
                 for (most, give) in most.iter_mut().zip(gives) {
                     *most = most.max(give);

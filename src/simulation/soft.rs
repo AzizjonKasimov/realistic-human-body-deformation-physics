@@ -1840,9 +1840,7 @@ impl World {
         // triangle's rest area (`tissue.rs`).
         let stiffness = area.stiffness * turgor / area.rest_area.abs().max(1.0);
         let keeps_shape = self.materials.flesh_keeps_shape;
-        let (stiffness, error) = if area.loose > 1.0 && now / area.rest_area > 1.0 {
-            loose_flesh::drawn_out(stiffness, now, area.rest_area, f64::from(area.loose))
-        } else if keeps_shape {
+        let (stiffness, error) = if keeps_shape {
             squeeze::squeezed(stiffness, now, area.rest_area)
         } else {
             (stiffness, now - area.rest_area)
