@@ -20,6 +20,10 @@ GROUP = re.compile(
     r"^(easy|normal|hard)\s+(\w+)\s+\d+/\d+/\d+\s+[\d.]+/[\d.]+\s+[\d.]+/[\d.]+\s+(\d+)/(\d+)\s+(\d+)/(\d+)\s+(\d+)/(\d+)\s"
 )
 BONE = re.compile(r"^(easy|normal|hard) (\w+) seed (\d+):\s+([\d.]+)s fighter \d+ bone \d+ out [\d.]+ px")
+# What a game from v0.20 on tells at the end of a bout's line.
+DAZED = re.compile(r"dazed (\d+)/(\d+) times, down after (\d+)/(\d+)")
+# The scripted players who only stand on guard and take punches.
+STILL = ("idle", "target")
 
 
 def read(files):
@@ -36,6 +40,7 @@ def read(files):
                 ended = re.search(r"(KnockedOut|Stopped) \{ down: (\d)", line)
                 won = re.search(r"winner: Some\((\d)\)", line)
                 loser = int(ended.group(2)) if ended else (1 - int(won.group(1)) if won else None)
+                dazed = DAZED.search(line)
                 bouts.append(
                     {
                         "bout": (g[0], g[1], int(g[2])),
@@ -46,6 +51,7 @@ def read(files):
                         "early": bool(ended),
                         "winner": None if loser is None else 1 - loser,
                         "fell": "FELL" in line,
+                        "dazed": tuple(map(int, dazed.groups())) if dazed else None,
                     }
                 )
                 continue
@@ -167,6 +173,27 @@ def main(sides):
     share("O won", lambda bout: bout["winner"] == 1)
     share("ended before the bell", lambda bout: bout["early"])
     share("somebody went down", lambda bout: bout["fell"])
+    # Apart, since they tell different things: a player who only stands and takes
+    # punches goes down by the punches alone, and one who boxes also by losing his
+    # own balance.
+    for title, still in [("  P stood still", True), ("  P boxed", False)]:
+        fought = [[bout for bout in bouts if (bout["bout"][1] in STILL) == still] for _, bouts, *_ in played]
+        if all(fought):
+            hits = [sum(bout["fell"] for bout in bouts) for bouts in fought]
+            p = two_shares(hits[0], len(fought[0]), hits[1], len(fought[1])) if len(fought) == 2 else None
+            row(title, [f"{hit} of {len(bouts)} ({100 * hit / len(bouts):.0f}%)" for hit, bouts in zip(hits, fought)], p)
+    # Real fighters go down with about 4 of 10 concussions (the game's
+    # src/trial.rs, `Tally::dazed`).
+    if all(bout["dazed"] for _, bouts, *_ in played for bout in bouts):
+        row("dazed a bout, P and O together", [f"{sum(sum(bout['dazed'][:2]) for bout in bouts) / len(bouts):.1f}" for _, bouts, *_ in played])
+        told, seen = [], []
+        for _, bouts, *_ in played:
+            dazes = sum(sum(bout["dazed"][:2]) for bout in bouts)
+            downs = sum(sum(bout["dazed"][2:]) for bout in bouts)
+            seen.append((downs, dazes))
+            told.append(f"{downs} of {dazes} ({100 * downs / max(1, dazes):.0f}%)")
+        p = two_shares(*seen[0], *seen[1]) if len(seen) == 2 and seen[0][1] and seen[1][1] else None
+        row("dazes the fighter went down after", told, p)
     counts = [[sum(group[index] for group in groups) for index in range(6)] for *_, groups in played]
     row("steps bone showed through whole skin", [f"{count[0]}/{count[1]} (P/O)" for count in counts])
     row("steps a fallen fighter's joint folded", [f"{count[2]}/{count[3]} (P/O)" for count in counts])

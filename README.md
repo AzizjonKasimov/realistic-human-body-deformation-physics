@@ -588,7 +588,7 @@ A round's 63 bouts are too few to tell whether a change made the fights end soon
 .\tools\cloud_bouts.ps1 -AgainstEngine origin/main -Seeds 4-9
 ```
 
-plays the game's bouts on the last commit (`-Engine`, `-Set` for other settings) and, beside them, on another commit (`-AgainstEngine`) or with other settings (`-AgainstSet muscle_fatigue=20`), two seeds of a level on each computer, and prints both sides' punches, how many of each scripted player's landed hard enough to count, winners, early ends, falls, and bone shown, with how often chance alone would part them that far (`tools\bouts_sum.py`, which also reads any two of the bout trial's printouts by hand). The commits must be on GitHub; the game is the live one unless `-Game` names another. It leaves this PC free and keeps what was played in `output\cloud_bouts`.
+plays the game's bouts on the last commit (`-Engine`, `-Set` for other settings) and, beside them, on another commit (`-AgainstEngine`) or with other settings (`-AgainstSet muscle_fatigue=20`), two seeds of a level on each computer, and prints both sides' punches, how many of each scripted player's landed hard enough to count, winners, early ends, falls (of a player who only stands there and of one who boxes), how many of the dazes a fighter went down after, and bone shown, with how often chance alone would part them that far (`tools\bouts_sum.py`, which also reads any two of the bout trial's printouts by hand). The commits must be on GitHub; the game is the live one unless `-Game` names another. It leaves this PC free and keeps what was played in `output\cloud_bouts`.
 
 Any plays of the scenario tool run there too, several sets beside each other:
 
