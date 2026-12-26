@@ -588,6 +588,17 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
         world.mark_bone(rig.hands[side.index()], &marked(hollows), &marked(lines));
     }
 
+    // The two bones of a forearm are half as wide as it is, and reach to the
+    // fist's.
+    if materials.fighter_forearm_bones {
+        for side in Side::BOTH {
+            let [back, front] = profile::forearm_bones(&joints, side);
+            let first = back.len();
+            let (places, flesh) = shaped(Part::Forearm(side), [back, front].concat());
+            world.hollow_bone(rig.forearms[side.index()], &places, &flesh, first);
+        }
+    }
+
     // So do the bones of a whole foot and of its toes fill it (`feet.rs`): the
     // foot's flesh gives as it is pressed, and the front of the boot over the
     // toes is a firm cap that moves with them. Soft, another fighter's body
@@ -608,7 +619,7 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
         let blocks = spine.bones[spine::LUMBAR..].iter().rev();
         for (&block, [back, front]) in blocks.zip(rib_cage::surfaces(&joints)) {
             let (places, flesh) = shaped(Part::Trunk, [back.clone(), front].concat());
-            world.cage_bone(block, &places, &flesh, back.len());
+            world.hollow_bone(block, &places, &flesh, back.len());
         }
     }
 
@@ -688,12 +699,18 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
     // them gives only as far as the flesh between does (`shaped_bones.rs`).
     world.fill_shaped_bones();
     world.cover_rib_cage(rig.cervical);
+    world.cover_forearms();
     world.note_the_throat();
     // The flesh round the head and neck joints, its nearer bone's alone, so
     // that a struck head moves as a head on a neck does.
     world.unshare_neck_flesh(&rig);
     // The skin of the throat is loose (`face_flesh.rs`).
     world.loosen_the_throat(rig.skull, rig.cervical);
+    // And the muscle over each joint as long as its range needs
+    // (`loose_flesh.rs`).
+    if materials.flesh_spans_joints {
+        world.loosen_flesh_over_joints();
+    }
     // The neck's flesh as soft as it is set (`Materials::neck_flesh_give`).
     if materials.neck_flesh_give > 0.0 && materials.neck_flesh_give != 1.0 {
         world.soften_neck_flesh(&rig, materials.neck_flesh_give);

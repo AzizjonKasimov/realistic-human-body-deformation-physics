@@ -3,13 +3,16 @@
     python tools/draw_flesh.py MOMENTS.jsonl OUT.png [--scale 6] [--cols 4]
         [--below MOMENTS2.jsonl] [--labels TOP,BOTTOM] [--take N]
 
-MOMENTS.jsonl holds one moment a line, as the engine's print_folded_flesh
-writes them with RP_DRAW=FILE: the triangles of the skin and of the muscle
-round a place, each with how large it is against how it was built, the bones,
-and the fibers torn. Each moment is drawn as a panel: the muscle's triangles
-in dark red and the skin's outlines over them, a triangle squeezed under a
-tenth of its built area in yellow, one turned over in bright blue (skin) or
-magenta (muscle), a torn fiber as a white line, and the bones on top.
+MOMENTS.jsonl holds one moment a line, as the engine's print_folded_flesh and
+print_torn_places write them with RP_DRAW=FILE: the triangles of the skin and
+of the muscle round a place, each with how large it is against how it was
+built, the bones, the outlines of those with a shape of their own, and the
+fibers torn. Each moment is drawn as a panel: the muscle's triangles in dark
+red and the skin's outlines over them, a triangle squeezed under a tenth of its
+built area in yellow, one turned over in bright blue (skin) or magenta
+(muscle), a torn fiber as a white line, and the bones on top. print_torn_places
+adds the other fighter's flesh, drawn first in green, and the fiber it follows,
+in bright yellow.
 
 --below draws a second dump's moments in a row under the first, for a before
 above an after; --labels names the two rows; --take draws the first N moments.
@@ -29,6 +32,9 @@ FLAT = (250, 214, 70)
 TURNED = {0: (70, 170, 255), 1: (255, 80, 220)}
 BONE, BONE_EDGE = (238, 234, 222), (60, 54, 50)
 TORN = (255, 255, 255)
+OTHER_MUSCLE, OTHER_MUSCLE_EDGE = (34, 66, 58), (46, 88, 76)
+OTHER_SKIN_EDGE, OTHER_BONE = (110, 176, 150), (170, 210, 194)
+FIBER = (255, 230, 0)
 TEXT = (235, 235, 235)
 
 
@@ -57,6 +63,19 @@ def panel(moment, scale):
     def at(place):
         return ((place[0] - x0) * scale, (place[1] - y0) * scale)
 
+    other = moment.get("other")
+    if other:
+        for layer, fill, edge in (
+            (1, OTHER_MUSCLE, OTHER_MUSCLE_EDGE),
+            (0, None, OTHER_SKIN_EDGE),
+        ):
+            for _, kind, _, *corners in other["triangles"]:
+                if kind == layer:
+                    draw.polygon([at(corner) for corner in corners], fill=fill, outline=edge)
+        for shape in other.get("shapes", []):
+            draw.line([at(place) for place in shape + shape[:1]], fill=OTHER_BONE, width=3)
+        for a, b, radius in other["bones"]:
+            draw.line([at(a), at(b)], fill=OTHER_BONE, width=max(3, int(radius * scale * 0.4)))
     turned = 0
     for layer in (1, 0):
         marked = []
@@ -81,8 +100,12 @@ def panel(moment, scale):
         width = max(3, int(radius * scale * 0.5))
         draw.line([at(a), at(b)], fill=BONE_EDGE, width=width + 2)
         draw.line([at(a), at(b)], fill=BONE, width=width)
+    for shape in moment.get("shapes", []):
+        draw.line([at(place) for place in shape + shape[:1]], fill=BONE, width=3)
     for a, b in moment["torn"]:
         draw.line([at(a), at(b)], fill=TORN, width=3)
+    if "fiber" in moment:
+        draw.line([at(place) for place in moment["fiber"]], fill=FIBER, width=5)
     draw.text((8, 6), f"step {moment['step']}, turned over: {turned}", fill=TEXT, font=font(20))
     return image
 

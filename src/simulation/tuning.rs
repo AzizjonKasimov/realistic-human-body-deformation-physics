@@ -98,6 +98,8 @@ named_settings!(
     neck_flesh_give,
     back_flesh_give,
     flesh_keeps_shape,
+    flesh_spans_joints,
+    fighter_forearm_bones,
     fighter_spine,
     spine_stiffness,
     fighter_rib_cage,

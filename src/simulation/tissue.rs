@@ -374,7 +374,22 @@ impl World {
     /// How stiff `spring` is at length `length`, in newtons per metre, and the
     /// length it pulls toward there: tissue is soft at first and stiffens
     /// sharply once its collagen straightens, as a J-shaped curve.
+    /// Slack flesh pulls on nothing until it is drawn out (`Spring::loose`), and
+    /// then as the longer fiber it is.
     pub(super) fn spring_stiffness_at(&self, spring: &Spring, length: f64) -> (f64, f64) {
+        if spring.loose > 1.0 && length > spring.rest {
+            let loose = f64::from(spring.loose);
+            if length <= spring.rest * loose {
+                return (spring.stiffness * SLACK, length);
+            }
+            let whole = Spring {
+                rest: spring.rest * loose,
+                stiffness: spring.stiffness / loose,
+                loose: 1.0,
+                ..*spring
+            };
+            return self.spring_stiffness_at(&whole, length);
+        }
         let (onset, ratio) = self.materials.stiffening(spring.kind);
         if ratio <= 1.0 || length <= spring.rest * onset {
             return (spring.stiffness, spring.rest);
@@ -416,6 +431,11 @@ impl World {
         (length - attachment.rest).abs() / thickness.max(EPSILON)
     }
 }
+
+/// How stiff a slack fiber is taken to be, as a share of what it is drawn out:
+/// next to nothing, so that the solver takes back what it gave while it was
+/// taut, where a fiber of no stiffness would be left as it was.
+const SLACK: f64 = 1.0e-9;
 
 /// How many passes the stretched skin takes to settle as the body is built.
 const SKIN_SETTLE_PASSES: usize = 300;

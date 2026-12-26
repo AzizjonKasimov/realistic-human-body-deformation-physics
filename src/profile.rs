@@ -913,6 +913,41 @@ pub(crate) fn fist_outline(joints: &Joints, side: Side) -> Vec<Place> {
         .collect()
 }
 
+/// How far the two bones of the forearm reach to either side of its middle, in
+/// millimetres of a man 1.75 m tall, each at a place along it as a share of the
+/// way from the elbow to the wrist. Men's wrists are 59 mm wide across the bones
+/// (53 to 65; NHANES III, men of 20 and over) and about 40 deep, and a forearm
+/// turns over as it punches, so it is seen from anywhere between the two and has
+/// the middle of them: 25 either way at the wrist. The two shafts, each about 15
+/// thick, stand 15 apart at the most; the elbow's end is as wide as the wrist's,
+/// a little less seen from the edge (estimated from drawings of the skeleton).
+const FOREARM_BONES: [(f64, f64); 5] = [
+    (0.0, 22.0),
+    (0.25, 18.0),
+    (0.6, 17.0),
+    (0.85, 21.0),
+    (1.0, 25.0),
+];
+
+/// The back and the front of the two bones of the forearm on `side`, from the
+/// elbow to the small bones of the wrist, where the fist's begin
+/// (`fist_outline`), as places in the figure's frame with the figure's joints at
+/// `joints`.
+pub(crate) fn forearm_bones(joints: &Joints, side: Side) -> [Vec<Place>; 2] {
+    let (elbow, wrist) = (joints.elbow[side.index()], joints.wrist[side.index()]);
+    let along = times(minus(wrist, elbow), 1.0 / FOREARM);
+    let across = (-along.1, along.0);
+    [1.0, -1.0].map(|way| {
+        FOREARM_BONES
+            .iter()
+            .map(|&(share, wide)| {
+                let out = times(across, way * wide / 1750.0);
+                plus(elbow, plus(times(along, share * FOREARM), out))
+            })
+            .collect()
+    })
+}
+
 /// Places round a circle of `radius` about `centre`, `count` steps from the
 /// angle `from` to the angle `to`, both ends in.
 fn arc(centre: Place, radius: (f64, f64), from: f64, to: f64, count: usize) -> Vec<Place> {

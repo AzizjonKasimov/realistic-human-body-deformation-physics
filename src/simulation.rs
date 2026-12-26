@@ -29,6 +29,7 @@ mod grid;
 mod journal;
 pub(crate) mod kept;
 mod knockout;
+mod loose_flesh;
 #[cfg(test)]
 mod many_falls;
 mod motion;
@@ -702,6 +703,14 @@ pub struct Materials {
     /// fighters have it (`src/trained/free_settings.txt`); the sandbox's boxer,
     /// whose belly is fitted to real ones without it (`belly.rs`), not yet.
     pub flesh_keeps_shape: bool,
+    /// Whether a side-view fighter's muscle over a joint is long enough for the
+    /// joint's whole range (`loose_flesh.rs`), and hangs slack where the joint
+    /// is bent the other way, rather than as long as it was drawn.
+    pub flesh_spans_joints: bool,
+    /// Whether a side-view fighter's forearms have the width of their two bones
+    /// (`profile::forearm_bones`), which what presses their skin meets after a
+    /// little flesh, rather than one rod in the middle of 4 cm of it.
+    pub fighter_forearm_bones: bool,
     /// Whether a side-view fighter's back is built of vertebrae (`spine.rs`):
     /// five in the lower back and the chest's twelve in three blocks, each
     /// turning on the next within a real level's range, bent by
@@ -1010,6 +1019,8 @@ impl Default for Materials {
             neck_flesh_give: 0.0,
             back_flesh_give: 0.0,
             flesh_keeps_shape: false,
+            flesh_spans_joints: false,
+            fighter_forearm_bones: false,
             fighter_spine: false,
             spine_stiffness: 1.0,
             fighter_rib_cage: false,
@@ -1328,6 +1339,10 @@ pub struct Spring {
     pub kind: SpringKind,
     pub layer: TissueLayer,
     pub broken: bool,
+    /// How many times as long as it was drawn it is: over a joint, flesh is
+    /// long enough for the joint's whole range, and hangs slack in the pose
+    /// the body was drawn in (`loose_flesh.rs`); 1 for all other flesh.
+    pub loose: f32,
     /// The impulse it gave last substep, which warm starts the next.
     pub impulse: f64,
 }
@@ -1342,6 +1357,7 @@ impl Default for Spring {
             kind: SpringKind::Skin,
             layer: TissueLayer::Skin,
             broken: false,
+            loose: 1.0,
             impulse: 0.0,
         }
     }
@@ -5267,7 +5283,8 @@ impl World {
             let mut stretch_ratio = len / spring.rest.max(EPSILON);
             // Tissue tires, sets, and strains past how far the body holds it
             // at rest, and tears past what it can bear.
-            let mut body_stretch = stretch_ratio / wear.prestretch.max(EPSILON);
+            let mut body_stretch =
+                spring.past_its_slack(stretch_ratio / wear.prestretch.max(EPSILON));
             let endpoint_load = a.load.max(b.load);
             let contusion = a.contusion.max(b.contusion).clamp(0.0, 1.0);
             // A fiber to a cut's ghost only holds a piece of a cut triangle in
@@ -5348,7 +5365,8 @@ impl World {
                         self.materials.tissue_plastic_stretch_threshold,
                     );
                     stretch_ratio = len / new_rest.max(EPSILON);
-                    body_stretch = stretch_ratio / wear.prestretch.max(EPSILON);
+                    body_stretch =
+                        spring.past_its_slack(stretch_ratio / wear.prestretch.max(EPSILON));
                 }
             }
             self.debug.max_tissue_plasticity = self

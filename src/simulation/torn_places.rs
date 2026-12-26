@@ -27,7 +27,9 @@ const WHEN: [&str; 4] = ["against the other", "standing clear", "falling", "down
 /// prints each tear too: its step, the fiber, how far it was stretched, how
 /// long before it that fighter was last struck, and what stretched it: how far
 /// its bones alone would have, how far off them its ends lay, and how the
-/// joints between them were bent ([`on_its_bones`]).
+/// joints between them were bent ([`on_its_bones`]). `RP_DRAW=FILE` with
+/// `RP_SEED=N RP_FIBER=N RP_FROM=STEP RP_EVERY=N` writes twelve moments of
+/// that fight round that fiber, both fighters', for `tools/draw_flesh.py`.
 #[test]
 #[ignore]
 fn print_torn_places() {
@@ -183,6 +185,110 @@ fn what_stretches(world: &World, index: usize) -> String {
     )
 }
 
+/// How each part of the other fighter near `at` stands to `part`, a body and
+/// a sheet of its flesh: how near their bones come against the flesh both
+/// carry, what each is doing, and whether they meet or pass each other.
+fn who_meets_it(world: &World, part: (u8, u8), at: Vec2) -> String {
+    let mut lines = Vec::new();
+    let mut seen: Vec<(u8, u8)> = Vec::new();
+    for other in &world.bones {
+        let theirs = (other.body, other.sheet);
+        if other.body == part.0 || seen.contains(&theirs) {
+            continue;
+        }
+        seen.push(theirs);
+        let of = |wanted: (u8, u8)| {
+            (0..world.bones.len())
+                .filter(move |&bone| (world.bones[bone].body, world.bones[bone].sheet) == wanted)
+        };
+        let nearest = of(part)
+            .flat_map(|p| of(theirs).map(move |q| (p, q)))
+            .map(|(p, q)| {
+                let (first, second) = (&world.bones[p], &world.bones[q]);
+                let apart = closest_segment_points(first.a, first.b, second.a, second.b);
+                let flesh = first.flesh + second.flesh;
+                (apart.distance / flesh.max(EPSILON), p, q, flesh)
+            })
+            .min_by(|p, q| p.0.total_cmp(&q.0));
+        let near = of(theirs).any(|bone| {
+            let bone = &world.bones[bone];
+            distance_to_segment(at, bone.a, bone.b) < 45.0
+        });
+        let Some((share, p, q, flesh)) = nearest.filter(|_| near) else {
+            continue;
+        };
+        lines.push(format!(
+            "      {} and {}: {:.1} px, {share:.2} of their flesh; {:?} and {:?}; {}",
+            crate::inspect::bone_name(world, p),
+            crate::inspect::bone_name(world, q),
+            share * flesh,
+            world.stands(part.0, part.1),
+            world.stands(theirs.0, theirs.1),
+            if world.parts_meet(part, theirs) {
+                "MEET"
+            } else {
+                "pass"
+            },
+        ));
+    }
+    lines.join("\n")
+}
+
+/// The moments of the one fight `RP_SEED` names round one fiber, as
+/// `print_torn_places` writes them for `tools/draw_flesh.py`.
+struct Moments {
+    fiber: usize,
+    from: usize,
+    every: usize,
+    file: String,
+    drawn: Vec<String>,
+}
+
+impl Moments {
+    /// What `RP_DRAW`, `RP_FIBER`, `RP_FROM` and `RP_EVERY` ask for, if
+    /// anything.
+    fn asked() -> Option<Self> {
+        let number = |name: &str| -> Option<usize> { std::env::var(name).ok()?.parse().ok() };
+        std::env::var("RP_SEED").ok()?;
+        Some(Self {
+            fiber: number("RP_FIBER")?,
+            from: number("RP_FROM")?,
+            every: number("RP_EVERY").unwrap_or(1).max(1),
+            file: std::env::var("RP_DRAW").ok()?,
+            drawn: Vec::new(),
+        })
+    }
+
+    /// Notes step `step`, if it is one of the twelve.
+    fn note(&mut self, world: &World, step: usize) {
+        if step < self.from || (step - self.from) % self.every != 0 || self.drawn.len() >= 12 {
+            return;
+        }
+        let spring = &world.springs[self.fiber];
+        let (a, b) = (&world.points[spring.a], &world.points[spring.b]);
+        let middle = midpoint(a.position, b.position);
+        println!(
+            "step {step}: fiber {:.2} of its length; {}",
+            distance(a.position, b.position)
+                / (spring.rest * world.spring_wear[self.fiber].prestretch).max(EPSILON),
+            what_stretches(world, self.fiber),
+        );
+        println!("{}", who_meets_it(world, (a.body, a.sheet), middle));
+        let flesh = |body: u8| folded_flesh::flesh_json(world, step, body, middle, 45.0);
+        let own = flesh(a.body);
+        self.drawn.push(format!(
+            "{},\"fiber\":[[{:.2},{:.2}],[{:.2},{:.2}]],\"other\":{}}}",
+            own.trim_end_matches('}'),
+            a.position.x,
+            a.position.y,
+            b.position.x,
+            b.position.y,
+            flesh(1 - a.body)
+        ));
+        std::fs::write(&self.file, self.drawn.join("\n")).expect("RP_DRAW names a file to write");
+    }
+}
+
 /// The fibers torn in fight `seed`, `seconds` long: "skin, hips" and so on,
 /// each with how many tore at each time of [`WHEN`], and a line for each tear.
 fn torn_in(seed: u64, seconds: f64) -> (BTreeMap<String, [u32; 4]>, String) {
@@ -195,12 +301,16 @@ fn torn_in(seed: u64, seconds: f64) -> (BTreeMap<String, [u32; 4]>, String) {
     let mut struck = [0; 2].map(|step| (step, String::from("nothing")));
     let mut lines = String::new();
     let mut told = 0;
+    let mut moments = Moments::asked();
     for step in 1..=(seconds / dt) as usize {
         let mut input = InputState::default();
         for (body, made) in moves.next_step().into_iter().enumerate() {
             input.moves[body] = made.map(|made| (body, made));
         }
         world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
+        if let Some(moments) = &mut moments {
+            moments.note(&world, step);
+        }
         for punch in world.landed_punches() {
             let hit = format!(
                 "{:?} by a {:?} at {:.1} m/s",
