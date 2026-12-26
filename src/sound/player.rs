@@ -9,7 +9,9 @@ use macroquad::audio::{
 };
 use macroquad::experimental::coroutines::{start_coroutine, Coroutine};
 
-use super::{ease_bed, wav_bytes, Beds, Cue, Foley, SoundBank, Takes, Voice, Voices, BED_COUNT};
+use super::{
+    ease_bed, wav_bytes, Beds, Cue, Foley, Heard, SoundBank, Takes, Voice, Voices, BED_COUNT,
+};
 use crate::World;
 
 /// The sound bank, loaded into the audio device.
@@ -62,6 +64,13 @@ impl Player {
     /// Hears the step the world just took.
     pub fn hear(&mut self, world: &World) {
         let heard = self.foley.hear(world);
+        self.add(heard);
+    }
+
+    /// Adds what a step sounded like, heard by a [`Foley`] of the caller's
+    /// own, who says when it is time to play it: a game in slow motion shows a
+    /// step long after the world has made it.
+    pub fn add(&mut self, heard: Heard) {
         self.cues.extend(heard.cues);
         self.beds = heard.beds;
     }

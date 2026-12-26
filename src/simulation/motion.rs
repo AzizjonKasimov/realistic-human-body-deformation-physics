@@ -150,13 +150,7 @@ impl World {
         // A second fist's touch in the same step is drawn for the next one
         // (`World::impact_next`).
         if let Some(moment) = self.impact.take() {
-            for (point, &at) in self.points.iter_mut().zip(&moment.points) {
-                point.position = at;
-            }
-            for (bone, &(a, b)) in self.bones.iter_mut().zip(&moment.bones) {
-                bone.a = a;
-                bone.b = b;
-            }
+            self.place(&moment);
             self.impact = Some(moment);
             return;
         }
@@ -174,6 +168,32 @@ impl World {
                 normalized(lerp(heading, self.tool.heading, alpha), self.tool.heading);
             self.tool.side = normalized(lerp(side, self.tool.side, alpha), self.tool.side);
         }
+    }
+
+    /// Moves the tissue and bones to where they were at `moment`.
+    fn place(&mut self, moment: &MotionSnapshot) {
+        for (point, &at) in self.points.iter_mut().zip(&moment.points) {
+            point.position = at;
+        }
+        for (bone, &(a, b)) in self.bones.iter_mut().zip(&moment.bones) {
+            bone.a = a;
+            bone.b = b;
+        }
+    }
+
+    /// Where everything was as the first fist to land in the last step touched
+    /// the skin, which that step is drawn as ([`World::blend_motion`]): for
+    /// holding the picture there while the world goes on ([`World::show`]).
+    pub fn touch(&self) -> Option<&MotionSnapshot> {
+        self.impact.as_ref()
+    }
+
+    /// Moves the tissue and bones to where they were at `moment`, to be drawn;
+    /// where they really are goes into `actual`, as in
+    /// [`World::blend_motion`].
+    pub fn show(&mut self, moment: &MotionSnapshot, actual: &mut MotionSnapshot) {
+        self.capture_motion(actual);
+        self.place(moment);
     }
 
     /// Moves the tissue, the bones, and the blood in the air to where they were
