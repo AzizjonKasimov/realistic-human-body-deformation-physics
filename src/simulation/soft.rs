@@ -362,6 +362,7 @@ impl World {
         // fight, with no knife, never has any, and looking through every
         // fiber for them each substep took a fiftieth of its step.
         let ghosts = self.points.iter().any(Point::is_ghost);
+        self.timed("firm muscles", |world| world.firm_fibers(dt));
         self.split_step_into_substeps(substeps);
         for substep in 0..substeps {
             // Work kept from an earlier substep no longer holds.
@@ -406,6 +407,9 @@ impl World {
             self.refresh_inverse_masses();
             self.timed("bone pieces", Self::measure_bone_pieces);
             self.timed("skeleton", |world| world.begin_skeletons(h));
+            // The flesh lags behind bones that were jolted, and swells as its
+            // muscles work (`firm_muscles.rs`).
+            self.timed("firm muscles", |world| world.shake_flesh(h));
             self.timed("blows land", |world| world.land_fist_blows(h));
             self.timed("limbs meet", |world| world.measure_clashes(h));
             self.timed("foot pieces", Self::measure_feet);
@@ -1496,7 +1500,7 @@ impl World {
             let line = if again {
                 self.soft_reuse.fibers[index]
             } else {
-                let line = self.fiber_line(&spring, h);
+                let line = self.fiber_line(index, &spring, h);
                 if self.materials.reuse_soft_work {
                     self.soft_reuse.fibers[index] = line;
                 }
@@ -1517,9 +1521,9 @@ impl World {
         }
     }
 
-    /// What fiber `spring` works out this substep from where its ends began
-    /// it (`SoftLine`).
-    fn fiber_line(&self, spring: &Spring, h: f64) -> SoftLine {
+    /// What fiber `index`, `spring`, works out this substep from where its ends
+    /// began it (`SoftLine`).
+    fn fiber_line(&self, index: usize, spring: &Spring, h: f64) -> SoftLine {
         let (a, b) = (&self.points[spring.a], &self.points[spring.b]);
         let w = self.inverse_masses[spring.a] + self.inverse_masses[spring.b];
         if w <= EPSILON {
@@ -1530,7 +1534,10 @@ impl World {
         if length < EPSILON {
             return SoftLine::default();
         }
-        let (stiffness, rest) = self.spring_stiffness_at(spring, length);
+        let (mut stiffness, mut rest) = self.spring_stiffness_at(spring, length);
+        if let Some(firm) = self.firm_springs.get(index) {
+            (stiffness, rest) = firm.with(stiffness, rest, spring.stiffness);
+        }
         if stiffness <= 0.0 {
             return SoftLine::default();
         }
@@ -1647,12 +1654,16 @@ impl World {
             };
             let omega = 2.0 * PI * hertz;
             let (a, b) = bone_place(&bone);
-            let error = subtract(place(&point), tie.target(a, b));
+            // Where the flesh rests off its place as its muscle shakes, and how
+            // much firmer the muscle's work holds it there (`firm_muscles.rs`).
+            let of = &self.point_holds[attachment.point].of_muscle;
+            let error = subtract(subtract(place(&point), tie.target(a, b)), of.off);
             let bone_velocity = tie.anchor(
                 scale(subtract(bone.a, bone.previous_a), 1.0 / h),
                 scale(subtract(bone.b, bone.previous_b), 1.0 / h),
             );
-            let speed = subtract(velocity(&point, h), bone_velocity);
+            let speed = subtract(subtract(velocity(&point, h), bone_velocity), of.speed);
+            let firmer = of.tie_firmness();
             // A bone of the hips or a leg is pulled with its flesh, as heavy
             // as the piece its joints move it as (`World::side_piece`).
             let masses = match (attachment.holds_piece, self.side_piece(attachment.bone)) {
@@ -1672,7 +1683,7 @@ impl World {
                 } else {
                     // The tie is as stiff as the flesh it holds is heavy,
                     // whatever the bone weighs.
-                    let stiffness = point.mass * KG_PER_MASS * omega * omega;
+                    let stiffness = point.mass * KG_PER_MASS * omega * omega * firmer;
                     Softness::of_spring(stiffness, mass, zeta, h)
                 }
             };

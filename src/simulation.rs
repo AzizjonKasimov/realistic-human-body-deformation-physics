@@ -19,6 +19,7 @@ mod feet;
 mod feet_on_floor;
 mod fighter;
 mod fighter_insides;
+mod firm_muscles;
 #[cfg(test)]
 mod folded_flesh;
 #[cfg(test)]
@@ -721,6 +722,10 @@ pub struct Materials {
     /// on past it (`World::note_arms_slid_past`), rather than having its skin
     /// pushed back out of it. The game's fighters have it.
     pub arms_slide_past: bool,
+    /// Whether a side-view fighter's flesh is as firm as its muscles work
+    /// (`firm_muscles.rs`): a resting one shakes after a jolt and gives under a
+    /// blow, and a working one is hard and thicker. The game's fighters have it.
+    pub muscles_firm_up: bool,
     /// Whether a side-view fighter's back is built of vertebrae (`spine.rs`):
     /// five in the lower back and the chest's twelve in three blocks, each
     /// turning on the next within a real level's range, bent by
@@ -1032,6 +1037,7 @@ impl Default for Materials {
             flesh_keeps_shape: false,
             flesh_spans_joints: false,
             arms_slide_past: false,
+            muscles_firm_up: false,
             fighter_spine: false,
             spine_stiffness: 1.0,
             fighter_rib_cage: false,
@@ -1330,6 +1336,8 @@ pub struct PointHold {
     pub bony: bool,
     /// Whether the point is of a firm belly's flesh (`belly.rs`).
     pub belly: bool,
+    /// The muscle it is flesh of, and how that moves it (`firm_muscles.rs`).
+    pub of_muscle: firm_muscles::OfMuscle,
 }
 
 /// A fiber of tissue as the solver reads it on every pass of every substep:
@@ -2394,6 +2402,9 @@ pub struct World {
     bone_joints: Vec<BoneJoint>,
     /// The flesh across a side-view fighter's joints (`sleeves.rs`).
     sleeves: Vec<Sleeve>,
+    /// How much stiffer its muscle's work makes each fiber, index for index;
+    /// empty in a world whose muscles do not firm up (`firm_muscles.rs`).
+    firm_springs: Vec<firm_muscles::FirmFiber>,
     /// What the outline's hold owes each bone this substep, as a push at its
     /// middle and a turn about it (`World::give_outline_back`); empty when it
     /// owes none.
@@ -2657,6 +2668,7 @@ impl World {
             bone_attachments: Vec::new(),
             bone_joints: Vec::new(),
             sleeves: Vec::new(),
+            firm_springs: Vec::new(),
             outline_back: Vec::new(),
             vessels: Vec::new(),
             organs: Vec::new(),

@@ -649,10 +649,12 @@ impl World {
             let stiffness = point.mass * KG_PER_MASS * omega * omega;
             let mass = 1.0 / hold.inverse_mass;
             let softness = Softness::of_spring(stiffness, mass, zeta, h);
-            let error = subtract(point.previous, hold.target);
+            // Off its place as its muscle shakes it (`firm_muscles.rs`).
+            let of = &point_hold.of_muscle;
+            let error = subtract(subtract(point.previous, hold.target), of.off);
             let speed = subtract(
                 scale(subtract(point.position, point.previous), 1.0 / h),
-                hold.velocity,
+                add(hold.velocity, of.speed),
             );
             let given = point_hold.posture_impulse;
             let impulse = Vec2 {

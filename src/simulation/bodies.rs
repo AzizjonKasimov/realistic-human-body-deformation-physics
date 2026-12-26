@@ -35,6 +35,9 @@ pub struct BodyState {
     /// Its bones and joints by name, if it is a side-view fighter
     /// (`fighter.rs`); `None` for a body a test puts together.
     pub(super) fighter: Option<super::fighter::Rig>,
+    /// Its muscles, if it is a side-view fighter whose flesh firms up as they
+    /// work (`firm_muscles.rs`).
+    pub(super) muscles: Vec<super::firm_muscles::Muscle>,
     /// What moves a side-view fighter (`mover.rs`).
     pub(super) mover: Option<super::mover::Mover>,
     /// How a side-view fighter's head has turned, and whether a blow has
@@ -63,6 +66,7 @@ impl BodyState {
             fractures: [0; BONE_PARTS],
             skin_tears: 0,
             fighter: None,
+            muscles: Vec::new(),
             mover: None,
             head: Default::default(),
             ai: None,
@@ -307,6 +311,9 @@ impl World {
             if let Some(rig) = &mut state.fighter {
                 rig.move_indices(bones, joints);
             }
+            for muscle in &mut state.muscles {
+                muscle.move_indices(bones, joints);
+            }
             self.bodies.push(state);
         }
         self.topology_version += 1;
@@ -338,6 +345,9 @@ impl World {
             if let Some(rig) = &mut state.fighter {
                 rig.mirror(middle);
             }
+            for muscle in &mut state.muscles {
+                muscle.mirror();
+            }
         }
         // What is measured across a bone, a quarter turn counterclockwise
         // from it, turns the other way in the mirror; so do angles and turns.
@@ -347,6 +357,7 @@ impl World {
             hold.posture.sigma = hold.posture.sigma.map(|sigma| -sigma);
             hold.posture_impulse = motion(hold.posture_impulse);
             hold.wrap = motion(hold.wrap);
+            hold.of_muscle.mirror();
         }
         for area in &mut world.areas {
             area.rest_area = -area.rest_area;
