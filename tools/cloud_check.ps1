@@ -29,6 +29,7 @@
 # runs it on the PC as without -Cloud.
 
 $CloudRepo = "AzizjonKasimov/realistic-human-body-deformation-physics"
+$CloudGameRepo = "AzizjonKasimov/realistic-physics-fight"
 $CloudWorkflow = "cloud-check.yml"
 # Four real cores, all alike and as fast as the best of the others, of which
 # many are 1.7 times slower (2026-12-22: 12 side-view fights in 36 to 37 s on
@@ -84,6 +85,17 @@ function Get-CommitOnGitHub([string]$Name) {
     }
     if (-not (Test-OnGitHub $root $sha)) {
         throw "the engine's commit $Name ($($sha.Substring(0, 10))) is not on GitHub: push its branch first"
+    }
+    return $sha
+}
+
+# The whole name of the game's commit that $Name, a commit, branch or tag, stands
+# for on its GitHub repository: GitHub's checkout finds no commit by a short
+# name, and every job of the run would fail at it.
+function Get-GameCommitOnGitHub([string]$Name) {
+    $sha = "$(& gh api "repos/$CloudGameRepo/commits/$Name" --jq .sha 2>$null)".Trim()
+    if ($LASTEXITCODE -ne 0 -or $sha -notmatch "^[0-9a-f]{40}$") {
+        throw "the game's repository on GitHub has no commit, branch or tag ${Name}: push its branch first"
     }
     return $sha
 }

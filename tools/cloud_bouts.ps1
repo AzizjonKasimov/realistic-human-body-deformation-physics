@@ -39,8 +39,8 @@ The second side's settings. Without this and -AgainstEngine, one side plays.
 Which seeds to play, such as 4-9 or 4,7,12. A release check plays 1 to 3.
 
 .PARAMETER Game
-The game's commit or tag on its GitHub repository (the tag web\fight.version
-names, the live one).
+The game's commit, branch or tag on its GitHub repository (the tag
+web\fight.version names, the live one).
 
 .PARAMETER Round
 Seconds a bout lasts.
@@ -97,6 +97,7 @@ $numbers = @(foreach ($part in $Seeds -split ",") {
 if (-not $Game) {
     $Game = (Get-Content -LiteralPath (Join-Path $repoRoot "web\fight.version") | Select-Object -First 1).Trim()
 }
+$Game = Get-GameCommitOnGitHub $Game
 $first = Get-CommitOnGitHub $Engine
 $sides = @([pscustomobject]@{ Letter = "a"; Engine = $first; Set = $Set })
 if ($AgainstEngine -or $AgainstSet) {
