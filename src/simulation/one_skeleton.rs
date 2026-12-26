@@ -203,14 +203,6 @@ impl World {
         model.step = self.materials.fixed_dt / self.materials.substeps.max(1) as f64;
         // The flesh stops at the floor, and so must the bones in it.
         model.stops_ahead = true;
-        if self.materials.neck_pin_room_mm > 0.0 {
-            let room = self.materials.neck_pin_room_mm * 0.001;
-            for joint in &mut model.joints {
-                if ALONG_THE_NECK.contains(&joint.name.as_str()) {
-                    joint.range = Some([-room, room]);
-                }
-            }
-        }
         let metres = self.metres();
         let floor_y = self.floor_y;
         let in_metres = |at: Vec2| [at.x * metres, (floor_y - at.y) * metres];
@@ -531,6 +523,15 @@ impl World {
             return;
         };
         one.solved.model.gravity = self.materials.gravity;
+        // How far the neck gives along itself (`Materials::neck_pin_room_mm`).
+        if self.materials.neck_pin_room_mm > 0.0 {
+            let room = self.materials.neck_pin_room_mm * 0.001;
+            for joint in &mut one.solved.model.joints {
+                if ALONG_THE_NECK.contains(&joint.name.as_str()) {
+                    joint.range = Some([-room, room]);
+                }
+            }
+        }
         for f in 0..one.fighters.len() {
             one.solved.fighters[f].pushed.fill(0.0);
             self.command_muscles(&mut one, f, h);
