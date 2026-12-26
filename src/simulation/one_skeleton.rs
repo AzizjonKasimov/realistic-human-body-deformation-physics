@@ -429,16 +429,15 @@ impl World {
         }
     }
 
-    /// Has the joints' ends give as MuJoCo's do as it comes, as in the practice's
-    /// copy until 2026-12-26, for the tests of how firm they are.
+    /// Takes the limbs' joints' ends away, for the test of what they hold: a
+    /// joint then bends on past its range as far as a fall takes it.
     #[cfg(test)]
-    pub(super) fn soften_joint_ends(&mut self) {
+    pub(super) fn take_joint_ends_away(&mut self) {
         if let Some(one) = &mut self.one_skeleton {
             for joint in &mut one.solved.model.joints {
-                joint.stop = crate::skeleton::Softness {
-                    reference: [0.02, 1.0],
-                    impedance: [0.9, 0.95, 0.001, 0.5, 2.0],
-                };
+                if ["wrist", "ankle"].iter().any(|end| joint.name.ends_with(end)) {
+                    joint.range = None;
+                }
             }
         }
     }

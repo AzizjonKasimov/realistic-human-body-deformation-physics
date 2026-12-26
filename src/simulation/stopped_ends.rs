@@ -282,7 +282,8 @@ pub(super) mod tests {
     /// past its range when the floor pushes that foot or hand alone, on every
     /// body tried or nearly (`many_falls`). Which falls do depends on how the AI
     /// stands and moves: `print_falls_onto_ends` finds them again for a new one
-    /// (the wrist's, for the AI on whole feet, 2026-12-23).
+    /// (the wrist's, for the AI on whole feet, 2026-12-23). These are for joints
+    /// solved one by one, moved by the sandbox's AI.
     const FALLS: [(&str, &[(Fall, Hinge)]); 2] = [
         (
             "ankle",
@@ -314,6 +315,32 @@ pub(super) mod tests {
         ),
     ];
 
+    /// The same for the game's fighters, on a skeleton solved whole: the falls
+    /// that fold a wrist or an ankle there the farthest with those joints' ends
+    /// taken away (2026-12-26). Few fold a wrist, whose own spring holds it.
+    const FALLS_WHOLE: [(&str, &[(Fall, Hinge)]); 2] = [
+        (
+            "ankle",
+            &[
+                ((Move::StepIn, 14, -140.0), Hinge::Ankle(Side::Lead)),
+                ((Move::StepIn, 14, -100.0), Hinge::Ankle(Side::Lead)),
+                ((Move::StepOut, 16, -140.0), Hinge::Ankle(Side::Lead)),
+                ((Move::StepOut, 18, 80.0), Hinge::Ankle(Side::Rear)),
+                ((Move::StepIn, 14, 100.0), Hinge::Ankle(Side::Rear)),
+                ((Move::StepIn, 12, 100.0), Hinge::Ankle(Side::Rear)),
+            ],
+        ),
+        (
+            "wrist",
+            &[
+                ((Move::StepIn, 8, 80.0), Hinge::Wrist(Side::Rear)),
+                ((Move::StepIn, 6, 80.0), Hinge::Wrist(Side::Rear)),
+                ((Move::Cross, 10, -60.0), Hinge::Wrist(Side::Rear)),
+                ((Move::StepOut, 24, 100.0), Hinge::Wrist(Side::Rear)),
+            ],
+        ),
+    ];
+
     /// How long two fighters stand before the right one makes its move, and
     /// how long a fall is followed once it is let go, in steps: by then its
     /// hands and feet have folded as far as they do.
@@ -325,8 +352,8 @@ pub(super) mod tests {
     /// degrees, and whether it slips out of place or tears. `stood` are two
     /// fighters that have stood for `STANDS`; the floor pushes a hand or foot
     /// at its stop with the piece before its joint, or `alone`; on a skeleton
-    /// solved whole, whose joints' ends hold with all behind them, `alone` has
-    /// them give as MuJoCo's do as it comes (`World::soften_joint_ends`).
+    /// solved whole, whose joints' ends hold with all behind them, `alone` takes
+    /// those ends away (`World::take_joint_ends_away`).
     fn knocked_down(
         stood: &World,
         (made, delay, shove): Fall,
@@ -335,7 +362,7 @@ pub(super) mod tests {
         let mut world = stood.clone();
         if alone {
             world.materials.stops_bear_floor = 0.0;
-            world.soften_joint_ends();
+            world.take_joint_ends_away();
         }
         let rig = world.bodies[1].fighter.clone().expect("a fighter");
         let joints = HINGES.map(|hinge| rig.hinge(hinge));
@@ -438,7 +465,7 @@ pub(super) mod tests {
     /// average over the falls onto them, against how far they do with the foot
     /// or hand pushed alone: on 14 sound bodies an ankle 5 degrees against 17
     /// to 18, a wrist 0.39 to 0.48 times as far, and none in any fall more than
-    /// 18.
+    /// 18. On a skeleton solved whole, 1 degree against 6 to 9 for the ankle.
     pub(in crate::simulation) fn judge_falls_onto_ends(changed: &Changed) -> Judged {
         let mut stood = fighters_on(changed, 1.0);
         let dt = stood.materials.fixed_dt;
@@ -448,7 +475,12 @@ pub(super) mod tests {
         let mut judged = Judged::default();
         // The farthest any of the four folds in any fall, and which in which.
         let mut most = (0.0, String::new());
-        for (joint, falls) in FALLS {
+        let falls = if stood.one_skeleton.is_some() {
+            FALLS_WHOLE
+        } else {
+            FALLS
+        };
+        for (joint, falls) in falls {
             let played = all_in_order(2 * falls.len(), |index| {
                 knocked_down(&stood, falls[index / 2].0, index % 2 == 1)
             });
