@@ -3,6 +3,11 @@
 //! left it moves in visible jumps while the cursor glides. The app keeps where
 //! everything was before the last step and draws the tissue, bones, and tool
 //! that far between the two, which trails the simulation by less than a step.
+//!
+//! Slow motion needs more than the two: a fist's contact is over within a
+//! step, and a straight line from one step's end to the next's misses it. So a
+//! world can keep where everything stood through its last step (`MotionPath`)
+//! and be drawn along the way it really went.
 
 use super::*;
 
@@ -13,9 +18,84 @@ pub struct MotionSnapshot {
     bones: Vec<(Vec2, Vec2)>,
     /// The tool's position, heading, and side, while it is in play.
     tool: Option<(Vec2, Vec2, Vec2)>,
+    /// Where each drop of blood is and was a step before, where drawing moves
+    /// them ([`World::blend_motion_along`]).
+    drops: Vec<(Vec2, Vec2)>,
 }
 
+/// Where the tissue and bones stood through one step: at the end of each of
+/// its substeps but the last, which the world itself holds, and as each fist
+/// that landed in it touched the skin.
+#[derive(Clone, Debug, Default)]
+pub(super) struct MotionPath {
+    /// Each moment's share of the step, in order. Only the first `kept` are
+    /// the last step's; the others wait to be filled again.
+    moments: Vec<(f64, MotionSnapshot)>,
+    kept: usize,
+}
+
+impl MotionPath {
+    /// The next moment, `share` of the way through the step, to be filled.
+    fn next(&mut self, share: f64) -> &mut MotionSnapshot {
+        if self.kept == self.moments.len() {
+            self.moments.push(Default::default());
+        }
+        let (at, moment) = &mut self.moments[self.kept];
+        *at = share;
+        self.kept += 1;
+        moment
+    }
+
+    /// The last moment by `alpha` of the way through the step and the first
+    /// after it, where it has them.
+    fn around(&self, alpha: f64) -> [Option<&(f64, MotionSnapshot)>; 2] {
+        let kept = &self.moments[..self.kept];
+        let after = kept.partition_point(|(at, _)| *at <= alpha);
+        [
+            after.checked_sub(1).map(|before| &kept[before]),
+            kept.get(after),
+        ]
+    }
+}
+
+/// How much of the way a drop of blood goes in a step it smears along, drawn
+/// in slow motion, where a frame shows only a part of a step.
+const SLOW_SMEAR: f64 = 0.25;
+
 impl World {
+    /// Keeps, from the next step on, where everything stands through each step
+    /// ([`World::blend_motion_along`]), or keeps it no longer. What a step does
+    /// is the same either way.
+    pub fn keep_path(&mut self, keep: bool) {
+        if keep != self.path.is_some() {
+            self.path = keep.then(Box::default);
+        }
+    }
+
+    /// Begins a new step's path, if one is kept.
+    pub(super) fn begin_path(&mut self) {
+        if let Some(path) = &mut self.path {
+            path.kept = 0;
+        }
+    }
+
+    /// Adds where everything stands now to the path kept of this step, `share`
+    /// of the way through it.
+    pub(super) fn add_to_path(&mut self, share: f64) {
+        if let Some(mut path) = self.path.take() {
+            self.capture_motion(path.next(share));
+            self.path = Some(path);
+        }
+    }
+
+    /// Adds `moment` to the path kept of this step, `share` of the way through
+    /// it.
+    pub(super) fn add_moment_to_path(&mut self, share: f64, moment: &MotionSnapshot) {
+        if let Some(path) = &mut self.path {
+            path.next(share).clone_from(moment);
+        }
+    }
+
     /// Records where the tissue, bones, and tool are now.
     pub fn capture_motion(&self, snapshot: &mut MotionSnapshot) {
         snapshot.points.clear();
@@ -29,6 +109,7 @@ impl World {
         snapshot.tool = self
             .current_tool_pose()
             .map(|pose| (pose.center, pose.heading, pose.side));
+        snapshot.drops.clear();
     }
 
     /// Records where the tissue and bones stood `share` of the way through
@@ -95,6 +176,61 @@ impl World {
         }
     }
 
+    /// Moves the tissue, the bones, and the blood in the air to where they were
+    /// `alpha` of the way through the last step, along the way they really went
+    /// through it, so that it can be drawn slowly: a fist coming in, touching,
+    /// and driving on, each where it was, instead of its touch alone
+    /// ([`World::blend_motion`]). `earlier` is where they were as the step
+    /// began, and where they really are goes into `actual`, as there. A world
+    /// that kept no path of the step is drawn as there too.
+    pub fn blend_motion_along(
+        &mut self,
+        earlier: &MotionSnapshot,
+        alpha: f64,
+        actual: &mut MotionSnapshot,
+    ) {
+        let Some(path) = self.path.take_if(|path| path.kept > 0) else {
+            self.blend_motion(earlier, alpha, actual);
+            return;
+        };
+        self.capture_motion(actual);
+        actual.drops.extend(
+            self.fluids
+                .iter()
+                .map(|fluid| (fluid.position, fluid.previous)),
+        );
+        let alpha = alpha.clamp(0.0, 1.0);
+        let [before, after] = path.around(alpha);
+        let (from, before) = before.map_or((0.0, earlier), |(at, moment)| (*at, moment));
+        let (to, after) = after.map_or((1.0, &*actual), |(at, moment)| (*at, moment));
+        let share = if to - from > EPSILON {
+            (alpha - from) / (to - from)
+        } else {
+            1.0
+        };
+        for (point, (&p, &q)) in self
+            .points
+            .iter_mut()
+            .zip(before.points.iter().zip(&after.points))
+        {
+            point.position = lerp(p, q, share);
+        }
+        for (bone, (&p, &q)) in self
+            .bones
+            .iter_mut()
+            .zip(before.bones.iter().zip(&after.bones))
+        {
+            bone.a = lerp(p.0, q.0, share);
+            bone.b = lerp(p.1, q.1, share);
+        }
+        for drop in self.fluids.iter_mut().filter(|drop| drop.on_skin.is_none()) {
+            let travel = subtract(drop.position, drop.previous);
+            drop.position = lerp(drop.previous, drop.position, alpha);
+            drop.previous = subtract(drop.position, scale(travel, SLOW_SMEAR));
+        }
+        self.path = Some(path);
+    }
+
     /// Whether the last step had a fist touch the skin, whose moment
     /// [`World::blend_motion`] draws.
     pub fn shows_impact(&self) -> bool {
@@ -102,8 +238,12 @@ impl World {
     }
 
     /// Puts the tissue, bones, and tool back where [`World::blend_motion`]
-    /// found them.
+    /// found them, and the blood where [`World::blend_motion_along`] did.
     pub fn restore_motion(&mut self, actual: &MotionSnapshot) {
+        for (drop, &(position, previous)) in self.fluids.iter_mut().zip(&actual.drops) {
+            drop.position = position;
+            drop.previous = previous;
+        }
         for (point, &position) in self.points.iter_mut().zip(&actual.points) {
             point.position = position;
         }
@@ -161,14 +301,28 @@ mod tests {
         }
     }
 
-    /// A fight drawn between its steps, as the game draws every fight, goes as
-    /// one never drawn, to the last bit: the skeletons that move the fighters
-    /// keep a place of their own for every bone (`one_skeleton.rs`).
+    /// How a test draws a fight.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Drawn {
+        Never,
+        BetweenSteps,
+        AlongItsPath,
+    }
+
+    /// A fight drawn between its steps, as the game draws every fight, or along
+    /// the way it went through them, as it draws slow motion, goes as one never
+    /// drawn, to the last bit: the skeletons that move the fighters keep a place
+    /// of their own for every bone (`one_skeleton.rs`). Drawn along its path at
+    /// the moment a fist touched, everything is where it was then, and a moment
+    /// before and after it no farther off than it moves in that time.
     #[test]
     fn a_fight_drawn_between_its_steps_goes_as_one_never_drawn() {
         let width = crate::scenarios::SCENARIO_WIDTH;
-        let mut fights = [true, false].map(|drawn| {
-            let world = many_falls::fighters_on(&[], 0.6);
+        let mut touches = 0;
+        let ways = [Drawn::BetweenSteps, Drawn::AlongItsPath, Drawn::Never];
+        let mut fights = ways.map(|drawn| {
+            let mut world = many_falls::fighters_on(&[], 0.6);
+            world.keep_path(drawn == Drawn::AlongItsPath);
             (drawn, world, MotionSnapshot::default())
         });
         for (drawn, world, earlier) in &mut fights {
@@ -181,15 +335,45 @@ mod tests {
                 }
                 world.capture_motion(earlier);
                 world.step(dt, &input, width);
-                if *drawn {
-                    let mut actual = MotionSnapshot::default();
-                    world.blend_motion(earlier, f64::from(step % 4) / 4.0, &mut actual);
-                    world.restore_motion(&actual);
+                let mut actual = MotionSnapshot::default();
+                let alpha = f64::from(step % 4) / 4.0;
+                match drawn {
+                    Drawn::Never => {}
+                    Drawn::BetweenSteps => {
+                        world.blend_motion(earlier, alpha, &mut actual);
+                        world.restore_motion(&actual);
+                    }
+                    Drawn::AlongItsPath => {
+                        world.blend_motion_along(earlier, alpha, &mut actual);
+                        world.restore_motion(&actual);
+                        if let (Some(moment), [punch]) = (&world.impact, world.landed_punches()) {
+                            let (moment, at) = (moment.clone(), punch.at);
+                            let mut seen = [MotionSnapshot::default(), MotionSnapshot::default()];
+                            for (seen, at) in seen.iter_mut().zip([at, at - 0.01]) {
+                                world.blend_motion_along(earlier, at, &mut actual);
+                                world.capture_motion(seen);
+                                world.restore_motion(&actual);
+                            }
+                            let farthest = |seen: &MotionSnapshot| {
+                                let points = seen.points.iter().zip(&moment.points);
+                                points.map(|(&p, &q)| distance(p, q)).fold(0.0, f64::max)
+                            };
+                            let [touching, before] = seen.map(|seen| farthest(&seen));
+                            assert!(
+                                touching < 1.0e-6,
+                                "step {step}: {touching} px off the touch"
+                            );
+                            assert!(before < 2.0, "step {step}: {before} px a moment before it");
+                            touches += 1;
+                        }
+                    }
                 }
             }
         }
-        let [drawn, never] = fights.map(|(_, world, _)| crate::inspect::digest(&world));
-        assert_eq!(drawn, never);
+        let [between, along, never] = fights.map(|(_, world, _)| crate::inspect::digest(&world));
+        assert_eq!(between, never);
+        assert_eq!(along, never);
+        assert!(touches > 0, "no fist landed in the fight");
     }
 
     #[test]

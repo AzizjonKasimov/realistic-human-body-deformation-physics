@@ -77,6 +77,9 @@ pub struct LandedPunch {
     /// The weight behind the fist as it landed, in kilograms
     /// (`World::weight_behind_fist`).
     pub weight: f64,
+    /// How far through the step its fist touched the skin, from 0 to 1: the
+    /// moment to draw the touch at (`World::blend_motion_along`).
+    pub at: f64,
 }
 
 /// How much strength a side-view fighter's arms have left

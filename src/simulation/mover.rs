@@ -1549,6 +1549,7 @@ impl World {
         for touched_at in touches {
             let mut moment = super::motion::MotionSnapshot::default();
             self.capture_motion_within_substep(touched_at, &mut moment);
+            self.add_moment_to_path(self.through_step(touched_at, share), &moment);
             if self.impact.is_none() {
                 self.impact = Some(moment);
             } else {
@@ -1576,7 +1577,12 @@ impl World {
             })
             .collect();
         for (sweep, landing) in sweeps.into_iter().zip(landings) {
-            let Sweep { body, side, .. } = sweep;
+            let Sweep {
+                body,
+                side,
+                touched_at,
+                ..
+            } = sweep;
             if landing.blow > 0.0 {
                 self.load_puncher_hand(sweep.hand, landing.blow, landing.blow_normal);
             }
@@ -1644,6 +1650,7 @@ impl World {
                 struck,
                 speed,
                 weight: mass * KG_PER_MASS,
+                at: self.through_step(touched_at, share),
             });
             // How hard it turns the head decides whether it rocks the fighter
             // (`rocked.rs`).
@@ -1651,6 +1658,14 @@ impl World {
                 self.watch_blow(on);
             }
         }
+    }
+
+    /// How far through the step a fist touched that did so `touched_at` of the
+    /// way through this substep, itself `share` of the step: a hair before the
+    /// substep's end at the latest, since by its end the landing has pressed
+    /// what the fist met.
+    fn through_step(&self, touched_at: f64, share: f64) -> f64 {
+        self.solver_progress - (1.0 - touched_at).max(1.0e-3) * share
     }
 
     /// The sweep of side-view fighter `body`'s fist on its way out over the
