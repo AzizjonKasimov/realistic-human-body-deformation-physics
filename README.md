@@ -903,4 +903,4 @@ The engine is source-available: free for people and small businesses, with a pai
 
 A bigger company needs a commercial license; ask for one through [my website](https://azizjonkasimov.github.io/#contact). Versions published before 2026-10-14 were released under the MIT License.
 
-Code by others keeps its own license: the patched quad-snd in `vendor\quad-snd` is MIT. By sending a pull request, you agree that your contribution may be licensed the same way as the engine, commercial licenses included.
+Code by others keeps its own license: the patched quad-snd in `vendor\quad-snd` is MIT, and `src\skeleton`, which moves the game's fighters' skeletons, is rebuilt and changed from [MuJoCo](https://mujoco.org)'s source, Copyright DeepMind Technologies Limited, under the [Apache License 2.0](LICENSES/MuJoCo-Apache-2.0.txt). By sending a pull request, you agree that your contribution may be licensed the same way as the engine, commercial licenses included.
