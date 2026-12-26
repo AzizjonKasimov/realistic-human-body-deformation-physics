@@ -374,32 +374,39 @@ impl World {
     /// How stiff `spring` is at length `length`, in newtons per metre, and the
     /// length it pulls toward there: tissue is soft at first and stiffens
     /// sharply once its collagen straightens, as a J-shaped curve.
-    /// Slack flesh pulls on nothing until it is drawn out (`Spring::loose`), and
-    /// then as the longer fiber it is.
     pub(super) fn spring_stiffness_at(&self, spring: &Spring, length: f64) -> (f64, f64) {
         if spring.loose > 1.0 && length > spring.rest {
-            let loose = f64::from(spring.loose);
-            if length <= spring.rest * loose {
-                return (spring.stiffness * SLACK, length);
-            }
-            let whole = Spring {
-                rest: spring.rest * loose,
-                stiffness: spring.stiffness / loose,
-                loose: 1.0,
-                ..*spring
-            };
-            return self.spring_stiffness_at(&whole, length);
+            return self.slack_stiffness_at(spring, length);
         }
-        let (onset, ratio) = self.materials.stiffening(spring.kind);
-        if ratio <= 1.0 || length <= spring.rest * onset {
-            return (spring.stiffness, spring.rest);
+        self.stiffened(spring.kind, spring.stiffness, spring.rest, length)
+    }
+
+    /// `spring_stiffness_at` of slack flesh past the length it was drawn at: it
+    /// pulls on nothing until it is drawn out (`Spring::loose`), and then as the
+    /// longer fiber it is. Kept apart, since the solver asks for every fiber of
+    /// the body on every pass and hardly any is slack.
+    #[cold]
+    #[inline(never)]
+    fn slack_stiffness_at(&self, spring: &Spring, length: f64) -> (f64, f64) {
+        let loose = f64::from(spring.loose);
+        let rest = spring.rest * loose;
+        if length <= rest {
+            return (spring.stiffness * SLACK, length);
+        }
+        self.stiffened(spring.kind, spring.stiffness / loose, rest, length)
+    }
+
+    /// `spring_stiffness_at` of a fiber of `kind` that is `rest` long and
+    /// `stiffness` stiff at small strain.
+    #[inline]
+    fn stiffened(&self, kind: SpringKind, stiffness: f64, rest: f64, length: f64) -> (f64, f64) {
+        let (onset, ratio) = self.materials.stiffening(kind);
+        if ratio <= 1.0 || length <= rest * onset {
+            return (stiffness, rest);
         }
         // Past the onset the spring is `ratio` times as stiff, and pulls
         // toward the length at which that line would carry no load.
-        (
-            spring.stiffness * ratio,
-            spring.rest * (onset - (onset - 1.0) / ratio),
-        )
+        (stiffness * ratio, rest * (onset - (onset - 1.0) / ratio))
     }
 
     /// How fast a spring's motion along it dies away, as a damping ratio.
