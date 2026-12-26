@@ -20,3 +20,4 @@ flesh_keeps_shape=true
 flesh_spans_joints=true
 arms_slide_past=true
 neck_pin_room_mm=9
+muscles_firm_up=true
