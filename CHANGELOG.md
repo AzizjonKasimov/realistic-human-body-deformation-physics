@@ -2,6 +2,11 @@
 
 What each version of Human Physics changed, newest first. The game shows its version on the start screen and in its bottom-left corner, and every Short made from the game shows the version it was made with. Only the newest version is online.
 
+## v0.38 (2026-12-26)
+
+- The boxing game, Fist of Newton, has six opponents, each with his own look and his own way to fight, a ring with a crowd, and slow motion for the really hard hits.
+- The sandbox and its physics are as before.
+
 ## v0.37 (2026-12-26)
 
 - The boxers of Fist of Newton almost never tear their own skin and muscle any more when they punch or fall. In 128 test fights, 19 of their fibers tore where no punch had just hit, before 178.
