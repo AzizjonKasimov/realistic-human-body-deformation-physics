@@ -102,16 +102,22 @@
   #fight {
     flex: none;
     display: flex;
+    flex-direction: column;
     align-items: center;
-    padding: 0 22px;
+    justify-content: center;
+    padding: 6px 16px;
     font-size: 17px;
     font-weight: 600;
+    line-height: 1.25;
     color: var(--accent);
     text-decoration: none;
     border: 2px solid var(--accent);
   }
+  #fight small { font-size: 12px; font-weight: 400; color: var(--muted); }
   #fight[hidden] { display: none; }
   #fight:hover, #fight:focus-visible { background: rgba(255, 188, 66, 0.12); outline: 2px solid var(--text); outline-offset: 2px; }
+  /* On the smallest phones the two do not fit side by side. */
+  @media (max-width: 350px) { .actions { flex-direction: column; } }
   /* The install offer stays in view under Start, as the user asked
      (notes: install-as-app), in one compact row. */
   .install {
@@ -219,7 +225,7 @@
     <p class="warning"><strong>Content warning:</strong> blood, torn tissue and broken bones.</p>
     <div class="actions">
       <button id="start" type="button">Start simulation</button>
-      <a id="fight" href="fight/" hidden>Fight</a>
+      <a id="fight" href="fight/" hidden>Fist of Newton <small>the boxing game</small></a>
     </div>
     <!-- Right under Start, so visitors see that they can install the game
          before they scroll; filled in for their browser by the script below. -->

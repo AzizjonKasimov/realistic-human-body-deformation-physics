@@ -2,6 +2,10 @@
 
 What each version of Realistic Physics changed, newest first. The game shows its version on the start screen and in its bottom-left corner, and every Short made from the game shows the version it was made with. Only the newest version is online.
 
+## v0.34.1 (2026-12-26)
+
+- The fighting game has a name now: Fist of Newton. Its button on the start screen shows it.
+
 ## v0.34 (2026-12-25)
 
 - The sandbox boxer gets the whole push of what hits him. Before, he got only a third of a sledgehammer's push. Now a hard blow throws him back or takes a leg from under him, and he goes down more often.
