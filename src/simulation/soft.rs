@@ -1846,7 +1846,7 @@ impl World {
         };
         let softness = Softness::of_spring(stiffness, mass, self.area_damping(area), h);
         let mut terms = softness.terms(mass, error);
-        if keeps_volume {
+        if keeps_volume && now / area.rest_area < squeeze::LAW_HOLDS_TO {
             let most = self.springs_back_at(gradients);
             terms.bias = terms.bias.clamp(-most, most);
         }

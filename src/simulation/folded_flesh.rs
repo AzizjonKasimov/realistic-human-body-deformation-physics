@@ -301,13 +301,16 @@ fn print_folded_flesh() {
         );
     }
     println!(
-        "  some flesh inside out on {:.1}% of the steps",
-        100.0 * all.steps_inside_out as f64 / steps
+        "  some flesh inside out on {} of {steps:.0} steps ({:.1}%); triangles turned over, step by step: {}",
+        all.steps_inside_out,
+        100.0 * all.steps_inside_out as f64 / steps,
+        all.turned.iter().sum::<u64>(),
     );
     println!(
-        "  at each step on average: put right as a substep ended {:.3}, left folded {:.4}",
+        "  put right as a substep ended: {} ({:.3} a step), left folded: {}",
+        all.kept[0],
         all.kept[0] as f64 / steps,
-        all.kept[1] as f64 / steps,
+        all.kept[1],
     );
     for (kind, name) in ["skin", "muscle"].into_iter().enumerate() {
         println!(
