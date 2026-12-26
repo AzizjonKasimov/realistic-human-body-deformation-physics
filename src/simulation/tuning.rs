@@ -92,6 +92,7 @@ named_settings!(
     rock_dazed_seconds,
     neck_pin_hertz,
     neck_pin_damping_ratio,
+    neck_pin_room_mm,
     head_pin_hertz,
     head_pin_damping_ratio,
     skull_pivot_raise_mm,

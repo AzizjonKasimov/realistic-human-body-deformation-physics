@@ -659,6 +659,10 @@ pub struct Materials {
     /// not by how far they give under it (`World::stretch_under_load`).
     pub neck_pin_hertz: f64,
     pub neck_pin_damping_ratio: f64,
+    /// How far each neck joint of a fighter on a skeleton solved whole gives
+    /// before it stops, each way along and across, in millimetres (0: the 50
+    /// the practice's copy gives it, `PIN_ROOM` of `build_model.py`).
+    pub neck_pin_room_mm: f64,
     /// `neck_pin_hertz` and `neck_pin_damping_ratio` for the head's joint
     /// alone, the skull on the neck (0: as `neck_pin_*`). Both neck joints at
     /// 17 Hz let the struck head move almost as if free, but a fighter the AI
@@ -1018,6 +1022,7 @@ impl Default for Materials {
             rock_dazed_seconds: rocked::ROCK_DAZED_SECONDS,
             neck_pin_hertz: 0.0,
             neck_pin_damping_ratio: 0.0,
+            neck_pin_room_mm: 0.0,
             head_pin_hertz: 0.0,
             head_pin_damping_ratio: 0.0,
             skull_pivot_raise_mm: 0.0,

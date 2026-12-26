@@ -200,6 +200,14 @@ impl World {
         model.step = self.materials.fixed_dt / self.materials.substeps.max(1) as f64;
         // The flesh stops at the floor, and so must the bones in it.
         model.stops_ahead = true;
+        if self.materials.neck_pin_room_mm > 0.0 {
+            let room = self.materials.neck_pin_room_mm * 0.001;
+            for joint in &mut model.joints {
+                if joint.name.contains("_pin") {
+                    joint.range = Some([-room, room]);
+                }
+            }
+        }
         let metres = self.metres();
         let floor_y = self.floor_y;
         let in_metres = |at: Vec2| [at.x * metres, (floor_y - at.y) * metres];
@@ -917,6 +925,115 @@ mod tests {
         let mut settings = built_in_body();
         settings.push(("one_skeleton".into(), on.to_string()));
         create_side_fighters_with(Materials::default(), SIDE_FIGHTER_SPACING, &settings)
+    }
+
+    /// Prints how far the two joints of the neck give, in millimetres, the
+    /// neck's on the chest and the head's on the neck, in random fights: the
+    /// most in the quarter second after each punch on the head of a fighter that
+    /// stands through it, the most of each second otherwise standing, and the
+    /// most of each time it is down (`cargo test --release --lib
+    /// print_neck_give -- --ignored --nocapture`; `RP_FIGHTS`, `RP_FIRST`,
+    /// `RP_SECONDS` and `RP_SET` as `print_torn_places` takes them).
+    #[test]
+    #[ignore]
+    fn print_neck_give() {
+        use crate::simulation::on_all_cores::in_order;
+        let number = |name: &str| -> Option<f64> { std::env::var(name).ok()?.parse().ok() };
+        let fights = number("RP_FIGHTS").map_or(16, |fights| fights as usize);
+        let first = number("RP_FIRST").map_or(1, |first| first as u64);
+        let seconds = number("RP_SECONDS").unwrap_or(20.0);
+        const WHEN: [&str; 3] = ["struck on the head", "standing otherwise", "down"];
+        let mut all: [Vec<[f64; 2]>; 3] = Default::default();
+        in_order(
+            fights,
+            |index| neck_gives_in(first + index as u64, seconds),
+            |_, found| {
+                for (sum, more) in all.iter_mut().zip(found) {
+                    sum.extend(more);
+                }
+            },
+        );
+        println!("how far the neck's joints give, mm, over {fights} fights of {seconds:.0} s:");
+        for (when, found) in WHEN.iter().zip(&all) {
+            for (joint, name) in ["neck on the chest", "head on the neck"].iter().enumerate() {
+                let mut most: Vec<f64> = found.iter().map(|give| give[joint]).collect();
+                most.sort_by(f64::total_cmp);
+                let at = |share: f64| {
+                    let place = (share * most.len().saturating_sub(1) as f64) as usize;
+                    most.get(place).copied().unwrap_or(0.0)
+                };
+                println!(
+                    "  {when:<20} {name:<18} {:>5} times: half of them over {:.1}, a tenth over {:.1}, a hundredth over {:.1}, most {:.1}",
+                    most.len(),
+                    at(0.5),
+                    at(0.9),
+                    at(0.99),
+                    at(1.0)
+                );
+            }
+        }
+    }
+
+    /// The most the neck's joints gave at each of `print_neck_give`'s times in
+    /// fight `seed`.
+    fn neck_gives_in(seed: u64, seconds: f64) -> [Vec<[f64; 2]>; 3] {
+        let mut world =
+            crate::simulation::ai_fighters::tests::fighters_set_from(0, SIDE_FIGHTER_SPACING);
+        let dt = world.materials.fixed_dt;
+        let window = (0.25 / dt) as usize;
+        let mut moves = crate::simulation::side_fights::RandomMoves::new(seed);
+        let mut found: [Vec<[f64; 2]>; 3] = Default::default();
+        // Of each fighter: when it was struck last, when its present time began
+        // and which it is, and the most its joints gave in it.
+        let mut struck = [None; 2];
+        let mut now = [(1usize, 0usize, [0.0f64; 2]); 2];
+        for step in 1..=(seconds / dt) as usize {
+            let mut input = InputState::default();
+            for (body, made) in moves.next_step().into_iter().enumerate() {
+                input.moves[body] = made.map(|made| (body, made));
+            }
+            world.step(dt, &input, SCENARIO_WIDTH);
+            for punch in world.landed_punches() {
+                if format!("{:?}", punch.struck) == "Head" {
+                    struck[punch.on] = Some(step);
+                }
+            }
+            let one = world.one_skeleton.as_ref().expect("fighters on skeletons");
+            for (on, fighter) in one.fighters.iter().zip(&one.solved.fighters) {
+                let gives = ["neck_pin", "head_pin"].map(|name| {
+                    let joints = one.solved.model.joints.iter().enumerate();
+                    joints
+                        .filter(|(_, joint)| joint.name.starts_with(name))
+                        .map(|(j, _)| fighter.at[j] * fighter.at[j])
+                        .sum::<f64>()
+                        .sqrt()
+                        * 1000.0
+                });
+                let body = on.body;
+                let when = if world.fighter_fallen(body) {
+                    2
+                } else if struck[body].is_some_and(|at| step - at < window) {
+                    0
+                } else {
+                    1
+                };
+                let (last, since, most) = &mut now[body];
+                let over = *last != when
+                    || (when == 1 && step - *since >= (1.0 / dt) as usize)
+                    || (when == 0 && struck[body] == Some(step));
+                if over {
+                    found[*last].push(*most);
+                    (*last, *since, *most) = (when, step, [0.0; 2]);
+                }
+                for (most, give) in most.iter_mut().zip(gives) {
+                    *most = most.max(give);
+                }
+            }
+        }
+        for (last, _, most) in now {
+            found[last].push(most);
+        }
+        found
     }
 
     /// How a fighter stands, in a line: its hips' height and place and its
