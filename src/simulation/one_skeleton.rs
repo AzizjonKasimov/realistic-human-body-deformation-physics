@@ -435,7 +435,10 @@ impl World {
     pub(super) fn take_joint_ends_away(&mut self) {
         if let Some(one) = &mut self.one_skeleton {
             for joint in &mut one.solved.model.joints {
-                if ["wrist", "ankle"].iter().any(|end| joint.name.ends_with(end)) {
+                if ["wrist", "ankle"]
+                    .iter()
+                    .any(|end| joint.name.ends_with(end))
+                {
                     joint.range = None;
                 }
             }
@@ -1275,6 +1278,57 @@ mod tests {
         });
         for line in told {
             println!("{line}");
+        }
+    }
+
+    /// `cargo test --release --lib print_rocked_standing -- --ignored
+    /// --nocapture`: how often a fighter standing in its guard goes down once
+    /// rocked, by how near the blow came to a knockout (0.6 to 1 of it), on several
+    /// settings side by side (`RP_SIDES`, `;` between them; the game's fighters and
+    /// two joint by joint if not), each from `RP_TRIES` (16) moments: down within
+    /// three seconds, and how far its hips sank at the most on average.
+    #[test]
+    #[ignore = "prints how rocked fighters stand; run with --ignored --nocapture"]
+    fn print_rocked_standing() {
+        let tries: usize =
+            std::env::var("RP_TRIES").map_or(16, |tries| tries.parse().expect("a number"));
+        let sides = std::env::var("RP_SIDES")
+            .unwrap_or_else(|_| "one_skeleton=true;one_skeleton=false".into());
+        const DEPTHS: [f64; 5] = [0.6, 0.7, 0.8, 0.9, 1.0];
+        for side in sides.split(';') {
+            let changed = crate::parse_settings(&[side.to_string()]).expect("RP_SIDES's settings");
+            let stood = super::super::many_falls::fighters_on(&changed, 1.0);
+            let told = crate::simulation::on_all_cores::all_in_order(DEPTHS.len() * tries, |at| {
+                let (depth, wait) = (DEPTHS[at / tries], 80 + 3 * (at % tries));
+                let mut world = stood.clone();
+                let dt = world.materials.fixed_dt;
+                let cm = world.mm_per_px() * 0.1;
+                let limit = world.materials.knockout_turn;
+                let hips = |world: &World| {
+                    let rig = world.bodies[0].fighter.as_ref().expect("a fighter");
+                    (world.floor_y - world.bones[rig.pelvis].b.y) * cm
+                };
+                for _ in 0..wait {
+                    world.step(dt, &InputState::default(), SCENARIO_WIDTH);
+                }
+                let from = hips(&world);
+                world.rock(0, depth * limit);
+                let (mut fell, mut sank) = (false, 0.0f64);
+                for _ in 0..180 {
+                    world.step(dt, &InputState::default(), SCENARIO_WIDTH);
+                    fell |= world.fighter_fallen(0);
+                    sank = sank.max(from - hips(&world));
+                }
+                (fell, sank)
+            });
+            let lines: Vec<String> = (told.chunks(tries).zip(DEPTHS))
+                .map(|(chunk, depth)| {
+                    let fell = chunk.iter().filter(|(fell, _)| *fell).count();
+                    let sank: f64 = chunk.iter().map(|(_, sank)| sank).sum::<f64>() / tries as f64;
+                    format!("{depth}: {fell}/{tries} down, hips {sank:.0} cm")
+                })
+                .collect();
+            println!("{side}: {}", lines.join("; "));
         }
     }
 

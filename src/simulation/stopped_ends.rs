@@ -322,21 +322,23 @@ pub(super) mod tests {
         (
             "ankle",
             &[
-                ((Move::StepIn, 14, -140.0), Hinge::Ankle(Side::Lead)),
-                ((Move::StepIn, 14, -100.0), Hinge::Ankle(Side::Lead)),
-                ((Move::StepOut, 16, -140.0), Hinge::Ankle(Side::Lead)),
-                ((Move::StepOut, 18, 80.0), Hinge::Ankle(Side::Rear)),
-                ((Move::StepIn, 14, 100.0), Hinge::Ankle(Side::Rear)),
-                ((Move::StepIn, 12, 100.0), Hinge::Ankle(Side::Rear)),
+                ((Move::StepIn, 18, -140.0), Hinge::Ankle(Side::Lead)),
+                ((Move::StepIn, 4, 100.0), Hinge::Ankle(Side::Lead)),
+                ((Move::StepOut, 12, -140.0), Hinge::Ankle(Side::Lead)),
+                ((Move::Jab, 8, -140.0), Hinge::Ankle(Side::Rear)),
+                ((Move::Cross, 10, -100.0), Hinge::Ankle(Side::Rear)),
+                ((Move::StepOut, 16, -140.0), Hinge::Ankle(Side::Rear)),
             ],
         ),
         (
             "wrist",
             &[
-                ((Move::StepIn, 8, 80.0), Hinge::Wrist(Side::Rear)),
-                ((Move::StepIn, 6, 80.0), Hinge::Wrist(Side::Rear)),
-                ((Move::Cross, 10, -60.0), Hinge::Wrist(Side::Rear)),
-                ((Move::StepOut, 24, 100.0), Hinge::Wrist(Side::Rear)),
+                ((Move::Cross, 16, 80.0), Hinge::Wrist(Side::Lead)),
+                ((Move::Cross, 20, 40.0), Hinge::Wrist(Side::Lead)),
+                ((Move::StepIn, 16, 80.0), Hinge::Wrist(Side::Lead)),
+                ((Move::StepIn, 6, 60.0), Hinge::Wrist(Side::Lead)),
+                ((Move::Cross, 6, -100.0), Hinge::Wrist(Side::Lead)),
+                ((Move::Cross, 10, -140.0), Hinge::Wrist(Side::Rear)),
             ],
         ),
     ];
@@ -465,7 +467,8 @@ pub(super) mod tests {
     /// average over the falls onto them, against how far they do with the foot
     /// or hand pushed alone: on 14 sound bodies an ankle 5 degrees against 17
     /// to 18, a wrist 0.39 to 0.48 times as far, and none in any fall more than
-    /// 18. On a skeleton solved whole, 1 degree against 6 to 9 for the ankle.
+    /// 18. On a skeleton solved whole the ankles fold 1 degree and the wrists
+    /// less, against over 100 and 15 with their ends taken away.
     pub(in crate::simulation) fn judge_falls_onto_ends(changed: &Changed) -> Judged {
         let mut stood = fighters_on(changed, 1.0);
         let dt = stood.materials.fixed_dt;

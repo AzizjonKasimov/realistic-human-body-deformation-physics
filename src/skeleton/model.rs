@@ -48,7 +48,6 @@ impl Grip {
 /// A bone with its share of the flesh, one rigid piece.
 #[derive(Clone, Debug)]
 pub struct Link {
-    pub name: String,
     pub parent: Option<usize>,
     /// Where it turns about its parent, in its parent's frame (the root's: in
     /// the fighter's).
@@ -250,10 +249,10 @@ impl Model {
                     model.floor = words.grip();
                 }
                 "body" => {
-                    let name = words.word().to_string();
+                    // Its name, for whoever reads the file.
+                    words.word();
                     let parent: i64 = words.word().parse().expect("a bone's parent");
                     model.links.push(Link {
-                        name,
                         parent: usize::try_from(parent).ok(),
                         at: words.numbers(),
                         mass: words.number(),

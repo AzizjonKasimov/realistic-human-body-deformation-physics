@@ -473,25 +473,6 @@ impl Fighter {
             add(self.lies[link].place, turned(self.lies[link].facing, place)),
         )
     }
-
-    /// How fast what is at `place` of the world goes with bone `link`.
-    pub fn speed_at(&self, model: &Model, link: usize, place: Vec2) -> Vec2 {
-        let going = self.going[link];
-        let speed = add(
-            going.go,
-            scale(quarter(sub(self.own(model, place), self.about)), going.turn),
-        );
-        [speed[0] * self.facing, speed[1]]
-    }
-
-    /// Bone `link`'s turn from how it was built and how fast it turns,
-    /// counterclockwise in the world's frame.
-    pub fn link_turn(&self, link: usize) -> [f64; 2] {
-        [
-            self.lies[link].turn * self.facing,
-            self.going[link].turn * self.facing,
-        ]
-    }
 }
 
 /// Splits a matrix over the joints into factors, in place, from the outermost
