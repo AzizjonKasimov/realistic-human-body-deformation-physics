@@ -2,6 +2,12 @@
 
 What each version of Human Physics changed, newest first. The game shows its version on the start screen and in its bottom-left corner, and every Short made from the game shows the version it was made with. Only the newest version is online.
 
+## v0.36 (2026-12-26)
+
+- The flesh of the boxers in Fist of Newton keeps its shape, as real flesh does: the more it is squeezed, the harder it pushes back, and it no longer turns inside out. Before, the chin went through the soft throat when a boxer bowed his head.
+- Less of their skin and muscle tears: in 100 test fights, about half as much skin as before, and a quarter as much muscle.
+- The sandbox's boxer is as before.
+
 ## v0.35 (2026-12-26)
 
 - The boxers of Fist of Newton have a new skeleton. All its joints are worked out together, as in MuJoCo, the program their AI learned in, so they move here as they learned to. More of their punches land.
