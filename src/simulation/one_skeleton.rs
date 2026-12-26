@@ -1283,7 +1283,7 @@ mod tests {
 
     /// `cargo test --release --lib print_rocked_standing -- --ignored
     /// --nocapture`: how often a fighter standing in its guard goes down once
-    /// rocked, by how near the blow came to a knockout (0.6 to 1 of it), on several
+    /// rocked, by how near the blow came to a knockout (0.7 to 0.9 of it: most dazes come at 0.7 to 0.85), on several
     /// settings side by side (`RP_SIDES`, `;` between them; the game's fighters and
     /// two joint by joint if not), each from `RP_TRIES` (16) moments: down within
     /// three seconds, and how far its hips sank at the most on average.
@@ -1294,7 +1294,7 @@ mod tests {
             std::env::var("RP_TRIES").map_or(16, |tries| tries.parse().expect("a number"));
         let sides = std::env::var("RP_SIDES")
             .unwrap_or_else(|_| "one_skeleton=true;one_skeleton=false".into());
-        const DEPTHS: [f64; 5] = [0.6, 0.7, 0.8, 0.9, 1.0];
+        const DEPTHS: [f64; 5] = [0.7, 0.75, 0.8, 0.85, 0.9];
         for side in sides.split(';') {
             let changed = crate::parse_settings(&[side.to_string()]).expect("RP_SIDES's settings");
             let stood = super::super::many_falls::fighters_on(&changed, 1.0);

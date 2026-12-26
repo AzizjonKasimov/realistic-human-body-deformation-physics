@@ -87,6 +87,7 @@ named_settings!(
     knockout_seconds,
     knockout_more_seconds,
     rock_even_odds,
+    rock_depth,
     rock_lapse_seconds,
     rock_dazed_seconds,
     neck_pin_hertz,

@@ -251,7 +251,7 @@ impl World {
     pub(super) fn rock(&mut self, body: usize, turn: f64) {
         let limit = self.materials.knockout_turn;
         let depth = if limit > 0.0 {
-            (turn / limit).clamp(0.0, 1.0)
+            (self.materials.rock_depth * turn / limit).clamp(0.0, 1.0)
         } else {
             1.0
         };

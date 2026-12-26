@@ -635,6 +635,7 @@ pub struct Materials {
     /// how long a rocked fighter's muscles lose their tone, in seconds; and
     /// how long it stays dazed (`rocked.rs`).
     pub rock_even_odds: f64,
+    pub rock_depth: f64,
     pub rock_lapse_seconds: f64,
     pub rock_dazed_seconds: f64,
     /// How stiffly, in hertz, and how damped a side-view fighter's head and
@@ -987,6 +988,7 @@ impl Default for Materials {
             knockout_seconds: rise::KNOCKOUT_SECONDS,
             knockout_more_seconds: rise::KNOCKOUT_MORE_SECONDS,
             rock_even_odds: rocked::ROCK_EVEN_ODDS,
+            rock_depth: 1.0,
             rock_lapse_seconds: rocked::ROCK_LAPSE_SECONDS,
             rock_dazed_seconds: rocked::ROCK_DAZED_SECONDS,
             neck_pin_hertz: 0.0,
