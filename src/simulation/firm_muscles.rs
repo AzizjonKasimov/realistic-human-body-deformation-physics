@@ -144,7 +144,9 @@ impl Muscle {
 pub struct OfMuscle {
     /// One past its muscle's place in its body's list, or 0 for none.
     muscle: u8,
-    /// How much of the muscle's lag, and of its swelling in pixels, it takes.
+    /// How much of the muscle's lag it takes, and how far its swelling moves it
+    /// out from its bone, in pixels: less than nothing on the side a quarter turn
+    /// back from it.
     lags: f32,
     swells: f32,
     /// How much of the muscle's firmness it has, and how hard that makes it
@@ -159,6 +161,7 @@ pub struct OfMuscle {
 
 impl OfMuscle {
     pub(super) fn mirror(&mut self) {
+        self.swells = -self.swells;
         self.off.x = -self.off.x;
         self.speed.x = -self.speed.x;
     }
@@ -228,8 +231,8 @@ struct Laid {
 }
 
 impl World {
-    /// Gives a fighter just built, facing right, its muscles
-    /// (`Materials::muscles_firm_up`).
+    /// Gives a fighter just built, facing right, its muscles. They do nothing to
+    /// its flesh but with `Materials::muscles_firm_up`.
     pub(super) fn give_muscles(&mut self, rig: &Rig) {
         let mut laid = self.muscles_of_limbs(rig);
         laid.extend(self.muscles_of_trunk(rig));
@@ -267,14 +270,16 @@ impl World {
                 // Seen from the side, half of what lies over the line of a limb's
                 // bone is flesh beside it, which goes with the rest.
                 let lags = whole * (one.beside + (1.0 - one.beside) * depth);
-                let of = &mut self.point_holds[index].of_muscle;
+                let hold = &mut self.point_holds[index];
+                let outward = hold.posture.sigma[0].signum();
+                let of = &mut hold.of_muscle;
                 // Flesh two muscles could claim is the one's it is more of.
                 if of.muscle > 0 && lags <= f64::from(of.lags) {
                     continue;
                 }
                 of.muscle = muscles.len() as u8 + 1;
                 of.lags = lags as f32;
-                of.swells = (whole * depth * one.swells * one.muscle.deep) as f32;
+                of.swells = (whole * depth * one.swells * one.muscle.deep * outward) as f32;
                 of.firms = (firm_part(along) / one.gives) as f32;
             }
             muscles.push(one.muscle);
@@ -520,6 +525,18 @@ impl World {
             .clamp(0.0, 1.0)
     }
 
+    /// How hard the muscle that point `index` is flesh of works now, as a share of
+    /// its strength, less toward its ends; 0 for flesh of no muscle.
+    pub fn works_at(&self, index: usize) -> f64 {
+        let Some(hold) = self.point_holds.get(index) else {
+            return 0.0;
+        };
+        let of = &hold.of_muscle;
+        (self.bodies.get(self.point_body(index)))
+            .and_then(|state| state.muscles.get(usize::from(of.muscle).checked_sub(1)?))
+            .map_or(0.0, |muscle| muscle.pull * f64::from(of.firms).min(1.0))
+    }
+
     /// How fast a wave of shear runs through relaxed muscle, in pixels a second.
     fn shear_runs_at(&self) -> f64 {
         let modulus = self.materials.shear_modulus(SpringKind::Shear);
@@ -554,11 +571,19 @@ impl World {
                     .collect()
             })
             .collect();
+        // Which way is out from each bone, on the side a quarter turn round from it.
+        let out: Vec<Vec2> = (self.bones.iter())
+            .map(|bone| {
+                let along = subtract(bone.previous_b, bone.previous_a);
+                perpendicular(normalized(along, Vec2 { x: 0.0, y: 1.0 }))
+            })
+            .collect();
         self.flesh_off.clear();
         self.flesh_off
             .resize(self.points.len(), (Vec2::default(), Vec2::default()));
         for index in 0..self.points.len() {
-            let of = self.point_holds[index].of_muscle;
+            let hold = &self.point_holds[index];
+            let of = hold.of_muscle;
             if of.muscle == 0 {
                 continue;
             }
@@ -570,23 +595,17 @@ impl World {
                 self.flesh_off[index] = (from, Vec2::default());
                 continue;
             }
-            let posture = self.point_holds[index].posture;
             let point = &mut self.points[index];
             let Some(&(lag, swollen)) =
                 shifts[point.body as usize].get(usize::from(of.muscle) - 1)
             else {
                 continue;
             };
-            let mut off = scale(lag, f64::from(of.lags));
-            if of.swells > 0.0 {
-                let bone = &self.bones[posture.bones[0]];
-                let along = normalized(
-                    subtract(bone.previous_b, bone.previous_a),
-                    Vec2 { x: 0.0, y: 1.0 },
-                );
-                let out = f64::from(of.swells) * swollen * posture.sigma[0].signum();
-                off = add(off, scale(perpendicular(along), out));
-            }
+            let swells = f64::from(of.swells) * swollen;
+            let off = add(
+                scale(lag, f64::from(of.lags)),
+                scale(out[hold.posture.bones[0]], swells),
+            );
             let speed = scale(subtract(off, from), 1.0 / h);
             // It went on at the speed it had; only the change is new.
             let more = subtract(speed, scale(of.speed, keeps));
@@ -1077,7 +1096,9 @@ mod tests {
                 .map(|(_, hold)| hold)
                 .collect();
             let most = of.iter().map(|hold| hold.of_muscle.lags).fold(0.0, f32::max);
-            let swells = of.iter().map(|hold| hold.of_muscle.swells).fold(0.0, f32::max);
+            let swells = (of.iter())
+                .map(|hold| hold.of_muscle.swells.abs())
+                .fold(0.0, f32::max);
             let hertz = runs / (4.0 * muscle.deep);
             println!(
                 "  {:<20} {:>4} points, {:>4.0} mm deep, rings at {:>4.1} Hz, {:>4.1} at its hardest; lags by {most:.2} of its middle at most, swells {:.1} mm; works at {}",

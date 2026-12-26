@@ -35,8 +35,7 @@ pub struct BodyState {
     /// Its bones and joints by name, if it is a side-view fighter
     /// (`fighter.rs`); `None` for a body a test puts together.
     pub(super) fighter: Option<super::fighter::Rig>,
-    /// Its muscles, if it is a side-view fighter whose flesh firms up as they
-    /// work (`firm_muscles.rs`).
+    /// Its muscles, if it is a side-view fighter (`firm_muscles.rs`).
     pub(super) muscles: Vec<super::firm_muscles::Muscle>,
     /// What moves a side-view fighter (`mover.rs`).
     pub(super) mover: Option<super::mover::Mover>,

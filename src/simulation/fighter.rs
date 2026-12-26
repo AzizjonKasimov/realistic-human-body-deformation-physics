@@ -715,10 +715,9 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
         world.measure_back_flesh(&back);
     }
     world.bodies[0].fighter = Some(rig.clone());
-    // Its flesh as firm as its muscles work (`firm_muscles.rs`).
-    if materials.muscles_firm_up {
-        world.give_muscles(&rig);
-    }
+    // Its muscles, which make its flesh as firm as they work where that is asked
+    // for (`firm_muscles.rs`).
+    world.give_muscles(&rig);
 
     // It stands on the floor at its soles, its hips held up and its feet
     // where they stand. Each foot's bone rests on the pressed pads of its

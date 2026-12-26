@@ -565,6 +565,9 @@ pub(super) fn skin_colour_at(ctx: &Scene, index: usize) -> Color {
     let [mid, light] = (ctx.rim.skin_of(point.body)).map(|(r, g, b)| rgba(r, g, b, 250));
     let mut color = mix(mid, light, depth);
     color = mix(color, ctx.palette.skin_heat, heat * 0.85);
+    if let Some(at_work) = ctx.palette.skin_at_work {
+        color = mix(color, at_work, ctx.world.works_at(index).sqrt() as f32);
+    }
     color = mix(
         color,
         ctx.palette.skin_flush,

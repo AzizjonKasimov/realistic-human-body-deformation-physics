@@ -501,7 +501,8 @@ fn handle_keys(viewer: &mut Viewer) {
     if is_key_pressed(KeyCode::A) {
         viewer.app.view_mode = match viewer.app.view_mode {
             ViewMode::Normal => ViewMode::Anatomy,
-            ViewMode::Anatomy => ViewMode::Normal,
+            ViewMode::Anatomy => ViewMode::Working,
+            ViewMode::Working => ViewMode::Normal,
         };
     }
     if is_key_pressed(KeyCode::Escape) {

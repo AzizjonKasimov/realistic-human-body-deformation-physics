@@ -18,6 +18,10 @@ enum ViewMode {
     /// the normal view; screenshots use this one to check the anatomy.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Anatomy,
+    /// The normal view with the skin over each muscle the redder the harder that
+    /// works, for films.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    Working,
 }
 
 /// App commands shared by keyboard shortcuts and the on-screen control buttons.
@@ -467,7 +471,11 @@ fn draw_app(app: &AppState) {
     });
     let ctx = RenderContext {
         app,
-        palette: Palette::default(),
+        palette: Palette {
+            skin_at_work: (app.view_mode == ViewMode::Working)
+                .then_some(rgba(214, 34, 24, 250)),
+            ..Palette::default()
+        },
         width: screen_width(),
         height: screen_height(),
         floor_y,

@@ -55,6 +55,9 @@ pub struct Palette {
     pub skin_mid: Color,
     pub skin_shade: Color,
     pub skin_heat: Color,
+    /// What the skin over a muscle is coloured with the harder that works, for
+    /// films that show it; nothing in a game.
+    pub skin_at_work: Option<Color>,
     /// Skin reddened by a blow.
     pub skin_flush: Color,
     pub skin_contusion: Color,
@@ -100,6 +103,7 @@ impl Default for Palette {
             skin_mid: rgba(184, 130, 105, 250),
             skin_shade: rgba(92, 54, 44, 255),
             skin_heat: rgba(223, 77, 55, 246),
+            skin_at_work: None,
             skin_flush: rgba(206, 88, 78, 246),
             skin_contusion: rgba(55, 31, 86, 235),
             skin_outline: rgba(69, 40, 36, 220),

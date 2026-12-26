@@ -6,7 +6,9 @@
 //!
 //! ```text
 //! --size WXH                 window size (default 1280x720)
-//! --view normal|anatomy|both which view to save; `both` writes OUT-normal.png
+//! --view normal|anatomy|working|both which view to save; `working` colours the
+//!                            skin over each muscle the redder the harder that
+//!                            works (`firm_muscles.rs`); `both` writes OUT-normal.png
 //!                            and OUT-anatomy.png (default normal). The anatomy
 //!                            view shows muscle and bones through see-through
 //!                            skin, for checking; players only get the normal view.
@@ -192,6 +194,7 @@ pub fn request() -> Option<CaptureRequest> {
                 request.views = match value("--view").as_str() {
                     "normal" => vec![ViewMode::Normal],
                     "anatomy" => vec![ViewMode::Anatomy],
+                    "working" => vec![ViewMode::Working],
                     "both" => vec![ViewMode::Normal, ViewMode::Anatomy],
                     other => fail(&format!("unknown view `{other}`")),
                 }
@@ -695,6 +698,7 @@ fn view_path(path: &Path, view: ViewMode, several: bool, step: Option<i32>) -> P
         name.push_str(match view {
             ViewMode::Normal => "-normal",
             ViewMode::Anatomy => "-anatomy",
+            ViewMode::Working => "-working",
         });
     }
     path.with_file_name(format!("{name}.png"))
