@@ -157,10 +157,16 @@ impl World {
     /// one piece and cannot leave it. Held so, a rib deep in the chest read as
     /// outside the skin folded over in the crease under a lowered chin, and
     /// the hold threw the chest's muscle up to 10 cm a step to cover it
-    /// (`rib_cage.rs`).
+    /// (`rib_cage.rs`). But a collarbone lies right under the skin and goes with
+    /// the shoulder (`shoulders.rs`): left out as well, its end stood 3 px out of
+    /// a shoulder pressed in, on one step of 100 random fights and one of 126
+    /// bouts (2026-12-27).
     fn skin_could_hold(&self, bone: &BoneSegment) -> bool {
+        let under_the_skin = bone.fixed == 0
+            || (bone.part == BonePart::Collarbone
+                && !crate::simulation::tuning::trying("bare_collarbone"));
         bone.kind != BoneKind::Spine
-            && bone.fixed == 0
+            && under_the_skin
             && !bone.open_break
             && bone.a.x.is_finite()
             && bone.b.x.is_finite()
@@ -679,12 +685,9 @@ impl World {
             // pushed alone, a tenth of a kilogram, it was knocked 6 px out of
             // its slice and back each step until a back flew apart
             // (`self_harm::print_self_harm`, pairs, seed 14, 2026-12-19).
+            // So is what carries a bone fixed on another, a collarbone's chest.
             let slice = self
-                .vertebra(if crate::simulation::tuning::trying("own_bone") {
-                    hold.bone
-                } else {
-                    self.carrier(hold.bone)
-                })
+                .vertebra(self.carrier(hold.bone))
                 .then(|| self.side_piece(hold.bone))
                 .flatten()
                 .map(|slice| {
