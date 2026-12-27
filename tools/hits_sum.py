@@ -7,7 +7,8 @@ how they push it, and what a change of that must leave alone.
 Each FILE is what one part printed (`readout.txt` of `cloud_readout.ps1`, or a
 local run's output): its lines `P,...`, one a punch counted on a head, `F,...`,
 one a fight, and `B,...`, one a blow. Counts are given for 100 fights, so runs of
-other lengths compare. Reads the files, prints, changes nothing.
+other lengths compare. FILE@one+two takes only the lines print_same_punches printed
+for the experiments one,two, and FILE@ those for none. Reads the files, prints, changes nothing.
 """
 
 import glob

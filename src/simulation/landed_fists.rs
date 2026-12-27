@@ -11,8 +11,8 @@
 //!   struck and no faster (`World::hold_landed_fists`), and its arm is kept off
 //!   the skull without pushing it (`clash.rs`): the blow is the hit, and one hit
 //!   counts once.
-//! - From then on the arm and the head press on each other as any two limbs do
-//!   (`clash.rs`), so the arm behind the fist pushes the head on as far as it
+//! - From then on the arm and the head press on each other as limbs do, each with
+//!   all that it is jointed to (`clash.rs`), until the arm is back clear of it, so the arm behind the fist pushes the head on as far as it
 //!   drives.
 //!
 //! What stops the fist is borne by its arm through the joints, and what the blow

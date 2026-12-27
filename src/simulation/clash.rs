@@ -395,7 +395,7 @@ impl World {
                 };
                 // A landed arm presses with all that is behind it, and what it
                 // presses gives with all that it is jointed to. Taken as the hand
-                // alone, half a kilogram, each push stopped a third of what drove
+                // alone, half a kilogram, each push stopped only part of what drove
                 // the fist on, and it crept into the head it pressed.
                 let landed = self.landed_arm_on_a_body(&a, &b);
                 let gives =
