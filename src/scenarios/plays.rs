@@ -130,7 +130,8 @@ const COMBINATION: &[GestureStep] = &[
 const HAMMER_ON_THE_GUARD: &[GestureStep] = &blow_at((0.62, 0.26), (0.0, 0.26), (12, 110));
 const HAMMER_ON_THE_SHIN: &[GestureStep] = &blow_at((0.62, 0.73), (0.04, 0.73), (12, 120));
 const HAMMER_ON_THE_THIGH: &[GestureStep] = &blow_at((0.62, 0.60), (0.02, 0.60), (12, 120));
-const HAMMER_ON_THE_HEAD: &[GestureStep] = &blow_at((0.62, 0.07), (0.02, 0.07), (12, 120));
+/// Over the glove he holds before his face, which else takes the blow.
+const HAMMER_ON_THE_HEAD: &[GestureStep] = &blow_at((0.62, 0.05), (0.02, 0.05), (12, 120));
 const HAMMER_ON_THE_HEAD_SLOWER: &[GestureStep] = &blow_at((0.62, 0.07), (0.02, 0.07), (14, 90));
 const BAT_ON_THE_BELLY: &[GestureStep] = &blow_at((0.62, 0.44), (0.04, 0.44), (8, 100));
 
