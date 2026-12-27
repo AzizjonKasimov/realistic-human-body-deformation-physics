@@ -283,7 +283,7 @@ pub(super) mod tests {
     /// body tried or nearly (`many_falls`). Which falls do depends on how the AI
     /// stands and moves: `print_falls_onto_ends` finds them again for a new one
     /// (the wrist's, for the AI on whole feet, 2026-12-23). These are for joints
-    /// solved one by one, moved by the sandbox's AI.
+    /// solved one by one, moved by the AI that learned on them.
     const FALLS: [(&str, &[(Fall, Hinge)]); 2] = [
         (
             "ankle",
@@ -399,9 +399,8 @@ pub(super) mod tests {
     /// its stop, so that the wrists and the ankles stay near their ranges.
     /// Pushed alone, the hand or the foot is turned on past them by the body's
     /// weight: a fighter of before, knocked out onto its outstretched arm,
-    /// folded its wrist 65 degrees past its range, and it tore. The game's
-    /// fighters, and two whose joints are solved one by one, as the sandbox's
-    /// boxer's are.
+    /// folded its wrist 65 degrees past its range, and it tore. The fighters, and two
+    /// whose joints are solved one by one.
     #[test]
     fn a_fighter_knocked_out_onto_a_hand_or_a_foot_keeps_its_joint_near_its_range() {
         judge_falls_onto_ends(&[]).settle();

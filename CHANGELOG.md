@@ -2,6 +2,15 @@
 
 What each version of Human Physics changed, newest first. The game shows its version on the start screen and in its bottom-left corner, and every Short made from the game shows the version it was made with. Only the newest version is online.
 
+## v0.41 (2026-12-28)
+
+- The sandbox's boxer and the boxers in Fist of Newton are the same now: one body and one AI, built and improved in one place. Before, each had things the other did not.
+- The sandbox's boxer gets the game's: shoulders, muscles that get hard as they work, flesh that keeps its shape, a skeleton whose joints cannot stretch apart, and the newer AI. He stands more firmly, and flesh no longer turns inside out under a hard blow.
+- The game's boxers get the sandbox's: a belly as firm as a real one, organs, arteries, and flesh that runs on across the joints.
+- The skeleton can break now. A long bone breaks in two and the halves hang together, hands and feet crack, and a hard enough pull puts a joint out, by the forces measured on people.
+- He no longer hurts himself by punching the air. Before, hammering the punch keys left a bruise in 14 of 48 tries.
+- A head that is hit and spins no longer pushes its owner forward from nowhere.
+
 ## v0.40 (2026-12-27)
 
 - The boxers in Fist of Newton have shoulders: each arm hangs on a shoulder blade that slides over the ribs, held by a collarbone and moved by muscles. Before, an arm hung on a hidden point in the chest, and in a punch its joint could lie up to 6 cm outside the skin.

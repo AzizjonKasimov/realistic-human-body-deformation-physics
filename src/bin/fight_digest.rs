@@ -2,7 +2,7 @@
 //! `tools\parity.ps1`: played natively and by this same program built for the
 //! browser, they tell whether the game's two fighters, their AI and their
 //! skeletons, fight there as they do here to the last bit. The app's own
-//! self-test plays the sandbox's boxer alone, whose joints and AI are others.
+//! self-test plays one of them alone, under the tools.
 //!
 //! `fight_digest SEED STEPS` prints the fingerprint and how long a step took;
 //! built for the browser it is a module whose `fight_digest(seed, steps)`

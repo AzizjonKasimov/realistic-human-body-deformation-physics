@@ -135,12 +135,12 @@ mod tests {
     use super::*;
 
     /// The engine computes the actions each built-in AI's trained actor gave,
-    /// the game's fighters' and the sandbox's boxer's, to within float rounding.
+    /// the fighters' and the one before it, to within float rounding.
     #[test]
     fn the_built_in_ais_act_as_their_actors_did() {
         for (whose, bytes) in [
             ("the fighters'", &include_bytes!("../trained/free.bin")[..]),
-            ("the boxer's", &include_bytes!("../trained/sandbox.bin")[..]),
+            ("the older", &include_bytes!("../trained/sandbox.bin")[..]),
         ] {
             let policy = Policy::from_bytes(bytes).expect("a trained AI");
             assert!(

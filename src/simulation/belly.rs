@@ -1,4 +1,4 @@
-//! The boxer's belly, which gives as far as a real one does
+//! A fighter's belly, which gives as far as a real one does
 //! (`Materials::firm_belly`).
 //!
 //! A real belly is a bag. Its insides are mostly water: they flow, so he bends

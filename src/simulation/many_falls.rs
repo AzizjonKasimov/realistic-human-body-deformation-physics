@@ -60,11 +60,11 @@ impl Judged {
     }
 }
 
-/// What has [`fighters_on`] build fighters whose joints are solved one by one,
-/// as the sandbox's boxer's are, and not on a skeleton solved whole, as the
-/// game's fighters are since engine v0.35 (`one_skeleton.rs`): for the tests of
-/// those joints, which slip, tear and give where the skeleton's cannot. As his, their
-/// arms hang on the chest itself, on no shoulder blades (`shoulders.rs`).
+/// What has [`fighters_on`] build fighters whose joints are solved one by one, and
+/// not on a skeleton solved whole (`one_skeleton.rs`), as every fighter anyone sees
+/// is since engine v0.41: for the tests of those joints, which still hold a new
+/// fighter while it settles (`fighter::settle_side_fighter`). Their arms hang on
+/// the chest itself, on no shoulder blades (`shoulders.rs`).
 pub(super) fn joint_by_joint() -> Vec<(String, String)> {
     vec![
         ("one_skeleton".into(), "false".into()),
@@ -82,8 +82,8 @@ fn by_joints(changed: &Changed) -> bool {
     last.next().is_some_and(|(_, value)| value == "false")
 }
 
-/// The settings of the body the game's fighters have, or the sandbox's boxer
-/// ([`joint_by_joint`]), with `changed` laid over them.
+/// The settings of the body the game's fighters have, or of one whose joints are
+/// solved one by one ([`joint_by_joint`]), with `changed` laid over them.
 pub(super) fn body_with(changed: &Changed) -> Vec<(String, String)> {
     let mut settings = if by_joints(changed) {
         sandbox_body()
@@ -96,7 +96,7 @@ pub(super) fn body_with(changed: &Changed) -> Vec<(String, String)> {
 
 /// The game's two fighters, `spacing` body heights apart, on the body they
 /// have in the game with `changed` laid over it; or, [`joint_by_joint`], two
-/// built and moved as the sandbox's boxer is.
+/// whose joints are solved one by one, moved by the AI that learned on them.
 pub(super) fn fighters_on(changed: &Changed, spacing: f64) -> World {
     let ai = if by_joints(changed) {
         sandbox_ai()

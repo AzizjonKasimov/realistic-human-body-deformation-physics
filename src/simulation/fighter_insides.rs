@@ -5,8 +5,8 @@
 //!
 //! An organ lies by one of his back's vertebrae and leans and falls with it
 //! (`OrganRegion::on`). An artery runs through the flesh, from one point of
-//! its limb's muscle to another, and goes where they go. Only the lone boxer
-//! has them: no fist reaches them, and the fights play as before.
+//! its limb's muscle to another, and goes where they go. Every fighter has them,
+//! though no fist reaches them.
 //!
 //! Where they lie, in a man 1.75 m tall: the aorta, 2 to 2.7 cm wide, on the
 //! front of the backbone, which is 3 to 4 cm deep; the common carotid, 6.5 mm,

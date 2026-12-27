@@ -640,8 +640,8 @@ mod tests {
         fighters_with(&[])
     }
 
-    /// The same, and two whose joints are solved one by one, as the sandbox's
-    /// boxer's are: a foot's toes are bent and borne by other code there.
+    /// The same, and two whose joints are solved one by one, as a new fighter's are
+    /// while it settles: a foot's toes are bent and borne by other code there.
     fn both_kinds() -> [World; 2] {
         [fighters(), fighters_with(&joint_by_joint())]
     }

@@ -1,8 +1,8 @@
 //! The side-view fighters' skeletons moved whole (`crate::skeleton`), as
 //! MuJoCo moves the copy of them their AI practises in, in place of joint by
 //! joint (`Materials::one_skeleton`; the game's fighters since v0.35,
-//! 2026-12-26, and not the sandbox's boxer). It is the very skeleton they
-//! practise on: how much its parts weigh, how firmly its joints stop and the
+//! 2026-12-26, and the sandbox's boxer, who is one of them, since v0.41). It is
+//! the very skeleton they practise on: how much its parts weigh, how firmly its joints stop and the
 //! floor bears it, and how its neck is slowed are all read from the file the
 //! practice's copy is written into (`SKELETON`). What the practice never meets,
 //! a joint whose muscles have let go (`limp_damping`) and a bone that breaks

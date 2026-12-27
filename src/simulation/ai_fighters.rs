@@ -7,10 +7,10 @@
 //! practising in pairs (`pairs.rs`, and `tools/motion/mujoco`); the mirrored
 //! second fighter is moved as the mirror image of the first.
 //!
-//! The sandbox's boxer has an AI and a body of his own (`sandbox_ai`,
-//! `sandbox_body`): those the game's fighters had until engine v0.35, when
-//! they were put on a skeleton solved whole (`one_skeleton.rs`), which cannot
-//! yet break or come out of joint as his does under the tools.
+//! The sandbox's boxer is one of them, alone: the same body and the same AI
+//! (`fighter::create_lone_boxer`; the user's decision, 2026-12-27). From engine
+//! v0.35 to v0.40 he had others of his own, since a skeleton solved whole
+//! (`one_skeleton.rs`) could not break under the tools yet.
 //!
 //! The game tells a fighter its moves (`World::command`), and every key goes
 //! straight to the AI, with no rule of the game's around it: a jab or a cross
@@ -167,9 +167,10 @@ pub(crate) fn built_in_body() -> Vec<(String, String)> {
     body_beside(include_str!("../trained/free_settings.txt"))
 }
 
-/// The body the sandbox's boxer is built on (`fighter::create_lone_boxer`),
-/// the one his own AI learned on (`sandbox_ai`), or, when a tool chose
-/// another AI (`use_ais_from`), its.
+/// The body that fighters whose joints are solved one by one learned on
+/// (`sandbox_ai`), or, when a tool chose another AI (`use_ais_from`), its. Only
+/// the tests of those joints play it, which now do nothing but settle a new
+/// fighter (`fighter::settle_side_fighter`).
 #[cfg(test)]
 pub(crate) fn sandbox_body() -> Vec<(String, String)> {
     body_beside(include_str!("../trained/sandbox_settings.txt"))
@@ -203,11 +204,10 @@ pub(super) fn trained_ai() -> &'static Policy {
     })
 }
 
-/// The AI built into the engine for the sandbox's boxer
-/// (`src/trained/sandbox.bin`: run toes1_moved, 2026-12-24, which moved the
-/// game's fighters too until engine v0.35), or the AI a tool chose. The Fight
-/// page, which never builds him, leaves it out as his page does the
-/// fighters'.
+/// The AI of fighters whose joints are solved one by one, for the tests of those
+/// joints (`src/trained/sandbox.bin`: run toes1_moved, 2026-12-24, which moved the
+/// game's fighters until engine v0.35 and the sandbox's boxer until v0.40), or the
+/// AI a tool chose.
 #[cfg(test)]
 pub(super) fn sandbox_ai() -> &'static Policy {
     #[cfg(not(target_arch = "wasm32"))]

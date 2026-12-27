@@ -555,8 +555,8 @@ fn fill_side_fighter(world: &mut World) {
 /// the floor at its soles, before it has settled under its weight.
 fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
     // A fighter's flesh is meshed at its own spacing
-    // (`Materials::fighter_point_spacing`, the sandbox body's for now), and
-    // everything that goes by the spacing in its world goes by that.
+    // (`Materials::fighter_point_spacing`), and everything that goes by the spacing
+    // in its world goes by that.
     let materials = Materials {
         point_spacing: materials.fighter_point_spacing,
         ..materials

@@ -382,8 +382,7 @@ pub struct Materials {
     pub linear_drag: f64,
     pub point_spacing: f64,
     /// How far apart a side-view fighter's flesh is meshed, in pixels, in
-    /// place of `point_spacing` (`fighter.rs`). The sandbox's spacing for
-    /// now. Meshed at 15 px two fighters have 37% fewer points and a fight's
+    /// place of `point_spacing` (`fighter.rs`). Meshed at 15 px two fighters have 37% fewer points and a fight's
     /// step takes two thirds of the time, which phones would welcome, and at
     /// a phone's size they look the same; but bone then showed through
     /// unbroken skin in 3-4 of 100 random fights at 13-15 px, a landed
@@ -522,9 +521,9 @@ pub struct Materials {
     pub joint_floor_passes: usize,
     /// The side-view fighters' skeletons solved whole, as MuJoCo solves the
     /// copy of them their AI practises in, rather than joint by joint
-    /// (`one_skeleton.rs`). The game's fighters have it since v0.35
-    /// (`src/trained/free_settings.txt`); the sandbox's boxer, whose bones
-    /// break and come out of joint under the tools, has not.
+    /// (`one_skeleton.rs`). Every fighter has it
+    /// (`src/trained/free_settings.txt`): its bones break and its joints come out
+    /// under the tools as well.
     pub one_skeleton: bool,
     /// How many of its actions late a movement AI senses its fighter's body
     /// and the other fighter (`World::sensed_late`), where its move, the
@@ -717,9 +716,9 @@ pub struct Materials {
     pub back_flesh_give: f64,
     /// Whether flesh keeps its shape (`squeeze.rs`): squeezed, it pushes back as
     /// flesh that keeps its volume does, ever harder the smaller it gets, rather
-    /// than in proportion, and none of it ends a substep turned over. The game's
-    /// fighters have it (`src/trained/free_settings.txt`); the sandbox's boxer,
-    /// whose belly is fitted to real ones without it (`belly.rs`), not yet.
+    /// than in proportion, and none of it ends a substep turned over. Every
+    /// fighter has it (`src/trained/free_settings.txt`), and its belly is fitted to
+    /// real ones with it (`belly.rs`).
     pub flesh_keeps_shape: bool,
     /// Whether a side-view fighter's muscle that a joint would tear within its own
     /// range is long enough for the whole of it (`loose_flesh.rs`), and hangs slack
