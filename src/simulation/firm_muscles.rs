@@ -1096,7 +1096,9 @@ mod tests {
     /// A belly tensed to a third of its strength pushes back at what presses it
     /// two to four times as hard as a relaxed one, 30 and 40 mm in, as in people:
     /// 2.2 to 2.9 times, 25 to 30 mm in (Remus et al. 2024). With the muscles'
-    /// work left out of it, as before, no harder.
+    /// work left out of it, as before, no harder. And so it is pressed in less than
+    /// 1/√2 as far: what a rod gives a belly as it is stopped goes by how hard that
+    /// pushes back and by how far in, squared.
     #[test]
     fn a_tensed_belly_pushes_back_as_a_real_one() {
         let (relaxed, tensed) = (pressed(PRESSES, 0.0), pressed(PRESSES, 1.0 / 3.0));
@@ -1109,9 +1111,13 @@ mod tests {
                 "{times:.1} times, {deep} mm in"
             );
         }
-        let deepest =
-            |pushed: &[(f64, f64, f64)]| pushed.iter().map(|push| push.1).fold(0.0, f64::max);
-        assert!(deepest(&tensed) < 0.7 * deepest(&relaxed));
+        let [relaxed, tensed] =
+            [&relaxed, &tensed].map(|pushed| pushed.iter().map(|push| push.1).fold(0.0, f64::max));
+        let share = tensed / relaxed;
+        assert!(
+            share < std::f64::consts::FRAC_1_SQRT_2,
+            "{share:.3} of as far in"
+        );
     }
 
     /// A limp fighter's flesh swings farther on its bones than one's whose muscles

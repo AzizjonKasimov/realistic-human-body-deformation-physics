@@ -33,6 +33,8 @@
 use super::fatigue::{MuscleGroup, SHOULDER};
 use super::fighter::Rig;
 use super::firm_muscles::Moved;
+#[cfg(test)]
+pub(super) use super::shoulder_muscles::SHOULDER_MUSCLES;
 use super::shoulder_muscles::{Asked, Chain, Pushed, BLADE_FASTEST, BLADE_STRENGTH, TRUNK_REACHES};
 use super::stance::bone_frame;
 use super::*;
@@ -492,6 +494,16 @@ impl World {
             reaches: reaches_from(lay).map(|of| of.map(|far| far * metres)),
             pushed: Pushed::default(),
         });
+    }
+
+    /// What the muscles of body `body`'s shoulders are doing (`Chain::as_numbers`), all 0
+    /// for one without them.
+    #[cfg(test)]
+    pub(super) fn shoulder_muscles_of(&self, body: usize) -> [f64; SHOULDER_MUSCLES] {
+        self.shoulders_of(body)
+            .map_or([0.0; SHOULDER_MUSCLES], |index| {
+                self.shoulders[index].chain.as_numbers()
+            })
     }
 
     /// Which of the world's shoulders are body `body`'s.

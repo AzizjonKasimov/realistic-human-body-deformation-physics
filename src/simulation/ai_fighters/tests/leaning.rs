@@ -30,6 +30,7 @@ use std::sync::Mutex;
 use super::falls::{fight_input, fight_play};
 use super::*;
 use crate::simulation::reading::fighter_of;
+use crate::simulation::shoulders::SHOULDER_MUSCLES;
 
 const FIGHT_SECONDS: f64 = 20.0;
 /// How far past its front-most foot's ball (or behind its rear-most foot's
@@ -47,7 +48,7 @@ const BEFORE: usize = 60;
 const FALLING: usize = 6;
 /// The joints the AI turns, and the numbers of one of its actions.
 const HINGES: usize = 16;
-const ACTION: usize = 20;
+const ACTION: usize = ACTION_SIZE + one_ai::TRUNK_AIMS + one_ai::BLADE_AIMS;
 
 /// The table's columns: the fight, the step and the fighter; whether it is
 /// up; its move (0 standing, 1 stepping in, 2 stepping back, 3 the jab, 4 the
@@ -213,8 +214,9 @@ fn read(world: &World, body: usize, push: (f64, f64)) -> Row {
 /// its pelvis's lean, forward, and each joint's turn as the AI sees them, in
 /// radians; its trunk's turn (`one_ai::trunk_now`); the action's numbers; how
 /// hard each joint's muscles pulled over the last substep, as a share of their
-/// whole fresh strength, up its turn; and the share of their tone a blow to
-/// its head has left them (`World::rock_tone`).
+/// whole fresh strength, up its turn; the share of their tone a blow to
+/// its head has left them (`World::rock_tone`); and what its shoulders' muscles
+/// are doing (`World::shoulder_muscles_of`).
 fn moves_header() -> String {
     let mut names = String::from("seed,step,body,up,move,played,hips_x,hips_y,pelvis");
     for joint in 0..HINGES {
@@ -230,6 +232,9 @@ fn moves_header() -> String {
         let _ = write!(names, ",pull{joint}");
     }
     names.push_str(",tone");
+    for place in 0..SHOULDER_MUSCLES {
+        let _ = write!(names, ",shoulder{place}");
+    }
     names
 }
 
@@ -269,6 +274,9 @@ fn moves_line(world: &World, seed: u64, step: usize, body: usize, row: &Row) -> 
         let _ = write!(out, ",{:.3}", if whole > 0.0 { pull } else { 0.0 });
     }
     let _ = write!(out, ",{:.3}", world.rock_tone(body));
+    for value in world.shoulder_muscles_of(body) {
+        let _ = write!(out, ",{value:.5}");
+    }
     out
 }
 

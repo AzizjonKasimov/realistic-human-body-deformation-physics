@@ -2275,7 +2275,7 @@ mod fist_weight_tests {
     #[test]
     fn an_arm_that_slides_past_a_head_keeps_its_skin() {
         const FIGHTS: [(u64, usize); 5] =
-            [(113, 127), (44, 129), (363, 148), (378, 150), (299, 160)];
+            [(442, 119), (113, 129), (44, 130), (293, 131), (419, 131)];
         let torn = |slides: bool| -> Vec<usize> {
             on_all_cores::all_in_order(FIGHTS.len(), |index| {
                 let (seed, steps) = FIGHTS[index];

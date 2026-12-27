@@ -15,7 +15,7 @@
 //! slowed only by the drag on its flesh and bones, it swings as a person's.
 
 use super::ai_fighters::built_in_body;
-use super::many_falls::joint_by_joint;
+use super::many_falls::{body_with, joint_by_joint};
 use super::*;
 
 /// How far from hanging straight down the lower leg is let go, in degrees, as
@@ -113,9 +113,7 @@ fn let_go(what: Swings, changed: &[(String, String)]) -> Swung {
         reuse_soft_work: true,
         ..Materials::default()
     };
-    for laid in [&built_in_body()[..], changed] {
-        crate::apply_settings(&mut materials, laid).expect("the AI's own settings");
-    }
+    crate::apply_settings(&mut materials, &body_with(changed)).expect("the AI's own settings");
     let mut world = create_side_fighter_in(crate::world_frame(), materials);
     let dt = world.materials.fixed_dt;
     let rig = world.bodies[0].fighter.clone().expect("a fighter");

@@ -72,21 +72,38 @@ pub(super) fn joint_by_joint() -> Vec<(String, String)> {
     ]
 }
 
-/// The game's two fighters, `spacing` body heights apart, on the body they
-/// have in the game with `changed` laid over it; or, [`joint_by_joint`], two
-/// built and moved as the sandbox's boxer is.
-pub(super) fn fighters_on(changed: &Changed, spacing: f64) -> World {
+/// Whether `changed` asks for fighters whose joints are solved one by one
+/// ([`joint_by_joint`]).
+fn by_joints(changed: &Changed) -> bool {
     let mut last = changed
         .iter()
         .rev()
         .filter(|(name, _)| name == "one_skeleton");
-    let by_joints = last.next().is_some_and(|(_, value)| value == "false");
-    let (mut settings, ai) = if by_joints {
-        (sandbox_body(), sandbox_ai())
+    last.next().is_some_and(|(_, value)| value == "false")
+}
+
+/// The settings of the body the game's fighters have, or the sandbox's boxer
+/// ([`joint_by_joint`]), with `changed` laid over them.
+pub(super) fn body_with(changed: &Changed) -> Vec<(String, String)> {
+    let mut settings = if by_joints(changed) {
+        sandbox_body()
     } else {
-        (built_in_body(), trained_ai())
+        built_in_body()
     };
     settings.extend_from_slice(changed);
+    settings
+}
+
+/// The game's two fighters, `spacing` body heights apart, on the body they
+/// have in the game with `changed` laid over it; or, [`joint_by_joint`], two
+/// built and moved as the sandbox's boxer is.
+pub(super) fn fighters_on(changed: &Changed, spacing: f64) -> World {
+    let ai = if by_joints(changed) {
+        sandbox_ai()
+    } else {
+        trained_ai()
+    };
+    let settings = body_with(changed);
     let materials = Materials {
         reuse_soft_work: true,
         ..Materials::default()

@@ -104,6 +104,10 @@ pub(super) struct Chain {
     on: [[f64; 2]; 3],
 }
 
+/// How many numbers `Chain::as_numbers` gives.
+#[cfg(test)]
+pub(super) const SHOULDER_MUSCLES: usize = 11;
+
 /// What a substep of a fighter's shoulders came to: how hard each blade is pushed
 /// forward along the chest, in newtons; and of that, what its muscles gave, and how fast
 /// it slid on the ribs.
@@ -232,6 +236,28 @@ impl Chain {
     pub(super) fn let_go(&mut self, slid: [f64; 2]) {
         self.aims = self.lies(slid);
         self.on = [[0.0; 2]; 3];
+    }
+
+    /// All of it, for the MuJoCo practice to go on from (`same_start.py`): how far the trunk
+    /// is turned and how fast, where the three are held, and how far each one's muscles are
+    /// switched on, those that push it ahead first.
+    #[cfg(test)]
+    pub(super) fn as_numbers(&self) -> [f64; SHOULDER_MUSCLES] {
+        let [trunk, lead, rear] = self.aims;
+        let [[a, b], [c, d], [e, f]] = self.on;
+        [
+            self.turned,
+            self.turning,
+            trunk,
+            lead,
+            rear,
+            a,
+            b,
+            c,
+            d,
+            e,
+            f,
+        ]
     }
 
     /// How far the trunk's turn has brought the lead shoulder forward, and how far each
