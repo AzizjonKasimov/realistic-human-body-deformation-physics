@@ -117,7 +117,7 @@ pub(super) fn fighters_on(changed: &Changed, spacing: f64) -> World {
 type Test = fn(&Changed) -> Judged;
 
 /// Each such test, by the name of its `#[test]`.
-const TESTS: [(&str, Test); 3] = [
+const TESTS: [(&str, Test); 5] = [
     (
         "a_fighter_knocked_out_lies_limp_then_gets_up",
         super::knockout::tests::judge_knockouts_by_a_jab,
@@ -129,6 +129,14 @@ const TESTS: [(&str, Test); 3] = [
     (
         "a_fighter_lying_on_its_arm_keeps_its_shoulder",
         super::self_harm::judge_lying_on_an_arm,
+    ),
+    (
+        "a_fist_stays_on_the_head_it_lands_on",
+        super::ai_fighters::tests::through::judge_fists_on_heads,
+    ),
+    (
+        "a_hit_turns_the_head_as_its_blow_alone_does",
+        super::landed_fists::tests::judge_hits_by_their_blows,
     ),
 ];
 

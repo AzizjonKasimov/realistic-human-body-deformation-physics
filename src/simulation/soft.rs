@@ -391,7 +391,6 @@ impl World {
                 }
             });
             self.timed("integrate", |world| world.integrate_bones(h, substeps));
-            self.note_arms_slid_past();
             // A joint's seat sliding over its bone moves on (`BoneJoint::seat`).
             for joint in &mut self.bone_joints {
                 if joint.seat_speed != Vec2::default() {
@@ -474,8 +473,10 @@ impl World {
                     world.solve_shaped_bones_on_the_ground(width, floor_y, h, true)
                 });
                 self.timed("joint muscles", |world| world.solve_joint_drives(h));
-                self.timed("limbs clash", |world| world.solve_clashes(h));
-                self.timed("limbs clash", |world| world.hold_landed_fists(h));
+                self.timed("limbs clash", |world| {
+                    world.solve_clashes(h);
+                    world.hold_landed_fists(h, pass == 0);
+                });
                 self.timed("tool contact", |world| world.solve_press_on_bones(h));
                 self.timed("joints", |world| world.solve_soft_joints(h));
                 // The bones the holds, the joints and their muscles moved
@@ -540,7 +541,12 @@ impl World {
             // Whatever the floor and the skin pushed last, the skeletons end
             // the substep whole.
             self.timed("skeleton", |world| world.solve_skeletons(h));
-            self.timed("strikes land", |world| world.stop_fists_at_the_skin(h));
+            // But for a fist that touches the other fighter in it, which stops
+            // there (`landed_fists.rs`).
+            self.timed("strikes land", |world| {
+                world.note_what_stopped_fists();
+                world.stop_fists_at_the_skin(h);
+            });
             self.timed("skeleton", |world| world.finish_skeletons(h));
             // Nor does any flesh end it turned over (`squeeze.rs`).
             if self.materials.flesh_keeps_shape {
@@ -558,9 +564,6 @@ impl World {
             // the solver carried a fist up to 12 cm past where its arm held
             // it, and a substep's, 3 cm, past a fist its arm was pulling back.
             let share = 1.0 / substeps as f64;
-            if trying("one_budget") || trying("one_sided") {
-                self.timed("blows land", Self::count_contact_in_blows);
-            }
             self.timed("strikes land", |world| world.land_strikes(h, share));
             // Where everything stood through the step, for slow motion
             // (`World::blend_motion_along`); at its end the world itself is.

@@ -22,6 +22,8 @@
 
 use super::*;
 use crate::simulation::knockout::{BLOW_SUBSTEPS, KNOCKOUT_TURN};
+use crate::simulation::landed_fists::tests::unhurt;
+use crate::simulation::many_falls::{self, Changed, Judged};
 use crate::simulation::on_all_cores;
 use crate::simulation::shaped_bones::inside;
 
@@ -196,10 +198,22 @@ fn turned_within_a_blow(spins: &[f64]) -> f64 {
 /// Plays random fight `seed` for 20 s and follows every punch counted on a
 /// head.
 fn play(seed: u64) -> Fight {
-    let mut world = fighters();
+    let world = fighters();
+    let steps = (20.0 / world.materials.fixed_dt) as usize;
+    let mut moves = RandomMoves::new(seed);
+    follow(world, seed, steps, |_| moves.next_step())
+}
+
+/// Plays `world`'s two fighters for `steps` steps, each told what `moves` says on
+/// each, and follows every punch counted on a head, as of fight `seed`.
+fn follow(
+    mut world: World,
+    seed: u64,
+    steps: usize,
+    mut moves: impl FnMut(usize) -> [Option<Move>; 2],
+) -> Fight {
     let dt = world.materials.fixed_dt;
     let substeps = world.materials.substeps;
-    let mut moves = RandomMoves::new(seed);
     let mut fight = Fight::default();
     // Which of the punches are still under way.
     let mut open: Vec<usize> = Vec::new();
@@ -216,9 +230,9 @@ fn play(seed: u64) -> Fight {
         let (hands, _) = bones_of[body];
         hands[usize::from(kind == PunchKind::Cross)]
     };
-    for step in 0..(20.0 / dt) as usize {
+    for step in 0..steps {
         let mut input = InputState::default();
-        for (body, made) in moves.next_step().into_iter().enumerate() {
+        for (body, made) in moves(step).into_iter().enumerate() {
             input.moves[body] = made.map(|made| (body, made));
         }
         // Each fist's way as it comes, and where the heads are, from before it
@@ -554,4 +568,59 @@ fn print_fists_in_heads() {
             if p.through() { ", through it" } else { "" }
         );
     }
+}
+
+/// Two fighters on the game's body, `changed` laid over it, throwing jabs and crosses at
+/// each other's heads by turns from five distances, no hit dazing or knocking out: how
+/// many landed on a head, and of those, how many fists went 2 cm or more into the skull's
+/// bone or were flung back off it at 2 m/s or more. With the fault of before 2026-12-27 put
+/// back (`World::landed_arms_pass`), or not.
+fn fists_gone_wrong(changed: &Changed, fault: bool) -> (usize, usize) {
+    const EVERY: usize = 22;
+    let changed = unhurt(changed);
+    let fights = on_all_cores::all_in_order(5, |at| {
+        let mut world = many_falls::fighters_on(&changed, 0.50 + 0.02 * at as f64);
+        world.landed_arms_pass = fault;
+        follow(world, at as u64, 330, |step| {
+            // Left, right, a jab each, then a cross each.
+            let turn = (step / EVERY) % 4;
+            let punch =
+                (step % EVERY == 10).then_some(if turn < 2 { Move::Jab } else { Move::Cross });
+            [0, 1].map(|body| punch.filter(|_| turn % 2 == body))
+        })
+    });
+    let punches = fights.iter().flat_map(|fight| &fight.punches);
+    punches.fold((0, 0), |(landed, wrong), punch| {
+        let gone_in = punch.most(|moment| moment.deep) >= 2.0;
+        let flung = punch.bounced() >= 2.0;
+        (landed + 1, wrong + usize::from(gone_in || flung))
+    })
+}
+
+/// Judges `a_fist_stays_on_the_head_it_lands_on` on the game's body with `changed` laid
+/// over it (`many_falls.rs`).
+pub(crate) fn judge_fists_on_heads(changed: &Changed) -> Judged {
+    let share = |(landed, wrong): (usize, usize)| wrong as f64 / landed.max(1) as f64;
+    let now = fists_gone_wrong(changed, false);
+    let before = fists_gone_wrong(changed, true);
+    let mut judged = Judged::default();
+    judged.number(now.0 >= 15, format!("{} fists landed on a head", now.0));
+    judged.number(
+        share(now) <= 0.2,
+        format!("{} of them went in or were flung back", now.1),
+    );
+    judged.number(
+        share(before) > share(now) + 0.1,
+        format!("with the fault put back {} of {}", before.1, before.0),
+    );
+    judged
+}
+
+/// A fist that lands on a head stays on it: it neither goes on into the skull nor is
+/// flung back off it (the user, 2026-12-27: "sometimes there is an impact, but after that
+/// the hand goes through the head, and it feels really like the punch is really softened
+/// so much"). In 160 random fights 41 fists of 100 did one or the other before, 6 since.
+#[test]
+fn a_fist_stays_on_the_head_it_lands_on() {
+    judge_fists_on_heads(&[]).settle();
 }

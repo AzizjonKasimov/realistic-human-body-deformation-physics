@@ -100,7 +100,6 @@ named_settings!(
     back_flesh_give,
     flesh_keeps_shape,
     flesh_spans_joints,
-    arms_slide_past,
     muscles_firm_up,
     fighter_spine,
     spine_stiffness,
