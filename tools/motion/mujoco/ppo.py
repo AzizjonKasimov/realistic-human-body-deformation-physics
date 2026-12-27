@@ -9,7 +9,9 @@ user's decision of 2026-12-16 to train only there), so it runs in
 Each run first plays a few seconds of practice on the GPU beside the same
 worlds in `PairPractice` on the CPU, move by move, and stops if the two part
 (`test_pair_gpu.lockstep_check`; `--check-actions 0` skips it): a rule
-changed in `PairPractice` and not in `PairGpu` never trains.
+changed in `PairPractice` and not in `PairGpu` never trains. A check that
+passed is not made again while nothing it hangs on has changed
+(`test_pair_gpu.practice_key`; `--check-again`).
 
 The AI is shaped to go straight into the engine (`export_to_engine.py`):
 what it sees normalised by running statistics, as the engine's actor's input
@@ -48,6 +50,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import functools
 import math
 import shlex
 import sys
@@ -67,6 +70,8 @@ from fighter_env import ACT, ARM_PLACES, JOINTS, LEG_PLACES, OBS, PLACE, seen_no
 # up by itself sees) and, for the learner's value alone, that the other is
 # (`pair_env.DOWN_SEEN`, `OTHER_DOWN_SEEN`).
 MASKED = [60 + 16, 60 + 17]
+# Where the start-of-run checks that passed are kept, one small file each (`test_pair_gpu.practice_key`).
+CHECKED = Path(__file__).resolve().parents[3] / "output" / "mujoco" / "checked"
 TOLD = list(MASKED)
 # What the AI does: each joint's aim (16), then its pelvis's and chest's
 # turn, the engine's outputs 18 and 19, then what it asks of its toes'
@@ -322,14 +327,22 @@ def stance_action(folder: Path) -> np.ndarray:
     return np.concatenate([joints, np.zeros(OUTS - JOINTS)]).astype(np.float32)
 
 
+@functools.lru_cache(maxsize=None)
+def ones_at(places: tuple, device: torch.device) -> torch.Tensor:
+    """A row of the AI's outputs, 1 at `places` and 0 elsewhere: made once (made at each call, its places
+    went to the GPU each time, which the learning waited for)."""
+    row = torch.zeros(OUTS, device=device)
+    row[list(places)] = 1.0
+    return row
+
+
 def walk_log_std(log_std: torch.Tensor, obs: torch.Tensor, boost: float) -> torch.Tensor:
     """The trial noise's log spread for each moment (`log_std`, a row each), the legs' `boost`
     times wider while the fighter is on its way to its place (`pair_env.PLACES`): a step back is
     a new way of moving the feet, which small trials around a lean never find."""
     if boost <= 1.0:
         return log_std
-    legs = torch.zeros(OUTS, device=obs.device)
-    legs[LEG_PLACES] = math.log(boost)
+    legs = math.log(boost) * ones_at(tuple(LEG_PLACES), obs.device)
     return log_std + (obs[:, PLACE].abs() > pair_near()).float()[:, None] * legs
 
 
@@ -349,11 +362,28 @@ def punch_log_std(log_std: torch.Tensor, obs: torch.Tensor, boost: float) -> tor
         return out
     jab = (obs[:, JAB_SEEN] > 0.5).float()[:, None]
     cross = (obs[:, CROSS_SEEN] > 0.5).float()[:, None]
-    lead = torch.zeros(OUTS, device=obs.device)
-    lead[ARM_PLACES[0] + TRUNK_OUTS + BLADE_OUTS[:1]] = 1.0
-    rear = torch.zeros(OUTS, device=obs.device)
-    rear[ARM_PLACES[1] + TRUNK_OUTS + BLADE_OUTS[1:]] = 1.0
+    lead = ones_at(tuple(ARM_PLACES[0] + TRUNK_OUTS + BLADE_OUTS[:1]), obs.device)
+    rear = ones_at(tuple(ARM_PLACES[1] + TRUNK_OUTS + BLADE_OUTS[1:]), obs.device)
     return out + math.log(boost) * (jab * lead + cross * rear)
+
+
+def tally(info: torch.Tensor) -> dict[str, float]:
+    """What a round's log says of its actions (`INFO`'s columns, a row each), worked out on the GPU and
+    read once: means, sums, and means over some rows alone (not a number where there were none)."""
+    of = {name: info[:, i] for i, name in enumerate(INFO)}
+    landed, guarded, up = of["landed"] > 0, of["guard_hit"] > 0, of["down"] < 0.5
+    over = lambda name, rows: (of[name] * rows).sum() / rows.sum()  # noqa: E731
+    said = {name: of[name].mean() for name in ("task", "effort", "guard", "jump", "eyes", "ends", "down", "crowd")}
+    said |= {f"{name}, all": of[name].sum() for name in ("punched", "landed", "proper", "guard_hit", "rose")}
+    said |= {f"{name} landing": over(name, landed) for name in ("landing_speed", "head_turn", "landing_weight")}
+    said["guard_hit_speed"] = over("guard_hit_speed", guarded)
+    said |= {f"{name} up": over(name, up) for name in ("place_off", "tiring")}
+    for move in range(3):
+        rows = of["move"] == move
+        said[f"speed {move}"], said[f"body_speed {move}"] = over("speed", rows), over("body_speed", rows)
+    off = torch.rad2deg(torch.arccos(of["straight"].clamp(-1.0, 1.0)))
+    said["straight landing"] = (off * landed).sum() / landed.sum()
+    return dict(zip(said, torch.stack(list(said.values())).tolist()))
 
 
 def gaussian_log_prob(u, mean, log_std):
@@ -397,6 +427,8 @@ def main():
                         help="worlds of two fighters practising at once on the GPU (2,048 or more keep it busy)")
     parser.add_argument("--check-actions", type=int, default=100,
                         help="actions the start-of-run check plays on the GPU beside PairPractice (0: no check)")
+    parser.add_argument("--check-again", action="store_true",
+                        help="make the start-of-run check though it passed before with the same rules, settings and body")
     parser.add_argument("--steps", type=int, default=24, help="actions each fighter takes per update")
     parser.add_argument("--epochs", type=int, default=5)
     parser.add_argument("--minibatches", type=int, default=4)
@@ -528,6 +560,11 @@ def main():
     if not torch.cuda.is_available():
         raise SystemExit("training runs on the GPU (MuJoCo Warp), and PyTorch sees no CUDA GPU")
     device = torch.device("cuda")
+    # Matrices multiplied on the card's tensor cores, in 32-bit numbers whose factors are rounded to
+    # TF32, as robot learning's trainers do: a quarter off the learning's time. It moves the AI's answers
+    # by 0.3% of its trial noise, a twentieth of what an update may (a KL of 5e-4; bf16 would by five
+    # times as much as an update may; measured on 2026-12-27 on sh1_blades).
+    torch.backends.cuda.matmul.allow_tf32 = True
 
     stance = stance_action(args.folder)
     rises = args.rises is not None
@@ -576,7 +613,7 @@ def main():
     parts = [{"params": learned}]
     if rises:
         parts = [{"params": list(actor.parameters()) + [down_log_std]}, {"params": list(critic.parameters()), "lr": args.critic_lr}]
-    opt = torch.optim.Adam(parts, lr=lr, eps=1e-5)
+    opt = torch.optim.Adam(parts, lr=lr, eps=1e-5, fused=True)
 
     def spread_of(obs, log_std, down_std):
         """The trial noise's log spread for each moment: `punch_log_std`'s, and down on the floor
@@ -626,16 +663,24 @@ def main():
     if args.check_actions > 0:
         # The GPU's practice beside PairPractice's, move by move, played by the AI the run starts
         # from: training stops here if a rule differs between them.
-        from test_pair_gpu import PolicyActions, lockstep_check
+        # Not again with the same rules, settings and body as it passed with before (`practice_key`).
+        from test_pair_gpu import PolicyActions, lockstep_check, practice_key
 
         began = time.perf_counter()
-        starting = {"actor": actor.state_dict(), "norm": norm.state_dict()}
-        bad, said = lockstep_check(args.folder, PolicyActions(starting, 77), worlds=16, moves=args.check_actions,
-                                   pay=args.pay)
-        if bad:
-            raise SystemExit(f"the GPU's practice no longer follows PairPractice's ({said}): bring pair_gpu.PairGpu in "
-                             f"step with pair_env.PairPractice; `test_pair_gpu.py --lockstep` shows where they part")
-        print(f"start-of-run check ({time.perf_counter() - began:.0f} s): {said}", flush=True)
+        how = dict(worlds=16, moves=args.check_actions, pay=args.pay)
+        passed = CHECKED / f"{practice_key(args.folder, **how)}.txt"
+        if passed.exists() and not args.check_again:
+            print(f"start-of-run check, passed before with these rules, settings and body: {passed.read_text(encoding='utf-8')}",
+                  flush=True)
+        else:
+            starting = {"actor": actor.state_dict(), "norm": norm.state_dict()}
+            bad, said = lockstep_check(args.folder, PolicyActions(starting, 77), **how)
+            if bad:
+                raise SystemExit(f"the GPU's practice no longer follows PairPractice's ({said}): bring pair_gpu.PairGpu in "
+                                 f"step with pair_env.PairPractice; `test_pair_gpu.py --lockstep` shows where they part")
+            print(f"start-of-run check ({time.perf_counter() - began:.0f} s): {said}", flush=True)
+            passed.parent.mkdir(parents=True, exist_ok=True)
+            passed.write_text(f"{time.strftime('%Y-%m-%d %H:%M')}, {said}", encoding="utf-8")
     copies = GpuCopies(args.folder, args.worlds, args.seed, not args.no_vary, INFO, args.pay)
     n = copies.count
     obs = copies.reset()
@@ -711,8 +756,9 @@ def main():
         valued_on = []
         began = time.perf_counter()
         # Of the rollout, the time spent waiting on the copies to step (the
-        # rest is the AI working out its actions and the buffers).
-        waited = 0.0
+        # rest is the AI working out its actions and the buffers): only in the rounds that say so
+        # below, since a clock read in between makes the GPU wait for the next action's work.
+        waited, timed = 0.0, update % 10 == 0
         for t in range(T):
             with torch.no_grad():
                 x = norm(obs)
@@ -740,10 +786,12 @@ def main():
             action = engine_action(torch.tanh(u))
             # The GPU's work finished before each clock reading, so that the time waiting on the
             # copies is theirs alone.
-            torch.cuda.synchronize()
+            if timed:
+                torch.cuda.synchronize()
             asked = time.perf_counter()
             nxt, pay, fell, out, final, info = copies.step(action)
-            torch.cuda.synchronize()
+            if timed:
+                torch.cuda.synchronize()
             waited += time.perf_counter() - asked
             if args.fall_cost != 0.0:
                 pay = pay - args.fall_cost * fell.float()
@@ -837,43 +885,40 @@ def main():
             norm.update(b_obs)
         timing = (rolled - began, time.perf_counter() - rolled)
         update += 1
-        info = torch.cat(infos).cpu().numpy()
+        said = tally(torch.cat(infos))
         valued_on = [float(torch.stack(valued_on).nanmean())] if valued_on else []
         st = copies.stats()
         elapsed = time.perf_counter() - start
         tries = len(st["length"])
         falls = sum(st["fell"])
         fighter_minutes = T * n / 30.0 / 60.0
-        speeds = [float(info[info[:, 5] == m, 4].mean()) if np.any(info[:, 5] == m) else float("nan") for m in range(3)]
+        speeds = [said[f"speed {move}"] for move in range(3)]
         row = [update, elapsed / 60, samples, samples / elapsed, float(buf_rew.mean()), float(np.mean(st["length"]) / 30) if tries else float("nan"),
-               falls / fighter_minutes, float(info[:, 0].mean()), float(info[:, 1].mean()), float(info[:, 2].mean()),
-               float(info[:, 3].mean()), *speeds, float(actor.log_std.detach().exp().mean()), lr, float(np.mean(kls))]
-        punched, landed = float(info[:, 9].sum()), float(info[:, 7].sum())
-        row += [punched / fighter_minutes, landed / punched if punched else float("nan"),
-                float(info[info[:, 7] > 0, 8].mean()) if landed else float("nan"), float(info[:, 6].sum() / max(punched, 1.0))]
-        guarded = float(info[:, 10].sum())
-        row += [guarded / punched if punched else float("nan"), float(info[info[:, 10] > 0, 11].mean()) if guarded else float("nan")]
+               falls / fighter_minutes, said["task"], said["effort"], said["guard"],
+               said["jump"], *speeds, float(actor.log_std.detach().exp().mean()), lr, float(np.mean(kls))]
+        punched, landed, guarded = said["punched, all"], said["landed, all"], said["guard_hit, all"]
+        row += [punched / fighter_minutes, landed / punched if punched else float("nan"), said["landing_speed landing"],
+                said["proper, all"] / max(punched, 1.0)]
+        row += [guarded / punched if punched else float("nan"), said["guard_hit_speed"]]
         row += [float(np.mean(valued_on)) if valued_on else float("nan")]
-        row += [float(info[info[:, 7] > 0, 12].mean()) if landed and info.shape[1] > 12 else float("nan")]
-        row += [float(info[info[:, 7] > 0, 13].mean()) if landed and info.shape[1] > 13 else float("nan")]
+        row += [said["head_turn landing"], said["landing_weight landing"]]
         # How fast the whole body went with each step's key (`body_speed`), whatever pays the step.
-        row += [float(info[info[:, 5] == m, 14].mean()) if np.any(info[:, 5] == m) else float("nan") for m in (1, 2)]
+        row += [said["body_speed 1"], said["body_speed 2"]]
         # How far the face was off the other past what the eyes turn, and the trunk, neck and legs
         # past nine tenths of the way to their stops (radians).
-        row += [float(info[:, 15].mean()), float(info[:, 16].mean())]
+        row += [said["eyes"], said["ends"]]
         # How much of their time the fighters were down, how often one stood up again, and the
         # trial noise down on the floor (`--rises`).
-        row += [float(info[:, 17].mean()), float(info[:, 18].sum()) / fighter_minutes,
+        row += [said["down"], said["rose, all"] / fighter_minutes,
                 float(down_log_std.detach().exp().mean()) if rises else float("nan")]
         # How much nearer than `pair_env.CROWDING_ROOM` the fighters stood, on average (centimetres).
-        row += [float(info[:, 19].mean()) * 175.0]
+        row += [said["crowd"] * 175.0]
         # And how far off its place each stood, up on its feet (`pair_env.PLACES`).
-        row += [float(info[info[:, 17] < 0.5, 20].mean()) * 175.0]
+        row += [said["place_off up"] * 175.0]
         # And how fast its arms tired (`pair_env.TIRING`).
-        row += [float(info[info[:, 17] < 0.5, 21].mean())]
+        row += [said["tiring up"]]
         # And how far off the way they point the fists flew as they landed (`pair_env.STRAIGHT`), degrees.
-        straight = np.clip(info[info[:, 7] > 0, 22], -1.0, 1.0)
-        row += [float(np.degrees(np.arccos(straight)).mean()) if landed else float("nan")]
+        row += [said["straight landing"]]
         writer.writerow([f"{v:.5g}" if isinstance(v, float) else v for v in row])
         log.flush()
         if update % 10 == 1:
@@ -895,9 +940,11 @@ def main():
             save(args.out / f"policy_{save_at.pop(0) / 1e6:g}M.pt", actor, norm, args.folder, samples, elapsed / 60, critic, down_std)
     save(args.out / "policy.pt", actor, norm, args.folder, samples, (time.perf_counter() - start) / 60, critic, down_std)
     elapsed = time.perf_counter() - start
+    rows, over = copies.copies.rows()
     (args.out / "summary.txt").write_text(
         f"PPO in the MuJoCo copy: {samples:,} samples in {elapsed / 60:.1f} minutes ({samples / elapsed:,.0f} a second), "
-        f"{update} updates, {args.worlds} worlds of two fighters on the GPU, body varied: {not args.no_vary}.\n",
+        f"{update} updates, {args.worlds} worlds of two fighters on the GPU, body varied: {not args.no_vary}; "
+        f"the most constraint rows a world had {rows}, times one had more than the solver holds {over}.\n",
         encoding="utf-8",
     )
     print(f"done: {samples:,} samples in {elapsed / 60:.1f} min -> {args.out / 'policy.pt'}")

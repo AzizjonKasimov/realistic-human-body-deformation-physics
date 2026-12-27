@@ -1,5 +1,5 @@
 """The pairs' practice on the GPU: `pair_env.PairPractice`'s rules for every world at once, the
-physics in MuJoCo Warp (MJWarp): where the movement AI trains (the user's go of 2026-12-15 to
+physics in MuJoCo Warp (MJWarp), its constraints solved by `row_solver.RowSolver`: where the movement AI trains (the user's go of 2026-12-15 to
 build the GPU gym in stages, and of 2026-12-16 to train only here, `pair_env.PairPractice` kept
 as the checker).
 
@@ -65,6 +65,7 @@ import warp as wp
 
 import fighter_env as fe
 import pair_env as pe
+from row_solver import RowSolver
 
 # Built without the backward pass that Warp makes of every kernel for gradients (nothing here
 # asks for any), and with short loops alone written out: 5 s in place of 270 to 550 each time a
@@ -86,6 +87,10 @@ BATCHED = ("body_mass", "body_inertia", "actuator_gainprm", "actuator_biasprm", 
 # What a world's data holds between actions that the next action reads before its first physics
 # step: kept for the worlds not begun again when `forward` runs for the ones that are.
 KEPT = ("site_xpos", "xipos", "actuator_force")
+# How the practice's constraints are solved, unless `PairGpu` is told otherwise: among their rows
+# (`row_solver.RowSolver`), or by MJWarp's own Newton solver, which gives the same answers three times as
+# slowly (`test_pair_gpu.py --library-solver`, to set the two side by side).
+BY_ROWS = True
 # The practice's own torch state between actions (beside the kernels' `s`), which the per-action
 # rules may set anew rather than in place: an action captured whole (`whole`) copies each back
 # into the tensor the next replay reads.
@@ -734,12 +739,15 @@ class PairGpu:
 
     def __init__(self, folder: Path, worlds: int, seed: int = 0, vary: bool = True, pay: str = "rock",
                  device: str = "cuda:0", nconmax: int | None = None, njmax: int | None = None, deterministic: bool = False,
-                 whole: bool = True):
+                 whole: bool = True, by_rows: bool | None = None):
         if pay not in PAY_MODES:
             raise ValueError(f"the GPU copies are paid by a blow's damage: one of {tuple(PAY_MODES)}")
         wp.init()
         self.folder, self.W, self.n, self.vary, self.pay = Path(folder), worlds, 2 * worlds, vary, pay
         self.deterministic = deterministic
+        # The constraints solved among their rows (`row_solver`), or by MJWarp's own Newton solver,
+        # to set the two side by side.
+        self.by_rows = BY_ROWS if by_rows is None else by_rows
         # A step paid by the hips or the whole body (`pair_env.STEP_PAY`, set before building).
         self.step_pay = pe.STEP_PAY
         # A punch's hips paid for standing still or not (`pair_env.PUNCH_STILL`).
@@ -960,6 +968,10 @@ class PairGpu:
             if self.deterministic:
                 self.m.opt.deterministic = mjw.DeterminismType.ALL
             self.d = mjw.make_data(gpu, nworld=W, nconmax=nconmax, njmax=njmax)
+            self.row_solver = None
+            if self.by_rows:
+                self.m.opt.run_qacc_smooth = False
+                self.row_solver = RowSolver(gpu, W, njmax, str(self.dev))
         self.nbody, self.nsite, self.nu, self.nq, self.nv = gpu.nbody, gpu.nsite, gpu.nu, gpu.nq, gpu.nv
         t = wp.to_torch
         m, d = self.m, self.d
@@ -1121,6 +1133,7 @@ class PairGpu:
 
     def _kernels(self, sub: int) -> None:
         m, d, s, h = self.m, self.d, self.k_state, self.h
+        step2 = self.row_solver.step2 if self.by_rows else mjw.step2
         wp.launch(_pre_step, dim=self.W, inputs=[
             sub, h, int(self.turns_trunk), 2 if self.shoulder_rule is not None else 0, self.nbody,
             self.k_servo, self.k_speed, self.k_seat, self.k_jid, self.k_vadr, self.k_tendon, self.k_crossed,
@@ -1145,12 +1158,13 @@ class PairGpu:
                 h, self.k_answer, self.k_rise, self.k_servo, self.k_qadr, self.k_vadr, self.k_filtered_at, d.qpos, d.qvel,
                 d.act, d.ctrl, d.dof_frictionadr, m.actuator_biasprm, d.efc.D, d.efc.aref, d.efc.frictionloss,
                 s["up"], s["down"], s["a_k"], s["a_d"], s["a_t"], s["a_given"], s["a_now"], s["a_pull"], s["a_within"]])
-            mjw.step2(m, d)
+            step2(m, d)
             wp.launch(_answered, dim=hinges, inputs=[
                 h, self.k_answer, self.k_servo, self.k_vadr, d.qacc, s["a_k"], s["a_d"], s["a_pull"], s["a_within"],
                 s["a_asked"], s["a_given"], d.actuator_force])
         else:
-            mjw.step(m, d)
+            mjw.step1(m, d)
+            step2(m, d)
         wp.launch(_post_step, dim=self.W, inputs=[
             sub, h, PAY_MODES[self.pay],
             self.k_facing, self.k_skull_a, self.k_skull_b, self.k_head_geom, self.k_head_body, self.k_knuckle,
@@ -1917,3 +1931,9 @@ class PairGpu:
     def crowded(self) -> int:
         """How many times a world had more blows under way than its slots hold (should be 0)."""
         return int(self.s["crowded"].sum())
+
+    def rows(self) -> tuple[int, int]:
+        """The most constraint rows any world had that count, and how often a world had more than the row
+        solver holds (`RowSolver.crowded`; should be 0)."""
+        solver = self.row_solver
+        return (0, 0) if solver is None else (int(solver.busiest.numpy()[0]), int(solver.crowded.numpy().sum()))

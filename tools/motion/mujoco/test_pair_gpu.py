@@ -363,6 +363,32 @@ def lockstep_check(folder: Path, policy, worlds: int = 32, moves: int = 600, pay
     return bad, said
 
 
+# The files the practice's rules are written in, and what the check itself does.
+RULES = ("fighter_env.py", "pair_env.py", "pair_gpu.py", "row_solver.py", "test_pair_gpu.py")
+BODY = ("pair.xml", "fighter.xml", "fighter_meta.json", "stance_moment.jsonl")
+
+
+def practice_key(folder: Path, **how) -> str:
+    """One name for all that `lockstep_check` hangs on: the rules' files, the body's, every setting of
+    `fighter_env` and `pair_env` as it stands now (a run's options set them), the libraries, and `how`
+    the check is made. Anything of these changed gives another name."""
+    import hashlib
+
+    import mujoco
+    import mujoco_warp
+    import warp
+
+    told = hashlib.sha256()
+    here = Path(__file__).resolve().parent
+    for path in [here / name for name in RULES] + [Path(folder) / name for name in BODY]:
+        told.update(path.name.encode() + path.read_bytes())
+    for module in (fe, pe):
+        settings = {name: value for name, value in vars(module).items() if name.isupper()}
+        told.update(repr(sorted((name, repr(value)) for name, value in settings.items())).encode())
+    told.update(repr((mujoco.__version__, mujoco_warp.__version__, warp.__version__, sorted(how.items()))).encode())
+    return told.hexdigest()[:20]
+
+
 def lockstep(args) -> int:
     bad, _ = lockstep_check(args.folder, PolicyActions(args.policy, 77), args.worlds, args.actions, args.pay,
                             args.key_rate, quiet=False)
@@ -581,6 +607,8 @@ def main():
                    help="each action as one CUDA graph (PairGpu whole) against plain steps, from the same seed")
     p.add_argument("--plain", action="store_true",
                    help="with --stats and --time: plain steps, not each action one CUDA graph (PairGpu whole)")
+    p.add_argument("--library-solver", action="store_true",
+                   help="with MJWarp's own constraint solver in place of the practice's (row_solver), for a control")
     p.add_argument("--worlds", type=int, default=32)
     p.add_argument("--actions", type=int, default=600)
     p.add_argument("--key-rate", type=float, default=1 / 15, help="the lockstep's chance of a key on each engine step")
@@ -600,6 +628,9 @@ def main():
     p.add_argument("--rises", type=float, metavar="SHARE",
                    help="practice going on after a fall, this share of fighters beginning on the floor (pair_env.RISES)")
     args = p.parse_args()
+    import pair_gpu
+
+    pair_gpu.BY_ROWS = not args.library_solver
     pe.PUSHES = args.pushes
     pe.EYES, pe.ENDS = args.eyes, args.ends
     pe.CROWDING, pe.PLACES = args.crowding, args.places
