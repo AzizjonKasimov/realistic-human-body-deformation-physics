@@ -2,6 +2,13 @@
 
 What each version of Human Physics changed, newest first. The game shows its version on the start screen and in its bottom-left corner, and every Short made from the game shows the version it was made with. Only the newest version is online.
 
+## v0.41 (2026-12-27)
+
+- In Fist of Newton, a fist that hits a head stays on it and pushes it back. Before, 8 of 100 fists went on through the head. In 320 test fights now, none of 3,026 did.
+- The whole arm is behind the fist, so a hit pushes the head farther. Before, the hand alone took the push back from the hit, and 18 of 100 fists were thrown back off the head. Now 2 of 100 are.
+- Punches to the body too: before, 4 of 100 gloves went 6 cm or more into it. In 160 test fights now, 1 of 377 did.
+- The sandbox's boxer is as before.
+
 ## v0.40 (2026-12-27)
 
 - The boxers in Fist of Newton have shoulders: each arm hangs on a shoulder blade that slides over the ribs, held by a collarbone and moved by muscles. Before, an arm hung on a hidden point in the chest, and in a punch its joint could lie up to 6 cm outside the skin.

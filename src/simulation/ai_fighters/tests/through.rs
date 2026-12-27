@@ -15,7 +15,8 @@
 //! punch. Beside these, what a change of how they meet must leave alone: how
 //! hard the hit turned the head, and whether the head was hit again after it
 //! (one hit counted twice), dazes, knockouts, falls, and torn fibers.
-//! `RP_PUNCH=SEED:STEP` tells one punch, landed on that step of that fight,
+//! `RP_STRUCK=body` follows the punches that land on the chest, the belly or the hips
+//! instead. `RP_PUNCH=SEED:STEP` tells one punch, landed on that step of that fight,
 //! step by step. `RP_ROWS=1` prints a line for each punch and each fight in
 //! place of the sums, for `tools/hits_sum.py`, which adds up the parts of a long
 //! run played on several computers and sets variants side by side.
@@ -949,7 +950,7 @@ pub(crate) fn judge_fists_on_heads(changed: &Changed) -> Judged {
 /// A fist that lands on a head stays on it: it neither goes on into the skull nor is
 /// flung back off it (the user, 2026-12-27: "sometimes there is an impact, but after that
 /// the hand goes through the head, and it feels really like the punch is really softened
-/// so much"). In 160 random fights 41 fists of 100 did one or the other before; of 100 in 320 fights, 6 since.
+/// so much"). In random fights 40 fists of 100 did one or the other before, 6 since.
 #[test]
 fn a_fist_stays_on_the_head_it_lands_on() {
     judge_fists_on_heads(&[]).settle();

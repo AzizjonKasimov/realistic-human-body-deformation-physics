@@ -55,10 +55,12 @@ def steps(punches, column, step):
 
 
 def seen_rows(punches):
-    """How deep the fist is drawn inside the head, which runs from before
-    2026-12-28 did not measure."""
+    """How deep the fist is drawn inside the head, and inside the neck and the trunk
+    below it (what counts for punches to the body, RP_STRUCK=body); the first runs of
+    2026-12-27 did not measure it."""
     labels = ["seen in the head 2 cm or more", "  3 cm or more", "  4 cm or more", "  6 cm or more",
-              "  its deepest, on average, cm", "  3 cm or more for, ms", "seen in the trunk 4 cm or more"]
+              "  its deepest, on average, cm", "  3 cm or more for, ms", "seen in the trunk 4 cm or more",
+              "  8 cm or more"]
     if not punches or any(len(punch) < 22 for punch in punches):
         return [(label, "-") for label in labels]
     seen = [float(punch[18]) for punch in punches]
@@ -66,7 +68,7 @@ def seen_rows(punches):
     return list(zip(labels, [
         share(2.0), share(3.0), share(4.0), share(6.0), f"{mean(seen):.2f}",
         f"{mean(float(punch[19]) for punch in punches):.1f}",
-        share(4.0, [float(punch[20]) for punch in punches]),
+        *(share(least, [float(punch[20]) for punch in punches]) for least in (4.0, 8.0)),
     ]))
 
 
@@ -78,7 +80,7 @@ def table(name, punches, fights, blows, hands):
     deep, inside, bounced, thrown, turned = (number(c) for c in (5, 6, 10, 11, 12))
     rows = [
         ("fights", f"{len(fights)}"),
-        ("punches on a head", f"{len(punches) * hundred:.0f}"),
+        ("punches followed", f"{len(punches) * hundred:.0f}"),
         ("  landing at, m/s", f"{mean(number(4)):.2f}"),
         ("fist 1 cm or more in the skull", f"{share(d >= 1.0 for d in deep):.1f}%"),
         ("  2 cm or more", f"{share(d >= 2.0 for d in deep):.1f}%"),
