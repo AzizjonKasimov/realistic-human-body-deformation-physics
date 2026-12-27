@@ -102,6 +102,21 @@ struct Fight {
     /// Each blow that passed: all it gave, and what stopped its fist, in newton
     /// seconds.
     blows: Vec<(f64, f64)>,
+    /// Each time a hand was drawn `SEEN` or more inside the other fighter's head,
+    /// whatever its arm was doing.
+    hands_in: Vec<HandIn>,
+}
+
+/// A hand drawn inside the other fighter's head for some steps on end.
+struct HandIn {
+    by: usize,
+    hand: usize,
+    /// The step it began on and how many it lasted.
+    step: usize,
+    steps: usize,
+    /// How deep it lay at the most, in centimetres, and what its arm did then.
+    deepest: f64,
+    doing: &'static str,
 }
 
 impl Followed {
@@ -360,6 +375,42 @@ fn follow(
         }
         let centimetres = world.mm_per_px() / 10.0;
         let to_speed = world.mm_per_px() * 0.001 / dt;
+        for by in 0..2 {
+            for hand in bones_of[by].0 {
+                let seen = fist_seen_in(&world, hand, bones_of[1 - by].1).0 * centimetres;
+                if seen < SEEN {
+                    continue;
+                }
+                let limb = world.bones[hand].limb;
+                let doing = if world.punch_landed(by, limb) {
+                    "landed"
+                } else if world.striking(by, limb) {
+                    "punching"
+                } else if world.still_out(by, limb) {
+                    "coming back"
+                } else {
+                    "beside"
+                };
+                let under_way = (fight.hands_in.iter_mut())
+                    .find(|known| known.hand == hand && known.step + known.steps == step + 1);
+                match under_way {
+                    Some(known) => {
+                        known.steps += 1;
+                        if seen > known.deepest {
+                            (known.deepest, known.doing) = (seen, doing);
+                        }
+                    }
+                    None => fight.hands_in.push(HandIn {
+                        by,
+                        hand,
+                        step: step + 1,
+                        steps: 1,
+                        deepest: seen,
+                        doing,
+                    }),
+                }
+            }
+        }
         open.retain(|&at| {
             let punch = &mut fight.punches[at];
             let hand = world.bones[hand_of(punch.by, punch.kind)];
@@ -529,8 +580,8 @@ fn tell_punch(seed: u64, step: usize) {
     }
 }
 
-/// A line for each punch, `P,...`, each fight, `F,...`, and each blow, `B,...`, `named`
-/// before each.
+/// A line for each punch, `P,...`, each fight, `F,...`, each time a hand was seen in a
+/// head, `H,...`, and each blow, `B,...`, `named` before each.
 fn print_rows(named: &str, seeds: &[u64], fights: &[Fight]) {
     let ms = 1000.0 * Materials::default().fixed_dt;
     for (seed, fight) in seeds.iter().zip(fights) {
@@ -574,6 +625,12 @@ fn print_rows(named: &str, seeds: &[u64], fights: &[Fight]) {
             "{named}F,{seed},{},{},{},{},{},{}",
             fight.dazed, fight.knocked_out, fight.fell, fight.torn[0], fight.torn[1], fight.torn[2]
         );
+        for hand in &fight.hands_in {
+            println!(
+                "{named}H,{seed},{},{},{},{:.2},{}",
+                hand.step, hand.by, hand.steps, hand.deepest, hand.doing
+            );
+        }
         for (total, taken) in &fight.blows {
             println!("{named}B,{seed},{total:.3},{taken:.3}");
         }

@@ -16,7 +16,7 @@ import sys
 
 
 def read(files):
-    punches, fights, blows = [], [], []
+    punches, fights, blows, hands = [], [], [], []
     # FILE@NAMES: the lines `print_same_punches` printed for one set of experiments.
     files = [file.split("@", 1) if "@" in file else [file, None] for file in files]
     for pattern, names in files:
@@ -33,7 +33,9 @@ def read(files):
                     fights.append([int(cell) for cell in cells[2:]])
                 elif line.startswith("B,") and len(cells) == 4:
                     blows.append([float(cell) for cell in cells[2:]])
-    return punches, fights, blows
+                elif line.startswith("H,") and len(cells) == 7:
+                    hands.append((int(cells[4]), float(cells[5]), cells[6]))
+    return punches, fights, blows, hands
 
 
 def mean(values):
@@ -67,7 +69,7 @@ def seen_rows(punches):
     ]))
 
 
-def table(name, punches, fights, blows):
+def table(name, punches, fights, blows, hands):
     number = lambda column: [float(punch[column]) for punch in punches]
     share = lambda values: 100.0 * mean(1.0 if value else 0.0 for value in values)
     hundred = 100.0 / max(len(fights), 1)
@@ -101,6 +103,11 @@ def table(name, punches, fights, blows):
         ("fibers torn: the arms' skin", f"{count(3):.0f}"),
         ("  all skin", f"{count(4):.0f}"),
         ("  muscle", f"{count(5):.0f}"),
+        ("a hand seen 3 cm or more in a head", f"{len(hands) * hundred:.0f}"),
+        *[(f"  its arm {doing}", f"{sum(hand[2] == doing for hand in hands) * hundred:.0f}")
+          for doing in ("landed", "punching", "coming back", "beside")],
+        ("  6 cm or more", f"{sum(hand[1] >= 6.0 for hand in hands) * hundred:.0f}"),
+        ("  for, ms in all", f"{sum(hand[0] for hand in hands) * 1000 / 60 * hundred:.0f}"),
         ("a blow gives, N s", f"{mean(b[0] for b in blows):.2f}" if blows else "-"),
         ("  its fist gave up", f"{mean(b[1] for b in blows):.2f}" if blows else "-"),
     ]
