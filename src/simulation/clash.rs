@@ -297,8 +297,9 @@ impl World {
                 // A landed punch hits the head once, by its blow
                 // (`World::land_fist_blows`): its arm meeting the skull as
                 // well pushed the head again for the same hit.
-                if (self.landed_arm(&a) && b.part == BonePart::Skull)
-                    || (self.landed_arm(&b) && a.part == BonePart::Skull)
+                if !trying("bones_meet")
+                    && ((self.landed_arm(&a) && b.part == BonePart::Skull)
+                        || (self.landed_arm(&b) && a.part == BonePart::Skull))
                 {
                     continue;
                 }
