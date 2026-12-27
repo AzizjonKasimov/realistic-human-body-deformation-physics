@@ -30,7 +30,7 @@ use super::reading::fighter_of;
 use super::sides::BonePiece;
 use super::stance::speed_strength;
 use super::*;
-use crate::skeleton::{Answer, Model, Pulls, Skeletons};
+use crate::skeleton::{Answer, Model, Pulls, Skeletons, Way};
 
 /// The skeleton as MuJoCo compiled it from the engine's own
 /// (`tools/motion/mujoco/export_skeleton.py`).
@@ -65,8 +65,8 @@ const SEATS: [usize; 4] = [4, 10, 7, 13];
 const ALONG_THE_NECK: [&str; 2] = ["neck_pin0", "head_pin1"];
 /// How long muscles take to switch on and off, in seconds
 /// (`stance::JointDrive::activation`).
-const SWITCH_ON: f64 = 0.015;
-const SWITCH_OFF: f64 = 0.05;
+pub(super) const SWITCH_ON: f64 = 0.015;
+pub(super) const SWITCH_OFF: f64 = 0.05;
 /// What slows a limb's joint whose muscles have let go, in newton metre seconds
 /// a radian: what its own tissues do in a relaxed person. Without it a
 /// knocked-out fighter's leg swung on and on, each swing as wide as the one
@@ -116,6 +116,9 @@ struct OnSkeleton {
     /// The muscle and the joint of each of the trunk's slides (`SEATS`), where
     /// its seat was built, and which way it slides.
     seats: [(usize, usize, Vec2, Vec2); 4],
+    /// Which of the world's shoulders its own are, and the force that pushes each and
+    /// the joint it slides on (`shoulders.rs`); none for a fighter without shoulders.
+    shoulders: Option<(usize, [(usize, usize); 2])>,
     /// Each whole foot's toes: its hold, their joint, and the muscles that
     /// press and that lift them.
     toes: Vec<(usize, usize, [usize; 2])>,
@@ -256,6 +259,16 @@ impl World {
                     slide,
                 )
             });
+            let shoulders = self.shoulders_of(body).map(|index| {
+                let slides = [0, 1].map(|side| {
+                    let (muscle, ..) = seats[side];
+                    match model.muscles[muscle].pulls {
+                        Pulls::Joint(slide) => (muscle, slide),
+                        Pulls::LongMuscle(_) => unreachable!("a shoulder slides on one joint"),
+                    }
+                });
+                (index, slides)
+            });
             let toes = rig.toes.map_or_else(Vec::new, |toes| {
                 let mut found = Vec::new();
                 for (side, bone) in ["lead", "rear"].into_iter().zip(toes) {
@@ -311,6 +324,10 @@ impl World {
             for (index, on) in bones.iter().enumerate() {
                 let link = &model.links[on.link];
                 let hinge = link.joints.end - 1;
+                // A shoulder blade slides on the chest and turns with it.
+                if model.joints[hinge].way != Way::Turn {
+                    continue;
+                }
                 let parent = link
                     .parent
                     .and_then(|parent| bones.iter().position(|on| on.link == parent));
@@ -329,6 +346,7 @@ impl World {
                     bones,
                     hinges,
                     seats,
+                    shoulders,
                     toes,
                     soles,
                 },
@@ -350,6 +368,12 @@ impl World {
             for (hinge, &aim) in on.hinges.iter().zip(aims) {
                 if let Some((_, slot)) = model.muscles[hinge.servo].switches {
                     fighter.switched[slot] = aim;
+                }
+            }
+            // The shoulder blades slide on the chest by themselves from now on.
+            if let Some((index, _)) = on.shoulders {
+                for shoulder in &self.shoulders[index].sides {
+                    self.bones[shoulder.blade].fixed = 0;
                 }
             }
             for (index, on) in on.bones.iter().enumerate() {
@@ -465,6 +489,23 @@ impl World {
                 }
             }
         }
+    }
+
+    /// How far each shoulder of body `body` has slid over its chest from where
+    /// it was built, in metres, how fast it slides, and how hard its muscles
+    /// push it along, in newtons, the lead side's first.
+    #[cfg(test)]
+    pub(super) fn shoulders_slid(&self, body: usize) -> Option<[[f64; 3]; 2]> {
+        let one = self.one_skeleton.as_ref()?;
+        let f = one.fighters.iter().position(|on| on.body == body)?;
+        let (on, fighter) = (&one.fighters[f], &one.solved.fighters[f]);
+        Some([0, 1].map(|side| {
+            let (muscle, ..) = on.seats[side];
+            let Pulls::Joint(j) = one.solved.model.muscles[muscle].pulls else {
+                return [0.0; 3];
+            };
+            [fighter.at[j], fighter.speed[j], fighter.muscles[j]]
+        }))
     }
 
     /// Moves the skeletons up by `up` pixels with their bodies moved by hand.
@@ -743,7 +784,10 @@ impl World {
             ];
             fighter.gains[hinge.pace] = [[damping / time, 0.0, 0.0], [0.0; 3]];
         }
-        for &(muscle, joint, built, slide) in &on.seats {
+        // The hips' slides, and those of shoulders without muscles, go where they
+        // are told.
+        let slides = if on.shoulders.is_some() { 2 } else { 0 };
+        for &(muscle, joint, built, slide) in &on.seats[slides..] {
             let slid = dot(subtract(self.bone_joints[joint].seat, built), slide);
             fighter.told[muscle] = slid * metres;
         }
@@ -751,6 +795,14 @@ impl World {
             let asked = self.foot_holds[hold].toes.map_or(0.0, |toes| toes.asked);
             fighter.told[press] = (-asked).max(0.0) * tone;
             fighter.told[lift] = asked.max(0.0) * tone;
+        }
+        if let Some((index, slides)) = on.shoulders {
+            let slid = slides.map(|(_, slide)| fighter.at[slide]);
+            let speed = slides.map(|(_, slide)| fighter.speed[slide]);
+            let pushes = self.push_shoulders(index, slid, speed, h);
+            for ((muscle, _), push) in slides.into_iter().zip(pushes) {
+                fighter.told[muscle] = push;
+            }
         }
     }
 
@@ -847,6 +899,11 @@ impl World {
             }
             for &(hold, joint, _) in &one.fighters[f].toes {
                 self.bend_toes_to(hold, fighter.at_ahead(joint));
+            }
+            if let Some((index, slides)) = one.fighters[f].shoulders {
+                let slid = slides.map(|(_, slide)| fighter.at_ahead(slide));
+                let speed = slides.map(|(_, slide)| fighter.speed_ahead(slide));
+                self.shoulders_are_at(index, slid, speed);
             }
         }
     }

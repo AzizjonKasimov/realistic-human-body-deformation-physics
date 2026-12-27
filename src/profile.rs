@@ -27,6 +27,7 @@
 use std::f64::consts::PI;
 
 use crate::face;
+use crate::shoulder;
 use crate::silhouette::{capsule, smooth_union, Circle, Landmark, SilhouetteField};
 
 /// A place in the fighter's own frame: forward of where it stands, and above
@@ -466,6 +467,22 @@ impl Joints {
     /// The way the chest faces: forward along it, as a shoulder slides.
     pub(crate) fn chest_forward(&self) -> Place {
         leaned((1.0, 0.0), self.leans[2])
+    }
+
+    /// Where `place` lies forward and up along the chest from where a shoulder
+    /// sits with the trunk square to the viewer (`crate::shoulder`).
+    pub(crate) fn from_square_shoulder(&self, place: Place) -> Place {
+        leaned(minus(place, self.square_shoulder()), -self.leans[2])
+    }
+
+    /// The place `at` forward and up along the chest from there.
+    pub(crate) fn by_square_shoulder(&self, at: Place) -> Place {
+        plus(self.square_shoulder(), leaned(at, self.leans[2]))
+    }
+
+    /// How far forward the shoulder on `side` lies from there.
+    pub(crate) fn shoulder_slid(&self, side: Side) -> f64 {
+        self.from_square_shoulder(self.shoulder[side.index()]).0
     }
 }
 
@@ -989,12 +1006,17 @@ pub(crate) enum Part {
     Shin(Side),
     Foot(Side),
     Trunk,
+    /// The flesh from the chest to the arm (`crate::shoulder`), of a fighter
+    /// with shoulders (`simulation::shoulders`).
+    Shoulder(Side),
 }
 
 impl Part {
-    /// The figure's parts from the farthest from the viewer to the nearest:
-    /// the order they lie over one another in, and are drawn in.
-    pub(crate) const FAR_TO_NEAR: [Part; 11] = [
+    /// The figure's parts, each at the number of its sheet of flesh
+    /// (`Point::sheet`): from the farthest from the viewer to the nearest, the
+    /// order they lie over one another in, and then the shoulders, which lie
+    /// between them ([`Part::drawn_at`]).
+    pub(crate) const BY_SHEET: [Part; 13] = [
         Part::UpperArm(Side::Lead),
         Part::Forearm(Side::Lead),
         Part::Thigh(Side::Lead),
@@ -1006,7 +1028,43 @@ impl Part {
         Part::Foot(Side::Rear),
         Part::UpperArm(Side::Rear),
         Part::Forearm(Side::Rear),
+        Part::Shoulder(Side::Lead),
+        Part::Shoulder(Side::Rear),
     ];
+    /// How many of them a fighter without shoulders has.
+    pub(crate) const WITHOUT_SHOULDERS: usize = 11;
+
+    /// Where sheet `sheet` of a fighter's flesh comes among the others from the
+    /// farthest from the viewer to the nearest: each shoulder under its arm.
+    pub(crate) fn drawn_at(sheet: u8) -> i16 {
+        let under = |arm: Part| -> i16 {
+            let place = Part::BY_SHEET.iter().position(|&part| part == arm);
+            2 * place.unwrap_or_default() as i16 - 1
+        };
+        match Part::BY_SHEET.get(sheet as usize) {
+            Some(&Part::Shoulder(side)) => under(Part::UpperArm(side)),
+            _ => 2 * i16::from(sheet),
+        }
+    }
+}
+
+/// The signed distance from `at` to the chest's flesh, `at` forward and up along
+/// the chest from where a shoulder sits with the trunk square to the viewer
+/// ([`Joints::square_shoulder`]); with the neck over it if `neck`. Below 0 inside.
+pub(crate) fn chest_flesh(at: Place, neck: bool) -> f64 {
+    let on = |joint: Place, shape: Circle| -> Circle {
+        (minus(plus(joint, shape.0), SHOULDER_SEAT), shape.1)
+    };
+    let chest = capsule(
+        at,
+        on((0.0, 0.0), CHEST_FLESH),
+        on((0.0, 0.0), SHOULDERS_FLESH),
+    );
+    if !neck {
+        return chest;
+    }
+    let neck = capsule(at, on(THORACIC, NECK_LOW), on(THORACIC, NECK_HIGH));
+    smooth_union(chest, neck, NECK_BLEND)
 }
 
 /// A place as the fields take it: `u` forward, `v` down from one body
@@ -1078,12 +1136,21 @@ pub(crate) fn part_distance(part: Part, joints: &Joints, place: Place) -> f64 {
             let neck = capsule(p, neck_low, neck_high);
             smooth_union(smooth_union(trunk, neck, NECK_BLEND), head, NECK_BLEND)
         }
+        Part::Shoulder(side) => {
+            let outline = shoulder::Flesh::new().outline(joints.shoulder_slid(side));
+            shoulder::distance(&outline, joints.from_square_shoulder(place))
+        }
     }
 }
 
 /// The field of `part` with the figure's joints at `joints`, sampled over the
 /// box that holds it.
 pub(crate) fn part_field(part: Part, joints: &Joints) -> SilhouetteField {
+    // A shoulder's outline, worked out once.
+    let shoulders = match part {
+        Part::Shoulder(side) => shoulder::Flesh::new().outline(joints.shoulder_slid(side)),
+        _ => Vec::new(),
+    };
     let mut low = (f64::INFINITY, f64::INFINITY);
     let mut high = (f64::NEG_INFINITY, f64::NEG_INFINITY);
     let mut hold = |at: Place, radius: f64| {
@@ -1121,6 +1188,12 @@ pub(crate) fn part_field(part: Part, joints: &Joints) -> SilhouetteField {
             hold(joints.neck, 0.12);
             hold(joints.skull_top, 0.12);
         }
+        Part::Shoulder(side) => {
+            for place in &shoulders {
+                hold(joints.by_square_shoulder(*place), 0.0);
+            }
+            hold(joints.shoulder[side.index()], 0.0);
+        }
     }
     let (low, high) = (
         (low.0 - FIELD_MARGIN, low.1 - FIELD_MARGIN),
@@ -1128,7 +1201,10 @@ pub(crate) fn part_field(part: Part, joints: &Joints) -> SilhouetteField {
     );
     // `v` runs down from one body height above the floor.
     SilhouetteField::sampled((low.0, high.0), (1.0 - high.1, 1.0 - low.1), |(u, v)| {
-        part_distance(part, joints, (u, 1.0 - v))
+        if shoulders.is_empty() {
+            return part_distance(part, joints, (u, 1.0 - v));
+        }
+        shoulder::distance(&shoulders, joints.from_square_shoulder((u, 1.0 - v)))
     })
 }
 

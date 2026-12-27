@@ -63,7 +63,7 @@ pub fn picture_of_the_boxer(u: f64, v: f64, wide: f64) -> Vec<Shape> {
     let joints = JOINTS.get_or_init(|| Joints::of(&Stance::Boxer.pose()));
     let place = (u, 1.0 - v);
     let mut shapes = Vec::with_capacity(20);
-    for part in Part::FAR_TO_NEAR {
+    for part in Part::BY_SHEET.into_iter().take(Part::WITHOUT_SHOULDERS) {
         let distance = part_distance(part, joints, place);
         shapes.push(Shape {
             distance,
@@ -118,7 +118,7 @@ fn worn(part: Part, joints: &Joints) -> Vec<(Shades, Stretch)> {
         ends,
     };
     match part {
-        Part::UpperArm(_) => Vec::new(),
+        Part::UpperArm(_) | Part::Shoulder(_) => Vec::new(),
         Part::Thigh(side) => {
             let (hip, knee) = (joints.hip[side.index()], joints.knee[side.index()]);
             vec![(cloth, stretch(hip, knee, -all, HEM))]

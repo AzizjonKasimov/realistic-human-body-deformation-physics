@@ -260,11 +260,14 @@ const TRUNK_HIP_PICKUP: f64 = 20.0;
 /// How far a fighter's trunk is turned: how far its lead hip lies forward of
 /// the hips' middle along the pelvis (`Pose::hip_turn`), and how far each
 /// shoulder has slid forward across the chest (`Pose::shoulders`), in body
-/// heights.
+/// heights; and how far of that each shoulder blade goes forward by itself from
+/// where the stance has it, for a fighter that has them (`shoulders.rs`): the
+/// trunk's turn brings one shoulder forward by as much as it takes the other back.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Trunk {
     pub(crate) hip_turn: f64,
     pub(crate) shoulders: [f64; 2],
+    pub(crate) blades: [f64; 2],
 }
 
 impl Mover {
@@ -1087,6 +1090,7 @@ impl World {
                 }
                 if limp || mover.driven.is_none() {
                     self.let_fallen_joints_be(&rig);
+                    self.let_shoulders_be(body);
                     self.bodies[body].mover = Some(mover);
                     continue;
                 }
@@ -1256,7 +1260,7 @@ impl World {
                 step
             }
         };
-        for side in Side::BOTH {
+        let slides = Side::BOTH.map(|side| {
             let s = side.index();
             let slid = trunk.map_or_else(
                 || {
@@ -1266,7 +1270,16 @@ impl World {
                 },
                 |trunk| trunk.shoulders[s],
             );
-            let by = (slid - stance.shoulders[s]) * frame.height;
+            slid - stance.shoulders[s]
+        });
+        // Those with muscles go there as these push them (`shoulders.rs`).
+        let [lead, rear] = slides;
+        let blades = trunk.map_or([0.5 * (lead + rear); 2], |trunk| trunk.blades);
+        let turned = 0.5 * ((lead - blades[0]) - (rear - blades[1]));
+        let aimed = self.aim_shoulders(body, turned, blades);
+        for side in Side::BOTH.into_iter().filter(|_| !aimed) {
+            let s = side.index();
+            let by = slides[s] * frame.height;
             if let Some(joint) = self.bone_joints.get_mut(rig.hinge(Hinge::Shoulder(side))) {
                 // It slides there over the step, substep by substep.
                 let seat = add(rig.shoulder_seats[s], scale(rig.shoulder_slide, by));
@@ -2185,37 +2198,91 @@ mod fist_weight_tests {
         );
     }
 
+    /// Plays random fight `seed` until skin on an arm tears, or for `most` steps, with
+    /// arms that slide past a head (`Materials::arms_slide_past`) or not: the step it
+    /// stopped at and how many fibers of the arms' skin are torn.
+    fn arm_skin_torn(slides: bool, seed: u64, most: usize) -> (usize, usize) {
+        let changed = [("arms_slide_past".to_string(), slides.to_string())];
+        let mut world = many_falls::fighters_on(&changed, SIDE_FIGHTER_SPACING);
+        let mut moves = side_fights::RandomMoves::new(seed);
+        let dt = world.materials.fixed_dt;
+        for step in 1..=most {
+            let mut input = InputState::default();
+            for (body, made) in moves.next_step().into_iter().enumerate() {
+                input.moves[body] = made.map(|made| (body, made));
+            }
+            world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
+            let of_an_arm = |spring: &&Spring| {
+                let sheet = world.points[spring.a].sheet;
+                spring.layer == TissueLayer::Skin && fighter::arm_of_sheet(sheet).is_some()
+            };
+            let torn = (world.springs.iter().filter(of_an_arm))
+                .filter(|spring| spring.broken)
+                .count();
+            if torn > 0 {
+                return (step, torn);
+            }
+        }
+        (most, 0)
+    }
+
+    /// Prints the random fights, of `RP_SEEDS=FROM-TO` (1 to 120 if not), whose arms' skin
+    /// tears soonest with an arm held to be in the head it slides past, and whether it
+    /// does with it let past: `an_arm_that_slides_past_a_head_keeps_its_skin` plays the
+    /// first five.
+    #[test]
+    #[ignore = "finds that test's fights; run with --ignored --nocapture"]
+    fn print_arms_that_slid_past() {
+        const MOST: usize = 260;
+        let (from, to) = std::env::var("RP_SEEDS").map_or((1u64, 120u64), |text| {
+            let (from, to) = text.split_once('-').expect("RP_SEEDS=FROM-TO");
+            (from.parse().expect("a seed"), to.parse().expect("a seed"))
+        });
+        let seeds: Vec<u64> = (from..=to).collect();
+        let mut found: Vec<(usize, usize, u64)> =
+            on_all_cores::all_in_order(seeds.len(), |at| arm_skin_torn(false, seeds[at], MOST))
+                .into_iter()
+                .zip(&seeds)
+                .filter(|((_, torn), _)| *torn > 0)
+                .map(|((step, torn), &seed)| (step, torn, seed))
+                .collect();
+        found.sort_unstable();
+        found.truncate(10);
+        let let_past = on_all_cores::all_in_order(found.len(), |index| {
+            let (step, _, seed) = found[index];
+            arm_skin_torn(true, seed, step + 6)
+        });
+        for ((step, torn, seed), (at, still)) in found.into_iter().zip(let_past) {
+            let with = if still > 0 {
+                format!("{still} at step {at}")
+            } else {
+                "none".into()
+            };
+            println!(
+                "fight {seed}: {torn} fibers torn at step {step}; let past, {with}: ({seed}, {})",
+                step + 4
+            );
+        }
+    }
+
     /// A punch that has landed and slides on past a head takes its skin with it:
     /// in the random fights whose arms the other's head came forward over soonest,
     /// no skin tears behind a fist, where some tears in each with the arm held to
     /// be in the head.
+    ///
+    /// Which fights those are hangs on the body: after a change to it,
+    /// `print_arms_that_slid_past` finds them anew.
     #[test]
     fn an_arm_that_slides_past_a_head_keeps_its_skin() {
         const FIGHTS: [(u64, usize); 5] = [(44, 132), (67, 144), (5, 175), (42, 184), (66, 210)];
-        let torn = |changed: &[(String, String)]| -> Vec<usize> {
+        let torn = |slides: bool| -> Vec<usize> {
             on_all_cores::all_in_order(FIGHTS.len(), |index| {
                 let (seed, steps) = FIGHTS[index];
-                let mut world = many_falls::fighters_on(changed, SIDE_FIGHTER_SPACING);
-                let mut moves = side_fights::RandomMoves::new(seed);
-                let dt = world.materials.fixed_dt;
-                for _ in 0..steps {
-                    let mut input = InputState::default();
-                    for (body, made) in moves.next_step().into_iter().enumerate() {
-                        input.moves[body] = made.map(|made| (body, made));
-                    }
-                    world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
-                }
-                let of_an_arm = |spring: &&Spring| {
-                    let sheet = world.points[spring.a].sheet;
-                    spring.layer == TissueLayer::Skin && fighter::arm_of_sheet(sheet).is_some()
-                };
-                (world.springs.iter().filter(of_an_arm))
-                    .filter(|spring| spring.broken)
-                    .count()
+                arm_skin_torn(slides, seed, steps).1
             })
         };
-        assert_eq!(torn(&[]), [0; FIGHTS.len()]);
-        let without = torn(&[("arms_slide_past".into(), "false".into())]);
+        assert_eq!(torn(true), [0; FIGHTS.len()]);
+        let without = torn(false);
         assert!(
             without.iter().all(|&torn| torn > 0),
             "without it, {without:?} torn"

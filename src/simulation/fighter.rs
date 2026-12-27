@@ -26,6 +26,7 @@ use super::body::{
 use super::fatigue;
 use super::kept::KeptBodies;
 use super::rib_cage::{self, RibCage};
+use super::shoulders;
 use super::soft::KG_PER_MASS;
 use super::spine::{self, Spine};
 use super::*;
@@ -46,9 +47,13 @@ const RIB_DROP: f64 = 0.034;
 /// What each sheet of flesh weighs with its bones, as a share of the body
 /// (de Leva 1996, men): the head and trunk, the upper arm, the forearm with
 /// the hand, the thigh, the shin, and the foot.
+///
+/// The shoulders' share is the trunk's, where a fighter has them: their flesh and
+/// blades take it out of the chest between them (`shoulders::take_from_the_chest`).
 fn part_mass_share(part: Part) -> f64 {
     match part {
         Part::Trunk => 0.0694 + 0.4346,
+        Part::Shoulder(_) => shoulders::SHARE,
         Part::UpperArm(_) => 0.0271,
         Part::Forearm(_) => 0.0162 + 0.0061,
         Part::Thigh(_) => 0.1416,
@@ -204,6 +209,8 @@ pub struct Rig {
     pub(super) spine: Option<Spine>,
     /// Its rib cage, if it is built with a whole one (`rib_cage.rs`).
     pub(super) rib_cage: Option<RibCage>,
+    /// Its shoulders' bones, if it has them (`shoulders.rs`).
+    pub(super) girdle: Option<Girdle>,
     /// Where the ends of the chest's spine lie on its lowest and its highest
     /// bone, along and across each as `bone_frame` measures: where the rods'
     /// ends were, so that a chest of several blocks leans as one reads it
@@ -239,6 +246,13 @@ pub struct Rig {
     /// tall it is, in pixels.
     pub(super) stand: Vec2,
     pub(super) height: f64,
+}
+
+/// The bones of a fighter's shoulders in the world's lists, the lead side's first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Girdle {
+    pub(super) blades: [usize; 2],
+    pub(super) collarbones: [usize; 2],
 }
 
 impl Rig {
@@ -297,6 +311,11 @@ impl Rig {
         }
         for bone in self.toes.iter_mut().flatten() {
             *bone += bones;
+        }
+        if let Some(girdle) = &mut self.girdle {
+            for bone in girdle.blades.iter_mut().chain(&mut girdle.collarbones) {
+                *bone += bones;
+            }
         }
     }
 
@@ -380,14 +399,34 @@ impl World {
 /// disc between two, about 6 mm of which shows between them.
 const DISC_GAP: f64 = 2.0;
 
-/// How many sheets of flesh a fighter is made of.
-pub(super) const SHEETS: usize = Part::FAR_TO_NEAR.len();
+/// How many sheets of flesh a fighter is made of at most.
+pub(super) const SHEETS: usize = Part::BY_SHEET.len();
+
+/// The parts a fighter built from `materials` is made of, by their sheets.
+fn parts_of(materials: &Materials) -> &'static [Part] {
+    if materials.fighter_shoulders {
+        &Part::BY_SHEET
+    } else {
+        &Part::BY_SHEET[..Part::WITHOUT_SHOULDERS]
+    }
+}
+
+/// Where sheet `sheet` of a fighter's flesh comes among its others as they are
+/// drawn, from the farthest from the viewer to the nearest.
+pub fn drawn_at(sheet: u8) -> i16 {
+    Part::drawn_at(sheet)
+}
+
+/// Whether sheet `sheet` of a fighter's flesh is a shoulder's.
+pub(super) fn shoulder_sheet(sheet: u8) -> bool {
+    matches!(Part::BY_SHEET.get(sheet as usize), Some(Part::Shoulder(_)))
+}
 
 /// The side whose arm sheet `sheet` of a fighter's flesh is part of, if it
 /// is part of an arm.
 pub(super) fn arm_of_sheet(sheet: u8) -> Option<Side> {
-    match Part::FAR_TO_NEAR.get(sheet as usize)? {
-        Part::UpperArm(side) | Part::Forearm(side) => Some(*side),
+    match Part::BY_SHEET.get(sheet as usize)? {
+        Part::UpperArm(side) | Part::Forearm(side) | Part::Shoulder(side) => Some(*side),
         _ => None,
     }
 }
@@ -395,7 +434,7 @@ pub(super) fn arm_of_sheet(sheet: u8) -> Option<Side> {
 /// Whether sheet `sheet` of a fighter's flesh is part of a leg.
 pub(super) fn leg_sheet(sheet: u8) -> bool {
     matches!(
-        Part::FAR_TO_NEAR.get(sheet as usize),
+        Part::BY_SHEET.get(sheet as usize),
         Some(Part::Thigh(_) | Part::Shin(_) | Part::Foot(_))
     )
 }
@@ -403,7 +442,8 @@ pub(super) fn leg_sheet(sheet: u8) -> bool {
 /// What sheet `sheet` of a fighter's flesh is, for the read-outs.
 #[cfg(test)]
 pub(super) fn sheet_name(sheet: u8) -> &'static str {
-    match Part::FAR_TO_NEAR.get(sheet as usize) {
+    match Part::BY_SHEET.get(sheet as usize) {
+        Some(Part::Shoulder(_)) => "shoulder",
         Some(Part::UpperArm(_) | Part::Forearm(_)) => "arm",
         Some(Part::Thigh(_)) => "thigh",
         Some(Part::Shin(_)) => "shin",
@@ -414,7 +454,7 @@ pub(super) fn sheet_name(sheet: u8) -> &'static str {
 
 /// The sheet of a fighter's flesh that is the forearm and hand on `side`.
 pub(super) fn forearm_sheet(side: Side) -> u8 {
-    Part::FAR_TO_NEAR
+    Part::BY_SHEET
         .iter()
         .position(|part| *part == Part::Forearm(side))
         .unwrap_or(0) as u8
@@ -463,6 +503,9 @@ fn guide_lines(part: Part, joints: &Joints) -> Vec<(Place, Place)> {
             let s = side.index();
             vec![(joints.heel[s], joints.ball[s])]
         }
+        Part::Shoulder(side) => {
+            vec![(joints.square_shoulder(), joints.shoulder[side.index()])]
+        }
         Part::Trunk => vec![
             (joints.sacrum, joints.hips),
             (joints.sacrum, joints.waist),
@@ -507,7 +550,7 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
     let mut fields = Vec::new();
     let mut guides: Vec<Vec<(Vec2, Vec2)>> = Vec::new();
     let mut muscle_points: Vec<Vec<usize>> = Vec::new();
-    for (sheet, &part) in Part::FAR_TO_NEAR.iter().enumerate() {
+    for (sheet, &part) in parts_of(&materials).iter().enumerate() {
         let field = profile::part_field(part, &joints);
         let lattice = field.bounds();
         let lines: Vec<(Vec2, Vec2)> = guide_lines(part, &joints)
@@ -626,7 +669,12 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
                     continue;
                 }
                 let segment = world.bones[bone];
-                if segment.fixed > 0 && !kept_on.contains(&world.carrier(bone)) {
+                // (Nor to a collarbone, which goes with the shoulder over it.)
+                if segment.part == BonePart::Collarbone
+                    || (segment.fixed > 0
+                        && !kept_on.contains(&bone)
+                        && !kept_on.contains(&world.carrier(bone)))
+                {
                     continue;
                 }
                 let t = segment_t(position, segment.a, segment.b);
@@ -649,7 +697,7 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
     // Seen from the side a limb is as deep as it is wide, the trunk is wider
     // from side to side than it is deep (32.6 cm against 23.8 at the navel,
     // ANSUR II), and the head narrower than it is long.
-    let trunk_sheet = Part::FAR_TO_NEAR
+    let trunk_sheet = Part::BY_SHEET
         .iter()
         .position(|&part| part == Part::Trunk)
         .unwrap_or(0);
@@ -674,6 +722,7 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
     };
     world.give_tissue_properties(&guides, &depth_ratio);
     weigh_parts(&mut world, &rig, &sheet_of_bone);
+    shoulders::take_from_the_chest(&mut world, &rig, &joints);
 
     // Tissue keeps its place on the bones of its own sheet.
     world.bind_posture(|point| {
@@ -692,6 +741,8 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
     // The flesh round the head and neck joints, its nearer bone's alone, so
     // that a struck head moves as a head on a neck does.
     world.unshare_neck_flesh(&rig);
+    // The shoulders' flesh, which changes shape as they slide (`shoulders.rs`).
+    world.give_shoulders(&rig, &joints);
     // The skin of the throat is loose (`face_flesh.rs`).
     world.loosen_the_throat(rig.skull, rig.cervical);
     // And the muscle that a joint would tear within its range is as long as the
@@ -851,7 +902,7 @@ fn add_side_skeleton(
     // A joint's rest gap short of `to`, coming from `from`.
     let short_of = |from: Vec2, to: Vec2| subtract(to, scale(toward(from, to), gap));
     let sheet_index = |part: Part| {
-        Part::FAR_TO_NEAR
+        Part::BY_SHEET
             .iter()
             .position(|&other| other == part)
             .unwrap_or(0)
@@ -1098,6 +1149,32 @@ fn add_side_skeleton(
             );
         }
     }
+
+    // The blades the arms hang on and the collarbones that hold them off the
+    // breastbone (`shoulders.rs`).
+    let girdle = (materials.fighter_shoulders && caged).then(|| {
+        let (blades, collarbones) = shoulders::add_bones(
+            world,
+            joints,
+            thoracic,
+            at,
+            |world, ends, radius, part, side, flesh| {
+                add_bone(
+                    world,
+                    ends,
+                    radius,
+                    part,
+                    bone_strength(part),
+                    arm_of(side),
+                    flesh,
+                )
+            },
+        );
+        Girdle {
+            blades,
+            collarbones,
+        }
+    });
 
     // The joints. Each turns within its range from upright, less how far
     // the stance already turns it; the window's angles run clockwise where
@@ -1425,9 +1502,13 @@ fn add_side_skeleton(
 
     // The bones each sheet's flesh keeps its place on: the ribs move with
     // the chest's spine and are left out.
-    let sheet_bones: Vec<Vec<usize>> = Part::FAR_TO_NEAR
+    let sheet_bones: Vec<Vec<usize>> = parts_of(&materials)
         .iter()
         .map(|&part| match part {
+            Part::Shoulder(side) => girdle
+                .iter()
+                .map(|girdle| girdle.blades[side.index()])
+                .collect(),
             Part::UpperArm(side) => vec![upper_arms[side.index()]],
             Part::Forearm(side) => vec![forearms[side.index()], hands[side.index()]],
             Part::Thigh(side) => vec![thighs[side.index()]],
@@ -1450,6 +1531,7 @@ fn add_side_skeleton(
         skull,
         spine: fighter_spine,
         rib_cage,
+        girdle,
         chest_marks: materials.fighter_spine.then(|| {
             let on = |bone: usize, place: Vec2| {
                 let bone = world.bones[bone];
@@ -1503,6 +1585,12 @@ fn weigh_parts(world: &mut World, rig: &Rig, sheet_of_bone: &[usize]) {
     if let Some(cage) = &rig.rib_cage {
         world.weigh_rib_cage(cage);
     }
+    if let Some(girdle) = &rig.girdle {
+        for side in 0..2 {
+            world.bones[girdle.blades[side]].mass = shoulders::BLADE_KG / KG_PER_MASS;
+            world.bones[girdle.collarbones[side]].mass = shoulders::COLLARBONE_KG / KG_PER_MASS;
+        }
+    }
     // A foot's bone and its toes' weigh together what a stiff foot's one
     // bone does.
     if let Some(toes) = rig.toes {
@@ -1512,7 +1600,7 @@ fn weigh_parts(world: &mut World, rig: &Rig, sheet_of_bone: &[usize]) {
             world.bones[rig.feet[side]].mass = whole * (1.0 - feet::TOES_SHARE);
         }
     }
-    for (sheet, &part) in Part::FAR_TO_NEAR.iter().enumerate() {
+    for (sheet, &part) in Part::BY_SHEET.iter().enumerate() {
         let bones: f64 = world
             .bones
             .iter()
@@ -1802,13 +1890,13 @@ mod tests {
                 world.joint_slip(index).unwrap_or(-1.0),
             );
         }
-        let mut sheets = vec![(0usize, 0.0f64); Part::FAR_TO_NEAR.len()];
+        let mut sheets = vec![(0usize, 0.0f64); Part::BY_SHEET.len()];
         for point in &world.points {
             let sheet = &mut sheets[point.sheet as usize];
             sheet.0 += 1;
             sheet.1 += point.mass * KG_PER_MASS;
         }
-        for (part, (points, kilograms)) in Part::FAR_TO_NEAR.iter().zip(sheets) {
+        for (part, (points, kilograms)) in Part::BY_SHEET.iter().zip(sheets) {
             println!("{part:?}: {points} points, {kilograms:.2} kg of flesh");
         }
         println!(

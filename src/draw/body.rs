@@ -332,6 +332,7 @@ pub(super) fn draw_shaded_skin(ctx: &Scene, layers: &Layers, pass: &PassParts) {
     let world = ctx.world;
     let points = world.points();
     let triangles = world.triangles();
+    let colour = |index: usize| skin_colour_at(ctx, index, layers.seams.at(index));
     let mut vertex_of = layers.vertex_of.borrow_mut();
     let mut mesh = Mesh {
         vertices: Vec::new(),
@@ -344,8 +345,7 @@ pub(super) fn draw_shaded_skin(ctx: &Scene, layers: &Layers, pass: &PassParts) {
             continue;
         }
         if triangle.cut.is_some() {
-            let colors =
-                [triangle.a, triangle.b, triangle.c].map(|index| skin_colour_at(ctx, index));
+            let colors = [triangle.a, triangle.b, triangle.c].map(colour);
             push_piece(&mut mesh, world, triangle, colors);
             continue;
         }
@@ -359,7 +359,7 @@ pub(super) fn draw_shaded_skin(ctx: &Scene, layers: &Layers, pass: &PassParts) {
                     0.0,
                     0.0,
                     0.0,
-                    skin_colour_at(ctx, index),
+                    colour(index),
                 ));
             }
             mesh.indices.push(vertex_of[index]);
@@ -427,13 +427,29 @@ pub(super) fn draw_closed_cut_skin(ctx: &Scene, layers: &Layers, pass: &PassPart
             continue;
         }
         let colors = [triangle.a, triangle.b, triangle.c].map(|index| {
-            let mut color = mix(skin_colour_at(ctx, index), ctx.palette.blood_mid, 0.18);
+            let skin = skin_colour_at(ctx, index, layers.seams.at(index));
+            let mut color = mix(skin, ctx.palette.blood_mid, 0.18);
             color.a *= closed;
             color
         });
         push_piece(&mut mesh, world, triangle, colors);
     }
     draw_mesh(&mesh);
+}
+
+/// How deep an edge lies in what its part runs on into (`seams.rs`), `along` of the
+/// way from its first end to its second.
+fn seam_at(seam: Option<&[f32; STRETCHES + 1]>, along: f32) -> f32 {
+    seam.map_or(f32::NEG_INFINITY, |seam| {
+        let at = (along * STRETCHES as f32).clamp(0.0, STRETCHES as f32 - 0.001);
+        let stop = at as usize;
+        let (from, to) = (seam[stop], seam[stop + 1]);
+        if from.is_finite() && to.is_finite() {
+            from + (to - from) * (at - stop as f32)
+        } else {
+            from.min(to)
+        }
+    })
 }
 
 /// Soft shading strips just inside the silhouette plus a thin outline. Kept
@@ -453,6 +469,11 @@ pub(super) fn draw_skin_rim(ctx: &Scene, layers: &Layers, pass: &PassParts, face
         .iter()
         .map(|&index| (&rim.edges[index], face.and_then(|face| face.bend(index))))
         .filter(|(edge, _)| !springs[edge.spring].broken)
+        .collect();
+    // How deep each lies in what this part runs on into.
+    let seams: Vec<Option<&[f32; STRETCHES + 1]>> = (pass.rim_edges.iter())
+        .filter(|&&index| !springs[rim.edges[index].spring].broken)
+        .map(|&index| layers.seams.along(index))
         .collect();
     // Each point's inward direction, summed from no direction over this
     // pass's edges at it, as a fresh slot for each point would.
@@ -476,7 +497,7 @@ pub(super) fn draw_skin_rim(ctx: &Scene, layers: &Layers, pass: &PassParts, face
             indices: Vec::new(),
             texture: None,
         };
-        for (edge, bend) in &edges {
+        for ((edge, bend), seam) in edges.iter().zip(&seams) {
             let spring = springs[edge.spring];
             let base = mesh.vertices.len() as u16;
             let ends = [spring.a, spring.b].map(|index| {
@@ -487,17 +508,32 @@ pub(super) fn draw_skin_rim(ctx: &Scene, layers: &Layers, pass: &PassParts, face
                 let direction = normalized(inward[index], rp::Vec2 { x: 0.0, y: 0.0 });
                 (position, add(position, scale(direction, depth)))
             });
-            // The edge's two ends, or the places of the head's outline past it.
-            let stops = bend.map_or(2, |bend| bend.places.len());
+            // The edge's two ends, or the places of the head's outline past it, or
+            // those between the stretches that are shaded by themselves.
+            let stops = match (bend, seam) {
+                (Some(bend), _) => bend.places.len(),
+                (None, Some(seam)) => seam.len(),
+                (None, None) => 2,
+            };
             for stop in 0..stops {
-                let (position, inner) = match bend {
-                    None => ends[stop],
-                    Some(bend) => {
-                        let along = bend.places[stop].0 as f64;
-                        let inner = add(scale(ends[0].1, 1.0 - along), scale(ends[1].1, along));
-                        (bend.place(stop, points), inner)
-                    }
+                let along_ends = |along: f64| {
+                    let between =
+                        |p: rp::Vec2, q: rp::Vec2| add(scale(p, 1.0 - along), scale(q, along));
+                    (between(ends[0].0, ends[1].0), between(ends[0].1, ends[1].1))
                 };
+                let (along, (position, inner)) = match (bend, seam) {
+                    (Some(bend), _) => {
+                        let along = bend.places[stop].0;
+                        let inner = along_ends(along as f64).1;
+                        (along, (bend.place(stop, points), inner))
+                    }
+                    (None, Some(_)) => {
+                        let along = stop as f64 / STRETCHES as f64;
+                        (along as f32, along_ends(along))
+                    }
+                    (None, None) => (stop as f32, ends[stop]),
+                };
+                let alpha = alpha * strip_left(seam_at(*seam, along), width as f32);
                 mesh.vertices.push(Vertex::new(
                     position.x as f32,
                     position.y as f32,
@@ -534,15 +570,33 @@ pub(super) fn draw_skin_rim(ctx: &Scene, layers: &Layers, pass: &PassParts, face
     }
 
     let outline = with_alpha(ctx.palette.skin_outline, 0.78);
-    for (edge, bend) in &edges {
+    let left = |deep: f32| 0.78 * line_left(deep);
+    for ((edge, bend), seam) in edges.iter().zip(&seams) {
         if let Some(bend) = bend {
             for stop in 1..bend.places.len() {
                 let ends = [stop - 1, stop].map(|stop| bend.place(stop, points));
-                draw_line_vec(ends[0], ends[1], 1.4, outline);
+                let along = 0.5 * (bend.places[stop - 1].0 + bend.places[stop].0);
+                let alpha = left(seam_at(*seam, along));
+                if alpha > 0.015 {
+                    let line = with_alpha(ctx.palette.skin_outline, alpha);
+                    draw_line_vec(ends[0], ends[1], 1.4, line);
+                }
             }
             continue;
         }
         let spring = springs[edge.spring];
+        if let Some(seam) = seam {
+            let (a, b) = (points[spring.a].position, points[spring.b].position);
+            let at = |stop: usize| add(a, scale(sub(b, a), stop as f64 / STRETCHES as f64));
+            for stop in 1..seam.len() {
+                let alpha = 0.5 * (left(seam[stop - 1]) + left(seam[stop]));
+                if alpha > 0.015 {
+                    let line = with_alpha(ctx.palette.skin_outline, alpha);
+                    draw_line_vec(at(stop - 1), at(stop), 1.4, line);
+                }
+            }
+            continue;
+        }
         draw_line_vec(
             points[spring.a].position,
             points[spring.b].position,
@@ -552,15 +606,20 @@ pub(super) fn draw_skin_rim(ctx: &Scene, layers: &Layers, pass: &PassParts, face
     }
 }
 
+/// How far in from the outline skin is shaded toward it, in pixels.
+pub(super) const SHADED_TO: f64 = 22.0;
+
 /// Skin as it looks: shaded toward the outline, warmer where pressed now,
 /// red where a blow landed, and bruised as far as the bruise shows yet (see
 /// `bruises.rs`: a bruise darkens over hours, so a fresh blow leaves a red
-/// mark).
-pub(super) fn skin_colour_at(ctx: &Scene, index: usize) -> Color {
+/// mark). `deep` is how deep it lies in what its part runs on into, if that is
+/// deeper than in its own (`seams.rs`).
+pub(super) fn skin_colour_at(ctx: &Scene, index: usize, deep: f32) -> Color {
     let point = shown_point(ctx.world.points(), index);
     // The head is lit evenly: its shading is painted on (`face.rs`).
     let head = ctx.rim.heads.get(index).copied().unwrap_or(0.0);
-    let depth = smoothstep(0.0, 22.0, point.surface_depth as f32).max(head);
+    let deep = (point.surface_depth as f32).max(deep);
+    let depth = smoothstep(0.0, SHADED_TO as f32, deep).max(head);
     let heat = (point.load / 1300.0).clamp(0.0, 1.0) as f32;
     let [mid, light] = (ctx.rim.skin_of(point.body)).map(|(r, g, b)| rgba(r, g, b, 250));
     let mut color = mix(mid, light, depth);

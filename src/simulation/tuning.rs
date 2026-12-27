@@ -105,6 +105,7 @@ named_settings!(
     fighter_spine,
     spine_stiffness,
     fighter_rib_cage,
+    fighter_shoulders,
     skin_hold_answered,
     firm_belly,
     muscle_fatigue,

@@ -352,6 +352,10 @@ impl World {
             place = add(place, scale(at, binding.weights[slot]));
             held += binding.weights[slot];
         }
+        // A shoulder's flesh lies where the shoulder has it (`shoulders.rs`).
+        if fighter::shoulder_sheet(point.sheet) {
+            place = add(place, self.point_holds[index].of_muscle.moved.off());
+        }
         held > 0.5 && distance_sq(point.previous, place) > STRAYED * STRAYED
     }
 

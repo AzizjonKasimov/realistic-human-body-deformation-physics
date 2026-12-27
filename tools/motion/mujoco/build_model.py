@@ -27,6 +27,10 @@ slides forward and up and turns, every joint turns about the same axis):
   damping holding the joint to the aim's speed as the engine's does
   (`World::aim_joints`'s `swing_speed`), and the whole held within the
   muscles' strength each way (the joint's `actuatorfrcrange`);
+- with shoulders (`src/simulation/shoulders.rs`, the export's `shoulders`), each
+  arm hangs on a shoulder blade, a body of its own that slides on the chest
+  within its range, pushed by a force the gym works out from its muscles and the
+  trunk's turning (`fighter_env.Shoulders`) in place of a servo;
 - the soles are two spheres each, heel and ball, gripping with the engine's
   floor grip (0.9, `Materials::floor_grip`): on stiff feet (the export's
   `rest_m`) round each end of the foot's
@@ -238,6 +242,9 @@ HEAD_FORWARD, HEAD_RADIUS = 0.02, 0.10
 # The trunk's slides: their servos' stiffness (N/m) and damping (N s/m),
 # stiff enough to carry an arm or a leg as the engine's seats move them.
 SEAT_SPRING, SEAT_DAMPING, SEAT_FORCE = 40000.0, 900.0, 4000.0
+# The most a shoulder's muscles are ever told to push it with, either way (N): over
+# what they can give stretched (`shoulders.rs`).
+SHOULDER_FORCE = 2000.0
 # Collision groups: the floor (1), the fighter (2), its arms (4), the
 # partner (8); each pair that touches: floor and fighter, arms and partner.
 FIGHTER, ARMS, PARTNER = ("2", "1"), ("6", "9"), ("8", "4")
@@ -359,7 +366,17 @@ def main():
     parent_of = {h["b"]: (h["a"], k) for k, h in enumerate(hinges) if k not in long_muscles}
     parent_of.update({bone: (c["joint"]["a"], None) for bone, c in levels.items()})
     root = rig["pelvis"]
-    ribs = [b["index"] for b in s["bones"] if b["part"] in ("rib", "breastbone")]
+    ribs = [b["index"] for b in s["bones"] if b["part"] in ("rib", "breastbone", "collarbone")]
+    # Each arm on its shoulder blade, and that on the chest: by the blade, the arm's
+    # hinge and how far the blade slides.
+    shoulders = s.get("shoulders")
+    blades: dict[int, tuple[int, list[float]]] = {}
+    if shoulders:
+        for blade, k, reaches in zip(shoulders["blades"], (4, 10), shoulders["ranges_m"]):
+            chest, _ = parent_of[hinges[k]["b"]]
+            parent_of[hinges[k]["b"]] = (blade, k)
+            parent_of[blade] = (chest, None)
+            blades[blade] = (k, reaches)
     children: dict[int, list[int]] = {}
     for child, (parent, _) in parent_of.items():
         children.setdefault(parent, []).append(child)
@@ -369,7 +386,8 @@ def main():
     # parent (its joint's anchor on it).
     origin = {root: ends[root][1].copy()}
     for child, (parent, k) in parent_of.items():
-        origin[child] = own_to_world((hinges[k] if k is not None else levels[child]["joint"])["anchor_b"], H)
+        turns_at = hinges[blades[child][0]] if child in blades else hinges[k] if k is not None else levels[child]["joint"]
+        origin[child] = own_to_world(turns_at["anchor_b"], H)
 
     # The pieces' mass, centre and turning mass; the ribs' added to the chest.
     # A whole rib cage's have none of their own: the engine weighs them in the
@@ -610,11 +628,18 @@ def main():
             out.append(f'{inner}<joint name="{prefix}root_x" type="slide" axis="1 0 0" limited="false" actuatorfrclimited="false"/>')
             out.append(f'{inner}<joint name="{prefix}root_z" type="slide" axis="0 0 1" limited="false" actuatorfrclimited="false"/>')
             out.append(f'{inner}<joint name="{prefix}root_turn" type="hinge" axis="0 -1 0" limited="false" actuatorfrclimited="false"/>')
+        elif index in blades:
+            k, (low, high) = blades[index]
+            way = np.array([seat_of[hinges[k]["index"]]["way_m_per_px"][0], 0.0, seat_of[hinges[k]["index"]]["way_m_per_px"][1]])
+            out.append(f'{inner}<joint name="{prefix}{HINGE_NAMES[k]}_seat" type="slide" axis="{fmt(way / np.linalg.norm(way))}" '
+                       f'range="{low:.6f} {high:.6f}" actuatorfrclimited="false"/>')
         else:
             _, k = parent_of[index]
             level = levels.get(index)
             h = hinges[k] if level is None else None
-        if index != root and level is not None:
+        if index in blades:
+            pass
+        elif index != root and level is not None:
             # A joint between two vertebrae: its range and its spring, resting
             # where the back was built.
             j, off = level["joint"], level["off"]
@@ -628,7 +653,7 @@ def main():
             # A shoulder's or hip's joint slides across the chest or along
             # the pelvis before it turns (the trunk's turn).
             seat = seat_of.get(h["index"])
-            if seat is not None:
+            if seat is not None and parent_of[index][0] not in blades:
                 way = np.array([seat["way_m_per_px"][0], 0.0, seat["way_m_per_px"][1]])
                 way = way / np.linalg.norm(way)
                 out.append(f'{inner}<joint name="{prefix}{HINGE_NAMES[k]}_seat" type="slide" axis="{fmt(way)}" range="-0.3 0.3" actuatorfrclimited="false"/>')
@@ -688,7 +713,7 @@ def main():
             if index in toes_of:
                 out += toes_block(toes_of[index], index, o, inner, prefix, sole_bits)
         else:
-            out.append(capsule(index, o, inner, prefix, bits))
+            out.append(capsule(index, o, inner, prefix, bits, contact=index not in blades))
             if index != rig["skull"] and bones[index].get("skin_across_m"):
                 out.append(trunk_back(index, o, inner, prefix))
         out += bone_sites(index, o, inner, prefix)
@@ -786,6 +811,12 @@ def main():
                 f'ctrlrange="{low:.6f} {high:.6f}"/>'
             )
         for name in ("lead_shoulder", "rear_shoulder", "lead_hip", "rear_hip"):
+            if blades and name.endswith("shoulder"):
+                out.append(
+                    f'    <motor name="{prefix}{name}_seat_drive" joint="{prefix}{name}_seat" '
+                    f'ctrlrange="{-SHOULDER_FORCE:g} {SHOULDER_FORCE:g}" forcerange="{-SHOULDER_FORCE:g} {SHOULDER_FORCE:g}"/>'
+                )
+                continue
             out.append(
                 f'    <position name="{prefix}{name}_seat_drive" joint="{prefix}{name}_seat" kp="{SEAT_SPRING:g}" '
                 f'kv="{SEAT_DAMPING:g}" forcerange="{-SEAT_FORCE:g} {SEAT_FORCE:g}" ctrlrange="-0.3 0.3"/>'
@@ -882,6 +913,7 @@ def main():
         "settings": s["settings"],
         "partner_apart": OPPONENT_APART,
         "trunk": {"stance_hip_turn": s["trunk"]["stance_hip_turn"], "stance_shoulders": s["trunk"]["stance_shoulders"]},
+        "shoulders": shoulders,
         "hands_geoms": [f"bone{h}" for h in rig["hands"]],
         # The pair (`pair.xml`): each fighter's names' beginning, how far
         # apart their hips were built, and each one's head and arms by name

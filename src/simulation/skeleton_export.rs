@@ -62,6 +62,10 @@ fn print_skeleton() {
     for _ in 0..60 {
         world.step(dt, &InputState::default(), width);
     }
+    // A shoulder blade weighs by itself, as the skeleton moves it (`shoulders.rs`).
+    for shoulder in world.shoulders.iter().flat_map(|of| &of.sides) {
+        world.bones[shoulder.blade].fixed = 0;
+    }
     world.measure_bone_pieces();
     world.measure_joint_sides();
     let (rig, frame) = fighter_of(&world, 0);
@@ -202,6 +206,69 @@ fn print_skeleton() {
         });
         middle.iter().all(|gap| gap.is_finite()).then_some(middle)
     };
+
+    // Its shoulders (`shoulders.rs`): their blades and how far each slides, all the
+    // practice needs to push them by the same rule (`shoulder_muscles.rs`), and what an
+    // action asks of them (`one_ai::trunk_turns`). Null for a fighter without.
+    let shoulders_text = rig.girdle.map_or("null".to_string(), |girdle| {
+        use super::one_skeleton::{SWITCH_OFF, SWITCH_ON};
+        use super::shoulder_muscles::*;
+        let lay = stance_pose.shoulders;
+        let far = super::shoulders::FARTHEST;
+        let metres = |list: &[f64]| {
+            numbers(
+                &list
+                    .iter()
+                    .map(|value| value * height_m)
+                    .collect::<Vec<f64>>(),
+            )
+        };
+        let pairs = |list: Vec<String>| format!("[{}]", list.join(", "));
+        let chest = [true, false].map(|inward| {
+            let (turned, both) = one_ai::chest_turns(lay, inward);
+            metres(&[turned, both])
+        });
+        [
+            format!("\"blades\": [{}, {}]", girdle.blades[0], girdle.blades[1]),
+            format!(
+                "\"ranges_m\": {}",
+                pairs(lay.map(|lay| metres(&far.map(|far| far - lay))).to_vec())
+            ),
+            format!(
+                "\"reaches_m\": {}",
+                pairs(
+                    super::shoulders::reaches_from(lay)
+                        .map(|of| metres(&of))
+                        .to_vec()
+                )
+            ),
+            format!(
+                "\"strength\": {}",
+                pairs(STRENGTH.map(|of| numbers(&of)).to_vec())
+            ),
+            format!("\"fastest\": {}", numbers(&FASTEST)),
+            format!(
+                "\"stiffness\": {STIFFNESS}, \"damping\": {}",
+                numbers(&DAMPING)
+            ),
+            format!("\"follows_within\": {FOLLOWS_WITHIN}"),
+            format!("\"switch_on\": {SWITCH_ON}, \"switch_off\": {SWITCH_OFF}"),
+            format!("\"trunk_turns_with_kg\": {TRUNK_TURNS_WITH}"),
+            format!("\"tissues_slow\": {TISSUES_SLOW}, \"stops\": {STOPS}, \"rounds\": {ROUNDS}"),
+            format!("\"chest_turns_m\": {}", pairs(chest.to_vec())),
+            format!(
+                "\"blades_go_m\": {}",
+                metres(&[crate::shoulder::BLADE_BACK, crate::shoulder::BLADE_FORWARD])
+            ),
+        ]
+        .join(", ")
+    });
+    let shoulders_text = if rig.girdle.is_some() {
+        format!("{{{shoulders_text}}}")
+    } else {
+        shoulders_text
+    };
+    let _ = writeln!(out, "  \"shoulders\": {shoulders_text},");
 
     // Each bone of the fighter, with its piece.
     let _ = writeln!(out, "  \"bones\": [");

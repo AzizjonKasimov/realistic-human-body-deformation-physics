@@ -268,7 +268,7 @@ impl Moved {
         }
     }
 
-    fn of(off: Vec2, speed: Vec2) -> Self {
+    pub(super) fn of(off: Vec2, speed: Vec2) -> Self {
         Self {
             off: [off.x as f32, off.y as f32],
             speed: [speed.x as f32, speed.y as f32],

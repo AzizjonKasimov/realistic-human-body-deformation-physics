@@ -108,6 +108,10 @@ pub(super) fn bone_strength(part: BonePart) -> f64 {
         BonePart::Hand => FOREARM * 0.83,
         BonePart::Foot => FOREARM * 0.9,
         BonePart::Breastbone => super::rib_cage::BREASTBONE_STRONG,
+        // A collarbone breaks under about as much as a forearm's two bones; the
+        // blade lies deep in muscle and hardly ever does.
+        BonePart::Collarbone => FOREARM * 1.1,
+        BonePart::ShoulderBlade => FOREARM * 1.5,
         // Ribs have their own strengths, in `RIBS`.
         BonePart::Rib | BonePart::Other => 1.0,
     }

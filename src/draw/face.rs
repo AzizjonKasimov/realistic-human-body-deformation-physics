@@ -874,7 +874,8 @@ impl Face {
                 continue;
             };
             let [a, b, _] = bend.on;
-            let colours = [a, b].map(|point| super::body::skin_colour_at(ctx, point));
+            let colours =
+                [a, b].map(|point| super::body::skin_colour_at(ctx, point, f32::NEG_INFINITY));
             let first = mesh.vertices.len() as u16;
             for (k, &(along, _)) in bend.places.iter().enumerate() {
                 let colour = mix(colours[0], colours[1], along);

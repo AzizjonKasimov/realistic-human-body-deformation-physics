@@ -276,6 +276,12 @@ pub(crate) fn toes_asked(world: &World, body: usize, action: &[f32]) -> Option<[
 /// square reads as a twisted spine.
 pub const TRUNK_AIMS: usize = 2;
 
+/// How many numbers more an action holds for a fighter with shoulders
+/// (`shoulders.rs`): how far each of its shoulder blades goes forward or back on
+/// the ribs by itself, the lead one's first, besides where the trunk's turn takes
+/// both. An AI from before them gives none, and moves none.
+pub const BLADE_AIMS: usize = 2;
+
 /// How far the one AI turns a fighter's pelvis, as `Pose::hip_turn` counts
 /// it, from side-on with the rear hip forward to side-on with the lead hip
 /// forward: a man's hip joints stand about 0.1 body heights apart (17 to 18
@@ -304,11 +310,69 @@ pub(crate) fn turns_trunk(world: &World, body: usize) -> bool {
 /// each joint's turn (`free_turns`) and, for a fighter whose trunk turns, the toes' places and the
 /// trunk's turns after them (`trunk_turns`).
 pub(crate) fn free_action_size(world: &World, body: usize) -> usize {
-    if turns_trunk(world, body) {
+    if has_shoulders(world, body) {
+        ACTION_SIZE + TRUNK_AIMS + BLADE_AIMS
+    } else if turns_trunk(world, body) {
         ACTION_SIZE + TRUNK_AIMS
     } else {
         POSE_JOINTS
     }
+}
+
+/// Whether side-view fighter `body` has shoulders whose blades its AI moves
+/// (`BLADE_AIMS`).
+fn has_shoulders(world: &World, body: usize) -> bool {
+    world.shoulders_of(body).is_some()
+}
+
+/// How the trunk of a fighter with shoulders, built with them `lay` forward of the
+/// chest's middle, does what turning its chest all the way in (or out) asks
+/// (`CHEST_TURNED_IN`), in body heights: how far its turn brings the lead shoulder
+/// forward and the rear one back, and how far both its blades go forward with that.
+///
+/// The two shoulders' slides there are not each other's opposites: what they have in
+/// common is both blades going forward, and where that is farther than a blade goes, the
+/// trunk turns the rest of the way for the punching one.
+pub(super) fn chest_turns(lay: [f64; 2], inward: bool) -> (f64, f64) {
+    let [lead, rear] = if inward {
+        CHEST_TURNED_IN
+    } else {
+        CHEST_TURNED_OUT
+    };
+    let (turned, both) = (0.5 * (lead - rear), 0.5 * (lead + rear));
+    let [_, [_, most], _] = super::shoulders::reaches_from(lay);
+    let rest = (both - most).max(0.0);
+    let turned = if inward { turned - rest } else { turned + rest };
+    (turned, both.min(most))
+}
+
+/// How far each shoulder slides, and how far each blade of that goes by itself, with
+/// the chest turned `chest` of the way in (or out, below 0) and the action's own word on
+/// the blades (`BLADE_AIMS`): 1 as much farther forward as a blade goes, -1 as much
+/// farther back, 0 where the chest's turn has it.
+fn slides_with_blades(world: &World, body: usize, chest: f64, action: &[f32]) -> [[f64; 2]; 2] {
+    if !has_shoulders(world, body) {
+        let slide = if chest >= 0.0 {
+            CHEST_TURNED_IN.map(|most| most * chest)
+        } else {
+            CHEST_TURNED_OUT.map(|most| -most * chest)
+        };
+        return [slide, [0.0; 2]];
+    }
+    let (rig, _) = fighter_of(world, body);
+    let (turned, both) = chest_turns(rig.stance.pose().shoulders, chest >= 0.0);
+    let (turned, both) = (turned * chest.abs(), both * chest.abs());
+    let blades = [0, 1].map(|side| {
+        let asked = action.get(ACTION_SIZE + TRUNK_AIMS + side);
+        let asked = asked.map_or(0.0, |&asked| f64::from(asked).clamp(-1.0, 1.0));
+        let far = if asked >= 0.0 {
+            crate::shoulder::BLADE_FORWARD
+        } else {
+            crate::shoulder::BLADE_BACK
+        };
+        both + asked * far
+    });
+    [[turned + blades[0], blades[1] - turned], blades]
 }
 
 /// How far the one AI's action turns side-view fighter `body`'s trunk, for
@@ -326,11 +390,7 @@ pub(crate) fn trunk_turns(world: &World, body: usize, action: &[f32]) -> Option<
     let stance = rig.stance.pose();
     let hip = f64::from(action[ACTION_SIZE]).clamp(-1.0, 1.0);
     let chest = f64::from(action[ACTION_SIZE + 1]).clamp(-1.0, 1.0);
-    let slide = if chest >= 0.0 {
-        CHEST_TURNED_IN.map(|most| most * chest)
-    } else {
-        CHEST_TURNED_OUT.map(|most| -most * chest)
-    };
+    let [slide, blades] = slides_with_blades(world, body, chest, action);
     // As the chest's: 0 the stance's own turn, so that an AI that has not
     // learned to turn its trunk (its numbers for it near 0) stands as its
     // stance turns it; 1 turned all the way one way, -1 the other.
@@ -345,6 +405,7 @@ pub(crate) fn trunk_turns(world: &World, body: usize, action: &[f32]) -> Option<
             stance.shoulders[0] + slide[0],
             stance.shoulders[1] + slide[1],
         ],
+        blades,
     })
 }
 

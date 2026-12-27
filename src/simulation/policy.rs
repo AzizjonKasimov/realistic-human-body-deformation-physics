@@ -85,6 +85,11 @@ impl Policy {
         Ok(Policy { layers, examples })
     }
 
+    /// How many numbers its actions hold.
+    pub fn outputs(&self) -> usize {
+        self.layers.last().map_or(0, |layer| layer.outputs)
+    }
+
     /// The action for what the fighter sees (`one_ai::free_observation`), each
     /// part between -1 and 1.
     pub fn act(&self, observation: &[f32]) -> Vec<f32> {

@@ -218,7 +218,7 @@ fn feet_line(world: &World, time: f64, push: &[f64]) -> String {
             continue;
         }
         use crate::profile::{Part, Side};
-        let sheet = match Part::FAR_TO_NEAR.get(point.sheet as usize) {
+        let sheet = match Part::BY_SHEET.get(point.sheet as usize) {
             Some(Part::Shin(Side::Lead)) => Some(0),
             Some(Part::Foot(Side::Lead)) => Some(1),
             Some(Part::Shin(Side::Rear)) => Some(2),

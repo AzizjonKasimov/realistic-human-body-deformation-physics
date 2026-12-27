@@ -85,6 +85,7 @@ pub(super) fn draw_bones(ctx: &Scene, pass: BonePass, only: Only) {
         match pass {
             BonePass::Anatomy => match ctx.world.rib_curve(index) {
                 Some(curve) => draw_rib(ctx, bone, curve),
+                None if draw_girdle(ctx, index, bone) => {}
                 None => {
                     if bone.part == rp::BonePart::Breastbone {
                         draw_cartilages(ctx, bone.body);
@@ -167,6 +168,54 @@ fn draw_rib(ctx: &Scene, bone: &rp::BoneSegment, [back, middle, end]: [rp::Vec2;
             draw_line_vec(at(t(k)), at(t(k + 1)), wide, colour);
         }
     }
+}
+
+/// A fighter's shoulder blade with the ridge across it, or its collarbone, as they
+/// lie however far its shoulder has slid (`rp::World::shoulder_bones`), in the
+/// see-through view. Whether bone `index` is one of them, and whole.
+fn draw_girdle(ctx: &Scene, index: usize, bone: &rp::BoneSegment) -> bool {
+    if bone.fractured || bone.splinter {
+        return false;
+    }
+    let Some(bones) = ctx.world.shoulder_bones(index) else {
+        return false;
+    };
+    let shadow = with_alpha(ctx.palette.bone_shadow, 0.70);
+    if bone.part == rp::BonePart::Collarbone {
+        let width = (bone.radius * 1.85) as f32;
+        for (wide, colour) in [(width + 3.0, shadow), (width, ctx.palette.bone)] {
+            for pair in bones.collarbone.windows(2) {
+                draw_line_vec(pair[0], pair[1], wide, colour);
+            }
+            // Its bends are round.
+            for &at in &bones.collarbone {
+                draw_circle(at.x as f32, at.y as f32, 0.5 * wide, colour);
+            }
+        }
+        return true;
+    }
+    let outline = &bones.blade;
+    let count = outline.len();
+    let middle = scale(
+        (outline.iter()).fold(rp::Vec2::default(), |sum, &at| add(sum, at)),
+        1.0 / count as f64,
+    );
+    let sides = || (0..count).map(|k| (outline[k], outline[(k + 1) % count]));
+    for (a, b) in sides() {
+        draw_line_vec(a, b, 4.0, shadow);
+    }
+    // A plate, thin enough in the middle for light to come through.
+    for (a, b) in sides() {
+        draw_triangle(to_mq(middle), to_mq(a), to_mq(b), ctx.palette.bone);
+    }
+    let edge = with_alpha(rgba(255, 250, 232, 255), 0.35);
+    for (a, b) in sides() {
+        draw_line_vec(a, b, 1.2, edge);
+    }
+    let [from, to] = bones.ridge;
+    draw_line_vec(from, to, 4.4, with_alpha(ctx.palette.bone_shadow, 0.55));
+    draw_line_vec(from, to, 2.4, ctx.palette.bone);
+    true
 }
 
 /// The cartilages that join the ribs of fighter `body`'s whole cage to its

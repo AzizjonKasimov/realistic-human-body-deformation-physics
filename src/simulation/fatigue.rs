@@ -304,6 +304,7 @@ impl World {
                 muscles.rest(seconds);
             }
         }
+        self.rest_shoulder_muscles(body, seconds);
     }
 }
 

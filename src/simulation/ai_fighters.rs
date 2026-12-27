@@ -861,6 +861,13 @@ impl World {
         ai.action = Some(1);
     }
 
+    /// How many numbers of its last action fighter `body`'s AI sees: as many as its body
+    /// has places for, or as an AI gives that learned before its body had all of them,
+    /// such as shoulder blades.
+    fn action_seen(&self, body: usize, ai: &AiMover) -> usize {
+        one_ai::free_action_size(self, body).min(ai.policy.outputs())
+    }
+
     /// What fighter `body`'s AI sees now (`one_ai::free_observation`, then its
     /// own last action and, with `Materials::ai_sees_body`, the other
     /// fighter's whole body), and how many of its first numbers are its body
@@ -883,7 +890,7 @@ impl World {
             |practice| practice.last_action,
         );
         if sees_last {
-            let size = one_ai::free_action_size(self, body);
+            let size = self.action_seen(body, ai);
             seen.extend((0..size).map(|place| ai.last_action.get(place).copied().unwrap_or(0.0)));
             // Told that its fighter is down on the floor and its to get
             // up, as it is told its move, where the first of the toes'
@@ -1780,6 +1787,7 @@ pub(crate) mod tests {
     mod rises;
     mod rocked;
     mod sees_body;
+    mod shoulders;
     mod slips;
     pub(crate) mod timing;
     mod walk;
@@ -1903,7 +1911,7 @@ pub(crate) mod tests {
         world
     }
 
-    fn step_world(world: &mut World, moves: &[(usize, Move)]) {
+    pub(crate) fn step_world(world: &mut World, moves: &[(usize, Move)]) {
         let mut input = InputState::default();
         for (slot, &made) in input.moves.iter_mut().zip(moves) {
             *slot = Some(made);

@@ -184,6 +184,7 @@ impl World {
         let bones = self.bones.len();
         let covers = self.bone_covers.len();
         let joints = self.bone_joints.len();
+        let (ties, areas) = (self.attachments.len(), self.areas.len());
         let point = |index: usize| moved(index, points, MISSING_POINT);
         let spring = |index: usize| moved(index, springs, MISSING_SPRING);
         let bone = |index: usize| moved(index, bones, MISSING_BONE);
@@ -306,6 +307,11 @@ impl World {
         self.open_skin
             .extend(other.open_skin.into_iter().map(spring));
         self.flesh.extend(other.flesh);
+        for mut shoulders in other.shoulders {
+            shoulders.move_indices(first, points, bones, joints);
+            shoulders.move_tissue(springs, ties, areas);
+            self.shoulders.push(shoulders);
+        }
         for mut state in other.bodies {
             if let Some(rig) = &mut state.fighter {
                 rig.move_indices(bones, joints);
@@ -384,6 +390,9 @@ impl World {
         }
         for fixed in &mut world.fixed_bones {
             *fixed = fixed.mirrored();
+        }
+        for shoulders in &mut world.shoulders {
+            shoulders.mirror();
         }
         for wall in &mut world.front_walls {
             wall.mirror();

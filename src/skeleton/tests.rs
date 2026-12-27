@@ -186,11 +186,22 @@ fn springs_forward(answering: bool, thrown: f64) -> f64 {
     let mine: Vec<usize> = (0..model.muscles.len())
         .filter(|&muscle| model.muscles[muscle].pulls == Pulls::Joint(head))
         .collect();
+    // The shoulders held where they are, as their muscles hold them in a fight
+    // (`simulation::shoulder_muscles`): hanging on nothing, the arms left the chest so
+    // light that the softest throw turned out the other way.
+    let shoulders = ["lead", "rear"].map(|side| {
+        let slide = model.joint(&format!("{side}_shoulder_seat"));
+        (model.muscle(&format!("{side}_shoulder_seat_drive")), slide)
+    });
     let mut skeletons = Skeletons::new(model, &[(0.0, 1.0)]);
     skeletons.fighters[0].speed[head] = -thrown;
     let (mut given, mut fastest) = (0.0, 0.0f64);
     for _ in 0..24 {
         let fighter = &mut skeletons.fighters[0];
+        for &(muscle, slide) in &shoulders {
+            let push = -20000.0 * fighter.at[slide] - 500.0 * fighter.speed[slide];
+            fighter.told[muscle] = push.clamp(-470.0, 510.0);
+        }
         let within = [given - change, given + change];
         if answering {
             fighter.answers[head] = Some(Answer {

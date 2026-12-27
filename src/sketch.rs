@@ -103,7 +103,7 @@ impl Canvas {
         };
         let top = (self.floor - high.1 * self.body).floor().max(0.0) as usize;
         let bottom = ((self.floor - low.1 * self.body).ceil().max(0.0) as usize).min(self.height);
-        for part in Part::FAR_TO_NEAR {
+        for part in Part::BY_SHEET.into_iter().take(Part::WITHOUT_SHOULDERS) {
             let colour = match part {
                 Part::Trunk => SKIN_MID,
                 Part::UpperArm(Side::Lead)

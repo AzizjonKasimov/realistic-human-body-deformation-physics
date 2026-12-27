@@ -410,6 +410,9 @@ impl World {
             // The flesh lags behind bones that were jolted, and swells as its
             // muscles work (`firm_muscles.rs`).
             self.timed("firm muscles", |world| world.shake_flesh(h));
+            // And the shoulders' flesh goes on to the shape they have it in
+            // (`shoulders.rs`).
+            self.timed("shoulders", |world| world.shape_shoulders(h));
             self.timed("blows land", |world| world.land_fist_blows(h));
             self.timed("limbs meet", |world| world.measure_clashes(h));
             self.timed("foot pieces", Self::measure_feet);
@@ -563,7 +566,10 @@ impl World {
             }
             // The joints' muscles tire by what they pulled this substep, and
             // recover (`fatigue.rs`).
-            self.timed("muscles tire", |world| world.tire_muscles(h));
+            self.timed("muscles tire", |world| {
+                world.tire_muscles(h);
+                world.tire_shoulders(h);
+            });
             self.record_traced_clashes(substep, h);
             self.record_met();
         }
@@ -1892,7 +1898,13 @@ impl World {
         let point = &self.points[attachment.point];
         let bone = &self.bones[attachment.bone];
         let tie = BoneTie::of(attachment, point.inverse_mass(), bone);
-        distance(point.position, tie.target(bone.a, bone.b))
+        let mut place = tie.target(bone.a, bone.b);
+        // A shoulder's flesh lies where the shoulder has it (`shoulders.rs`).
+        if fighter::shoulder_sheet(point.sheet) {
+            let moved = &self.point_holds[attachment.point].of_muscle.moved;
+            place = add(place, moved.off());
+        }
+        distance(point.position, place)
     }
 
     /// A triangle's area constraint counts while two of its sides hold.

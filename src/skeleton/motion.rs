@@ -423,6 +423,11 @@ impl Fighter {
         self.next_at[j]
     }
 
+    /// How fast joint `j` will turn or slide then.
+    pub fn speed_ahead(&self, j: usize) -> f64 {
+        self.next_speed[j]
+    }
+
     /// Adds a push `push` on bone `link` at `place`, both in the world's
     /// frame, to what pushes on the joints (`mj_applyFT`).
     pub fn push_at(&mut self, model: &Model, link: usize, place: Vec2, push: Vec2) {

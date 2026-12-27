@@ -205,6 +205,10 @@ fn real_faces(part: BonePart) -> Faces {
             top: 25.0,
             bottom: 35.0,
         },
+        // The collarbone lies right under the skin; over the blade lie the
+        // muscles that hold the arm in its socket.
+        BonePart::Collarbone => Faces::all(8.0),
+        BonePart::ShoulderBlade => Faces::all(25.0),
         BonePart::Other => Faces::all(30.0),
     }
 }
@@ -217,6 +221,8 @@ fn over_a_chip(part: BonePart) -> f64 {
         BonePart::Foot | BonePart::Skull => 6.0,
         BonePart::Forearm => 7.5,
         BonePart::Breastbone => 12.0,
+        BonePart::Collarbone => 8.0,
+        BonePart::ShoulderBlade => 25.0,
         BonePart::Shin => 15.75,
         BonePart::UpperArm => 22.5,
         BonePart::Rib | BonePart::Spine | BonePart::Other => 30.0,
@@ -243,6 +249,7 @@ pub(super) fn struck_mass(part: BonePart) -> f64 {
         BonePart::Thigh => 39.0,
         BonePart::Skull => 5.7,
         BonePart::Pelvis => 20.0,
+        BonePart::ShoulderBlade | BonePart::Collarbone => 6.0,
         BonePart::Rib | BonePart::Breastbone | BonePart::Spine | BonePart::Other => 10.0,
     }
 }
@@ -310,7 +317,9 @@ pub(super) fn measure_bone_covers(
             .iter()
             .enumerate()
             .filter(|&(other, near)| {
+                // (A collarbone goes with the shoulder over what lies under it.)
                 other != index
+                    && near.part != BonePart::Collarbone
                     && sheet_of.get(other) == sheet_of.get(index)
                     && closest_segment_points(bone.a, bone.b, near.a, near.b).distance
                         <= bone.radius + reach + near.radius

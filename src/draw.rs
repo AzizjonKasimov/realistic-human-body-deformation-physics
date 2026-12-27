@@ -20,6 +20,7 @@ mod layers;
 mod picture;
 mod pieces;
 mod rim;
+mod seams;
 mod shapes;
 mod tools;
 
@@ -33,6 +34,7 @@ use face::*;
 use layers::*;
 use pieces::*;
 use rim::*;
+use seams::*;
 use shapes::*;
 
 pub use blood::draw_effects;
@@ -219,7 +221,7 @@ pub(crate) fn sheet_passes(world: &rp::World, sheets: &[(u8, u8)]) -> Vec<Only> 
             .cmp(&over.contains(b))
             .then((a.0 == on_top).cmp(&(b.0 == on_top)))
             .then(b.0.cmp(&a.0))
-            .then(a.1.cmp(&b.1))
+            .then(rp::drawn_at(a.1).cmp(&rp::drawn_at(b.1)))
     });
     sheets
         .into_iter()

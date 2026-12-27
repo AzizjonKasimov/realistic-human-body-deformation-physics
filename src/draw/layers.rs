@@ -47,6 +47,8 @@ pub(super) struct Layers {
     /// as it found it: the mesh vertex each point became, and the inward
     /// direction of the skin's outline at it.
     pub(super) vertex_of: RefCell<Vec<u16>>,
+    /// Where one part runs on into another (`seams.rs`).
+    pub(super) seams: Seams,
     pub(super) inward: RefCell<Vec<rp::Vec2>>,
 }
 
@@ -144,6 +146,7 @@ impl Layers {
             passes,
             cuts,
             opening,
+            seams: Seams::of(ctx),
             vertex_of: RefCell::new(vec![u16::MAX; points.len()]),
             inward: RefCell::new(vec![rp::Vec2 { x: 0.0, y: 0.0 }; points.len()]),
         }

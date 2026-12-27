@@ -39,7 +39,7 @@ fn fight(steps: usize) -> World {
 fn sees(world: &World, body: usize) -> (Vec<f64>, Vec<f64>) {
     let ai = world.bodies[body].ai.as_ref().expect("its AI");
     let (seen, base) = world.ai_senses(body, ai);
-    let own = base + one_ai::free_action_size(world, body);
+    let own = base + world.action_seen(body, ai);
     let place = own + one_ai::BODY_SEEN;
     assert_eq!(seen.len(), place + 1, "how much it sees");
     assert_eq!(seen[place], 0.0, "it has no place of its own");

@@ -60,6 +60,8 @@ mod rocked;
 mod self_harm;
 mod settling;
 mod shaped_bones;
+mod shoulder_muscles;
+mod shoulders;
 mod side_fights;
 mod sides;
 mod sight;
@@ -94,7 +96,7 @@ pub use feet::FootToes;
 pub use feet_on_floor::{FeetOnFloor, FeetWatch};
 pub use fighter::{
     create_lone_boxer, create_side_fighter_in, create_side_fighters, create_side_fighters_at,
-    create_side_fighters_with, side_fighter_frames_at, side_fighters_from, Rig,
+    create_side_fighters_with, drawn_at, side_fighter_frames_at, side_fighters_from, Rig,
     SIDE_FIGHTER_SPACING,
 };
 pub use journal::{Actor, Event, EventKind, Journal, Measure, StepNote, Subject};
@@ -106,6 +108,7 @@ pub use phases::{
 pub use settling::HipHold;
 pub(crate) use shaped_bones::fill_outline;
 pub use shaped_bones::BoneShape;
+pub use shoulders::{ShoulderBones, ShoulderSeam};
 pub use side_fights::{
     bone_in_a_wound, play_side_fight, play_side_fight_timed, race_side_fight, RandomMoves,
     SideFight, BONE_SHOWS_PX, JOINT_FOLDS_DEG, LIES_AFTER_SECONDS,
@@ -244,10 +247,12 @@ pub enum BonePart {
     Shin,
     Foot,
     Breastbone,
+    ShoulderBlade,
+    Collarbone,
 }
 
 /// How many [`BonePart`]s there are.
-pub const BONE_PARTS: usize = 12;
+pub const BONE_PARTS: usize = 14;
 
 /// How exposed skin counts once the muscle under it has come away: below the
 /// 0.35 a gently moving piece of bone needs to cut it.
@@ -275,6 +280,8 @@ impl BonePart {
         BonePart::Shin,
         BonePart::Foot,
         BonePart::Breastbone,
+        BonePart::ShoulderBlade,
+        BonePart::Collarbone,
     ];
 
     pub fn index(self) -> usize {
@@ -295,6 +302,8 @@ impl BonePart {
             BonePart::Shin => "shin",
             BonePart::Foot => "foot",
             BonePart::Breastbone => "breastbone",
+            BonePart::ShoulderBlade => "shoulder blade",
+            BonePart::Collarbone => "collarbone",
         }
     }
 
@@ -743,6 +752,14 @@ pub struct Materials {
     /// (`fighter_spine`). Off as built, so that the AIs trained before it keep
     /// the chest they had (2026-12-23).
     pub fighter_rib_cage: bool,
+    /// Whether a side-view fighter has shoulders (`shoulders.rs`): on each side a
+    /// blade that slides on the ribs with the arm hung on it, a collarbone from
+    /// the breastbone to it, flesh that runs on from the chest to the arm, and
+    /// muscles that slide it, no stronger than a man's, which tire. Without them
+    /// each arm hangs on a place on the chest that slides as it is told. Asks for
+    /// a rib cage and, to slide, a skeleton solved whole (`fighter_rib_cage`,
+    /// `one_skeleton`). Read as the fighter is built.
+    pub fighter_shoulders: bool,
     /// Whether the bones under a side-view fighter's skin take back what the
     /// skin's hold gives it (`World::pull_outline_round`), as the flesh the
     /// skin lies on does. Off as built, so that the game's fighters fight as
@@ -1041,6 +1058,7 @@ impl Default for Materials {
             fighter_spine: false,
             spine_stiffness: 1.0,
             fighter_rib_cage: false,
+            fighter_shoulders: false,
             skin_hold_answered: false,
             firm_belly: false,
             muscle_fatigue: fatigue::FAST_FATIGUE,
@@ -2460,6 +2478,8 @@ pub struct World {
     bone_shapes: Vec<shaped_bones::BoneShape>,
     /// The bones that move as part of another (`rib_cage.rs`).
     fixed_bones: Vec<rib_cage::FixedBone>,
+    /// The fighters' shoulders (`shoulders.rs`).
+    shoulders: Vec<shoulders::Shoulders>,
     /// The points of flesh that lie inside a shaped bone and move as part of
     /// it (`PointHold::bony`), and the skin over shaped bones, which flesh
     /// as thick as a body's keeps off them (`shaped_bones.rs`).
@@ -2712,6 +2732,7 @@ impl World {
             bones_in_skin: Vec::new(),
             bone_shapes: Vec::new(),
             fixed_bones: Vec::new(),
+            shoulders: Vec::new(),
             bony_flesh: Vec::new(),
             skin_on_bone: Vec::new(),
             throat: Vec::new(),

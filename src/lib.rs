@@ -6,6 +6,7 @@ mod profile;
 #[cfg(test)]
 mod recorded;
 pub mod scenarios;
+mod shoulder;
 mod silhouette;
 pub mod simulation;
 pub mod skeleton;

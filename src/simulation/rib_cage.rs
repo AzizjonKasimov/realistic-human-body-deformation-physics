@@ -419,6 +419,18 @@ impl World {
         }
     }
 
+    /// The same of both its ends (`shoulders.rs`).
+    pub(super) fn move_fixed_ends(&mut self, bone: usize, a: (f64, f64), b: (f64, f64)) {
+        self.move_fixed_end(bone, b);
+        let slot = usize::from(self.bones[bone].fixed);
+        if let Some(fixed) = slot
+            .checked_sub(1)
+            .and_then(|slot| self.fixed_bones.get_mut(slot))
+        {
+            fixed.a = a;
+        }
+    }
+
     /// Notes where each fixed bone's far end lies as the substep begins.
     pub(super) fn begin_fixed_bones(&mut self) {
         for fixed in &mut self.fixed_bones {
@@ -429,6 +441,7 @@ impl World {
     /// Puts each fixed bone where the bone it is fixed on carries it now, and
     /// where that carried it as the substep began.
     pub(super) fn place_fixed_bones(&mut self) {
+        self.slide_girdles();
         for slot in 0..self.fixed_bones.len() {
             self.place_fixed_bone(slot);
         }
@@ -675,8 +688,8 @@ mod tests {
     /// The ribs and the breastbone of both fighters, the second built as the
     /// first's mirror image, move as part of their own vertebrae: they stay
     /// where they were built on them, however the fighters move. So do the
-    /// toes of their feet, the only other bones fixed on another, where they
-    /// are bent to (`feet.rs`).
+    /// toes of their feet, where they are bent to (`feet.rs`). The only other bones
+    /// fixed on another are the shoulders', which slide (`shoulders.rs`).
     #[test]
     fn ribs_stay_on_their_vertebrae() {
         let mut world = fighters(true, 0.60);
@@ -687,10 +700,26 @@ mod tests {
             .filter(|fixed| toes(&world, fixed))
             .count();
         assert_eq!(feet, 4, "two toes for each fighter");
-        assert_eq!(world.fixed_bones.len() - feet, 2 * (RIBS + 1));
+        let shoulders = |world: &World, fixed: &FixedBone| {
+            matches!(
+                world.bones[fixed.bone].part,
+                BonePart::ShoulderBlade | BonePart::Collarbone
+            )
+        };
+        let sliding = (world.fixed_bones.iter())
+            .filter(|fixed| shoulders(&world, fixed))
+            .count();
+        assert_eq!(
+            sliding, 8,
+            "two blades and two collarbones for each fighter"
+        );
+        assert_eq!(world.fixed_bones.len() - feet - sliding, 2 * (RIBS + 1));
         let mut farthest = 0.0_f64;
         nod(&mut world, 1, |world| {
             for (slot, fixed) in world.fixed_bones.iter().enumerate() {
+                if shoulders(world, fixed) {
+                    continue;
+                }
                 let (bone, on) = (world.bones[fixed.bone], world.bones[fixed.on]);
                 assert_eq!(bone.fixed as usize, slot + 1);
                 assert_eq!(bone.body, on.body);
