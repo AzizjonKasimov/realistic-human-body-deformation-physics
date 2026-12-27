@@ -371,9 +371,10 @@ RULES = ("fighter_env.py", "pair_env.py", "pair_gpu.py", "row_solver.py", "test_
 BODY = ("pair.xml", "fighter.xml", "fighter_meta.json", "stance_moment.jsonl")
 
 
-def practice_key(folder: Path, **how) -> str:
+def practice_key(folder: Path, starting: dict, **how) -> str:
     """One name for all that `lockstep_check` hangs on: the rules' files, the body's, every setting of
-    `fighter_env` and `pair_env` as it stands now (a run's options set them), the libraries, and `how`
+    `fighter_env` and `pair_env` as it stands now (a run's options set them), the libraries, the AI that
+    plays it (`starting`, as `PolicyActions` takes it: another AI comes into other postures), and `how`
     the check is made. Anything of these changed gives another name."""
     import hashlib
 
@@ -388,6 +389,9 @@ def practice_key(folder: Path, **how) -> str:
     for module in (fe, pe):
         settings = {name: value for name, value in vars(module).items() if name.isupper()}
         told.update(repr(sorted((name, repr(value)) for name, value in settings.items())).encode())
+    for part in sorted(starting):
+        for name, value in sorted(starting[part].items()):
+            told.update(f"{part}.{name}".encode() + value.detach().cpu().numpy().tobytes())
     told.update(repr((mujoco.__version__, mujoco_warp.__version__, warp.__version__, sorted(how.items()))).encode())
     return told.hexdigest()[:20]
 

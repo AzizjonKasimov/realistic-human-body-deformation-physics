@@ -428,7 +428,7 @@ def main():
     parser.add_argument("--check-actions", type=int, default=100,
                         help="actions the start-of-run check plays on the GPU beside PairPractice (0: no check)")
     parser.add_argument("--check-again", action="store_true",
-                        help="make the start-of-run check though it passed before with the same rules, settings and body")
+                        help="make the start-of-run check though it passed before with the same AI, rules, settings and body")
     parser.add_argument("--steps", type=int, default=24, help="actions each fighter takes per update")
     parser.add_argument("--epochs", type=int, default=5)
     parser.add_argument("--minibatches", type=int, default=4)
@@ -663,17 +663,17 @@ def main():
     if args.check_actions > 0:
         # The GPU's practice beside PairPractice's, move by move, played by the AI the run starts
         # from: training stops here if a rule differs between them.
-        # Not again with the same rules, settings and body as it passed with before (`practice_key`).
+        # Not again with the same AI, rules, settings and body as it passed with before (`practice_key`).
         from test_pair_gpu import PolicyActions, lockstep_check, practice_key
 
         began = time.perf_counter()
         how = dict(worlds=16, moves=args.check_actions, pay=args.pay)
-        passed = CHECKED / f"{practice_key(args.folder, **how)}.txt"
+        starting = {"actor": actor.state_dict(), "norm": norm.state_dict()}
+        passed = CHECKED / f"{practice_key(args.folder, starting, **how)}.txt"
         if passed.exists() and not args.check_again:
-            print(f"start-of-run check, passed before with these rules, settings and body: {passed.read_text(encoding='utf-8')}",
+            print(f"start-of-run check, passed before with this AI and these rules, settings and body: {passed.read_text(encoding='utf-8')}",
                   flush=True)
         else:
-            starting = {"actor": actor.state_dict(), "norm": norm.state_dict()}
             bad, said = lockstep_check(args.folder, PolicyActions(starting, 77), **how)
             if bad:
                 raise SystemExit(f"the GPU's practice no longer follows PairPractice's ({said}): bring pair_gpu.PairGpu in "
