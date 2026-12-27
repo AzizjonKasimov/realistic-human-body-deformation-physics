@@ -50,6 +50,7 @@
 
 use super::soft::{speed_up_bone, Softness};
 use super::*;
+use crate::profile::Part;
 
 /// The fastest a bone found outside its skin is drawn back in, in metres a
 /// second: Box2D's `contactSpeed`, as the skin's own contacts push.
@@ -157,16 +158,10 @@ impl World {
     /// one piece and cannot leave it. Held so, a rib deep in the chest read as
     /// outside the skin folded over in the crease under a lowered chin, and
     /// the hold threw the chest's muscle up to 10 cm a step to cover it
-    /// (`rib_cage.rs`). But a collarbone lies right under the skin and goes with
-    /// the shoulder (`shoulders.rs`): left out as well, its end stood 3 px out of
-    /// a shoulder pressed in, on one step of 100 random fights and one of 126
-    /// bouts (2026-12-27).
+    /// (`rib_cage.rs`).
     fn skin_could_hold(&self, bone: &BoneSegment) -> bool {
-        let under_the_skin = bone.fixed == 0
-            || (bone.part == BonePart::Collarbone
-                && !crate::simulation::tuning::trying("bare_collarbone"));
         bone.kind != BoneKind::Spine
-            && under_the_skin
+            && bone.fixed == 0
             && !bone.open_break
             && bone.a.x.is_finite()
             && bone.b.x.is_finite()
@@ -491,6 +486,20 @@ impl World {
         found.depth - margin <= closing * h + self.materials.point_spacing.max(1.0)
     }
 
+    /// Whether `at` lies in the skin of the flesh `bone` lies in, or of what of its
+    /// body is drawn over that, where they are now.
+    pub(super) fn in_its_skin(&self, bone: &BoneSegment, at: Vec2) -> bool {
+        (0..self.outlines.len()).any(|outline| {
+            let points = self.outlines[outline].points();
+            points.first().is_some_and(|&first| {
+                let first = self.points[first];
+                first.layer == TissueLayer::Skin
+                    && first.body == bone.body
+                    && Part::drawn_at(first.sheet) >= Part::drawn_at(bone.sheet)
+            }) && self.winding(outline, at, &|point| point.position) != 0
+        })
+    }
+
     /// How many times outline `outline` goes round `at`, judged where
     /// `place` puts each point: none outside it, once inside, twice where
     /// it has folded over itself (the nonzero winding rule).
@@ -685,9 +694,8 @@ impl World {
             // pushed alone, a tenth of a kilogram, it was knocked 6 px out of
             // its slice and back each step until a back flew apart
             // (`self_harm::print_self_harm`, pairs, seed 14, 2026-12-19).
-            // So is what carries a bone fixed on another, a collarbone's chest.
             let slice = self
-                .vertebra(self.carrier(hold.bone))
+                .vertebra(hold.bone)
                 .then(|| self.side_piece(hold.bone))
                 .flatten()
                 .map(|slice| {

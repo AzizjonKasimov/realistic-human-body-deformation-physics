@@ -554,6 +554,7 @@ impl World {
             if self.materials.flesh_keeps_shape {
                 self.timed("flesh unfolded", Self::keep_flesh_unfolded);
             }
+            self.timed("rib cage", Self::keep_collarbones_in);
             debug_assert!(
                 self.points
                     .iter()
