@@ -21,7 +21,7 @@ def read(files):
         for file in glob.glob(pattern) or [pattern]:
             for line in open(file, encoding="utf-8", errors="replace"):
                 cells = line.strip().split(",")
-                if line.startswith("P,") and len(cells) == 18:
+                if line.startswith("P,") and len(cells) in (18, 22):
                     punches.append(cells)
                 elif line.startswith("F,") and len(cells) == 8:
                     fights.append([int(cell) for cell in cells[2:]])
@@ -45,6 +45,22 @@ def steps(punches, column, step):
     return mean(float(cell[step]) for cell in cells if step < len(cell) and cell[step])
 
 
+def seen_rows(punches):
+    """How deep the fist is drawn inside the head, which runs from before
+    2026-12-28 did not measure."""
+    labels = ["seen in the head 2 cm or more", "  3 cm or more", "  4 cm or more", "  6 cm or more",
+              "  its deepest, on average, cm", "  3 cm or more for, ms", "seen in the trunk 4 cm or more"]
+    if not punches or any(len(punch) < 22 for punch in punches):
+        return [(label, "-") for label in labels]
+    seen = [float(punch[18]) for punch in punches]
+    share = lambda least, values=seen: f"{100.0 * mean(1.0 if v >= least else 0.0 for v in values):.1f}%"
+    return list(zip(labels, [
+        share(2.0), share(3.0), share(4.0), share(6.0), f"{mean(seen):.2f}",
+        f"{mean(float(punch[19]) for punch in punches):.1f}",
+        share(4.0, [float(punch[20]) for punch in punches]),
+    ]))
+
+
 def table(name, punches, fights, blows):
     number = lambda column: [float(punch[column]) for punch in punches]
     share = lambda values: 100.0 * mean(1.0 if value else 0.0 for value in values)
@@ -61,6 +77,7 @@ def table(name, punches, fights, blows):
         ("  at most, cm", f"{max(deep, default=0):.1f}"),
         ("half the fist or more in it", f"{share(s >= 0.5 for s in inside):.1f}%"),
         ("through the head", f"{share(p[7] == '1' for p in punches):.1f}%"),
+        *seen_rows(punches),
         ("on the face, ms", f"{mean(number(9)):.0f}"),
         ("flung back at 1 m/s or more", f"{share(b >= 1.0 for b in bounced):.0f}%"),
         ("  at 3 m/s or more", f"{share(b >= 3.0 for b in bounced):.0f}%"),

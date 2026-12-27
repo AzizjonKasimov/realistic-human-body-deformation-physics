@@ -444,6 +444,23 @@ impl Fighter {
         }
     }
 
+    /// How fast `place` on bone `link` gains speed along `way`, both in the world's
+    /// frame, for each newton second that pushes it that way over the step under way,
+    /// all that is jointed to the bone moving with it: one over the weight behind a
+    /// contact there, as solvers of jointed bodies weigh one (`J M^-1 J^T`). The
+    /// joints' damping and the muscles' slowing are in it (`brace`), and joints at their
+    /// ends and what else touches are not.
+    pub fn gives(&self, model: &Model, link: usize, place: Vec2, way: Vec2) -> f64 {
+        let (place, way) = (self.own(model, place), [way[0] * self.facing, way[1]]);
+        let mut moved = vec![0.0; model.joints.len()];
+        for &j in &model.moved_by[link] {
+            moved[j] = dot(self.speed_of(j, place), way);
+        }
+        let mut gained = moved.clone();
+        solve(model, &self.braced, &mut gained);
+        moved.iter().zip(&gained).map(|(by, gain)| by * gain).sum()
+    }
+
     /// The speed joint `j` turning or sliding by 1 gives what is at `place`
     /// (its own frame).
     pub(super) fn speed_of(&self, j: usize, place: Vec2) -> Vec2 {

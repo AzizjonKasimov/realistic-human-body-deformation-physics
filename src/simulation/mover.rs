@@ -194,6 +194,9 @@ pub struct Mover {
     /// and how long ago it began.
     shoved: Option<(f64, f64)>,
     strike: Option<Strike>,
+    /// Whether each of its arms, the lead one first, threw a punch and has not come
+    /// back clear of the other fighter since (`World::note_arms_out`).
+    still_out: [bool; 2],
     /// How far each joint was turned from the stance on the last step, in
     /// the order of [`Hinge::ALL`], and where each end of the hips was put,
     /// from which the aims' speeds follow.
@@ -271,6 +274,7 @@ impl Mover {
             down: None,
             shoved: None,
             strike: None,
+            still_out: [false; 2],
             last_turns: None,
             asked_turns: None,
             last_hips: None,
@@ -584,7 +588,10 @@ impl World {
         }
         match fighter::arm_of_sheet(sheet) {
             None => Stands::Body,
-            Some(side) if mover.strike.is_some_and(|strike| strike.hand == side) => {
+            Some(side)
+                if mover.strike.is_some_and(|strike| strike.hand == side)
+                    || mover.still_out[side.index()] =>
+            {
                 Stands::Striking
             }
             Some(_) => Stands::Beside,
@@ -644,6 +651,7 @@ impl World {
         if !self.bodies.iter().any(|state| state.fighter.is_some()) {
             return;
         }
+        self.note_arms_out();
         // Each fighter's bones by the sheet of flesh they lie in.
         let mut parts: Vec<((u8, u8), Vec<usize>)> = Vec::new();
         for (index, bone) in self.bones.iter().enumerate() {
@@ -694,6 +702,64 @@ impl World {
             }
         }
         self.passing_parts = passing;
+    }
+
+    /// Notes, as a step begins, which of each side-view fighter's arms are still out
+    /// after a punch: from its key until the punch is over and the arm is clear of the
+    /// other fighter's head and trunk, its way back to its shoulder too. Out of the
+    /// other's way as soon as the punch was over (`Stands::Beside`), a fist still at a
+    /// chin, or gone on over the head it had struck, came back through that head.
+    fn note_arms_out(&mut self) {
+        if !tuning::trying("stays") {
+            return;
+        }
+        for body in 0..self.bodies.len() {
+            for side in [Side::Lead, Side::Rear] {
+                let Some(mover) = self.bodies[body].mover.as_ref() else {
+                    continue;
+                };
+                let striking = mover.strike.is_some_and(|strike| strike.hand == side);
+                let out =
+                    striking || (mover.still_out[side.index()] && !self.arm_is_clear(body, side));
+                if let Some(mover) = self.bodies[body].mover.as_mut() {
+                    mover.still_out[side.index()] = out;
+                }
+            }
+        }
+    }
+
+    /// Whether nothing of the arm on `side` of side-view fighter `body` touches another
+    /// fighter's head or trunk, nor lies beyond its head on the way back to its own
+    /// shoulder.
+    fn arm_is_clear(&self, body: usize, side: Side) -> bool {
+        let Some(rig) = self.bodies[body].fighter.as_ref() else {
+            return true;
+        };
+        let at = side.index();
+        let arm =
+            [rig.upper_arms[at], rig.forearms[at], rig.hands[at]].map(|bone| self.bones[bone]);
+        let way_back = (arm[2].b, arm[0].a);
+        (self.bones.iter())
+            .filter(|bone| bone.body as usize != body && !bone.splinter && !bone.pinned)
+            .filter(|bone| matches!(bone.part, BonePart::Skull | BonePart::Spine))
+            .all(|bone| {
+                let clear = |a: Vec2, b: Vec2, flesh: &dyn Fn(Vec2) -> f64| {
+                    let near = closest_segment_points(a, b, bone.a, bone.b);
+                    let way = subtract(near.point_b, near.point_a);
+                    near.distance >= flesh(way) + clash::flesh_toward(bone, scale(way, -1.0))
+                };
+                (arm.iter()).all(|part| clear(part.a, part.b, &|_| part.flesh))
+                    && (bone.part != BonePart::Skull || clear(way_back.0, way_back.1, &|_| 0.0))
+            })
+    }
+
+    /// Whether body `body`'s arm `limb` threw a punch that is over and has not come back
+    /// clear of the other fighter since (`note_arms_out`).
+    pub(super) fn still_out(&self, body: usize, limb: Limb) -> bool {
+        side_of(limb).is_some_and(|side| {
+            (self.bodies.get(body).and_then(|state| state.mover.as_ref()))
+                .is_some_and(|mover| mover.still_out[side.index()])
+        })
     }
 
     /// What a fist fighter `body` throws with the arm on `side` leaves

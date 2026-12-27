@@ -49,6 +49,9 @@ const BLOW_SECONDS: f64 = 0.008;
 /// to 14 mm (`shaped_bones::FLESH_GIVES`).
 const SKIN_GIVES_METRES: f64 = 0.006;
 
+/// How hard skin rubs on skin, as a share of what presses the two together.
+pub(super) const SKIN_RUBS: f64 = 0.5;
+
 /// How many times the skeletons are solved again to stop the fists that touch
 /// (`Brake`).
 const STOPPING_PASSES: usize = 3;
@@ -74,13 +77,18 @@ impl Brake {
     /// which gives `alone` for each unit of push by itself, so that the whole push
     /// is no more than `most` and never a pull.
     fn press(&mut self, closing: f64, alone: f64, most: f64) -> f64 {
+        self.press_within(closing, alone, (0.0, most))
+    }
+
+    /// The same, the whole push within `least` and `most`.
+    fn press_within(&mut self, closing: f64, alone: f64, (least, most): (f64, f64)) -> f64 {
         let gives = match self.last {
-            Some((was, gave)) if gave > EPSILON => {
+            Some((was, gave)) if gave.abs() > EPSILON => {
                 ((was - closing) / gave).clamp(GIVES_LEAST * alone, alone)
             }
             _ => alone,
         };
-        let given = (self.given + closing / gives).clamp(0.0, most);
+        let given = (self.given + closing / gives).clamp(least, most);
         let adds = given - self.given;
         self.given = given;
         self.last = Some((closing, adds));
@@ -123,6 +131,9 @@ pub(super) struct FistBlow {
     /// it struck over the substep under way (`World::hold_landed_fists`).
     stopped: f64,
     hold: Brake,
+    /// The same across its way, where it rubs on the skin it struck.
+    stopped_across: f64,
+    hold_across: Brake,
 }
 
 impl FistBlow {
@@ -142,6 +153,8 @@ impl FistBlow {
             passing: None,
             stopped: sweep.stopped,
             hold: Brake::default(),
+            stopped_across: 0.0,
+            hold_across: Brake::default(),
         }
     }
 
@@ -358,12 +371,29 @@ impl World {
             let closing = self.fist_closes(blow.hand, blow.touched, blow.way, h);
             let lever = subtract(self.bones[blow.hand].previous_b, hand.centre);
             let alone = gives_alone(&hand, lever, blow.way);
-            let most = (total - blow.stopped).max(0.0);
+            let most = if tuning::trying("uncapped") {
+                f64::INFINITY
+            } else {
+                (total - blow.stopped).max(0.0)
+            };
             let push = blow.hold.press(closing, alone, most);
             if first {
                 blow.hold.last = None;
             }
-            self.push_piece(&hand, lever, scale(blow.way, -push), h);
+            let mut held = scale(blow.way, -push);
+            if tuning::trying("sticks") {
+                let across = soft::perpendicular(blow.way);
+                let slides = self.fist_closes(blow.hand, blow.touched, across, h);
+                let most = SKIN_RUBS * (blow.stopped + blow.hold.given).max(0.0);
+                let alone = gives_alone(&hand, lever, across);
+                let within = (-most - blow.stopped_across, most - blow.stopped_across);
+                let push = blow.hold_across.press_within(slides, alone, within);
+                if first {
+                    blow.hold_across.last = None;
+                }
+                held = add(held, scale(across, -push));
+            }
+            self.push_piece(&hand, lever, held, h);
         }
         self.fist_blows = blows;
     }
@@ -378,6 +408,7 @@ impl World {
         let mut blows = std::mem::take(&mut self.fist_blows);
         for blow in &mut blows {
             blow.stopped += std::mem::take(&mut blow.hold).given;
+            blow.stopped_across += std::mem::take(&mut blow.hold_across).given;
             for &(bone, push) in &kept_off {
                 if blow.is_of(&self.bones[bone]) {
                     blow.stopped -= dot(push, blow.way);
@@ -401,7 +432,10 @@ impl World {
             .and_then(|state| state.fighter.as_ref())
             .and_then(|rig| self.bone_pieces.get(rig.thoracic).cloned().flatten());
         if let Some(chest) = chest {
-            let left = scale(blow.way, blow.stopped - total);
+            let left = add(
+                scale(blow.way, blow.stopped - total),
+                scale(soft::perpendicular(blow.way), blow.stopped_across),
+            );
             self.push_piece(&chest, Vec2::default(), left, h);
         }
     }
@@ -412,7 +446,12 @@ impl World {
     pub(super) fn blow_of(&self, bone: &BoneSegment) -> Option<(Vec2, f64)> {
         let blow = self.fist_blows.iter().find(|blow| blow.is_of(bone))?;
         let (total, _) = blow.passing?;
-        Some((blow.way, (total - blow.stopped).max(0.0)))
+        let left = if tuning::trying("uncapped") {
+            f64::INFINITY
+        } else {
+            (total - blow.stopped).max(0.0)
+        };
+        Some((blow.way, left))
     }
 
     /// Whether the fault of before 2026-12-27 is put back, for the tests that hold
@@ -444,6 +483,8 @@ impl World {
             passing: Some((momentum, 0.0)),
             stopped: 0.0,
             hold: Brake::default(),
+            stopped_across: 0.0,
+            hold_across: Brake::default(),
         });
     }
 }

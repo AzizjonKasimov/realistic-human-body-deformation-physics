@@ -125,6 +125,10 @@ pub(super) struct Clash {
     /// since it alone is pushed, and the most that may stop it
     /// (`landed_fists.rs`).
     only: Option<(usize, f64)>,
+    /// For the arm of a landed punch, how it rubs on what it presses: from each
+    /// side's middle to where they touch, how readily each gives across the
+    /// normal there, and what they have rubbed with this substep.
+    rub: Option<([Vec2; 2], [f64; 2], f64)>,
 }
 
 /// One side of a [`Clash`]: a bone and the flesh held to it as one piece.
@@ -165,6 +169,19 @@ fn is_arm(bone: &BoneSegment) -> bool {
         bone.part,
         BonePart::UpperArm | BonePart::Forearm | BonePart::Hand
     )
+}
+
+/// The way across `normal`.
+fn perpendicular_to(normal: Vec2) -> Vec2 {
+    super::soft::perpendicular(normal)
+}
+
+/// Which of the two bones, 0 or 1, is of an arm that meets the other's skull, neck
+/// or chest, if one is.
+fn arm_on_a_body(a: &BoneSegment, b: &BoneSegment) -> Option<usize> {
+    [(a, b), (b, a)].into_iter().position(|(arm, struck)| {
+        is_arm(arm) && (struck.part == BonePart::Skull || is_trunk(struck))
+    })
 }
 
 /// Where along two segments, from `a0` and `b0`, they come closest, and the
@@ -297,6 +314,51 @@ impl World {
         })
     }
 
+    /// Whether one of the two bones is of the arm of a punch that has landed, or that
+    /// has not come back clear since, and the other of a skull, a neck or a chest.
+    fn landed_arm_on_a_body(&self, a: &BoneSegment, b: &BoneSegment) -> bool {
+        arm_on_a_body(a, b).is_some_and(|at| {
+            let arm = [a, b][at];
+            self.punch_landed(arm.body as usize, arm.limb)
+                || self.still_out(arm.body as usize, arm.limb)
+        })
+    }
+
+    /// Why bones `first` and `second` pass each other over the substep `h` long,
+    /// however near they come; none if they press on each other.
+    pub(super) fn pass_each_other(
+        &self,
+        first: usize,
+        second: usize,
+        h: f64,
+    ) -> Option<&'static str> {
+        let (a, b) = (self.bones[first], self.bones[second]);
+        if a.body == b.body {
+            return Some("of one body");
+        }
+        // A fist on its way out is left to its knuckles, which land
+        // on what it meets, unless it cannot land there.
+        let fists = [self.punching_fist(first), self.punching_fist(second)];
+        if fists[0] != fists[1] && !self.fist_cannot_land(if fists[0] { first } else { second }, h)
+        {
+            return Some("a fist on its way");
+        }
+        let landed = self.landed_arm_on_a_body(&a, &b);
+        if landed && self.landed_arms_pass() {
+            return Some("a landed arm");
+        }
+        // The neck and the chest are met by such an arm alone: skin on
+        // skin stops the rest, but a fist that slid down off a chin sank
+        // 6 to 9 cm into the throat, and the skin behind it tore.
+        if (is_trunk(&a) || is_trunk(&b)) && !landed {
+            return Some("a trunk and no landed arm");
+        }
+        // A fighter's arm held beside it is out of the other's way,
+        // and two punching arms pass each other (`World::parts_meet`).
+        (!self.parts_meet((a.body, a.sheet), (b.body, b.sheet)))
+            .then_some("parts out of each other's way")
+    }
+
     /// Finds, as this substep begins, the bones of different bodies whose
     /// flesh overlaps or may overlap before it ends, and how hard each side
     /// is to move there.
@@ -311,43 +373,15 @@ impl World {
         for (slot, &first) in candidates.iter().enumerate() {
             for &second in &candidates[slot + 1..] {
                 let (a, b) = (self.bones[first], self.bones[second]);
-                if a.body == b.body {
-                    continue;
-                }
-                // A fist on its way out is left to its knuckles, which land
-                // on what it meets, unless it cannot land there.
-                let fists = [self.punching_fist(first), self.punching_fist(second)];
-                if fists[0] != fists[1]
-                    && !self.fist_cannot_land(if fists[0] { first } else { second }, h)
-                {
+                if self.pass_each_other(first, second, h).is_some() {
                     continue;
                 }
                 // A landed punch hits the head once, by its blow, and while that
                 // passes its arm is kept off the skull without pushing it
                 // (`landed_fists.rs`): both pushing the head, one hit counted
                 // twice.
-                let arm = [(&a, &b), (&b, &a)].into_iter().position(|(arm, struck)| {
-                    is_arm(arm) && (struck.part == BonePart::Skull || is_trunk(struck))
-                });
-                let landed = arm.is_some_and(|at| {
-                    let arm = [&a, &b][at];
-                    self.punch_landed(arm.body as usize, arm.limb)
-                });
-                if landed && self.landed_arms_pass() {
-                    continue;
-                }
-                // The neck and the chest are met by such an arm alone: skin on
-                // skin stops the rest, but a fist that slid down off a chin sank
-                // 6 to 9 cm into the throat, and the skin behind it tore.
-                if (is_trunk(&a) || is_trunk(&b)) && !landed {
-                    continue;
-                }
-                let blow = arm.and_then(|at| Some((at, self.blow_of([&a, &b][at])?)));
-                // A fighter's arm held beside it is out of the other's way,
-                // and two punching arms pass each other (`World::parts_meet`).
-                if !self.parts_meet((a.body, a.sheet), (b.body, b.sheet)) {
-                    continue;
-                }
+                let blow =
+                    arm_on_a_body(&a, &b).and_then(|at| Some((at, self.blow_of([&a, &b][at])?)));
                 let (t_a, t_b, p_a, p_b) =
                     closest_between(a.previous_a, a.previous_b, b.previous_a, b.previous_b);
                 let apart = distance(p_a, p_b);
@@ -388,7 +422,33 @@ impl World {
                     let arm = side.lever.x * normal.y - side.lever.y * normal.x;
                     1.0 / side.piece.mass + arm * arm / side.piece.inertia
                 };
-                let gives = [turning(&side_a), turning(&side_b)];
+                let mut gives = [turning(&side_a), turning(&side_b)];
+                let landed = self.landed_arm_on_a_body(&a, &b);
+                let mut rub = None;
+                if landed && tuning::trying("whole_arm") {
+                    for (gives, (bone, at)) in gives.iter_mut().zip([(first, p_a), (second, p_b)]) {
+                        *gives = self.skeleton_gives(bone, at, normal).unwrap_or(*gives);
+                    }
+                }
+                if landed && blow.is_none() && tuning::trying("rubs") {
+                    let place = scale(
+                        add(
+                            add(p_a, scale(normal, flesh_toward(&a, normal))),
+                            subtract(p_b, scale(normal, flesh_toward(&b, scale(normal, -1.0)))),
+                        ),
+                        0.5,
+                    );
+                    let across = perpendicular_to(normal);
+                    let levers = [&side_a, &side_b].map(|side| subtract(place, side.piece.centre));
+                    let gives = [(first, &side_a, levers[0]), (second, &side_b, levers[1])].map(
+                        |(bone, side, lever)| {
+                            let arm = cross(lever, across);
+                            self.skeleton_gives(bone, place, across)
+                                .unwrap_or(1.0 / side.piece.mass + arm * arm / side.piece.inertia)
+                        },
+                    );
+                    rub = Some((levers, gives, 0.0));
+                }
                 // An arm whose blow is passing gives up no more than the blow gives.
                 let only = blow.map(|(at, (way, left))| {
                     let off = if at == 0 { normal } else { scale(normal, -1.0) };
@@ -407,6 +467,7 @@ impl World {
                     gives,
                     impulse: 0.0,
                     only,
+                    rub,
                 });
             }
         }
@@ -577,6 +638,20 @@ impl World {
                 (gap, speed)
             })
             .collect();
+        // How fast each pair that rubs slides over each other.
+        let slides: Vec<f64> = (self.clashes.iter())
+            .map(|clash| {
+                let Some((levers, ..)) = clash.rub else {
+                    return 0.0;
+                };
+                let [first, second] = [0, 1].map(|at| {
+                    let side = &clash.sides[at];
+                    self.speed_at(side.bone, add(side.piece.centre, levers[at]), h)
+                });
+                dot(subtract(second, first), perpendicular_to(clash.normal))
+            })
+            .collect();
+        let mut rubs: Vec<(usize, f64)> = Vec::new();
         let mut pushes = Vec::with_capacity(self.clashes.len());
         for (index, clash) in self.clashes.iter_mut().enumerate() {
             let (gap, speed) = measured[index];
@@ -594,6 +669,16 @@ impl World {
             if applied != 0.0 {
                 pushes.push((index, scale(clash.normal, applied)));
             }
+            // As far as the two rub, neither slides over the other.
+            if let Some((_, gives, rubbed)) = &mut clash.rub {
+                let gives: f64 = (0..2)
+                    .map(|at| pressed[clash.sides[at].bone].max(1.0) * gives[at])
+                    .sum();
+                let most = landed_fists::SKIN_RUBS * clash.impulse;
+                let total = (*rubbed - slides[index] / gives).clamp(-most, most);
+                rubs.push((index, total - *rubbed));
+                *rubbed = total;
+            }
         }
         let clashes = std::mem::take(&mut self.clashes);
         for (index, push) in pushes {
@@ -605,7 +690,21 @@ impl World {
                 }
             }
         }
+        for (index, rub) in rubs {
+            let clash = &clashes[index];
+            let Some((levers, ..)) = clash.rub else {
+                continue;
+            };
+            let push = scale(perpendicular_to(clash.normal), rub);
+            for (at, push) in [scale(push, -1.0), push].into_iter().enumerate() {
+                self.push_piece(&clash.sides[at].piece, levers[at], push, h);
+            }
+        }
         self.clashes = clashes;
+        // What holds a landed fist reads how it goes with its whole arm.
+        if tuning::trying("whole_arm") && self.clashes.iter().any(|clash| clash.only.is_some()) {
+            self.solve_skeletons(h);
+        }
         self.debug.limb_clashes = self.clashes.len() as i32;
         let newtons = self.newtons();
         // A fighter's punching arm is pressed by all the pairs pressing on it
