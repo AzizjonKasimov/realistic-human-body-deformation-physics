@@ -6,7 +6,7 @@ decision of 2026-12-13: MuJoCo is the movement AI's main training place).
 
     .venv_mujoco\\Scripts\\python.exe -I tools\\motion\\mujoco\\replay.py [--scripts jab,cross] [--engine-cached] [--set armature_legs=0.02,...]
 
-For each script it writes the actions (`SCRIPT.csv`: 20 numbers an action, 30
+For each script it writes the actions (`SCRIPT.csv`: `fighter_env.ACT` numbers an action, 30
 a second, as the one AI acts), plays them on the engine's left fighter
 (`cargo test --release --lib print_replay`, `RP_REPLAY_ACTIONS`,
 `RP_REPLAY_OUT`; the other fighter 0.9 body heights off, holding its stance)
@@ -142,7 +142,7 @@ def script_actions(name: str, folder: Path) -> np.ndarray:
 
 
 def engine_actions(actions: np.ndarray) -> np.ndarray:
-    """The engine's 20 numbers for each of the AI's 18."""
+    """The engine's numbers for each of the AI's 18."""
     import torch
     from ppo import engine_action
 
@@ -193,7 +193,7 @@ class CopyPlayer:
         self.knuckles = [f.site(hand, "b") for hand in rig["hands"]]
 
     def play(self, full: np.ndarray, settings: dict | None = None) -> np.ndarray:
-        """The copy playing `full` (the engine's 20 numbers an action), read
+        """The copy playing `full` (the engine's numbers an action), read
         every 1/60 s as the engine's read-out reads its fighter."""
         p = self.p
         p.reset()
@@ -242,7 +242,7 @@ def play_engine(full: np.ndarray, csv: Path, out: Path) -> np.ndarray:
 
 
 def engine_run(name: str, folder: Path, out: Path, cached: bool) -> tuple[np.ndarray, np.ndarray]:
-    """A script's actions (the engine's 20 numbers) and the engine's run of
+    """A script's actions (the engine's numbers) and the engine's run of
     them, from `out` if `cached` and its actions are unchanged."""
     full = engine_actions(script_actions(name, folder))
     csv, engine_csv = (out / f"{name}.csv").resolve(), (out / f"{name}_engine.csv").resolve()
@@ -344,7 +344,7 @@ PUNCH_STARTS_AT = 9
 
 def blow_engine(name: str, spacing: float, full: np.ndarray, out: Path, starts_at: int = PUNCH_STARTS_AT,
                 label: str = "") -> np.ndarray:
-    """The engine's left fighter throwing `full` (the engine's 20 numbers an
+    """The engine's left fighter throwing `full` (the engine's numbers an
     action) with the punch's key, so that action `starts_at` (counted from 1)
     begins it, at the right standing still `spacing` body heights off
     (`print_blow`)."""

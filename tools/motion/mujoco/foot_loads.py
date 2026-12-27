@@ -8,7 +8,7 @@ foot's whole load in both, its shin's touching included.
 
     .venv_mujoco\\Scripts\\python.exe -I tools\\motion\\mujoco\\foot_loads.py output\\mujoco\\replay_ai\\LABEL\\step_out.csv [more action files] [--times 0.9,1.0,1.1,1.2] [--folder DIR]
 
-Takes the action files `replay_ai.py` writes (its stretches' 20 numbers a
+Takes the action files `replay_ai.py` writes (its stretches' numbers a
 line, 30 a second). Found on 2026-12-14: an AI's stance rested on its lead
 heel and its rear foot's ball in both worlds; the engine's lead heel bears
 mostly through its soft flesh (about 0.2 of the weight, its hold 0.06 to

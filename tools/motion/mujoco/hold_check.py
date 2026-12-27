@@ -34,7 +34,7 @@ STANCE, HOLD, BACK = 0.3, 1.2, 0.5
 
 
 def hold_actions(folder: Path, joint: int, by: float) -> np.ndarray:
-    """The engine's 20 numbers an action, 30 a second, for one hold."""
+    """The engine's numbers an action, 30 a second, for one hold."""
     stance, ranges = stance_and_ranges(folder)
     low, high = ranges[joint]
     aimed = stance.copy()

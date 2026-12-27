@@ -13,7 +13,7 @@ fighter standing still, from each spacing, as `throw_check.py` throws them
 asks the engine's fighter to (1 s standing, then the key held 1.4 s), its
 moves answering what it sees (closed loop); with `--plays N`, it also plays
 N stretches of the pair's own practice (players drawn as in training, the
-bodies as built, `--seconds` each). Each stretch's actions (the engine's 20 numbers, 30 a second) are then
+bodies as built, `--seconds` each). Each stretch's actions (the engine's numbers, 30 a second) are then
 played again with nothing correcting them (open loop), from the settled
 stance with the other fighter 0.9 body heights off, on the copy's first
 fighter and on the engine's left fighter (`print_replay`), and the two are
@@ -59,7 +59,7 @@ PUNCH_WINDOW = 0.5  # s from the key
 
 def load_act(policy: Path, folder: Path):
     """The AI saved at `policy` as a function from both fighters' sights to
-    both fighters' actions (the engine's 20 numbers each)."""
+    both fighters' actions (the engine's numbers each)."""
     import torch
     from ppo import OBS, Actor, Normaliser, engine_action, load_actor, stance_action
 

@@ -10,7 +10,7 @@
 //! Two fighters the AI moves, `RP_SPACING` body heights apart (0.9 if not,
 //! where neither reaches the other), settled a second, then handed to
 //! training as practice hands them; the left fighter is given the file's
-//! actions one after another, each as its action begins (20 numbers a line,
+//! actions one after another, each as its action begins (an action's numbers a line,
 //! as the one AI's: the joints' 16, the toes' 2, the pelvis's and chest's
 //! turns), the right one the action that holds its stance. After every step
 //! of the world (1/60 s) the left fighter is written as the copy reads its
