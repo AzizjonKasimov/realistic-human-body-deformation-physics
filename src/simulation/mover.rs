@@ -434,6 +434,9 @@ pub(super) struct FistBlow {
     /// Once the pieces that bone moves are measured: the momentum the fist
     /// passes on, and how long it has been passing it.
     passing: Option<(f64, f64)>,
+    /// How much of it the head has had so far, along the blow's way, by the blow
+    /// and by the arm pressing on it (`count_contact_in_blows`).
+    given: f64,
 }
 
 /// A fighter's fist over the substep in which it touches the other's skin
@@ -1696,6 +1699,7 @@ impl World {
                 spares: self.fist_spares(body, side),
                 touched: sweep.bone,
                 passing: None,
+                given: 0.0,
             });
             let speed = self.swept_speed(sweep.whole, h);
             self.note(
@@ -2017,7 +2021,12 @@ impl World {
             };
             // The share of the push that falls in this substep.
             let passed = |t: f64| 0.5 * (1.0 - libm::cos(PI * (t / BLOW_SECONDS).clamp(0.0, 1.0)));
-            let impulse = total * (passed(age + h) - passed(age));
+            let impulse = if trying("one_budget") {
+                (total * passed(age + h) - blow.given).max(0.0)
+            } else {
+                total * (passed(age + h) - passed(age))
+            };
+            blow.given += impulse;
             blow.passing = Some((total, age + h));
             // Where the knuckles are now.
             let at = self
@@ -2035,6 +2044,33 @@ impl World {
         }
         blows.retain(|blow| blow.passing.is_some_and(|(_, age)| age < BLOW_SECONDS));
         self.fist_blows = blows;
+    }
+
+    /// Counts what each arm whose blow is still passing gave the head by pressing
+    /// on it over the substep just solved, as part of that blow.
+    pub(super) fn count_contact_in_blows(&mut self) {
+        let mut blows = std::mem::take(&mut self.fist_blows);
+        for blow in &mut blows {
+            for (first, second, push) in self.clash_impulses() {
+                // The push the first took from the second.
+                let on_struck = if second == blow.touched && self.of_arm(first, blow) {
+                    scale(push, -1.0)
+                } else if first == blow.touched && self.of_arm(second, blow) {
+                    push
+                } else {
+                    continue;
+                };
+                blow.given += dot(on_struck, blow.heading).max(0.0);
+            }
+        }
+        self.fist_blows = blows;
+    }
+
+    /// Whether bone `index` is of the arm that threw `blow`.
+    fn of_arm(&self, index: usize, blow: &FistBlow) -> bool {
+        self.bones.get(index).is_some_and(|bone| {
+            bone.body as usize == blow.body && side_of(bone.limb) == Some(blow.side)
+        })
     }
 
     /// A blow with no fist behind it, for the read-outs (`print_head_impulse`):
@@ -2055,6 +2091,7 @@ impl World {
             spares: Spared::default(),
             touched: bone,
             passing: Some((momentum, 0.0)),
+            given: 0.0,
         });
     }
 

@@ -422,6 +422,20 @@ impl World {
             .collect()
     }
 
+    /// The two bones of each pair of limbs of two bodies that pressed on each
+    /// other over the substep just solved, and the push the first took from the
+    /// second, in the engine's units of momentum.
+    pub(super) fn clash_impulses(&self) -> Vec<(usize, usize, Vec2)> {
+        self.clashes
+            .iter()
+            .filter(|clash| clash.impulse > 0.0)
+            .map(|clash| {
+                let [first, second] = &clash.sides;
+                (first.bone, second.bone, scale(clash.normal, -clash.impulse))
+            })
+            .collect()
+    }
+
     /// Whether bone `bone` is part of an arm whose punch is on its way out,
     /// met by another body's bone `other`.
     fn punching_arm(&self, bone: usize, other: usize) -> bool {
