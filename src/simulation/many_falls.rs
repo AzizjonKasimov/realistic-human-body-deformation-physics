@@ -63,9 +63,13 @@ impl Judged {
 /// What has [`fighters_on`] build fighters whose joints are solved one by one,
 /// as the sandbox's boxer's are, and not on a skeleton solved whole, as the
 /// game's fighters are since engine v0.35 (`one_skeleton.rs`): for the tests of
-/// those joints, which slip, tear and give where the skeleton's cannot.
+/// those joints, which slip, tear and give where the skeleton's cannot. As his, their
+/// arms hang on the chest itself, on no shoulder blades (`shoulders.rs`).
 pub(super) fn joint_by_joint() -> Vec<(String, String)> {
-    vec![("one_skeleton".into(), "false".into())]
+    vec![
+        ("one_skeleton".into(), "false".into()),
+        ("fighter_shoulders".into(), "false".into()),
+    ]
 }
 
 /// The game's two fighters, `spacing` body heights apart, on the body they
