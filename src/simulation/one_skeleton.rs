@@ -1146,9 +1146,13 @@ mod tests {
     /// random fights whose falls pushed it the furthest, with nothing torn off it.
     /// With the 5 cm each of its joints had, the neck went in past the foot of the
     /// skull, and what flesh lay between was thrown out and torn.
+    ///
+    /// Which fights those are hangs on the body: after a change to it,
+    /// `print_neck_give` finds them anew (`RP_SET=neck_pin_room_mm=0`, 900 fights of
+    /// 5 s in two minutes on GitHub's computers).
     #[test]
     fn a_neck_pushed_along_itself_stops_as_a_real_one_does() {
-        const FIGHTS: [(u64, f64); 3] = [(61, 4.4), (104, 4.2), (25, 3.8)];
+        const FIGHTS: [(u64, f64); 3] = [(592, 4.0), (670, 3.1), (732, 4.0)];
         let furthest = |changed: &[(String, String)]| -> f64 {
             let gives = crate::simulation::on_all_cores::all_in_order(FIGHTS.len(), |index| {
                 let (seed, seconds) = FIGHTS[index];
