@@ -317,7 +317,8 @@ pub(super) mod tests {
 
     /// The same for the game's fighters, on a skeleton solved whole: the falls
     /// that fold a wrist or an ankle there the farthest with those joints' ends
-    /// taken away (2026-12-26). Few fold a wrist, whose own spring holds it.
+    /// taken away (2026-12-26; the wrist's for the AI on shoulder blades,
+    /// 2026-12-27). Few fold a wrist, whose own spring holds it.
     const FALLS_WHOLE: [(&str, &[(Fall, Hinge)]); 2] = [
         (
             "ankle",
@@ -333,12 +334,12 @@ pub(super) mod tests {
         (
             "wrist",
             &[
-                ((Move::Cross, 16, 80.0), Hinge::Wrist(Side::Lead)),
-                ((Move::Cross, 20, 40.0), Hinge::Wrist(Side::Lead)),
-                ((Move::StepIn, 16, 80.0), Hinge::Wrist(Side::Lead)),
-                ((Move::StepIn, 6, 60.0), Hinge::Wrist(Side::Lead)),
-                ((Move::Cross, 6, -100.0), Hinge::Wrist(Side::Lead)),
-                ((Move::Cross, 10, -140.0), Hinge::Wrist(Side::Rear)),
+                ((Move::Cross, 18, 100.0), Hinge::Wrist(Side::Lead)),
+                ((Move::StepIn, 12, 80.0), Hinge::Wrist(Side::Lead)),
+                ((Move::Cross, 10, 80.0), Hinge::Wrist(Side::Lead)),
+                ((Move::Jab, 4, 80.0), Hinge::Wrist(Side::Rear)),
+                ((Move::StepIn, 6, 80.0), Hinge::Wrist(Side::Rear)),
+                ((Move::Jab, 18, 80.0), Hinge::Wrist(Side::Rear)),
             ],
         ),
     ];
