@@ -5,12 +5,11 @@ What each version of Human Physics changed, newest first. The game shows its ver
 ## v0.42 (2026-12-27)
 
 - The sandbox's boxer and the boxers in Fist of Newton are the same now: one body and one AI, built and improved in one place. Before, each had things the other did not.
-- The sandbox's boxer gets the game's: shoulders, muscles that get hard as they work, flesh that keeps its shape, a skeleton whose joints cannot stretch apart, and the newer AI. He stands more firmly, and flesh no longer turns inside out under a hard blow.
-- The game's boxers get the sandbox's: a belly as firm as a real one, organs, arteries, and flesh that runs on across the joints.
-- The skeleton can break now. A long bone breaks in two and the halves hang together, hands and feet crack, and a hard enough pull puts a joint out, by the forces measured on people.
-- He no longer hurts himself by punching the air. Before, hammering the punch keys left a bruise in 14 of 48 tries.
-- A head that is hit and spins no longer pushes its owner forward from nowhere.
-- A collarbone gives way under flesh pressed on it, so its end no longer pokes out of the skin for a moment.
+- The sandbox's boxer gets the game's shoulders, muscles that get hard as they work, flesh that keeps its shape, joints that cannot stretch apart, and the newer AI. In 3,000 test blows his flesh never turned inside out; before, it did in 177.
+- The game's boxers get the sandbox's belly, as firm as a real one, its organs and arteries, and flesh that runs on across the joints.
+- Bones on this skeleton break as real ones do: a long bone breaks in two and its halves hang together, hands and feet crack, and a hard enough pull puts a joint out, by the forces measured on people.
+- Punching the air does not hurt him any more. Before, hammering the punch keys bruised or tore him in 8 of 300 tries; now in none.
+- Nothing holds a boxer's back up from nowhere any more, and a head that spins after a hit no longer pushes him forward. In Fist of Newton more punches reach the head: 1,938 in 160 test fights, 1,370 before.
 
 ## v0.41 (2026-12-27)
 
