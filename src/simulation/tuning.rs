@@ -100,7 +100,6 @@ named_settings!(
     back_flesh_give,
     flesh_keeps_shape,
     flesh_spans_joints,
-    arms_slide_past,
     muscles_firm_up,
     fighter_spine,
     spine_stiffness,
@@ -329,12 +328,36 @@ pub fn parse_settings(items: &[String]) -> Result<Vec<(String, String)>, String>
     Ok(settings)
 }
 
+#[cfg(test)]
+thread_local! {
+    static TRIED_HERE: std::cell::RefCell<Option<Vec<String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Switches on the experiments `names` (separated by commas) and no others for what this
+/// thread plays from now on, in place of `RP_TRY`: for a read-out that plays one
+/// moment on under several (`print_same_punches`).
+#[cfg(test)]
+pub(crate) fn try_here(names: &str) {
+    let names = (names.split(',').map(str::trim))
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .collect();
+    TRIED_HERE.with(|here| *here.borrow_mut() = Some(names));
+}
+
 /// Whether the experiment `name` is switched on: named in the `RP_TRY`
 /// environment variable, several separated by commas. A change being tried
 /// out reads it to run the old way and the new in one build (`RP_TRY=name
 /// strike_scenarios ...`); `nothing_is_left_being_tried` fails while any
 /// code still asks, so a branch reaches `main` with one way chosen.
 pub fn trying(name: &str) -> bool {
+    #[cfg(test)]
+    if let Some(tried) = TRIED_HERE
+        .with(|here| (here.borrow().as_ref()).map(|names| names.iter().any(|tried| tried == name)))
+    {
+        return tried;
+    }
     static TRIED: OnceLock<Vec<String>> = OnceLock::new();
     TRIED
         .get_or_init(|| {

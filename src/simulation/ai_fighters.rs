@@ -1791,6 +1791,7 @@ pub(crate) mod tests {
     mod sees_body;
     mod shoulders;
     mod slips;
+    pub(crate) mod through;
     pub(crate) mod timing;
     mod walk;
     mod wrists;

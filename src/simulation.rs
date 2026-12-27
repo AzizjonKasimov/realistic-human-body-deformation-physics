@@ -30,6 +30,7 @@ mod grid;
 mod journal;
 pub(crate) mod kept;
 mod knockout;
+mod landed_fists;
 mod loose_flesh;
 #[cfg(test)]
 mod many_falls;
@@ -725,11 +726,6 @@ pub struct Materials {
     /// where the joint is bent the other way, rather than as long as it was drawn.
     /// The game's fighters have it.
     pub flesh_spans_joints: bool,
-    /// Whether a punch that has landed and slid on until its wrist is inside the
-    /// other fighter's head or neck, as a side view shows an arm beside it, goes
-    /// on past it (`World::note_arms_slid_past`), rather than having its skin
-    /// pushed back out of it. The game's fighters have it.
-    pub arms_slide_past: bool,
     /// Whether a side-view fighter's flesh is as firm as its muscles work
     /// (`firm_muscles.rs`): a resting one shakes after a jolt and gives under a
     /// blow, and a working one is hard and thicker. The game's fighters have it.
@@ -1052,7 +1048,6 @@ impl Default for Materials {
             back_flesh_give: 0.0,
             flesh_keeps_shape: false,
             flesh_spans_joints: false,
-            arms_slide_past: false,
             muscles_firm_up: false,
             fighter_spine: false,
             spine_stiffness: 1.0,
@@ -2520,7 +2515,10 @@ pub struct World {
     blunt_knock: Vec<f64>,
     /// The fists side-view fighters landed this step, each waiting to share
     /// its momentum with the piece it landed on (`mover.rs`).
-    fist_blows: Vec<mover::FistBlow>,
+    fist_blows: Vec<landed_fists::FistBlow>,
+    /// The fists that touch the other fighter's skin in the substep under way
+    /// (`World::stop_fists_at_the_skin`).
+    fist_sweeps: Vec<mover::Sweep>,
     /// Where the tissue and bones were as the first fist to land this step
     /// touched the skin, and the tool, drawn for the step in place of where
     /// it left them (`World::blend_motion`).
@@ -2538,7 +2536,15 @@ pub struct World {
     /// For the read-outs: each blow that began to pass this step, by the
     /// fighter that threw it, and how it met what it struck.
     #[cfg(test)]
-    pub(super) blows_met: Vec<(usize, mover::BlowMet)>,
+    pub(super) blows_met: Vec<(usize, landed_fists::BlowMet)>,
+    /// For the read-outs: each blow that has passed this step, all it gave and
+    /// what stopped its fist, in the engine's units of momentum.
+    #[cfg(test)]
+    pub(super) blows_settled: Vec<(f64, f64)>,
+    /// For the tests: the fault of before 2026-12-27 put back
+    /// (`World::landed_arms_pass`).
+    #[cfg(test)]
+    pub(super) landed_arms_pass: bool,
     /// For the read-outs: each fist on its way out that touched the other
     /// fighter's skin this step, fast enough to land: the fighter, the skin
     /// point, and its speed in metres a second.
@@ -2767,6 +2773,7 @@ impl World {
             skin_column_ties: Vec::new(),
             blunt_knock: Vec::new(),
             fist_blows: Vec::new(),
+            fist_sweeps: Vec::new(),
             impact: None,
             impact_next: None,
             path: None,
@@ -2774,6 +2781,10 @@ impl World {
             landings_traced: Vec::new(),
             #[cfg(test)]
             blows_met: Vec::new(),
+            #[cfg(test)]
+            blows_settled: Vec::new(),
+            #[cfg(test)]
+            landed_arms_pass: false,
             #[cfg(test)]
             touches_traced: Vec::new(),
             landed_punches: Vec::new(),
@@ -3372,6 +3383,8 @@ impl World {
         self.landings_traced.clear();
         #[cfg(test)]
         self.blows_met.clear();
+        #[cfg(test)]
+        self.blows_settled.clear();
         #[cfg(test)]
         self.touches_traced.clear();
         self.timed("flesh mask", |world| {

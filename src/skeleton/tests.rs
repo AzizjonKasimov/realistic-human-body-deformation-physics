@@ -120,6 +120,50 @@ fn steps_as_mujoco_does() {
     );
 }
 
+/// A push on a bone moves all that is jointed to it, and `Fighter::gives` says by how
+/// much: the place pushed gains that speed over the step, on a hand, a forearm and a
+/// skull, along the bone and across it. A fighter's hand weighs half a kilogram, and
+/// bears a push as three to six do.
+#[test]
+fn a_push_moves_a_bone_with_all_that_is_behind_it() {
+    let model = Model::read(include_str!("../trained/skeleton.txt"));
+    let mut skeletons = Skeletons::new(model, &[(0.0, -1.0)]);
+    // In the air, so that nothing bears the push but the fighter.
+    skeletons.fighters[0].at[1] += 1.0;
+    skeletons.place();
+    skeletons.begin();
+    const NEWTON_SECONDS: f64 = 0.01;
+    for name in ["bone26", "bone25", "bone10"] {
+        let shape = skeletons.fighters[0]
+            .model
+            .shapes
+            .iter()
+            .find(|shape| shape.name == name);
+        let (link, on) = shape.map(|shape| (shape.link, shape.ends[1])).expect(name);
+        for way in [[1.0, 0.0], [0.0, 1.0], [-0.6, 0.8]] {
+            let mut after = |push: f64| {
+                let fighter = &mut skeletons.fighters[0];
+                let at = fighter.place_on(link, on);
+                fighter.pushed.fill(0.0);
+                fighter.push_at(link, at, scale(way, push / fighter.model.step));
+                skeletons.solve();
+                let fighter = &mut skeletons.fighters[0];
+                fighter.lay_ahead();
+                let gives = fighter.gives(link, at, way);
+                (dot(fighter.place_ahead(link, on), way), gives)
+            };
+            let ((still, gives), (pushed, _)) = (after(0.0), after(NEWTON_SECONDS));
+            let step = skeletons.fighters[0].model.step;
+            let gained = (pushed - still) / step / NEWTON_SECONDS;
+            println!("{name} pushed {way:?}: {gained:.4} m/s for each N s, told {gives:.4}");
+            assert!(
+                (gained / gives - 1.0).abs() < 0.02,
+                "{name} pushed {way:?} gained {gained:.4} m/s for each newton second, not {gives:.4}"
+            );
+        }
+    }
+}
+
 /// How deep, in millimetres, the deepest shape of a fighter but its light toes
 /// goes into the floor that comes down on it at `speed` m/s, its lowest `off` metres
 /// over it to begin with: with a floor that stops it ahead (`Model::stops_ahead`), or as MuJoCo's.

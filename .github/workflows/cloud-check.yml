@@ -194,12 +194,21 @@ jobs:
           ROUND: ${{ matrix.round }}
           SEEDS: ${{ matrix.seeds }}
           SET: ${{ matrix.set }}
+          # NAME=VALUE with spaces between: RP_PLAYER for one player alone, RP_STYLE
+          # for one opponent.
+          WITH: ${{ matrix.with }}
         run: |
           set -euo pipefail
           out="$GITHUB_WORKSPACE/out"
           cd "$GITHUB_WORKSPACE/game"
           export RP_BARE=1 RP_BOUTS="$BOUTS" RP_ROUND="$ROUND" RP_LEVEL="$LEVEL"
           if [ -n "$SET" ]; then export RP_SET="$SET"; fi
+          for item in $WITH; do
+            case "$item" in
+              RP_PLAYER=*|RP_STYLE=*) export "$item" ;;
+              *) echo "Not a choice of bouts: $item"; exit 1 ;;
+            esac
+          done
           # Every seed up to BOUTS at once, or cloud_bouts.ps1's seeds one
           # after another, printing each bone that shows.
           for seed in ${SEEDS:-all}; do

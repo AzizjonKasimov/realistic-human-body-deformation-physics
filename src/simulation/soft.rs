@@ -392,7 +392,6 @@ impl World {
                 }
             });
             self.timed("integrate", |world| world.integrate_bones(h, substeps));
-            self.note_arms_slid_past();
             // A joint's seat sliding over its bone moves on (`BoneJoint::seat`).
             for joint in &mut self.bone_joints {
                 if joint.seat_speed != Vec2::default() {
@@ -475,7 +474,10 @@ impl World {
                     world.solve_shaped_bones_on_the_ground(width, floor_y, h, true)
                 });
                 self.timed("joint muscles", |world| world.solve_joint_drives(h));
-                self.timed("limbs clash", |world| world.solve_clashes(h));
+                self.timed("limbs clash", |world| {
+                    world.solve_clashes(h);
+                    world.hold_landed_fists(h, pass == 0);
+                });
                 self.striking = true;
                 self.timed("tool contact", |world| world.solve_press_on_bones(h));
                 self.striking = false;
@@ -541,10 +543,14 @@ impl World {
             }
             // Whatever the floor and the skin pushed last, the skeletons end
             // the substep whole.
-            self.timed("skeleton", |world| {
-                world.solve_skeletons(h);
-                world.finish_skeletons(h);
+            self.timed("skeleton", |world| world.solve_skeletons(h));
+            // But for a fist that touches the other fighter in it, which stops
+            // there (`landed_fists.rs`).
+            self.timed("strikes land", |world| {
+                world.note_what_stopped_fists();
+                world.stop_fists_at_the_skin(h);
             });
+            self.timed("skeleton", |world| world.finish_skeletons(h));
             self.solving = false;
             self.timed("bones break", |world| {
                 world.break_bones_due();

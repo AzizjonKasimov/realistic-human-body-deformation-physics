@@ -1395,6 +1395,19 @@ impl World {
         fighter.turn_link(link, -turn * turning / (h * h));
     }
 
+    /// How readily bone `bone` moves along `way` where it is pushed that way at `at`,
+    /// its whole skeleton with it (`Fighter::gives`): one over the weight behind it
+    /// there, in the engine's units. None for a bone no skeleton moves.
+    pub(super) fn skeleton_gives(&self, bone: usize, at: Vec2, way: Vec2) -> Option<f64> {
+        let one = self.one_skeleton.as_ref()?;
+        let (f, index) = (*one.of_bone.get(bone)?)?;
+        let link = one.fighters[f].bones[index].link;
+        let metres = self.metres();
+        let place = [at.x * metres, (self.floor_y - at.y) * metres];
+        let fighter = &one.solved.fighters[f];
+        Some(fighter.gives(link, place, [way.x, -way.y]) * soft::KG_PER_MASS)
+    }
+
     /// Puts each skeleton's bones where the substep under way takes them, and
     /// counts how that moves their flesh.
     fn put_bones(&mut self, one: &mut OneSkeleton) {

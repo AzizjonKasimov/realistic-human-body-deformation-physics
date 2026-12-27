@@ -45,6 +45,17 @@ web\fight.version names, the live one).
 .PARAMETER Round
 Seconds a bout lasts.
 
+.PARAMETER Levels
+The opponent's levels to play (easy, normal, hard).
+
+.PARAMETER Players
+The scripted players to play against (all). With some named, each plays all the
+seeds of a level on a computer of its own.
+
+.PARAMETER Style
+Which of the game's opponents is fought (each in its turn): opponent is the
+plain one, which the game's tests play.
+
 .PARAMETER WorkflowRef
 The branch whose cloud-check.yml GitHub runs: the one that holds this
 checkout's file, unless given.
@@ -57,6 +68,11 @@ The last commit against what is live, on nine more seeds.
 .\tools\cloud_bouts.ps1 -AgainstSet muscle_lag=0
 The last commit as it is against the same commit with muscles that follow
 their AI at once.
+
+.EXAMPLE
+.\tools\cloud_bouts.ps1 -AgainstEngine origin/main -Levels easy, hard -Players idle, jabber -Style opponent -Round 15 -Seeds 1-48
+How much harder the hard opponent hits than the easy one, on eight times the
+bouts of the game's test a_careful_player_beats_easy_and_hard_hits_harder.
 #>
 param(
     [string]$Engine = "HEAD",
@@ -66,6 +82,9 @@ param(
     [string]$Seeds = "4-9",
     [string]$Game = "",
     [int]$Round = 60,
+    [string[]]$Levels = @(),
+    [string[]]$Players = @(),
+    [string]$Style = "",
     [string]$WorkflowRef = "",
     [string]$Out = ""
 )
@@ -116,13 +135,32 @@ foreach ($side in $sides) {
     $side | Add-Member Name $(if ($name) { $name -join " " } else { "as it is" })
 }
 
+# What one computer plays of a level: two seeds with every player, one seed
+# after another, or one player on all of them, at once where they start at 1.
+$parts = if ($Players) {
+    $whole = ($numbers -join " ") -eq ((1..$numbers[-1]) -join " ")
+    foreach ($player in $Players) {
+        [pscustomobject]@{ Name = $player; Player = "RP_PLAYER=$player"; Last = $numbers[-1]; Seeds = $(if ($whole) { "" } else { $numbers -join " " }) }
+    }
+} else {
+    for ($at = 0; $at -lt $numbers.Count; $at += 2) {
+        $these = @($numbers[$at..([Math]::Min($at + 1, $numbers.Count - 1))])
+        [pscustomobject]@{ Name = $these -join "-"; Player = ""; Last = $these[-1]; Seeds = $these -join " " }
+    }
+}
+if (-not $Levels) {
+    $Levels = $CloudLevels
+}
+if ($Style) {
+    $Style = "RP_STYLE=$Style"
+}
 $jobs = foreach ($side in $sides) {
     $settings = @((Get-AiSetting $side.Engine), $side.Set | Where-Object { $_ }) -join ","
-    foreach ($level in $CloudLevels) {
-        for ($at = 0; $at -lt $numbers.Count; $at += 2) {
-            $these = @($numbers[$at..([Math]::Min($at + 1, $numbers.Count - 1))])
-            New-CloudJob "$($side.Letter)-$level-$($these -join '-')" "bouts" $side.Engine @{
-                game = $Game; level = $level; bouts = "$($these[-1])"; round = "$Round"; seeds = $these -join " "; set = $settings
+    foreach ($level in $Levels) {
+        foreach ($part in $parts) {
+            $with = @($part.Player, $Style | Where-Object { $_ }) -join " "
+            New-CloudJob "$($side.Letter)-$level-$($part.Name)" "bouts" $side.Engine @{
+                game = $Game; level = $level; bouts = "$($part.Last)"; round = "$Round"; seeds = $part.Seeds; set = $settings; with = $with
             }
         }
     }
