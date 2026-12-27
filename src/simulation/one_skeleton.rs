@@ -564,6 +564,15 @@ impl World {
             return;
         };
         one.solved.model.gravity = self.materials.gravity;
+        // A step that a tool strikes in fast takes more, shorter substeps
+        // (`World::finer_substeps`), in each of which it goes that much less far.
+        let shorter = h / one.solved.model.step;
+        if shorter != 1.0 {
+            one.solved.model.step = h;
+            for bone in one.fighters.iter_mut().flat_map(|on| &mut on.bones) {
+                bone.went = bone.went.map(|went| scale(went, shorter));
+            }
+        }
         // How far the neck gives along itself (`Materials::neck_pin_room_mm`).
         if self.materials.neck_pin_room_mm > 0.0 {
             let room = self.materials.neck_pin_room_mm * 0.001;

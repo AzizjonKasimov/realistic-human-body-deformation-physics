@@ -1059,8 +1059,8 @@ impl Default for Materials {
             spine_stiffness: 1.0,
             fighter_rib_cage: false,
             fighter_shoulders: false,
-            skin_hold_answered: false,
-            firm_belly: false,
+            skin_hold_answered: true,
+            firm_belly: true,
             muscle_fatigue: fatigue::FAST_FATIGUE,
             hip_hold_damping_ratio: 1.0,
             // Living skin's Young's modulus is about 0.5-0.6 MPa at small

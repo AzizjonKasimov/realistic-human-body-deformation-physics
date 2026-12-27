@@ -170,6 +170,7 @@ pub(crate) fn built_in_body() -> Vec<(String, String)> {
 /// The body the sandbox's boxer is built on (`fighter::create_lone_boxer`),
 /// the one his own AI learned on (`sandbox_ai`), or, when a tool chose
 /// another AI (`use_ais_from`), its.
+#[cfg(test)]
 pub(crate) fn sandbox_body() -> Vec<(String, String)> {
     body_beside(include_str!("../trained/sandbox_settings.txt"))
 }
@@ -207,6 +208,7 @@ pub(super) fn trained_ai() -> &'static Policy {
 /// game's fighters too until engine v0.35), or the AI a tool chose. The Fight
 /// page, which never builds him, leaves it out as his page does the
 /// fighters'.
+#[cfg(test)]
 pub(super) fn sandbox_ai() -> &'static Policy {
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(chosen) = CHOSEN_AI.get() {

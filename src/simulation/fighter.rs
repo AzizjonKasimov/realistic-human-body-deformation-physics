@@ -522,7 +522,33 @@ fn guide_lines(part: Part, joints: &Joints) -> Vec<(Place, Place)> {
 pub fn create_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
     let mut world = unsettled_side_fighter_in(frame, materials);
     settle_side_fighter(&mut world, frame, |_, _| {});
+    fill_side_fighter(&mut world);
     world
+}
+
+/// Gives a fighter that has settled what its flesh and skeleton do not have by
+/// themselves: the flesh that runs on across its limbs' joints (`sleeves.rs`), its
+/// organs and arteries (`fighter_insides.rs`), and a belly as firm as a real one
+/// (`belly.rs`). Every fighter has them, the sandbox's and the game's: one body,
+/// built and mended in one place (the user's decision, 2026-12-27).
+fn fill_side_fighter(world: &mut World) {
+    if let Some(rig) = world.bodies[0].fighter.clone() {
+        for side in Side::BOTH {
+            for hinge in [
+                Hinge::Shoulder,
+                Hinge::Elbow,
+                Hinge::Hip,
+                Hinge::Knee,
+                Hinge::Ankle,
+            ] {
+                world.add_sleeve(rig.hinge(hinge(side)));
+            }
+        }
+    }
+    world.add_insides();
+    if world.materials.firm_belly {
+        world.firm_belly();
+    }
 }
 
 /// A side-view fighter as [`create_side_fighter_in`] builds it, standing on
@@ -1687,45 +1713,27 @@ pub fn create_side_fighters_with(
 /// heights: a step out of reach.
 const SHADOW_AHEAD: f64 = 0.8;
 
-/// One side-view fighter alone, moved by the movement AI, standing where the
-/// scenarios stand a body. Nobody stands before it, and the AI has only ever
-/// practised against somebody, so it boxes its shadow: it sees another
-/// fighter in its stance `SHADOW_AHEAD` before it, where nothing is.
+/// One side-view fighter alone, the very one that fights in the game
+/// ([`create_side_fighters`]), moved by the same AI, standing where the
+/// scenarios stand a body: the sandbox's boxer. Nobody stands before it, and
+/// the AI has only ever practised against somebody, so it boxes its shadow: it
+/// sees another fighter in its stance `SHADOW_AHEAD` before it, where nothing
+/// is.
 pub fn create_lone_boxer(materials: Materials) -> World {
     lone_boxer_on(materials, crate::scenarios::settings_given())
 }
 
 /// [`create_lone_boxer`] with the settings `changed` laid over his body.
 pub(super) fn lone_boxer_on(mut materials: Materials, changed: Vec<(String, String)>) -> World {
-    let mut settings = super::ai_fighters::sandbox_body();
+    let mut settings = super::ai_fighters::built_in_body();
     settings.extend(changed);
-    materials.skin_hold_answered = true;
-    materials.firm_belly = true;
     crate::apply_settings(&mut materials, &settings).expect("settings checked as given");
     let body = kept_side_fighter(materials);
     let pair = side_fighters_from(body, SHADOW_AHEAD);
     let shadow = super::one_ai::body_places(&pair, 0, 1);
     let mut world = body.clone();
     world.bodies[0].shadow = Some(shadow);
-    // Struck by tools rather than by fists, his limbs break and tear.
-    if let Some(rig) = world.bodies[0].fighter.clone() {
-        for side in Side::BOTH {
-            for hinge in [
-                Hinge::Shoulder,
-                Hinge::Elbow,
-                Hinge::Hip,
-                Hinge::Knee,
-                Hinge::Ankle,
-            ] {
-                world.add_sleeve(rig.hinge(hinge(side)));
-            }
-        }
-    }
-    world.add_insides();
-    if world.materials.firm_belly {
-        world.firm_belly();
-    }
-    world.hand_fighters_to(super::ai_fighters::sandbox_ai());
+    world.hand_fighters_to(super::ai_fighters::trained_ai());
     world
 }
 
