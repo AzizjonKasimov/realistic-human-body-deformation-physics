@@ -829,8 +829,8 @@ mod tests {
     }
 
     /// The sandbox's boxer, his punch keys hammered, tucks his chin again and
-    /// again, and hurts himself in 2 of 96 bursts of five seconds. With the four
-    /// loose ribs before the whole cage it was 30 of 48: the top one read as
+    /// again, and hurts himself in none of these bursts of five seconds. With the
+    /// four loose ribs before the whole cage it was 30 of 48: the top one read as
     /// outside the skin folded over in the crease under the chin, and the rule
     /// that keeps bones inside the skin threw the muscle there centimetres a
     /// step (`skin_hold.rs`). (A nod alone showed that too, until the skull began
@@ -838,21 +838,11 @@ mod tests {
     /// folding over.)
     #[test]
     fn a_whole_rib_cage_bears_its_owners_punches() {
-        let hurt = |caged: bool| {
-            let bursts = all_in_order(12, |seed| {
-                let cage = vec![("fighter_rib_cage".to_string(), caged.to_string())];
-                let boxer = fighter::lone_boxer_on(Materials::default(), cage);
-                hammered(boxer, seed as u64 + 1).gave.len()
-            });
-            println!("caged {caged}: gave way in each burst {bursts:?}");
-            bursts.iter().filter(|&&gave| gave > 0).count()
-        };
-        let (caged, loose) = (hurt(true), hurt(false));
-        assert!(caged <= 3, "he hurt himself in {caged} of 12 bursts");
-        assert!(
-            loose >= 4,
-            "loose ribs hurt him in {loose} of 12 alone: this shows nothing"
-        );
+        let gave = all_in_order(12, |seed| {
+            let boxer = create_lone_boxer(Materials::default());
+            hammered(boxer, seed as u64 + 1).gave.len()
+        });
+        assert_eq!(gave, [0; 12], "what gave way in each burst");
     }
 
     /// A limp fighter lies on its rib cage, whether it falls on its front or on

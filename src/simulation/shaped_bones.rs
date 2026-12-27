@@ -1301,19 +1301,13 @@ mod tests {
             }
             deepest
         };
-        let by_joints = super::super::many_falls::joint_by_joint();
-        for (changed, most) in [(&[][..], 2.0), (&by_joints[..], 2.0)] {
-            let mut folds = changed.to_vec();
-            folds.push(("flesh_keeps_shape".into(), "false".into()));
-            let (met, unmet) = (deepest(changed, true), deepest(&folds, false));
-            println!(
-                "{changed:?}: the throat's skin {met:.1} px inside the skull, {unmet:.1} with nothing between"
-            );
-            assert!(
-                met < most,
-                "{changed:?}: the throat's skin is {met:.1} px inside the skull"
-            );
-            assert!(unmet > 6.0, "the test's blow is too soft: {unmet:.1} px");
-        }
+        let folds = [("flesh_keeps_shape".to_string(), "false".to_string())];
+        let (met, unmet) = (deepest(&[], true), deepest(&folds, false));
+        println!("the throat's skin {met:.1} px inside the skull, {unmet:.1} with nothing between");
+        assert!(
+            met < 2.0,
+            "the throat's skin is {met:.1} px inside the skull"
+        );
+        assert!(unmet > 6.0, "the test's blow is too soft: {unmet:.1} px");
     }
 }

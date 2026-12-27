@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 
 use super::journal::{EventKind, Subject};
-use super::many_falls::{joint_by_joint, Changed, Judged};
+use super::many_falls::{Changed, Judged};
 use super::one_ai::TRUNK_AIMS;
 use super::side_fights::JOINT_FOLDS_DEG;
 use super::training::ACTION_SIZE;
@@ -725,72 +725,41 @@ fn print_self_harm() {
 const ARM_TRIES: usize = 16;
 const ARM_SECONDS: f64 = 3.0;
 
-/// A fighter lying on the floor keeps its joints
-/// (`Materials::joint_floor_passes`): moved by random aims, alone, it comes
-/// down on its arms again and again, and the floor, putting an arm back after
-/// the shoulder's hold in each pass, passes only a part of its push on to the
-/// trunk behind it, so that the shoulder is squeezed open and may slip (and
-/// the whole fighter fly apart a moment later). Held again against where the
-/// floor has put the arm, it stays shut, and so does every other joint.
+/// A fighter lying on the floor keeps its joints: moved by random aims, alone,
+/// it comes down on its arms again and again. While its joints were solved one by
+/// one, the floor, putting an arm back after the shoulder's hold in each pass,
+/// passed only a part of its push on to the trunk behind it, so that the shoulder
+/// was squeezed open and slipped now and then (and the whole fighter flew apart a
+/// moment later). A skeleton solved whole slips at no joint.
 #[test]
 fn a_fighter_lying_on_its_arm_keeps_its_shoulder() {
     judge_lying_on_an_arm(&[]).settle();
-    judge_lying_on_an_arm(&joint_by_joint()).settle();
 }
 
-/// Which try slips a joint changes with any change to the body, and only one
-/// in seven does, so the tries are judged together, by how many steps their
-/// joints were pulled near to slipping: on 17 sound bodies 0 to 2, and 10 to
-/// 25 held once a pass.
 pub(super) fn judge_lying_on_an_arm(changed: &Changed) -> Judged {
     let mut judged = Judged::default();
-    let mut thrashed = |how: &str, passes: Option<&str>| -> Tally {
-        let mut settings = changed.to_vec();
-        settings.extend(passes.map(|passes| ("joint_floor_passes".into(), passes.into())));
-        let started = start(Company::Alone, &settings);
-        let mut all = Tally::default();
-        for (index, (_, tally)) in all_in_order(ARM_TRIES, |index| {
-            try_once(started.clone(), 1 + index as u64, ARM_SECONDS, false)
-        })
-        .into_iter()
-        .enumerate()
-        {
-            judged.fall(format!(
-                "try {} {how}: joints near slipping on {} steps, {} hurt",
-                index + 1,
-                tally.near_slipping(),
-                tally.self_inflicted()
-            ));
-            all.add(tally);
-        }
-        all
-    };
-    let held = thrashed("as built", None);
-    // A skeleton solved whole slips at no joint, however it is held.
-    if start(Company::Alone, changed).one_skeleton.is_some() {
-        judged.number(
-            held.self_inflicted() == 0 && held.near_slipping() == 0,
-            format!(
-                "in {ARM_TRIES} tries {} joints or bones gave way and joints were near slipping on {} steps",
-                held.self_inflicted(),
-                held.near_slipping()
-            ),
-        );
-        return judged;
+    let started = start(Company::Alone, changed);
+    let mut held = Tally::default();
+    let tries = all_in_order(ARM_TRIES, |index| {
+        try_once(started.clone(), 1 + index as u64, ARM_SECONDS, false)
+    });
+    for (index, (_, tally)) in tries.into_iter().enumerate() {
+        judged.fall(format!(
+            "try {}: joints near slipping on {} steps, {} hurt",
+            index + 1,
+            tally.near_slipping(),
+            tally.self_inflicted()
+        ));
+        held.add(tally);
     }
-    let once = thrashed("held once a pass", Some("0"));
-    let (near, near_once) = (held.near_slipping(), once.near_slipping());
     judged.number(
-        held.self_inflicted() == 0 && 3 * near <= near_once,
+        held.self_inflicted() == 0 && held.near_slipping() == 0,
         format!(
-            "in {ARM_TRIES} tries {} joints or bones gave way and joints were near slipping on {near} steps; held once a pass, {} and {near_once}",
+            "in {ARM_TRIES} tries {} joints or bones gave way and joints were near slipping on {} steps",
             held.self_inflicted(),
-            once.self_inflicted()
+            held.near_slipping()
         ),
     );
-    judged.ask(near_once >= 6, || {
-        format!("held once a pass the joints were near slipping on only {near_once} steps: these tries show nothing")
-    });
     judged
 }
 
