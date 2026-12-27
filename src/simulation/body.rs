@@ -106,7 +106,9 @@ pub(super) fn bone_strength(part: BonePart) -> f64 {
         BonePart::Spine => FOREARM * 1.39,
         BonePart::Pelvis => FOREARM * 1.25,
         BonePart::Hand => FOREARM * 0.83,
-        BonePart::Foot => FOREARM * 0.9,
+        // Half of ten feet that bore a body's weight broke under 3.56 kN dropped on
+        // them (Kalra et al. 2023), against the forearm's 1.37 kN.
+        BonePart::Foot => FOREARM * 2.6,
         BonePart::Breastbone => super::rib_cage::BREASTBONE_STRONG,
         // A collarbone breaks under about as much as a forearm's two bones; the
         // blade lies deep in muscle and hardly ever does.

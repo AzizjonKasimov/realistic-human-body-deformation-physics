@@ -345,16 +345,25 @@ impl World {
             self.measure_outline_wrap(false);
         }
         let turns = self.bone_turns();
-        let answered: Vec<bool> = (0..self.bodies.len())
-            .map(|body| self.materials.skin_hold_answered || self.knocked_out(body))
+        // Which sheets of each body's flesh have their hold given back.
+        let mut answer: Vec<Vec<bool>> = (0..self.bodies.len())
+            .map(|body| {
+                let all = self.materials.skin_hold_answered || self.knocked_out(body);
+                vec![all; crate::profile::Part::BY_SHEET.len()]
+            })
             .collect();
-        let mut answer: Vec<(u8, u8)> = (self.bones.iter())
-            .filter(|bone| bone.fractured || answered.get(usize::from(bone.body)) == Some(&true))
-            .map(|bone| (bone.body, bone.sheet))
-            .collect();
-        answer.dedup();
+        for bone in self.bones.iter().filter(|bone| bone.fractured) {
+            let sheets = answer.get_mut(usize::from(bone.body));
+            if let Some(given) = sheets.and_then(|of| of.get_mut(usize::from(bone.sheet))) {
+                *given = true;
+            }
+        }
+        let given_back = |point: &Point| -> bool {
+            let sheets = answer.get(usize::from(point.body));
+            sheets.is_some_and(|of| of.get(usize::from(point.sheet)) == Some(&true))
+        };
         self.outline_back.clear();
-        if !answer.is_empty() {
+        if answer.iter().flatten().any(|&given| given) {
             self.outline_back
                 .resize(self.bones.len(), (Vec2::default(), 0.0));
         }
@@ -369,6 +378,7 @@ impl World {
                 continue;
             }
             let binding = hold.posture;
+            let gives_back = given_back(&point);
             let mut wrap = Vec2::default();
             let mut held = 0.0;
             for slot in 0..2 {
@@ -383,7 +393,7 @@ impl World {
                 };
                 wrap = add(wrap, load);
                 held += weight;
-                if answer.contains(&(point.body, point.sheet)) {
+                if gives_back {
                     let held = &self.bones[bone];
                     let lever =
                         subtract(point.previous, midpoint(held.previous_a, held.previous_b));
