@@ -4763,9 +4763,10 @@ landed,struck";
 
     /// Stood a few seconds asking for nothing, both fighters stand, mirror
     /// images of each other, their hips held by nothing but their AIs: to
-    /// the rounding, which grows to a ten-thousandth of a pixel in 3 s. From
-    /// engine v0.23 to v0.40 they came 1.6 px apart: the second fighter's
-    /// muscles began switched on the wrong way round (`World::mirrored`).
+    /// the rounding, which grows to a ten-thousandth of a pixel in 3 s. On
+    /// engine v0.23's body they came 1.6 px apart, and on v0.41's 0.7 in the
+    /// first step: the second fighter's muscles began switched on the wrong way
+    /// round (`World::mirrored`).
     #[test]
     fn two_fighters_the_ai_moves_stand_as_mirror_images() {
         let mut world = fighters();
