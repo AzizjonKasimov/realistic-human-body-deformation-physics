@@ -117,16 +117,16 @@ In the engine a break comes out open only when the blow goes far enough past the
 | Flesh over the knuckles | No study measures it: the skin of the back of the hand is 1-1.5 mm thick and the extensor tendon's hood over a knuckle 1.5-2, about 3.5 mm in all | An estimate from those parts. |
 | How far flesh over bone gives | Skin and fat stiffen sharply as they are pressed, the faster the more, and the face's flesh is only a short cushion in front of the bone; no study gives how far it gives before bone meets bone, taken as 50-70% of its thickness | Comley and Fleck 2012, [Int J Impact Eng](https://doi.org/10.1016/j.ijimpeng.2011.12.009); Huempfner-Hierl et al. 2015, [Head Face Med](https://doi.org/10.1186/s13005-015-0078-5). *From a research summary.* |
 
-**In the engine: the belly.** The sandbox boxer's belly is a bag, as a real one is (`src/simulation/belly.rs`): insides that cannot be squeezed smaller, at 88 kPa, and a front wall that pulls 30 N for each 1% it is stretched, held at the breastbone and at the pelvis. The two were set by letting weights go at him with nothing behind them, rods as wide as he is, and holding how hard he pushes back and how deep they get to the bars above (`print_pressed_belly`; the test `a_belly_gives_as_far_as_a_real_one`):
+**In the engine: the belly.** A fighter's belly is a bag, as a real one is (`src/simulation/belly.rs`): insides that cannot be squeezed smaller, at 15 kPa, and a front wall that pulls 15 N for each 1% it is stretched, held at the breastbone and at the pelvis. The two were set by letting weights go at him with nothing behind them, rods as wide as he is, and holding how hard he pushes back and how deep they get to the bars above (`print_pressed_belly`; the test `a_belly_gives_as_far_as_a_real_one`):
 
 | Weight | How deep it goes | Into a belly of 21 to 27 kN/m |
 | --- | --- | --- |
-| Sledgehammer, 5.6 kg with the arms' share, 2.5 m/s, 17 J | 51 mm (99 before) | 36 to 41, and more for its soft first 45 mm |
-| The same at 5 m/s, 70 J | 72 mm (125) | 72 to 82 |
-| The same at 10 m/s, 280 J | 109 mm (180) | 144 to 163, less at a speed at which a belly is firmer |
-| Fist, 2.9 kg, 8.5 m/s, 105 J | 91 mm (154) | 88 to 100 |
-| Bar, 32 kg, 3 m/s, 144 J | 89 mm (165) | 103 to 117 |
-| Cavanaugh's bar, 32 kg, 6.1 m/s | 1.3, 1.6 and 2.0 kN at 40, 60 and 80 mm; before, it went through him at 1.1 kN | 0.8 to 1.1, 1.3 to 1.6, and 1.7 to 2.2 kN |
+| Sledgehammer, 5.6 kg with the arms' share, 2.5 m/s, 17 J | 54 mm (99 with neither) | 36 to 41, and more for its soft first 45 mm |
+| The same at 5 m/s, 70 J | 78 mm (125) | 72 to 82 |
+| The same at 10 m/s, 280 J | 107 mm (180) | 144 to 163, less at a speed at which a belly is firmer |
+| Fist, 2.9 kg, 8.5 m/s, 105 J | 90 mm (154) | 88 to 100 |
+| Bar, 32 kg, 3 m/s, 144 J | 91 mm (165) | 103 to 117 |
+| Cavanaugh's bar, 32 kg, 6.1 m/s | 1.2, 1.4 and 2.9 kN at 40, 60 and 80 mm; with neither, it went through him at 1.1 kN | 0.8 to 1.1, 1.3 to 1.6, and 1.7 to 2.2 kN |
 
 Past about 10 cm the rod nears his backbone and he pushes back harder. Whole pieces cut from the front wall of dead bodies stretch 11 to 32% at 16 N (Junge et al. 2001, [Hernia](https://doi.org/10.1007/s100290100019)), and the sheath of its straight muscles is 14 cm wide and 22 cm long from the breastbone to the pubic bone (DeGeorge et al. 2017, [Ann Plast Surg](https://doi.org/10.1097/SAP.0000000000001029)); a boxer's muscles tense his more. Blunt blows split skin over bone, and nothing hard lies behind the front of a belly: a blow presses its flesh a fifth as hard as flesh over bone, by the root of the two stiffnesses (24 and 600 kN/m), and crushes none of it. So a slow hammer, a bat and a fist leave it closed in all of 45 runs each, and a hard swing of the hammer in most.
 
@@ -158,8 +158,8 @@ The body's tissue weighs and stretches as real tissue does (`src/simulation/tiss
 
 | What | The fighter | People |
 |---|---|---|
-| A belly tensed to a third of its strength, pressed slowly | 132 and 185 N, 30 and 40 mm in; relaxed 51 and 53: 2.6 and 3.5 times | 2.2 to 2.9 times, 25 to 30 mm in |
-| A fist's weight, 2.9 kg, at 6 m/s into the belly | 106 mm in relaxed, 90 at a third of its strength, 69 at its hardest | Not found |
+| A belly tensed to a third of its strength, pressed slowly | 203 and 421 N, 25 and 30 mm in; relaxed 82 and 149: 2.5 and 2.8 times | 2.2 to 2.9 times, 25 to 30 mm in |
+| A fist's weight, 2.9 kg, at 6 m/s into the belly | 72 mm in relaxed, 57 at a third of its strength, 48 at its hardest | Not found |
 | A forearm stopped at once from 1 m/s along itself | Its flesh swings 6.7 mm at 18.5 Hz, and tensed to a third 2.7 mm at 34 Hz | Up to 17 mm at 14 and 20 Hz, striking something hard; half as far tensed |
 
 ## The standing body

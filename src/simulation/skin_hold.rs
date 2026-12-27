@@ -847,15 +847,19 @@ impl World {
     }
 
     /// Whether edge `edge` of outline `outline` is whole skin that holds a
-    /// bone in: its spring not torn or cut, and both its points flesh.
+    /// bone in: its spring not torn or cut, and both its points flesh of the
+    /// body still. A scrap cut off it holds nothing: three grams of skin on the
+    /// floor kept in the spine of a fighter sinking onto them, and were shot
+    /// across the ring.
     fn skin_edge_whole(&self, outline: usize, edge: usize) -> bool {
         let loop_ = &self.outlines[outline];
         let points = loop_.points();
         let count = points.len();
+        let holds = |point: usize| is_flesh(&self.flesh, point) && !self.has_come_off(point);
         loop_.edge_spring(edge).is_some_and(|spring| {
             !self.springs[spring].broken
-                && is_flesh(&self.flesh, points[edge])
-                && is_flesh(&self.flesh, points[next_around(edge, count)])
+                && holds(points[edge])
+                && holds(points[next_around(edge, count)])
         })
     }
 

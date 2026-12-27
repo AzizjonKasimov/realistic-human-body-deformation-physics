@@ -5915,15 +5915,11 @@ impl World {
             }
             let skin = self.points[attachment.skin_point];
             let muscle = self.points[attachment.muscle_point];
-            // A shoulder's (`shoulders.rs`) where the substep began: by now the skin of
-            // an outline has been pushed out against its own pull
-            // (`pull_outline_round`), up to 21 px on a shoulder's light points, and is
-            // not yet drawn back, which alone tore a tie there as a punch began.
-            let delta = if fighter::shoulder_sheet(skin.sheet) {
-                subtract(muscle.previous, skin.previous)
-            } else {
-                subtract(muscle.position, skin.position)
-            };
+            // Where the substep began: by now the skin of an outline has been pushed out
+            // against its own pull (`pull_outline_round`), up to 21 px on a light point,
+            // and is not yet drawn back. Judged so, a tie at a shoulder tore as a punch
+            // began, and three at the hollow of the throat as he hammered the air.
+            let delta = subtract(muscle.previous, skin.previous);
             let len = hypot(delta.x, delta.y);
             if len < EPSILON {
                 continue;

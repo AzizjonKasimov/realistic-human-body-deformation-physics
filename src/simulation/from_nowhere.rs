@@ -1,6 +1,6 @@
 //! Nothing inside a body can push it as a whole: what one part of it gives
-//! another, the other gives back (Newton's third law). A lone boxer high in
-//! the air, where only his weight and the air can, tells whether a phase of
+//! another, the other gives back (Newton's third law). A lone boxer high off
+//! the floor, weightless and with no air round him, tells whether a phase of
 //! the solver breaks that. Tests only.
 //!
 //! Three kinds did. The skin's hold (`World::pull_outline_round`) pushed skin
@@ -14,12 +14,9 @@
 use super::*;
 use crate::scenarios::{run_on, Gesture, Play, Scenario, SCENARIO_WIDTH};
 
-/// What only the world outside a body can give it: gravity and the air's drag.
-const FROM_OUTSIDE: &str = "integrate";
-
-/// Plays `gesture` on a lone boxer, lifts him high off the floor, and tells
-/// how hard each phase then pushed him as a whole over a third of a second, in
-/// newtons. What moves his bones leaves the flesh on them to follow in a phase
+/// Plays `gesture` on a lone boxer, lifts him high off the floor, where he
+/// weighs nothing and no air holds him, and tells how hard each phase then
+/// pushed him as a whole over a third of a second, in newtons. What moves his bones leaves the flesh on them to follow in a phase
 /// of its own, so only together do they balance.
 fn pushes_in_the_air(gesture: &str) -> Vec<(&'static str, Vec2)> {
     let play = Play::Gesture(Gesture::parse(gesture).expect("a gesture"));
@@ -42,6 +39,10 @@ fn pushes_in_the_air(gesture: &str) -> Vec<(&'static str, Vec2)> {
             lift(end);
         }
     }
+    world.raise_skeletons(up);
+    world.materials.gravity = 0.0;
+    world.materials.linear_drag = 0.0;
+    world.materials.bone_damping = 1.0;
     let (dt, steps) = (world.materials.fixed_dt, 20);
     let idle = InputState::default();
     // The floor's holds on his feet let go in the first step.
@@ -72,21 +73,19 @@ const PLAYS: [(&str, &str); 4] = [
 ];
 
 /// How hard his own parts pushed him as a whole, of what `pushes_in_the_air`
-/// tells: everything but gravity and the air.
+/// tells.
 fn of_his_own(pushes: &[(&'static str, Vec2)]) -> Vec2 {
-    (pushes.iter())
-        .filter(|(name, _)| *name != FROM_OUTSIDE)
-        .fold(Vec2::default(), |sum, (_, push)| add(sum, *push))
+    (pushes.iter()).fold(Vec2::default(), |sum, (_, push)| add(sum, *push))
 }
 
-/// A whole boxer's parts push him by under 2 N; the skin's hold alone, with
+/// A whole boxer's parts push him by 1 to 4 N; the skin's hold alone, with
 /// nothing pushing back, did by 49, and by 92 once he was stabbed, and the
 /// cords at his joints by 17 after a long stance. A stabbed one is still pushed
-/// by some 20 N, 3% of his weight, all of it as the fibres give again what
+/// by some 13 N, 2% of his weight, all of it as the fibres give again what
 /// they pulled with a substep before; why is not found yet.
 #[test]
 fn nothing_inside_a_boxer_pushes_him_as_a_whole() {
-    let limits = [5.0, 5.0, 45.0, 5.0];
+    let limits = [5.0, 5.0, 20.0, 5.0];
     let pushed = on_all_cores::all_in_order(PLAYS.len(), |index| {
         of_his_own(&pushes_in_the_air(PLAYS[index].1))
     });

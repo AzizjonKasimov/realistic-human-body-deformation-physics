@@ -139,6 +139,10 @@ pub(super) struct BoneTouch {
     /// newtons a metre.
     room: f64,
     stiffness: f64,
+    /// How far of that it was pressed already as the tool came upon the bone from
+    /// where it does not count ([`in_the_hip`]), which pushes nothing: with all of it
+    /// pushing at once, a weight sliding down into the crease of a hip was flung out.
+    passed: f64,
     /// How readily the two part, pushed there: one over the mass between them.
     gives: f64,
     /// The impulse the flesh has pushed them apart with, and that of the two
@@ -509,6 +513,11 @@ impl World {
                 if let (true, Some(before)) = (warm, before) {
                     (touch.spring, touch.impulse) = (before.spring, before.impulse);
                 }
+                let of = &self.bones[bone];
+                if of.part == BonePart::Thigh && !of.fractured {
+                    let pressed = (touch.room - touch.gap).clamp(0.0, touch.room);
+                    touch.passed = before.map_or(pressed, |before| before.passed.min(pressed));
+                }
                 Some(touch)
             })
             .collect();
@@ -540,6 +549,7 @@ impl World {
             gap: out.gap,
             room: out.room,
             stiffness: stiffness_over(self.bones[bone].part, press.stiffness, out.real),
+            passed: 0.0,
             gives: 1.0 / piece.mass + turns * turns / piece.inertia + 1.0 / press.inertia,
             piece,
             spring: 0.0,
@@ -612,7 +622,7 @@ impl World {
             let mass = 1.0 / touch.gives;
             // The flesh over it gives as a spring, from where the tool touches
             // the skin, until it is as flat as it gets.
-            let pressed = (touch.gap - touch.room).max(-touch.room);
+            let pressed = (touch.gap - touch.room).max(-touch.room) + touch.passed;
             let mut spring = 0.0;
             if pressed + speed * h < 0.0 {
                 let softness = Softness::of_spring(touch.stiffness, mass, FLESH_DAMPING, h);

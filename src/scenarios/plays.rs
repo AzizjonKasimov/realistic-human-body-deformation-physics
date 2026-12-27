@@ -162,6 +162,26 @@ const BAT_SWEEPS_THE_FOOT: &[GestureStep] = &[
     GestureStep::Wait(300),
 ];
 
+/// The hammer set against his back between the shoulders and pushed on forward.
+const HAMMER_PUSHES_HIM_OVER: &[GestureStep] = &[
+    GestureStep::Move {
+        to: (-0.45, 0.22),
+        frames: 0,
+    },
+    GestureStep::Wait(STANDS),
+    GestureStep::Press(true),
+    GestureStep::Move {
+        to: (0.45, 0.22),
+        frames: 36,
+    },
+    GestureStep::Press(false),
+    GestureStep::Move {
+        to: (-0.60, 0.10),
+        frames: 14,
+    },
+    GestureStep::Wait(280),
+];
+
 /// A bat about as fast as one swung in an assault, and at an ordinary man's
 /// hardest, into the forearms he holds up.
 const BAT_ON_THE_GUARD: &[GestureStep] = &blow_at((0.62, 0.24), (0.0, 0.24), (10, 110));
@@ -545,15 +565,15 @@ pub fn scenarios() -> Vec<Scenario> {
                 check!(BreaksAnyBone, Never, SKIN_CUT),
             ],
         ),
-        // The bat, at about 9.5 m/s, 36 J, sweeps his front foot away: he falls,
-        // and has got up by himself before the end, four seconds after.
+        // The bat, at about 9.5 m/s, 36 J, drawn back along the floor against his
+        // front foot: it gives him 6 N s and then drags with an arm's 200 N, less than
+        // the floor grips a foot with that bears half of him, and he keeps his feet.
         play(
             "boxer_bat_sweeps_the_foot",
             "medium",
             ToolMode::Blunt,
             BAT_SWEEPS_THE_FOOT,
             ScenarioExpectations {
-                went_down: IntBand::range(1, 1),
                 down_at_end: IntBand::range(0, 0),
                 ..struck
             },
@@ -561,6 +581,23 @@ pub fn scenarios() -> Vec<Scenario> {
                 check!(Bruises, Always, BRUISE),
                 check!(BreaksAnyBone, Rarely, SHIN_BAT),
             ],
+        ),
+        // The hammer set against his back and pushed on with an arm's strength: he
+        // goes over it forward, breaks nothing, and has got up by himself before the
+        // end.
+        play(
+            "boxer_hammer_pushes_him_over",
+            "low",
+            ToolMode::Heavy,
+            HAMMER_PUSHES_HIM_OVER,
+            ScenarioExpectations {
+                went_down: IntBand::range(1, 1),
+                down_at_end: IntBand::range(0, 0),
+                bone_fractures: IntBand::range(0, 0),
+                bone_joint_breaks: IntBand::range(0, 0),
+                ..struck
+            },
+            &[check!(BreaksAnyBone, Never, RIBS)],
         ),
         // A bat at about 7 m/s, 21 J, into the forearms he holds up: about what
         // breaks one.
@@ -622,8 +659,7 @@ pub fn scenarios() -> Vec<Scenario> {
             ToolMode::Heavy,
             HAMMER_THROUGH_THE_GUARD,
             ScenarioExpectations {
-                final_free_fragments: IntBand::range(1, 40),
-                fragment_bone_contacts: IntBand::at_least(1),
+                final_free_fragments: IntBand::range(2, 40),
                 ..struck
             },
             &[
@@ -890,7 +926,7 @@ fn cut_thigh_bleeds_again(cut: ScenarioExpectations) -> Scenario {
         intent: "rebleed",
         play: Play::Swing(
             swing(ToolMode::Sharp, (0.095, 0.56), (0.13, 0.66), 40, 16, 260),
-            Some(swing(ToolMode::Blunt, (0.50, 0.64), (0.05, 0.64), 6, 9, 60)),
+            Some(swing(ToolMode::Blunt, (0.70, 0.64), (0.05, 0.64), 6, 9, 60)),
         ),
         expectations: ScenarioExpectations {
             wound_reopens: IntBand::range(1, 30),

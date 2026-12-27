@@ -85,7 +85,7 @@ pub(super) const SWITCH_OFF: f64 = 0.05;
 fn limp_damping(place: usize) -> f64 {
     match HINGES[place].split_once('_') {
         Some((_, "shoulder")) => 0.39,
-        Some((_, "elbow")) => 0.05,
+        Some((_, "elbow")) => 0.09,
         Some((_, "hip")) => 2.24,
         Some((_, "knee")) => 0.3,
         Some((_, "ankle")) => 0.1,
@@ -219,16 +219,21 @@ fn joint_holds(beyond: BonePart) -> Option<JointHolds> {
 /// as any other.
 const JOINT_FEELS: f64 = 0.004;
 
-/// How far a piece moved and turned about its middle, for its bone's ends to
+/// How far a piece moved and turned about its middle, `centre`, for its bone's ends to
 /// have moved by `moved` from where they lay at `was`.
+///
+/// A bone that turns draws its ends in toward each other from where they would fly on
+/// to, and so its flesh: told where the bone's own middle went alone, that of a head,
+/// 3 cm before its bone, flew on outward, and its ties pushed a boxer struck there
+/// forward by 60 N from nowhere (2026-12-27, `struck.rs`).
 fn as_one_piece(was: [Vec2; 2], moved: [Vec2; 2], centre: Vec2) -> (Vec2, f64) {
     let along = subtract(was[1], was[0]);
     let long = dot(along, along).max(EPSILON);
-    let turn = cross(along, subtract(moved[1], moved[0])) / long;
-    let middle = lerp(was[0], was[1], 0.5);
-    let shift = lerp(moved[0], moved[1], 0.5);
-    let swung = scale(soft::perpendicular(subtract(middle, centre)), turn);
-    (subtract(shift, swung), turn)
+    let apart = subtract(moved[1], moved[0]);
+    let (turn, drawn) = (cross(along, apart) / long, dot(along, apart) / long);
+    let from = subtract(centre, lerp(was[0], was[1], 0.5));
+    let goes = add(scale(soft::perpendicular(from), turn), scale(from, drawn));
+    (add(lerp(moved[0], moved[1], 0.5), goes), turn)
 }
 
 /// How a piece's motion moves what lay at `at`.
@@ -715,7 +720,7 @@ impl World {
 
     /// Slips joint `index` of a skeleton out of place, or puts it out, loaded with
     /// `share` of what puts it out.
-    fn loosen_joint(&mut self, index: usize, share: f64) {
+    pub(super) fn loosen_joint(&mut self, index: usize, share: f64) {
         let joint = self.bone_joints[index];
         let out = share >= 1.0;
         let Some(mut one) = self.one_skeleton.take() else {

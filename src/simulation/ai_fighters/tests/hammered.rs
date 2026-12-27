@@ -3,7 +3,7 @@
 //!
 //! The sandbox's boxer alone, his two punch keys pressed again before the last
 //! punch is home, his jab's, his cross's, or both at once, for five seconds:
-//! the plays of `hammering_the_punch_keys_puts_out_no_joint_and_hurts_little`,
+//! the plays of `hammering_the_punch_keys_never_hurts_him`,
 //! which only counts how many hurt him. This says where he gives way, and how
 //! near he comes to it. As he tucks his chin to punch, the corner between it
 //! and his chest closes, and the flesh in the corner drags the chest's muscle

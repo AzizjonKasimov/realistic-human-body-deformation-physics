@@ -172,7 +172,9 @@ impl World {
     /// back, and tore whole skin there.
     pub(super) fn measure_outline_wrap(&mut self, built: bool) {
         let homes: Vec<Vec2> = self.points.iter().map(|point| point.home).collect();
-        let (force, broken) = self.skin_pull(&homes);
+        // A shoulder's skin rests as the shoulder has slid. Measured so from where it was
+        // built, a slit in it was held against 1,300 times its weight, and flew off.
+        let (force, broken) = self.with_shoulders_as_built(|world| world.skin_pull(&homes));
         let joined = self.skin_joined_to_body();
         let before: Vec<Vec2> = self.point_holds.iter().map(|hold| hold.wrap).collect();
         for hold in &mut self.point_holds {

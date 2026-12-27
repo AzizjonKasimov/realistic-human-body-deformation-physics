@@ -44,14 +44,6 @@ fn hammering(dice: &mut Dice) -> Play {
     })
 }
 
-/// In how many of 48 runs the hammering hurts him: a known gap. As he tucks
-/// his chin to punch, the corner between it and his chest closes, where a
-/// real throat's skin folds. His is one piece of flesh, whose triangle in the
-/// corner turns inside out, and the skin drags the chest's muscle down until
-/// a tie to the breastbone or a fibre there lets go (9 of the 14). In the
-/// other five he loses his balance, and the fall tears a little.
-const HURT_OF_48: usize = 14;
-
 /// What `play` did to the body that threw its punches, in words: what must
 /// never happen, and what is torn or bruised.
 fn done_by(play: Play) -> [Vec<String>; 2] {
@@ -95,11 +87,10 @@ fn done_by(play: Play) -> [Vec<String>; 2] {
 }
 
 /// However his punch keys are hammered, he never puts out or tears a joint,
-/// breaks a bone, or does what no body can, and he tears or bruises himself
-/// in no more runs than he does today (`HURT_OF_48`). `RP_PUNCHES=300` plays
-/// more runs.
+/// breaks a bone, or does what no body can, and he neither tears nor bruises
+/// himself. `RP_PUNCHES=300` plays more runs.
 #[test]
-fn hammering_the_punch_keys_puts_out_no_joint_and_hurts_little() {
+fn hammering_the_punch_keys_never_hurts_him() {
     let runs = env::var("RP_PUNCHES").map_or(48, |runs| runs.parse().expect("a number of runs"));
     let mut dice = Dice(1);
     let plays: Vec<Play> = (0..runs).map(|_| hammering(&mut dice)).collect();
@@ -118,12 +109,10 @@ fn hammering_the_punch_keys_puts_out_no_joint_and_hurts_little() {
         never.len(),
         never.join("\n")
     );
-    let most = (runs * HURT_OF_48).div_ceil(48);
     assert!(
-        hurt.len() <= most,
-        "{} of {runs} runs hurt him, where {most} did:\n{}",
+        hurt.is_empty(),
+        "{} of {runs} runs hurt him:\n{}",
         hurt.len(),
         hurt.join("\n")
     );
-    println!("{} of {runs} runs hurt him (a known gap)", hurt.len());
 }

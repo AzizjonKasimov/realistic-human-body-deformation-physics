@@ -2208,7 +2208,8 @@ pub fn active_fluid_count(world: &World) -> i32 {
         .count() as i32
 }
 
-/// Broken pieces and splinters, which move on their own.
+/// Broken pieces and splinters: a broken arm's two halves, which hinge where it
+/// broke, a rib's, and the chips that lie loose in the flesh.
 pub fn free_fragment(bone: &BoneSegment) -> bool {
     !bone.pinned && (bone.fractured || bone.splinter)
 }

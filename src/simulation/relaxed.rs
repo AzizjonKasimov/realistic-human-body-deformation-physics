@@ -283,11 +283,8 @@ fn hang_hurt(hurts: &[Hurt], seconds: f64) -> (Vec<f64>, Vec<(&'static str, Vec2
     );
     for hurt in hurts {
         match hurt {
-            Hurt::ShoulderSlipped => {
-                world.bone_joints[shoulder].subluxated = true;
-                world.bone_joints[shoulder].subluxation = 0.5;
-            }
-            Hurt::ElbowTorn => world.bone_joints[elbow].broken = true,
+            Hurt::ShoulderSlipped => world.loosen_joint(shoulder, 0.7),
+            Hurt::ElbowTorn => world.loosen_joint(elbow, 1.0),
             Hurt::ForearmBroken => {
                 let toward = Vec2 { x: -1.0, y: 0.0 };
                 world.fracture_bone(rig.forearms[0], 0.5, toward, 4000.0);
@@ -295,31 +292,20 @@ fn hang_hurt(hurts: &[Hurt], seconds: f64) -> (Vec<f64>, Vec<(&'static str, Vec2
         }
     }
     world.let_limb_go(0, limb);
-    let of_the_arm = |world: &World, bone: usize| world.bones[bone].limb == limb;
-    let bones: Vec<(usize, [Vec2; 2])> = (0..world.bones.len())
-        .filter(|&index| !of_the_arm(&world, index))
-        .map(|index| (index, [world.bones[index].a, world.bones[index].b]))
+    let arm: Vec<usize> = (0..world.bones.len())
+        .filter(|&index| world.bones[index].limb == limb)
         .collect();
-    let sheets: Vec<u8> = (world.bones.iter())
-        .filter(|bone| bone.limb == limb)
-        .map(|bone| bone.sheet)
-        .collect();
+    world.hold_skeleton_but(&arm);
+    let sheets: Vec<u8> = arm.iter().map(|&bone| world.bones[bone].sheet).collect();
     let points: Vec<(usize, Vec2)> = (0..world.points.len())
         .filter(|&index| !sheets.contains(&world.points[index].sheet))
         .map(|index| (index, world.points[index].position))
         .collect();
-    for (index, _) in &bones {
-        world.bones[*index].mass *= 1000.0;
-    }
     let mut hang = Vec::new();
     let steps = (seconds / dt) as usize;
     for step in 0..steps {
         if step + 60 == steps {
             world.weigh_pushes(true);
-        }
-        for &(index, [a, b]) in &bones {
-            let bone = &mut world.bones[index];
-            (bone.a, bone.b, bone.previous_a, bone.previous_b) = (a, b, a, b);
         }
         for &(index, at) in &points {
             let point = &mut world.points[index];

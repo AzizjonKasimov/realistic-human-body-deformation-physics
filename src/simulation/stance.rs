@@ -1430,16 +1430,7 @@ mod tests {
                     (bone.part, bone.limb) == (ARM[first], limb)
                 };
                 let joint = world.bone_joints.iter().position(of).expect("a joint");
-                // All that hangs on the joint pulled three times its rest gap
-                // off it, it tears, and no other.
-                let away = 3.0 * world.bone_joints[joint].rest.max(1.0);
-                for bone in &mut world.bones {
-                    if bone.limb == limb && ARM[first..].contains(&bone.part) {
-                        bone.a.x += away;
-                        bone.b.x += away;
-                    }
-                }
-                world.judge_bone_joints();
+                world.loosen_joint(joint, 1.0);
                 let torn: Vec<usize> = (0..world.bone_joints.len())
                     .filter(|&index| world.bone_joints[index].broken)
                     .collect();

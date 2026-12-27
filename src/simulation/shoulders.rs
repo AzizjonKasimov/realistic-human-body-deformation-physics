@@ -169,6 +169,8 @@ pub(super) struct Shoulder {
     fibers: Vec<Rests<1>>,
     fat: Vec<Rests<1>>,
     triangles: Vec<Rests<2>>,
+    /// Where the shoulder lay, among [`SLID`]'s places, when those rests were last set.
+    rests_at: (usize, f64),
     /// The blade's muscles that push it forward and that pull it back.
     muscles: [MuscleGroup; 2],
 }
@@ -199,6 +201,12 @@ impl Rests<2> {
         let [p, q] = [0, 1].map(|corner| off_at(self.from[corner], &self.along[corner], slid));
         0.5 * (p.0 * q.1 - p.1 * q.0)
     }
+}
+
+/// Adds to `rests` the rest of `copy`, which is that of `from`, if it is there.
+fn copy_rests<const N: usize>(rests: &mut Vec<Rests<N>>, from: usize, copy: usize) {
+    let found = rests.iter().find(|rests| rests.index == from).cloned();
+    rests.extend(found.map(|of| Rests { index: copy, ..of }));
 }
 
 impl Shoulders {
@@ -507,6 +515,7 @@ impl World {
                 fibers,
                 fat,
                 triangles,
+                rests_at: at_first,
                 muscles: [MuscleGroup::tiring(SHOULDER, BLADE_FASTEST); 2],
             }
         });
@@ -640,10 +649,36 @@ impl World {
     /// each was told of the change twice, and the flesh burst within a tenth of a
     /// second of the first punch.
     fn rest_shoulders(&mut self, h: f64) {
+        self.rest_shoulders_at(|shoulder, joints| shoulder.goes(joints, h)[0]);
+    }
+
+    /// Does `with` while the shoulders' flesh rests in the shape it was built in,
+    /// wherever they have slid: what is told from the places it was built at has to
+    /// find it so.
+    pub(super) fn with_shoulders_as_built<T>(&mut self, with: impl FnOnce(&World) -> T) -> T {
+        let now: Vec<(usize, f64)> = (self.shoulders.iter())
+            .flat_map(|of| of.sides.iter().map(|shoulder| shoulder.rests_at))
+            .collect();
+        self.rest_shoulders_at(|shoulder, _| shoulder::between(shoulder.lay));
+        let found = with(self);
+        let mut now = now.into_iter();
+        self.rest_shoulders_at(|shoulder, _| now.next().unwrap_or(shoulder.rests_at));
+        found
+    }
+
+    /// Sets what the flesh of each shoulder rests at to its shape with the shoulder
+    /// where `at` says. A piece cut off it keeps the shape it had: on the floor it
+    /// would grow and shrink with each punch.
+    fn rest_shoulders_at(&mut self, mut at: impl FnMut(&Shoulder, &[BoneJoint]) -> (usize, f64)) {
         let mut shoulders = std::mem::take(&mut self.shoulders);
         for shoulder in shoulders.iter_mut().flat_map(|of| &mut of.sides) {
-            let [slid, _] = shoulder.goes(&self.bone_joints, h);
+            let slid = at(shoulder, &self.bone_joints);
+            shoulder.rests_at = slid;
             for rests in &mut shoulder.fibers {
+                let of = self.springs.get(rests.index).map(|spring| spring.a);
+                if of.is_some_and(|point| self.has_come_off(point)) {
+                    continue;
+                }
                 let long = rests.long(slid);
                 let grown = long / f64::from(rests.was);
                 rests.was = long as f32;
@@ -659,6 +694,10 @@ impl World {
             // them: it grows by as much as they part, and not by as many times (which
             // tore a tie at the neck now and then as a punch began).
             for rests in &mut shoulder.fat {
+                let of = (self.attachments.get(rests.index)).map(|tie| tie.skin_point);
+                if of.is_some_and(|point| self.has_come_off(point)) {
+                    continue;
+                }
                 let long = rests.long(slid);
                 if let Some(tie) = self.attachments.get_mut(rests.index) {
                     tie.rest = (tie.rest + long - f64::from(rests.was)).max(0.0);
@@ -666,6 +705,10 @@ impl World {
                 rests.was = long as f32;
             }
             for rests in &mut shoulder.triangles {
+                let of = self.areas.get(rests.index).map(|area| area.a);
+                if of.is_some_and(|point| self.has_come_off(point)) {
+                    continue;
+                }
                 let large = rests.large(slid);
                 if let Some(area) = self.areas.get_mut(rests.index) {
                     area.rest_area *= large / f64::from(rests.was);
@@ -674,6 +717,33 @@ impl World {
             }
         }
         self.shoulders = shoulders;
+    }
+
+    /// Point `copy`, split off point `from` by a cut or a tear, goes on with its
+    /// shoulder as that does. Left where it was, it hung on the flesh beside it, which
+    /// the shoulder carried off.
+    pub(super) fn copy_shoulder_point(&mut self, from: usize, copy: usize) {
+        for shoulder in self.shoulders.iter_mut().flat_map(|of| &mut of.sides) {
+            let found = shoulder.flesh.iter().find(|(point, _)| *point == from);
+            if let Some(&(_, along)) = found {
+                shoulder.flesh.push((copy, along));
+            }
+        }
+    }
+
+    /// Fiber `copy`, made from fiber `from` by a cut or a tear, rests as that does
+    /// wherever its shoulder slides.
+    pub(super) fn copy_shoulder_fiber(&mut self, from: usize, copy: usize) {
+        for shoulder in self.shoulders.iter_mut().flat_map(|of| &mut of.sides) {
+            copy_rests(&mut shoulder.fibers, from, copy);
+        }
+    }
+
+    /// The same of the area of a triangle a cut left in two.
+    pub(super) fn copy_shoulder_area(&mut self, from: usize, copy: usize) {
+        for shoulder in self.shoulders.iter_mut().flat_map(|of| &mut of.sides) {
+            copy_rests(&mut shoulder.triangles, from, copy);
+        }
     }
 
     /// Each of the world's fighters' shoulders, and each side of it.

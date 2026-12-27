@@ -36,7 +36,7 @@ const CORDS: usize = 6;
 /// judgement. At 20, a punch pulled the cords of its shoulder taut, which,
 /// once they pulled the chest's whole weight, tore the skin off the upper arm
 /// in 36 of 36 runs of hammered punch keys, against none at 40 (2026-12-24,
-/// `hammering_the_punch_keys_puts_out_no_joint_and_hurts_little`).
+/// `hammering_the_punch_keys_never_hurts_him`).
 const SLACK_MM: f64 = 40.0;
 
 /// The hardest a cord pulls, in newtons: six share about a tonne.

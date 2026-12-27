@@ -38,18 +38,23 @@ use super::stance::bone_frame;
 use super::tissue::SOFT_TISSUE_DENSITY;
 use super::*;
 
-/// How hard the belly's insides are to squeeze smaller, in pascals: 60 times
+/// How hard the belly's insides are to squeeze smaller, in pascals: 10 times
 /// as hard as the loose muscle they were. Water hardly gives at all; what gives
 /// in a real belly is its wall at the sides, which this flat figure has not got,
 /// and which bulges out as the front goes in.
-const INSIDES: f64 = 88_000.0;
+///
+/// Flesh that keeps its shape (`Materials::flesh_keeps_shape`) and stands closer
+/// (`Materials::fighter_point_spacing`) is firmer by itself: as hard to squeeze as
+/// before it did (88 kPa, and a wall twice as stiff), the belly pushed back 1.7
+/// times as hard as it should.
+const INSIDES: f64 = 15_000.0;
 
 /// How hard the front wall pulls for being stretched, in newtons for each part
-/// of its length: 30 N at 1%. Whole pieces cut from the wall stretch 11 to 32%
+/// of its length: 15 N at 1%. Whole pieces cut from the wall stretch 11 to 32%
 /// at 16 N (Junge et al. 2001, doi:10.1007/s100290100019), the sheath of its
 /// straight muscles is 14 cm wide and 22 cm long (DeGeorge et al. 2017,
 /// doi:10.1097/SAP.0000000000001029), and a boxer's muscles tense it more.
-const WALL_STIFFNESS: f64 = 3_000.0;
+const WALL_STIFFNESS: f64 = 1_500.0;
 const WALL_DAMPING_RATIO: f64 = 0.3;
 
 /// How hard a blow presses the belly's flesh, as a share of how hard it presses
@@ -918,6 +923,31 @@ mod tests {
             hardest = hardest.max(hardest_pull(world));
         });
         assert!(hardest < 160.0, "{hardest:.0} N");
+    }
+
+    /// A weight pressed slowly into him, wherever, is pushed out no faster than it
+    /// came in. One that slid down into the crease of his hip met his thigh, whose top
+    /// it had passed as part of the hip, as if pressed flat already, and was flung out
+    /// at 2.5 m/s with 190 J from nowhere.
+    #[test]
+    fn a_weight_pressed_into_him_is_not_flung_out() {
+        let downs: Vec<f64> = (0..12).map(|k| 0.30 + 0.03 * f64::from(k)).collect();
+        let out = on_all_cores::all_in_order(downs.len(), |index| {
+            let mut world = create_lone_boxer(Materials::default());
+            let (dt, idle) = (world.materials.fixed_dt, InputState::default());
+            world.let_ram_go(60.0, 0.4, 30.0, downs[index]);
+            let mut fastest = 0.0f64;
+            for _ in 0..40 {
+                world.step(dt, &idle, SCENARIO_WIDTH);
+                let speed = world.ram.as_ref().expect("a weight").velocity.x;
+                fastest = fastest.max(speed * world.mm_per_px() * 0.001);
+            }
+            fastest
+        });
+        println!("flung out at {out:.2?} m/s");
+        for (down, out) in downs.iter().zip(out) {
+            assert!(out < 0.4, "pressed {down:.2} down: out at {out:.2} m/s");
+        }
     }
 
     /// Where the wall is cut through it holds nothing any more, and the rest of

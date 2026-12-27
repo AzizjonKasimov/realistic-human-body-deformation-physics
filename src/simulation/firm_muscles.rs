@@ -48,6 +48,11 @@ use crate::profile::{Hinge, Side};
 /// How many times as stiff again as at rest a muscle's flesh is when it pulls
 /// with all it has.
 const FIRMS: f64 = 10.0;
+/// How soft a firm belly's flesh counts as beside a limb's, for how much its
+/// muscles firm it: so that, tensed to a third, it pushes back 2.5 and 2.8 times as
+/// hard as relaxed, 25 and 30 mm in, where people's do 2.2 to 2.9 times
+/// (`a_tensed_belly_pushes_back_as_a_real_one`).
+const FIRM_BELLY_GIVES: f64 = 0.6;
 /// The same for what holds it on its bone, which rings at 30 Hz with the muscle
 /// at rest (`Materials::bone_tie_hertz`) and at 50 pulling its hardest, the top
 /// of what is measured in people.
@@ -547,6 +552,13 @@ impl World {
             give if give > 0.0 => give,
             _ => 1.0,
         };
+        // A firm belly's wall and insides (`belly.rs`) hold it beside its flesh, which
+        // tenses that much less of it.
+        let belly_gives = if self.materials.firm_belly {
+            gives.max(FIRM_BELLY_GIVES)
+        } else {
+            gives
+        };
         let [lead, rear] = Side::BOTH.map(|side| place(Hinge::Shoulder(side)));
         let [lead_hip, rear_hip] = Side::BOTH.map(|side| place(Hinge::Hip(side)));
         let (bend, lean) = (place(Hinge::Back), place(Hinge::Mid));
@@ -555,7 +567,7 @@ impl World {
                 muscle: Self::muscle("belly", rig.lumbar, vec![(bend, 0, 1.0), (lean, 0, 0.7)]),
                 thickest: 0.45,
                 swells: 0.0,
-                gives,
+                gives: belly_gives,
                 beside: 0.0,
                 flesh: along(beside(&low, true), hips.home_b, ribs.home_b),
             },
@@ -1094,20 +1106,20 @@ mod tests {
     const PRESSES: (f64, f64, f64) = (60.0, 0.4, 30.0);
 
     /// A belly tensed to a third of its strength pushes back at what presses it
-    /// two to four times as hard as a relaxed one, 30 and 40 mm in, as in people:
-    /// 2.2 to 2.9 times, 25 to 30 mm in (Remus et al. 2024). With the muscles'
+    /// two to three and a half times as hard as a relaxed one, 25 and 30 mm in, as
+    /// in people: 2.2 to 2.9 times (Remus et al. 2024). With the muscles'
     /// work left out of it, as before, no harder. And so it is pressed in less than
     /// 1/√2 as far: what a rod gives a belly as it is stopped goes by how hard that
     /// pushes back and by how far in, squared.
     #[test]
     fn a_tensed_belly_pushes_back_as_a_real_one() {
         let (relaxed, tensed) = (pressed(PRESSES, 0.0), pressed(PRESSES, 1.0 / 3.0));
-        for deep in [30.0, 40.0] {
+        for deep in [25.0, 30.0] {
             let [relaxed, tensed] =
                 [&relaxed, &tensed].map(|pushed| push_at(pushed, deep).expect("a rod so far in"));
             let times = tensed / relaxed;
             assert!(
-                (2.0..4.0).contains(&times),
+                (2.0..3.5).contains(&times),
                 "{times:.1} times, {deep} mm in"
             );
         }

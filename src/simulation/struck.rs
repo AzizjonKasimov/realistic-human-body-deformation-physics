@@ -58,6 +58,7 @@ fn lift(world: &mut World, up: f64) {
             end.y -= up;
         }
     }
+    world.raise_skeletons(up);
     world.tool.position.y -= up;
     if let Some(hand) = &mut world.tool.last_hand {
         hand.y -= up;

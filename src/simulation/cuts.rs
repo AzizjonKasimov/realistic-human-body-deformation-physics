@@ -375,7 +375,9 @@ impl World {
                     impulse: 0.0,
                     ..self.areas[area]
                 });
-                area_of.insert(partner, self.areas.len() - 1);
+                let copy = self.areas.len() - 1;
+                area_of.insert(partner, copy);
+                self.copy_shoulder_area(area, copy);
             }
             for fan in fans.iter_mut() {
                 if fan.contains(&index) {
@@ -421,6 +423,7 @@ impl World {
                     },
                     source_hold,
                 );
+                self.copy_shoulder_point(*node, ghost);
                 origin.push(*node);
                 for (&triangle, &member) in fan.iter().zip(&group_of) {
                     if member == Some(group) {
@@ -665,6 +668,7 @@ impl World {
                             ..wear
                         },
                     );
+                    self.copy_shoulder_fiber(edge, added);
                     index_of.push(added);
                 }
             }
@@ -966,6 +970,7 @@ impl World {
                     },
                     source_hold,
                 );
+                self.copy_shoulder_point(point, member[g]);
             }
         }
 
@@ -1039,6 +1044,7 @@ impl World {
                     },
                 );
                 self.spring_wear[index].twin = lip_index;
+                self.copy_shoulder_fiber(index, lip_index);
                 for i in (0..count).filter(|&i| group[i] == g) {
                     replace_edge(&mut self.triangles[fan[i]], index, lip_index);
                     if let Some(area) = fan_areas[i] {
