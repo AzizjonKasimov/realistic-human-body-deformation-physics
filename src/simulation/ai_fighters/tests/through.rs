@@ -492,7 +492,6 @@ struct Met(Vec<(usize, PunchKind, String)>);
 
 impl Met {
     fn on(world: &World) -> Met {
-        let h = world.materials.fixed_dt / world.materials.substeps as f64;
         let mut lines = Vec::new();
         for by in 0..2 {
             let rig = |body: usize| world.bodies[body].fighter.clone().expect("a fighter");
@@ -503,7 +502,7 @@ impl Met {
             {
                 let limb = format!("of body {by}, {:?})", world.bones[hand].limb);
                 let mut say = |line: String| lines.push((by, kind, line));
-                let pass = world.pass_each_other(hand, skull, h);
+                let pass = world.pass_each_other(hand, skull);
                 say(format!("hand and skull: {}", pass.unwrap_or("meet")));
                 for line in world
                     .traced_clashes()
@@ -580,6 +579,54 @@ fn tell_punch(seed: u64, step: usize) {
     }
 }
 
+/// Tells, for the steps of fight `seed` round `step`, each hand that is near the other
+/// fighter's head: how deep it is drawn in it, what its arm does, and what presses the
+/// two apart or why nothing does.
+fn tell_hands(seed: u64, step: usize) {
+    const ROUND_IT: usize = 9;
+    let mut world = fighters();
+    world.trace(&[crate::simulation::Traced::Bone(0)]);
+    let mut moves = RandomMoves::new(seed);
+    println!("fight {seed} round step {step}");
+    follow(
+        world,
+        seed,
+        step + ROUND_IT,
+        |_| moves.next_step(),
+        |world, now| {
+            if now + ROUND_IT < step {
+                return;
+            }
+            let met = Met::on(world);
+            let centimetres = world.mm_per_px() / 10.0;
+            for by in 0..2 {
+                let rig = |body: usize| world.bodies[body].fighter.clone().expect("a fighter");
+                for (kind, hand) in [PunchKind::Jab, PunchKind::Cross]
+                    .into_iter()
+                    .zip(rig(by).hands)
+                {
+                    let (seen, _) = fist_seen_in(world, hand, rig(1 - by).skull);
+                    let (fist, head) = (world.bones[hand], world.bones[rig(1 - by).skull]);
+                    let apart = distance(fist.b, midpoint(head.a, head.b)) * centimetres;
+                    if seen == 0.0 && apart > 25.0 {
+                        continue;
+                    }
+                    println!(
+                    "  {now:>5} fighter {by} {kind:?} hand: seen {:.1} cm in the head, {apart:.0} cm from its middle; {}",
+                    seen * centimetres,
+                    world.mover_line(by).rsplit("; ").next().unwrap_or("")
+                );
+                    for (by_too, kind_too, line) in &met.0 {
+                        if (*by_too, *kind_too) == (by, kind) {
+                            println!("          {line}");
+                        }
+                    }
+                }
+            }
+        },
+    );
+}
+
 /// A line for each punch, `P,...`, each fight, `F,...`, each time a hand was seen in a
 /// head, `H,...`, and each blow, `B,...`, `named` before each.
 fn print_rows(named: &str, seeds: &[u64], fights: &[Fight]) {
@@ -645,6 +692,11 @@ fn print_fists_in_heads() {
             let (seed, step) = punch.trim().split_once(':').expect("RP_PUNCH=SEED:STEP");
             tell_punch(seed.parse().expect("a seed"), step.parse().expect("a step"));
         }
+        return;
+    }
+    if let Ok(hands) = std::env::var("RP_HAND") {
+        let (seed, step) = hands.split_once(':').expect("RP_HAND=SEED:STEP");
+        tell_hands(seed.parse().expect("a seed"), step.parse().expect("a step"));
         return;
     }
     let (from, to) = std::env::var("RP_SEEDS").map_or((1u64, 40u64), |text| {

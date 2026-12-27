@@ -291,15 +291,6 @@ impl World {
         })
     }
 
-    /// Whether the fighter's fist on hand `index` cannot land on what it meets
-    /// over this substep, `h` long, going too slowly or not the way it points,
-    /// and so presses on it as any limb does (`World::cannot_land`).
-    fn fist_cannot_land(&self, index: usize, h: f64) -> bool {
-        self.bones.get(index).is_some_and(|hand| {
-            self.fist_in_flight(hand.body as usize, hand.limb) && self.cannot_land(hand, h)
-        })
-    }
-
     /// Whether one of the two bones is of the arm of a punch that has landed, or that
     /// has not come back clear since, and the other of a skull, a neck or a chest.
     fn landed_arm_on_a_body(&self, a: &BoneSegment, b: &BoneSegment) -> bool {
@@ -310,23 +301,18 @@ impl World {
         })
     }
 
-    /// Why bones `first` and `second` pass each other over the substep `h` long,
+    /// Why bones `first` and `second` pass each other over the substep under way,
     /// however near they come; none if they press on each other.
-    pub(super) fn pass_each_other(
-        &self,
-        first: usize,
-        second: usize,
-        h: f64,
-    ) -> Option<&'static str> {
+    pub(super) fn pass_each_other(&self, first: usize, second: usize) -> Option<&'static str> {
         let (a, b) = (self.bones[first], self.bones[second]);
         if a.body == b.body {
             return Some("of one body");
         }
-        // A fist on its way out is left to its knuckles, which land
-        // on what it meets, unless it cannot land there.
+        // A fist on its way out that can land is left to its knuckles, which land on
+        // what it meets.
         let fists = [self.punching_fist(first), self.punching_fist(second)];
-        if fists[0] != fists[1] && !self.fist_cannot_land(if fists[0] { first } else { second }, h)
-        {
+        let fist = if fists[0] { &a } else { &b };
+        if fists[0] != fists[1] && self.can_land(fist.body as usize, fist.limb) {
             return Some("a fist on its way");
         }
         let landed = self.landed_arm_on_a_body(&a, &b);
@@ -353,13 +339,14 @@ impl World {
         if self.bodies.len() < 2 {
             return;
         }
+        self.decide_which_fists_can_land(h);
         let candidates: Vec<usize> = (0..self.bones.len())
             .filter(|&index| self.clashes_with_others(index))
             .collect();
         for (slot, &first) in candidates.iter().enumerate() {
             for &second in &candidates[slot + 1..] {
                 let (a, b) = (self.bones[first], self.bones[second]);
-                if self.pass_each_other(first, second, h).is_some() {
+                if self.pass_each_other(first, second).is_some() {
                     continue;
                 }
                 // A landed punch hits the head once, by its blow, and while that

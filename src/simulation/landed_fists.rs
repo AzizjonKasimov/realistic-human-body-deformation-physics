@@ -75,7 +75,7 @@ impl Brake {
     /// pull.
     fn press(&mut self, closing: f64, alone: f64) -> f64 {
         let gives = match self.last {
-            Some((was, gave)) if gave > EPSILON => {
+            Some((was, gave)) if gave.abs() > EPSILON => {
                 ((was - closing) / gave).clamp(GIVES_LEAST * alone, alone)
             }
             _ => alone,

@@ -134,6 +134,9 @@ struct Strike {
     /// When it turned back, its fist having landed or its arm having been
     /// stopped.
     turned: Option<f64>,
+    /// Whether its fist is left to its knuckles over the substep under way, to land on
+    /// what it touches (`World::decide_which_fists_can_land`).
+    can_land: bool,
 }
 
 impl Strike {
@@ -321,6 +324,7 @@ impl Mover {
             back_for,
             landed: None,
             turned: None,
+            can_land: false,
         });
     }
 
@@ -1401,15 +1405,45 @@ impl World {
     /// whole skin (2026-12-22). So did a cross bent up at the wrist that came
     /// forward and down over the top of a head at 2.3 m/s, its flesh pressed off
     /// the hand's bone by the skull (2026-12-24).
-    pub(super) fn cannot_land(&self, hand: &BoneSegment, h: f64) -> bool {
+    fn cannot_land(&self, hand: &BoneSegment, h: f64) -> bool {
         let (from, to, heading) = self.knuckles_swept(hand, Vec2 { x: 1.0, y: 0.0 });
-        self.no_landing(subtract(to, from), heading, h)
+        let sweep = subtract(to, from);
+        dot(sweep, heading) <= 0.0 || self.swept_speed(sweep, h) <= LANDING_SPEED
     }
 
-    /// Whether knuckles that went `sweep` in `h` seconds, the hand pointing
-    /// `heading`, land on nothing.
-    fn no_landing(&self, sweep: Vec2, heading: Vec2, h: f64) -> bool {
-        dot(sweep, heading) <= 0.0 || self.swept_speed(sweep, h) <= LANDING_SPEED
+    /// Decides, as the substep `h` long begins, for each fist on its way out whether
+    /// it can land (`cannot_land`): one that can is left to its knuckles over the
+    /// substep and lands on what it touches (`sweep_to_a_touch`), any other presses on
+    /// that as a limb does (`clash.rs`). Asked again as the substep ended, a fist that
+    /// came in with its side first, square to the way it pointed, was left to its
+    /// knuckles at 89 degrees and landed on nothing at 91: neither rule stopped it, and
+    /// at 8 m/s it was 5 or 6 cm inside the head two substeps on (2026-12-27).
+    pub(super) fn decide_which_fists_can_land(&mut self, h: f64) {
+        for body in 0..self.bodies.len() {
+            let Some(hand) = self.bodies[body].fighter.as_ref().and_then(|rig| {
+                let strike = self.bodies[body].mover.as_ref()?.strike?;
+                let in_flight = strike.going_out() && strike.landed.is_none();
+                Some((rig.hands[strike.hand.index()], in_flight))
+            }) else {
+                continue;
+            };
+            let (hand, in_flight) = hand;
+            let lands = |hand: &BoneSegment| in_flight && !self.cannot_land(hand, h);
+            let can_land = self.bones.get(hand).is_some_and(lands);
+            let mover = self.bodies[body].mover.as_mut();
+            if let Some(strike) = mover.and_then(|mover| mover.strike.as_mut()) {
+                strike.can_land = can_land;
+            }
+        }
+    }
+
+    /// Whether the fist of body `body`'s arm `limb` is left to its knuckles over the
+    /// substep under way (`decide_which_fists_can_land`).
+    pub(super) fn can_land(&self, body: usize, limb: Limb) -> bool {
+        let strike = (self.bodies.get(body))
+            .and_then(|state| state.mover.as_ref())
+            .and_then(|mover| mover.strike);
+        strike.is_some_and(|strike| strike.can_land && side_of(limb) == Some(strike.hand))
     }
 
     /// Gives `pieces` the momentum `push` at `at` as one rigid piece, over a
@@ -1694,14 +1728,14 @@ impl World {
     /// pressed against what it hit (`fist_in_flight`). Landing again on every
     /// step it followed through, the knuckles dragged the skin of the face
     /// until it split (15 of 42 crosses). A fist pushed backward lands on
-    /// nothing, nor does one going too slowly (`cannot_land`).
+    /// nothing, nor does one going too slowly (`decide_which_fists_can_land`).
     pub(super) fn sweep_to_a_touch(&self, body: usize, h: f64) -> Option<Sweep> {
         let state = &self.bodies[body];
         let (rig, mover) = (state.fighter.as_ref()?, state.mover.as_ref()?);
         let side = mover
             .strike
             .as_ref()
-            .filter(|strike| strike.going_out() && strike.landed.is_none())?
+            .filter(|strike| strike.going_out() && strike.landed.is_none() && strike.can_land)?
             .hand;
         let hand = rig.hands[side.index()];
         let bone = self.bones.get(hand).filter(|bone| !bone.splinter)?;
@@ -1711,7 +1745,7 @@ impl World {
         };
         let (from, to, heading) = self.knuckles_swept(bone, facing);
         let whole = subtract(to, from);
-        if self.no_landing(whole, heading, h) {
+        if self.swept_speed(whole, h) <= LANDING_SPEED {
             return None;
         }
         let (touched_at, point, at) =

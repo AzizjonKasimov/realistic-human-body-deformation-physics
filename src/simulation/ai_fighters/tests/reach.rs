@@ -300,7 +300,7 @@ fn print_what_stops_a_fist() {
 /// from `RP_FIRST`, 1; `RP_AIS` for a run's AI, `RP_SET` for settings): how many
 /// degrees off the way the fist points, and off the way its forearm does, the
 /// knuckles fly as they touch, and how fast, the jabs and the crosses apart. A
-/// fist that flies 90 degrees or more off lands on nothing (`World::no_landing`), so
+/// fist that flies 90 degrees or more off lands on nothing (`World::cannot_land`), so
 /// punches near it count or not by a hair (2026-12-26; `cargo test --release --lib
 /// print_how_straight_fists_land -- --ignored --nocapture`).
 #[test]
