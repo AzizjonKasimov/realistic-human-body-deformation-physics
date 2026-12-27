@@ -154,6 +154,7 @@ impl Solver {
         let all = self.first[fighters.len()];
         for fighter in fighters.iter_mut() {
             fighter.answered.fill([0.0; 2]);
+            fighter.stopped.fill(0.0);
         }
         if self.asks.is_empty() {
             for fighter in fighters {
@@ -232,7 +233,11 @@ impl Solver {
                 fighters[f].held[j] += by[0] * push[0] + by[1] * push[1] + by[2] * push[2];
             }
             match ask.kind {
-                Kind::End => {}
+                Kind::End => {
+                    let (j, by) = self.over[ask.entries.start];
+                    let (f, j) = self.whose(j);
+                    fighters[f].stopped[j] = by[0] * push[0];
+                }
                 Kind::Touch { contact, .. } => contacts[contact].push = *push,
                 Kind::Answer(_) => {
                     let (j, _) = self.over[ask.entries.start];

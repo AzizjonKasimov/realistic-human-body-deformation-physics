@@ -130,6 +130,9 @@ pub(super) struct FixedBone {
     /// Whether its far end is held too, as a rib's is by its cartilage on the
     /// breastbone (`bending.rs`).
     pub(super) held_far: bool,
+    /// How far its ends lie off the line of the whole bone it is a piece of, there:
+    /// nothing for a whole one (`World::fix_halves`).
+    off: [(f64, f64); 2],
     /// Where its ends were last put, by which what has moved it since shows.
     at: [Vec2; 2],
 }
@@ -180,6 +183,7 @@ impl FixedBone {
             a: (self.a.0, -self.a.1),
             b: (self.b.0, -self.b.1),
             b_began: (self.b_began.0, -self.b_began.1),
+            off: self.off.map(|off| (off.0, -off.1)),
             ..self
         }
     }
@@ -327,6 +331,7 @@ impl World {
             b,
             b_began: b,
             held_far,
+            off: [(0.0, 0.0); 2],
             at: [own.a, own.b],
         });
         self.bones[bone].fixed = self.fixed_bones.len() as u16;
@@ -360,8 +365,53 @@ impl World {
         self.fixed_bone(bone).map_or(bone, |fixed| fixed.on)
     }
 
-    /// Lets bone `bone` go, as it breaks: from now on it moves by itself, and
-    /// its joint holds what is left of it on.
+    /// Fixes both halves of the fixed bone `first`, just broken, where they lie on
+    /// what it is fixed on, `second` the one beyond, `link` the joint between them: a
+    /// broken rib is held by the muscles between it and the next ones, a collarbone's
+    /// halves by those that hang on them, and hardly stirs. Let go, its light pieces
+    /// swam about in the chest, each on a joint of its own, and one that a joint held
+    /// with its share of the chest's flesh burst his side (2026-12-25).
+    pub(super) fn fix_halves(&mut self, first: usize, second: usize, link: usize) {
+        let slot = usize::from(self.bones[first].fixed);
+        let Some(whole) = slot
+            .checked_sub(1)
+            .and_then(|slot| self.fixed_bones.get(slot).copied())
+        else {
+            return;
+        };
+        let on = self.bones[whole.on];
+        let place = |at: Vec2| bone_frame(on.a, on.b, at);
+        let (near, beyond) = (self.bones[first], self.bones[second]);
+        let share = near.rest_length / (near.rest_length + beyond.rest_length).max(EPSILON);
+        let crack = place(near.b);
+        let dent = (
+            crack.0 - (whole.a.0 + (whole.b.0 - whole.a.0) * share),
+            crack.1 - (whole.a.1 + (whole.b.1 - whole.a.1) * share),
+        );
+        self.fixed_bones[slot - 1] = FixedBone {
+            b: crack,
+            b_began: crack,
+            held_far: false,
+            off: [whole.off[0], dent],
+            at: [near.a, near.b],
+            ..whole
+        };
+        let end = place(beyond.b);
+        self.fixed_bones.push(FixedBone {
+            bone: second,
+            joint: link,
+            a: place(beyond.a),
+            b: end,
+            b_began: end,
+            off: [dent, whole.off[1]],
+            at: [beyond.a, beyond.b],
+            ..whole
+        });
+        self.bones[second].fixed = self.fixed_bones.len() as u16;
+    }
+
+    /// Lets bone `bone` go: from now on it moves by itself, and its joint holds what
+    /// is left of it on.
     pub(super) fn let_go_of_fixed_bone(&mut self, bone: usize) {
         let Some(&fixed) = self.fixed_bone(bone) else {
             return;
@@ -419,15 +469,24 @@ impl World {
         }
     }
 
-    /// The same of both its ends (`shoulders.rs`).
+    /// Puts the ends of the fixed bone `bone` at `a` and `b` there, the pieces it has
+    /// broken into along the line between them (`shoulders.rs`).
     pub(super) fn move_fixed_ends(&mut self, bone: usize, a: (f64, f64), b: (f64, f64)) {
-        self.move_fixed_end(bone, b);
-        let slot = usize::from(self.bones[bone].fixed);
-        if let Some(fixed) = slot
-            .checked_sub(1)
-            .and_then(|slot| self.fixed_bones.get_mut(slot))
-        {
-            fixed.a = a;
+        let whole = self.bones[bone];
+        for (slot, fixed) in self.fixed_bones.iter_mut().enumerate() {
+            let piece = &self.bones[fixed.bone];
+            let of_it = fixed.bone == bone || (piece.fractured && piece.cover == whole.cover);
+            if !of_it || usize::from(piece.fixed) != slot + 1 {
+                continue;
+            }
+            let along = |share: f64, off: (f64, f64)| {
+                (
+                    a.0 + (b.0 - a.0) * share + off.0,
+                    a.1 + (b.1 - a.1) * share + off.1,
+                )
+            };
+            fixed.a = along(piece.cover_from, fixed.off[0]);
+            fixed.b = along(piece.cover_to, fixed.off[1]);
         }
     }
 
@@ -517,7 +576,7 @@ impl World {
     /// pulling it into its curve. `None` for any other bone.
     pub fn rib_curve(&self, bone: usize) -> Option<[Vec2; 3]> {
         let segment = self.bones.get(bone)?;
-        if segment.part != BonePart::Rib || self.fixed_bone(bone).is_none() {
+        if segment.part != BonePart::Rib || segment.fractured || self.fixed_bone(bone).is_none() {
             return None;
         }
         let behind = RIB_ANGLE_BEHIND * self.body_height;
@@ -541,7 +600,8 @@ impl World {
             let Some(cage) = state.fighter.as_ref().and_then(|rig| rig.rib_cage) else {
                 continue;
             };
-            let whole = |bone: usize| self.fixed_bone(bone).is_some();
+            let whole =
+                |bone: usize| self.fixed_bone(bone).is_some() && !self.bones[bone].fractured;
             if !whole(cage.breastbone) {
                 continue;
             }

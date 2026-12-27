@@ -153,7 +153,71 @@ struct OnBone {
     /// what the flesh has been moved with it this substep.
     shoved: (Vec2, f64),
     carried: (Vec2, f64),
+    /// What a tool has moved it with its flesh this substep, of all that moved it.
+    struck: (Vec2, f64),
+    /// The world's joint it turns on, if any, and what blows put through that, as it
+    /// has been over the last `JOINT_FEELS` seconds (`JointLoad`).
+    joint: Option<usize>,
+    bears: JointLoad,
 }
+
+/// What a blow puts through a joint beyond what goes through it anyway: how hard it
+/// pulls the two bones apart or shears them past each other, in newtons, and how
+/// hard it bends them on past the end of their range, in newton metres.
+#[derive(Clone, Copy, Debug, Default)]
+struct JointLoad {
+    parts: f64,
+    /// Down past the one end and up past the other.
+    bends: [f64; 2],
+}
+
+/// What the ligaments of a joint and the bone they are tied to bear before it comes
+/// out, in a healthy man: pulled apart or sheared, in newtons, and bent on past either
+/// end of its range, the one it turns down to first, in newton metres: nothing at an
+/// end where flesh meets flesh, as a bent elbow's and knee's and the thigh on the
+/// belly. The sources, and which are estimates from the ligaments alone, are in
+/// `docs/INJURY_REFERENCE.md` (Joints out of place).
+struct JointHolds {
+    parts: f64,
+    bends: [Option<f64>; 2],
+}
+
+/// How many times as much a joint bears pulled apart with the muscles round it
+/// tensed: a neck's 4.2 kN against 1.8 slack (Van Ee et al. 2000,
+/// doi:10.4271/2000-01-SC07), taken for every joint.
+const TENSED: f64 = 2.3;
+/// The share of what puts a joint out at which it slips, its first ligament torn:
+/// about what the first to go bear of what all do (a half at the shoulder, McMahon
+/// 1998 and Stefko 1997; four fifths of an elbow's turning, Duma et al. 2004).
+const SLIPS_AT: f64 = 0.6;
+/// How far a joint that has slipped lets its bones slide each way, in metres, and one
+/// that is out; and how far past its range each turns, in radians. A dislocated
+/// joint's ends lie about a joint's width apart, held there by what is left of its
+/// capsule and by the muscles across it.
+const SLIPPED: (f64, f64) = (0.010, 0.17);
+const OUT: (f64, f64) = (0.028, 0.70);
+
+/// What the joint that bone `beyond` turns on bears; `None` for one that no blow puts
+/// out, as those of the back (`World::vertebra_name`).
+fn joint_holds(beyond: BonePart) -> Option<JointHolds> {
+    let both = |bends: f64| [Some(bends); 2];
+    let (parts, bends) = match beyond {
+        BonePart::UpperArm => (713.0, both(20.0)),
+        BonePart::Forearm => (800.0, [Some(120.0), None]),
+        BonePart::Hand => (1000.0, both(15.0)),
+        BonePart::Thigh => (3000.0, [Some(80.0), None]),
+        BonePart::Shin => (2500.0, [None, Some(108.0)]),
+        BonePart::Foot => (2000.0, both(60.0)),
+        BonePart::Skull => (1780.0, both(25.0)),
+        _ => return None,
+    };
+    Some(JointHolds { parts, bends })
+}
+
+/// How long a load lasts before a joint has all of it, in seconds: over about as long
+/// a blow is over, and a step a tool strikes in fast, four times as finely cut, reads
+/// as any other.
+const JOINT_FEELS: f64 = 0.004;
 
 /// How far a piece moved and turned about its middle, for its bone's ends to
 /// have moved by `moved` from where they lay at `was`.
@@ -219,6 +283,80 @@ impl World {
                 .is_some_and(|joint| self.on_skeleton(joint.a) && self.on_skeleton(joint.b))
     }
 
+    /// The joint that holds bone `bone` on the one before it, if one does.
+    fn joint_before(&self, bone: usize) -> Option<usize> {
+        let mut joints = self.bone_joints.iter();
+        joints.position(|joint| joint.b == bone && !joint.muscle_only && !joint.fixed)
+    }
+
+    /// Notes what the tool that presses a fighter puts through each joint of his
+    /// skeleton over the substep `h` long just solved (`OnBone::bears`): what goes
+    /// through it now less what would with everything else as it is and the tool not
+    /// there, for which the substep is solved once more without its pushes. Taken
+    /// whole, the loads told little of a blow: a fighter's own steps bring his foot
+    /// down so that up to 11 kN go through his ankle for a moment and 3.6 kN m into
+    /// his straight knee (`print_joint_loads`, 48 fights, 2026-12-27), and no one
+    /// shall put out his own joints on a flat floor (the user's rule, 2026-12-05).
+    fn note_joint_loads(&self, one: &mut OneSkeleton, h: f64) {
+        let fades = 1.0 - (h / JOINT_FEELS).min(1.0);
+        let still = (Vec2::default(), 0.0);
+        let mut struck = false;
+        for bone in one.fighters.iter_mut().flat_map(|on| &mut on.bones) {
+            bone.bears.parts *= fades;
+            bone.bears.bends = bone.bears.bends.map(|bends| bends * fades);
+            struck |= bone.struck != still;
+        }
+        if !struck {
+            return;
+        }
+        let through = |solved: &Skeletons| -> Vec<(Vec<Metres>, Vec<f64>)> {
+            let fighters = solved.fighters.iter().enumerate();
+            fighters
+                .map(|(f, fighter)| {
+                    (
+                        fighter.carried(&solved.contacts, f),
+                        fighter.stopped.clone(),
+                    )
+                })
+                .collect()
+        };
+        let with = through(&one.solved);
+        let mut other = one.solved.clone();
+        for (f, on) in one.fighters.iter().enumerate() {
+            for bone in on.bones.iter().filter(|bone| bone.struck != still) {
+                if let Some(piece) = self.bone_pieces.get(bone.bone).cloned().flatten() {
+                    let (shift, turn) = bone.struck;
+                    let back = (scale(shift, -1.0), -turn);
+                    self.push_skeleton_piece(&mut other, f, bone.link, &piece, back, h);
+                }
+            }
+        }
+        other.solve();
+        let without = through(&other);
+        for (f, on) in one.fighters.iter_mut().enumerate() {
+            let fighter = &one.solved.fighters[f];
+            for bone in &mut on.bones {
+                let ([ahead, up], [ahead_less, up_less]) =
+                    (with[f].0[bone.link], without[f].0[bone.link]);
+                let push = [ahead - ahead_less, up - up_less];
+                // Along the bone from its joint, pushed on it, the two press
+                // together; pulled back, they part.
+                let [from, to] = bone.ends.map(|end| fighter.place_on(bone.link, end));
+                let along = [(to[0] - from[0]) * fighter.facing, to[1] - from[1]];
+                let long = libm::hypot(along[0], along[1]).max(1e-9);
+                let presses = (push[0] * along[0] + push[1] * along[1]) / long;
+                let shears = (push[0] * along[1] - push[1] * along[0]) / long;
+                let hinge = fighter.model.links[bone.link].joints.end - 1;
+                // Pushed up it is at its lower end, and down at its upper one.
+                let bends = with[f].1[hinge] - without[f].1[hinge];
+                let more = 1.0 - fades;
+                bone.bears.parts += more * libm::hypot(shears, presses.min(0.0));
+                bone.bears.bends[0] += more * bends.max(0.0);
+                bone.bears.bends[1] += more * (-bends).max(0.0);
+            }
+        }
+    }
+
     /// Metres for each pixel.
     fn metres(&self) -> f64 {
         self.mm_per_px() * 0.001
@@ -260,6 +398,9 @@ impl World {
                         free: [at.a, at.b],
                         shoved: (Vec2::default(), 0.0),
                         carried: (Vec2::default(), 0.0),
+                        struck: (Vec2::default(), 0.0),
+                        joint: self.joint_before(first + bone),
+                        bears: JointLoad::default(),
                     }
                 })
                 .collect();
@@ -480,6 +621,9 @@ impl World {
                 free: frees[half],
                 shoved: still,
                 carried: still,
+                struck: still,
+                joint: self.joint_before([first, second][half]),
+                bears: JointLoad::default(),
             });
             let weights = [&near, &beyond].map(|on| {
                 let piece = self.bone_pieces.get(on.bone).cloned().flatten();
@@ -534,6 +678,151 @@ impl World {
             }
         }
         self.one_skeleton = Some(one);
+    }
+
+    /// Puts out the joints of the skeletons that a blow of the substep just done
+    /// loaded with more than they bear (`joint_holds`), and slips those it loaded with
+    /// `SLIPS_AT` of it.
+    pub(super) fn judge_skeletons_joints(&mut self) {
+        let mut due = Vec::new();
+        for on in self.one_skeleton.iter().flat_map(|one| &one.fighters) {
+            for bone in &on.bones {
+                let Some(index) = bone.joint else {
+                    continue;
+                };
+                let joint = &self.bone_joints[index];
+                let beyond = self.bones[bone.bone].part;
+                let (Some(holds), false, false) =
+                    (joint_holds(beyond), joint.broken, joint.fracture_link)
+                else {
+                    continue;
+                };
+                let limp = self.muscles_let_go(on.body, joint.drive.limb);
+                let parts = holds.parts * if limp { 1.0 } else { TENSED };
+                let share = (holds.bends.iter().zip(bone.bears.bends))
+                    .filter_map(|(holds, bends)| Some(bends / (*holds)?))
+                    .fold(bone.bears.parts / parts, f64::max);
+                let out = share >= 1.0;
+                if out || (share >= SLIPS_AT && !joint.subluxated) {
+                    due.push((index, share));
+                }
+            }
+        }
+        for (index, share) in due {
+            self.loosen_joint(index, share);
+        }
+    }
+
+    /// Slips joint `index` of a skeleton out of place, or puts it out, loaded with
+    /// `share` of what puts it out.
+    fn loosen_joint(&mut self, index: usize, share: f64) {
+        let joint = self.bone_joints[index];
+        let out = share >= 1.0;
+        let Some(mut one) = self.one_skeleton.take() else {
+            return;
+        };
+        let place = one.of_bone.get(joint.b).copied().flatten();
+        if let Some((f, bone)) = place {
+            let on = &mut one.fighters[f];
+            let link = on.bones[bone].link;
+            let before = joint.subluxated.then_some(SLIPPED).unwrap_or_default();
+            let (slide, turn) = if out { OUT } else { SLIPPED };
+            let room = Room {
+                slide: slide - before.0,
+                turn: [before.1 - turn, turn - before.1],
+                slide_damping: BREAK_DAMPING.0,
+                turn_damping: if joint.subluxated {
+                    0.0
+                } else {
+                    BREAK_DAMPING.1
+                },
+            };
+            let fighter = &mut one.solved.fighters[f];
+            let mut model = (*fighter.model).clone();
+            // Along the bone before it and across that.
+            let along = (on.bones.iter())
+                .find(|before| before.bone == joint.a)
+                .map_or([0.0, 1.0], |before| {
+                    let [from, to] = before.ends;
+                    let way = [to[0] - from[0], to[1] - from[1]];
+                    let long = libm::hypot(way[0], way[1]).max(1e-9);
+                    [way[0] / long, way[1] / long]
+                });
+            let moved = model.loosen_link(link, along, &room, &fighter.at);
+            fighter.go_on_as(model, &moved, &[]);
+            on.follow(&moved);
+            // What held it in its seat has let go.
+            let joints = one.solved.fighters[f].model.links[link].joints.clone();
+            for &(muscle, ..) in &one.fighters[f].seats {
+                let fighter = &mut one.solved.fighters[f];
+                if let Pulls::Joint(slide) = fighter.model.muscles[muscle].pulls {
+                    if joints.contains(&slide) {
+                        fighter.gains[muscle] = [[0.0; 3]; 2];
+                    }
+                }
+            }
+        }
+        self.one_skeleton = Some(one);
+        let (first, second) = (self.bones[joint.a], self.bones[joint.b]);
+        let at = midpoint(
+            joint_seat(&joint, &first, first.a, first.b),
+            bone_point(second, joint.t_b),
+        );
+        let kind = if out {
+            EventKind::JointTorn
+        } else {
+            EventKind::JointSlipped
+        };
+        self.note(
+            kind,
+            Subject::Joint(index),
+            at,
+            Some(Actor::Tool),
+            Measure::Load,
+            share,
+            if out { 1.0 } else { SLIPS_AT },
+        );
+        let hurt = &mut self.bone_joints[index];
+        if out {
+            hurt.broken = true;
+            self.stats.broken_bone_joints += 1;
+            self.let_go_of_torn_limb(&joint);
+        } else {
+            hurt.subluxated = true;
+            hurt.subluxation = (share - SLIPS_AT) / (1.0 - SLIPS_AT) * 0.68 + 0.22;
+            self.stats.bone_joint_subluxations += 1;
+            self.debug.bone_joint_subluxations += 1;
+        }
+        self.stats.joint_ligament_damage_events += 1;
+        self.debug.joint_ligament_damage_events += 1;
+        let load = self.materials.bone_joint_subluxation_impulse * share.clamp(0.6, 1.5);
+        self.apply_joint_ligament_damage(at, load);
+    }
+
+    /// How far joint `index` of a skeleton lets its second bone lie from where the
+    /// whole joint has it, in pixels: only one that slipped or is out gives, and a
+    /// neck's two, which give as a real one does (`Materials::neck_pin_room_mm`). A
+    /// hip's place on the turning pelvis is no give.
+    pub(super) fn skeleton_joint_slip(&self, index: usize) -> f64 {
+        let one = self.one_skeleton.as_ref();
+        let beyond = self.bone_joints[index].b;
+        let place = one.and_then(|one| Some((one, one.of_bone.get(beyond).copied()??)));
+        let Some((one, (f, bone))) = place else {
+            return 0.0;
+        };
+        let (on, fighter) = (&one.fighters[f], &one.solved.fighters[f]);
+        let slides = fighter.model.links[on.bones[bone].link].joints.clone();
+        let seated = |slide: usize| {
+            on.seats.iter().any(|&(muscle, ..)| {
+                fighter.model.muscles[muscle].pulls == Pulls::Joint(slide)
+                    && fighter.model.joints[slide].name.ends_with("_seat")
+            })
+        };
+        let give: f64 = (slides.start..slides.end - 1)
+            .filter(|&slide| !seated(slide))
+            .map(|slide| fighter.at[slide] * fighter.at[slide])
+            .sum();
+        give.sqrt() / self.metres()
     }
 
     /// Shoves the bones `trunk` of a fighter on a skeleton with their flesh
@@ -684,8 +973,11 @@ impl World {
             return;
         };
         if let Some(&Some((f, index))) = one.of_bone.get(bone) {
-            let shoved = &mut one.fighters[f].bones[index].shoved;
-            *shoved = (add(shoved.0, shift), shoved.1 + turn);
+            let on = &mut one.fighters[f].bones[index];
+            on.shoved = (add(on.shoved.0, shift), on.shoved.1 + turn);
+            if self.striking {
+                on.struck = (add(on.struck.0, shift), on.struck.1 + turn);
+            }
         }
     }
 
@@ -719,7 +1011,7 @@ impl World {
             self.fit_model(&mut fighter.model, h);
         }
         for f in 0..one.fighters.len() {
-            one.solved.fighters[f].pushed.fill(0.0);
+            one.solved.fighters[f].let_be();
             self.command_muscles(&mut one, f, h);
         }
         one.solved.begin();
@@ -754,6 +1046,7 @@ impl World {
                     on.free[end] = goes(flesh_keeps);
                 }
                 on.shoved = (Vec2::default(), 0.0);
+                on.struck = (Vec2::default(), 0.0);
                 on.carried = (Vec2::default(), 0.0);
                 (bone.previous_a, bone.previous_b) = (on.put[0], on.put[1]);
                 (bone.a, bone.b) = (on.free[0], on.free[1]);
@@ -999,7 +1292,6 @@ impl World {
     /// Gives the skeletons what has pushed on their bones since they were put
     /// last, in a substep `h` long.
     fn gather_pushes(&self, one: &mut OneSkeleton, h: f64) {
-        let metres = self.metres();
         for f in 0..one.fighters.len() {
             for index in 0..one.fighters[f].bones.len() {
                 let on = one.fighters[f].bones[index];
@@ -1019,21 +1311,34 @@ impl World {
                 }
                 self.push_skeleton_ends(one, f, index, alone, bone.mass, h);
                 if on.shoved != (Vec2::default(), 0.0) {
-                    let kg = piece.mass * soft::KG_PER_MASS;
-                    let (shift, turn) = on.shoved;
-                    let newtons = kg * metres / (h * h);
-                    let at = [
-                        piece.centre.x * metres,
-                        (self.floor_y - piece.centre.y) * metres,
-                    ];
-                    let push = [shift.x * newtons, -shift.y * newtons];
-                    let turning = piece.inertia * soft::KG_PER_MASS * metres * metres;
-                    let fighter = &mut one.solved.fighters[f];
-                    fighter.push_at(on.link, at, push);
-                    fighter.turn_link(on.link, -turn * turning / (h * h));
+                    self.push_skeleton_piece(&mut one.solved, f, on.link, &piece, on.shoved, h);
                 }
             }
         }
+    }
+
+    /// Gives bone `link` of fighter `f` the impulse that moved `piece`, the bone with
+    /// its flesh, by `shift` and turned it by `turn` over a substep `h` long.
+    fn push_skeleton_piece(
+        &self,
+        solved: &mut Skeletons,
+        f: usize,
+        link: usize,
+        piece: &BonePiece,
+        (shift, turn): (Vec2, f64),
+        h: f64,
+    ) {
+        let metres = self.metres();
+        let newtons = piece.mass * soft::KG_PER_MASS * metres / (h * h);
+        let at = [
+            piece.centre.x * metres,
+            (self.floor_y - piece.centre.y) * metres,
+        ];
+        let push = [shift.x * newtons, -shift.y * newtons];
+        let turning = piece.inertia * soft::KG_PER_MASS * metres * metres;
+        let fighter = &mut solved.fighters[f];
+        fighter.push_at(link, at, push);
+        fighter.turn_link(link, -turn * turning / (h * h));
     }
 
     /// Puts each skeleton's bones where the substep under way takes them, and
@@ -1085,6 +1390,7 @@ impl World {
         let Some(mut one) = self.one_skeleton.take() else {
             return;
         };
+        self.note_joint_loads(&mut one, h);
         one.solved.finish();
         self.note_floor_under_feet(&one, h);
         let newton_metres = self.newton_metres();
@@ -1362,6 +1668,99 @@ mod tests {
             (hips.x - start) * frame.facing * metres,
             lean.to_degrees(),
         )
+    }
+
+    /// `cargo test --profile quick --lib print_joint_loads -- --ignored --nocapture`:
+    /// what blows put through each joint (`JointLoad`), the hardest, in every tuned
+    /// play of the sandbox and in random fights (`RP_FIGHTS`, 0, from `RP_FIRST`, 1),
+    /// with the play it was in. For setting what a joint bears (`JOINT_HOLDS`).
+    #[test]
+    #[ignore = "prints what the joints bear; run with --ignored --nocapture"]
+    fn print_joint_loads() {
+        let number = |name: &str, otherwise: usize| -> usize {
+            std::env::var(name).map_or(otherwise, |value| value.parse().expect("a number"))
+        };
+        type Most = std::collections::BTreeMap<String, [(f64, String); 2]>;
+        let read = |world: &World, most: &mut Most, when: &dyn Fn() -> String| {
+            let one = world.one_skeleton.as_ref().expect("its skeletons");
+            for bone in one.fighters.iter().flat_map(|on| &on.bones) {
+                let Some(joint) = bone.joint.filter(|&joint| {
+                    let joint = &world.bone_joints[joint];
+                    !joint.fracture_link && world.vertebra_name(joint.b).is_none()
+                }) else {
+                    continue;
+                };
+                let of = &world.bone_joints[joint];
+                let name = format!(
+                    "{}-{}",
+                    world.bones[of.a].part.name(),
+                    world.bones[of.b].part.name()
+                );
+                let kept = most.entry(name).or_insert_with(Default::default);
+                for (kept, bears) in kept.iter_mut().zip([
+                    bone.bears.parts,
+                    bone.bears.bends[0].max(bone.bears.bends[1]),
+                ]) {
+                    if bears > kept.0 {
+                        *kept = (bears, when());
+                    }
+                }
+            }
+        };
+        let (fights, first) = (number("RP_FIGHTS", 0), number("RP_FIRST", 1));
+        let plays: Vec<crate::scenarios::Scenario> = crate::scenarios::scenarios();
+        let told = crate::simulation::on_all_cores::all_in_order(fights + plays.len(), |at| {
+            let mut most = Most::new();
+            if at < fights {
+                let seed = first + at;
+                let mut world = fighters(true);
+                let mut moves = side_fights::RandomMoves::new(seed as u64);
+                let dt = world.materials.fixed_dt;
+                for step in 0..1200 {
+                    let mut input = InputState::default();
+                    for (body, made) in moves.next_step().into_iter().enumerate() {
+                        input.moves[body] = made.map(|made| (body, made));
+                    }
+                    world.step(dt, &input, SCENARIO_WIDTH);
+                    read(&world, &mut most, &|| format!("fight {seed}, step {step}"));
+                }
+            } else {
+                let play = &plays[at - fights];
+                let mut world = create_lone_boxer(play.materials());
+                let dt = world.materials.fixed_dt;
+                for frame in 0..play.frames() {
+                    let input = play.input(frame, dt, crate::world_frame());
+                    world.step(dt, &input, SCENARIO_WIDTH);
+                    read(&world, &mut most, &|| {
+                        format!("{}, step {frame}", play.name)
+                    });
+                }
+            }
+            most
+        });
+        for (what, told) in [("fights", &told[..fights]), ("the plays", &told[fights..])] {
+            println!("{what}: the hardest load on each joint of each, the hardest five, and the middle one's");
+            let mut all = std::collections::BTreeMap::<String, [Vec<(f64, String)>; 2]>::new();
+            for (joint, loads) in told.iter().flatten() {
+                let kept = all.entry(joint.clone()).or_default();
+                for (kept, load) in kept.iter_mut().zip(loads) {
+                    kept.push(load.clone());
+                }
+            }
+            for (joint, loads) in all {
+                for (mut loads, unit) in loads.into_iter().zip(["N", "N m"]) {
+                    loads.sort_by(|a, b| b.0.total_cmp(&a.0));
+                    let middle = loads[loads.len() / 2].0;
+                    let hardest: Vec<String> = (loads.iter().take(5))
+                        .map(|(load, when)| format!("{load:.0} ({when})"))
+                        .collect();
+                    println!(
+                        "  {joint:<26} {unit:<3} {}; middle {middle:.0}",
+                        hardest.join("  ")
+                    );
+                }
+            }
+        }
     }
 
     /// Each bone the skeleton moves as the engine's piece of it, the bone with

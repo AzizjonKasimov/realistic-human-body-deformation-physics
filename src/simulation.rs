@@ -2665,6 +2665,8 @@ pub struct World {
     /// The side-view fighters' skeletons, if they are solved whole
     /// (`one_skeleton.rs`).
     one_skeleton: Option<Box<one_skeleton::OneSkeleton>>,
+    /// Whether what pushes now is the tool in hand (`OnBone::struck`).
+    striking: bool,
     /// Whether a substep is being solved, and the bones of skeletons it loaded past
     /// their strength, which break once it is done (`break_bones_due`).
     solving: bool,
@@ -2818,6 +2820,7 @@ impl World {
             foot_floor_shares: Vec::new(),
             side_motion: Vec::new(),
             one_skeleton: None,
+            striking: false,
             solving: false,
             breaks_due: Vec::new(),
             loose_flesh: Vec::new(),
@@ -7598,8 +7601,7 @@ impl World {
             self.debug.fracture_budget_blocks += 1;
             return;
         }
-        // A rib that breaks moves by itself from now on.
-        self.let_go_of_fixed_bone(bone_index);
+        let fixed = self.fixed_bone(bone_index).is_some();
         let old = self.bones[bone_index];
         let delta = subtract(old.b, old.a);
         let len = hypot(delta.x, delta.y).max(EPSILON);
@@ -7793,6 +7795,22 @@ impl World {
                 self.bones[piece].lay_along(&old, from, to);
             }
         }
+        if fixed {
+            // Both stay on what it is fixed on, cracked inward (`fix_halves`).
+            let dent = scale(normal, snap);
+            for (piece, from, to, dents) in [
+                (bone_index, 0.0, break_t, [Vec2::default(), dent]),
+                (second_index, break_t, 1.0, [dent, Vec2::default()]),
+            ] {
+                let piece = &mut self.bones[piece];
+                piece.lay_along(&old, from, to);
+                piece.a = add(piece.a, dents[0]);
+                piece.previous_a = add(piece.previous_a, dents[0]);
+                piece.b = add(piece.b, dents[1]);
+                piece.previous_b = add(piece.previous_b, dents[1]);
+                piece.rest_length = distance(piece.a, piece.b).max(EPSILON);
+            }
+        }
 
         self.note(
             if open {
@@ -7958,6 +7976,10 @@ impl World {
             joint.post_fracture_rest = joint.rest;
             joint.post_fracture_rest_angle = joint.rest_angle;
             joint.fracture_link = true;
+            if fixed {
+                joint.fixed = true;
+                self.fix_halves(bone_index, second_index, link);
+            }
         }
         if in_skeleton {
             self.part_on_skeleton(bone_index, second_index, break_t);
@@ -8237,7 +8259,7 @@ impl World {
         }
         for index in 0..self.bones.len() {
             let bone = self.bones[index];
-            if !held[index] && !bone.pinned && (bone.fractured || bone.splinter) {
+            if !held[index] && free_bone_fragment(bone) {
                 self.hold_piece_in_flesh(index);
             }
         }
@@ -11941,9 +11963,10 @@ fn bone_angle(bone: BoneSegment) -> f64 {
 }
 
 /// Whether `bone` is a loose piece of a broken one: a chip, or any piece of a bone
-/// that no skeleton moves.
+/// that no skeleton moves and that is fixed on no other.
 fn free_bone_fragment(bone: BoneSegment) -> bool {
-    !bone.pinned && !bone.in_skeleton && (bone.fractured || bone.splinter)
+    let held = bone.pinned || bone.in_skeleton || bone.fixed > 0;
+    !held && (bone.fractured || bone.splinter)
 }
 
 fn awake_free_bone_fragment(bone: BoneSegment) -> bool {

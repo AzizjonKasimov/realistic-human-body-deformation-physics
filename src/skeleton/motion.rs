@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use super::{add, dot, quarter, scale, sub, turned, Model, Vec2, Way};
+use super::{add, dot, quarter, scale, sub, turned, Contact, Model, Vec2, Way};
 
 /// How something moves, all of it at once: its turning, and the speed of the
 /// place the skeleton is reckoned about (`Fighter::about`) as if it moved
@@ -112,8 +112,12 @@ pub struct Fighter {
     pub switched: Vec<f64>,
     /// What each muscle is told (MuJoCo's `ctrl`).
     pub told: Vec<f64>,
-    /// What else pushes on each joint (`push_at`); cleared by the caller.
+    /// What else pushes on each joint (`push_at`), and on each bone, forward and up;
+    /// cleared by the caller (`let_be`).
     pub pushed: Vec<f64>,
+    outside: Vec<Vec2>,
+    /// What the end of its range pushes each joint back with, as solved last.
+    pub stopped: Vec<f64>,
     /// Each shape's touch bits.
     pub bits: Vec<[u32; 2]>,
     /// Each joint's gain in speed, as the last step solved it: the next
@@ -221,6 +225,8 @@ impl Fighter {
             switched: vec![0.0; model.switching],
             told: vec![0.0; model.muscles.len()],
             pushed: vec![0.0; joints],
+            outside: vec![[0.0; 2]; links],
+            stopped: vec![0.0; joints],
             bits: model.shapes.iter().map(|shape| shape.bits[side]).collect(),
             gained: vec![0.0; joints],
             pulls: vec![0.0; model.muscles.len()],
@@ -455,6 +461,71 @@ impl Fighter {
         for &j in &model.moved_by[link] {
             self.pushed[j] += dot(self.speed_of(j, place), push);
         }
+        self.outside[link] = add(self.outside[link], push);
+    }
+
+    /// Forgets what pushed it.
+    pub fn let_be(&mut self) {
+        self.pushed.fill(0.0);
+        self.outside.fill([0.0; 2]);
+    }
+
+    /// What goes through each bone's joint in the step as it is solved now, forward
+    /// and up, in newtons: what the bone before gives it there for it and all that
+    /// hangs on it to move as they do, whatever pushes them from outside and among
+    /// `contacts`, in which it is fighter `me` (`mj_rnePostConstraint`'s
+    /// `cfrc_int`). What a joint's own muscles press its bones together with is not
+    /// in it: they turn the two and nothing else, here as in MuJoCo.
+    pub fn carried(&self, contacts: &[Contact], me: usize) -> Vec<Vec2> {
+        let model = &self.model;
+        let mut gains = vec![Motion::default(); model.links.len()];
+        let mut carried = vec![[0.0; 2]; model.links.len()];
+        for (index, link) in model.links.iter().enumerate() {
+            let floor_rises = Motion {
+                turn: 0.0,
+                go: [0.0, model.gravity],
+            };
+            let mut gain = link.parent.map_or(floor_rises, |parent| gains[parent]);
+            for j in link.joints.clone() {
+                let gained = (self.next_speed[j] - self.speed[j]) / model.step;
+                gain = gain
+                    .plus(self.changes[j], self.speed[j])
+                    .plus(self.moves[j], gained);
+            }
+            gains[index] = gain;
+            let lie = self.lies[index];
+            let middle = sub(add(lie.place, turned(lie.facing, link.centre)), self.about);
+            let heft = Heft {
+                mass: link.mass,
+                lever: scale(middle, link.mass),
+                turning: 0.0,
+            };
+            let going = self.going[index];
+            let swung = scale(quarter(heft.times(going).push), going.turn);
+            carried[index] = sub(add(heft.times(gain).push, swung), self.outside[index]);
+        }
+        for contact in contacts {
+            let [along, across, _] = contact.push;
+            let push = add(scale(contact.way, along), scale(contact.across(), across));
+            let push = [push[0] * self.facing, push[1]];
+            let on = Some(contact.on);
+            for ((of, shape), sign) in on
+                .map(|on| (on, -1.0))
+                .into_iter()
+                .chain(contact.from.map(|from| (from, 1.0)))
+            {
+                if of == me {
+                    let link = model.shapes[shape].link;
+                    carried[link] = add(carried[link], scale(push, sign));
+                }
+            }
+        }
+        for index in (0..model.links.len()).rev() {
+            if let Some(parent) = model.links[index].parent {
+                carried[parent] = add(carried[parent], carried[index]);
+            }
+        }
+        carried
     }
 
     /// Adds what turns bone `link` (counterclockwise in the world's frame).

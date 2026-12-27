@@ -476,7 +476,9 @@ impl World {
                 });
                 self.timed("joint muscles", |world| world.solve_joint_drives(h));
                 self.timed("limbs clash", |world| world.solve_clashes(h));
+                self.striking = true;
                 self.timed("tool contact", |world| world.solve_press_on_bones(h));
+                self.striking = false;
                 self.timed("joints", |world| world.solve_soft_joints(h));
                 // The bones the holds, the joints and their muscles moved
                 // this pass carry their flesh with them (`sides.rs`), before
@@ -544,7 +546,10 @@ impl World {
                 world.finish_skeletons(h);
             });
             self.solving = false;
-            self.timed("bones break", Self::break_bones_due);
+            self.timed("bones break", |world| {
+                world.break_bones_due();
+                world.judge_skeletons_joints();
+            });
             // Nor does any flesh end it turned over (`squeeze.rs`).
             if self.materials.flesh_keeps_shape {
                 self.timed("flesh unfolded", Self::keep_flesh_unfolded);
@@ -807,7 +812,9 @@ impl World {
         self.timed("warm start: front wall", |world| {
             world.warm_start_front_walls(h)
         });
+        self.striking = true;
         self.timed("tool contact", |world| world.warm_start_press(h));
+        self.striking = false;
         self.timed("warm start: flesh follows", Self::move_flesh_with_sides);
     }
 
@@ -1074,6 +1081,9 @@ impl World {
     /// (Against where the joint holds the anchor, `BoneJoint::hold`, a joint
     /// at rest would read the give the settle learned out.)
     pub fn joint_slip(&self, joint: usize) -> Option<f64> {
+        if self.joint_on_skeleton(joint) {
+            return Some(self.skeleton_joint_slip(joint));
+        }
         let joint = self.bone_joints.get(joint)?;
         let hold = self.joint_hold(joint)?;
         if hold.pulls_only {

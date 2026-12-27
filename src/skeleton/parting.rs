@@ -185,17 +185,20 @@ impl Model {
 
     /// Lets the joint bone `link` turns on part by `room`, whose ways lie `along`
     /// and across that in its parent's frame: it slides there from now on besides
-    /// turning, and turns past its range by `room`'s. The slides it had, which its
-    /// muscles moved, move by nothing any more. Gives where all others went.
-    pub fn loosen_link(&mut self, link: usize, along: Vec2, room: &Room) -> Moved {
+    /// turning, and turns on past its range by `room`'s. Slides it had, which its
+    /// muscles or springs held, lie loose from now on about where they are, `now` the
+    /// place of every joint. A joint loosened before gets so much more. Gives where all
+    /// others went.
+    pub fn loosen_link(&mut self, link: usize, along: Vec2, room: &Room, now: &[f64]) -> Moved {
         let joints = self.links[link].joints.clone();
         let hinge = joints.end - 1;
         if let Some(range) = &mut self.joints[hinge].range {
             *range = [range[0] + room.turn[0], range[1] + room.turn[1]];
         }
         self.joints[hinge].damping += room.turn_damping;
-        // Slides it has already get the room, each its own way, and only what they
-        // lack is added: two slides for one way would leave nothing to say which moves.
+        // Only what it lacks is added: two slides for one way would leave nothing to
+        // say which of them moves.
+        let [mut one, mut other] = self.slides(link, along, room);
         let mut has = Vec::new();
         for joint in joints.start..hinge {
             let slide = &mut self.joints[joint];
@@ -203,17 +206,20 @@ impl Model {
                 continue;
             };
             has.push(way);
-            if let Some(range) = &mut slide.range {
-                *range = [range[0] - room.slide, range[1] + room.slide];
-            }
+            let [low, high] = match slide.range {
+                Some(range) if slide.name == one.name => range,
+                _ => [now[joint]; 2],
+            };
+            slide.name.clone_from(&one.name);
+            slide.range = Some([low - room.slide, high + room.slide]);
             slide.spring = 0.0;
-            slide.damping = slide.damping.max(room.slide_damping);
+            slide.damping = room.slide_damping;
         }
-        let slides: Vec<Joint> = match has.as_slice() {
-            [] => self.slides(link, along, room).into(),
+        let slides = match has.as_slice() {
+            [] => vec![one, other],
             [way] => {
-                let [_, across] = self.slides(link, *way, room);
-                vec![across]
+                (one.way, other.way) = (Way::Slide(*way), Way::Slide(quarter(*way)));
+                vec![other]
             }
             _ => Vec::new(),
         };

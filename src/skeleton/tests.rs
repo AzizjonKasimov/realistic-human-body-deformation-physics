@@ -332,7 +332,7 @@ fn hurt_in_the_air() -> Skeletons {
     fighter.go_on_as(model, &moved, &taken);
     let mut model = (*fighter.model).clone();
     let thigh = turned_by(&model, "lead_hip");
-    let moved = model.loosen_link(thigh, [0.0, 1.0], &room);
+    let moved = model.loosen_link(thigh, [0.0, 1.0], &room, &fighter.at);
     fighter.go_on_as(model, &moved, &[]);
     skeletons
 }
