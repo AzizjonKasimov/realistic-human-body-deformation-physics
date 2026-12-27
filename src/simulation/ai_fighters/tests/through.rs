@@ -1,19 +1,25 @@
-//! Whether a fist that has landed on a head stays outside it (`cargo test
-//! --release --lib print_fists_in_heads -- --ignored --nocapture`, with
-//! `RP_AIS`, `RP_SET`, `RP_TRY` and `RP_SEEDS=FROM-TO` as the other read-outs
-//! take them). The user, 2026-12-27: "sometimes there is an impact, but after
-//! that the hand goes through the head, and it feels really like the punch is
-//! really softened so much."
+//! Whether a fist that has landed on a head stays outside it, and pushes it
+//! (`cargo test --release --lib print_fists_in_heads -- --ignored --nocapture`,
+//! with `RP_AIS`, `RP_SET`, `RP_TRY` and `RP_SEEDS=FROM-TO` as the other
+//! read-outs take them). The user, 2026-12-27: "sometimes there is an impact,
+//! but after that the hand goes through the head, and it feels really like the
+//! punch is really softened so much."
 //!
 //! Each punch counted on a head in the random fights is followed from its
 //! landing until it is over, on the bones: the fist's own outline and the
 //! skull's (`World::bone_outline`), which no blow can put inside each other.
 //! For each: how much of the fist lay inside the skull at the most, how deep,
-//! for how long, and whether its middle went past the skull's; and, step by
-//! step after the landing, how fast the fist and the head it struck went on
-//! along the punch.
+//! for how long, and whether its middle went past the skull's; how long the
+//! fist stayed on the head, how it bounced off, and how far it threw the head;
+//! and, step by step after the landing, how fast the two went on along the
+//! punch. Beside these, what a change of how they meet must leave alone: how
+//! hard the hit turned the head, and whether the head was hit again after it
+//! (one hit counted twice), dazes, knockouts, falls, and torn fibers.
+//! `RP_PUNCH=SEED:STEP` tells one punch, landed on that step of that fight,
+//! step by step.
 
 use super::*;
+use crate::simulation::knockout::{BLOW_SUBSTEPS, KNOCKOUT_TURN};
 use crate::simulation::on_all_cores;
 use crate::simulation::shaped_bones::inside;
 
@@ -22,20 +28,30 @@ use crate::simulation::shaped_bones::inside;
 const FOLLOWED: usize = 60;
 /// The steps after a landing the table tells of.
 const TOLD: [usize; 10] = [0, 1, 2, 3, 4, 6, 8, 12, 18, 26];
+/// The steps a hit's own turning of the head is measured over
+/// (`print_ai_fight_punches`), and those after it a second jolt is looked for in.
+const HIT: usize = 3;
+const AFTER_IT: usize = 15;
+/// How near the skull's bone the fist's is while it is on the face, in
+/// centimetres: the flesh over the two and a little more.
+const ON_THE_FACE: f64 = 2.0;
 
 /// One step of a fist that has landed on a head.
 #[derive(Clone, Copy, Default)]
 struct Moment {
-    /// How much of the fist's bone lies inside the skull's, from 0 to 1, and
-    /// how deep its deepest place, in centimetres.
+    /// How much of the fist's bone lies inside the skull's, from 0 to 1; how
+    /// deep its deepest place, in centimetres; and how far apart they are.
     share: f64,
     deep: f64,
+    apart: f64,
     /// Whether the fist's middle is past the skull's, along the punch.
     past: bool,
     /// How fast the knuckles and the skull's middle go along the punch, in
-    /// metres a second.
+    /// metres a second, and how far that has gone since the landing, in
+    /// centimetres.
     fist: f64,
     head: f64,
+    gone: f64,
 }
 
 /// A punch counted on a head.
@@ -47,7 +63,27 @@ struct Followed {
     kind: PunchKind,
     speed: f64,
     way: Vec2,
+    /// Where the skull's middle was as the step it landed on began.
+    head_from: Vec2,
     moments: Vec<Moment>,
+    /// How much the hit changed the head's turning within a blow's time, and
+    /// the most it changed again after the hit with no other punch landing, in
+    /// radians a second.
+    turned: f64,
+    again: f64,
+}
+
+/// What a random fight did.
+#[derive(Default)]
+struct Fight {
+    punches: Vec<Followed>,
+    /// Times a fighter was dazed by a hit, was knocked out, and went down with
+    /// no knockout.
+    dazed: u32,
+    knocked_out: u32,
+    fell: u32,
+    /// Fibers torn: the arms' skin, all the skin, and the muscles.
+    torn: [u32; 3],
 }
 
 impl Followed {
@@ -60,6 +96,24 @@ impl Followed {
     fn through(&self) -> bool {
         self.most(|moment| moment.share) >= 0.5 && self.moments.iter().any(|moment| moment.past)
     }
+
+    /// How fast the fist went back off the head within the hit's own steps, in
+    /// metres a second.
+    fn bounced(&self) -> f64 {
+        let early = self.moments.iter().take(HIT);
+        early.map(|moment| -moment.fist).fold(0.0, f64::max)
+    }
+
+    /// How far the head had gone along the punch at its furthest, in
+    /// centimetres, within a fifth of a second.
+    fn thrown(&self) -> f64 {
+        let early = self.moments.iter().take(12);
+        early.map(|moment| moment.gone).fold(0.0, f64::max)
+    }
+
+    fn steps(&self, which: impl Fn(&Moment) -> bool) -> f64 {
+        self.moments.iter().filter(|moment| which(moment)).count() as f64
+    }
 }
 
 fn middle_of(outline: &[Vec2]) -> Vec2 {
@@ -67,10 +121,17 @@ fn middle_of(outline: &[Vec2]) -> Vec2 {
     scale(sum, 1.0 / outline.len().max(1) as f64)
 }
 
+/// How far `place` is from the line of `outline`.
+fn from_the_line(outline: &[Vec2], place: Vec2) -> f64 {
+    (0..outline.len())
+        .map(|at| distance_to_segment(place, outline[at], outline[(at + 1) % outline.len()]))
+        .fold(f64::INFINITY, f64::min)
+}
+
 /// How much of the area `fist` encloses lies inside `skull`, from 0 to 1, by a
-/// grid of places in it, and how deep the deepest place of its outline lies
-/// there.
-fn in_the_skull(fist: &[Vec2], skull: &[Vec2]) -> (f64, f64) {
+/// grid of places in it; how deep the deepest place of its outline lies there;
+/// and how far apart the two are, nothing once they cross.
+fn in_the_skull(fist: &[Vec2], skull: &[Vec2]) -> (f64, f64, f64) {
     const ACROSS: usize = 12;
     let (mut low, mut high) = (fist[0], fist[0]);
     for place in fist {
@@ -97,51 +158,97 @@ fn in_the_skull(fist: &[Vec2], skull: &[Vec2]) -> (f64, f64) {
             }
         }
     }
-    let deep = fist
-        .iter()
-        .filter(|&&place| inside(skull, place))
-        .map(|&place| {
-            (0..skull.len())
-                .map(|at| distance_to_segment(place, skull[at], skull[(at + 1) % skull.len()]))
-                .fold(f64::INFINITY, f64::min)
+    let (mut deep, mut apart) = (0.0_f64, f64::INFINITY);
+    for &place in fist {
+        let from = from_the_line(skull, place);
+        if inside(skull, place) {
+            deep = deep.max(from);
+        }
+        apart = apart.min(from);
+    }
+    for &place in skull {
+        apart = apart.min(from_the_line(fist, place));
+    }
+    let share = within as f64 / whole.max(1) as f64;
+    (share, deep, if deep > 0.0 { 0.0 } else { apart })
+}
+
+/// How much the turning `spins`, substep by substep, changes within a blow's
+/// time at the most.
+fn turned_within_a_blow(spins: &[f64]) -> f64 {
+    spins
+        .windows(BLOW_SUBSTEPS)
+        .map(|part| {
+            let highest = part.iter().copied().fold(f64::MIN, f64::max);
+            highest - part.iter().copied().fold(f64::MAX, f64::min)
         })
-        .fold(0.0, f64::max);
-    (within as f64 / whole.max(1) as f64, deep)
+        .fold(0.0, f64::max)
 }
 
 /// Plays random fight `seed` for 20 s and follows every punch counted on a
 /// head.
-fn heads_struck(seed: u64) -> Vec<Followed> {
+fn play(seed: u64) -> Fight {
     let mut world = fighters();
     let dt = world.materials.fixed_dt;
+    let substeps = world.materials.substeps;
     let mut moves = RandomMoves::new(seed);
-    let mut followed: Vec<Followed> = Vec::new();
-    // Which of them are still under way.
+    let mut fight = Fight::default();
+    // Which of the punches are still under way.
     let mut open: Vec<usize> = Vec::new();
+    // Each head's turning, substep by substep, and the steps punches landed on it.
+    let mut spins: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
+    let mut landed_on: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
+    let mut down = [false; 2];
+    // Each fighter's hands, the lead one first, and its skull.
+    let bones_of = [0, 1].map(|body: usize| {
+        let rig = world.bodies[body].fighter.as_ref().expect("a fighter");
+        (rig.hands, rig.skull)
+    });
+    let hand_of = |body: usize, kind: PunchKind| {
+        let (hands, _) = bones_of[body];
+        hands[usize::from(kind == PunchKind::Cross)]
+    };
     for step in 0..(20.0 / dt) as usize {
         let mut input = InputState::default();
         for (body, made) in moves.next_step().into_iter().enumerate() {
             input.moves[body] = made.map(|made| (body, made));
         }
-        // Each fist's way as it comes, from before it can land.
-        let hand_of = |world: &World, body: usize, kind: PunchKind| {
-            let rig = world.bodies[body].fighter.as_ref().expect("a fighter");
-            rig.hands[usize::from(kind == PunchKind::Cross)]
-        };
+        // Each fist's way as it comes, and where the heads are, from before it
+        // can land.
         let ways = [0, 1].map(|body| {
             [PunchKind::Jab, PunchKind::Cross].map(|kind| {
-                let hand = world.bones[hand_of(&world, body, kind)];
+                let hand = world.bones[hand_of(body, kind)];
                 subtract(hand.b, hand.previous_b)
             })
         });
+        let heads = [0, 1].map(|body: usize| {
+            let skull = world.bones[bones_of[body].1];
+            midpoint(skull.a, skull.b)
+        });
         world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
+        for body in 0..2 {
+            match world.bodies[body].head.recent_spins() {
+                Some(recent) => spins[body].extend_from_slice(&recent[BLOW_SUBSTEPS - substeps..]),
+                None => spins[body].extend(std::iter::repeat(0.0).take(substeps)),
+            }
+            let fallen = world.fighter_fallen(body);
+            if fallen && !down[body] {
+                if world.knocked_out(body) {
+                    fight.knocked_out += 1;
+                } else {
+                    fight.fell += 1;
+                }
+            }
+            down[body] = fallen;
+        }
         for punch in world.landed_punches() {
             if punch.struck != Struck::Head || punch.on > 1 {
                 continue;
             }
+            landed_on[punch.on].push(step);
             let way = ways[punch.by][usize::from(punch.kind == PunchKind::Cross)];
-            open.push(followed.len());
-            followed.push(Followed {
+            open.push(fight.punches.len());
+            fight.punches.push(Followed {
                 seed,
                 step: step + 1,
                 by: punch.by,
@@ -149,41 +256,65 @@ fn heads_struck(seed: u64) -> Vec<Followed> {
                 kind: punch.kind,
                 speed: punch.speed,
                 way: normalized(way, Vec2 { x: 1.0, y: 0.0 }),
+                head_from: heads[punch.on],
                 moments: Vec::new(),
+                turned: 0.0,
+                again: 0.0,
             });
         }
+        let centimetres = world.mm_per_px() / 10.0;
         let to_speed = world.mm_per_px() * 0.001 / dt;
         open.retain(|&at| {
-            let punch = &mut followed[at];
-            let hand = world.bones[hand_of(&world, punch.by, punch.kind)];
-            let skull = world.bones[world.bodies[punch.on]
-                .fighter
-                .as_ref()
-                .expect("a fighter")
-                .skull];
+            let punch = &mut fight.punches[at];
+            let hand = world.bones[hand_of(punch.by, punch.kind)];
+            let skull = world.bones[bones_of[punch.on].1];
             let (fist, head) = (world.bone_outline(&hand), world.bone_outline(&skull));
             if fist.is_empty() || head.is_empty() {
                 return false;
             }
-            let (share, deep) = in_the_skull(&fist, &head);
+            let (share, deep, apart) = in_the_skull(&fist, &head);
             let ahead = dot(subtract(middle_of(&fist), middle_of(&head)), punch.way);
-            let along = |from: Vec2, to: Vec2| dot(subtract(to, from), punch.way) * to_speed;
+            let along = |from: Vec2, to: Vec2| dot(subtract(to, from), punch.way);
+            let now = midpoint(skull.a, skull.b);
             punch.moments.push(Moment {
                 share,
-                deep: deep * world.mm_per_px() / 10.0,
+                deep: deep * centimetres,
+                apart: apart * centimetres,
                 past: ahead > 0.0,
-                fist: along(hand.previous_b, hand.b),
-                head: along(
-                    midpoint(skull.previous_a, skull.previous_b),
-                    midpoint(skull.a, skull.b),
-                ),
+                fist: along(hand.previous_b, hand.b) * to_speed,
+                head: along(midpoint(skull.previous_a, skull.previous_b), now) * to_speed,
+                gone: along(punch.head_from, now) * centimetres,
             });
             // Until its punch is over and it is clear of the head.
             let going = world.punch_landed(punch.by, hand.limb);
             (going || share > 0.0) && punch.moments.len() < FOLLOWED
         });
     }
-    followed
+    for punch in &mut fight.punches {
+        let at = punch.step - 1;
+        let list = &spins[punch.on];
+        let of_steps = |from: usize, to: usize| {
+            &list[(from * substeps).min(list.len())..(to * substeps).min(list.len())]
+        };
+        punch.turned = turned_within_a_blow(of_steps(at, at + HIT));
+        // Up to the next punch that lands on this head.
+        let next = landed_on[punch.on].iter().find(|&&other| other > at);
+        let until = next.map_or(usize::MAX, |&other| other);
+        let last = until.clamp(at + HIT, at + HIT + AFTER_IT);
+        punch.again = turned_within_a_blow(of_steps(at + HIT, last));
+    }
+    fight.dazed = (0..2).map(|body| world.rocked(body).0).sum();
+    for spring in world.springs.iter().filter(|spring| spring.broken) {
+        let sheet = world.points[spring.a].sheet;
+        if spring.layer == TissueLayer::Skin {
+            let arm = crate::simulation::fighter::arm_of_sheet(sheet).is_some();
+            fight.torn[0] += u32::from(arm);
+            fight.torn[1] += 1;
+        } else {
+            fight.torn[2] += 1;
+        }
+    }
+    fight
 }
 
 /// The value a share `at` of `values` lie below.
@@ -194,23 +325,62 @@ fn at_share(values: &[f64], at: f64) -> f64 {
     (sorted.get((last as f64 * at).round() as usize).copied()).unwrap_or(0.0)
 }
 
+/// Tells the punch of fight `seed` that landed on step `step`, step by step.
+fn tell_punch(seed: u64, step: usize) {
+    let dt = Materials::default().fixed_dt;
+    let fight = play(seed);
+    let punch = (fight.punches.iter())
+        .find(|punch| punch.step == step)
+        .expect("a punch counted on a head on that step");
+    println!(
+        "fight {seed} step {step}: the {} fighter's {:?} at {:.1} m/s, going {:.0} degrees up; the head's turning changed by {:.1} rad/s in it, by {:.1} again after it",
+        if punch.by == 0 { "left" } else { "right" },
+        punch.kind,
+        punch.speed,
+        libm::atan2(-punch.way.y, punch.way.x.abs()).to_degrees(),
+        punch.turned,
+        punch.again
+    );
+    println!("  step | ms after | cm in the skull | share of the fist in it | cm apart | fist m/s | head m/s | cm the head has gone");
+    for (after, moment) in punch.moments.iter().enumerate() {
+        println!(
+            "  {:>4} | {:>4.0} | {:>5.1} | {:>4.2} {} | {:>5.1} | {:>6.2} | {:>5.2} | {:>5.1}",
+            step + after,
+            after as f64 * dt * 1000.0,
+            moment.deep,
+            moment.share,
+            if moment.past { "past" } else { "    " },
+            moment.apart,
+            moment.fist,
+            moment.head,
+            moment.gone
+        );
+    }
+}
+
 #[test]
 #[ignore = "prints how far fists that landed on a head go into it; run with --ignored --nocapture"]
 fn print_fists_in_heads() {
+    if let Ok(punches) = std::env::var("RP_PUNCH") {
+        for punch in punches.split(',') {
+            let (seed, step) = punch.trim().split_once(':').expect("RP_PUNCH=SEED:STEP");
+            tell_punch(seed.parse().expect("a seed"), step.parse().expect("a step"));
+        }
+        return;
+    }
     let (from, to) = std::env::var("RP_SEEDS").map_or((1u64, 40u64), |text| {
         let (from, to) = text.split_once('-').expect("RP_SEEDS=FROM-TO");
         (from.parse().expect("a seed"), to.parse().expect("a seed"))
     });
     let seeds: Vec<u64> = (from..=to).collect();
-    let punches: Vec<Followed> =
-        on_all_cores::all_in_order(seeds.len(), |at| heads_struck(seeds[at]))
-            .into_iter()
-            .flatten()
-            .collect();
+    let fights: Vec<Fight> = on_all_cores::all_in_order(seeds.len(), |at| play(seeds[at]));
+    let punches: Vec<&Followed> = fights.iter().flat_map(|fight| &fight.punches).collect();
     let dt = Materials::default().fixed_dt;
     let count = punches.len().max(1) as f64;
     let of = |which: &dyn Fn(&Followed) -> bool| punches.iter().filter(|p| which(p)).count() as f64;
-    let mean = |what: &dyn Fn(&Followed) -> f64| punches.iter().map(what).sum::<f64>() / count;
+    let percent = |which: &dyn Fn(&Followed) -> bool| 100.0 * of(which) / count;
+    let mean =
+        |what: &dyn Fn(&Followed) -> f64| punches.iter().map(|p| what(p)).sum::<f64>() / count;
     println!(
         "{} fights: {} punches counted on a head ({} jabs, {} crosses), landing at {:.2} m/s",
         seeds.len(),
@@ -225,18 +395,55 @@ fn print_fists_in_heads() {
         at_share(&deepest, 0.5),
         at_share(&deepest, 0.9),
         at_share(&deepest, 1.0),
-        100.0 * of(&|p| p.most(|m| m.deep) >= 1.0) / count,
-        100.0 * of(&|p| p.most(|m| m.deep) >= 3.0) / count,
+        percent(&|p| p.most(|m| m.deep) >= 1.0),
+        percent(&|p| p.most(|m| m.deep) >= 3.0),
     );
     println!(
-        "  half the fist or more inside the skull in {:.0}%, nine tenths in {:.0}%; went through the head in {:.0}%",
-        100.0 * of(&|p| p.most(|m| m.share) >= 0.5) / count,
-        100.0 * of(&|p| p.most(|m| m.share) >= 0.9) / count,
-        100.0 * of(&|p| p.through()) / count,
+        "  half the fist or more inside the skull in {:.0}%, nine tenths in {:.0}%; went through the head in {:.1}%",
+        percent(&|p| p.most(|m| m.share) >= 0.5),
+        percent(&|p| p.most(|m| m.share) >= 0.9),
+        percent(&|p| p.through()),
     );
     println!(
-        "  1 cm or more inside it for {:.0} ms on average",
-        1000.0 * dt * mean(&|p| p.moments.iter().filter(|m| m.deep >= 1.0).count() as f64)
+        "  1 cm or more inside it for {:.0} ms on average; on the face for {:.0} ms",
+        1000.0 * dt * mean(&|p| p.steps(|m| m.deep >= 1.0)),
+        1000.0 * dt * mean(&|p| p.steps(|m| m.apart <= ON_THE_FACE))
+    );
+    println!(
+        "  bounced off it at 1 m/s or faster in {:.0}%, at 3 or faster in {:.0}%",
+        percent(&|p| p.bounced() >= 1.0),
+        percent(&|p| p.bounced() >= 3.0)
+    );
+    println!(
+        "  the head thrown {:.1} cm along the punch at its furthest on average, 5 cm or more in {:.0}%, 10 or more in {:.0}%",
+        mean(&|p| p.thrown()),
+        percent(&|p| p.thrown() >= 5.0),
+        percent(&|p| p.thrown() >= 10.0)
+    );
+    let turned: Vec<f64> = punches.iter().map(|p| p.turned).collect();
+    let again: Vec<f64> = punches.iter().map(|p| p.again).collect();
+    println!(
+        "  the head's turning changed by the hit, within a blow: {:.1} rad/s on average, {:.1} at 90%; past half a knockout's {:.0} in {:.0}%",
+        mean(&|p| p.turned),
+        at_share(&turned, 0.9),
+        KNOCKOUT_TURN,
+        percent(&|p| p.turned >= 0.5 * KNOCKOUT_TURN)
+    );
+    println!(
+        "  and again after the hit, with no other punch: {:.1} rad/s on average, {:.1} at 90%; as much as the hit itself in {:.0}%",
+        mean(&|p| p.again),
+        at_share(&again, 0.9),
+        percent(&|p| p.again >= p.turned)
+    );
+    let sum = |what: &dyn Fn(&Fight) -> u32| fights.iter().map(what).sum::<u32>();
+    println!(
+        "  dazed {} times, knocked out {}, fell with no knockout {}; fibers torn: the arms' skin {}, all skin {}, muscle {}",
+        sum(&|f| f.dazed),
+        sum(&|f| f.knocked_out),
+        sum(&|f| f.fell),
+        sum(&|f| f.torn[0]),
+        sum(&|f| f.torn[1]),
+        sum(&|f| f.torn[2])
     );
     println!("  steps after the landing | cm in the skull | share of the fist in it | fist m/s | head m/s, along the punch");
     for told in TOLD {
@@ -256,7 +463,7 @@ fn print_fists_in_heads() {
             mean(&|m| m.head)
         );
     }
-    let mut worst: Vec<&Followed> = punches.iter().collect();
+    let mut worst = punches.clone();
     let inside_for = |p: &Followed| p.moments.iter().map(|m| m.share).sum::<f64>();
     worst.sort_by(|a, b| inside_for(b).total_cmp(&inside_for(a)));
     for p in worst.iter().take(12) {
@@ -269,7 +476,7 @@ fn print_fists_in_heads() {
             p.speed,
             100.0 * p.most(|m| m.share),
             p.most(|m| m.deep),
-            p.moments.iter().filter(|m| m.deep >= 1.0).count(),
+            p.steps(|m| m.deep >= 1.0),
             if p.through() { ", through it" } else { "" }
         );
     }

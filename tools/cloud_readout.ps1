@@ -24,7 +24,10 @@ What each run is given: RP_ settings, NAME=VALUE with spaces between, such as
 nothing, unless given.
 
 .PARAMETER Engine
-The engine's commit, by any name git knows here (HEAD).
+The engine's commit, by any name git knows here (HEAD). Several with commas
+between play every -With on each of them, side by side: in which version a
+fault began. A version from before the read-out needs it added on a branch of
+its own.
 
 .PARAMETER WorkflowRef
 The branch whose cloud-check.yml GitHub runs: the one that holds this
@@ -37,11 +40,15 @@ Prints only how each run ended and where its text is.
 .\tools\cloud_readout.ps1 print_self_harm -With "RP_ONLY=alone RP_TRIES=96", "RP_ONLY=alone RP_TRIES=96 RP_SET=fighter_rib_cage=false"
 How often a fighter alone hurts itself in 96 tries, on the game's body and on
 the one before its rib cage.
+
+.EXAMPLE
+.\tools\cloud_readout.ps1 print_head_impulse -Engine v0.36.0, v0.37.0, HEAD
+How a struck head moves in two old versions and on the last commit.
 #>
 param(
     [Parameter(Mandatory, Position = 0)][string]$Test,
     [string[]]$With = @(""),
-    [string]$Engine = "HEAD",
+    [string[]]$Engine = @("HEAD"),
     [string]$WorkflowRef = "",
     [switch]$Quiet,
     [string]$Out = ""
@@ -75,10 +82,16 @@ $why = Test-CloudReady
 if ($why) {
     throw $why
 }
-$sha = Get-CommitOnGitHub $Engine
-
-$jobs = for ($at = 0; $at -lt $With.Count; $at++) {
-    New-CloudJob ("readout-{0:00}" -f ($at + 1)) "readout" $sha @{ test = $Test; with = $With[$at].Trim() }
+# Every -With on every engine, and what each is called in what is printed.
+$called = @{}
+$jobs = foreach ($name in $Engine) {
+    $sha = Get-CommitOnGitHub $name
+    foreach ($given in $With) {
+        $job = "readout-{0:00}" -f ($called.Count + 1)
+        $settings = if ($given.Trim()) { $given.Trim() } else { "as it is" }
+        $called[$job] = if ($Engine.Count -gt 1) { "$name, $settings" } else { $settings }
+        New-CloudJob $job "readout" $sha @{ test = $Test; with = $given.Trim() }
+    }
 }
 $run = Start-CloudRun @($jobs) $WorkflowRef
 Write-Host "==> $(@($jobs).Count) jobs on GitHub: $($run.Url)"
@@ -96,7 +109,7 @@ if (Test-Path -LiteralPath (Join-Path $folder "readout.txt")) {
 $failed = 0
 foreach ($job in $jobs) {
     $file = Join-Path $folder "$($job.name)\readout.txt"
-    $named = if ($job.with) { $job.with } else { "as it is" }
+    $named = $called[$job.name]
     if (-not (Test-Path -LiteralPath $file)) {
         Write-Warning "${named}: GitHub brought nothing back"
         $failed++

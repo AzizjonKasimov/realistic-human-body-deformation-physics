@@ -297,11 +297,18 @@ impl World {
                 // A landed punch hits the head once, by its blow
                 // (`World::land_fist_blows`): its arm meeting the skull as
                 // well pushed the head again for the same hit.
-                if !trying("bones_meet")
-                    && ((self.landed_arm(&a) && b.part == BonePart::Skull)
-                        || (self.landed_arm(&b) && a.part == BonePart::Skull))
-                {
-                    continue;
+                let landed = [(&a, &b), (&b, &a)]
+                    .into_iter()
+                    .find(|(arm, skull)| skull.part == BonePart::Skull && self.landed_arm(arm));
+                if let Some((arm, _)) = landed {
+                    let passes = if trying("solid") {
+                        self.blow_passing(arm.body as usize, arm.limb)
+                    } else {
+                        !trying("bones_meet")
+                    };
+                    if passes {
+                        continue;
+                    }
                 }
                 // A fighter's arm held beside it is out of the other's way,
                 // and two punching arms pass each other (`World::parts_meet`).

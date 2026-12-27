@@ -423,6 +423,9 @@ pub(super) struct FistBlow {
     speed: f64,
     /// The weight behind the fist, in the engine's unit of mass.
     mass: f64,
+    /// The bones of its arm, each with how fast its piece went along that way
+    /// as it landed, in pixels a second, and how fast it turned.
+    arm: [(usize, f64, f64); 3],
     /// What the fist passes without touching.
     spares: Spared,
     /// The bone under the skin the fist touched (`World::fist_touch`), which
@@ -1689,6 +1692,7 @@ impl World {
                 heading: way,
                 speed: fist_speed,
                 mass,
+                arm: self.arm_goes(body, side, way, h),
                 spares: self.fist_spares(body, side),
                 touched: sweep.bone,
                 passing: None,
@@ -1850,6 +1854,66 @@ impl World {
         (speed > EPSILON && whole > EPSILON).then(|| (carried / speed).clamp(least, whole))
     }
 
+    /// Each bone of the arm on `side` of fighter `body`, how fast the middle of
+    /// its piece went along `way` over the substep `h` long, in pixels a second,
+    /// and how fast it turned.
+    fn arm_goes(&self, body: usize, side: Side, way: Vec2, h: f64) -> [(usize, f64, f64); 3] {
+        let mut goes = [(usize::MAX, 0.0, 0.0); 3];
+        for (slot, index) in goes.iter_mut().zip(self.arm_bones(body, side)) {
+            let Some(piece) = self.bone_pieces.get(index).cloned().flatten() else {
+                continue;
+            };
+            let bone = self.bones[index];
+            let (speed_a, speed_b) = (
+                scale(subtract(bone.a, bone.previous_a), 1.0 / h),
+                scale(subtract(bone.b, bone.previous_b), 1.0 / h),
+            );
+            let along = subtract(bone.previous_b, bone.previous_a);
+            let spin = cross(along, subtract(speed_b, speed_a)) / dot(along, along).max(EPSILON);
+            let middle = add(
+                speed_a,
+                scale(perpendicular(subtract(piece.centre, bone.previous_a)), spin),
+            );
+            *slot = (index, dot(middle, way), spin);
+        }
+        goes
+    }
+
+    /// Whether a blow of the fighter's punching arm `limb` is still passing to
+    /// what it hit (`land_fist_blows`).
+    pub(super) fn blow_passing(&self, body: usize, limb: Limb) -> bool {
+        side_of(limb).is_some_and(|side| {
+            (self.fist_blows.iter()).any(|blow| blow.body == body && blow.side == side)
+        })
+    }
+
+    /// The arm that threw the blow `blow` gives up `impulse` of what it
+    /// carried along the punch, over the substep `h` long: each part of it
+    /// the same share of its own. False, and nothing done, for an arm that
+    /// carried less.
+    fn slow_fighter_arm(&mut self, blow: &FistBlow, impulse: f64, h: f64) -> bool {
+        let pieces: Vec<(BonePiece, f64, f64)> = (blow.arm.iter())
+            .filter_map(|&(bone, along, spin)| {
+                Some((self.bone_pieces.get(bone)?.clone()?, along, spin))
+            })
+            .collect();
+        let carried: f64 = pieces
+            .iter()
+            .map(|(piece, along, _)| piece.mass * along)
+            .sum();
+        let (total, _) = blow.passing.unwrap_or_default();
+        if pieces.len() < 3 || total > carried || !self.on_skeleton(blow.hand) {
+            return false;
+        }
+        let share = impulse / carried;
+        for (piece, along, spin) in &pieces {
+            let push = scale(blow.heading, -share * piece.mass * along);
+            self.push_piece(piece, Vec2::default(), push, h);
+            self.turn_piece(piece, -share * piece.inertia * spin, h);
+        }
+        true
+    }
+
     /// The mass of `pieces` together, their middle, and how hard they are
     /// to turn about it as one piece.
     pub(super) fn pieces_together(pieces: &[BonePiece]) -> Option<(f64, Vec2, f64)> {
@@ -1964,6 +2028,9 @@ impl World {
             if let Some(piece) = self.bone_pieces.get(blow.touched).cloned().flatten() {
                 self.push_piece(&piece, subtract(at, piece.centre), push, h);
             }
+            if trying("arm_bears") && self.slow_fighter_arm(blow, impulse, h) {
+                continue;
+            }
             self.push_fighter_arm(blow.body, blow.side, scale(push, -1.0), at, h);
         }
         blows.retain(|blow| blow.passing.is_some_and(|(_, age)| age < BLOW_SECONDS));
@@ -1984,6 +2051,7 @@ impl World {
             heading,
             speed: 0.0,
             mass: 0.0,
+            arm: [(usize::MAX, 0.0, 0.0); 3],
             spares: Spared::default(),
             touched: bone,
             passing: Some((momentum, 0.0)),
