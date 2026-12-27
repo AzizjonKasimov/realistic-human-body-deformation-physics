@@ -2,6 +2,13 @@
 
 What each version of Human Physics changed, newest first. The game shows its version on the start screen and in its bottom-left corner, and every Short made from the game shows the version it was made with. Only the newest version is online.
 
+## v0.40 (2026-12-27)
+
+- The boxers in Fist of Newton have shoulders: each arm hangs on a shoulder blade that slides over the ribs, held by a collarbone and moved by muscles. Before, an arm hung on a hidden point in the chest, and in a punch its joint could lie up to 6 cm outside the skin.
+- Flesh joins each arm to the chest and moves with the shoulder.
+- Their AI practised with the new shoulders and moves each shoulder blade by itself. Punches land as hard as before, and more of them land.
+- The sandbox's boxer is as before.
+
 ## v0.39 (2026-12-26)
 
 - The muscles of the boxers in Fist of Newton get hard when they work, as real ones do: the harder a muscle pulls, the less its flesh gives and swings. A tensed belly pushes back about 3 times as hard as a relaxed one. Before, both were equally soft.
