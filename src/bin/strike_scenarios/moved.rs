@@ -368,12 +368,16 @@ fn free_body_checks() -> Vec<String> {
     vec![falling, drifting]
 }
 
+/// How much lower the floor lies for a body free of everything, in pixels: some 300
+/// metres, where a second's fall takes five.
+const FAR_BELOW: f64 = 1.0e5;
+
 /// A body built in the scenarios' window, its hips let go and its floor
-/// taken away, set moving at `velocity`, after a second.
+/// far below it, set moving at `velocity`, after a second.
 fn free_body(name: &str, materials: rp::Materials, velocity: rp::Vec2) -> String {
     let mut world = settled_body(materials);
     world.release_hips();
-    world.set_floor_y(f64::INFINITY);
+    world.set_floor_y(world.floor_y() + FAR_BELOW);
     world.keep_journal();
     world.set_body_velocity(velocity);
     let flesh_offsets = |world: &rp::World| -> Vec<Option<rp::Vec2>> {

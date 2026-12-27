@@ -2853,8 +2853,10 @@ impl World {
         self.floor_y
     }
 
-    /// Lays the floor at `floor_y` pixels down the window.
+    /// Lays the floor at `floor_y` pixels down the window, the bodies left where they
+    /// are.
     pub fn set_floor_y(&mut self, floor_y: f64) {
+        self.lower_the_floor_under_skeletons(floor_y - self.floor_y);
         self.floor_y = floor_y;
     }
 

@@ -747,10 +747,13 @@ impl World {
     }
 
     /// Lets go of the hips and the feet: nothing holds the body up any more,
-    /// as when it is thrown or falls.
+    /// as when it is thrown or falls. On a skeleton solved whole the feet's holds
+    /// hold nothing, and only tell how the feet stand (`one_skeleton.rs`).
     pub fn release_hips(&mut self) {
         self.hip_holds.clear();
-        self.foot_holds.clear();
+        if self.one_skeleton.is_none() {
+            self.foot_holds.clear();
+        }
     }
 
     /// Each foot standing on the floor is held where it stands

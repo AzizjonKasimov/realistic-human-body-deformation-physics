@@ -998,19 +998,27 @@ impl World {
     /// Moves the skeletons up by `up` pixels with their bodies moved by hand.
     #[cfg(test)]
     pub(super) fn raise_skeletons(&mut self, up: f64) {
-        let metres = self.metres();
-        let Some(one) = &mut self.one_skeleton else {
-            return;
-        };
-        for (on, fighter) in one.fighters.iter_mut().zip(&mut one.solved.fighters) {
-            fighter.at[1] += up * metres;
-            for bone in &mut on.bones {
-                for end in bone.put.iter_mut().chain(&mut bone.free) {
-                    end.y -= up;
-                }
+        self.lower_the_floor_under_skeletons(up);
+        let bones = (self.one_skeleton.iter_mut())
+            .flat_map(|one| &mut one.fighters)
+            .flat_map(|on| &mut on.bones);
+        for bone in bones {
+            for end in bone.put.iter_mut().chain(&mut bone.free) {
+                end.y -= up;
             }
         }
-        one.solved.place();
+    }
+
+    /// Tells the skeletons, which count their height from the floor, that it lies `by`
+    /// pixels lower than it did.
+    pub(super) fn lower_the_floor_under_skeletons(&mut self, by: f64) {
+        let metres = self.metres();
+        if let Some(one) = &mut self.one_skeleton {
+            for fighter in &mut one.solved.fighters {
+                fighter.at[1] += by * metres;
+            }
+            one.solved.place();
+        }
     }
 
     /// The step is over, and what shoved its fighters with it.
