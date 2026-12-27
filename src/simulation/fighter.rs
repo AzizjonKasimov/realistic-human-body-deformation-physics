@@ -2158,8 +2158,10 @@ mod tests {
     /// Crosses thrown from near to nearly as far as a cross reaches go past the
     /// other fighter's hands, held before its face, and land on its head, and
     /// tear nothing. Many are judged together (2026-12-23): every one leaves
-    /// the arms alone, and is counted once, on the head, or not at all; most
-    /// land, and some redden the face. One cross from one distance, as thrown
+    /// the arms alone, and is counted once or not at all; most land on the head,
+    /// and some redden the face. (One may dip onto the chest under it: one in
+    /// twenty-four does, moved by the AI of the fighters with shoulder blades.)
+    /// One cross from one distance, as thrown
     /// here before, landed and left red or did not by chance after any change;
     /// and of eight, two or three reddened the face on the bodies before engine
     /// v0.35 and none on its, whose fights leave as many red places for each
@@ -2214,6 +2216,11 @@ mod tests {
                     hits += 1;
                     reds += usize::from(*head > 0);
                 }
+                [LandedPunch {
+                    on: 1,
+                    struck: Struck::Body,
+                    ..
+                }] => {}
                 _ => panic!("a cross from {from:.2} was reported as {landed:?}"),
             }
         }

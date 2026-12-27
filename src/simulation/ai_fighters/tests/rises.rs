@@ -116,6 +116,7 @@ fn rise(seed: u64) -> Rise {
     let mut was_down = false;
     let mut up_at = None;
     let trace = std::env::var("RP_TRACE").is_ok_and(|only| only.parse() == Ok(seed));
+    let tells = trace || std::env::var("RP_TELL").is_ok();
     for step in 0..last {
         if step == LET_GO {
             world.drop_fighter(0, limp_for, if back { size } else { -size });
@@ -172,9 +173,21 @@ fn rise(seed: u64) -> Rise {
                 }
             }
             if up_at.is_none_or(|up| now < up + 1.0) {
-                out.bare += u32::from(bare_bones(&world).iter().any(|bare| {
-                    world.bones[bare.bone].body == 0 && shown(&world, bare) == Some(Shown::Whole)
-                }));
+                let bare: Vec<_> = (bare_bones(&world).into_iter())
+                    .filter(|bare| {
+                        world.bones[bare.bone].body == 0
+                            && shown(&world, bare) == Some(Shown::Whole)
+                    })
+                    .collect();
+                out.bare += u32::from(!bare.is_empty());
+                if tells {
+                    for bare in bare {
+                        println!(
+                            "  {now:.2} s after it came to: {} shows, {bare:?}",
+                            bone_name(&world, bare.bone)
+                        );
+                    }
+                }
                 let events: Vec<Event> = world.journal().map_or(Vec::new(), |journal| {
                     journal.events[noted..]
                         .iter()
@@ -225,15 +238,18 @@ fn hurts(kind: EventKind) -> bool {
 fn print_ai_rises() {
     let count: usize =
         std::env::var("RP_RISES").map_or(120, |count| count.parse().expect("a count"));
+    let first: usize =
+        std::env::var("RP_FIRST").map_or(0, |first| first.parse().expect("a try's number"));
     let tell = std::env::var("RP_TELL").is_ok();
     let mut tries = Vec::new();
     in_order(
         count,
-        |index| rise(index as u64),
+        |index| rise((first + index) as u64),
         |index, came| {
             if tell {
                 println!(
-                    "try {index}: lay {}, {}, fell again {}, bone through whole skin on {} steps, {:?}",
+                    "try {}: lay {}, {}, fell again {}, bone through whole skin on {} steps, {:?}",
+                    first + index,
                     LAY[came.lay],
                     came.up_after
                         .map_or("never up".to_string(), |up| format!("up after {up:.2} s")),
