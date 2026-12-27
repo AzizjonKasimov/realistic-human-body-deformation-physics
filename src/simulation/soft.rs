@@ -475,6 +475,7 @@ impl World {
                 });
                 self.timed("joint muscles", |world| world.solve_joint_drives(h));
                 self.timed("limbs clash", |world| world.solve_clashes(h));
+                self.timed("limbs clash", |world| world.hold_landed_fists(h));
                 self.timed("tool contact", |world| world.solve_press_on_bones(h));
                 self.timed("joints", |world| world.solve_soft_joints(h));
                 // The bones the holds, the joints and their muscles moved

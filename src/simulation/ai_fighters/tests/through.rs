@@ -16,7 +16,9 @@
 //! hard the hit turned the head, and whether the head was hit again after it
 //! (one hit counted twice), dazes, knockouts, falls, and torn fibers.
 //! `RP_PUNCH=SEED:STEP` tells one punch, landed on that step of that fight,
-//! step by step.
+//! step by step. `RP_ROWS=1` prints a line for each punch and each fight in
+//! place of the sums, for `tools/hits_sum.py`, which adds up the parts of a long
+//! run played on several computers and sets variants side by side.
 
 use super::*;
 use crate::simulation::knockout::{BLOW_SUBSTEPS, KNOCKOUT_TURN};
@@ -71,6 +73,9 @@ struct Followed {
     /// radians a second.
     turned: f64,
     again: f64,
+    /// The head's turning over the substeps of the step it landed on and the
+    /// four after, in radians a second.
+    spins: Vec<f64>,
 }
 
 /// What a random fight did.
@@ -84,6 +89,9 @@ struct Fight {
     fell: u32,
     /// Fibers torn: the arms' skin, all the skin, and the muscles.
     torn: [u32; 3],
+    /// Each blow that passed: all it gave, and what stopped its fist, in newton
+    /// seconds.
+    blows: Vec<(f64, f64)>,
 }
 
 impl Followed {
@@ -226,6 +234,11 @@ fn play(seed: u64) -> Fight {
             midpoint(skull.a, skull.b)
         });
         world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
+        let newton_seconds = crate::simulation::soft::KG_PER_MASS * world.mm_per_px() * 0.001;
+        let settled = world.blows_settled.iter();
+        (fight.blows).extend(
+            settled.map(|&(total, taken)| (total * newton_seconds, taken * newton_seconds)),
+        );
         for body in 0..2 {
             match world.bodies[body].head.recent_spins() {
                 Some(recent) => spins[body].extend_from_slice(&recent[BLOW_SUBSTEPS - substeps..]),
@@ -260,6 +273,7 @@ fn play(seed: u64) -> Fight {
                 moments: Vec::new(),
                 turned: 0.0,
                 again: 0.0,
+                spins: Vec::new(),
             });
         }
         let centimetres = world.mm_per_px() / 10.0;
@@ -297,6 +311,7 @@ fn play(seed: u64) -> Fight {
             &list[(from * substeps).min(list.len())..(to * substeps).min(list.len())]
         };
         punch.turned = turned_within_a_blow(of_steps(at, at + HIT));
+        punch.spins = of_steps(at, at + 5).to_vec();
         // Up to the next punch that lands on this head.
         let next = landed_on[punch.on].iter().find(|&&other| other > at);
         let until = next.map_or(usize::MAX, |&other| other);
@@ -325,15 +340,17 @@ fn at_share(values: &[f64], at: f64) -> f64 {
     (sorted.get((last as f64 * at).round() as usize).copied()).unwrap_or(0.0)
 }
 
-/// Tells the punch of fight `seed` that landed on step `step`, step by step.
+/// Tells the punch of fight `seed` that landed on step `step`, or the one that
+/// landed nearest to it, step by step.
 fn tell_punch(seed: u64, step: usize) {
     let dt = Materials::default().fixed_dt;
     let fight = play(seed);
     let punch = (fight.punches.iter())
-        .find(|punch| punch.step == step)
-        .expect("a punch counted on a head on that step");
+        .min_by_key(|punch| punch.step.abs_diff(step))
+        .expect("a punch counted on a head");
     println!(
-        "fight {seed} step {step}: the {} fighter's {:?} at {:.1} m/s, going {:.0} degrees up; the head's turning changed by {:.1} rad/s in it, by {:.1} again after it",
+        "fight {seed} step {}: the {} fighter's {:?} at {:.1} m/s, going {:.0} degrees up; the head's turning changed by {:.1} rad/s in it, by {:.1} again after it",
+        punch.step,
         if punch.by == 0 { "left" } else { "right" },
         punch.kind,
         punch.speed,
@@ -341,11 +358,18 @@ fn tell_punch(seed: u64, step: usize) {
         punch.turned,
         punch.again
     );
+    let spins: Vec<String> = (punch.spins.iter())
+        .map(|spin| format!("{spin:+.1}"))
+        .collect();
+    println!(
+        "  the head's turning, substep by substep: {}",
+        spins.join(" ")
+    );
     println!("  step | ms after | cm in the skull | share of the fist in it | cm apart | fist m/s | head m/s | cm the head has gone");
     for (after, moment) in punch.moments.iter().enumerate() {
         println!(
             "  {:>4} | {:>4.0} | {:>5.1} | {:>4.2} {} | {:>5.1} | {:>6.2} | {:>5.2} | {:>5.1}",
-            step + after,
+            punch.step + after,
             after as f64 * dt * 1000.0,
             moment.deep,
             moment.share,
@@ -355,6 +379,52 @@ fn tell_punch(seed: u64, step: usize) {
             moment.head,
             moment.gone
         );
+    }
+}
+
+/// A line for each punch, `P,...`, each fight, `F,...`, and each blow, `B,...`.
+fn print_rows(seeds: &[u64], fights: &[Fight]) {
+    let ms = 1000.0 * Materials::default().fixed_dt;
+    for (seed, fight) in seeds.iter().zip(fights) {
+        for p in &fight.punches {
+            let by_step = |of: &dyn Fn(&Moment) -> f64| -> String {
+                (0..9)
+                    .map(|at| {
+                        p.moments
+                            .get(at)
+                            .map_or(String::new(), |m| format!("{:.2}", of(m)))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(";")
+            };
+            let peak = p.spins.iter().map(|spin| spin.abs()).fold(0.0, f64::max);
+            println!(
+                "P,{seed},{},{:?},{:.3},{:.3},{:.3},{},{:.1},{:.1},{:.3},{:.3},{:.3},{:.3},{:.3},{},{},{}",
+                p.step,
+                p.kind,
+                p.speed,
+                p.most(|m| m.deep),
+                p.most(|m| m.share),
+                u8::from(p.through()),
+                ms * p.steps(|m| m.deep >= 1.0),
+                ms * p.steps(|m| m.apart <= ON_THE_FACE),
+                p.bounced(),
+                p.thrown(),
+                p.turned,
+                p.again,
+                peak,
+                by_step(&|m| m.deep),
+                by_step(&|m| m.fist),
+                by_step(&|m| m.head)
+            );
+        }
+        println!(
+            "F,{seed},{},{},{},{},{},{}",
+            fight.dazed, fight.knocked_out, fight.fell, fight.torn[0], fight.torn[1], fight.torn[2]
+        );
+        for (total, taken) in &fight.blows {
+            println!("B,{seed},{total:.3},{taken:.3}");
+        }
     }
 }
 
@@ -374,6 +444,10 @@ fn print_fists_in_heads() {
     });
     let seeds: Vec<u64> = (from..=to).collect();
     let fights: Vec<Fight> = on_all_cores::all_in_order(seeds.len(), |at| play(seeds[at]));
+    if std::env::var("RP_ROWS").is_ok() {
+        print_rows(&seeds, &fights);
+        return;
+    }
     let punches: Vec<&Followed> = fights.iter().flat_map(|fight| &fight.punches).collect();
     let dt = Materials::default().fixed_dt;
     let count = punches.len().max(1) as f64;

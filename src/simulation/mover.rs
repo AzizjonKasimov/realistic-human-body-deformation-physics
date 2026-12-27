@@ -437,6 +437,12 @@ pub(super) struct FistBlow {
     /// How much of it the head has had so far, along the blow's way, by the blow
     /// and by the arm pressing on it (`count_contact_in_blows`).
     given: f64,
+    /// What held the fist on what it struck (`hold_landed_fists`): over the
+    /// substep under way, how fast it closed as the last pass began with what
+    /// that pass took, and over the substeps before.
+    held: f64,
+    last: Option<(f64, f64)>,
+    taken: f64,
 }
 
 /// A fighter's fist over the substep in which it touches the other's skin
@@ -1700,6 +1706,9 @@ impl World {
                 touched: sweep.bone,
                 passing: None,
                 given: 0.0,
+                held: 0.0,
+                last: None,
+                taken: 0.0,
             });
             let speed = self.swept_speed(sweep.whole, h);
             self.note(
@@ -1918,6 +1927,63 @@ impl World {
         true
     }
 
+    /// The arm that threw the blow `blow` gives up `impulse` along the punch over
+    /// the substep `h` long: the hand what stops it on what it struck, which has
+    /// just been given as much, and the forearm and the upper arm behind it, which
+    /// go on toward it, the rest, each its share of what it still carries there.
+    /// False, and nothing done, where they carry nothing.
+    fn stop_fist_first(&mut self, blow: &FistBlow, impulse: f64, h: f64) -> bool {
+        if !self.on_skeleton(blow.hand) {
+            return false;
+        }
+        let Some(struck) = self.bone_pieces.get(blow.touched).cloned().flatten() else {
+            return false;
+        };
+        let at = self.bones[blow.hand].previous_b;
+        // How fast the place struck goes along the punch now.
+        let going = |world: &World, bone: usize, place: Vec2| {
+            let bone = world.bones[bone];
+            let (speed_a, speed_b) = (
+                scale(subtract(bone.a, bone.previous_a), 1.0 / h),
+                scale(subtract(bone.b, bone.previous_b), 1.0 / h),
+            );
+            let along = subtract(bone.previous_b, bone.previous_a);
+            let spin = cross(along, subtract(speed_b, speed_a)) / dot(along, along).max(EPSILON);
+            let speed = add(
+                speed_a,
+                scale(perpendicular(subtract(place, bone.previous_a)), spin),
+            );
+            dot(speed, blow.heading)
+        };
+        let gone = going(self, struck.bone, at);
+        // What each part of the arm carries toward it, the hand's first.
+        let parts: Vec<(BonePiece, f64)> = (self.arm_bones(blow.body, blow.side).into_iter().rev())
+            .filter_map(|bone| {
+                let piece = self.bone_pieces.get(bone)?.clone()?;
+                let place = if bone == blow.hand { at } else { piece.centre };
+                let carried = piece.mass * (going(self, bone, place) - gone).max(0.0);
+                Some((piece, carried))
+            })
+            .collect();
+        let behind: f64 = parts.iter().skip(1).map(|(_, carried)| carried).sum();
+        if parts.len() < 3 || behind <= EPSILON {
+            return false;
+        }
+        let by_hand = impulse.min(parts[0].1);
+        let rest = impulse - by_hand;
+        for (place, (piece, carried)) in parts.iter().enumerate() {
+            let (gives, lever) = if place == 0 {
+                (by_hand, subtract(at, piece.centre))
+            } else {
+                (rest * carried / behind, Vec2::default())
+            };
+            if gives > 0.0 {
+                self.push_piece(piece, lever, scale(blow.heading, -gives), h);
+            }
+        }
+        true
+    }
+
     /// The mass of `pieces` together, their middle, and how hard they are
     /// to turn about it as one piece.
     pub(super) fn pieces_together(pieces: &[BonePiece]) -> Option<(f64, Vec2, f64)> {
@@ -2019,6 +2085,13 @@ impl World {
             let Some((total, age)) = blow.passing else {
                 continue;
             };
+            blow.taken += std::mem::take(&mut blow.held);
+            blow.last = None;
+            if age >= BLOW_SECONDS {
+                self.settle_blow(blow, total, h);
+                blow.passing = Some((total, f64::INFINITY));
+                continue;
+            }
             // The share of the push that falls in this substep.
             let passed = |t: f64| 0.5 * (1.0 - libm::cos(PI * (t / BLOW_SECONDS).clamp(0.0, 1.0)));
             let impulse = if trying("one_budget") {
@@ -2037,13 +2110,110 @@ impl World {
             if let Some(piece) = self.bone_pieces.get(blow.touched).cloned().flatten() {
                 self.push_piece(&piece, subtract(at, piece.centre), push, h);
             }
+            if trying("held") && blow.body != usize::MAX {
+                continue;
+            }
             if trying("arm_bears") && self.slow_fighter_arm(blow, impulse, h) {
+                continue;
+            }
+            if trying("hand_first") && self.stop_fist_first(blow, impulse, h) {
                 continue;
             }
             self.push_fighter_arm(blow.body, blow.side, scale(push, -1.0), at, h);
         }
-        blows.retain(|blow| blow.passing.is_some_and(|(_, age)| age < BLOW_SECONDS));
+        let kept = |age: f64| {
+            if trying("held") {
+                age.is_finite()
+            } else {
+                age < BLOW_SECONDS
+            }
+        };
+        blows.retain(|blow| blow.passing.is_some_and(|(_, age)| kept(age)));
         self.fist_blows = blows;
+    }
+
+    /// How fast `place` goes as part of bone `bone`, in pixels a second, over the
+    /// substep `h` long under way.
+    fn speed_at(&self, bone: usize, place: Vec2, h: f64) -> Vec2 {
+        let bone = self.bones[bone];
+        let (speed_a, speed_b) = (
+            scale(subtract(bone.a, bone.previous_a), 1.0 / h),
+            scale(subtract(bone.b, bone.previous_b), 1.0 / h),
+        );
+        let along = subtract(bone.previous_b, bone.previous_a);
+        let spin = cross(along, subtract(speed_b, speed_a)) / dot(along, along).max(EPSILON);
+        add(
+            speed_a,
+            scale(perpendicular(subtract(place, bone.previous_a)), spin),
+        )
+    }
+
+    /// Holds each fist whose blow is passing on the place it struck: it goes on
+    /// with it along the punch and no faster, and the arm behind it is stopped
+    /// through its joints.
+    pub(super) fn hold_landed_fists(&mut self, h: f64) {
+        if self.fist_blows.is_empty() || !trying("held") {
+            return;
+        }
+        let mut blows = std::mem::take(&mut self.fist_blows);
+        for blow in &mut blows {
+            if blow.passing.is_none() || blow.body == usize::MAX {
+                continue;
+            }
+            let Some(hand) = self.bone_pieces.get(blow.hand).cloned().flatten() else {
+                continue;
+            };
+            let at = self.bones[blow.hand].previous_b;
+            let closing = dot(
+                subtract(
+                    self.speed_at(blow.hand, at, h),
+                    self.speed_at(blow.touched, at, h),
+                ),
+                blow.heading,
+            );
+            // How readily the fist gives: as light as the hand alone at first, then
+            // as the arm behind it answered the last pass.
+            let lever = subtract(at, hand.centre);
+            let arm = cross(lever, blow.heading);
+            let own = 1.0 / hand.mass + arm * arm / hand.inertia;
+            let gives = match blow.last {
+                Some((was, took)) if took > EPSILON => {
+                    ((was - closing) / took).clamp(0.1 * own, own)
+                }
+                _ => own,
+            };
+            let held = (blow.held + closing / gives).max(0.0);
+            let takes = held - blow.held;
+            blow.held = held;
+            blow.last = Some((closing, takes));
+            self.push_piece(&hand, lever, scale(blow.heading, -takes), h);
+        }
+        self.fist_blows = blows;
+    }
+
+    /// The blow `blow`, `total` in all, has passed: what it gave beyond what
+    /// stopped the fist was the body's behind the arm, and what stopped the fist
+    /// beyond the blow goes to what it struck.
+    fn settle_blow(&mut self, blow: &FistBlow, total: f64, h: f64) {
+        let left = total - blow.taken;
+        #[cfg(test)]
+        self.blows_settled.push((total, blow.taken));
+        if left > 0.0 {
+            let chest = (self.bodies.get(blow.body))
+                .and_then(|state| state.fighter.as_ref())
+                .map(|rig| rig.thoracic);
+            if let Some(piece) =
+                chest.and_then(|bone| self.bone_pieces.get(bone).cloned().flatten())
+            {
+                self.push_piece(&piece, Vec2::default(), scale(blow.heading, -left), h);
+            }
+        } else if trying("excess") {
+            if let Some(piece) = self.bone_pieces.get(blow.touched).cloned().flatten() {
+                let at = self.bones[blow.hand].previous_b;
+                let push = scale(blow.heading, -left);
+                self.push_piece(&piece, subtract(at, piece.centre), push, h);
+            }
+        }
     }
 
     /// Counts what each arm whose blow is still passing gave the head by pressing
@@ -2092,6 +2262,9 @@ impl World {
             touched: bone,
             passing: Some((momentum, 0.0)),
             given: 0.0,
+            held: 0.0,
+            last: None,
+            taken: 0.0,
         });
     }
 

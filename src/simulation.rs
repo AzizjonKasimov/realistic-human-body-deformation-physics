@@ -2523,6 +2523,9 @@ pub struct World {
     /// fighter that threw it, and how it met what it struck.
     #[cfg(test)]
     pub(super) blows_met: Vec<(usize, mover::BlowMet)>,
+    /// Each blow that has passed: all it gave, and what stopped its fist.
+    #[cfg(test)]
+    pub(super) blows_settled: Vec<(f64, f64)>,
     /// For the read-outs: each fist on its way out that touched the other
     /// fighter's skin this step, fast enough to land: the fighter, the skin
     /// point, and its speed in metres a second.
@@ -2752,6 +2755,8 @@ impl World {
             landings_traced: Vec::new(),
             #[cfg(test)]
             blows_met: Vec::new(),
+            #[cfg(test)]
+            blows_settled: Vec::new(),
             #[cfg(test)]
             touches_traced: Vec::new(),
             landed_punches: Vec::new(),
@@ -3337,6 +3342,8 @@ impl World {
         self.landings_traced.clear();
         #[cfg(test)]
         self.blows_met.clear();
+        #[cfg(test)]
+        self.blows_settled.clear();
         #[cfg(test)]
         self.touches_traced.clear();
         self.timed("flesh mask", |world| {
