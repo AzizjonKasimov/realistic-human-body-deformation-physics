@@ -2,7 +2,7 @@
 
 What each version of Human Physics changed, newest first. The game shows its version on the start screen and in its bottom-left corner, and every Short made from the game shows the version it was made with. Only the newest version is online.
 
-## v0.41 (2026-12-27)
+## v0.42 (2026-12-27)
 
 - The sandbox's boxer and the boxers in Fist of Newton are the same now: one body and one AI, built and improved in one place. Before, each had things the other did not.
 - The sandbox's boxer gets the game's: shoulders, muscles that get hard as they work, flesh that keeps its shape, a skeleton whose joints cannot stretch apart, and the newer AI. He stands more firmly, and flesh no longer turns inside out under a hard blow.

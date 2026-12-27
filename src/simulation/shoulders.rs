@@ -926,6 +926,60 @@ mod tests {
     use super::*;
     use crate::simulation::ai_fighters::tests::{fighters_at, step_world};
 
+    /// A collarbone that the chest carries out from under its flesh is drawn in until
+    /// flesh lies over both its ends, on every step while he punches; and nothing of him
+    /// goes another way for it than if it had been left out.
+    #[test]
+    fn a_collarbone_stays_under_its_flesh() {
+        let mut world = create_lone_boxer(Materials::default());
+        // Each one longer by three times itself at both ends: an arm covers the lead one's
+        // a long way.
+        for shoulder in &mut world.shoulders[0].sides {
+            let [a, b] = shoulder.collarbone_lay;
+            let on = |from: (f64, f64), to: (f64, f64)| {
+                (to.0 + 3.0 * (to.0 - from.0), to.1 + 3.0 * (to.1 - from.1))
+            };
+            shoulder.collarbone_lay = [on(b, a), on(a, b)];
+        }
+        let bones = [0, 1].map(|side| world.shoulders[0].sides[side].collarbone);
+        let dt = world.materials.fixed_dt;
+        let mut carried_out = [0; 2];
+        for step in 0..70 {
+            let mut input = InputState::default();
+            input.moves[0] = match step {
+                5 => Some((0, Move::Jab)),
+                35 => Some((0, Move::Cross)),
+                _ => None,
+            };
+            // The same, but for the collarbones: where the chest carries them.
+            let mut left_out = world.clone();
+            for index in bones {
+                left_out.bones[index] = world.bone_as_carried(index);
+            }
+            for world in [&mut world, &mut left_out] {
+                world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
+            }
+            let mut flesh = world.points.iter().zip(&left_out.points);
+            assert!(
+                flesh.all(|(a, b)| a.position == b.position),
+                "step {step}: drawn in, the collarbones moved his flesh"
+            );
+            for (side, &index) in bones.iter().enumerate() {
+                let (bone, carried) = (world.bones[index], world.bone_as_carried(index));
+                let bare = |end: Vec2| !world.in_its_skin(&bone, end);
+                assert!(
+                    !bare(bone.a) && !bare(bone.b),
+                    "step {step}: an end of collarbone {side} lies bare"
+                );
+                carried_out[side] += usize::from(bare(carried.a) || bare(carried.b));
+            }
+        }
+        assert!(
+            carried_out.iter().all(|&steps| steps > 0),
+            "the chest carried them out on {carried_out:?} steps: this shows nothing"
+        );
+    }
+
     /// Through a fight's punches a shoulder's blade stays at the arm's joint and its
     /// collarbone runs from the breastbone to there, wherever both slide; the flesh over
     /// them goes with them and none of it tears; each stays within its range; and the

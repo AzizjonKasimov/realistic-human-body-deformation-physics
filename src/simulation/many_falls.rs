@@ -62,7 +62,7 @@ impl Judged {
 
 /// What has [`fighters_on`] build fighters whose joints are solved one by one, and
 /// not on a skeleton solved whole (`one_skeleton.rs`), as every fighter anyone sees
-/// is since engine v0.41: for the tests of those joints, which still hold a new
+/// is since engine v0.42: for the tests of those joints, which still hold a new
 /// fighter while it settles (`fighter::settle_side_fighter`). Their arms hang on
 /// the chest itself, on no shoulder blades (`shoulders.rs`).
 pub(super) fn joint_by_joint() -> Vec<(String, String)> {

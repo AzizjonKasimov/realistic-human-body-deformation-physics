@@ -520,13 +520,14 @@ impl World {
         self.fixed_bones[slot].at = [bone.a, bone.b];
     }
 
-    /// Draws each whole collarbone's ends in along it until they lie in their skin,
-    /// as a substep ends. A real one floats between breastbone and shoulder, and its
-    /// ends go in with the flesh pressed on them: the rear one's at the notch of the
-    /// throat under a tucked chin, the lead one's under a shoulder pressed in. Left
-    /// where the chest carries them, one stood 3 px out of whole skin on one step of
-    /// 100 random fights and one of 126 bouts (2026-12-27). Held up over them, the
-    /// skin of the throat tore. This moves no flesh, and pushes nothing.
+    /// Draws each whole collarbone's ends in along it until flesh of its body lies over
+    /// them, as a substep ends. This bone has no motion of its own: it lies where the
+    /// turned chest and the shoulder, seen from the side, have it (`slide_girdles`),
+    /// while the flesh over its ends gives, the throat's under a tucked chin and the
+    /// shoulder's under a glove. Left there, its end stood 3 px out of whole skin on one
+    /// step of 100 random fights and one of 126 bouts (2026-12-27); and the skin held up
+    /// over it, as over other bones (`skin_hold.rs`), tore at the throat as he punched.
+    /// This moves no flesh and pushes nothing: fights play bit for bit as without it.
     pub(super) fn keep_collarbones_in(&mut self) {
         for slot in 0..self.fixed_bones.len() {
             let index = self.fixed_bones[slot].bone;
@@ -538,8 +539,8 @@ impl World {
                 continue;
             }
             let steps = distance(bone.a, bone.b).ceil().clamp(1.0, 60.0) as usize;
-            // The first place in the skin going from one end to the other: none where
-            // all of it lies out, as beside a cut-open chest.
+            // The first place under flesh going from one end to the other: none where all
+            // of it lies bare, as in a cut-open chest.
             let first_in = |from: Vec2, to: Vec2| {
                 (0..=steps)
                     .map(|step| step as f64 / steps as f64)
@@ -735,41 +736,6 @@ mod tests {
                 }
                 world.step(dt, &InputState::default(), SCENARIO_WIDTH);
                 watch(world);
-            }
-        }
-    }
-
-    /// A collarbone whose ends the chest carries out through the skin gives way: both
-    /// lie in their skin once the step is done.
-    #[test]
-    fn a_collarbone_stays_in_its_skin() {
-        let mut world = create_lone_boxer(Materials::default());
-        let collarbones: Vec<usize> = (0..world.bones.len())
-            .filter(|&bone| world.bones[bone].part == BonePart::Collarbone)
-            .collect();
-        assert_eq!(collarbones.len(), 2);
-        let input = InputState::default();
-        for bone in collarbones {
-            world.step(1.0 / 60.0, &input, crate::scenarios::SCENARIO_WIDTH);
-            let there = world.bones[bone];
-            for end in [there.a, there.b] {
-                assert!(world.in_its_skin(&there, end), "out of the skin at rest");
-            }
-            let out = Vec2 { x: 40.0, y: -10.0 };
-            let long = &mut world.bones[bone];
-            if long.a.x > long.b.x {
-                long.a = add(long.a, out);
-            } else {
-                long.b = add(long.b, out);
-            }
-            let there = world.bones[bone];
-            assert!(![there.a, there.b]
-                .iter()
-                .all(|&end| world.in_its_skin(&there, end)));
-            world.keep_collarbones_in();
-            let there = world.bones[bone];
-            for end in [there.a, there.b] {
-                assert!(world.in_its_skin(&there, end), "left out of its skin");
             }
         }
     }
