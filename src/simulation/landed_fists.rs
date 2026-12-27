@@ -573,33 +573,39 @@ pub(crate) mod tests {
         .flatten()
         .collect();
         assert!(
-            held.len() >= 10 && held.iter().filter(|&&steps| steps > 0).count() >= 8,
+            held.len() >= 10 && held.iter().filter(|&&steps| steps > 0).count() >= 5,
             "steps each landed fist was in the way of the head after its punch was over: {held:?}"
         );
     }
 
     /// Ends the punch fighter 0 has landed with its arm on `side`, and plays on with no key
-    /// pressed until that arm is clear of the other fighter: for how many steps. Until then
-    /// its hand meets the other's skull, and passes it from then on.
+    /// pressed until that arm may pass the other fighter's head again: for how many steps
+    /// its hand was on that head, a tenth of their flesh or more pressed in, and met it.
     fn steps_held_after_the_punch(mut world: World, side: Side) -> usize {
         let rig = |body: usize| world.bodies[body].fighter.clone().expect("a fighter");
         let (hand, skull) = (rig(0).hands[side.index()], rig(1).skull);
         let dt = world.materials.fixed_dt;
         (world.bodies[0].mover.as_mut().expect("a mover")).end_punch();
-        for steps in 0..25 {
-            let clear = world.arm_is_clear(0, side);
+        let mut held = 0;
+        for steps in 0..40 {
+            let (fist, head) = (world.bones[hand], world.bones[skull]);
+            let near = closest_segment_points(fist.a, fist.b, head.a, head.b);
+            let back = subtract(near.point_a, near.point_b);
+            let on_it = near.distance < 0.9 * (fist.flesh + clash::flesh_toward(&head, back));
             world.step(dt, &InputState::default(), SCENARIO_WIDTH);
             let passes = world.pass_each_other(hand, skull);
-            assert_eq!(
-                passes.is_some(),
-                clear,
-                "{steps} steps after its punch was over, the arm clear: {clear}, passing: {passes:?}"
-            );
-            if clear {
-                return steps;
+            match passes {
+                Some(_) => {
+                    assert!(
+                        !on_it,
+                        "{steps} steps after its punch, on the head: {passes:?}"
+                    );
+                    return held;
+                }
+                None => held += usize::from(on_it),
             }
         }
-        25
+        panic!("the arm never came out of the other fighter's way");
     }
 
     /// How fast the head of fighter `body` turns at the most over the next `steps` steps

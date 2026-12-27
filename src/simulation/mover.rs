@@ -1684,12 +1684,12 @@ impl World {
                 speed,
                 LANDING_SPEED,
             );
-            if let Some(strike) = self.bodies[body]
-                .mover
-                .as_mut()
-                .and_then(|mover| mover.strike.as_mut())
-            {
-                strike.land();
+            if let Some(mover) = self.bodies[body].mover.as_mut() {
+                if let Some(strike) = &mut mover.strike {
+                    strike.land();
+                }
+                // From here on, though another punch takes its place on the next step.
+                mover.coming_back[side.index()] = mover.strike;
             }
             #[cfg(test)]
             self.landings_traced.push(LandingTrace {
