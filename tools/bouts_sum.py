@@ -22,6 +22,9 @@ GROUP = re.compile(
 BONE = re.compile(r"^(easy|normal|hard) (\w+) seed (\d+):\s+([\d.]+)s fighter \d+ bone \d+ out [\d.]+ px")
 # What a game from v0.20 on tells at the end of a bout's line.
 DAZED = re.compile(r"dazed (\d+)/(\d+) times, down after (\d+)/(\d+)")
+# How long the two were in reach of each other.
+REACH = re.compile(r"\s(\d+)s\s+\d+/\d+\s")
+LEVELS = ("easy", "normal", "hard")
 # The scripted players who only stand on guard and take punches.
 STILL = ("idle", "target")
 
@@ -41,6 +44,7 @@ def read(files):
                 won = re.search(r"winner: Some\((\d)\)", line)
                 loser = int(ended.group(2)) if ended else (1 - int(won.group(1)) if won else None)
                 dazed = DAZED.search(line)
+                reach = REACH.search(line)
                 bouts.append(
                     {
                         "bout": (g[0], g[1], int(g[2])),
@@ -52,6 +56,7 @@ def read(files):
                         "winner": None if loser is None else 1 - loser,
                         "fell": "FELL" in line,
                         "dazed": tuple(map(int, dazed.groups())) if dazed else None,
+                        "reach": int(reach.group(1)) if reach else 0,
                     }
                 )
                 continue
@@ -83,14 +88,14 @@ def two_means(first, second):
     return 1.0 if error == 0.0 else math.erfc(abs(a - b) / error / math.sqrt(2.0))
 
 
-def two_players(first, second):
-    """How often chance alone parts the shares of the player's punches that
-    counted in two sets of bouts at least this far: the bouts of each level are
-    dealt out to the two sides again and again. A bout's punches land or miss
-    together, so they cannot be told from chance one by one."""
+def dealt_again(first, second, told):
+    """How often chance alone parts what `told` tells of two sets of bouts at
+    least this far: the bouts of each level are dealt out to the two sides again
+    and again. A bout's punches land or miss together, so they cannot be told from
+    chance one by one."""
     dice, tries = random.Random(0), 2000
     levels = sorted({bout["bout"][0] for bout in first + second})
-    apart = lambda a, b: abs(counted(a) - counted(b))
+    apart = lambda a, b: abs(told(a) - told(b))
     seen, further = apart(first, second), 0
     for _ in range(tries):
         dealt = ([], [])
@@ -108,6 +113,19 @@ def counted(bouts):
     """The share of the player's punches in `bouts` that landed hard enough to
     count."""
     return sum(bout["counted"][0] for bout in bouts) / max(1, sum(bout["thrown"][0] for bout in bouts))
+
+
+def in_reach(bouts):
+    """How many clean punches the opponent landed for each second the two were in
+    reach. By the bout, an early knockdown looks like weakness: the player put
+    down is hit no more."""
+    return sum(bout["clean"][1] for bout in bouts) / max(1, sum(bout["reach"] for bout in bouts))
+
+
+def harder(bouts):
+    """How many times as many of those the hard opponent landed as the easy one."""
+    easy, hard = ([bout for bout in bouts if bout["bout"][0] == level] for level in ("easy", "hard"))
+    return in_reach(hard) / max(1e-9, in_reach(easy))
 
 
 def chance(p):
@@ -158,6 +176,17 @@ def main(sides):
         speeds = [[bout["speed"][fighter] for bout in bouts if bout["clean"][fighter]] for _, bouts, *_ in played]
         p = two_means(*speeds) if len(played) == 2 and all(speeds) else None
         row(f"{who} speed of a clean punch, m/s", [f"{sum(v) / max(1, len(v)):.2f}" for v in speeds], p)
+    # What the game's test of the levels judges
+    # (a_careful_player_beats_easy_and_hard_hits_harder).
+    print("O's clean punches a second in reach")
+    levels = [level for level in LEVELS if all(any(bout["bout"][0] == level for bout in bouts) for _, bouts, *_ in played)]
+    for level in levels:
+        fought = [[bout for bout in bouts if bout["bout"][0] == level] for _, bouts, *_ in played]
+        p = dealt_again(*fought, in_reach) if len(fought) == 2 else None
+        row(f"  {level}", [f"{in_reach(bouts):.2f}" for bouts in fought], p)
+    if {"easy", "hard"} <= set(levels):
+        p = dealt_again(*(bouts for _, bouts, *_ in played), harder) if len(played) == 2 else None
+        row("  hard over easy", [f"{harder(bouts):.2f} times" for _, bouts, *_ in played], p)
     # By player, since each fights its own way, and by the punches that count:
     # the light touches among the clean ones score nothing and move with the
     # shape of a head (2026-12-25: a face took the jabbing player's clean punches
@@ -167,7 +196,7 @@ def main(sides):
         fought = [[bout for bout in bouts if bout["bout"][1] == player] for _, bouts, *_ in played]
         if not any(bout["thrown"][0] for bouts in fought for bout in bouts):
             continue
-        p = two_players(*fought) if len(fought) == 2 else None
+        p = dealt_again(*fought, counted) if len(fought) == 2 else None
         row(f"  {player}", [f"{100 * counted(bouts):.1f}%" for bouts in fought], p)
     share("P won", lambda bout: bout["winner"] == 0)
     share("O won", lambda bout: bout["winner"] == 1)
