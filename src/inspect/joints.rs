@@ -14,7 +14,7 @@
 //! far each parted its two anchors.
 
 use super::names::{bone_name, joint_name};
-use crate::simulation::{Traced, Vec2, World};
+use crate::simulation::{BonePart, Traced, Vec2, World};
 
 /// A joint turned past an end of its range.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -41,6 +41,12 @@ pub fn bent_joints(world: &World) -> Vec<BentJoint> {
         .iter()
         .enumerate()
         .filter(|(_, joint)| !joint.broken && !joint.post_fracture_limited && !joint.fracture_link)
+        // Seen from the side, a collarbone swings right round as the trunk turns under
+        // it; it is fixed at both ends and bends nowhere (`simulation::shoulders`).
+        .filter(|(_, joint)| {
+            let bone = world.bones().get(joint.b);
+            !(joint.fixed && bone.is_some_and(|bone| bone.part == BonePart::Collarbone))
+        })
         .filter_map(|(index, joint)| {
             let turned = world.joint_turn(index)?;
             let past = turned - turned.clamp(joint.min_angle, joint.max_angle);
