@@ -20,14 +20,14 @@ of it, or turn about its axes, have no entry in J and no pull, and are left out;
 into one block a fighter, whose factor L' D L (Featherstone 2005, as MuJoCo's own) fills in nothing,
 so a row touches only its bones' chain of joints down to the hips.
 
-Five launches a step, blocks of 32 threads, no waiting on the slowest world: each world does its own
+Seven launches a step, blocks of 32 threads (256 for a crowded world), no waiting on the slowest world: each does its own
 rounds inside one block (MJWarp launches every kernel of a round for all worlds until the last one is
 done):
 - `_factor_kernel`: M's factor and x0, a block a fighter;
 - `_rows_kernel`: which rows count, and for each its J x0 - aref and its part of A's root, a block a
   world;
-- `_newton_kernel`: A and the rounds in shared memory, a block a world, for few rows and again for
-  the rare worlds with many;
+- `_newton_kernel`: A and the rounds in shared memory, a block a world, for few rows, and again for the
+  rare worlds with many (fighters on the floor) and very many (in a heap);
 - `_accelerations_kernel`: x from the forces, a block a fighter;
 - the implicit step's own matrix, by `_factor_kernel` again.
 
@@ -271,7 +271,7 @@ def _accelerations_kernel(entries: int, dofs: int, levels: int):
 
 # -- the rows -------------------------------------------------------------------------------------
 
-def _rows_kernel(chain: int, most: int, few: int, room: int, every: bool):
+def _rows_kernel(chain: int, most: int, few: int, middle: int, room: int, every: bool):
     """Which of a world's rows count, in the order MJWarp wrote them (`pick`), where each contact's
     begin (`first`, `begins`), and for each: J x0 - aref (`free`), J x - aref at the last step's x
     (`warm`), and D^-1/2 L'^-1 J' along the joints of its chain in each fighter (`root`, `leaf`)."""
@@ -287,7 +287,7 @@ def _rows_kernel(chain: int, most: int, few: int, room: int, every: bool):
         root: wp.array3d(dtype=float), leaf: wp.array3d(dtype=int), free: wp.array2d(dtype=float),
         warm: wp.array2d(dtype=float), pick: wp.array2d(dtype=int), first: wp.array2d(dtype=int),
         begins: wp.array2d(dtype=int), count: wp.array(dtype=int), blocks: wp.array(dtype=int),
-        many: wp.array(dtype=int), listed: wp.array(dtype=int), apart: wp.array(dtype=int),
+        many: wp.array2d(dtype=int), listed: wp.array(dtype=int), apart: wp.array(dtype=int),
         crowded: wp.array(dtype=int), busiest: wp.array(dtype=int),
     ):
         w, lane = wp.tid()
@@ -364,21 +364,24 @@ def _rows_kernel(chain: int, most: int, few: int, room: int, every: bool):
             wp.atomic_max(busiest, 0, i)
             if i > few or widest > NARROW:
                 apart[w] = 1
-                many[wp.atomic_add(listed, 0, 1)] = w
+                size = int(0)
+                if i > middle:
+                    size = 1
+                many[size, wp.atomic_add(listed, size, 1)] = w
 
     return rows
 
 
-def _newton_kernel(cap: int, wide_most: int, crowd: bool, chain: int, rounds: int, looks: int):
-    """The rounds for the worlds with at most `cap` rows that count, or with `crowd` for the listed ones
-    alone, with more: each row's force (`force`, by MJWarp's rows) and their pull on the joints (`qfrc`,
+def _newton_kernel(cap: int, wide_most: int, size: int, chain: int, rounds: int, looks: int):
+    """The rounds for the worlds with at most `cap` rows that count: the common ones (`size` -1), or those
+    listed apart as crowded (0) or as heaps (1): each row's force (`force`, by MJWarp's rows) and their pull on the joints (`qfrc`,
     added up)."""
     packed, entries, ends = cap * (cap + 1) // 2, cap * wide_most, cap + 1
 
     @wp.kernel(module="unique", enable_backward=False)
     def newton(
         pairs: wp.array(dtype=int), common: wp.array2d(dtype=int), cone_share: wp.array(dtype=float),
-        goal: float, slots: int, many: wp.array(dtype=int), listed: wp.array(dtype=int), apart: wp.array(dtype=int),
+        goal: float, slots: int, many: wp.array2d(dtype=int), listed: wp.array(dtype=int), apart: wp.array(dtype=int),
         count: wp.array(dtype=int), blocks: wp.array(dtype=int), pick: wp.array2d(dtype=int),
         first: wp.array2d(dtype=int), begins: wp.array2d(dtype=int), kind: wp.array2d(dtype=int),
         contact: wp.array2d(dtype=int), friction: wp.array(dtype=mjw._src.types.vec5), D_in: wp.array2d(dtype=float),
@@ -411,14 +414,14 @@ def _newton_kernel(cap: int, wide_most: int, crowd: bool, chain: int, rounds: in
 
         # (One world a block; of the listed ones every `slots`th, however many there are.)
         until = block + 1
-        if wp.static(crowd):
-            until = int(listed[0])
+        if wp.static(size >= 0):
+            until = int(listed[wp.static(size)])
         for entry in range(block, until, slots):
             w = int(entry)
-            if wp.static(crowd):
-                w = int(many[entry])
+            if wp.static(size >= 0):
+                w = int(many[wp.static(size), entry])
             n, nb = int(count[w]), int(blocks[w])
-            if wp.static(not crowd):
+            if wp.static(size < 0):
                 if apart[w] != 0:
                     continue
             for i in range(lane, n, lanes):
@@ -709,11 +712,12 @@ def _newton_kernel(cap: int, wide_most: int, crowd: bool, chain: int, rounds: in
 
 class RowSolver:
     """`step2` in place of `mjw.step2` for the worlds of `m`, `d` (the module's text). `caps`: how many
-    rows that count the kernels hold, the common worlds' first; a world with more keeps the first of
+    rows that count the kernels hold: a common world's, a crowded one's and a heap's, the last as many as a
+    block of the card has room for (a shared memory of 101 KB); a world with more keeps the first of
     them and is counted (`crowded`); `busiest`, the most any world had. `every` keeps the rows that
     cannot matter too, for the check alone."""
 
-    def __init__(self, mjm, worlds: int, njmax: int, device: str, caps=(24, 96), rounds: int = 30, looks: int = 12,
+    def __init__(self, mjm, worlds: int, njmax: int, device: str, caps=(24, 64, 144), rounds: int = 30, looks: int = 12,
                  goal: float = 1.0e-3, every: bool = False):
         nv, ntree = mjm.nv, mjm.ntree
         if ntree > 2 or mjm.neq or mjm.opt.noslip_iterations:
@@ -721,9 +725,10 @@ class RowSolver:
         nnz, adr, col = mjm.M_rownnz, mjm.M_rowadr, mjm.M_colind
         a = lambda x, dtype=wp.int32: wp.array(np.ascontiguousarray(x), dtype=dtype, device=device)  # noqa: E731
         self.device, self.W, self.caps = device, worlds, caps
-        # The blocks that share the crowded worlds, about one world in thirty: each holds nine times as much
-        # as a common world's, so few fit on the card at once.
-        self.few_blocks = min(worlds, max(64, worlds // 16))
+        # The blocks that share the crowded worlds, about one world in eighty, and the heaps, which most
+        # steps have none of: each holds five and twenty times as much as a common world's, so few fit on
+        # the card at once.
+        self.few_blocks = [min(worlds, max(64, worlds // 16)), min(worlds, 24)]
         self.dofadr, self.dofnum = a(mjm.tree_dofadr), a(mjm.tree_dofnum)
         self.second = int(mjm.tree_dofadr[1]) if ntree > 1 else nv
         self.nnz, self.adr, self.col = a(nnz), a(adr), a(col)
@@ -760,15 +765,16 @@ class RowSolver:
         self.factor_only = _factor_kernel(entries, dofs, levels, False)
         self.accelerations = _accelerations_kernel(entries, dofs, levels)
         self.rows = _rows_kernel(self.chain, njmax, *caps, every)
-        self.newton = _newton_kernel(caps[0], NARROW, False, self.chain, rounds, looks)
-        self.newton_crowd = _newton_kernel(caps[1], WIDE, True, self.chain, rounds, looks)
+        self.newton = _newton_kernel(caps[0], NARROW, -1, self.chain, rounds, looks)
+        self.newton_apart = [_newton_kernel(cap, WIDE, size, self.chain, rounds, looks) for size, cap in enumerate(caps[1:])]
         f = lambda *shape: wp.zeros((worlds,) + shape, dtype=wp.float32, device=device)  # noqa: E731
         i = lambda *shape: wp.zeros((worlds,) + shape, dtype=wp.int32, device=device)  # noqa: E731
         self.L, self.x0, self.root, self.leaf = f(mjm.nC), f(nv), f(njmax, 2 * self.chain), i(njmax, 2)
         self.free, self.warm = f(njmax), f(njmax)
         self.pick, self.first, self.begins, self.count, self.blocks = i(njmax), i(njmax), i(njmax + 1), i(), i()
-        self.crowded, self.many, self.apart = i(), i(), i()
-        self.listed, self.busiest = wp.zeros(1, dtype=int, device=device), wp.zeros(1, dtype=int, device=device)
+        self.crowded, self.apart = i(), i()
+        self.many = wp.zeros((2, worlds), dtype=int, device=device)
+        self.listed, self.busiest = wp.zeros(2, dtype=int, device=device), wp.zeros(1, dtype=int, device=device)
         self.deriv, self.x = f(mjm.nC), f(nv)
 
     def solve(self, M, smooth, before, efc, contact, nefc, cone_share, x, Mx, qfrc, force, took) -> None:
@@ -794,12 +800,14 @@ class RowSolver:
         side = side_stream(wp.get_device(dev))
         if side is not None:
             with wp.ScopedStream(side):
-                newton(self.newton_crowd, self.few_blocks, LANES_CROWD)
+                for kernel, slots in zip(self.newton_apart, self.few_blocks):
+                    newton(kernel, slots, LANES_CROWD)
             newton(self.newton, W, LANES)
             wp.wait_stream(side)
         else:
             newton(self.newton, W, LANES)
-            newton(self.newton_crowd, self.few_blocks, LANES_CROWD)
+            for kernel, slots in zip(self.newton_apart, self.few_blocks):
+                newton(kernel, slots, LANES_CROWD)
         wp.launch_tiled(self.accelerations, dim=(W, self.ntree), device=dev, inputs=[
             self.dofadr, self.dofnum, self.nnz, self.adr, self.near, self.steps_at, self.steps, self.L, self.x0, qfrc, smooth, x,
             Mx], **block)

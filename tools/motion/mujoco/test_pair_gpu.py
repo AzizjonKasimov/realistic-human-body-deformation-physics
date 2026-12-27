@@ -30,6 +30,9 @@ own random numbers, so the check is not one of equality:
 - `--time`: samples a second of the practice with the AI acting on the GPU (no learning);
   `--profile` adds how long each part of an action takes (`PairGpu.profile`); `--plain` (with
   `--stats` and `--time`) steps plainly, not each action one graph.
+- `--kernels` (`--sizes 2048`): each GPU kernel's own time an action, and the rounds, rows and
+  contacts of the constraints: where to look when the practice has become slower (2026-12-27: it had
+  lost half its speed in ten days as the body grew).
 """
 
 from __future__ import annotations
@@ -593,6 +596,53 @@ def timing(args) -> int:
     return 0
 
 
+def kernels(args) -> int:
+    """Where the practice's time on the GPU goes: each Warp kernel's own time an action, and how many
+    rounds, rows and contacts a world's constraints take (run it when the practice has become slower)."""
+    import collections
+
+    import warp as wp
+
+    worlds, actions = int(args.sizes.split(",")[0]), 3
+    gpu = PairGpu(args.folder, worlds, seed=31, pay=args.pay)
+    policy = GpuPolicy(args.policy, 8)
+    obs = gpu.reset()
+    for _ in range(40):
+        obs = gpu.step(policy(obs))[0]
+    # Plain launches, which alone can be timed one by one.
+    gpu.use_graph = gpu.whole = False
+    rounds, rows, touches = [], [], []
+    stepped = gpu._kernels
+
+    def watched(sub: int) -> None:
+        stepped(sub)
+        rounds.append(gpu.d.solver_niter.numpy().copy())
+        rows.append(gpu.d.nefc.numpy().copy())
+        touching = gpu.d.contact.worldid.numpy()[:int(gpu.d.nacon.numpy()[0])]
+        touches.append(np.bincount(touching, minlength=worlds))
+
+    gpu._kernels = watched
+    obs = gpu.step(policy(obs))[0]
+    gpu._kernels = stepped
+    for name, values in (("rounds of the constraint solver", rounds), ("constraint rows", rows), ("contacts", touches)):
+        x = np.concatenate(values)
+        print(f"{name} a world and physics step: {x.mean():.1f} on average, {np.percentile(x, 99):.0f} at 99%, {x.max()} at most")
+    torch.cuda.synchronize()
+    wp.timing_begin(cuda_filter=wp.TIMING_KERNEL)
+    for _ in range(actions):
+        obs = gpu.step(policy(obs))[0]
+    took, launched = collections.Counter(), collections.Counter()
+    for one in wp.timing_end():
+        name = one.name.replace("forward kernel ", "").split("__locals__")[0]
+        took[name] += one.elapsed / actions
+        launched[name] += 1
+    print(f"{sum(took.values()):.1f} ms of kernels an action at {worlds} worlds, {sum(launched.values()) / actions:.0f} launches "
+          f"(one after another; in training some run side by side, and torch's rules come on top):")
+    for name, ms in took.most_common(25):
+        print(f"  {ms:6.2f} ms {ms / sum(took.values()):4.0%} {launched[name] / actions:5.0f} launches  {name}")
+    return 0
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--folder", type=Path, default=Path("output/mujoco_firm"))
@@ -601,6 +651,8 @@ def main():
     p.add_argument("--lockstep", action="store_true")
     p.add_argument("--stats", action="store_true")
     p.add_argument("--time", action="store_true")
+    p.add_argument("--kernels", action="store_true",
+                   help="each GPU kernel's time an action, at the first of --sizes: where the practice's time goes")
     p.add_argument("--begin", action="store_true",
                    help="the worlds begun again as the whole forward pass would leave them, bit for bit")
     p.add_argument("--whole-check", action="store_true",
@@ -650,6 +702,8 @@ def main():
         result |= whole_check(args)
     if args.time:
         result |= timing(args)
+    if args.kernels:
+        result |= kernels(args)
     sys.exit(result)
 
 

@@ -6,8 +6,8 @@ answer to it (double precision) are kept, and the row solver answers the same pr
         [--folder output\\mujoco_firm] [--worlds 8] [--actions 60] [--device cpu]
 
 Prints how far each moment's worst joint ends up from MuJoCo's after the step, in radians, and fails
-past `MOST`: solved as in practice, then each as a crowded world is, then with the rows kept that cannot
-matter, so that the kernel for the rare worlds and its widest contacts are checked on every moment too. As a yardstick, the same for the accelerations with no constraint at all, which only the
+past `MOST`: solved as in practice, then each as a crowded world and as a heap is, then with the rows kept that cannot
+matter, so that the kernels for the rare worlds and their widest contacts are checked on every moment too. As a yardstick, the same for the accelerations with no constraint at all, which only the
 single precision of M's factor sets apart. `--device cpu` needs no graphics card; `test_pair_gpu.py
 --lockstep` checks the whole practice with the solver in it, on the card. About half a minute."""
 
@@ -133,10 +133,10 @@ def check(folder: Path, policy: Path, worlds: int, actions: int, device: str) ->
     step, bad = m.opt.timestep**2, 0
     print(f"{len(moments):,} moments of {worlds} pairs, recorded in {time.perf_counter() - began:.0f} s, "
           f"{np.mean([len(r['D']) for r in moments]):.1f} rows a world, solved on {device}:")
-    # As the practice solves them; every world as the crowded ones are (by the kernel for many rows); and
+    # As the practice solves them; every world by the kernel for the crowded ones, and for the heaps; and
     # with the rows kept that cannot matter, so that contacts six rows wide are met as well.
-    for name, how in (("as in practice", {}), ("each as a crowded world", dict(caps=(2, 96))),
-                      ("with every row kept", dict(caps=(24, 144), every=True))):
+    for name, how in (("as in practice", {}), ("each as a crowded world", dict(caps=(2, 64, 144))),
+                      ("each as a heap", dict(caps=(2, 3, 144))), ("with every row kept", dict(every=True))):
         solver = RowSolver(m, len(moments), a.rows, device, **how)
         solver.solve(a.M, a.smooth, a.before, efc, SimpleNamespace(efc_address=a.at, friction=a.friction), a.nefc, share, x,
                      mx, pull, force, rounds)
