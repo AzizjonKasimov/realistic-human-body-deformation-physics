@@ -206,7 +206,7 @@ pub(super) fn trained_ai() -> &'static Policy {
 
 /// The AI of fighters whose joints are solved one by one, for the tests of those
 /// joints (`src/trained/sandbox.bin`: run toes1_moved, 2026-12-24, which moved the
-/// game's fighters until engine v0.35 and the sandbox's boxer until v0.40), or the
+/// game's fighters until engine v0.35 and the sandbox's boxer until v0.42), or the
 /// AI a tool chose.
 #[cfg(test)]
 pub(super) fn sandbox_ai() -> &'static Policy {

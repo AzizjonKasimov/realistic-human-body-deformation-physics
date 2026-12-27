@@ -332,14 +332,15 @@ impl World {
     /// where the skin is cut: a bent or a stabbed fighter was pushed by up to
     /// 16% of his weight from nowhere, and a limp arm with a broken forearm
     /// swung over his head. So what they give a side-view fighter's skin, the
-    /// bones under it take back, as the flesh it lies on would: all of the
-    /// lone boxer's (`Materials::skin_hold_answered`), and of the game's
-    /// fighters those in a sheet of flesh that holds a broken one, and all of
-    /// one that is knocked out. Standing, its AI has learned to bear them; limp,
-    /// it hung by them: they pull its head up with 70 to 80 N, where the head
-    /// weighs 42. With faces, whose noses and chins make them stronger, 34 of 47
-    /// heads were still over 45 cm up a second and a half after a knockout in 400
-    /// random fights, and 22 of 45 since it takes them back (2026-12-25).
+    /// bones under it take back, as the flesh it lies on would
+    /// (`Materials::skin_hold_answered`, on for every fighter since engine v0.42).
+    /// Off, only a sheet of flesh that holds a broken bone has it taken back, and all
+    /// of a fighter who is knocked out. The game's fighters fought so until then, and
+    /// their AI had learned to bear it: a standing one's back was turned up by 15 N m
+    /// that nothing gave. Limp, one hung by it, his head pulled up with 70 to 80 N,
+    /// where the head weighs 42. With faces, whose noses and chins make the pull
+    /// stronger, 34 of 47 heads were still over 45 cm up a second and a half after a
+    /// knockout in 400 random fights, and 22 of 45 once it was taken back (2026-12-25).
     pub(super) fn pull_outline_round(&mut self, h: f64) {
         if self.outline_wrap_stale {
             self.measure_outline_wrap(false);

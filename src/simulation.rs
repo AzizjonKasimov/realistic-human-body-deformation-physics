@@ -757,16 +757,14 @@ pub struct Materials {
     pub fighter_shoulders: bool,
     /// Whether the bones under a side-view fighter's skin take back what the
     /// skin's hold gives it (`World::pull_outline_round`), as the flesh the
-    /// skin lies on does. Off as built, so that the game's fighters fight as
-    /// they have; the lone boxer has it on (2026-12-24), and so does any fighter
-    /// while it is knocked out.
+    /// skin lies on does: the lone boxer's since 2026-12-24, and every fighter's
+    /// since 2026-12-27.
     pub skin_hold_answered: bool,
     /// Whether the belly gives only as far as a real one (`belly.rs`): its
     /// insides cannot be squeezed smaller, a wall holds them in from the
     /// breastbone to the pubic bone, and a blunt tool meets it as a solid body
-    /// (`press.rs`). Off as built, so that the game's fighters, whom nobody
-    /// punches there, fight as they have; the lone boxer has it on
-    /// (2026-12-24).
+    /// (`press.rs`): the lone boxer's since 2026-12-24, and every fighter's
+    /// since 2026-12-27.
     pub firm_belly: bool,
     /// How many times as fast as holding still the side-view fighters' arm
     /// muscles tire shortening at their fastest, as they do throwing a punch

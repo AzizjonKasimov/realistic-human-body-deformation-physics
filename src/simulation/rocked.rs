@@ -54,9 +54,11 @@
 //! floor as real ones do: the 60 fights' doctors saw 120 concussions, 46 of
 //! them by a knockdown among other signs, 38 in 100 (30 to 47, by so few;
 //! read off Figures 1 and 3 of their preprint, doi:10.1101/
-//! 2020.04.28.20073221). In 126 one-minute bouts of the game (2026-12-26), a
-//! fighter was down within three seconds of 44 in 100 with the game's 1.1, and
-//! of 23 in 100 with 1.
+//! 2020.04.28.20073221). In 126 one-minute bouts of the game on engine v0.42's
+//! body (2026-12-27), a fighter was down within three seconds of 47 in 100 with
+//! the game's 1.05, of 57 with the 1.1 it had, and of 29 with 1. It hangs on the
+//! body and on how hard hits push, so `tools/cloud_bouts.ps1` tells it again after a
+//! change to either.
 
 use super::*;
 
