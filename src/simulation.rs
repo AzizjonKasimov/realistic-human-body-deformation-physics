@@ -8344,6 +8344,18 @@ impl World {
                 0.0,
             );
         }
+        // As much blood as an open one lets out goes into the flesh.
+        let count = 10 + (load / 720.0).clamp(0.0, 16.0) as i32;
+        self.stats.internal_bleeding += count;
+        self.note(
+            EventKind::BledUnderSkin,
+            Subject::Nothing,
+            center,
+            None,
+            Measure::Count,
+            f64::from(count),
+            0.0,
+        );
         let severity = (load / self.materials.bone_fracture_impulse.max(1.0)).clamp(0.5, 2.0);
         for (index, point) in self.points.iter_mut().enumerate() {
             let d = distance(point.position, center);

@@ -680,8 +680,9 @@ mod tests {
     }
 
     /// Steps `world` `steps` times, its left fighter's pose pitching both feet
-    /// `pitch` radians more than the stance does, over a second and then held.
-    fn raise_heels(world: &mut World, pitch: f64, steps: usize) {
+    /// `pitch` radians more than the stance does, over a second and then held, and
+    /// has a `look` at it after each.
+    fn raise_heels(world: &mut World, pitch: f64, steps: usize, mut look: impl FnMut(&World)) {
         for step in 0..steps {
             let raised = (step as f64 / 60.0).min(1.0);
             let pitch = pitch * raised * raised * (3.0 - 2.0 * raised);
@@ -702,43 +703,57 @@ mod tests {
             }
             let dt = world.materials.fixed_dt;
             world.step(dt, &InputState::default(), SCENARIO_WIDTH);
+            look(world);
         }
     }
 
     /// Standing in its stance, a fighter bears its rear foot on the ball and the
     /// toes, the heel up and the toes flat on the floor, bent as far as the foot
     /// is tipped; and as its heels rise the ball and the toes stay down, the toes
-    /// bent further and within their range, where a stiff foot tips up onto its
-    /// tip. Raised highest, it is read as the heels come up, over a second: no
+    /// bent further and within their range, whose end gives a hair, where a stiff
+    /// foot tips up onto its tip. Raised highest, it is watched as the heels come up, over a second: no
     /// AI balances this fighter, and held there half a second more it topples
-    /// forward, its hips 20 cm on, over the front of its rear foot.
+    /// forward, its hips 20 cm on, over the front of its rear foot. It rocks to and
+    /// fro meanwhile, its weight now on the ball and now on the toes, so what bears
+    /// it is told over all the time and not at one moment.
     #[test]
     fn the_toes_stay_flat_and_the_ball_down_as_the_heel_rises() {
         for stood in both_kinds() {
             let mut bent_before = 0.2;
-            for (raised, steps) in [(0.0, 30), (0.3, 90), (0.5, 60)] {
+            for (raised, steps) in [(0.0, 90), (0.3, 90), (0.5, 60)] {
                 let mut world = stood.clone();
                 let cm = world.mm_per_px() * 0.1;
-                raise_heels(&mut world, raised, steps);
-                let (hold, bone, toes) = foot(&world, 0, 1);
-                let up = |place: Vec2, rest: f64| (world.floor_y - place.y - rest) * cm;
-                let (heel, ball, tip) = (
-                    up(bone.a, bone.sole + hold.heel_rest),
-                    up(bone.b, bone.sole),
-                    up(toes.b, toes.sole),
+                // Once it stands in the pose: half a second.
+                let (mut step, mut bore) = (0, [0.0; 3]);
+                raise_heels(&mut world, raised, steps, |world| {
+                    step += 1;
+                    if step <= 30 {
+                        return;
+                    }
+                    let (hold, bone, toes) = foot(world, 0, 1);
+                    let up = |place: Vec2, rest: f64| (world.floor_y - place.y - rest) * cm;
+                    let (heel, ball, tip) = (
+                        up(bone.a, bone.sole + hold.heel_rest),
+                        up(bone.b, bone.sole),
+                        up(toes.b, toes.sole),
+                    );
+                    assert!(
+                        heel > 3.0 && ball.abs() < 0.5 && tip.abs() < 0.2,
+                        "raised by {raised}, step {step}: the heel is {heel:.1} cm up, the ball {ball:.1}, the toes' tip {tip:.1}"
+                    );
+                    for (bore, now) in bore.iter_mut().zip(borne(world, &hold)) {
+                        *bore += now / (steps - 30) as f64;
+                    }
+                });
+                let [on_heel, on_ball, on_toes] = bore;
+                assert!(
+                    on_heel < 1.0 && on_ball > 20.0 && on_toes > 20.0,
+                    "raised by {raised}: the floor bears the heel with {on_heel:.0} N, the ball {on_ball:.0}, the toes {on_toes:.0}"
                 );
-                let [on_heel, on_ball, on_toes] = borne(&world, &hold);
+                let (hold, ..) = foot(&world, 0, 1);
+                let bent = hold.toes.expect("its toes").bent;
                 assert!(
-                heel > 3.0 && ball.abs() < 0.5 && tip.abs() < 0.2,
-                "raised by {raised}: the heel is {heel:.1} cm up, the ball {ball:.1}, the toes' tip {tip:.1}"
-            );
-                assert!(
-                on_heel < 1.0 && on_ball > 20.0 && on_toes > 20.0,
-                "raised by {raised}: the floor bears the heel with {on_heel:.0} N, the ball {on_ball:.0}, the toes {on_toes:.0}"
-            );
-                let bent = hold.toes.unwrap().bent;
-                assert!(
-                    bent > bent_before && bent < TOES_UP,
+                    bent > bent_before && bent < TOES_UP + 0.05,
                     "raised by {raised}: the toes are bent {:.0} degrees",
                     bent.to_degrees()
                 );

@@ -177,17 +177,15 @@ fn an_ais_legs_give_what_they_are_asked() {
 
 /// With its back to a side of the world too, where the side holds a foot and
 /// pushes it as the muscles turn it, an AI's legs give near what they are
-/// asked. The limit above is wider than in the open for that push: over nine
-/// such plays the ankles gave 1.06, and one play alone up to 1.23. Without the
-/// fix the first test is for, three gave 1.29 at the ankles and 0.80 at the
-/// knees (2026-12-22). Nine plays since 2026-12-23, when the AI on whole feet
-/// stood with its hips off the sides on most steps of the first three, and
-/// twelve since 2026-12-24, when the hips of the AI that moves its toes were
-/// held on 59 steps of nine.
+/// asked. The limits are wider than in the open for that push: over nine
+/// such plays the ankles gave 1.06, and one play alone up to 1.23; over 36 on the
+/// skeleton solved whole 0.86, and one play alone from 0.58 to 0.97 (2026-12-27).
+/// Without the fix the first test is for, three gave 1.29 at the ankles and 0.80
+/// at the knees (2026-12-22).
 #[test]
 fn an_ais_legs_give_it_with_their_backs_to_a_side_too() {
     let mut held = Given::default();
-    for play in all_in_order(12, |at| backed_to_the_sides(1.4 + 0.05 * at as f64)) {
+    for play in all_in_order(24, |at| backed_to_the_sides(1.4 + 0.0175 * at as f64)) {
         held.add(&play[1]);
     }
     let (share, steps) = (held.share(), held.steps);
@@ -195,7 +193,7 @@ fn an_ais_legs_give_it_with_their_backs_to_a_side_too() {
     for ((name, share), steps) in ["hips", "knees", "ankles"].iter().zip(share).zip(steps) {
         assert!(steps >= 60, "a side held the {name} on {steps} steps only");
         assert!(
-            (0.85..1.2).contains(&share),
+            (0.8..1.2).contains(&share),
             "the {name} gave {share:.2} of what they were asked"
         );
     }

@@ -2565,7 +2565,7 @@ mod tests {
         let mut places_moved = 0;
         for name in [
             "boxer_hammer_through_the_guard",
-            "boxer_hammer_slowly_on_the_guard",
+            "boxer_bat_hard_on_the_guard",
             "boxer_bat_hard_on_the_shin",
             "boxer_knife_slashes_the_guard",
             "boxer_fist_on_the_head",
