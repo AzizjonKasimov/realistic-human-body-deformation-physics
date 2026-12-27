@@ -856,7 +856,7 @@ mod tests {
 
     /// `way` turned by `degrees`.
     fn turned(way: Vec2, degrees: f64) -> Vec2 {
-        let (sin, cos) = degrees.to_radians().sin_cos();
+        let (sin, cos) = libm::sincos(degrees.to_radians());
         Vec2 {
             x: way.x * cos - way.y * sin,
             y: way.x * sin + way.y * cos,
