@@ -274,8 +274,19 @@ fn turned_within_a_blow(spins: &[f64]) -> f64 {
         .fold(0.0, f64::max)
 }
 
+/// The part whose punches are followed: the head, or the chest, the belly and the hips
+/// (`RP_STRUCK=body`), where what tells a fist that goes on into them is how deep the
+/// glove is drawn in the trunk (`Moment::seen_below`).
+fn followed_on() -> Struck {
+    match std::env::var("RP_STRUCK").as_deref() {
+        Ok("body") => Struck::Body,
+        Ok(other) => panic!("RP_STRUCK={other}: body, or nothing for the head"),
+        Err(_) => Struck::Head,
+    }
+}
+
 /// Plays random fight `seed` for 20 s and follows every punch counted on a
-/// head.
+/// head (`followed_on`).
 fn play(seed: u64) -> Fight {
     let world = fighters();
     let steps = (20.0 / world.materials.fixed_dt) as usize;
@@ -296,6 +307,7 @@ fn follow(
     let dt = world.materials.fixed_dt;
     let substeps = world.materials.substeps;
     let mut fight = Fight::default();
+    let followed = followed_on();
     let harmed_before = harm_so_far(&world);
     // Which of the punches are still under way.
     let mut open: Vec<usize> = Vec::new();
@@ -352,7 +364,7 @@ fn follow(
             down[body] = fallen;
         }
         for punch in world.landed_punches() {
-            if punch.struck != Struck::Head || punch.on > 1 {
+            if punch.struck != followed || punch.on > 1 {
                 continue;
             }
             landed_on[punch.on].push(step);
@@ -436,9 +448,10 @@ fn follow(
                 head: along(midpoint(skull.previous_a, skull.previous_b), now) * to_speed,
                 gone: along(punch.head_from, now) * centimetres,
             });
-            // Until its punch is over and it is clear of the head.
+            // Until its punch is over and it is clear of what it struck.
             let going = world.punch_landed(punch.by, hand.limb);
-            (going || share > 0.0) && punch.moments.len() < FOLLOWED
+            let in_it = share > 0.0 || (followed == Struck::Body && seen_below > 0.0);
+            (going || in_it) && punch.moments.len() < FOLLOWED
         });
     }
     for punch in &mut fight.punches {
