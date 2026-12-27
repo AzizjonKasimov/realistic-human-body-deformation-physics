@@ -917,34 +917,56 @@ mod tests {
         assert!(lay(true), "none of them fell on its back");
     }
 
-    /// A rib that breaks comes off the vertebrae: its two pieces move by
-    /// themselves, the nearer still held on the spine by its joint, and the
-    /// rest of the cage stays whole.
+    /// A rib that breaks stays where the muscles between the ribs hold it, cracked
+    /// inward, both its pieces moving with the vertebrae it grows from however the
+    /// fighter moves; the rest of the cage stays whole.
     #[test]
-    fn a_broken_rib_comes_free() {
+    fn a_broken_rib_stays_in_its_cage_cracked_inward() {
         let mut world = fighters(true, 1.2);
-        let cage = cage_of(&world, 0);
-        let rib = cage.ribs[4];
-        let joint = world.fixed_bone(rib).expect("a fixed rib").joint;
-        let bones = world.bones.len();
-        let strong = world.bones[rib].fracture_impulse;
-        world.fracture_bone(rib, 0.5, Vec2 { x: -1.0, y: 0.0 }, strong * 1.2);
-        assert!(world.bones.len() > bones, "the rib did not break");
-        assert!(world.fixed_bone(rib).is_none() && !world.bone_joints[joint].fixed);
-        let dt = world.materials.fixed_dt;
-        for _ in 0..60 {
-            world.step(dt, &InputState::default(), SCENARIO_WIDTH);
-        }
-        assert!(world
-            .bones
-            .iter()
-            .all(|bone| bone.a.x.is_finite() && bone.b.y.is_finite()));
-        let near = world.bones[rib];
-        let on = world.bones[world.bone_joints[joint].a];
-        assert!(
-            distance_to_segment(near.a, on.a, on.b) * world.mm_per_px() < 60.0,
-            "the broken rib left the spine"
+        let rib = cage_of(&world, 0).ribs[4];
+        let inward = Vec2 { x: -1.0, y: 0.0 };
+        let (whole, second) = (world.bones[rib], world.bones.len());
+        world.fracture_bone(rib, 0.5, inward, whole.fracture_impulse * 1.2);
+        assert!(world.bones.len() > second, "the rib did not break");
+        let dent = dot(
+            subtract(world.bones[rib].b, midpoint(whole.a, whole.b)),
+            inward,
         );
+        assert!((0.2..5.0).contains(&dent), "it cracked {dent:.1} px inward");
+        let mm = world.mm_per_px();
+        let mut farthest = 0.0f64;
+        nod(&mut world, 1, |world| {
+            let [near, beyond] = [rib, second].map(|bone| {
+                assert!(world.fixed_bone(bone).is_some(), "bone {bone} came free");
+                world.bones[bone]
+            });
+            farthest = farthest.max(distance(near.b, beyond.a) * mm);
+        });
+        assert!(farthest < 1.0, "its halves came {farthest:.1} mm apart");
         assert_eq!(world.cartilages().len(), 2 * (RIBS - 2) - 1);
+    }
+
+    /// A collarbone that breaks leaves the arm hanging, as people hold it, and stays in
+    /// one piece.
+    #[test]
+    fn a_broken_collarbone_leaves_the_arm_hanging() {
+        let mut world = fighters(true, 1.2);
+        let girdle = world.bodies[0].fighter.as_ref().and_then(|rig| rig.girdle);
+        let collarbone = girdle.expect("its shoulders").collarbones[0];
+        let (whole, bones) = (world.bones[collarbone], world.bones.len());
+        assert!(world.can_fracture_bone(whole));
+        world.fracture_bone(
+            collarbone,
+            0.5,
+            Vec2 { x: 0.0, y: 1.0 },
+            whole.fracture_impulse * 1.2,
+        );
+        assert_eq!(world.bones.len(), bones);
+        assert_eq!(
+            world.bodies[0].fractures[BonePart::Collarbone.index()],
+            1,
+            "it did not break"
+        );
+        assert!(world.limp(0, whole.limb) && !world.can_fracture_bone(world.bones[collarbone]));
     }
 }

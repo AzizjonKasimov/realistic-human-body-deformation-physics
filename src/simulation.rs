@@ -3538,7 +3538,21 @@ impl World {
         if bone.part == BonePart::Skull {
             return !self.skull_cracked(bone.body as usize);
         }
+        if self.cracks_in_place(&bone) {
+            return bone.fracture_generation < self.materials.max_bone_fracture_depth;
+        }
         self.can_fracture_bone_shape(bone) && self.fracture_budget_allows(bone)
+    }
+
+    /// Whether `bone` breaks without coming apart (`crack_in_place`): a whole foot,
+    /// and every bone of a fighter's skeleton but the long ones of his arms and legs,
+    /// which hinge where they break. His hands, his pelvis and his shoulder blades are
+    /// held together by what lies round them; his collarbones, seen from the side, are
+    /// too short to show two halves.
+    fn cracks_in_place(&self, bone: &BoneSegment) -> bool {
+        let whole_foot = bone.part == BonePart::Foot && self.bone_shape(bone).is_some();
+        let kept = bone.in_skeleton || bone.part == BonePart::Collarbone;
+        whole_foot || (kept && !bone.part.is_long_bone())
     }
 
     fn can_fracture_bone_shape(&self, bone: BoneSegment) -> bool {
@@ -6310,7 +6324,7 @@ impl World {
     /// one its skeleton moves once the substep under way is done, when it stands
     /// where the skeleton has it (`break_bones_due`).
     fn break_loaded_bone(&mut self, index: usize) {
-        if self.on_skeleton(index) && self.solving {
+        if self.solving && self.bones.get(index).is_some_and(|bone| bone.in_skeleton) {
             if !self.breaks_due.contains(&index) {
                 self.breaks_due.push(index);
             }
@@ -7587,16 +7601,14 @@ impl World {
             self.crack_skull(bone_index, impulse);
             return;
         }
-        if !self.can_fracture_bone_shape(candidate) {
-            return;
-        }
-        // Of the bones a skeleton moves, those of the arms and legs part.
-        let whole_foot = candidate.part == BonePart::Foot && self.bone_shape(&candidate).is_some();
-        let in_skeleton = self.on_skeleton(bone_index);
-        if whole_foot || (in_skeleton && !candidate.part.is_long_bone()) {
+        if self.cracks_in_place(&candidate) {
             self.crack_in_place(bone_index, impulse);
             return;
         }
+        if !self.can_fracture_bone_shape(candidate) {
+            return;
+        }
+        let in_skeleton = candidate.in_skeleton;
         if !self.fracture_budget_allows(candidate) {
             self.debug.fracture_budget_blocks += 1;
             return;

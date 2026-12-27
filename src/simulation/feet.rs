@@ -307,11 +307,10 @@ impl World {
     ///   slid apart on 2 cm of slack and left the toes bare: a whole bone lay
     ///   outside his skin in 62 of 384 wild plays, most of them a foot's or its
     ///   toes', and in 10 with feet that keep their shape (2026-12-25).
-    /// - So does a bone of a skeleton solved whole (`one_skeleton.rs`), whose
-    ///   links do not part: a long bone broken in two there lay stretched over
-    ///   its own pieces, its flesh flung at up to 57 m/s (`print_breaks_in_fights`,
-    ///   2026-12-26). Its limb lets go, as with any broken bone. In 32 random
-    ///   fights no arm or leg bore more than an eighth of what breaks it.
+    /// - So do the other short bones of a fighter's skeleton (`cracks_in_place`):
+    ///   a pelvis is a ring, a hand many bones under a wrap, and a shoulder blade
+    ///   lies in muscle. Broken in two like a stick, a pelvis folded, and its pieces
+    ///   were most of the bone that came out of the skin in wild plays (2026-12-23).
     pub(super) fn crack_in_place(&mut self, index: usize, load: f64) {
         let bone = self.bones[index];
         let acted = self.acting(Actor::Bone(index));

@@ -245,14 +245,17 @@ impl Limb {
     }
 
     /// Whether a break of a bone of `part` in this limb leaves it hanging:
-    /// with a broken upper arm or forearm a person cannot hold
+    /// with a broken upper arm, forearm or collarbone a person cannot hold
     /// the arm up and holds it against the body (Pecci and Kreher 2008;
     /// AAOS OrthoInfo), and a broken thigh or shin bears no weight. A limb
     /// with a broken hand or foot still holds.
     fn falls_when_broken(self, part: BonePart) -> bool {
         match self {
             Limb::LeftArm | Limb::RightArm => {
-                matches!(part, BonePart::UpperArm | BonePart::Forearm)
+                matches!(
+                    part,
+                    BonePart::UpperArm | BonePart::Forearm | BonePart::Collarbone
+                )
             }
             Limb::LeftLeg | Limb::RightLeg => matches!(part, BonePart::Thigh | BonePart::Shin),
             Limb::None => false,

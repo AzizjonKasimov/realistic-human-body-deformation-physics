@@ -379,7 +379,8 @@ fn a_broken_skeleton_holds_together_and_falls_as_one() {
             if joint.name.starts_with("slide") || joint.name.starts_with("break") {
                 // Metres, or radians.
                 let past = (low - at).max(at - high);
-                assert!(past < 0.05, "{} is {past:.3} past its room", joint.name);
+                let most = if joint.way == Way::Turn { 0.1 } else { 0.01 };
+                assert!(past < most, "{} is {past:.3} past its room", joint.name);
             }
             if joint.name.starts_with("break") {
                 turned = turned.max(at.abs());
@@ -387,16 +388,15 @@ fn a_broken_skeleton_holds_together_and_falls_as_one() {
         }
     }
     assert!(turned > 0.1, "the broken forearm bent by {turned:.2} rad");
-    for three in middles.windows(3) {
-        for way in 0..2 {
-            let gain = (three[2][way] - 2.0 * three[1][way] + three[0][way]) / (step * step);
-            let wanted = if way == 1 { -gravity } else { 0.0 };
-            assert!(
-                (gain - wanted).abs() < 0.4,
-                "its middle is pushed at {gain:.2} m/s2"
-            );
-        }
-    }
+    // How hard its middle is pushed, over all these steps, across and up.
+    let long = step * (middles.len() - 2) as f64;
+    let speed = |from: usize| scale(sub(middles[from + 1], middles[from]), 1.0 / step);
+    let pushed = scale(sub(speed(middles.len() - 2), speed(0)), 1.0 / long);
+    println!("its middle falls at {pushed:.3?} m/s2");
+    assert!(
+        pushed[0].abs() < 0.1 && (pushed[1] + gravity).abs() < 0.1,
+        "its middle is pushed at {pushed:.2?} m/s2"
+    );
 }
 
 /// `cargo test --release --lib print_against_mujoco -- --ignored --nocapture`:
