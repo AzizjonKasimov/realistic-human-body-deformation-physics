@@ -542,6 +542,66 @@ pub(crate) mod tests {
         );
     }
 
+    /// The arm of a punch that has landed is in the way of the head it is on until it has
+    /// come back clear of it, though the punch is over, as another thrown has it at once.
+    /// Out of the way as soon as it was over, a fist still on a chin was pulled back
+    /// through the head, up to 5 cm deep (2026-12-27).
+    #[test]
+    fn a_landed_arm_stays_in_the_way_until_it_is_clear() {
+        let held: Vec<usize> = on_all_cores::all_in_order(6, |at| {
+            let mut world = many_falls::fighters_on(&unhurt(&[]), 0.50 + 0.02 * at as f64);
+            let dt = world.materials.fixed_dt;
+            let mut held = Vec::new();
+            for step in 0..300 {
+                let mut input = InputState::default();
+                if step % 45 == 30 {
+                    let cross = step % 90 != 30;
+                    input.moves[0] = Some((0, if cross { Move::Cross } else { Move::Jab }));
+                }
+                world.step(dt, &input, SCENARIO_WIDTH);
+                let landed = (world.landed_punches().iter())
+                    .find(|punch| punch.by == 0 && punch.struck == Struck::Head);
+                if let Some(punch) = landed {
+                    let side =
+                        [Side::Lead, Side::Rear][usize::from(punch.kind == PunchKind::Cross)];
+                    held.push(steps_held_after_the_punch(world.clone(), side));
+                }
+            }
+            held
+        })
+        .into_iter()
+        .flatten()
+        .collect();
+        assert!(
+            held.len() >= 10 && held.iter().filter(|&&steps| steps > 0).count() >= 8,
+            "steps each landed fist was in the way of the head after its punch was over: {held:?}"
+        );
+    }
+
+    /// Ends the punch fighter 0 has landed with its arm on `side`, and plays on with no key
+    /// pressed until that arm is clear of the other fighter: for how many steps. Until then
+    /// its hand meets the other's skull, and passes it from then on.
+    fn steps_held_after_the_punch(mut world: World, side: Side) -> usize {
+        let rig = |body: usize| world.bodies[body].fighter.clone().expect("a fighter");
+        let (hand, skull) = (rig(0).hands[side.index()], rig(1).skull);
+        let dt = world.materials.fixed_dt;
+        (world.bodies[0].mover.as_mut().expect("a mover")).end_punch();
+        for steps in 0..25 {
+            let clear = world.arm_is_clear(0, side);
+            world.step(dt, &InputState::default(), SCENARIO_WIDTH);
+            let passes = world.pass_each_other(hand, skull);
+            assert_eq!(
+                passes.is_some(),
+                clear,
+                "{steps} steps after its punch was over, the arm clear: {clear}, passing: {passes:?}"
+            );
+            if clear {
+                return steps;
+            }
+        }
+        25
+    }
+
     /// How fast the head of fighter `body` turns at the most over the next `steps` steps
     /// of `world`, with no key pressed, in radians a second.
     fn head_turns_at_most(world: &mut World, body: usize, steps: usize) -> f64 {

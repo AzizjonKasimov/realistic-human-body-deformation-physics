@@ -384,10 +384,10 @@ fn follow(
                 let limb = world.bones[hand].limb;
                 let doing = if world.punch_landed(by, limb) {
                     "landed"
+                } else if world.landed_arm(by, limb) {
+                    "coming back"
                 } else if world.striking(by, limb) {
                     "punching"
-                } else if world.still_out(by, limb) {
-                    "coming back"
                 } else {
                     "beside"
                 };
