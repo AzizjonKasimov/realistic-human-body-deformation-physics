@@ -710,9 +710,6 @@ impl World {
     /// other's way as soon as the punch was over (`Stands::Beside`), a fist still at a
     /// chin, or gone on over the head it had struck, came back through that head.
     fn note_arms_out(&mut self) {
-        if !tuning::trying("stays") {
-            return;
-        }
         for body in 0..self.bodies.len() {
             for side in [Side::Lead, Side::Rear] {
                 let Some(mover) = self.bodies[body].mover.as_ref() else {
