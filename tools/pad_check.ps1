@@ -90,6 +90,11 @@ $errors = [System.Collections.Generic.List[string]]::new()
 $phoneErrors = [System.Collections.Generic.List[string]]::new()
 $phoneLines = [System.Collections.Generic.List[string]]::new()
 
+# How long the left fighter may take to land a clean jab, in seconds. It takes
+# a few, but a fighter knocked down gets up first, and its presses do nothing
+# until the referee's count has reached eight (the game's src/bout.rs).
+$patience = 40
+
 # A fake DualSense on Bluetooth behind a fake WebHID, which the page drives
 # itself for its rumble (the game's web/dualsense.js): the browser's window
 # for picking it counts each opening in window.__fakeHid.requests and picks
@@ -497,22 +502,30 @@ return await new Promise(done => {
 
     # The DualSense steps in and jabs the friend, who throws nothing more,
     # until a punch lands clean: the DualSense ticks with its light motor
-    # alone, and the friend's controller thumps with its heavy one too.
+    # alone, and the friend's controller thumps with its heavy one too. The
+    # friend's cross may have put the left fighter down or out of reach, so
+    # the DualSense steps in again as often as it has to, and the friend holds
+    # its stick back, to the ring's edge: the computer takes over a fighter
+    # whose player has rested for ten seconds, and a count takes eight.
     Send-Stick 0 0.9 0 1.2
-    Invoke-PageScript $page "window.__rumbles.length = 0; return true;" | Out-Null
-    for ($jab = 0; $jab -lt 8; $jab++) {
-        Send-Press 0 6 0.1 0.45
-        $rumbled = Invoke-PageScript $page "return [0, 1].map(index => window.__rumbles.some(rumble => rumble.index === index));"
-        if ($rumbled[0] -and $rumbled[1]) {
-            break
+    Invoke-PageScript $page "window.__rumbles.length = 0; window.__fakePads.stick(1, 0.9, 0); return true;" | Out-Null
+    $deadline = (Get-Date).AddSeconds($patience)
+    do {
+        $left, $right = Invoke-PageScript $page "return window.__fightStands;"
+        if ($right - $left -ge 0.5) {
+            Send-Stick 0 0.9 0 0.4 0.1
+        } else {
+            Send-Press 0 6 0.1 0.45
         }
-    }
+        $landed = Invoke-PageScript $page "return window.__rumbles.some(rumble => rumble.index === 0 && rumble.strongMagnitude === 0) && window.__rumbles.some(rumble => rumble.index === 1 && rumble.strongMagnitude > 0);"
+    } while (-not $landed -and (Get-Date) -lt $deadline)
+    Invoke-PageScript $page "window.__fakePads.stick(1, 0, 0); return true;" | Out-Null
     Save-Screenshot "fight-two-controllers.png"
     $rumbles = @(Invoke-PageScript $page "return window.__rumbles;")
     $tick = @($rumbles | Where-Object { $_.index -eq 0 -and $_.type -eq "dual-rumble" -and $_.strongMagnitude -eq 0 -and $_.weakMagnitude -gt 0 })
     $thump = @($rumbles | Where-Object { $_.index -eq 1 -and $_.type -eq "dual-rumble" -and $_.strongMagnitude -ge 0.5 })
     if ($tick.Count -eq 0 -or $thump.Count -eq 0) {
-        $problems.Add("A clean jab did not tick the DualSense and thump the Xbox controller (rumbles: $($rumbles | ConvertTo-Json -Compress -Depth 3)).")
+        $problems.Add("No clean jab ticked the DualSense and thumped the Xbox controller in $patience s of jabs (rumbles: $($rumbles | ConvertTo-Json -Compress -Depth 3)).")
     }
 
     # A key of the left fighter's turns its buttons back to keys.
