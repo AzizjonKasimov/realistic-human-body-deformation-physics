@@ -17,9 +17,15 @@ import sys
 
 def read(files):
     punches, fights, blows = [], [], []
-    for pattern in files:
+    # FILE@NAMES: the lines `print_same_punches` printed for one set of experiments.
+    files = [file.split("@", 1) if "@" in file else [file, None] for file in files]
+    for pattern, names in files:
         for file in glob.glob(pattern) or [pattern]:
             for line in open(file, encoding="utf-8", errors="replace"):
+                if names is not None:
+                    if not line.startswith(names.replace("+", ",") + "|"):
+                        continue
+                    line = line.split("|", 1)[1]
                 cells = line.strip().split(",")
                 if line.startswith("P,") and len(cells) in (18, 22):
                     punches.append(cells)

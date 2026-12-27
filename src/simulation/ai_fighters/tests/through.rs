@@ -281,12 +281,13 @@ fn follow(
     let dt = world.materials.fixed_dt;
     let substeps = world.materials.substeps;
     let mut fight = Fight::default();
+    let harmed_before = harm_so_far(&world);
     // Which of the punches are still under way.
     let mut open: Vec<usize> = Vec::new();
     // Each head's turning, substep by substep, and the steps punches landed on it.
     let mut spins: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
     let mut landed_on: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
-    let mut down = [false; 2];
+    let mut down = [0, 1].map(|body| world.fighter_fallen(body));
     // Each fighter's hands, the lead one first, and its skull.
     let bones_of = [0, 1].map(|body: usize| {
         let rig = world.bodies[body].fighter.as_ref().expect("a fighter");
@@ -403,18 +404,26 @@ fn follow(
         let last = until.clamp(at + HIT, at + HIT + AFTER_IT);
         punch.again = turned_within_a_blow(of_steps(at + HIT, last));
     }
-    fight.dazed = (0..2).map(|body| world.rocked(body).0).sum();
+    let (dazed, torn) = harm_so_far(&world);
+    fight.dazed = dazed - harmed_before.0;
+    fight.torn = std::array::from_fn(|kind| torn[kind] - harmed_before.1[kind]);
+    fight
+}
+
+/// How many times the two fighters of `world` were dazed so far, and how many fibers are
+/// torn: of the arms' skin, of all the skin, and of the muscles.
+fn harm_so_far(world: &World) -> (u32, [u32; 3]) {
+    let mut torn = [0; 3];
     for spring in world.springs.iter().filter(|spring| spring.broken) {
         let sheet = world.points[spring.a].sheet;
         if spring.layer == TissueLayer::Skin {
-            let arm = crate::simulation::fighter::arm_of_sheet(sheet).is_some();
-            fight.torn[0] += u32::from(arm);
-            fight.torn[1] += 1;
+            torn[0] += u32::from(crate::simulation::fighter::arm_of_sheet(sheet).is_some());
+            torn[1] += 1;
         } else {
-            fight.torn[2] += 1;
+            torn[2] += 1;
         }
     }
-    fight
+    ((0..2).map(|body| world.rocked(body).0).sum(), torn)
 }
 
 /// The value a share `at` of `values` lie below.
@@ -520,8 +529,9 @@ fn tell_punch(seed: u64, step: usize) {
     }
 }
 
-/// A line for each punch, `P,...`, each fight, `F,...`, and each blow, `B,...`.
-fn print_rows(seeds: &[u64], fights: &[Fight]) {
+/// A line for each punch, `P,...`, each fight, `F,...`, and each blow, `B,...`, `named`
+/// before each.
+fn print_rows(named: &str, seeds: &[u64], fights: &[Fight]) {
     let ms = 1000.0 * Materials::default().fixed_dt;
     for (seed, fight) in seeds.iter().zip(fights) {
         for p in &fight.punches {
@@ -537,7 +547,7 @@ fn print_rows(seeds: &[u64], fights: &[Fight]) {
             };
             let peak = p.spins.iter().map(|spin| spin.abs()).fold(0.0, f64::max);
             println!(
-                "P,{seed},{},{:?},{:.3},{:.3},{:.3},{},{:.1},{:.1},{:.3},{:.3},{:.3},{:.3},{:.3},{},{},{},{:.2},{:.1},{:.2},{}",
+                "{named}P,{seed},{},{:?},{:.3},{:.3},{:.3},{},{:.1},{:.1},{:.3},{:.3},{:.3},{:.3},{:.3},{},{},{},{:.2},{:.1},{:.2},{}",
                 p.step,
                 p.kind,
                 p.speed,
@@ -561,11 +571,11 @@ fn print_rows(seeds: &[u64], fights: &[Fight]) {
             );
         }
         println!(
-            "F,{seed},{},{},{},{},{},{}",
+            "{named}F,{seed},{},{},{},{},{},{}",
             fight.dazed, fight.knocked_out, fight.fell, fight.torn[0], fight.torn[1], fight.torn[2]
         );
         for (total, taken) in &fight.blows {
-            println!("B,{seed},{total:.3},{taken:.3}");
+            println!("{named}B,{seed},{total:.3},{taken:.3}");
         }
     }
 }
@@ -587,7 +597,7 @@ fn print_fists_in_heads() {
     let seeds: Vec<u64> = (from..=to).collect();
     let fights: Vec<Fight> = on_all_cores::all_in_order(seeds.len(), |at| play(seeds[at]));
     if std::env::var("RP_ROWS").is_ok() {
-        print_rows(&seeds, &fights);
+        print_rows("", &seeds, &fights);
         return;
     }
     let punches: Vec<&Followed> = fights.iter().flat_map(|fight| &fight.punches).collect();
@@ -695,6 +705,70 @@ fn print_fists_in_heads() {
             p.steps(|m| m.deep >= 1.0),
             if p.through() { ", through it" } else { "" }
         );
+    }
+}
+
+/// Each punch that lands on a head in the random fights `RP_SEEDS=FROM-TO`, played as today,
+/// played on for `PLAYED_ON` steps from the step it lands in once under each of `RP_SAME`'s
+/// sets of experiments, `/` between them: the very same punch under each, so that a few
+/// fights tell them apart. A line `NAMES|P,...` each, as `RP_ROWS=1` prints them, and
+/// `NAMES|F,...` for what happened over those steps, for `tools/hits_sum.py`.
+#[test]
+#[ignore = "plays each punch on a head on under several experiments; run with --ignored --nocapture"]
+fn print_same_punches() {
+    const PLAYED_ON: usize = 40;
+    let tried = std::env::var("RP_SAME").unwrap_or_default();
+    let tried: Vec<&str> = tried.split('/').collect();
+    let (from, to) = std::env::var("RP_SEEDS").map_or((1u64, 8u64), |text| {
+        let (from, to) = text.split_once('-').expect("RP_SEEDS=FROM-TO");
+        (from.parse().expect("a seed"), to.parse().expect("a seed"))
+    });
+    let seeds: Vec<u64> = (from..=to).collect();
+    let played = on_all_cores::all_in_order(seeds.len(), |at| {
+        crate::simulation::tuning::try_here("");
+        let mut world = fighters();
+        let dt = world.materials.fixed_dt;
+        let mut moves = RandomMoves::new(seeds[at]);
+        let mut rows = Vec::new();
+        for step in 1..=(20.0 / dt) as usize {
+            let (before, moves_before) = (world.clone(), moves.clone());
+            let mut input = InputState::default();
+            for (body, made) in moves.next_step().into_iter().enumerate() {
+                input.moves[body] = made.map(|made| (body, made));
+            }
+            world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
+            let landed: Vec<(usize, PunchKind)> = (world.landed_punches().iter())
+                .filter(|punch| punch.struck == Struck::Head && punch.on < 2)
+                .map(|punch| (punch.by, punch.kind))
+                .collect();
+            if landed.is_empty() {
+                continue;
+            }
+            for (index, names) in tried.iter().enumerate() {
+                crate::simulation::tuning::try_here(names);
+                let mut moves = moves_before.clone();
+                let on = before.clone();
+                let mut fight = follow(on, seeds[at], PLAYED_ON, |_| moves.next_step(), |_, _| {});
+                fight
+                    .punches
+                    .retain(|p| p.step == 1 && landed.contains(&(p.by, p.kind)));
+                for punch in &mut fight.punches {
+                    punch.step = step;
+                }
+                rows.push((index, fight));
+            }
+            crate::simulation::tuning::try_here("");
+        }
+        rows
+    });
+    for (&seed, rows) in seeds.iter().zip(&played) {
+        for (index, fight) in rows {
+            print_rows(
+                &format!("{}|", tried[*index]),
+                &[seed],
+                std::slice::from_ref(fight),
+            );
+        }
     }
 }
 
