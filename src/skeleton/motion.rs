@@ -1,6 +1,8 @@
 //! One fighter's skeleton: where its bones are, what they weigh on its joints,
 //! and how its joints move on.
 
+use std::sync::Arc;
+
 use super::{add, dot, quarter, scale, sub, turned, Model, Vec2, Way};
 
 /// How something moves, all of it at once: its turning, and the speed of the
@@ -95,6 +97,10 @@ pub struct Answer {
 /// joints between it and the root (`Model::chains`).
 #[derive(Clone, Debug)]
 pub struct Fighter {
+    /// What it is made of: the same for every fighter as built, and its own once a
+    /// bone of it breaks or a joint comes apart (`Model::part_link`,
+    /// `Model::loosen_joint`).
+    pub model: Arc<Model>,
     /// 1 facing right, -1 facing left.
     pub facing: f64,
     /// Where across the world its hips stand with its first slide at 0.
@@ -203,10 +209,11 @@ fn lie(model: &Model, at: &[f64], lies: &mut [Lie], mut slides: impl FnMut(usize
 }
 
 impl Fighter {
-    pub fn new(model: &Model, stand: f64, facing: f64) -> Self {
+    pub fn new(model: Arc<Model>, stand: f64, facing: f64) -> Self {
         let (joints, links) = (model.joints.len(), model.links.len());
         let side = usize::from(facing < 0.0);
         let mut fighter = Self {
+            model: Arc::clone(&model),
             facing,
             stand,
             at: model.joints.iter().map(|joint| joint.built).collect(),
@@ -250,13 +257,14 @@ impl Fighter {
             next_speed: vec![0.0; joints],
             next: vec![Lie::default(); links],
         };
-        fighter.settle_places(model);
+        fighter.settle_places();
         fighter
     }
 
     /// Where each bone is, what each joint moves, and how fast each bone goes
     /// (`mj_kinematics`, `mj_comPos`, `mj_comVel`).
-    pub(super) fn settle_places(&mut self, model: &Model) {
+    pub(super) fn settle_places(&mut self) {
+        let model = &*Arc::clone(&self.model);
         let moves = &mut self.moves;
         lie(model, &self.at, &mut self.lies, |j, way| {
             moves[j] = Motion { turn: 0.0, go: way }
@@ -283,7 +291,8 @@ impl Fighter {
 
     /// What the bones weigh on each joint, still and swinging (`mj_crb`,
     /// `mj_tendonArmature`, `mj_rne`).
-    pub(super) fn weigh(&mut self, model: &Model) {
+    pub(super) fn weigh(&mut self) {
+        let model = &*Arc::clone(&self.model);
         let count = model.joints.len();
         let mut pushes = vec![Push::default(); model.links.len()];
         let mut gains = vec![Motion::default(); model.links.len()];
@@ -352,14 +361,22 @@ impl Fighter {
     }
 
     /// The mass split for solving with it (`mj_factorM`).
-    pub(super) fn split_mass(&mut self, model: &Model) {
+    pub(super) fn split_mass(&mut self) {
+        let model = &*Arc::clone(&self.model);
         self.factored.copy_from_slice(&self.mass);
         factor(model, &mut self.factored);
     }
 
+    /// The gain in speed that pushing each joint by `push` gives, in place
+    /// (`split_mass`).
+    pub(super) fn solve_mass(&self, push: &mut [f64]) {
+        solve(&self.model, &self.factored, push);
+    }
+
     /// The gain in speed with no joint at its end and nothing touching
     /// (`mj_passive`, `mj_fwdAcceleration`).
-    pub(super) fn free_fall(&mut self, model: &Model) {
+    pub(super) fn free_fall(&mut self) {
+        let model = &*Arc::clone(&self.model);
         for (j, joint) in model.joints.iter().enumerate() {
             let springs = -joint.spring * (self.at[j] - joint.rest) - joint.damping * self.speed[j];
             self.smooth[j] = springs - self.bears[j] + self.pushed[j] + self.muscles[j];
@@ -370,7 +387,8 @@ impl Fighter {
 
     /// The damping and the muscles' slowing taken over the step itself
     /// (`mj_implicitSkip`), so that a stiff muscle does not shake a light bone.
-    pub(super) fn brace(&mut self, model: &Model) {
+    pub(super) fn brace(&mut self) {
+        let model = &*Arc::clone(&self.model);
         let count = model.joints.len();
         for (j, joint) in model.joints.iter().enumerate() {
             for &k in &model.chains[j] {
@@ -384,7 +402,8 @@ impl Fighter {
 
     /// Where the step takes the joints as it is solved now (`mj_advance`): the
     /// speeds first, and the joints by the new speeds.
-    pub(super) fn look_ahead(&mut self, model: &Model) {
+    pub(super) fn look_ahead(&mut self) {
+        let model = &*Arc::clone(&self.model);
         for (gain, (smooth, held)) in self
             .next_speed
             .iter_mut()
@@ -400,22 +419,22 @@ impl Fighter {
     }
 
     /// The step made: the joints and muscles go on to where it took them.
-    pub(super) fn go_on(&mut self, model: &Model) {
-        self.switch(model);
+    pub(super) fn go_on(&mut self) {
+        self.switch();
         self.at.copy_from_slice(&self.next_at);
         self.speed.copy_from_slice(&self.next_speed);
     }
 
     /// Lays the bones out where the step under way takes them (`place_ahead`).
-    pub fn lay_ahead(&mut self, model: &Model) {
-        lie(model, &self.next_at, &mut self.next, |_, _| {});
+    pub fn lay_ahead(&mut self) {
+        lie(&self.model, &self.next_at, &mut self.next, |_, _| {});
     }
 
     /// Where `place`, fixed on bone `link`, will be in the world as the step
     /// under way ends (`lay_ahead`).
-    pub fn place_ahead(&self, model: &Model, link: usize, place: Vec2) -> Vec2 {
+    pub fn place_ahead(&self, link: usize, place: Vec2) -> Vec2 {
         let lie = self.next[link];
-        self.in_world(model, add(lie.place, turned(lie.facing, place)))
+        self.in_world(add(lie.place, turned(lie.facing, place)))
     }
 
     /// How far joint `j` will be turned or slid as the step under way ends.
@@ -430,16 +449,17 @@ impl Fighter {
 
     /// Adds a push `push` on bone `link` at `place`, both in the world's
     /// frame, to what pushes on the joints (`mj_applyFT`).
-    pub fn push_at(&mut self, model: &Model, link: usize, place: Vec2, push: Vec2) {
-        let (place, push) = (self.own(model, place), [push[0] * self.facing, push[1]]);
+    pub fn push_at(&mut self, link: usize, place: Vec2, push: Vec2) {
+        let model = Arc::clone(&self.model);
+        let (place, push) = (self.own(place), [push[0] * self.facing, push[1]]);
         for &j in &model.moved_by[link] {
             self.pushed[j] += dot(self.speed_of(j, place), push);
         }
     }
 
     /// Adds what turns bone `link` (counterclockwise in the world's frame).
-    pub fn turn_link(&mut self, model: &Model, link: usize, turning: f64) {
-        for &j in &model.moved_by[link] {
+    pub fn turn_link(&mut self, link: usize, turning: f64) {
+        for &j in &self.model.moved_by[link] {
             self.pushed[j] += self.moves[j].turn * turning * self.facing;
         }
     }
@@ -455,28 +475,28 @@ impl Fighter {
     }
 
     /// A place of the world in the fighter's own frame.
-    pub fn own(&self, model: &Model, place: Vec2) -> Vec2 {
+    pub fn own(&self, place: Vec2) -> Vec2 {
         [
-            (place[0] - self.stand) * self.facing + model.links[0].at[0],
+            (place[0] - self.stand) * self.facing + self.model.links[0].at[0],
             place[1],
         ]
     }
 
     /// A place in the fighter's own frame in the world.
-    pub fn in_world(&self, model: &Model, place: Vec2) -> Vec2 {
+    pub fn in_world(&self, place: Vec2) -> Vec2 {
         [
-            self.stand + (place[0] - model.links[0].at[0]) * self.facing,
+            self.stand + (place[0] - self.model.links[0].at[0]) * self.facing,
             place[1],
         ]
     }
 
     /// Where `place`, fixed on bone `link` (in the bone's frame), is in the
     /// world.
-    pub fn place_on(&self, model: &Model, link: usize, place: Vec2) -> Vec2 {
-        self.in_world(
-            model,
-            add(self.lies[link].place, turned(self.lies[link].facing, place)),
-        )
+    pub fn place_on(&self, link: usize, place: Vec2) -> Vec2 {
+        self.in_world(add(
+            self.lies[link].place,
+            turned(self.lies[link].facing, place),
+        ))
     }
 }
 

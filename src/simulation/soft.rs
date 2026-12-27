@@ -365,6 +365,7 @@ impl World {
         self.timed("firm muscles", |world| world.firm_flesh(h));
         self.split_step_into_substeps(substeps);
         for substep in 0..substeps {
+            self.solving = true;
             // Work kept from an earlier substep no longer holds.
             self.substeps_begun += 1;
             self.solver_dt = h;
@@ -542,6 +543,8 @@ impl World {
                 world.solve_skeletons(h);
                 world.finish_skeletons(h);
             });
+            self.solving = false;
+            self.timed("bones break", Self::break_bones_due);
             // Nor does any flesh end it turned over (`squeeze.rs`).
             if self.materials.flesh_keeps_shape {
                 self.timed("flesh unfolded", Self::keep_flesh_unfolded);
@@ -703,8 +706,8 @@ impl World {
                 self.bones[index] = bone;
                 continue;
             }
-            let free_fragment = bone.fractured || bone.splinter;
-            if bone.sleeping && free_bone_fragment(bone) {
+            let free_fragment = free_bone_fragment(bone);
+            if bone.sleeping && free_fragment {
                 bone.angular_velocity = 0.0;
                 bone.previous_a = bone.a;
                 bone.previous_b = bone.b;

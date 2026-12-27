@@ -1,6 +1,6 @@
 //! Where the skeletons' shapes touch the floor and each other.
 
-use super::{add, dot, quarter, scale, sub, turned, Fighter, Grip, Model, Vec2, TINY};
+use super::{add, dot, quarter, scale, sub, turned, Fighter, Grip, Vec2, TINY};
 
 /// Two shapes touching, or one touching the floor, in the world's frame.
 #[derive(Clone, Debug)]
@@ -38,14 +38,15 @@ impl Contact {
 
 /// Every contact between the floor and a shape or between two fighters'
 /// shapes (`mj_collision`): a fighter's own shapes pass each other.
-pub(super) fn find(model: &Model, fighters: &[Fighter], contacts: &mut Vec<Contact>) {
+pub(super) fn find(fighters: &[Fighter], contacts: &mut Vec<Contact>) {
     contacts.clear();
     for (f, fighter) in fighters.iter().enumerate() {
+        let model = &fighter.model;
         for (s, shape) in model.shapes.iter().enumerate() {
             if !touches(model.floor_bits, fighter.bits[s]) {
                 continue;
             }
-            let ends = in_world(model, fighter, s);
+            let ends = in_world(fighter, s);
             let both = if shape.ends[0] == shape.ends[1] {
                 &ends[..1]
             } else {
@@ -54,7 +55,7 @@ pub(super) fn find(model: &Model, fighters: &[Fighter], contacts: &mut Vec<Conta
             // The far end first, as `mjc_PlaneCapsule` takes them.
             for &middle in both.iter().rev() {
                 let apart = middle[1] - shape.round;
-                if apart < 0.0 || may_pass_in(model, fighter, shape.link, middle, apart) {
+                if apart < 0.0 || may_pass_in(fighter, shape.link, middle, apart) {
                     contacts.push(Contact {
                         from: None,
                         on: (f, s),
@@ -70,14 +71,14 @@ pub(super) fn find(model: &Model, fighters: &[Fighter], contacts: &mut Vec<Conta
     }
     for (f, one) in fighters.iter().enumerate() {
         for (g, other) in fighters.iter().enumerate().skip(f + 1) {
-            for (s, mine) in model.shapes.iter().enumerate() {
+            for (s, mine) in one.model.shapes.iter().enumerate() {
                 let mut mine_at = None;
-                for (t, theirs) in model.shapes.iter().enumerate() {
+                for (t, theirs) in other.model.shapes.iter().enumerate() {
                     if !touches(one.bits[s], other.bits[t]) {
                         continue;
                     }
-                    let mine_at = *mine_at.get_or_insert_with(|| in_world(model, one, s));
-                    let theirs_at = in_world(model, other, t);
+                    let mine_at = *mine_at.get_or_insert_with(|| in_world(one, s));
+                    let theirs_at = in_world(other, t);
                     let reach = mine.round + theirs.round;
                     if beyond(mine_at, theirs_at, reach) {
                         continue;
@@ -122,9 +123,10 @@ const AHEAD: f64 = 0.02;
 /// shapes overlap: a foot stamped down at 4 m/s was 17 mm in the floor before that
 /// began to stop it, and in the game, whose flesh stops at the floor, its bone
 /// showed through its sole for that step (2026-12-26).
-fn may_pass_in(model: &Model, fighter: &Fighter, link: usize, middle: Vec2, apart: f64) -> bool {
+fn may_pass_in(fighter: &Fighter, link: usize, middle: Vec2, apart: f64) -> bool {
+    let model = &fighter.model;
     model.stops_ahead && {
-        let own = fighter.own(model, middle);
+        let own = fighter.own(middle);
         let rises: f64 = (model.moved_by[link].iter())
             .map(|&j| fighter.speed_of(j, own)[1] * fighter.speed[j])
             .sum();
@@ -138,14 +140,14 @@ fn touches(a: [u32; 2], b: [u32; 2]) -> bool {
 }
 
 /// Shape `s`'s two ends in the world.
-fn in_world(model: &Model, fighter: &Fighter, s: usize) -> [Vec2; 2] {
-    let shape = &model.shapes[s];
+fn in_world(fighter: &Fighter, s: usize) -> [Vec2; 2] {
+    let shape = &fighter.model.shapes[s];
     shape.ends.map(|end| {
         let own = add(
             fighter.lies[shape.link].place,
             turned(fighter.lies[shape.link].facing, end),
         );
-        fighter.in_world(model, own)
+        fighter.in_world(own)
     })
 }
 

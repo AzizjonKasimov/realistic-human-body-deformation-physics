@@ -347,7 +347,9 @@ impl Model {
     }
 
     /// Works out which joints move which bone.
-    fn link_up(&mut self) {
+    pub(super) fn link_up(&mut self) {
+        self.chains.clear();
+        self.moved_by.clear();
         for index in 0..self.links.len() {
             let first = self
                 .joints

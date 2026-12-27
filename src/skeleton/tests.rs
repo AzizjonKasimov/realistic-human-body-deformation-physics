@@ -52,7 +52,7 @@ fn set_arms(skeletons: &mut Skeletons, striking: &[f64]) {
     ];
     for (f, fighter) in skeletons.fighters.iter_mut().enumerate() {
         for (a, arm) in arms.iter().enumerate() {
-            for (shape, bits) in skeletons.model.shapes.iter().zip(&mut fighter.bits) {
+            for (shape, bits) in fighter.model.shapes.iter().zip(&mut fighter.bits) {
                 if arm.contains(&shape.name.as_str()) {
                     *bits = if striking[f * 2 + a] > 0.5 {
                         STRIKING[f]
@@ -103,7 +103,7 @@ fn steps_as_mujoco_does() {
         for (f, fighter) in skeletons.fighters.iter().enumerate() {
             for (j, mine) in fighter.speed.iter().enumerate() {
                 let off = (mine - theirs[f * joints + j]).abs();
-                let name = &skeletons.model.joints[j].name;
+                let name = &fighter.model.joints[j].name;
                 assert!(
                     off < 1e-6,
                     "moment {row}: {name} of fighter {f} off by {off:.1e} rad/s"
@@ -129,12 +129,12 @@ fn deepest_in_the_floor(ahead: bool, speed: f64, off: f64) -> f64 {
     let mut skeletons = Skeletons::new(model, &[(0.0, 1.0)]);
     let lowest = |skeletons: &Skeletons| {
         let fighter = &skeletons.fighters[0];
-        (skeletons.model.shapes.iter())
+        (fighter.model.shapes.iter())
             .filter(|shape| !shape.name.ends_with("_2"))
             .flat_map(|shape| {
                 shape
                     .ends
-                    .map(|end| fighter.place_on(&skeletons.model, shape.link, end)[1] - shape.round)
+                    .map(|end| fighter.place_on(shape.link, end)[1] - shape.round)
             })
             .fold(f64::INFINITY, f64::min)
     };
@@ -256,6 +256,149 @@ fn slow_muscles_brake_in_time() {
     );
 }
 
+/// How easily each bone and joint is moved comes out as MuJoCo's compiler has it,
+/// which `skeleton.txt` holds: what a broken skeleton's new parts get.
+#[test]
+fn bones_are_as_easily_moved_as_mujoco_has_them() {
+    let read = Model::read(include_str!("../trained/skeleton.txt"));
+    let mut ours = read.clone();
+    ours.measure_give();
+    let off = |mine: f64, theirs: f64| (mine / theirs - 1.0).abs();
+    for (index, (mine, theirs)) in ours.links.iter().zip(&read.links).enumerate() {
+        for (mine, theirs) in mine.give.into_iter().zip(theirs.give) {
+            assert!(
+                off(mine, theirs) < 1e-6,
+                "bone {index}: {mine} for {theirs}"
+            );
+        }
+    }
+    for (mine, theirs) in ours.joints.iter().zip(&read.joints) {
+        let (mine, theirs, name) = (mine.give, theirs.give, &theirs.name);
+        assert!(off(mine, theirs) < 1e-6, "{name}: {mine} for {theirs}");
+    }
+}
+
+/// The bone `name` belongs to: the one the joint of that name turns.
+fn turned_by(model: &Model, name: &str) -> usize {
+    model.joints[model.joint(name)].link
+}
+
+/// Where the middle of all of a fighter's mass is.
+fn middle_of(fighter: &Fighter) -> Vec2 {
+    let links = fighter.model.links.iter().enumerate();
+    let (mass, moment) = links.fold((0.0, [0.0; 2]), |(mass, moment), (index, link)| {
+        let at = fighter.place_on(index, link.centre);
+        (mass + link.mass, add(moment, scale(at, link.mass)))
+    });
+    scale(moment, 1.0 / mass)
+}
+
+/// A fighter's skeleton in the air, turning a little, whose forearm broke a
+/// third of the way down and whose hip came out of place.
+fn hurt_in_the_air() -> Skeletons {
+    let model = Model::read(include_str!("../trained/skeleton.txt"));
+    let mut skeletons = Skeletons::new(model, &[(0.0, 1.0)]);
+    let fighter = &mut skeletons.fighters[0];
+    fighter.at[1] += 2.0;
+    for (j, speed) in fighter.speed.iter_mut().enumerate().skip(2) {
+        *speed = if j % 3 == 0 { 1.5 } else { -1.0 };
+    }
+    for name in ["lead_elbow", "lead_hip"] {
+        let joint = fighter.model.joint(name);
+        fighter.speed[joint] = 6.0;
+    }
+    fighter.settle_places();
+    let room = Room {
+        slide: 0.015,
+        turn: [-0.7, 0.7],
+        slide_damping: 20.0,
+        turn_damping: 0.1,
+    };
+    let mut model = (*fighter.model).clone();
+    let (forearm, hand) = (
+        turned_by(&model, "lead_elbow"),
+        turned_by(&model, "lead_wrist"),
+    );
+    let to_hand = model.links[hand].at;
+    let crack = scale(to_hand, 0.33);
+    let whole = &model.links[forearm];
+    let weights = [0.33, 0.67].map(|share| Weight {
+        mass: whole.mass * share,
+        centre: whole.centre,
+        turning: whole.turning * share,
+    });
+    let along = scale(to_hand, 1.0 / dot(to_hand, to_hand).sqrt());
+    let (_, moved, taken) = model.part_link(forearm, (crack, along), &[hand], &room, weights);
+    fighter.go_on_as(model, &moved, &taken);
+    let mut model = (*fighter.model).clone();
+    let thigh = turned_by(&model, "lead_hip");
+    let moved = model.loosen_link(thigh, [0.0, 1.0], &room);
+    fighter.go_on_as(model, &moved, &[]);
+    skeletons
+}
+
+/// A bone broken in two and a joint out of place leave every bone where it was,
+/// the hand still on the arm, and nothing pushes the body from nowhere: in the
+/// air its middle falls as any thing does, and its pieces stay within the room
+/// they have.
+#[test]
+fn a_broken_skeleton_holds_together_and_falls_as_one() {
+    let model = Model::read(include_str!("../trained/skeleton.txt"));
+    let whole = Skeletons::new(model, &[(0.0, 1.0)]);
+    let mut skeletons = hurt_in_the_air();
+    let fighter = &skeletons.fighters[0];
+    assert_eq!(
+        fighter.model.links.len(),
+        whole.fighters[0].model.links.len() + 1
+    );
+    // Three joints for the break, and the hip's second slide.
+    assert_eq!(
+        fighter.model.joints.len(),
+        whole.fighters[0].model.joints.len() + 4
+    );
+    for name in ["lead_wrist", "head", "rear_ankle", "lead_knee"] {
+        let place = |fighter: &Fighter| {
+            let link = turned_by(&fighter.model, name);
+            fighter.place_on(link, [0.0; 2])
+        };
+        let off = sub(place(fighter), add(place(&whole.fighters[0]), [0.0, 2.0]));
+        assert!(dot(off, off).sqrt() < 1e-9, "{name} lies {off:?} off");
+    }
+    let (step, gravity) = (fighter.model.step, fighter.model.gravity);
+    let mut middles = vec![middle_of(fighter)];
+    let mut turned = 0.0f64;
+    for _ in 0..100 {
+        skeletons.step();
+        skeletons.place();
+        let fighter = &skeletons.fighters[0];
+        middles.push(middle_of(fighter));
+        for (joint, at) in fighter.model.joints.iter().zip(&fighter.at) {
+            let Some([low, high]) = joint.range else {
+                continue;
+            };
+            if joint.name.starts_with("slide") || joint.name.starts_with("break") {
+                // Metres, or radians.
+                let past = (low - at).max(at - high);
+                assert!(past < 0.05, "{} is {past:.3} past its room", joint.name);
+            }
+            if joint.name.starts_with("break") {
+                turned = turned.max(at.abs());
+            }
+        }
+    }
+    assert!(turned > 0.1, "the broken forearm bent by {turned:.2} rad");
+    for three in middles.windows(3) {
+        for way in 0..2 {
+            let gain = (three[2][way] - 2.0 * three[1][way] + three[0][way]) / (step * step);
+            let wanted = if way == 1 { -gravity } else { 0.0 };
+            assert!(
+                (gain - wanted).abs() < 0.4,
+                "its middle is pushed at {gain:.2} m/s2"
+            );
+        }
+    }
+}
+
 /// `cargo test --release --lib print_against_mujoco -- --ignored --nocapture`:
 /// each moment `export_skeleton.py` wrote, stepped here, and how far every
 /// part of the step lies from the real MuJoCo's.
@@ -346,16 +489,14 @@ fn print_against_mujoco() {
                             .speed
                             .copy_from_slice(&began.1[f * joints..(f + 1) * joints]);
                     }
-                    *cost = skeletons.solver.cost_of(
-                        &skeletons.model,
-                        &skeletons.fighters,
-                        &skeletons.contacts,
-                    );
+                    *cost = skeletons
+                        .solver
+                        .cost_of(&skeletons.fighters, &skeletons.contacts);
                 }
                 if std::env::var("RP_WHY").is_ok_and(|asked| asked == step.to_string()) {
                     for line in skeletons
                         .solver
-                        .told_of(&skeletons.model, &skeletons.contacts)
+                        .told_of(&skeletons.fighters, &skeletons.contacts)
                     {
                         println!("{line}");
                     }
@@ -403,7 +544,7 @@ fn print_against_mujoco() {
             middle[steps / 2],
             middle[steps * 95 / 100],
             at / 1000,
-            skeletons.model.joints.get(at % 1000).map_or("-", |joint| joint.name.as_str()),
+            skeletons.fighters[0].model.joints.get(at % 1000).map_or("-", |joint| joint.name.as_str()),
         );
     }
 }

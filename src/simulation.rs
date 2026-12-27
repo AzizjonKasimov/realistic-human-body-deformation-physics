@@ -1672,6 +1672,22 @@ pub struct BoneSegment {
     /// itself: a side-view fighter's rib moves as part of the vertebrae it
     /// grows from. A broken bone's pieces move by themselves.
     pub fixed: u16,
+    /// Whether its fighter's skeleton moves it (`one_skeleton.rs`), a broken arm's
+    /// or leg's two halves too: what makes them no loose pieces.
+    pub in_skeleton: bool,
+}
+
+impl BoneSegment {
+    /// Lays this piece of bone `whole` along it, from `from` to `to` of its length,
+    /// moving as it moves.
+    fn lay_along(&mut self, whole: &BoneSegment, from: f64, to: f64) {
+        let of = |a: Vec2, b: Vec2| (lerp(a, b, from), lerp(a, b, to));
+        (self.a, self.b) = of(whole.a, whole.b);
+        (self.previous_a, self.previous_b) = of(whole.previous_a, whole.previous_b);
+        (self.home_a, self.home_b) = of(whole.home_a, whole.home_b);
+        self.rest_length = whole.rest_length * (to - from);
+        self.angular_velocity = 0.0;
+    }
 }
 
 impl Default for BoneSegment {
@@ -1717,6 +1733,7 @@ impl Default for BoneSegment {
             sole: 0.0,
             shape: 0,
             fixed: 0,
+            in_skeleton: false,
         }
     }
 }
@@ -2648,6 +2665,10 @@ pub struct World {
     /// The side-view fighters' skeletons, if they are solved whole
     /// (`one_skeleton.rs`).
     one_skeleton: Option<Box<one_skeleton::OneSkeleton>>,
+    /// Whether a substep is being solved, and the bones of skeletons it loaded past
+    /// their strength, which break once it is done (`break_bones_due`).
+    solving: bool,
+    breaks_due: Vec<usize>,
     /// Which points of flesh have come loose from what held them this
     /// substep, which no bone carries (`World::measure_loose_flesh`).
     loose_flesh: Vec<bool>,
@@ -2797,6 +2818,8 @@ impl World {
             foot_floor_shares: Vec::new(),
             side_motion: Vec::new(),
             one_skeleton: None,
+            solving: false,
+            breaks_due: Vec::new(),
             loose_flesh: Vec::new(),
             cut_off: Vec::new(),
             cut_off_after: Default::default(),
@@ -6276,15 +6299,33 @@ impl World {
             }
         }
         for i in fractures {
-            let (at, toward) = self.bones.get(i).map_or((0.5, Vec2::default()), |bone| {
-                (bone.break_t, bone.break_normal)
-            });
-            self.fracture_bone(
-                i,
-                at,
-                toward,
-                self.bones.get(i).map(|b| b.load).unwrap_or(0.0),
-            );
+            self.break_loaded_bone(i);
+        }
+    }
+
+    /// Breaks bone `index` where it was bent hardest, the way that load pushed it;
+    /// one its skeleton moves once the substep under way is done, when it stands
+    /// where the skeleton has it (`break_bones_due`).
+    fn break_loaded_bone(&mut self, index: usize) {
+        if self.on_skeleton(index) && self.solving {
+            if !self.breaks_due.contains(&index) {
+                self.breaks_due.push(index);
+            }
+            return;
+        }
+        let Some(&bone) = self.bones.get(index) else {
+            return;
+        };
+        self.fracture_bone(index, bone.break_t, bone.break_normal, bone.load);
+    }
+
+    /// Breaks the bones the substep just done loaded past their strength.
+    pub(super) fn break_bones_due(&mut self) {
+        for index in std::mem::take(&mut self.breaks_due) {
+            let bone = self.bones[index];
+            if self.can_fracture_bone(bone) && bone.break_load > bone.fracture_impulse {
+                self.fracture_bone(index, bone.break_t, bone.break_normal, bone.load);
+            }
         }
     }
 
@@ -7546,8 +7587,10 @@ impl World {
         if !self.can_fracture_bone_shape(candidate) {
             return;
         }
+        // Of the bones a skeleton moves, those of the arms and legs part.
         let whole_foot = candidate.part == BonePart::Foot && self.bone_shape(&candidate).is_some();
-        if whole_foot || self.on_skeleton(bone_index) {
+        let in_skeleton = self.on_skeleton(bone_index);
+        if whole_foot || (in_skeleton && !candidate.part.is_long_bone()) {
             self.crack_in_place(bone_index, impulse);
             return;
         }
@@ -7743,6 +7786,13 @@ impl World {
         scale_kick(&mut second, travel_crack, travel_b, kick_share);
         let second_index = self.bones.len();
         self.bones.push(second);
+        if in_skeleton {
+            // Its halves lie where it lay, and go on from there on the skeleton
+            // (`part_on_skeleton`): what folds or drives them apart is the blow.
+            for (piece, from, to) in [(bone_index, 0.0, break_t), (second_index, break_t, 1.0)] {
+                self.bones[piece].lay_along(&old, from, to);
+            }
+        }
 
         self.note(
             if open {
@@ -7908,6 +7958,9 @@ impl World {
             joint.post_fracture_rest = joint.rest;
             joint.post_fracture_rest_angle = joint.rest_angle;
             joint.fracture_link = true;
+        }
+        if in_skeleton {
+            self.part_on_skeleton(bone_index, second_index, break_t);
         }
 
         self.debug.max_bone_angular_speed = self.debug.max_bone_angular_speed.max(
@@ -11887,8 +11940,10 @@ fn bone_angle(bone: BoneSegment) -> f64 {
     libm::atan2(bone.b.y - bone.a.y, bone.b.x - bone.a.x)
 }
 
+/// Whether `bone` is a loose piece of a broken one: a chip, or any piece of a bone
+/// that no skeleton moves.
 fn free_bone_fragment(bone: BoneSegment) -> bool {
-    !bone.pinned && (bone.fractured || bone.splinter)
+    !bone.pinned && !bone.in_skeleton && (bone.fractured || bone.splinter)
 }
 
 fn awake_free_bone_fragment(bone: BoneSegment) -> bool {

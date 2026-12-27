@@ -30,7 +30,8 @@ use super::reading::fighter_of;
 use super::sides::BonePiece;
 use super::stance::speed_strength;
 use super::*;
-use crate::skeleton::{Answer, Model, Pulls, Skeletons, Way};
+use crate::skeleton::{Answer, Model, Moved, Pulls, Room, Skeletons, Way, Weight};
+use std::sync::Arc;
 
 /// The skeleton as MuJoCo compiled it from the engine's own
 /// (`tools/motion/mujoco/export_skeleton.py`).
@@ -173,6 +174,33 @@ fn moves(piece: (Vec2, f64), centre: Vec2, at: Vec2) -> Vec2 {
         scale(soft::perpendicular(subtract(at, centre)), piece.1),
     )
 }
+
+impl OnSkeleton {
+    /// Goes by the numbers its skeleton's bones and joints have since others were
+    /// put in between them.
+    fn follow(&mut self, moved: &Moved) {
+        for bone in &mut self.bones {
+            bone.link = moved.links[bone.link];
+        }
+        let hinges = self.hinges.iter_mut().map(|hinge| &mut hinge.pulls);
+        for pulls in hinges {
+            if let Pulls::Joint(joint) = pulls {
+                *joint = moved.joints[*joint];
+            }
+        }
+        for (_, joint, _) in &mut self.toes {
+            *joint = moved.joints[*joint];
+        }
+        for (_, slide) in self.shoulders.iter_mut().flat_map(|(_, slides)| slides) {
+            *slide = moved.joints[*slide];
+        }
+    }
+}
+
+/// What slows the two halves of a broken bone against each other, in newton seconds
+/// a metre and newton metre seconds a radian: the torn, swollen flesh between them.
+/// Set by eye: slowed less, the halves of a forearm rattled on in a hanging arm.
+const BREAK_DAMPING: (f64, f64) = (60.0, 0.3);
 
 impl World {
     /// Whether the skeleton moves bone `bone`.
@@ -357,8 +385,8 @@ impl World {
         let mut solved = Skeletons::new(model, &places);
         let mut of_bone = vec![None; self.bones.len()];
         for (f, (on, at, aims)) in fighters.iter().enumerate() {
-            let model = &solved.model;
             let fighter = &mut solved.fighters[f];
+            let model = Arc::clone(&fighter.model);
             fighter.at.copy_from_slice(at);
             // The fighters' own shapes meet the floor; what they meet of each
             // other is the engine's flesh to say (`clash.rs`).
@@ -381,6 +409,7 @@ impl World {
                 // the skeleton bends (`put_bones`).
                 if self.bones[on.bone].fixed == 0 {
                     of_bone[on.bone] = Some((f, index));
+                    self.bones[on.bone].in_skeleton = true;
                 }
             }
         }
@@ -391,6 +420,120 @@ impl World {
             of_bone,
             shoves: Vec::new(),
         }));
+    }
+
+    /// What piece `piece` of bone `on` weighs, its middle in the frame of its link:
+    /// where the bone lies, by its own line, is where that frame does.
+    fn weight_on_link(&self, on: &OnBone, facing: f64, piece: &BonePiece) -> Weight {
+        let metres = self.metres();
+        let bone = &self.bones[on.bone];
+        // In the fighter's own way, forward and up.
+        let own =
+            |from: Vec2, to: Vec2| [(to.x - from.x) * facing * metres, (from.y - to.y) * metres];
+        let (line, middle) = (
+            own(bone.previous_a, bone.previous_b),
+            own(bone.previous_a, piece.centre),
+        );
+        let [from, to] = on.ends;
+        let there = [to[0] - from[0], to[1] - from[1]];
+        // Turned as the bone's line is turned into the link's frame.
+        let long = libm::hypot(line[0], line[1]) * libm::hypot(there[0], there[1]);
+        let cos = (line[0] * there[0] + line[1] * there[1]) / long.max(1e-12);
+        let sin = (line[0] * there[1] - line[1] * there[0]) / long.max(1e-12);
+        Weight {
+            mass: piece.mass * soft::KG_PER_MASS,
+            centre: [
+                from[0] + cos * middle[0] - sin * middle[1],
+                from[1] + sin * middle[0] + cos * middle[1],
+            ],
+            turning: piece.inertia * soft::KG_PER_MASS * metres * metres,
+        }
+    }
+
+    /// Parts the skeleton where its bone `first` has just broken (`fracture_bone`),
+    /// `share` of the way along it: `second` is the piece beyond, with all that
+    /// hangs on it. Both lie where the whole bone lay.
+    pub(super) fn part_on_skeleton(&mut self, first: usize, second: usize, share: f64) {
+        self.measure_bone_pieces();
+        let Some(mut one) = self.one_skeleton.take() else {
+            return;
+        };
+        if let Some(&Some((f, index))) = one.of_bone.get(first) {
+            let on = &mut one.fighters[f];
+            let whole = on.bones[index];
+            let between = |ends: [Metres; 2]| -> Metres {
+                [0, 1].map(|way| ends[0][way] + (ends[1][way] - ends[0][way]) * share)
+            };
+            let halves = |ends: [Vec2; 2]| {
+                let middle = lerp(ends[0], ends[1], share);
+                [[ends[0], middle], [middle, ends[1]]]
+            };
+            let crack = between(whole.ends);
+            let [puts, wents, frees] = [whole.put, whole.went, whole.free].map(halves);
+            let still = (Vec2::default(), 0.0);
+            let [near, mut beyond] = [0, 1].map(|half| OnBone {
+                bone: [first, second][half],
+                link: whole.link,
+                ends: [[whole.ends[0], crack], [crack, whole.ends[1]]][half],
+                put: puts[half],
+                went: wents[half],
+                free: frees[half],
+                shoved: still,
+                carried: still,
+            });
+            let weights = [&near, &beyond].map(|on| {
+                let piece = self.bone_pieces.get(on.bone).cloned().flatten();
+                piece.map(|piece| self.weight_on_link(on, one.fighters[f].facing, &piece))
+            });
+            if let [Some(near_weighs), Some(beyond_weighs)] = weights {
+                let on = &mut one.fighters[f];
+                // What hangs on the piece beyond goes with it.
+                let far: Vec<usize> = (on.bones.iter())
+                    .filter(|other| {
+                        let mut joints = self.bone_joints.iter();
+                        joints.any(|joint| {
+                            joint.a == second && joint.b == other.bone && !joint.muscle_only
+                        })
+                    })
+                    .map(|other| other.link)
+                    .collect();
+                let along = {
+                    let [from, to] = whole.ends;
+                    let way = [to[0] - from[0], to[1] - from[1]];
+                    let long = libm::hypot(way[0], way[1]).max(1e-9);
+                    [way[0] / long, way[1] / long]
+                };
+                let materials = &self.materials;
+                let turn = FRACTURE_LINK_ANGLE + materials.fracture_link_angle_slack;
+                let room = Room {
+                    slide: materials.fracture_link_slack * self.mm_per_px() * 0.001,
+                    turn: [-turn, turn],
+                    slide_damping: BREAK_DAMPING.0,
+                    turn_damping: BREAK_DAMPING.1,
+                };
+                let fighter = &mut one.solved.fighters[f];
+                let mut model = (*fighter.model).clone();
+                let (link, moved, taken) = model.part_link(
+                    whole.link,
+                    (crack, along),
+                    &far,
+                    &room,
+                    [near_weighs, beyond_weighs],
+                );
+                fighter.go_on_as(model, &moved, &taken);
+                on.follow(&moved);
+                on.bones[index] = near;
+                beyond.link = link;
+                beyond.ends = beyond
+                    .ends
+                    .map(|end| [end[0] - crack[0], end[1] - crack[1]]);
+                on.bones.push(beyond);
+                one.of_bone.resize(self.bones.len(), None);
+                one.of_bone[second] = Some((f, one.fighters[f].bones.len() - 1));
+                self.bones[second].in_skeleton = true;
+            }
+        }
+        self.one_skeleton = Some(one);
     }
 
     /// Shoves the bones `trunk` of a fighter on a skeleton with their flesh
@@ -448,7 +591,7 @@ impl World {
                 .map(|on| on.link)
                 .collect();
             let fighter = &mut one.solved.fighters[0];
-            for (shape, bits) in one.solved.model.shapes.iter().zip(&mut fighter.bits) {
+            for (shape, bits) in fighter.model.shapes.iter().zip(&mut fighter.bits) {
                 if links.contains(&shape.link) {
                     *bits = [0; 2];
                 }
@@ -460,8 +603,8 @@ impl World {
     /// joint then bends on past its range as far as a fall takes it.
     #[cfg(test)]
     pub(super) fn take_joint_ends_away(&mut self) {
-        if let Some(one) = &mut self.one_skeleton {
-            for joint in &mut one.solved.model.joints {
+        for fighter in (self.one_skeleton.iter_mut()).flat_map(|one| &mut one.solved.fighters) {
+            for joint in &mut Arc::make_mut(&mut fighter.model).joints {
                 if ["wrist", "ankle"]
                     .iter()
                     .any(|end| joint.name.ends_with(end))
@@ -483,7 +626,8 @@ impl World {
                 .filter(|on| free.contains(&on.bone))
                 .map(|on| on.link)
                 .collect();
-            for joint in &mut one.solved.model.joints {
+            let model = Arc::make_mut(&mut one.solved.fighters[0].model);
+            for joint in &mut model.joints {
                 if !links.contains(&joint.link) {
                     joint.armature = 1e9;
                 }
@@ -501,7 +645,7 @@ impl World {
         let (on, fighter) = (&one.fighters[f], &one.solved.fighters[f]);
         Some([0, 1].map(|side| {
             let (muscle, ..) = on.seats[side];
-            let Pulls::Joint(j) = one.solved.model.muscles[muscle].pulls else {
+            let Pulls::Joint(j) = fighter.model.muscles[muscle].pulls else {
                 return [0.0; 3];
             };
             [fighter.at[j], fighter.speed[j], fighter.muscles[j]]
@@ -563,24 +707,16 @@ impl World {
         let Some(mut one) = self.one_skeleton.take() else {
             return;
         };
-        one.solved.model.gravity = self.materials.gravity;
         // A step that a tool strikes in fast takes more, shorter substeps
         // (`World::finer_substeps`), in each of which it goes that much less far.
-        let shorter = h / one.solved.model.step;
+        let shorter = h / one.solved.fighters[0].model.step;
         if shorter != 1.0 {
-            one.solved.model.step = h;
             for bone in one.fighters.iter_mut().flat_map(|on| &mut on.bones) {
                 bone.went = bone.went.map(|went| scale(went, shorter));
             }
         }
-        // How far the neck gives along itself (`Materials::neck_pin_room_mm`).
-        if self.materials.neck_pin_room_mm > 0.0 {
-            let room = self.materials.neck_pin_room_mm * 0.001;
-            for joint in &mut one.solved.model.joints {
-                if ALONG_THE_NECK.contains(&joint.name.as_str()) {
-                    joint.range = Some([-room, room]);
-                }
-            }
+        for fighter in &mut one.solved.fighters {
+            self.fit_model(&mut fighter.model, h);
         }
         for f in 0..one.fighters.len() {
             one.solved.fighters[f].pushed.fill(0.0);
@@ -645,10 +781,34 @@ impl World {
                     (self.floor_y - piece.centre.y) * metres,
                 ];
                 let push = [newtons * piece.mass / all.max(EPSILON), 0.0];
-                one.solved.fighters[f].push_at(&one.solved.model, link, at, push);
+                one.solved.fighters[f].push_at(link, at, push);
             }
         }
         self.one_skeleton = Some(one);
+    }
+
+    /// Has a fighter's skeleton go by the world's settings, in a substep `h` long.
+    /// The model is shared by all it is alike in, a copy of the world too, so it is
+    /// touched only where it differs.
+    fn fit_model(&self, model: &mut Arc<Model>, h: f64) {
+        let gravity = self.materials.gravity;
+        // How far the neck gives along itself (`Materials::neck_pin_room_mm`).
+        let room = self.materials.neck_pin_room_mm * 0.001;
+        let along = |name: &str| room > 0.0 && ALONG_THE_NECK.contains(&name);
+        let fits = model.gravity == gravity
+            && model.step == h
+            && (model.joints.iter())
+                .all(|joint| !along(&joint.name) || joint.range == Some([-room, room]));
+        if fits {
+            return;
+        }
+        let model = Arc::make_mut(model);
+        (model.gravity, model.step) = (gravity, h);
+        for joint in &mut model.joints {
+            if along(&joint.name) {
+                joint.range = Some([-room, room]);
+            }
+        }
     }
 
     /// Gives fighter `f`'s bone `index` the impulses that moved its ends, each
@@ -672,7 +832,7 @@ impl World {
             }
             let place = [at.x * metres, (self.floor_y - at.y) * metres];
             let push = [moved.x * newtons, -moved.y * newtons];
-            one.solved.fighters[f].push_at(&one.solved.model, on.link, place, push);
+            one.solved.fighters[f].push_at(on.link, place, push);
         }
     }
 
@@ -681,7 +841,8 @@ impl World {
     /// the engine's own muscles (`JointDrive`), tired, dazed, limp or whole.
     fn command_muscles(&mut self, one: &mut OneSkeleton, f: usize, h: f64) {
         let on = &mut one.fighters[f];
-        let (model, fighter) = (&one.solved.model, &mut one.solved.fighters[f]);
+        let fighter = &mut one.solved.fighters[f];
+        let model = &*Arc::clone(&fighter.model);
         let body = on.body;
         let newton_metres = self.newton_metres();
         let metres = self.metres();
@@ -706,7 +867,7 @@ impl World {
             } else {
                 [most, -least]
             };
-            let [_, speed] = fighter.turned_by(model, hinge.pulls);
+            let [_, speed] = fighter.turned_by(hinge.pulls);
             // Muscles that build force slowly answer within the step
             // (`skeleton::Answer`).
             let rise = self.muscle_rise_of(joint);
@@ -717,7 +878,7 @@ impl World {
             let asked = match (hinge.pulls, answering) {
                 (_, Some(j)) => fighter.answered[j][1],
                 (Pulls::Joint(_), _) => fighter.asked[hinge.servo] + fighter.asked[hinge.pace],
-                (Pulls::LongMuscle(_), _) => fighter.asks(model, hinge.pulls),
+                (Pulls::LongMuscle(_), _) => fighter.asks(hinge.pulls),
             };
             for (switched, wanted) in hinge.on.iter_mut().zip([(asked, up), (-asked, down)]) {
                 let wanted = if wanted.1 > 0.0 {
@@ -868,8 +1029,8 @@ impl World {
                     let push = [shift.x * newtons, -shift.y * newtons];
                     let turning = piece.inertia * soft::KG_PER_MASS * metres * metres;
                     let fighter = &mut one.solved.fighters[f];
-                    fighter.push_at(&one.solved.model, on.link, at, push);
-                    fighter.turn_link(&one.solved.model, on.link, -turn * turning / (h * h));
+                    fighter.push_at(on.link, at, push);
+                    fighter.turn_link(on.link, -turn * turning / (h * h));
                 }
             }
         }
@@ -880,14 +1041,14 @@ impl World {
     fn put_bones(&mut self, one: &mut OneSkeleton) {
         let metres = self.metres();
         for f in 0..one.fighters.len() {
-            one.solved.fighters[f].lay_ahead(&one.solved.model);
+            one.solved.fighters[f].lay_ahead();
             let fighter = &one.solved.fighters[f];
             for on in &mut one.fighters[f].bones {
                 if one.of_bone[on.bone].is_none() {
                     continue;
                 }
                 let ends = on.ends.map(|end| {
-                    let at = fighter.place_ahead(&one.solved.model, on.link, end);
+                    let at = fighter.place_ahead(on.link, end);
                     Vec2 {
                         x: at[0] / metres,
                         y: self.floor_y - at[1] / metres,
@@ -1100,7 +1261,7 @@ mod tests {
             let one = world.one_skeleton.as_ref().expect("fighters on skeletons");
             for (on, fighter) in one.fighters.iter().zip(&one.solved.fighters) {
                 let gives = ["neck_pin0", "head_pin1", "neck_pin1", "head_pin0"].map(|name| {
-                    let joints = one.solved.model.joints.iter().enumerate();
+                    let joints = fighter.model.joints.iter().enumerate();
                     joints
                         .filter(|(_, joint)| joint.name.starts_with(name))
                         .map(|(j, _)| fighter.at[j] * fighter.at[j])
@@ -1212,13 +1373,13 @@ mod tests {
         let metres = world.metres();
         let one = world.one_skeleton.as_ref().expect("its skeletons");
         let (on, fighter) = (&one.fighters[0], &one.solved.fighters[0]);
-        let model = &one.solved.model;
+        let model = &fighter.model;
         (on.bones.iter())
             .filter(|on| one.of_bone[on.bone].is_some())
             .map(|on| {
                 let piece = world.bone_pieces[on.bone].as_ref().expect("its piece");
                 let link = &model.links[on.link];
-                let middle = fighter.place_on(model, on.link, link.centre);
+                let middle = fighter.place_on(on.link, link.centre);
                 let apart = libm::hypot(
                     piece.centre.x * metres - middle[0],
                     (world.floor_y - piece.centre.y) * metres - middle[1],
@@ -1352,12 +1513,12 @@ mod tests {
                 down += (0..2).filter(|&body| world.fighter_fallen(body)).count() as u32;
                 let one = world.one_skeleton.as_ref().expect("its skeletons");
                 for contact in &one.solved.contacts {
-                    let (None, (_, shape)) = (contact.from, contact.on) else {
+                    let (None, (f, shape)) = (contact.from, contact.on) else {
                         continue;
                     };
                     let deep = -1000.0 * contact.apart;
                     let part = parts
-                        .entry(one.solved.model.shapes[shape].name.clone())
+                        .entry(one.solved.fighters[f].model.shapes[shape].name.clone())
                         .or_default();
                     for (count, least) in part.0.iter_mut().zip([4.0, 7.0, 10.0]) {
                         *count += u32::from(deep > least);
@@ -1594,7 +1755,7 @@ mod tests {
         let one = world.one_skeleton.as_ref().expect("its skeletons");
         let (on, fighter) = (&one.fighters[0], &one.solved.fighters[0]);
         let joints = HINGES.iter().zip(&on.hinges).map(|(name, hinge)| {
-            let [turn, _] = fighter.turned_by(&one.solved.model, hinge.pulls);
+            let [turn, _] = fighter.turned_by(hinge.pulls);
             let given = match hinge.pulls {
                 Pulls::Joint(j) => fighter.muscles[j] + fighter.answered[j][0],
                 Pulls::LongMuscle(_) => fighter.pulls[hinge.servo] + fighter.pulls[hinge.pace],

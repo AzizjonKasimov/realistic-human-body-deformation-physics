@@ -60,6 +60,9 @@ enum Zone {
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Solver {
+    /// Where each fighter's joints begin among them all, and after the last where
+    /// they end.
+    first: Vec<usize>,
     asks: Vec<Ask>,
     /// For each ask, the joints that move it (numbered over all fighters) and
     /// how much each way.
@@ -134,28 +137,21 @@ impl Solver {
     /// Finds every joint's gain in speed (`Fighter::gained`), what the ends
     /// and contacts push each joint with (`Fighter::held`) and each contact's
     /// push. Fighters that do not touch are solved apart.
-    pub fn solve(&mut self, model: &Model, fighters: &mut [Fighter], contacts: &mut [Contact]) {
+    pub fn solve(&mut self, fighters: &mut [Fighter], contacts: &mut [Contact]) {
         self.turns = 0;
         if contacts.iter().any(|contact| contact.from.is_some()) {
-            self.solve_together(model, fighters, contacts, 0);
+            self.solve_together(fighters, contacts, 0);
         } else {
             for f in 0..fighters.len() {
-                self.solve_together(model, &mut fighters[f..=f], contacts, f);
+                self.solve_together(&mut fighters[f..=f], contacts, f);
             }
         }
     }
 
     /// Solves `fighters`, the first of them numbered `first` in the contacts.
-    fn solve_together(
-        &mut self,
-        model: &Model,
-        fighters: &mut [Fighter],
-        contacts: &mut [Contact],
-        first: usize,
-    ) {
-        let count = model.joints.len();
-        let all = count * fighters.len();
-        self.gather(model, fighters, contacts, first);
+    fn solve_together(&mut self, fighters: &mut [Fighter], contacts: &mut [Contact], first: usize) {
+        self.gather(fighters, contacts, first);
+        let all = self.first[fighters.len()];
         for fighter in fighters.iter_mut() {
             fighter.answered.fill([0.0; 2]);
         }
@@ -178,24 +174,27 @@ impl Solver {
         }
         // From the last step's gain, or from the free fall's if that costs
         // less (`warmstart`).
-        let warm = self.cost_from(model, fighters, |fighter| &fighter.gained);
-        let free = self.cost_from(model, fighters, |fighter| &fighter.free);
+        let warm = self.cost_from(fighters, |fighter| &fighter.gained);
+        let free = self.cost_from(fighters, |fighter| &fighter.free);
         if warm <= free {
-            self.cost_from(model, fighters, |fighter| &fighter.gained);
+            self.cost_from(fighters, |fighter| &fighter.gained);
         }
         let trace: f64 = fighters
             .iter()
-            .map(|fighter| (0..count).map(|j| fighter.mass[j * count + j]).sum::<f64>())
+            .map(|fighter| {
+                let count = fighter.at.len();
+                (0..count).map(|j| fighter.mass[j * count + j]).sum::<f64>()
+            })
             .sum();
         let small = 1.0 / trace.max(TINY);
         for turn in 0..MOST_TURNS {
             self.push();
-            self.find_slope(fighters, count);
-            self.curve(model, fighters);
+            self.find_slope(fighters);
+            self.curve(fighters);
             self.way.copy_from_slice(&self.slope);
             if fighters.len() == 1 {
-                factor(model, &mut self.matrix);
-                solve(model, &self.matrix, &mut self.way);
+                factor(&fighters[0].model, &mut self.matrix);
+                solve(&fighters[0].model, &self.matrix, &mut self.way);
             } else {
                 split(&mut self.matrix, all);
                 solve_split(&self.matrix, all, &mut self.way);
@@ -205,7 +204,7 @@ impl Solver {
                 break;
             }
             self.way.iter_mut().for_each(|way| *way = -*way);
-            let far = self.search(model, fighters, small);
+            let far = self.search(fighters, small);
             if far == 0.0 {
                 break;
             }
@@ -224,33 +223,46 @@ impl Solver {
         for (f, fighter) in fighters.iter_mut().enumerate() {
             fighter
                 .gained
-                .copy_from_slice(&self.gain[f * count..(f + 1) * count]);
+                .copy_from_slice(&self.gain[self.first[f]..self.first[f + 1]]);
             fighter.held.fill(0.0);
         }
         for ((ask, push), short) in self.asks.iter().zip(&self.pushes).zip(&self.short) {
             for &(j, by) in &self.over[ask.entries.clone()] {
-                fighters[j / count].held[j % count] +=
-                    by[0] * push[0] + by[1] * push[1] + by[2] * push[2];
+                let (f, j) = self.whose(j);
+                fighters[f].held[j] += by[0] * push[0] + by[1] * push[1] + by[2] * push[2];
             }
             match ask.kind {
                 Kind::End => {}
                 Kind::Touch { contact, .. } => contacts[contact].push = *push,
                 Kind::Answer(_) => {
                     let (j, _) = self.over[ask.entries.start];
-                    fighters[j / count].answered[j % count] = [push[0], -ask.hold[0] * short[0]];
+                    let (f, j) = self.whose(j);
+                    fighters[f].answered[j] = [push[0], -ask.hold[0] * short[0]];
                 }
             }
         }
     }
 
+    /// Which fighter joint `j` among them all is of, and which of its own it is.
+    fn whose(&self, j: usize) -> (usize, usize) {
+        let f = usize::from(self.first.len() > 2 && j >= self.first[1]);
+        (f, j - self.first[f])
+    }
+
     /// The joints at their ends and the contacts of these fighters
     /// (`mj_instantiateLimit`, `mj_instantiateContact`,
     /// `mj_referenceConstraint`).
-    fn gather(&mut self, model: &Model, fighters: &[Fighter], contacts: &[Contact], first: usize) {
-        let count = model.joints.len();
+    fn gather(&mut self, fighters: &[Fighter], contacts: &[Contact], first: usize) {
+        self.first.clear();
+        self.first.push(0);
+        for fighter in fighters {
+            let end = self.first[self.first.len() - 1] + fighter.at.len();
+            self.first.push(end);
+        }
         self.asks.clear();
         self.over.clear();
         for (f, fighter) in fighters.iter().enumerate() {
+            let (model, begins) = (&fighter.model, self.first[f]);
             for (j, joint) in model.joints.iter().enumerate() {
                 let Some([low, high]) = joint.range else {
                     continue;
@@ -261,7 +273,7 @@ impl Solver {
                     }
                     let [spring, damping, taken] = stiffness(&joint.stop, model.step, apart);
                     let start = self.over.len();
-                    self.over.push((f * count + j, [way, 0.0, 0.0]));
+                    self.over.push((begins + j, [way, 0.0, 0.0]));
                     self.asks.push(Ask {
                         entries: start..start + 1,
                         kind: Kind::End,
@@ -280,6 +292,7 @@ impl Solver {
             }
         }
         for (f, fighter) in fighters.iter().enumerate() {
+            let (model, begins) = (&fighter.model, self.first[f]);
             for (j, answer) in fighter.answers.iter().enumerate() {
                 let Some(answer) = answer else {
                     continue;
@@ -295,7 +308,7 @@ impl Solver {
                 let pull = answer.stiffness * (aim - ahead)
                     + answer.damping * (turning - fighter.speed[j]);
                 let start = self.over.len();
-                self.over.push((f * count + j, [1.0, 0.0, 0.0]));
+                self.over.push((begins + j, [1.0, 0.0, 0.0]));
                 self.asks.push(Ask {
                     entries: start..start + 1,
                     kind: Kind::Answer(answer.within),
@@ -312,11 +325,14 @@ impl Solver {
             let start = self.over.len();
             let across = contact.across();
             let mut give = 0.0;
+            let begins = &self.first;
+            let over = &mut self.over;
             let mut side = |fighter: usize, shape: usize, sign: f64| {
+                let moved = &fighters[fighter - first];
+                let model = &moved.model;
                 let link = model.shapes[shape].link;
                 give += model.links[link].give[0];
-                let moved = &fighters[fighter - first];
-                let place = moved.own(model, contact.place);
+                let place = moved.own(contact.place);
                 for &j in &model.moved_by[link] {
                     let own = moved.speed_of(j, place);
                     let speed = [own[0] * moved.facing, own[1]];
@@ -330,7 +346,7 @@ impl Solver {
                             sign * turns,
                         ]
                     };
-                    self.over.push(((fighter - first) * count + j, by));
+                    over.push((begins[fighter - first] + j, by));
                 }
             };
             side(on, shape, 1.0);
@@ -340,12 +356,14 @@ impl Solver {
             let entries = start..self.over.len();
             let mut speed = [0.0; 3];
             for &(j, by) in &self.over[entries.clone()] {
-                let gone = fighters[j / count].speed[j % count];
+                let (f, j) = self.whose(j);
+                let gone = fighters[f].speed[j];
                 for way in 0..3 {
                     speed[way] += by[way] * gone;
                 }
             }
             let grip = &contact.grip;
+            let model = &fighters[on - first].model;
             let [spring, damping, taken] = stiffness(&grip.softness, model.step, contact.apart);
             let soft = ((1.0 - taken) * give / taken).max(TINY);
             let across_soft = soft / model.friction_hold;
@@ -390,19 +408,13 @@ impl Solver {
     }
 
     /// Starts from the gain `from` gives each fighter, and what it costs.
-    fn cost_from(
-        &mut self,
-        model: &Model,
-        fighters: &[Fighter],
-        from: impl Fn(&Fighter) -> &Vec<f64>,
-    ) -> f64 {
-        let count = model.joints.len();
+    fn cost_from(&mut self, fighters: &[Fighter], from: impl Fn(&Fighter) -> &Vec<f64>) -> f64 {
         let mut cost = 0.0;
         for (f, fighter) in fighters.iter().enumerate() {
-            let mine = f * count..(f + 1) * count;
+            let mine = self.first[f]..self.first[f + 1];
             self.gain[mine.clone()].copy_from_slice(from(fighter));
             weigh(
-                model,
+                &fighter.model,
                 &fighter.mass,
                 from(fighter),
                 &mut self.weighed[mine.clone()],
@@ -427,37 +439,36 @@ impl Solver {
 
     /// What the fighters' gains cost, for a look at one solving.
     #[cfg(test)]
-    pub fn cost_of(&mut self, model: &Model, fighters: &[Fighter], contacts: &[Contact]) -> f64 {
-        self.gather(model, fighters, contacts, 0);
-        let all = model.joints.len() * fighters.len();
+    pub fn cost_of(&mut self, fighters: &[Fighter], contacts: &[Contact]) -> f64 {
+        self.gather(fighters, contacts, 0);
+        let all = self.first[fighters.len()];
         self.gain.resize(all, 0.0);
         self.weighed.resize(all, 0.0);
-        self.cost_from(model, fighters, |fighter| &fighter.gained)
+        self.cost_from(fighters, |fighter| &fighter.gained)
     }
 
     /// Every ask as it was solved last, in words, to set beside MuJoCo's.
     #[cfg(test)]
-    pub fn told_of(&self, model: &Model, contacts: &[Contact]) -> Vec<String> {
-        let name = |shape: usize| model.shapes[shape].name.as_str();
+    pub fn told_of(&self, fighters: &[Fighter], contacts: &[Contact]) -> Vec<String> {
+        let name = |(f, shape): (usize, usize)| fighters[f].model.shapes[shape].name.as_str();
         let (asks, pushes) = (self.asks.iter(), &self.pushes);
         asks.zip(pushes)
             .map(|(ask, push)| match ask.kind {
                 Kind::End => {
                     let (j, by) = self.over[ask.entries.start];
-                    let joints = model.joints.len();
-                    format!("end of {} of fighter {} by {}: hold {:.5} wants {:.4} push {:.4}", model.joints[j % joints].name, j / joints, by[0], ask.hold[0], ask.wants[0], push[0])
+                    let (f, j) = self.whose(j);
+                    format!("end of {} of fighter {f} by {}: hold {:.5} wants {:.4} push {:.4}", fighters[f].model.joints[j].name, by[0], ask.hold[0], ask.wants[0], push[0])
                 }
                 Kind::Answer(within) => {
-                    let (j, _) = self.over[ask.entries.start];
-                    let joints = model.joints.len();
-                    format!("muscles of {} of fighter {} within {within:.4?}: push {:.4}", model.joints[j % joints].name, j / joints, push[0])
+                    let (f, j) = self.whose(self.over[ask.entries.start].0);
+                    format!("muscles of {} of fighter {f} within {within:.4?}: push {:.4}", fighters[f].model.joints[j].name, push[0])
                 }
                 Kind::Touch { slope, friction, contact, .. } => {
                     let contact = &contacts[contact];
-                    let from = contact.from.map_or("floor".to_string(), |(f, s)| format!("{} of {f}", name(s)));
+                    let from = contact.from.map_or("floor".to_string(), |from| format!("{} of {}", name(from), from.0));
                     format!(
                         "{from} on {} of {}: apart {:.6} at {:.5?} way {:.5?} friction {friction:?} slope {slope:.5}\n   hold {:.5?} wants {:.5?} push {push:.5?}",
-                        name(contact.on.1), contact.on.0, contact.apart, contact.place, contact.way, ask.hold, ask.wants
+                        name(contact.on), contact.on.0, contact.apart, contact.place, contact.way, ask.hold, ask.wants
                     )
                 }
             })
@@ -472,10 +483,11 @@ impl Solver {
     }
 
     /// The cost's slope at the gain now (`PrimalUpdateGrad`).
-    fn find_slope(&mut self, fighters: &[Fighter], count: usize) {
+    fn find_slope(&mut self, fighters: &[Fighter]) {
         for (f, fighter) in fighters.iter().enumerate() {
-            for j in 0..count {
-                self.slope[f * count + j] = self.weighed[f * count + j] - fighter.smooth[j];
+            let begins = self.first[f];
+            for (j, smooth) in fighter.smooth.iter().enumerate() {
+                self.slope[begins + j] = self.weighed[begins + j] - smooth;
             }
         }
         for (ask, push) in self.asks.iter().zip(&self.pushes) {
@@ -489,14 +501,13 @@ impl Solver {
 
     /// The cost's curve at the gain now, its lower half (`MakeHessian`,
     /// `primalConeFactor`).
-    fn curve(&mut self, model: &Model, fighters: &[Fighter]) {
-        let count = model.joints.len();
-        let all = count * fighters.len();
+    fn curve(&mut self, fighters: &[Fighter]) {
+        let all = self.first[fighters.len()];
         self.matrix.clear();
         self.matrix.resize(all * all, 0.0);
         for (f, fighter) in fighters.iter().enumerate() {
-            let from = f * count;
-            for (j, chain) in model.chains.iter().enumerate() {
+            let (from, count) = (self.first[f], fighter.at.len());
+            for (j, chain) in fighter.model.chains.iter().enumerate() {
                 for &k in chain {
                     self.matrix[(from + j) * all + from + k] = fighter.mass[j * count + k];
                 }
@@ -558,16 +569,15 @@ impl Solver {
     /// How far to go along `way` for the least cost (`PrimalSearch`): where
     /// the cost along it stops falling, by its own slope and curve, held
     /// between the nearest places known to fall and to rise.
-    fn search(&mut self, model: &Model, fighters: &[Fighter], small: f64) -> f64 {
-        let count = model.joints.len();
+    fn search(&mut self, fighters: &[Fighter], small: f64) -> f64 {
         let long = dot_all(&self.way, &self.way).sqrt();
         if long < TINY {
             return 0.0;
         }
         for (f, fighter) in fighters.iter().enumerate() {
-            let mine = f * count..(f + 1) * count;
+            let mine = self.first[f]..self.first[f + 1];
             weigh(
-                model,
+                &fighter.model,
                 &fighter.mass,
                 &self.way[mine.clone()],
                 &mut self.way_weighed[mine],
@@ -575,7 +585,7 @@ impl Solver {
         }
         let mut falls = dot_all(&self.way, &self.weighed);
         for (f, fighter) in fighters.iter().enumerate() {
-            falls -= dot_all(&self.way[f * count..(f + 1) * count], &fighter.smooth);
+            falls -= dot_all(&self.way[self.first[f]..self.first[f + 1]], &fighter.smooth);
         }
         let bends = dot_all(&self.way, &self.way_weighed);
         for (ask, change) in self.asks.iter().zip(&mut self.changes) {

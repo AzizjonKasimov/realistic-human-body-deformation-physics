@@ -24,10 +24,13 @@
 //! are set in the world's frame. Only arithmetic, square roots and `libm`, so
 //! it comes out the same natively and in the browser.
 
+use std::sync::Arc;
+
 mod contacts;
 mod model;
 mod motion;
 mod muscles;
+mod parting;
 mod solver;
 
 #[cfg(test)]
@@ -36,6 +39,7 @@ mod tests;
 pub use contacts::Contact;
 pub use model::{Grip, Joint, Link, LongMuscle, Model, Muscle, Pulls, Shape, Softness, Way};
 pub use motion::{Answer, Fighter};
+pub use parting::{Moved, Room, Weight};
 
 /// A place, a way, a speed or a push: forward and up in a fighter's own frame,
 /// right and up in the world's.
@@ -74,7 +78,6 @@ fn turned(by: Vec2, a: Vec2) -> Vec2 {
 /// Skeletons standing on one floor in one world: one fighter alone, or two.
 #[derive(Clone, Debug)]
 pub struct Skeletons {
-    pub model: Model,
     pub fighters: Vec<Fighter>,
     /// What touched what in the last step, and how hard.
     pub contacts: Vec<Contact>,
@@ -85,12 +88,12 @@ impl Skeletons {
     /// Fighters built alike, each standing with its hips at `(place, facing)`:
     /// its place across the world and 1 facing right or -1 facing left.
     pub fn new(model: Model, places: &[(f64, f64)]) -> Self {
+        let model = Arc::new(model);
         let fighters = places
             .iter()
-            .map(|&(place, facing)| Fighter::new(&model, place, facing))
+            .map(|&(place, facing)| Fighter::new(Arc::clone(&model), place, facing))
             .collect();
         Self {
-            model,
             fighters,
             contacts: Vec::new(),
             solver: solver::Solver::default(),
@@ -108,43 +111,40 @@ impl Skeletons {
     /// The first part of a step: everything that follows from how the
     /// fighters stand and move as it begins, whatever pushes on them.
     pub fn begin(&mut self) {
-        let model = &self.model;
         for fighter in &mut self.fighters {
-            fighter.settle_places(model);
-            fighter.weigh(model);
-            fighter.work_muscles(model);
-            fighter.split_mass(model);
-            fighter.brace(model);
+            fighter.settle_places();
+            fighter.weigh();
+            fighter.work_muscles();
+            fighter.split_mass();
+            fighter.brace();
         }
-        contacts::find(model, &self.fighters, &mut self.contacts);
+        contacts::find(&self.fighters, &mut self.contacts);
     }
 
     /// Where the step takes the fighters with what pushes on them now
     /// (`Fighter::pushed`): solved again, from the step's beginning, each time
     /// that changes.
     pub fn solve(&mut self) {
-        let model = &self.model;
         for fighter in &mut self.fighters {
-            fighter.free_fall(model);
+            fighter.free_fall();
         }
-        self.solver
-            .solve(model, &mut self.fighters, &mut self.contacts);
+        self.solver.solve(&mut self.fighters, &mut self.contacts);
         for fighter in &mut self.fighters {
-            fighter.look_ahead(model);
+            fighter.look_ahead();
         }
     }
 
     /// The step made as it was solved last.
     pub fn finish(&mut self) {
         for fighter in &mut self.fighters {
-            fighter.go_on(&self.model);
+            fighter.go_on();
         }
     }
 
     /// Works out where every bone is after its joints were set by hand.
     pub fn place(&mut self) {
         for fighter in &mut self.fighters {
-            fighter.settle_places(&self.model);
+            fighter.settle_places();
         }
     }
 }

@@ -1,6 +1,8 @@
 //! What the muscles pull with, and their switching on and off.
 
-use super::{Fighter, Model, Pulls, TINY};
+use std::sync::Arc;
+
+use super::{Fighter, Pulls, TINY};
 
 /// How near its strength a long muscle's pull counts as held there.
 const AT_STRENGTH: f64 = 1e-10;
@@ -8,10 +10,10 @@ const AT_STRENGTH: f64 = 1e-10;
 impl Fighter {
     /// The length and speed of what muscle pulls: its joint's, or the sum of
     /// its joints'.
-    fn stretch(&self, model: &Model, pulls: Pulls) -> [f64; 2] {
+    fn stretch(&self, pulls: Pulls) -> [f64; 2] {
         match pulls {
             Pulls::Joint(j) => [self.at[j], self.speed[j]],
-            Pulls::LongMuscle(l) => model.long_muscles[l]
+            Pulls::LongMuscle(l) => self.model.long_muscles[l]
                 .over
                 .iter()
                 .fold([0.0; 2], |sum, &(j, share)| {
@@ -24,7 +26,8 @@ impl Fighter {
     /// within its strength (`mj_fwdActuation`), and how the pulls fall as the
     /// joints speed up (`mjd_actuator_vel`): not where a pull is held at its
     /// strength, which no speed changes.
-    pub(super) fn work_muscles(&mut self, model: &Model) {
+    pub(super) fn work_muscles(&mut self) {
+        let model = &*Arc::clone(&self.model);
         let count = model.joints.len();
         let mut inputs = vec![0.0; model.muscles.len()];
         for (m, muscle) in model.muscles.iter().enumerate() {
@@ -32,7 +35,7 @@ impl Fighter {
                 Some((_, slot)) => self.switched[slot],
                 None => self.told[m].clamp(muscle.told[0], muscle.told[1]),
             };
-            let [length, speed] = self.stretch(model, muscle.pulls);
+            let [length, speed] = self.stretch(muscle.pulls);
             let by = |of: [f64; 3]| of[0] + of[1] * length + of[2] * speed;
             inputs[m] = input;
             let [gain, bias] = self.gains[m];
@@ -112,10 +115,10 @@ impl Fighter {
 
     /// What the muscles that pull `pulls` would be asked for as the fighter
     /// stands and moves now.
-    pub fn asks(&self, model: &Model, pulls: Pulls) -> f64 {
-        let [length, speed] = self.stretch(model, pulls);
+    pub fn asks(&self, pulls: Pulls) -> f64 {
+        let [length, speed] = self.stretch(pulls);
         let by = |of: [f64; 3]| of[0] + of[1] * length + of[2] * speed;
-        let muscles = model.muscles.iter().enumerate();
+        let muscles = self.model.muscles.iter().enumerate();
         muscles
             .filter(|(_, muscle)| muscle.pulls == pulls)
             .map(|(m, muscle)| {
@@ -129,13 +132,14 @@ impl Fighter {
     }
 
     /// How far and how fast what `pulls` pulls is turned.
-    pub fn turned_by(&self, model: &Model, pulls: Pulls) -> [f64; 2] {
-        self.stretch(model, pulls)
+    pub fn turned_by(&self, pulls: Pulls) -> [f64; 2] {
+        self.stretch(pulls)
     }
 
     /// The muscles that take time switch toward what they are told
     /// (`mj_nextActivation`).
-    pub(super) fn switch(&mut self, model: &Model) {
+    pub(super) fn switch(&mut self) {
+        let model = &self.model;
         for (muscle, told) in model.muscles.iter().zip(&self.told) {
             if let Some((time, slot)) = muscle.switches {
                 let time = time.max(TINY);
