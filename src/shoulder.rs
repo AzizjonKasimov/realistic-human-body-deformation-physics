@@ -307,29 +307,55 @@ pub(crate) struct Bones {
 /// The bones of a shoulder slid `slid` forward, `turned` of that by the trunk's turn;
 /// its blade has slid on the ribs by what is left.
 pub(crate) fn bones(slid: f64, turned: f64) -> Bones {
-    let sin = (turned / HALF_WIDTH).clamp(-0.98, 0.98);
-    let cos = (1.0 - sin * sin).sqrt();
-    let by_itself = ((slid - turned) / cos).clamp(-BLADE_BACK, BLADE_FORWARD);
-    // `holds` of the way each place of the bone goes with the blade.
-    let seen = |(ahead, up, out): Round, holds: f64| -> Place {
-        let ahead = ahead * CM + by_itself * holds;
-        (ahead * cos + out * CM * sin, up * CM)
-    };
-    // Where that leaves the arm's joint, which the arm hangs on (`slid`).
-    let joint = seen((0.0, 0.0, 17.5), 1.0).0;
-    let put = |place: Place, holds: f64| (place.0 + (slid - joint) * holds, place.1);
+    let seen = Seen::with(slid, turned);
     let last = (COLLARBONE.len() - 1) as f64;
     Bones {
-        blade: (BLADE.iter())
-            .map(|&place| put(seen(place, 1.0), 1.0))
-            .collect(),
-        ridge: RIDGE.map(|place| put(seen(place, 1.0), 1.0)),
+        blade: (BLADE.iter()).map(|&place| seen.at(place, 1.0)).collect(),
+        ridge: RIDGE.map(|place| seen.at(place, 1.0)),
         collarbone: (COLLARBONE.iter().enumerate())
-            .map(|(at, &place)| {
-                let holds = at as f64 / last;
-                put(seen(place, holds), holds)
-            })
+            .map(|(at, &place)| seen.at(place, at as f64 / last))
             .collect(),
+    }
+}
+
+/// The two ends of its collarbone alone, the one at the breastbone first.
+pub(crate) fn collarbone_ends(slid: f64, turned: f64) -> [Place; 2] {
+    let seen = Seen::with(slid, turned);
+    let [inner, .., outer] = COLLARBONE;
+    [seen.at(inner, 0.0), seen.at(outer, 1.0)]
+}
+
+/// How places on a shoulder come out in the side view with it slid and the trunk
+/// turned ([`bones`]).
+struct Seen {
+    sin: f64,
+    cos: f64,
+    /// How far the blade has slid on the ribs by itself, and how much farther than
+    /// all that leaves it the arm's joint lies, which the arm hangs on.
+    by_itself: f64,
+    farther: f64,
+}
+
+impl Seen {
+    fn with(slid: f64, turned: f64) -> Seen {
+        let sin = (turned / HALF_WIDTH).clamp(-0.98, 0.98);
+        let cos = (1.0 - sin * sin).sqrt();
+        let by_itself = ((slid - turned) / cos).clamp(-BLADE_BACK, BLADE_FORWARD);
+        let mut seen = Seen {
+            sin,
+            cos,
+            by_itself,
+            farther: 0.0,
+        };
+        seen.farther = slid - seen.at((0.0, 0.0, 17.5), 1.0).0;
+        seen
+    }
+
+    /// Where `place` lies, which goes `holds` of the way with the blade.
+    fn at(&self, (ahead, up, out): Round, holds: f64) -> Place {
+        let ahead = ahead * CM + self.by_itself * holds;
+        let forward = ahead * self.cos + out * CM * self.sin;
+        (forward + self.farther * holds, up * CM)
     }
 }
 

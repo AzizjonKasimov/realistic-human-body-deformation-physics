@@ -158,10 +158,12 @@ pub(super) struct Shoulder {
     /// is.
     lay: f64,
     height: f64,
-    /// Where the blade's two ends and the collarbone's far one lay in the chest's
-    /// frame as built (`stance::bone_frame`).
+    /// Where the blade's two ends and the collarbone's lay in the chest's frame as
+    /// built (`stance::bone_frame`), and the collarbone's as the side view has them
+    /// (`shoulder::collarbone_ends`).
     blade_lay: [(f64, f64); 2],
-    collarbone_lay: (f64, f64),
+    collarbone_lay: [(f64, f64); 2],
+    collarbone_seen: [Place; 2],
     /// Each point of its flesh, and how much farther forward than the blade it goes.
     flesh: Vec<(usize, Along)>,
     fibers: Vec<Rests<1>>,
@@ -231,6 +233,14 @@ impl Shoulders {
         let [lead, rear] = [0, 1].map(|side| self.sides[side].slid(joints).0);
         0.5 * (lead - rear) / height
     }
+
+    /// How far forward each shoulder lies for the trunk being turned, from where it does
+    /// with that square, in body heights.
+    fn brought(&self, joints: &[BoneJoint], metres: f64, by_itself: bool) -> [f64; 2] {
+        let lay = 0.5 * (self.sides[0].lay - self.sides[1].lay);
+        let turned = lay + self.turned(joints, metres, by_itself);
+        [turned, -turned]
+    }
 }
 
 impl Shoulder {
@@ -260,8 +270,21 @@ impl Shoulder {
     fn mirror(&mut self) {
         self.built.y = -self.built.y;
         self.slide.y = -self.slide.y;
-        for place in self.blade_lay.iter_mut().chain([&mut self.collarbone_lay]) {
+        for place in (self.blade_lay.iter_mut()).chain(&mut self.collarbone_lay) {
             place.1 = -place.1;
+        }
+    }
+
+    /// The way up the chest in the chest's frame, square to `slide`.
+    fn up(&self) -> Vec2 {
+        let side = Vec2 {
+            x: self.slide.y,
+            y: -self.slide.x,
+        };
+        if side.x < 0.0 {
+            scale(side, -1.0)
+        } else {
+            side
         }
     }
 
@@ -466,6 +489,7 @@ impl World {
             let chest = self.bones[rig.thoracic];
             let in_chest = |at: Vec2| bone_frame(chest.home_a, chest.home_b, at);
             let (blade, collarbone) = (girdle.blades[s], girdle.collarbones[s]);
+            let other = joints.shoulder_slid(Side::BOTH[1 - s]);
             Shoulder {
                 chest: rig.thoracic,
                 blade,
@@ -476,7 +500,9 @@ impl World {
                 lay,
                 height,
                 blade_lay: [self.bones[blade].home_a, self.bones[blade].home_b].map(in_chest),
-                collarbone_lay: in_chest(self.bones[collarbone].home_b),
+                collarbone_lay: [self.bones[collarbone].home_a, self.bones[collarbone].home_b]
+                    .map(in_chest),
+                collarbone_seen: shoulder::collarbone_ends(lay, 0.5 * (lay - other)),
                 flesh: points,
                 fibers,
                 fat,
@@ -518,21 +544,38 @@ impl World {
     }
 
     /// Puts each shoulder's bones that move as part of the chest where the shoulder
-    /// has slid to: its collarbone's outer end, and its blade where no skeleton
-    /// moves that by itself.
+    /// has slid to and the trunk has turned: its collarbone, and its blade where no
+    /// skeleton moves that by itself.
+    ///
+    /// Turned, the chest takes the breastbone round with it, and so the collarbone's
+    /// inner end back. Left where it was built that end came out through the throat of
+    /// a fighter fallen on his head, one time in 120 (2026-12-27).
     pub(super) fn slide_girdles(&mut self) {
+        let metres = self.mm_per_px() * 0.001;
+        let by_themselves = self.blades_move();
         for (index, side) in self.both_of_each() {
-            let shoulder = &self.shoulders[index].sides[side];
+            let of = &self.shoulders[index];
+            let shoulder = &of.sides[side];
             let by = shoulder.slid(&self.bone_joints).0;
             let chest = &self.bones[shoulder.chest];
             let long = distance(chest.home_a, chest.home_b).max(EPSILON);
-            let slide = shoulder.slide;
-            let slid = |at: (f64, f64)| (at.0 + slide.x * by / long, at.1 + slide.y * by / long);
+            let (slide, up) = (shoulder.slide, shoulder.up());
+            let moved = |at: (f64, f64), (ahead, high): Place| {
+                let off = scale(add(scale(slide, ahead), scale(up, high)), 1.0 / long);
+                (at.0 + off.x, at.1 + off.y)
+            };
             let (blade, collarbone) = (shoulder.blade, shoulder.collarbone);
-            let [a, b] = shoulder.blade_lay.map(slid);
-            let end = slid(shoulder.collarbone_lay);
+            let [a, b] = shoulder.blade_lay.map(|at| moved(at, (by, 0.0)));
+            let turned = of.brought(&self.bone_joints, metres, by_themselves)[side];
+            let seen = shoulder::collarbone_ends(shoulder.lay + by / shoulder.height, turned);
+            let [inner, outer] = [0, 1].map(|end| {
+                let (now, built) = (seen[end], shoulder.collarbone_seen[end]);
+                let off = (now.0 - built.0, now.1 - built.1);
+                let px = (off.0 * shoulder.height, off.1 * shoulder.height);
+                moved(shoulder.collarbone_lay[end], px)
+            });
             self.move_fixed_ends(blade, a, b);
-            self.move_fixed_end(collarbone, end);
+            self.move_fixed_ends(collarbone, inner, outer);
         }
     }
 
@@ -772,11 +815,10 @@ impl World {
         let side = of.sides.iter().position(own)?;
         let shoulder = &of.sides[side];
         let metres = self.mm_per_px() * 0.001;
-        let turned = 0.5 * (of.sides[0].lay - of.sides[1].lay)
-            + of.turned(&self.bone_joints, metres, self.blades_move());
+        let turned = of.brought(&self.bone_joints, metres, self.blades_move())[side];
         let bones = shoulder::bones(
             shoulder.lay + shoulder.slid(&self.bone_joints).0 / shoulder.height,
-            if side == 0 { turned } else { -turned },
+            turned,
         );
         // Where a shoulder sits with the trunk square, and the chest's ways there.
         let chest = &self.bones[shoulder.chest];
@@ -823,6 +865,7 @@ mod tests {
         let mut world = fighters_at(0.6);
         let cm = world.mm_per_px() * 0.1;
         let (mut slid, mut strayed) = ([f64::INFINITY, f64::NEG_INFINITY], 0.0f64);
+        let mut strayed_bone = 0.0f64;
         for step in 0..260 {
             let moves: &[(usize, Move)] = match step {
                 70 | 150 => &[(0, Move::Jab)],
@@ -846,6 +889,10 @@ mod tests {
                     off < 7.0,
                     "step {step}: the collarbone ends {off:.1} cm off"
                 );
+                // The bones in the body lie where the see-through view draws them.
+                let in_body = world.bones[shoulder.collarbone];
+                let off = distance(in_body.a, from).max(distance(in_body.b, to)) * cm;
+                strayed_bone = strayed_bone.max(off);
                 let long = distance(from, to) * cm;
                 let across = distance_to_segment(from, chest.a, chest.b) * cm;
                 assert!(long < 22.0, "step {step}: a collarbone {long:.1} cm long");
@@ -861,8 +908,12 @@ mod tests {
             }
         }
         println!(
-            "from {:.1} to {:.1} cm, flesh {strayed:.1} cm off",
+            "from {:.1} to {:.1} cm, flesh {strayed:.1} cm off, a collarbone {strayed_bone:.2}",
             slid[0], slid[1]
+        );
+        assert!(
+            strayed_bone < 0.5,
+            "a collarbone {strayed_bone:.2} cm from where it is drawn"
         );
         assert!(slid[0] > -17.5 && slid[1] < 20.0, "they slid {slid:.1?} cm");
         assert!(slid[1] - slid[0] > 15.0, "they hardly slid: {slid:.1?} cm");
