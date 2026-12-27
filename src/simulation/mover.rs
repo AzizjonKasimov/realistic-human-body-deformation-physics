@@ -2287,7 +2287,11 @@ impl World {
                 }
                 _ => own,
             };
-            let held = (blow.held + closing / gives).max(0.0);
+            let mut held = (blow.held + closing / gives).max(0.0);
+            // It gives up no more than its blow gives.
+            if let (true, Some((total, _))) = (trying("capped"), blow.passing) {
+                held = held.min((total - blow.taken).max(0.0));
+            }
             let takes = held - blow.held;
             blow.held = held;
             blow.last = Some((closing, takes));

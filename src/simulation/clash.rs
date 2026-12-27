@@ -130,13 +130,30 @@ pub(super) struct Clash {
 #[derive(Clone, Debug)]
 struct ClashSide {
     bone: usize,
-    /// Where along the bone, from its `a` end, the two bones come closest.
+    /// Where along the bone, from its `a` end, the two bones come closest, and
+    /// how far across it, on the outline of a skull, both as shares of its length.
     along: f64,
+    across: f64,
     /// The bone met with its share of the flesh, the piece the joints hold
     /// it by (`World::measure_bone_pieces`).
     piece: BonePiece,
     /// From the piece's centre of mass to where the bones come closest.
     lever: Vec2,
+}
+
+/// Where a limb comes nearest a skull's outline: how far along the limb, the
+/// place on it and the place on the outline, that place in the skull's own frame,
+/// the way from the limb to the skull, how far apart they are, less than nought
+/// for a limb inside it, and how near they may come.
+struct SkullMet {
+    t: f64,
+    on_limb: Vec2,
+    on_skull: Vec2,
+    along: f64,
+    across: f64,
+    normal: Vec2,
+    apart: f64,
+    reach: f64,
 }
 
 /// Where along two segments, from `a0` and `b0`, they come closest, and the
@@ -324,12 +341,12 @@ impl World {
                 if !self.parts_meet((a.body, a.sheet), (b.body, b.sheet)) {
                     continue;
                 }
-                let (t_a, t_b, p_a, p_b) =
+                let (mut t_a, mut t_b, mut p_a, mut p_b) =
                     closest_between(a.previous_a, a.previous_b, b.previous_a, b.previous_b);
-                let apart = distance(p_a, p_b);
+                let mut apart = distance(p_a, p_b);
                 // Nearly crossed, the normal is the way the second body
                 // stands from the first.
-                let normal = if apart > EPSILON {
+                let mut normal = if apart > EPSILON {
                     scale(subtract(p_b, p_a), 1.0 / apart)
                 } else {
                     let toward = self.midline_of(b.body as usize).unwrap_or(0.0)
@@ -340,7 +357,31 @@ impl World {
                     }
                 };
                 // The flesh each carries the way the other lies.
-                let reach = flesh_toward(&a, normal) + flesh_toward(&b, scale(normal, -1.0));
+                let mut reach = flesh_toward(&a, normal) + flesh_toward(&b, scale(normal, -1.0));
+                // A skull is met at its own outline.
+                let mut across = [0.0; 2];
+                if trying("outline") {
+                    let skull = [&a, &b]
+                        .iter()
+                        .position(|bone| bone.part == BonePart::Skull);
+                    if let Some(side) = skull {
+                        let (skull, limb) = if side == 0 { (&a, &b) } else { (&b, &a) };
+                        if let Some(met) = self.meets_the_skull(limb, skull, h) {
+                            let toward = if side == 0 { -1.0 } else { 1.0 };
+                            normal = scale(met.normal, toward);
+                            apart = met.apart;
+                            reach = met.reach;
+                            across[side] = met.across;
+                            if side == 0 {
+                                (t_a, p_a, t_b, p_b) =
+                                    (met.along, met.on_skull, met.t, met.on_limb);
+                            } else {
+                                (t_b, p_b, t_a, p_a) =
+                                    (met.along, met.on_skull, met.t, met.on_limb);
+                            }
+                        }
+                    }
+                }
                 // How far the two could close within the substep.
                 let velocity = |bone: &BoneSegment, t: f64| {
                     lerp(
@@ -355,8 +396,8 @@ impl World {
                     continue;
                 }
                 let (Some(side_a), Some(side_b)) = (
-                    self.clash_side(first, t_a, p_a),
-                    self.clash_side(second, t_b, p_b),
+                    self.clash_side(first, (t_a, across[0]), p_a),
+                    self.clash_side(second, (t_b, across[1]), p_b),
                 ) else {
                     continue;
                 };
@@ -375,6 +416,73 @@ impl World {
                 });
             }
         }
+    }
+
+    /// Where limb `limb` comes nearest the outline of the skull `skull` over the
+    /// substep `h` long, as it begins; nothing for a skull with no outline, or a
+    /// limb too far off to reach it.
+    fn meets_the_skull(&self, limb: &BoneSegment, skull: &BoneSegment, h: f64) -> Option<SkullMet> {
+        let shape = self.bone_shape(skull)?;
+        let (a, b) = (skull.previous_a, skull.previous_b);
+        let length = distance(a, b);
+        let places: Vec<Vec2> = (shape.outline.iter())
+            .map(|&(tau, sigma)| shaped_bones::on_bone(a, b, tau, sigma))
+            .collect();
+        let count = places.len();
+        let rod = (limb.previous_a, limb.previous_b);
+        // The nearest edge, counting the flesh over it.
+        let mut best: Option<(f64, usize, SegmentClosestPoints, f64)> = None;
+        for k in 0..count {
+            let next = (k + 1) % count;
+            let near = closest_segment_points(rod.0, rod.1, places[k], places[next]);
+            let flesh = length
+                * (shape.flesh[k] + (shape.flesh[next] - shape.flesh[k]) * near.t_b)
+                * (1.0 - shaped_bones::FLESH_GIVES);
+            let gap = near.distance - flesh;
+            if best.is_none_or(|(least, ..)| gap < least) {
+                best = Some((gap, k, near, flesh));
+            }
+        }
+        let (_, k, near, flesh) = best?;
+        let next = (k + 1) % count;
+        let within = shaped_bones::inside(&places, near.point_a)
+            || shaped_bones::inside(&places, lerp(rod.0, rod.1, 0.5));
+        // Out of the skull across its nearest edge.
+        let edge = subtract(places[next], places[k]);
+        let mut out = normalized(
+            Vec2 {
+                x: -edge.y,
+                y: edge.x,
+            },
+            Vec2 { x: 0.0, y: -1.0 },
+        );
+        let middle = lerp(a, b, 0.5);
+        if dot(out, subtract(near.point_b, middle)) < 0.0 {
+            out = scale(out, -1.0);
+        }
+        let (normal, apart) = if within || near.distance <= EPSILON {
+            (scale(out, -1.0), -near.distance)
+        } else {
+            (
+                scale(subtract(near.point_b, near.point_a), 1.0 / near.distance),
+                near.distance,
+            )
+        };
+        // Where that is on the skull, in its own frame.
+        let along = subtract(b, a);
+        let off = subtract(near.point_b, a);
+        let square = dot(along, along).max(EPSILON);
+        let _ = h;
+        Some(SkullMet {
+            t: near.t_a,
+            on_limb: near.point_a,
+            on_skull: near.point_b,
+            along: dot(off, along) / square,
+            across: cross(along, off) / square,
+            normal,
+            apart,
+            reach: limb.flesh + flesh,
+        })
     }
 
     /// A line for each pair of limbs pressing on each other as a substep
@@ -477,12 +585,13 @@ impl World {
     /// beyond: held on their light bones alone, a punching forearm pressed
     /// on its own, its hand left behind, pulled the wrist apart, and the
     /// bones out to the hand were pushed with it.
-    fn clash_side(&self, index: usize, along: f64, at: Vec2) -> Option<ClashSide> {
+    fn clash_side(&self, index: usize, (along, across): (f64, f64), at: Vec2) -> Option<ClashSide> {
         let piece = self.bone_pieces.get(index)?.clone()?;
         let lever = subtract(at, piece.centre);
         Some(ClashSide {
             bone: index,
             along,
+            across,
             piece,
             lever,
         })
@@ -512,19 +621,17 @@ impl World {
             .map(|clash| {
                 let [first, second] = &clash.sides;
                 let (a, b) = (self.bones[first.bone], self.bones[second.bone]);
-                let gap = dot(
-                    subtract(lerp(b.a, b.b, second.along), lerp(a.a, a.b, first.along)),
-                    clash.normal,
-                ) - clash.reach;
-                let velocity = |bone: &BoneSegment, t: f64| {
-                    lerp(
-                        scale(subtract(bone.a, bone.previous_a), 1.0 / h),
-                        scale(subtract(bone.b, bone.previous_b), 1.0 / h),
-                        t,
-                    )
+                let place = |side: &ClashSide, from: Vec2, to: Vec2| {
+                    shaped_bones::on_bone(from, to, side.along, side.across)
+                };
+                let (now_a, now_b) = (place(first, a.a, a.b), place(second, b.a, b.b));
+                let gap = dot(subtract(now_b, now_a), clash.normal) - clash.reach;
+                let went = |side: &ClashSide, bone: &BoneSegment, now: Vec2| {
+                    let then = place(side, bone.previous_a, bone.previous_b);
+                    scale(subtract(now, then), 1.0 / h)
                 };
                 let speed = dot(
-                    subtract(velocity(&b, second.along), velocity(&a, first.along)),
+                    subtract(went(second, &b, now_b), went(first, &a, now_a)),
                     clash.normal,
                 );
                 let presses = clash.impulse > 0.0
