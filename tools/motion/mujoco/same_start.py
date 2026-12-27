@@ -188,6 +188,12 @@ class Copy:
         for j in mine:
             d.qvel[m.jnt_dofadr[j]] = (d.qpos[m.jnt_qposadr[j]] - before[m.jnt_qposadr[j]]) / dt
         mujoco.mj_forward(m, d)
+        if f.shoulders is not None:
+            # Its shoulders' muscles as the engine's were (`Chain::as_numbers`).
+            kept = now[c["shoulder0"]:c["shoulder0"] + 11]
+            of = f.shoulders
+            of.turned, of.turning, of.aim, of.on = kept[0], kept[1], kept[2:5].copy(), kept[5:].reshape(3, 2).copy()
+            f.read_shoulders(s)
         s.before = f.reading()
         s.knuckles_then = [d.site_xpos[k].copy() for k in s.knuckles]
         s.arm_then = [d.xipos[parts].copy() for parts in s.arm_parts]

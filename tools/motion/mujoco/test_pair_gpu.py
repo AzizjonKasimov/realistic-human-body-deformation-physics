@@ -142,6 +142,11 @@ def load_practice(gpu: PairGpu, worlds) -> None:
                     host["a_given"][w, k], host["a_asked"][w, k] = side.f.given, side.f.wanted
                 host["seats"][w, k], host["seat_speeds"][w, k] = side.seats, side.seat_speeds
                 host["seat_wanted"][w, k] = side.seat_wanted
+                if side.f.shoulders is not None:
+                    of = side.f.shoulders
+                    host["sh_told"][w, k], host["sh_left"][w, k] = of.told, of.left
+                    host["sh_turned"][w, k], host["sh_turning"][w, k] = of.turned, of.turning
+                    host["sh_aim"][w, k], host["sh_on"][w, k], host["sh_gave"][w, k] = of.aim, of.on, of.gave
                 host["skull_angle"][w, k] = side.skull_angle
                 for i, spin in enumerate(side.spins[-RING:]):
                     host["spins"][w, k, (n - min(n, RING) + i) % RING] = spin

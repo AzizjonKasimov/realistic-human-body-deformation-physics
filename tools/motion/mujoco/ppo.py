@@ -59,7 +59,7 @@ import torch
 import torch.nn as nn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fighter_env import ACT, JOINTS, LEG_PLACES, OBS, PLACE  # noqa: E402
+from fighter_env import ACT, ARM_PLACES, JOINTS, LEG_PLACES, OBS, PLACE, seen_now  # noqa: E402
 
 # What the copy never varies, masked from the AI (indices of what it sees):
 # its last action's toes (stiff feet). With `--rises` their places tell it
@@ -70,30 +70,35 @@ MASKED = [60 + 16, 60 + 17]
 TOLD = list(MASKED)
 # What the AI does: each joint's aim (16), then its pelvis's and chest's
 # turn, the engine's outputs 18 and 19, then what it asks of its toes'
-# muscles, the engine's 16 and 17 (`fighter_env.TOES`): last, so that an AI
-# from before it had them goes on as it was, asking them nothing
-# (`load_actor`). A run with `--still-toes` leaves them out altogether, for a
-# control beside one with them, which must be known before anything is sized.
-STILL_TOES = "--still-toes" in sys.argv
-OUTS = JOINTS + 2 + (0 if STILL_TOES else 2)
+# muscles, the engine's 16 and 17 (`fighter_env.TOES`), then of its shoulder
+# blades, the engine's 20 and 21 (`fighter_env.BLADES`): each came last, so that
+# an AI from before it had them goes on as it was, asking them nothing
+# (`load_actor`). A run with `--still-blades` leaves the blades out altogether, and
+# one with `--still-toes` both, for a control beside one with them, which must be
+# known before anything is sized.
+STILL_TOES, STILL_BLADES = "--still-toes" in sys.argv, "--still-blades" in sys.argv
+OUTS = JOINTS + 2 + (0 if STILL_TOES else 2 if STILL_BLADES else 4)
 TRUNK_OUTS = [JOINTS, JOINTS + 1]
+# Each shoulder blade's output, the lead one's first, if it has them.
+BLADE_OUTS = [JOINTS + 4, JOINTS + 5] if OUTS > JOINTS + 4 else []
 
 
 def engine_action(a: torch.Tensor) -> torch.Tensor:
-    """The AI's actions as the engine's 20 (`one_ai::free_turns`,
-    `toes_asked`, `trunk_turns`): the toes' two places, its last, zero for
-    18 actions, without them."""
-    trunk, toes = a[:, JOINTS:JOINTS + 2], a[:, JOINTS + 2:]
-    if toes.shape[1] == 0:
-        toes = torch.zeros_like(trunk)
-    return torch.cat([a[:, :JOINTS], toes, trunk], dim=1)
+    """The AI's actions as the engine's 22 (`one_ai::free_turns`,
+    `toes_asked`, `trunk_turns`, `BLADE_AIMS`): the toes' two and the shoulder
+    blades' two, its last, zero for an AI without them."""
+    a = nn.functional.pad(a, (0, JOINTS + 6 - a.shape[1]))
+    trunk, toes, blades = a[:, JOINTS:JOINTS + 2], a[:, JOINTS + 2:JOINTS + 4], a[:, JOINTS + 4:]
+    return torch.cat([a[:, :JOINTS], toes, trunk, blades], dim=1)
 
 
-def with_toes(rows: torch.Tensor, value: float = 0.0) -> torch.Tensor:
+def with_new_outs(rows: torch.Tensor, value: float = 0.0) -> torch.Tensor:
     """A saved AI's numbers for each of its outputs ((outputs, ...)), of one from before it had
-    its toes, with `value` for theirs."""
+    its toes or its shoulder blades, with `value` for theirs."""
     missing = OUTS - rows.shape[0]
     return rows if missing <= 0 else torch.cat([rows, torch.full((missing, *rows.shape[1:]), value, device=rows.device)])
+
+
 JAB_SEEN, CROSS_SEEN, AGE_SEEN = 54, 55, 56
 # The info columns logged (`pair_env.INFO_NAMES`, by name), how hard each landing on the head
 # turned it and the weight behind its fist last.
@@ -104,10 +109,13 @@ NORM_EPS = 1e-3  # as `xqc.Norms`'s batch norm
 WIDTH, DEPTH = 256, 4  # as `xqc.Actor` (ACTOR_WIDTH, ACTOR_DEPTH)
 
 
-def widened(weight: torch.Tensor, size: int = OBS) -> torch.Tensor:
-    """A saved first layer's weights ((outputs, inputs)), of an AI that saw fewer numbers, with the
-    ones it never saw at 0: they came last (`fighter_env.BODY_PARTS`), so it answers as it did."""
-    return nn.functional.pad(weight, (0, size - weight.shape[1]))
+def widened(kept: torch.Tensor, unseen: float = 0.0) -> torch.Tensor:
+    """What a saved AI kept for each number it saw (the last axis: a first layer's weights, a
+    normaliser's statistics), where those numbers lie now (`fighter_env.seen_now`), with
+    `unseen` for the ones it never saw: a first layer with 0 for them answers as it did."""
+    out = torch.full((*kept.shape[:-1], OBS), unseen, dtype=kept.dtype, device=kept.device)
+    out[..., seen_now(kept.shape[-1])] = kept
+    return out
 
 
 def is_down(obs: torch.Tensor) -> torch.Tensor:
@@ -184,8 +192,8 @@ class Normaliser(nn.Module):
         """Set from a saved one, which may be an AI's that saw fewer numbers (`widened`): the rest at
         mean 0 and variance 1 until they are measured."""
         for name, unseen in (("mean", 0.0), ("var", 1.0), ("mask", 1.0)):
-            kept = state[prefix + name]
-            state[prefix + name] = nn.functional.pad(kept, (0, len(self.mean) - len(kept)), value=unseen)
+            if len(state[prefix + name]) < len(self.mean):
+                state[prefix + name] = widened(state[prefix + name], unseen)
         super()._load_from_state_dict(state, prefix, *rest)
 
     @torch.no_grad()
@@ -247,21 +255,23 @@ class Critic(nn.Module):
         # (What it was told came after all the AI saw: the numbers it sees since go between.)
         if first.shape[1] - seen > len(TOLD) * self.told:
             raise SystemExit("--keep-critic: that critic was told who is down (--rises); go on with --rises")
-        first = torch.cat([widened(first[:, :seen]), first[:, seen:]], dim=1)
-        state["net.0.weight"] = widened(first, OBS + len(TOLD) * self.told)
+        first, told = widened(first[:, :seen]), first[:, seen:]
+        told = nn.functional.pad(told, (0, len(TOLD) * self.told - told.shape[1]))
+        state["net.0.weight"] = torch.cat([first, told], dim=1)
         self.load_state_dict(state)
 
 
 def load_actor(actor: Actor, state: dict) -> None:
     """`actor` set from a saved one; an AI from before the trunk turned (16
     outputs) gets the trunk's two at zero (the stance's turn), and one from
-    before it had its toes theirs at zero (at rest), their trial noise as a
+    before it had its toes, or its shoulder blades, theirs at zero (at rest; where
+    the chest's turn has them), their trial noise as a
     new AI's, and one from before it saw the other's body
     (`fighter_env.BODY_PARTS`) no weight on it (`widened`)."""
     state = {k: v.clone() for k, v in state.items()}
     state["body.0.weight"] = widened(state["body.0.weight"])
     for name, value in (("mean.weight", 0.0), ("mean.bias", 0.0), ("log_std", math.log(0.3))):
-        state[name] = with_toes(state[name], value)
+        state[name] = with_new_outs(state[name], value)
     actor.load_state_dict(state)
 
 
@@ -287,8 +297,9 @@ class Player(nn.Module):
             # batch norm's statistics of it as a new one's.
             riser["body.1.weight"] = widened(riser["body.1.weight"])
             for name, unseen in (("weight", 1.0), ("bias", 0.0), ("running_mean", 0.0), ("running_var", 1.0)):
-                kept = riser[f"body.0.{name}"]
-                riser[f"body.0.{name}"] = nn.functional.pad(kept, (0, OBS - len(kept)), value=unseen)
+                riser[f"body.0.{name}"] = widened(riser[f"body.0.{name}"], unseen)
+            for name in ("mean.weight", "mean.bias", "log_std.weight", "log_std.bias"):
+                riser[name] = with_new_outs(riser[name])
             self.riser.load_state_dict(riser)
         self.eval()
 
@@ -330,8 +341,8 @@ def pair_near() -> float:
 
 def punch_log_std(log_std: torch.Tensor, obs: torch.Tensor, boost: float) -> torch.Tensor:
     """The trial noise's log spread for each moment: the AI's own, and while
-    a punch is under way `boost` times wider for its arm and the trunk's turn
-    (a jab's the lead arm, a cross's the rear), as the engine's practice
+    a punch is under way `boost` times wider for its arm, its shoulder blade and the
+    trunk's turn (a jab's the lead arm, a cross's the rear), as the engine's practice
     throws punches boldly (`--bold-punches`)."""
     out = log_std.expand(obs.shape[0], -1)
     if boost <= 1.0:
@@ -339,9 +350,9 @@ def punch_log_std(log_std: torch.Tensor, obs: torch.Tensor, boost: float) -> tor
     jab = (obs[:, JAB_SEEN] > 0.5).float()[:, None]
     cross = (obs[:, CROSS_SEEN] > 0.5).float()[:, None]
     lead = torch.zeros(OUTS, device=obs.device)
-    lead[[4, 5, 6] + TRUNK_OUTS] = 1.0
+    lead[ARM_PLACES[0] + TRUNK_OUTS + BLADE_OUTS[:1]] = 1.0
     rear = torch.zeros(OUTS, device=obs.device)
-    rear[[10, 11, 12] + TRUNK_OUTS] = 1.0
+    rear[ARM_PLACES[1] + TRUNK_OUTS + BLADE_OUTS[1:]] = 1.0
     return out + math.log(boost) * (jab * lead + cross * rear)
 
 
@@ -428,6 +439,10 @@ def main():
                              "its way to its place, so that a try swings a leg one way rather than trembling (as "
                              "--held-arm-noise for a punch); 0: drawn afresh each action")
     parser.add_argument("--arm-noise", type=float, default=0.0, help="the arms' trial noise to start from (before the tanh), so that an AI that never punched tries punches")
+    parser.add_argument("--blade-noise", type=float, default=0.15,
+                        help="with --init: the shoulder blades' trial noise to start from (before the tanh), for an AI from "
+                             "before it moved them: 1 cm of a blade's 7, and twice that while a punch goes out with "
+                             "--punch-boost 2")
     parser.add_argument("--fixed-weight", action="store_true",
                         help="a boxer's 2.9 kg behind every cross and 1.3 behind every jab (pair_env.PUNCH_WEIGHT), as before "
                              "2026-12-16, for a control: not the weight the arm carries along the punch (pair_env.ARM_WEIGHT, "
@@ -460,6 +475,9 @@ def main():
                                                             "(pair_env.CROWDING_ROOM; 0.45 when left out)")
     parser.add_argument("--still-toes", action="store_true",
                         help="leave the toes of whole feet to their spring (`OUTS`), for a control beside a run that uses them")
+    parser.add_argument("--still-blades", action="store_true",
+                        help="leave the shoulder blades where the chest's turn has them (`OUTS`), for a control beside a run "
+                             "that moves each by itself")
     parser.add_argument("--places", action="store_true",
                         help="give each fighter a place of its own, which its steps' keys move as far back as in, and pay "
                              "every moment for standing there, in place of the key's speed (pair_env.PLACES)")
@@ -521,6 +539,9 @@ def main():
     if args.init:
         saved = torch.load(args.init, map_location=device, weights_only=False)
         load_actor(actor, saved["actor"])
+        if BLADE_OUTS and len(saved["actor"]["log_std"]) <= BLADE_OUTS[0]:
+            with torch.no_grad():
+                actor.log_std[BLADE_OUTS] = math.log(args.blade_noise)
         if args.keep_critic:
             if "critic" not in saved:
                 raise SystemExit(f"--keep-critic: {args.init} was saved without its critic (before 2026-12-19, or given new outputs since)")
@@ -532,16 +553,17 @@ def main():
         # layer's weights to zero, so that it acts at first exactly as it did,
         # and their statistics measured afresh below.
         newly_seen = [i for i in saved.get("masked", []) if i not in masked]
-        # The other's body, or its place, for an AI from before it saw them (`load_actor` gave them no
-        # weight).
-        newly_seen += list(range(saved["actor"]["body.0.weight"].shape[1], OBS))
+        # The other's body, its place, or its last action's shoulder blades, for an AI from before it saw
+        # them (`load_actor` gave them no weight).
+        before = seen_now(saved["actor"]["body.0.weight"].shape[1])
+        newly_seen = [before[i] for i in newly_seen] + [i for i in range(OBS) if i not in before]
         with torch.no_grad():
             first = next(layer for layer in actor.body if isinstance(layer, nn.Linear))
             first.weight[:, newly_seen] = 0.0
             if rises and TOLD[0] in newly_seen:
                 raise SystemExit(f"--rises: {args.init} has not learned to get up; make it one that has (riser.py, merge_riser.py)")
             if "down_log_std" in saved:
-                down_log_std.copy_(with_toes(saved["down_log_std"], math.log(args.down_noise)))
+                down_log_std.copy_(with_new_outs(saved["down_log_std"], math.log(args.down_noise)))
     if args.arm_noise > 0.0:
         with torch.no_grad():
             arms = [4, 5, 6, 10, 11, 12]
@@ -654,7 +676,7 @@ def main():
     buf_val = torch.zeros(T, n, device=device)
     buf_mean = torch.zeros(T, n, OUTS, device=device)
     arm_columns = torch.zeros(1, OUTS, dtype=torch.bool, device=device)
-    arm_columns[0, [4, 5, 6, 10, 11, 12] + TRUNK_OUTS] = True
+    arm_columns[0, [4, 5, 6, 10, 11, 12] + TRUNK_OUTS + BLADE_OUTS] = True
     held_eps = torch.zeros(n, OUTS, device=device)
     was_punching = torch.zeros(n, dtype=torch.bool, device=device)
     age_before = torch.zeros(n, device=device)

@@ -1,8 +1,8 @@
 """The MuJoCo practice gym's fighter: the rigid copy `build_model.py` writes,
 read as the engine reads its fighter, so that an AI trained here sees and
 acts exactly as the engine's one AI does (`one_ai::free_observation`,
-`one_ai::free_turns`, `--last-action`, `ai_sees_body`, `ai_keeps_place`): 149
-numbers in, 20 out, 30 times a second.
+`one_ai::free_turns`, `--last-action`, `ai_sees_body`, `ai_keeps_place`): 151
+numbers in, 22 out, 30 times a second.
 
 What it sees, in order (`learner_health.py`'s names):
   0      hips height (the pelvis's lower end over the floor, body heights)
@@ -15,18 +15,22 @@ What it sees, in order (`learner_health.py`'s names):
   51-55  the move: stand, advance, retreat, jab, cross (one of them 1)
   56     the move's age over 2 s, at most 1
   57-59  whether there is another fighter, and its jaw from the hips (none here)
-  60-79  its own last action
-  80-147 the other fighter's whole body (`one_ai::body_seen`, the user's decision
+  60-81  its own last action
+  82-149 the other fighter's whole body (`one_ai::body_seen`, the user's decision
          of 2026-12-21; before it, 80 numbers): for each of `BODY_PARTS`, its
          place forward and up from the hips, then its speed forward and up over
          the last action (body heights a second), all 0 with no other fighter
-  148    how far forward of where it stands its place is, where its steps' keys
+  150    how far forward of where it stands its place is, where its steps' keys
          have sent it (`pair_env.PLACES`, `one_ai::PlaceKept`; body heights), 0
          in a practice without places
-What it does: 20 numbers in [-1, 1], each of the first 16 a joint's aim from
+What it does: 22 numbers in [-1, 1], each of the first 16 a joint's aim from
 the low end of its range (-1) to the high (1); the toes' two (16, 17) press
-a whole foot's toes down (-1) or lift them (1), and are not read on other feet, and the trunk's two (18, 19) turn the pelvis and the
-chest (`one_ai::trunk_turns`).
+a whole foot's toes down (-1) or lift them (1), and are not read on other feet;
+the trunk's two (18, 19) turn the pelvis and the chest (`one_ai::trunk_turns`);
+and the shoulder blades' two (20, 21, since 2026-12-27) slide each blade on the
+ribs by itself, back (-1) or forward (1) of where the chest's turn has it
+(`one_ai::BLADE_AIMS`, `Shoulders`), the lead one's first. An AI from before those
+saw and did two numbers fewer (`seen_now`).
 """
 
 from __future__ import annotations
@@ -51,9 +55,14 @@ SOLE_GRIP = (0.6, 1.1)
 MUSCLE_TIME_DEFAULT = 0.02
 MUSCLE_TIMES = (0.01, 0.05)
 
-ACT = 20
-# The toes' two places in an action, the lead foot's first (`one_ai::toes_asked`).
+ACT = 22
+# The toes' two places in an action, the lead foot's first (`one_ai::toes_asked`), the
+# trunk's (the pelvis's turn, then the chest's), and the shoulder blades', the lead one's
+# first (`one_ai::BLADE_AIMS`), without which an action held 20 numbers.
 TOES = [16, 17]
+TRUNK_TURNS = [18, 19]
+BLADES = [20, 21]
+ACT_BEFORE_BLADES = 20
 JOINTS = 16
 FIGHT = 60  # what it sees of the fight, before its own last action
 # The parts of the other fighter's body it sees, in the engine's order
@@ -87,6 +96,16 @@ HIPS, SPEED, LEANS, TURNS, TURN_SPEEDS, PLACES, TRUNK, MOVE, AGE, OTHER, LAST = 
 STAND, ADVANCE, RETREAT = 0, 1, 2
 
 
+def seen_now(size: int) -> list[int]:
+    """Where each of the `size` numbers that a saved AI saw lies among today's `OBS`: what
+    one from before its shoulder blades (`BLADES`) saw after its own last action lies two
+    places on. One from before it saw the other's body, or its place, saw fewer at the end."""
+    if size >= OBS:
+        return list(range(OBS))
+    after = LAST + ACT_BEFORE_BLADES
+    return [at if at < after else at + ACT - ACT_BEFORE_BLADES for at in range(size)]
+
+
 def wrap(angle):
     return (angle + np.pi) % (2 * np.pi) - np.pi
 
@@ -112,6 +131,98 @@ class LongMuscle:
         self.qadr = np.array([m.jnt_qposadr[j] for j in joints])
         self.vadr = np.array([m.jnt_dofadr[j] for j in joints])
         self.share, self.now = np.array(told["share"]), np.array(told["now"])
+
+
+# How far from the trunk's middle a shoulder lies (m), as the engine's trunk turns it
+# (`shoulder_muscles.rs`): what makes a blade's newtons a joint's newton metres (`effort`).
+BLADE_LEVER = 0.175
+
+
+class Shoulders:
+    """What moves a fighter's shoulders: the trunk turns, each shoulder blade slides on the
+    ribs that turn with it, and the arm hangs on the blade. `push` is the engine's
+    `shoulder_muscles::Chain::push`, number for number, and all its numbers come with the
+    copy (`told`, the export's `shoulders`). They work one behind the other: what a
+    blade's muscles push the shoulder forward with, they push the ribs back with, and
+    the trunk's muscles have to hold that. Lengths in metres, forces in newtons.
+
+    The three, in order: how far the trunk's turn brings the lead shoulder forward and the
+    rear one back, and how far the lead blade and the rear one go forward on the ribs."""
+
+    # How much farther each of the three goes for each metre of the trunk's turn, with the
+    # shoulders where they are.
+    WITH_THE_TURN = np.array([1.0, -1.0, 1.0])
+
+    def __init__(self, told: dict):
+        self.strength, self.fastest = np.array(told["strength"]), np.array(told["fastest"])
+        self.stiffness, self.damping = float(told["stiffness"]), np.array(told["damping"])
+        self.follows = float(told["follows_within"])
+        self.switch_on, self.switch_off = float(told["switch_on"]), float(told["switch_off"])
+        self.weighs, self.slow = float(told["trunk_turns_with_kg"]), float(told["tissues_slow"])
+        self.stops, self.rounds = float(told["stops"]), int(told["rounds"])
+        self.low, self.high = np.array(told["reaches_m"]).T
+        # What turning the chest all the way in, and out, does to the trunk and to both
+        # blades, and how far back and forward a blade goes by itself.
+        self.chest, self.go = np.array(told["chest_turns_m"]), np.array(told["blades_go_m"])
+        # What share of its strength each has.
+        self.left = np.ones(3)
+        self.begin(np.zeros(2))
+
+    def aims(self, action: np.ndarray) -> np.ndarray:
+        """How far an action wants each of the three (`one_ai::slides_with_blades`)."""
+        chest = float(np.clip(action[TRUNK_TURNS[1]], -1.0, 1.0))
+        turned, both = self.chest[0 if chest >= 0.0 else 1] * abs(chest)
+        asked = np.clip(np.asarray(action, dtype=float)[BLADES], -1.0, 1.0)
+        return np.array([turned, *(both + asked * np.where(asked >= 0.0, self.go[1], self.go[0]))])
+
+    def begin(self, slid: np.ndarray) -> None:
+        """Begins with the shoulders slid `slid`, still, no muscle pulling yet."""
+        self.turned = float(np.clip(0.5 * (slid[0] - slid[1]), self.low[0], self.high[0]))
+        self.turning = 0.0
+        self.aim = np.array([self.turned, slid[0] - self.turned, slid[1] + self.turned])
+        self.told, self.on = self.aim.copy(), np.zeros((3, 2))
+        # What each blade's muscles gave last.
+        self.gave = np.zeros(2)
+
+    def push(self, slid: np.ndarray, speed: np.ndarray, h: float) -> np.ndarray:
+        """How hard each shoulder is pushed forward along the chest over a physics step `h`
+        long, slid `slid` and going `speed` as it begins, the trunk turned on."""
+        turn, stiff = self.WITH_THE_TURN, self.stiffness
+        at = np.array([self.turned, slid[0] + speed[0] * h - self.turned, slid[1] + speed[1] * h + self.turned])
+        speeds = np.array([0.0, speed[0], speed[1]])
+        told = np.clip(self.told, self.low, self.high)
+        pull = stiff * (self.aim - at) + self.damping * ((told - self.aim) / self.follows - speeds)
+        self.aim = self.aim + (told - self.aim) * (1.0 - math.exp(-h / self.follows))
+        eases = -turn * (stiff * h + self.damping)
+        # Its muscles switch on by what is asked of them, the trunk turning as it does now.
+        ways = np.array([1.0, -1.0])
+        most = self.strength * self.left[:, None]
+        share = np.clip(ways * (pull + eases * self.turning)[:, None] / np.maximum(most, 1e-9), 0.0, 1.0)
+        within = np.where(share > self.on, self.switch_on, self.switch_off)
+        self.on = self.on + (share - self.on) * np.minimum(h / within, 1.0)
+        goes = (speeds + turn * self.turning) / self.fastest
+        gives = most * speed_strength(ways * goes[:, None]) * self.on
+
+        def pushed(turning: float):
+            wanted = pull + eases * turning
+            muscles = np.clip(wanted, -gives[:, 1], gives[:, 0])
+            there = at + turn * turning * h
+            past = there - np.clip(there, self.low, self.high)
+            force = muscles - self.slow * (speeds + turn * turning) - self.stops * past
+            falls = -self.slow * turn + np.where(muscles == wanted, eases, 0.0) - np.where(past != 0.0, self.stops * turn * h, 0.0)
+            return force, falls, muscles
+
+        # How fast the trunk turns by the step's end: what turns it, less what the blades
+        # push back on the ribs with, both as they are by then.
+        heavy, turning = self.weighs / h, self.turning
+        for _ in range(self.rounds):
+            force, falls, _ = pushed(turning)
+            turning += (heavy * (self.turning - turning) + float(turn @ force)) / (heavy - float(turn @ falls))
+        force, _, muscles = pushed(turning)
+        self.turning += float(turn @ force) / heavy
+        self.turned += self.turning * h
+        self.gave = muscles[1:]
+        return force[1:]
 
 
 class Fighter:
@@ -180,6 +291,14 @@ class Fighter:
         except KeyError:
             self.seat_act = None
         self.turns_trunk = self.seat_act is not None
+        # Where those slides stand among the positions and the speeds; and what moves its
+        # shoulders, if they have muscles: without, they slide as the hips do.
+        self.shoulders = None
+        if self.turns_trunk:
+            slides = [m.joint(prefix + name).id for name in SEATS]
+            self.seat_q, self.seat_v = m.jnt_qposadr[slides], m.jnt_dofadr[slides]
+            if meta.get("shoulders"):
+                self.shoulders = Shoulders(meta["shoulders"])
         self.stance_hip_turn = meta.get("trunk", {}).get("stance_hip_turn", 0.0)
         # The joints whose muscles weaken with speed, as the copy was built
         # (`build_model.SPEED_STRENGTH_JOINTS`).
@@ -484,7 +603,55 @@ class Fighter:
         else:
             hip_turn = stance + hip * (stance - HIP_TURNS[0])
         slide = CHEST_TURNED_IN * chest if chest >= 0.0 else CHEST_TURNED_OUT * (-chest)
+        if self.shoulders is not None:
+            slide = np.zeros(2)  # (told their muscles: `aim_trunk`)
         return np.array([slide[0], slide[1], hip_turn - stance, -(hip_turn - stance)]) * self.H
+
+    def begin_trunk(self, s) -> None:
+        """The trunk of `s`, a practice's fighter, which keeps where each of its slides is
+        (`seats`, metres from the stance's), how fast it slides (`seat_speeds`) and where
+        the AI wants it (`seat_wanted`): begun where the world just begun has it."""
+        s.seats, s.seat_speeds, s.seat_wanted = np.zeros(4), np.zeros(4), np.zeros(4)
+        if self.turns_trunk:
+            self.data.ctrl[self.seat_act] = 0.0
+        if self.shoulders is not None:
+            self.shoulders.begin(self.data.qpos[self.seat_q[:2]])
+            self.read_shoulders(s)
+
+    def aim_trunk(self, s, action: np.ndarray) -> None:
+        """The trunk of `s` told what an action asks of it."""
+        if self.turns_trunk:
+            s.seat_wanted = self.seat_aims(action)
+        if self.shoulders is not None:
+            self.shoulders.told = self.shoulders.aims(action)
+
+    def move_trunk(self, s, sub: int) -> None:
+        """The trunk of `s` over physics step `sub` of an action, about to be made: its hips'
+        seats, and its shoulders' without muscles, slide toward where the AI wants them, each
+        at a speed set for a step of the engine (1/60 s), no faster than `SEAT_SPEED` and
+        changing no faster than `SEAT_PICKUP` (`mover.rs`'s `at_most`); shoulders with
+        muscles are pushed by them."""
+        if not self.turns_trunk:
+            return
+        d, h = self.data, self.model.opt.timestep
+        slides = slice(2 if self.shoulders is not None else 0, 4)
+        if sub % 4 == 0:
+            dt = 4 * h
+            step = np.clip(s.seat_wanted - s.seats, -SEAT_SPEED * dt, SEAT_SPEED * dt)
+            change = step / dt - s.seat_speeds
+            most = SEAT_PICKUP * dt
+            step = np.where(np.abs(change) > most, (s.seat_speeds + np.sign(change) * most) * dt, step)
+            s.seat_speeds = np.concatenate([s.seat_speeds[: slides.start], (step / dt)[slides]])
+        s.seats = np.concatenate([s.seats[: slides.start], (s.seats + s.seat_speeds * h)[slides]])
+        d.ctrl[self.seat_act[slides]] = s.seats[slides]
+        if self.shoulders is not None:
+            slid, speed = d.qpos[self.seat_q[:2]], d.qvel[self.seat_v[:2]]
+            d.ctrl[self.seat_act[:2]] = self.shoulders.push(slid, speed, h)
+
+    def read_shoulders(self, s) -> None:
+        """Where the shoulders of `s` have slid to and how fast, after a physics step."""
+        if self.shoulders is not None:
+            s.seats[:2], s.seat_speeds[:2] = self.data.qpos[self.seat_q[:2]], self.data.qvel[self.seat_v[:2]]
 
     def set_toes(self, action: np.ndarray) -> None:
         """The toes' muscles asked for what an action asks of them (`one_ai::toes_asked`)."""
@@ -501,6 +668,18 @@ class Fighter:
         if self.toes_act is None:
             return 0.0
         return float(np.sum(self.toes_most * self.toes_asked(action) ** 2) / self.total_strength)
+
+    def blades_effort(self, free: int | None = None) -> float:
+        """What the shoulder blades' muscles add to `effort`, as a joint's would that turned
+        `BLADE_LEVER` from them, that of arm `free` left out."""
+        if self.shoulders is None:
+            return 0.0
+        most = self.shoulders.strength[1:].max(axis=1)
+        share = np.clip(np.abs(self.shoulders.gave) / most, 0.0, 1.0)
+        worked = BLADE_LEVER * most * share * share
+        if free is not None:
+            worked[free] = 0.0
+        return float(np.sum(worked) / self.total_strength)
 
     def set_aims(self, aims: np.ndarray) -> None:
         self.data.ctrl[self.servo] = aims
@@ -857,6 +1036,8 @@ class Practice:
         m.body_inertia[:] = b["body_inertia"] * scale[:, None]
         strength = (r.uniform(0.85, 1.15) * r.uniform(0.9, 1.1, JOINTS)) if vary else np.ones(JOINTS)
         self.up, self.down = self.up0 * strength, self.down0 * strength
+        if self.f.shoulders is not None:
+            self.f.shoulders.left = r.uniform(0.85, 1.15) * r.uniform(0.9, 1.1, 3) if vary else np.ones(3)
         tight = r.uniform(0.8, 1.2) if vary else 1.0
         T = r.uniform(*MUSCLE_TIMES) if vary else MUSCLE_TIME_DEFAULT
         K, D = self.K * tight, self.D * tight
@@ -906,11 +1087,7 @@ class Practice:
         self.knuckles_then = [d.site_xpos[s].copy() for s in self.knuckles]
         self.phi = self.potential()
         # The trunk's seats where the stance holds them, still.
-        self.seats = np.zeros(4)
-        self.seat_speeds = np.zeros(4)
-        self.seat_wanted = np.zeros(4)
-        if f.turns_trunk:
-            d.ctrl[f.seat_act] = 0.0
+        f.begin_trunk(self)
         self.before = None
         self.obs = f.observation(None, self.move, self.age, self.last, self.jaw() if self.punches else None, self.trunk())
         self.before = f.reading()
@@ -939,18 +1116,6 @@ class Practice:
         if not self.f.turns_trunk:
             return None
         return self.f.trunk_seen(self.seats, self.seat_speeds)
-
-    def _seat_step(self) -> None:
-        """Each seat's speed for the engine's next step (1/60 s), toward where
-        the AI wants it, no faster than `SEAT_SPEED` and changing no faster
-        than `SEAT_PICKUP` (`mover.rs`'s `at_most`)."""
-        dt = 4 * self.f.model.opt.timestep
-        step = np.clip(self.seat_wanted - self.seats, -SEAT_SPEED * dt, SEAT_SPEED * dt)
-        change = step / dt - self.seat_speeds
-        most = SEAT_PICKUP * dt
-        too_fast = np.abs(change) > most
-        step = np.where(too_fast, (self.seat_speeds + np.sign(change) * most) * dt, step)
-        self.seat_speeds = step / dt
 
     def potential(self) -> float:
         """The punches' shaping potential now (`PUNCH_SHAPE`)."""
@@ -996,7 +1161,7 @@ class Practice:
 
     # -- an action ------------------------------------------------------
     def step(self, action: np.ndarray):
-        """Plays one action (20 numbers; the first 16 read); gives what the AI
+        """Plays one action (`ACT` numbers); gives what the AI
         sees next, the pay, whether it fell, and whether the try ran out."""
         f, m, d, r = self.f, self.f.model, self.f.data, self.rng
         action = np.asarray(action, dtype=np.float32)
@@ -1022,13 +1187,8 @@ class Practice:
             if sub == self.delay:
                 f.set_aims(aims)
                 f.set_toes(action)
-                if f.turns_trunk:
-                    self.seat_wanted = f.seat_aims(action)
-            if f.turns_trunk:
-                if sub % 4 == 0:
-                    self._seat_step()
-                self.seats = self.seats + self.seat_speeds * h
-                d.ctrl[f.seat_act] = self.seats
+                f.aim_trunk(self, action)
+            f.move_trunk(self, sub)
             # Each way's muscles no stronger than their speed lets them, both
             # ways in one call.
             v = f.speeds() / self.fastest
@@ -1037,6 +1197,7 @@ class Practice:
             if self.time == 0.0 and sub == 0:
                 f.begin_answering(self.up, self.down)
             step_physics(m, d, [f], [(self.up, self.down)])
+            f.read_shoulders(self)
             if punch is not None and punch.landed_after is None:
                 on_head = self.fist_on_head(punch.hand)
                 on_guard = not on_head and not punch.proper_done and self.fist_on_guard(punch.hand)
@@ -1059,9 +1220,9 @@ class Practice:
                 self.knuckles_then = [d.site_xpos[s].copy() for s in self.knuckles]
                 hand = punch.hand if punch is not None else None
                 if punch is not None and punch.age < PUNCH_EFFORT_FREE:
-                    effort += f.effort(ARM_PLACES[1 - hand] + NECK_AND_HEAD)
+                    effort += f.effort(ARM_PLACES[1 - hand] + NECK_AND_HEAD) + f.blades_effort(free=hand)
                 else:
-                    effort += f.effort()
+                    effort += f.effort() + f.blades_effort()
                 offs = f.guard_off()
                 guard += sum(max(0.0, off - f.meta["guard_room_m"]) for side, off in enumerate(offs) if side != hand)
                 for side in range(2):

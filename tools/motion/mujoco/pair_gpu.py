@@ -12,8 +12,9 @@ w's two fighters, its first fighter's first; a world whose try ended begins agai
 its fighters' last sight of the old try in `final`. Every rule is `PairPractice`'s:
 - each physics step (a Warp kernel before MJWarp's step, `_pre_step`, and one after, `_post_step`,
   the eight steps of an action captured in one CUDA graph; for the muscles that answer within the
-  step, `Fighter.answer`, one in the middle of it, `_answer`): the blows under way pushed on, the
-  aims set a moment late, the trunk's seats, each joint's muscles switched on as asked and no
+  step, `Fighter.answer`, one in the middle of it, `_answer`; for shoulders with muscles, one that
+  pushes them, `_push_shoulders`, and one that reads where they are, `_read_shoulders`): the blows
+  under way pushed on, the aims set a moment late, the trunk's seats, each joint's muscles switched on as asked and no
   stronger than their speed lets them, the step, the heads' turning, a punch landing and its blow
   begun, and the blows measured and paid;
 - each step of the engine and each action (torch, for every world at once): the effort, guard
@@ -99,6 +100,7 @@ TWO_PI = wp.constant(2.0 * math.pi)
 # The toes' two places in an action (`fighter_env.TOES`), as a slice: a list of them would be copied
 # to the GPU at each use, which a captured graph cannot do.
 TOES = slice(fe.TOES[0], fe.TOES[-1] + 1)
+BLADES = slice(fe.BLADES[0], fe.BLADES[-1] + 1)
 BLOW_SECONDS = wp.constant(pe.BLOW_SECONDS)
 BLOW_SPAN = wp.constant(pe.BLOW_SPAN)
 BLOW_SUBSTEPS = wp.constant(pe.BLOW_SUBSTEPS)
@@ -178,9 +180,139 @@ def _straight_share(straight: float) -> float:
     return wp.clamp(straight / STRAIGHT, 0.0, 1.0)
 
 
+@wp.struct
+class ShoulderRule:
+    """`fighter_env.Shoulders`' numbers, in its three's order: the trunk's turn, the lead blade,
+    the rear one; `ahead` and `back` the most each gives each way."""
+
+    ahead: wp.vec3
+    back: wp.vec3
+    fastest: wp.vec3
+    damping: wp.vec3
+    low: wp.vec3
+    high: wp.vec3
+    with_the_turn: wp.vec3
+    stiffness: float
+    follows: float
+    switch_on: float
+    switch_off: float
+    weighs: float
+    slow: float
+    stops: float
+    rounds: int
+
+
+@wp.func
+def _switched(rule: ShoulderRule, on: float, share: float, h: float) -> float:
+    # How far one way's muscles are switched on, a step after they were `on`, asked for `share`.
+    if share > on:
+        return on + (share - on) * wp.min(h / rule.switch_on, 1.0)
+    return on + (share - on) * wp.min(h / rule.switch_off, 1.0)
+
+
+@wp.func
+def _shoulder_force(
+    rule: ShoulderRule, one: int, turning: float, h: float, pull: float, eases: float, at: float, speed: float,
+    gives_ahead: float, gives_back: float,
+) -> wp.vec3:
+    # `Shoulders.push`'s `pushed`: what pushes one of the three with the trunk turning at `turning`,
+    # how that changes with it, and what of it its muscles give.
+    turn = rule.with_the_turn[one]
+    wanted = pull + eases * turning
+    muscles = wp.clamp(wanted, -gives_back, gives_ahead)
+    force = muscles - rule.slow * (speed + turn * turning)
+    falls = -rule.slow * turn
+    if muscles == wanted:
+        falls = falls + eases
+    there = at + turn * turning * h
+    past = there - wp.clamp(there, rule.low[one], rule.high[one])
+    if past != 0.0:
+        force = force - rule.stops * past
+        falls = falls - rule.stops * turn * h
+    return wp.vec3(force, falls, muscles)
+
+
+@wp.kernel
+def _push_shoulders(
+    sub: int, h: float, rule: ShoulderRule, seat_act: wp.array2d(dtype=int), seat_q: wp.array2d(dtype=int),
+    seat_v: wp.array2d(dtype=int), qpos: wp.array2d(dtype=float), qvel: wp.array2d(dtype=float),
+    ctrl: wp.array2d(dtype=float), delay: wp.array2d(dtype=int), asked: wp.array3d(dtype=float),
+    told: wp.array3d(dtype=float), left: wp.array3d(dtype=float), turned: wp.array2d(dtype=float),
+    turning: wp.array2d(dtype=float), aim: wp.array3d(dtype=float), on: wp.array4d(dtype=float),
+    gave: wp.array3d(dtype=float),
+):
+    """`Shoulders.push`, one thread a fighter, before each physics step."""
+    w, k = wp.tid()
+    if sub == delay[w, k]:
+        for one in range(3):
+            told[w, k, one] = asked[w, k, one]
+    lead_speed = float(qvel[w, seat_v[k, 0]])
+    rear_speed = float(qvel[w, seat_v[k, 1]])
+    was_turned = float(turned[w, k])
+    was_turning = float(turning[w, k])
+    at = wp.vec3(was_turned, qpos[w, seat_q[k, 0]] + lead_speed * h - was_turned,
+                 qpos[w, seat_q[k, 1]] + rear_speed * h + was_turned)
+    speeds = wp.vec3(0.0, lead_speed, rear_speed)
+    follows = 1.0 - wp.exp(-h / rule.follows)
+    pull = wp.vec3()
+    eases = wp.vec3()
+    gives_ahead = wp.vec3()
+    gives_back = wp.vec3()
+    for one in range(3):
+        turn = rule.with_the_turn[one]
+        to = wp.clamp(told[w, k, one], rule.low[one], rule.high[one])
+        held = float(aim[w, k, one])
+        pull[one] = rule.stiffness * (held - at[one]) + rule.damping[one] * ((to - held) / rule.follows - speeds[one])
+        aim[w, k, one] = held + (to - held) * follows
+        eases[one] = -turn * (rule.stiffness * h + rule.damping[one])
+        # Its muscles switch on by what is asked of them, the trunk turning as it does now.
+        wanted = pull[one] + eases[one] * was_turning
+        goes = (speeds[one] + turn * was_turning) / rule.fastest[one]
+        most_ahead = rule.ahead[one] * left[w, k, one]
+        most_back = rule.back[one] * left[w, k, one]
+        on_ahead = _switched(rule, on[w, k, one, 0], wp.clamp(wanted / most_ahead, 0.0, 1.0), h)
+        on_back = _switched(rule, on[w, k, one, 1], wp.clamp(-wanted / most_back, 0.0, 1.0), h)
+        on[w, k, one, 0] = on_ahead
+        on[w, k, one, 1] = on_back
+        gives_ahead[one] = most_ahead * _speed_strength(goes) * on_ahead
+        gives_back[one] = most_back * _speed_strength(-goes) * on_back
+    # How fast the trunk turns by the step's end.
+    heavy = rule.weighs / h
+    now = float(was_turning)
+    for _round in range(rule.rounds):
+        gap = float(heavy * (was_turning - now))
+        falls = float(heavy)
+        for one in range(3):
+            pushed = _shoulder_force(rule, one, now, h, pull[one], eases[one], at[one], speeds[one], gives_ahead[one], gives_back[one])
+            gap = gap + rule.with_the_turn[one] * pushed[0]
+            falls = falls - rule.with_the_turn[one] * pushed[1]
+        now = now + gap / falls
+    turns = float(0.0)
+    for one in range(3):
+        pushed = _shoulder_force(rule, one, now, h, pull[one], eases[one], at[one], speeds[one], gives_ahead[one], gives_back[one])
+        turns = turns + rule.with_the_turn[one] * pushed[0]
+        if one > 0:
+            ctrl[w, seat_act[k, one - 1]] = pushed[0]
+            gave[w, k, one - 1] = pushed[2]
+    now = was_turning + turns / heavy
+    turning[w, k] = now
+    turned[w, k] = was_turned + now * h
+
+
+@wp.kernel
+def _read_shoulders(
+    seat_q: wp.array2d(dtype=int), seat_v: wp.array2d(dtype=int), qpos: wp.array2d(dtype=float),
+    qvel: wp.array2d(dtype=float), seats: wp.array3d(dtype=float), seat_speeds: wp.array3d(dtype=float),
+):
+    """`Fighter.read_shoulders`, one thread a shoulder, after each physics step."""
+    w, k, i = wp.tid()
+    seats[w, k, i] = qpos[w, seat_q[k, i]]
+    seat_speeds[w, k, i] = qvel[w, seat_v[k, i]]
+
+
 @wp.kernel
 def _pre_step(
-    sub: int, h: float, turns_trunk: int, nbody: int,
+    sub: int, h: float, turns_trunk: int, first_seat: int, nbody: int,
     # The fighters' tables: (fighter, ...).
     servo: wp.array2d(dtype=int), speed_act: wp.array2d(dtype=int), seat_act: wp.array2d(dtype=int),
     jid: wp.array2d(dtype=int), vadr: wp.array2d(dtype=int), tendon: wp.array2d(dtype=int),
@@ -247,11 +379,12 @@ def _pre_step(
             if turns_trunk != 0:
                 for i in range(4):
                     seat_wanted[w, k, i] = seat_aims[w, k, i]
-        # The trunk's seats (`_seat_step`, every 4 physics steps, and the slide each step).
+        # The trunk's seats (`Fighter.move_trunk`: their speed every 4 physics steps, and the slide
+        # each step), but for shoulders with muscles (`_push_shoulders`).
         if turns_trunk != 0:
             if sub % 4 == 0:
                 dt = 4.0 * h
-                for i in range(4):
+                for i in range(first_seat, 4):
                     reach = seat_most[i] * dt
                     step = wp.clamp(seat_wanted[w, k, i] - seats[w, k, i], -reach, reach)
                     change = step / dt - seat_speeds[w, k, i]
@@ -259,7 +392,7 @@ def _pre_step(
                     if wp.abs(change) > most:
                         step = (seat_speeds[w, k, i] + wp.sign(change) * most) * dt
                     seat_speeds[w, k, i] = step / dt
-            for i in range(4):
+            for i in range(first_seat, 4):
                 seats[w, k, i] = seats[w, k, i] + seat_speeds[w, k, i] * h
                 ctrl[w, seat_act[k, i]] = seats[w, k, i]
         # Each way's muscles switched on toward what the joint last asked (`switch_muscles`), and
@@ -657,6 +790,13 @@ class PairGpu:
         self.total_strength = float(f0.total_strength)
         self.trunk_still = _float(f0.trunk_still, dev)
         self.turns_trunk = bool(f0.turns_trunk)
+        # What moves the shoulders, if they have muscles (`fighter_env.Shoulders`).
+        self.shoulder_rule = f0.shoulders
+        if self.shoulder_rule is not None:
+            self.shoulder_chest = _float(self.shoulder_rule.chest, dev)
+            self.shoulder_go = _float(self.shoulder_rule.go, dev)
+            self.blade_most = _float(self.shoulder_rule.strength[1:].max(axis=1), dev)
+            self.shoulder_q = _long(both(lambda s: s.f.seat_q[:2]), dev)
         self.stance_hip_turn = float(f0.stance_hip_turn)
         self.chest_turned_in, self.chest_turned_out = _float(fe.CHEST_TURNED_IN, dev), _float(fe.CHEST_TURNED_OUT, dev)
         self.room = float(f0.meta["guard_room_m"])
@@ -682,6 +822,8 @@ class PairGpu:
         self.arm_b = _long(both(lambda s: [[b for _, b in ends] for ends, _ in s.f.arms]), dev)
         self.arm_j = _long([joints for _, joints in f0.arms], dev)
         self.arm_share = _float([1.0, 1.0, 0.5], dev)
+        # Each arm's place, and its first joint's.
+        self.both_arms, self.arm_first = _long([0, 1], dev), _long([arm[0] for arm in fe.ARM_PLACES], dev)
         self.knuckles, self.shoulders = _long(both(lambda s: s.knuckles), dev), _long(both(lambda s: s.shoulders), dev)
         # Each fighter's arms' upper arm, forearm and hand, as bodies, hand by hand (`arm_parts`).
         self.arm_body = _long(both(lambda s: np.concatenate(s.arm_parts)), dev)
@@ -846,6 +988,17 @@ class PairGpu:
         meta = sides[0].f.meta
         self.k_servo, self.k_speed = a(both(lambda s: s.f.servo)), a(both(lambda s: s.f.speed_act))
         self.k_seat = a(both(lambda s: s.f.seat_act) if self.turns_trunk else np.zeros((2, 4)))
+        self.k_seat_q = a(both(lambda s: s.f.seat_q) if self.turns_trunk else np.zeros((2, 4)))
+        self.k_seat_v = a(both(lambda s: s.f.seat_v) if self.turns_trunk else np.zeros((2, 4)))
+        if self.shoulder_rule is not None:
+            of, rule = self.shoulder_rule, ShoulderRule()
+            rule.ahead, rule.back = wp.vec3(*of.strength[:, 0]), wp.vec3(*of.strength[:, 1])
+            rule.fastest, rule.damping = wp.vec3(*of.fastest), wp.vec3(*of.damping)
+            rule.low, rule.high, rule.with_the_turn = wp.vec3(*of.low), wp.vec3(*of.high), wp.vec3(*of.WITH_THE_TURN)
+            rule.stiffness, rule.follows, rule.weighs = of.stiffness, of.follows, of.weighs
+            rule.switch_on, rule.switch_off = of.switch_on, of.switch_off
+            rule.slow, rule.stops, rule.rounds = of.slow, of.stops, of.rounds
+            self.k_shoulder_rule = rule
         # The toes' muscles, the lead foot's that press and that lift, then the rear's (`Fighter.set_toes`).
         self.has_toes = sides[0].f.toes_act is not None
         self.k_toes = a(both(lambda s: s.f.toes_act.reshape(-1)) if self.has_toes else np.zeros((2, 4)))
@@ -915,6 +1068,10 @@ class PairGpu:
             arm_then=v(2, 6), p_landed_weight=f(2), p_straight=f(2),
             blow_on=i(2, 2), blow_start=i(2, 2), blow_punch=i(2, 2), blow_after=f(2, 2), blow_straight=f(2, 2), owed=f(2),
             knocked_out=i(), crowded=i(), shove=f(2),
+            # The shoulders' (`fighter_env.Shoulders`): what the action asks, what they are told, the
+            # share of its strength each has, and where the trunk and their muscles are.
+            sh_asked=f(2, 3), sh_told=f(2, 3), sh_left=f(2, 3), sh_turned=f(2), sh_turning=f(2), sh_aim=f(2, 3),
+            sh_on=f(2, 3, 2), sh_gave=f(2, 2),
         )
         # Their torch views (the same memory).
         self.s = {name: wp.to_torch(array) for name, array in self.k_state.items()}
@@ -957,12 +1114,15 @@ class PairGpu:
         self.t_seen_force = [wp.to_torch(x) for x in self.seen_force]
         self.seen_v = [wp.zeros_like(self.d.qvel) for _ in range(2)]
         self.t_seen_v = [wp.to_torch(x) for x in self.seen_v]
+        # What the shoulder blades' muscles gave then.
+        self.seen_gave = [wp.zeros_like(self.k_state["sh_gave"]) for _ in range(2)]
+        self.t_seen_gave = [wp.to_torch(x) for x in self.seen_gave]
         self.t_xipos = wp.to_torch(self.d.xipos)
 
     def _kernels(self, sub: int) -> None:
         m, d, s, h = self.m, self.d, self.k_state, self.h
         wp.launch(_pre_step, dim=self.W, inputs=[
-            sub, h, int(self.turns_trunk), self.nbody,
+            sub, h, int(self.turns_trunk), 2 if self.shoulder_rule is not None else 0, self.nbody,
             self.k_servo, self.k_speed, self.k_seat, self.k_jid, self.k_vadr, self.k_tendon, self.k_crossed,
             self.k_crossed_at, self.k_filtered_at, self.k_fastest,
             self.k_speed_on,
@@ -973,6 +1133,11 @@ class PairGpu:
             s["act"], s["act_new"], s["push_on"], s["push_hand"], s["push_at"], s["push_way"], s["push_momentum"],
             s["push_done"], s["shove"], int(self.has_toes), self.k_toes, s["toes_asked"],
             self.k_answer_at, self.k_qadr, s["a_k"], s["a_d"], s["a_t"], s["a_asked"], s["a_given"], s["a_now"]])
+        if self.shoulder_rule is not None:
+            wp.launch(_push_shoulders, dim=(self.W, 2), inputs=[
+                sub, h, self.k_shoulder_rule, self.k_seat, self.k_seat_q, self.k_seat_v, d.qpos, d.qvel, d.ctrl, s["delay"],
+                s["sh_asked"], s["sh_told"], s["sh_left"], s["sh_turned"], s["sh_turning"], s["sh_aim"], s["sh_on"],
+                s["sh_gave"]])
         if len(self.answering):
             mjw.step1(m, d)
             hinges = (self.W, 2, len(self.answering))
@@ -999,10 +1164,14 @@ class PairGpu:
             s["p_head_turn"], s["knuckles_then"], s["arm_then"], s["p_landed_weight"], s["p_straight"], s["blow_on"], s["blow_start"], s["blow_punch"], s["blow_after"], s["blow_straight"],
             s["push_on"], s["push_hand"], s["push_at"], s["push_way"], s["push_momentum"], s["push_done"],
             s["owed"], s["knocked_out"], s["crowded"]])
+        if self.shoulder_rule is not None:
+            wp.launch(_read_shoulders, dim=(self.W, 2, 2), inputs=[
+                self.k_seat_q, self.k_seat_v, d.qpos, d.qvel, s["seats"], s["seat_speeds"]])
         if sub % 4 == 3:
             wp.copy(self.seen_x[sub // 4], d.site_xpos)
             wp.copy(self.seen_force[sub // 4], d.actuator_force)
             wp.copy(self.seen_v[sub // 4], d.qvel)
+            wp.copy(self.seen_gave[sub // 4], s["sh_gave"])
 
     def _capture(self) -> None:
         """An action's eight physics steps as one CUDA graph."""
@@ -1045,7 +1214,17 @@ class PairGpu:
         stance = self.stance_hip_turn
         hip_turn = torch.where(hip >= 0.0, stance + hip * (fe.HIP_TURNS[1] - stance), stance + hip * (stance - fe.HIP_TURNS[0]))
         slide = torch.where(chest >= 0.0, self.chest_turned_in * chest, self.chest_turned_out * (-chest))
+        if self.shoulder_rule is not None:
+            slide = torch.zeros_like(slide)  # (told their muscles: `_shoulder_aims`)
         return torch.stack([slide[..., 0], slide[..., 1], hip_turn - stance, -(hip_turn - stance)], dim=-1) * self.H
+
+    def _shoulder_aims(self, actions: torch.Tensor) -> torch.Tensor:
+        """`Shoulders.aims` of every fighter."""
+        chest = actions[..., 19].clamp(-1.0, 1.0)[..., None]
+        turned = torch.where(chest >= 0.0, self.shoulder_chest[0], self.shoulder_chest[1]) * chest.abs()
+        asked = actions[..., BLADES].clamp(-1.0, 1.0)
+        blades = turned[..., 1:] + asked * torch.where(asked >= 0.0, self.shoulder_go[1], self.shoulder_go[0])
+        return torch.cat([turned[..., :1], blades], dim=-1)
 
     def _observe(self, X, hips_x, hips_z, jaw_x, jaw_z, others, others_before) -> torch.Tensor:
         """`Fighter.observation` of every fighter against `hips_before` and `turns_before`, the
@@ -1183,11 +1362,14 @@ class PairGpu:
             load = self.extra * self._uniform(W, 2, 1, low=0.5, high=1.5) \
                 + 3.0 * torch.randn((W, 2, J), device=dev, generator=self.gen)
             delay = torch.randint(0, 3, (W, 2), device=dev, generator=self.gen)
+            shoulders = self._uniform(W, 2, 1, low=0.85, high=1.15) * self._uniform(W, 2, 3, low=0.9, high=1.1)
             if self.tired_arms < 1.0:
                 left = self._uniform(W, 2, 2, low=self.tired_arms, high=1.0)
                 strength = strength.clone()
                 strength[:, :, self.tire_j] *= left[:, :, self.tire_arm]
+                shoulders = torch.cat([shoulders[..., :1], shoulders[..., 1:] * left], dim=-1)
         else:
+            shoulders = torch.ones((W, 2, 3), device=dev)
             scale = torch.ones((W, 2, nb), device=dev)
             strength, tight = torch.ones((W, 2, J), device=dev), torch.ones((W, 2, 1), device=dev)
             T = torch.full((W, 2, 1), fe.MUSCLE_TIME_DEFAULT, device=dev)
@@ -1216,6 +1398,7 @@ class PairGpu:
             put(self.t_friction, grip[:, k].expand(W, self.soles.shape[1]), (every, self.soles[k], 0))
         put(s["up"], self.up0 * strength)
         put(s["down"], self.down0 * strength)
+        put(s["sh_left"], shoulders)
         put(self.load, load)
         put(s["delay"], delay.int())
         for hand in range(2):
@@ -1284,6 +1467,18 @@ class PairGpu:
         for name in ("blow_on", "push_on", "p_on", "owed", "seats", "seat_speeds", "seat_wanted", "push_done"):
             put(s[name], torch.zeros_like(s[name]))
         put(s["act_new"], torch.ones_like(s["act_new"]))
+        if self.shoulder_rule is not None:
+            # `Shoulders.begin`, where the world begun has them (a fighter lying, slid).
+            slid = self.t_qpos[:, self.shoulder_q]
+            of = self.shoulder_rule
+            turned = (0.5 * (slid[..., 0] - slid[..., 1])).clamp(float(of.low[0]), float(of.high[0]))
+            aim = torch.stack([turned, slid[..., 0] - turned, slid[..., 1] + turned], dim=-1)
+            put(s["sh_turned"], turned)
+            for name in ("sh_aim", "sh_told"):
+                put(s[name], aim)
+            for name in ("sh_turning", "sh_on", "sh_gave"):
+                put(s[name], torch.zeros_like(s[name]))
+            put(s["seats"], torch.cat([slid, torch.zeros_like(slid)], dim=-1))
         a, b = X[:, self.skull_a], X[:, self.skull_b]
         put(s["skull_angle"], torch.atan2(b[..., 2] - a[..., 2], (b[..., 0] - a[..., 0]) * self.facing))
         put(s["knuckles_then"], X[:, self.knuckles])
@@ -1337,7 +1532,7 @@ class PairGpu:
 
     # -- an action for every world ------------------------------------------------------
     def step(self, actions: torch.Tensor, forced_keys=None):
-        """One action for every fighter ((2W, 20)); gives (what each sees next, its pay, whether
+        """One action for every fighter ((2W, `ACT`)); gives (what each sees next, its pay, whether
         it fell, whether its try ran out, what it saw as its try ended, its info rows), torch
         tensors on the GPU. `forced_keys` (whether a key comes, its pick; each (W, 2 steps of the
         engine, 2 fighters)) takes the place of the GPU's own draws (`test_pair_gpu.py`)."""
@@ -1393,6 +1588,8 @@ class PairGpu:
         s["toes_asked"].copy_(torch.stack([-toes, toes], dim=-1).clamp(0.0, 1.0).flatten(2))
         if self.turns_trunk:
             s["seat_aims"].copy_(self._seat_aims(actions))
+        if self.shoulder_rule is not None:
+            s["sh_asked"].copy_(self._shoulder_aims(actions))
         X = self.t_xpos
         hips_x_before = self._own_x(X, self.pelvis_b)
         body_x_before = self._body_x()
@@ -1422,6 +1619,12 @@ class PairGpu:
             share = (torque.abs() / self.max_torque).clamp(0.0, 1.0)
             worked = self.max_torque * share * share
             effort = effort + torch.where(free, (worked * places).sum(-1), worked.sum(-1)) / self.total_strength
+            if self.shoulder_rule is not None:
+                # `Fighter.blades_effort`, the punching arm's left out while its effort is free.
+                share = (self.t_seen_gave[at].abs() / self.blade_most).clamp(0.0, 1.0)
+                worked = fe.BLADE_LEVER * self.blade_most * share * share
+                worked = torch.where(free[..., None] & (hand[..., None] == self.both_arms), 0.0, worked)
+                effort = effort + worked.sum(-1) / self.total_strength
             tiring = tiring + self._tire(torque, self.t_seen_v[at], punch & (self.p_age < pe.PUNCH_TIRES_FREE), hand_row)
             turns = self._turns(Xs)
             off = (self._guard_off(Xs, turns) - self.room).clamp(min=0.0)
@@ -1542,6 +1745,10 @@ class PairGpu:
             # The toes' muscles priced as the other joints': the legs' weight, their work besides.
             jump = jump + weights[..., fe.LEG_PLACES[0]] * ((actions[..., TOES] - self.last[..., TOES]) ** 2).sum(-1) / J
             effort = effort + 2.0 * (self.toes_most * self.s["toes_asked"] ** 2).sum(-1) / self.total_strength
+        if self.shoulder_rule is not None:
+            # The shoulder blades' as the arms' joints' are priced, each its arm's.
+            blades = (actions[..., BLADES] - self.last[..., BLADES]) ** 2
+            jump = jump + (weights[..., self.arm_first] * blades).sum(-1) / J
         eyes, ends = self._eyes_off(X), self._past_ends(X)
         apart = (X[:, self.hips_site[1], 0] - X[:, self.hips_site[0], 0]) / H
         crowd = torch.where(was_down.any(dim=1), 0.0, (self.crowding_room - apart).clamp(min=0.0))[:, None].expand(W, 2)

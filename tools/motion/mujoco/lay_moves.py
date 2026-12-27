@@ -226,7 +226,8 @@ def main():
     opt = torch.optim.Adam(learned, lr=3e-4, eps=1e-8)
     obs = copies.reset()
     # What the AI never saw measured first (its place is new to one that learned without).
-    newly_seen = list(range(saved["actor"]["body.0.weight"].shape[1], OBS))
+    before = fe.seen_now(saved["actor"]["body.0.weight"].shape[1])
+    newly_seen = [i for i in range(OBS) if i not in before]
     if not saved.get("places"):
         newly_seen = sorted(set(newly_seen) | {fe.PLACE})
     first = [obs]

@@ -610,10 +610,14 @@ class PairPractice:
         m.body_mass[s.bodies] = self.base["body_mass"][s.bodies] * scale
         m.body_inertia[s.bodies] = self.base["body_inertia"][s.bodies] * scale[:, None]
         strength = (r.uniform(0.85, 1.15) * r.uniform(0.9, 1.1, JOINTS)) if vary else np.ones(JOINTS)
-        if vary and self.tired_arms < 1.0:
-            for arm in ARM_PLACES:
-                strength[arm] *= r.uniform(self.tired_arms, 1.0)
+        tired = [r.uniform(self.tired_arms, 1.0) if vary and self.tired_arms < 1.0 else 1.0 for _ in ARM_PLACES]
+        for arm, left in zip(ARM_PLACES, tired):
+            strength[arm] *= left
         s.up, s.down = self.up0 * strength, self.down0 * strength
+        if f.shoulders is not None:
+            # The trunk's turning and the shoulder blades' muscles, a tired arm's blade as tired.
+            whole = r.uniform(0.85, 1.15) * r.uniform(0.9, 1.1, 3) if vary else np.ones(3)
+            f.shoulders.left = whole * np.array([1.0, *tired])
         tight = r.uniform(0.8, 1.2) if vary else 1.0
         T = r.uniform(*fe.MUSCLE_TIMES) if vary else fe.MUSCLE_TIME_DEFAULT
         f.tune(self.K * tight, self.D * tight, T)
@@ -685,9 +689,7 @@ class PairPractice:
             s.last = np.zeros(ACT, dtype=np.float32)
             self._where_arms_are(s)
             s.knuckles_began = s.knuckles_then
-            s.seats, s.seat_speeds, s.seat_wanted = np.zeros(4), np.zeros(4), np.zeros(4)
-            if s.f.turns_trunk:
-                d.ctrl[s.f.seat_act] = 0.0
+            s.f.begin_trunk(s)
             # The first shove of the try (`PUSHES`).
             shoved = self.pushes and self.vary
             s.shove_in = float(self.shove_rng.uniform(*SHOVE_EVERY)) if shoved else math.inf
@@ -839,15 +841,6 @@ class PairPractice:
         g1, g2 = d.contact.geom1[:n], d.contact.geom2[:n]
         return bool(np.any(((g1 == geom) & np.isin(g2, others)) | (np.isin(g1, others) & (g2 == geom))))
 
-    def _seat_step(self, s: Side) -> None:
-        dt = 4 * self.model.opt.timestep
-        step = np.clip(s.seat_wanted - s.seats, -fe.SEAT_SPEED * dt, fe.SEAT_SPEED * dt)
-        change = step / dt - s.seat_speeds
-        most = fe.SEAT_PICKUP * dt
-        too_fast = np.abs(change) > most
-        step = np.where(too_fast, (s.seat_speeds + np.sign(change) * most) * dt, step)
-        s.seat_speeds = step / dt
-
     def _where_arms_are(self, s: Side) -> None:
         """Where side `s`'s knuckles and its arms' parts are, which a landing is
         measured from (`FIST_WAY`: the physics step's beginning, else the engine
@@ -858,7 +851,7 @@ class PairPractice:
 
     # -- an action ------------------------------------------------------
     def step(self, actions: np.ndarray):
-        """Plays one action of each fighter (`actions`, 2 rows of 20); gives
+        """Plays one action of each fighter (`actions`, 2 rows of `ACT`); gives
         what each sees next, its pay, whether it fell, whether its try ran
         out (the time limit, or the other's fall), and its info."""
         m, d = self.model, self.data
@@ -881,13 +874,8 @@ class PairPractice:
                 if sub == s.delay:
                     f.set_aims(aim)
                     f.set_toes(a)
-                    if f.turns_trunk:
-                        s.seat_wanted = f.seat_aims(a)
-                if f.turns_trunk:
-                    if sub % 4 == 0:
-                        self._seat_step(s)
-                    s.seats = s.seats + s.seat_speeds * h
-                    d.ctrl[f.seat_act] = s.seats
+                    f.aim_trunk(s, a)
+                f.move_trunk(s, sub)
                 shares = strength_shares(f.speeds() / self.fastest, f.speed_strength_joints)
                 if s.activation is None:
                     f.begin_answering(s.up, s.down)
@@ -896,6 +884,8 @@ class PairPractice:
                 shares = shares * s.activation.reshape(-1)
                 f.set_strength(s.up * shares[:JOINTS], s.down * shares[JOINTS:])
             step_physics(m, d, [s.f for s in sides], strengths)
+            for s in sides:
+                s.f.read_shoulders(s)
             if self.on_physics_step is not None:
                 self.on_physics_step()
             for s in sides:
@@ -1079,9 +1069,9 @@ class PairPractice:
         punch = s.punch
         hand = punch.hand if punch is not None else None
         if punch is not None and punch.age < fe.PUNCH_EFFORT_FREE:
-            tally["effort"] += f.effort(ARM_PLACES[1 - hand] + NECK_AND_HEAD)
+            tally["effort"] += f.effort(ARM_PLACES[1 - hand] + NECK_AND_HEAD) + f.blades_effort(free=hand)
         else:
-            tally["effort"] += f.effort()
+            tally["effort"] += f.effort() + f.blades_effort()
         tally["tiring"] += self.tire(s, hand if punch is not None and punch.age < PUNCH_TIRES_FREE else None)
         offs = f.guard_off()
         tally["guard"] += sum(max(0.0, off - f.meta["guard_room_m"]) for side, off in enumerate(offs) if side != hand)
@@ -1184,6 +1174,10 @@ class PairPractice:
                 # The toes' muscles priced as the other joints': the legs' weight, their work besides.
                 jump += float(weights[LEG_PLACES[0]] * np.sum((action[fe.TOES] - s.last[fe.TOES]) ** 2) / JOINTS)
                 t["effort"] += steps * s.f.toes_effort(action)
+            if s.f.shoulders is not None:
+                # The shoulder blades' aims' jumps as the arms' joints' are priced, each its arm's.
+                blades = weights[[arm[0] for arm in ARM_PLACES]]
+                jump += float(np.sum(blades * (action[fe.BLADES] - s.last[fe.BLADES]) ** 2) / JOINTS)
             # How far its face is off the other's as the action ends (`EYES`).
             eyes = s.f.eyes_off(self.jaw(k))
             ends = s.f.past_ends()

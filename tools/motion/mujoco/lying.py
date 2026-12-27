@@ -56,6 +56,9 @@ def drop(folder: Path, seeds) -> tuple[list, list, list]:
     m.jnt_actfrcrange[f.jids[f.single]] = 0.0
     if m.ntendon:
         m.tendon_actfrcrange[:] = 0.0
+    if f.shoulders is not None:
+        # Nothing pushes its shoulders; what lies about them slows them.
+        m.dof_damping[f.seat_v[:2]] = f.shoulders.slow
     own = [g for g in range(m.ngeom) if m.geom(g).name.startswith(("bone", "back", "sole"))]
     _names, places = fighter_joints(m)
     turn = m.jnt_qposadr[m.joint("root_turn").id]
