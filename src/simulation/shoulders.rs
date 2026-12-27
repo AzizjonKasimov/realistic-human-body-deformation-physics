@@ -438,10 +438,11 @@ impl World {
                     was: 0.0,
                 };
                 rests.was = rests.long(at_first) as f32;
-                (rests.was > 1e-3).then_some(rests)
+                Some(rests)
             };
             let fibers = (self.springs.iter().enumerate())
                 .filter_map(|(index, spring)| pair(index, spring.a, spring.b))
+                .filter(|rests| rests.was > 0.1)
                 .collect();
             let fat = (self.attachments.iter().enumerate())
                 .filter_map(|(index, tie)| pair(index, tie.skin_point, tie.muscle_point))
@@ -599,10 +600,13 @@ impl World {
                     wear.rest_reference *= grown;
                 }
             }
+            // Many a tie joins two points that lie on one spot, its rest the fat between
+            // them: it grows by as much as they part, and not by as many times (which
+            // tore a tie at the neck now and then as a punch began).
             for rests in &mut shoulder.fat {
                 let long = rests.long(slid);
                 if let Some(tie) = self.attachments.get_mut(rests.index) {
-                    tie.rest *= long / f64::from(rests.was);
+                    tie.rest = (tie.rest + long - f64::from(rests.was)).max(0.0);
                 }
                 rests.was = long as f32;
             }
@@ -851,11 +855,17 @@ mod tests {
         assert!(slid[0] > -17.5 && slid[1] < 20.0, "they slid {slid:.1?} cm");
         assert!(slid[1] - slid[0] > 15.0, "they hardly slid: {slid:.1?} cm");
         assert!(strayed < 4.0, "flesh lay {strayed:.1} cm from its place");
+        let of_a_shoulder = |point: usize| fighter::shoulder_sheet(world.points[point].sheet);
         let torn = (world.springs.iter())
-            .filter(|spring| spring.broken)
-            .filter(|spring| fighter::shoulder_sheet(world.points[spring.a].sheet))
+            .filter(|spring| spring.broken && of_a_shoulder(spring.a))
             .count();
-        assert_eq!(torn, 0, "a shoulder tore");
+        let loose = (world.attachments.iter())
+            .filter(|tie| tie.broken && of_a_shoulder(tie.skin_point))
+            .count();
+        let off = (world.bone_attachments.iter())
+            .filter(|tie| tie.broken && of_a_shoulder(tie.point))
+            .count();
+        assert_eq!([torn, loose, off], [0; 3], "a shoulder gave way by itself");
         for of in &world.shoulders {
             let left = of
                 .sides
