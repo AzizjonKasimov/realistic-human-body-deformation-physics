@@ -282,7 +282,7 @@ pub(super) mod tests {
     /// past its range when the floor pushes that foot or hand alone, on every
     /// body tried or nearly (`many_falls`). Which falls do depends on how the AI
     /// stands and moves: `print_falls_onto_ends` finds them again for a new one
-    /// (the wrist's, for the AI on whole feet, 2026-12-23). These are for joints
+    /// (the wrist's, once this body had the fighters' flesh, 2026-12-27). These are for joints
     /// solved one by one, moved by the AI that learned on them.
     const FALLS: [(&str, &[(Fall, Hinge)]); 2] = [
         (
@@ -299,18 +299,18 @@ pub(super) mod tests {
         (
             "wrist",
             &[
+                ((Move::Jab, 6, 60.0), Hinge::Wrist(Side::Lead)),
                 ((Move::Jab, 24, 40.0), Hinge::Wrist(Side::Lead)),
-                ((Move::Cross, 6, -140.0), Hinge::Wrist(Side::Lead)),
-                ((Move::Cross, 14, 60.0), Hinge::Wrist(Side::Lead)),
-                ((Move::Cross, 6, -100.0), Hinge::Wrist(Side::Lead)),
-                ((Move::Cross, 6, -60.0), Hinge::Wrist(Side::Lead)),
-                ((Move::Jab, 10, 60.0), Hinge::Wrist(Side::Lead)),
-                ((Move::Jab, 18, -140.0), Hinge::Wrist(Side::Rear)),
-                ((Move::Cross, 20, -140.0), Hinge::Wrist(Side::Rear)),
-                ((Move::StepIn, 20, 60.0), Hinge::Wrist(Side::Rear)),
-                ((Move::Cross, 20, 40.0), Hinge::Wrist(Side::Rear)),
-                ((Move::StepIn, 10, 60.0), Hinge::Wrist(Side::Rear)),
-                ((Move::Cross, 20, -100.0), Hinge::Wrist(Side::Rear)),
+                ((Move::Jab, 6, 40.0), Hinge::Wrist(Side::Lead)),
+                ((Move::StepIn, 20, 100.0), Hinge::Wrist(Side::Lead)),
+                ((Move::Jab, 14, -140.0), Hinge::Wrist(Side::Lead)),
+                ((Move::Cross, 16, 100.0), Hinge::Wrist(Side::Lead)),
+                ((Move::Jab, 12, 60.0), Hinge::Wrist(Side::Rear)),
+                ((Move::StepOut, 12, 80.0), Hinge::Wrist(Side::Rear)),
+                ((Move::Cross, 8, 80.0), Hinge::Wrist(Side::Rear)),
+                ((Move::Cross, 8, -60.0), Hinge::Wrist(Side::Rear)),
+                ((Move::Cross, 18, -100.0), Hinge::Wrist(Side::Rear)),
+                ((Move::Jab, 16, 100.0), Hinge::Wrist(Side::Rear)),
             ],
         ),
     ];

@@ -680,7 +680,11 @@ impl World {
             // its slice and back each step until a back flew apart
             // (`self_harm::print_self_harm`, pairs, seed 14, 2026-12-19).
             let slice = self
-                .vertebra(hold.bone)
+                .vertebra(if crate::simulation::tuning::trying("own_bone") {
+                    hold.bone
+                } else {
+                    self.carrier(hold.bone)
+                })
                 .then(|| self.side_piece(hold.bone))
                 .flatten()
                 .map(|slice| {
