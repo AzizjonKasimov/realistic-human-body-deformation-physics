@@ -26,7 +26,9 @@
 //!   self-collision handling in cloth model dedicated to design garments";
 //!   Bridson, Fedkiw and Anderson 2002).
 
+use super::rib_cage::carried;
 use super::soft::area_gradients_at;
+use super::stance::bone_frame;
 use super::*;
 
 /// Below this share of its rest area a triangle's push goes on growing as
@@ -66,6 +68,17 @@ pub(super) fn squeezed(stiffness: f64, now: f64, rest: f64) -> (f64, f64) {
     // The push, (1 - 1 / J^3) / 3 of the stiffness, and how fast it grows.
     let (push, slope) = ((1.0 - 1.0 / cube) / 3.0, 1.0 / (cube * held));
     (stiffness * slope, rest * (push / slope + (share - held)))
+}
+
+/// How a piece of folded flesh goes over a substep (`World::move_folded_flesh_as_one`).
+struct Goes {
+    /// One of its points, which it is known by.
+    piece: usize,
+    /// How far its points went, each times its weight, and their weight.
+    sum: Vec2,
+    weight: f64,
+    /// The bone some of it is part of, and what the heaviest such point weighs.
+    bone: Option<(usize, f64)>,
 }
 
 impl World {
@@ -149,8 +162,12 @@ impl World {
 
     /// Moves the corners of the triangles still folded, and of those that folds
     /// in turn, as one piece over the substep, as far as all of them went on
-    /// average by their weights, or as far as the bone they are part of did: so
-    /// each keeps the shape it began the substep with.
+    /// average by their weights, or as the bone went that some of them are part of,
+    /// turned with it: so each keeps the shape it began the substep with.
+    ///
+    /// Moved as far as the bone's points went on average and not turned, flesh at the
+    /// throat was left folded as a jab turned the skull it lies on, in some ten
+    /// substeps of 48 fights (2026-12-27).
     fn move_folded_flesh_as_one(&mut self) {
         // Which piece each point goes with, by one of the piece's points, and
         // the points that go with any.
@@ -182,26 +199,31 @@ impl World {
             }
             taken.sort_unstable();
             taken.dedup();
-            // How far each piece goes: the sum over its points and their
-            // weight, of those that are part of a bone alone where it holds any.
-            let mut goes: Vec<(usize, Vec2, f64, bool)> = Vec::new();
-            for &point in &taken {
-                let of = first(&piece, point);
-                let slot = goes.iter().position(|goes| goes.0 == of);
+            // How far each piece goes: the sum over its points and their weight; and
+            // the bone it goes with, where some of it is part of one: the heaviest
+            // such point's.
+            let mut goes: Vec<Goes> = Vec::new();
+            for &index in &taken {
+                let of = first(&piece, index);
+                let slot = goes.iter().position(|goes| goes.piece == of);
                 let slot = slot.unwrap_or_else(|| {
-                    goes.push((of, Vec2::default(), 0.0, false));
+                    goes.push(Goes {
+                        piece: of,
+                        sum: Vec2::default(),
+                        weight: 0.0,
+                        bone: None,
+                    });
                     goes.len() - 1
                 });
-                let bone = self.gives_as_flesh(point) == 0.0;
-                let (_, sum, weight, on_bone) = &mut goes[slot];
-                if bone && !*on_bone {
-                    (*sum, *weight, *on_bone) = (Vec2::default(), 0.0, true);
-                }
-                if bone == *on_bone {
-                    let point = &self.points[point];
-                    let went = subtract(point.position, point.previous);
-                    *sum = add(*sum, scale(went, point.mass));
-                    *weight += point.mass;
+                let (goes, point) = (&mut goes[slot], &self.points[index]);
+                let went = subtract(point.position, point.previous);
+                goes.sum = add(goes.sum, scale(went, point.mass));
+                goes.weight += point.mass;
+                if self.moves_as_bone(index)
+                    && goes.bone.is_none_or(|(_, heaviest)| point.mass > heaviest)
+                {
+                    let bone = self.point_holds[index].posture.bones[0];
+                    goes.bone = Some((bone, point.mass));
                 }
             }
             for &index in &taken {
@@ -209,11 +231,18 @@ impl World {
                     continue;
                 }
                 let of = first(&piece, index);
-                let Some(&(_, sum, weight, _)) = goes.iter().find(|goes| goes.0 == of) else {
+                let Some(goes) = goes.iter().find(|goes| goes.piece == of) else {
                     continue;
                 };
                 let point = &mut self.points[index];
-                point.position = add(point.previous, scale(sum, 1.0 / weight.max(EPSILON)));
+                point.position = if let Some((bone, _)) = goes.bone {
+                    let bone = &self.bones[bone];
+                    let lay = bone_frame(bone.previous_a, bone.previous_b, point.previous);
+                    carried(bone.a, bone.b, lay)
+                } else {
+                    let far = scale(goes.sum, 1.0 / goes.weight.max(EPSILON));
+                    add(point.previous, far)
+                };
             }
         }
         let left = (0..self.areas.len()).filter(|&index| self.folded(index).is_some());
