@@ -1695,7 +1695,7 @@ mod tests {
     /// 5 s in two minutes on GitHub's computers).
     #[test]
     fn a_neck_pushed_along_itself_stops_as_a_real_one_does() {
-        const FIGHTS: [(u64, f64); 3] = [(592, 4.0), (670, 3.1), (732, 4.0)];
+        const FIGHTS: [(u64, f64); 3] = [(442, 3.0), (498, 2.9), (361, 3.1)];
         let furthest = |changed: &[(String, String)]| -> f64 {
             let gives = crate::simulation::on_all_cores::all_in_order(FIGHTS.len(), |index| {
                 let (seed, seconds) = FIGHTS[index];
