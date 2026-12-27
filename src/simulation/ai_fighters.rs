@@ -4762,12 +4762,9 @@ landed,struck";
 
     /// Stood a few seconds asking for nothing, both fighters stand, mirror
     /// images of each other, their hips held by nothing but their AIs: to
-    /// within 3 px (about 9 mm). On the released AI's body they stood
-    /// mirrored to the last millionth of a pixel; on the boxer's body of
-    /// engine v0.23 (`built_in_body`: the muscle model and the joints held
-    /// again after the floor's passes, solved one fighter after the other)
-    /// they come 1.6 px apart along the floor and 0.15 up in 3 s, a
-    /// mirrored difference, which the good-enough rule lets drift.
+    /// the rounding, which grows to a ten-thousandth of a pixel in 3 s. From
+    /// engine v0.23 to v0.40 they came 1.6 px apart: the second fighter's
+    /// muscles began switched on the wrong way round (`World::mirrored`).
     #[test]
     fn two_fighters_the_ai_moves_stand_as_mirror_images() {
         let mut world = fighters();
@@ -4784,7 +4781,8 @@ landed,struck";
             world.bones[rig.pelvis].b
         });
         assert!(
-            ((left.x - middle) + (right.x - middle)).abs() < 3.0 && (left.y - right.y).abs() < 3.0,
+            ((left.x - middle) + (right.x - middle)).abs() < 0.01
+                && (left.y - right.y).abs() < 0.01,
             "the hips stand at {left:?} and {right:?}, not mirror images"
         );
     }

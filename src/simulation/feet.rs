@@ -1019,13 +1019,13 @@ mod tests {
     }
 
     /// Two fighters on whole feet are built as each other's mirror images, their
-    /// toes bent alike, and stand so: to within 3 px, as the game's fighters do
+    /// toes bent alike, and stand so, to the rounding, as the game's fighters do
     /// on any feet (`two_fighters_the_ai_moves_stand_as_mirror_images`).
     #[test]
     fn fighters_on_whole_feet_stand_as_mirror_images() {
         for mut world in both_kinds() {
             let dt = world.materials.fixed_dt;
-            for (steps, apart, turned) in [(0, 1.0e-6, 1.0e-9), (40, 3.0, 0.05)] {
+            for (steps, apart, turned) in [(0, 1.0e-6, 1.0e-9), (40, 0.01, 1.0e-3)] {
                 for _ in 0..steps {
                     world.step(dt, &InputState::default(), SCENARIO_WIDTH);
                 }

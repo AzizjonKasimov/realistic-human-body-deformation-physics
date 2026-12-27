@@ -116,9 +116,17 @@ impl Muscle {
         self.bone += bones;
     }
 
-    /// The mirror image of itself: what lay on one side of its bone lies on the
-    /// other, and its joints turn the other way.
-    pub(super) fn mirror(&mut self) {
+    /// Goes `dx` pixels across with its body (`World::move_across`). Left thinking its
+    /// bone was where it had been, its flesh lagged as behind a bone jolted that far.
+    pub(super) fn move_across(&mut self, dx: f64) {
+        if let Some((at, _)) = &mut self.was {
+            at.x += dx;
+        }
+    }
+
+    /// The mirror image of itself about `middle`: what lay on one side of its bone lies
+    /// on the other, and its joints turn the other way.
+    pub(super) fn mirror(&mut self, middle: f64) {
         self.middle.1 = -self.middle.1;
         self.down.1 = -self.down.1;
         for (_, way, _) in &mut self.works {
@@ -126,7 +134,9 @@ impl Muscle {
         }
         self.lag.x = -self.lag.x;
         self.lag_speed.x = -self.lag_speed.x;
-        self.was = None;
+        if let Some((at, speed)) = &mut self.was {
+            (at.x, speed.x) = (2.0 * middle - at.x, -speed.x);
+        }
     }
 
     /// How many times as stiff as at rest its flesh is now.
@@ -292,6 +302,14 @@ fn along(way: Vec2, by: [f32; 2]) -> f64 {
 pub(super) struct Firm {
     more: f32,
     held: f32,
+}
+
+impl Firm {
+    /// A triangle's in a mirror, where its area has the other sign (`signed_area`).
+    /// Left as it was, working flesh pulled itself inside out for a step.
+    pub(super) fn mirror(&mut self) {
+        self.held = -self.held;
+    }
 }
 
 impl Firm {

@@ -2862,6 +2862,15 @@ impl World {
             if let Some(rig) = &mut state.fighter {
                 moved(&mut rig.stand);
             }
+            for muscle in &mut state.muscles {
+                muscle.move_across(dx);
+            }
+        }
+        for at in &mut self.flesh_places {
+            moved(at);
+        }
+        for end in &mut self.bony_ends {
+            end.stands = end.stands.map(|x| x + dx);
         }
         for point in &mut self.points {
             moved(&mut point.position);
@@ -2913,6 +2922,7 @@ impl World {
         for stain in &mut self.blood_stains {
             moved(&mut stain.position);
         }
+        self.move_skeletons_across(dx);
         self.move_tool_across(dx);
     }
 

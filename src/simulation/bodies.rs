@@ -185,6 +185,19 @@ impl World {
         let covers = self.bone_covers.len();
         let joints = self.bone_joints.len();
         let (ties, areas) = (self.attachments.len(), self.areas.len());
+        // How firm each body's muscles have its fibers and triangles goes on, index for
+        // index, and where they are kept to: left out, a fight's second fighter began
+        // it with softer muscles than the first.
+        for (ours, theirs, before) in [
+            (&mut self.firm_springs, other.firm_springs, springs),
+            (&mut self.firm_areas, other.firm_areas, areas),
+        ] {
+            if !(ours.is_empty() && theirs.is_empty()) {
+                ours.resize(before, Default::default());
+                ours.extend(theirs);
+            }
+        }
+        self.flesh_places.extend(other.flesh_places);
         let point = |index: usize| moved(index, points, MISSING_POINT);
         let spring = |index: usize| moved(index, springs, MISSING_SPRING);
         let bone = |index: usize| moved(index, bones, MISSING_BONE);
@@ -351,8 +364,14 @@ impl World {
                 rig.mirror(middle);
             }
             for muscle in &mut state.muscles {
-                muscle.mirror();
+                muscle.mirror(middle);
             }
+        }
+        for at in &mut world.flesh_places {
+            *at = place(*at);
+        }
+        for area in &mut world.firm_areas {
+            area.mirror();
         }
         // What is measured across a bone, a quarter turn counterclockwise
         // from it, turns the other way in the mirror; so do angles and turns.
@@ -418,6 +437,8 @@ impl World {
             // Mirrored, the muscles that turned the joint each way turn it
             // the other way in the window's angles.
             joint.drive.muscles.swap(0, 1);
+            joint.drive.activation.swap(0, 1);
+            joint.drive.wanted = -joint.drive.wanted;
             if let Some(each_way) = &mut joint.drive.each_way {
                 each_way.swap(0, 1);
             }
@@ -462,6 +483,7 @@ impl World {
             end.stands = end.stands.map(|x| place(Vec2 { x, y: 0.0 }).x);
             end.impulse = motion(end.impulse);
         }
+        world.mirror_skeletons(middle);
         world
     }
 }
@@ -469,6 +491,51 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How far, at most, any point of `other` is from where `place` puts the same point
+    /// of `world`, in pixels.
+    fn farthest_apart(world: &World, other: &World, place: impl Fn(Vec2) -> Vec2) -> f64 {
+        let pairs = world.points.iter().zip(&other.points);
+        pairs
+            .map(|(a, b)| distance(place(a.position), b.position))
+            .fold(0.0, f64::max)
+    }
+
+    /// A boxer moved across the world, and his mirror image, are the same body: on his
+    /// skeleton and told to punch, each does what he does, to the rounding. Before
+    /// 2026-12-27 his skeleton stayed where it was, and tore him apart; his muscles
+    /// took the move for a jolt of their bones; and in the mirror working flesh pulled
+    /// itself inside out for a step, by 25 px, and each joint's muscles began it
+    /// switched on the wrong way round.
+    #[test]
+    fn a_boxer_moved_or_mirrored_plays_the_same() {
+        let dt = Materials::default().fixed_dt;
+        let (wide, by) = (crate::scenarios::SCENARIO_WIDTH, 208.0);
+        let mut world = create_lone_boxer(Materials::default());
+        let mut image = world.mirrored(0.5 * wide);
+        let mut moved = world.clone();
+        moved.move_across(by);
+        for step in 0..70 {
+            let mut input = InputState::default();
+            input.moves[0] = match step {
+                5 => Some((0, Move::Jab)),
+                35 => Some((0, Move::Cross)),
+                _ => None,
+            };
+            for world in [&mut world, &mut image, &mut moved] {
+                world.step(dt, &input, wide);
+            }
+            let across = farthest_apart(&world, &moved, |at| Vec2 { x: at.x + by, ..at });
+            let mirrored = farthest_apart(&world, &image, |at| Vec2 {
+                x: wide - at.x,
+                ..at
+            });
+            assert!(
+                across < 1.0e-4 && mirrored < 1.0e-4,
+                "step {step}: moved he is {across:.1e} px off, mirrored {mirrored:.1e}"
+            );
+        }
+    }
 
     /// A thigh broken twice is still found as it was built: what is drawn by
     /// it, such as a fighter's shorts, stays where it was. (Joints solved one by

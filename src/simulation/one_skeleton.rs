@@ -946,6 +946,55 @@ impl World {
         }))
     }
 
+    /// Moves the skeletons `dx` pixels across with their bodies (`World::move_across`).
+    pub(super) fn move_skeletons_across(&mut self, dx: f64) {
+        let metres = self.metres();
+        let Some(one) = &mut self.one_skeleton else {
+            return;
+        };
+        for (on, fighter) in one.fighters.iter_mut().zip(&mut one.solved.fighters) {
+            fighter.stand += dx * metres;
+            for bone in &mut on.bones {
+                for end in bone.put.iter_mut().chain(&mut bone.free) {
+                    end.x += dx;
+                }
+            }
+        }
+        one.solved.place();
+    }
+
+    /// Mirrors the skeletons about `middle` with their bodies (`World::mirrored`): how
+    /// each is bent and moves is told from the way it faces, and stays.
+    pub(super) fn mirror_skeletons(&mut self, middle: f64) {
+        let metres = self.metres();
+        let Some(one) = &mut self.one_skeleton else {
+            return;
+        };
+        for (on, fighter) in one.fighters.iter_mut().zip(&mut one.solved.fighters) {
+            fighter.stand = 2.0 * middle * metres - fighter.stand;
+            fighter.facing = -fighter.facing;
+            on.facing = -on.facing;
+            for (_, _, built, slide) in &mut on.seats {
+                (built.y, slide.y) = (-built.y, -slide.y);
+            }
+            for bone in &mut on.bones {
+                for end in bone.put.iter_mut().chain(&mut bone.free) {
+                    end.x = 2.0 * middle - end.x;
+                }
+                for went in &mut bone.went {
+                    went.x = -went.x;
+                }
+                for (shift, turn) in [&mut bone.shoved, &mut bone.carried, &mut bone.struck] {
+                    (shift.x, *turn) = (-shift.x, -*turn);
+                }
+            }
+        }
+        for (_, push) in &mut one.shoves {
+            *push = -*push;
+        }
+        one.solved.place();
+    }
+
     /// Moves the skeletons up by `up` pixels with their bodies moved by hand.
     #[cfg(test)]
     pub(super) fn raise_skeletons(&mut self, up: f64) {
