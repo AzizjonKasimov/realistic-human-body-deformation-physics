@@ -121,6 +121,9 @@ pub(super) struct Clash {
     gives: [f64; 2],
     /// The impulse it has given this substep, pushing them apart.
     impulse: f64,
+    /// Which side alone it pushes, if one: an arm whose blow is still passing to
+    /// the head it meets (`FistBlow`).
+    only: Option<usize>,
 }
 
 /// One side of a [`Clash`]: a bone and the flesh held to it as one piece.
@@ -299,10 +302,16 @@ impl World {
                 // well pushed the head again for the same hit.
                 let landed = [(&a, &b), (&b, &a)]
                     .into_iter()
-                    .find(|(arm, skull)| skull.part == BonePart::Skull && self.landed_arm(arm));
-                if let Some((arm, _)) = landed {
-                    let passes = if trying("solid") {
-                        self.blow_passing(arm.body as usize, arm.limb)
+                    .position(|(arm, skull)| skull.part == BonePart::Skull && self.landed_arm(arm));
+                let mut only = None;
+                if let Some(side) = landed {
+                    let arm = [&a, &b][side];
+                    let passing = self.blow_passing(arm.body as usize, arm.limb);
+                    let passes = if trying("one_sided") {
+                        only = passing.then_some(side);
+                        false
+                    } else if trying("solid") {
+                        passing
                     } else {
                         !trying("bones_meet")
                     };
@@ -362,6 +371,7 @@ impl World {
                     reach,
                     gives,
                     impulse: 0.0,
+                    only,
                 });
             }
         }
@@ -520,8 +530,10 @@ impl World {
                 let presses = clash.impulse > 0.0
                     || softness.contact_impulse(1.0, speed, gap, 0.0, max_push, h) > 0.0;
                 if presses {
-                    for side in &clash.sides {
-                        pressed[side.bone] += 1.0;
+                    for (at, side) in clash.sides.iter().enumerate() {
+                        if clash.only.is_none_or(|only| only == at) {
+                            pressed[side.bone] += 1.0;
+                        }
                     }
                 }
                 (gap, speed)
@@ -530,11 +542,16 @@ impl World {
         let mut pushes = Vec::with_capacity(self.clashes.len());
         for (index, clash) in self.clashes.iter_mut().enumerate() {
             let (gap, speed) = measured[index];
-            // Each side as heavy as its share of its piece.
-            let shared = |side: &ClashSide| pressed[side.bone].max(1.0);
-            let normal_mass = 1.0
-                / (shared(&clash.sides[0]) * clash.gives[0]
-                    + shared(&clash.sides[1]) * clash.gives[1]);
+            // Each side as heavy as its share of its piece, one that is not
+            // pushed heavier than any push moves.
+            let gives = |at: usize| {
+                if clash.only.is_none_or(|only| only == at) {
+                    pressed[clash.sides[at].bone].max(1.0) * clash.gives[at]
+                } else {
+                    0.0
+                }
+            };
+            let normal_mass = 1.0 / (gives(0) + gives(1));
             let impulse =
                 softness.contact_impulse(normal_mass, speed, gap, clash.impulse, max_push, h);
             let total = (clash.impulse + impulse).max(0.0);
@@ -547,8 +564,13 @@ impl World {
         let clashes = std::mem::take(&mut self.clashes);
         for (index, push) in pushes {
             let [first, second] = &clashes[index].sides;
-            self.push_piece(&first.piece, first.lever, scale(push, -1.0), h);
-            self.push_piece(&second.piece, second.lever, push, h);
+            let only = clashes[index].only;
+            if only != Some(1) {
+                self.push_piece(&first.piece, first.lever, scale(push, -1.0), h);
+            }
+            if only != Some(0) {
+                self.push_piece(&second.piece, second.lever, push, h);
+            }
         }
         self.clashes = clashes;
         self.debug.limb_clashes = self.clashes.len() as i32;

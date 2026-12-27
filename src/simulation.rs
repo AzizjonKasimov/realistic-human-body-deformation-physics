@@ -2505,6 +2505,9 @@ pub struct World {
     /// The fists side-view fighters landed this step, each waiting to share
     /// its momentum with the piece it landed on (`mover.rs`).
     fist_blows: Vec<mover::FistBlow>,
+    /// The fists that touch the other fighter's skin in the substep under way
+    /// (`World::stop_fists_at_the_skin`).
+    fist_sweeps: Vec<mover::Sweep>,
     /// Where the tissue and bones were as the first fist to land this step
     /// touched the skin, and the tool, drawn for the step in place of where
     /// it left them (`World::blend_motion`).
@@ -2748,6 +2751,7 @@ impl World {
             skin_column_ties: Vec::new(),
             blunt_knock: Vec::new(),
             fist_blows: Vec::new(),
+            fist_sweeps: Vec::new(),
             impact: None,
             impact_next: None,
             path: None,

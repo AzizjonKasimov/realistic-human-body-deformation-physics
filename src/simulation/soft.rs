@@ -539,10 +539,9 @@ impl World {
             }
             // Whatever the floor and the skin pushed last, the skeletons end
             // the substep whole.
-            self.timed("skeleton", |world| {
-                world.solve_skeletons(h);
-                world.finish_skeletons(h);
-            });
+            self.timed("skeleton", |world| world.solve_skeletons(h));
+            self.timed("strikes land", |world| world.stop_fists_at_the_skin(h));
+            self.timed("skeleton", |world| world.finish_skeletons(h));
             // Nor does any flesh end it turned over (`squeeze.rs`).
             if self.materials.flesh_keeps_shape {
                 self.timed("flesh unfolded", Self::keep_flesh_unfolded);
@@ -559,7 +558,7 @@ impl World {
             // the solver carried a fist up to 12 cm past where its arm held
             // it, and a substep's, 3 cm, past a fist its arm was pulling back.
             let share = 1.0 / substeps as f64;
-            if trying("one_budget") {
+            if trying("one_budget") || trying("one_sided") {
                 self.timed("blows land", Self::count_contact_in_blows);
             }
             self.timed("strikes land", |world| world.land_strikes(h, share));

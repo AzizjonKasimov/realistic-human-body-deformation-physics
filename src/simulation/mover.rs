@@ -93,6 +93,13 @@ const BLOW_SECONDS: f64 = 0.008;
 /// the face as a step began split its skin (5 of 42 crosses).
 const FIST_SINKS_METRES: f64 = 0.02;
 
+/// How far past its touch a fist that lands goes on into the skin, in metres: as
+/// far as the flesh over a face gives before bone meets bone, 60% of its 6 to
+/// 14 mm (`shaped_bones::FLESH_GIVES`).
+const FACE_GIVES_METRES: f64 = 0.006;
+/// How many times the skeleton is solved again to stop a fist at the skin.
+const AT_THE_SKIN_PASSES: usize = 3;
+
 /// How fast a fist must be going, in metres a second, to land on what it
 /// meets and turn its punch back: slower, it presses on what it touches as
 /// any limb does.
@@ -442,13 +449,14 @@ pub(super) struct FistBlow {
     /// that pass took, and over the substeps before.
     held: f64,
     last: Option<(f64, f64)>,
+    passes: u8,
     taken: f64,
 }
 
 /// A fighter's fist over the substep in which it touches the other's skin
 /// (`World::sweep_to_a_touch`).
 #[derive(Clone, Copy, Debug)]
-struct Sweep {
+pub(super) struct Sweep {
     /// The fighter throwing it, the side of its punching arm, and that arm's
     /// hand.
     body: usize,
@@ -467,6 +475,10 @@ struct Sweep {
     touched_at: f64,
     at: Vec2,
     bone: usize,
+    /// The weight behind it as it came, in the engine's unit of mass, and what
+    /// has stopped it at the skin so far (`stop_fists_at_the_skin`).
+    weight: Option<f64>,
+    taken: f64,
     #[cfg(test)]
     point: usize,
 }
@@ -1623,9 +1635,13 @@ impl World {
         if self.bodies.len() < 2 {
             return;
         }
-        let sweeps: Vec<Sweep> = (0..self.bodies.len())
-            .filter_map(|body| self.sweep_to_a_touch(body, h))
-            .collect();
+        let sweeps: Vec<Sweep> = if trying("at_skin") {
+            std::mem::take(&mut self.fist_sweeps)
+        } else {
+            (0..self.bodies.len())
+                .filter_map(|body| self.sweep_to_a_touch(body, h))
+                .collect()
+        };
         #[cfg(test)]
         for sweep in &sweeps {
             let speed = self.swept_speed(sweep.whole, h);
@@ -1688,8 +1704,9 @@ impl World {
             // the arm's momentum lost to it (2026-12-21).
             let way = normalized(sweep.whole, sweep.heading);
             let fist_speed = hypot(sweep.whole.x, sweep.whole.y) / h.max(EPSILON);
-            let mass = self
-                .weight_behind_fist(body, side, sweep.hand, way, fist_speed, h)
+            let mass = sweep
+                .weight
+                .or_else(|| self.weight_behind_fist(body, side, sweep.hand, way, fist_speed, h))
                 .unwrap_or_else(|| {
                     tools::tool_mass_kg(ToolMode::Fist) * punch_weight(side) / KG_PER_MASS
                 });
@@ -1708,7 +1725,8 @@ impl World {
                 given: 0.0,
                 held: 0.0,
                 last: None,
-                taken: 0.0,
+                passes: 0,
+                taken: sweep.taken,
             });
             let speed = self.swept_speed(sweep.whole, h);
             self.note(
@@ -1756,6 +1774,89 @@ impl World {
                 self.watch_blow(on);
             }
         }
+    }
+
+    /// Each fighter's fist on its way out that touches the other's skin within the
+    /// substep `h` long just solved is stopped there, before the substep ends: it
+    /// goes on past the touch only as far as the flesh gives (`FACE_GIVES_METRES`),
+    /// and the arm behind it is stopped through its joints. How it came is kept
+    /// for its landing (`land_strikes`).
+    pub(super) fn stop_fists_at_the_skin(&mut self, h: f64) {
+        self.fist_sweeps.clear();
+        if self.bodies.len() < 2 || !trying("at_skin") {
+            return;
+        }
+        let mut sweeps: Vec<Sweep> = (0..self.bodies.len())
+            .filter_map(|body| self.sweep_to_a_touch(body, h))
+            .collect();
+        for sweep in &mut sweeps {
+            let way = normalized(sweep.whole, sweep.heading);
+            let speed = hypot(sweep.whole.x, sweep.whole.y) / h.max(EPSILON);
+            sweep.weight =
+                self.weight_behind_fist(sweep.body, sweep.side, sweep.hand, way, speed, h);
+        }
+        // How fast each closes on what it touches, and may still.
+        let give = FACE_GIVES_METRES * 1000.0 / self.mm_per_px();
+        let mut going: Vec<Option<(BonePiece, Vec2, f64, f64, Option<(f64, f64)>)>> = sweeps
+            .iter()
+            .map(|sweep| {
+                if !self.on_skeleton(sweep.hand) {
+                    return None;
+                }
+                let hand = self.bone_pieces.get(sweep.hand).cloned().flatten()?;
+                let way = normalized(sweep.whole, sweep.heading);
+                let closing = self.fist_closes(sweep.hand, sweep.bone, way, h);
+                let may = closing * sweep.touched_at + give / h;
+                (closing > may).then_some((hand, way, closing, may, None))
+            })
+            .collect();
+        if going.iter().all(Option::is_none) {
+            self.fist_sweeps = sweeps;
+            return;
+        }
+        for _ in 0..AT_THE_SKIN_PASSES {
+            for (sweep, stopped) in sweeps.iter_mut().zip(&mut going) {
+                let Some((hand, way, _, may, last)) = stopped else {
+                    continue;
+                };
+                let closing = self.fist_closes(sweep.hand, sweep.bone, *way, h);
+                let lever = subtract(self.bones[sweep.hand].previous_b, hand.centre);
+                let arm = cross(lever, *way);
+                let own = 1.0 / hand.mass + arm * arm / hand.inertia;
+                let gives = match *last {
+                    Some((was, took)) if took > EPSILON => {
+                        ((was - closing) / took).clamp(0.1 * own, own)
+                    }
+                    _ => own,
+                };
+                let taken = (sweep.taken + (closing - *may) / gives).max(0.0);
+                let takes = taken - sweep.taken;
+                sweep.taken = taken;
+                *last = Some((closing, takes));
+                self.push_piece(hand, lever, scale(*way, -takes), h);
+            }
+            self.solve_skeletons(h);
+        }
+        // Slowed, each touches later in the substep.
+        for (sweep, stopped) in sweeps.iter_mut().zip(&going) {
+            if let Some((_, way, came, _, _)) = stopped {
+                let closing = self.fist_closes(sweep.hand, sweep.bone, *way, h);
+                if closing > EPSILON {
+                    sweep.touched_at = (sweep.touched_at * came / closing).min(1.0);
+                }
+            }
+        }
+        self.fist_sweeps = sweeps;
+    }
+
+    /// How fast the knuckles of hand `hand` close along `way` on the place of bone
+    /// `struck` they are at, in pixels a second, over the substep `h` long.
+    fn fist_closes(&self, hand: usize, struck: usize, way: Vec2, h: f64) -> f64 {
+        let at = self.bones[hand].previous_b;
+        dot(
+            subtract(self.speed_at(hand, at, h), self.speed_at(struck, at, h)),
+            way,
+        )
     }
 
     /// How far through the step a fist touched that did so `touched_at` of the
@@ -1806,6 +1907,8 @@ impl World {
             touched_at,
             at,
             bone,
+            weight: None,
+            taken: 0.0,
             #[cfg(test)]
             point,
         })
@@ -2087,6 +2190,7 @@ impl World {
             };
             blow.taken += std::mem::take(&mut blow.held);
             blow.last = None;
+            blow.passes = 0;
             if age >= BLOW_SECONDS {
                 self.settle_blow(blow, total, h);
                 blow.passing = Some((total, f64::INFINITY));
@@ -2172,12 +2276,13 @@ impl World {
                 blow.heading,
             );
             // How readily the fist gives: as light as the hand alone at first, then
-            // as the arm behind it answered the last pass.
+            // as the arm behind it answered the last pass, once a pass has seen
+            // the whole skeleton move.
             let lever = subtract(at, hand.centre);
             let arm = cross(lever, blow.heading);
             let own = 1.0 / hand.mass + arm * arm / hand.inertia;
             let gives = match blow.last {
-                Some((was, took)) if took > EPSILON => {
+                Some((was, took)) if took > EPSILON && blow.passes >= 2 => {
                     ((was - closing) / took).clamp(0.1 * own, own)
                 }
                 _ => own,
@@ -2186,6 +2291,7 @@ impl World {
             let takes = held - blow.held;
             blow.held = held;
             blow.last = Some((closing, takes));
+            blow.passes += 1;
             self.push_piece(&hand, lever, scale(blow.heading, -takes), h);
         }
         self.fist_blows = blows;
@@ -2222,6 +2328,18 @@ impl World {
         let mut blows = std::mem::take(&mut self.fist_blows);
         for blow in &mut blows {
             for (first, second, push) in self.clash_impulses() {
+                // What pressed the arm alone stopped it.
+                if trying("one_sided") {
+                    let on_arm = if self.of_arm(first, blow) {
+                        push
+                    } else if self.of_arm(second, blow) {
+                        scale(push, -1.0)
+                    } else {
+                        continue;
+                    };
+                    blow.taken -= dot(on_arm, blow.heading);
+                    continue;
+                }
                 // The push the first took from the second.
                 let on_struck = if second == blow.touched && self.of_arm(first, blow) {
                     scale(push, -1.0)
@@ -2264,6 +2382,7 @@ impl World {
             given: 0.0,
             held: 0.0,
             last: None,
+            passes: 0,
             taken: 0.0,
         });
     }
