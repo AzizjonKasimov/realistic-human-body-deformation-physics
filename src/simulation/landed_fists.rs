@@ -417,16 +417,11 @@ impl World {
     /// Whether the fault of before 2026-12-27 is put back, for the tests that hold
     /// it away: the hand takes the whole push of its blow, and a landed arm meets the
     /// head it struck no more. Never outside them.
-    fn landed_arms_pass(&self) -> bool {
+    pub(super) fn landed_arms_pass(&self) -> bool {
         #[cfg(test)]
         return self.landed_arms_pass;
         #[cfg(not(test))]
         false
-    }
-
-    /// Whether `arm`'s punch has landed and it passes heads, by that fault.
-    pub(super) fn passes_heads(&self, arm: &BoneSegment) -> bool {
-        self.landed_arms_pass() && self.punch_landed(arm.body as usize, arm.limb)
     }
 
     /// A blow with no fist behind it, for the read-outs (`print_head_impulse`):

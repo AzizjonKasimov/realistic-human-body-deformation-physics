@@ -759,7 +759,11 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
         world.soften_flesh_on(&rig.back_bones(), materials.back_flesh_give);
     }
     world.measure_bone_flesh();
-    world.measure_skull_flesh();
+    // The skull, the neck, and the chest where its ribs are under the skin: the
+    // vertebrae above the floating ribs'.
+    let mut met = vec![rig.skull, rig.cervical];
+    met.extend(rig.back_bones().into_iter().rev().take(2));
+    world.measure_flesh_round(&met);
     if rig.spine.is_some() {
         let mut back = rig.back_bones();
         back.push(rig.cervical);

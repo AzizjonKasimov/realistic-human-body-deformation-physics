@@ -152,6 +152,13 @@ impl Clash {
     }
 }
 
+/// Whether `bone` is of a fighter's neck, or of its chest where the rib cage is
+/// under the skin: the vertebrae whose flesh is measured each way round them
+/// (`World::measure_flesh_round`).
+fn is_trunk(bone: &BoneSegment) -> bool {
+    bone.part == BonePart::Spine && bone.flesh_round != [0.0; FLESH_WAYS]
+}
+
 /// Whether `bone` is of an arm.
 fn is_arm(bone: &BoneSegment) -> bool {
     matches!(
@@ -178,17 +185,18 @@ impl World {
         }
     }
 
-    /// Measures, once, how thick a side-view fighter's skull's flesh is each
-    /// way round it (`flesh_round`): the middle distance from it to the points
-    /// of the skin's outline that keep their place mostly on it and lie that
-    /// way from the nearest place on it, as built. Its skull lies nearer the
+    /// Measures, once, how thick the flesh of `bones` of a side-view fighter is
+    /// each way round them (`flesh_round`): the middle distance from each to the
+    /// points of the skin's outline that keep their place mostly on it and lie
+    /// that way from the nearest place on it, as built. Its skull lies nearer the
     /// back of the head than the face (13 px of flesh over the crown, 19-24
-    /// behind, 33-39 toward the face and the jaw). A limb's bone lies in the
+    /// behind, 33-39 toward the face and the jaw), and its neck's bone and its
+    /// chest's vertebrae near the back of theirs. A limb's bone lies in the
     /// middle of its flesh, about as deep all round (a fighter's forearm 13-15
     /// px every way, its hand 12-15, its shin 16-20), and keeps one thickness.
-    pub(super) fn measure_skull_flesh(&mut self) {
+    pub(super) fn measure_flesh_round(&mut self, bones: &[usize]) {
         for (bone, reach) in self.held_skin_reaches().into_iter().enumerate() {
-            if self.bones[bone].part != BonePart::Skull {
+            if !bones.contains(&bone) {
                 continue;
             }
             self.bones[bone].flesh_round = std::array::from_fn(|way| {
@@ -243,8 +251,9 @@ impl World {
     }
 
     /// Whether bone `index` meets other bodies' limbs: a whole bone of an
-    /// arm or a leg, or the skull, with flesh round it. The hand of an arm
-    /// whose punch is on its way out meets only another such fist
+    /// arm or a leg, or the skull, with flesh round it; and, for the arm of a
+    /// punch that has landed, the neck and the chest (`is_trunk`). The hand of
+    /// an arm whose punch is on its way out meets only another such fist
     /// (`punching_fist`); on anything else it is left to its knuckles, which
     /// land as the bare fist does (`land_fist`). Coming back, left out, it
     /// sank into the arm that had blocked it.
@@ -262,7 +271,11 @@ impl World {
                 | BonePart::Foot
                 | BonePart::Skull
         );
-        limb_part && bone.flesh > 0.0 && !bone.fractured && !bone.splinter && !bone.pinned
+        (limb_part || is_trunk(bone))
+            && bone.flesh > 0.0
+            && !bone.fractured
+            && !bone.splinter
+            && !bone.pinned
     }
 
     /// Whether bone `index` is the fist of a punch still on its way out.
@@ -313,10 +326,20 @@ impl World {
                 // passes its arm is kept off the skull without pushing it
                 // (`landed_fists.rs`): both pushing the head, one hit counted
                 // twice.
-                let arm = [(&a, &b), (&b, &a)]
-                    .into_iter()
-                    .position(|(arm, skull)| skull.part == BonePart::Skull && is_arm(arm));
-                if arm.is_some_and(|at| self.passes_heads([&a, &b][at])) {
+                let arm = [(&a, &b), (&b, &a)].into_iter().position(|(arm, struck)| {
+                    is_arm(arm) && (struck.part == BonePart::Skull || is_trunk(struck))
+                });
+                let landed = arm.is_some_and(|at| {
+                    let arm = [&a, &b][at];
+                    self.punch_landed(arm.body as usize, arm.limb)
+                });
+                if landed && self.landed_arms_pass() {
+                    continue;
+                }
+                // The neck and the chest are met by such an arm alone: skin on
+                // skin stops the rest, but a fist that slid down off a chin sank
+                // 6 to 9 cm into the throat, and the skin behind it tore.
+                if (is_trunk(&a) || is_trunk(&b)) && !landed {
                     continue;
                 }
                 let blow = arm.and_then(|at| Some((at, self.blow_of([&a, &b][at])?)));
