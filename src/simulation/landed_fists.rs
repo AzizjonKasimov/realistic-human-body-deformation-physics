@@ -15,9 +15,10 @@
 //!   (`clash.rs`), so the arm behind the fist pushes the head on as far as it
 //!   drives.
 //!
-//! What stops the fist is borne by its arm through the joints, and it takes no
-//! more than the blow gives; what the blow gives beyond that comes from the chest
-//! behind the arm (`World::settle_blow`): the two are one push.
+//! What stops the fist is borne by its arm through the joints, and what the blow
+//! gives beyond that comes from the chest behind the arm (`World::settle_blow`):
+//! the two are one push, so the fighter gives up what its blow gives, no more and
+//! no less.
 //!
 //! Until 2026-12-27 the hand took the whole push of its blow, and from then on the
 //! arm met the struck skull no more. A hand of half a kilogram, with 1.6 behind
@@ -387,21 +388,21 @@ impl World {
     }
 
     /// The blow `blow` has passed, `total` in all: what it gave beyond what stopped
-    /// its fist comes from the chest behind the arm, over the substep `h` long.
-    /// Taken from the hand, it flung the fist back off what it had struck.
+    /// its fist comes from the chest behind the arm, over the substep `h` long, and
+    /// what stopped the fist beyond what it gave goes back there. Taken from the
+    /// hand, it flung the fist back off what it had struck.
     fn settle_blow(&mut self, blow: &FistBlow, total: f64, h: f64) {
         if self.landed_arms_pass() {
             return;
         }
         #[cfg(test)]
         self.blows_settled.push((total, blow.stopped));
-        let left = total - blow.stopped;
         let chest = (self.bodies.get(blow.body))
             .and_then(|state| state.fighter.as_ref())
-            .map(|rig| rig.thoracic)
-            .and_then(|bone| self.bone_pieces.get(bone).cloned().flatten());
-        if let Some(chest) = chest.filter(|_| left > 0.0) {
-            self.push_piece(&chest, Vec2::default(), scale(blow.way, -left), h);
+            .and_then(|rig| self.bone_pieces.get(rig.thoracic).cloned().flatten());
+        if let Some(chest) = chest {
+            let left = scale(blow.way, blow.stopped - total);
+            self.push_piece(&chest, Vec2::default(), left, h);
         }
     }
 

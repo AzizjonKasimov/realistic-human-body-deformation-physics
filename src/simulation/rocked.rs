@@ -91,7 +91,7 @@ const HEAD_KG: f64 = 4.54;
 const THROWN_LEAST: f64 = 25.0;
 
 /// How many steps a punch's blow on a head is watched for after it lands:
-/// the fist passes its momentum over 8 ms (`mover::BLOW_SECONDS`) and a
+/// the fist passes its momentum over 8 ms (`landed_fists::BLOW_SECONDS`) and a
 /// blow is measured over 17 ms (`knockout::BLOW_SUBSTEPS`), so the most it
 /// turns the head comes within the landing's step and the two after, as the
 /// read-outs measure it (`print_ai_fight_punches`).

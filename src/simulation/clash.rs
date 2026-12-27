@@ -649,21 +649,18 @@ mod tests {
     /// A skull lies nearer the back of the head than the face, and meets
     /// another body's limb at the flesh lying that way (`flesh_toward`): a
     /// fist landing on the face or the jaw at that flesh, a third deeper than
-    /// all round, and one at the back of the head at less, both fighters
-    /// alike, the second built as the first's mirror image. A limb's bone,
-    /// in the middle of its flesh, meets one at its flesh all round.
+    /// all round, and one at the back of the head at less. So do the neck and
+    /// the chest, which the arm of a landed punch meets (`is_trunk`): their
+    /// bones lie near the back, under a throat and a breast far deeper than
+    /// what is behind them. Both fighters alike, the second built as the first's
+    /// mirror image. A limb's bone, in the middle of its flesh, meets one at its
+    /// flesh all round.
     #[test]
     fn a_skull_meets_a_fist_at_its_face() {
         let world = create_side_fighters(Materials::default());
         let mut skulls = Vec::new();
+        let mut trunks = [Vec::new(), Vec::new()];
         for bone in &world.bones {
-            if bone.part != BonePart::Skull {
-                for way in [(1.0, 0.0), (0.0, 1.0), (-0.6, 0.8)] {
-                    let way = Vec2 { x: way.0, y: way.1 };
-                    assert_eq!(flesh_toward(bone, way), bone.flesh);
-                }
-                continue;
-            }
             // The other fighter stands the way this one faces.
             let facing = if world.bodies[bone.body as usize].mirrored {
                 -1.0
@@ -680,6 +677,22 @@ mod tests {
                     },
                 )
             };
+            if is_trunk(bone) {
+                let (front, behind) = (toward(1.0, 0.0), toward(-1.0, 0.0));
+                assert!(
+                    front > 2.0 * behind,
+                    "body {}: a throat or a breast of {front:.1} px, {behind:.1} behind it",
+                    bone.body
+                );
+                trunks[bone.body as usize].push([front, behind]);
+                continue;
+            }
+            if bone.part != BonePart::Skull {
+                for way in [(1.0, 0.0), (0.0, 1.0), (-0.6, 0.8)] {
+                    assert_eq!(toward(way.0, way.1), bone.flesh);
+                }
+                continue;
+            }
             let (face, jaw, back) = (toward(1.0, 0.0), toward(1.0, 0.5), toward(-1.0, 0.0));
             assert!(
                 face > 1.3 * bone.flesh && jaw > 1.3 * bone.flesh && back < bone.flesh,
@@ -694,6 +707,14 @@ mod tests {
             assert!(
                 (first - second).abs() < 1.0e-9,
                 "the mirror image's skull {skulls:?}"
+            );
+        }
+        // The neck, and the chest's two upper blocks of vertebrae.
+        assert_eq!(trunks.each_ref().map(Vec::len), [3, 3]);
+        for (first, second) in trunks[0].iter().flatten().zip(trunks[1].iter().flatten()) {
+            assert!(
+                (first - second).abs() < 1.0e-9,
+                "the mirror image's neck and chest {trunks:?}"
             );
         }
     }
