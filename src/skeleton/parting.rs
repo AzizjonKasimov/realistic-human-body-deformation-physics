@@ -291,5 +291,9 @@ impl Fighter {
             .extend(taken.iter().map(|&shape| self.bits[shape]));
         *self = next;
         self.settle_places();
+        // The step it was parted in took it no further.
+        self.next_at.copy_from_slice(&self.at);
+        self.next_speed.copy_from_slice(&self.speed);
+        self.lay_ahead();
     }
 }

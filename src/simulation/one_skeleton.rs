@@ -921,6 +921,30 @@ impl World {
         give.sqrt() / self.metres()
     }
 
+    /// How far a bone that joint `index` joins lies from where its skeleton had it as the
+    /// last step ended, the farther of the two, in pixels: a skeleton's joints cannot
+    /// part, so its bones do only where something moved one of them by itself. `None` for
+    /// a joint of no skeleton.
+    pub fn joint_parted(&self, index: usize) -> Option<f64> {
+        let one = self.one_skeleton.as_ref()?;
+        let metres = self.metres();
+        let off = |bone: usize| -> Option<f64> {
+            let (f, place) = one.of_bone.get(bone).copied()??;
+            let (on, fighter) = (&one.fighters[f].bones[place], &one.solved.fighters[f]);
+            let [a, b] = on.ends.map(|end| {
+                let at = fighter.place_ahead(on.link, end);
+                Vec2 {
+                    x: at[0] / metres,
+                    y: self.floor_y - at[1] / metres,
+                }
+            });
+            let drawn = &self.bones[bone];
+            Some(distance(drawn.a, a).max(distance(drawn.b, b)))
+        };
+        let joint = self.bone_joints.get(index)?;
+        Some(off(joint.a)?.max(off(joint.b)?))
+    }
+
     /// The skeleton that joint `index` is one of the sixteen of that the AI turns
     /// (`HINGES`), and its place among them.
     fn hinge_of(&self, index: usize) -> Option<(&OnSkeleton, &Fighter, usize)> {
@@ -1723,6 +1747,43 @@ mod tests {
             let bruised = world.points.iter().any(|point| point.contusion > 0.0);
             assert_eq!(bruised, hurt == 1, "loaded with {share}: flesh bruised");
         }
+    }
+
+    /// Nothing moves a fighter's bone off its skeleton, on which its joints cannot part:
+    /// through a second in its guard, a shove that knocks it over, a bone that breaks as it
+    /// falls, and the fall, every bone lies where the skeleton has it, and one moved by
+    /// hand is found (`World::joint_parted`, the watchdog `joint_apart`).
+    #[test]
+    fn every_bone_lies_where_its_skeleton_has_it() {
+        let mut world = fighters();
+        let dt = world.materials.fixed_dt;
+        let parted = |world: &World| {
+            let joints = 0..world.bone_joints.len();
+            joints
+                .filter_map(|joint| world.joint_parted(joint))
+                .fold(0.0, f64::max)
+        };
+        let mut most = 0.0f64;
+        for step in 0..150 {
+            let mut input = InputState::default();
+            if step == 60 {
+                input.moves[1] = Some((1, Move::Shoved(200)));
+            }
+            world.step(dt, &input, SCENARIO_WIDTH);
+            most = most.max(parted(&world));
+            if step == 90 {
+                let arm = fighter_of(&world, 1).0.forearms[0];
+                let hard = world.bones[arm].fracture_impulse * 1.2;
+                world.fracture_bone(arm, 0.4, Vec2 { x: 1.0, y: 0.0 }, hard);
+                assert!(world.bone_joints.iter().any(|joint| joint.fracture_link));
+                most = most.max(parted(&world));
+            }
+        }
+        assert!(world.fighter_fallen(1), "the shove knocked nobody over");
+        assert!(most < 0.01, "a bone lay {most:.3} px off its skeleton");
+        let shin = fighter_of(&world, 0).0.shins[0];
+        world.bones[shin].b.x += 5.0;
+        assert!((parted(&world) - 5.0).abs() < 0.01);
     }
 
     /// A wrist that slipped out of place stays in its socket while its fighter goes on

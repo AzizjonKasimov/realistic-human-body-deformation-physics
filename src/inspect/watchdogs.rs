@@ -36,9 +36,9 @@ pub enum Watchdog {
     /// above judge only a bone's middle, so they miss a bone poking out of
     /// its limb for a frame or two.
     BoneShows,
-    /// A whole joint whose second bone's end has moved more than a point
-    /// spacing from where it was built on the first, pulled open or pushed
-    /// aside, with no rule having loosened it.
+    /// A joint one of whose bones lies more than [`PARTED_PX`] from where its skeleton
+    /// has it ([`World::joint_parted`]): on a skeleton no joint parts, so something moved
+    /// that bone by itself.
     JointApart,
     /// Living flesh turned inside out: a triangle facing the other way from
     /// how it was built, by at least a quarter of its area. Less is a crease
@@ -48,6 +48,11 @@ pub enum Watchdog {
     /// was let out, or more was let out than lost.
     BloodLedger,
 }
+
+/// How far a bone may lie from where its skeleton has it, in pixels, before the watchdog
+/// [`Watchdog::JointApart`] flags it: a third of a centimetre, and rounding takes it no
+/// thousandth of that.
+pub const PARTED_PX: f64 = 1.0;
 
 impl crate::words::Words for Watchdog {
     fn write(&self, line: &mut String) {
@@ -109,7 +114,7 @@ impl Watchdog {
             Watchdog::ClosedPieceOut => "a closed break's piece outside the skin",
             Watchdog::WholeBoneOut => "a whole bone outside the skin",
             Watchdog::BoneShows => "bone showing through whole skin",
-            Watchdog::JointApart => "a whole joint pulled apart",
+            Watchdog::JointApart => "a joint's bones off their skeleton",
             Watchdog::InsideOut => "flesh turned inside out",
             Watchdog::BloodLedger => "blood does not add up",
         }
@@ -125,7 +130,7 @@ impl Watchdog {
     /// Whether a trip is the body breaking in a way no blow can do, which a
     /// change must not make more common before it merges: a place that is
     /// not a number, broken bone gone from the body, a whole bone outside
-    /// the skin, a whole joint pulled apart, and blood that does not add up.
+    /// the skin, a joint's bones off their skeleton, and blood that does not add up.
     /// The others flag what may drift a little as the engine changes, and
     /// are reported rather than held (README, "Check A Change Before
     /// Merging").
@@ -151,7 +156,7 @@ impl Watchdog {
             Watchdog::ClosedPieceOut | Watchdog::WholeBoneOut => "outside".to_string(),
             Watchdog::BoneShows => format!("{value:.0} px out (limit {limit:.0})"),
             Watchdog::JointApart => {
-                format!("its bone's end {value:.0} px off its place (limit {limit:.0})")
+                format!("a bone of it {value:.0} px off its skeleton (limit {limit:.0})")
             }
             Watchdog::InsideOut => {
                 format!("{:.0}% of its area turned over", value * 100.0)
@@ -475,28 +480,21 @@ impl Watchdogs {
         }
     }
 
-    /// Whole joints hold together.
+    /// Joints hold together: every bone lies where its skeleton has it.
     fn check_joints(&mut self, frame: i32, world: &World) {
-        let spacing = world.materials().point_spacing;
-        for (index, joint) in world.bone_joints().iter().enumerate() {
-            if joint.broken || joint.post_fracture_limited || joint.subluxated {
-                continue;
-            }
+        for index in 0..world.bone_joints().len() {
             let Some((from, to)) = world.joint_anchors(index) else {
                 continue;
             };
-            // How far the second bone's end has moved from where it was built
-            // on the first, any way: a joint held as a hinge can be pushed
-            // off its place sideways as well as pulled open.
-            let slip = world.joint_slip(index).unwrap_or(0.0);
-            if slip > spacing {
+            let parted = world.joint_parted(index).unwrap_or(0.0);
+            if parted > PARTED_PX {
                 self.trip(
                     Watchdog::JointApart,
                     Subject::Joint(index),
                     frame,
                     midpoint(from, to),
-                    slip,
-                    spacing,
+                    parted,
+                    PARTED_PX,
                 );
             }
         }

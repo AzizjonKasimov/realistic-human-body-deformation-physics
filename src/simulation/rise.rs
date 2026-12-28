@@ -452,14 +452,16 @@ pub(super) mod tests {
         assert!((round_to_range(-2.5, shoulder) + 2.5).abs() < 1e-12);
         assert!((round_to_range(-2.5 + 2.0 * PI, shoulder) + 2.5).abs() < 1e-12);
     }
+
     /// When `judge_shoved_over` shoves a fighter over, in steps from where a fight begins.
     const SHOVED_AT: [usize; 8] = [60, 75, 90, 105, 120, 135, 150, 165];
 
     /// Judges `a_fighter_shoved_over_gets_up` on the game's body with `changed` laid
     /// over it. How long one lies hangs on the moment it is shoved, above all on its
-    /// front: over 48 falls on two sound bodies 1.4 to 3.6 s on its back and 0.7 to 7.0
-    /// on its front, 2.7 and 2.9 on average (2026-12-28). So each is asked to get up, and
-    /// all together to be soon about it.
+    /// front: over 208 falls on thirteen sound bodies 1.3 to 7.1 s on its back and 0.8 to
+    /// 11.8 on its front, 2.4 and 3.2 on average, and 2.2 to 3.6 over the sixteen falls of
+    /// one body (2026-12-28). So each is asked to get up within twenty, and all together
+    /// to be soon about it.
     pub(in crate::simulation) fn judge_shoved_over(changed: &Changed) -> Judged {
         let (base, width) = with_room(fighters_on(changed, SIDE_FIGHTER_SPACING));
         let dt = base.materials.fixed_dt;
