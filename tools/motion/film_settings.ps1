@@ -18,7 +18,7 @@ and changes nothing else. Needs the app built (`cargo build --release`) and
 ffmpeg on the PATH.
 
 .EXAMPLE
-.\tools\motion\film_settings.ps1 -Ais output\movement_ai\fixed20\ais -Out output\ai_retrain\stiffness\film.mp4 -Row "Today=", "Tighter (1.5x)=ai_joint_stiffness=1.5"
+.\tools\motion\film_settings.ps1 -Ais output\movement_ai\fixed20\ais -Out output\ai_retrain\stiffness\film.mp4 -Row "Today=", "Slower muscles=muscle_rise=0.05"
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Ais,

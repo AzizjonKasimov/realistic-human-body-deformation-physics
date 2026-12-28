@@ -199,7 +199,7 @@ class BoldPunches:
 # Where the legs' and the toes' aims are in the one AI's action
 # (`profile::Hinge::ALL`: lower back, middle back, neck, head, then each
 # side's shoulder, elbow, wrist, hip, knee, ankle, the lead's first; then the
-# toes' two places and the trunk's two turns, `one_ai::free_action_size`).
+# toes' two places and the trunk's two turns, `one_ai::FREE_ACTION`).
 LEG_AIMS = [7, 8, 9, 13, 14, 15]
 TOE_AIMS = [16, 17]
 TRUNK_AIMS = [0, 1, 18, 19]

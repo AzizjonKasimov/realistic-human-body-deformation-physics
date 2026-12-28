@@ -13,8 +13,7 @@ neck's are, 2026-12-17; `ai_sees_body=true` always, since the AI takes the
 other's whole body in, one from before it saw that with no weight on it, and
 `ai_keeps_place=true` for one that practised with places, `ppo.py --places`;
 `--set
-NAME=VALUE` lays a setting over them, such as `muscle_lag=0.02` for an AI
-practised on muscles that follow a command over that long),
+NAME=VALUE` lays a setting over them),
 and `learner.pt`: `--base`'s learner with this actor in place of its own and
 no practice memory, for `train.py --init RUN\\engine --fresh-critics
 --fresh-buffer`. `--fresh` writes the control instead, into `RUN\\fresh\\`: a new

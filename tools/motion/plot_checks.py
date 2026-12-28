@@ -17,7 +17,7 @@ fights, as `checks.tsv` names it (a quick check with `-Set` names it
 the first bar's value is as wide as a change must move a number to count
 (the change-and-control rule in the project's notes).
 
-    python tools/motion/plot_checks.py OUT.png --bars "fixed20=Today" --bars "fixed20 [ai_joint_stiffness=1.5]=1.5x"
+    python tools/motion/plot_checks.py OUT.png --bars "fixed20=Today" --bars "fixed20 [muscle_rise=0.05]=Slower muscles"
 """
 
 import argparse

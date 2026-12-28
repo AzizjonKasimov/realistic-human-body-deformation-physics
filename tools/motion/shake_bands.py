@@ -27,7 +27,7 @@ Found with it (2026-12-07, joints15's AI and its 5-minute continuations):
 the trunk's shake is spread from 2 to 30 Hz, a third of it 2 to 6 Hz and a
 third 6 to 15; above 2 to 4 Hz the lower back bends with the pelvis's
 tipping nearly one for one; muscles that change their pull slower or
-follow the AI's aims late (`muscle_rise`, `muscle_lag`) halved the part
+follow the AI's aims late (`muscle_rise`, and `muscle_lag`, a setting then) halved the part
 from 15 to 30 Hz and left the rest as it was; and the pelvis rocks all the
 time, only 1.2 to 1.8 times as hard just after a foot lands or lifts and as
 hard with both feet down, so it is not the feet's landings.

@@ -11,8 +11,6 @@ The copy, seen from the side as the engine's fighter is (planar: the pelvis
 slides forward and up and turns, every joint turns about the same axis):
 - each of the 17 bones the AI moves is a rigid body with its piece's mass,
   centre and turning mass (the bone with its share of the flesh, `sides.rs`);
-  the four ribs, held to the chest by joints of their own in the engine, are
-  welded to it here;
 - each of the 16 joints the AI turns is a hinge at the point its second bone
   turns about, counted as the AI counts it (0 at the joint's aim in the
   stance, `follow::read_fighter`), within the engine's range;
@@ -54,8 +52,7 @@ slides forward and up and turns, every joint turns about the same axis):
   (`NECK_DAMPING`), whose muscles build their force slowly: the joints of the
   meta's `answering`, whose pull the gym solves within the step
   (`fighter_env.Fighter.answer`).
-- a back of vertebrae (`Materials::fighter_spine`, the export's `spine`,
-  2026-12-19): each of its nine joints a hinge with its own range and its
+- a back of vertebrae (the export's `spine`, 2026-12-19): each of its nine joints a hinge with its own range and its
   discs' and ligaments' spring, and its two long muscles, in the places of
   the rods' hinges among the AI's 16, MuJoCo's fixed tendons: a servo on the
   sum of the joints a muscle crosses, pulling each of them alike, as the
@@ -64,8 +61,8 @@ The game's own fighters stand on this very skeleton (`one_skeleton.rs`, through
 `export_skeleton.py`), so what is set here holds for both; change it here alone.
 Not copied: the soft flesh and joints otherwise (the neck's and head's hold
 among them), tiring. The muscles' strength falling with speed
-(`muscle_speed_strength`) and, in the pair, their switching on and off
-(`muscle_activation`) are the gym's (`fighter_env`, `pair_env`), step by
+(`stance::speed_strength`) and, in the pair, their switching on and off
+(`one_skeleton::SWITCH_ON`) are the gym's (`fighter_env`, `pair_env`), step by
 step, on the joints the meta names (`SPEED_STRENGTH_JOINTS`,
 `SWITCHING_JOINTS`).
 """
@@ -200,8 +197,8 @@ NECK_GIVES_HERTZ, NECK_GIVES_DAMPED = 17.0, 1.0
 # tear long before this. (The game's stop sooner along the neck,
 # `Materials::neck_pin_room_mm`.)
 PIN_ROOM = 0.05
-# The joints whose muscles weaken with speed (`muscle_speed_strength`) and,
-# in the pair, switch on and off (`muscle_activation`) as the engine's do,
+# The joints whose muscles weaken with speed (`stance::speed_strength`) and,
+# in the pair, switch on and off (`one_skeleton::SWITCH_ON`) as the engine's do,
 # by the AI's order (`fighter_env.strength_shares`, `pair_env`): the arms,
 # the neck and the head as before, and the legs. With neither rule on the
 # legs, the AIs' own leg moves carried the copy's hips about 1.6 times as
@@ -272,8 +269,7 @@ PAIR_BITS_LEGS_MEET_BODIES = (
 TRUNK_ROUND = 0.08
 # How high a knee's joint stands over the floor with the knee on it, in metres:
 # on the front of the bent knee, the kneecap in its groove, about 5 cm from where
-# the joint turns, as the engine's fighters' knees bear on the floor
-# (`bony_ends.rs`). Rounded off as thick as the whole thigh's flesh, the copy
+# the joint turns. Rounded off as thick as the whole thigh's flesh, the copy
 # knelt 8 cm up, and an AI that had learned to get up off its knees there could not
 # bring a foot forward under the engine's fighter (2026-12-20).
 KNEE_REST = 0.052

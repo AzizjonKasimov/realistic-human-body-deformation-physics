@@ -31,14 +31,14 @@ nothing else.
 
 -Set NAME=VALUE (several separated by commas) changes settings for every
 read-out, laid over the run's own (`RP_SET`), such as
-`ai_joint_stiffness=1.5` for tighter joints; the line's AI name then ends
+`muscle_rise=0.05` for slower muscles; the line's AI name then ends
 with the settings in brackets.
 
 .EXAMPLE
 .\tools\motion\quick_check.ps1 -Ais output\movement_ai\fixed20\ais, output\movement_ai\hips150k\ais
 
 .EXAMPLE
-.\tools\motion\quick_check.ps1 -Ais output\movement_ai\fixed20\ais -Set ai_joint_stiffness=1.5
+.\tools\motion\quick_check.ps1 -Ais output\movement_ai\fixed20\ais -Set muscle_rise=0.05
 #>
 param(
     [Parameter(Mandatory = $true)][string[]]$Ais,

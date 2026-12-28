@@ -65,9 +65,9 @@ checkout's file, unless given.
 The last commit against what is live, on nine more seeds.
 
 .EXAMPLE
-.\tools\cloud_bouts.ps1 -AgainstSet muscle_lag=0
-The last commit as it is against the same commit with muscles that follow
-their AI at once.
+.\tools\cloud_bouts.ps1 -AgainstSet muscle_rise=0.05
+The last commit as it is against the same commit with muscles that build their
+pull up more slowly.
 
 .EXAMPLE
 .\tools\cloud_bouts.ps1 -AgainstEngine origin/main -Levels easy, hard -Players idle, jabber -Style opponent -Round 15 -Seeds 1-48

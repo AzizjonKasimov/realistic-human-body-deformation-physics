@@ -20,7 +20,7 @@ The read-out, by its name or a part of it, as cargo test takes it.
 
 .PARAMETER With
 What each run is given: RP_ settings, NAME=VALUE with spaces between, such as
-"RP_SET=joint_floor_passes=0 RP_ONLY=alone". One run a value; one run with
+"RP_SET=gravity=2.8 RP_ONLY=alone". One run a value; one run with
 nothing, unless given.
 
 .PARAMETER Engine
@@ -37,9 +37,9 @@ checkout's file, unless given.
 Prints only how each run ended and where its text is.
 
 .EXAMPLE
-.\tools\cloud_readout.ps1 print_self_harm -With "RP_ONLY=alone RP_TRIES=96", "RP_ONLY=alone RP_TRIES=96 RP_SET=fighter_rib_cage=false"
-How often a fighter alone hurts itself in 96 tries, on the game's body and on
-the one before its rib cage.
+.\tools\cloud_readout.ps1 print_self_harm -With "RP_ONLY=alone RP_TRIES=96", "RP_ONLY=alone RP_TRIES=96 RP_SET=back_flesh_give=1"
+How often a fighter alone hurts itself in 96 tries, on the game's body and with
+the flesh round its back as stiff as the rest.
 
 .EXAMPLE
 .\tools\cloud_readout.ps1 print_head_impulse -Engine v0.36.0, v0.37.0, HEAD

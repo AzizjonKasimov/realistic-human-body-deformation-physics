@@ -60,7 +60,7 @@ import torch.nn.functional as F
 
 import xqc
 
-# The one AI's outputs (`one_ai::free_action_size`): each joint in
+# The one AI's outputs (`one_ai::FREE_ACTION`): each joint in
 # `profile::Hinge::ALL`'s order, the toes' two places, the trunk's two turns.
 ACTION_NAMES = [
     "lower back", "middle back", "neck", "head",

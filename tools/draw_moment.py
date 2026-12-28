@@ -9,13 +9,12 @@ MOMENTS.jsonl holds one moment a line, as the engine's print_folded_joints
 writes them with RP_DRAW=FILE (RP_JOINTS_OF=BONE and RP_JOINT_STEPS=FROM-TO
 choose the bone to follow and the steps): the floor, each fighter's skin
 outlines, every bone, and every joint with how far past its range it is
-turned and what its hold and its range's stop gave. Each chosen step is drawn
+turned, what its range's stop gave and how far it slipped. Each chosen step is drawn
 as a panel, see-through: the skin as a faint shape, the bones over it, the
 bone followed in a stronger colour, and each joint turned more than --past
-degrees beyond its range ringed in red with its name, the angle, the force
-through it, and the torque its stop gave; a joint read a tenth or more
-longer than at rest, or slipped out of place, is ringed too, with how hard
-its muscles pull. Panels are cropped to --crop (world
+degrees beyond its range ringed in red with its name, the angle, and the torque
+its stop gave; a joint that slipped out of place is ringed too, with how far and
+how hard its muscles pull. Panels are cropped to --crop (world
 pixels; default: round the followed bone) and enlarged by --scale.
 
 --below draws a second dump's same steps in a row under the first, for a
@@ -123,7 +122,6 @@ def panel(moment, crop, scale, past_least, text_font, small_font, both=False, on
             r = 1.5 * scale
             draw.ellipse([x - r, y - r, x + r, y + r], fill=BONE_EDGE)
             continue
-        stretched = joint.get("stretched", 0.0)
         if past >= past_least:
             r = 5 * scale
             draw.ellipse([x - r, y - r, x + r, y + r], outline=PAST, width=max(2, int(scale)))
@@ -133,26 +131,18 @@ def panel(moment, crop, scale, past_least, text_font, small_font, both=False, on
                     y,
                     "%s: %.0f deg past its range%s"
                     % (short(joint["name"]), past, ", slipped" if joint["slipped"] else ""),
-                    "%.0f N through it, its stop gives %.0f N m"
-                    % (joint["held_n"], abs(joint["stop_nm"])),
+                    "its stop gives %.0f N m" % abs(joint["stop_nm"]),
                 )
             )
-        elif joint["slipped"] or stretched >= 0.1:
-            # Pulled apart: read a tenth or more longer than at rest, or
-            # slipped out of place.
+        elif joint["slipped"]:
             r = 5 * scale
             draw.ellipse([x - r, y - r, x + r, y + r], outline=PAST, width=max(2, int(scale)))
             notes.append(
                 (
                     x,
                     y,
-                    "%s: reads %.0f%% longer than at rest%s"
-                    % (
-                        short(joint["name"]),
-                        stretched * 100,
-                        ", slipped out of place" if joint["slipped"] else "",
-                    ),
-                    "its muscles pull with %.0f N m" % abs(joint.get("muscles_nm", 0.0)),
+                    "%s: slipped %.0f mm out of place" % (short(joint["name"]), joint["slip_mm"]),
+                    "its muscles pull with %.0f N m" % abs(joint["muscles_nm"]),
                 )
             )
         else:

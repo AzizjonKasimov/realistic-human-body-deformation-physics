@@ -49,9 +49,9 @@ SOLE_GRIP = (0.6, 1.1)
 
 # How long the copy's muscles take to follow what the AI asks, in seconds, on
 # top of switching on (`switch_muscles`): as built, and the range it is drawn
-# from in a varied copy (`ppo.py --muscle-time` sets both). The engine's AI
-# fighters follow at once (`Materials::muscle_lag` 0) and only take the time
-# their muscles need to switch on.
+# from in a varied copy (`ppo.py --muscle-time` sets both). The engine's fighters
+# follow as the copy is built, which their skeleton's file carries
+# (`World::joint_aim`).
 MUSCLE_TIME_DEFAULT = 0.02
 MUSCLE_TIMES = (0.01, 0.05)
 
@@ -896,8 +896,8 @@ def strength_shares(v: np.ndarray, joints) -> np.ndarray:
     return speed_strength(np.concatenate([v, -v], axis=-1))
 
 
-# Muscles that switch on and off as the engine's do (`Materials::muscle_activation`,
-# `World::warm_start_joint_drives`): each way's share of its strength follows
+# Muscles that switch on and off as the engine's do (`JointDrive::activation`,
+# `World::command_muscles`): each way's share of its strength follows
 # what the joint last asked of it, rising with a time constant of 15 ms and
 # falling with one of 50 ms (Thelen 2003, OpenSim's defaults). The pair
 # (`pair_env`) switches the joints its copy names so (`Side.switching`: the
@@ -974,7 +974,7 @@ class Practice:
     load, a moment's delay), as robot makers vary theirs to carry what the AI
     learns to a real robot, and pushed now and then. Played one physics step
     at a time, so that each joint's muscles give no more than their speed
-    lets them (`muscle_speed_strength`)."""
+    lets them (`speed_strength`)."""
 
     def __init__(self, folder: Path, seed: int, vary: bool = True, punches: bool = True):
         self.f = Fighter(folder)

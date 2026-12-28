@@ -1,5 +1,5 @@
 """Carries an AI practised on a back of two rods onto a copy with a back of
-vertebrae (`Materials::fighter_spine`, `spine.rs`, 2026-12-19), so that it
+vertebrae (`spine.rs`, 2026-12-19), so that it
 goes on from what it knows rather than from nothing:
 
     .venv_mujoco\\Scripts\\python.exe -I tools\\motion\\mujoco\\respine_ai.py RUN\\policy.pt --to NEW_COPY --out NEW_RUN
