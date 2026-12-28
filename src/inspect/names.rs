@@ -402,11 +402,6 @@ pub fn measure_text(measure: Measure, value: f64, limit: f64) -> String {
         Measure::Strength => format!("{value:.2} times its strength"),
         Measure::Shear => format!("slid {value:.1} fat thicknesses (limit {limit:.1})"),
         Measure::Slip => format!("pulled {value:.0} mm off its place (limit {limit:.0} mm)"),
-        Measure::Overbend => format!(
-            "bent {:.0} degrees past its range (limit {:.0})",
-            value.to_degrees(),
-            limit.to_degrees()
-        ),
         Measure::Pressure if limit > 0.0 => format!("pressure {value:.2} (limit {limit:.2})"),
         Measure::Pressure => format!("pressure {value:.2}"),
         Measure::Damage => format!("damage {value:.2} (ruptures at {limit:.2})"),

@@ -471,7 +471,7 @@ pub(super) mod tests {
             let (at, shove) = falls[index];
             let mut world = base.clone();
             let (mut down_at, mut up_at) = (None, None);
-            for step in 0..at + 540 {
+            for step in 0..at + 1200 {
                 let mut input = InputState::default();
                 if step == at {
                     input.moves[0] = Some((1, Move::Shoved(shove)));

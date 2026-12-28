@@ -874,7 +874,7 @@ impl World {
             Subject::Joint(index),
             at,
             Some(Actor::Tool),
-            Measure::Load,
+            Measure::Strength,
             share,
             if out { 1.0 } else { SLIPS_AT },
         );

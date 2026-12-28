@@ -169,14 +169,12 @@ pub enum Measure {
     Stretch,
     /// A load in the engine's units of impulse, against a limit.
     Load,
-    /// A load as a share of a bone's strength.
+    /// A load as a share of a bone's strength, or of what puts a joint out.
     Strength,
     /// How far the skin slid over the muscle, in thicknesses of fat.
     Shear,
     /// How far muscle was pulled off its place on a bone, in millimetres.
     Slip,
-    /// How far a joint bent past its range, in radians.
-    Overbend,
     /// A pressure, as the engine scales it.
     Pressure,
     /// Damage built up, against the damage that ruptures.
