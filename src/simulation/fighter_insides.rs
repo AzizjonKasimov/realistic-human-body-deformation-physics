@@ -30,9 +30,7 @@ impl World {
         let Some(rig) = self.bodies[0].fighter.clone() else {
             return;
         };
-        let (Some(spine), Some(cage)) = (rig.spine, &rig.rib_cage) else {
-            return;
-        };
+        let (spine, cage) = (rig.spine, &rig.rib_cage);
         let px = 1.0 / self.mm_per_px();
         // The bones of the back from the sacrum up: L5 to L1, then the
         // chest's three blocks.

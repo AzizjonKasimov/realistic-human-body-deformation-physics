@@ -73,12 +73,13 @@ struct Fight {
     landings: Vec<Landing>,
 }
 
-/// Joint `hinge` of fighter `body`: its turn off the angle it was built at,
-/// the AI's aim for it (`JointDrive::aim` and `swing`, off the same angle),
-/// and whether it stands at a stop of its range.
+/// Joint `hinge` of fighter `body`: its turn off the angle it was built at, the AI's
+/// aim for it (`World::joint_aim`, off the same angle), and whether it stands at a
+/// stop of its range.
 fn read_joint(world: &World, body: usize, hinge: Hinge) -> Option<(f64, f64, bool)> {
     let rig = world.bodies.get(body)?.fighter.as_ref()?;
-    let joint = world.bone_joints.get(rig.hinge(hinge))?;
+    let index = rig.hinge(hinge);
+    let joint = world.bone_joints.get(index)?;
     let turn = crate::simulation::wrap_angle(
         crate::simulation::bone_angle(world.bones[joint.b])
             - crate::simulation::bone_angle(world.bones[joint.a])
@@ -86,7 +87,7 @@ fn read_joint(world: &World, body: usize, hinge: Hinge) -> Option<(f64, f64, boo
     );
     // The range is kept off the angle the joint was built at, as the turn.
     let at_stop = turn <= joint.min_angle + AT_STOP || turn >= joint.max_angle - AT_STOP;
-    Some((turn, joint.drive.aim + joint.drive.swing, at_stop))
+    Some((turn, world.joint_aim(index)?, at_stop))
 }
 
 /// The fight `seed` plays (`RandomMoves`, as `print_ai_fight_punches`).

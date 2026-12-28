@@ -249,7 +249,7 @@ fn moves_line(world: &World, seed: u64, step: usize, body: usize, row: &Row) -> 
         row.made
     );
     let pelvis = row.pelvis_deg * std::f64::consts::PI / 180.0;
-    let trunk = one_ai::trunk_now(world, body).unwrap_or([0.0; one_ai::TRUNK_SEEN]);
+    let trunk = one_ai::trunk_now(world, body);
     for value in [fighter.hips.0, fighter.hips.1, pelvis]
         .iter()
         .chain(&fighter.turns[..HINGES])

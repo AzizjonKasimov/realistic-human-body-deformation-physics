@@ -86,8 +86,8 @@ fn read(world: &World, body: usize, side: usize, foot: &mut Foot) {
     }
     foot.borne += 1;
     if let Some(toes) = toes {
-        foot.pressing.push(100.0 * toes.pull[0]);
-        foot.lifting.push(100.0 * toes.pull[1]);
+        foot.pressing.push(100.0 * (-toes.asked).max(0.0));
+        foot.lifting.push(100.0 * toes.asked.max(0.0));
     }
     for part in 0..3 {
         foot.newtons[part] += push[part];
@@ -171,8 +171,7 @@ fn told(values: &[f64]) -> String {
 /// Prints how the AI's fighters stand on their feet in the random fights
 /// `RP_SEEDS` names (`FROM-TO`, 1 to 12 if not), 20 s each (`cargo test
 /// --release --lib print_feet -- --ignored --nocapture`; `RP_AIS` for a run's
-/// AI, `RP_SET` for settings, `fighter_whole_feet=false` for the feet before
-/// `feet.rs`).
+/// AI, `RP_SET` for settings).
 #[test]
 #[ignore = "prints how the fighters stand on their feet; run with --ignored --nocapture"]
 fn print_feet() {
@@ -217,7 +216,7 @@ fn print_feet() {
         );
         if !foot.pressing.is_empty() {
             println!(
-                "    its toes' muscles pressing with {} percent of their strength, lifting with {}",
+                "    its toes' muscles asked to press with {} percent of their strength, to lift with {}",
                 told(&foot.pressing),
                 told(&foot.lifting),
             );
@@ -244,13 +243,10 @@ fn raise_heels(world: &mut World, pitch: f64, mut watch: impl FnMut(&World, usiz
         let raised = (step as f64 / 60.0).min(1.0);
         let pitch = pitch * raised * raised * (3.0 - 2.0 * raised);
         let mut pose = stance.pose();
-        let whole = stance == crate::profile::Stance::WholeFeet;
         for foot in &mut pose.feet {
             foot.pitch += pitch;
-            if whole {
-                foot.ball.1 = 0.0;
-                *foot = crate::profile::on_its_ball(*foot);
-            }
+            foot.ball.1 = 0.0;
+            *foot = crate::profile::on_its_ball(*foot);
         }
         pose.hips.1 += 0.066 * libm::sin(pitch);
         if let Some(mover) = world.bodies[0].mover.as_mut() {
@@ -268,9 +264,8 @@ fn raise_heels(world: &mut World, pitch: f64, mut watch: impl FnMut(&World, usiz
 
 /// Prints how a fighter's feet stand, and how they rise onto their balls as
 /// its pose raises its heels (`cargo test --release --lib print_raised_heels
-/// -- --ignored --nocapture`), on the feet before `feet.rs` and on whole ones;
-/// `RP_DRAW=FILE` writes the moments for `tools/draw_moment.py`, the first
-/// feet's steps numbered from 0 and the whole ones' from 1000.
+/// -- --ignored --nocapture`); `RP_DRAW=FILE` writes the moments for
+/// `tools/draw_moment.py`.
 #[test]
 #[ignore = "prints how the feet stand and rise; run with --ignored --nocapture"]
 fn print_raised_heels() {
@@ -278,36 +273,27 @@ fn print_raised_heels() {
     if let Some(path) = &draw {
         std::fs::write(path, "").expect("RP_DRAW names a file to write");
     }
-    for (kind, whole) in [(0, false), (1, true)] {
-        let mut settings = ai_settings();
-        settings.push(("fighter_whole_feet".to_string(), whole.to_string()));
-        let mut world = create_side_fighters_with(Materials::default(), 1.2, &settings);
-        for body in 0..2 {
-            world.bodies[body].ai = None;
-        }
-        println!("{}:", ["one stiff rod", "whole feet"][kind]);
-        raise_heels(&mut world, 0.6, |world, step| {
-            let (rig, _) = fighter_of(world, 0);
-            if step % 30 == 0 || step == 89 {
-                for side in 0..2 {
-                    println!("  step {step}, {}", foot_line(world, side));
-                }
-            }
-            if let Some(path) = &draw {
-                use std::io::Write as _;
-                let mut file = std::fs::OpenOptions::new()
-                    .append(true)
-                    .open(path)
-                    .expect("RP_DRAW names a file to write");
-                let json = crate::simulation::folded_joints::moment_json(
-                    world,
-                    step + 1000 * kind,
-                    rig.feet[1],
-                );
-                writeln!(file, "{json}").expect("write the moment");
-            }
-        });
+    let mut world = create_side_fighters_with(Materials::default(), 1.2, &ai_settings());
+    for body in &mut world.bodies {
+        body.ai = None;
     }
+    raise_heels(&mut world, 0.6, |world, step| {
+        let (rig, _) = fighter_of(world, 0);
+        if step % 30 == 0 || step == 89 {
+            for side in 0..2 {
+                println!("  step {step}, {}", foot_line(world, side));
+            }
+        }
+        if let Some(path) = &draw {
+            use std::io::Write as _;
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(path)
+                .expect("RP_DRAW names a file to write");
+            let json = crate::simulation::folded_joints::moment_json(world, step, rig.feet[1]);
+            writeln!(file, "{json}").expect("write the moment");
+        }
+    });
 }
 
 /// Where the left fighter's foot on `side` stands and what the floor bears it

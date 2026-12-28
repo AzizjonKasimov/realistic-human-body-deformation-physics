@@ -160,8 +160,7 @@ pub const BONE_SHOWS_PX: f64 = 3.0;
 
 /// How far past its range, in degrees, a joint counts as folded in a fight
 /// ([`SideFight::joints_folded`]): well past what a stop gives under the
-/// loads of a fight, and more than halfway to where a joint slips out of
-/// place (`bone_joint_subluxation_angular`, 36 degrees).
+/// loads of a fight.
 pub const JOINT_FOLDS_DEG: f64 = 20.0;
 
 /// How long after a knockout, in seconds, a fight notes how high the

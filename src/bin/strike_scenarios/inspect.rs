@@ -30,12 +30,10 @@ pub(crate) fn explain(scenario: &Scenario, why: Why) {
 
 /// The phases by which something outside the body pushes it: gravity, the
 /// floor and the world's sides, and the tool.
-const FROM_OUTSIDE: [&str; 9] = [
+const FROM_OUTSIDE: [&str; 7] = [
     "integrate",
     "world bounds",
-    "bones on the ground",
-    "foot hold",
-    "warm start: foot hold",
+    "bones at the sides",
     "hip hold",
     "warm start: hip hold",
     "tool contact",

@@ -56,7 +56,7 @@ fn print_replay() {
     world.practise_ais();
     let still: Vec<f32> = {
         let mut action = one_ai::free_action(&world, 1, &[0.0; ACTION_SIZE]);
-        action.resize(one_ai::free_action_size(&world, 1), 0.0);
+        action.resize(one_ai::FREE_ACTION, 0.0);
         action
     };
     let dt = world.materials.fixed_dt;
@@ -308,7 +308,7 @@ fn replay_line(world: &World, time: f64, action: usize) -> String {
     for foot in reading.feet {
         values.extend([foot.0, foot.1]);
     }
-    values.extend(one_ai::trunk_now(world, 0).unwrap_or([0.0; one_ai::TRUNK_SEEN]));
+    values.extend(one_ai::trunk_now(world, 0));
     values.push(if world.fighter_fallen(0) { 1.0 } else { 0.0 });
     values
         .iter()
@@ -334,7 +334,7 @@ fn print_foot_grip() {
     let still: Vec<Vec<f32>> = (0..2)
         .map(|body| {
             let mut action = one_ai::free_action(&world, body, &[0.0; ACTION_SIZE]);
-            action.resize(one_ai::free_action_size(&world, body), 0.0);
+            action.resize(one_ai::FREE_ACTION, 0.0);
             action
         })
         .collect();
@@ -446,7 +446,7 @@ fn print_blow() {
     world.practise_ais();
     let still: Vec<f32> = {
         let mut action = one_ai::free_action(&world, 1, &[0.0; ACTION_SIZE]);
-        action.resize(one_ai::free_action_size(&world, 1), 0.0);
+        action.resize(one_ai::FREE_ACTION, 0.0);
         action
     };
     let dt = world.materials.fixed_dt;

@@ -13,7 +13,7 @@
 //! bodies ([`BODIES`]), and what it reads with the fault the test is for put
 //! back. `print_judged_falls` measures both again. Tests only.
 
-use super::ai_fighters::{built_in_body, sandbox_ai, sandbox_body, trained_ai};
+use super::ai_fighters::{built_in_body, trained_ai};
 use super::*;
 
 /// Settings laid over the body the game's fighters have, as `NAME=VALUE`
@@ -60,56 +60,17 @@ impl Judged {
     }
 }
 
-/// What has [`fighters_on`] build fighters whose joints are solved one by one, and
-/// not on a skeleton solved whole (`one_skeleton.rs`), as every fighter anyone sees
-/// is since engine v0.42: for the tests of those joints, which still hold a new
-/// fighter while it settles (`fighter::settle_side_fighter`). Their arms hang on
-/// the chest itself, on no shoulder blades (`shoulders.rs`).
-pub(super) fn joint_by_joint() -> Vec<(String, String)> {
-    vec![
-        ("one_skeleton".into(), "false".into()),
-        ("fighter_shoulders".into(), "false".into()),
-    ]
-}
-
-/// Whether `changed` asks for fighters whose joints are solved one by one
-/// ([`joint_by_joint`]).
-fn by_joints(changed: &Changed) -> bool {
-    let mut last = changed
-        .iter()
-        .rev()
-        .filter(|(name, _)| name == "one_skeleton");
-    last.next().is_some_and(|(_, value)| value == "false")
-}
-
-/// The settings of the body the game's fighters have, or of one whose joints are
-/// solved one by one ([`joint_by_joint`]), with `changed` laid over them.
-pub(super) fn body_with(changed: &Changed) -> Vec<(String, String)> {
-    let mut settings = if by_joints(changed) {
-        sandbox_body()
-    } else {
-        built_in_body()
-    };
-    settings.extend_from_slice(changed);
-    settings
-}
-
 /// The game's two fighters, `spacing` body heights apart, on the body they
-/// have in the game with `changed` laid over it; or, [`joint_by_joint`], two
-/// whose joints are solved one by one, moved by the AI that learned on them.
+/// have in the game with `changed` laid over it.
 pub(super) fn fighters_on(changed: &Changed, spacing: f64) -> World {
-    let ai = if by_joints(changed) {
-        sandbox_ai()
-    } else {
-        trained_ai()
-    };
-    let settings = body_with(changed);
+    let mut settings = built_in_body();
+    settings.extend_from_slice(changed);
     let materials = Materials {
         reuse_soft_work: true,
         ..Materials::default()
     };
     let mut world = create_side_fighters_with(materials, spacing, &settings);
-    world.hand_fighters_to(ai);
+    world.hand_fighters_to(trained_ai());
     world
 }
 
@@ -132,7 +93,7 @@ const TESTS: [(&str, Test); 6] = [
     ),
     (
         "a_fighter_knocked_out_onto_a_hand_or_a_foot_keeps_its_joint_near_its_range",
-        super::stopped_ends::tests::judge_falls_onto_ends,
+        super::falls_onto_ends::judge_falls_onto_ends,
     ),
     (
         "a_fighter_shoved_over_gets_up",
@@ -153,35 +114,25 @@ const TESTS: [(&str, Test); 6] = [
 ];
 
 /// The game's body, and bodies built slightly another way: as sound, with
-/// every fall of theirs going otherwise.
-pub(super) const BODIES: [&str; 14] = [
+/// every fall of theirs going otherwise. They differ in their flesh and in how strong
+/// their ankles are: how a fighter's bones weigh and turn, and what his feet grip with,
+/// is in his skeleton's file (`one_skeleton.rs`), whatever the settings say.
+pub(super) const BODIES: [&str; 13] = [
     "",
-    // Four loose ribs, as before 2026-12-23.
-    "fighter_rib_cage=false",
-    "skull_pivot_raise_mm=16",
-    "neck_pin_hertz=22",
+    "neck_flesh_give=0.2",
     "back_flesh_give=0.5",
-    "spine_stiffness=1.4",
+    "skin_shear_modulus=220000",
+    "muscle_posture_hertz=1.8",
     "fat_shear_modulus=9000",
     "muscle_fiber_shear_modulus=4800",
     "bone_tie_hertz=33",
     "linear_drag=0.45",
-    "floor_grip=0.85",
+    "skin_thickness=0.0022",
     "subcutaneous_fat_thickness=0.009",
     // Every point of its flesh somewhere else.
     "fighter_point_spacing=11.2",
     "ankle_push_strength=120,ankle_lift_strength=120",
 ];
-
-/// Those of [`BODIES`] that `changed` can be laid over: a skeleton solved whole
-/// is of the game's body, bone for bone, and cannot move one with fewer.
-pub(super) fn bodies_for(changed: &Changed) -> Vec<&'static str> {
-    let by_joints = changed.contains(&joint_by_joint()[0]);
-    BODIES
-        .into_iter()
-        .filter(|body| by_joints || !body.contains("fighter_rib_cage=false"))
-        .collect()
-}
 
 /// Plays the tests that judge many falls ([`TESTS`]) on the game's body and
 /// on bodies built slightly another way ([`BODIES`]), and prints what each
@@ -212,7 +163,7 @@ fn print_judged_falls() {
     let tell = said("RP_TELL").is_some();
     for (name, judge) in TESTS.iter().filter(|(name, _)| name.contains(&only)) {
         println!("{name}:");
-        for body in bodies_for(&laid).into_iter().skip(part - 1).step_by(parts) {
+        for body in BODIES.into_iter().skip(part - 1).step_by(parts) {
             let mut changed =
                 crate::parse_settings(&[body.to_string()]).expect("a body's settings");
             changed.extend_from_slice(&laid);
@@ -229,5 +180,28 @@ fn print_judged_falls() {
                 println!("      {line}");
             }
         }
+    }
+}
+
+/// Each of [`BODIES`] falls another way than the game's: one whose setting nothing reads
+/// any more is the game's again, and tells nothing of how far a number wanders. Four of
+/// the thirteen were, from when the fighters' joints were read from their skeleton's file
+/// (engine v0.35) until v0.42.
+#[test]
+fn every_body_built_another_way_falls_another_way() {
+    let fallen = super::on_all_cores::all_in_order(BODIES.len(), |index| {
+        let changed = crate::parse_settings(&[BODIES[index].to_string()]).expect("its settings");
+        let mut world = fighters_on(&changed, 1.0);
+        let dt = world.materials.fixed_dt;
+        for step in 0..40 {
+            if step == 10 {
+                world.drop_fighter(0, 1.0, -40.0);
+            }
+            world.step(dt, &InputState::default(), crate::scenarios::SCENARIO_WIDTH);
+        }
+        crate::inspect::digest(&world)
+    });
+    for (body, digest) in BODIES.iter().zip(&fallen).skip(1) {
+        assert_ne!(*digest, fallen[0], "{body} falls as the game's body does");
     }
 }

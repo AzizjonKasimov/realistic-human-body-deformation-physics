@@ -137,7 +137,7 @@
 //!                                     run's ais/) in place of those built in
 //!   --set NAME=VALUE[,NAME=VALUE...]  change any setting of `Materials` from its
 //!                                     default for every world played (gravity,
-//!                                     bone_joint_hertz, ...), to try a value
+//!                                     bone_tie_hertz, ...), to try a value
 //!                                     without rebuilding; repeatable
 //!   --try NAME[,NAME...]              switch the experiments named on
 //!                                     (`trying("name")` in the code), as the

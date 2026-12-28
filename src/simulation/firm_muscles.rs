@@ -535,7 +535,7 @@ impl World {
     /// The muscles of a fighter's trunk, facing right: the belly's and the lower
     /// back's, the buttocks, and those over the chest, before and behind.
     fn muscles_of_trunk(&self, rig: &Rig) -> Vec<Laid> {
-        let back = rig.back_bones();
+        let back = rig.spine.bones;
         let chest = rig.chest_bones();
         let first = back.iter().position(|&bone| bone == chest[0]).unwrap_or(1);
         let (lower, upper) = back.split_at(first);
@@ -661,7 +661,7 @@ impl World {
                 return [0.0; 2];
             }
             let speed = JointTurn::of(joint, &self.bones).speed(&self.bones, h);
-            let gives = drive.can_give(speed, true, true);
+            let gives = drive.can_give(speed);
             [0, 1].map(|way| (tone * gives[way] * drive.muscles[way].capacity()).clamp(0.0, 1.0))
         })
     }

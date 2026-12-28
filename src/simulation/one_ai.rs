@@ -34,13 +34,12 @@ pub const MOVES: [Clip; 5] = [
 /// from then on.
 const MOVE_AGE_MOST: f64 = 2.0;
 
-/// How many numbers the one AI sees at least: its body (45), the move (5), the move's age (1), and the other's
-/// jaw (3).
-pub const FREE_OBSERVATION: usize = 5 + 2 * POSE_JOINTS + 8 + MOVES.len() + 1 + 3;
+/// How many numbers the one AI sees at least: its body (45), its trunk's turn, the
+/// move (5), the move's age (1), and the other's jaw (3).
+pub const FREE_OBSERVATION: usize = 5 + 2 * POSE_JOINTS + 8 + TRUNK_SEEN + MOVES.len() + 1 + 3;
 
-/// How many more numbers the one AI sees of a fighter whose trunk turns
-/// (`trunk_now`): how far its pelvis and each shoulder are turned, and how
-/// fast. They come after its feet and fists.
+/// How many of them are its trunk's (`trunk_now`): how far its pelvis and each
+/// shoulder are turned, and how fast. They come after its feet and fists.
 pub const TRUNK_SEEN: usize = 6;
 
 /// How many more numbers the one AI sees with
@@ -240,47 +239,36 @@ pub(crate) fn free_turns(world: &World, body: usize, action: &[f32]) -> [f64; AC
     turns
 }
 
-/// Whether side-view fighter `body` stands on whole feet, whose toes' own
-/// muscles the AI's action works (`toes_asked`).
-pub(crate) fn whole_feet(world: &World, body: usize) -> bool {
-    world.bodies[body]
-        .fighter
-        .as_ref()
-        .is_some_and(|rig| rig.toes.is_some())
-}
-
 /// What the one AI's action asks of the toes of a fighter on whole feet, the
 /// lead foot's first, in the toes' two places after the joints': -1 presses
 /// them down their hardest, 1 lifts them, 0 leaves them to their spring
 /// (`feet.rs`), as an AI that never learned to use them does. None for a
 /// fighter on other feet.
-pub(crate) fn toes_asked(world: &World, body: usize, action: &[f32]) -> Option<[f64; 2]> {
-    whole_feet(world, body).then(|| {
-        [0, 1].map(|side| {
-            action
-                .get(POSE_JOINTS + side)
-                .map_or(0.0, |&asked| f64::from(asked).clamp(-1.0, 1.0))
-        })
+pub(crate) fn toes_asked(action: &[f32]) -> [f64; 2] {
+    [0, 1].map(|side| {
+        action
+            .get(POSE_JOINTS + side)
+            .map_or(0.0, |&asked| f64::from(asked).clamp(-1.0, 1.0))
     })
 }
 
 /// How many numbers the one AI's action holds past its joints' and its
-/// toes' places for a fighter whose trunk turns (one built in a boxer's
-/// stance, `Materials::boxer_stance`): how far it turns its pelvis and its
-/// chest (`trunk_turns`). They come after the toes' two places whether or
-/// not its feet have toes, so that an AI that learned to turn toes (18
-/// numbers) is never taken for one turning a trunk: a stiff foot's fighter
-/// leaves the toes' places unread. Seen from the side, a body turns by its hips and
+/// toes' places for its trunk: how far it turns its pelvis and its
+/// chest (`trunk_turns`). Seen from the side, a body turns by its hips and
 /// shoulders sliding forward and back past each other, the hips leading:
 /// 2D game rigs turn a figure that way, and a chest turned over hips left
 /// square reads as a twisted spine.
 pub const TRUNK_AIMS: usize = 2;
 
-/// How many numbers more an action holds for a fighter with shoulders
-/// (`shoulders.rs`): how far each of its shoulder blades goes forward or back on
-/// the ribs by itself, the lead one's first, besides where the trunk's turn takes
-/// both. An AI from before them gives none, and moves none.
+/// How many numbers more it holds for the shoulders (`shoulders.rs`): how far each
+/// of its shoulder blades goes forward or back on the ribs by itself, the lead one's
+/// first, besides where the trunk's turn takes both. An AI from before them gives
+/// none, and moves none.
 pub const BLADE_AIMS: usize = 2;
+
+/// How many numbers the one AI's action holds: each joint's turn (`free_turns`), the
+/// toes' places (`toes_asked`), the trunk's turns (`trunk_turns`) and the blades'.
+pub const FREE_ACTION: usize = ACTION_SIZE + TRUNK_AIMS + BLADE_AIMS;
 
 /// How far the one AI turns a fighter's pelvis, as `Pose::hip_turn` counts
 /// it, from side-on with the rear hip forward to side-on with the lead hip
@@ -296,34 +284,6 @@ const HIP_TURNS: (f64, f64) = (-0.05, 0.05);
 /// without slipping out of place (`recorded::SHOULDER_BACK_MOST`).
 const CHEST_TURNED_IN: [f64; 2] = [-0.055, 0.135];
 const CHEST_TURNED_OUT: [f64; 2] = [0.045, -0.020];
-
-/// Whether side-view fighter `body`'s trunk turns: its hips slide along its
-/// pelvis as its pelvis turns (`fighter::Rig::hip_slide`).
-pub(crate) fn turns_trunk(world: &World, body: usize) -> bool {
-    world.bodies[body]
-        .fighter
-        .as_ref()
-        .is_some_and(|rig| rig.hip_slide.is_some())
-}
-
-/// How many numbers the one AI's action holds for side-view fighter `body`:
-/// each joint's turn (`free_turns`) and, for a fighter whose trunk turns, the toes' places and the
-/// trunk's turns after them (`trunk_turns`).
-pub(crate) fn free_action_size(world: &World, body: usize) -> usize {
-    if has_shoulders(world, body) {
-        ACTION_SIZE + TRUNK_AIMS + BLADE_AIMS
-    } else if turns_trunk(world, body) {
-        ACTION_SIZE + TRUNK_AIMS
-    } else {
-        POSE_JOINTS
-    }
-}
-
-/// Whether side-view fighter `body` has shoulders whose blades its AI moves
-/// (`BLADE_AIMS`).
-fn has_shoulders(world: &World, body: usize) -> bool {
-    world.shoulders_of(body).is_some()
-}
 
 /// How the trunk of a fighter with shoulders, built with them `lay` forward of the
 /// chest's middle, does what turning its chest all the way in (or out) asks
@@ -351,14 +311,6 @@ pub(super) fn chest_turns(lay: [f64; 2], inward: bool) -> (f64, f64) {
 /// the blades (`BLADE_AIMS`): 1 as much farther forward as a blade goes, -1 as much
 /// farther back, 0 where the chest's turn has it.
 fn slides_with_blades(world: &World, body: usize, chest: f64, action: &[f32]) -> [[f64; 2]; 2] {
-    if !has_shoulders(world, body) {
-        let slide = if chest >= 0.0 {
-            CHEST_TURNED_IN.map(|most| most * chest)
-        } else {
-            CHEST_TURNED_OUT.map(|most| -most * chest)
-        };
-        return [slide, [0.0; 2]];
-    }
     let (rig, _) = fighter_of(world, body);
     let (turned, both) = chest_turns(rig.stance.pose().shoulders, chest >= 0.0);
     let (turned, both) = (turned * chest.abs(), both * chest.abs());
@@ -375,15 +327,14 @@ fn slides_with_blades(world: &World, body: usize, chest: f64, action: &[f32]) ->
     [[turned + blades[0], blades[1] - turned], blades]
 }
 
-/// How far the one AI's action turns side-view fighter `body`'s trunk, for
-/// a fighter whose trunk turns and an action with the numbers for it, after
-/// its joints' and toes' places (`free_action_size`): the first its pelvis,
-/// 0 as its stance turns it, 1 and -1 the ends of `HIP_TURNS`; the second
-/// its chest, 0 as its stance holds it, 1 turned in all the way
-/// (`CHEST_TURNED_IN`) and -1 out (`CHEST_TURNED_OUT`). None leaves the
-/// trunk as the stance turns it.
+/// How far the one AI's action turns side-view fighter `body`'s trunk, for an action
+/// with the numbers for it, after its joints' and toes' places (`FREE_ACTION`): the
+/// first its pelvis, 0 as its stance turns it, 1 and -1 the ends of `HIP_TURNS`; the
+/// second its chest, 0 as its stance holds it, 1 turned in all the way
+/// (`CHEST_TURNED_IN`) and -1 out (`CHEST_TURNED_OUT`). None leaves the trunk as the
+/// stance turns it.
 pub(crate) fn trunk_turns(world: &World, body: usize, action: &[f32]) -> Option<Trunk> {
-    if !turns_trunk(world, body) || action.len() < ACTION_SIZE + TRUNK_AIMS {
+    if action.len() < ACTION_SIZE + TRUNK_AIMS {
         return None;
     }
     let (rig, _) = fighter_of(world, body);
@@ -409,25 +360,22 @@ pub(crate) fn trunk_turns(world: &World, body: usize, action: &[f32]) -> Option<
     })
 }
 
-/// How far side-view fighter `body`'s trunk is turned now and how fast it
-/// turns, for a fighter whose trunk turns (`turns_trunk`): where its lead
-/// hip sits along the pelvis from the hips' middle (`Pose::hip_turn`), and
-/// how far each shoulder has slid across the chest from where its stance
-/// holds it (`Pose::shoulders`), ten times body heights; then how fast each
-/// slides, in body heights a second. The seats slide toward the AI's aim no
-/// faster than a trunk turns (`mover::TRUNK_SHOULDER_SPEED`,
-/// `TRUNK_SHOULDER_PICKUP`), so the AI sees where its trunk has got to, as
-/// it sees its joints' turns and speeds.
-pub(crate) fn trunk_now(world: &World, body: usize) -> Option<[f64; TRUNK_SEEN]> {
+/// How far side-view fighter `body`'s trunk is turned now and how fast it turns:
+/// where its lead hip sits along the pelvis from the hips' middle
+/// (`Pose::hip_turn`), and how far each shoulder has slid across the chest from
+/// where its stance holds it (`Pose::shoulders`), ten times body heights; then how
+/// fast each slides, in body heights a second. They slide toward the AI's aim no
+/// faster than a trunk turns (`mover::TRUNK_HIP_SPEED`, `shoulder_muscles.rs`), so
+/// the AI sees where its trunk has got to, as it sees its joints' turns and speeds.
+pub(crate) fn trunk_now(world: &World, body: usize) -> [f64; TRUNK_SEEN] {
     let (rig, frame) = fighter_of(world, body);
-    let hip_slide = rig.hip_slide?;
     let stance = rig.stance.pose();
     let slid = |hinge: Hinge, built: Vec2, slide: Vec2| {
         let joint = &world.bone_joints[rig.hinge(hinge)];
         let seat = dot(subtract(joint.seat, built), slide) / frame.height;
         (seat, dot(joint.seat_speed, slide) / frame.height)
     };
-    let (hip, hip_speed) = slid(Hinge::Hip(Side::Lead), rig.hip_seats[0], hip_slide);
+    let (hip, hip_speed) = slid(Hinge::Hip(Side::Lead), rig.hip_seats[0], rig.hip_slide);
     let (lead, lead_speed) = slid(
         Hinge::Shoulder(Side::Lead),
         rig.shoulder_seats[0],
@@ -438,14 +386,14 @@ pub(crate) fn trunk_now(world: &World, body: usize) -> Option<[f64; TRUNK_SEEN]>
         rig.shoulder_seats[1],
         rig.shoulder_slide,
     );
-    Some([
+    [
         10.0 * (stance.hip_turn + hip),
         10.0 * lead,
         10.0 * rear,
         hip_speed,
         lead_speed,
         rear_speed,
-    ])
+    ]
 }
 
 /// How a side-view fighter stood at one step, for the speeds the one AI
@@ -514,16 +462,14 @@ pub(crate) fn free_action(world: &World, body: usize, turns: &[f64; ACTION_SIZE]
         .collect()
 }
 
-/// What the one AI sees of side-view fighter `body`, making its move
-/// `clip` (`MOVES`) begun `move_age` seconds ago: how its hips stand
-/// and how fast they move against `previous`, how it stood an action ago (a
-/// fighter just begun sees itself still); how its pelvis and chest lean;
-/// each joint's turn and speed; where its feet and fists are from its hips;
-/// how far its trunk
-/// is turned and how fast, if it turns (`trunk_now`); with
-/// `Materials::ai_present_speeds`, the speeds as the solver carries them on
-/// and how fast its pelvis and chest lean (`present_motion`); the move, one
-/// number each, and the move's age; and whether there is another fighter,
+/// What the one AI sees of side-view fighter `body`, making its move `clip`
+/// (`MOVES`) begun `move_age` seconds ago: how its hips stand and how fast they move
+/// against `previous`, how it stood an action ago (a fighter just begun sees itself
+/// still); how its pelvis and chest lean; each joint's turn and speed; where its
+/// feet and fists are from its hips; how far its trunk is turned and how fast
+/// (`trunk_now`); with `Materials::ai_present_speeds`, the speeds as the solver
+/// carries them on and how fast its pelvis and chest lean (`present_motion`); the
+/// move, one number each, and the move's age; and whether there is another fighter,
 /// and where its jaw is from the hips (`jaw`, in `body`'s own frame).
 pub(crate) fn free_observation(
     world: &World,
@@ -540,7 +486,7 @@ pub(crate) fn free_observation(
     let (rig, frame) = fighter_of(world, body);
     let pelvis = &world.bones[rig.pelvis];
     let (waist, neck) = world.chest_ends(&rig);
-    let mut out = Vec::with_capacity(FREE_OBSERVATION + TRUNK_SEEN + PRESENT_SEEN);
+    let mut out = Vec::with_capacity(FREE_OBSERVATION + PRESENT_SEEN);
     // The speeds over the world's last step, or as the change over the last
     // action (`Materials::ai_present_speeds`; a fighter with no step behind
     // it yet, as before).
@@ -576,9 +522,7 @@ pub(crate) fn free_observation(
         out.push((fighter.fists[side].0 - fighter.hips.0) as f32);
         out.push((fighter.fists[side].1 - fighter.hips.1) as f32);
     }
-    if let Some(trunk) = trunk_now(world, body) {
-        out.extend(trunk.map(|value| value as f32));
-    }
+    out.extend(trunk_now(world, body).map(|value| value as f32));
     if present_speeds {
         let leans = present.map_or([0.0; PRESENT_SEEN], |(_, _, leans)| leans);
         out.extend(leans.map(|speed| (speed * 0.1) as f32));

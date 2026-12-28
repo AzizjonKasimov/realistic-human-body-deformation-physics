@@ -530,16 +530,6 @@ pub(crate) fn foot_outlines(joints: &Joints, side: Side) -> [Vec<Place>; 2] {
     [placed(&FOOT_BONES_MM), placed(&TOES_BONES_MM)]
 }
 
-/// How high a foot's bone's heel end and ball end stand above the floor with
-/// the foot flat on it, in body heights, before the sole is pressed
-/// (`simulation::fighter::foot_levels`).
-pub(crate) fn foot_ends_above_floor() -> (f64, f64) {
-    (
-        ANKLE_HEIGHT + FOOT_HEEL_END.1,
-        ANKLE_HEIGHT + FOOT_BALL_END.1,
-    )
-}
-
 /// A joint of the figure, between two of its bones.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Hinge {
@@ -671,6 +661,7 @@ pub(crate) fn upright() -> Pose {
 /// knees a little bent, the trunk leaning in with the chin down, the rear
 /// heel off the floor, the lead fist out in front of the face and the rear
 /// fist by the chin, the elbows down in front of the ribs.
+#[cfg(test)]
 pub(crate) fn square_stance() -> Pose {
     let mut pose = Pose {
         hips: (0.0, 0.495),
@@ -700,21 +691,20 @@ pub(crate) fn square_stance() -> Pose {
 }
 
 /// A boxer's stance, which the game's fighters are built in and stand in
-/// (`Stance::Boxer`, `Materials::boxer_stance`), and which the recordings
-/// their AI learned from are laid on: as the recorded boxer stands at the start of
-/// every take (ACCAD's Male 2, `src/recorded`), the hips between the feet
-/// and turned side-on, the hip joints 0.065 to 0.077 body heights apart
-/// along the floor where [`square_stance`]'s are 0.020 (about 45 degrees from
-/// square: AIBA's coaches' manual turns a stance about 45), and the rear
-/// leg reaching back from the hip nearly straight, its thigh 10 to 20
-/// degrees behind the hip, where [`square_stance`]'s rear leg folds forward
-/// under the hips, its knee bent 46 degrees and its ankle turned 21 degrees
-/// up, 2 from the end of its range, so that every recorded step asked it past
-/// that end (`recorded_moves::print_recording_ranges`). The rear foot stands on
-/// its ball with its heel up (the manual: the rear heel a little up), which
-/// lifts its ankle, so the rear leg reaches 0.22 body heights back to keep
-/// the knee bent about 27 degrees and the ankle turned 10 up. The lead foot
-/// stands a little nearer, so that the weight lies between the feet.
+/// (`Stance::WholeFeet`), and which the recordings their AI learned from are laid
+/// on: as the recorded boxer stands at the start of every take (ACCAD's Male 2,
+/// `src/recorded`), the hips between the feet and turned side-on, the hip joints
+/// 0.065 to 0.077 body heights apart along the floor where [`square_stance`]'s are
+/// 0.020 (about 45 degrees from square: AIBA's coaches' manual turns a stance about
+/// 45), and the rear leg reaching back from the hip nearly straight, its thigh 10 to
+/// 20 degrees behind the hip, where [`square_stance`]'s rear leg folds forward under
+/// the hips, its knee bent 46 degrees and its ankle turned 21 degrees up, 2 from the
+/// end of its range, so that every recorded step asked it past that end
+/// (`recorded_moves::print_recording_ranges`). The rear foot stands on its ball with
+/// its heel up (the manual: the rear heel a little up), which lifts its ankle, so
+/// the rear leg reaches 0.22 body heights back to keep the knee bent about 27
+/// degrees and the ankle turned 10 up. The lead foot stands a little nearer, so that
+/// the weight lies between the feet.
 pub(crate) fn boxer_stance() -> Pose {
     let mut pose = Pose {
         hips: (0.0, 0.510),
@@ -742,19 +732,20 @@ pub(crate) fn boxer_stance() -> Pose {
     pose
 }
 
-/// The stance a side-view fighter is built in and stands in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+/// A stance a side-view figure stands in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stance {
-    /// The hips square to the opponent ([`square_stance`]): a fighter's built
-    /// without `Materials::boxer_stance`.
-    #[default]
+    /// The hips square to the opponent ([`square_stance`]), as the sketches have a
+    /// figure and some read-outs lay the recordings.
+    #[cfg(test)]
     Square,
     /// A boxer's, the hips turned side-on and the rear leg reaching back
-    /// ([`boxer_stance`]): the game's fighters' (`Materials::boxer_stance`).
+    /// ([`boxer_stance`]).
     Boxer,
-    /// The boxer's on whole feet (`Materials::fighter_whole_feet`): each foot
-    /// stands on its ball, which lies further back than the tip a stiff foot
-    /// stands on, so that its heel lifts the ankle less ([`on_its_ball`]).
+    /// The boxer's on whole feet (`simulation/feet.rs`), in which every fighter is
+    /// built and stands: each foot stands on its ball, which lies further back than
+    /// the tip a stiff foot stands on, so that its heel lifts the ankle less
+    /// ([`on_its_ball`]).
     WholeFeet,
 }
 
@@ -762,18 +753,9 @@ impl Stance {
     #[cfg(test)]
     pub(crate) const ALL: [Stance; 2] = [Stance::Square, Stance::Boxer];
 
-    /// The stance a fighter built with `boxer` (`Materials::boxer_stance`)
-    /// stands in.
-    pub(crate) fn of(boxer: bool) -> Stance {
-        if boxer {
-            Stance::Boxer
-        } else {
-            Stance::Square
-        }
-    }
-
     pub(crate) fn pose(self) -> Pose {
         match self {
+            #[cfg(test)]
             Stance::Square => square_stance(),
             Stance::Boxer => boxer_stance(),
             Stance::WholeFeet => {
@@ -786,11 +768,6 @@ impl Stance {
         }
     }
 
-    /// Whether it is a boxer's, on either kind of feet.
-    pub(crate) fn is_boxers(self) -> bool {
-        self != Stance::Square
-    }
-
     #[cfg(test)]
     pub(crate) fn index(self) -> usize {
         match self {
@@ -801,15 +778,9 @@ impl Stance {
 }
 
 /// Where the ball of a foot stands, under its flesh on the floor, whose bone
-/// lies from `heel` to `ball`, a `whole` foot's or a stiff one's: their bones
-/// lie at other angles in the foot, and one read as the other stood a man's
-/// fighter 9 mm further forward than it did.
-pub(crate) fn ball_under(heel: Place, ball: Place, whole: bool) -> Place {
-    let [heel_end, ball_end] = if whole {
-        [WHOLE_FOOT_HEEL, BALL]
-    } else {
-        [FOOT_HEEL_END, FOOT_BALL_END]
-    };
+/// lies from `heel` to `ball`.
+pub(crate) fn ball_under(heel: Place, ball: Place) -> Place {
+    let [heel_end, ball_end] = [WHOLE_FOOT_HEEL, BALL];
     let way = |v: Place| libm::atan2(v.1, v.0);
     let pitch = wrap(way(minus(ball_end, heel_end)) - way(minus(ball, heel)));
     let ankle = minus(heel, leaned(heel_end, pitch));

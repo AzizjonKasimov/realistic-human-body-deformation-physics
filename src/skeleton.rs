@@ -1,12 +1,10 @@
 //! A fighter's skeleton solved all at once, the way MuJoCo solves it.
 //!
-//! The engine solves its bodies joint by joint: each joint is a soft tie
-//! between two bones that can part, and a push on a light bone alone flings
-//! it (`simulation/sides.rs`). Here a skeleton is counted by its joints'
-//! turns instead, so its joints cannot part, and every step solves the bones'
-//! weight, the muscles, the joints' ends and the contacts together, so a push
-//! on a toe is borne by the whole body. It is the skeleton the movement AI
-//! practises in (`tools/motion/mujoco`), moved in the game as it is there.
+//! A skeleton is counted by its joints' turns, not by where each bone lies, so its
+//! joints cannot part, and every step solves the bones' weight, the muscles, the
+//! joints' ends and the contacts together, so a push on a toe is borne by the whole
+//! body. It is the skeleton the movement AI practises in (`tools/motion/mujoco`),
+//! moved in the game as it is there.
 //!
 //! What MuJoCo does is rebuilt from its source (4.1.0, Copyright DeepMind
 //! Technologies Limited, Apache License 2.0, `LICENSES/MuJoCo-Apache-2.0.txt`),

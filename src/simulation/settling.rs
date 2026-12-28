@@ -1,5 +1,4 @@
-//! What holds a side-view fighter up while it settles: as its body is built
-//! and its muscles learn its weight (`fighter.rs`), and for the first second
+//! What holds a side-view fighter up while it settles, for the first second
 //! of a fight, until its AI takes it (`ai_fighters.rs`). From then on only
 //! its own muscles keep it up.
 //!
@@ -197,8 +196,8 @@ impl World {
         [subtract(sacrum, scale(up, gap)), hips]
     }
 
-    /// Whether side-view fighter `body`'s hips are held now: while its body
-    /// is built, and until something moves it or it goes down.
+    /// Whether side-view fighter `body`'s hips are held now: until something moves it
+    /// or it goes down.
     pub(super) fn hips_held(&self, body: usize) -> bool {
         self.bodies.get(body).is_some_and(|state| {
             state.fighter.is_some()
@@ -299,7 +298,7 @@ impl World {
         let ends: Vec<f64> = feet
             .iter()
             .flat_map(|foot| {
-                let contacts = self.foot_contacts(&self.foot_holds[foot.hold], true);
+                let contacts = self.foot_contacts(&self.foot_holds[foot.hold]);
                 let none = !contacts.iter().any(|&(_, touches)| touches);
                 contacts
                     .into_iter()
@@ -346,22 +345,20 @@ impl World {
             .iter()
             .position(|hold| hold.bone == rig.feet[s])?;
         let hold = &self.foot_holds[index];
-        if hold.lifted == [true; 2]
-            || !self
-                .foot_contacts(hold, true)
-                .iter()
-                .any(|&(_, touches)| touches)
-        {
+        if hold.knocked_off || !(self.foot_contacts(hold).iter()).any(|&(_, touches)| touches) {
+            return None;
+        }
+        let ankle = rig.hinge(Hinge::Ankle(side));
+        let joint = &self.bone_joints[ankle];
+        let shin = &self.bones[joint.a];
+        if !self.holds_sides(ankle) || self.bone_pieces.get(joint.a)?.is_none() {
             return None;
         }
         Some(PlantedFoot {
             side,
             hold: index,
-            ankle: self
-                .joint_sides
-                .get(rig.hinge(Hinge::Ankle(side)))?
-                .as_ref()?
-                .anchor(),
+            // Where the shin has it as the substep begins.
+            ankle: joint_seat(joint, shin, shin.previous_a, shin.previous_b),
             foot: self.foot_pieces.get(index)?.clone()?,
             thigh: self.bone_pieces.get(rig.thighs[s])?.clone()?,
         })

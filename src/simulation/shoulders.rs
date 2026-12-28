@@ -1,5 +1,4 @@
-//! A fighter's shoulders (`Materials::fighter_shoulders`): what joins each arm to
-//! the chest.
+//! A fighter's shoulders: what joins each arm to the chest.
 //!
 //! Until then an arm hung on a place on the chest that slid forward and back as it
 //! was told, pushed by as much as 4,000 N that nothing in the body gave and that
@@ -26,9 +25,6 @@
 //!   the shape has it wherever the blade has slid ([`World::shape_shoulders`]). So
 //!   it is struck, bruised and torn as any other flesh, and pulls on nothing as
 //!   the shoulder slides.
-//!
-//! A fighter on joints solved one by one has the blades fixed on his chest, sliding
-//! with the places his arms hang on.
 
 use super::fatigue::{MuscleGroup, SHOULDER};
 use super::fighter::Rig;
@@ -230,23 +226,11 @@ impl Shoulders {
         self.sides.iter_mut().for_each(Shoulder::mirror);
     }
 
-    /// How far the trunk's turn has brought the lead shoulder forward, and the rear one
-    /// back, from where they were built, in body heights: with nothing that turns it by
-    /// itself, half of how far apart the two have slid.
-    fn turned(&self, joints: &[BoneJoint], metres: f64, by_itself: bool) -> f64 {
-        let height = self.sides[0].height;
-        if by_itself {
-            return self.chain.turned / (height * metres);
-        }
-        let [lead, rear] = [0, 1].map(|side| self.sides[side].slid(joints).0);
-        0.5 * (lead - rear) / height
-    }
-
-    /// How far forward each shoulder lies for the trunk being turned, from where it does
-    /// with that square, in body heights.
-    fn brought(&self, joints: &[BoneJoint], metres: f64, by_itself: bool) -> [f64; 2] {
+    /// How far forward the trunk's turn has brought each shoulder from where it lies
+    /// with that square, in body heights, a pixel being `metres` long.
+    fn brought(&self, metres: f64) -> [f64; 2] {
         let lay = 0.5 * (self.sides[0].lay - self.sides[1].lay);
-        let turned = lay + self.turned(joints, metres, by_itself);
+        let turned = lay + self.chain.turned / (self.sides[0].height * metres);
         [turned, -turned]
     }
 }
@@ -381,9 +365,6 @@ pub(super) fn add_bones(
 /// where they lie: out of the whole sheet it is in, a head weighed 9% less, and a blow
 /// knocked it about by as much more.
 pub(super) fn take_from_the_chest(world: &mut World, rig: &Rig, joints: &Joints) {
-    if rig.girdle.is_none() {
-        return;
-    }
     // Whole from the height of the shoulders' joints down to where their flesh ends, and
     // less over the 6 cm above and below that, in body heights.
     let (high, low, fades) = (0.0, -12.0 / 175.0, 6.0 / 175.0);
@@ -414,9 +395,7 @@ impl World {
     /// Gives a fighter just built, facing right, with the figure's joints at
     /// `joints`, its shoulders: how the flesh of each lies wherever it slides.
     pub(super) fn give_shoulders(&mut self, rig: &Rig, joints: &Joints) {
-        let Some(girdle) = rig.girdle else {
-            return;
-        };
+        let girdle = rig.girdle;
         let flesh = shoulder::Flesh::new();
         let height = rig.height;
         let sides = Side::BOTH.map(|side| {
@@ -546,22 +525,14 @@ impl World {
         self.shoulders.iter().position(|of| of.body == body)
     }
 
-    /// Whether the skeleton moves the shoulder blades by themselves, their muscles
-    /// pushing them; else each goes with the place its arm hangs on.
-    fn blades_move(&self) -> bool {
-        self.one_skeleton.is_some()
-    }
-
-    /// Puts each shoulder's bones that move as part of the chest where the shoulder
-    /// has slid to and the trunk has turned: its collarbone, and its blade where no
-    /// skeleton moves that by itself.
+    /// Puts each shoulder's collarbone where the shoulder has slid to and the trunk
+    /// has turned, and its blade while no skeleton moves that.
     ///
     /// Turned, the chest takes the breastbone round with it, and so the collarbone's
     /// inner end back. Left where it was built that end came out through the throat of
     /// a fighter fallen on his head, one time in 120 (2026-12-27).
     pub(super) fn slide_girdles(&mut self) {
         let metres = self.mm_per_px() * 0.001;
-        let by_themselves = self.blades_move();
         for (index, side) in self.both_of_each() {
             let of = &self.shoulders[index];
             let shoulder = &of.sides[side];
@@ -575,7 +546,7 @@ impl World {
             };
             let (blade, collarbone) = (shoulder.blade, shoulder.collarbone);
             let [a, b] = shoulder.blade_lay.map(|at| moved(at, (by, 0.0)));
-            let turned = of.brought(&self.bone_joints, metres, by_themselves)[side];
+            let turned = of.brought(metres)[side];
             let seen = shoulder::collarbone_ends(shoulder.lay + by / shoulder.height, turned);
             let [inner, outer] = [0, 1].map(|end| {
                 let (now, built) = (seen[end], shoulder.collarbone_seen[end]);
@@ -803,20 +774,15 @@ impl World {
         }
     }
 
-    /// Whether the muscles of its shoulders move body `body`'s, which are then told
-    /// where to go: `turned` the way the trunk's turn is to bring the lead one forward
-    /// and the rear one back from where they were built, and `blades` how far each blade
-    /// is to go on the ribs, in body heights. Else the caller slides them there.
-    pub(super) fn aim_shoulders(&mut self, body: usize, turned: f64, blades: [f64; 2]) -> bool {
-        if !self.blades_move() {
-            return false;
+    /// Tells the muscles of body `body`'s shoulders where to take them: `turned` the
+    /// way the trunk's turn is to bring the lead one forward and the rear one back
+    /// from where they were built, and `blades` how far each blade is to go on the
+    /// ribs, in body heights.
+    pub(super) fn aim_shoulders(&mut self, body: usize, turned: f64, blades: [f64; 2]) {
+        if let Some(index) = self.shoulders_of(body) {
+            let metres = self.shoulders[index].sides[0].height * self.mm_per_px() * 0.001;
+            self.shoulders[index].told = [turned, blades[0], blades[1]].map(|far| far * metres);
         }
-        let Some(index) = self.shoulders_of(body) else {
-            return false;
-        };
-        let metres = self.shoulders[index].sides[0].height * self.mm_per_px() * 0.001;
-        self.shoulders[index].told = [turned, blades[0], blades[1]].map(|far| far * metres);
-        true
     }
 
     /// Lets a fallen fighter's shoulders lie where they are (`let_fallen_joints_be`).
@@ -885,7 +851,7 @@ impl World {
         let side = of.sides.iter().position(own)?;
         let shoulder = &of.sides[side];
         let metres = self.mm_per_px() * 0.001;
-        let turned = of.brought(&self.bone_joints, metres, self.blades_move())[side];
+        let turned = of.brought(metres)[side];
         let bones = shoulder::bones(
             shoulder.lay + shoulder.slid(&self.bone_joints).0 / shoulder.height,
             turned,
@@ -1063,41 +1029,33 @@ mod tests {
     }
 
     /// The shoulders' weight comes out of the chest between them: a fighter's head and
-    /// belly weigh what they did without, and he does.
+    /// belly weigh what they did before he had any, and so does he.
     #[test]
     fn shoulders_weigh_out_of_the_chest() {
-        let weighs = |shoulders: bool| {
-            // (On joints solved one by one: the skeleton solved whole is the one with
-            // shoulders.)
-            let changed = [
-                ("fighter_shoulders".to_string(), shoulders.to_string()),
-                ("one_skeleton".to_string(), "false".to_string()),
-            ];
-            let world = crate::simulation::many_falls::fighters_on(&changed, 0.78);
-            let rig = world.bodies[0].fighter.as_ref().expect("a fighter");
-            let (head, belly) = (world.bones[rig.skull], world.bones[rig.lumbar]);
-            let near = |bone: BoneSegment| -> f64 {
-                (world.points.iter())
-                    .filter(|point| point.body == 0 && point.sheet == bone.sheet)
-                    .filter(|point| {
-                        distance_to_segment(point.home, bone.home_a, bone.home_b) < 25.0
-                    })
-                    .map(|point| point.mass * soft::KG_PER_MASS)
-                    .sum()
-            };
-            let flesh: f64 = (world.points.iter())
-                .filter(|point| point.body == 0)
-                .map(|point| point.mass)
-                .sum();
-            let bones: f64 = (world.bones.iter())
-                .filter(|bone| bone.body == 0)
-                .map(|bone| bone.mass)
-                .sum();
-            [near(head), near(belly), (flesh + bones) * soft::KG_PER_MASS]
+        // His head, his belly, and all of him, in kilograms, before
+        // `take_from_the_chest` (2026-12-28).
+        const WITHOUT: [f64; 3] = [3.21, 5.36, 72.50];
+        let world = crate::simulation::many_falls::fighters_on(&[], 0.78);
+        let rig = world.bodies[0].fighter.as_ref().expect("a fighter");
+        let (head, belly) = (world.bones[rig.skull], world.bones[rig.lumbar]);
+        let near = |bone: BoneSegment| -> f64 {
+            (world.points.iter())
+                .filter(|point| point.body == 0 && point.sheet == bone.sheet)
+                .filter(|point| distance_to_segment(point.home, bone.home_a, bone.home_b) < 25.0)
+                .map(|point| point.mass * soft::KG_PER_MASS)
+                .sum()
         };
-        let (with, without) = (weighs(true), weighs(false));
-        println!("head, belly, all with shoulders {with:.2?}, without {without:.2?} kg");
-        for (with, without) in with.into_iter().zip(without) {
+        let flesh: f64 = (world.points.iter())
+            .filter(|point| point.body == 0)
+            .map(|point| point.mass)
+            .sum();
+        let bones: f64 = (world.bones.iter())
+            .filter(|bone| bone.body == 0)
+            .map(|bone| bone.mass)
+            .sum();
+        let with = [near(head), near(belly), (flesh + bones) * soft::KG_PER_MASS];
+        println!("head, belly, all {with:.2?} kg, without shoulders {WITHOUT:.2?}");
+        for (with, without) in with.into_iter().zip(WITHOUT) {
             assert!(
                 (with / without - 1.0).abs() < 0.01,
                 "{with:.2} kg for {without:.2}"

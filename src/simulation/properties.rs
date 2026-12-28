@@ -59,22 +59,4 @@ proptest! {
         prop_assert!(release.abs() <= given.abs() * (1.0 + 1e-12));
         prop_assert!(release * given <= 0.0);
     }
-
-    /// Where a joint holds its second bone, written along and across the
-    /// first bone, leads back to the anchor it was taken from.
-    #[test]
-    fn a_joint_hold_leads_back_to_its_anchor(a in point(), b in point(), t in 0.0..1.0f64, anchor in point()) {
-        prop_assume!(distance(a, b) > 1.0);
-        let bone = BoneSegment {
-            a,
-            b,
-            rest_length: distance(a, b),
-            ..BoneSegment::default()
-        };
-        let hold = joint_hold_offset(&bone, t, anchor, 0.0);
-        let along = normalized(subtract(b, a), Vec2 { x: 0.0, y: 1.0 });
-        let across = Vec2 { x: -along.y, y: along.x };
-        let back = add(bone_point(bone, t), add(scale(along, hold.x), scale(across, hold.y)));
-        prop_assert!(distance(back, anchor) < 1e-6, "back at {back:?}, anchor {anchor:?}");
-    }
 }

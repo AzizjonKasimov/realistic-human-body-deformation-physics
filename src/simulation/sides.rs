@@ -1,11 +1,11 @@
-//! A joint holding its two bones with their flesh. The skeleton's joints
-//! hold their light bones' anchors together (`soft.rs`), and the flesh, most
-//! of a limb's weight, hangs on the bones by soft ties; pressed on bone and
-//! flesh at once, as another fighter's arm presses them (`clash.rs`), an
-//! arm's joints, held on their light bones alone, came apart: punches thrown
-//! fast one after another tore the puncher's wrist and elbow, and the struck
-//! guard's. Here each of a joint's two bones moves with the flesh held to
-//! it, as one piece, the way Box2D's revolute joint holds two bodies.
+//! Each bone with the flesh held to it, as one piece. Most of a limb's weight is
+//! flesh, which hangs on the bones by soft ties; so the skeleton
+//! (`one_skeleton.rs`) moves each bone with all of it, and so does whatever else
+//! moves a bone: the hold on a settling fighter's hips, a fist, and two
+//! bodies' limbs pressing on each other (`clash.rs`). Each moving them by
+//! its own reckoning of the flesh, they pushed and pulled the same bone
+//! hundreds of pixels each way within a few frames, and it slid out of
+//! its skin.
 //!
 //! A point of flesh held seven tenths or more to a bone moves with it
 //! wholly, and one held between three and seven tenths blends between its
@@ -19,13 +19,6 @@
 //! the joints beyond were held as if welded, and a limp arm stayed up in
 //! its guard.
 //!
-//! Whatever moves a bone with its flesh moves these same pieces: the
-//! joints' muscles and range, a punch's and a lean's muscles, and two
-//! bodies' limbs pressing on each other (`clash.rs`). Each moving them by
-//! its own reckoning of the flesh, they pushed and pulled the same bone
-//! hundreds of pixels each way within a few frames, and it slid out of
-//! its skin.
-//!
 //! Flesh that has come loose is no longer the bone's to carry
 //! (`World::loose_flesh`): skin come away from the muscle under it, as a
 //! cut's flap does, muscle come away from its bone, and any piece cut or torn
@@ -35,22 +28,9 @@
 //! the hip's muscle took every correction the hip's joints and hold made and
 //! none of the pull of the ties that would have balanced it: a quarter of a
 //! kilogram left the body at 35 m/s within a step.
-//!
-//! Every joint holds its bones so, the trunk's and the legs' as well as the
-//! arms'. With the arms' joints alone holding their flesh, the trunk's still
-//! held only their light bones while the arms swung theirs, and the lower
-//! back tore in 72 of 300 random fights, twice as often as before.
 
-use super::soft::{perpendicular, JointHold, JointPin, Softness};
+use super::soft::perpendicular;
 use super::*;
-
-/// How much more stiffly a joint holds its bones with their flesh than
-/// Box2D lets a joint hold two bodies: at half the substep rate rather
-/// than a quarter. A soft joint gives under a push by the push over its
-/// pieces' mass and the square of its rate, and a hand and forearm weigh
-/// little against a fist: held at a quarter, a fist landing on a punching
-/// hand pushed the wrist out of place.
-const SIDE_HOLD_STIFFENING: f64 = 2.0;
 
 /// How far flesh lies from its place on its bones, in pixels, when they carry
 /// it no more: 9 cm, three times what a fist or a brisk move shifts it. A bit
@@ -67,39 +47,6 @@ pub(super) struct BonePiece {
     pub(super) mass: f64,
     pub(super) centre: Vec2,
     pub(super) inertia: f64,
-}
-
-/// The pieces a joint holds together: its first bone's and its second's.
-#[derive(Clone, Debug)]
-pub(super) struct JointSides {
-    sides: [BonePiece; 2],
-    /// Where the joint holds its first bone, as the substep began.
-    anchor: Vec2,
-}
-
-impl JointSides {
-    /// Where the joint holds its first bone, as the substep began.
-    pub(super) fn anchor(&self) -> Vec2 {
-        self.anchor
-    }
-
-    /// The joint's two pieces: its first bone's, then its second's.
-    pub(super) fn pieces(&self) -> &[BonePiece; 2] {
-        &self.sides
-    }
-
-    /// How hard the two pieces are to turn against each other, or, with
-    /// the piece beyond the joint `planted` on the floor, the piece before
-    /// it alone, about the joint (`World::turn_joint_sides_from`).
-    pub(super) fn turning_mass(&self, planted: bool) -> f64 {
-        let [inner, outer] = &self.sides;
-        if planted {
-            let off = subtract(inner.centre, self.anchor);
-            inner.inertia + inner.mass * dot(off, off)
-        } else {
-            1.0 / (1.0 / inner.inertia + 1.0 / outer.inertia)
-        }
-    }
 }
 
 /// How much of a bone's motion a point of flesh held to it by `weight`
@@ -176,21 +123,13 @@ impl World {
         }
     }
 
-    /// Whether joint `index` holds its bones with their flesh this substep:
-    /// any joint not torn or loosened by a break, slipped out of place or
-    /// not, between bones that move, a piece of a broken arm or leg bone as well
-    /// as a whole one, and the link between such a bone's two pieces
-    /// (`fracture_bone`). Held on its light bones alone once it had slipped, a
-    /// wrist let the hand's flesh fly off and tore apart; and an elbow whose
-    /// forearm a hammer had just broken let the piece it held go 3 cm off its
-    /// place, and tore, in 45 of 45 runs (`boxer_hammer_on_the_guard`;
-    /// 2026-12-25). The link has to weigh a piece as the joint at its other end
-    /// does: pulling the light bone alone, it and the knee drove the short piece
-    /// between them ever faster, and the leg burst at 60 m/s two seconds after
-    /// the blow; 16 of 1,536 wild plays flung flesh, and 7 since. The flesh round
-    /// a rib hangs on the whole cage: held with its share of it, a broken one was
-    /// spun round its joint and burst his side open.
-    fn holds_sides(&self, index: usize) -> bool {
+    /// Whether joint `index` holds its bones with their flesh this substep: any
+    /// joint not torn or loosened by a break, slipped out of place or not, between
+    /// bones that move, a piece of a broken arm or leg bone as well as a whole one,
+    /// and the link between such a bone's two pieces (`fracture_bone`). The flesh
+    /// round a rib hangs on the whole cage: held with its share of it, a broken one
+    /// was spun round its joint and burst his side open.
+    pub(super) fn holds_sides(&self, index: usize) -> bool {
         let joint = &self.bone_joints[index];
         let links = joint.fracture_link && !joint.broken;
         (links || self.joint_holds(joint))
@@ -201,14 +140,13 @@ impl World {
             })
     }
 
-    /// Measures, as this substep begins, each bone with its share of the
-    /// flesh held to it (`share_of`), as one piece: what the joints that hold
-    /// their bones with their flesh hold together (`measure_joint_sides`) and
-    /// what two bodies' limbs push apart (`clash.rs`), so that both move the
-    /// same flesh with each bone. Pushed on a piece of its bone and each
-    /// point's whole share of it, against a joint holding it with the share
-    /// `share_of` gives, the forearm was pushed one way and pulled the other
-    /// 290 px over ten frames, and slid out of its skin.
+    /// Measures, as this substep begins, each bone with its share of the flesh held
+    /// to it (`share_of`), as one piece: what the skeleton moves (`one_skeleton.rs`)
+    /// and what two bodies' limbs push apart (`clash.rs`), so that both move the
+    /// same flesh with each bone. Pushed on a piece of its bone and each point's
+    /// whole share of it, against a joint holding it with the share `share_of`
+    /// gives, the forearm was pushed one way and pulled the other 290 px over ten
+    /// frames, and slid out of its skin.
     pub(super) fn measure_bone_pieces(&mut self) {
         self.side_motion = vec![(Vec2::default(), 0.0); self.bones.len()];
         self.measure_loose_flesh();
@@ -365,71 +303,34 @@ impl World {
         self.loose_flesh.get(index) == Some(&true)
     }
 
-    /// Measures, as this substep begins, the two pieces each joint that
-    /// holds its bones with their flesh holds together (`holds_sides`): each
-    /// of its bones with its share of the flesh held to it
-    /// (`measure_bone_pieces`).
-    pub(super) fn measure_joint_sides(&mut self) {
-        self.joint_sides.clear();
-        let piece = |bone: usize| self.bone_pieces.get(bone)?.clone();
-        let sides: Vec<Option<JointSides>> = (0..self.bone_joints.len())
-            .map(|index| {
-                if !self.holds_sides(index) {
-                    return None;
-                }
-                let joint = self.bone_joints[index];
-                let a = self.bones[joint.a];
-                Some(JointSides {
-                    sides: [piece(joint.a)?, piece(joint.b)?],
-                    anchor: joint_seat(&joint, &a, a.previous_a, a.previous_b),
-                })
-            })
-            .collect();
+    /// Notes, as this substep begins, which bones a joint holds with their flesh
+    /// (`side_piece`).
+    pub(super) fn measure_side_bones(&mut self) {
         self.side_bones = vec![false; self.bones.len()];
-        for joint_sides in sides.iter().flatten() {
-            for piece in &joint_sides.sides {
-                self.side_bones[piece.bone] = true;
+        for index in 0..self.bone_joints.len() {
+            let ends = [self.bone_joints[index].a, self.bone_joints[index].b];
+            let weighed = |&bone: &usize| matches!(self.bone_pieces.get(bone), Some(Some(_)));
+            if self.holds_sides(index) && ends.iter().all(weighed) {
+                for bone in ends {
+                    self.side_bones[bone] = true;
+                }
             }
         }
-        self.joint_sides = sides;
     }
 
     /// The piece bone `bone` moves as this substep, where its muscle's ties
-    /// pull it with its flesh (`soft.rs`): a bone of the hips or a leg that
-    /// a joint holds with its flesh (`measure_joint_sides`), as the hold on
-    /// the hips and the feet's holds move them too. Pulled alone, a light
-    /// bone, the hips' muscles turned the pelvis against the hold on the
-    /// hips and the joints, which moved it with its flesh, and a leaning
-    /// fighter's far foot slid 13 px. The trunk's and the arms' ties pull
-    /// their bones alone: pulling the spine with the chest's flesh, they
-    /// tipped a trunk whose ribs a hammer had broken over the hips.
-    ///
-    /// A back's vertebrae and the neck over them (`spine.rs`) are pulled with
-    /// their slice of the body: a tenth of a kilogram of bone under two of
-    /// flesh, each was moved by whichever tie pulled it last.
+    /// pull it with its flesh (`soft.rs`): a bone of a skeleton that a joint holds with
+    /// its flesh (`measure_side_bones`). Pulled alone, a
+    /// vertebra, a tenth of a kilogram of bone under two of flesh, was moved by
+    /// whichever tie pulled it last.
     ///
     /// A bone fixed on another is pulled as that one is (`rib_cage.rs`).
     pub(super) fn side_piece(&self, bone: usize) -> Option<BonePiece> {
         let bone = self.carrier(bone);
-        let below_back = self.bones.get(bone).is_some_and(|bone| {
-            matches!(
-                bone.part,
-                BonePart::Pelvis | BonePart::Thigh | BonePart::Shin | BonePart::Foot
-            )
-        });
-        if !(below_back || self.vertebra(bone)) || self.side_bones.get(bone) != Some(&true) {
+        if !self.on_skeleton(bone) || self.side_bones.get(bone) != Some(&true) {
             return None;
         }
         self.bone_pieces.get(bone).cloned().flatten()
-    }
-
-    /// Whether bone `bone` is one of a back's vertebrae, a block of them, or
-    /// the neck's over them, whose back is solved as one this substep
-    /// (`spine.rs`): whatever pushes it pushes its whole slice of the body.
-    /// So it is with every bone of a skeleton solved whole
-    /// (`one_skeleton.rs`), none of which gives by itself.
-    pub(super) fn vertebra(&self, bone: usize) -> bool {
-        self.vertebrae.get(bone) == Some(&true) || self.on_skeleton(bone)
     }
 
     /// Gives `piece` the impulse `push` at `lever` from its centre of mass,
@@ -471,339 +372,6 @@ impl World {
         self.shove_skeleton(piece.bone, shift, turn);
     }
 
-    /// Turns a joint's two pieces against each other by the angular impulse
-    /// `impulse` over a substep `h` long, the piece beyond it one way and the
-    /// piece before it the other, each about its centre, as Box2D's
-    /// revolute joint turns two bodies: how a joint's muscles and its range
-    /// turn its bones with their flesh. Turned on the light bones alone, the
-    /// muscles spun them inside the flesh the joint holds with them, and the
-    /// wrist was pulled apart.
-    pub(super) fn turn_joint_sides(&mut self, sides: &JointSides, impulse: f64, h: f64) {
-        self.turn_joint_sides_from(sides, impulse, false, h);
-    }
-
-    /// Turns a joint's two pieces against each other as `turn_joint_sides`
-    /// does, or, with the piece beyond the joint `planted` on the floor,
-    /// which takes the push back through the feet, the piece before it
-    /// alone.
-    pub(super) fn turn_joint_sides_from(
-        &mut self,
-        sides: &JointSides,
-        impulse: f64,
-        planted: bool,
-        h: f64,
-    ) {
-        let [inner, outer] = &sides.sides;
-        if planted {
-            // The piece beyond stands on the floor, so the joint stays put
-            // and the piece before turns about it, as a trunk bends at the
-            // lower back over hips standing on their feet: turned about its
-            // own middle, the trunk swung the joint aside, which dragged the
-            // hips round with it.
-            let off = subtract(inner.centre, sides.anchor);
-            let turn = -impulse * h / (inner.inertia + inner.mass * dot(off, off));
-            self.move_piece(inner, scale(perpendicular(off), turn), turn);
-            return;
-        }
-        self.turn_piece(inner, -impulse, h);
-        self.turn_piece(outer, impulse, h);
-    }
-
-    /// Gives the piece beyond a joint `push` at its anchor, `anchors.1`, and
-    /// the piece before it the same back at its own anchor, `anchors.0`.
-    pub(super) fn push_link_sides(
-        &mut self,
-        sides: &JointSides,
-        anchors: (Vec2, Vec2),
-        push: Vec2,
-        h: f64,
-    ) {
-        let [inner, outer] = &sides.sides;
-        self.push_piece(
-            inner,
-            subtract(anchors.0, inner.centre),
-            scale(push, -1.0),
-            h,
-        );
-        self.push_piece(outer, subtract(anchors.1, outer.centre), push, h);
-    }
-
-    /// Gives the piece beyond `pin`'s joint `impulse` at its anchor and the
-    /// piece before it the same back at the place it holds that anchor.
-    pub(super) fn push_joint_sides(
-        &mut self,
-        pin: &JointPin,
-        sides: &JointSides,
-        impulse: Vec2,
-        h: f64,
-    ) {
-        let (inner_at, outer_at) = pin.places(&self.bones);
-        let [inner, outer] = &sides.sides;
-        self.push_piece(
-            inner,
-            subtract(inner_at, inner.centre),
-            scale(impulse, -1.0),
-            h,
-        );
-        self.push_piece(outer, subtract(outer_at, outer.centre), impulse, h);
-    }
-
-    /// How fast, in hertz, a joint that holds its bones with their flesh
-    /// holds them, `loosened` as a slip loosens it: at `SIDE_HOLD_STIFFENING`
-    /// times every joint's rate (`Materials::bone_joint_hertz`), or a
-    /// side-view fighter's head and neck joints at their own, where set
-    /// (`World::neck_pin_setting`); at most `SIDE_HOLD_STIFFENING` times
-    /// `cap`.
-    fn side_hold_hertz(&self, index: usize, loosened: f64, cap: f64) -> f64 {
-        match self.neck_pin_setting(index) {
-            Some((hertz, _)) if hertz > 0.0 => hertz * loosened,
-            _ => self.materials.bone_joint_hertz * SIDE_HOLD_STIFFENING * loosened,
-        }
-        .min(cap * SIDE_HOLD_STIFFENING)
-    }
-
-    /// How a joint that holds its bones with their flesh holds them: at
-    /// `side_hold_hertz`, damped as every joint
-    /// (`Materials::bone_joint_damping_ratio`), or as a side-view fighter's
-    /// head and neck joints' own, where set (`World::neck_pin_setting`).
-    pub(super) fn side_hold_softness(
-        &self,
-        index: usize,
-        loosened: f64,
-        cap: f64,
-        h: f64,
-    ) -> Softness {
-        let hertz = self.side_hold_hertz(index, loosened, cap);
-        let ratio = match self.neck_pin_setting(index) {
-            Some((_, ratio)) if ratio > 0.0 => ratio,
-            _ => self.materials.bone_joint_damping_ratio,
-        };
-        Softness::new(2.0 * PI * hertz, ratio, h)
-    }
-
-    /// Joint `index`'s stretch (its anchors' distance apart over its rest
-    /// gap) judged by the load its hold carries there, as the stretch at
-    /// which a joint held as every joint is would carry that load:
-    /// `stretch` as it is for every joint but a side-view fighter's head
-    /// and neck joints held at their own, softer rate
-    /// (`Materials::neck_pin_hertz`, the game's fighters' real neck). A hold
-    /// is a spring of the mass on its anchor times its rate squared, the
-    /// same mass at any rate, so under the same load a hold at 17 Hz gives
-    /// (120/17)², about 50, times as far as every fighter's joint at 120 Hz.
-    /// Judged by its give, the real neck slipped out of place under its own
-    /// head's weight in a brisk move, 133 times in 40 fights, and then hung
-    /// as a slack rope, where the neck held as every joint never slipped
-    /// (run realneck17, 2026-12-17, `print_neck_hold`). Judged so, it slips
-    /// and tears under the same loads as the neck before it: by the masses
-    /// on its anchors (`print_skeleton`'s `pin`) and the way it is pulled,
-    /// slipping from about 4 kN and tearing from about 5 when pulled alone,
-    /// and from about 2 under a blow that loads its bones, where a real neck
-    /// pulled apart fails at 1.8 to 2.4 kN with its muscles slack and 4.2 kN
-    /// with them braced (Van Ee et al. 2000, PubMed 17458720). Engines break
-    /// joints by the force they carry too (Box2D 3.2's joints'
-    /// `forceThreshold`, Unity's `Joint2D.breakForce`).
-    pub(super) fn stretch_under_load(&self, index: usize, stretch: f64) -> f64 {
-        if self.neck_pin_setting(index).is_none() {
-            return stretch;
-        }
-        let cap = 0.25 * self.materials.substeps.max(1) as f64 / self.materials.fixed_dt;
-        let every = (self.materials.bone_joint_hertz * SIDE_HOLD_STIFFENING)
-            .min(cap * SIDE_HOLD_STIFFENING);
-        let own = self.side_hold_hertz(index, 1.0, cap);
-        if own >= every || every <= 0.0 {
-            return stretch;
-        }
-        1.0 + (stretch - 1.0) * (own / every).powi(2)
-    }
-
-    /// How far whole joint `index` has slipped (`joint_slip`), judged by the
-    /// load its hold carries there (`stretch_under_load`), in pixels.
-    pub fn joint_slip_under_load(&self, index: usize) -> Option<f64> {
-        let slip = self.joint_slip(index)?;
-        Some(self.stretch_under_load(index, 1.0 + slip) - 1.0)
-    }
-
-    /// Holds joint `index`'s bones' anchors no further apart than `length`,
-    /// as a joint slipped out of place holds them (`solve_soft_joints`), but
-    /// between its two bones with their flesh, each moved as one piece: the
-    /// pull along the line between the anchors, through each piece's mass
-    /// and its turn about its centre. Returns the impulse it carries on.
-    pub(super) fn solve_side_link(
-        &mut self,
-        index: usize,
-        sides: &JointSides,
-        length: f64,
-        loosened: f64,
-        cap: f64,
-        h: f64,
-    ) {
-        let joint = self.bone_joints[index];
-        let (a, b) = (self.bones[joint.a], self.bones[joint.b]);
-        let inner_at = joint_seat(&joint, &a, a.previous_a, a.previous_b);
-        let outer_at = lerp(b.previous_a, b.previous_b, joint.t_b);
-        let along = subtract(outer_at, inner_at);
-        let apart = hypot(along.x, along.y);
-        if apart <= EPSILON {
-            self.bone_joints[index].impulse = 0.0;
-            return;
-        }
-        let normal = scale(along, 1.0 / apart);
-        let [inner, outer] = &sides.sides;
-        let (r_inner, r_outer) = (
-            subtract(inner_at, inner.centre),
-            subtract(outer_at, outer.centre),
-        );
-        let (arm_inner, arm_outer) = (cross(r_inner, normal), cross(r_outer, normal));
-        let inverse = 1.0 / inner.mass
-            + 1.0 / outer.mass
-            + arm_inner * arm_inner / inner.inertia
-            + arm_outer * arm_outer / outer.inertia;
-        let error = apart - length;
-        let given = joint.impulse;
-        if inverse <= EPSILON || (error < 0.0 && given >= 0.0) {
-            self.bone_joints[index].impulse = 0.0;
-            return;
-        }
-        let softness = self.side_hold_softness(index, loosened, cap, h);
-        let velocity = |bone: &BoneSegment, t: f64| {
-            lerp(
-                scale(subtract(bone.a, bone.previous_a), 1.0 / h),
-                scale(subtract(bone.b, bone.previous_b), 1.0 / h),
-                t,
-            )
-        };
-        // How fast the joint's seat on the first bone moves: on the bone's
-        // line, or off it, turning with the bone (`BoneJoint::seat`).
-        let seat_velocity = if joint.seat == Vec2::default() {
-            velocity(&a, joint.t_a)
-        } else {
-            let moved = |at: Vec2, was: Vec2| scale(subtract(at, was), 1.0 / h);
-            joint_seat(
-                &joint,
-                &a,
-                moved(a.a, a.previous_a),
-                moved(a.b, a.previous_b),
-            )
-        };
-        let speed = dot(subtract(velocity(&b, joint.t_b), seat_velocity), normal);
-        // A slack hold only pulls its bones together.
-        let total = (given + softness.impulse(1.0 / inverse, speed, error, given)).min(0.0);
-        self.bone_joints[index].impulse = total;
-        let push = scale(normal, total - given);
-        self.push_piece(inner, r_inner, scale(push, -1.0), h);
-        self.push_piece(outer, r_outer, push, h);
-    }
-
-    /// Holds the second bone's anchor of joint `index`, a side-view
-    /// fighter's slipped out of place, no further than `play` from where the
-    /// whole joint held it on the first bone (`JointPin`), between its two
-    /// bones with their flesh as `solve_side_link` holds them: a slipped
-    /// joint is loose in its socket, not out of it. Held by the gap between
-    /// its anchors alone, up to `bone_joint_subluxation_slack` (18 px)
-    /// further apart than a rest gap of 8, a joint that slipped could not
-    /// stay slipped: pulled taut, the slack read as a stretch of half its
-    /// length again, which slipped it further and lengthened the slack,
-    /// until the stretch passed what tears it. A wrist a knocked-out
-    /// fighter's own weight bent 52 degrees past its range, its arm folded
-    /// under it, slipped at no load on its bones and was 120% past its rest
-    /// gap and torn two steps later, under about 100 N (the Fight page's
-    /// hard opponent against the boxer, bout seed 1, 42.80 to 42.83 s); the
-    /// hand's and the forearm's bones, apart, then showed through the skin
-    /// of the wrist.
-    pub(super) fn solve_side_play(
-        &mut self,
-        index: usize,
-        sides: &JointSides,
-        play: f64,
-        loosened: f64,
-        cap: f64,
-        h: f64,
-    ) {
-        let joint = self.bone_joints[index];
-        let pin = JointPin::of(&joint, &self.bones, 1.0);
-        let (inner_at, outer_at) = pin.places(&self.bones);
-        let apart = hypot(pin.error.x, pin.error.y);
-        let given = joint.impulse;
-        let error = apart - play;
-        if apart <= EPSILON || (error < 0.0 && given >= 0.0) {
-            self.bone_joints[index].impulse = 0.0;
-            return;
-        }
-        let normal = scale(pin.error, 1.0 / apart);
-        let [inner, outer] = &sides.sides;
-        let (r_inner, r_outer) = (
-            subtract(inner_at, inner.centre),
-            subtract(outer_at, outer.centre),
-        );
-        let (arm_inner, arm_outer) = (cross(r_inner, normal), cross(r_outer, normal));
-        let inverse = 1.0 / inner.mass
-            + 1.0 / outer.mass
-            + arm_inner * arm_inner / inner.inertia
-            + arm_outer * arm_outer / outer.inertia;
-        if inverse <= EPSILON {
-            self.bone_joints[index].impulse = 0.0;
-            return;
-        }
-        let softness = self.side_hold_softness(index, loosened, cap, h);
-        let speed = dot(pin.speed(&self.bones, h), normal);
-        // It only pulls the anchor back toward its place.
-        let total = (given + softness.impulse(1.0 / inverse, speed, error, given)).min(0.0);
-        self.bone_joints[index].impulse = total;
-        self.push_joint_sides(&pin, sides, scale(normal, total - given), h);
-    }
-
-    /// Joint `index` holds its second bone's anchor where it was built on
-    /// the first, as `solve_soft_joints` holds a whole joint, but between
-    /// its two bones with their flesh, each moved as one piece: the point
-    /// constraint of Box2D's revolute joint (Erin Catto, MIT,
-    /// `revolute_joint.c`), as soft as the joint's own hold, through each
-    /// piece's mass and its turn about its centre.
-    pub(super) fn solve_side_pin(
-        &mut self,
-        index: usize,
-        hold: &JointHold,
-        sides: &JointSides,
-        cap: f64,
-        h: f64,
-    ) {
-        let joint = self.bone_joints[index];
-        let pin = JointPin::of(&joint, &self.bones, hold.reach());
-        let (inner_at, outer_at) = pin.places(&self.bones);
-        let [inner, outer] = &sides.sides;
-        let (r_inner, r_outer) = (
-            subtract(inner_at, inner.centre),
-            subtract(outer_at, outer.centre),
-        );
-        let (m_inner, m_outer) = (1.0 / inner.mass, 1.0 / outer.mass);
-        let (i_inner, i_outer) = (1.0 / inner.inertia, 1.0 / outer.inertia);
-        let k11 =
-            m_inner + m_outer + r_inner.y * r_inner.y * i_inner + r_outer.y * r_outer.y * i_outer;
-        let k12 = -r_inner.y * r_inner.x * i_inner - r_outer.y * r_outer.x * i_outer;
-        let k22 =
-            m_inner + m_outer + r_inner.x * r_inner.x * i_inner + r_outer.x * r_outer.x * i_outer;
-        let determinant = k11 * k22 - k12 * k12;
-        if determinant.abs() <= EPSILON * EPSILON {
-            return;
-        }
-        let softness = self.side_hold_softness(index, hold.loosened, cap, h);
-        let speed = pin.speed(&self.bones, h);
-        // The softness's impulse on a unit mass, then that through the
-        // inverse of the anchors' mass matrix.
-        let target = Vec2 {
-            x: softness.impulse(1.0, speed.x, pin.error.x, 0.0),
-            y: softness.impulse(1.0, speed.y, pin.error.y, 0.0),
-        };
-        let given = joint.hold_impulse;
-        let impulse = Vec2 {
-            x: (k22 * target.x - k12 * target.y) / determinant
-                + softness.impulse(0.0, 0.0, 0.0, given.x),
-            y: (k11 * target.y - k12 * target.x) / determinant
-                + softness.impulse(0.0, 0.0, 0.0, given.y),
-        };
-        self.bone_joints[index].hold_impulse = add(given, impulse);
-        self.push_joint_sides(&pin, sides, impulse, h);
-    }
-
     /// Moves the flesh as the bones were moved with it since it last moved
     /// (`push_piece`): each point by its share of each of its bones' motion,
     /// only the flesh of the bones that moved (`side_flesh`), once after the
@@ -838,8 +406,6 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::profile::{Hinge, Side};
-    use crate::scenarios::SCENARIO_WIDTH;
 
     /// A bone carries no flesh that has come loose from it: a point of the
     /// hip's muscle once every tie that held it to its bone is broken, and a
@@ -931,133 +497,5 @@ mod tests {
         let fist = world.bone_pieces[hand].as_ref().expect("a piece").mass;
         let least = flesh + world.bones[hand].mass;
         assert!(fist >= least, "the fist weighs {fist}, less than {least}");
-    }
-
-    /// A fighter's wrist that has slipped out of place stays in its socket
-    /// while the fighter goes on jabbing at the air: its hand is held within
-    /// a play of where the whole wrist held it (`solve_side_play`), and
-    /// comes about half the wrist's rest gap further from the forearm at the
-    /// most. Held by the gap between its anchors alone, with 18 px of
-    /// slack (`fighter_slip_play` 0), the same jabs pull the slack
-    /// taut, which reads as a stretch, slips the wrist further, lengthens
-    /// the slack, and tears it. (Joints solved one by one: a skeleton solved
-    /// whole slips at none.)
-    #[test]
-    fn a_fighter_s_slipped_wrist_stays_in_its_socket() {
-        let jabbing = |play: f64| {
-            // Out of each other's reach.
-            let mut world = many_falls::fighters_on(&many_falls::joint_by_joint(), 1.2);
-            world.materials.fighter_slip_play = play;
-            let rig = world.bodies[0].fighter.clone().unwrap();
-            let wrist = rig.hinge(Hinge::Wrist(Side::Lead));
-            world.bone_joints[wrist].subluxated = true;
-            world.bone_joints[wrist].subluxation = 0.3;
-            let dt = world.materials.fixed_dt;
-            let mut stretched: f64 = 0.0;
-            for step in 0..300 {
-                let mut input = InputState::default();
-                if step >= 60 && step % 40 == 30 {
-                    input.moves[0] = Some((0, Move::Jab));
-                }
-                world.step(dt, &input, SCENARIO_WIDTH);
-                stretched = stretched.max(world.bone_joints[wrist].stress);
-            }
-            let joint = world.bone_joints[wrist];
-            println!(
-                "play {play}: the slipped wrist stretched {:.0}% past its rest gap at the most, slipped {:.2} of the way, torn: {}",
-                stretched * 100.0,
-                joint.subluxation,
-                joint.broken
-            );
-            (joint.broken, stretched)
-        };
-        let (torn, stretched) = jabbing(Materials::default().fighter_slip_play);
-        assert!(!torn, "the slipped wrist tore");
-        assert!(
-            stretched < 0.6,
-            "the slipped wrist came {:.0}% past its rest gap",
-            stretched * 100.0
-        );
-        let (torn, _) = jabbing(0.0);
-        assert!(
-            torn,
-            "held by its gap alone, the slipped wrist no longer tears: this test shows nothing"
-        );
-    }
-
-    /// The link between the pieces of a broken shin weighs each as the joint at
-    /// its other end does, the knee and the ankle: with its flesh. Weighing them
-    /// apart, the link and the knee drove the piece between them ever faster
-    /// (`holds_sides`).
-    #[test]
-    fn a_break_weighs_its_pieces_as_their_joints_do() {
-        let mut world = create_lone_boxer(Materials::default());
-        let rig = world.bodies[0].fighter.clone().expect("a fighter");
-        let shin = rig.shins[Side::Rear.index()];
-        let strong = world.bones[shin].fracture_impulse;
-        world.fracture_bone(shin, 0.3, Vec2 { x: 1.0, y: 0.0 }, strong * 1.1);
-        let link = (world.bone_joints.iter())
-            .position(|joint| joint.fracture_link)
-            .expect("its pieces are linked");
-        world.measure_bone_pieces();
-        world.measure_joint_sides();
-        let pieces = |joint: usize| -> Vec<(usize, f64)> {
-            let sides = world.joint_sides[joint].as_ref();
-            let sides = sides.expect("it holds its bones with their flesh");
-            (sides.pieces().iter())
-                .map(|piece| (piece.bone, piece.mass))
-                .collect()
-        };
-        let halves = pieces(link);
-        assert_eq!(halves[0], pieces(rig.hinge(Hinge::Knee(Side::Rear)))[1]);
-        assert_eq!(halves[1], pieces(rig.hinge(Hinge::Ankle(Side::Rear)))[0]);
-        for (bone, mass) in halves {
-            let own = world.bones[bone].mass;
-            assert!(mass > 2.0 * own, "{mass:.1} with its flesh, {own:.1} alone");
-        }
-    }
-
-    /// A side-view fighter's neck held at its own, softer rate, as a real
-    /// neck holds a head (`Materials::neck_pin_hertz`), slips out of place
-    /// by the load its hold carries, not by how far that hold gives
-    /// (`World::stretch_under_load`): its anchors pulled twice their rest
-    /// gap apart, which slips the neck held as every joint, it holds; pulled
-    /// as far as its hold then carries the load that slips the other, it
-    /// slips too. (Joints solved one by one.)
-    #[test]
-    fn a_soft_neck_slips_by_its_load_not_by_its_give() {
-        let slipped = |hertz: f64, stretch: f64| {
-            let mut settings = many_falls::joint_by_joint();
-            settings.push(("neck_pin_hertz".to_string(), hertz.to_string()));
-            // Out of each other's reach.
-            let mut world = many_falls::fighters_on(&settings, 1.2);
-            let rig = world.bodies[0].fighter.clone().unwrap();
-            let neck = rig.hinge(Hinge::Neck);
-            let joint = world.bone_joints[neck];
-            let (a, b) = (world.bones[joint.a], world.bones[joint.b]);
-            let apart = subtract(bone_point(b, joint.t_b), joint_seat(&joint, &a, a.a, a.b));
-            let now = hypot(apart.x, apart.y);
-            let shift = scale(apart, (stretch * joint.rest - now) / now);
-            let bone = &mut world.bones[joint.b];
-            (bone.a, bone.b) = (add(bone.a, shift), add(bone.b, shift));
-            world.bones[joint.a].load = 0.0;
-            world.bones[joint.b].load = 0.0;
-            world.judge_bone_joints();
-            world.bone_joints[neck].subluxated
-        };
-        assert!(
-            slipped(0.0, 2.0),
-            "the neck held as every joint does not slip at twice its rest gap: this test shows nothing"
-        );
-        assert!(
-            !slipped(17.0, 2.0),
-            "the soft neck slipped by how far its hold gave"
-        );
-        let every = Materials::default().bone_joint_hertz * SIDE_HOLD_STIFFENING;
-        let as_loaded = 1.0 + 1.01 * (every / 17.0).powi(2);
-        assert!(
-            slipped(17.0, as_loaded),
-            "the soft neck did not slip under the load that slips the neck held as every joint"
-        );
     }
 }

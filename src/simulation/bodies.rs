@@ -320,10 +320,6 @@ impl World {
             }
             self.foot_holds.push(hold);
         }
-        for mut end in other.bony_ends {
-            end.bone = bone(end.bone);
-            self.bony_ends.push(end);
-        }
         self.open_skin
             .extend(other.open_skin.into_iter().map(spring));
         self.flesh.extend(other.flesh);
@@ -432,21 +428,14 @@ impl World {
         for joint in &mut world.bone_joints {
             joint.seat.y = -joint.seat.y;
             joint.seat_speed.y = -joint.seat_speed.y;
-            joint.hold.y = -joint.hold.y;
             joint.rest_angle = -joint.rest_angle;
             (joint.min_angle, joint.max_angle) = (-joint.max_angle, -joint.min_angle);
-            joint.post_fracture_rest_angle = -joint.post_fracture_rest_angle;
-            joint.hold_impulse = motion(joint.hold_impulse);
-            joint.angular_impulse = -joint.angular_impulse;
             joint.drive.aim = -joint.drive.aim;
-            joint.drive.swing = -joint.drive.swing;
-            joint.drive.swing_speed = -joint.drive.swing_speed;
             joint.drive_impulse = -joint.drive_impulse;
             // Mirrored, the muscles that turned the joint each way turn it
             // the other way in the window's angles.
             joint.drive.muscles.swap(0, 1);
             joint.drive.activation.swap(0, 1);
-            joint.drive.wanted = -joint.drive.wanted;
             if let Some(each_way) = &mut joint.drive.each_way {
                 each_way.swap(0, 1);
             }
@@ -475,21 +464,11 @@ impl World {
             hold.tilt_impulse = -hold.tilt_impulse;
         }
         for hold in &mut world.foot_holds {
-            hold.planted = hold.planted.map(place);
             hold.impulse = hold.impulse.map(motion);
             if let Some(toes) = &mut hold.toes {
-                toes.planted = place(Vec2 {
-                    x: toes.planted,
-                    y: 0.0,
-                })
-                .x;
                 toes.impulse = motion(toes.impulse);
                 toes.mirror();
             }
-        }
-        for end in &mut world.bony_ends {
-            end.stands = end.stands.map(|x| place(Vec2 { x, y: 0.0 }).x);
-            end.impulse = motion(end.impulse);
         }
         world.mirror_skeletons(middle);
         world
@@ -546,12 +525,10 @@ mod tests {
     }
 
     /// A thigh broken twice is still found as it was built: what is drawn by
-    /// it, such as a fighter's shorts, stays where it was. (Joints solved one by
-    /// one: a bone of a skeleton solved whole cracks and stays whole,
-    /// `World::crack_in_place`.)
+    /// it, such as a fighter's shorts, stays where it was.
     #[test]
     fn a_broken_bone_is_found_as_it_was_built() {
-        let mut world = many_falls::fighters_on(&many_falls::joint_by_joint(), 0.78);
+        let mut world = many_falls::fighters_on(&[], 0.78);
         let right = |bone: &&BoneSegment| bone.body == 1 && bone.part == BonePart::Thigh;
         let thigh = *world.bones.iter().find(right).expect("a thigh");
         let built = world.bone_as_built(1, thigh.sheet, BonePart::Thigh);

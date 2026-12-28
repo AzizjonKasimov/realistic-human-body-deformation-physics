@@ -1,4 +1,4 @@
-//! A side-view fighter's back of vertebrae (`Materials::fighter_spine`).
+//! A side-view fighter's back of vertebrae.
 //!
 //! A fighter's back was two rods, the lower back's and the chest's, bending
 //! at the foot of the spine and at the waist alone. Bent as far forward as it
@@ -27,26 +27,15 @@
 //! the place among the fighter's joints where the rods' joint was, so all
 //! that aims, reads and tires a fighter's joints works on it as it did.
 //!
-//! Solved joint by joint as the others are, a chain of light bones
-//! between two heavy ones gives like a rope: each joint's muscle and pin
-//! moves only the two bones it joins, and the next undoes part of it. With
-//! two rods the lower back already pulled 80 N m where its aim asked for 243.
-//! So a back's joints are solved together, exactly, in one go: the method of
-//! Baraff 1996, "Linear-Time Dynamics using Lagrange Multipliers", for joints
-//! that form no loop, which for a chain is a block tridiagonal system, with
-//! each long muscle one more row across several of them (his auxiliary
-//! constraints), as Deul, Kugelstadt, Weiler and Bender 2018 solve stiff rods
-//! in place of joint by joint ("Direct Position-Based Solver for Stiff
-//! Rods"); and the spine of small bones is where ragdolls are known to come
-//! apart (Lewin et al., "Rod constraints for simplified ragdolls"). Each
-//! vertebra moves with its slice of the trunk's flesh as one piece
-//! (`sides.rs`), and each joint's hold, spring and stop are the implicit soft
-//! constraints of the rest of the solver (`soft.rs`). A back with a joint
-//! slipped or torn is solved joint by joint as before, its long muscles
-//! across that joint giving nothing.
+//! The back is solved with the rest of the skeleton, all at once (`one_skeleton.rs`):
+//! its springs and its long muscles reach it by the skeleton's file, which the
+//! practice writes from what is here (`skeleton_export.rs`). Solved joint by joint, a
+//! chain of light bones between two heavy ones gives like a rope, each joint's muscle
+//! moving only the two bones it joins and the next undoing part of it: with two rods
+//! the lower back pulled 80 N m where its aim asked for 243. Each vertebra moves with
+//! its slice of the trunk's flesh as one piece (`sides.rs`). A long muscle that reaches
+//! over a joint that no longer holds gives nothing (`World::spans_a_torn_joint`).
 
-use super::sides::JointSides;
-use super::soft::{JointPin, JointTurn};
 use super::*;
 
 /// How many bones the lower back has, and how many blocks of vertebrae the
@@ -127,20 +116,8 @@ pub(super) const REGIONS: [(usize, usize); 2] = [(0, LUMBAR + 1), (LUMBAR + 1, B
 
 /// How long a level's spring takes to die away, as its damping over its
 /// stiffness, in seconds.
+#[cfg(test)]
 pub(super) const LEVEL_DAMPING_TIME: f64 = 0.03;
-
-/// How stiffly a level's ligaments stop it past the end of its range, in
-/// newton metres a radian: a level bent to its end by all the strength of
-/// the back's muscles gives about 3 degrees past it.
-const STOP_STIFFNESS: f64 = 6000.0;
-
-/// How much of its braced damping the back keeps once its muscles have let go:
-/// a relaxed joint is damped a few times less than a tensed one (Bennett et al.
-/// 1992; Gomi and Osu 1998, 0.76 N·m·s/rad at the relaxed elbow against several
-/// at a tensed one). The limbs' joints keep none and need none: the drag on
-/// their flesh and bones alone swings a limp shin and forearm as a relaxed
-/// person's (`relaxed.rs`).
-const LIMP_DAMPING_SHARE: f64 = 0.25;
 
 /// The bones and joints of a back of vertebrae in the world's lists, from the
 /// sacrum up, each bone with the joint under it.
@@ -182,152 +159,6 @@ pub(super) fn share_of_region(level: usize) -> f64 {
         .map(|level| 1.0 / level.stiffness)
         .sum();
     1.0 / LEVELS[level].stiffness / give
-}
-
-type Row = [f64; 3];
-type Block = [Row; 3];
-
-fn times(a: &Block, b: &Block) -> Block {
-    let mut out = [[0.0; 3]; 3];
-    for (row, to) in a.iter().zip(&mut out) {
-        for (column, value) in to.iter_mut().enumerate() {
-            *value = row[0] * b[0][column] + row[1] * b[1][column] + row[2] * b[2][column];
-        }
-    }
-    out
-}
-
-fn apply(a: &Block, v: &Row) -> Row {
-    [0, 1, 2].map(|row| a[row][0] * v[0] + a[row][1] * v[1] + a[row][2] * v[2])
-}
-
-fn turned(a: &Block) -> Block {
-    [0, 1, 2].map(|row| [a[0][row], a[1][row], a[2][row]])
-}
-
-fn less(a: &Row, b: &Row) -> Row {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-/// The inverse of a symmetric block, or `None` for one that has none.
-fn inverse(a: &Block) -> Option<Block> {
-    let minor = |r: [usize; 2], c: [usize; 2]| {
-        a[r[0]][c[0]] * a[r[1]][c[1]] - a[r[0]][c[1]] * a[r[1]][c[0]]
-    };
-    let (c00, c01, c02) = (
-        minor([1, 2], [1, 2]),
-        -minor([1, 2], [0, 2]),
-        minor([1, 2], [0, 1]),
-    );
-    let determinant = a[0][0] * c00 + a[0][1] * c01 + a[0][2] * c02;
-    if !determinant.is_finite() || determinant <= 0.0 {
-        return None;
-    }
-    let k = 1.0 / determinant;
-    let (c11, c12, c22) = (
-        minor([0, 2], [0, 2]),
-        -minor([0, 2], [0, 1]),
-        minor([0, 1], [0, 1]),
-    );
-    Some([
-        [c00 * k, c01 * k, c02 * k],
-        [c01 * k, c11 * k, c12 * k],
-        [c02 * k, c12 * k, c22 * k],
-    ])
-}
-
-/// A symmetric block tridiagonal system, factored: `ahead[j]` couples joint
-/// `j` to the next.
-#[derive(Clone, Debug)]
-struct Factored {
-    ahead: [Block; BONES],
-    /// What is left of each joint's own block once the joints below it are
-    /// solved for, inverted.
-    inverse: [Block; BONES],
-}
-
-impl Factored {
-    fn of(own: &[Block; BONES], ahead: &[Block; BONES]) -> Option<Self> {
-        let mut inverses = [[[0.0; 3]; 3]; BONES];
-        inverses[0] = inverse(&own[0])?;
-        for j in 1..BONES {
-            let below = times(&turned(&ahead[j - 1]), &inverses[j - 1]);
-            let taken = times(&below, &ahead[j - 1]);
-            let mut left = own[j];
-            for (row, taken) in left.iter_mut().zip(&taken) {
-                *row = less(row, taken);
-            }
-            inverses[j] = inverse(&left)?;
-        }
-        Some(Self {
-            ahead: *ahead,
-            inverse: inverses,
-        })
-    }
-
-    fn solve(&self, b: &[Row; BONES]) -> [Row; BONES] {
-        let mut x = *b;
-        for j in 1..BONES {
-            let carried = apply(&self.inverse[j - 1], &x[j - 1]);
-            x[j] = less(&x[j], &apply(&turned(&self.ahead[j - 1]), &carried));
-        }
-        x[BONES - 1] = apply(&self.inverse[BONES - 1], &x[BONES - 1]);
-        for j in (0..BONES - 1).rev() {
-            let ahead = apply(&self.ahead[j], &x[j + 1]);
-            x[j] = apply(&self.inverse[j], &less(&x[j], &ahead));
-        }
-        x
-    }
-}
-
-/// A joint of a back as a substep solves it: what its pin and its spring ask
-/// for where the substep began, and where they act on the two pieces.
-#[derive(Clone, Copy, Debug, Default)]
-struct Held {
-    /// From each piece's centre of mass to the pin: the piece below's and
-    /// the one above's.
-    levers: [Vec2; 2],
-    /// How softly each row gives, per unit of impulse it has given: the
-    /// pin's two ways together (a block) and the spring's.
-    pin_give: [[f64; 2]; 2],
-    turn_give: f64,
-    /// The speed each row closes its error at.
-    bias: Row,
-}
-
-/// A long muscle as a substep solves it.
-#[derive(Clone, Debug)]
-struct Long {
-    /// Its joint in the world's list (`BoneJoint::muscle_only`).
-    joint: usize,
-    /// How fast the chain's rows move for each unit of its impulse, and what
-    /// the chain gives back for it.
-    moves: [Row; BONES],
-    answered: [Row; BONES],
-    give: f64,
-    bias: f64,
-    /// The least and most it may give this substep.
-    bounds: (f64, f64),
-}
-
-/// A fighter's back as a substep solves it (`World::measure_spines`).
-#[derive(Clone, Debug)]
-pub(super) struct Chain {
-    joints: [usize; BONES],
-    held: [Held; BONES],
-    factored: Factored,
-    long: [Long; 2],
-    /// How fast each long muscle's ends turn against each other for each
-    /// unit of each one's impulse, the chain holding together.
-    across: [[f64; 2]; 2],
-}
-
-/// The sum of two lists of rows, each times the other's.
-fn product(a: &[Row; BONES], b: &[Row; BONES]) -> f64 {
-    a.iter()
-        .zip(b)
-        .map(|(p, q)| p[0] * q[0] + p[1] * q[1] + p[2] * q[2])
-        .sum()
 }
 
 impl World {
@@ -415,17 +246,11 @@ impl World {
         }
     }
 
-    /// Whether joint `index` is one a back of vertebrae solves with the rest
-    /// of it this substep (`solve_spines`).
-    pub(super) fn in_spine(&self, index: usize) -> bool {
-        self.in_spine.get(index) == Some(&true)
-    }
-
     /// Which of its back's bones bone `bone` is, if its fighter has a back of
     /// vertebrae, and whether it is one of the lower back's.
     pub fn vertebra_name(&self, bone: usize) -> Option<(&'static str, bool)> {
         let body = usize::from(self.bones.get(bone)?.body);
-        let spine = self.bodies.get(body)?.fighter.as_ref()?.spine?;
+        let spine = self.bodies.get(body)?.fighter.as_ref()?.spine;
         let level = spine.bones.iter().position(|&own| own == bone)?;
         Some((BONE_NAMES[level], level < LUMBAR))
     }
@@ -439,7 +264,7 @@ impl World {
             .get(self.joint_body(joint))?
             .fighter
             .as_ref()?
-            .spine?;
+            .spine;
         if joint.muscle_only {
             let chest = spine.bones[LUMBAR + 1..].contains(&joint.b);
             let stretch = if chest { "chest's spine" } else { "lower back" };
@@ -459,7 +284,7 @@ impl World {
             .bodies
             .get(self.joint_body(joint))
             .and_then(|state| state.fighter.as_ref())
-            .and_then(|rig| rig.spine)
+            .map(|rig| rig.spine)
         else {
             return true;
         };
@@ -469,483 +294,17 @@ impl World {
                 .is_none_or(|level| !self.joint_holds(level))
         })
     }
-
-    /// Works out, as a substep begins, how each fighter's back of vertebrae
-    /// is solved: its joints' pins, springs and stops and its long muscles,
-    /// between the pieces they move (`measure_joint_sides`).
-    pub(super) fn measure_spines(&mut self, h: f64) {
-        let spines: Vec<(usize, Spine, usize, [usize; 2])> = self
-            .bodies
-            .iter()
-            .enumerate()
-            .filter_map(|(body, state)| {
-                let rig = state.fighter.as_ref()?;
-                let long = [crate::profile::Hinge::Back, crate::profile::Hinge::Mid]
-                    .map(|hinge| rig.hinge(hinge));
-                Some((body, rig.spine?, rig.cervical, long))
-            })
-            .collect();
-        self.spines.clear();
-        self.in_spine.clear();
-        self.vertebrae.clear();
-        if spines.is_empty() {
-            return;
-        }
-        self.in_spine.resize(self.bone_joints.len(), false);
-        self.vertebrae.resize(self.bones.len(), false);
-        for (body, spine, neck, long) in spines {
-            let Some(chain) = self.chain_of(body, &spine, long, h) else {
-                continue;
-            };
-            for &joint in spine.joints.iter().chain(&long) {
-                self.in_spine[joint] = true;
-            }
-            // The neck's bone as well, the spine going on up it: pulled by its
-            // flesh alone while its joints moved it with that flesh, it was
-            // thrown against its stop by a fighter getting up with its neck
-            // pressed, as hard as 900 N m, which the block of the chest under
-            // it, lighter than the rods' whole chest, passed down the back
-            // until the body burst (`self_harm::print_self_harm`, pairs, seed
-            // 216: 1 of 240 pairs, and none of 336 so, 2026-12-20).
-            for bone in spine.bones.into_iter().chain([neck]) {
-                self.vertebrae[bone] = true;
-            }
-            if !self.on_skeleton(neck) {
-                self.spines.push(chain);
-            }
-        }
-    }
-
-    /// The back `spine` of body `body` with its long muscles `long`, as this
-    /// substep solves it, or `None` for one with a joint that no longer
-    /// holds its bones whole.
-    fn chain_of(&self, body: usize, spine: &Spine, long: [usize; 2], h: f64) -> Option<Chain> {
-        let cap = 0.25 / h;
-        let newton_metres = self.newton_metres();
-        let mut held = [Held::default(); BONES];
-        // Each joint's own block and the one that couples it to the next.
-        let mut own = [[[0.0; 3]; 3]; BONES];
-        let mut ahead = [[[0.0; 3]; 3]; BONES];
-        let mut sides: [Option<&JointSides>; BONES] = [None; BONES];
-        for (level, &index) in spine.joints.iter().enumerate() {
-            let joint = self.bone_joints.get(index)?;
-            if !self.joint_holds(joint) || joint.subluxated {
-                return None;
-            }
-            sides[level] = Some(self.joint_sides.get(index)?.as_ref()?);
-        }
-        for (level, &index) in spine.joints.iter().enumerate() {
-            let joint = &self.bone_joints[index];
-            let [below, above] = sides[level]?.pieces();
-            let pin = JointPin::of(joint, &self.bones, 1.0);
-            let (below_at, above_at) = pin.places(&self.bones);
-            let levers = [
-                subtract(below_at, below.centre),
-                subtract(above_at, above.centre),
-            ];
-            for (piece, lever) in [below, above].into_iter().zip(levers) {
-                add_block(&mut own[level], &pushed(piece, lever, lever), 1.0);
-            }
-            if level > 0 {
-                // The bone between this joint and the one below it carries
-                // each one's push to the other, the opposite way.
-                let shared = held[level - 1].levers[1];
-                add_block(
-                    &mut ahead[level - 1],
-                    &pushed(below, shared, levers[0]),
-                    -1.0,
-                );
-            }
-            // The pin, as firm as every fighter's joint.
-            let softness = self.side_hold_softness(index, 1.0, cap, h);
-            let (pin_rate, pin_give) = softness.as_give();
-            let block = own[level];
-            // The spring of its disc and ligaments, and, past the end of its
-            // range and not already coming back within the substep, its stop.
-            let turn = JointTurn::of(joint, &self.bones);
-            let angle = wrap_angle(turn.angle - joint.rest_angle);
-            let stiffness =
-                LEVELS[level].stiffness * self.materials.spine_stiffness * newton_metres;
-            let damping = stiffness * LEVEL_DAMPING_TIME;
-            let past = angle - angle.clamp(joint.min_angle, joint.max_angle);
-            let coming = past + turn.speed(&self.bones, h) * h;
-            let stop = if past != 0.0 && coming * past > 0.0 {
-                STOP_STIFFNESS * newton_metres
-            } else {
-                0.0
-            };
-            let spring = damping + h * (stiffness + stop);
-            held[level] = Held {
-                levers,
-                pin_give: [
-                    [block[0][0] * pin_give, block[0][1] * pin_give],
-                    [block[1][0] * pin_give, block[1][1] * pin_give],
-                ],
-                turn_give: 1.0 / (h * spring).max(1.0e-12),
-                bias: [
-                    pin.error.x * pin_rate,
-                    pin.error.y * pin_rate,
-                    (stiffness * angle + stop * past) / spring.max(1.0e-12),
-                ],
-            };
-        }
-        let mut soft = own;
-        for (block, held) in soft.iter_mut().zip(&held) {
-            for row in 0..2 {
-                for column in 0..2 {
-                    block[row][column] += held.pin_give[row][column];
-                }
-            }
-            block[2][2] += held.turn_give;
-        }
-        let factored = Factored::of(&soft, &ahead)?;
-        let long = [0, 1]
-            .map(|region| self.long_muscle(body, region, long[region], &own, &ahead, &factored, h));
-        let [Some(lower), Some(upper)] = long else {
-            return None;
-        };
-        let long = [lower, upper];
-        let mut across = [[0.0; 2]; 2];
-        for (p, row) in across.iter_mut().enumerate() {
-            for (q, value) in row.iter_mut().enumerate() {
-                // How fast muscle `p`'s joints turn together for a unit of
-                // muscle `q`'s impulse, less what the chain takes back.
-                let (from, to) = REGIONS[p];
-                let turned: f64 = long[q].moves[from..to].iter().map(|row| row[2]).sum();
-                *value = turned - product(&long[p].moves, &long[q].answered);
-            }
-        }
-        Some(Chain {
-            joints: spine.joints,
-            held,
-            factored,
-            long,
-            across,
-        })
-    }
-
-    /// The long muscle across region `region` of a back, the joint `index`
-    /// of body `body`, as this substep solves it.
-    #[allow(clippy::too_many_arguments)]
-    fn long_muscle(
-        &self,
-        body: usize,
-        region: usize,
-        index: usize,
-        own: &[Block; BONES],
-        ahead: &[Block; BONES],
-        factored: &Factored,
-        h: f64,
-    ) -> Option<Long> {
-        let joint = self.bone_joints.get(index)?;
-        let (from, to) = REGIONS[region];
-        let crossed = |level: usize| (from..to).contains(&level);
-        let mut moves = [[0.0; 3]; BONES];
-        for (level, row) in moves.iter_mut().enumerate() {
-            for (column, value) in row.iter_mut().enumerate() {
-                if crossed(level) {
-                    *value += own[level][column][2];
-                }
-                if level > 0 && crossed(level - 1) {
-                    *value += ahead[level - 1][2][column];
-                }
-                if level + 1 < BONES && crossed(level + 1) {
-                    *value += ahead[level][column][2];
-                }
-            }
-        }
-        let strength = self.muscle_strength(body) * self.rock_tone(body);
-        let limit = self.drive_limit(joint) * h * strength;
-        let drive = &joint.drive;
-        let newton_metres = self.newton_metres();
-        let (stiffness, damping) = if self.muscles_let_go(body, drive.limb) {
-            (0.0, drive.damping * LIMP_DAMPING_SHARE)
-        } else {
-            (drive.stiffness, drive.damping)
-        };
-        let tight = self.materials.ai_joint_stiffness;
-        let tight = if tight != 1.0 && self.ai_moving(body) {
-            tight
-        } else {
-            1.0
-        };
-        let stiffness = stiffness * tight * strength * newton_metres;
-        let damping = damping * tight * newton_metres;
-        let turn = JointTurn::of(joint, &self.bones);
-        let angle = if self.aims_within_ranges(body) {
-            let range = (joint.min_angle, joint.max_angle);
-            mover::round_to_range(wrap_angle(turn.angle - joint.rest_angle), range)
-                - mover::round_to_range(drive.aim + drive.swing, range)
-        } else {
-            wrap_angle(turn.angle - joint.rest_angle - drive.aim - drive.swing)
-        };
-        let spring = (damping + h * stiffness).max(1.0e-12);
-        Some(Long {
-            joint: index,
-            answered: factored.solve(&moves),
-            moves,
-            give: 1.0 / (h * spring),
-            bias: stiffness * angle / spring - drive.swing_speed,
-            bounds: drive.bounds(limit),
-        })
-    }
-
-    /// Solves each fighter's back of vertebrae as one: every joint's pin,
-    /// spring and stop and both long muscles at once, from how the pieces
-    /// move now and what each has given already this substep.
-    pub(super) fn solve_spines(&mut self, h: f64) {
-        let chains = std::mem::take(&mut self.spines);
-        let sides = std::mem::take(&mut self.joint_sides);
-        for chain in &chains {
-            self.solve_chain(chain, &sides, h);
-        }
-        self.joint_sides = sides;
-        self.spines = chains;
-    }
-
-    fn solve_chain(&mut self, chain: &Chain, sides: &[Option<JointSides>], h: f64) {
-        let mut turning = [0.0; BONES];
-        let mut asked = [[0.0; 3]; BONES];
-        for (level, &index) in chain.joints.iter().enumerate() {
-            let joint = &self.bone_joints[index];
-            let held = &chain.held[level];
-            let speed = JointPin::of(joint, &self.bones, 1.0).speed(&self.bones, h);
-            turning[level] = JointTurn::of(joint, &self.bones).speed(&self.bones, h);
-            let given = joint.hold_impulse;
-            asked[level] = [
-                -(speed.x
-                    + held.bias[0]
-                    + held.pin_give[0][0] * given.x
-                    + held.pin_give[0][1] * given.y),
-                -(speed.y
-                    + held.bias[1]
-                    + held.pin_give[1][0] * given.x
-                    + held.pin_give[1][1] * given.y),
-                -(turning[level] + held.bias[2] + held.turn_give * joint.angular_impulse),
-            ];
-        }
-        let alone = chain.factored.solve(&asked);
-        // The long muscles: what each still asks for once the chain has
-        // answered, both together, each no more than it can give.
-        let mut left = [0.0; 2];
-        let mut speeds = [0.0; 2];
-        // What each is asked for in all, as its ends turn now.
-        let mut asks = [0.0; 2];
-        for (region, long) in chain.long.iter().enumerate() {
-            let (from, to) = REGIONS[region];
-            let now: f64 = turning[from..to].iter().sum();
-            let answered = product(&long.moves, &alone);
-            let given = self.bone_joints[long.joint].drive_impulse;
-            left[region] = -(now + long.bias + long.give * given) - answered;
-            asks[region] = -(now + long.bias) / long.give;
-            speeds[region] = now + answered;
-        }
-        let own = [0, 1].map(|region| chain.across[region][region] + chain.long[region].give);
-        let between = [chain.across[0][1], chain.across[1][0]];
-        let determinant = own[0] * own[1] - between[0] * between[1];
-        let mut change = if determinant > 0.0 {
-            [
-                (left[0] * own[1] - between[0] * left[1]) / determinant,
-                (left[1] * own[0] - between[1] * left[0]) / determinant,
-            ]
-        } else {
-            [0.0; 2]
-        };
-        // A muscle held back by its strength leaves the other to be worked
-        // out again; twice settles the two. One held back is not asked again:
-        // asked for what it was let give, it read as wanting no more, and
-        // never switched on further (`JointDrive::wanted`).
-        let mut held_back = [false; 2];
-        for _ in 0..2 {
-            for region in 0..2 {
-                if held_back[region] {
-                    continue;
-                }
-                let other = 1 - region;
-                if held_back[other] {
-                    change[region] = (left[region] - between[region] * change[other]) / own[region];
-                }
-                let with_other = speeds[region] + between[region] * change[other];
-                let allowed = self.long_muscle_gives(
-                    &chain.long[region],
-                    (change[region], asks[region]),
-                    with_other,
-                    chain.across[region][region],
-                );
-                if allowed != change[region] {
-                    change[region] = allowed;
-                    held_back[region] = true;
-                }
-            }
-        }
-        let mut given = alone;
-        for (region, long) in chain.long.iter().enumerate() {
-            for (row, answered) in given.iter_mut().zip(&long.answered) {
-                for (value, answered) in row.iter_mut().zip(answered) {
-                    *value -= answered * change[region];
-                }
-            }
-            let joint = &mut self.bone_joints[long.joint];
-            joint.drive_impulse += change[region];
-        }
-        // Each piece takes the push and the turn of the joint under it, and
-        // the opposite of those of the joint over it, at once.
-        for (level, &index) in chain.joints.iter().enumerate() {
-            let Some(pieces) = sides.get(index).and_then(Option::as_ref) else {
-                continue;
-            };
-            let push = Vec2 {
-                x: given[level][0],
-                y: given[level][1],
-            };
-            let region = usize::from(level >= REGIONS[0].1);
-            let turn = given[level][2] + change[region];
-            let joint = &mut self.bone_joints[index];
-            joint.hold_impulse = add(joint.hold_impulse, push);
-            joint.angular_impulse += given[level][2];
-            let [below, above] = pieces.pieces();
-            let [below_lever, above_lever] = chain.held[level].levers;
-            self.push_piece(below, below_lever, scale(push, -1.0), h);
-            self.push_piece(above, above_lever, push, h);
-            self.turn_piece(below, -turn, h);
-            self.turn_piece(above, turn, h);
-        }
-    }
-
-    /// How much more of its impulse long muscle `long` gives of the `change`
-    /// asked of it, its ends turning against each other at `speed` without
-    /// it and `inverse_mass` faster for each unit of it: no more than its
-    /// strength, as far as it is switched on and as its speed leaves it, as
-    /// every joint's muscles give (`World::solve_joint_drives`). Its spring
-    /// and damping ask `asked` of it in all.
-    fn long_muscle_gives(
-        &mut self,
-        long: &Long,
-        (change, asked): (f64, f64),
-        speed: f64,
-        inverse_mass: f64,
-    ) -> f64 {
-        let (least, most) = long.bounds;
-        let (switched, by_speed) = (
-            self.materials.muscle_activation,
-            self.materials.muscle_speed_strength,
-        );
-        let implicit = by_speed && self.materials.muscle_speed_implicit;
-        let joint = &mut self.bone_joints[long.joint];
-        let given = joint.drive_impulse;
-        let wanted = (given + change).clamp(least, most);
-        if switched {
-            joint.drive.wanted = asked.clamp(least, most);
-        }
-        let total = if implicit && inverse_mass > 0.0 {
-            joint.drive.give_at_own_speed(
-                wanted,
-                given,
-                speed,
-                1.0 / inverse_mass,
-                (least, most),
-                switched,
-            )
-        } else {
-            let [forward, back] = joint.drive.can_give(speed, switched, by_speed);
-            wanted.clamp(least * back, most * forward)
-        };
-        if total == given + change {
-            change
-        } else {
-            total - given
-        }
-    }
-}
-
-/// How a push at `from` and a turn on `piece` move it at `to` and turn it,
-/// each from its centre of mass: the block two joints share through a piece.
-fn pushed(piece: &super::sides::BonePiece, from: Vec2, to: Vec2) -> Block {
-    let (light, slow) = (1.0 / piece.mass, 1.0 / piece.inertia);
-    [
-        [
-            light + from.y * to.y * slow,
-            -from.y * to.x * slow,
-            -from.y * slow,
-        ],
-        [
-            -from.x * to.y * slow,
-            light + from.x * to.x * slow,
-            from.x * slow,
-        ],
-        [-to.y * slow, to.x * slow, slow],
-    ]
-}
-
-fn add_block(to: &mut Block, block: &Block, times: f64) {
-    for (to, from) in to.iter_mut().zip(block) {
-        for (to, from) in to.iter_mut().zip(from) {
-            *to += from * times;
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The block solver gives what the whole system asks for.
-    #[test]
-    fn a_chain_is_solved_exactly() {
-        // A chain of blocks with a heavy diagonal, as masses give, from a
-        // fixed list of odd numbers.
-        let mut seed = 7_u64;
-        let mut number = || {
-            seed = seed
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            ((seed >> 33) as f64 / f64::from(u32::MAX >> 1)) - 0.5
-        };
-        let mut own = [[[0.0; 3]; 3]; BONES];
-        let mut ahead = [[[0.0; 3]; 3]; BONES];
-        for j in 0..BONES {
-            for row in 0..3 {
-                for column in 0..=row {
-                    let value = number();
-                    own[j][row][column] = value;
-                    own[j][column][row] = value;
-                }
-                own[j][row][row] += 4.0;
-                for column in 0..3 {
-                    ahead[j][row][column] = number();
-                }
-            }
-        }
-        let b = [(); BONES].map(|()| [number(), number(), number()]);
-        let x = Factored::of(&own, &ahead).unwrap().solve(&b);
-        for j in 0..BONES {
-            let mut got = apply(&own[j], &x[j]);
-            let mut add = |part: Row| {
-                for (got, part) in got.iter_mut().zip(part) {
-                    *got += part;
-                }
-            };
-            if j > 0 {
-                add(apply(&turned(&ahead[j - 1]), &x[j - 1]));
-            }
-            if j + 1 < BONES {
-                add(apply(&ahead[j], &x[j + 1]));
-            }
-            for (got, asked) in got.iter().zip(&b[j]) {
-                assert!((got - asked).abs() < 1.0e-9, "row {j}: {got} for {asked}");
-            }
-        }
-    }
-
-    /// The movement AI's body with a back of vertebrae, or of two rods, its
-    /// weight taken away, so that its muscles work against its back alone.
-    fn weightless_fighter(spine: bool) -> World {
-        let materials = training::ai_materials(&[
-            "boxer_stance=true".to_string(),
-            format!("fighter_spine={spine}"),
-            "back_flesh_give=0.3".to_string(),
-        ]);
-        let mut world = create_side_fighter_in(crate::world_frame(), materials);
+    /// The game's fighter alone, no AI moving it and its weight taken away, so that
+    /// its muscles work against its back alone.
+    fn weightless_fighter() -> World {
+        let mut world = create_lone_boxer(Materials::default());
+        world.bodies[0].ai = None;
         world.materials.gravity = 0.0;
         world
     }
@@ -956,8 +315,8 @@ mod tests {
     /// at each end.
     #[test]
     fn a_back_of_vertebrae_bends_at_every_joint() {
-        let mut world = weightless_fighter(true);
-        let spine = world.bodies[0].fighter.clone().unwrap().spine.unwrap();
+        let mut world = weightless_fighter();
+        let spine = world.bodies[0].fighter.clone().unwrap().spine;
         let turns = |world: &World| {
             spine
                 .joints
@@ -999,7 +358,7 @@ mod tests {
     /// lower back pulled 80 N m where its aim asked for 243.
     #[test]
     fn a_long_muscle_pulls_as_hard_as_it_is_asked() {
-        let mut world = weightless_fighter(true);
+        let mut world = weightless_fighter();
         let rig = world.bodies[0].fighter.clone().unwrap();
         let dt = world.materials.fixed_dt;
         // Long enough for its bend to settle.
@@ -1010,7 +369,7 @@ mod tests {
         }
         let joint = rig.hinge(crate::profile::Hinge::Back);
         let drive = world.bone_joints[joint].drive;
-        let short = drive.aim + drive.swing - world.joint_turn(joint).unwrap();
+        let short = world.joint_aim(joint).unwrap() - world.joint_turn(joint).unwrap();
         let (asked, pulled) = (short * drive.stiffness, world.joint_torque(joint));
         println!("asked {asked:.0} N m, pulled {pulled:.0}");
         assert!(
@@ -1021,15 +380,6 @@ mod tests {
             (pulled - asked).abs() < 0.25 * asked.abs(),
             "asked for {asked:.1} N m, pulled {pulled:.1}"
         );
-    }
-
-    /// A body that does not ask for vertebrae has the two rods the first AIs
-    /// learned on.
-    #[test]
-    fn a_body_that_asks_for_no_vertebrae_has_two_rods() {
-        assert!(!Materials::default().fighter_spine);
-        let rig = weightless_fighter(false).bodies[0].fighter.clone().unwrap();
-        assert!(rig.spine.is_none() && rig.back_bones().len() == 2);
     }
 
     /// Each region's joints share its whole bend between them.

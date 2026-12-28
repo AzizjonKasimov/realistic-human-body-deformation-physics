@@ -755,10 +755,8 @@ pub struct ScenarioExpectations {
     pub bone_joint_subluxations: IntBand,
     pub bone_joint_breaks: IntBand,
     pub joint_ligament_damage_events: IntBand,
-    pub joint_corrections: IntBand,
     pub fragment_overlap: DoubleBand,
     pub bone_spin: DoubleBand,
-    pub bone_joint_subluxation: DoubleBand,
     pub tissue_softening: DoubleBand,
     pub tissue_fatigue: DoubleBand,
     pub tissue_plasticity: DoubleBand,
@@ -1348,22 +1346,12 @@ impl Scenario {
                 r.joint_ligament_damage_events,
                 e.joint_ligament_damage_events,
             ),
-            int(
-                "joint_corrections",
-                r.post_fracture_joint_corrections,
-                e.joint_corrections,
-            ),
             real(
                 "fragment_overlap",
                 r.max_fragment_overlap,
                 e.fragment_overlap,
             ),
             real("bone_spin", r.max_bone_angular_speed, e.bone_spin),
-            real(
-                "bone_joint_subluxation",
-                r.max_bone_joint_subluxation,
-                e.bone_joint_subluxation,
-            ),
             real(
                 "tissue_softening",
                 r.max_tissue_softening,
@@ -1468,7 +1456,6 @@ pub struct ScenarioResult {
     pub fragment_pair_resting_contacts: i32,
     pub fragment_floor_contacts: i32,
     pub fragment_floor_resting_contacts: i32,
-    pub post_fracture_joint_corrections: i32,
     pub max_impact: f64,
     pub max_bone_load: f64,
     pub max_point_load: f64,
@@ -1476,9 +1463,6 @@ pub struct ScenarioResult {
     pub max_fragment_depth: f64,
     pub max_fragment_impulse: f64,
     pub max_fragment_overlap: f64,
-    pub max_post_fracture_joint_stretch: f64,
-    pub max_post_fracture_joint_angle: f64,
-    pub max_bone_joint_subluxation: f64,
     pub max_wound_pressure: f64,
     pub max_wound_clot: f64,
     pub max_organ_damage: f64,
@@ -1638,7 +1622,6 @@ crate::words_of!(ScenarioResult {
     fragment_pair_resting_contacts,
     fragment_floor_contacts,
     fragment_floor_resting_contacts,
-    post_fracture_joint_corrections,
     max_impact,
     max_bone_load,
     max_point_load,
@@ -1646,9 +1629,6 @@ crate::words_of!(ScenarioResult {
     max_fragment_depth,
     max_fragment_impulse,
     max_fragment_overlap,
-    max_post_fracture_joint_stretch,
-    max_post_fracture_joint_angle,
-    max_bone_joint_subluxation,
     max_wound_pressure,
     max_wound_clot,
     max_organ_damage,
@@ -1779,15 +1759,6 @@ impl ScenarioResult {
         self.max_fragment_depth = self.max_fragment_depth.max(debug.max_fragment_depth);
         self.max_fragment_impulse = self.max_fragment_impulse.max(debug.max_fragment_impulse);
         self.max_fragment_overlap = self.max_fragment_overlap.max(debug.max_fragment_overlap);
-        self.max_post_fracture_joint_stretch = self
-            .max_post_fracture_joint_stretch
-            .max(debug.max_post_fracture_joint_stretch);
-        self.max_post_fracture_joint_angle = self
-            .max_post_fracture_joint_angle
-            .max(debug.max_post_fracture_joint_angle);
-        self.max_bone_joint_subluxation = self
-            .max_bone_joint_subluxation
-            .max(debug.max_bone_joint_subluxation);
         self.max_wound_pressure = self.max_wound_pressure.max(debug.max_wound_pressure);
         self.max_wound_clot = self.max_wound_clot.max(debug.max_wound_clot);
         self.max_organ_damage = self.max_organ_damage.max(debug.max_organ_damage);
@@ -1818,7 +1789,6 @@ impl ScenarioResult {
         self.fragment_pair_resting_contacts += debug.fragment_pair_resting_contacts;
         self.fragment_floor_contacts += debug.fragment_floor_contacts;
         self.fragment_floor_resting_contacts += debug.fragment_floor_resting_contacts;
-        self.post_fracture_joint_corrections += debug.post_fracture_joint_corrections;
         self.max_active_fluids = self.max_active_fluids.max(active_fluid_count(world));
         self.max_active_fragments = self.max_active_fragments.max(debug.active_fragments);
         self.max_sleeping_fragments = self.max_sleeping_fragments.max(debug.sleeping_fragments);

@@ -169,7 +169,7 @@ fn arm_places(side: Side) -> [usize; 3] {
 /// in its joint's range as `one_ai::free_turns` reads an action.
 fn proper_arm(world: &World, clip: Clip) -> [f32; 3] {
     let side = punching_side(clip);
-    let readings = clip.readings(profile::Stance::of(world.materials.boxer_stance));
+    let readings = clip.readings(profile::Stance::Boxer);
     let furthest = readings
         .iter()
         .max_by(|a, b| {

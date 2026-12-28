@@ -58,18 +58,7 @@ struct Tally {
     /// degrees, and the steps it stood [`JOINT_FOLDS_DEG`] or more past it,
     /// in each phase.
     folds: BTreeMap<String, [(f64, u32); 2]>,
-    /// Each whole joint's farthest pull past its rest gap, as a share of
-    /// it (`BoneJoint::stress`, what slips and tears a joint), and the
-    /// steps it was pulled [`NEAR_SLIPPING`] or more, in each phase, until
-    /// it slipped: how near the body came to hurting itself, where the
-    /// injuries are too few to tell two bodies apart.
-    stretches: BTreeMap<String, [(f64, u32); 2]>,
 }
-
-/// How far past its rest gap a joint is pulled near to slipping out of
-/// place, as a share of the gap: it slips at 0.46 under a load and at 0.805
-/// without (`judge_bone_joints`).
-const NEAR_SLIPPING: f64 = 0.3;
 
 /// Whether a fighter is on its feet or down on a step, as `PHASES` lists
 /// them.
@@ -105,13 +94,6 @@ impl Tally {
                 into.1 += steps;
             }
         }
-        for (joint, stretches) in other.stretches {
-            let entry = self.stretches.entry(joint).or_default();
-            for (into, (most, steps)) in entry.iter_mut().zip(stretches) {
-                into.0 = into.0.max(most);
-                into.1 += steps;
-            }
-        }
     }
 
     /// The injuries a body that cannot hurt itself must never get: joints
@@ -124,14 +106,15 @@ impl Tally {
             .sum()
     }
 
-    /// The steps its whole joints were pulled near to slipping
-    /// ([`NEAR_SLIPPING`]), each joint's own counted, its fighter up or down.
-    fn near_slipping(&self) -> u32 {
-        self.stretches
-            .values()
-            .flatten()
-            .map(|(_, steps)| steps)
-            .sum()
+    /// How far past its range a load folded a joint of its arms at the most, in
+    /// degrees, its fighter down.
+    fn arm_folded(&self) -> f64 {
+        let of_an_arm = |joint: &str| {
+            let joints = ["shoulder", "elbow", "wrist"];
+            joints.iter().any(|name| joint.contains(name))
+        };
+        let arms = self.folds.iter().filter(|(joint, _)| of_an_arm(joint));
+        arms.map(|(_, [_, down])| down.0).fold(0.0, f64::max)
     }
 }
 
@@ -321,8 +304,7 @@ fn try_once(mut world: World, seed: u64, seconds: f64, tell: bool) -> (String, T
         .collect();
     let joints = super::training::POSE_JOINTS;
     // `RP_TRUNK=0` leaves a turning trunk as its stance holds it.
-    let trunk = super::one_ai::turns_trunk(&world, 0)
-        && std::env::var("RP_TRUNK").map_or(true, |value| value != "0");
+    let trunk = std::env::var("RP_TRUNK").map_or(true, |value| value != "0");
     let dt = world.materials.fixed_dt;
     let steps = (seconds / dt) as usize;
     let mut tally = Tally {
@@ -372,9 +354,8 @@ fn try_once(mut world: World, seed: u64, seconds: f64, tell: bool) -> (String, T
         for (body, aim) in aims.iter_mut().enumerate() {
             if world.ai_due(body).is_some() {
                 let mut action = aim.next().to_vec();
-                // The joints' numbers, then, for a turning trunk, the toes'
-                // places and the trunk's, as the one AI's action holds them
-                // (`one_ai::free_action_size`).
+                // The joints' numbers, then the toes' places and the trunk's,
+                // as the one AI's action holds them (`one_ai::FREE_ACTION`).
                 if !trunk {
                     action.truncate(joints);
                 }
@@ -584,22 +565,6 @@ fn try_once(mut world: World, seed: u64, seconds: f64, tell: bool) -> (String, T
             entry.0 = entry.0.max(degrees);
             entry.1 += u32::from(degrees >= JOINT_FOLDS_DEG);
         }
-        // Whole joints pulled past their rest gaps: not one slipped or torn,
-        // already counted as an injury.
-        for (index, joint) in world.bone_joints.iter().enumerate() {
-            let body = world.bones[joint.a].body as usize;
-            let whole = !(joint.broken
-                || joint.subluxated
-                || joint.post_fracture_limited
-                || joint.fracture_link);
-            if body >= fighters || !whole {
-                continue;
-            }
-            let name = without_fighter(joint_name(&world, index));
-            let entry = &mut tally.stretches.entry(name).or_default()[phases[body]];
-            entry.0 = entry.0.max(joint.stress);
-            entry.1 += u32::from(joint.stress >= NEAR_SLIPPING);
-        }
     }
     (told, tally)
 }
@@ -626,8 +591,8 @@ fn try_once(mut world: World, seed: u64, seconds: f64, tell: bool) -> (String, T
 /// torque (`inspect::joint_lines`), and `RP_DRAW=FILE` writes them for
 /// `tools/draw_moment.py`; `RP_BONE=N` follows bone N and the flesh tied to it
 /// through each phase of those steps instead (`inspect::followed_phases`;
-/// `RP_JOINT` names a joint's two bones); `RP_TRUNK=0` leaves the trunk of a
-/// fighter whose trunk turns (`one_ai::trunk_turns`) as its stance holds it.
+/// `RP_JOINT` names a joint's two bones); `RP_TRUNK=0` leaves the trunk
+/// (`one_ai::trunk_turns`) as its stance holds it.
 #[test]
 #[ignore]
 fn print_self_harm() {
@@ -694,29 +659,6 @@ fn print_self_harm() {
                 up.0, up.1, down.0, down.1
             );
         }
-        println!(
-            "  joints pulled past their rest gaps: the most, in percent of the gap, and steps {:.0}% or more past (up; down); a joint slips at 46% under a load, 80% without:",
-            NEAR_SLIPPING * 100.0
-        );
-        let near: [u32; 2] = std::array::from_fn(|phase| {
-            total.stretches.values().map(|phases| phases[phase].1).sum()
-        });
-        for (joint, [up, down]) in &total.stretches {
-            if up.1 + down.1 == 0 && up.0.max(down.0) < 0.2 {
-                continue;
-            }
-            println!(
-                "    {joint:<34} {:>4.0} {:>5}   {:>4.0} {:>5}",
-                up.0 * 100.0,
-                up.1,
-                down.0 * 100.0,
-                down.1
-            );
-        }
-        println!(
-            "    {:<34} {:>10}   {:>10}",
-            "all joints, steps", near[0], near[1]
-        );
     }
 }
 
@@ -724,13 +666,15 @@ fn print_self_harm() {
 /// how long each lasts, in seconds.
 const ARM_TRIES: usize = 16;
 const ARM_SECONDS: f64 = 3.0;
+/// How far past its range, in degrees, a joint of the arm it lies on may be folded.
+const ARM_FOLDS: f64 = 10.0;
 
 /// A fighter lying on the floor keeps its joints: moved by random aims, alone,
-/// it comes down on its arms again and again. While its joints were solved one by
-/// one, the floor, putting an arm back after the shoulder's hold in each pass,
-/// passed only a part of its push on to the trunk behind it, so that the shoulder
-/// was squeezed open and slipped now and then (and the whole fighter flew apart a
-/// moment later). A skeleton solved whole slips at no joint.
+/// it comes down on its arms again and again, and none of their joints is folded far
+/// past its range: 5.1 degrees at the most, where it is 92.7 with the ends of its
+/// wrists' ranges taken away (`World::take_joint_ends_away`, 2026-12-28). While its
+/// joints were solved one by one, its shoulder was squeezed open under it and slipped
+/// now and then.
 #[test]
 fn a_fighter_lying_on_its_arm_keeps_its_shoulder() {
     judge_lying_on_an_arm(&[]).settle();
@@ -745,30 +689,29 @@ pub(super) fn judge_lying_on_an_arm(changed: &Changed) -> Judged {
     });
     for (index, (_, tally)) in tries.into_iter().enumerate() {
         judged.fall(format!(
-            "try {}: joints near slipping on {} steps, {} hurt",
+            "try {}: an arm's joint {:.1} degrees past its range at the most, {} hurt",
             index + 1,
-            tally.near_slipping(),
+            tally.arm_folded(),
             tally.self_inflicted()
         ));
         held.add(tally);
     }
     judged.number(
-        held.self_inflicted() == 0 && held.near_slipping() == 0,
+        held.self_inflicted() == 0 && held.arm_folded() < ARM_FOLDS,
         format!(
-            "in {ARM_TRIES} tries {} joints or bones gave way and joints were near slipping on {} steps",
+            "in {ARM_TRIES} tries {} joints or bones gave way, and a load folded an arm's joint {:.1} degrees past its range at the most",
             held.self_inflicted(),
-            held.near_slipping()
+            held.arm_folded()
         ),
     );
     judged
 }
 
-/// A fighter's back of vertebrae (`Materials::fighter_spine`) stays whole on
-/// the floor with another: in the first builds of it a pair's back flew apart
-/// within a step, every joint of both fighters torn, while the flesh's hold on
-/// its bones, the push of its arms on its chest or the neck's flesh moved a
-/// light bone by itself rather than with its slice of the body (2026-12-19
-/// and 12-20).
+/// A fighter's back of vertebrae (`spine.rs`) stays whole on the floor with another:
+/// in the first builds of it a pair's back flew apart within a step, every joint of
+/// both fighters torn, while the flesh's hold on its bones, the push of its arms on
+/// its chest or the neck's flesh moved a light bone by itself rather than with its
+/// slice of the body (2026-12-19 and 12-20).
 #[test]
 fn a_back_of_vertebrae_holds_together_on_the_floor() {
     for (seed, seconds) in [(2, 10.0), (13, 5.5), (216, 3.5)] {
@@ -801,21 +744,18 @@ fn a_heap_of_fighters_bares_no_rib() {
     }
 }
 
-/// Prints how a movement AI's fighter stands in each stance
-/// (`profile::Stance`, `Materials::boxer_stance`), built and settled as the
-/// game builds its fighters, then left two seconds held in it (`cargo test
-/// --release --lib print_stances -- --ignored --nocapture`): each leg joint's
+/// Prints how the game's fighter stands in its stance, built and settled as the
+/// game builds it, then left two seconds held in it (`cargo test
+/// --release --lib print_stance -- --ignored --nocapture`): each leg joint's
 /// turn from upright, as `fighter::hinge_range` counts it (bending forward or
 /// toes up positive, the knee bending negative), against the ends of its
 /// range, as built and two seconds on; the hips' height, the feet's balls
 /// forward of the hips, and how far forward of the hips the body's weight
-/// lies. `RP_DRAW=PREFIX` writes `PREFIX_square.jsonl` and
-/// `PREFIX_boxer.jsonl`, each the moment as built and two seconds on, for
-/// `tools/draw_moment.py` (one above the other with `--below`); `RP_SET`
-/// changes settings for both.
+/// lies. `RP_DRAW=FILE` writes the moment as built and two seconds on, for
+/// `tools/draw_moment.py`; `RP_SET` changes settings.
 #[test]
 #[ignore]
-fn print_stances() {
+fn print_stance() {
     use crate::profile::{Hinge, Joints, Stance};
     let settings: Vec<(String, String)> = std::env::var("RP_SET")
         .ok()
@@ -823,66 +763,59 @@ fn print_stances() {
         .unwrap_or_default();
     let draw = std::env::var("RP_DRAW").ok();
     let upright = Joints::of(&crate::profile::upright()).directions();
-    for stance in [Stance::Square, Stance::Boxer] {
-        let mut materials = body(&settings);
-        materials.boxer_stance = stance == Stance::Boxer;
-        let mut world = create_side_fighter_in(crate::world_frame(), materials);
-        let built = Joints::of(&stance.pose()).directions();
-        let dt = world.materials.fixed_dt;
-        let name = format!("{stance:?}").to_lowercase();
-        let mut moments = Vec::new();
-        println!("{stance:?} stance:");
-        for (when, steps) in [("as built", 0usize), ("2 s on", 120)] {
-            for _ in 0..steps {
-                world.step(dt, &InputState::default(), crate::scenarios::SCENARIO_WIDTH);
+    let mut world = create_side_fighter_in(crate::world_frame(), body(&settings));
+    let built = Joints::of(&Stance::WholeFeet.pose()).directions();
+    let dt = world.materials.fixed_dt;
+    let mut moments = Vec::new();
+    for (when, steps) in [("as built", 0usize), ("2 s on", 120)] {
+        for _ in 0..steps {
+            world.step(dt, &InputState::default(), crate::scenarios::SCENARIO_WIDTH);
+        }
+        let rig = world.bodies[0].fighter.clone().expect("a fighter");
+        let frame = world.fighter_frame(0).expect("a fighter's frame");
+        moments.push(super::folded_joints::moment_json(&world, steps, rig.pelvis));
+        let hips = frame.own(world.bones[rig.pelvis].b);
+        let ball = |side: usize| frame.own(world.bones[rig.feet[side]].b).0 - hips.0;
+        // The weight: every bone and point of the body by its mass.
+        let (mut mass, mut x) = (0.0, 0.0);
+        for point in world.points.iter().filter(|point| !point.is_ghost()) {
+            mass += point.mass;
+            x += point.mass * frame.own(point.position).0;
+        }
+        for bone in &world.bones {
+            mass += bone.mass;
+            x += bone.mass * 0.5 * (frame.own(bone.a).0 + frame.own(bone.b).0);
+        }
+        println!(
+            "  {when}: hips {:.3} high; balls of the feet {:+.3} (lead) and {:+.3} (rear) from the hips; the weight {:+.3} from the hips; fallen {}",
+            hips.1,
+            ball(0),
+            ball(1),
+            x / mass - hips.0,
+            world.fighter_fallen(0)
+        );
+        for (place, &hinge) in Hinge::ALL.iter().enumerate() {
+            if !matches!(hinge, Hinge::Hip(_) | Hinge::Knee(_) | Hinge::Ankle(_)) {
+                continue;
             }
-            let rig = world.bodies[0].fighter.clone().expect("a fighter");
-            let frame = world.fighter_frame(0).expect("a fighter's frame");
-            moments.push(super::folded_joints::moment_json(&world, steps, rig.pelvis));
-            let hips = frame.own(world.bones[rig.pelvis].b);
-            let ball = |side: usize| frame.own(world.bones[rig.feet[side]].b).0 - hips.0;
-            // The weight: every bone and point of the body by its mass.
-            let (mut mass, mut x) = (0.0, 0.0);
-            for point in world.points.iter().filter(|point| !point.is_ghost()) {
-                mass += point.mass;
-                x += point.mass * frame.own(point.position).0;
-            }
-            for bone in &world.bones {
-                mass += bone.mass;
-                x += bone.mass * 0.5 * (frame.own(bone.a).0 + frame.own(bone.b).0);
-            }
+            let index = rig.hinges[place];
+            let joint = &world.bone_joints[index];
+            let from_stance = -frame.facing
+                * wrap_angle(world.joint_turn(index).unwrap_or(0.0) - joint.drive.aim);
+            let turn = built.turn(hinge) - upright.turn(hinge) + from_stance;
+            let (low, high) = super::fighter::hinge_range(hinge);
             println!(
-                "  {when}: hips {:.3} high; balls of the feet {:+.3} (lead) and {:+.3} (rear) from the hips; the weight {:+.3} from the hips; fallen {}",
-                hips.1,
-                ball(0),
-                ball(1),
-                x / mass - hips.0,
-                world.fighter_fallen(0)
+                "    {:<12} {:+5.0} deg, {:>4.0} from its low end and {:>4.0} from its high end ({:+.0} to {:+.0})",
+                format!("{hinge:?}"),
+                turn.to_degrees(),
+                (turn - low).to_degrees(),
+                (high - turn).to_degrees(),
+                low.to_degrees(),
+                high.to_degrees()
             );
-            for (place, &hinge) in Hinge::ALL.iter().enumerate() {
-                if !matches!(hinge, Hinge::Hip(_) | Hinge::Knee(_) | Hinge::Ankle(_)) {
-                    continue;
-                }
-                let index = rig.hinges[place];
-                let joint = &world.bone_joints[index];
-                let from_stance = -frame.facing
-                    * wrap_angle(world.joint_turn(index).unwrap_or(0.0) - joint.drive.aim);
-                let turn = built.turn(hinge) - upright.turn(hinge) + from_stance;
-                let (low, high) = super::fighter::hinge_range(hinge);
-                println!(
-                    "    {:<12} {:+5.0} deg, {:>4.0} from its low end and {:>4.0} from its high end ({:+.0} to {:+.0})",
-                    format!("{hinge:?}"),
-                    turn.to_degrees(),
-                    (turn - low).to_degrees(),
-                    (high - turn).to_degrees(),
-                    low.to_degrees(),
-                    high.to_degrees()
-                );
-            }
         }
-        if let Some(prefix) = &draw {
-            std::fs::write(format!("{prefix}_{name}.jsonl"), moments.join("\n") + "\n")
-                .expect("RP_DRAW names a place to write");
-        }
+    }
+    if let Some(path) = &draw {
+        std::fs::write(path, moments.join("\n") + "\n").expect("RP_DRAW names a file to write");
     }
 }

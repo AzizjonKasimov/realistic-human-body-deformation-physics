@@ -18,7 +18,6 @@ struct Fold {
     /// newtons and newton metres.
     most: f64,
     at: usize,
-    held: f64,
     stopped: f64,
     /// Its fighter was down at some step of it, and knocked out.
     down: bool,
@@ -218,17 +217,15 @@ pub(super) fn moment_json(world: &World, step: usize, followed: usize) -> String
             let (seat, anchor) = world.joint_anchors(index)?;
             let turned = world.joint_turn(index)?;
             let past = turned - turned.clamp(joint.min_angle, joint.max_angle);
-            let (held, stopped) = world.joint_effort(index)?;
-            let pull = world.joint_pull(index)?;
+            let slip = world.joint_slip(index).unwrap_or(0.0) * world.mm_per_px();
+            let stop = world.joint_stop(index).unwrap_or(0.0);
             Some(format!(
-                "{{\"index\":{index},\"name\":\"{}\",\"a\":{},\"b\":{},\"at\":{},\"past_deg\":{:.1},\"held_n\":{held:.0},\"pull\":{},\"stop_nm\":{stopped:.1},\"stretched\":{:.3},\"muscles_nm\":{:.1},\"slipped\":{}}}",
+                "{{\"index\":{index},\"name\":\"{}\",\"a\":{},\"b\":{},\"at\":{},\"past_deg\":{:.1},\"stop_nm\":{stop:.1},\"slip_mm\":{slip:.1},\"muscles_nm\":{:.1},\"slipped\":{}}}",
                 joint_name(world, index),
                 joint.a,
                 joint.b,
                 pair(lerp(seat, anchor, 0.5)),
                 past.to_degrees(),
-                pair(pull),
-                joint.stress,
                 world.joint_torque(index),
                 joint.subluxated
             ))
@@ -416,7 +413,6 @@ fn folds_told(
                         to: step,
                         most: 0.0,
                         at: step,
-                        held: 0.0,
                         stopped: 0.0,
                         down: false,
                         knocked_out: false,
@@ -429,8 +425,8 @@ fn folds_told(
             let fold = &mut open[at];
             fold.to = step;
             if degrees > fold.most {
-                let (held, stopped) = world.joint_effort(bent.joint).unwrap_or_default();
-                (fold.most, fold.at, fold.held, fold.stopped) = (degrees, step, held, stopped);
+                let stopped = world.joint_stop(bent.joint).unwrap_or(0.0);
+                (fold.most, fold.at, fold.stopped) = (degrees, step, stopped);
             }
             fold.down |= world.fighter_fallen(body);
             fold.knocked_out |= world.knocked_out(body);
@@ -465,7 +461,7 @@ fn folds_told(
     for fold in &folds {
         say!(
             told,
-            "  steps {}-{} ({} steps): {} [{}] {:.0} degrees past at the most, on step {}, held with {:.0} N, its stop giving {:.1} N m; its fighter {}{}{}{}",
+            "  steps {}-{} ({} steps): {} [{}] {:.0} degrees past at the most, on step {}, its stop giving {:.1} N m; its fighter {}{}{}{}",
             fold.from,
             fold.to,
             fold.to - fold.from + 1,
@@ -473,7 +469,6 @@ fn folds_told(
             fold.joint,
             fold.most,
             fold.at,
-            fold.held,
             fold.stopped.abs(),
             if fold.down { "down" } else { "standing" },
             if fold.knocked_out { ", knocked out" } else { "" },

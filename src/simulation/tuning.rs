@@ -62,26 +62,14 @@ named_settings!(
     hip_hold_damping_ratio,
     floor_grip,
     skin_holds_bones,
-    floor_lifts_flesh,
-    fighter_slip_play,
-    stops_bear_floor,
     ankle_push_strength,
     ankle_lift_strength,
     ankle_lift_range,
-    fighter_whole_feet,
-    boxer_stance,
-    muscle_activation,
-    muscle_speed_strength,
-    joint_floor_passes,
-    one_skeleton,
     ai_sense_delay,
     ai_present_speeds,
     ai_sees_body,
     ai_keeps_place,
-    ai_joint_stiffness,
     muscle_rise,
-    muscle_lag,
-    muscle_speed_implicit,
     knockout_turn,
     knockout_spin,
     knockout_seconds,
@@ -90,21 +78,13 @@ named_settings!(
     rock_depth,
     rock_lapse_seconds,
     rock_dazed_seconds,
-    neck_pin_hertz,
-    neck_pin_damping_ratio,
     neck_pin_room_mm,
-    head_pin_hertz,
-    head_pin_damping_ratio,
     skull_pivot_raise_mm,
     neck_flesh_give,
     back_flesh_give,
     flesh_keeps_shape,
     flesh_spans_joints,
     muscles_firm_up,
-    fighter_spine,
-    spine_stiffness,
-    fighter_rib_cage,
-    fighter_shoulders,
     skin_hold_answered,
     firm_belly,
     muscle_fatigue,
@@ -187,22 +167,10 @@ named_settings!(
     bone_attachment_break_impulse,
     bone_tie_tear_mm,
     bone_tie_loaded_tear_mm,
-    bone_joint_hertz,
-    bone_joint_damping_ratio,
-    bone_joint_subluxation_stretch,
     bone_joint_subluxation_impulse,
-    bone_joint_subluxation_angular,
-    bone_joint_subluxation_slack,
-    bone_joint_subluxation_stiffness_scale,
     joint_ligament_damage_radius,
     joint_ligament_damage_load_scale,
     joint_ligament_damage_contusion_scale,
-    bone_joint_break_stretch,
-    bone_joint_break_impulse,
-    bone_joint_angular_break,
-    post_fracture_joint_max_stretch,
-    post_fracture_joint_slack,
-    post_fracture_joint_angle_slack,
     fracture_link_slack,
     fracture_link_angle_slack,
     bone_impact_transfer,
@@ -401,13 +369,10 @@ mod tests {
         assert_eq!(materials.substeps, 6);
         assert_eq!(materials.get("substeps").as_deref(), Some("6"));
         assert!(materials.set("gravity", "lots").is_err());
-        let unknown = materials.set("joint_hertz", "1").unwrap_err();
-        assert!(unknown.contains("bone_joint_hertz"), "{unknown}");
-        let settings = parse_settings(&[
-            "gravity=1.5,substeps=8".into(),
-            "bone_joint_hertz=30".into(),
-        ])
-        .unwrap();
+        let unknown = materials.set("tie_hertz", "1").unwrap_err();
+        assert!(unknown.contains("bone_tie_hertz"), "{unknown}");
+        let settings =
+            parse_settings(&["gravity=1.5,substeps=8".into(), "bone_tie_hertz=30".into()]).unwrap();
         assert_eq!(settings.len(), 3);
         assert!(parse_settings(&["gravity".into()]).is_err());
     }

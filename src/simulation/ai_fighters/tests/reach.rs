@@ -184,7 +184,7 @@ fn print_punches_in_a_row() {
         Move::Jab
     };
     let sides: Vec<String> = std::env::var("RP_SIDES")
-        .unwrap_or_else(|_| "one_skeleton=false;one_skeleton=true".into())
+        .unwrap_or_default()
         .split(';')
         .map(str::to_owned)
         .collect();

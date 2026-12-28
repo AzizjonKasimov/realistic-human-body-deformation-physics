@@ -32,18 +32,6 @@ use super::spine::{self, Spine};
 use super::*;
 use crate::profile::{self, Hinge, Joints, Part, Place, Side};
 
-/// How far each rib's root lies along the chest's spine, from its lower end,
-/// how far the rib reaches forward of it, in body heights, and how strong it
-/// is against `Materials::bone_fracture_impulse`.
-const RIBS: [(f64, f64, f64); 4] = [
-    (0.22, 0.086, 0.62),
-    (0.40, 0.092, 0.66),
-    (0.58, 0.094, 0.70),
-    (0.76, 0.084, 0.74),
-];
-/// How far a rib's tip lies below its root, in body heights.
-const RIB_DROP: f64 = 0.034;
-
 /// What each sheet of flesh weighs with its bones, as a share of the body
 /// (de Leva 1996, men): the head and trunk, the upper arm, the forearm with
 /// the hand, the thigh, the shin, and the foot.
@@ -201,8 +189,7 @@ fn tiring_muscles(hinge: Hinge) -> [MuscleGroup; 2] {
 }
 
 /// The fastest the muscles across `hinge` turn it, in radians a second,
-/// past which they give nothing (`JointDrive::fastest`,
-/// `Materials::muscle_speed_strength`): the arm's joints' as they tire
+/// past which they give nothing (`JointDrive::fastest`): the arm's joints' as they tire
 /// (`fatigue.rs`); the knee 28.4, the lower limb's fastest in the study the
 /// arm's come from (Jessop and Pain 2016); the hip, swinging the whole leg,
 /// 15 and the ankle 20, estimated below the knee; the trunk 10 and the neck
@@ -234,28 +221,25 @@ pub struct Rig {
     pub(super) thoracic: usize,
     pub(super) cervical: usize,
     pub(super) skull: usize,
-    /// Its back's vertebrae, if it is built of them (`spine.rs`): `lumbar`
-    /// is then the middle one of the lower back and `thoracic` the block the
-    /// neck and the shoulders sit on.
-    pub(super) spine: Option<Spine>,
-    /// Its rib cage, if it is built with a whole one (`rib_cage.rs`).
-    pub(super) rib_cage: Option<RibCage>,
-    /// Its shoulders' bones, if it has them (`shoulders.rs`).
-    pub(super) girdle: Option<Girdle>,
+    /// Its back's vertebrae (`spine.rs`): `lumbar` is the middle one of the lower
+    /// back and `thoracic` the block the neck and the shoulders sit on.
+    pub(super) spine: Spine,
+    /// Its rib cage (`rib_cage.rs`).
+    pub(super) rib_cage: RibCage,
+    /// Its shoulders' bones (`shoulders.rs`).
+    pub(super) girdle: Girdle,
     /// Where the ends of the chest's spine lie on its lowest and its highest
-    /// bone, along and across each as `bone_frame` measures: where the rods'
-    /// ends were, so that a chest of several blocks leans as one reads it
-    /// (`World::chest_ends`). None for the one rod, whose own ends they are.
-    pub(super) chest_marks: Option<[(f64, f64); 2]>,
+    /// bone, along and across each as `bone_frame` measures, so that a chest of
+    /// several blocks leans as one piece reads it (`World::chest_ends`).
+    pub(super) chest_marks: [(f64, f64); 2],
     pub(super) upper_arms: [usize; 2],
     pub(super) forearms: [usize; 2],
     pub(super) hands: [usize; 2],
     pub(super) thighs: [usize; 2],
     pub(super) shins: [usize; 2],
     pub(super) feet: [usize; 2],
-    /// The bones of its toes, if its feet are whole ones (`feet.rs`), the
-    /// lead side's first.
-    pub(super) toes: Option<[usize; 2]>,
+    /// The bones of its toes (`feet.rs`), the lead side's first.
+    pub(super) toes: [usize; 2],
     /// Its joints, in the order of [`Hinge::ALL`].
     pub(super) hinges: [usize; 16],
     /// Where each shoulder's joint sat on the chest as built
@@ -264,14 +248,12 @@ pub struct Rig {
     /// forward across the chest.
     pub(super) shoulder_seats: [Vec2; 2],
     pub(super) shoulder_slide: Vec2,
-    /// Where each hip's joint sat on the pelvis as built, and, for a
-    /// fighter whose hips turn (one built in a boxer's stance), how far that
+    /// Where each hip's joint sat on the pelvis as built, and how far that
     /// seat moves along the pelvis and across it for each pixel the hip
     /// moves forward as the pelvis turns (`World::aim_joints`).
     pub(super) hip_seats: [Vec2; 2],
-    pub(super) hip_slide: Option<Vec2>,
-    /// The stance it was built in, which its joints' turns are counted from
-    /// (`Materials::boxer_stance`).
+    pub(super) hip_slide: Vec2,
+    /// The stance it was built in, which its joints' turns are counted from.
     pub(crate) stance: profile::Stance,
     /// Where on the floor it was built to stand, under its hips, and how
     /// tall it is, in pixels.
@@ -287,17 +269,6 @@ pub(super) struct Girdle {
 }
 
 impl Rig {
-    /// Whether this fighter's joints are aimed only within their ranges, as a
-    /// muscle can pull its joint to the end of its range and no further, and
-    /// its muscles turn each joint toward its aim the way round inside its
-    /// range (`World::aim_joints`, `World::solve_joint_drives`): one built in
-    /// a boxer's stance. The square stance stands on its rear ankle's stop,
-    /// aimed past it (`stopped_ends.rs`), and the AIs that learned in it aim
-    /// past the other joints' ranges too.
-    pub(super) fn aims_within_ranges(&self) -> bool {
-        self.stance.is_boxers()
-    }
-
     /// The joint `hinge` names.
     pub(super) fn hinge(&self, hinge: Hinge) -> usize {
         let place = Hinge::ALL
@@ -326,6 +297,9 @@ impl Rig {
             &mut self.thighs,
             &mut self.shins,
             &mut self.feet,
+            &mut self.toes,
+            &mut self.girdle.blades,
+            &mut self.girdle.collarbones,
         ] {
             for bone in pair.iter_mut() {
                 *bone += bones;
@@ -334,20 +308,8 @@ impl Rig {
         for joint in &mut self.hinges {
             *joint += joints;
         }
-        if let Some(spine) = &mut self.spine {
-            spine.move_indices(bones, joints);
-        }
-        if let Some(cage) = &mut self.rib_cage {
-            cage.move_indices(bones);
-        }
-        for bone in self.toes.iter_mut().flatten() {
-            *bone += bones;
-        }
-        if let Some(girdle) = &mut self.girdle {
-            for bone in girdle.blades.iter_mut().chain(&mut girdle.collarbones) {
-                *bone += bones;
-            }
-        }
+        self.spine.move_indices(bones, joints);
+        self.rib_cage.move_indices(bones);
     }
 
     /// The rig of the body mirrored left to right about `middle`
@@ -362,41 +324,24 @@ impl Rig {
         for seat in &mut self.hip_seats {
             seat.y = -seat.y;
         }
-        if let Some(slide) = &mut self.hip_slide {
-            slide.y = -slide.y;
-        }
-        for (_, across) in self.chest_marks.iter_mut().flatten() {
+        self.hip_slide.y = -self.hip_slide.y;
+        for (_, across) in &mut self.chest_marks {
             *across = -*across;
         }
     }
 
-    /// The bones of its chest's spine, the lowest and the highest: the same
-    /// one twice for a back of two rods.
+    /// The bones of its chest's spine, the lowest and the highest.
     pub(super) fn chest_bones(&self) -> [usize; 2] {
-        self.spine.map_or([self.thoracic; 2], |spine| {
-            [spine.bones[spine::LUMBAR], spine.bones[spine::BONES - 1]]
-        })
-    }
-
-    /// All the bones of its back, from the foot of the spine up to the foot
-    /// of the neck.
-    pub(super) fn back_bones(&self) -> Vec<usize> {
-        self.spine.map_or_else(
-            || vec![self.lumbar, self.thoracic],
-            |spine| spine.bones.to_vec(),
-        )
+        [spine::LUMBAR, spine::BONES - 1].map(|level| self.spine.bones[level])
     }
 }
 
 impl World {
     /// Where the ends of fighter `rig`'s chest lie, the waist's first and the
-    /// neck's second: its one rod's, or, for a back of vertebrae, where that
-    /// rod's ends were on its lowest and its highest block.
+    /// neck's second, on its lowest and its highest block (`Rig::chest_marks`).
     pub(crate) fn chest_ends(&self, rig: &Rig) -> (Vec2, Vec2) {
         let [low, high] = rig.chest_bones().map(|bone| self.bones[bone]);
-        let Some([waist, neck]) = rig.chest_marks else {
-            return (low.a, high.b);
-        };
+        let [waist, neck] = rig.chest_marks;
         let at = |bone: &BoneSegment, (along, across): (f64, f64)| {
             let way = subtract(bone.b, bone.a);
             add(
@@ -417,12 +362,7 @@ impl World {
     /// spine's first and the waist's second.
     #[cfg(test)]
     pub(crate) fn lower_back_ends(&self, rig: &Rig) -> (Vec2, Vec2) {
-        let lowest = self.bones[rig.back_bones()[0]];
-        let waist = match rig.chest_marks {
-            Some(_) => self.chest_ends(rig).0,
-            None => lowest.b,
-        };
-        (lowest.a, waist)
+        (self.bones[rig.spine.bones[0]].a, self.chest_ends(rig).0)
     }
 }
 
@@ -432,15 +372,6 @@ const DISC_GAP: f64 = 2.0;
 
 /// How many sheets of flesh a fighter is made of at most.
 pub(super) const SHEETS: usize = Part::BY_SHEET.len();
-
-/// The parts a fighter built from `materials` is made of, by their sheets.
-fn parts_of(materials: &Materials) -> &'static [Part] {
-    if materials.fighter_shoulders {
-        &Part::BY_SHEET
-    } else {
-        &Part::BY_SHEET[..Part::WITHOUT_SHOULDERS]
-    }
-}
 
 /// Where sheet `sheet` of a fighter's flesh comes among its others as they are
 /// drawn, from the farthest from the viewer to the nearest.
@@ -552,11 +483,6 @@ fn guide_lines(part: Part, joints: &Joints) -> Vec<(Place, Place)> {
 /// one body height below `frame.origin.y`.
 pub fn create_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
     let mut world = unsettled_side_fighter_in(frame, materials);
-    if !materials.one_skeleton {
-        settle_side_fighter(&mut world, frame, |_, _| {});
-        fill_side_fighter(&mut world);
-        return world;
-    }
     // Its skeleton stands still in its stance while its flesh comes to rest on it.
     world.put_on_skeletons();
     world.hold_skeletons_still(true);
@@ -612,11 +538,7 @@ pub(super) fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) 
         point_spacing: materials.fighter_point_spacing,
         ..materials
     };
-    let stance = if materials.boxer_stance && materials.fighter_whole_feet {
-        profile::Stance::WholeFeet
-    } else {
-        profile::Stance::of(materials.boxer_stance)
-    };
+    let stance = profile::Stance::WholeFeet;
     let joints = Joints::of(&stance.pose());
     let at = |place: Place| frame.point(place.0, 1.0 - place.1);
     let spacing = materials.point_spacing;
@@ -627,7 +549,7 @@ pub(super) fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) 
     let mut fields = Vec::new();
     let mut guides: Vec<Vec<(Vec2, Vec2)>> = Vec::new();
     let mut muscle_points: Vec<Vec<usize>> = Vec::new();
-    for (sheet, &part) in parts_of(&materials).iter().enumerate() {
+    for (sheet, &part) in Part::BY_SHEET.iter().enumerate() {
         let field = profile::part_field(part, &joints);
         let lattice = field.bounds();
         let lines: Vec<(Vec2, Vec2)> = guide_lines(part, &joints)
@@ -708,28 +630,24 @@ pub(super) fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) 
         world.mark_bone(rig.hands[side.index()], &marked(hollows), &marked(lines));
     }
 
-    // So do the bones of a whole foot and of its toes fill it (`feet.rs`): the
+    // So do the bones of a foot and of its toes fill it (`feet.rs`): the
     // foot's flesh gives as it is pressed, and the front of the boot over the
     // toes is a firm cap that moves with them. Soft, another fighter's body
     // pressing on it pushed it back off the toes' bones, which showed.
-    if let Some(toes) = rig.toes {
-        for side in Side::BOTH {
-            let [foot, front] = profile::foot_outlines(&joints, side);
-            let (foot, flesh) = shaped(Part::Foot(side), foot);
-            world.shape_bone(rig.feet[side.index()], &foot, &flesh, false);
-            let (front, flesh) = shaped(Part::Foot(side), front);
-            world.shape_bone(toes[side.index()], &front, &flesh, true);
-        }
+    for side in Side::BOTH {
+        let [foot, front] = profile::foot_outlines(&joints, side);
+        let (foot, flesh) = shaped(Part::Foot(side), foot);
+        world.shape_bone(rig.feet[side.index()], &foot, &flesh, false);
+        let (front, flesh) = shaped(Part::Foot(side), front);
+        world.shape_bone(rig.toes[side.index()], &front, &flesh, true);
     }
 
     // The rib cage has a surface as well, the skin over it and the ground kept
     // off it, but the flesh in it stays flesh (`rib_cage.rs`).
-    if let (Some(_), Some(spine)) = (&rig.rib_cage, &rig.spine) {
-        let blocks = spine.bones[spine::LUMBAR..].iter().rev();
-        for (&block, [back, front]) in blocks.zip(rib_cage::surfaces(&joints)) {
-            let (places, flesh) = shaped(Part::Trunk, [back.clone(), front].concat());
-            world.cage_bone(block, &places, &flesh, back.len());
-        }
+    let blocks = rig.spine.bones[spine::LUMBAR..].iter().rev();
+    for (&block, [back, front]) in blocks.zip(rib_cage::surfaces(&joints)) {
+        let (places, flesh) = shaped(Part::Trunk, [back.clone(), front].concat());
+        world.cage_bone(block, &places, &flesh, back.len());
     }
 
     // Each point of muscle is tied to the nearest bone of its own sheet that
@@ -833,19 +751,17 @@ pub(super) fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) 
     }
     // The back's flesh as soft as it is set (`Materials::back_flesh_give`).
     if materials.back_flesh_give > 0.0 && materials.back_flesh_give != 1.0 {
-        world.soften_flesh_on(&rig.back_bones(), materials.back_flesh_give);
+        world.soften_flesh_on(&rig.spine.bones, materials.back_flesh_give);
     }
     world.measure_bone_flesh();
     // The skull, the neck, and the chest where its ribs are under the skin: the
     // vertebrae above the floating ribs'.
     let mut met = vec![rig.skull, rig.cervical];
-    met.extend(rig.back_bones().into_iter().rev().take(2));
+    met.extend(rig.spine.bones.iter().rev().take(2));
     world.measure_flesh_round(&met);
-    if rig.spine.is_some() {
-        let mut back = rig.back_bones();
-        back.push(rig.cervical);
-        world.measure_back_flesh(&back);
-    }
+    let mut back = rig.spine.bones.to_vec();
+    back.push(rig.cervical);
+    world.measure_back_flesh(&back);
     world.bodies[0].fighter = Some(rig.clone());
     // Its muscles, which make its flesh as firm as they work where that is asked
     // for (`firm_muscles.rs`).
@@ -857,69 +773,24 @@ pub(super) fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) 
     // sank 3.6 cm through the sole once the legs bore the weight, and the
     // whole fighter with it.
     world.set_floor_y(frame.point(0.0, 1.0).y);
-    for (side, foot) in rig.feet.into_iter().enumerate() {
-        if let Some(toes) = rig.toes {
-            let [_, ball, tip] = whole_foot_levels(&world, frame);
-            world.bones[foot].sole = ball;
-            world.bones[toes[side]].sole = tip;
-            continue;
-        }
-        world.bones[foot].sole = foot_levels(&world, frame).1;
+    let [heel, ball, tip] = foot_levels(&world, frame);
+    for (foot, toes) in rig.feet.into_iter().zip(rig.toes) {
+        world.bones[foot].sole = ball;
+        world.bones[toes].sole = tip;
     }
     for (side, foot) in rig.feet.into_iter().enumerate() {
         world.plant_foot(foot);
-        if let Some(toes) = rig.toes {
-            let [heel, ball, _] = whole_foot_levels(&world, frame);
-            world.rest_heel(foot, (heel - ball).max(0.0));
-            // The fighter faces right: its toes bend up counterclockwise, the
-            // way the window's angles fall.
-            let (middle, radius) = profile::boots_front(&joints, Side::BOTH[side]);
-            let front = (at(middle), radius * frame.height);
-            world.give_toes(foot, toes[side], front, -1.0);
-            continue;
-        }
-        let (heel, ball) = foot_levels(&world, frame);
         world.rest_heel(foot, (heel - ball).max(0.0));
+        // The fighter faces right: its toes bend up counterclockwise, the
+        // way the window's angles fall.
+        let (middle, radius) = profile::boots_front(&joints, Side::BOTH[side]);
+        let front = (at(middle), radius * frame.height);
+        world.give_toes(foot, rig.toes[side], front, -1.0);
     }
-    if materials.one_skeleton {
-        world.press_the_soles();
-    }
-    if rig.toes.is_some() {
-        world.settle_toes();
-    }
-    // Its knees and elbows bear on the floor on bone.
-    world.firm_the_joints(&rig);
+    world.press_the_soles();
+    world.settle_toes();
     world.begin_holding_hips(0);
     world
-}
-
-/// Settles a fighter [`unsettled_side_fighter_in`] built in `frame`, its joints solved
-/// one by one, under its weight as its muscles learn to carry it, so that it rests in its
-/// stance as built, and gives it what moves it; `watch` sees the world after each step of
-/// the settling, for the tools that print it.
-fn settle_side_fighter(world: &mut World, frame: BodyFrame, mut watch: impl FnMut(&World, usize)) {
-    let dt = world.materials.fixed_dt;
-    let width = frame.origin.x * 2.0 + frame.height;
-    // They learn their aims as they take the weight.
-    for joint in &mut world.bone_joints {
-        joint.drive.aim = 0.0;
-        joint.drive.activation = [1.0; 2];
-    }
-    let gravity = world.materials.gravity;
-    for step in 0..SETTLE_STEPS {
-        let share = ((step + 1) as f64 / WEIGHT_RAMP_STEPS as f64).min(1.0);
-        let weight = share * share * (3.0 - 2.0 * share);
-        world.materials.gravity = gravity * weight;
-        // The toes press only once the feet bear all the weight.
-        let after = (step + 1).saturating_sub(WEIGHT_RAMP_STEPS);
-        world.press_toes((after as f64 / TOES_RAMP_STEPS as f64).min(1.0));
-        world.step(dt, &InputState::default(), width);
-        world.learn_the_guards_weight();
-        watch(world, step);
-    }
-    world.materials.gravity = gravity;
-    world.press_toes(1.0);
-    world.give_mover(0);
 }
 
 /// How much of its thickness the flesh of a sole keeps under the body's
@@ -935,25 +806,13 @@ const HEEL_PAD_LOADED: f64 = 0.55;
 const HEEL_PAD_MM: f64 = 18.0;
 const BALL_PAD_MM: f64 = 11.0;
 
-/// How high a foot without toes rests above the floor bearing the body's
-/// weight, in pixels: its bone's heel end and its ball end, each where it
-/// stands with the foot flat less what its real pad gives under that weight.
-/// With all the flesh under the bone taken for pad, a lead heel sank about 4
-/// cm under a third of the weight (2026-12-14).
-fn foot_levels(world: &World, frame: BodyFrame) -> (f64, f64) {
-    let (heel, ball) = profile::foot_ends_above_floor();
-    let give = (1.0 - HEEL_PAD_LOADED) / world.mm_per_px();
-    (
-        heel * frame.height - HEEL_PAD_MM * give,
-        ball * frame.height - BALL_PAD_MM * give,
-    )
-}
-
-/// How high a whole foot rests above the floor bearing the body's weight, in
+/// How high a foot rests above the floor bearing the body's weight, in
 /// pixels, its bones as high as they stand with the foot flat less what the
 /// pads under them give under that weight: its bone's heel end, its ball, and
-/// its toes' tip, in the firm front of the boot (`feet.rs`).
-fn whole_foot_levels(world: &World, frame: BodyFrame) -> [f64; 3] {
+/// its toes' tip, in the firm front of the boot (`feet.rs`). With all the flesh
+/// under the bone taken for pad, a lead heel sank about 4 cm under a third of the
+/// weight (2026-12-14).
+fn foot_levels(world: &World, frame: BodyFrame) -> [f64; 3] {
     let give = (1.0 - HEEL_PAD_LOADED) / world.mm_per_px();
     let [heel, ball, tip] = profile::whole_foot_above_floor().map(|up| up * frame.height);
     [heel - HEEL_PAD_MM * give, ball - BALL_PAD_MM * give, tip]
@@ -964,16 +823,6 @@ fn whole_foot_levels(world: &World, frame: BodyFrame) -> [f64; 3] {
 /// how many more once it is filled.
 const FLESH_SETTLES: usize = 40;
 const FILLED_SETTLES: usize = 20;
-
-/// How many steps a new fighter settles under its own weight, its muscles
-/// learning to carry it all the while, and over how many of those it takes
-/// the weight, easing in: all at once, the trunk drops onto the pelvis before
-/// the joints and muscles have learned to carry it.
-const SETTLE_STEPS: usize = 180;
-const WEIGHT_RAMP_STEPS: usize = 30;
-/// Over how many steps after that its toes' springs come to their full
-/// strength (`World::press_toes`).
-const TOES_RAMP_STEPS: usize = 60;
 
 /// Builds the fighter's bones and joints on the figure's joints in `frame`,
 /// and returns its rig, the bones each sheet's flesh keeps its place on, and
@@ -1038,52 +887,30 @@ fn add_side_skeleton(
         none,
         trunk,
     );
-    // The back's bones from the sacrum up: its vertebrae, each a disc's gap
+    // The back's vertebrae from the sacrum up, each a disc's gap
     // short of the joint over it (the highest a joint's rest gap short of the
-    // neck's, as every bone before a joint), or the two rods.
+    // neck's, as every bone before a joint).
     let back_joints = joints.back_joints().map(at);
-    let back: Vec<usize> = if materials.fighter_spine {
-        (0..spine::BONES)
-            .map(|level| {
-                let (from, to) = (back_joints[level], back_joints[level + 1]);
-                let short = if level + 1 == spine::BONES {
-                    gap
-                } else {
-                    DISC_GAP
-                };
-                add_bone(
-                    world,
-                    (from, subtract(to, scale(toward(from, to), short))),
-                    if level < spine::LUMBAR { 7.2 } else { 6.4 },
-                    BonePart::Spine,
-                    spine,
-                    none,
-                    trunk,
-                )
-            })
-            .collect()
-    } else {
-        [(sacrum, waist), (waist, neck)]
-            .map(|(from, to)| {
-                add_bone(
-                    world,
-                    (from, short_of(from, to)),
-                    7.2,
-                    BonePart::Spine,
-                    spine,
-                    none,
-                    trunk,
-                )
-            })
-            .to_vec()
-    };
+    let back: [usize; spine::BONES] = std::array::from_fn(|level| {
+        let (from, to) = (back_joints[level], back_joints[level + 1]);
+        let short = if level + 1 == spine::BONES {
+            gap
+        } else {
+            DISC_GAP
+        };
+        add_bone(
+            world,
+            (from, subtract(to, scale(toward(from, to), short))),
+            if level < spine::LUMBAR { 7.2 } else { 6.4 },
+            BonePart::Spine,
+            spine,
+            none,
+            trunk,
+        )
+    });
     // The lower back's middle bone, and the one the neck and the shoulders
     // sit on.
-    let (lumbar, thoracic) = if materials.fighter_spine {
-        (back[spine::LUMBAR / 2], back[spine::BONES - 1])
-    } else {
-        (back[0], back[1])
-    };
+    let (lumbar, thoracic) = (back[spine::LUMBAR / 2], back[spine::BONES - 1]);
     let cervical = add_bone(
         world,
         (neck, short_of(neck, skull_base)),
@@ -1102,51 +929,9 @@ fn add_side_skeleton(
         none,
         trunk,
     );
-    // A whole rib cage (`rib_cage.rs`), or the four ribs before it.
-    let caged = materials.fighter_spine && materials.fighter_rib_cage;
-    let rib_cage = caged.then(|| {
-        rib_cage::add_bones(world, joints, at, |world, ends, radius, part, strong| {
-            add_bone(world, ends, radius, part, strong, none, trunk)
-        })
+    let rib_cage = rib_cage::add_bones(world, joints, at, |world, ends, radius, part, strong| {
+        add_bone(world, ends, radius, part, strong, none, trunk)
     });
-    let mut ribs = Vec::new();
-    for (root_t, reach, strong) in RIBS.into_iter().filter(|_| !caged) {
-        // On the chest's one rod, or on the block of vertebrae that lies
-        // there.
-        let (carrier, root_t) = if materials.fighter_spine {
-            let along = lerp(waist, short_of(waist, neck), root_t);
-            back[spine::LUMBAR..]
-                .iter()
-                .map(|&bone| {
-                    let block = world.bones[bone];
-                    let t = segment_t(along, block.a, block.b);
-                    (distance(along, lerp(block.a, block.b, t)), bone, t)
-                })
-                .min_by(|p, q| p.0.total_cmp(&q.0))
-                .map_or((thoracic, root_t), |(_, bone, t)| (bone, t))
-        } else {
-            (thoracic, root_t)
-        };
-        let chest = world.bones[carrier];
-        let root = lerp(chest.a, chest.b, root_t);
-        let along = profile::leaned((reach, -RIB_DROP), joints.leans[2]);
-        let along = Vec2 {
-            x: along.0 * frame.height,
-            y: -along.1 * frame.height,
-        };
-        let tip = add(root, along);
-        let rib = add_bone(
-            world,
-            (add(root, scale(toward(root, tip), gap)), tip),
-            3.4,
-            BonePart::Rib,
-            strong,
-            none,
-            trunk,
-        );
-        world.bones[rib].kind = BoneKind::Rib;
-        ribs.push((rib, carrier, root_t));
-    }
 
     let mut upper_arms = [0; 2];
     let mut forearms = [0; 2];
@@ -1154,8 +939,7 @@ fn add_side_skeleton(
     let mut thighs = [0; 2];
     let mut shins = [0; 2];
     let mut feet = [0; 2];
-    let whole_feet = materials.fighter_whole_feet;
-    let mut toe_bones = [0; 2];
+    let mut toes = [0; 2];
     for side in Side::BOTH {
         let s = side.index();
         let (shoulder, elbow, wrist, knuckles) = (
@@ -1212,17 +996,7 @@ fn add_side_skeleton(
             leg,
             Part::Shin(side),
         );
-        let whole = profile::whole_foot(&joints, side).map(at);
-        let heel = if whole_feet {
-            whole[0]
-        } else {
-            at(joints.heel[s])
-        };
-        let ball = if whole_feet {
-            whole[1]
-        } else {
-            at(joints.ball[s])
-        };
+        let [heel, ball, tip] = profile::whole_foot(&joints, side).map(at);
         feet[s] = add_bone(
             world,
             (heel, ball),
@@ -1232,44 +1006,40 @@ fn add_side_skeleton(
             leg,
             Part::Foot(side),
         );
-        if whole_feet {
-            toe_bones[s] = add_bone(
-                world,
-                (whole[1], whole[2]),
-                feet::TOES_RADIUS,
-                BonePart::Foot,
-                bone_strength(BonePart::Foot),
-                leg,
-                Part::Foot(side),
-            );
-        }
+        toes[s] = add_bone(
+            world,
+            (ball, tip),
+            feet::TOES_RADIUS,
+            BonePart::Foot,
+            bone_strength(BonePart::Foot),
+            leg,
+            Part::Foot(side),
+        );
     }
 
     // The blades the arms hang on and the collarbones that hold them off the
     // breastbone (`shoulders.rs`).
-    let girdle = (materials.fighter_shoulders && caged).then(|| {
-        let (blades, collarbones) = shoulders::add_bones(
-            world,
-            joints,
-            thoracic,
-            at,
-            |world, ends, radius, part, side, flesh| {
-                add_bone(
-                    world,
-                    ends,
-                    radius,
-                    part,
-                    bone_strength(part),
-                    arm_of(side),
-                    flesh,
-                )
-            },
-        );
-        Girdle {
-            blades,
-            collarbones,
-        }
-    });
+    let (blades, collarbones) = shoulders::add_bones(
+        world,
+        joints,
+        thoracic,
+        at,
+        |world, ends, radius, part, side, flesh| {
+            add_bone(
+                world,
+                ends,
+                radius,
+                part,
+                bone_strength(part),
+                arm_of(side),
+                flesh,
+            )
+        },
+    );
+    let girdle = Girdle {
+        blades,
+        collarbones,
+    };
 
     // The joints. Each turns within its range from upright, less how far
     // the stance already turns it; the window's angles run clockwise where
@@ -1311,8 +1081,6 @@ fn add_side_skeleton(
             max_torque,
             limb,
             aim,
-            swing: 0.0,
-            swing_speed: 0.0,
             // While the AI moves the fighter, every muscle takes at least
             // `Materials::muscle_rise` (`World::muscle_rise_of`).
             rise: match hinge {
@@ -1359,7 +1127,6 @@ fn add_side_skeleton(
             y: dot(from, across),
         };
         joint.rest = gap;
-        joint.hold = Vec2 { x: gap, y: 0.0 };
     };
 
     let mut hinges = [0; 16];
@@ -1368,73 +1135,57 @@ fn add_side_skeleton(
             hinges[place] = index;
         }
     };
-    let mut fighter_spine = None;
-    if materials.fighter_spine {
-        // The joints between the vertebrae, each within its level's range
-        // from upright, less its share of how far the stance bends its
-        // region; then the long muscles over them, in the rods' joints'
-        // places: the stance bends the lower back by all the trunk bends,
-        // since the figure's chest is one piece.
-        let stooped = [
-            wrap_angle(
-                built.turn(Hinge::Back) + built.turn(Hinge::Mid)
-                    - straight.turn(Hinge::Back)
-                    - straight.turn(Hinge::Mid),
+    // The joints between the vertebrae, each within its level's range
+    // from upright, less its share of how far the stance bends its
+    // region; then the long muscles over them, each one of the AI's
+    // joints: the stance bends the lower back by all the trunk bends,
+    // since the figure's chest is one piece.
+    let stooped = [
+        wrap_angle(
+            built.turn(Hinge::Back) + built.turn(Hinge::Mid)
+                - straight.turn(Hinge::Back)
+                - straight.turn(Hinge::Mid),
+        ),
+        0.0,
+    ];
+    let window = |(low, high): (f64, f64), turned: f64| (-(high - turned), -(low - turned));
+    let mut level_joints = [0; spine::BONES];
+    for (level, place) in level_joints.iter_mut().enumerate() {
+        let region = usize::from(level >= spine::REGIONS[0].1);
+        let degree = std::f64::consts::PI / 180.0;
+        let (min, max) = window(
+            (
+                -spine::LEVELS[level].forward * degree,
+                spine::LEVELS[level].back * degree,
             ),
-            0.0,
-        ];
-        let window = |(low, high): (f64, f64), turned: f64| (-(high - turned), -(low - turned));
-        let mut level_joints = [0; spine::BONES];
-        for (level, place) in level_joints.iter_mut().enumerate() {
-            let region = usize::from(level >= spine::REGIONS[0].1);
-            let degree = std::f64::consts::PI / 180.0;
-            let (min, max) = window(
-                (
-                    -spine::LEVELS[level].forward * degree,
-                    spine::LEVELS[level].back * degree,
-                ),
-                stooped[region] * spine::share_of_region(level),
-            );
-            let (below, t) = if level == 0 {
-                (pelvis, 0.0)
-            } else {
-                (back[level - 1], 1.0)
-            };
-            *place = world
-                .add_bone_joint(below, t, back[level], 0.0, min, max)
-                .expect("the back's bones can be joined");
-            if level > 0 {
-                seat(world, *place, back_joints[level]);
-            }
-        }
-        for (region, hinge) in [Hinge::Back, Hinge::Mid].into_iter().enumerate() {
-            let (from, to) = spine::REGIONS[region];
-            let (low, high) = if region == 0 {
-                (pelvis, back[to - 1])
-            } else {
-                (back[from - 1], back[to - 1])
-            };
-            let (min, max) = window(spine::region_range(region), stooped[region]);
-            let index = world
-                .add_bone_joint(low, 0.0, high, 0.0, min, max)
-                .expect("the back's long muscles can be laid");
-            world.bone_joints[index].muscle_only = true;
-            world.drive_bone_joint(index, drive_of(hinge, none));
-            put(hinge, index);
-        }
-        fighter_spine = Some(Spine {
-            bones: std::array::from_fn(|level| back[level]),
-            joints: level_joints,
-        });
-    } else {
-        put(
-            Hinge::Back,
-            join(world, (pelvis, 0.0), (lumbar, 0.0), Hinge::Back, none),
+            stooped[region] * spine::share_of_region(level),
         );
-        put(
-            Hinge::Mid,
-            join(world, (lumbar, 1.0), (thoracic, 0.0), Hinge::Mid, none),
-        );
+        let (below, t) = if level == 0 {
+            (pelvis, 0.0)
+        } else {
+            (back[level - 1], 1.0)
+        };
+        *place = world
+            .add_bone_joint(below, t, back[level], 0.0, min, max)
+            .expect("the back's bones can be joined");
+        if level > 0 {
+            seat(world, *place, back_joints[level]);
+        }
+    }
+    for (region, hinge) in [Hinge::Back, Hinge::Mid].into_iter().enumerate() {
+        let (from, to) = spine::REGIONS[region];
+        let (low, high) = if region == 0 {
+            (pelvis, back[to - 1])
+        } else {
+            (back[from - 1], back[to - 1])
+        };
+        let (min, max) = window(spine::region_range(region), stooped[region]);
+        let index = world
+            .add_bone_joint(low, 0.0, high, 0.0, min, max)
+            .expect("the back's long muscles can be laid");
+        world.bone_joints[index].muscle_only = true;
+        world.drive_bone_joint(index, drive_of(hinge, none));
+        put(hinge, index);
     }
     put(
         Hinge::Neck,
@@ -1453,31 +1204,8 @@ fn add_side_skeleton(
         join(world, (cervical, 1.0), (skull, 0.0), Hinge::Head, none)
     };
     put(Hinge::Head, head);
-    if let Some(cage) = &rib_cage {
-        let blocks: [usize; spine::THORACIC] =
-            std::array::from_fn(|block| back[spine::LUMBAR + block]);
-        world.fix_rib_cage(cage, blocks);
-    }
-    for (rib, carrier, root_t) in ribs {
-        if let Some(index) = world.add_bone_joint(carrier, root_t, rib, 0.0, -0.40, 0.40) {
-            world.drive_bone_joint(
-                index,
-                JointDrive {
-                    stiffness: 30.0,
-                    damping: 30.0 * DRIVE_DAMPING_TIME,
-                    max_torque: 50.0,
-                    limb: none,
-                    aim: 0.0,
-                    swing: 0.0,
-                    swing_speed: 0.0,
-                    rise: 0.0,
-                    muscles: Default::default(),
-                    each_way: None,
-                    ..JointDrive::default()
-                },
-            );
-        }
-    }
+    let blocks: [usize; spine::THORACIC] = std::array::from_fn(|block| back[spine::LUMBAR + block]);
+    world.fix_rib_cage(&rib_cage, blocks);
     // Where a shoulder sits along the chest's spine with the trunk square to
     // the viewer, and how its seat moves as it slides across the chest.
     let chest = world.bones[thoracic];
@@ -1497,11 +1225,10 @@ fn add_side_skeleton(
         y: dot(forward, chest_across),
     };
     let mut shoulder_seats = [Vec2::default(); 2];
-    // How a hip's seat moves along the pelvis as the pelvis turns, for a
-    // fighter whose stance turns it (`profile::Pose::hip_turn`): forward
-    // along the pelvis as it stands, as a shoulder slides across the chest.
-    // In the square stance the hips stay where they were built.
-    let hip_slide = stance.is_boxers().then(|| {
+    // How a hip's seat moves along the pelvis as the pelvis turns
+    // (`profile::Pose::hip_turn`): forward along the pelvis as it stands, as a
+    // shoulder slides across the chest.
+    let hip_slide = {
         let bone = world.bones[pelvis];
         let along = toward(bone.a, bone.b);
         let across = Vec2 {
@@ -1517,7 +1244,7 @@ fn add_side_skeleton(
             x: dot(forward, along),
             y: dot(forward, across),
         }
-    });
+    };
     let mut hip_seats = [Vec2::default(); 2];
     for side in Side::BOTH {
         let s = side.index();
@@ -1586,34 +1313,21 @@ fn add_side_skeleton(
                 leg,
             ),
         );
-        if whole_feet {
-            // The toes are fixed on the foot and only bend on it (`feet.rs`).
-            world.fix_bone(
-                toe_bones[s],
-                feet[s],
-                false,
-                (-feet::TOES_UP, feet::TOES_DOWN),
-            );
-        }
+        // The toes are fixed on the foot and only bend on it (`feet.rs`).
+        world.fix_bone(toes[s], feet[s], false, (-feet::TOES_UP, feet::TOES_DOWN));
     }
 
     // The bones each sheet's flesh keeps its place on: the ribs move with
     // the chest's spine and are left out.
-    let sheet_bones: Vec<Vec<usize>> = parts_of(&materials)
+    let sheet_bones: Vec<Vec<usize>> = Part::BY_SHEET
         .iter()
         .map(|&part| match part {
-            Part::Shoulder(side) => girdle
-                .iter()
-                .map(|girdle| girdle.blades[side.index()])
-                .collect(),
+            Part::Shoulder(side) => vec![girdle.blades[side.index()]],
             Part::UpperArm(side) => vec![upper_arms[side.index()]],
             Part::Forearm(side) => vec![forearms[side.index()], hands[side.index()]],
             Part::Thigh(side) => vec![thighs[side.index()]],
             Part::Shin(side) => vec![shins[side.index()]],
-            Part::Foot(side) if whole_feet => {
-                vec![feet[side.index()], toe_bones[side.index()]]
-            }
-            Part::Foot(side) => vec![feet[side.index()]],
+            Part::Foot(side) => vec![feet[side.index()], toes[side.index()]],
             Part::Trunk => std::iter::once(pelvis)
                 .chain(back.iter().copied())
                 .chain([cervical, skull])
@@ -1626,18 +1340,19 @@ fn add_side_skeleton(
         thoracic,
         cervical,
         skull,
-        spine: fighter_spine,
+        spine: Spine {
+            bones: back,
+            joints: level_joints,
+        },
         rib_cage,
         girdle,
-        chest_marks: materials.fighter_spine.then(|| {
-            let on = |bone: usize, place: Vec2| {
-                let bone = world.bones[bone];
-                stance::bone_frame(bone.a, bone.b, place)
-            };
-            [
-                on(back[spine::LUMBAR], waist),
-                on(back[spine::BONES - 1], short_of(waist, neck)),
-            ]
+        chest_marks: [
+            (back[spine::LUMBAR], waist),
+            (back[spine::BONES - 1], short_of(waist, neck)),
+        ]
+        .map(|(bone, place)| {
+            let bone = world.bones[bone];
+            stance::bone_frame(bone.a, bone.b, place)
         }),
         upper_arms,
         forearms,
@@ -1645,7 +1360,7 @@ fn add_side_skeleton(
         thighs,
         shins,
         feet,
-        toes: whole_feet.then_some(toe_bones),
+        toes,
         hinges,
         shoulder_seats,
         shoulder_slide,
@@ -1664,38 +1379,24 @@ fn add_side_skeleton(
 /// a part, and the part as a whole weighs what a man's does. How a limb
 /// swings and what a blow moves depend on it.
 fn weigh_parts(world: &mut World, rig: &Rig, sheet_of_bone: &[usize]) {
-    // The ribs stand for a whole chest's.
-    for (bone, kilograms) in [(rig.lumbar, 0.5), (rig.thoracic, 0.6), (rig.cervical, 0.15)] {
+    // The back's bones: half a kilogram in the lower back's, 0.6 in the chest's.
+    world.bones[rig.cervical].mass = 0.15 / KG_PER_MASS;
+    for (level, &bone) in rig.spine.bones.iter().enumerate() {
+        let kilograms = if level < spine::LUMBAR {
+            0.5 / spine::LUMBAR as f64
+        } else {
+            0.6 * spine::THORACIC_SHARES[level - spine::LUMBAR]
+        };
         world.bones[bone].mass = kilograms / KG_PER_MASS;
     }
-    // A back of vertebrae weighs what the rods do.
-    if let Some(spine) = rig.spine {
-        for (level, &bone) in spine.bones.iter().enumerate() {
-            let kilograms = if level < spine::LUMBAR {
-                0.5 / spine::LUMBAR as f64
-            } else {
-                0.6 * spine::THORACIC_SHARES[level - spine::LUMBAR]
-            };
-            world.bones[bone].mass = kilograms / KG_PER_MASS;
-        }
-    }
-    if let Some(cage) = &rig.rib_cage {
-        world.weigh_rib_cage(cage);
-    }
-    if let Some(girdle) = &rig.girdle {
-        for side in 0..2 {
-            world.bones[girdle.blades[side]].mass = shoulders::BLADE_KG / KG_PER_MASS;
-            world.bones[girdle.collarbones[side]].mass = shoulders::COLLARBONE_KG / KG_PER_MASS;
-        }
-    }
-    // A foot's bone and its toes' weigh together what a stiff foot's one
-    // bone does.
-    if let Some(toes) = rig.toes {
-        for side in 0..2 {
-            let whole = world.bones[rig.feet[side]].mass;
-            world.bones[toes[side]].mass = whole * feet::TOES_SHARE;
-            world.bones[rig.feet[side]].mass = whole * (1.0 - feet::TOES_SHARE);
-        }
+    world.weigh_rib_cage(&rig.rib_cage);
+    for side in 0..2 {
+        world.bones[rig.girdle.blades[side]].mass = shoulders::BLADE_KG / KG_PER_MASS;
+        world.bones[rig.girdle.collarbones[side]].mass = shoulders::COLLARBONE_KG / KG_PER_MASS;
+        // A foot's bone and its toes' share what was weighed as one bone.
+        let whole = world.bones[rig.feet[side]].mass;
+        world.bones[rig.toes[side]].mass = whole * feet::TOES_SHARE;
+        world.bones[rig.feet[side]].mass = whole * (1.0 - feet::TOES_SHARE);
     }
     for (sheet, &part) in Part::BY_SHEET.iter().enumerate() {
         let bones: f64 = world
@@ -2101,55 +1802,6 @@ mod tests {
         told
     }
 
-    /// Prints how one fighter settles under its weight as it is built, every
-    /// `RP_EVERY` steps (default 5): how far its hips have moved, how high its
-    /// head is, and where each foot's heel and ball stand (`cargo test
-    /// --release --lib print_fighter_settling -- --ignored --nocapture`).
-    #[test]
-    #[ignore = "prints how a new fighter settles; run with --ignored --nocapture"]
-    fn print_fighter_settling() {
-        let every: usize = std::env::var("RP_EVERY")
-            .ok()
-            .and_then(|every| every.parse().ok())
-            .unwrap_or(5)
-            .max(1);
-        let frame = crate::world_frame();
-        let mut world =
-            unsettled_side_fighter_in(frame, fighters_at(SIDE_FIGHTER_SPACING).materials);
-        let cm = world.mm_per_px() * 0.1;
-        settle_side_fighter(&mut world, frame, |world, step| {
-            if step % every != 0 {
-                return;
-            }
-            let Some(rig) = world.bodies[0].fighter.as_ref() else {
-                return;
-            };
-            let skull = world.bones[rig.skull];
-            let pelvis = world.bones[rig.pelvis];
-            let mut feet = String::new();
-            for (name, &foot) in ["lead", "rear"].iter().zip(&rig.feet) {
-                let bone = world.bones[foot];
-                let Some(hold) = world.foot_holds.iter().find(|hold| hold.bone == foot) else {
-                    continue;
-                };
-                feet.push_str(&format!(
-                    "; {name} heel {:+.1} ball {:+.1} cm up{}{}, slid {:+.1} cm",
-                    (world.floor_y() - bone.a.y) * cm,
-                    (world.floor_y() - bone.b.y) * cm,
-                    if hold.lifted[0] { " heel off" } else { "" },
-                    if hold.lifted[1] { " ball off" } else { "" },
-                    (bone.b.x - bone.home_b.x) * cm,
-                ));
-            }
-            println!(
-                "settle step {step:3}: hips {:+5.1} cm across {:+5.1} cm down, head {:3.0} cm up{feet}",
-                (pelvis.b.x - pelvis.home_b.x) * cm,
-                (pelvis.b.y - pelvis.home_b.y) * cm,
-                (world.floor_y() - lerp(skull.a, skull.b, 0.5).y) * cm,
-            );
-        });
-    }
-
     /// Plays the steps `steps` of `world`, the fighters making the moves
     /// `moves` gives them: each a step, a fighter, and its move. Returns the
     /// fastest an end of any bone moved in a step, in metres a second.
@@ -2183,12 +1835,12 @@ mod tests {
         reddened
     }
 
-    /// `cargo test --release --lib print_reddened_faces -- --ignored
-    /// --nocapture`: how red and bruised random fights (`RP_FIGHTS`, 24, from
-    /// `RP_FIRST`, 1) leave the heads, on several settings side by side
-    /// (`RP_SIDES`, `;` between them; the game's fighters and two joint by joint if
-    /// not): for each second counted punches on heads, how many points of a
-    /// head are red, and how deep the bruises go; and the arms' strength left.
+    /// `cargo test --release --lib print_reddened_faces -- --ignored --nocapture`:
+    /// how red and bruised random fights (`RP_FIGHTS`, 24, from `RP_FIRST`, 1) leave
+    /// the heads, on several settings side by side (`RP_SIDES`, `;` between them;
+    /// the game's alone if not): for each second counted punches on heads, how many
+    /// points of a head are red, and how deep the bruises go; and the arms' strength
+    /// left.
     #[test]
     #[ignore = "prints how red fights leave the heads; run with --ignored --nocapture"]
     fn print_reddened_faces() {
@@ -2196,8 +1848,7 @@ mod tests {
             std::env::var(name).map_or(otherwise, |value| value.parse().expect("a number"))
         };
         let (fights, first) = (number("RP_FIGHTS", 24), number("RP_FIRST", 1));
-        let sides = std::env::var("RP_SIDES")
-            .unwrap_or_else(|_| "one_skeleton=true;one_skeleton=false".into());
+        let sides = std::env::var("RP_SIDES").unwrap_or_default();
         for side in sides.split(';') {
             let changed = crate::parse_settings(&[side.to_string()]).expect("RP_SIDES's settings");
             let stood = super::super::many_falls::fighters_on(&changed, SIDE_FIGHTER_SPACING);

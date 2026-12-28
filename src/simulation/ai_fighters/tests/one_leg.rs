@@ -55,7 +55,7 @@ const GOING: f64 = 0.2;
 /// (`Pushes::holds`, `Pushes::met`): their phases move the bones alone, and
 /// the flesh follows in another. Every other phase is a body's own parts
 /// pushing on each other.
-const FLOOR: &[&str] = &["bones on the ground", "world bounds"];
+const FLOOR: &[&str] = &["bones at the sides", "world bounds"];
 const FALLING: &[&str] = &["integrate", "predict"];
 const OTHER: &[&str] = &[
     "outline contact",
@@ -73,19 +73,9 @@ const OWN: &[(&str, &[&str])] = &[
         "joints, muscles, and their flesh",
         &[
             "warm start: hip hold",
-            "warm start: foot hold",
-            "warm start: joint muscles",
-            "warm start: punch muscles",
-            "warm start: lean muscles",
-            "warm start: joints",
             "warm start: flesh follows",
             "hip hold",
-            "chest hold",
             "supports",
-            "foot hold",
-            "joint muscles",
-            "punch muscles",
-            "lean muscles",
             "limbs clash",
             "joints",
             "flesh follows",
@@ -402,33 +392,6 @@ fn play(mut world: World, seed: u64, seconds: f64) -> Fight {
         }
     }
     fight
-}
-
-/// While the AI moves a fighter, the floor alone changes where its feet
-/// stand, as they lift or slip (`World::stand_feet_where_put`): set each step
-/// where a pose would have it, a heel with the body's weight on it was drawn
-/// forward along the floor.
-#[test]
-fn an_ais_feet_stand_where_they_came_down() {
-    let mut world = fighters();
-    for _ in 0..90 {
-        step_world(&mut world, &[]);
-    }
-    assert!(
-        (0..2).all(|body| world.ai_moving(body)),
-        "the AIs move them"
-    );
-    let places = |world: &World| -> Vec<[f64; 2]> {
-        world
-            .foot_holds
-            .iter()
-            .map(|hold| hold.planted.map(|end| end.x))
-            .collect()
-    };
-    let stood = places(&world);
-    let dt = world.materials.fixed_dt;
-    world.drive_movers(dt);
-    assert_eq!(places(&world), stood, "a foot's place was moved");
 }
 
 fn median(mut values: Vec<f64>) -> f64 {
@@ -765,37 +728,28 @@ fn print_foot_slide() {
                 continue;
             };
             let bone = world.bones[hold.bone];
-            let flesh = world
-                .foot_flesh_push
-                .get(place)
-                .copied()
-                .unwrap_or_default();
             let over_step = pushes.holds.get(place).copied().unwrap_or_default();
-            let ends: Vec<String> = (0..2)
-                .map(|end| {
-                    let (now, was) = if end == 0 {
-                        (bone.a, bone.previous_a)
-                    } else {
-                        (
-                            bone.b,
-                            bone.previous_b,
-                        )
-                    };
-                    let rest = if end == 0 { hold.heel_rest } else { 0.0 };
-                    format!(
-                        "{} {:+5.1} cm up {:+5.2} m/s, up {:4.0} N forward {:+5.0} of {:4.0} N, flesh {:4.0} N, place {:+.2} cm{}",
+            let ends: Vec<String> =
+                (0..2)
+                    .map(|end| {
+                        let (now, was) = if end == 0 {
+                            (bone.a, bone.previous_a)
+                        } else {
+                            (bone.b, bone.previous_b)
+                        };
+                        let rest = if end == 0 { hold.heel_rest } else { 0.0 };
+                        format!(
+                        "{} {:+5.1} cm up {:+5.2} m/s, up {:4.0} N forward {:+5.0} of {:4.0} N{}",
                         ["heel", "ball"][end],
                         (world.floor_y - bone.sole - rest - now.y) * cm,
                         (now.x - was.x) * frame.facing * cm * 0.01 / dt,
                         -hold.impulse[end].y / newtons,
                         hold.impulse[end].x * frame.facing / newtons,
                         hold.grip[end] / newtons,
-                        flesh[end] / newtons,
-                        (was.x - hold.planted[end].x) * frame.facing * cm,
-                        if hold.lifted[end] { " lifted" } else { "" }
+                        if hold.grip[end] == 0.0 { ", off the floor" } else { "" }
                     )
-                })
-                .collect();
+                    })
+                    .collect();
             println!(
                 "   {} foot: over the step up {:4.0} N forward {:+5.0} N | {}",
                 ["lead", "rear"][side],

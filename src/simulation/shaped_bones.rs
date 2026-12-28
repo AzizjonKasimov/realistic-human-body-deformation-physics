@@ -27,9 +27,9 @@
 //! far as real flesh is pressed before bone meets bone: a push on the skin
 //! past that pushes the bone with it. A clenched fist's skin, 3.5 mm thick,
 //! is stretched tight over its knuckles and moves with them as part of the
-//! fist. The floor and the sides of the world hold a shaped
-//! bone up by its outline, as a rigid body's shape rests on the ground, with
-//! the flesh it keeps under it between: the flesh round it touches the floor
+//! fist. The sides of the world hold a shaped bone off by its outline, with the flesh it
+//! keeps over it between, and the floor bears it by its skeleton's own shapes
+//! (`one_skeleton.rs`): the flesh round it touches either
 //! only at its points, which lie a few centimetres apart, and held up only
 //! there, the skull of a fighter knocked down sank 45 mm into the floor as
 //! its head struck it, and a fist planted to get up 11 to 15 mm, through
@@ -37,7 +37,7 @@
 //!
 //! A fighter's rib cage (`rib_cage.rs`) has such a surface too, a part of it on
 //! each block of the chest's vertebrae, but a hollow one (`BoneShape::back`):
-//! the skin and the ground meet it as they meet a skull, while the flesh inside
+//! the skin and the world's sides meet it as they meet a skull, while the flesh inside
 //! it is the chest's wall, lying over the ribs in a side view, and stays flesh.
 //! The skin over it is kept off the part nearest under it, whatever bone the
 //! skin hangs on (`cover_rib_cage`).
@@ -145,24 +145,19 @@ pub struct BoneShape {
     pub lines: Vec<Vec<(f64, f64)>>,
 }
 
-/// A place round a shaped bone pressed toward the floor or a side of the
+/// A place round a shaped bone pressed toward a side of the
 /// world this substep: which bone, which place of its outline, which of the
-/// three (`GROUNDS`), and the impulse the ground has given it.
+/// two (`SIDES`), and the impulse the side has given it.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct OnTheGround {
+pub(super) struct AtASide {
     bone: usize,
     place: usize,
-    ground: usize,
+    side: usize,
     impulse: f64,
 }
 
-/// The floor, the world's left side, and its right side, each as the way
-/// out of it.
-const GROUNDS: [Vec2; 3] = [
-    Vec2 { x: 0.0, y: -1.0 },
-    Vec2 { x: 1.0, y: 0.0 },
-    Vec2 { x: -1.0, y: 0.0 },
-];
+/// The world's left side and its right side, each as the way off it.
+const SIDES: [Vec2; 2] = [Vec2 { x: 1.0, y: 0.0 }, Vec2 { x: -1.0, y: 0.0 }];
 
 impl World {
     /// Gives bone `index` the shape whose outline runs through `places`, as
@@ -582,7 +577,7 @@ impl World {
         for held in &mut self.skin_on_bone {
             held.impulse = 0.0;
         }
-        self.bones_on_the_ground.clear();
+        self.bones_at_the_sides.clear();
         self.meet_the_throat();
     }
 
@@ -683,20 +678,14 @@ impl World {
         }
     }
 
-    /// Holds each shaped bone off the floor and inside the world's sides by
-    /// its outline, as Box2D holds a rigid body's shape on the ground, with
+    /// Holds each shaped bone inside the world's sides by
+    /// its outline, as Box2D holds a rigid body's shape off a wall, with
     /// the flesh it keeps under each place between: pressed nearer than the
     /// flesh gives (`FLESH_GIVES`), the place is pushed back out with the
     /// whole piece the bone moves as (`push_piece`), as firmly as a substep
     /// allows, and the flesh round it follows. Each shaped bone, or the feet's
     /// alone.
-    pub(super) fn solve_shaped_bones_on_the_ground(
-        &mut self,
-        width: f64,
-        floor_y: f64,
-        h: f64,
-        feet_alone: bool,
-    ) {
+    pub(super) fn solve_shaped_bones_at_the_sides(&mut self, width: f64, h: f64, feet_alone: bool) {
         if self.bone_shapes.is_empty() {
             return;
         }
@@ -721,22 +710,17 @@ impl World {
                     FLESH_GIVES
                 };
                 let keeps = self.bone_shapes[shape].flesh[place] * length * (1.0 - gives);
-                for (ground, out) in GROUNDS.iter().enumerate() {
-                    // The floor bears a skeleton solved whole itself.
-                    if ground == 0 && self.on_skeleton(self.carrier(index)) {
-                        continue;
-                    }
+                for (side, out) in SIDES.iter().enumerate() {
                     let bone = self.bone_as_carried(index);
                     let at = on_bone(bone.a, bone.b, tau, sigma);
                     let was = on_bone(bone.previous_a, bone.previous_b, tau, sigma);
-                    let gap = match ground {
-                        0 => floor_y - keeps - at.y,
-                        1 => at.x - WORLD_SIDE_MARGIN - keeps,
+                    let gap = match side {
+                        0 => at.x - WORLD_SIDE_MARGIN - keeps,
                         _ => width - WORLD_SIDE_MARGIN - keeps - at.x,
                     };
                     let speed = dot(subtract(at, was), *out) / h;
-                    let held = self.bones_on_the_ground.iter().position(|held| {
-                        held.bone == index && held.place == place && held.ground == ground
+                    let held = self.bones_at_the_sides.iter().position(|held| {
+                        held.bone == index && held.place == place && held.side == side
                     });
                     // Apart from it and not reaching it this substep.
                     if held.is_none() && gap + speed.min(0.0) * h > 0.0 {
@@ -744,30 +728,17 @@ impl World {
                     }
                     let lever = subtract(was, piece.centre);
                     let arm = cross(lever, *out);
-                    // A fist whose wrist stands at its stop takes a push
-                    // that would fold it further with its forearm, as one
-                    // piece (`stopped_ends.rs`).
-                    let through = self
-                        .pushed_through_its_stop(index, was, *out)
-                        .map(|(share, pieces, together)| (share, pieces.clone(), together));
-                    let mass = match &through {
-                        Some((share, _, (mass, middle, inertia))) => {
-                            let arm_both = cross(subtract(was, *middle), *out);
-                            1.0 / ((1.0 - share) * (1.0 / piece.mass + arm * arm / piece.inertia)
-                                + share * (1.0 / mass + arm_both * arm_both / inertia))
-                        }
-                        None => 1.0 / (1.0 / piece.mass + arm * arm / piece.inertia),
-                    };
-                    let given = held.map_or(0.0, |held| self.bones_on_the_ground[held].impulse);
+                    let mass = 1.0 / (1.0 / piece.mass + arm * arm / piece.inertia);
+                    let given = held.map_or(0.0, |held| self.bones_at_the_sides[held].impulse);
                     let impulse = firmness.contact_impulse(mass, speed, gap, given, max_push, h);
                     let total = (given + impulse).max(0.0);
                     let applied = total - given;
                     match held {
-                        Some(held) => self.bones_on_the_ground[held].impulse = total,
-                        None if total > 0.0 => self.bones_on_the_ground.push(OnTheGround {
+                        Some(held) => self.bones_at_the_sides[held].impulse = total,
+                        None if total > 0.0 => self.bones_at_the_sides.push(AtASide {
                             bone: index,
                             place,
-                            ground,
+                            side,
                             impulse: total,
                         }),
                         None => {}
@@ -775,13 +746,7 @@ impl World {
                     if applied == 0.0 {
                         continue;
                     }
-                    match through {
-                        Some((share, pieces, _)) => {
-                            self.push_piece(&piece, lever, scale(*out, applied * (1.0 - share)), h);
-                            self.push_together(&pieces, was, scale(*out, applied * share), h);
-                        }
-                        None => self.push_piece(&piece, lever, scale(*out, applied), h),
-                    }
+                    self.push_piece(&piece, lever, scale(*out, applied), h);
                     pushed = true;
                 }
             }
@@ -1209,8 +1174,7 @@ mod tests {
     /// `cargo test --release --lib print_chins_in_throats -- --ignored
     /// --nocapture`: how deep the chin goes into the skin of the throat in random
     /// fights (`RP_FIGHTS`, 24, from `RP_FIRST`, 1), on several settings side by
-    /// side (`RP_SIDES`, `;` between them; the game's fighters and two joint by
-    /// joint if not): the steps deeper than 0.5, 1, 2 and 3 px, and the deepest
+    /// side (`RP_SIDES`, `;` between them; the game's alone if not): the steps deeper than 0.5, 1, 2 and 3 px, and the deepest
     /// three with their fights and steps.
     #[test]
     #[ignore = "prints how deep chins go into throats; run with --ignored --nocapture"]
@@ -1219,8 +1183,7 @@ mod tests {
             std::env::var(name).map_or(otherwise, |value| value.parse().expect("a number"))
         };
         let (fights, first) = (number("RP_FIGHTS", 24), number("RP_FIRST", 1));
-        let sides = std::env::var("RP_SIDES")
-            .unwrap_or_else(|_| "one_skeleton=true;one_skeleton=false".into());
+        let sides = std::env::var("RP_SIDES").unwrap_or_default();
         for side in sides.split(';') {
             let changed = crate::parse_settings(&[side.to_string()]).expect("RP_SIDES's settings");
             let stood = super::super::many_falls::fighters_on(&changed, SIDE_FIGHTER_SPACING);

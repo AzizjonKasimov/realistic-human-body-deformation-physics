@@ -975,14 +975,10 @@ fn draw_debug_panel(ctx: &RenderContext) {
             debug.max_fragment_impulse, debug.max_bone_angular_speed, debug.max_fragment_overlap
         ),
         format!(
-            "joint limits  corrections={} sublux={} lig={} ribfx={} max={:.2} stretch={:.1} angle={:.2}",
-            debug.post_fracture_joint_corrections,
+            "joints  sublux={} lig={} ribfx={}",
             stats.bone_joint_subluxations,
             stats.joint_ligament_damage_events,
-            stats.fractured_ribs,
-            debug.max_bone_joint_subluxation,
-            debug.max_post_fracture_joint_stretch,
-            debug.max_post_fracture_joint_angle
+            stats.fractured_ribs
         ),
         format!(
             "fluid  active={} stains={} emitted={} marrow={} stain_deposits={} blood={:.2} turgor={:.2} loss={:.3}",

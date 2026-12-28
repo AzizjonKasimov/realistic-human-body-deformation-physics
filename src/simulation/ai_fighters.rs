@@ -9,7 +9,7 @@
 //!
 //! The sandbox's boxer is one of them, alone: the same body and the same AI
 //! (`fighter::create_lone_boxer`; the user's decision, 2026-12-27). From engine
-//! v0.35 to v0.40 he had others of his own, since a skeleton solved whole
+//! v0.35 to v0.40 he had others of his own, since a fighter's skeleton
 //! (`one_skeleton.rs`) could not break under the tools yet.
 //!
 //! The game tells a fighter its moves (`World::command`), and every key goes
@@ -112,10 +112,7 @@ static CHOSEN_AI: std::sync::OnceLock<ChosenAi> = std::sync::OnceLock::new();
 /// that play a run's AIs in the game's fights before they are built in
 /// (`RP_AIS`: `strike_scenarios --side-fights`, the app's capture mode, and
 /// the Fight game and its bout trial; `tools\motion\play_ai.ps1`). Once only,
-/// before any fighter the AI moves is made. Until 2026-12-17 a chosen AI
-/// brought no body, so the game, which gives no settings of its own, built
-/// its fighters without its run's (the boxer's stance, stiff feet, the
-/// muscle model), and only the tools that take `--set` could give it back.
+/// before any fighter the AI moves is made.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn use_ais_from(folder: &std::path::Path) -> Result<(), String> {
     let chosen = ChosenAi {
@@ -141,8 +138,12 @@ pub(crate) fn run_body(folder: &std::path::Path) -> Result<Vec<(String, String)>
     let text =
         std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
     let body = settings_in(&text);
-    crate::apply_settings(&mut Materials::default(), &body)
-        .map_err(|error| format!("{}: {error}", path.display()))?;
+    crate::apply_settings(&mut Materials::default(), &body).map_err(|error| {
+        format!(
+            "{}: {error} (an AI saved for an older body may name settings that are gone: take their lines out)",
+            path.display()
+        )
+    })?;
     Ok(body)
 }
 
@@ -165,15 +166,6 @@ fn settings_in(text: &str) -> Vec<(String, String)> {
 /// (`create_side_fighters_with`).
 pub(crate) fn built_in_body() -> Vec<(String, String)> {
     body_beside(include_str!("../trained/free_settings.txt"))
-}
-
-/// The body that fighters whose joints are solved one by one learned on
-/// (`sandbox_ai`), or, when a tool chose another AI (`use_ais_from`), its. Only
-/// the tests of those joints play it, which now do nothing but settle a new
-/// fighter (`fighter::settle_side_fighter`).
-#[cfg(test)]
-pub(crate) fn sandbox_body() -> Vec<(String, String)> {
-    body_beside(include_str!("../trained/sandbox_settings.txt"))
 }
 
 /// The settings `beside` an AI built in, or those of the AI a tool chose.
@@ -201,22 +193,6 @@ pub(super) fn trained_ai() -> &'static Policy {
     static AI: std::sync::OnceLock<Policy> = std::sync::OnceLock::new();
     AI.get_or_init(|| {
         Policy::from_bytes(include_bytes!("../trained/free.bin")).expect("a trained AI")
-    })
-}
-
-/// The AI of fighters whose joints are solved one by one, for the tests of those
-/// joints (`src/trained/sandbox.bin`: run toes1_moved, 2026-12-24, which moved the
-/// game's fighters until engine v0.35 and the sandbox's boxer until v0.42), or the
-/// AI a tool chose.
-#[cfg(test)]
-pub(super) fn sandbox_ai() -> &'static Policy {
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Some(chosen) = CHOSEN_AI.get() {
-        return &chosen.ai;
-    }
-    static AI: std::sync::OnceLock<Policy> = std::sync::OnceLock::new();
-    AI.get_or_init(|| {
-        Policy::from_bytes(include_bytes!("../trained/sandbox.bin")).expect("a trained AI")
     })
 }
 
@@ -828,7 +804,7 @@ impl World {
     }
 
     /// Fighter `body`'s action beginning, as its AI chose it (`chosen`,
-    /// `one_ai::free_action_size` numbers between -1 and 1; `ai_turn` says
+    /// `one_ai::FREE_ACTION` numbers between -1 and 1; `ai_turn` says
     /// when): each joint aimed anywhere in its range, counted from the stance
     /// (`one_ai::free_turns`), and a boxer's trunk turned apart from its
     /// joints (`one_ai::trunk_turns`).
@@ -846,8 +822,7 @@ impl World {
         // Where its feet stand now, for where the game and the other
         // fighter take it to stand (`World::fighter_stands`).
         let feet = self.fighter_feet(body);
-        let toes = one_ai::toes_asked(self, body, chosen)
-            .unwrap_or([turned[POSE_JOINTS], turned[POSE_JOINTS + 1]]);
+        let toes = one_ai::toes_asked(chosen);
         if let Some(mover) = self.bodies[body].mover.as_mut() {
             mover.driven = Some(Driven {
                 pose: rig.stance.pose(),
@@ -865,8 +840,8 @@ impl World {
     /// How many numbers of its last action fighter `body`'s AI sees: as many as its body
     /// has places for, or as an AI gives that learned before its body had all of them,
     /// such as shoulder blades.
-    fn action_seen(&self, body: usize, ai: &AiMover) -> usize {
-        one_ai::free_action_size(self, body).min(ai.policy.outputs())
+    fn action_seen(ai: &AiMover) -> usize {
+        one_ai::FREE_ACTION.min(ai.policy.outputs())
     }
 
     /// What fighter `body`'s AI sees now (`one_ai::free_observation`, then its
@@ -891,18 +866,15 @@ impl World {
             |practice| practice.last_action,
         );
         if sees_last {
-            let size = self.action_seen(body, ai);
+            let size = Self::action_seen(ai);
             seen.extend((0..size).map(|place| ai.last_action.get(place).copied().unwrap_or(0.0)));
-            // Told that its fighter is down on the floor and its to get
-            // up, as it is told its move, where the first of the toes'
-            // aims stands among its last action's, which stiff feet
-            // leave unused (`ppo.TOLD`, `pair_env.DOWN_SEEN`). An AI
-            // that has not practised getting up never reads that place.
-            // (What it asked of a whole foot's toes it does not see.)
-            if one_ai::whole_feet(self, body) {
-                for place in seen.iter_mut().skip(base + POSE_JOINTS).take(2) {
-                    *place = 0.0;
-                }
+            // Told that its fighter is down on the floor and its to get up, as it is
+            // told its move, where the first of the toes' aims stands among its last
+            // action's (`ppo.TOLD`, `pair_env.DOWN_SEEN`). An AI that has not
+            // practised getting up never reads that place. (What it asked of its
+            // toes it does not see.)
+            for place in seen.iter_mut().skip(base + POSE_JOINTS).take(2) {
+                *place = 0.0;
             }
             if let Some(told) = seen.get_mut(base + POSE_JOINTS) {
                 if ai.down {
@@ -1756,10 +1728,9 @@ impl World {
     fn fighter_feet(&self, body: usize) -> Option<[f64; 2]> {
         let rig = self.bodies.get(body)?.fighter.as_ref()?;
         let frame = self.fighter_frame(body)?;
-        let whole = rig.toes.is_some();
         Some(rig.feet.map(|foot| {
             let bone = &self.bones[foot];
-            profile::ball_under(frame.own(bone.a), frame.own(bone.b), whole).0
+            profile::ball_under(frame.own(bone.a), frame.own(bone.b)).0
         }))
     }
 }
@@ -1988,9 +1959,7 @@ pub(crate) mod tests {
                 return Vec::new();
             };
             let mut bones = vec![rig.feet[0], rig.feet[1]];
-            if let Some(toes) = rig.toes {
-                bones.extend(toes);
-            }
+            bones.extend(rig.toes);
             bones
         };
         let other = 1 - body;
@@ -2155,17 +2124,14 @@ pub(crate) mod tests {
     #[test]
     fn an_ai_senses_its_body_an_action_late() {
         let sensed = |delay: usize| -> Vec<Vec<f32>> {
-            let settings = vec![
-                ("boxer_stance".to_string(), "true".to_string()),
-                ("ai_sense_delay".to_string(), delay.to_string()),
-            ];
+            let settings = vec![("ai_sense_delay".to_string(), delay.to_string())];
             let mut world =
                 create_side_fighters_with(Materials::default(), SIDE_FIGHTER_SPACING, &settings);
             world.hand_the_ais_to_training(false);
             world.practise_ais();
             let still = {
                 let mut action = one_ai::free_action(&world, 0, &[0.0; ACTION_SIZE]);
-                action.resize(one_ai::free_action_size(&world, 0), 0.0);
+                action.resize(one_ai::FREE_ACTION, 0.0);
                 action
             };
             let mut seen = Vec::new();
@@ -2235,10 +2201,7 @@ pub(crate) mod tests {
         // The most the lead hip's torque changed from one step to the next
         // once the AI moved the fighter, and the most `rise` lets it.
         let fastest = |rise: f64| -> (f64, f64) {
-            let settings = vec![
-                ("boxer_stance".to_string(), "true".to_string()),
-                ("muscle_rise".to_string(), rise.to_string()),
-            ];
+            let settings = vec![("muscle_rise".to_string(), rise.to_string())];
             let mut world =
                 create_side_fighters_with(Materials::default(), SIDE_FIGHTER_SPACING, &settings);
             world.hand_the_ais_to_training(false);
@@ -2262,7 +2225,7 @@ pub(crate) mod tests {
                             turns[place] = 0.6;
                         }
                         let mut action = one_ai::free_action(&world, body, &turns);
-                        action.resize(one_ai::free_action_size(&world, body), 0.0);
+                        action.resize(one_ai::FREE_ACTION, 0.0);
                         world.act_for_ai(body, &action);
                         if body == 0 {
                             actions += 1;
@@ -2294,147 +2257,6 @@ pub(crate) mod tests {
             quick > 1.5 * allowed,
             "muscles that answer at once changed the hip's torque only {quick:.1} N m in a step, against {allowed:.1}"
         );
-    }
-
-    /// A fighter the AI moves whose muscles follow it a moment late
-    /// (`Materials::muscle_lag`) has each joint's aim move that share of the
-    /// way toward what the AI asks each step: its lead hip asked at once for
-    /// 0.6 rad more than its stance, the hip's aim moves about
-    /// `1 - exp(-step / lag)` of that in the first step and nearly all of it
-    /// within six actions, where with no lag it is there within the step.
-    #[test]
-    fn muscles_follow_the_ai_a_moment_late_with_muscle_lag() {
-        use crate::profile::Hinge;
-        const ASKED: f64 = 0.6;
-        let place = Hinge::ALL
-            .iter()
-            .position(|&joint| joint == Hinge::Hip(Side::Lead))
-            .expect("the lead hip");
-        // How far the hip's aim moved in the first step after the AI asked
-        // for the turn, and in all the six actions after; and the step.
-        let follows = |lag: f64| -> (f64, f64, f64) {
-            let settings = vec![
-                ("boxer_stance".to_string(), "true".to_string()),
-                ("muscle_lag".to_string(), lag.to_string()),
-            ];
-            let mut world =
-                create_side_fighters_with(Materials::default(), SIDE_FIGHTER_SPACING, &settings);
-            world.hand_the_ais_to_training(false);
-            world.practise_ais();
-            let hip = world.bodies[0]
-                .fighter
-                .as_ref()
-                .expect("a fighter")
-                .hinge(Hinge::Hip(Side::Lead));
-            // The hip's aim after each step from the AI's first action on
-            // (the AI takes the fighter once it has settled,
-            // `SETTLE_STEPS`), with how many actions it had taken: the
-            // stance held for six actions, then the turn asked for six.
-            let mut aims: Vec<(u32, f64)> = Vec::new();
-            let mut actions = 0;
-            while actions < 12 {
-                for body in 0..2 {
-                    if world.ai_due(body).is_some() {
-                        let mut turns = [0.0; ACTION_SIZE];
-                        if body == 0 && actions >= 6 {
-                            turns[place] = ASKED;
-                        }
-                        let mut action = one_ai::free_action(&world, body, &turns);
-                        action.resize(one_ai::free_action_size(&world, body), 0.0);
-                        world.act_for_ai(body, &action);
-                        if body == 0 {
-                            actions += 1;
-                        }
-                    }
-                }
-                step_world(&mut world, &[]);
-                world.practise_ais();
-                let _ = (world.take_judged(0), world.take_judged(1));
-                if actions > 0 {
-                    aims.push((actions, world.bone_joints[hip].drive.swing));
-                }
-            }
-            let before = aims
-                .iter()
-                .rev()
-                .find(|(taken, _)| *taken <= 6)
-                .expect("steps before the turn was asked")
-                .1;
-            let after: Vec<f64> = aims
-                .iter()
-                .filter(|(taken, _)| *taken > 6)
-                .map(|&(_, aim)| aim)
-                .collect();
-            (
-                (after[0] - before).abs(),
-                (after[after.len() - 1] - before).abs(),
-                world.materials.fixed_dt,
-            )
-        };
-        let (at_once, _, _) = follows(0.0);
-        assert!(
-            at_once > 0.7 * ASKED,
-            "with no lag the hip's aim moved only {at_once:.3} rad in the first step"
-        );
-        let (first, all, dt) = follows(0.05);
-        let share = ASKED * (1.0 - libm::exp(-dt / 0.05));
-        assert!(
-            first <= share + 0.04 && first >= 0.5 * share,
-            "the hip's aim moved {first:.3} rad in the first step, where the lag moves it about {share:.3}"
-        );
-        assert!(
-            all >= 0.8 * ASKED,
-            "the hip's aim came only {all:.3} rad toward the {ASKED} asked in six actions"
-        );
-    }
-
-    /// Prints, for each joint of a fighter the AI moves (`RP_AIS`'s body,
-    /// `RP_SET`), how stiffly its muscles hold it as built and as the solver
-    /// lets them (`World::solve_joint_drives`: no stiffer than its two
-    /// pieces' turning mass rings at a quarter of the substep rate), in
-    /// newton metres a radian, and the two pieces' turning masses, in
-    /// kilogram square metres (`cargo test --release --lib print_joint_caps
-    /// -- --ignored --nocapture`). A joint the cap holds far below its
-    /// muscles' stiffness bends far more under a push than its muscles would
-    /// let it.
-    #[test]
-    #[ignore = "prints how the solver caps each joint's muscles; run with --ignored --nocapture"]
-    fn print_joint_caps() {
-        let mut world = fighters();
-        for _ in 0..30 {
-            step_world(&mut world, &[]);
-        }
-        world.measure_bone_pieces();
-        world.measure_joint_sides();
-        let h = world.materials.fixed_dt / world.materials.substeps.max(1) as f64;
-        let cap = 2.0 * std::f64::consts::PI * 0.25 / h;
-        let newton_metres = world.newton_metres();
-        let kg_square_metres = |mass: f64| {
-            let m_per_px = world.mm_per_px() * 0.001;
-            mass * super::super::soft::KG_PER_MASS * m_per_px * m_per_px
-        };
-        println!("joint: muscles' stiffness as built / as the solver lets it, N m a radian (share); the pieces' turning mass, kg m^2");
-        for (index, joint) in world.bone_joints.iter().enumerate() {
-            if world.joint_body(joint) != 0 || joint.drive.stiffness <= 0.0 {
-                continue;
-            }
-            let Some(Some(sides)) = world.joint_sides.get(index) else {
-                continue;
-            };
-            let mass = sides.turning_mass(false);
-            let built = joint.drive.stiffness;
-            let allowed = mass * cap * cap / newton_metres;
-            let [inner, outer] = sides.pieces();
-            println!(
-                "  {:<40} {:>7.0} / {:>7.0} ({:>3.0}%); inner {:.4}, outer {:.4}",
-                crate::inspect::joint_name(&world, index),
-                built,
-                built.min(allowed),
-                100.0 * built.min(allowed) / built,
-                kg_square_metres(inner.inertia),
-                kg_square_metres(outer.inertia),
-            );
-        }
     }
 
     /// Prints how much the fighters the AI moves shake standing with their
@@ -2909,7 +2731,7 @@ pub(crate) mod tests {
         let still: Vec<Vec<f32>> = (0..2)
             .map(|body| {
                 let mut action = one_ai::free_action(&world, body, &[0.0; ACTION_SIZE]);
-                action.resize(one_ai::free_action_size(&world, body), 0.0);
+                action.resize(one_ai::FREE_ACTION, 0.0);
                 action
             })
             .collect();
@@ -3064,35 +2886,31 @@ pub(crate) mod tests {
             }
         }
         let mut action = one_ai::free_action(world, body, &turns);
-        action.resize(one_ai::free_action_size(world, body), 0.0);
+        action.resize(one_ai::FREE_ACTION, 0.0);
         action
     }
 
     /// The columns of `series_line`.
     const SERIES_HEADER: &str = "move,down,back,mid,pelvis,lead_lifted,lead_slip,lead_push,rear_lifted,rear_slip,rear_push,lead_hip,rear_hip,lead_knee,rear_knee,lead_ankle,rear_ankle,back_torque,\
-lead_hip_aim,lead_hip_turn,lead_hip_speed,lead_hip_wanted,lead_hip_on_f,lead_hip_on_b,lead_hip_stop,\
-rear_hip_aim,rear_hip_turn,rear_hip_speed,rear_hip_wanted,rear_hip_on_f,rear_hip_on_b,rear_hip_stop,\
-back_aim,back_turn,back_speed,back_wanted,back_on_f,back_on_b,back_stop,\
+lead_hip_aim,lead_hip_turn,lead_hip_speed,lead_hip_on_f,lead_hip_on_b,lead_hip_stop,\
+rear_hip_aim,rear_hip_turn,rear_hip_speed,rear_hip_on_f,rear_hip_on_b,rear_hip_stop,\
+back_aim,back_turn,back_speed,back_on_f,back_on_b,back_stop,\
 lead_foot_x,lead_foot_y,rear_foot_x,rear_foot_y,\
 lead_knee_aim,lead_knee_turn,rear_knee_aim,rear_knee_turn,lead_ankle_aim,lead_ankle_turn,rear_ankle_aim,rear_ankle_turn,\
 landed,struck";
 
-    /// Side-view fighter `body` as a step left it, for `RP_SERIES`: its
-    /// move, whether it is down, its trunk's two joints' turns and its
-    /// pelvis's angle in degrees; each foot (lead, then rear) by how many of
-    /// its ends are up off the floor, how many are pushed across to their
-    /// grip (slipping), and the floor's hold's push on it, in newtons; its
-    /// legs' and lower back's muscles' torques, in newton metres; and, for
-    /// each hip (lead, then rear) and the lower back, where its muscles aim
-    /// it and where it is from its rest angle, in degrees, how fast it
-    /// turns, in degrees a second, the torque its muscles last wanted
-    /// before what they had switched on held it back, in newton metres, how
-    /// far each way's muscles are switched on (`JointDrive::activation`),
-    /// and its range's stop's torque, in newton metres: what the muscles
-    /// were asked for, set beside what the body did; then each foot's place
-    /// and height, in centimetres, and each knee's and ankle's aim and turn,
-    /// in degrees; and how fast a punch it threw, and one thrown at it,
-    /// landed during the step, in metres a second (0 for none).
+    /// Side-view fighter `body` as a step left it, for `RP_SERIES`: its move,
+    /// whether it is down, its trunk's two joints' turns and its pelvis's angle in
+    /// degrees; each foot (lead, then rear) by how many of its ends are up off the
+    /// floor, how many are pushed across to their grip (slipping), and the floor's
+    /// hold's push on it, in newtons; its legs' and lower back's muscles' torques,
+    /// in newton metres; and, for each hip (lead, then rear) and the lower back,
+    /// where its muscles aim it and where it is from its rest angle, in degrees, how
+    /// fast it turns, in degrees a second, how far each way's muscles are switched
+    /// on (`JointDrive::activation`), and its range's stop's torque, in newton
+    /// metres; then each foot's place and height, in centimetres, and each knee's
+    /// and ankle's aim and turn, in degrees; and how fast a punch it threw, and one
+    /// thrown at it, landed during the step, in metres a second (0 for none).
     fn series_line(world: &World, body: usize) -> String {
         use crate::profile::Hinge;
         let rig = world.bodies[body].fighter.as_ref().expect("a fighter");
@@ -3115,7 +2933,7 @@ landed,struck";
                 .iter()
                 .find(|hold| hold.bone == rig.feet[side.index()]);
             let (lifted, slipping, push) = foot.map_or((2, 0, 0.0), |hold| {
-                let lifted = hold.lifted.iter().filter(|&&up| up).count();
+                let lifted = hold.grip.iter().filter(|&&grip| grip == 0.0).count();
                 // Pushed across as hard as the floor grips it: sliding. The
                 // hold's impulse is the floor's push up as well as across,
                 // and its grip is how hard it may push across.
@@ -3144,7 +2962,6 @@ landed,struck";
         ] {
             out.push(format!("{:.1}", world.joint_torque(rig.hinge(hinge))));
         }
-        let newton_metres = 1.0 / substep / world.newton_metres();
         let direction = |bone: usize| {
             let bone = world.bones[bone];
             libm::atan2(bone.b.y - bone.a.y, bone.b.x - bone.a.x)
@@ -3152,10 +2969,8 @@ landed,struck";
         for hinge in [Hinge::Hip(Side::Lead), Hinge::Hip(Side::Rear), Hinge::Back] {
             let joint = world.bone_joints[rig.hinge(hinge)];
             let turn = super::super::soft::JointTurn::of(&joint, &world.bones);
-            out.push(format!(
-                "{:.3}",
-                (joint.drive.aim + joint.drive.swing).to_degrees()
-            ));
+            let aim = world.joint_aim(rig.hinge(hinge)).unwrap_or(0.0);
+            out.push(format!("{:.3}", aim.to_degrees()));
             // Where the bones are now: `JointTurn` reads them where the
             // substep began, which after a step is a whole step back.
             out.push(format!(
@@ -3169,10 +2984,10 @@ landed,struck";
                 turn.speed(&world.bones, world.materials.fixed_dt)
                     .to_degrees()
             ));
-            out.push(format!("{:.1}", joint.drive.wanted * newton_metres));
             out.push(format!("{:.3}", joint.drive.activation[0]));
             out.push(format!("{:.3}", joint.drive.activation[1]));
-            out.push(format!("{:.1}", joint.angular_impulse * newton_metres));
+            let stop = world.joint_stop(rig.hinge(hinge)).unwrap_or(0.0);
+            out.push(format!("{stop:.1}"));
         }
         // Each foot where it stands, in centimetres, as the check-up's steps
         // read it (`diagnosis::step_feet`), then each knee's and ankle's aim
@@ -3189,10 +3004,8 @@ landed,struck";
             Hinge::Ankle(Side::Rear),
         ] {
             let joint = world.bone_joints[rig.hinge(hinge)];
-            out.push(format!(
-                "{:.3}",
-                (joint.drive.aim + joint.drive.swing).to_degrees()
-            ));
+            let aim = world.joint_aim(rig.hinge(hinge)).unwrap_or(0.0);
+            out.push(format!("{:.3}", aim.to_degrees()));
             out.push(format!(
                 "{:.3}",
                 wrap_angle(direction(joint.b) - direction(joint.a) - joint.rest_angle).to_degrees()
@@ -4726,20 +4539,12 @@ landed,struck";
                 landed.join(", ")
             );
         }
-        let stance = if world.materials.boxer_stance {
-            profile::Stance::Boxer
-        } else {
-            profile::Stance::Square
-        };
-        let readings = clip.readings(stance);
-        let base = match stance {
-            profile::Stance::Boxer | profile::Stance::WholeFeet => profile::boxer_stance(),
-            profile::Stance::Square => profile::square_stance(),
-        };
+        let readings = clip.readings(profile::Stance::Boxer);
+        let base = profile::boxer_stance();
         let recording = clip.recording();
         let first = &readings[0];
         println!(
-            "recorded {} on the {stance:?} stance: ms, fist out, hips moved, arm straight",
+            "recorded {} on the boxer's stance: ms, fist out, hips moved, arm straight",
             clip.name()
         );
         for (frame, reading) in readings.iter().enumerate() {

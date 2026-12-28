@@ -253,11 +253,11 @@ fn what_stretches(world: &World, index: usize) -> String {
         .filter(|&joint| !world.bone_joints[joint].fixed)
         .map(|index| {
             let joint = &world.bone_joints[index];
-            let turn = soft::JointTurn::of(joint, &world.bones);
+            let angle = soft::JointTurn::angle(joint, &world.bones);
             format!(
                 "{} {:+.0} of {:.0} to {:.0}",
                 crate::inspect::joint_name(world, index),
-                wrap_angle(turn.angle - joint.rest_angle).to_degrees(),
+                wrap_angle(angle - joint.rest_angle).to_degrees(),
                 joint.min_angle.to_degrees(),
                 joint.max_angle.to_degrees(),
             )
@@ -556,9 +556,8 @@ fn strained_in(seed: u64, seconds: f64) -> (Vec<(f64, u32)>, Vec<(f64, f64)>) {
         }
         world.step(dt, &input, crate::scenarios::SCENARIO_WIDTH);
         for (joint, (least, most)) in world.bone_joints.iter().zip(&mut bends) {
-            let angle = wrap_angle(
-                super::soft::JointTurn::of(joint, &world.bones).angle - joint.rest_angle,
-            );
+            let angle =
+                wrap_angle(super::soft::JointTurn::angle(joint, &world.bones) - joint.rest_angle);
             (*least, *most) = (least.min(angle), most.max(angle));
         }
         for (index, most) in found.iter_mut().enumerate() {

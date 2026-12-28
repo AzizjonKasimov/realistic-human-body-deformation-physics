@@ -28,7 +28,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use super::ai_fighters::Judged;
-use super::one_ai::free_action_size;
+use super::one_ai::FREE_ACTION;
 use super::practice_pool::Pool;
 use super::reading::fighter_of;
 use super::training::{Ended, Practice, Stepped, STEPS_PER_ACTION};
@@ -205,12 +205,6 @@ impl PairEnv {
         self.random ^= self.random >> 7;
         self.random ^= self.random << 17;
         self.random
-    }
-
-    /// How many numbers each fighter's AI turns
-    /// (`one_ai::free_action_size`).
-    fn action_size(&self) -> usize {
-        free_action_size(&self.world, 0)
     }
 
     /// Both fighters back at the start of a try, from one of the start
@@ -633,7 +627,7 @@ impl PairVecEnv {
     ) -> PairVecEnv {
         let one = PairEnv::new(settings, practice);
         let observation = one.world.ai_due(0).map_or(0, <[f32]>::len);
-        let action = one.action_size();
+        let action = FREE_ACTION;
         let pairs: Vec<PairEnv> = (0..(fighters / 2).max(1))
             .map(|index| {
                 let mut env = one.clone();
@@ -774,22 +768,32 @@ mod tests {
     use super::super::training::ACTION_SIZE;
     use super::*;
 
-    /// Prints, as one JSON object a line, what growing the one AI from one
-    /// body to another needs to know of each (`tools/motion/grow_ai.py`):
-    /// the body the AI learned on, which `RP_FROM` describes (`NAME=VALUE`,
-    /// several separated by commas; the square stance if not given), and the
-    /// body `RP_SET` describes (a boxer's stance if not given):
+    /// Prints, as one JSON object a line, what growing the one AI from one body to
+    /// another needs to know of each (`tools/motion/grow_ai.py`): the body the AI
+    /// learned on, which `RP_FROM` describes (`NAME=VALUE`, several separated by
+    /// commas), and the body `RP_SET` describes, either the game's if not given:
     /// each joint's turn range as the one AI's action spans it
-    /// (`one_ai::turn_ranges`), the action that holds every joint at its
-    /// stance's turn, and what a fighter settled in its stance sees at the
-    /// start of each try, at each of `START_SPACINGS` (`cargo test --release
-    /// --lib print_bodies_for_growing -- --ignored --nocapture`).
+    /// (`one_ai::turn_ranges`), the action that holds every joint at its stance's
+    /// turn, and what a fighter settled in its stance sees at the start of each try,
+    /// at each of `START_SPACINGS` (`cargo test --release --lib
+    /// print_bodies_for_growing -- --ignored --nocapture`).
     #[test]
     #[ignore = "prints both bodies for growing the one AI; run with --ignored --nocapture"]
     fn print_bodies_for_growing() {
-        let new = std::env::var("RP_SET").unwrap_or_else(|_| "boxer_stance=true".to_string());
-        let old = std::env::var("RP_FROM").unwrap_or_default();
-        for (name, settings) in [("old", vec![old]), ("new", vec![new])] {
+        for (name, given) in [("old", "RP_FROM"), ("new", "RP_SET")] {
+            let settings: Vec<String> = std::env::var(given).map_or_else(
+                |_| {
+                    let settings = super::super::ai_fighters::built_in_body().into_iter();
+                    settings
+                        .map(|(name, value)| format!("{name}={value}"))
+                        .collect()
+                },
+                |text| {
+                    text.split(',')
+                        .map(|item| item.trim().to_string())
+                        .collect()
+                },
+            );
             let starts: Vec<World> = START_SPACINGS
                 .iter()
                 .map(|&spacing| start_world(&settings, spacing, &Practice::default()))
@@ -832,9 +836,8 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(",");
             println!(
-                "{{\"body\":\"{name}\",\"settings\":\"{}\",\"toes\":false,\"trunk\":{},\"ranges\":[{ranges_json}],\"stance_action\":[{}],\"seen\":[{seen_json}]}}",
+                "{{\"body\":\"{name}\",\"settings\":\"{}\",\"toes\":false,\"trunk\":true,\"ranges\":[{ranges_json}],\"stance_action\":[{}],\"seen\":[{seen_json}]}}",
                 settings.join(","),
-                super::super::one_ai::turns_trunk(world, 0),
                 list(&action),
             );
         }
@@ -887,21 +890,20 @@ mod tests {
     #[test]
     fn critic_inputs_follow_all_the_ai_sees() {
         use super::super::one_ai::CRITIC_INPUTS;
-        let settings = vec!["boxer_stance=true".to_string()];
         let practice = Practice {
             last_action: true,
             seed: 5,
             ..Practice::default()
         };
-        let mut plain = PairEnv::new(&settings, practice);
+        let mut plain = PairEnv::new(&[], practice);
         let mut told = PairEnv::new(
-            &settings,
+            &[],
             Practice {
                 critic_inputs: true,
                 ..practice
             },
         );
-        let act = plain.action_size();
+        let act = FREE_ACTION;
         for round in 0..3 {
             let (a, b) = if round == 0 {
                 (plain.reset(), told.reset())
@@ -978,11 +980,10 @@ mod tests {
             seed: 7,
             ..Practice::default()
         };
-        let settings = vec!["boxer_stance=true".to_string()];
-        let mut whole = PairEnv::new(&settings, practice);
+        let mut whole = PairEnv::new(&[], practice);
         let mut cut = whole.clone();
         whole.cut = false;
-        let act = whole.action_size();
+        let act = FREE_ACTION;
         let play = |env: &mut PairEnv| {
             // Each fighter's own random numbers, taken back for a step it
             // took no action in, so that each sees the same actions however

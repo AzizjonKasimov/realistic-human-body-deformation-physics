@@ -1,4 +1,4 @@
-//! A side-view fighter's rib cage (`Materials::fighter_rib_cage`).
+//! A side-view fighter's rib cage.
 //!
 //! A fighter's chest had four ribs: rods hung on the chest's spine by a joint
 //! each, as light as 150 grams, their front ends loose in the flesh, with no
@@ -592,8 +592,6 @@ impl World {
         if pushed {
             self.move_flesh_with_sides();
         }
-        // The toes bend as the floor bends them where their foot is now.
-        self.bend_toes(h);
         self.place_fixed_bones();
     }
 
@@ -638,7 +636,7 @@ impl World {
     pub fn cartilages(&self) -> Vec<(u8, [Vec2; 2])> {
         let mut found = Vec::new();
         for (body, state) in self.bodies.iter().enumerate() {
-            let Some(cage) = state.fighter.as_ref().and_then(|rig| rig.rib_cage) else {
+            let Some(cage) = state.fighter.as_ref().map(|rig| rig.rib_cage) else {
                 continue;
             };
             let whole =
@@ -690,17 +688,14 @@ mod tests {
     use crate::simulation::mover::Driven;
     use crate::simulation::on_all_cores::all_in_order;
 
-    /// Two of the game's fighters `spacing` body heights apart, with a whole
-    /// rib cage or, without `caged`, the four ribs before it.
-    fn fighters(caged: bool, spacing: f64) -> World {
-        let mut settings = super::super::ai_fighters::built_in_body();
-        settings.push(("fighter_rib_cage".to_string(), caged.to_string()));
-        create_side_fighters_with(Materials::default(), spacing, &settings)
+    /// Two of the game's fighters `spacing` body heights apart.
+    fn fighters(spacing: f64) -> World {
+        create_side_fighters_at(Materials::default(), spacing)
     }
 
     fn cage_of(world: &World, body: usize) -> RibCage {
         let rig = world.bodies[body].fighter.as_ref().expect("a fighter");
-        rig.rib_cage.expect("a whole rib cage")
+        rig.rib_cage
     }
 
     /// Has both fighters' muscles bring their heads down onto their chests and
@@ -793,7 +788,7 @@ mod tests {
     /// fixed on another are the shoulders', which slide (`shoulders.rs`).
     #[test]
     fn ribs_stay_on_their_vertebrae() {
-        let mut world = fighters(true, 0.60);
+        let mut world = fighters(0.60);
         let toes = |world: &World, fixed: &FixedBone| {
             world.bones[fixed.on].part == BonePart::Foot && world.vertebra_name(fixed.on).is_none()
         };
@@ -847,7 +842,7 @@ mod tests {
     #[test]
     fn a_chin_on_the_chest_throws_no_muscle() {
         // Out of each other's reach.
-        let mut world = fighters(true, 1.2);
+        let mut world = fighters(1.2);
         let mm = world.mm_per_px();
         let mut farthest = 0.0_f64;
         nod(&mut world, 3, |world| {
@@ -907,7 +902,7 @@ mod tests {
         ];
         let lowest = all_in_order(falls.len(), |at| {
             let (stands, shove) = falls[at];
-            let mut world = fighters(true, 1.3);
+            let mut world = fighters(1.3);
             let dt = world.materials.fixed_dt;
             let mm = world.mm_per_px();
             for _ in 0..stands {
@@ -953,7 +948,7 @@ mod tests {
     /// fighter moves; the rest of the cage stays whole.
     #[test]
     fn a_broken_rib_stays_in_its_cage_cracked_inward() {
-        let mut world = fighters(true, 1.2);
+        let mut world = fighters(1.2);
         let rib = cage_of(&world, 0).ribs[4];
         let inward = Vec2 { x: -1.0, y: 0.0 };
         let (whole, second) = (world.bones[rib], world.bones.len());
@@ -981,8 +976,8 @@ mod tests {
     /// one piece.
     #[test]
     fn a_broken_collarbone_leaves_the_arm_hanging() {
-        let mut world = fighters(true, 1.2);
-        let girdle = world.bodies[0].fighter.as_ref().and_then(|rig| rig.girdle);
+        let mut world = fighters(1.2);
+        let girdle = world.bodies[0].fighter.as_ref().map(|rig| rig.girdle);
         let collarbone = girdle.expect("its shoulders").collarbones[0];
         let (whole, bones) = (world.bones[collarbone], world.bones.len());
         assert!(world.can_fracture_bone(whole));

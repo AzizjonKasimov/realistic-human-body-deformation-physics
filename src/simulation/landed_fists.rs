@@ -213,7 +213,7 @@ impl World {
         let mut stopping: Vec<Option<(BonePiece, f64, f64, Brake)>> = sweeps
             .iter()
             .map(|sweep| {
-                if !self.on_skeleton(sweep.hand) || self.landed_arms_pass() {
+                if self.landed_arms_pass() {
                     return None;
                 }
                 let hand = self.bone_pieces.get(sweep.hand)?.clone()?;

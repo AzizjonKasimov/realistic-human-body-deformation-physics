@@ -1,17 +1,15 @@
-//! Joints against their ranges: which of the world's joints stand turned
-//! past the ends of their ranges, and how far, and what each joint on a bone
-//! is doing now. A joint's range ends in a stop (`soft.rs`,
-//! `solve_joint_limit`), and a stop that cannot bear what presses on its
-//! joint lets it fold on past its range until it slips out of place or
-//! tears (`judge_bone_joints`): a fighter that fell on its folded arm stood
-//! its forearm upright on its fist with 455 N through the wrist, whose stop
-//! gave 27 N m, and the wrist folded 65 degrees past its range. The random
-//! side-view fights count the steps a joint stands folded so
-//! ([`crate::SideFight::joints_folded`]), `print_folded_joints` lists where
-//! and when, and the trace of a bone (`print_bare_bones`, the game's bout
-//! trial) prints [`joint_lines`] with it. And what pulls a joint's bones
-//! apart: [`follow_joint`] and [`followed_joint`] give, phase by phase, how
-//! far each parted its two anchors.
+//! Joints against their ranges: which of the world's joints stand turned past the
+//! ends of their ranges, and how far, and what each joint on a bone is doing now. A
+//! joint's range ends in a stop, and a stop that cannot bear what presses on its
+//! joint lets it fold on past its range: a fighter that fell on its folded arm stood
+//! its forearm upright on its fist with 455 N through the wrist, whose stop gave 27
+//! N m, and the wrist folded 65 degrees past its range (joints solved one by one,
+//! until engine v0.42). The random side-view fights count the steps a joint stands
+//! folded so ([`crate::SideFight::joints_folded`]), `print_folded_joints` lists
+//! where and when, and the trace of a bone (`print_bare_bones`, the game's bout
+//! trial) prints [`joint_lines`] with it. And what pulls a joint's bones apart:
+//! [`follow_joint`] and [`followed_joint`] give, phase by phase, how far each parted
+//! its two anchors.
 
 use super::names::{bone_name, joint_name};
 use crate::simulation::{BonePart, Traced, Vec2, World};
@@ -60,13 +58,10 @@ pub fn bent_joints(world: &World) -> Vec<BentJoint> {
 }
 
 /// A line for each joint on bone `bone`, as the step left it: how far it is
-/// turned against its range, how far it has lately been pulled past its rest
-/// length and the loads its two bones carry (what slips or tears it,
-/// `judge_bone_joints`), the force its hold gave its second bone over the
-/// last substep, in newtons, across the screen and down it, the torque its
+/// turned against its range, the loads its two bones carry, the torque its
 /// muscles gave ([`World::joint_torque`]) and the turn they aim it at, on
-/// the same scale as its turn and range (`JointDrive::aim` and `swing`), the
-/// torque the stop at the end of its range gave ([`World::joint_effort`]),
+/// the same scale as its turn and range ([`World::joint_aim`]), the
+/// torque the stop at the end of its range gave ([`World::joint_stop`]),
 /// and whether it has slipped out of place or torn. A joint folded far past
 /// its range whose stop gives little is bearing more than the stop can; one
 /// whose muscles aim it far past its range is asked for more than it bends.
@@ -81,19 +76,12 @@ pub fn joint_lines(world: &World, bone: usize) -> Vec<String> {
         let turned = world.joint_turn(index).unwrap_or(f64::NAN);
         let past = turned - turned.clamp(joint.min_angle, joint.max_angle);
         let load = |index: usize| bones.get(index).map_or(0.0, |bone| bone.load);
-        let (held, stopped) = world.joint_effort(index).unwrap_or_default();
-        let pull = world.joint_pull(index).unwrap_or_default();
+        let stopped = world.joint_stop(index).unwrap_or_default();
         let muscles = world.joint_torque(index);
-        // Within a half turn of zero, as the muscles take it (`stance.rs`).
-        let mut aimed = joint.drive.aim + joint.drive.swing;
-        while aimed > std::f64::consts::PI {
-            aimed -= 2.0 * std::f64::consts::PI;
-        }
-        while aimed < -std::f64::consts::PI {
-            aimed += 2.0 * std::f64::consts::PI;
-        }
+        let aimed = world.joint_aim(index);
+        let aimed = aimed.map_or(String::new(), |aim| format!(" aiming at {aim:+.2}"));
         lines.push(format!(
-            "{} [{index}] with {} [{other}]: turned {turned:+.2} rad, its range {:+.2} to {:+.2}{}, stretched {:+.0}% of {:.1} px, loads {:.0} and {:.0}, held with {held:.0} N ({:+.0} across, {:+.0} down), its muscles gave {muscles:+.1} N m aiming at {aimed:+.2} and its stop {stopped:+.1}{}{}",
+            "{} [{index}] with {} [{other}]: turned {turned:+.2} rad, its range {:+.2} to {:+.2}{}, loads {:.0} and {:.0}, its muscles gave {muscles:+.1} N m{aimed} and its stop {stopped:+.1}{}{}",
             joint_name(world, index),
             bone_name(world, other),
             joint.min_angle,
@@ -103,12 +91,8 @@ pub fn joint_lines(world: &World, bone: usize) -> Vec<String> {
             } else {
                 format!(" ({:.0} degrees past)", past.abs().to_degrees())
             },
-            joint.stress * 100.0,
-            joint.rest,
             load(joint.a),
             load(joint.b),
-            pull.x,
-            pull.y,
             if joint.subluxated { ", slipped" } else { "" },
             if joint.broken { ", torn" } else { "" },
         ));
@@ -125,16 +109,15 @@ pub fn follow_joint(world: &mut World, joint: usize) {
     }
 }
 
-/// What the last step's phases did to the gap of the joint
-/// [`follow_joint`] follows: a first line with how far apart its two
-/// anchors stand now against its rest gap, then a line for each phase that
-/// moved the second bone's anchor against the first's by `least` pixels or
-/// more, the phase's runs added up over the step, or, with `each_run`, a
-/// line for each run with when in the step it ran: how far it pulled the
-/// anchors apart along the line between them (negative: together) and
-/// moved them across it, and how far apart that left them. What pulls a
-/// joint's bones apart until it slips or tears (`judge_bone_joints`) shows
-/// here as the phase that parts them, against the joints' own pull back.
+/// What the last step's phases did to the gap of the joint [`follow_joint`] follows:
+/// a first line with how far apart its two anchors stand now against its rest gap,
+/// then a line for each phase that moved the second bone's anchor against the
+/// first's by `least` pixels or more, the phase's runs added up over the step, or,
+/// with `each_run`, a line for each run with when in the step it ran: how far it
+/// pulled the anchors apart along the line between them (negative: together) and
+/// moved them across it, and how far apart that left them. What pulls a joint's
+/// bones apart shows here as the phase that parts them, against the skeleton's own
+/// pull back.
 pub fn followed_joint(world: &World, joint: usize, least: f64, each_run: bool) -> Vec<String> {
     let Some(held) = world.bone_joints().get(joint).copied() else {
         return Vec::new();

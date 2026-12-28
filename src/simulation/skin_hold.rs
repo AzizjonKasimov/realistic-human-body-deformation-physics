@@ -11,39 +11,35 @@
 //! drives the light bone without its flesh (`sides.rs`). Only a closed
 //! break's pieces were held in, near the skin.
 //!
-//! So each place along a bone the normal view draws meets the skin round it
-//! from inside, as one body meets another: a contact, as Box2D v3 solves a
-//! contact point (Erin Catto, MIT, `contact_solver.c`: speculative before
-//! they touch, pushing out no faster than 3 m/s), between the bone and the
-//! stretch of skin nearest it, the skin pressing with the muscle the fat
-//! ties under it, as the skin of two bodies presses (`outline.rs`). The skin
-//! is a wall: it stops the place where the drawing would begin to show the
-//! bone, half its stroke inside the skin (or four fifths of how deep it lay
-//! as the body was built, where it lay shallower, so nothing at rest is
-//! pushed), at the stiffest rate a substep allows. A push on the skin
-//! reaches the bone through the flesh, as
-//! skeleton-driven soft bodies pass a contact on their surface to the bones
-//! inside (Jain and Liu 2011, "Controlling physics-based characters using
-//! soft contacts"; Shinar, Schroeder and Fedkiw 2008, "Two-way coupling of
-//! rigid and deformable bodies"). Only where the skin is torn or cut, or
-//! the flesh at it torn away, or round an open break, can bone come out.
-//! Skin folded over onto its own flesh, as a hand pushed back inside its
-//! forearm once the wrist tore folds it, has flesh beyond it too and is no
-//! wall: a place meets the nearest skin with nothing beyond it instead.
-//! Two pushes from outside the hold, which it cannot outrun, are kept from
-//! dragging bone and flesh apart where they begin: the skull meets a landed
-//! fist at the face's flesh, not the back of the head's (`clash.rs`,
-//! `flesh_toward`), so the punching hand's bone no longer drives on through
-//! its own knuckles and tears their flesh off it; and the floor lifts a
-//! fighter's sunken bone with its flesh (`lift_sunk_bones_with_flesh`), so a
-//! fall onto a folded leg no longer drags the shin out of its flesh.
-//! Each tried and dropped for holding bones in worse: the push carried from
-//! one substep to the next, as Box2D warm starts a contact (bone through
-//! whole skin 756 frames against 40 over five random fights); skin pressed
-//! from outside, by the other fighter or the floor, taking none of the push
-//! (4,725 frames against 3 over the game's bouts); and places a step left
-//! outside the skin put back in after it, outside the solver, which flung
-//! bones across the ring.
+//! So each place along a bone the normal view draws meets the skin round it from
+//! inside, as one body meets another: a contact, as Box2D v3 solves a contact point
+//! (Erin Catto, MIT, `contact_solver.c`: speculative before they touch, pushing out
+//! no faster than 3 m/s), between the bone and the stretch of skin nearest it, the
+//! skin pressing with the muscle the fat ties under it, as the skin of two bodies
+//! presses (`outline.rs`). The skin is a wall: it stops the place where the drawing
+//! would begin to show the bone, half its stroke inside the skin (or four fifths of
+//! how deep it lay as the body was built, where it lay shallower, so nothing at rest
+//! is pushed), at the stiffest rate a substep allows. A push on the skin reaches the
+//! bone through the flesh, as skeleton-driven soft bodies pass a contact on their
+//! surface to the bones inside (Jain and Liu 2011, "Controlling physics-based
+//! characters using soft contacts"; Shinar, Schroeder and Fedkiw 2008, "Two-way
+//! coupling of rigid and deformable bodies"). Only where the skin is torn or cut, or
+//! the flesh at it torn away, or round an open break, can bone come out. Skin folded
+//! over onto its own flesh, as a hand pushed back inside its forearm once the wrist
+//! tore folds it, has flesh beyond it too and is no wall: a place meets the nearest
+//! skin with nothing beyond it instead. Two pushes from outside the hold, which it
+//! cannot outrun, are kept from dragging bone and flesh apart where they begin: the
+//! skull meets a landed fist at the face's flesh, not the back of the head's
+//! (`clash.rs`, `flesh_toward`), so the punching hand's bone no longer drives on
+//! through its own knuckles and tears their flesh off it; and a fighter's skeleton
+//! stops at the floor and takes its flesh with it (`one_skeleton.rs`), so a fall
+//! onto a folded leg no longer drags the shin out of its flesh. Each tried and
+//! dropped for holding bones in worse: the push carried from one substep to the
+//! next, as Box2D warm starts a contact (bone through whole skin 756 frames against
+//! 40 over five random fights); skin pressed from outside, by the other fighter or
+//! the floor, taking none of the push (4,725 frames against 3 over the game's
+//! bouts); and places a step left outside the skin put back in after it, outside the
+//! solver, which flung bones across the ring.
 //!
 //! Skin round a broken vertebra or a rib's piece, which this holds nothing of,
 //! has its own hold (`hold_closed_pieces_in_the_skin`).
@@ -690,12 +686,12 @@ impl World {
             );
             let speed = dot(subtract(bone_velocity, skin_velocity), hold.normal);
             let end = bone.inverse_end_mass();
-            // A vertebra is pushed with its slice of the trunk (`spine.rs`):
-            // pushed alone, a tenth of a kilogram, it was knocked 6 px out of
-            // its slice and back each step until a back flew apart
+            // A bone of a skeleton is pushed with its flesh: pushed alone, a
+            // vertebra of a tenth of a kilogram was knocked 6 px out of
+            // its slice of the trunk and back each step until a back flew apart
             // (`self_harm::print_self_harm`, pairs, seed 14, 2026-12-19).
             let slice = self
-                .vertebra(hold.bone)
+                .on_skeleton(hold.bone)
                 .then(|| self.side_piece(hold.bone))
                 .flatten()
                 .map(|slice| {

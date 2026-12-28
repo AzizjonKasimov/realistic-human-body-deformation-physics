@@ -206,9 +206,7 @@ impl World {
         let Some(rig) = self.bodies[0].fighter.clone() else {
             return;
         };
-        let (Some(spine), Some(cage)) = (rig.spine, &rig.rib_cage) else {
-            return;
-        };
+        let (spine, cage) = (rig.spine, &rig.rib_cage);
         let trunk = self.bones[rig.pelvis].sheet;
         let (breastbone, pelvis) = (self.bones[cage.breastbone], self.bones[rig.pelvis]);
         // Below the breastbone's lower end, above the lower end of the pelvis,

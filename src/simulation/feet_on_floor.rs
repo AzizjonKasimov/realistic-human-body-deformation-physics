@@ -1,13 +1,11 @@
-//! What side-view fighters' feet do on the floor while they stand: how hard
-//! the floor bears each foot, the grip the engine gives it (the most it lets
-//! the foot be pushed across, `World::solve_foot_holds`), how hard the foot
-//! is pushed across, and how far it slides. A shoe on a dry floor grips with
-//! at least 0.6 of the floor's push on it (`FOOT_FRICTION`, Coulomb's law),
-//! so a foot pushed across harder than that would slide on a slippery one.
-//! The random fights read it out (`print_random_fights`, `strike_scenarios
-//! --side-fights`). The push up and across is the foot's hold's
-//! (`FootHold::impulse`); the grip counts the floor's push on the foot's
-//! flesh too (`Materials::floor_grip`).
+//! What side-view fighters' feet do on the floor while they stand: how hard the
+//! floor bears each foot, the grip the engine gives it (the most it lets the foot be
+//! pushed across), how hard the foot is pushed across, and how far it slides. A shoe
+//! on a dry floor grips with at least 0.6 of the floor's push on it
+//! (`FOOT_FRICTION`, Coulomb's law), so a foot pushed across harder than that would
+//! slide on a slippery one. The random fights read it out (`print_random_fights`,
+//! `strike_scenarios --side-fights`). All three are what the skeleton's floor gave
+//! it (`World::note_floor_under_feet`).
 
 use super::stance::{FOOT_FRICTION, FOOT_LIFT_MARGIN};
 use super::*;
@@ -210,7 +208,7 @@ impl FeetWatch {
 }
 
 /// Where each side-view fighter's feet's ends are across the window, and
-/// whether they stand on the floor, as `World::solve_foot_holds` judges it:
+/// whether they stand on the floor, as `World::ends_on_floor` judges it:
 /// the left fighter's first, each fighter's lead foot first.
 fn feet_ends(world: &World) -> [[[(f64, bool); 2]; 2]; 2] {
     let mut ends = [[[(0.0, false); 2]; 2]; 2];
@@ -254,80 +252,5 @@ impl World {
             .as_mut()
             .map(|push| std::mem::replace(push, vec![0.0; points]))
             .unwrap_or_default()
-    }
-}
-
-/// The floor's lifts of the flesh over a substep, for the feet's grip by
-/// their flesh (`World::measure_foot_flesh`): each point's mass times how
-/// far the floor lifted it, and the points it lifted, each once.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct FleshOnFloor {
-    push: Vec<f64>,
-    lifted: Vec<usize>,
-}
-
-impl FleshOnFloor {
-    /// Notes that the floor lifted point `index` by `amount`, its mass times
-    /// how far.
-    pub(super) fn add(&mut self, index: usize, amount: f64) {
-        if self.push.len() <= index {
-            self.push.resize(index + 1, 0.0);
-        }
-        if self.push[index] == 0.0 {
-            self.lifted.push(index);
-        }
-        self.push[index] += amount;
-    }
-}
-
-impl World {
-    /// Each foot hold's flesh push over the last substep, by its heel and
-    /// ball, as an impulse, for a side-view fighter's grip
-    /// (`World::solve_foot_holds`): the floor's lifts of its fighter's flesh
-    /// lying within its foot's length of its bone, heel to ball, each given
-    /// to the nearer foot and to the half of it nearer the heel or the ball,
-    /// as `print_replay` reads them; then notes the next substep's from
-    /// nothing. Nothing in a world without such fighters.
-    pub(super) fn measure_foot_flesh(&mut self, h: f64) {
-        if self.bodies.iter().all(|state| state.fighter.is_none()) {
-            self.flesh_on_floor = None;
-            self.foot_flesh_push.clear();
-            return;
-        }
-        let mut flesh = self.flesh_on_floor.take().unwrap_or_default();
-        let feet: Vec<(usize, Vec2, Vec2)> = self
-            .foot_holds
-            .iter()
-            .map(|hold| {
-                let bone = self.bones[hold.bone];
-                (bone.body as usize, bone.a, bone.b)
-            })
-            .collect();
-        self.foot_flesh_push.clear();
-        self.foot_flesh_push.resize(feet.len(), [0.0; 2]);
-        for &index in &flesh.lifted {
-            let pushed = std::mem::take(&mut flesh.push[index]);
-            let Some(point) = self.points.get(index) else {
-                continue;
-            };
-            let mut nearest = f64::INFINITY;
-            let mut part = None;
-            for (foot, &(body, heel, ball)) in feet.iter().enumerate() {
-                if body != point.body as usize {
-                    continue;
-                }
-                let t = segment_t(point.position, heel, ball);
-                let off = distance(point.position, add(heel, scale(subtract(ball, heel), t)));
-                if off < distance(heel, ball) && off < nearest {
-                    nearest = off;
-                    part = Some((foot, usize::from(t > 0.5)));
-                }
-            }
-            if let Some((foot, end)) = part {
-                self.foot_flesh_push[foot][end] += pushed / h;
-            }
-        }
-        flesh.lifted.clear();
-        self.flesh_on_floor = Some(flesh);
     }
 }

@@ -296,21 +296,23 @@ fn print_head_impulse() {
         let mut below: Vec<(usize, crate::simulation::TracedStage)> = Vec::new();
         let start = 0;
         // The head's and the neck's joints, step by step: the angle from their
-        // rest, their range, and the impulses that held them (`BoneJoint`).
+        // rest, their range, how far they gave, and what their stops and their
+        // muscles turned them with.
         let joints_now = |world: &World| {
             [(Hinge::Head, "head"), (Hinge::Neck, "neck")]
                 .map(|(hinge, name)| {
-                    let joint = world.bone_joints[rig.hinge(hinge)];
-                    let turn = crate::simulation::soft::JointTurn::of(&joint, &world.bones);
-                    let angle = wrap_angle(turn.angle - joint.rest_angle);
+                    let index = rig.hinge(hinge);
+                    let joint = world.bone_joints[index];
+                    let turn = crate::simulation::soft::JointTurn::angle(&joint, &world.bones);
+                    let angle = wrap_angle(turn - joint.rest_angle);
                     format!(
-                        "{name} {:+.1} deg in {:+.0}..{:+.0}, held {:.0}/{:+.0}/{:+.0}",
+                        "{name} {:+.1} deg in {:+.0}..{:+.0}, gave {:.1} mm, stop {:+.0} N m, muscles {:+.0}",
                         angle.to_degrees(),
                         joint.min_angle.to_degrees(),
                         joint.max_angle.to_degrees(),
-                        hypot(joint.hold_impulse.x, joint.hold_impulse.y),
-                        joint.angular_impulse,
-                        joint.drive_impulse
+                        world.joint_slip(index).unwrap_or(0.0) * world.mm_per_px(),
+                        world.joint_stop(index).unwrap_or(0.0),
+                        world.joint_torque(index)
                     )
                 })
                 .join("; ")
@@ -687,7 +689,7 @@ fn print_head_still() {
     let dt = world.materials.fixed_dt;
     let turn = |world: &World, hinge: Hinge| {
         let joint = world.bone_joints[rig.hinge(hinge)];
-        let angle = crate::simulation::soft::JointTurn::of(&joint, &world.bones).angle;
+        let angle = crate::simulation::soft::JointTurn::angle(&joint, &world.bones);
         wrap_angle(angle - joint.rest_angle).to_degrees()
     };
     for step in 0..=240 {

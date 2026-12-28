@@ -336,9 +336,8 @@ fn print_struck_steps() {
         }
         let pushes = world.take_pushes();
         let given = pushes.of(0, &["tool contact"]).x;
-        let floor = pushes
-            .of(0, &["foot hold", "world bounds", "bones on the ground"])
-            .x;
+        let on_his_feet: f64 = pushes.holds.iter().map(|push| push.x).sum();
+        let floor = pushes.of(0, &["world bounds"]).x + on_his_feet;
         let now = world.momenta()[0].x;
         print!(
             "{step:>4} {:>6.1} {given:>6.1} {floor:>6.1} {:>7.1}",

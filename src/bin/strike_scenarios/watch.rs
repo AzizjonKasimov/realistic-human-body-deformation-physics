@@ -229,11 +229,9 @@ fn report_stance(name: &str, frame: i32, world: &rp::World, last_positions: &[rp
             String::new()
         };
         // A joint his moves drive shows where its muscles aim it.
-        let aim = if joint.drive.swing != 0.0 {
-            format!(" aims {:+.1}deg", joint.drive.swing.to_degrees())
-        } else {
-            String::new()
-        };
+        let aim = world.joint_aim(index).map_or(String::new(), |aim| {
+            format!(" aims {:+.1}deg", (aim - joint.drive.aim).to_degrees())
+        });
         joints.push(format!(
             "{} {turn:+.1}deg{aim} {:+.1}Nm{state}",
             rp::inspect::joint_name(world, index),

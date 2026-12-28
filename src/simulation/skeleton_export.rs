@@ -125,17 +125,16 @@ fn print_skeleton() {
     let m = &world.materials;
     let _ = writeln!(
         out,
-        "  \"materials\": {{\"fixed_dt\": {:.8}, \"substeps\": {}, \"gravity\": {:.6}, \"floor_grip\": {}, \"floor_friction\": {}, \"muscle_lag\": {}}},",
+        "  \"materials\": {{\"fixed_dt\": {:.8}, \"substeps\": {}, \"gravity\": {:.6}, \"floor_grip\": {}, \"floor_friction\": {}}},",
         m.fixed_dt,
         m.substeps,
         m.gravity,
         m.floor_grip,
         m.floor_friction,
-        m.muscle_lag,
     );
     let _ = writeln!(
         out,
-        "  \"rig\": {{\"pelvis\": {}, \"lumbar\": {}, \"thoracic\": {}, \"cervical\": {}, \"skull\": {}, \"upper_arms\": [{}, {}], \"forearms\": [{}, {}], \"hands\": [{}, {}], \"thighs\": [{}, {}], \"shins\": [{}, {}], \"feet\": [{}, {}], \"hinges\": [{}], \"stance\": \"{:?}\", \"trunk_turns\": {}}},",
+        "  \"rig\": {{\"pelvis\": {}, \"lumbar\": {}, \"thoracic\": {}, \"cervical\": {}, \"skull\": {}, \"upper_arms\": [{}, {}], \"forearms\": [{}, {}], \"hands\": [{}, {}], \"thighs\": [{}, {}], \"shins\": [{}, {}], \"feet\": [{}, {}], \"hinges\": [{}], \"stance\": \"{:?}\"}},",
         rig.pelvis,
         rig.lumbar,
         rig.thoracic,
@@ -155,7 +154,6 @@ fn print_skeleton() {
         rig.feet[1],
         rig.hinges.map(|j| j.to_string()).join(", "),
         rig.stance,
-        rig.hip_slide.is_some(),
     );
 
     // The trunk's turn (`one_ai::trunk_turns`, `World::aim_joints`): where
@@ -180,7 +178,6 @@ fn print_skeleton() {
             pair(((to.0 - from.0) * height_m, (to.1 - from.1) * height_m)),
         )
     };
-    let hip_slide = rig.hip_slide.unwrap_or_default();
     let _ = writeln!(
         out,
         "  \"trunk\": {{\"stance_hip_turn\": {:.6}, \"stance_shoulders\": {}, \"shoulder_seats_px\": [{}, {}], \"shoulder_slide\": {}, \"hip_seats_px\": [{}, {}], \"hip_slide\": {}, \"shoulders\": [{}, {}], \"hips\": [{}, {}]}},",
@@ -191,11 +188,11 @@ fn print_skeleton() {
         pair((rig.shoulder_slide.x, rig.shoulder_slide.y)),
         pair((rig.hip_seats[0].x, rig.hip_seats[0].y)),
         pair((rig.hip_seats[1].x, rig.hip_seats[1].y)),
-        pair((hip_slide.x, hip_slide.y)),
+        pair((rig.hip_slide.x, rig.hip_slide.y)),
         seat_way(crate::profile::Hinge::Shoulder(crate::profile::Side::Lead), rig.shoulder_slide),
         seat_way(crate::profile::Hinge::Shoulder(crate::profile::Side::Rear), rig.shoulder_slide),
-        seat_way(crate::profile::Hinge::Hip(crate::profile::Side::Lead), hip_slide),
-        seat_way(crate::profile::Hinge::Hip(crate::profile::Side::Rear), hip_slide),
+        seat_way(crate::profile::Hinge::Hip(crate::profile::Side::Lead), rig.hip_slide),
+        seat_way(crate::profile::Hinge::Hip(crate::profile::Side::Rear), rig.hip_slide),
     );
 
     // How far the trunk's skin lies straight in front of one of its bones and
@@ -236,8 +233,8 @@ fn print_skeleton() {
 
     // Its shoulders (`shoulders.rs`): their blades and how far each slides, all the
     // practice needs to push them by the same rule (`shoulder_muscles.rs`), and what an
-    // action asks of them (`one_ai::trunk_turns`). Null for a fighter without.
-    let shoulders_text = rig.girdle.map_or("null".to_string(), |girdle| {
+    // action asks of them (`one_ai::trunk_turns`).
+    let shoulders_text = {
         use super::one_skeleton::{SWITCH_OFF, SWITCH_ON};
         use super::shoulder_muscles::*;
         let lay = stance_pose.shoulders;
@@ -256,7 +253,10 @@ fn print_skeleton() {
             metres(&[turned, both])
         });
         [
-            format!("\"blades\": [{}, {}]", girdle.blades[0], girdle.blades[1]),
+            format!(
+                "\"blades\": [{}, {}]",
+                rig.girdle.blades[0], rig.girdle.blades[1]
+            ),
             format!(
                 "\"ranges_m\": {}",
                 pairs(lay.map(|lay| metres(&far.map(|far| far - lay))).to_vec())
@@ -289,13 +289,8 @@ fn print_skeleton() {
             ),
         ]
         .join(", ")
-    });
-    let shoulders_text = if rig.girdle.is_some() {
-        format!("{{{shoulders_text}}}")
-    } else {
-        shoulders_text
     };
-    let _ = writeln!(out, "  \"shoulders\": {shoulders_text},");
+    let _ = writeln!(out, "  \"shoulders\": {{{shoulders_text}}},");
 
     // Each bone of the fighter, with its piece.
     let _ = writeln!(out, "  \"bones\": [");
@@ -359,7 +354,7 @@ fn print_skeleton() {
         };
         // A joint between two vertebrae (`spine.rs`) turns as the hinges do,
         // counted from where it was built.
-        let level = rig.spine.is_some_and(|spine| spine.joints.contains(&index));
+        let level = rig.spine.joints.contains(&index);
         let range = if hinge.is_some() || level {
             let (low, high) = turn_range(&joint, frame.facing);
             numbers(&[low, high])
@@ -445,16 +440,14 @@ fn print_skeleton() {
     // metres a radian, and a radian a second), the share of a bend it takes,
     // which of them each long muscle crosses (the lower back's, then the
     // chest's: the AI's first two hinges), and where the chest's ends lie by
-    // which its lean is read (`World::chest_ends`). Null for a back of rods.
-    let spine_text = rig.spine.map_or("null".to_string(), |back| {
+    // which its lean is read (`World::chest_ends`).
+    let spine_text = {
+        let back = &rig.spine;
         let list = |items: &[usize]| {
             let items: Vec<String> = items.iter().map(usize::to_string).collect();
             items.join(", ")
         };
-        let stiffness: Vec<f64> = spine::LEVELS
-            .iter()
-            .map(|level| level.stiffness * world.materials.spine_stiffness)
-            .collect();
+        let stiffness = spine::LEVELS.map(|level| level.stiffness);
         let damping: Vec<f64> = stiffness
             .iter()
             .map(|stiffness| stiffness * spine::LEVEL_DAMPING_TIME)
@@ -479,7 +472,7 @@ fn print_skeleton() {
             pair(own(waist)),
             pair(own(neck)),
         )
-    });
+    };
     let _ = writeln!(out, "  \"spine\": {spine_text},");
 
     // The feet: how high above the floor each end of a foot's bone is borne, heel and

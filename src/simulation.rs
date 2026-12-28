@@ -7,13 +7,14 @@ mod bending;
 mod blood;
 mod bodies;
 mod body;
-mod bony_ends;
 mod bruises;
 mod clash;
 mod cover;
 mod cut_off;
 mod cuts;
 mod face_flesh;
+#[cfg(test)]
+mod falls_onto_ends;
 mod fatigue;
 mod feet;
 mod feet_on_floor;
@@ -74,7 +75,6 @@ mod soft;
 mod spine;
 mod squeeze;
 mod stance;
-mod stopped_ends;
 #[cfg(test)]
 mod struck;
 mod tissue;
@@ -421,31 +421,14 @@ pub struct Materials {
     /// athletic moves): trained to the same samples, an AI on a floor gripping
     /// with 0.6, the least OSHA asks of a walking surface, walked 2.37 m of a
     /// recording's 3.45, its feet sliding 1.1 m each while they stood, and one
-    /// on 0.9 walked 3.21 m, its feet sliding 0.3 and 0.7 m.
+    /// on 0.9 walked 3.21 m, its feet sliding 0.3 and 0.7 m. It reaches the fighters by
+    /// their skeleton's file: changed, it moves nothing until
+    /// `tools/motion/mujoco/refresh_skeleton.ps1` has written that anew.
     pub floor_grip: f64,
     /// Whether the skin holds every bone in (`skin_hold.rs`), as it does;
     /// false leaves only the pieces of closed breaks held in, near the skin
     /// (`hold_closed_pieces_in_the_skin`), to set the two beside each other.
     pub skin_holds_bones: bool,
-    /// Whether the floor lifts a side-view fighter's bone that sank below
-    /// it back onto it with the flesh held to it (`constrain_to_world`), as
-    /// every other push moves a fighter's bone; false lifts the bone alone,
-    /// to set the two beside each other.
-    pub floor_lifts_flesh: bool,
-    /// How far a side-view fighter's joint that has slipped out of place
-    /// lets its second bone's anchor wander from where the whole joint held
-    /// it, in the joint's own rest gaps when it has slipped all the way
-    /// (`BoneJoint::subluxation`), and in proportion before (`sides.rs`,
-    /// `solve_side_play`); 0 holds it by the gap between its anchors alone,
-    /// up to `bone_joint_subluxation_slack` further apart, to set the two
-    /// beside each other.
-    pub fighter_slip_play: f64,
-    /// How much of the floor's push on a side-view fighter's hand or foot
-    /// whose joint stands at its stop the piece before the joint takes with
-    /// it, as one piece (`stopped_ends.rs`): 1 all of it once the joint is
-    /// well past its range, 0 none, the floor pushing the hand or foot
-    /// alone, to set the two beside each other.
-    pub stops_bear_floor: f64,
     /// The most a side-view fighter's calf muscles push its toes down with
     /// at the ankle, and the most the muscles in front of the shin pull
     /// them up with, in newton metres. Both are 110 as built, the ankle's
@@ -469,63 +452,6 @@ pub struct Materials {
     /// better than one built with 0.40 (the README's Recorded Motion And The
     /// Movement AI). Read as the fighter is built.
     pub ankle_lift_range: f64,
-    /// Whether a side-view fighter's feet are whole ones (`feet.rs`): the
-    /// heel bone, the arch and the metatarsals filling the foot down to its
-    /// ball, and toes that bend there on a spring as the floor bends them,
-    /// the whole foot taking every push on them. Without it a foot is one
-    /// straight rod that ends almost at its tip, on which a boxer's rear foot
-    /// stood like a dancer's. Read as the fighter is built.
-    pub fighter_whole_feet: bool,
-    /// Whether a side-view fighter is built in a boxer's stance and stands
-    /// in it (`profile::boxer_stance`): the hips between the feet and
-    /// turned side-on, the rear leg reaching back nearly straight to a foot
-    /// on its ball, the stance the recordings an AI learns from were made in.
-    /// Else it stands square to the other fighter (`profile::square_stance`),
-    /// as the first AIs learned to, its rear leg folded forward under the
-    /// hips with its ankle 2 degrees from the end of its range. Read as the
-    /// fighter is built.
-    pub boxer_stance: bool,
-    /// Whether a side-view fighter's muscles take time to pull and to let
-    /// go (`JointDrive::activation`): each way's muscles across a joint are
-    /// switched on toward what the joint asks of them over about 15 ms and
-    /// off over about 50 ms (Thelen 2003's activation and deactivation
-    /// times, OpenSim's defaults), and give no more than they have switched
-    /// on. Muscles that answer at once let the movement AI reverse every
-    /// joint 30 times a second at full strength, and it shook its way
-    /// forward (run free15, the user's report, 2026-12-06). The game's
-    /// fighters have it (`src/trained/free_settings.txt`). Read as each
-    /// substep solves the joints.
-    pub muscle_activation: bool,
-    /// Whether a side-view fighter's muscles pull weaker the faster they
-    /// shorten and harder while they are stretched, in what the joint gives
-    /// and not only in how they tire (`JointDrive::fastest`,
-    /// `stance::speed_strength`): Hill's hyperbola shortening (Hill 1938),
-    /// to nothing at the joint's fastest, and up to 1.4 times their held
-    /// strength stretched. The game's fighters have it. Read as each
-    /// substep solves the joints.
-    pub muscle_speed_strength: bool,
-    /// How many more times, after each of a substep's passes, a side-view
-    /// fighter's joints hold its bones together against where the floor
-    /// has just put them, the floor last (`soft.rs`): as PhysX and Unity
-    /// give a jointed character more solver iterations of its own (PhysX's
-    /// `setSolverIterationCounts`, Unity's `Rigidbody.solverIterations`).
-    /// A joint's hold is a soft constraint, as stiff as
-    /// its two pieces' mass allows, about the light arm's or shin's, and the
-    /// floor puts a sunken bone back after it in each pass: landing on an
-    /// arm or a shin, the floor stopped the light piece and only about a
-    /// tenth of its push reached the heavy trunk through the joint each
-    /// pass, so the joint was squeezed 1 to 2.5 cm open and slipped or tore
-    /// while still inside its range (`self_harm::print_self_harm`, 2026-12-07:
-    /// 7 to 9 joints hurt in 48 tries, the muscles' settings on or off).
-    /// With 2, none, at no cost the check can see. The game's fighters have
-    /// 2.
-    pub joint_floor_passes: usize,
-    /// The side-view fighters' skeletons solved whole, as MuJoCo solves the
-    /// copy of them their AI practises in, rather than joint by joint
-    /// (`one_skeleton.rs`). Every fighter has it
-    /// (`src/trained/free_settings.txt`): its bones break and its joints come out
-    /// under the tools as well.
-    pub one_skeleton: bool,
     /// How many of its actions late a movement AI senses its fighter's body
     /// and the other fighter (`World::sensed_late`), where its move, the
     /// move's age and its own last action reach it at once, as a person's
@@ -572,67 +498,21 @@ pub struct Materials {
     /// back instead. Off as built, for the AIs that did not learn with it; in
     /// the `settings.txt` of those that did (`export_to_engine.py`).
     pub ai_keeps_place: bool,
-    /// How stiffly and how calmly the muscles of a side-view fighter the AI
-    /// moves hold each joint toward its aim, as a share of how they are
-    /// built (`JointDrive::stiffness` and `damping` both; their strength
-    /// unchanged): a probe of whether how tight the AI's joints are moves
-    /// its shake and its punches (2026-12-13, the user's idea that a person
-    /// standing still keeps their muscles squeezed, which the AI cannot). 1
-    /// as built. Read as each substep solves the joints.
-    pub ai_joint_stiffness: f64,
-    /// How long each muscle of a side-view fighter the AI moves takes to
-    /// change how hard it pulls by its whole strength, building up or letting
-    /// go, in seconds (`JointDrive::rise`, as the neck's and head's take
-    /// `NECK_RISE_SECONDS`, which they keep if it is longer,
-    /// `World::muscle_rise_of`). A person's muscles build force over tens of
-    /// milliseconds and let it go as slowly. With muscles whose pull follows
-    /// what is asked of it at once (`muscle_activation` caps it but lets it
-    /// drop at once and rise within 15 ms), the movement AI's hip aims jumping
-    /// from one action to the next jolted the light pelvis between the hips
-    /// and the lower back, and the trunk shook 21 to 25 times the recorded
-    /// person's (`print_still_shake` with `RP_JOLTS`, 2026-12-07: the muscles
-    /// carried the pelvis's jolts, the flesh and the feet next to nothing). 0
-    /// as built; the user's direction, 2026-12-07: give the body a person's
-    /// limits and let the AI find a person's ways (`--set muscle_rise=0.1`).
-    /// Read as each substep solves the joints.
+    /// How long each muscle of a side-view fighter the AI moves takes to change how
+    /// hard it pulls by its whole strength, building up or letting go, in seconds
+    /// (`JointDrive::rise`, as the neck's and head's take `NECK_RISE_SECONDS`, which
+    /// they keep if it is longer, `World::muscle_rise_of`). A person's muscles build
+    /// force over tens of milliseconds and let it go as slowly. With muscles whose
+    /// pull follows what is asked of it at once (how far they are switched on,
+    /// `JointDrive::activation`, caps it but lets it drop at once and rise within 15
+    /// ms), the movement AI's hip aims jumping from one action to the next jolted
+    /// the light pelvis between the hips and the lower back, and the trunk shook 21
+    /// to 25 times the recorded person's (`print_still_shake` with `RP_JOLTS`,
+    /// 2026-12-07: the muscles carried the pelvis's jolts, the flesh and the feet
+    /// next to nothing). 0 as built; the user's direction, 2026-12-07: give the body
+    /// a person's limits and let the AI find a person's ways (`--set
+    /// muscle_rise=0.1`). Read as each substep solves the joints.
     pub muscle_rise: f64,
-    /// How long, in seconds, the muscles of a side-view fighter the AI moves
-    /// take to follow what it asks of them (`World::aim_joints`): each step
-    /// each joint's aim moves `1 - exp(-step / muscle_lag)` of the way from
-    /// where it was toward the turn the AI asks, where at 0 it is there at
-    /// once, while the muscles' stiffness and damping still answer a push at
-    /// once. A person's muscle switches on some tens of milliseconds after
-    /// it is told to, and its pull builds after that (Thelen 2003's
-    /// activation times, 15 ms on and 50 off; the twitch's rise), so what
-    /// it is asked reaches the joint smoothed. The one AI's hip aims jumped
-    /// by a fresh random 17 degrees every action (a thirtieth of a second),
-    /// each jump reaching the joint whole within a step, its aim's speed
-    /// with it (the muscles' damping holding the joint to it), and the
-    /// pelvis between the hips and the lower back took each as a kick: the
-    /// trunk shook 21 to 26 times the recorded person's, and capping how
-    /// fast the muscles' pull changes (`muscle_rise`) took out only the
-    /// sharpest part (2026-12-07). The game's fighters have 0.02. Read as
-    /// each step aims the fighter's joints.
-    pub muscle_lag: f64,
-    /// Whether a side-view fighter's muscles whose strength goes with their
-    /// speed (`muscle_speed_strength`) are, in each pass, as strong as the
-    /// speed the joint turns at once they have pulled lets them
-    /// (`JointDrive::give_at_own_speed`), each substep starting from the
-    /// last one's impulse as the muscles had it, rather than as strong as
-    /// the speed it turned at before they pulled. A muscle's strength falls
-    /// steeply with its speed, a brake far harder than a fighter's light
-    /// pieces take in one pass, and read from the speed before, the cap
-    /// overshot and swung back, pass after pass: the one AI's trunk shook
-    /// 24.4 times the recorded person's at 4 substeps, 15.5 at 8 and 10.1 at
-    /// 32 in the same fights, 27.7 and 13.8 with only this feature of the
-    /// muscles on, where with only their switching on the substeps
-    /// mattered little (2026-12-07). Two tries that failed: holding the
-    /// strength read as the substep began through its passes shook more
-    /// (27.9 at 4 substeps); and capping the warm start too, judged from
-    /// the joint's two pieces alone, left the muscles a fraction of their
-    /// strength each substep and the fighters fell where they stood. The
-    /// game's fighters have it. Read as each substep solves the joints.
-    pub muscle_speed_implicit: bool,
     /// How much a blow must change how fast a side-view fighter's head
     /// turns, within the blow, to knock it out, in radians a second; and how
     /// fast, from one substep to the next, in radians a second squared
@@ -654,21 +534,6 @@ pub struct Materials {
     pub rock_depth: f64,
     pub rock_lapse_seconds: f64,
     pub rock_dazed_seconds: f64,
-    /// How stiffly, in hertz, and how damped a side-view fighter's head and
-    /// neck joints hold their bones together (0: as every joint,
-    /// `bone_joint_hertz` and `bone_joint_damping_ratio`). A real neck is a
-    /// column of small joints and soft tissue, through which the head moves
-    /// almost freely for the 10 ms of a punch (a crash-test dummy's head
-    /// thrown 58 g and turned 6,343 rad/s² by Olympic boxers' straight
-    /// punches, about a free head's, Walilko, Viano and Bir 2005); held at
-    /// every joint's 60 Hz, twice critically damped, the engine's head took
-    /// 35 g and 3,705 rad/s² of a 16 N s blow at the jaw, where free it would
-    /// take 76 g and 9,765, the pins carrying most of the blow into the neck
-    /// and the chest (2026-12-17, `print_head_impulse`). Held softer than
-    /// every joint, they slip out of place and tear by the load they carry,
-    /// not by how far they give under it (`World::stretch_under_load`).
-    pub neck_pin_hertz: f64,
-    pub neck_pin_damping_ratio: f64,
     /// How far each of the two neck joints of a fighter on a skeleton solved
     /// whole gives along the neck before it stops, either way, in millimetres
     /// (0: the 50 the practice's copy gives it, `PIN_ROOM` of `build_model.py`,
@@ -677,14 +542,6 @@ pub struct Materials {
     /// fighter's that landed on the top of his head went in past the foot of the
     /// skull, up to 6 cm, and threw the flesh between out (2026-12-26).
     pub neck_pin_room_mm: f64,
-    /// `neck_pin_hertz` and `neck_pin_damping_ratio` for the head's joint
-    /// alone, the skull on the neck (0: as `neck_pin_*`). Both neck joints at
-    /// 17 Hz let the struck head move almost as if free, but a fighter the AI
-    /// moved fell twice as often in its fights (95 against 49 in 40, run
-    /// long17, 2026-12-17): its whole neck wobbled on the chest as it moved,
-    /// where a real neck's braced muscles hold it.
-    pub head_pin_hertz: f64,
-    pub head_pin_damping_ratio: f64,
     /// How far up the skull's bone from its base a side-view fighter's head
     /// turns on its neck, in millimetres (0: at the base, as built). The
     /// skull's base stands at the jaw's height, where punches aim
@@ -693,7 +550,8 @@ pub struct Materials {
     /// occipital condyles, 27 mm behind and 43 mm below its centre of mass
     /// (van der Horst 2002, after de Jager 1996), where the engine's head
     /// joint stood 62 mm below it, so a jaw punch, about 65 mm below the
-    /// centre (Viano et al. 2005), passes about 2 cm under the pivot.
+    /// centre (Viano et al. 2005), passes about 2 cm under the pivot. It reaches the
+    /// fighters by their skeleton's file, as `floor_grip` does.
     pub skull_pivot_raise_mm: f64,
     /// How many times as stiff as built the flesh a side-view fighter's neck
     /// bone carries is (0: as built): its springs, the ties of its skin to
@@ -730,31 +588,6 @@ pub struct Materials {
     /// (`firm_muscles.rs`): a resting one shakes after a jolt and gives under a
     /// blow, and a working one is hard and thicker. The game's fighters have it.
     pub muscles_firm_up: bool,
-    /// Whether a side-view fighter's back is built of vertebrae (`spine.rs`):
-    /// five in the lower back and the chest's twelve in three blocks, each
-    /// turning on the next within a real level's range, bent by
-    /// one long muscle across the lower back and one across the chest's, as
-    /// the game's fighters have it. Off as built, so that the AIs trained
-    /// before it keep the two rods they had (2026-12-19).
-    pub fighter_spine: bool,
-    /// How many times as stiff as a real level's the discs and ligaments of
-    /// such a back are (`spine::LEVELS`), for trials.
-    pub spine_stiffness: f64,
-    /// Whether a side-view fighter's chest has a whole rib cage
-    /// (`rib_cage.rs`), twelve ribs fixed on the vertebrae they grow from and
-    /// a breastbone in front, in place of four ribs hung on the spine by a
-    /// joint each with their front ends free. Asks for a back of vertebrae
-    /// (`fighter_spine`). Off as built, so that the AIs trained before it keep
-    /// the chest they had (2026-12-23).
-    pub fighter_rib_cage: bool,
-    /// Whether a side-view fighter has shoulders (`shoulders.rs`): on each side a
-    /// blade that slides on the ribs with the arm hung on it, a collarbone from
-    /// the breastbone to it, flesh that runs on from the chest to the arm, and
-    /// muscles that slide it, no stronger than a man's, which tire. Without them
-    /// each arm hangs on a place on the chest that slides as it is told. Asks for
-    /// a rib cage and, to slide, a skeleton solved whole (`fighter_rib_cage`,
-    /// `one_skeleton`). Read as the fighter is built.
-    pub fighter_shoulders: bool,
     /// Whether the bones under a side-view fighter's skin take back what the
     /// skin's hold gives it (`World::pull_outline_round`), as the flesh the
     /// skin lies on does: the lone boxer's since 2026-12-24, and every fighter's
@@ -876,32 +709,13 @@ pub struct Materials {
     /// (`bone_attachment_break_impulse`).
     pub bone_tie_tear_mm: f64,
     pub bone_tie_loaded_tear_mm: f64,
-    /// How stiffly a joint holds its bones together, as a frequency in hertz
-    /// (Box2D's joints, 60 Hz at most a quarter of the substep rate), and how
-    /// heavily that is damped. It holds them within their range of motion as
-    /// firmly as a substep allows (`World::solve_joint_limit`).
-    pub bone_joint_hertz: f64,
-    pub bone_joint_damping_ratio: f64,
-    pub bone_joint_subluxation_stretch: f64,
+    /// The load the flesh round a joint takes as that slips out of place or comes out
+    /// (`World::loosen_joint`), and how far round it, in pixels, and how hard it is hurt
+    /// (`apply_joint_ligament_damage`).
     pub bone_joint_subluxation_impulse: f64,
-    pub bone_joint_subluxation_angular: f64,
-    pub bone_joint_subluxation_slack: f64,
-    pub bone_joint_subluxation_stiffness_scale: f64,
     pub joint_ligament_damage_radius: f64,
     pub joint_ligament_damage_load_scale: f64,
     pub joint_ligament_damage_contusion_scale: f64,
-    pub bone_joint_break_stretch: f64,
-    pub bone_joint_break_impulse: f64,
-    pub bone_joint_angular_break: f64,
-    pub post_fracture_joint_max_stretch: f64,
-    /// How far past its rest gap a torn or loosened joint lets its bones
-    /// part, in pixels (at least `post_fracture_joint_max_stretch` times the
-    /// gap): a dislocated joint's ends lie about a joint's width apart, 2-3
-    /// cm, held there by its capsule and the muscles across it. At 34 px
-    /// (11 cm), from the first port, a smashed arm whose shoulder and elbow
-    /// tore hung its bones below its flesh, out of the body.
-    pub post_fracture_joint_slack: f64,
-    pub post_fracture_joint_angle_slack: f64,
     /// How far a broken bone's pieces may shift apart at the break, in
     /// pixels, and bend there past `FRACTURE_LINK_ANGLE`, in radians: the
     /// periosteum and the muscle round a break hold its pieces together,
@@ -1008,26 +822,14 @@ impl Default for Materials {
             posture_damping_ratio: 0.2,
             floor_grip: 0.9,
             skin_holds_bones: true,
-            floor_lifts_flesh: true,
-            fighter_slip_play: 0.6,
-            stops_bear_floor: 1.0,
             ankle_push_strength: fighter::ANKLE_STRENGTH,
             ankle_lift_strength: fighter::ANKLE_STRENGTH,
             ankle_lift_range: fighter::ANKLE_LIFT_RANGE,
-            fighter_whole_feet: false,
-            boxer_stance: false,
-            muscle_activation: false,
-            muscle_speed_strength: false,
-            joint_floor_passes: 0,
-            one_skeleton: false,
             ai_sense_delay: 0,
             ai_present_speeds: false,
             ai_sees_body: false,
             ai_keeps_place: false,
-            ai_joint_stiffness: 1.0,
             muscle_rise: 0.0,
-            muscle_lag: 0.0,
-            muscle_speed_implicit: false,
             knockout_turn: knockout::KNOCKOUT_TURN,
             knockout_spin: knockout::KNOCKOUT_SPIN,
             knockout_seconds: rise::KNOCKOUT_SECONDS,
@@ -1036,21 +838,13 @@ impl Default for Materials {
             rock_depth: 1.0,
             rock_lapse_seconds: rocked::ROCK_LAPSE_SECONDS,
             rock_dazed_seconds: rocked::ROCK_DAZED_SECONDS,
-            neck_pin_hertz: 0.0,
-            neck_pin_damping_ratio: 0.0,
             neck_pin_room_mm: 0.0,
-            head_pin_hertz: 0.0,
-            head_pin_damping_ratio: 0.0,
             skull_pivot_raise_mm: 0.0,
             neck_flesh_give: 0.0,
             back_flesh_give: 0.0,
             flesh_keeps_shape: false,
             flesh_spans_joints: false,
             muscles_firm_up: false,
-            fighter_spine: false,
-            spine_stiffness: 1.0,
-            fighter_rib_cage: false,
-            fighter_shoulders: false,
             skin_hold_answered: true,
             firm_belly: true,
             muscle_fatigue: fatigue::FAST_FATIGUE,
@@ -1159,22 +953,10 @@ impl Default for Materials {
             bone_tie_tear_mm: 40.0,
             bone_tie_loaded_tear_mm: 15.0,
             // Box2D's joint defaults.
-            bone_joint_hertz: 60.0,
-            bone_joint_damping_ratio: 2.0,
-            bone_joint_subluxation_stretch: 1.46,
             bone_joint_subluxation_impulse: 1650.0,
-            bone_joint_subluxation_angular: 0.62,
-            bone_joint_subluxation_slack: 18.0,
-            bone_joint_subluxation_stiffness_scale: 0.56,
             joint_ligament_damage_radius: 24.0,
             joint_ligament_damage_load_scale: 0.34,
             joint_ligament_damage_contusion_scale: 0.65,
-            bone_joint_break_stretch: 2.15,
-            bone_joint_break_impulse: 2600.0,
-            bone_joint_angular_break: 1.20,
-            post_fracture_joint_max_stretch: 2.6,
-            post_fracture_joint_slack: 10.0,
-            post_fracture_joint_angle_slack: 0.78,
             fracture_link_slack: 6.0,
             fracture_link_angle_slack: 0.45,
             bone_impact_transfer: 0.62,
@@ -1650,8 +1432,7 @@ pub struct BoneSegment {
     pub sheet: u8,
     /// How far above the floor its ends rest bearing a body's weight, in
     /// pixels: the pressed flesh of the sole under a side-view fighter's
-    /// foot, which the hold on the foot keeps it on (`fighter.rs`,
-    /// `solve_foot_holds`). 0 for every other bone.
+    /// foot (`fighter.rs`). 0 for every other bone.
     pub sole: f64,
     /// Which of the world's bone shapes is this bone's own
     /// (`World::bone_shapes`, `shaped_bones.rs`), one past its place there,
@@ -1776,32 +1557,16 @@ pub struct BoneJoint {
     /// shoulder read as slipped and its muscles let go.
     pub seat_speed: Vec2,
     pub rest: f64,
-    /// Where a whole joint holds its second bone's anchor from its first's,
-    /// `rest` from it: along the first bone and across it (a quarter turn
-    /// counterclockwise from its `a` to its `b`), in pixels at the first
-    /// bone's rest length, as a muscle tie holds its flesh. Held there, the
-    /// second bone turns about its anchor and cannot swing round the
-    /// first's, as a joint holding only the gap between them lets it
-    /// (`soft.rs`).
-    pub hold: Vec2,
     pub rest_angle: f64,
     pub min_angle: f64,
     pub max_angle: f64,
-    pub stress: f64,
-    pub torque_stress: f64,
     pub subluxated: bool,
     pub subluxation: f64,
     pub broken: bool,
     pub post_fracture_limited: bool,
+    /// How far apart, in pixels, a break left the joint's two bones there, or the two
+    /// pieces it hinges together: 0 for one no break has touched.
     pub post_fracture_rest: f64,
-    pub post_fracture_rest_angle: f64,
-    /// The impulses that held the joint together and in its range last
-    /// substep (`soft.rs`): `impulse` along the gap while it holds only the
-    /// gap, loosened, and `hold_impulse` while it holds its second bone at
-    /// `hold`.
-    pub impulse: f64,
-    pub hold_impulse: Vec2,
-    pub angular_impulse: f64,
     /// The muscles across the joint, which hold it at `rest_angle`
     /// (`stance.rs`), and the impulse they gave last substep.
     pub drive: JointDrive,
@@ -1828,21 +1593,14 @@ impl Default for BoneJoint {
             seat: Vec2::default(),
             seat_speed: Vec2::default(),
             rest: 0.0,
-            hold: Vec2::default(),
             rest_angle: 0.0,
             min_angle: -0.95,
             max_angle: 0.95,
-            stress: 0.0,
-            torque_stress: 0.0,
             subluxated: false,
             subluxation: 0.0,
             broken: false,
             post_fracture_limited: false,
             post_fracture_rest: 0.0,
-            post_fracture_rest_angle: 0.0,
-            impulse: 0.0,
-            hold_impulse: Vec2::default(),
-            angular_impulse: 0.0,
             drive: JointDrive::default(),
             drive_impulse: 0.0,
             fracture_link: false,
@@ -2116,9 +1874,6 @@ pub struct ContactDebug {
     pub max_fragment_depth: f64,
     pub max_fragment_impulse: f64,
     pub max_fragment_overlap: f64,
-    pub max_post_fracture_joint_stretch: f64,
-    pub max_post_fracture_joint_angle: f64,
-    pub max_bone_joint_subluxation: f64,
     pub max_wound_pressure: f64,
     pub max_wound_clot: f64,
     pub max_organ_damage: f64,
@@ -2150,7 +1905,6 @@ pub struct ContactDebug {
     pub fragment_pair_resting_contacts: i32,
     pub fragment_floor_contacts: i32,
     pub fragment_floor_resting_contacts: i32,
-    pub post_fracture_joint_corrections: i32,
     pub bone_joint_subluxations: i32,
     pub joint_ligament_damage_events: i32,
     pub active_wounds: i32,
@@ -2227,9 +1981,6 @@ impl Default for ContactDebug {
             max_fragment_depth: 0.0,
             max_fragment_impulse: 0.0,
             max_fragment_overlap: 0.0,
-            max_post_fracture_joint_stretch: 0.0,
-            max_post_fracture_joint_angle: 0.0,
-            max_bone_joint_subluxation: 0.0,
             max_wound_pressure: 0.0,
             max_wound_clot: 0.0,
             max_organ_damage: 0.0,
@@ -2257,7 +2008,6 @@ impl Default for ContactDebug {
             fragment_pair_resting_contacts: 0,
             fragment_floor_contacts: 0,
             fragment_floor_resting_contacts: 0,
-            post_fracture_joint_corrections: 0,
             bone_joint_subluxations: 0,
             joint_ligament_damage_events: 0,
             active_wounds: 0,
@@ -2501,7 +2251,7 @@ pub struct World {
     skin_met: Vec<shaped_bones::SkinOnBone>,
     /// The places round shaped bones that the floor or a side of the world
     /// pushed this substep, and how hard (`shaped_bones.rs`).
-    bones_on_the_ground: Vec<shaped_bones::OnTheGround>,
+    bones_at_the_sides: Vec<shaped_bones::AtASide>,
     bones_in_skin_key: Option<(u64, usize, usize, usize)>,
     /// Each fat tie by the skin point it holds, in order (`skin_hold.rs`).
     fat_ties_by_skin: Vec<(usize, usize)>,
@@ -2621,9 +2371,6 @@ pub struct World {
     hip_holds: Vec<HipHold>,
     /// The feet, held where they stand on the floor (`stance.rs`).
     foot_holds: Vec<FootHold>,
-    /// The knees and elbows that bear on the floor on bone
-    /// (`bony_ends.rs`).
-    bony_ends: Vec<bony_ends::BonyEnd>,
     /// Where two bodies' limbs press on each other this substep
     /// (`clash.rs`).
     clashes: Vec<clash::Clash>,
@@ -2635,38 +2382,15 @@ pub struct World {
     /// floor lifted it, summed over every lift; `None`, and nothing
     /// measured, unless asked.
     floor_push: Option<Vec<f64>>,
-    /// The floor's lifts of the flesh over the substep so far, for the
-    /// feet's grip by their flesh, and each foot hold's flesh push by its
-    /// heel and ball over the last whole substep, as an impulse
-    /// (`World::measure_foot_flesh`).
-    flesh_on_floor: Option<feet_on_floor::FleshOnFloor>,
-    foot_flesh_push: Vec<[f64; 2]>,
     /// Each bone with its share of the flesh held to it, as one piece this
     /// substep (`sides.rs`).
     bone_pieces: Vec<Option<sides::BonePiece>>,
-    /// The two pieces each joint that holds its bones with their flesh holds
-    /// together this substep (`sides.rs`).
-    joint_sides: Vec<Option<sides::JointSides>>,
-    /// Each fighter's back of vertebrae as this substep solves it, and
-    /// whether each joint is one of theirs (`spine.rs`).
-    spines: Vec<spine::Chain>,
-    in_spine: Vec<bool>,
-    /// Whether each bone is a vertebra, a block of them, or the neck's bone
-    /// over them, of a back solved so this substep; empty in a world with
-    /// none.
-    vertebrae: Vec<bool>,
-    /// Each hand or foot whose joint stands at its stop this substep, by
-    /// its bone (`stopped_ends.rs`).
-    stopped_ends: Vec<Option<stopped_ends::StoppedEnd>>,
-    /// How much of the floor's push each foot shares with its shin, by its
-    /// bone, as its fighter lies down or stands (`stopped_ends.rs`).
-    foot_floor_shares: Vec<f64>,
     /// How those joints moved each bone this phase, as a shift and a turn
     /// about the centre of its piece, which the flesh held to it follows
     /// (`World::move_flesh_with_sides`).
     side_motion: Vec<(Vec2, f64)>,
-    /// The side-view fighters' skeletons, if they are solved whole
-    /// (`one_skeleton.rs`).
+    /// The side-view fighters' skeletons (`one_skeleton.rs`); none in a world
+    /// without fighters, or while one is being built.
     one_skeleton: Option<Box<one_skeleton::OneSkeleton>>,
     /// Whether what pushes now is the tool in hand (`OnBone::struck`).
     striking: bool,
@@ -2763,7 +2487,7 @@ impl World {
             skin_on_bone: Vec::new(),
             throat: Vec::new(),
             skin_met: Vec::new(),
-            bones_on_the_ground: Vec::new(),
+            bones_at_the_sides: Vec::new(),
             bones_in_skin_key: None,
             fat_ties_by_skin: Vec::new(),
             skin_holds: Vec::new(),
@@ -2813,19 +2537,10 @@ impl World {
             floor_y: f64::INFINITY,
             hip_holds: Vec::new(),
             foot_holds: Vec::new(),
-            bony_ends: Vec::new(),
             clashes: Vec::new(),
             foot_pieces: Vec::new(),
             floor_push: None,
-            flesh_on_floor: None,
-            foot_flesh_push: Vec::new(),
             bone_pieces: Vec::new(),
-            joint_sides: Vec::new(),
-            spines: Vec::new(),
-            in_spine: Vec::new(),
-            vertebrae: Vec::new(),
-            stopped_ends: Vec::new(),
-            foot_floor_shares: Vec::new(),
             side_motion: Vec::new(),
             one_skeleton: None,
             striking: false,
@@ -2880,9 +2595,6 @@ impl World {
         for at in &mut self.flesh_places {
             moved(at);
         }
-        for end in &mut self.bony_ends {
-            end.stands = end.stands.map(|x| x + dx);
-        }
         for point in &mut self.points {
             moved(&mut point.position);
             moved(&mut point.previous);
@@ -2909,19 +2621,6 @@ impl World {
         }
         for hold in &mut self.hip_holds {
             moved(&mut hold.home);
-        }
-        for hold in &mut self.foot_holds {
-            for planted in &mut hold.planted {
-                moved(planted);
-            }
-            if let Some(toes) = &mut hold.toes {
-                let mut tip = Vec2 {
-                    x: toes.planted,
-                    y: 0.0,
-                };
-                moved(&mut tip);
-                toes.planted = tip.x;
-            }
         }
         for wound in &mut self.wounds {
             moved(&mut wound.position);
@@ -2955,18 +2654,16 @@ impl World {
         self.throw_skeletons(velocity);
     }
 
-    /// Holds bone `bone`, a foot, where it stands now, as the friction under
-    /// a foot bearing weight holds it (`stance.rs`).
+    /// Notes that bone `bone` is a foot that stands on the floor (`stance.rs`).
     pub fn plant_foot(&mut self, bone: usize) {
-        let Some(segment) = self.bones.get(bone) else {
+        if bone >= self.bones.len() {
             return;
-        };
+        }
         self.foot_holds.push(FootHold {
             bone,
-            planted: [segment.a, segment.b],
             impulse: [Vec2::default(); 2],
             grip: [0.0; 2],
-            lifted: [false; 2],
+            knocked_off: false,
             heel_rest: 0.0,
             toes: None,
         });
@@ -3336,7 +3033,6 @@ impl World {
             t_a,
             t_b,
             rest,
-            hold: joint_hold_offset(&self.bones[a], t_a, anchor_b, rest),
             rest_angle: wrap_angle(bone_angle(self.bones[b]) - bone_angle(self.bones[a])),
             min_angle: min_angle.min(max_angle),
             max_angle: min_angle.max(max_angle),
@@ -6101,202 +5797,6 @@ impl World {
         }
     }
 
-    /// `joint` passes on part of what each of its bones carries, straining the
-    /// joint and the muscle on the bones; only blows, bone pieces, and the
-    /// flesh pressed onto a bone break it (`break_load`).
-    fn pass_on_load(&mut self, joint: &BoneJoint) {
-        let (a, b) = (joint.a, joint.b);
-        self.bones[a].load = self.bones[a].load.max(self.bones[b].load * 0.30);
-        self.bones[b].load = self.bones[b].load.max(self.bones[a].load * 0.30);
-    }
-
-    /// Judges each joint each substep: how far it is stretched and bent past
-    /// its range, whether it slips out of place or tears, and what it passes
-    /// on between its bones (`soft.rs` holds it together).
-    fn judge_bone_joints(&mut self) {
-        let count = self.bone_joints.len();
-        let mut ligament_events = Vec::new();
-        for i in 0..count {
-            let mut joint = self.bone_joints[i];
-            // A skeleton solved whole parts at no joint.
-            if self.joint_on_skeleton(i) {
-                continue;
-            }
-            if joint.broken
-                || joint.post_fracture_limited
-                || joint.muscle_only
-                || joint.fixed
-                || joint.a >= self.bones.len()
-                || joint.b >= self.bones.len()
-            {
-                continue;
-            }
-            // A back of vertebrae holds whatever strikes it. A blow to a real
-            // one takes about 10 kN to hurt it (even odds at 10.2, Bass et al.
-            // 2008, doi:10.1016/j.aap.2007.08.006; ribs broke at their necks
-            // under up to 10.5, Forman et al. 2015, doi:10.1016/
-            // j.jbiomech.2015.06.035), a hard swing of a
-            // sledgehammer, and far more to part it. Parted at one joint, a
-            // back was solved joint by joint rather than as the chain it is
-            // (`spine.rs`), and blew the body apart within a few steps.
-            if self.vertebra_name(joint.b).is_some() {
-                self.pass_on_load(&joint);
-                continue;
-            }
-            let a = self.bones[joint.a];
-            let b = self.bones[joint.b];
-            let anchor_a = joint_seat(&joint, &a, a.a, a.b);
-            let anchor_b = bone_point(b, joint.t_b);
-            let delta = subtract(anchor_b, anchor_a);
-            let len = hypot(delta.x, delta.y);
-            if len < EPSILON {
-                continue;
-            }
-            // By the load its hold carries, not by how far a softer hold
-            // than every joint's gives under it (`stretch_under_load`).
-            let stretch_ratio = self.stretch_under_load(i, len / joint.rest.max(1.0));
-            let impulse = a.load.max(b.load);
-            joint.stress = (joint.stress * 0.73).max((stretch_ratio - 1.0).max(0.0));
-            let relative_angle = wrap_angle(bone_angle(b) - bone_angle(a) - joint.rest_angle);
-            let overextension =
-                soft::past_range(relative_angle, (joint.min_angle, joint.max_angle)).abs();
-            joint.torque_stress = (joint.torque_stress * 0.73).max(overextension);
-            if stretch_ratio > self.materials.bone_joint_break_stretch
-                || (impulse > self.materials.bone_joint_break_impulse && stretch_ratio > 1.35)
-            {
-                joint.broken = true;
-                self.stats.broken_bone_joints += 1;
-                self.bone_joints[i] = joint;
-                self.let_go_of_torn_limb(&joint);
-                self.note(
-                    EventKind::JointTorn,
-                    Subject::Joint(i),
-                    midpoint(anchor_a, anchor_b),
-                    None,
-                    Measure::Stretch,
-                    stretch_ratio,
-                    if stretch_ratio > self.materials.bone_joint_break_stretch {
-                        self.materials.bone_joint_break_stretch
-                    } else {
-                        1.35
-                    },
-                );
-                continue;
-            }
-            if overextension > self.materials.bone_joint_angular_break
-                || (impulse > self.materials.bone_joint_break_impulse
-                    && overextension > self.materials.bone_joint_angular_break * 0.45)
-            {
-                joint.broken = true;
-                self.stats.broken_bone_joints += 1;
-                self.bone_joints[i] = joint;
-                self.let_go_of_torn_limb(&joint);
-                self.note(
-                    EventKind::JointTorn,
-                    Subject::Joint(i),
-                    midpoint(anchor_a, anchor_b),
-                    None,
-                    Measure::Overbend,
-                    overextension,
-                    if overextension > self.materials.bone_joint_angular_break {
-                        self.materials.bone_joint_angular_break
-                    } else {
-                        self.materials.bone_joint_angular_break * 0.45
-                    },
-                );
-                continue;
-            }
-            let stretch_subluxation = ((stretch_ratio
-                - self.materials.bone_joint_subluxation_stretch)
-                / (self.materials.bone_joint_break_stretch
-                    - self.materials.bone_joint_subluxation_stretch)
-                    .max(0.12))
-            .clamp(0.0, 1.4);
-            let impulse_subluxation = if impulse > self.materials.bone_joint_subluxation_impulse
-                && stretch_ratio > 1.12
-            {
-                ((impulse - self.materials.bone_joint_subluxation_impulse)
-                    / self.materials.bone_joint_subluxation_impulse.max(1.0))
-                .clamp(0.0, 1.2)
-                    * (stretch_ratio - 1.0).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let angular_subluxation = ((overextension
-                - self.materials.bone_joint_subluxation_angular)
-                / (self.materials.bone_joint_angular_break
-                    - self.materials.bone_joint_subluxation_angular)
-                    .max(0.12))
-            .clamp(0.0, 1.4);
-            let subluxation_drive = stretch_subluxation
-                .max(impulse_subluxation)
-                .max(angular_subluxation);
-            let loaded_subluxation = impulse > self.materials.bone_joint_subluxation_impulse * 0.35
-                || stretch_ratio
-                    > (self.materials.bone_joint_subluxation_stretch
-                        + self.materials.bone_joint_break_stretch)
-                        * 0.50
-                || overextension
-                    > (self.materials.bone_joint_subluxation_angular
-                        + self.materials.bone_joint_angular_break)
-                        * 0.50;
-            if subluxation_drive > 0.020 && loaded_subluxation {
-                if !joint.subluxated {
-                    self.stats.bone_joint_subluxations += 1;
-                    self.debug.bone_joint_subluxations += 1;
-                    let center = midpoint(anchor_a, anchor_b);
-                    let (measure, value, limit) = if angular_subluxation >= stretch_subluxation
-                        && angular_subluxation >= impulse_subluxation
-                    {
-                        (
-                            Measure::Overbend,
-                            overextension,
-                            self.materials.bone_joint_subluxation_angular,
-                        )
-                    } else if stretch_subluxation >= impulse_subluxation {
-                        (
-                            Measure::Stretch,
-                            stretch_ratio,
-                            self.materials.bone_joint_subluxation_stretch,
-                        )
-                    } else {
-                        (
-                            Measure::Load,
-                            impulse,
-                            self.materials.bone_joint_subluxation_impulse,
-                        )
-                    };
-                    self.note(
-                        EventKind::JointSlipped,
-                        Subject::Joint(i),
-                        center,
-                        None,
-                        measure,
-                        value,
-                        limit,
-                    );
-                    let event_load = impulse
-                        .max(self.materials.bone_joint_subluxation_impulse * 0.65)
-                        * (0.55 + subluxation_drive.clamp(0.0, 1.0) * 0.65);
-                    ligament_events.push((center, event_load));
-                }
-                joint.subluxated = true;
-                joint.subluxation = joint
-                    .subluxation
-                    .max((0.22 + subluxation_drive * 0.68).clamp(0.0, 1.0));
-            }
-            self.debug.max_bone_joint_subluxation =
-                self.debug.max_bone_joint_subluxation.max(joint.subluxation);
-            self.pass_on_load(&joint);
-            self.bone_joints[i] = joint;
-        }
-        for (center, load) in ligament_events {
-            self.stats.joint_ligament_damage_events += 1;
-            self.debug.joint_ligament_damage_events += 1;
-            self.apply_joint_ligament_damage(center, load);
-        }
-    }
-
     fn solve_bones(&mut self) {
         let initial_count = self.bones.len();
         let mut fractures = Vec::new();
@@ -7313,37 +6813,24 @@ impl World {
     }
 
     /// Keeps every point and bone above the floor and inside the world's
-    /// sides, a side-view fighter's sunken bones lifted with their flesh
-    /// first (`lift_sunk_bones_with_flesh`).
+    /// sides.
     fn constrain_to_world(&mut self, width: f64, floor_y: f64) {
         let margin = WORLD_SIDE_MARGIN;
-        // A hand or foot whose joint stands at its stop comes up with the
-        // piece before the joint (`stopped_ends.rs`).
-        self.lift_stopped_ends(floor_y);
-        if self.materials.floor_lifts_flesh {
-            self.lift_sunk_bones_with_flesh(floor_y);
-        }
         self.hold_limbs_off_the_sides(width);
         let mut push = self.floor_push.take();
-        let mut flesh = self.flesh_on_floor.take();
         for (index, point) in self.points.iter_mut().enumerate() {
             if point.pinned {
                 continue;
             }
             point.position.x = point.position.x.clamp(margin, width - margin);
             if point.position.y > floor_y {
-                let lifted = point.mass * (point.position.y - floor_y);
                 if let Some(pushed) = push.as_mut().and_then(|push| push.get_mut(index)) {
-                    *pushed += lifted;
-                }
-                if let Some(flesh) = flesh.as_mut() {
-                    flesh.add(index, lifted);
+                    *pushed += point.mass * (point.position.y - floor_y);
                 }
             }
             point.position.y = point.position.y.min(floor_y);
         }
         self.floor_push = push;
-        self.flesh_on_floor = flesh;
         for index in 0..self.bones.len() {
             let mut bone = self.bones[index];
             if bone.pinned {
@@ -7386,54 +6873,6 @@ impl World {
                 bone.b.y = bone.b.y.min(floor_y);
             }
             self.bones[index] = bone;
-        }
-    }
-
-    /// Lifts each side-view fighter's bone that sank below the floor back
-    /// onto it with the flesh held to it (`floor_lifts_flesh`): each point
-    /// by its share of the bone (`side_flesh`), as far as the bone's place
-    /// beside it sank, as the joints and the clash move a fighter's bone
-    /// with its flesh (`sides.rs`). Lifted alone, as the floor lifted every
-    /// bone, a fighter that fell onto a folded leg, its knee and ankle
-    /// forced past their ranges, had its shin turned into the floor each
-    /// substep by the joints' held push and lifted back out of its flesh by
-    /// the floor: within a fifth of a second all 43 of the shin's muscle
-    /// ties tore, the ankle with them, and the bare bone lay on the floor,
-    /// showing at the ankle. Each tried and dropped: a foot standing on the
-    /// floor left to its own hold on its sole (`solve_foot_holds`), the
-    /// ankle of that fall still tore, and a fighter shoved onto its back
-    /// took 7.2 s to get up against 5.1; only the flesh above the bone
-    /// lifted, the floor holding what lies under it, a shin was dragged out
-    /// of its flesh as before.
-    fn lift_sunk_bones_with_flesh(&mut self, floor_y: f64) {
-        for index in 0..self.bones.len() {
-            let bone = self.bones[index];
-            if bone.pinned || free_bone_fragment(bone) || self.on_skeleton(index) {
-                continue;
-            }
-            let sinks = [(bone.a.y - floor_y).max(0.0), (bone.b.y - floor_y).max(0.0)];
-            if sinks == [0.0, 0.0] {
-                continue;
-            }
-            for &(point, share) in self.side_flesh.get(index).map_or(&[][..], Vec::as_slice) {
-                let at = self.points[point].position;
-                let t = segment_t(at, bone.a, bone.b);
-                let lift = sinks[0] * (1.0 - t) + sinks[1] * t;
-                let lifted = self.points[point].mass * lift * share;
-                if let Some(pushed) = self
-                    .floor_push
-                    .as_mut()
-                    .and_then(|push| push.get_mut(point))
-                {
-                    *pushed += lifted;
-                }
-                if let Some(flesh) = self.flesh_on_floor.as_mut() {
-                    flesh.add(point, lifted);
-                }
-                self.points[point].position.y -= lift * share;
-            }
-            self.bones[index].a.y -= sinks[0];
-            self.bones[index].b.y -= sinks[1];
         }
     }
 
@@ -7945,7 +7384,6 @@ impl World {
                 &mut affected,
             );
             if joint.broken {
-                joint.stress = 1.0 + overload;
                 self.stats.broken_bone_joints += 1;
                 Journal::note(
                     &mut self.journal,
@@ -7959,16 +7397,11 @@ impl World {
                 );
             }
             if affected && joint.a < self.bones.len() && joint.b < self.bones.len() {
-                joint.torque_stress = 0.0;
                 // A broken bone holds nothing up: the muscles across its
                 // joints let go, and the limb beyond drops. The pull the
                 // joint carried was for the whole bone, not its lighter piece.
                 joint.drive_impulse = 0.0;
-                joint.impulse = 0.0;
-                joint.hold_impulse = Vec2::default();
-                joint.angular_impulse = 0.0;
-                // A break at the joint tore it apart, and what is left of it
-                // holds the pieces loosely. A break along the bone leaves the
+                // A break at the joint tore it apart. A break along the bone leaves the
                 // joint at its end whole, as a broken forearm leaves the
                 // elbow: it joins the piece that carries that end, at the
                 // same place and angle, so nothing about it changes.
@@ -7979,9 +7412,6 @@ impl World {
                         bone_point(self.bones[joint.b], joint.t_b),
                     )
                     .max(1.0);
-                    joint.post_fracture_rest_angle = wrap_angle(
-                        bone_angle(self.bones[joint.b]) - bone_angle(self.bones[joint.a]),
-                    );
                 }
             }
         }
@@ -8004,7 +7434,6 @@ impl World {
             let joint = &mut self.bone_joints[link];
             joint.post_fracture_limited = true;
             joint.post_fracture_rest = joint.rest;
-            joint.post_fracture_rest_angle = joint.rest_angle;
             joint.fracture_link = true;
             if fixed {
                 joint.fixed = true;
@@ -8912,41 +8341,6 @@ mod tests {
         (world, index, slipped)
     }
 
-    /// The floor lifts a side-view fighter's bone that sank below it with
-    /// the flesh held to it (`lift_sunk_bones_with_flesh`): a shin pushed
-    /// into the floor with its flesh, as a knee forced past its range turns
-    /// it in, comes back up with its flesh where it was on it, its muscle
-    /// ties no further off their places; lifted alone (`floor_lifts_flesh`
-    /// false), its end came out of its flesh as far as it had sunk. (Of joints
-    /// solved one by one: the floor is in a skeleton solved whole, and
-    /// `a_stamping_foot_keeps_its_bone_in_its_sole` asks this of it.)
-    #[test]
-    fn the_floor_lifts_a_fighter_s_sunken_bone_with_its_flesh() {
-        let sink = 10.0;
-        let slips = [true, false].map(|floor_lifts_flesh| {
-            let mut fighters = many_falls::fighters_on(&many_falls::joint_by_joint(), 0.78);
-            fighters.materials.floor_lifts_flesh = floor_lifts_flesh;
-            // Down until its lower end lies `sink` below the floor.
-            let (world, shin, slipped) = slip_taken_back(
-                fighters,
-                |rig| rig.shins[1],
-                |world, bone| Vec2 {
-                    x: 0.0,
-                    y: world.floor_y() + sink - bone.a.y.max(bone.b.y),
-                },
-            );
-            let bone = world.bones[shin];
-            assert!(bone.a.y.max(bone.b.y) <= world.floor_y());
-            slipped
-        });
-        assert!(
-            slips[0] < 0.2 * sink && slips[1] > 2.0 * slips[0],
-            "the shin's ties slipped {:.2} px further on average lifted with its flesh, {:.2} lifted alone",
-            slips[0],
-            slips[1]
-        );
-    }
-
     /// The world's sides hold a side-view fighter's foot off by its flesh and
     /// push it back with it (`hold_limbs_off_the_sides`): pushed past the
     /// left side, it comes back no shorter than it was, its flesh where it was
@@ -8957,31 +8351,29 @@ mod tests {
     #[test]
     fn the_sides_hold_a_fighter_s_foot_off_with_its_flesh() {
         let past = 20.0;
-        for changed in [Vec::new(), many_falls::joint_by_joint()] {
-            let (world, foot, slipped) = slip_taken_back(
-                many_falls::fighters_on(&changed, 0.78),
-                |rig| rig.feet[1],
-                |_, bone| Vec2 {
-                    x: WORLD_SIDE_MARGIN - past - bone.a.x.min(bone.b.x),
-                    y: 0.0,
-                },
-            );
-            let bone = world.bones[foot];
-            let nearest = bone.a.x.min(bone.b.x) - WORLD_SIDE_MARGIN;
-            assert!(nearest > bone.flesh - 0.5, "the foot {nearest:.1} px off");
-            let way = |a: Vec2, b: Vec2| libm::atan2(b.y - a.y, b.x - a.x);
-            let turned = wrap_angle(way(bone.a, bone.b) - way(bone.previous_a, bone.previous_b));
-            let longer = distance(bone.a, bone.b) / distance(bone.home_a, bone.home_b) - 1.0;
-            let by_its_turn = 1.0 / libm::cos(turned) - 1.0;
-            assert!(
-                longer > -0.05 && longer < by_its_turn.max(0.05),
-                "the foot's bone {longer:+.3} longer, turned {turned:.2} rad"
-            );
-            assert!(
-                slipped < 0.2 * past,
-                "the foot's ties slipped {slipped:.2} px further on average, moved back {past:.0} px"
-            );
-        }
+        let (world, foot, slipped) = slip_taken_back(
+            many_falls::fighters_on(&[], 0.78),
+            |rig| rig.feet[1],
+            |_, bone| Vec2 {
+                x: WORLD_SIDE_MARGIN - past - bone.a.x.min(bone.b.x),
+                y: 0.0,
+            },
+        );
+        let bone = world.bones[foot];
+        let nearest = bone.a.x.min(bone.b.x) - WORLD_SIDE_MARGIN;
+        assert!(nearest > bone.flesh - 0.5, "the foot {nearest:.1} px off");
+        let way = |a: Vec2, b: Vec2| libm::atan2(b.y - a.y, b.x - a.x);
+        let turned = wrap_angle(way(bone.a, bone.b) - way(bone.previous_a, bone.previous_b));
+        let longer = distance(bone.a, bone.b) / distance(bone.home_a, bone.home_b) - 1.0;
+        let by_its_turn = 1.0 / libm::cos(turned) - 1.0;
+        assert!(
+            longer > -0.05 && longer < by_its_turn.max(0.05),
+            "the foot's bone {longer:+.3} longer, turned {turned:.2} rad"
+        );
+        assert!(
+            slipped < 0.2 * past,
+            "the foot's ties slipped {slipped:.2} px further on average, moved back {past:.0} px"
+        );
     }
 
     fn average_fragment_velocity(bone: BoneSegment) -> Vec2 {
@@ -9033,123 +8425,6 @@ mod tests {
             world.points[muscle].position.x < 170.0,
             "muscle should receive some opposing tether reaction"
         );
-    }
-
-    #[test]
-    fn stretched_bone_joint_subluxates_before_breaking() {
-        let mut materials = Materials::default();
-        materials.bone_joint_subluxation_stretch = 1.18;
-        materials.bone_joint_break_stretch = 2.8;
-        materials.bone_joint_subluxation_slack = 16.0;
-        materials.bone_joint_subluxation_stiffness_scale = 0.45;
-        let mut world = World::new(materials);
-        let a = world.add_bone_segment(
-            Vec2 { x: 0.0, y: 0.0 },
-            Vec2 { x: 40.0, y: 0.0 },
-            5.0,
-            9999.0,
-            false,
-        );
-        let b = world.add_bone_segment(
-            Vec2 { x: 42.0, y: 0.0 },
-            Vec2 { x: 82.0, y: 0.0 },
-            5.0,
-            9999.0,
-            false,
-        );
-        world.add_bone_joint(a, 1.0, b, 0.0, -0.5, 0.5);
-        world.bones[b].a.x += 8.5;
-        world.bones[b].b.x += 8.5;
-        world.bones[b].load = 760.0;
-
-        world.judge_bone_joints();
-
-        assert!(
-            world.bone_joints[0].subluxated,
-            "moderate joint stretch should enter a subluxated state"
-        );
-        assert!(
-            !world.bone_joints[0].broken,
-            "subluxation should happen before total joint break"
-        );
-        assert!(world.bone_joints[0].subluxation > 0.0);
-        assert_eq!(world.stats.bone_joint_subluxations, 1);
-        assert_eq!(world.debug.bone_joint_subluxations, 1);
-        assert!(world.debug.max_bone_joint_subluxation > 0.0);
-    }
-
-    #[test]
-    fn subluxated_joint_marks_ligament_tissue_damage() {
-        let mut materials = Materials::default();
-        materials.bone_joint_subluxation_stretch = 1.18;
-        materials.bone_joint_break_stretch = 2.8;
-        materials.joint_ligament_damage_radius = 16.0;
-        materials.joint_ligament_damage_load_scale = 0.50;
-        materials.joint_ligament_damage_contusion_scale = 0.90;
-        materials.contusion_load_threshold = 120.0;
-        let mut world = World::new(materials);
-        let tissue = world.add_point(Vec2 { x: 45.0, y: 0.0 }, TissueLayer::Muscle, false);
-        let a = world.add_bone_segment(
-            Vec2 { x: 0.0, y: 0.0 },
-            Vec2 { x: 40.0, y: 0.0 },
-            5.0,
-            9999.0,
-            false,
-        );
-        let b = world.add_bone_segment(
-            Vec2 { x: 42.0, y: 0.0 },
-            Vec2 { x: 82.0, y: 0.0 },
-            5.0,
-            9999.0,
-            false,
-        );
-        world.add_bone_joint(a, 1.0, b, 0.0, -0.5, 0.5);
-        world.bones[b].a.x += 8.5;
-        world.bones[b].b.x += 8.5;
-        world.bones[b].load = 760.0;
-
-        world.judge_bone_joints();
-
-        assert!(world.bone_joints[0].subluxated);
-        assert_eq!(world.stats.joint_ligament_damage_events, 1);
-        assert_eq!(world.debug.joint_ligament_damage_events, 1);
-        assert!(world.points[tissue].load > 0.0);
-        assert!(world.points[tissue].contusion > 0.0);
-        assert!(world.stats.contusion_events >= 1);
-    }
-
-    #[test]
-    fn quiet_bone_joint_does_not_subluxate_below_threshold() {
-        let mut materials = Materials::default();
-        materials.bone_joint_subluxation_stretch = 1.50;
-        materials.bone_joint_break_stretch = 2.8;
-        let mut world = World::new(materials);
-        let a = world.add_bone_segment(
-            Vec2 { x: 0.0, y: 0.0 },
-            Vec2 { x: 40.0, y: 0.0 },
-            5.0,
-            9999.0,
-            false,
-        );
-        let b = world.add_bone_segment(
-            Vec2 { x: 42.0, y: 0.0 },
-            Vec2 { x: 82.0, y: 0.0 },
-            5.0,
-            9999.0,
-            false,
-        );
-        world.add_bone_joint(a, 1.0, b, 0.0, -0.5, 0.5);
-        world.bones[b].a.x += 0.6;
-        world.bones[b].b.x += 0.6;
-
-        world.judge_bone_joints();
-
-        assert!(!world.bone_joints[0].subluxated);
-        assert!(!world.bone_joints[0].broken);
-        assert_eq!(world.stats.bone_joint_subluxations, 0);
-        assert_eq!(world.debug.bone_joint_subluxations, 0);
-        assert_eq!(world.stats.joint_ligament_damage_events, 0);
-        assert_eq!(world.debug.joint_ligament_damage_events, 0);
     }
 
     #[test]
@@ -11892,25 +11167,6 @@ fn bone_tie_frame(bone: &BoneSegment, t: f64, point: Vec2) -> (f64, f64) {
             },
         ),
     )
-}
-
-/// Where `anchor` lies from the point `t` along `bone`, along the bone and
-/// across it, in pixels, as `BoneJoint::hold` keeps it: stretched to
-/// `reach` from that point, or as it lies for a `reach` of zero.
-fn joint_hold_offset(bone: &BoneSegment, t: f64, anchor: Vec2, reach: f64) -> Vec2 {
-    let (along, across) = bone_tie_frame(bone, t, anchor);
-    let gap = hypot(along, across);
-    let stretch = if reach <= 0.0 {
-        1.0
-    } else if gap > EPSILON {
-        reach / gap
-    } else {
-        0.0
-    };
-    Vec2 {
-        x: along * stretch,
-        y: across * stretch,
-    }
 }
 
 /// Where joint `joint` sits on its first bone, `bone`, whose ends lie at

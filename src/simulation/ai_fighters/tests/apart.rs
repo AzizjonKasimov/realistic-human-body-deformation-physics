@@ -1,7 +1,7 @@
 //! How far apart the two fighters stand in the random fights, and what moves
-//! each of them nearer or farther (2026-12-25: on the skeleton solved whole,
-//! `Materials::one_skeleton`, they came to stand 20 cm farther apart than on
-//! the one solved joint by joint, though one step went as far on both).
+//! each of them nearer or farther (2026-12-25: on the skeleton solved whole
+//! they came to stand 20 cm farther apart than on the one solved joint by joint
+//! before it, though one step went as far on both).
 
 use super::*;
 use crate::simulation::on_all_cores::all_in_order;
@@ -139,13 +139,12 @@ fn moved_in(seed: u64, seconds: usize, settings: &str) -> Moved {
     found
 }
 
-/// Prints how far apart the fighters stand in random fights, second by second,
-/// what they were doing as they came nearer or went farther, and what moved
-/// the places they stand at, on each side of `RP_SIDES` (settings, as `RP_SET`
-/// takes them, the sides parted by `;`; the skeleton solved joint by joint and
-/// whole if not): `cargo test --release --lib print_how_far_apart -- --ignored
-/// --nocapture`. `RP_FIGHTS` (16), `RP_FIRST` (1) and `RP_SECONDS` (20) choose
-/// the fights.
+/// Prints how far apart the fighters stand in random fights, second by second, what
+/// they were doing as they came nearer or went farther, and what moved the places
+/// they stand at, on each side of `RP_SIDES` (settings, as `RP_SET` takes them, the
+/// sides parted by `;`; the game's alone if not): `cargo test --release --lib
+/// print_how_far_apart -- --ignored --nocapture`. `RP_FIGHTS` (16), `RP_FIRST` (1)
+/// and `RP_SECONDS` (20) choose the fights.
 #[test]
 #[ignore = "prints how far apart the fighters stand; run with --ignored --nocapture"]
 fn print_how_far_apart() {
@@ -155,7 +154,7 @@ fn print_how_far_apart() {
     let (fights, first) = (number("RP_FIGHTS", 16), number("RP_FIRST", 1));
     let seconds = number("RP_SECONDS", 20);
     let sides: Vec<String> = std::env::var("RP_SIDES")
-        .unwrap_or_else(|_| "one_skeleton=false;one_skeleton=true".into())
+        .unwrap_or_default()
         .split(';')
         .map(str::to_owned)
         .collect();
@@ -274,7 +273,7 @@ fn thrown_at(settings: &str, spacing: f64, made: Option<Move>, start: usize) -> 
 fn print_one_punch_apart() {
     const THROWS: usize = 8;
     let sides: Vec<String> = std::env::var("RP_SIDES")
-        .unwrap_or_else(|_| "one_skeleton=false;one_skeleton=true".into())
+        .unwrap_or_default()
         .split(';')
         .map(str::to_owned)
         .collect();

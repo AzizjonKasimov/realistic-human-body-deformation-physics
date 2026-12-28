@@ -1,19 +1,13 @@
 //! How a body stands on its skeleton: its tissue keeps its place on the bones
-//! it lies over, the muscles across each joint hold it at the angle they are
-//! aimed at, as stiffly and as strongly as a person's do, and the feet stand
-//! on the floor by its friction.
+//! it lies over, and the muscles across each joint hold it at the angle they are
+//! aimed at, as stiffly and as strongly as a person's do.
 //!
-//! The joints' muscles are rebuilt from Box2D's motor joint (Erin Catto, MIT:
-//! `src/motor_joint.c`): a soft spring toward a relative angle whose torque is
-//! capped, warm started from the impulse it carried. Its stiffness and damping
-//! are given in physical units, as Jolt's spring parts take them (Jorrit
-//! Rouwe, MIT: `SpringPart.h`), so a joint is as stiff as the measured one
-//! however light its bones are against the flesh they carry. Each joint's
-//! stiffness, damping, and strength come from measurements of people
-//! (`fighter.rs`, `docs/INJURY_REFERENCE.md`).
+//! A joint's muscles are a spring toward the angle they are aimed at, whose torque
+//! is bounded ([`JointDrive`]); the skeleton pulls with them (`one_skeleton.rs`,
+//! `World::command_muscles`). Each joint's stiffness, damping, and strength come
+//! from measurements of people (`fighter.rs`, `docs/INJURY_REFERENCE.md`).
 
-use super::mover::round_to_range;
-use super::soft::{JointTurn, Softness, KG_PER_MASS};
+use super::soft::{Softness, KG_PER_MASS};
 use super::*;
 
 /// Where a point of tissue keeps its place on the skeleton: on the bones of
@@ -54,19 +48,10 @@ pub struct JointDrive {
     pub damping: f64,
     pub max_torque: f64,
     pub limb: Limb,
-    /// How far past the angle it was built at the muscles aim, in radians:
-    /// learned as the body settles, so that the weight they carry leaves the
-    /// joint at that angle (`learn_the_guards_weight`).
+    /// How far past the angle it was built at the muscles aim in the stance, in radians,
+    /// so that the weight they carry leaves the joint at that angle
+    /// (`fighter::stance_aim`). Where they aim it now: [`World::joint_aim`].
     pub aim: f64,
-    /// How much further the muscles aim the joint for now, in radians
-    /// (`mover.rs`).
-    pub swing: f64,
-    /// How fast that aim is turning, in radians a second: a side-view
-    /// fighter's moves turn its joints' aims all the time (`mover.rs`), and
-    /// the muscles' damping holds the joint to the aim's speed rather than
-    /// to rest, so the joint follows the aim instead of trailing it. 0 for a
-    /// joint aimed at one angle.
-    pub swing_speed: f64,
     /// How long the muscles take to change how hard they pull by their
     /// whole strength, in seconds; 0 for muscles that pull as hard as their
     /// stiffness and damping ask at once. A muscle builds force over tens
@@ -84,25 +69,15 @@ pub struct JointDrive {
     /// `max_torque`: a fighter's ankle with `Materials::ankle_push_strength`
     /// or `ankle_lift_strength` changed. `None` gives `max_torque` each way.
     pub each_way: Option<[f64; 2]>,
-    /// The fastest the muscles turn the joint, in radians a second, past
-    /// which they give nothing (`Materials::muscle_speed_strength`); 0 for
-    /// muscles whose strength does not go with their speed.
+    /// The fastest the muscles turn the joint, in radians a second, past which they
+    /// give nothing (`speed_strength`); 0 for muscles whose strength does not go
+    /// with their speed.
     pub fastest: f64,
     /// How far each way's muscles are switched on, as shares of their
-    /// strength, in `muscles`' order (`Materials::muscle_activation`): a
-    /// fighter's start switched on, so that it is built holding its guard.
+    /// strength, in `muscles`' order: a muscle takes time to pull and to let go
+    /// (`one_skeleton::SWITCH_ON`). A fighter's start as holding its stance asks.
     pub activation: [f64; 2],
-    /// The impulse the muscles were last asked for, before what they had
-    /// switched on held it back (`World::solve_joint_drives`): what switches
-    /// them on and off (`World::warm_start_joint_drives`).
-    pub wanted: f64,
 }
-
-/// How long a muscle takes to switch on toward what is asked of it, and to
-/// switch off, in seconds (`Materials::muscle_activation`): Thelen (2003)'s
-/// activation and deactivation times, OpenSim's defaults for its muscles.
-const MUSCLE_ON_SECONDS: f64 = 0.015;
-const MUSCLE_OFF_SECONDS: f64 = 0.05;
 
 /// The most a stretched muscle gives, as a share of its strength held
 /// still, and how fast it must be stretched, as a share of its fastest
@@ -129,79 +104,17 @@ pub(super) fn speed_strength(v: f64) -> f64 {
 }
 
 impl JointDrive {
-    /// The shares of their strength each way's muscles can give now, in
-    /// `muscles`' order: as far as they are switched on (`activation`, with
-    /// `switched`), and, with `by_speed`, as their strength goes with how
-    /// fast they shorten or stretch at the joint's `speed`, in radians a
-    /// second, positive turning it as positive torque does.
-    pub fn can_give(&self, speed: f64, switched: bool, by_speed: bool) -> [f64; 2] {
-        let mut shares = if switched {
-            self.activation
-        } else {
-            [1.0, 1.0]
-        };
-        if by_speed && self.fastest > 0.0 {
+    /// The shares of their strength each way's muscles can give now, in `muscles`'
+    /// order: as far as they are switched on (`activation`), and as their strength
+    /// goes with how fast they shorten or stretch at the joint's `speed`, in radians
+    /// a second, positive turning it as positive torque does.
+    pub fn can_give(&self, speed: f64) -> [f64; 2] {
+        let mut shares = self.activation;
+        if self.fastest > 0.0 {
             shares[0] *= speed_strength(speed / self.fastest);
             shares[1] *= speed_strength(-speed / self.fastest);
         }
         shares
-    }
-
-    /// The impulse the muscles give in place of `wanted` in a pass, as strong
-    /// each way as `can_give` lets them at the speed the joint turns once
-    /// they have given it, not at the speed it turned at before
-    /// (`Materials::muscle_speed_implicit`): turning at `speed` (radians a
-    /// second, positive as positive torque turns it) with `applied` given
-    /// already this substep, each unit more turning its two pieces `1 /
-    /// mass` faster against each other; within `least` and `most`, their
-    /// whole strength each way over the substep (`bounds`). Found where the
-    /// share of their strength that speed leaves them gives the impulse
-    /// itself, by halving, as an implicit step finds it. Judged from the
-    /// joint's two pieces alone, more impulse turns them faster than the rest
-    /// of the body lets them, so each pass moves the impulse only a little
-    /// from what was given, and never past where the speed it leaves allows:
-    /// it cannot overshoot and swing back pass after pass, as a strength
-    /// read at the speed before the pull did; the passes and the substeps,
-    /// each warm started from the last (`World::warm_start_joint_drives`),
-    /// bring it where the body's speed lets it be.
-    pub fn give_at_own_speed(
-        &self,
-        wanted: f64,
-        applied: f64,
-        speed: f64,
-        mass: f64,
-        (least, most): (f64, f64),
-        switched: bool,
-    ) -> f64 {
-        if mass <= 0.0 {
-            return wanted.clamp(least, most);
-        }
-        let shares =
-            |impulse: f64| self.can_give(speed + (impulse - applied) / mass, switched, true);
-        // How far an impulse is past what the speed it leaves lets each way's
-        // muscles give: rising with the impulse, as giving more turns the
-        // joint faster that way, which leaves the muscles pulling that way
-        // weaker and those pulling the other way stronger.
-        let past_forward = |impulse: f64| impulse - most * shares(impulse)[0];
-        let past_back = |impulse: f64| impulse - least * shares(impulse)[1];
-        let halve = |past: &dyn Fn(f64) -> f64, mut low: f64, mut high: f64| {
-            for _ in 0..40 {
-                let middle = 0.5 * (low + high);
-                if past(middle) > 0.0 {
-                    high = middle;
-                } else {
-                    low = middle;
-                }
-            }
-            0.5 * (low + high)
-        };
-        if wanted > 0.0 && past_forward(wanted) > 0.0 {
-            halve(&past_forward, 0.0, wanted)
-        } else if wanted < 0.0 && past_back(wanted) < 0.0 {
-            halve(&past_back, wanted, 0.0)
-        } else {
-            wanted
-        }
     }
 
     /// The least and most a drive may give, from its whole strength each
@@ -263,26 +176,22 @@ impl Limb {
     }
 }
 
-/// A foot standing on the floor, held where it stands by the friction under
-/// it: it stays there while the leg leans over it, slides once it is pushed
-/// sideways harder than friction holds, and comes off the floor as it is
-/// lifted.
+/// A side-view fighter's foot, and what the floor under it gave it last substep
+/// (`World::note_floor_under_feet`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FootHold {
     /// The foot's bone, both of whose ends stand on the floor.
     pub bone: usize,
-    /// Where each end of the bone stands, its `a` end first.
-    pub planted: [Vec2; 2],
-    /// The impulse it gave each end last substep, which warm starts the
-    /// next.
+    /// The impulse the floor gave each end last substep, its `a` end first.
     pub impulse: [Vec2; 2],
     /// The most the floor let each end be pushed across last substep, as an
     /// impulse: its grip, 0 for an end off the floor. Only the tools that
-    /// print it read it (`training.rs`).
+    /// print it read it.
     pub grip: [f64; 2],
-    /// Whether each end has come up off the floor, so that it stands again
-    /// wherever it comes down.
-    pub lifted: [bool; 2],
+    /// Whether a tool or a fist has knocked it off its footing, or its leg can bear
+    /// nothing: the hold on a settling fighter's hips no longer pushes from it
+    /// (`settling.rs`).
+    pub(super) knocked_off: bool,
     /// How much higher than its ball the foot's heel rests on the floor,
     /// in pixels: as much as its bone's heel end is built above its ball
     /// (`World::rest_heel`), so that standing flat it bears on both. 0 for a
@@ -294,14 +203,7 @@ pub struct FootHold {
 }
 
 impl FootHold {
-    /// The floor lets go of the foot's toes.
-    pub(super) fn let_toes_go(&mut self) {
-        if let Some(toes) = &mut self.toes {
-            toes.let_go();
-        }
-    }
-
-    /// All the impulse the hold gave the foot last substep: at its heel, at
+    /// All the impulse the floor gave the foot last substep: at its heel, at
     /// its ball, and at its toes' tip.
     pub fn given(&self) -> Vec2 {
         let ends = add(self.impulse[0], self.impulse[1]);
@@ -315,30 +217,10 @@ impl FootHold {
 /// gives or betters.
 pub(super) const FOOT_FRICTION: f64 = 0.6;
 
-/// The most a sole's pressed flesh holds an end of a foot up with, in the
-/// body's weights: more than a fighter's legs ever push it down with.
-pub(super) const SOLE_HOLDS: f64 = 4.0;
-
-/// How firmly a planted foot is held, in hertz on the leg's weight, damped
-/// critically: as firmly as the hips are held, a foot standing on the floor
-/// moves only as far as its friction lets it.
-const FOOT_HOLD_HERTZ: f64 = 15.0;
-
-/// The weight of a leg, in kilograms, which a planted foot's hold is set by:
-/// about a sixth of the body (de Leva 1996: thigh 14.2%, shin 4.3%, foot
-/// 1.4% of a man's mass).
-const LEG_MASS_KG: f64 = 0.199 * tissue::BODY_MASS_KG;
-
 /// How far above where it stands a foot may rise, in pixels, and still
 /// stand on the floor: past that, it has come off it and nothing holds it
 /// until it comes down again.
 pub(super) const FOOT_LIFT_MARGIN: f64 = 3.0;
-
-/// How much of a joint's turn off its guard, and of the hips' sinking, the
-/// muscles take up on each step of a new body's settling: a twelfth, so the
-/// body learns its weight within its second of settling, more slowly than
-/// its limbs sway.
-const LEARN_WEIGHT_RATE: f64 = 0.08;
 
 /// How a point's place on the skeleton lies when the substep began, how fast
 /// it moves, and how hard it is to move against the point.
@@ -349,9 +231,8 @@ struct PostureHold {
     /// For each bone: its index, its weight, its `tau` and `sigma`, and one
     /// over the mass at each of its ends.
     bones: [(usize, f64, f64, f64, f64); 2],
-    /// For each bone that is a vertebra (`spine.rs`), how far the point's
-    /// place lies from the middle of the mass it carries: the point pulls on
-    /// the vertebra's whole slice of the trunk there.
+    /// For each bone of a skeleton, how far the point's place lies from the middle
+    /// of the mass it carries: the point pulls on all of that there.
     levers: [Option<Vec2>; 2],
 }
 
@@ -487,36 +368,6 @@ impl World {
         ))
     }
 
-    /// What joint `joint` gave its bones over the step's last substep: the
-    /// force its hold on them gave, in newtons, and the torque the stop at
-    /// the end of its range gave, in newton metres, signed as the joint
-    /// turns; or `None` for no such joint. A stop that gives far less than
-    /// the load on its joint is being bent past its range.
-    pub fn joint_effort(&self, joint: usize) -> Option<(f64, f64)> {
-        let joint = self.bone_joints.get(joint)?;
-        let h = self.materials.fixed_dt / self.materials.substeps.max(1) as f64;
-        let hold = if joint.subluxated {
-            joint.impulse.abs()
-        } else {
-            hypot(joint.hold_impulse.x, joint.hold_impulse.y)
-        };
-        Some((
-            hold / h / self.newtons(),
-            joint.angular_impulse / h / self.newton_metres(),
-        ))
-    }
-
-    /// The force joint `joint`'s hold gave its second bone over the step's
-    /// last substep, in newtons, across the screen and down it; its first
-    /// bone took the same back. `None` for no such joint, and nothing for
-    /// one slipped out of place or loosened, which holds only the gap
-    /// between its bones (`joint_effort` gives how hard).
-    pub fn joint_pull(&self, joint: usize) -> Option<Vec2> {
-        let joint = self.bone_joints.get(joint)?;
-        let h = self.materials.fixed_dt / self.materials.substeps.max(1) as f64;
-        Some(scale(joint.hold_impulse, 1.0 / h / self.newtons()))
-    }
-
     /// Where point `point` keeps its place on the skeleton now
     /// (`PostureBinding`), or `None` for one bound to no bone.
     pub fn posture_target(&self, point: usize) -> Option<Vec2> {
@@ -611,7 +462,7 @@ impl World {
             .into_iter()
             .map(|turgor| turgor.max(0.0).sqrt())
             .collect();
-        let slices = self.vertebrae_slices();
+        let slices = self.pieces_on_skeletons();
         // Working flesh keeps to where its place is (`firm_muscles.rs`), as the
         // step's last substep finds it.
         let mut places = Vec::new();
@@ -709,20 +560,20 @@ impl World {
         }
     }
 
-    /// Each vertebra's slice of the trunk, by its bone, as the joints move it
-    /// this substep (`side_piece`); `None` in a world with no back of
-    /// vertebrae, whose flesh pulls on its bones alone.
-    fn vertebrae_slices(&self) -> Option<Vec<Option<sides::BonePiece>>> {
-        (!self.vertebrae.is_empty()).then(|| {
+    /// Each bone of a skeleton with its flesh, as the skeleton moves it
+    /// this substep (`side_piece`); `None` in a world with no fighter, whose flesh
+    /// pulls on its bones alone.
+    fn pieces_on_skeletons(&self) -> Option<Vec<Option<sides::BonePiece>>> {
+        self.one_skeleton.is_some().then(|| {
             (0..self.bones.len())
-                .map(|bone| self.side_piece(bone).filter(|_| self.vertebra(bone)))
+                .map(|bone| self.side_piece(bone).filter(|_| self.on_skeleton(bone)))
                 .collect()
         })
     }
 
     /// Gives every point the impulse that held it in its place last substep.
     pub(super) fn warm_start_posture(&mut self, h: f64) {
-        let slices = self.vertebrae_slices();
+        let slices = self.pieces_on_skeletons();
         for index in 0..self.points.len() {
             let point = self.points[index];
             let point_hold = self.point_holds[index];
@@ -746,129 +597,16 @@ impl World {
         }
     }
 
-    /// Lets go of the hips and the feet: nothing holds the body up any more,
-    /// as when it is thrown or falls. On a skeleton solved whole the feet's holds
-    /// hold nothing, and only tell how the feet stand (`one_skeleton.rs`).
+    /// Lets go of the hips: nothing holds the body up any more, as when it is thrown
+    /// or falls.
     pub fn release_hips(&mut self) {
         self.hip_holds.clear();
-        if self.one_skeleton.is_none() {
-            self.foot_holds.clear();
-        }
-    }
-
-    /// Each foot standing on the floor is held where it stands
-    /// (`FootHold`): pushed up by its sole and never down, and sideways no
-    /// harder than it grips the floor under the weight it bears. Pushed
-    /// harder, it slides and stands where it ends up; lifted off the floor,
-    /// nothing holds it until it comes down again. A leg hanging limp bears no
-    /// weight, and its foot is not held.
-    pub(super) fn solve_foot_holds(&mut self, h: f64) {
-        let (stiffness, damping) = self.foot_hold_spring();
-        // The body's weight, as an impulse over the substep.
-        let weight = tissue::BODY_MASS_KG * self.materials.gravity * self.newtons() * h;
-        let pieces = std::mem::take(&mut self.foot_pieces);
-        for (index, piece) in pieces.iter().enumerate() {
-            let hold = self.foot_holds[index];
-            let Some(piece) = piece
-                .as_ref()
-                .filter(|_| self.standing_foot(&hold).is_some() && !self.on_skeleton(hold.bone))
-            else {
-                continue;
-            };
-            // A foot grips by all the weight the floor bears of it, as a real
-            // foot does: its hold's push and the push
-            // on its flesh by each end, heel and ball, over the last substep
-            // (`World::measure_foot_flesh`). It is not held down at all: the
-            // floor only pushes. Gripping by its hold's push alone, a lead
-            // foot standing on its heel's soft flesh gripped with a third to
-            // a fifth of that, and slid.
-            let flesh = self.foot_flesh_push.get(index).copied().unwrap_or([0.0; 2]);
-            for end in 0..2 {
-                let bone = self.bones[hold.bone];
-                let (place, previous) = if end == 0 {
-                    (bone.a, bone.previous_a)
-                } else {
-                    (bone.b, bone.previous_b)
-                };
-                let planted = hold.planted[end];
-                // Its flesh bearing it by this end, the foot stands where it
-                // stands, though its bone has risen off the hold: a heel
-                // resting on its soft flesh.
-                let borne_by_flesh = flesh[end] > 0.0;
-                if previous.y < planted.y - FOOT_LIFT_MARGIN && !borne_by_flesh {
-                    let state = &mut self.foot_holds[index];
-                    state.impulse[end] = Vec2::default();
-                    state.grip[end] = 0.0;
-                    state.lifted[end] = true;
-                    continue;
-                }
-                if hold.lifted[end] {
-                    // Down again: it stands where it came down.
-                    let state = &mut self.foot_holds[index];
-                    state.planted[end].x = previous.x;
-                    state.grip[end] = 0.0;
-                    state.lifted[end] = false;
-                    continue;
-                }
-                let given = hold.impulse[end];
-                let mut error = subtract(previous, planted);
-                // A foot stands on its sole: the floor pushes it up,
-                // bone and flesh together, wherever its end sinks below the
-                // pressed sole (`BoneSegment::sole`), and never pulls it down.
-                // The heel of a foot that rests flat rests above the ball
-                // (`FootHold::heel_rest`).
-                let rest = if end == 0 { hold.heel_rest } else { 0.0 };
-                error.y = previous.y - (self.floor_y - bone.sole - rest);
-                let speed = scale(subtract(place, previous), 1.0 / h);
-                // How hard the foot, bone and flesh, is to move at this end,
-                // each way.
-                let lever = subtract(previous, piece.centre);
-                let mass_x = 1.0 / (1.0 / piece.mass + lever.y * lever.y / piece.inertia);
-                // A foot whose ankle stands at its stop takes the floor's
-                // push with its shin (`stopped_ends.rs`).
-                let mass_y = 1.0 / self.give_to_floor(piece, previous);
-                let soft_x = Softness::of_stiffness(stiffness, damping, mass_x, h);
-                let soft_y = Softness::of_stiffness(stiffness, damping, mass_y, h);
-                let pull = Vec2 {
-                    x: given.x + soft_x.impulse(mass_x, speed.x, error.x, given.x),
-                    y: given.y + soft_y.impulse(mass_y, speed.y, error.y, given.y),
-                };
-                // The floor's push solved first, the foot grips by it.
-                let up = pull.y.clamp(-SOLE_HOLDS * weight, 0.0);
-                let borne = (-up).max(0.0) + flesh[end];
-                let friction = self.materials.floor_grip * borne;
-                let total = Vec2 {
-                    x: pull.x.clamp(-friction, friction),
-                    y: up,
-                };
-                let state = &mut self.foot_holds[index];
-                state.impulse[end] = total;
-                state.grip[end] = friction;
-                // Pushed harder than friction holds, it slides: it stands
-                // again wherever the push leaves it.
-                if pull.x.abs() > friction {
-                    state.planted[end].x = previous.x;
-                }
-                self.push_from_floor(piece, previous, subtract(total, given), h);
-            }
-            self.solve_toes(index, piece, h);
-        }
-        self.foot_pieces = pieces;
     }
 
     /// Each standing foot's bone and the flesh held to it, as one piece, as
-    /// this substep begins: the floor holds the sole, flesh and bone
-    /// together, as the piece its ankle holds it by (`sides.rs`), so that
-    /// the floor and the ankle move the same flesh with it, alike in both
-    /// fighters. Held by its bone alone, a foot struck by a bat kept its bone
-    /// where it stood while the blow shoved its flesh away, leaving the bone
-    /// outside its skin.
-    ///
-    /// A foot a tool or a fist strikes is knocked off its footing while it
-    /// is struck, as a blow overpowers the floor's friction, and stands again
-    /// where it comes down: held on, the light foot bone was dragged back
-    /// toward where it stood, and the flesh the blow shoved on left it
-    /// outside the skin (feet in 53 of 2,000 random blows, 15 on `main`).
+    /// this substep begins, which the hold on a settling fighter's hips presses down
+    /// (`settling.rs`). One that a tool or a fist strikes, or whose leg can bear
+    /// nothing, is knocked off its footing.
     pub(super) fn measure_feet(&mut self) {
         let mut pieces = Vec::with_capacity(self.foot_holds.len());
         for index in 0..self.foot_holds.len() {
@@ -882,8 +620,10 @@ impl World {
                 let state = &mut self.foot_holds[index];
                 state.impulse = [Vec2::default(); 2];
                 state.grip = [0.0; 2];
-                state.lifted = [true; 2];
-                state.let_toes_go();
+                state.knocked_off = true;
+                if let Some(toes) = &mut state.toes {
+                    (toes.impulse, toes.grip) = (Vec2::default(), 0.0);
+                }
             }
             pieces.push(piece);
         }
@@ -939,23 +679,16 @@ impl World {
         }
     }
 
-    /// The places the foot `hold` holds stands on the floor by, and whether
-    /// each touches it, by the measure the floor holds a foot by
-    /// (`ends_on_floor`): the two ends of its bone, and, on a whole
-    /// foot, its toes' tip. `began`
-    /// reads where the substep began, as the holds do; else where the bones
-    /// are now. A foot resting on its toes, its heel raised, has neither end
-    /// of its bone down: judged by those alone, the legs that carry a
-    /// fighter's hips took it for standing on one foot.
-    pub(super) fn foot_contacts(&self, hold: &FootHold, began: bool) -> Vec<(Vec2, bool)> {
+    /// The places the foot of `hold` stands on the floor by, and whether each
+    /// touches it (`ends_on_floor`), as the substep began: the two ends of its bone,
+    /// and, on a whole foot, its toes' tip. A foot resting on its toes, its heel
+    /// raised, has neither end of its bone down: judged by those alone, the legs
+    /// that carry a fighter's hips took it for standing on one foot.
+    pub(super) fn foot_contacts(&self, hold: &FootHold) -> Vec<(Vec2, bool)> {
         let Some(bone) = self.bones.get(hold.bone) else {
             return Vec::new();
         };
-        let (a, b) = if began {
-            (bone.previous_a, bone.previous_b)
-        } else {
-            (bone.a, bone.b)
-        };
+        let (a, b) = (bone.previous_a, bone.previous_b);
         let ends = [a, b];
         // The heel of a foot that rests flat rests above the ball
         // (`FootHold::heel_rest`), so it is judged from as much lower.
@@ -966,279 +699,30 @@ impl World {
         let touching = self.ends_on_floor(bone, [heel, ends[1]]);
         let mut contacts = vec![(ends[0], touching[0]), (ends[1], touching[1])];
         if let Some(toes) = hold.toes.and_then(|toes| self.bones.get(toes.bone)) {
-            let tip = if began { toes.previous_b } else { toes.b };
+            let tip = toes.previous_b;
             contacts.push((tip, self.ends_on_floor(toes, [tip, tip])[0]));
         }
         contacts
     }
 
-    /// Whether the foot whose bone is `bone` stands on the floor at either
-    /// end (`ends_on_floor`).
+    /// Whether the foot whose bone is `bone` stood on the floor as the last substep
+    /// began (`foot_contacts`).
     #[cfg(test)]
     pub(super) fn foot_on_floor(&self, bone: usize) -> bool {
-        // A whole foot stands by its toes' tip too (`foot_contacts`).
-        match self.foot_holds.iter().find(|hold| hold.bone == bone) {
-            Some(hold) => self
-                .foot_contacts(hold, false)
-                .iter()
-                .any(|&(_, touches)| touches),
-            None => self
-                .bones
-                .get(bone)
-                .is_some_and(|foot| self.ends_on_floor(foot, [foot.a, foot.b]).contains(&true)),
-        }
+        let hold = self.foot_holds.iter().find(|hold| hold.bone == bone);
+        hold.is_some_and(|hold| (self.foot_contacts(hold).iter()).any(|&(_, touches)| touches))
     }
 
     /// Which of the foot bone `foot`'s ends, standing at `ends`, stand on
-    /// the floor, by the same measure the floor holds a foot by
-    /// (`solve_foot_holds`).
+    /// the floor: those no more than `FOOT_LIFT_MARGIN` over where they rest.
     pub(super) fn ends_on_floor(&self, foot: &BoneSegment, ends: [Vec2; 2]) -> [bool; 2] {
         let floor = self.floor_y - foot.sole.max(foot.radius.max(1.0)) - FOOT_LIFT_MARGIN;
         ends.map(|end| end.y >= floor)
     }
 
-    pub(super) fn warm_start_foot_holds(&mut self, h: f64) {
-        let pieces = std::mem::take(&mut self.foot_pieces);
-        for (index, piece) in pieces.iter().enumerate() {
-            let hold = self.foot_holds[index];
-            let (Some(bone), Some(piece)) = (self.standing_foot(&hold), piece.as_ref()) else {
-                continue;
-            };
-            if self.on_skeleton(hold.bone) {
-                continue;
-            }
-            for end in 0..2 {
-                if hold.impulse[end] == Vec2::default() {
-                    continue;
-                }
-                let previous = if end == 0 {
-                    bone.previous_a
-                } else {
-                    bone.previous_b
-                };
-                self.push_from_floor(piece, previous, hold.impulse[end], h);
-            }
-            self.warm_start_toes(index, piece, h);
-        }
-        self.foot_pieces = pieces;
-    }
-
-    /// The hold's stiffness and damping at each end of a foot's bone, in the
-    /// engine's units: the leg springs back on it at `FOOT_HOLD_HERTZ`,
-    /// critically damped.
-    pub(super) fn foot_hold_spring(&self) -> (f64, f64) {
-        let leg = LEG_MASS_KG / KG_PER_MASS;
-        let omega = 2.0 * PI * FOOT_HOLD_HERTZ;
-        (leg * omega * omega / 2.0, 2.0 * leg * omega / 2.0)
-    }
-
-    /// The muscles learn the guard's weight as a new body settles: on each
-    /// step every held joint aims a share further past the angle it was
-    /// built at, the way its weight turns it off, and the hold on the hips a
-    /// share higher as the body sinks on it, until the weight leaves the
-    /// body in the guard as built. A person sets the muscles holding a limb
-    /// for the load it carries, so that it rests where they mean it to, and
-    /// the muscles' stiffness resists only a change from there (Feldman 1986,
-    /// the equilibrium-point model). Each joint's hold learns it as well: a
-    /// soft joint gives a few pixels under the weight it carries, where a
-    /// real one gives under a millimetre, so it holds its second bone that
-    /// much past where it was built, and the bone rests there.
-    ///
-    /// The hips' hold learns only how far the pelvis sinks as a whole, both
-    /// ends alike, never how it tilts: the trunk stands on the pelvis like
-    /// an upturned pendulum, and a hold that also learned to tilt the pelvis
-    /// back under it rocked it further each time, until at full gravity the
-    /// body fell over within six seconds of settling.
-    pub(super) fn learn_the_guards_weight(&mut self) {
-        for index in 0..self.bone_joints.len() {
-            let joint = self.bone_joints[index];
-            if !self.joint_holds(&joint) {
-                continue;
-            }
-            let (a, b) = (self.bones[joint.a], self.bones[joint.b]);
-            let built = |bone: BoneSegment| BoneSegment {
-                a: bone.home_a,
-                b: bone.home_b,
-                ..bone
-            };
-            let (off, meant) = if joint.seat == Vec2::default() {
-                (
-                    joint_hold_offset(&a, joint.t_a, bone_point(b, joint.t_b), 0.0),
-                    joint_hold_offset(
-                        &built(a),
-                        joint.t_a,
-                        bone_point(built(b), joint.t_b),
-                        joint.rest,
-                    ),
-                )
-            } else {
-                // From the joint's seat off its first bone's line, as the
-                // seat lies now and as it was built there.
-                let from_seat = |bone: &BoneSegment, anchor: Vec2| {
-                    subtract(joint_hold_offset(bone, joint.t_a, anchor, 0.0), joint.seat)
-                };
-                let meant = from_seat(&built(a), bone_point(built(b), joint.t_b));
-                let gap = hypot(meant.x, meant.y);
-                let stretch = if gap > EPSILON { joint.rest / gap } else { 0.0 };
-                (
-                    from_seat(&a, bone_point(b, joint.t_b)),
-                    scale(meant, stretch),
-                )
-            };
-            if !joint.muscle_only {
-                self.bone_joints[index].hold =
-                    subtract(joint.hold, scale(subtract(off, meant), LEARN_WEIGHT_RATE));
-            }
-            if joint.drive.stiffness <= 0.0 {
-                continue;
-            }
-            if let Some(turn) = self.joint_turn(index) {
-                self.bone_joints[index].drive.aim -= LEARN_WEIGHT_RATE * turn;
-            }
-        }
-    }
-
-    /// Whether body `body` is a side-view fighter whose muscles keep within
-    /// its joints' ranges (`fighter::Rig::aims_within_ranges`).
-    pub(super) fn aims_within_ranges(&self, body: usize) -> bool {
-        self.bodies
-            .get(body)
-            .and_then(|state| state.fighter.as_ref())
-            .is_some_and(fighter::Rig::aims_within_ranges)
-    }
-
-    /// The muscles across each whole joint hold it at the angle the guard
-    /// sets (`JointDrive`), with at most their strength; a joint whose bones
-    /// are broken or that has come out of place holds nothing, and a limb it
-    /// held drops.
-    pub(super) fn solve_joint_drives(&mut self, h: f64) {
-        let newton_metres = self.newton_metres();
-        // Box2D caps a joint's stiffness at a quarter of the substep rate on
-        // its bones' own mass (`joint.c`), past which it rings.
-        let cap = 2.0 * PI * 0.25 / h;
-        let sides = std::mem::take(&mut self.joint_sides);
-        for index in 0..self.bone_joints.len() {
-            let joint = self.bone_joints[index];
-            // A fighter coming to after a knockout has its muscles back only
-            // as far as they have come back (`rise.rs`), and a rocked one
-            // only as far as its tone has (`rocked.rs`). One that lies limp
-            // has none: nothing here turns its joints or slows them.
-            let body = self.joint_body(&joint);
-            let strength = self.muscle_strength(body) * self.rock_tone(body);
-            let limit = self.drive_limit(&joint) * h * strength;
-            if limit <= 0.0 {
-                self.bone_joints[index].drive_impulse = 0.0;
-                continue;
-            }
-            // A back of vertebrae's long muscles are solved with its joints
-            // (`spine.rs`).
-            if self.in_spine(index) || self.joint_on_skeleton(index) {
-                continue;
-            }
-            let turn = JointTurn::of(&joint, &self.bones);
-            if turn.inverse_mass <= 0.0 {
-                continue;
-            }
-            // A joint that holds its bones with their flesh turns them with
-            // it (`sides.rs`).
-            let pieces = sides.get(index).and_then(Option::as_ref);
-            let mass = pieces.map_or(1.0 / turn.inverse_mass, |pieces| pieces.turning_mass(false));
-            // A limb hanging from a break holds no pose.
-            let (stiffness, damping) =
-                if self.muscles_let_go(self.joint_body(&joint), joint.drive.limb) {
-                    (0.0, 0.0)
-                } else {
-                    (joint.drive.stiffness, joint.drive.damping)
-                };
-            // A probe's tighter or looser muscles for the fighters the AI
-            // moves (`Materials::ai_joint_stiffness`); as built otherwise.
-            let tight = self.materials.ai_joint_stiffness;
-            let (stiffness, damping) = if tight != 1.0 && self.ai_moving(self.joint_body(&joint)) {
-                (stiffness * tight, damping * tight)
-            } else {
-                (stiffness, damping)
-            };
-            let stiffness = (stiffness * strength * newton_metres).min(mass * cap * cap);
-            let damping = damping * newton_metres;
-            let softness = Softness::of_stiffness(stiffness, damping, mass, h);
-            // How far the joint is from its aim: within a half turn either
-            // way, or, for a fighter whose muscles keep within its joints'
-            // ranges (`Rig::aims_within_ranges`), the way round inside the
-            // range, as a joint with ends to its range turns (ROS's
-            // controllers take the shorter way round only for joints with
-            // none): a shoulder turns through about 230 degrees, and pulled
-            // the shorter way toward an aim 211 degrees off, its arm was
-            // driven out past the end it stood near, into its stop, until
-            // it slipped (`self_harm::print_self_harm`, alone, seeds 6, 32).
-            let angle = if self.aims_within_ranges(self.joint_body(&joint)) {
-                let range = (joint.min_angle, joint.max_angle);
-                round_to_range(wrap_angle(turn.angle - joint.rest_angle), range)
-                    - round_to_range(joint.drive.aim + joint.drive.swing, range)
-            } else {
-                wrap_angle(turn.angle - joint.rest_angle - joint.drive.aim - joint.drive.swing)
-            };
-            let turning = turn.speed(&self.bones, h);
-            let speed = turning - joint.drive.swing_speed;
-            // Each way no harder than the muscles turning it that way have
-            // left (`fatigue.rs`), and, for muscles that take time to switch
-            // on or whose strength goes with their speed, than they can give
-            // now (`JointDrive::can_give`).
-            let (least, most) = joint.drive.bounds(limit);
-            let (switched, by_speed) = (
-                self.materials.muscle_activation,
-                self.materials.muscle_speed_strength,
-            );
-            let [forward, back] = joint.drive.can_give(turning, switched, by_speed);
-            let (least_now, most_now) = (least * back, most * forward);
-            // With `Materials::muscle_speed_implicit`, as strong as the speed
-            // the joint turns at once they have pulled lets them
-            // (`JointDrive::give_at_own_speed`), from all they have given
-            // already this substep.
-            let implicit = by_speed && self.materials.muscle_speed_implicit;
-            let given = if implicit {
-                joint.drive_impulse
-            } else {
-                joint.drive_impulse.clamp(least_now, most_now)
-            };
-            let wanted = (given + softness.impulse(mass, speed, angle, given)).clamp(least, most);
-            if switched {
-                // What the spring and the damping ask as the joint turns now,
-                // whatever the muscles give of it yet. Taken for what one more
-                // round of the solver would bring, which judges a joint by
-                // the two pieces it joins alone, the hips of the AI's
-                // fighters gave 72 to 80% of what their aims asked and the
-                // ankles 51 to 62, and they fell forward over a foot they
-                // had not the strength to bring along (2026-12-20).
-                let asked = (damping + h * stiffness) * speed + stiffness * angle;
-                self.bone_joints[index].drive.wanted = (-h * asked).clamp(least, most);
-            }
-            let mut total = if implicit {
-                joint
-                    .drive
-                    .give_at_own_speed(wanted, given, turning, mass, (least, most), switched)
-            } else {
-                wanted.clamp(least_now, most_now)
-            };
-            // No faster than its muscles build force, over the passes of this
-            // substep (`World::muscle_rise_of`).
-            let rise = self.muscle_rise_of(&joint);
-            if rise > 0.0 {
-                let passes = self.materials.contact_passes.max(1) as f64;
-                let change = limit * h / (rise * passes);
-                total = total.clamp(given - change, given + change);
-            }
-            self.bone_joints[index].drive_impulse = total;
-            match pieces {
-                Some(pieces) => self.turn_joint_sides(pieces, total - given, h),
-                None => self.apply_joint_turn(&joint, &turn, total - given, h),
-            }
-        }
-        self.joint_sides = sides;
-    }
-
     /// The most torque the muscles across `joint` give, in the engine's
     /// units: none across a broken joint or bone, less the further the joint
-    /// has come out of place. A limb hanging from a break only damps.
+    /// has come out of place.
     pub(super) fn drive_limit(&self, joint: &BoneJoint) -> f64 {
         if !self.joint_holds(joint)
             || joint.drive.stiffness <= 0.0
@@ -1315,74 +799,6 @@ impl World {
                 self.bone_joints[index].drive_impulse = 0.0;
             }
         }
-    }
-
-    pub(super) fn warm_start_joint_drives(&mut self, h: f64) {
-        let sides = std::mem::take(&mut self.joint_sides);
-        for index in 0..self.bone_joints.len() {
-            // A skeleton solved whole has its muscles in it.
-            if self.joint_on_skeleton(index) {
-                continue;
-            }
-            let joint = self.bone_joints[index];
-            let body = self.joint_body(&joint);
-            let strength = self.muscle_strength(body) * self.rock_tone(body);
-            let (least, most) = joint.drive.bounds(self.drive_limit(&joint) * h * strength);
-            let (switched, by_speed) = (
-                self.materials.muscle_activation,
-                self.materials.muscle_speed_strength,
-            );
-            if switched {
-                // Each way's muscles switch on toward what the joint last
-                // asked of them, and off, no faster than muscles do.
-                let wanted = joint.drive.wanted;
-                let asked = [
-                    if most > 0.0 {
-                        (wanted / most).clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    },
-                    if least < 0.0 {
-                        (wanted / least).clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    },
-                ];
-                let drive = &mut self.bone_joints[index].drive;
-                for (on, asked) in drive.activation.iter_mut().zip(asked) {
-                    let seconds = if asked > *on {
-                        MUSCLE_ON_SECONDS
-                    } else {
-                        MUSCLE_OFF_SECONDS
-                    };
-                    *on += (asked - *on) * (h / seconds).min(1.0);
-                }
-            }
-            let joint = self.bone_joints[index];
-            // With `Materials::muscle_speed_implicit`, the speed's share is
-            // left to the passes (`JointDrive::give_at_own_speed`): the last
-            // substep's impulse starts this one as the muscles had it.
-            let by_speed_now = by_speed && !self.materials.muscle_speed_implicit;
-            let (least, most) = if switched || by_speed_now {
-                let turning = JointTurn::of(&joint, &self.bones).speed(&self.bones, h);
-                let [forward, back] = joint.drive.can_give(turning, switched, by_speed_now);
-                (least * back, most * forward)
-            } else {
-                (least, most)
-            };
-            let given = joint.drive_impulse.clamp(least, most);
-            self.bone_joints[index].drive_impulse = given;
-            if given != 0.0 {
-                match sides.get(index).and_then(Option::as_ref) {
-                    Some(pieces) => self.turn_joint_sides(pieces, given, h),
-                    None => {
-                        let turn = JointTurn::of(&joint, &self.bones);
-                        self.apply_joint_turn(&joint, &turn, given, h);
-                    }
-                }
-            }
-        }
-        self.joint_sides = sides;
     }
 
     /// Moves the skeleton's places for tissue and the hip hold off bone
@@ -1472,68 +888,6 @@ mod tests {
                 })
             });
             assert_eq!(punches, thrown, "his jab and his cross, {hanging:?} limp");
-        }
-    }
-
-    /// A muscle whose strength goes with its speed gives, in a pass, the
-    /// impulse whose own speed leaves it exactly that strong, or what it is
-    /// asked if less (`JointDrive::give_at_own_speed`): at a joint turning
-    /// either way, pushed either way, switched on fully or partly, the
-    /// impulse never passes what was asked, and where it falls short of it,
-    /// the share of their strength the speed it leaves gives the muscles
-    /// matches it.
-    #[test]
-    fn a_muscle_gives_what_its_own_speed_lets_it() {
-        let drive = JointDrive {
-            stiffness: 800.0,
-            max_torque: 200.0,
-            fastest: 15.0,
-            activation: [0.7, 0.4],
-            ..JointDrive::default()
-        };
-        let (least, most) = (-2.0, 2.0);
-        let mass = 0.5;
-        for &switched in &[false, true] {
-            for &speed in &[-12.0, -3.0, 0.0, 2.0, 9.0, 14.0, 20.0] {
-                for &applied in &[-1.5, 0.0, 0.8] {
-                    for &wanted in &[-2.0, -0.6, 0.0, 0.3, 1.2, 2.0] {
-                        let given = drive.give_at_own_speed(
-                            wanted,
-                            applied,
-                            speed,
-                            mass,
-                            (least, most),
-                            switched,
-                        );
-                        let at = speed + (given - applied) / mass;
-                        let [forward, back] = drive.can_give(at, switched, true);
-                        let case = format!(
-                            "switched {switched}, speed {speed}, applied {applied}, wanted {wanted}: gave {given:.6} at {at:.4} rad/s"
-                        );
-                        if wanted >= 0.0 {
-                            assert!(given <= wanted + 1e-9, "past what was asked; {case}");
-                            assert!(given >= -1e-9, "pulled the other way; {case}");
-                            assert!(given <= most * forward + 1e-6, "past its strength; {case}");
-                            if given < wanted - 1e-6 {
-                                assert!(
-                                    (given - most * forward).abs() < 1e-6,
-                                    "short of what it was asked and of its strength; {case}"
-                                );
-                            }
-                        } else {
-                            assert!(given >= wanted - 1e-9, "past what was asked; {case}");
-                            assert!(given <= 1e-9, "pulled the other way; {case}");
-                            assert!(given >= least * back - 1e-6, "past its strength; {case}");
-                            if given > wanted + 1e-6 {
-                                assert!(
-                                    (given - least * back).abs() < 1e-6,
-                                    "short of what it was asked and of its strength; {case}"
-                                );
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
 

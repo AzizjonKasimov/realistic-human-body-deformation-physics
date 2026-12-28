@@ -21,7 +21,7 @@
 //! (`World::hold_supports_up`), besides its feet.
 
 use super::sides::BonePiece;
-use super::soft::Softness;
+use super::soft::{Softness, KG_PER_MASS};
 use super::*;
 use crate::profile::Side;
 
@@ -77,11 +77,6 @@ const REST_SECONDS: f64 = 0.5;
 const KNEE_ON_FLOOR: f64 = 0.045;
 const FIST_ON_FLOOR: f64 = 0.040;
 
-/// How far across from the hips a foot or a knee may rest, at the most, in
-/// body heights, for its leg to bear them: about a leg's length leaning out
-/// under them (the hip joint stands 0.53 of the height up).
-const LEG_REACH: f64 = 0.55;
-
 /// How much of its flesh's thickness the floor leaves under the bone of a
 /// knee and a fist it bears, in body heights: about half, as a heel's pad
 /// keeps (`fighter.rs`, `HEEL_PAD_LOADED`), of the shin's 6 cm round the knee
@@ -93,6 +88,10 @@ const LEG_REACH: f64 = 0.55;
 const KNEE_PAD: f64 = 0.019;
 const FIST_PAD: f64 = 0.015;
 const SUPPORT_HOLDS: f64 = 2.0;
+/// How firmly, in hertz on a leg's weight, and that weight, in kilograms: about a
+/// sixth of the body (de Leva 1996: thigh 14.2%, shin 4.3%, foot 1.4% of a man's mass).
+const SUPPORT_HERTZ: f64 = 15.0;
+const LEG_MASS_KG: f64 = 0.199 * tissue::BODY_MASS_KG;
 
 /// A side-view fighter off its feet (`Mover::down`).
 #[derive(Clone, Debug, PartialEq)]
@@ -215,9 +214,6 @@ impl Down {
 pub(super) struct Rests {
     /// Its knees and fists resting there.
     supports: Vec<Support>,
-    /// Whether a foot or a knee of it rests under its hips, so that its legs
-    /// bear it.
-    legs_bear: bool,
 }
 
 /// A knee or a fist of a fighter getting up that rests on the floor.
@@ -254,18 +250,9 @@ impl World {
             .is_some_and(Down::getting_up)
     }
 
-    /// Whether side-view fighter `body` is getting up with its legs under it
-    /// (`Rests::legs_bear`).
-    pub(super) fn rises_on_its_legs(&self, body: usize) -> bool {
-        self.rests
-            .get(body)
-            .and_then(Option::as_ref)
-            .is_some_and(|rests| rests.legs_bear)
-    }
-
     /// Measures what bears each fighter getting up on the floor as this
     /// substep begins: its knees and its fists resting there, of limbs whose
-    /// muscles hold, and whether its legs are under it.
+    /// muscles hold.
     pub(super) fn measure_rests(&mut self) {
         self.rests = (0..self.bodies.len())
             .map(|body| {
@@ -276,12 +263,9 @@ impl World {
     }
 
     fn rests_of(&self, body: usize, rig: &fighter::Rig) -> Rests {
-        let hips = self.between_hip_joints(rig);
-        let under = |x: f64| (x - hips.x).abs() < LEG_REACH * rig.height;
         let near = |at: Vec2, reach: f64| self.floor_y - at.y < reach * rig.height;
         let pressed = |pad: f64| self.floor_y - pad * rig.height;
         let piece = |bone: usize| self.bone_pieces.get(bone).cloned().flatten();
-        let mut legs_bear = false;
         let mut supports = Vec::new();
         for side in Side::BOTH {
             let s = side.index();
@@ -289,19 +273,9 @@ impl World {
                 Side::Lead => (Limb::LeftLeg, Limb::LeftArm),
                 Side::Rear => (Limb::RightLeg, Limb::RightArm),
             };
-            if let Some(foot) = self.planted_foot(body, rig, side) {
-                let on: Vec<f64> = self
-                    .foot_contacts(&self.foot_holds[foot.hold], true)
-                    .into_iter()
-                    .filter(|&(_, touches)| touches)
-                    .map(|(at, _)| at.x)
-                    .collect();
-                legs_bear |= under(on.iter().sum::<f64>() / on.len() as f64);
-            }
             let knee = self.bones[rig.shins[s]].previous_a;
             if !self.limp(body, leg) && near(knee, KNEE_ON_FLOOR) {
                 if let Some(piece) = piece(rig.shins[s]) {
-                    legs_bear |= under(knee.x);
                     supports.push(Support {
                         piece,
                         end_b: false,
@@ -322,19 +296,18 @@ impl World {
                 }
             }
         }
-        Rests {
-            supports,
-            legs_bear,
-        }
+        Rests { supports }
     }
 
     /// The floor holds up each knee and fist a fighter getting up rests on,
     /// bone and flesh together, wherever its bone sinks below the pressed
-    /// flesh under it, and never pulls it down, as it holds a foot up on its
-    /// sole (`solve_foot_holds`): with nothing under its bone but flesh, a
+    /// flesh under it, and never pulls it down: with nothing under its bone but flesh, a
     /// fist was crushed into the floor and a wound on it opened again.
     pub(super) fn hold_supports_up(&mut self, h: f64) {
-        let (stiffness, damping) = self.foot_hold_spring();
+        // As firmly as a leg springs back on it, critically damped.
+        let leg = LEG_MASS_KG / KG_PER_MASS;
+        let omega = 2.0 * PI * SUPPORT_HERTZ;
+        let (stiffness, damping) = (leg * omega * omega / 2.0, 2.0 * leg * omega / 2.0);
         let most =
             SUPPORT_HOLDS * tissue::BODY_MASS_KG * self.materials.gravity * self.newtons() * h;
         let mut rests = std::mem::take(&mut self.rests);
@@ -349,9 +322,9 @@ impl World {
             } else {
                 (bone.a, bone.previous_a)
             };
-            // A fist whose wrist stands at its stop takes the floor's push
-            // with its forearm (`stopped_ends.rs`).
-            let mass = 1.0 / self.give_to_floor(&support.piece, previous);
+            let lever = subtract(previous, support.piece.centre);
+            let give = 1.0 / support.piece.mass + lever.x * lever.x / support.piece.inertia;
+            let mass = 1.0 / give;
             let speed = (place.y - previous.y) / h;
             let given = support.given;
             let impulse = Softness::of_stiffness(stiffness, damping, mass, h).impulse(
@@ -361,9 +334,9 @@ impl World {
                 given,
             );
             support.given = (given + impulse).clamp(-most, 0.0);
-            self.push_from_floor(
+            self.push_piece(
                 &support.piece,
-                previous,
+                lever,
                 Vec2 {
                     x: 0.0,
                     y: support.given - given,
@@ -436,8 +409,7 @@ pub(super) mod tests {
         assert_eq!(down.strength(), 1.0);
     }
 
-    /// A joint of a fighter whose muscles keep within its joints' ranges
-    /// (`Rig::aims_within_ranges`) is asked for the turn within its range,
+    /// A joint of a fighter is asked for the turn within its range,
     /// or for the range's nearer end (`mover::into_range`), and never for one
     /// end and then the other as the turn asked of it passes half a turn
     /// from its stance's: a boxer's rear ankle (its range -1.07 to +0.20 rad
@@ -462,15 +434,14 @@ pub(super) mod tests {
         assert_eq!(into_range(2.5, ankle), 0.20);
     }
 
-    /// A joint whose range spans more than half a turn, a shoulder's, is
-    /// turned toward its muscles' aim the way round inside its range
-    /// (`mover::round_to_range`, `World::solve_joint_drives`): a boxer's
-    /// lead shoulder (its range -2.17 to +1.83 rad) standing at +1.46,
-    /// aimed at -1.86, has 3.32 rad to turn back through its range, where
-    /// taken within a half turn it read as 2.96 the other way, out past its
-    /// high end, and its muscles drove the arm into its stop until the
-    /// shoulder slipped (`self_harm::print_self_harm`, alone, seeds 6, 32).
-    /// A turn a little past an end stays past that end.
+    /// A joint whose range spans more than half a turn, a shoulder's, is turned
+    /// toward its muscles' aim the way round inside its range
+    /// (`mover::round_to_range`): a boxer's lead shoulder (its range -2.17 to +1.83
+    /// rad) standing at +1.46, aimed at -1.86, has 3.32 rad to turn back through its
+    /// range, where taken within a half turn it read as 2.96 the other way, out past
+    /// its high end, and its muscles drove the arm into its stop until the shoulder
+    /// slipped (`self_harm::print_self_harm`, alone, seeds 6, 32). A turn a little
+    /// past an end stays past that end.
     #[test]
     fn a_shoulder_turns_toward_its_aim_inside_its_range() {
         use super::super::mover::round_to_range;

@@ -48,16 +48,10 @@ fn back_places() -> Vec<usize> {
 /// The bones of the fighter's back, from the pelvis up to the foot of the
 /// neck, with their names.
 fn back_bones(rig: &crate::simulation::fighter::Rig) -> Vec<(String, usize)> {
-    let Some(spine) = rig.spine else {
-        return vec![
-            ("lower back".to_string(), rig.lumbar),
-            ("chest".to_string(), rig.thoracic),
-        ];
-    };
     ["L5", "L4", "L3", "L2", "L1", "T10-T12", "T7-T9", "T1-T6"]
         .into_iter()
         .map(String::from)
-        .zip(spine.bones)
+        .zip(rig.spine.bones)
         .collect()
 }
 
@@ -316,35 +310,32 @@ fn print_back_bend() {
                 now.torques[k],
                 joint.drive.activation[0],
                 joint.drive.activation[1],
-                -frame.facing * posed.joint_effort(rig.hinges[place]).map_or(0.0, |effort| effort.1),
+                -frame.facing * posed.joint_stop(rig.hinges[place]).unwrap_or(0.0),
             );
         }
-        if let Some(spine) = rig.spine {
-            use crate::simulation::spine::LEVELS;
-            let turns: Vec<String> = spine
-                .joints
-                .iter()
-                .zip(&LEVELS)
-                .map(|(&joint, level)| {
-                    let turn = |world: &World| world.joint_turn(joint).unwrap_or(0.0);
-                    let turned = -frame.facing * (turn(&posed) - turn(&world));
-                    let joint = &posed.bone_joints[joint];
-                    let now = turn(&posed);
-                    let past = now - now.clamp(joint.min_angle, joint.max_angle);
-                    format!(
-                        "{} {:+.1}{}",
-                        level.name,
-                        turned.to_degrees(),
-                        if past != 0.0 {
-                            format!(" ({:+.1} past)", (-frame.facing * past).to_degrees())
-                        } else {
-                            String::new()
-                        }
-                    )
-                })
-                .collect();
-            println!("  joint by joint (deg): {}", turns.join(", "));
-        }
+        use crate::simulation::spine::LEVELS;
+        let turns: Vec<String> = (rig.spine.joints)
+            .iter()
+            .zip(&LEVELS)
+            .map(|(&joint, level)| {
+                let turn = |world: &World| world.joint_turn(joint).unwrap_or(0.0);
+                let turned = -frame.facing * (turn(&posed) - turn(&world));
+                let joint = &posed.bone_joints[joint];
+                let now = turn(&posed);
+                let past = now - now.clamp(joint.min_angle, joint.max_angle);
+                format!(
+                    "{} {:+.1}{}",
+                    level.name,
+                    turned.to_degrees(),
+                    if past != 0.0 {
+                        format!(" ({:+.1} past)", (-frame.facing * past).to_degrees())
+                    } else {
+                        String::new()
+                    }
+                )
+            })
+            .collect();
+        println!("  joint by joint (deg): {}", turns.join(", "));
         // The flesh of each part of the back against the bones it is held
         // to, each point's two by their weights.
         let bone_turn = |bone: usize| {
@@ -352,14 +343,8 @@ fn print_back_bend() {
             let (was, is) = (own(stood.bones[bone]), own(now.bones[bone]));
             libm::atan2(was.x * is.y - was.y * is.x, dot(was, is))
         };
-        let parts = match rig.spine {
-            Some(spine) => {
-                let (lower, chest) = spine.bones.split_at(crate::simulation::spine::LUMBAR);
-                [lower.to_vec(), chest.to_vec()]
-            }
-            None => [vec![rig.lumbar], vec![rig.thoracic]],
-        };
-        for (name, bones) in ["lower back", "chest"].into_iter().zip(&parts) {
+        let (lower, chest) = (rig.spine.bones).split_at(crate::simulation::spine::LUMBAR);
+        for (name, bones) in [("lower back", lower), ("chest", chest)] {
             for (layer, what) in [(TissueLayer::Muscle, "muscle"), (TissueLayer::Skin, "skin")] {
                 let carried: Vec<usize> = (0..posed.points.len())
                     .filter(|&point| {
@@ -455,7 +440,9 @@ fn print_back_standing() {
                 format!(
                     "{} aimed {:+.0} turned {:+.0} ({:+.0} N m)",
                     names[k],
-                    (-frame.facing * joint.drive.swing).to_degrees(),
+                    (-frame.facing
+                        * (world.joint_aim(rig.hinges[place]).unwrap_or(0.0) - joint.drive.aim))
+                        .to_degrees(),
                     now.turns[k].to_degrees(),
                     now.torques[k]
                 )

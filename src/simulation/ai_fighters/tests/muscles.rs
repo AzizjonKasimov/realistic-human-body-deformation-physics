@@ -1,5 +1,5 @@
 //! Whether the muscles of a fighter the AI moves give what their joints ask of
-//! them (`World::solve_joint_drives`). Found with `print_leaning`'s `RP_MOVES`
+//! them (`World::command_muscles`). Found with `print_leaning`'s `RP_MOVES`
 //! and `tools/motion/mujoco/same_start.py` (2026-12-20, the user: "there are
 //! too many falls"): the AI's hips and ankles gave half to four fifths of what
 //! its aims asked, where the MuJoCo copy it practised in gave all of it, and
@@ -17,13 +17,9 @@ const LEGS: [usize; 6] = [7, 8, 9, 13, 14, 15];
 
 /// Whether a side of the world holds a bone of the leg with these joints off
 /// it by its flesh (`World::hold_limbs_off_the_sides`). The side pushes the
-/// bone back once the joints and their muscles are solved, so where it does,
-/// the joint ends each pass turned otherwise than its muscles worked against,
-/// and what they gave tells of the side: over twelve check fights the ankles
-/// gave 1.15 of what was asked on the steps, one in 200, on which a side held
-/// their foot, or 0.76 with the side's push before the muscles, and 0.99 on
-/// all other steps either way (2026-12-22). So those steps are measured apart,
-/// by `an_ais_legs_give_it_with_their_backs_to_a_side_too`.
+/// bone back once the joints and their muscles are solved, so those steps, one in 200
+/// of a fight, are measured apart, by
+/// `an_ais_legs_give_it_with_their_backs_to_a_side_too`.
 fn a_side_holds(world: &World, joints: [usize; 3]) -> bool {
     joints.iter().any(|&joint| {
         let joint = world.bone_joints[joint];
@@ -74,7 +70,6 @@ fn given_of_asked(
     steps: usize,
     input: impl Fn(usize) -> InputState,
 ) -> [Given; 2] {
-    let newton_metres = world.newton_metres();
     let h = world.materials.fixed_dt / world.materials.substeps as f64;
     let dt = world.materials.fixed_dt;
     let mut measured = [Given::default(); 2];
@@ -85,14 +80,11 @@ fn given_of_asked(
             let held = [0, 3]
                 .map(|leg| a_side_holds(&world, [0, 1, 2].map(|at| rig.hinges[LEGS[leg + at]])));
             for (leg, &place) in LEGS.iter().enumerate() {
-                let joint = world.bone_joints[rig.hinges[place]];
-                let turn = JointTurn::of(&joint, &world.bones);
-                let angle =
-                    wrap_angle(turn.angle - joint.rest_angle - joint.drive.aim - joint.drive.swing);
-                let speed = turn.speed(&world.bones, h);
-                let asked = -(joint.drive.stiffness * angle
-                    + joint.drive.damping * (speed - joint.drive.swing_speed));
-                let given = joint.drive_impulse / (newton_metres * h);
+                let index = rig.hinges[place];
+                let joint = world.bone_joints[index];
+                let speed = JointTurn::of(&joint, &world.bones).speed(&world.bones, h);
+                let asked = world.joint_asked(index).expect("a skeleton's joint");
+                let given = world.joint_torque(index);
                 if speed.abs() < 0.3 && asked.abs() < 0.6 * joint.drive.max_torque {
                     let of = &mut measured[usize::from(held[leg / 3])];
                     of.together[leg % 3] += asked * given;
@@ -150,12 +142,12 @@ fn print_legs_given() {
     println!("together: {:.3?} on {:?}", all.share(), all.steps);
 }
 
-/// The AI's legs give what their aims ask of them, as the MuJoCo copy's do;
-/// switched on only as far as one more round of the solver would bring them,
+/// The AI's legs give what their aims ask of them, as the MuJoCo copy's do:
+/// what they do not is while they switch on, and near their strength. On joints solved
+/// one by one, switched on only as far as one more round of the solver would bring them,
 /// the hips gave 0.87 and the ankles 0.63 to 0.71 (2026-12-20). Judged from sixteen
-/// fights together: of 48 on each of two sound bodies, sixteen together gave 0.84 to
-/// 0.92 at each joint, eight 0.82 to 0.93, and one alone 0.58 to 1.01
-/// (`print_legs_given`, 2026-12-28).
+/// fights together: of 48, sixteen together gave 0.96 to 0.99 at each joint, and one
+/// alone 0.76 to 1.00 (`print_legs_given`, 2026-12-28).
 #[test]
 fn an_ais_legs_give_what_they_are_asked() {
     let mut given = Given::default();
@@ -170,19 +162,16 @@ fn an_ais_legs_give_what_they_are_asked() {
             "the {name} were measured on {steps} steps only"
         );
         assert!(
-            (0.8..1.1).contains(&share),
+            (0.92..1.02).contains(&share),
             "the {name} gave {share:.2} of what they were asked"
         );
     }
 }
 
 /// With its back to a side of the world too, where the side holds a foot and
-/// pushes it as the muscles turn it, an AI's legs give near what they are
-/// asked. The limits are wider than in the open for that push: over nine
-/// such plays the ankles gave 1.06, and one play alone up to 1.23; over 36 on the
-/// skeleton solved whole 0.86, and one play alone from 0.58 to 0.97 (2026-12-27).
-/// Without the fix the first test is for, three gave 1.29 at the ankles and 0.80
-/// at the knees (2026-12-22).
+/// pushes it as the muscles turn it, an AI's legs give what they are
+/// asked: 0.98 to 1.00 at each joint (2026-12-28). On joints solved one by one, the
+/// ankles gave 1.29 of it at first (2026-12-22).
 #[test]
 fn an_ais_legs_give_it_with_their_backs_to_a_side_too() {
     let mut held = Given::default();
@@ -194,7 +183,7 @@ fn an_ais_legs_give_it_with_their_backs_to_a_side_too() {
     for ((name, share), steps) in ["hips", "knees", "ankles"].iter().zip(share).zip(steps) {
         assert!(steps >= 60, "a side held the {name} on {steps} steps only");
         assert!(
-            (0.8..1.2).contains(&share),
+            (0.92..1.02).contains(&share),
             "the {name} gave {share:.2} of what they were asked"
         );
     }
@@ -278,7 +267,6 @@ fn ankles_in_a_fight(seed: u64) -> [[Ankles; 3]; 2] {
     let steps = 660;
     let (_, _, fight) = fight_play(seed, steps);
     let mut world = fighters();
-    let newton_metres = world.newton_metres();
     let (dt, h) = (
         world.materials.fixed_dt,
         world.materials.fixed_dt / world.materials.substeps as f64,
@@ -307,7 +295,7 @@ fn ankles_in_a_fight(seed: u64) -> [[Ankles; 3]; 2] {
         let stages = world.traced_stages();
         let pulled = stages
             .iter()
-            .filter(|stage| stage.phase == "joint muscles")
+            .filter(|stage| stage.phase == "joints")
             .map(|stage| stage.call)
             .max()
             .unwrap_or(usize::MAX);
@@ -315,13 +303,10 @@ fn ankles_in_a_fight(seed: u64) -> [[Ankles; 3]; 2] {
             if index < 60 || !world.ai_moving(body) {
                 continue;
             }
+            let (asked, given) = (world.joint_asked(joint), world.joint_torque(joint));
+            let asked = asked.expect("a skeleton's joint");
             let joint = world.bone_joints[joint];
-            let turn = JointTurn::of(&joint, &world.bones);
-            let angle =
-                wrap_angle(turn.angle - joint.rest_angle - joint.drive.aim - joint.drive.swing);
-            let speed = turn.speed(&world.bones, h);
-            let asked = -(joint.drive.stiffness * angle
-                + joint.drive.damping * (speed - joint.drive.swing_speed));
+            let speed = JointTurn::of(&joint, &world.bones).speed(&world.bones, h);
             if speed.abs() >= 0.3 || asked.abs() >= 0.6 * joint.drive.max_torque {
                 continue;
             }
@@ -343,7 +328,7 @@ fn ankles_in_a_fight(seed: u64) -> [[Ankles; 3]; 2] {
                 _ => 0,
             };
             let of = &mut ankles[side][stands];
-            of.together += asked * joint.drive_impulse / (newton_metres * h);
+            of.together += asked * given;
             of.squares += asked * asked;
             of.steps += 1;
             for stage in stages.iter().filter(|stage| stage.call > pulled) {

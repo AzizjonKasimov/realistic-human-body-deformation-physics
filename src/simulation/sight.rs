@@ -153,7 +153,7 @@ impl World {
         let rig = self.bodies.get(body)?.fighter.as_ref()?;
         [rig.pelvis, rig.cervical, rig.skull]
             .into_iter()
-            .chain(rig.back_bones())
+            .chain(rig.spine.bones)
             .chain(rig.thighs)
             .chain(rig.upper_arms)
             .chain(rig.forearms)
