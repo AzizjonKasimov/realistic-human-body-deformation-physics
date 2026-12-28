@@ -2,6 +2,13 @@
 
 What each version of Human Physics changed, newest first. The game shows its version on the start screen and in its bottom-left corner, and every Short made from the game shows the version it was made with. Only the newest version is online.
 
+## v0.42.1 (2026-12-28)
+
+- The pause after you press Start is about half as long: 0.7 seconds on a fast computer, before 1.4, and 3.3 seconds on one four times slower, before 7.4.
+- A boxer's head weighs on his neck, as a real one does. Before, forces left over from building his body held it up, so it weighed nothing: in Fist of Newton since v0.35, in the sandbox since v0.42.
+- He boxes, falls and gets hurt as before. In 6,000 test blows a bone broke in 1,021, before in 1,022.
+- The old way of moving a boxer, one joint after the other, is gone from the engine. One skeleton does it all now.
+
 ## v0.42 (2026-12-28)
 
 - The sandbox's boxer and the boxers in Fist of Newton are the same now: one body and one AI, built and improved in one place. Before, each had things the other did not.
