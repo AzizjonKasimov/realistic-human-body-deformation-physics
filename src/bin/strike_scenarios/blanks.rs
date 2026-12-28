@@ -39,7 +39,7 @@ impl Written {
     pub(crate) fn play(&self, values: &[(&str, &str)]) -> Result<Play, String> {
         let spec = fill(self.spec(), values)?;
         Ok(match self {
-            Written::Strike(_) => Play::Swing(Strike::parse(&spec)?, None),
+            Written::Strike(_) => read_swing(&spec)?,
             Written::Gesture(_) => Play::Gesture(Gesture::parse(&spec)?),
         })
     }
@@ -56,6 +56,14 @@ impl Written {
         }
         Ok(names)
     }
+}
+
+/// A swing, or two with ` then ` between, as a play writes them (`--list`).
+pub(crate) fn read_swing(spec: &str) -> Result<Play, String> {
+    Ok(match spec.split_once(" then ") {
+        Some((first, next)) => Play::Swing(Strike::parse(first)?, Some(Strike::parse(next)?)),
+        None => Play::Swing(Strike::parse(spec)?, None),
+    })
 }
 
 /// What is written inside each blank of `spec`, in order.

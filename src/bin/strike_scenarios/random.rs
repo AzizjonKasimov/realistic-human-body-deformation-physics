@@ -240,6 +240,31 @@ impl Draw {
     }
 }
 
+/// The first `count` random blows of `seed` with `tools`, as they are drawn, and
+/// the body they aim at.
+fn random_draws(count: usize, seed: u64, tools: &[rp::ToolMode]) -> (Targets, Vec<Draw>) {
+    let targets = Targets::new();
+    let mut dice = Dice(seed);
+    let draws = (0..count)
+        .map(|_| random_draw(&mut dice, &targets, tools))
+        .collect();
+    (targets, draws)
+}
+
+/// The plays `--random count --seed seed` plays with `tools`.
+pub(crate) fn random_plays(count: usize, seed: u64, tools: &[rp::ToolMode]) -> Vec<Play> {
+    let (targets, draws) = random_draws(count, seed, tools);
+    draws.iter().map(|draw| draw.play(&targets)).collect()
+}
+
+/// The option that plays `play` again.
+pub(crate) fn play_option(play: &Play) -> String {
+    match play {
+        Play::Swing(..) => format!("--strike \"{play}\""),
+        Play::Gesture(_) => format!("--gesture \"{play}\""),
+    }
+}
+
 /// The most plays a shrink may play: enough to halve each of the play's
 /// numbers several times.
 const SHRINK_BUDGET: usize = 40;
@@ -443,11 +468,7 @@ pub(crate) fn random_blows(
     share: &Share,
 ) {
     let started = Instant::now();
-    let targets = Targets::new();
-    let mut dice = Dice(seed);
-    let draws: Vec<Draw> = (0..count)
-        .map(|_| random_draw(&mut dice, &targets, tools))
-        .collect();
+    let (targets, draws) = random_draws(count, seed, tools);
     let plays: Vec<Play> = draws.iter().map(|draw| draw.play(&targets)).collect();
     let names: Vec<&str> = tools.iter().map(|&tool| tool_name(tool)).collect();
     let set = format!(
@@ -527,10 +548,6 @@ pub(crate) fn random_blows(
         .expect("write random CSV");
     }
 
-    let option = |play: &Play| match play {
-        Play::Swing(..) => format!("--strike \"{play}\""),
-        Play::Gesture(_) => format!("--gesture \"{play}\""),
-    };
     let mut report = format!(
         "Random blows: {} plays from seed {seed} ({}), in {:.0} s\n",
         played.len(),
@@ -602,7 +619,7 @@ pub(crate) fn random_blows(
         shrunk.get(&label).map(|(draw, tries)| {
             format!(
                 "    simplest still breaking it, found in {tries} plays: {}\n",
-                option(&draw.play(&targets))
+                play_option(&draw.play(&targets))
             )
         })
     };
@@ -618,7 +635,7 @@ pub(crate) fn random_blows(
             report.push_str(&format!(
                 "  {rule} in {} plays; e.g. {}: {}\n",
                 breaking.len(),
-                option(&breaking[0].play),
+                play_option(&breaking[0].play),
                 breaking[0]
                     .broken
                     .iter()
@@ -667,7 +684,7 @@ pub(crate) fn random_blows(
                     .expect("it tripped");
                 report.push_str(&format!(
                     "    {} from frame {frame}: {what}\n",
-                    option(&run.play)
+                    play_option(&run.play)
                 ));
             }
         }

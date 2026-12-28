@@ -20,7 +20,7 @@ mod why;
 
 pub use bare::{bare_bones, shown, shows_through_whole_skin, BareBone, Shown};
 pub use blame::{blame, blame_by_step, Blame, BlameTarget, PhasePush};
-pub use digest::digest;
+pub use digest::{digest, motion_digest};
 pub use follow::{follow_bone, followed_phases, tied_flesh};
 pub use joints::{bent_joints, follow_joint, followed_joint, joint_lines, BentJoint};
 pub use names::{

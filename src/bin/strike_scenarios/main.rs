@@ -12,7 +12,9 @@
 //!   --strike TOOL:U0,V0:U1,V1[:power=P][:frames=N][:settle=N]
 //!                                     play one custom swing (body coordinates) and
 //!                                     print its injuries and how steady the tool
-//!                                     was; with --sweep, their spread
+//!                                     was; with --sweep, their spread; a second
+//!                                     swing follows after ` then `, as --list
+//!                                     writes it
 //!   --gesture TOOL:U,V[:STEP...]      the same for a gesture played the way the
 //!                                     app is (steps: U,V/N, down, up, wait=N,
 //!                                     jab, cross, step=in, step=out);
@@ -135,6 +137,21 @@
 //!                                     with RP_AIS=FOLDER, the fighters are
 //!                                     moved by the AIs in FOLDER (a training
 //!                                     run's ais/) in place of those built in
+//!   --fingerprints                    instead, play a fixed set of plays (every
+//!                                     scenario, some hard blows, random blows with
+//!                                     every tool, random fights) and write how
+//!                                     each went on every step, to the last digit,
+//!                                     in a few letters (fingerprints.txt)
+//!   --against LIST                    instead, play every play of such a list, or
+//!                                     those --only names, as the build that wrote
+//!                                     it did, and say which come out otherwise,
+//!                                     from which step on, and how to play each
+//!                                     again (same_play_report.txt); exits 1 when
+//!                                     one does (tools\same_play.ps1)
+//!   --each-setting                    instead, change each setting of `Materials`
+//!                                     by itself, or those --only names, and say
+//!                                     which change no play any more
+//!                                     (each_setting_report.txt, each_setting.csv)
 //!   --set NAME=VALUE[,NAME=VALUE...]  change any setting of `Materials` from its
 //!                                     default for every world played (gravity,
 //!                                     bone_tie_hertz, ...), to try a value
@@ -222,6 +239,8 @@
 mod blanks;
 mod diff;
 mod dump;
+mod each_setting;
+mod fingerprints;
 mod grid;
 mod inspect;
 mod moved;
@@ -311,6 +330,12 @@ struct Options {
     /// Random fights between side-view fighters to play instead, from the
     /// same seed.
     side_fights: Option<usize>,
+    /// The fixed set of plays' fingerprints instead, and the list of them that
+    /// another build made, to play again and compare.
+    fingerprints: bool,
+    against: Option<PathBuf>,
+    /// Each setting changed in turn instead.
+    each_setting: bool,
     seed: u64,
     tools: Vec<rp::ToolMode>,
     /// Whether `--tools` named them, or they are the random blows' own.
@@ -446,6 +471,30 @@ fn main() {
             side_fights::side_fights(count, options.seed, &output_dir, &options.share);
         }
         return;
+    }
+    if options.each_setting {
+        match each_setting::each_setting(&options.only, &output_dir) {
+            Ok(true) => return,
+            Ok(false) => process::exit(1),
+            Err(message) => {
+                eprintln!("{message}");
+                process::exit(2);
+            }
+        }
+    }
+    if options.fingerprints {
+        let Some(list) = &options.against else {
+            fingerprints::fingerprints(&output_dir);
+            return;
+        };
+        match fingerprints::against(list, &options.only, &output_dir) {
+            Ok(true) => return,
+            Ok(false) => process::exit(1),
+            Err(message) => {
+                eprintln!("{message}");
+                process::exit(2);
+            }
+        }
     }
 
     let selected: Vec<Scenario> = match options.custom {
@@ -600,6 +649,9 @@ fn parse_options() -> Result<Options, String> {
         random: None,
         wild: None,
         side_fights: None,
+        fingerprints: false,
+        against: None,
+        each_setting: false,
         seed: 1,
         tools_named: false,
         tools: vec![
@@ -784,6 +836,15 @@ fn parse_options() -> Result<Options, String> {
                 options.side_fights = Some(count.parse().map_err(|_| {
                     format!("--side-fights takes a number of fights, got `{count}`")
                 })?);
+            }
+            "--fingerprints" => options.fingerprints = true,
+            "--each-setting" => options.each_setting = true,
+            "--against" => {
+                let list = args
+                    .next()
+                    .ok_or("--against needs a list of fingerprints")?;
+                options.fingerprints = true;
+                options.against = Some(PathBuf::from(list));
             }
             "--seed" => {
                 let seed = args.next().ok_or("--seed needs a number")?;

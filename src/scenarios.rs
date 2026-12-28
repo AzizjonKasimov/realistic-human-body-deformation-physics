@@ -5,6 +5,7 @@
 //! play them from here, so a scenario plays the same everywhere, in the
 //! browser build too.
 
+use std::cell::RefCell;
 use std::fmt;
 use std::sync::OnceLock;
 
@@ -21,14 +22,23 @@ pub use plays::scenarios;
 /// world a scenario, a random blow, or a moved-body test plays on.
 static SETTINGS: OnceLock<Vec<(String, String)>> = OnceLock::new();
 
-/// The sandbox's boxer ([`create_lone_boxer`]) built from `materials`: a copy of
-/// the one built from them first (`simulation/kept.rs`). The checks play
-/// thousands of runs from the same body, and building it took half of a random
-/// blow and most of the self-test.
+thread_local! {
+    /// The settings that stand in their place on this thread ([`with_settings`]).
+    static SETTINGS_HERE: RefCell<Option<Vec<(String, String)>>> = const { RefCell::new(None) };
+}
+
+/// The sandbox's boxer ([`create_lone_boxer`]) built from `materials` with the
+/// settings given: a copy of the one built from them first
+/// (`simulation/kept.rs`). The checks play thousands of runs from the same body,
+/// and building it took half of a random blow and most of the self-test.
 pub fn settled_body(materials: Materials) -> World {
-    static BODIES: KeptBodies<Materials> = KeptBodies::new();
+    // The settings given are laid over those the AI brings, so the materials
+    // alone do not say which body they make.
+    static BODIES: KeptBodies<(Materials, Vec<(String, String)>)> = KeptBodies::new();
     BODIES
-        .get(materials, || create_lone_boxer(materials))
+        .get((materials, settings_given()), || {
+            create_lone_boxer(materials)
+        })
         .clone()
 }
 
@@ -38,23 +48,32 @@ pub fn use_settings(settings: Vec<(String, String)>) {
     let _ = SETTINGS.set(settings);
 }
 
+/// Does `work` as if the tools had been given `settings` in place of their own,
+/// on this thread alone: a tool can so play many settings at once, a thread each
+/// (`strike_scenarios --each-setting`). Every body built meanwhile has them, those
+/// too that are laid down beside the AI (`src/trained/free_settings.txt`).
+pub fn with_settings<T>(settings: Vec<(String, String)>, work: impl FnOnce() -> T) -> T {
+    let before = SETTINGS_HERE.with(|here| here.borrow_mut().replace(settings));
+    let done = work();
+    SETTINGS_HERE.with(|here| *here.borrow_mut() = before);
+    done
+}
+
 /// The settings the tools were given, as `(NAME, VALUE)` pairs: none for
 /// the game, which gives none.
 pub fn settings_given() -> Vec<(String, String)> {
-    SETTINGS.get().cloned().unwrap_or_default()
+    SETTINGS_HERE
+        .with(|here| here.borrow().clone())
+        .or_else(|| SETTINGS.get().cloned())
+        .unwrap_or_default()
 }
 
 /// The settings the tools were given, as `NAME=VALUE` items.
 pub fn settings_used() -> Vec<String> {
-    SETTINGS
-        .get()
-        .map(|settings| {
-            settings
-                .iter()
-                .map(|(name, value)| format!("{name}={value}"))
-                .collect()
-        })
-        .unwrap_or_default()
+    settings_given()
+        .iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect()
 }
 
 /// The default materials with the settings the tools were given. The
@@ -63,9 +82,7 @@ pub fn set_materials() -> Materials {
     #[allow(unused_mut)]
     let mut materials = Materials::default();
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(settings) = SETTINGS.get() {
-        crate::apply_settings(&mut materials, settings).expect("settings checked when given");
-    }
+    crate::apply_settings(&mut materials, &settings_given()).expect("settings checked when given");
     materials
 }
 
@@ -2359,6 +2376,26 @@ mod tests {
             format!("{:?}", fresh.stats()),
             format!("{:?}", copy.stats())
         );
+    }
+
+    /// Settings given to one thread are its bodies' alone, a value that is the
+    /// engine's own default too, over which the AI's file lays another: bodies are
+    /// kept once built, and one must not be taken for the other.
+    #[test]
+    fn settings_given_to_one_thread_are_its_own() {
+        let depth = || settled_body(set_materials()).materials().rock_depth;
+        let (in_play, default) = (depth(), Materials::default().rock_depth);
+        assert_ne!(
+            in_play, default,
+            "the AI's file no longer changes rock_depth: take another setting"
+        );
+        let given = vec![("rock_depth".to_string(), default.to_string())];
+        let (here, elsewhere) = with_settings(given, || {
+            let other = std::thread::scope(|scope| scope.spawn(depth).join());
+            (depth(), other.expect("a body"))
+        });
+        assert_eq!((here, elsewhere, depth()), (default, in_play, in_play));
+        assert!(settings_given().is_empty());
     }
 
     /// A gesture tells him his moves: `jab` and `cross` fire on the step after

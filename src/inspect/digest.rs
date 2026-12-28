@@ -1,7 +1,8 @@
 //! A fingerprint of where everything in a world is, to tell two runs that
 //! should have simulated alike apart: the app's capture mode prints one, and
 //! `tools\capture.ps1` checks that a play comes out the same in every window
-//! size it captures.
+//! size it captures; and `tools\same_play.ps1` tells by them whether two
+//! versions of the engine play alike.
 
 use crate::{Vec2, World};
 
@@ -9,6 +10,24 @@ use crate::{Vec2, World};
 /// motion, the blood pools, the tool's pose, and the injury counts: any
 /// difference at all between two worlds changes it, almost surely.
 pub fn digest(world: &World) -> u64 {
+    let mut hash = motion(world);
+    // Every count and the blood lost, floats written exactly.
+    for byte in format!("{:?}", world.stats()).bytes() {
+        hash.byte(byte);
+    }
+    hash.0
+}
+
+/// [`digest`] without the injury counts: the same for two versions of the
+/// engine that move everything alike, though one names a count otherwise or
+/// keeps one the other does not.
+pub fn motion_digest(world: &World) -> u64 {
+    motion(world).0
+}
+
+/// The place and motion of every point, bone, and drop, the blood pools, and
+/// the tool's pose.
+fn motion(world: &World) -> Fnv {
     let mut hash = Fnv(0xcbf2_9ce4_8422_2325);
     for point in world.points() {
         hash.vec(point.position);
@@ -37,11 +56,7 @@ pub fn digest(world: &World) -> u64 {
         hash.vec(pose.center);
         hash.vec(pose.heading);
     }
-    // Every count and the blood lost, floats written exactly.
-    for byte in format!("{:?}", world.stats()).bytes() {
-        hash.byte(byte);
-    }
-    hash.0
+    hash
 }
 
 struct Fnv(u64);
