@@ -1032,6 +1032,29 @@ impl World {
         }
     }
 
+    /// What the flesh of body `body`, a new fighter whose skeleton stood still until now,
+    /// pushes each of its hinges with, up its turn, in newton metres: the pull of its
+    /// skin and all that a rigid copy of it lacks (`skeleton_export.rs`). A long muscle's
+    /// joints each count by the share of a bend they take.
+    #[cfg(test)]
+    pub(super) fn flesh_turns(&self, body: usize) -> [f64; 16] {
+        let one = self.one_skeleton.as_ref().expect("on its skeleton");
+        let f = one.fighters.iter().position(|on| on.body == body);
+        let f = f.expect("a fighter");
+        let fighter = &one.solved.fighters[f];
+        one.fighters[f].hinges.map(|hinge| match hinge.pulls {
+            Pulls::Joint(j) => fighter.pushed[j],
+            Pulls::LongMuscle(long) => {
+                let first: usize = (fighter.model.long_muscles[..long].iter())
+                    .map(|before| before.over.len())
+                    .sum();
+                let over = fighter.model.long_muscles[long].over.iter().enumerate();
+                over.map(|(at, &(j, _))| spine::share_of_region(first + at) * fighter.pushed[j])
+                    .sum()
+            }
+        })
+    }
+
     /// How far each shoulder of body `body` has slid over its chest from where
     /// it was built, in metres, how fast it slides, and how hard its muscles
     /// push it along, in newtons, the lead side's first.

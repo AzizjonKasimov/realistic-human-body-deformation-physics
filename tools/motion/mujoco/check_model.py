@@ -22,7 +22,7 @@ import mujoco
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fighter_env import BODY_PARTS, FIGHT, JOINTS, STEPS_PER_ACTION, Fighter  # noqa: E402
+from fighter_env import ACT, BODY_PARTS, FIGHT, JOINTS, STEPS_PER_ACTION, Fighter  # noqa: E402
 
 NAMES = (
     ["hips height", "hips fwd", "hips up", "pelvis lean", "chest lean"]
@@ -74,7 +74,7 @@ def main():
 
     f = Fighter(args.folder)
     f.reset_stance()
-    seen = f.observation(None, 0, 0.0, np.zeros(20, dtype=np.float32))[:FIGHT]
+    seen = f.observation(None, 0, 0.0, np.zeros(ACT, dtype=np.float32))[:FIGHT]
     engine = np.array(f.meta["observation"], dtype=np.float32)
     diff = np.abs(seen - engine)
     print(f"Standing, the copy's inputs against the engine's: largest difference {diff.max():.2e} ({NAMES[int(diff.argmax())]})")

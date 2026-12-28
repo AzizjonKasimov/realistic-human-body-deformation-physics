@@ -31,12 +31,9 @@ slides forward and up and turns, every joint turns about the same axis):
   arm hangs on a shoulder blade, a body of its own that slides on the chest
   within its range, pushed by a force the gym works out from its muscles and the
   trunk's turning (`fighter_env.Shoulders`) in place of a servo;
-- the soles are two spheres each, heel and ball, gripping with the engine's
-  floor grip (0.9, `Materials::floor_grip`): on stiff feet (the export's
-  `rest_m`) round each end of the foot's
-  bone, as wide as the height the engine's hold bears that end from;
-  otherwise where the flesh of the lead foot's sole meets the floor in the
-  stance, the heel's touching nothing (`HEEL_TOUCHES`). Each of the trunk's
+- the soles are two spheres each, gripping with the engine's floor grip (0.9,
+  `Materials::floor_grip`): round each end of the foot's bone, heel and ball, as wide as
+  the height the foot bears that end from (the export's `rest_m`). Each of the trunk's
   bones is a capsule set forward of it, its front where the skin lies (the
   export's `skin_across_m`), since the spine runs along the back
   (`trunk_capsule`); every other bone is a capsule as thick as its skin lies
@@ -95,8 +92,6 @@ MUSCLE_TIME = 0.02
 # The physics' own step: four for each of the engine's 60 steps a second,
 # as the engine's substeps; 8 for each of the AI's 30 actions a second.
 TIMESTEP = 1.0 / 240.0
-# The sole's spheres: how thick, in metres.
-SOLE_RADIUS = 0.012
 # How firmly a joint stops at the ends of its range and the floor bears what
 # lies on it: within the two steps MuJoCo allows at least (`solref`), nearly all
 # of it at once (`solimp`). MuJoCo's own are 3 to 18 times softer: in the game a
@@ -192,9 +187,18 @@ BACK_JOINTS = {"lower_back", "middle_back"}
 # and the chest tore several times as often as it had.
 NECK_DAMPING = 0.375
 NECK_JOINTS = {"neck", "head"}
-# How far a soft-pinned joint (the export's `pin`) may part before it stops,
-# in metres: the engine's soft hold has no stop, but its fibres tear long
-# before this.
+# How stiffly, in hertz, and how damped the neck's two joints give along the neck and
+# across it, about the mass their two pieces put on them (the export's `pin`). A real
+# neck is a column of small joints and soft tissue, through which the head moves almost
+# freely for the 10 ms of a punch (a crash-test dummy's head thrown 58 g and turned
+# 6,343 rad/s² by Olympic boxers' straight punches, about a free head's, Walilko, Viano
+# and Bir 2005). Held at 60 Hz, twice critically damped, the engine's head took 35 g and
+# 3,705 rad/s² of a 16 N s blow at the jaw, where free it would take 76 g and 9,765, the
+# neck carrying most of the blow (2026-12-17, `print_head_impulse`).
+NECK_GIVES_HERTZ, NECK_GIVES_DAMPED = 17.0, 1.0
+# How far they may give before they stop, in metres: the flesh round a real one's fibres
+# tear long before this. (The game's stop sooner along the neck,
+# `Materials::neck_pin_room_mm`.)
 PIN_ROOM = 0.05
 # The joints whose muscles weaken with speed (`muscle_speed_strength`) and,
 # in the pair, switch on and off (`muscle_activation`) as the engine's do,
@@ -214,22 +218,6 @@ PIN_ROOM = 0.05
 # practice learned to lean on; with them, 4.5 to 6.1 against 5.1 to 5.2.
 SPEED_STRENGTH_JOINTS = [0, 1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
 SWITCHING_JOINTS = list(range(16))
-# Whether the heel's sphere touches the floor. With a hard heel to rock on,
-# the copy's lead foot stepped 11 cm forward as the 3.4-million-sample AI
-# crossed, its hips going forward, where the engine's foot slid 4 cm back
-# and its hips went back at 0.18 m/s; without it the copy's went back at
-# 0.10 (`replay_ai.py`, 2026-12-14). With the leg rules too, the engine's
-# random keys found the longer practice's AI worse in the copy as in the
-# engine (a fighter-minute's head turning 82 to 64 rad/s, the engine's 94 to
-# 41), where the copy without the three had found it no worse (95 to 97).
-# The engine's lead heel does bear weight, mostly through its soft flesh
-# (about 0.2 of the body's weight, its hold 0.06 to 0.1; `foot_loads.py`):
-# a heel, hard or soft (a 0.03 s contact), brought the copy's loads nearer
-# (the rear foot's 60% standing to 64 and 68%, the engine's 66%), but made
-# its steps in the AIs' own moves, replayed open loop, longer still than
-# the engine's (the 3.4-million-sample AI's step in 87 and 105 cm against
-# 84 without a heel and the engine's 55), so none is built in.
-HEEL_TOUCHES = False
 # The sparring partner: how far apart the two fighters' stand points are as
 # built, in body heights (the game's, `view::FIGHTER_SPACING`); its head's
 # springs (N/m, N s/m) and mass (kg, a head and a neck); its guard's
@@ -336,7 +324,7 @@ def main():
     rig = s["rig"]
     hinges = [next(j for j in joints if j["index"] == index) for index in rig["hinges"]]
 
-    # Each bone's ends in the copy's world as the fighter stands settled.
+    # Each bone's ends in the copy's world as the fighter stands.
     ends = {i: (own_to_world(b["a"], H), own_to_world(b["b"], H)) for i, b in bones.items()}
 
     # A back of vertebrae: its joints, each a hinge of the copy beside the
@@ -414,39 +402,10 @@ def main():
             turning += ir + mr * np.sum((cr - centre) ** 2)
         pieces[chest] = (total, centre, turning)
 
-    # The soles. On stiff feet (the export's `rest_m`) the engine's hold
-    # bears each end of a foot's bone, heel and ball, from its own height above
-    # the floor, whatever the foot's pitch: a sphere round each end, as wide as
-    # that height, touches the floor where the hold begins to bear. Otherwise,
-    # where the lead foot's flesh meets the floor, heel and ball, in the foot
-    # bone's own frame (from its first end, along it), so that both feet stand
-    # on the same soles however the stance pitches them.
+    # The soles: a foot bears each end of its bone, heel and ball, from its own height
+    # above the floor, whatever its pitch: a sphere round each end, as wide as that.
     lead_foot, rear_foot = rig["feet"]
-    rests = {f["bone"]: f.get("rest_m") for f in s["feet"]}
-    firm = all(rests.get(foot) for foot in (lead_foot, rear_foot))
-    sole = next(f for f in s["feet"] if f["bone"] == lead_foot)
-    fa, fb = ends[lead_foot]
-    along = (fb - fa) / np.linalg.norm(fb - fa)
-    up = np.array([-along[2], 0.0, along[0]])
-    sole_points = []
-    for x in sole["sole_span"]:
-        floor_point = np.array([x * H, 0.0, 0.0])
-        # The sphere's centre a radius above the floor point, in the bone's frame.
-        centre_world = floor_point + np.array([0.0, 0.0, SOLE_RADIUS])
-        rel = centre_world - fa
-        sole_points.append((float(rel @ along), float(rel @ up)))
-
-    def sole_world(foot: int):
-        a, b = ends[foot]
-        if firm:
-            return [a, b]
-        along = (b - a) / np.linalg.norm(b - a)
-        up = np.array([-along[2], 0.0, along[0]])
-        return [a + u * along + v * up for u, v in sole_points]
-
-    def sole_radius(foot: int, at: int) -> str:
-        return f"{float(rests[foot][at]):.6f}" if firm else f"{SOLE_RADIUS}"
-
+    rests = {f["bone"]: f["rest_m"] for f in s["feet"]}
     friction_feet = s["materials"]["floor_grip"]
     friction_rest = s["materials"]["floor_friction"]
     # A whole foot's toes, which bend at its ball on a spring.
@@ -658,23 +617,19 @@ def main():
                 way = way / np.linalg.norm(way)
                 out.append(f'{inner}<joint name="{prefix}{HINGE_NAMES[k]}_seat" type="slide" axis="{fmt(way)}" range="-0.3 0.3" actuatorfrclimited="false"/>')
             hinge = HINGE_NAMES[k]
-            # A head or neck joint the engine holds at its own soft rate
-            # (`Materials::neck_pin_hertz`): two slides at its anchor, along
-            # the main ways of the mass its two pieces put there, each a
-            # spring and damper as stiff as the engine's soft hold stands for
-            # (that mass times the rate squared; twice the damping ratio
-            # times the rate times that mass), so the struck head moves on
-            # its neck as in the engine.
+            # The neck's two joints give (`NECK_GIVES_HERTZ`): two slides at
+            # each one's anchor, along the main ways of the mass its two pieces
+            # put there, each a spring and damper on that mass.
             pin = h.get("pin")
             if pin:
-                omega = 2.0 * np.pi * pin["hertz"]
+                omega = 2.0 * np.pi * NECK_GIVES_HERTZ
                 masses, ways = np.linalg.eigh(np.array(pin["mass_kg"], dtype=float))
                 for n in range(2):
                     mass, way = masses[n], ways[:, n]
                     out.append(
                         f'{inner}<joint name="{prefix}{hinge}_pin{n}" type="slide" axis="{fmt(np.array([way[0], 0.0, way[1]]))}" '
                         f'range="{-PIN_ROOM:g} {PIN_ROOM:g}" stiffness="{mass * omega * omega:.6g}" '
-                        f'damping="{2.0 * pin["damping_ratio"] * omega * mass:.6g}" actuatorfrclimited="false"/>'
+                        f'damping="{2.0 * NECK_GIVES_DAMPED * omega * mass:.6g}" actuatorfrclimited="false"/>'
                     )
             extra = ""
             if hinge in LEG_JOINTS:
@@ -695,20 +650,17 @@ def main():
         if index in (lead_foot, rear_foot):
             out.append(capsule(index, o, inner, prefix, bits, contact=False))
             sole_bits = "" if bits is alone else f' contype="{bits["legs"][0]}" conaffinity="{bits["legs"][1]}"'
-            for at, point in enumerate(sole_world(index)):
-                # The heel (0) behind the ankle, the ball (1) ahead of it; on
-                # firm feet the heel bears as the engine's does.
-                touch = sole_bits if at == 1 or HEEL_TOUCHES or firm else ' contype="0" conaffinity="0"'
-                # A firm sole's sphere does not roll: the engine holds the
-                # bone's end where it stands, so turning the foot about it
+            # The heel (0) behind the ankle, the ball (1) ahead of it.
+            for at, (point, rest) in enumerate(zip(ends[index], rests[index])):
+                # A sole's sphere does not roll: the end of the bone stays where
+                # it stands, so turning the foot about it
                 # costs the grip times the sphere's reach (MuJoCo's rolling
                 # friction, `condim` 6). Free to roll, the copy's steps in
                 # carried the hips 88 and 108 cm where the engine's went 63
                 # and 62; held so, 60 and 65 (twice as hard, 50 and 44).
-                roll = (f' condim="6"', f"{friction_feet * float(rests[index][at]):.6f}") if firm else ("", "0.0001")
                 out.append(
-                    f'{inner}<geom name="{prefix}sole{index}_{at}" type="sphere" pos="{fmt(point - o)}" size="{sole_radius(index, at)}" '
-                    f'friction="{friction_feet:.3f} 0.005 {roll[1]}"{roll[0]} rgba="0.3 0.3 0.3 1"{touch}/>'
+                    f'{inner}<geom name="{prefix}sole{index}_{at}" type="sphere" pos="{fmt(point - o)}" size="{rest:.6f}" '
+                    f'friction="{friction_feet:.3f} 0.005 {friction_feet * rest:.6f}" condim="6" rgba="0.3 0.3 0.3 1"{sole_bits}/>'
                 )
             if index in toes_of:
                 out += toes_block(toes_of[index], index, o, inner, prefix, sole_bits)
@@ -896,7 +848,6 @@ def main():
         "fastest": [h["fastest"] for h in hinges],
         "toes": next((toes for toes in toes_of.values() if "press" in toes), None),
         "speed_strength_joints": SPEED_STRENGTH_JOINTS,
-        "firm_soles": firm,
         "switching_joints": SWITCHING_JOINTS,
         # The hinges whose muscles take time to change how hard they pull, and how
         # long by their whole strength (`JointDrive::rise`), in seconds.
@@ -936,26 +887,12 @@ def main():
             for k, crossed in long_muscles.items()
         }
         meta["chest_sites"] = ["chest_low", "chest_high"]
-        # What the trunk and neck carry less in the copy than in the engine,
-        # standing settled (`fighter_env.EXTRA_LOAD` for the rods): what the
-        # copy's pieces weigh on each hinge, a long muscle's by its joints'
-        # shares, less what the engine's muscles hold there.
-        import mujoco
-
-        model = mujoco.MjModel.from_xml_path(str(args.out / "fighter.xml"))
-        data = mujoco.MjData(model)
-        mujoco.mj_forward(model, data)
-        carried = lambda name: float(data.qfrc_bias[model.jnt_dofadr[model.joint(name).id]])  # noqa: E731
-        extra = {}
-        for k in range(4):
-            if k in long_muscles:
-                weighs = sum(c["share"] * carried(c["name"]) for c in long_muscles[k])
-            else:
-                weighs = carried(HINGE_NAMES[k])
-            extra[HINGE_NAMES[k]] = round(weighs - hinges[k]["muscles_nm"], 2)
-            print(f"  {HINGE_NAMES[k]:12s} the copy's pieces weigh {weighs:+6.1f} N m, the engine's muscles hold "
-                  f"{hinges[k]['muscles_nm']:+6.1f}: load {extra[HINGE_NAMES[k]]:+.1f}")
-        meta["extra_load"] = extra
+        # What the engine's flesh pushes the trunk's and the neck's joints with
+        # beside its weight as its fighter stands, which this copy has none to do
+        # (`fighter_env.EXTRA_LOAD` for the rods).
+        meta["extra_load"] = {HINGE_NAMES[k]: round(hinges[k]["flesh_nm"], 2) for k in range(4)}
+        print("  the engine's flesh pushes, N m: "
+              + ", ".join(f"{name} {load:+.1f}" for name, load in meta["extra_load"].items()))
     (args.out / "fighter_meta.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
 
     total_mass = sum(piece[0] for i, piece in pieces.items() if i not in ribs) + TOES_KG * len(toes_of)

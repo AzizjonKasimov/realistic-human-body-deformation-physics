@@ -604,7 +604,7 @@ fn fill_side_fighter(world: &mut World) {
 
 /// A side-view fighter as [`create_side_fighter_in`] builds it, standing on
 /// the floor at its soles, before it has settled under its weight.
-fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
+pub(super) fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
     // A fighter's flesh is meshed at its own spacing
     // (`Materials::fighter_point_spacing`), and everything that goes by the spacing
     // in its world goes by that.

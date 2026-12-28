@@ -3,33 +3,29 @@
 //! `tools/motion/mujoco/` (2026-12-13), where a movement AI practises
 //! hundreds of times faster than in this engine before it is tried here.
 //! Read in the fighter's own frame (`mover::Frame`: forward and up, in body
-//! heights): each bone's ends as built and as settled, its length, and its
-//! skin's distance from it, for the trunk's bones in front and behind as the
-//! fighter stands; each bone's piece, the bone with its share of
+//! heights): each bone's ends, its length, and its skin's distance from it, for the
+//! trunk's bones in front and behind; each bone's piece, the bone with its share of
 //! the flesh (`sides.rs`), with its mass, centre and turning mass; each
 //! joint's anchor, rest angle, range, muscles (`JointDrive`) and its turn as
 //! the AI reads it (`reading::read_fighter`), with the strength each way of
-//! the turn; the soles of the feet; and what the AI sees of the fighter as
+//! the turn; what bears each end of a foot; and what the AI sees of the fighter as
 //! it stands (`one_ai::free_observation`), to check a copy's readings
 //! against. Tests only.
+//!
+//! Its bones are the body's as built, on no skeleton: the one it stands on in the game
+//! was measured on the body before (`one_skeleton.rs`), and has every bone where that
+//! one's lay. Its flesh is weighed as it lies at rest on that skeleton, about each bone:
+//! as built it has not sunk under its weight yet, the trunk's front 7 mm thinner and a
+//! block of the back up to 7% easier to turn than a fight moves them.
 
+use super::ai_fighters::built_in_body;
 use super::mover::turn_range;
 use super::reading::{fighter_of, read_fighter};
+use super::sides::BonePiece;
 use super::training::{ai_materials, Clip};
 use super::*;
 use crate::inspect::joint_name;
 use std::fmt::Write as _;
-
-/// The settings of the best AI so far (`output\movement_ai\fixed20\ais\
-/// settings.txt`), which `RP_SET` replaces.
-const FIXED20_SETTINGS: [&str; 6] = [
-    "boxer_stance=true",
-    "muscle_activation=true",
-    "muscle_speed_strength=true",
-    "joint_floor_passes=2",
-    "muscle_speed_implicit=true",
-    "muscle_lag=0",
-];
 
 fn pair(place: (f64, f64)) -> String {
     format!("[{:.6}, {:.6}]", place.0, place.1)
@@ -40,34 +36,70 @@ fn numbers(values: &[f64]) -> String {
     format!("[{}]", inner.join(", "))
 }
 
+/// The pieces of `flesh`'s bones, each as it lies about its bone laid about the same one
+/// of `built`.
+fn pieces_on(built: &World, flesh: &World) -> Vec<Option<BonePiece>> {
+    let pieces = flesh.bone_pieces.iter().zip(&flesh.bones);
+    pieces
+        .zip(&built.bones)
+        .map(|((piece, from), to)| {
+            // Weighed where its substep began (`World::measure_bone_pieces`).
+            let along = subtract(from.previous_b, from.previous_a);
+            let turn = bone_angle(*to) - libm::atan2(along.y, along.x);
+            let (sin, cos) = libm::sincos(turn);
+            piece.clone().map(|piece| {
+                let arm = subtract(piece.centre, lerp(from.previous_a, from.previous_b, 0.5));
+                let turned = Vec2 {
+                    x: arm.x * cos - arm.y * sin,
+                    y: arm.x * sin + arm.y * cos,
+                };
+                BonePiece {
+                    centre: add(lerp(to.a, to.b, 0.5), turned),
+                    ..piece
+                }
+            })
+        })
+        .collect()
+}
+
 /// Writes the AI fighter's skeleton as JSON (`cargo test --release --lib
-/// print_skeleton -- --ignored --nocapture`): the fighter alone in a wide
-/// world (`ai_materials` with fixed20's settings,
-/// or `RP_SET=a=1,b=2`, settled and stood 60 steps more), to `RP_SKELETON`
-/// (default `output\mujoco\skeleton.json`).
+/// print_skeleton -- --ignored --nocapture`): the fighter alone, as the game builds it
+/// (`built_in_body`), or with `RP_SET=a=1,b=2` in place of the game's settings, to
+/// `RP_SKELETON` (default `output\mujoco\skeleton.json`).
 #[test]
 #[ignore = "writes the AI fighter's skeleton as JSON; run with --ignored --nocapture"]
 fn print_skeleton() {
     let settings: Vec<String> = std::env::var("RP_SET").map_or_else(
-        |_| FIXED20_SETTINGS.iter().map(|s| s.to_string()).collect(),
+        |_| {
+            let settings = built_in_body().into_iter();
+            settings
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect()
+        },
         |text| text.split(',').map(|s| s.trim().to_string()).collect(),
     );
     let materials = ai_materials(&settings);
-    // Four of the game's worlds wide, the fighter about the middle.
-    let width = 4.0 * crate::scenarios::SCENARIO_WIDTH;
-    let mut frame = crate::world_frame();
-    frame.origin.x += (width - crate::scenarios::SCENARIO_WIDTH) / 2.0;
-    let mut world = fighter::create_side_fighter_in(frame, materials);
-    let dt = world.materials.fixed_dt;
-    for _ in 0..60 {
-        world.step(dt, &InputState::default(), width);
+    let mut world = fighter::unsettled_side_fighter_in(crate::world_frame(), materials);
+    world.give_mover(0);
+    // The same fighter as the game makes it. A body with a bone or a joint more than the
+    // one before stands on no skeleton until it has its own.
+    let mut at_rest = std::panic::catch_unwind(|| {
+        fighter::create_side_fighter_in(crate::world_frame(), materials)
+    })
+    .ok();
+    if at_rest.is_none() {
+        println!("this body does not fit src/trained/skeleton.txt: its flesh is weighed as built and pushes no joint; write it again once that file is its own");
     }
-    // A shoulder blade weighs by itself, as the skeleton moves it (`shoulders.rs`).
-    for shoulder in world.shoulders.iter().flat_map(|of| &of.sides) {
-        world.bones[shoulder.blade].fixed = 0;
+    for world in at_rest.iter_mut().chain([&mut world]) {
+        // A shoulder blade weighs by itself, as the skeleton moves it (`shoulders.rs`).
+        for shoulder in world.shoulders.iter().flat_map(|of| &of.sides) {
+            world.bones[shoulder.blade].fixed = 0;
+        }
+        world.measure_bone_pieces();
     }
-    world.measure_bone_pieces();
-    world.measure_joint_sides();
+    let flesh_turns = (at_rest.as_ref()).map_or([0.0; 16], |world| world.flesh_turns(0));
+    let flesh = at_rest.as_ref().unwrap_or(&world);
+    let pieces = pieces_on(&world, flesh);
     let (rig, frame) = fighter_of(&world, 0);
     let m_per_px = world.mm_per_px() * 0.001;
     let height_m = frame.height * m_per_px;
@@ -75,9 +107,6 @@ fn print_skeleton() {
     let kg_m2 = |inertia: f64| inertia * soft::KG_PER_MASS * m_per_px * m_per_px;
     let own = |at: Vec2| frame.own(at);
     let reading = read_fighter(&world, 0);
-    let h = world.materials.fixed_dt / world.materials.substeps.max(1) as f64;
-    let cap = 2.0 * std::f64::consts::PI * 0.25 / h;
-    let newton_metres = world.newton_metres();
 
     let mut out = String::new();
     let _ = writeln!(out, "{{");
@@ -96,15 +125,12 @@ fn print_skeleton() {
     let m = &world.materials;
     let _ = writeln!(
         out,
-        "  \"materials\": {{\"fixed_dt\": {:.8}, \"substeps\": {}, \"gravity\": {:.6}, \"floor_grip\": {}, \"floor_friction\": {}, \"muscle_activation\": {}, \"muscle_speed_strength\": {}, \"muscle_speed_implicit\": {}, \"muscle_lag\": {}}},",
+        "  \"materials\": {{\"fixed_dt\": {:.8}, \"substeps\": {}, \"gravity\": {:.6}, \"floor_grip\": {}, \"floor_friction\": {}, \"muscle_lag\": {}}},",
         m.fixed_dt,
         m.substeps,
         m.gravity,
         m.floor_grip,
         m.floor_friction,
-        m.muscle_activation,
-        m.muscle_speed_strength,
-        m.muscle_speed_implicit,
         m.muscle_lag,
     );
     let _ = writeln!(
@@ -175,17 +201,18 @@ fn print_skeleton() {
     // How far the trunk's skin lies straight in front of one of its bones and
     // straight behind it, as the fighter stands: the middle one of five
     // places along the bone.
-    let skin_across = |bone: &BoneSegment| -> Option<[f64; 2]> {
+    let skin_across = |index: usize| -> Option<[f64; 2]> {
+        let bone = &flesh.bones[index];
         if !matches!(bone.part, BonePart::Spine | BonePart::Pelvis) {
             return None;
         }
         let mut gaps = [0, 1, 2, 3, 4].map(|part| {
             let from = lerp(bone.a, bone.b, (f64::from(part) + 0.5) / 5.0);
             let mut nearest = [f64::INFINITY; 2];
-            for outline in &world.outlines {
+            for outline in &flesh.outlines {
                 let points = outline.points();
                 for at in 0..points.len() {
-                    let [p, q] = [at, (at + 1) % points.len()].map(|at| world.points[points[at]]);
+                    let [p, q] = [at, (at + 1) % points.len()].map(|at| flesh.points[points[at]]);
                     if (p.body, p.sheet) != (bone.body, bone.sheet) {
                         break;
                     }
@@ -278,12 +305,7 @@ fn print_skeleton() {
     for (at, &index) in bones.iter().enumerate() {
         let bone = &world.bones[index];
         // A rib fixed on its vertebrae weighs in their piece (`rib_cage.rs`).
-        let piece = world
-            .bone_pieces
-            .get(index)
-            .cloned()
-            .flatten()
-            .filter(|_| bone.fixed == 0);
+        let piece = pieces[index].as_ref().filter(|_| bone.fixed == 0);
         let piece_text = piece.map_or("null".to_string(), |piece| {
             format!(
                 "{{\"mass_kg\": {:.6}, \"centre\": {}, \"inertia_kgm2\": {:.8}}}",
@@ -294,18 +316,16 @@ fn print_skeleton() {
         });
         let _ = writeln!(
             out,
-            "    {{\"index\": {index}, \"part\": \"{}\", \"limb\": \"{:?}\", \"home_a\": {}, \"home_b\": {}, \"a\": {}, \"b\": {}, \"length_m\": {:.6}, \"radius_m\": {:.6}, \"flesh_m\": {:.6}, \"flesh_round_m\": {}, \"skin_across_m\": {}, \"sole_m\": {:.6}, \"bone_mass_kg\": {:.6}, \"piece\": {piece_text}}}{}",
+            "    {{\"index\": {index}, \"part\": \"{}\", \"limb\": \"{:?}\", \"a\": {}, \"b\": {}, \"length_m\": {:.6}, \"radius_m\": {:.6}, \"flesh_m\": {:.6}, \"flesh_round_m\": {}, \"skin_across_m\": {}, \"sole_m\": {:.6}, \"bone_mass_kg\": {:.6}, \"piece\": {piece_text}}}{}",
             bone.part.name(),
             bone.limb,
-            pair(own(bone.home_a)),
-            pair(own(bone.home_b)),
             pair(own(bone.a)),
             pair(own(bone.b)),
             distance(bone.a, bone.b) * m_per_px,
             bone.radius * m_per_px,
             bone.flesh * m_per_px,
             numbers(&bone.flesh_round.map(|v| v * m_per_px)),
-            skin_across(bone).map_or("null".to_string(), |gaps| numbers(&gaps)),
+            skin_across(index).map_or("null".to_string(), |gaps| numbers(&gaps)),
             bone.sole * m_per_px,
             kg(bone.mass),
             if at + 1 < bones.len() { "," } else { "" },
@@ -354,36 +374,22 @@ fn print_skeleton() {
             ),
             None => "null".to_string(),
         };
-        // What its muscles hold now, up its turn.
-        let held = -frame.facing * world.joint_torque(index);
-        let turning_mass = world
-            .joint_sides
-            .get(index)
-            .and_then(Option::as_ref)
-            .map_or(-1.0, |sides| kg_m2(sides.turning_mass(false)));
-        let allowed = world
-            .joint_sides
-            .get(index)
-            .and_then(Option::as_ref)
-            .map_or(-1.0, |sides| {
-                sides.turning_mass(false) * cap * cap / newton_metres
+        // What the flesh pushes a joint of the back or the neck with beside its weight,
+        // up its turn. (The legs' are what the floor pushes their soles with.)
+        let flesh_nm = hinge
+            .filter(|&place| place < 4)
+            .map_or("null".to_string(), |place| {
+                format!("{:.4}", flesh_turns[place])
             });
-        // A head or neck joint held at its own rate (`World::neck_pin_setting`):
-        // how fast its hold rings and how damped, and the mass its two pieces
-        // put on its anchor in the fighter's own frame (`solve_side_pin`'s
-        // matrix, inverted), for a copy to hold it with the spring the
-        // engine's soft hold stands for: this mass times the rate squared.
-        let pin = world
-            .neck_pin_setting(index)
-            .filter(|&(hertz, _)| hertz > 0.0)
-            .zip(world.joint_sides.get(index).and_then(Option::as_ref))
-            .map_or("null".to_string(), |((hertz, ratio), sides)| {
-                let ratio = if ratio > 0.0 {
-                    ratio
-                } else {
-                    world.materials.bone_joint_damping_ratio
-                };
-                let [inner, outer] = sides.pieces();
+        // The mass the two pieces of a joint of the neck put on its anchor, in the
+        // fighter's own frame, for the copy to let it give by
+        // (`build_model.NECK_GIVES_HERTZ`).
+        use crate::profile::Hinge;
+        let of_the_neck =
+            hinge.is_some_and(|place| matches!(Hinge::ALL[place], Hinge::Neck | Hinge::Head));
+        let pin = [joint.a, joint.b].map(|bone| pieces[bone].as_ref());
+        let pin = match pin {
+            [Some(inner), Some(outer)] if of_the_neck => {
                 let arm = |centre: Vec2| {
                     let (at, from) = (own(anchor_a), own(centre));
                     ((at.0 - from.0) * height_m, (at.1 - from.1) * height_m)
@@ -396,14 +402,16 @@ fn print_skeleton() {
                 let k22 = mi + mo + ri.0 * ri.0 * ii + ro.0 * ro.0 * io;
                 let det = k11 * k22 - k12 * k12;
                 format!(
-                    "{{\"hertz\": {hertz:.4}, \"damping_ratio\": {ratio:.4}, \"mass_kg\": [{}, {}]}}",
+                    "{{\"mass_kg\": [{}, {}]}}",
                     numbers(&[k22 / det, -k12 / det]),
                     numbers(&[-k12 / det, k11 / det]),
                 )
-            });
+            }
+            _ => "null".to_string(),
+        };
         let _ = writeln!(
             out,
-            "    {{\"index\": {index}, \"name\": \"{}\", \"hinge\": {}, \"a\": {}, \"b\": {}, \"t_a\": {:.6}, \"t_b\": {:.6}, \"seat_px\": {}, \"rest_gap_m\": {:.6}, \"anchor_a\": {}, \"anchor_b\": {}, \"rest_angle\": {:.6}, \"min_angle\": {:.6}, \"max_angle\": {:.6}, \"angle_now\": {:.6}, \"turn_range\": {range}, \"turn\": {turn}, \"stiffness\": {:.4}, \"damping\": {:.4}, \"max_torque\": {:.4}, \"strength_up_turn\": {:.4}, \"strength_down_turn\": {:.4}, \"aim\": {:.6}, \"swing\": {:.6}, \"fastest\": {:.4}, \"rise\": {:.4}, \"muscles_nm\": {held:.4}, \"activation\": {}, \"limb\": \"{:?}\", \"turning_mass_kgm2\": {turning_mass:.8}, \"stiffness_allowed\": {allowed:.4}, \"pin\": {pin}}}{}",
+            "    {{\"index\": {index}, \"name\": \"{}\", \"hinge\": {}, \"a\": {}, \"b\": {}, \"t_a\": {:.6}, \"t_b\": {:.6}, \"seat_px\": {}, \"rest_gap_m\": {:.6}, \"anchor_a\": {}, \"anchor_b\": {}, \"rest_angle\": {:.6}, \"min_angle\": {:.6}, \"max_angle\": {:.6}, \"angle_now\": {:.6}, \"turn_range\": {range}, \"turn\": {turn}, \"stiffness\": {:.4}, \"damping\": {:.4}, \"max_torque\": {:.4}, \"strength_up_turn\": {:.4}, \"strength_down_turn\": {:.4}, \"aim\": {:.6}, \"fastest\": {:.4}, \"rise\": {:.4}, \"flesh_nm\": {flesh_nm}, \"limb\": \"{:?}\", \"pin\": {pin}}}{}",
             joint_name(&world, index),
             hinge.map_or("null".to_string(), |p| p.to_string()),
             joint.a,
@@ -424,10 +432,8 @@ fn print_skeleton() {
             up_turn,
             down_turn,
             drive.aim,
-            drive.swing,
             drive.fastest,
             drive.rise,
-            numbers(&drive.activation),
             drive.limb,
             if at + 1 < joints.len() { "," } else { "" },
         );
@@ -476,36 +482,14 @@ fn print_skeleton() {
     });
     let _ = writeln!(out, "  \"spine\": {spine_text},");
 
-    // The soles: the flesh held mostly to each foot's bone, its lowest
-    // points' span along the floor, in the fighter's own frame; and how high
-    // above the floor the foot's hold bears each end of its bone, heel and
-    // ball (`BoneSegment::sole`, `FootHold::heel_rest`), in metres. And, of a
-    // whole foot, its toes (`feet.rs`): where they turn on it, the middle of the
+    // The feet: how high above the floor each end of a foot's bone is borne, heel and
+    // ball (`BoneSegment::sole`, `FootHold::heel_rest`), in metres; and its toes
+    // (`feet.rs`): where they turn on it, the middle of the
     // boot's round front over them and how far it reaches round it, how far they
     // are bent up from straight and may be, in radians, and their spring's
     // stiffness and damping, in N m a radian and N m s a radian.
     let _ = writeln!(out, "  \"feet\": [");
     for (side, &foot) in rig.feet.iter().enumerate() {
-        let held: Vec<(f64, f64)> = world
-            .points
-            .iter()
-            .zip(&world.point_holds)
-            .filter(|(point, hold)| {
-                !point.is_ghost()
-                    && (0..2).any(|slot| {
-                        hold.posture.bones[slot] == foot && hold.posture.weights[slot] >= 0.7
-                    })
-            })
-            .map(|(point, _)| own(point.position))
-            .collect();
-        let lowest = held.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
-        let near: Vec<f64> = held
-            .iter()
-            .filter(|p| p.1 < lowest + 0.004)
-            .map(|p| p.0)
-            .collect();
-        let heel = near.iter().copied().fold(f64::INFINITY, f64::min);
-        let toe = near.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         let toes_text = world
             .foot_holds
             .iter()
@@ -528,21 +512,9 @@ fn print_skeleton() {
                     super::feet::TOES_MUSCLE_SECONDS,
                 )
             });
-        let xs: Vec<f64> = held.iter().map(|p| p.0).collect();
-        let ys: Vec<f64> = held.iter().map(|p| p.1).collect();
         let _ = writeln!(
             out,
-            "    {{\"bone\": {foot}, \"points\": {}, \"lowest\": {lowest:.6}, \"sole_span\": {}, \"x_span\": {}, \"y_span\": {}, \"rest_m\": {}, \"toes\": {toes_text}}}{}",
-            held.len(),
-            numbers(&[heel, toe]),
-            numbers(&[
-                xs.iter().copied().fold(f64::INFINITY, f64::min),
-                xs.iter().copied().fold(f64::NEG_INFINITY, f64::max)
-            ]),
-            numbers(&[
-                ys.iter().copied().fold(f64::INFINITY, f64::min),
-                ys.iter().copied().fold(f64::NEG_INFINITY, f64::max)
-            ]),
+            "    {{\"bone\": {foot}, \"rest_m\": {}, \"toes\": {toes_text}}}{}",
             numbers(&{
                 let sole = world.bones[foot].sole;
                 let rest = world
