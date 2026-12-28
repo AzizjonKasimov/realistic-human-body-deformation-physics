@@ -4761,6 +4761,42 @@ landed,struck";
         }
     }
 
+    /// The sandbox's boxer is the game's fighter in everything, one body and one
+    /// AI, so that whatever is built for one is built for both and neither is
+    /// maintained by itself (the user's decision, 2026-12-27): a fight made of him
+    /// is the game's, to the last digit of all it holds. Only the shadow he boxes
+    /// is his own.
+    #[test]
+    fn the_sandboxs_boxer_is_the_games_fighter() {
+        let game = create_side_fighters(Materials::default());
+        let mut boxer = create_lone_boxer(Materials::default());
+        let ai = boxer.bodies[0].ai.take().expect("an AI moves him");
+        for state in &game.bodies {
+            let theirs = state.ai.as_ref().expect("an AI moves each of them");
+            assert!(
+                std::ptr::eq(ai.policy, theirs.policy),
+                "another AI moves him"
+            );
+        }
+        boxer.bodies[0].shadow = None;
+        // The fight is put on its skeletons where it stands.
+        boxer.one_skeleton = None;
+        let mut fight = side_fighters_from(&boxer, SIDE_FIGHTER_SPACING);
+        fight.hand_fighters_to(ai.policy);
+        let [his, theirs] = [&fight, &game].map(|world| format!("{world:?}"));
+        let parts = (his.bytes().zip(theirs.bytes())).position(|(his, theirs)| his != theirs);
+        if let Some(at) = parts {
+            let round =
+                |told: &str| told[at.saturating_sub(300)..(at + 100).min(told.len())].to_string();
+            panic!(
+                "he is made as\n{}\nand they as\n{}",
+                round(&his),
+                round(&theirs)
+            );
+        }
+        assert_eq!(his.len(), theirs.len(), "one of them holds more");
+    }
+
     /// Stood a few seconds asking for nothing, both fighters stand, mirror
     /// images of each other, their hips held by nothing but their AIs: to
     /// the rounding, which grows to a ten-thousandth of a pixel in 3 s. On
