@@ -185,6 +185,13 @@ impl World {
         let covers = self.bone_covers.len();
         let joints = self.bone_joints.len();
         let (ties, areas) = (self.attachments.len(), self.areas.len());
+        let before = one_skeleton::Before {
+            bodies: first,
+            bones,
+            joints,
+            shoulders: self.shoulders.len(),
+            foot_holds: self.foot_holds.len(),
+        };
         // How firm each body's muscles have its fibers and triangles goes on, index for
         // index, and where they are kept to: left out, a fight's second fighter began
         // it with softer muscles than the first.
@@ -334,6 +341,7 @@ impl World {
             }
             self.bodies.push(state);
         }
+        self.join_skeletons(other.one_skeleton, &before);
         self.topology_version += 1;
         first
     }

@@ -405,6 +405,41 @@ impl World {
         }
     }
 
+    /// Lowers a fighter just built until the floor bears the first of its soles, whose
+    /// pads its weight presses (`BoneSegment::sole`, `FootHold::heel_rest`): it is drawn
+    /// standing on them unpressed.
+    pub(super) fn press_the_soles(&mut self) {
+        let over = (self.foot_holds.iter())
+            .flat_map(|hold| {
+                let foot = &self.bones[hold.bone];
+                let bears = self.floor_y - foot.sole;
+                [bears - hold.heel_rest - foot.a.y, bears - foot.b.y]
+            })
+            .fold(f64::INFINITY, f64::min);
+        if !over.is_finite() {
+            return;
+        }
+        for point in &mut self.points {
+            point.position.y += over;
+            point.previous.y += over;
+        }
+        for bone in &mut self.bones {
+            for end in [
+                &mut bone.a,
+                &mut bone.b,
+                &mut bone.previous_a,
+                &mut bone.previous_b,
+            ] {
+                end.y += over;
+            }
+        }
+        for hold in &mut self.foot_holds {
+            for place in &mut hold.planted {
+                place.y += over;
+            }
+        }
+    }
+
     /// Bends the toes of a fighter just built as its feet stand, their flesh
     /// with them, at rest: a foot built with its heel up has its straight toes
     /// in the floor.

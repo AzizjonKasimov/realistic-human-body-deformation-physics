@@ -64,6 +64,7 @@ const SEATS: [usize; 4] = [4, 10, 7, 13];
 /// The slides that let the two joints of the neck give along it, the neck's on
 /// the chest and the head's on the neck; the other two let them give across.
 const ALONG_THE_NECK: [&str; 2] = ["neck_pin0", "head_pin1"];
+const THE_NECK_GIVES: [&str; 4] = ["neck_pin0", "neck_pin1", "head_pin0", "head_pin1"];
 /// How long muscles take to switch on and off, in seconds
 /// (`stance::JointDrive::activation`).
 pub(super) const SWITCH_ON: f64 = 0.015;
@@ -105,6 +106,9 @@ pub(super) struct OneSkeleton {
     /// Bones shoved from outside over this step, and how hard, all together,
     /// to the window's right, in newtons (`World::shove_on_skeleton`).
     shoves: Vec<(Vec<usize>, f64)>,
+    /// Whether they stand as they are, whatever pushes on them
+    /// (`World::hold_skeletons_still`).
+    still: bool,
 }
 
 /// One fighter on its skeleton.
@@ -159,6 +163,15 @@ struct OnBone {
     /// has been over the last `JOINT_FEELS` seconds (`JointLoad`).
     joint: Option<usize>,
     bears: JointLoad,
+}
+
+/// How much a world held as another joined it: where the other's begins in its lists.
+pub(super) struct Before {
+    pub(super) bodies: usize,
+    pub(super) bones: usize,
+    pub(super) joints: usize,
+    pub(super) shoulders: usize,
+    pub(super) foot_holds: usize,
 }
 
 /// What a blow puts through a joint beyond what goes through it anyway: how hard it
@@ -368,9 +381,10 @@ impl World {
     }
 
     /// Puts every side-view fighter on a skeleton solved whole, as it stands
-    /// now (`Materials::one_skeleton`).
+    /// now (`Materials::one_skeleton`): each new one as it is built, before its
+    /// flesh settles.
     pub(super) fn put_on_skeletons(&mut self) {
-        if !self.materials.one_skeleton || self.one_skeleton.is_some() {
+        if !self.materials.one_skeleton {
             return;
         }
         let mut model = Model::read(SKELETON);
@@ -409,14 +423,23 @@ impl World {
                     }
                 })
                 .collect();
-            let hinges = HINGES.map(|name| OnHinge {
-                pulls: match model.long_muscles.iter().position(|long| long.name == name) {
-                    Some(long) => Pulls::LongMuscle(long),
-                    None => Pulls::Joint(model.joint(name)),
-                },
-                servo: model.muscle(&format!("{name}_servo")),
-                pace: model.muscle(&format!("{name}_speed")),
-                on: [1.0; 2],
+            let hinges = std::array::from_fn(|place| {
+                let name = HINGES[place];
+                let [with, against] = self.bone_joints[rig.hinges[place]].drive.activation;
+                OnHinge {
+                    pulls: match model.long_muscles.iter().position(|long| long.name == name) {
+                        Some(long) => Pulls::LongMuscle(long),
+                        None => Pulls::Joint(model.joint(name)),
+                    },
+                    servo: model.muscle(&format!("{name}_servo")),
+                    pace: model.muscle(&format!("{name}_speed")),
+                    // The window's angles run against its turns for one facing right.
+                    on: if facing > 0.0 {
+                        [against, with]
+                    } else {
+                        [with, against]
+                    },
+                }
             });
             let seats = SEATS.map(|place| {
                 let side = usize::from(place >= 10);
@@ -508,6 +531,13 @@ impl World {
                 let under = parent.map_or(0.0, |parent| turns[parent]);
                 at[hinge] = model.joints[hinge].built + wrap_angle(turns[index] - under);
             }
+            // The toes are bent as their foot has them: their bone here runs to the
+            // middle of the boot's front, the world's to their tip.
+            for &(hold, joint, _) in &toes {
+                if let Some(toes) = self.foot_holds[hold].toes {
+                    at[joint] = toes.bent;
+                }
+            }
             let aims = self.bodies[body]
                 .mover
                 .as_ref()
@@ -565,7 +595,80 @@ impl World {
             fighters: fighters.into_iter().map(|(on, _, _)| on).collect(),
             of_bone,
             shoves: Vec::new(),
+            still: false,
         }));
+    }
+
+    /// Has the skeletons stand `still` as they are, whatever pushes on them, or move
+    /// again: while a new fighter's flesh settles on its bones
+    /// (`fighter::settle_side_fighter`).
+    pub(super) fn hold_skeletons_still(&mut self, still: bool) {
+        if let Some(one) = &mut self.one_skeleton {
+            one.still = still;
+        }
+    }
+
+    /// Sets the springs in each neck (`THE_NECK_GIVES`) to bear what hangs on them as the
+    /// skeletons stand still: the head's weight and the neck's own, and the pull of the
+    /// flesh round them, in the substep just done. A neck is as long as it was drawn with
+    /// the head on it. With its springs at rest there the head sank 9 mm on the neck, all
+    /// the way to its stops, as every fight began (2026-12-28).
+    pub(super) fn bear_the_heads(&mut self) {
+        let Some(one) = &mut self.one_skeleton else {
+            return;
+        };
+        for fighter in &mut one.solved.fighters {
+            let borne = fighter.hangs_on_its_joints();
+            for (j, joint) in Arc::make_mut(&mut fighter.model)
+                .joints
+                .iter_mut()
+                .enumerate()
+            {
+                if THE_NECK_GIVES.contains(&&*joint.name) {
+                    joint.rest = fighter.at[j] - borne[j] / joint.spring;
+                }
+            }
+        }
+    }
+
+    /// Takes in the skeletons of a world that joins this one (`World::add_body`),
+    /// whose lists begin where `ours` ended.
+    pub(super) fn join_skeletons(&mut self, theirs: Option<Box<OneSkeleton>>, ours: &Before) {
+        let Some(theirs) = theirs else {
+            return;
+        };
+        let Some(one) = &mut self.one_skeleton else {
+            debug_assert!(
+                self.bodies.iter().all(|body| body.fighter.is_none()),
+                "a fighter without a skeleton"
+            );
+            return;
+        };
+        let first = one.fighters.len();
+        one.of_bone.resize(ours.bones, None);
+        let of_bone = theirs.of_bone.into_iter();
+        (one.of_bone).extend(of_bone.map(|of| of.map(|(f, bone)| (first + f, bone))));
+        one.solved.fighters.extend(theirs.solved.fighters);
+        for mut on in theirs.fighters {
+            on.body += ours.bodies;
+            for bone in &mut on.bones {
+                bone.bone += ours.bones;
+                bone.joint = bone.joint.map(|joint| joint + ours.joints);
+            }
+            for (_, joint, ..) in &mut on.seats {
+                *joint += ours.joints;
+            }
+            if let Some((shoulders, _)) = &mut on.shoulders {
+                *shoulders += ours.shoulders;
+            }
+            for (hold, ..) in &mut on.toes {
+                *hold += ours.foot_holds;
+            }
+            for (_, hold, _) in &mut on.soles {
+                *hold += ours.foot_holds;
+            }
+            one.fighters.push(on);
+        }
     }
 
     /// What piece `piece` of bone `on` weighs, its middle in the frame of its link:
@@ -1074,9 +1177,13 @@ impl World {
         }
         for f in 0..one.fighters.len() {
             one.solved.fighters[f].let_be();
-            self.command_muscles(&mut one, f, h);
+            if !one.still {
+                self.command_muscles(&mut one, f, h);
+            }
         }
-        one.solved.begin();
+        if !one.still {
+            one.solved.begin();
+        }
         let fall = Vec2 {
             x: 0.0,
             y: self.gravity_px() * h * h,
@@ -1344,7 +1451,13 @@ impl World {
             return;
         };
         self.gather_pushes(&mut one, h);
-        one.solved.solve();
+        if one.still {
+            for fighter in &mut one.solved.fighters {
+                fighter.stand_still();
+            }
+        } else {
+            one.solved.solve();
+        }
         self.put_bones(&mut one);
         self.one_skeleton = Some(one);
         self.move_flesh_with_sides();
@@ -1462,7 +1575,7 @@ impl World {
     /// them, their muscles' work is told to what reads it (`fatigue.rs`), and
     /// what the floor bore their feet with to the feet's holds.
     pub(super) fn finish_skeletons(&mut self, h: f64) {
-        let Some(mut one) = self.one_skeleton.take() else {
+        let Some(mut one) = self.one_skeleton.take_if(|one| !one.still) else {
             return;
         };
         self.note_joint_loads(&mut one, h);
@@ -1940,6 +2053,41 @@ mod tests {
             }
         }
         most
+    }
+
+    /// A fighter's neck is as long as it was drawn with the head on it: over the first
+    /// second of a fight, in which it stands in its stance, neither of its joints gives by
+    /// more than 3 mm. With their springs at rest where the neck was drawn, the head sank
+    /// 9 mm and to the stops within four steps (`World::bear_the_heads`).
+    #[test]
+    fn a_neck_is_as_long_as_it_was_drawn_with_the_head_on_it() {
+        let most_given = |mut world: World| {
+            let dt = world.materials.fixed_dt;
+            let mut most = 0.0f64;
+            for _ in 0..60 {
+                world.step(dt, &InputState::default(), SCENARIO_WIDTH);
+                let one = world.one_skeleton.as_ref().expect("its skeletons");
+                for fighter in &one.solved.fighters {
+                    let joints = fighter.model.joints.iter().zip(&fighter.at);
+                    most = joints
+                        .filter(|(joint, _)| THE_NECK_GIVES.contains(&&*joint.name))
+                        .fold(most, |most, (_, at)| most.max(1000.0 * at.abs()));
+                }
+            }
+            most
+        };
+        let borne = most_given(fighters(true));
+        assert!(borne < 3.0, "it gave {borne:.1} mm");
+        let mut world = fighters(true);
+        for fighter in &mut world.one_skeleton.as_mut().expect("both").solved.fighters {
+            for joint in &mut Arc::make_mut(&mut fighter.model).joints {
+                if THE_NECK_GIVES.contains(&&*joint.name) {
+                    joint.rest = joint.built;
+                }
+            }
+        }
+        let sank = most_given(world);
+        assert!(sank > 8.0, "with its springs at rest it gave {sank:.1} mm");
     }
 
     /// A foot that comes down hard keeps its bone in its sole: at 3 and 3.5 m/s no

@@ -128,6 +128,37 @@ fn hinge_drive(hinge: Hinge) -> (f64, f64) {
     (stiffness, strength)
 }
 
+/// How far past its angle in the stance the muscles across `hinge` are aimed, in
+/// radians in the window's angles for a fighter facing right, so that the weight they
+/// carry there leaves the joint at that angle. A person sets the muscles holding a limb
+/// for the load it carries, so that it rests where they mean it to, and the muscles'
+/// stiffness resists only a change from there (Feldman 1986, the equilibrium-point
+/// model).
+///
+/// The AI's turns count from these aims (`reading::read_fighter`, `mover::turn_range`),
+/// so they are written down to the last digit: as every new fighter learned them while
+/// it settled, until engine v0.42 (2026-12-28).
+fn stance_aim(hinge: Hinge) -> f64 {
+    match hinge {
+        Hinge::Back => -0.028323970798352187,
+        Hinge::Mid => -0.024914138179656962,
+        Hinge::Neck => -0.046693078075488295,
+        Hinge::Head => -0.03547213838720269,
+        Hinge::Shoulder(Side::Lead) => -0.01697431317198124,
+        Hinge::Elbow(Side::Lead) => -0.0008495486379247201,
+        Hinge::Wrist(Side::Lead) => -0.004304713149009643,
+        Hinge::Hip(Side::Lead) => -0.09585474014089729,
+        Hinge::Knee(Side::Lead) => -0.01516501224195759,
+        Hinge::Ankle(Side::Lead) => 0.17071826474665602,
+        Hinge::Shoulder(Side::Rear) => -0.013591604227550982,
+        Hinge::Elbow(Side::Rear) => -0.003746689164812198,
+        Hinge::Wrist(Side::Rear) => -0.0008359719334820601,
+        Hinge::Hip(Side::Rear) => 0.13400897530780873,
+        Hinge::Knee(Side::Rear) => 0.09936248682206669,
+        Hinge::Ankle(Side::Rear) => 0.06399315778378041,
+    }
+}
+
 /// How strongly the muscles across one hip turn it at most, in newton metres
 /// (`hinge_drive`): both hips' together are what keeps a settling fighter's
 /// pelvis tilted as its stance has it (`settling.rs`, `TILT_LIMIT`).
@@ -521,8 +552,28 @@ fn guide_lines(part: Part, joints: &Joints) -> Vec<(Place, Place)> {
 /// one body height below `frame.origin.y`.
 pub fn create_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
     let mut world = unsettled_side_fighter_in(frame, materials);
-    settle_side_fighter(&mut world, frame, |_, _| {});
+    if !materials.one_skeleton {
+        settle_side_fighter(&mut world, frame, |_, _| {});
+        fill_side_fighter(&mut world);
+        return world;
+    }
+    // Its skeleton stands still in its stance while its flesh comes to rest on it.
+    world.put_on_skeletons();
+    world.hold_skeletons_still(true);
+    let mut rest_for = |world: &mut World, steps: usize| {
+        let width = frame.origin.x * 2.0 + frame.height;
+        for _ in 0..steps {
+            world.step(materials.fixed_dt, &InputState::default(), width);
+        }
+    };
+    rest_for(&mut world, FLESH_SETTLES);
+    // What fills it is measured on the flesh at rest, and then bears it: left where it
+    // was measured, a belly's wall pushed or not by what a number rounded to.
     fill_side_fighter(&mut world);
+    rest_for(&mut world, FILLED_SETTLES);
+    world.bear_the_heads();
+    world.hold_skeletons_still(false);
+    world.give_mover(0);
     world
 }
 
@@ -830,6 +881,9 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
         let (heel, ball) = foot_levels(&world, frame);
         world.rest_heel(foot, (heel - ball).max(0.0));
     }
+    if materials.one_skeleton {
+        world.press_the_soles();
+    }
     if rig.toes.is_some() {
         world.settle_toes();
     }
@@ -839,13 +893,18 @@ fn unsettled_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
     world
 }
 
-/// Settles a fighter [`unsettled_side_fighter_in`] built in `frame` under
-/// its weight as its muscles learn to carry it, so that it rests in its
-/// stance as built, and gives it what moves it; `watch` sees the world after
-/// each step of the settling, for the tools that print it.
+/// Settles a fighter [`unsettled_side_fighter_in`] built in `frame`, its joints solved
+/// one by one, under its weight as its muscles learn to carry it, so that it rests in its
+/// stance as built, and gives it what moves it; `watch` sees the world after each step of
+/// the settling, for the tools that print it.
 fn settle_side_fighter(world: &mut World, frame: BodyFrame, mut watch: impl FnMut(&World, usize)) {
     let dt = world.materials.fixed_dt;
     let width = frame.origin.x * 2.0 + frame.height;
+    // They learn their aims as they take the weight.
+    for joint in &mut world.bone_joints {
+        joint.drive.aim = 0.0;
+        joint.drive.activation = [1.0; 2];
+    }
     let gravity = world.materials.gravity;
     for step in 0..SETTLE_STEPS {
         let share = ((step + 1) as f64 / WEIGHT_RAMP_STEPS as f64).min(1.0);
@@ -899,6 +958,12 @@ fn whole_foot_levels(world: &World, frame: BodyFrame) -> [f64; 3] {
     let [heel, ball, tip] = profile::whole_foot_above_floor().map(|up| up * frame.height);
     [heel - HEEL_PAD_MM * give, ball - BALL_PAD_MM * give, tip]
 }
+
+/// How many steps a new fighter's flesh has to come to rest on its bones, which stand
+/// still meanwhile: by then none of it moves as fast as a tenth of a pixel a second. And
+/// how many more once it is filled.
+const FLESH_SETTLES: usize = 40;
+const FILLED_SETTLES: usize = 20;
 
 /// How many steps a new fighter settles under its own weight, its muscles
 /// learning to carry it all the while, and over how many of those it takes
@@ -1224,6 +1289,9 @@ fn add_side_skeleton(
     };
     let drive_of = |hinge: Hinge, limb: Limb| {
         let (stiffness, max_torque) = hinge_drive(hinge);
+        let aim = stance_aim(hinge);
+        // What holding the stance asks of its muscles, either way.
+        let holds = stiffness * aim / max_torque;
         // An ankle whose muscles push the toes down and pull them up with
         // other strengths than `hinge_drive`'s (`Materials`). The fighter
         // faces right, so pushing the toes down turns the foot with positive
@@ -1242,7 +1310,7 @@ fn add_side_skeleton(
             damping: stiffness * DRIVE_DAMPING_TIME,
             max_torque,
             limb,
-            aim: 0.0,
+            aim,
             swing: 0.0,
             swing_speed: 0.0,
             // While the AI moves the fighter, every muscle takes at least
@@ -1254,9 +1322,8 @@ fn add_side_skeleton(
             muscles: tiring_muscles(hinge),
             each_way,
             fastest: fastest(hinge),
-            // Built holding its guard: its muscles start switched on, and
-            // switch off to what the guard asks of them within a moment.
-            activation: [1.0; 2],
+            // Built holding its guard.
+            activation: [holds, -holds].map(|share| share.clamp(0.0, 1.0)),
             ..JointDrive::default()
         }
     };
@@ -1868,6 +1935,25 @@ mod tests {
                 joint.max_angle
             );
         }
+    }
+
+    /// A new fighter's flesh has come to rest on its bones: over another second on its
+    /// skeleton standing still, none of it goes a twentieth of a pixel on. After 20 steps
+    /// a fold of its skin was still to slip over, 2.6 px on; and settled on joints solved
+    /// one by one, as it was until engine v0.42, all of it still swayed after 180.
+    #[test]
+    fn a_new_fighters_flesh_is_at_rest() {
+        let mut world = fighter();
+        let stood = world.points.clone();
+        world.hold_skeletons_still(true);
+        let dt = world.materials.fixed_dt;
+        for _ in 0..60 {
+            world.step(dt, &InputState::default(), crate::scenarios::SCENARIO_WIDTH);
+        }
+        let farthest = (world.points.iter().zip(&stood))
+            .map(|(now, then)| distance(now.position, then.position))
+            .fold(0.0, f64::max);
+        assert!(farthest < 0.05, "a point of it went {farthest:.3} px on");
     }
 
     /// Prints how a new fighter rests: how far each bone lies from where it

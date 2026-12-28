@@ -424,6 +424,21 @@ impl Fighter {
         }
     }
 
+    /// What hangs on each joint with nothing moving, the way it turns or slides: what
+    /// pushes on it (`push_at`) less what it takes to hold the bones up there.
+    pub fn hangs_on_its_joints(&mut self) -> Vec<f64> {
+        self.settle_places();
+        self.weigh();
+        let pushes = self.pushed.iter().zip(&self.bears);
+        pushes.map(|(pushed, bears)| pushed - bears).collect()
+    }
+
+    /// The step under way leaves it as it stands, whatever pushes on it.
+    pub fn stand_still(&mut self) {
+        self.next_at.copy_from_slice(&self.at);
+        self.next_speed.fill(0.0);
+    }
+
     /// The step made: the joints and muscles go on to where it took them.
     pub(super) fn go_on(&mut self) {
         self.switch();

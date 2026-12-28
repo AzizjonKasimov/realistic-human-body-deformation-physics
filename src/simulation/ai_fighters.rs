@@ -505,7 +505,6 @@ impl World {
                 state.ai = Some(AiMover::new(policy));
             }
         }
-        self.put_on_skeletons();
     }
 
     /// Whether the AI moves body `body` now: a fighter the AI moves, but not
@@ -4779,8 +4778,6 @@ landed,struck";
             );
         }
         boxer.bodies[0].shadow = None;
-        // The fight is put on its skeletons where it stands.
-        boxer.one_skeleton = None;
         let mut fight = side_fighters_from(&boxer, SIDE_FIGHTER_SPACING);
         fight.hand_fighters_to(ai.policy);
         let [his, theirs] = [&fight, &game].map(|world| format!("{world:?}"));
