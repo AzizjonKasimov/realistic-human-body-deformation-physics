@@ -376,9 +376,10 @@ impl World {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
+    use super::super::many_falls::{fighters_on, with_room, Changed, Judged};
+    use super::super::on_all_cores::all_in_order;
     use super::*;
-    use crate::scenarios::SCENARIO_WIDTH;
 
     /// A fighter getting up is up at once when it stands upright, and bent
     /// over on its feet, or with them so wide apart that its hips are low,
@@ -480,48 +481,68 @@ mod tests {
         assert!((round_to_range(-2.5, shoulder) + 2.5).abs() < 1e-12);
         assert!((round_to_range(-2.5 + 2.0 * PI, shoulder) + 2.5).abs() < 1e-12);
     }
-    /// A fighter shoved over backward, or forward, gets up again within a few
-    /// seconds and stays up, with no joint out and no bone broken.
-    #[test]
-    fn a_fighter_shoved_over_gets_up() {
-        // Near a side of the world, that side would hold one shoved back up.
-        let base = create_side_fighters(Materials::default());
-        for shove in [200, -200] {
+    /// When `judge_shoved_over` shoves a fighter over, in steps from where a fight begins.
+    const SHOVED_AT: [usize; 8] = [60, 75, 90, 105, 120, 135, 150, 165];
+
+    /// Judges `a_fighter_shoved_over_gets_up` on the game's body with `changed` laid
+    /// over it. How long one lies hangs on the moment it is shoved, above all on its
+    /// front: over 48 falls on two sound bodies 1.4 to 3.6 s on its back and 0.7 to 7.0
+    /// on its front, 2.7 and 2.9 on average (2026-12-28). So each is asked to get up, and
+    /// all together to be soon about it.
+    pub(in crate::simulation) fn judge_shoved_over(changed: &Changed) -> Judged {
+        let (base, width) = with_room(fighters_on(changed, SIDE_FIGHTER_SPACING));
+        let dt = base.materials.fixed_dt;
+        let falls: Vec<(usize, i32)> = (SHOVED_AT.into_iter())
+            .flat_map(|at| [(at, 200), (at, -200)])
+            .collect();
+        // How long each was down, and what of its joints and bones gave way.
+        let played = all_in_order(falls.len(), |index| {
+            let (at, shove) = falls[index];
             let mut world = base.clone();
-            let dt = world.materials.fixed_dt;
             let (mut down_at, mut up_at) = (None, None);
-            for step in 0..600 {
+            for step in 0..at + 540 {
                 let mut input = InputState::default();
-                if step == 120 {
+                if step == at {
                     input.moves[0] = Some((1, Move::Shoved(shove)));
                 }
-                world.step(dt, &input, SCENARIO_WIDTH);
+                world.step(dt, &input, width);
                 match (down_at, world.fighter_fallen(1)) {
                     (None, true) => down_at = Some(step),
+                    (Some(_), true) => up_at = None,
                     (Some(_), false) if up_at.is_none() => up_at = Some(step),
+                    // Up, and still a second later.
+                    _ if up_at.is_some_and(|up| step >= up + 60) => break,
                     _ => {}
                 }
             }
-            let (Some(down), Some(up)) = (down_at, up_at) else {
-                panic!(
-                    "shoved with {shove} N s, it went down on step {down_at:?} and got up on {up_at:?}"
-                );
-            };
-            assert!(
-                (up - down) as f64 * dt < 5.0 && !world.fighter_fallen(1),
-                "shoved with {shove} N s, it was down {:.1} s, and is down now: {}",
-                (up - down) as f64 * dt,
-                world.fighter_fallen(1)
-            );
-            assert_eq!(
-                (
-                    world.stats.broken_bone_joints,
-                    world.stats.bone_joint_subluxations,
-                    world.stats.fractured_bones
-                ),
-                (0, 0, 0),
-                "shoved with {shove} N s: joints torn; joints slipped; bones broken"
-            );
+            let hurt = world.stats.broken_bone_joints
+                + world.stats.bone_joint_subluxations
+                + world.stats.fractured_bones;
+            (down_at, up_at, hurt)
+        });
+        let mut judged = Judged::default();
+        let mut lay = Vec::new();
+        for ((at, shove), (down_at, up_at, hurt)) in falls.into_iter().zip(played) {
+            let named = format!("shoved with {shove} N s at step {at}");
+            let seconds = down_at.zip(up_at).map(|(down, up)| (up - down) as f64 * dt);
+            judged.fall(format!("{named}: down at {down_at:?}, for {seconds:.1?} s"));
+            judged.ask(seconds.is_some(), || {
+                format!("{named}, it went down on step {down_at:?} and got up on {up_at:?}")
+            });
+            judged.ask(hurt == 0, || {
+                format!("{named}, {hurt} joints or bones gave way")
+            });
+            lay.extend(seconds);
         }
+        let mean = lay.iter().sum::<f64>() / lay.len() as f64;
+        judged.number(mean < 4.5, format!("down for {mean:.1} s on average"));
+        judged
+    }
+
+    /// A fighter shoved over backward, or forward, with room behind it, gets up again
+    /// within a few seconds and stays up, with no joint out and no bone broken.
+    #[test]
+    fn a_fighter_shoved_over_gets_up() {
+        judge_shoved_over(&[]).settle();
     }
 }

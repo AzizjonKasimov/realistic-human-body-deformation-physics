@@ -113,11 +113,19 @@ pub(super) fn fighters_on(changed: &Changed, spacing: f64) -> World {
     world
 }
 
+/// `world` with the scenarios' width of floor more on each side of it, and how wide the
+/// world is then. The sides of the scenarios' own are a metre and a half behind two
+/// fighters as they begin, and as often as not hold up one that is shoved back.
+pub(super) fn with_room(mut world: World) -> (World, f64) {
+    world.move_across(crate::scenarios::SCENARIO_WIDTH);
+    (world, 3.0 * crate::scenarios::SCENARIO_WIDTH)
+}
+
 /// A test that judges many falls, on the game's body with settings laid over.
 type Test = fn(&Changed) -> Judged;
 
 /// Each such test, by the name of its `#[test]`.
-const TESTS: [(&str, Test); 5] = [
+const TESTS: [(&str, Test); 6] = [
     (
         "a_fighter_knocked_out_lies_limp_then_gets_up",
         super::knockout::tests::judge_knockouts_by_a_jab,
@@ -125,6 +133,10 @@ const TESTS: [(&str, Test); 5] = [
     (
         "a_fighter_knocked_out_onto_a_hand_or_a_foot_keeps_its_joint_near_its_range",
         super::stopped_ends::tests::judge_falls_onto_ends,
+    ),
+    (
+        "a_fighter_shoved_over_gets_up",
+        super::rise::tests::judge_shoved_over,
     ),
     (
         "a_fighter_lying_on_its_arm_keeps_its_shoulder",

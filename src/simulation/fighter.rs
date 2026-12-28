@@ -560,7 +560,7 @@ pub fn create_side_fighter_in(frame: BodyFrame, materials: Materials) -> World {
     // Its skeleton stands still in its stance while its flesh comes to rest on it.
     world.put_on_skeletons();
     world.hold_skeletons_still(true);
-    let mut rest_for = |world: &mut World, steps: usize| {
+    let rest_for = |world: &mut World, steps: usize| {
         let width = frame.origin.x * 2.0 + frame.height;
         for _ in 0..steps {
             world.step(materials.fixed_dt, &InputState::default(), width);
@@ -2379,28 +2379,28 @@ mod tests {
         assert!(landed.is_empty() && seen[1].step.is_none());
     }
 
-    /// A fighter shoved back stays on its feet under a light shove and falls
-    /// under one no step can catch (people pushed in experiments hold below a
-    /// threshold and step above it).
+    /// A fighter shoved back, with room behind it, stays on its feet under a light shove
+    /// and falls under one no step can catch, whenever it comes (people pushed in
+    /// experiments hold below a threshold and step above it).
     #[test]
     fn a_shoved_fighter_stands_or_falls() {
-        // Near a side of the world, that side would hold it up.
-        let base = create_side_fighters(Materials::default());
-        let falls = |newton_seconds: i32| {
-            let mut world = base.clone();
-            let mut fell = false;
-            for step in 0..240 {
-                play(
-                    &mut world,
-                    step..step + 1,
-                    &[(120, 0, Move::Shoved(newton_seconds))],
-                );
-                fell |= world.fighter_fallen(0);
-            }
-            fell
+        let (base, width) = many_falls::with_room(create_side_fighters(Materials::default()));
+        let whens = [60, 85, 110, 135];
+        let falls = |newton_seconds: i32| -> Vec<bool> {
+            all_in_order(whens.len(), |at| {
+                let mut world = base.clone();
+                (0..whens[at] + 100).any(|step| {
+                    let mut input = InputState::default();
+                    if step == whens[at] {
+                        input.moves[0] = Some((0, Move::Shoved(newton_seconds)));
+                    }
+                    world.step(world.materials.fixed_dt, &input, width);
+                    world.fighter_fallen(0)
+                })
+            })
         };
-        assert!(!falls(20), "a shove of 20 N s knocked the fighter over");
-        assert!(falls(200), "a shove of 200 N s left the fighter standing");
+        assert_eq!(falls(20), [false; 4], "a shove of 20 N s knocked it over");
+        assert_eq!(falls(200), [true; 4], "a shove of 200 N s left it standing");
     }
 
     /// Random fights leave the fighters whole: six fights of twenty seconds

@@ -527,7 +527,7 @@ pub(crate) mod tests {
     #[test]
     fn an_arm_on_a_head_keeps_its_skin() {
         const FIGHTS: [(u64, usize); 5] =
-            [(456, 124), (263, 130), (293, 131), (363, 147), (166, 156)];
+            [(43, 104), (538, 110), (490, 114), (520, 119), (148, 125)];
         let torn = |fault: bool| -> Vec<usize> {
             on_all_cores::all_in_order(FIGHTS.len(), |index| {
                 let (seed, steps) = FIGHTS[index];

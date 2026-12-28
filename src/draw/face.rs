@@ -1017,7 +1017,9 @@ mod tests {
             });
             (eyes.collect(), world.knocked_out(0))
         };
-        let (tapped, out) = seen("hammer:0.62,0.07:wait=90:down:0.02,0.07/16:up:0.62,0.05/30");
+        // He feels a tap by how it turns his head (6 rad/s, `World::head_struck_ago`):
+        // at this height by 10, at 0.07 by 5 to 8, as he happens to stand.
+        let (tapped, out) = seen("hammer:0.62,0.09:wait=90:down:0.02,0.09/16:up:0.62,0.05/30");
         assert!(!out, "a tap knocked him out");
         assert!(
             tapped[60..90].iter().all(|&eye| eye == Eye::Open),
