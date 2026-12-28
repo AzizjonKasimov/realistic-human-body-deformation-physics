@@ -22,8 +22,8 @@ slides forward and up and turns, every joint turns about the same axis):
 - each joint's muscles are a position servo with the engine's stiffness and
   damping (`JointDrive`), its aim moved toward what the AI asks with one time
   constant for the muscles switching on (15 ms in the engine, 50 ms off), the
-  damping holding the joint to the aim's speed as the engine's does
-  (`World::aim_joints`'s `swing_speed`), and the whole held within the
+  damping holding the joint to the aim's speed (a second pull beside the servo's), and
+  the whole held within the
   muscles' strength each way (the joint's `actuatorfrcrange`);
 - with shoulders (`src/simulation/shoulders.rs`, the export's `shoulders`), each
   arm hangs on a shoulder blade, a body of its own that slides on the chest
@@ -154,7 +154,7 @@ FLESH_HOLD = {"lead_wrist": (15.9, 1.15), "rear_wrist": (15.9, 1.15)}
 # the AIs practised in pairs the wrists' speed swung so on 30 to 39% of the
 # physics steps, the elbows' on 6 to 8% (2026-12-14). With it, 0.4% and
 # 0.2%. The engine's own muscles cannot swing so: they give only what the
-# speed their pull leaves lets them (`JointDrive::give_at_own_speed`).
+# speed their pull leaves lets them.
 WRIST_ARMATURE = 0.0046
 WRIST_JOINTS = {"lead_wrist", "rear_wrist"}
 # Turning mass added to the back's two bends (armature, kg m^2), for the same
@@ -741,7 +741,7 @@ def main():
     # the aim's speed. With the aim a filtered toward what the AI asks (u)
     # with time constant T, act1 = (K - D/T) a - K q - D q' and act2 = (D/T) u
     # sum to K (a - q) - D (q' - a'), a' = (u - a) / T: the engine's drive,
-    # held to the aim's speed (`swing_speed`).
+    # held to the aim's speed.
     def actuators(prefix: str) -> list[str]:
         out = []
         for k, h in enumerate(hinges):
