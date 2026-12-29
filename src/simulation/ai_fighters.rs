@@ -511,14 +511,6 @@ impl World {
     /// throw, or a step to walk. Down, or before its AI has taken it, a
     /// fighter takes none.
     pub(super) fn command_ai(&mut self, body: usize, made: Move) {
-        // No punch at a fighter who is down, as boxing's rules have had it
-        // since the Marquess of Queensberry's (1867): a man down may not be
-        // struck. A punch already on its way goes on.
-        let others: Vec<usize> = (0..self.bodies.len())
-            .filter(|&other| other != body && self.bodies[other].fighter.is_some())
-            .collect();
-        let others_down =
-            !others.is_empty() && others.iter().all(|&other| self.fighter_fallen(other));
         let limp = |arm: Limb| self.limp(body, arm);
         let free = [!limp(Limb::LeftArm), !limp(Limb::RightArm)];
         let down = self.fighter_fallen(body);
@@ -537,7 +529,7 @@ impl World {
                 } else {
                     Clip::Cross
                 };
-                if !others_down && free[punching_side(clip).index()] {
+                if free[punching_side(clip).index()] {
                     ai.punch = Some(clip);
                 }
             }
@@ -1744,6 +1736,7 @@ pub(crate) mod tests {
     mod apart;
     mod back;
     mod diagnosis;
+    mod fallen;
     pub(crate) mod falls;
     mod feet;
     pub(crate) mod hammered;

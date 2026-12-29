@@ -2,6 +2,12 @@
 
 What each version of Human Physics changed, newest first. The game shows its version on the start screen and in its bottom-left corner, and every Short made from the game shows the version it was made with. Only the newest version is online.
 
+## v0.43 (2026-12-29)
+
+- In Fist of Newton a knockdown no longer stops the fight. The boxer still standing can go on punching the one who is down.
+- A hard hit on the head of a boxer who is down can daze him or knock him out again, as it can when he stands. The floor he falls on cannot.
+- The sandbox plays as before: 347 test plays come out the same, to the last digit.
+
 ## v0.42.1 (2026-12-28)
 
 - The pause after you press Start is about half as long: 0.7 seconds on a fast computer, before 1.4, and 3.3 seconds on one four times slower, before 7.

@@ -22,6 +22,13 @@ GROUP = re.compile(
 BONE = re.compile(r"^(easy|normal|hard) (\w+) seed (\d+):\s+([\d.]+)s fighter \d+ bone \d+ out [\d.]+ px")
 # What a game from v0.20 on tells at the end of a bout's line.
 DAZED = re.compile(r"dazed (\d+)/(\d+) times, down after (\d+)/(\d+)")
+# What a game from v0.28 on tells after it, whose fights go on over a fighter who
+# is down: how often each was knocked down, how long he was down in all and at
+# the longest, how many of the punches thrown at him there landed, and how many
+# of those dazed him or put him out again.
+DOWN = re.compile(
+    r"knocked down (\d+)/(\d+), on the floor ([\d.]+)/([\d.]+) s, the longest ([\d.]+)/([\d.]+), hit there (\d+) of (\d+)/(\d+) of (\d+), hurt there (\d+)/(\d+)"
+)
 # How long the two were in reach of each other.
 REACH = re.compile(r"\s(\d+)s\s+\d+/\d+\s")
 LEVELS = ("easy", "normal", "hard")
@@ -44,6 +51,7 @@ def read(files):
                 won = re.search(r"winner: Some\((\d)\)", line)
                 loser = int(ended.group(2)) if ended else (1 - int(won.group(1)) if won else None)
                 dazed = DAZED.search(line)
+                down = DOWN.search(line)
                 reach = REACH.search(line)
                 bouts.append(
                     {
@@ -56,6 +64,7 @@ def read(files):
                         "winner": None if loser is None else 1 - loser,
                         "fell": "FELL" in line,
                         "dazed": tuple(map(int, dazed.groups())) if dazed else None,
+                        "down": tuple(map(float, down.groups())) if down else None,
                         "reach": int(reach.group(1)) if reach else 0,
                     }
                 )
@@ -223,6 +232,17 @@ def main(sides):
             told.append(f"{downs} of {dazes} ({100 * downs / max(1, dazes):.0f}%)")
         p = two_shares(*seen[0], *seen[1]) if len(seen) == 2 and seen[0][1] and seen[1][1] else None
         row("dazes the fighter went down after", told, p)
+    if any(bout["down"] for _, bouts, *_ in played for bout in bouts):
+        # A game before v0.28 stopped its fights there, and tells none of this.
+        def floor(name, of):
+            told = [[bout["down"] for bout in bouts if bout["down"]] for _, bouts, *_ in played]
+            row(name, [of(downs) if downs else "-" for downs in told], None)
+
+        floor("knocked down a bout, P and O together", lambda downs: f"{sum(d[0] + d[1] for d in downs) / len(downs):.1f}")
+        floor("seconds on the floor a bout, both", lambda downs: f"{sum(d[2] + d[3] for d in downs) / len(downs):.1f}")
+        floor("the longest on the floor", lambda downs: f"{max(max(d[4:6]) for d in downs):.1f} s")
+        floor("punches at one down that landed", lambda downs: f"{sum(d[6] + d[8] for d in downs):.0f} of {sum(d[7] + d[9] for d in downs):.0f}")
+        floor("those that dazed him or put him out", lambda downs: f"{sum(d[10] + d[11] for d in downs):.0f}")
     counts = [[sum(group[index] for group in groups) for index in range(6)] for *_, groups in played]
     row("steps bone showed through whole skin", [f"{count[0]}/{count[1]} (P/O)" for count in counts])
     row("steps a fallen fighter's joint folded", [f"{count[2]}/{count[3]} (P/O)" for count in counts])

@@ -217,9 +217,17 @@ impl World {
             *most = most.max(turning);
         }
         let limit = self.materials.knockout_turn;
-        if turning > limit && !self.knocked_out(body) && !self.fighter_fallen(body) {
+        if turning > limit && !self.knocked_out(body) {
             self.knock_out(body, Measure::Turn, turning, limit);
         }
+    }
+
+    /// Whether a blow to body `body`'s head has just landed and is still being
+    /// measured (`watch_blow`).
+    pub(super) fn blow_watched(&self, body: usize) -> bool {
+        self.bodies
+            .get(body)
+            .is_some_and(|state| state.rocked.watch.is_some())
     }
 
     /// Takes how much body `body`'s head turning has changed within a blow's
@@ -240,8 +248,8 @@ impl World {
         }
         state.rocked.watch = None;
         state.rocked.blows = (state.rocked.blows.0 + 1, most);
-        // A fighter knocked out, or down, is past being rocked.
-        if self.knocked_out(body) || self.fighter_fallen(body) {
+        // A fighter knocked out is past being rocked.
+        if self.knocked_out(body) {
             return;
         }
         let chance = rock_chance(most, self.materials.rock_even_odds);
@@ -319,8 +327,9 @@ impl World {
 
     /// The share of their tone body `body`'s muscles have, rocked: all of
     /// them alike, as a knockout takes them all (`knockout.rs`); 1 for a
-    /// fighter never rocked, past its daze, or down (getting up has its own
-    /// strength, `rise.rs`).
+    /// fighter never rocked or past its daze. Down, it gets up with its own
+    /// strength (`rise.rs`), whatever put it there: only a blow it took on the
+    /// floor makes its muscles lapse, and they come back whole.
     pub(super) fn rock_tone(&self, body: usize) -> f64 {
         let Some(state) = self.bodies.get(body) else {
             return 1.0;
@@ -328,16 +337,16 @@ impl World {
         let Some(since) = state.rocked.since else {
             return 1.0;
         };
-        if self.fighter_fallen(body) {
-            return 1.0;
+        let (depth, lapse) = (state.rocked.depth, self.materials.rock_lapse_seconds);
+        if let Some(down_for) = self.down_for(body) {
+            let back = ((since - lapse) / ROCK_RECOVER_SECONDS).clamp(0.0, 1.0);
+            return if since < down_for {
+                1.0 - depth * (1.0 - back)
+            } else {
+                1.0
+            };
         }
-        let lost = Rocked::lost(
-            since,
-            state.rocked.depth,
-            self.materials.rock_lapse_seconds,
-            self.materials.rock_dazed_seconds,
-        );
-        1.0 - lost
+        1.0 - Rocked::lost(since, depth, lapse, self.materials.rock_dazed_seconds)
     }
 
     /// How much later than it was told body `body` takes its keys, in

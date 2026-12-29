@@ -11,7 +11,9 @@
 //! substep to the next ([`KNOCKOUT_SPIN`]). Its legs give way and stop
 //! carrying it, every muscle lets go, as an arm's do when a bone in it breaks
 //! (`World::let_limb_go`), and it goes down (`Mover::down`), to lie limp for
-//! longer the harder the blow and then get up (`rise.rs`).
+//! longer the harder the blow and then get up (`rise.rs`). A blow to the head
+//! of one who is down, on his way up again, does the same to him; the floor
+//! his head falls on does not.
 //!
 //! A fighter's punches aim at the other's jaw, as boxers' do (`mover.rs`),
 //! and turn the head about as hard as people's: a cross landed well turns
@@ -144,9 +146,11 @@ impl HeadSpin {
 impl World {
     /// Watches how each side-view fighter's head turns as a substep `h`
     /// long begins, from how its skull turned over the last, `since` seconds
-    /// after it last did, a step's usual substep: a fighter still
-    /// on its feet whose head a blow turns past `Materials::knockout_turn` or
-    /// `Materials::knockout_spin` is knocked out.
+    /// after it last did, a step's usual substep: a fighter whose head a blow
+    /// turns past `Materials::knockout_turn` or `Materials::knockout_spin` is
+    /// knocked out. One who is down goes out only by a punch or a tool that
+    /// has just struck his head (`World::blow_watched`): his own fall turns it
+    /// as fast.
     pub(super) fn watch_heads(&mut self, h: f64, since: f64) {
         let (turn_limit, spin_limit) = (self.materials.knockout_turn, self.materials.knockout_spin);
         for body in 0..self.bodies.len() {
@@ -160,7 +164,8 @@ impl World {
             let spin =
                 wrap_angle(angle(bone.a, bone.b) - angle(bone.previous_a, bone.previous_b)) / h;
             let (jolt, change) = self.bodies[body].head.watch(spin, since);
-            if !self.bodies[body].head.knocked_out && !self.fighter_fallen(body) {
+            let struck = !self.fighter_fallen(body) || self.blow_watched(body);
+            if !self.bodies[body].head.knocked_out && struck {
                 if change > turn_limit {
                     self.knock_out(body, Measure::Turn, change, turn_limit);
                 } else if jolt > spin_limit {
@@ -291,6 +296,12 @@ pub(super) mod tests {
     /// A lone boxer struck on the head by the tool of `play`, a gesture, and
     /// watched for `seconds` after it.
     fn struck_on_the_head(play: &str, seconds: f64) -> World {
+        struck_once_down(play, seconds, KNOCKOUT_TURN)
+    }
+
+    /// The same, a head turned by `limit` radians a second putting him out from
+    /// when he is down on.
+    fn struck_once_down(play: &str, seconds: f64, limit: f64) -> World {
         use crate::scenarios::{Gesture, Play, Scenario};
         let scenario = Scenario::custom(Play::Gesture(Gesture::parse(play).expect("a gesture")));
         let mut world = create_lone_boxer(Materials::default());
@@ -298,6 +309,9 @@ pub(super) mod tests {
         for frame in 0..scenario.frames() {
             let input = scenario.input(frame, dt, crate::world_frame());
             world.step(dt, &input, SCENARIO_WIDTH);
+            if world.fighter_fallen(0) {
+                world.materials.knockout_turn = limit;
+            }
         }
         for _ in 0..(seconds / dt) as usize {
             world.step(dt, &InputState::default(), SCENARIO_WIDTH);
@@ -395,6 +409,26 @@ pub(super) mod tests {
         }
     }
 
+    /// A tool puts out a boxer who is down as it does one who stands: a
+    /// sledgehammer let down on his head where it lies, which it turns by about
+    /// 17 rad/s, does with the limit at 10, and lying there he goes out by
+    /// nothing else.
+    #[test]
+    fn a_hammer_on_the_head_of_a_boxer_who_is_down_puts_him_out() {
+        const PUSHED_OVER: &str = "hammer:0.9,0.2:wait=60:shove=160:wait=69";
+        let lies = struck_once_down(PUSHED_OVER, 0.5, 10.0);
+        assert!(lies.fighter_fallen(0) && !lies.knocked_out(0));
+        let lies = struck_once_down(PUSHED_OVER, 0.0, 10.0);
+        let skull = lies.bones[lies.bodies[0].fighter.as_ref().unwrap().skull];
+        let (u, v) = crate::world_frame().body_coords(lerp(skull.a, skull.b, 0.5));
+        let over = v - 0.45;
+        let swing =
+            format!("{PUSHED_OVER}:{u:.3},{over:.3}:down:{u:.3},{v:.3}/14:up:{u:.3},{over:.3}/6");
+        let struck = struck_once_down(&swing, 0.2, 10.0);
+        assert_eq!(struck.head_blows(0).0, 1, "the hammer missed his head");
+        assert!(struck.knocked_out(0), "struck on the floor he is not out");
+    }
+
     /// A head whose turning a blow changes by more than a knockout takes,
     /// within the blow, or faster than one takes from one substep to the
     /// next, is knocked out, and one turned a little less is not.
@@ -478,7 +512,7 @@ pub(super) mod tests {
         /// Whether either was out at the end, or the other went down.
         out: bool,
         other_fell: bool,
-        /// The first step the other punched at it on while it was down.
+        /// The first step the other punched on while it was down.
         punched_down: Option<usize>,
         /// The joints torn and slipped and the bones broken, of both.
         hurt: i32,
@@ -486,8 +520,8 @@ pub(super) mod tests {
 
     /// Two fighters `spacing` body heights apart, the right one's head taking
     /// less than a jab gives (`Materials::knockout_turn` at 10 rad/s): the left
-    /// one jabs at step 100, steps back as a referee would send it, and is told
-    /// to punch on while the right one is down, as that one is told to step in.
+    /// one jabs at step 100, steps back out of reach, and is told to punch on
+    /// while the right one is down, as that one is told to step in.
     fn knocked_out_by_a_jab(changed: &Changed, spacing: f64) -> KnockedOut {
         let mut world = fighters_on(changed, spacing);
         world.keep_journal();
@@ -520,8 +554,8 @@ pub(super) mod tests {
             if [130, 175, 220, 265].contains(&step) {
                 input.moves[0] = Some((0, Move::StepOut));
             }
-            // Told to move while down, it takes no notice; and the other,
-            // told to punch it, does not.
+            // Told to move while down, it takes no notice; the other, told to
+            // punch, does, too far off to hit it.
             if step > 140 && step % 30 == 0 && seen.up_at.is_none() {
                 input.moves[1] = Some((1, Move::StepIn));
                 input.moves[2] = Some((0, Move::Cross));
@@ -592,8 +626,8 @@ pub(super) mod tests {
     /// within the blow): the fighter goes limp, falls, and lies limp
     /// for as long as the blow sets, taking no moves. Then it comes to and
     /// gets up (`rise.rs`), and stands, no joint of it out and no bone broken.
-    /// The fighter that threw it stands on, steps back as a referee would send
-    /// it, and throws no punch at it until it stands.
+    /// The fighter that threw it stands on, steps back, and punches when it is
+    /// told to, though the other is down.
     #[test]
     fn a_fighter_knocked_out_lies_limp_then_gets_up() {
         judge_knockouts_by_a_jab(&[]).settle();
@@ -656,11 +690,8 @@ pub(super) mod tests {
                     seen.pulled
                 )
             });
-            judged.ask(seen.punched_down.is_none(), || {
-                format!(
-                    "{named}, it was punched at while down, at step {:?}",
-                    seen.punched_down
-                )
+            judged.ask(seen.punched_down.is_some(), || {
+                format!("{named}, the other, told to punch on while it was down, did not")
             });
             judged.ask(!seen.other_fell, || {
                 format!("{named}, the other fighter went down")

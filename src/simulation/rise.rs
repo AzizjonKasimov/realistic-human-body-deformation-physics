@@ -7,11 +7,11 @@
 //! knockouts held a fencing posture for 2 to 16 s (Hosseini and Lifshitz
 //! 2009), and monkeys whose heads were turned harder stayed out longer
 //! (Gennarelli et al. 1982). No study ties how hard a blow was to how long a
-//! person stays down, so how long is set to suit a fight's count: a blow just
-//! past the limit leaves a fighter up by about the count of six to eight, a
-//! much harder one keeps it down past ten (`Materials::knockout_seconds`,
-//! `Materials::knockout_more_seconds`). Its muscles then come back over a
-//! moment, as BombSquad's characters' balance does once their knockout timer
+//! person stays down, so how long is a game's choice, set for the referee's count
+//! the Fight game had until 2026-12-29: a blow just past the limit has a fighter
+//! up again after about 4 to 6 s, one half a limit past it after more than ten
+//! (`Materials::knockout_seconds`, `Materials::knockout_more_seconds`). Its
+//! muscles then come back over a moment, as BombSquad's characters' balance does once their knockout timer
 //! runs out (Ballistica, MIT: `spaz_node.cc`, the balance climbing back and
 //! the stand spring's strength following one less the fourth power of what is
 //! left).
@@ -239,6 +239,12 @@ impl World {
             .and_then(|state| state.mover.as_ref())
             .and_then(|mover| mover.down.as_ref())
             .map_or(1.0, Down::strength)
+    }
+
+    /// How long side-view fighter `body` has been down, in seconds, if it is.
+    pub(super) fn down_for(&self, body: usize) -> Option<f64> {
+        let mover = self.bodies.get(body)?.mover.as_ref()?;
+        mover.down.as_ref().map(|down| down.age)
     }
 
     /// Whether side-view fighter `body` is getting up off the floor.

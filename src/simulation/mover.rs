@@ -913,8 +913,7 @@ impl World {
     /// Whether side-view fighter `body` is down: fallen, or knocked out
     /// ([`World::knocked_out`]), from the moment it goes down until it stands
     /// on its feet again (`Mover::down`, `rise.rs`). A fighter down makes no
-    /// moves and the other throws no punch at it, for a game's own rules
-    /// about a knockdown and its count.
+    /// moves its player asks for; the other may go on punching it.
     pub fn fighter_fallen(&self, body: usize) -> bool {
         self.bodies
             .get(body)
