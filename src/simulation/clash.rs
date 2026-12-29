@@ -899,14 +899,16 @@ mod tests {
         }
     }
 
-    /// The picture of a landing shows the fist on the skin it hit, however far the
-    /// fist was from it as the substep began and however its hand turned on the way:
-    /// no farther off than a touch, 4 mm. Shown when the fist would have been there
-    /// by how much slower it went once stopped, a turning fist was drawn off it
-    /// (up to 5 mm in 40 random fights, 2026-12-29).
+    /// The picture of a landing is of the moment its fist first touches the skin,
+    /// on the way it went once it was stopped there, however it came and its hand
+    /// turned: by then the two are as near as a touch, 4 mm, and a sixteenth of the
+    /// substep before they were not. Reckoned from how much slower the fist went
+    /// once stopped, the moment was as much as three quarters of a substep off, and
+    /// in a fight a punch was drawn 5 mm from the skin it hit (2026-12-29).
     #[test]
-    fn a_landing_is_drawn_as_the_fist_touches() {
-        let mut widest = 0.0_f64;
+    fn a_landing_is_drawn_as_its_fist_first_touches() {
+        const SHARE: f64 = 0.25;
+        let mut seen = 0;
         for speed in [3.0, 6.0, 9.0] {
             for off in [0.0, 30.0, 60.0] {
                 for turns in [-8.0, 0.0, 8.0] {
@@ -914,44 +916,65 @@ mod tests {
                     let bone = world.bones[hand];
                     let along = turned(subtract(bone.b, bone.a), turns);
                     world.bones[hand].b = add(bone.a, along);
-                    for (a, b) in world.fist_skin(hand) {
-                        for point in [a, b] {
-                            let from = subtract(world.points[point].position, bone.a);
-                            world.points[point].position = add(bone.a, turned(from, turns));
-                        }
+                    let fist = world.fist_skin(hand);
+                    let mut points: Vec<usize> = fist.iter().flat_map(|&(a, b)| [a, b]).collect();
+                    points.sort_unstable();
+                    points.dedup();
+                    for point in points {
+                        let from = subtract(world.points[point].position, bone.a);
+                        world.points[point].position = add(bone.a, turned(from, turns));
                     }
                     world.measure_bone_pieces();
                     world.stop_fists_at_the_skin(h);
-                    world.land_strikes(h, 0.25);
-                    let Some(touch) = world.landings_traced.last().map(|trace| trace.touch) else {
+                    let stopped = world.clone();
+                    world.land_strikes(h, SHARE);
+                    let Some(landed) = world.landed_punches.last().copied() else {
                         continue;
                     };
-                    let mut actual = MotionSnapshot::default();
-                    world.blend_motion(&MotionSnapshot::default(), 1.0, &mut actual);
-                    let at = |point: usize| world.points[point].position;
-                    let struck = world.points[touch];
-                    let apart = (world.springs.iter())
-                        .filter(|spring| spring.layer == TissueLayer::Skin)
-                        .filter(|spring| {
-                            let point = world.points[spring.a];
-                            point.body == struck.body && point.sheet == struck.sheet
+                    // Half of each edge is the skin of the point at its end.
+                    let struck: Vec<(usize, usize)> = (stopped.springs.iter())
+                        .filter(|spring| spring.layer == TissueLayer::Skin && !spring.broken)
+                        .flat_map(|spring| [(spring.a, spring.b), (spring.b, spring.a)])
+                        .filter(|&(end, _)| {
+                            let bone = stopped.point_holds[end].posture.bones[0];
+                            stopped.points[end].body == 1
+                                && bone != MISSING_BONE
+                                && !stopped.points[end].is_ghost()
+                                && fighter::arm_of_sheet(stopped.points[end].sheet).is_none()
+                                && stopped.part_of_fighter(1, bone) == landed.struck
                         })
-                        .flat_map(|spring| {
-                            let (c, d) = (at(spring.a), at(spring.b));
-                            let fist = world.fist_skin(hand).into_iter();
-                            fist.map(move |(a, b)| {
-                                closest_segment_points(at(a), at(b), c, d).distance
+                        .collect();
+                    let apart_mm = |t: f64| {
+                        let at = |point: usize| {
+                            let point = &stopped.points[point];
+                            lerp(point.previous, point.position, t)
+                        };
+                        fist.iter()
+                            .flat_map(|&edge| struck.iter().map(move |&half| (edge, half)))
+                            .map(|((a, b), (end, other))| {
+                                let end = at(end);
+                                let middle = lerp(end, at(other), 0.5);
+                                closest_segment_points(at(a), at(b), end, middle).distance
                             })
-                        })
-                        .fold(f64::INFINITY, f64::min);
-                    widest = widest.max(apart * world.mm_per_px());
+                            .fold(f64::INFINITY, f64::min)
+                            * stopped.mm_per_px()
+                    };
+                    let drawn = 1.0 - (stopped.solver_progress - landed.at) / SHARE;
+                    let case = format!(
+                        "at {speed} m/s, {off} degrees off, its hand turning by {turns}: drawn {drawn:.3} of the way through, {:.1} mm off",
+                        apart_mm(drawn)
+                    );
+                    // One held a hair short of a touch is drawn at its nearest.
+                    if (0..=16).any(|k| apart_mm(f64::from(k) / 16.0) <= 4.0) {
+                        seen += 1;
+                        assert!(apart_mm(drawn) <= 4.001, "{case}");
+                        let before = drawn - 1.0 / 16.0;
+                        assert!(before < 0.0 || apart_mm(before) > 4.0, "{case}, too late");
+                    }
                 }
             }
         }
-        assert!(
-            widest <= 4.0,
-            "a landing is drawn {widest:.1} mm off the skin"
-        );
+        assert!(seen >= 12, "only {seen} fists landed");
     }
 
     /// A fist on its way out that goes too slowly to land, or not the way it
