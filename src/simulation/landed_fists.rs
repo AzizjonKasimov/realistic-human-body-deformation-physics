@@ -208,9 +208,9 @@ impl World {
             .filter_map(|body| self.sweep_to_a_touch(body, h))
             .collect();
         let gives = SKIN_GIVES_METRES * 1000.0 / self.mm_per_px() / h;
-        // Those that go on too far: the hand's piece, how fast the fist closed on
-        // what it touched, how fast it still may, and what stops it.
-        let mut stopping: Vec<Option<(BonePiece, f64, f64, Brake)>> = sweeps
+        // Those that go on too far: the hand's piece, how fast the fist may still
+        // close on what it touched, and what stops it.
+        let mut stopping: Vec<Option<(BonePiece, f64, Brake)>> = sweeps
             .iter()
             .map(|sweep| {
                 if self.landed_arms_pass() {
@@ -219,13 +219,13 @@ impl World {
                 let hand = self.bone_pieces.get(sweep.hand)?.clone()?;
                 let came = self.fist_closes(sweep.hand, sweep.bone, sweep.way(), h);
                 let may = came * sweep.touched_at + gives;
-                (came > may).then_some((hand, came, may, Brake::default()))
+                (came > may).then_some((hand, may, Brake::default()))
             })
             .collect();
         if stopping.iter().any(Option::is_some) {
             for _ in 0..STOPPING_PASSES {
                 for (sweep, stop) in sweeps.iter().zip(&mut stopping) {
-                    let Some((hand, _, may, brake)) = stop else {
+                    let Some((hand, may, brake)) = stop else {
                         continue;
                     };
                     let way = sweep.way();
@@ -238,11 +238,8 @@ impl World {
             }
         }
         for (sweep, stop) in sweeps.iter_mut().zip(stopping) {
-            if let Some((_, came, _, brake)) = stop {
+            if let Some((_, _, brake)) = stop {
                 sweep.stopped = brake.given;
-                // Slowed, it touches later in the substep.
-                let goes = self.fist_closes(sweep.hand, sweep.bone, sweep.way(), h);
-                sweep.touched_at = (sweep.touched_at * came / goes.max(EPSILON)).clamp(0.0, 1.0);
             }
         }
         self.fist_sweeps = sweeps;

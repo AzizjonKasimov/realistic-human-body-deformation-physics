@@ -899,6 +899,61 @@ mod tests {
         }
     }
 
+    /// The picture of a landing shows the fist on the skin it hit, however far the
+    /// fist was from it as the substep began and however its hand turned on the way:
+    /// no farther off than a touch, 4 mm. Shown when the fist would have been there
+    /// by how much slower it went once stopped, a turning fist was drawn off it
+    /// (up to 5 mm in 40 random fights, 2026-12-29).
+    #[test]
+    fn a_landing_is_drawn_as_the_fist_touches() {
+        let mut widest = 0.0_f64;
+        for speed in [3.0, 6.0, 9.0] {
+            for off in [0.0, 30.0, 60.0] {
+                for turns in [-8.0, 0.0, 8.0] {
+                    let (mut world, hand, _, h) = fist_on_a_face(speed, off);
+                    let bone = world.bones[hand];
+                    let along = turned(subtract(bone.b, bone.a), turns);
+                    world.bones[hand].b = add(bone.a, along);
+                    for (a, b) in world.fist_skin(hand) {
+                        for point in [a, b] {
+                            let from = subtract(world.points[point].position, bone.a);
+                            world.points[point].position = add(bone.a, turned(from, turns));
+                        }
+                    }
+                    world.measure_bone_pieces();
+                    world.stop_fists_at_the_skin(h);
+                    world.land_strikes(h, 0.25);
+                    let Some(touch) = world.landings_traced.last().map(|trace| trace.touch) else {
+                        continue;
+                    };
+                    let mut actual = MotionSnapshot::default();
+                    world.blend_motion(&MotionSnapshot::default(), 1.0, &mut actual);
+                    let at = |point: usize| world.points[point].position;
+                    let struck = world.points[touch];
+                    let apart = (world.springs.iter())
+                        .filter(|spring| spring.layer == TissueLayer::Skin)
+                        .filter(|spring| {
+                            let point = world.points[spring.a];
+                            point.body == struck.body && point.sheet == struck.sheet
+                        })
+                        .flat_map(|spring| {
+                            let (c, d) = (at(spring.a), at(spring.b));
+                            let fist = world.fist_skin(hand).into_iter();
+                            fist.map(move |(a, b)| {
+                                closest_segment_points(at(a), at(b), c, d).distance
+                            })
+                        })
+                        .fold(f64::INFINITY, f64::min);
+                    widest = widest.max(apart * world.mm_per_px());
+                }
+            }
+        }
+        assert!(
+            widest <= 4.0,
+            "a landing is drawn {widest:.1} mm off the skin"
+        );
+    }
+
     /// A fist on its way out that goes too slowly to land, or not the way it
     /// points, presses on the face it touches as any limb does, bone on bone,
     /// and dents nothing; one going fast enough lands, and leaves the bones

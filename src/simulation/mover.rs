@@ -1401,7 +1401,14 @@ impl World {
         if self.bodies.len() < 2 {
             return;
         }
-        let sweeps = std::mem::take(&mut self.fist_sweeps);
+        let mut sweeps = std::mem::take(&mut self.fist_sweeps);
+        // The fists have been stopped at the skin since: when each touched it on
+        // the way it really went.
+        for sweep in &mut sweeps {
+            let (from, to, _) = self.knuckles_swept(&self.bones[sweep.hand], sweep.heading);
+            let spares = self.fist_spares(sweep.body, sweep.side);
+            sweep.touched_at = self.touches_when(sweep.hand, spares, from, to, sweep.bone);
+        }
         #[cfg(test)]
         for sweep in &sweeps {
             let speed = self.swept_speed(sweep.whole, h);

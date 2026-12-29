@@ -65,9 +65,9 @@ jab thrown while stepping in), and print what the page measured over each
 10 s: the frame rate, the frame cost on average and at most in 19 of 20
 frames, the share of frames slower than a 60 Hz screen's 16.7 ms, and the
 page's memory; then the first minute against the last, to see whether a long
-fight gets slower. A bout of three one-minute rounds and its rests lasts about
-3.5 minutes; after it the fighters stand and the world goes on. Each second's
-numbers go to output\touch_check\long_play.csv.
+fight gets slower. A bout of three rounds of 30 seconds and its rests lasts about
+two minutes; once it is over the player presses KEEP FIGHTING, and the fight goes
+on. Each second's numbers go to output\touch_check\long_play.csv.
 
 .PARAMETER Slowdown
 Runs the page's main thread this many times slower (the DevTools CPU
@@ -427,6 +427,12 @@ return { frames: frames, wasm: wasm, heap: heap, sounds: sounds };
         & $tap "cross1" 0.6
         if ($round % 3 -eq 2) {
             & $tap "out1" 0.6
+        }
+        # The bout is over, and its card stands there with the button.
+        $keep = Invoke-PageScript $page "return (window.__fightButtons || []).find(button => button.name === 'keep') || null;"
+        if ($keep) {
+            $buttons["keep"] = @{ x = $keep.x + $keep.w / 2; y = $keep.y + $keep.h / 2 }
+            & $tap "keep" 0.6
         }
         $round++
     }

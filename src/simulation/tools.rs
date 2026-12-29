@@ -1830,42 +1830,9 @@ impl World {
         heading: Vec2,
     ) -> Option<(f64, usize, Vec2)> {
         let tool = ToolMode::Fist;
-        let geometry = tool_geometry(tool);
         let side = perpendicular(heading);
         let tolerance = FIST_TOUCH_METRES * 1000.0 / self.mm_per_px();
-        let reach =
-            geometry.contact_back.max(geometry.contact_front) + geometry.contact_radius + tolerance;
-        let (low, high) = (
-            Vec2 {
-                x: from.x.min(to.x) - reach,
-                y: from.y.min(to.y) - reach,
-            },
-            Vec2 {
-                x: from.x.max(to.x) + reach,
-                y: from.y.max(to.y) + reach,
-            },
-        );
-        let inside = |index: usize| {
-            let point = &self.points[index];
-            [point.previous, point.position]
-                .iter()
-                .any(|p| p.x >= low.x && p.x <= high.x && p.y >= low.y && p.y <= high.y)
-        };
-        let solid = |index: usize| {
-            let point = &self.points[index];
-            !point.pinned
-                && !point.is_ghost()
-                && !spares.holds(point.body, point.sheet)
-                && is_flesh(&self.flesh, index)
-        };
-        let edges: Vec<(usize, usize)> = self
-            .springs
-            .iter()
-            .filter(|spring| spring.layer == TissueLayer::Skin && !spring.broken)
-            .filter(|spring| solid(spring.a) && solid(spring.b))
-            .filter(|spring| inside(spring.a) || inside(spring.b))
-            .map(|spring| (spring.a, spring.b))
-            .collect();
+        let edges = self.skin_in_a_fists_way(spares, from, to);
         if edges.is_empty() {
             return None;
         }
@@ -1908,6 +1875,105 @@ impl World {
             }
         }
         None
+    }
+
+    /// How far through the substep just solved the fist whose hand bone is
+    /// `hand`, its knuckles gone from `from` to `to`, touches the skin of the
+    /// part of a fighter that `struck` is a bone of, as a share of the substep:
+    /// when it first comes as near as a touch (`fist_touch`), both on the way
+    /// they really went, or, stopped a hair short of that, when it was nearest.
+    /// For the picture of a fist that has been stopped since its touch was found
+    /// (`World::stop_fists_at_the_skin`): how much later it touches was reckoned
+    /// from how much slower it went, but its hand turns as it stops, and by and
+    /// by a punch was drawn as far as 5 mm off the skin it hit (2026-12-29).
+    pub(super) fn touches_when(
+        &self,
+        hand: usize,
+        spares: Spared,
+        from: Vec2,
+        to: Vec2,
+        struck: usize,
+    ) -> f64 {
+        const MOMENTS: usize = 16;
+        let on = self.bones[struck].body as usize;
+        let part = self.part_of_fighter(on, struck);
+        let of_part = |index: usize| {
+            let bone = self.point_holds[index].posture.bones[0];
+            self.points[index].body as usize == on
+                && bone != MISSING_BONE
+                && self.part_of_fighter(on, bone) == part
+        };
+        // Each half of an edge is the skin of the point at its end.
+        let halves: Vec<(usize, usize)> = self
+            .skin_in_a_fists_way(spares, from, to)
+            .into_iter()
+            .flat_map(|(a, b)| [(a, b), (b, a)])
+            .filter(|&(end, _)| of_part(end))
+            .collect();
+        let fist = self.fist_skin(hand);
+        let tolerance = FIST_TOUCH_METRES * 1000.0 / self.mm_per_px();
+        let mut nearest = (f64::INFINITY, 1.0);
+        for moment in 0..=MOMENTS {
+            let t = moment as f64 / MOMENTS as f64;
+            let then =
+                |index: usize| lerp(self.points[index].previous, self.points[index].position, t);
+            let mut apart = f64::INFINITY;
+            for &(r, s) in &fist {
+                let (r, s) = (then(r), then(s));
+                for &(end, other) in &halves {
+                    let end = then(end);
+                    let pair = closest_segment_points(r, s, end, lerp(end, then(other), 0.5));
+                    apart = apart.min(pair.distance);
+                }
+            }
+            if apart < nearest.0 {
+                nearest = (apart, t);
+            }
+            if apart <= tolerance {
+                break;
+            }
+        }
+        nearest.1
+    }
+
+    /// The edges of the skin a fist does not pass (`spares`) that lie, at the
+    /// beginning or the end of the substep just solved, where its knuckles go from
+    /// `from` to `to`: unbroken skin springs between points of flesh.
+    fn skin_in_a_fists_way(&self, spares: Spared, from: Vec2, to: Vec2) -> Vec<(usize, usize)> {
+        let geometry = tool_geometry(ToolMode::Fist);
+        let tolerance = FIST_TOUCH_METRES * 1000.0 / self.mm_per_px();
+        let reach =
+            geometry.contact_back.max(geometry.contact_front) + geometry.contact_radius + tolerance;
+        let (low, high) = (
+            Vec2 {
+                x: from.x.min(to.x) - reach,
+                y: from.y.min(to.y) - reach,
+            },
+            Vec2 {
+                x: from.x.max(to.x) + reach,
+                y: from.y.max(to.y) + reach,
+            },
+        );
+        let inside = |index: usize| {
+            let point = &self.points[index];
+            [point.previous, point.position]
+                .iter()
+                .any(|p| p.x >= low.x && p.x <= high.x && p.y >= low.y && p.y <= high.y)
+        };
+        let solid = |index: usize| {
+            let point = &self.points[index];
+            !point.pinned
+                && !point.is_ghost()
+                && !spares.holds(point.body, point.sheet)
+                && is_flesh(&self.flesh, index)
+        };
+        self.springs
+            .iter()
+            .filter(|spring| spring.layer == TissueLayer::Skin && !spring.broken)
+            .filter(|spring| solid(spring.a) && solid(spring.b))
+            .filter(|spring| inside(spring.a) || inside(spring.b))
+            .map(|spring| (spring.a, spring.b))
+            .collect()
     }
 
     /// The skin of the fist whose hand bone is `hand`, as drawn: its
