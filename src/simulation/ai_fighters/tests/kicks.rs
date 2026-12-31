@@ -1,5 +1,6 @@
 //! What an AI's kicks do (`cargo test --release --lib print_ai_kicks -- --ignored
-//! --nocapture`, `RP_AIS=RUN\ais`; about a quarter of a minute), beside what the same
+//! --nocapture`, `RP_AIS=RUN\ais`; 192 kicks took 2.7 minutes in the tests' own build,
+//! 2027-01-01, and `RP_TRIES=4` plays a quarter of them), beside what the same
 //! AI's do in its practice (`tools/motion/mujoco/kick_search.py --check --ai`).
 //!
 //! From each of `SPACINGS` the left fighter is told one kick, at a fighter who stands
@@ -7,6 +8,7 @@
 //! each (16), each a few steps later than the last; the 2.2 s after are watched.
 
 use super::*;
+use crate::simulation::kicks;
 use crate::simulation::on_all_cores::all_in_order;
 use crate::simulation::side_fights::RandomMoves;
 
@@ -27,8 +29,10 @@ struct Kicked {
     /// The most it pushed him away with, in newton seconds, and how far he went.
     pushed: f64,
     moved: f64,
-    /// How high its foot went, in body heights.
+    /// How high its foot went, in body heights, and how long after its key it was down
+    /// again, in seconds, if it was before the watch was over.
     up: f64,
+    down: Option<f64>,
     kicker_fell: bool,
     other_fell: bool,
     /// How deep the two's skins lay in each other at the most, in millimetres.
@@ -80,7 +84,11 @@ fn kick_once(spacing: f64, fights: bool, seed: usize) -> Kicked {
             let overlap = world.debug.max_overlap_between_bodies * world.mm_per_px();
             out.deep = out.deep.max(overlap);
         }
-        out.up = out.up.max(read_fighter(&world, 0).feet[0].1);
+        let foot = read_fighter(&world, 0).feet[0].1;
+        out.up = out.up.max(foot);
+        if out.up > 0.1 && out.down.is_none() && foot < kicks::STANCE_FOOT + kicks::BACK {
+            out.down = Some(since);
+        }
         for index in torn_fibres(&world) {
             if !torn.contains(&index) {
                 torn.push(index);
@@ -127,9 +135,11 @@ fn print_ai_kicks() {
         };
         let share = |count: usize| 100.0 * count as f64 / these.len().max(1) as f64;
         let hit = |kick: &Kicked| kick.landed.expect("a kick that landed");
+        // (One still in the air as the watch ends counts as down then.)
+        let down = |kick: &Kicked| kick.down.unwrap_or(WATCHED as f64 / 60.0);
         let on = |struck: Struck| landed.iter().filter(|kick| hit(kick).2 == struck).count();
         println!(
-            "  {name:<22} lands {:3.0}% ({} body, {} head) {:3.0} ms after its key at {:4.1} m/s, {:4.1} kg behind it, pushes {:4.0} N s, him {:+4.0} cm; the kicker falls {:3.0}%, he {:3.0}%; the foot {:.2} up, {:3.0} mm deep at the most, {} fibres torn",
+            "  {name:<22} lands {:3.0}% ({} body, {} head) {:3.0} ms after its key at {:4.1} m/s, {:4.1} kg behind it, pushes {:4.0} N s, him {:+4.0} cm; the kicker falls {:3.0}%, he {:3.0}%; the foot {:.2} up and down again {:.2} s after its key, later than {:.1} s in {:3.0}%, {:3.0} mm deep at the most, {} fibres torn",
             share(landed.len()),
             on(Struck::Body),
             on(Struck::Head),
@@ -141,6 +151,9 @@ fn print_ai_kicks() {
             share(these.iter().filter(|kick| kick.kicker_fell).count()),
             share(these.iter().filter(|kick| kick.other_fell).count()),
             these.iter().map(|kick| kick.up).sum::<f64>() / these.len().max(1) as f64,
+            these.iter().map(down).sum::<f64>() / these.len().max(1) as f64,
+            kicks::MOST,
+            share(these.iter().filter(|kick| down(kick) > kicks::MOST).count()),
             these.iter().map(|kick| kick.deep).fold(0.0, f64::max),
             these.iter().map(|kick| kick.torn.len()).sum::<usize>(),
         );

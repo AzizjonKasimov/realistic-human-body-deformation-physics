@@ -2,7 +2,7 @@
 as `step_search.py` found its step and `punch_search.py` its punches: no recording of a person.
 
     .venv_mjwarp\\Scripts\\python.exe -I tools\\motion\\mujoco\\kick_search.py --init RUN\\policy.pt --folder COPY
-        --out KICK.json [--start KICK0.json] [--minutes 2] [--check] [--film-like]
+        --out KICK.json [--start KICK0.json] [--minutes 2] [--check [--ai]]
 
 The kick is a script of `NAMES`: the knee lifted, the leg pushed out, drawn in and set down, how long
 each takes, and what the standing leg, the back and the trunk's turn do meanwhile, laid over the AI's

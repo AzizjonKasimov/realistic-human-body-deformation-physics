@@ -41,9 +41,9 @@ const GOES_OUT: f64 = 0.4;
 /// (`KICK_SET_OFF`, `KICK_BACK`); how long a kick waits for its foot to set off, and
 /// lasts at most, in seconds (`KICK_WAITS`, `KICK_MOST`).
 const SET_OFF: f64 = 0.08;
-const BACK: f64 = 0.03;
+pub(super) const BACK: f64 = 0.03;
 const WAITS: f64 = 0.6;
-const MOST: f64 = 1.2;
+pub(super) const MOST: f64 = 1.2;
 
 /// What of a kick's skeletons touches what, as MuJoCo's bits (`Shape::bits`): each
 /// fighter's trunk, and his leg once its kick has landed. Neither is the floor's (1),
@@ -138,21 +138,26 @@ impl KickShapes {
     }
 
     /// Has the skeleton `fighter`, the world's `f`th, touch the other as his kick
-    /// `kick` has it; none, and his legs pass the other.
+    /// `kick` has it; none, and his legs pass the other. What of him touches the floor
+    /// is not a kick's to say, and stays as it is.
     pub(super) fn let_touch(&self, fighter: &mut Fighter, f: usize, kick: Option<&Kick>) {
         if f >= TRUNK.len() {
             return;
         }
         let other = 1 - f;
+        let mut touch = |shape: usize, is: u32, meets: u32| {
+            let [floor_is, floor_meets] = fighter.bits[shape].map(|bits| bits & FLOOR);
+            fighter.bits[shape] = [floor_is | is, floor_meets | meets];
+        };
         for &shape in &self.trunk {
-            fighter.bits[shape] = [TRUNK[f], FLOOR];
+            touch(shape, TRUNK[f], 0);
         }
         for (part, &shape) in self.leg.iter().enumerate() {
-            fighter.bits[shape] = match kick.map_or(Meets::Nothing, |kick| kick.meets(part)) {
-                Meets::Nothing => [0, FLOOR],
-                Meets::Trunk => [0, FLOOR | TRUNK[other]],
-                Meets::Thighs => [LANDED[f], FLOOR | TRUNK[other]],
-            };
+            match kick.map_or(Meets::Nothing, |kick| kick.meets(part)) {
+                Meets::Nothing => touch(shape, 0, 0),
+                Meets::Trunk => touch(shape, 0, TRUNK[other]),
+                Meets::Thighs => touch(shape, LANDED[f], TRUNK[other]),
+            }
         }
         // Every thigh meets the other's leg that has landed.
         for &shape in &self.thighs {
@@ -327,4 +332,4 @@ impl World {
 
 /// How high the middle of the lead foot's bone stands in the stance, in body heights, as
 /// the practice reads it (`PairPractice.stance_foot`).
-const STANCE_FOOT: f64 = 0.0217;
+pub(super) const STANCE_FOOT: f64 = 0.0217;
