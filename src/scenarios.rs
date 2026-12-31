@@ -471,8 +471,8 @@ impl Gesture {
     }
 }
 
-/// The move `part` of a gesture tells a fighter to make, if it is one: `jab`, `cross`, `step=in`, and `step=out`, the second fighter's with a
-/// 2 after the word; and `shove=60`, a shove of 60 N s on its trunk from
+/// The move `part` of a gesture tells a fighter to make, if it is one: `jab`, `cross`, `kick`, `step=in`, and `step=out`, the second fighter's
+/// with a 2 after the word; and `shove=60`, a shove of 60 N s on its trunk from
 /// outside, back toward its rear foot (negative, forward).
 pub(crate) fn fighter_move(part: &str) -> Option<GestureStep> {
     let (word, value) = match part.split_once('=') {
@@ -486,6 +486,7 @@ pub(crate) fn fighter_move(part: &str) -> Option<GestureStep> {
     let made = match (word, value) {
         ("jab", None) => Move::Jab,
         ("cross", None) => Move::Cross,
+        ("kick", None) => Move::Kick,
         ("step", Some("in")) => Move::StepIn,
         ("step", Some("out")) => Move::StepOut,
         ("shove", Some(value)) => Move::Shoved(value.parse().ok()?),
@@ -557,6 +558,7 @@ impl fmt::Display for Gesture {
                     match made {
                         Move::Jab => write!(f, ":jab{who}")?,
                         Move::Cross => write!(f, ":cross{who}")?,
+                        Move::Kick => write!(f, ":kick{who}")?,
                         Move::StepIn => write!(f, ":step{who}=in")?,
                         Move::StepOut => write!(f, ":step{who}=out")?,
                         Move::Shoved(newton_seconds) => write!(f, ":shove{who}={newton_seconds}")?,

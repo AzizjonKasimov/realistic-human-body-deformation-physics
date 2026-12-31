@@ -537,7 +537,10 @@ impl World {
             // the solver carried a fist up to 12 cm past where its arm held
             // it, and a substep's, 3 cm, past a fist its arm was pulling back.
             let share = 1.0 / substeps as f64;
-            self.timed("strikes land", |world| world.land_strikes(h, share));
+            self.timed("strikes land", |world| {
+                world.land_strikes(h, share);
+                world.note_kicks(h, share);
+            });
             // Where everything stood through the step, for slow motion
             // (`World::blend_motion_along`); at its end the world itself is.
             if substep + 1 < substeps {

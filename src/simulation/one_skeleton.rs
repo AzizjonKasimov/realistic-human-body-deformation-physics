@@ -22,6 +22,7 @@
 //!   parts; and the flesh held to each goes with it as one piece, as the
 //!   joints moved it before.
 
+use super::kicks::KickShapes;
 use super::reading::fighter_of;
 use super::sides::BonePiece;
 use super::stance::speed_strength;
@@ -94,8 +95,8 @@ type Metres = crate::skeleton::Vec2;
 /// The fighters on their skeletons.
 #[derive(Clone, Debug)]
 pub(super) struct OneSkeleton {
-    solved: Skeletons,
-    fighters: Vec<OnSkeleton>,
+    pub(super) solved: Skeletons,
+    pub(super) fighters: Vec<OnSkeleton>,
     /// Which of a fighter's bones each of the world's bones is.
     of_bone: Vec<Option<(usize, usize)>>,
     /// Bones shoved from outside over this step, and how hard, all together,
@@ -108,9 +109,9 @@ pub(super) struct OneSkeleton {
 
 /// One fighter on its skeleton.
 #[derive(Clone, Debug)]
-struct OnSkeleton {
-    body: usize,
-    facing: f64,
+pub(super) struct OnSkeleton {
+    pub(super) body: usize,
+    pub(super) facing: f64,
     bones: Vec<OnBone>,
     hinges: [OnHinge; 16],
     /// The muscle and the joint of each of the trunk's slides (`SEATS`), where
@@ -122,9 +123,30 @@ struct OnSkeleton {
     /// Each whole foot's toes: its hold, their joint, and the muscles that
     /// press and that lift them.
     toes: Vec<(usize, usize, [usize; 2])>,
+    /// The shapes it kicks with and is kicked at (`kicks.rs`).
+    pub(super) kick: KickShapes,
     /// Each of its shapes that a foot stands on: the shape, the foot's hold,
     /// and which end of the foot it is, its heel, its ball or its toes.
     soles: Vec<(usize, usize, usize)>,
+}
+
+impl OnSkeleton {
+    /// The world's bone that lies on its skeleton's bone `link`, if one does.
+    pub(super) fn bone_on(&self, link: usize) -> Option<usize> {
+        self.bones
+            .iter()
+            .find(|on| on.link == link)
+            .map(|on| on.bone)
+    }
+
+    /// How far the end of the world's bone `bone` that went the farther went over the
+    /// substep solved last, in pixels.
+    pub(super) fn went(&self, bone: usize) -> f64 {
+        (self.bones.iter().filter(|on| on.bone == bone))
+            .flat_map(|on| on.went)
+            .map(|went| hypot(went.x, went.y))
+            .fold(0.0, f64::max)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -541,6 +563,7 @@ impl World {
                     shoulders,
                     toes,
                     soles,
+                    kick: KickShapes::of(&model, &rig, first),
                 },
                 at,
                 aims,
@@ -553,7 +576,8 @@ impl World {
             let model = Arc::clone(&fighter.model);
             fighter.at.copy_from_slice(at);
             // The fighters' own shapes meet the floor; what they meet of each
-            // other is the engine's flesh to say (`clash.rs`).
+            // other is the engine's flesh to say (`clash.rs`), but for a leg that
+            // kicks (`kicks.rs`).
             for bits in &mut fighter.bits {
                 *bits = [bits[0] & 1, bits[1] & 1];
             }
@@ -1242,6 +1266,8 @@ impl World {
             self.fit_model(&mut fighter.model, h);
         }
         for f in 0..one.fighters.len() {
+            let kick = self.kicking(one.fighters[f].body);
+            (one.fighters[f].kick).let_touch(&mut one.solved.fighters[f], f, kick);
             one.solved.fighters[f].let_be();
             if !one.still {
                 self.command_muscles(&mut one, f, h);

@@ -55,7 +55,7 @@ BLOCKS = {"hips": (fe.HIPS, fe.SPEED), "speed": (fe.SPEED, fe.LEANS), "leans": (
           "turns": (fe.TURNS, fe.TURN_SPEEDS), "turn speeds": (fe.TURN_SPEEDS, fe.PLACES),
           "places": (fe.PLACES, fe.TRUNK), "trunk": (fe.TRUNK, fe.MOVE), "move": (fe.MOVE, fe.AGE),
           "age": (fe.AGE, fe.OTHER), "other": (fe.OTHER, fe.LAST), "last": (fe.LAST, fe.BODY),
-          "the other's body": (fe.BODY, fe.PLACE), "its place": (fe.PLACE, fe.OBS)}
+          "the other's body": (fe.BODY, fe.PLACE), "its place": (fe.PLACE, fe.KICK), "a kick": (fe.KICK, fe.OBS)}
 
 
 class PolicyActions:
@@ -78,6 +78,22 @@ class PolicyActions:
         u = mean + self.noise * self.rng.standard_normal(mean.shape)
         a = self.ppo.engine_action(torch.as_tensor(np.tanh(u), dtype=torch.float32)).numpy()
         return a.astype(np.float32)
+
+
+class KickedActions(PolicyActions):
+    """`PolicyActions` of an AI that knows no kick, with the kick of `script` over its answers."""
+
+    def __init__(self, source, seed: int, script: Path, folder: Path):
+        super().__init__(source, seed)
+        import json
+        from types import SimpleNamespace
+
+        from kick_search import Kicks
+
+        ranges = json.loads((Path(folder) / "fighter_meta.json").read_text(encoding="utf-8"))["turn_ranges"]
+        self.kicks = Kicks.read(script, SimpleNamespace(ranges=torch.tensor(ranges), dev=torch.device("cpu")))
+        plain = self.player
+        self.player = lambda obs: self.kicks.over(obs, plain(self.kicks.told(obs)), None)
 
 
 class GpuPolicy:
@@ -125,7 +141,9 @@ def load_practice(gpu: PairGpu, worlds) -> None:
         torch_state = {name: getattr(gpu, name).cpu().numpy() for name in (
             "p_guard", "p_set_off", "p_thrown", "p_bent_back", "p_back_paid", "p_counted", "player", "move", "age",
             "walk_left", "walk_forward", "first", "punch_key", "walk_key", "last", "hips_before", "turns_before", "jaw_began",
-            "others_before", "others_began", "place", "called", "creep", "load", "time", "p_age", "p_landed_after", "shove_in", "shove_left", "floored", "up_for", "limit")}
+            "others_before", "others_began", "place", "called", "creep", "load", "time", "p_age", "p_landed_after", "shove_in", "shove_left", "floored", "up_for", "limit",
+            "on_feet", "k_age", "k_set_off", "k_paid", "k_out", "k_counted", "k_told", "k_landed_after", "since_kick",
+            "since_kicked")}
         for w, world in enumerate(worlds):
             host["knocked_out"][w] = world.knocked_out
             torch_state["time"][w], torch_state["limit"][w] = world.time, world.limit
@@ -174,6 +192,21 @@ def load_practice(gpu: PairGpu, worlds) -> None:
                     torch_state["p_back_paid"][w, k] = punch.back_paid
                     torch_state["p_counted"][w, k] = getattr(punch, "counted", False)
                     host["p_head_turn"][w, k] = getattr(punch, "head_turn", 0.0)
+                # Its kick (`pair_env.Kick`).
+                kick = side.kick
+                host["k_on"][w, k] = kick is not None
+                host["k_force"][w, k] = host["k_touch"][w, k] = 0.0
+                host["foot_then"][w, k], host["foot_speed"][w, k] = side.foot_then, side.foot_speed
+                host["k_meets"][w, k] = 0 if kick is None else kick.meets
+                torch_state["since_kick"][w, k], torch_state["since_kicked"][w, k] = side.since_kick, side.since_kicked
+                torch_state["on_feet"][w, k] = side.on_feet
+                if kick is not None:
+                    landed = kick.landed_after is not None
+                    host["k_landed"][w, k], host["k_steps"][w, k], host["k_push"][w, k] = landed, kick.steps, kick.push
+                    host["k_speed"][w, k], host["k_up"][w, k] = kick.landed_speed, kick.landed_up
+                    torch_state["k_landed_after"][w, k] = kick.landed_after if landed else 0.0
+                    for name in ("age", "set_off", "paid", "out", "counted", "told"):
+                        torch_state[f"k_{name}"][w, k] = getattr(kick, name)
                 # Blows on this fighter waiting to be measured.
                 host["blow_on"][w, k] = 0
                 if len(side.blows) > 2:
@@ -211,11 +244,14 @@ def load_practice(gpu: PairGpu, worlds) -> None:
                 torch_state["shove_in"][w, k] = side.shove_in if math.isfinite(side.shove_in) else 0.0
                 torch_state["shove_left"][w, k] = side.shove_left
                 torch_state["floored"][w, k], torch_state["up_for"][w, k] = side.floored, side.up_for
-                # A punch's key waiting for the punch going out (`pair_env.PUNCH_GOES_OUT`).
-                if [key for key in side.keys if key not in (pe.JAB_KEY, pe.CROSS_KEY)]:
-                    raise RuntimeError("a step's key waiting between actions")
-                torch_state["punch_key"][w, k] = side.keys[-1] if side.keys else pe.NO_KEY
-        torch_state["walk_key"][:] = 0
+                # A blow's key waiting for the one going out (`pair_env.PUNCH_GOES_OUT`), and a step's for
+                # a kick (`KICK_GOES_OUT`).
+                blows = [key for key in side.keys if key in (pe.JAB_KEY, pe.CROSS_KEY, pe.KICK_KEY)]
+                steps = [key for key in side.keys if key in (pe.IN_KEY, pe.OUT_KEY)]
+                if steps and kick is None:
+                    raise RuntimeError("a step's key waiting between actions with no kick")
+                torch_state["punch_key"][w, k] = blows[-1] if blows else pe.NO_KEY
+                torch_state["walk_key"][w, k] = steps[-1] if steps else pe.NO_KEY
         for name, value in host.items():
             s[name].copy_(torch.as_tensor(value, device=dev))
         for name, value in torch_state.items():
@@ -258,8 +294,10 @@ def lockstep_check(folder: Path, policy, worlds: int = 32, moves: int = 600, pay
     obs_gap = {g: {name: [] for name in BLOCKS} for g in groups}
     pay_gap, qpos_gap = {g: [] for g in groups}, {g: [] for g in groups}
     where_gaps = []
-    events = {"compared": 0, "falls": 0, "tries out": 0, "punch keys": 0, "landed": 0, "knockouts": 0, "down": 0, "rose": 0}
-    differ = {g: {"fell": 0, "out": 0, "landed": 0, "punched": 0, "move": 0, "down": 0, "rose": 0, "punch on": 0}
+    events = {"compared": 0, "falls": 0, "tries out": 0, "punch keys": 0, "landed": 0, "knockouts": 0, "down": 0, "rose": 0,
+              "kicked": 0, "kick_landed": 0}
+    differ = {g: {"fell": 0, "out": 0, "landed": 0, "punched": 0, "move": 0, "down": 0, "rose": 0, "kicked": 0, "kick_landed": 0,
+                  "punch on": 0, "kick on": 0}
               for g in groups}
     examples = []
     began = time.perf_counter()
@@ -284,7 +322,7 @@ def lockstep_check(folder: Path, policy, worlds: int = 32, moves: int = 600, pay
         g_obs, g_pay, g_fell, g_out, g_final, g_infos = (x.cpu().numpy() for x in gpu.step(
             torch.as_tensor(actions.reshape(2 * W, -1)), (torch.as_tensor(hit), torch.as_tensor(pick))))
         g_qpos = gpu.t_qpos.cpu().numpy()
-        g_on = gpu.s["p_on"].cpu().numpy()
+        g_on, g_kick = gpu.s["p_on"].cpu().numpy(), gpu.s["k_on"].cpu().numpy()
         for w, world in enumerate(worlds):
             c_obs, c_pay, c_fell, c_out, c_infos = cpu[w]
             g = groups[int(starting[w])]
@@ -295,13 +333,13 @@ def lockstep_check(folder: Path, policy, worlds: int = 32, moves: int = 600, pay
             differ[g]["out"] += int(np.sum(c_out != g_out[rows]))
             c_info = np.array([[i[name] for name in names] for i in c_infos])
             g_info = g_infos[rows]
-            for name in ("landed", "punched", "move", "down", "rose"):
+            for name in ("landed", "punched", "move", "down", "rose", "kicked", "kick_landed"):
                 differ[g][name] += int(np.sum(c_info[:, names.index(name)] != g_info[:, names.index(name)]))
             events["compared"] += 2
             events["falls"] += int(c_fell.sum())
             events["tries out"] += int((c_out & ~c_fell).sum())
             events["punch keys"] += int(c_info[:, names.index("punched")].sum())
-            for name in ("landed", "down", "rose"):
+            for name in ("landed", "down", "rose", "kicked", "kick_landed"):
                 events[name] += int(c_info[:, names.index(name)].sum())
             events["knockouts"] += int(world.knocked_out)
             if not same_end:
@@ -320,6 +358,8 @@ def lockstep_check(folder: Path, policy, worlds: int = 32, moves: int = 600, pay
             if not ended:
                 differ[g]["punch on"] += int(np.sum(np.array([s.punch is not None for s in world.sides])
                                                     != g_on[w].astype(bool)))
+                differ[g]["kick on"] += int(np.sum(np.array([s.kick is not None for s in world.sides])
+                                                   != g_kick[w].astype(bool)))
                 qpos_gap[g].append(np.abs(world.data.qpos - g_qpos[w]).max())
                 if g == "later":
                     where_gaps.append((float(qpos_gap[g][-1]), float(gap.max()), t, w, float(world.time)))
@@ -333,7 +373,7 @@ def lockstep_check(folder: Path, policy, worlds: int = 32, moves: int = 600, pay
     p = np.concatenate(pay_gap["later"] or [np.zeros(1)])
     discrete = sum(differ["later"].values())
     bad = discrete > 0.002 * len(p) or np.percentile(p, 99.9) > 0.05
-    went = ", ".join(f"{name} {count}" for name, count in events.items() if name != "compared")
+    went = ", ".join(f"{name.replace('_', ' ')} {count}" for name, count in events.items() if name != "compared")
     said = (f"{events['compared']:,} fighter-actions of {W} worlds ({went}): {discrete} discrete partings, pay gaps "
             f"{np.percentile(p, 99.9):.1e} at the 99.9th percentile")
     if quiet:
@@ -397,7 +437,8 @@ def practice_key(folder: Path, starting: dict, **how) -> str:
 
 
 def lockstep(args) -> int:
-    bad, _ = lockstep_check(args.folder, PolicyActions(args.policy, 77), args.worlds, args.actions, args.pay,
+    policy = KickedActions(args.policy, 77, args.kick, args.folder) if args.kick else PolicyActions(args.policy, 77)
+    bad, _ = lockstep_check(args.folder, policy, args.worlds, args.actions, args.pay,
                             args.key_rate, quiet=False)
     return 1 if bad else 0
 
@@ -681,6 +722,9 @@ def main():
     p.add_argument("--tired-arms", type=float, default=1.0, help="how weak an arm may begin (pair_env.TIRED_ARMS)")
     p.add_argument("--punch-creep", type=float, default=0.0, help="how far a punch leaves a fighter ahead of its place (pair_env.PUNCH_CREEP)")
     p.add_argument("--mashers", action="store_true", help="players among them who mash the punches (pair_env.PLAYERS_MASHING)")
+    p.add_argument("--kicks", action="store_true", help="the fighters kick, with kickers among the players (pair_env.KICKS)")
+    p.add_argument("--kick", type=Path, help="with --kicks and --lockstep: a kick (kick_search.py's JSON) laid over the answers of an AI "
+                                              "that knows none")
     p.add_argument("--rises", type=float, metavar="SHARE",
                    help="practice going on after a fall, this share of fighters beginning on the floor (pair_env.RISES)")
     args = p.parse_args()
@@ -693,6 +737,8 @@ def main():
     pe.TIRING, pe.TIRED_ARMS, pe.PUNCH_CREEP = args.tiring, args.tired_arms, args.punch_creep
     if args.mashers:
         pe.PLAYERS = pe.PLAYERS_MASHING
+    if args.kicks:
+        pe.KICKS, pe.PLAYERS = True, pe.PLAYERS_KICKING
     if args.rises is not None:
         pe.RISES, pe.START_DOWN = True, args.rises
     result = 0

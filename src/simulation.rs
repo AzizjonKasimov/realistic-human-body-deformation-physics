@@ -30,6 +30,7 @@ mod from_nowhere;
 mod grid;
 mod journal;
 pub(crate) mod kept;
+mod kicks;
 mod knockout;
 mod landed_fists;
 mod loose_flesh;
@@ -114,7 +115,7 @@ pub use side_fights::{
     bone_in_a_wound, play_side_fight, play_side_fight_timed, race_side_fight, RandomMoves,
     SideFight, BONE_SHOWS_PX, JOINT_FOLDS_DEG, LIES_AFTER_SECONDS,
 };
-pub use sight::{Doing, LandedPunch, PunchKind, Punching, Stamina, Stepping, Struck};
+pub use sight::{Doing, Kicking, LandedPunch, PunchKind, Punching, Stamina, Stepping, Struck};
 pub use sleeves::Sleeve;
 pub use stance::{FootHold, JointDrive, Limb, PostureBinding};
 pub use tissue::SpringKind;

@@ -233,8 +233,10 @@ impl Tally {
 /// What the foley remembers of a side-view fighter from one step to the next.
 #[derive(Clone, Copy, Debug, Default)]
 struct Fighter {
-    /// How long the punch it was throwing had been going, if it was punching.
+    /// How long the punch it was throwing had been going, if it was punching, and the
+    /// kick.
     punch_age: Option<f64>,
+    kick_age: Option<f64>,
     /// Its lowest part ([`World::fighter_low_point`]), in pixels down the
     /// window, and how fast that part was going down, in pixels a second,
     /// over the last step and over the step before.
@@ -385,12 +387,19 @@ impl Foley {
                 if ear.punch_age.map_or(true, |age| punch.age < age) {
                     let strength = match punch.kind {
                         PunchKind::Jab => 0.7,
-                        PunchKind::Cross => 1.0,
+                        PunchKind::Cross | PunchKind::Kick => 1.0,
                     };
                     cues.push((CueKind::Whoosh, strength));
                 }
             }
             ear.punch_age = doing.punch.map(|punch| punch.age);
+            // And so is a kick.
+            if let Some(kick) = doing.kick {
+                if ear.kick_age.map_or(true, |age| kick.age < age) {
+                    cues.push((CueKind::Whoosh, 1.0));
+                }
+            }
+            ear.kick_age = doing.kick.map(|kick| kick.age);
             // Its lowest part, falling fast near the floor, stopped short:
             // it reached the floor. It may take two steps to stop: a
             // forearm that came down at 2.1 m/s, then 1.5, then stood still,

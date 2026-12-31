@@ -8,11 +8,13 @@
 
 use super::*;
 
-/// A punch: the lead hand's straight jab or the rear hand's cross.
+/// A blow of a fighter's: the lead hand's straight jab, the rear hand's cross, or
+/// the lead leg's push kick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PunchKind {
     Jab,
     Cross,
+    Kick,
 }
 
 /// A punch a fighter is throwing ([`Doing::punch`]).
@@ -28,6 +30,19 @@ pub struct Punching {
     pub landed: bool,
 }
 
+/// A kick a fighter is making ([`Doing::kick`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Kicking {
+    /// Seconds since its key.
+    pub age: f64,
+    /// Still on its way out: it has not landed, and every other key waits for it.
+    pub going_out: bool,
+    /// Its foot has landed on the other fighter.
+    pub landed: bool,
+    /// What it has pushed the other away with since, in newton seconds.
+    pub pushed: f64,
+}
+
 /// A step a fighter is taking ([`Doing::step`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stepping {
@@ -41,6 +56,7 @@ pub struct Stepping {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Doing {
     pub punch: Option<Punching>,
+    pub kick: Option<Kicking>,
     pub step: Option<Stepping>,
     /// It is down, fallen or knocked out ([`World::fighter_fallen`]), from
     /// the moment it goes down until it stands on its feet again.
@@ -62,7 +78,7 @@ pub enum Struck {
     Leg,
 }
 
-/// A punch whose fist landed on another body this step
+/// A punch whose fist landed on another body this step, or a kick whose foot did
 /// ([`World::landed_punches`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LandedPunch {
@@ -75,7 +91,8 @@ pub struct LandedPunch {
     /// How fast the fist was going as it landed, in metres a second.
     pub speed: f64,
     /// The weight behind the fist as it landed, in kilograms
-    /// (`World::weight_behind_fist`).
+    /// (`World::weight_behind_fist`); behind a kick's foot, what the foot weighs with all
+    /// that it is jointed to, pushed at where it landed.
     pub weight: f64,
     /// How far through the step its fist touched the skin, from 0 to 1: the
     /// moment to draw the touch at (`World::blend_motion_along`).

@@ -29,6 +29,8 @@ pub enum Move {
     /// A straight punch with the rear hand, the hips and shoulders turning
     /// through.
     Cross,
+    /// A push kick with the lead leg, at the other fighter's belly (`kicks.rs`).
+    Kick,
     /// A step toward the other fighter, and one away.
     StepIn,
     StepOut,
@@ -86,7 +88,7 @@ const FIST_SINKS_METRES: f64 = 0.02;
 /// How fast a fist must be going, in metres a second, to land on what it
 /// meets and turn its punch back: slower, it presses on what it touches as
 /// any limb does.
-const LANDING_SPEED: f64 = 2.0;
+pub(super) const LANDING_SPEED: f64 = 2.0;
 
 /// How far ahead of the end of the hand's bone the front of the fist lies,
 /// in body heights: the fist's flesh round the knuckles
@@ -196,6 +198,8 @@ pub struct Mover {
     /// and how long ago it began.
     shoved: Option<(f64, f64)>,
     strike: Option<Strike>,
+    /// The kick it is making (`kicks.rs`).
+    pub(super) kick: Option<super::kicks::Kick>,
     /// For each of its arms, the lead one first, the punch it landed, while that arm
     /// has not come back clear of the other fighter (`World::note_arms_coming_back`).
     coming_back: [Option<Strike>; 2],
@@ -263,6 +267,7 @@ impl Mover {
             down: None,
             shoved: None,
             strike: None,
+            kick: None,
             coming_back: [None; 2],
             asked_turns: None,
             last_hips: None,
@@ -280,6 +285,7 @@ impl Mover {
                 going_out: strike.going_out() && strike.landed.is_none(),
                 landed: strike.landed.is_some(),
             }),
+            kick: self.kick.map(|kick| kick.seen()),
             step: None,
             fallen: self.down.is_some(),
             getting_up: self.down.as_ref().is_some_and(Down::getting_up),
@@ -291,6 +297,7 @@ impl Mover {
     pub(super) fn go_down(&mut self, down: Down) {
         self.down = Some(down);
         self.strike = None;
+        self.kick = None;
         self.shoved = None;
         self.last_hips = None;
     }

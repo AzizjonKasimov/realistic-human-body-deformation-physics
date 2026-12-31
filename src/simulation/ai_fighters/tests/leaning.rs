@@ -180,6 +180,7 @@ fn read(world: &World, body: usize, push: (f64, f64)) -> Row {
             Clip::Retreat => 2,
             Clip::Jab => 3,
             Clip::Cross => 4,
+            Clip::Kick => 5,
         }),
         com: own(middle),
         hips: own(world.bones[rig.pelvis].b),

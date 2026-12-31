@@ -90,6 +90,11 @@ pub(crate) type BodyPlaces = [Place; BODY_PARTS.len()];
 /// action, so that what is read counting from the start keeps its place.
 pub const BODY_SEEN: usize = 4 * BODY_PARTS.len();
 
+/// How many numbers it sees after its place, the last of all: whether it is asked for a
+/// kick (`Clip::Kick`), all of the moves' numbers 0 then. An AI from before its kick takes
+/// fewer numbers and never sees it (`Policy::inputs`; `fighter_env.KICK`).
+pub(crate) const KICK_SEEN: usize = 1;
+
 /// How far a step's key moves the place of the one AI's fighter, in body
 /// heights, back (30 cm) and in (44 cm: at 30, the user, 2026-12-21: "now step
 /// in is a bit too short"), and how far off it that place may lie at most,
@@ -741,6 +746,8 @@ pub(crate) fn task_reward(
             }
         }
         Clip::Stand => going(0.0),
+        // Learned in the practice in MuJoCo alone (`pair_env.KICKS`), which pays its push.
+        Clip::Kick => 1.0,
     }
 }
 

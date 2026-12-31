@@ -156,6 +156,7 @@ fn move_name(clip: Option<Clip>) -> &'static str {
         Some(Clip::Retreat) => "stepping back",
         Some(Clip::Advance) => "stepping in",
         Some(Clip::Jab | Clip::Cross) => "punching",
+        Some(Clip::Kick) => "kicking",
         Some(Clip::Stand) => "standing",
         None => "no move",
     }
@@ -166,6 +167,7 @@ fn key_name(made: Move) -> String {
     match made {
         Move::Jab => "jab".to_string(),
         Move::Cross => "cross".to_string(),
+        Move::Kick => "kick".to_string(),
         Move::StepIn => "step in".to_string(),
         Move::StepOut => "step out".to_string(),
         Move::Shoved(newton_seconds) => format!("shoved {newton_seconds} N s"),
@@ -349,6 +351,7 @@ pub(crate) fn gesture(moves: &[(usize, usize, Move)], steps: usize) -> String {
         let _ = match made {
             Move::Jab => write!(gesture, ":jab{who}"),
             Move::Cross => write!(gesture, ":cross{who}"),
+            Move::Kick => write!(gesture, ":kick{who}"),
             Move::StepIn => write!(gesture, ":step{who}=in"),
             Move::StepOut => write!(gesture, ":step{who}=out"),
             Move::Shoved(newton_seconds) => write!(gesture, ":shove{who}={newton_seconds}"),

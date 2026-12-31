@@ -205,6 +205,9 @@ pub enum Clip {
     /// A cross with the rear hand, from the guard back to the guard: a strike
     /// (`is_strike`).
     Cross,
+    /// A push kick with the lead leg (`kicks.rs`). Not among `MOVES`: the AI is told of
+    /// it by a number of its own (`one_ai::KICK_SEEN`), and no recording shows it.
+    Kick,
 }
 
 impl Clip {
@@ -216,6 +219,7 @@ impl Clip {
             Clip::Retreat => "retreat",
             Clip::Jab => "jab",
             Clip::Cross => "cross",
+            Clip::Kick => "kick",
         }
     }
 

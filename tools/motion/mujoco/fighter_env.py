@@ -72,7 +72,10 @@ BODY_PARTS = ["hips", "waist", "neck", "jaw", "crown", "lead shoulder", "rear sh
               "lead fist", "rear fist", "lead knee", "rear knee", "lead heel", "rear heel", "lead ball", "rear ball"]
 BODY = FIGHT + ACT
 PLACE = BODY + 4 * len(BODY_PARTS)
-OBS = PLACE + 1
+# Whether it is asked for a kick (`Kick`): last, where an AI from before its kick, which has
+# no number for it, reads none (`one_ai::KICK_SEEN`). The five moves' numbers are all 0 then.
+KICK = PLACE + 1
+OBS = PLACE + 2
 STEPS_PER_ACTION = 8  # 1/30 s at the copy's 1/240 s step
 ACTION_SECONDS = 1.0 / 30.0
 MOVE_AGE_MOST = 2.0
@@ -94,14 +97,16 @@ HIPS, SPEED, LEANS, TURNS, TURN_SPEEDS, PLACES, TRUNK, MOVE, AGE, OTHER, LAST = 
     0, 1, 3, 5, 21, 37, 45, 51, 56, 57, 60,
 )
 STAND, ADVANCE, RETREAT = 0, 1, 2
+# The moves told it by a number each of their own, from `MOVE` on; a kick is told in `KICK`.
+MOVES_TOLD = 5
 
 
 def seen_now(size: int) -> list[int]:
     """Where each of the `size` numbers that a saved AI saw lies among today's `OBS`: what
     one from before its shoulder blades (`BLADES`) saw after its own last action lies two
     places on. One from before it saw the other's body, or its place, saw fewer at the end."""
-    if size >= OBS:
-        return list(range(OBS))
+    if size > PLACE:
+        return list(range(min(size, OBS)))
     after = LAST + ACT_BEFORE_BLADES
     return [at if at < after else at + ACT - ACT_BEFORE_BLADES for at in range(size)]
 
@@ -504,12 +509,13 @@ class Fighter:
         off = self.lean_up(jaw, self.own(self.skull[1])) - EYES_LEVEL + rise
         return max(0.0, abs(off) - EYES_ROOM)
 
-    def past_ends(self) -> float:
-        """How far the joints of the trunk, the neck and the legs stand past
-        nine tenths of the way to their stops, in radians, all together
-        (`SOFT_RANGE`)."""
-        low, high = self.ranges[ENDS_PLACES].T
-        past = np.abs(self.turns()[ENDS_PLACES] - (low + high) / 2.0) - SOFT_RANGE * (high - low) / 2.0
+    def past_ends(self, legs: bool = True) -> float:
+        """How far the joints of the trunk, the neck and (but in a kick) the
+        legs stand past nine tenths of the way to their stops, in radians, all
+        together (`SOFT_RANGE`)."""
+        places = ENDS_PLACES if legs else TRUNK_PLACES + NECK_AND_HEAD
+        low, high = self.ranges[places].T
+        past = np.abs(self.turns()[places] - (low + high) / 2.0) - SOFT_RANGE * (high - low) / 2.0
         return float(np.maximum(past, 0.0).sum())
 
     def leans(self) -> tuple[float, float]:
@@ -573,7 +579,7 @@ class Fighter:
             places += list(now["feet"][side] - now["hips"]) + list(now["fists"][side] - now["hips"])
         out[PLACES : PLACES + 8] = places
         out[TRUNK : TRUNK + 6] = self.trunk_still if trunk is None else trunk
-        out[MOVE + move] = 1.0
+        out[MOVE + move if move < MOVES_TOLD else KICK] = 1.0
         out[AGE] = min(age, MOVE_AGE_MOST) / MOVE_AGE_MOST
         if jaw is not None:
             out[OTHER] = 1.0
@@ -851,7 +857,7 @@ ARM_PLACES = ([4, 5, 6], [10, 11, 12])
 NECK_AND_HEAD = [2, 3]
 TRUNK_PLACES = [0, 1]
 LEG_PLACES = [7, 8, 9, 13, 14, 15]
-JAB, CROSS = 3, 4
+JAB, CROSS, KICKING = 3, 4, 5
 # The joints a practice may charge for resting on the ends of their ranges
 # (`pair_env.ENDS`), the arms' left free (a punch straightens the elbow to its
 # end), and how much of a joint's range, about its middle, costs nothing: nine

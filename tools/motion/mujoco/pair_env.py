@@ -27,7 +27,8 @@ As the engine's practice:
   an arm meets the other fighter only while its punch is under way, so an
   arm held in the guard stops nothing, as in the engine. So no
   punch meets a guard here, and the guard's pay of the practice alone
-  (`GUARD_HIT_SHARE`) has nothing to pay.
+  (`GUARD_HIT_SHARE`) has nothing to pay. Legs pass the other fighter, but
+  for the lead one while it kicks (`KICKS`, `ppo.py --kicks`).
 Not here: knockouts, the world's sides, joints hurt (counted only, in the
 engine).
 
@@ -51,7 +52,7 @@ import mujoco
 import numpy as np
 
 import fighter_env as fe
-from fighter_env import (ACT, ACTION_SECONDS, ARM_PLACES, CROSS, JAB, JOINTS, LEG_PLACES, NECK_AND_HEAD, OBS,
+from fighter_env import (ACT, ACTION_SECONDS, ARM_PLACES, CROSS, JAB, JOINTS, KICKING, LEG_PLACES, NECK_AND_HEAD, OBS,
                          STEPS_PER_ACTION, TRUNK_PLACES, Fighter, Punch, back_share, landing_share, step_physics,
                          strength_shares)
 
@@ -82,13 +83,73 @@ PLAYERS = np.array([RANDOM, RANDOM, PRESSING, PRESSING, PACED, PACED, IDLE])
 # to chest (the game's bout trial, its "presser").
 MASHING, MASH_EVERY = 4, 4
 PLAYERS_MASHING = np.array([RANDOM, MASHING, MASHING, PRESSING, PACED, PACED, IDLE])
+# Whether the fighters kick (`ppo.py --kicks`; the user's yes of 2026-12-31 to the push kick):
+# a sixth key, a push kick with the lead leg at the other's belly. From the key until the
+# foot is down again that leg, and it alone, meets the other's body, and from its landing on
+# his thighs too (`build_model.PAIR_BITS`, `PairPractice.leg_meets`): each part of it once it is
+# clear of them, since legs pass what they meet then. Met while it lay in them, his thigh threw
+# the leg out the way it had come from: kicks "pushed" with -526 N s on average (2026-12-31).
+# (The engine has its parts pass so, `World::note_passing_parts`.) The players draw the key too
+# (`drawn_key`), and two of the players a try draws from are kickers: they keep the
+# distance a kick is for, nearer than `KICK_FAR` and farther than `KICK_NEAR` (hips to
+# hips, in body heights), and kick as soon as the last blow is over.
+KICKS = False
+KICKER = 5
+PLAYERS_KICKING = np.array([RANDOM, MASHING, MASHING, PRESSING, PACED, PACED, KICKER, KICKER, IDLE])
+
+
+def players_kicking(kickers: int) -> np.ndarray:
+    """`PLAYERS_KICKING` with this many kickers."""
+    others = PLAYERS_KICKING[PLAYERS_KICKING != KICKER]
+    return np.concatenate([others, np.full(kickers, KICKER)])
+
+
+KICK_NEAR, KICK_FAR = 0.50, 0.72
+# How long a kick goes out undisturbed, in seconds from its key, as a punch does
+# (`PUNCH_GOES_OUT`): every other key waits so long for it, a step's too, since the fighter
+# stands on one leg meanwhile. The first kick found landed 0.26 to 0.40 s after its key.
+KICK_GOES_OUT = 0.4
+# How far over where it is in the stance, in body heights, the middle of the kicking foot goes for
+# the kick to have set off, and back within for it to be over; how long a kick waits for its foot
+# to set off, and lasts at most, in seconds. The next kick's key waits until it is over.
+KICK_SET_OFF, KICK_BACK = 0.08, 0.03
+KICK_WAITS, KICK_MOST = 0.6, 1.2
+# What a kick is paid by: how hard its leg pushes the other away, all together over `KICK_SPAN`
+# physics steps (0.25 s) from the touch, as a share of `KICK_FULL_PUSH` newton seconds, and as much
+# as a knockout's landing in full; never by its speed, nor by how soon it lands
+# (`fighter_env.LANDING_SOON`), but for one later than `KICK_SOON` seconds after its key, and not at
+# all from `KICK_LATE`. Real front kicks at a fixed plate peak at 3,157 +/- 291 N, 56 ms after the
+# touch (Vagner et al. 2018), about 130 N s under their example's curve; the first kick found
+# pushed a fighter who stood still with 120 to 155.
+#
+# All that the leg does to all of him counts, whatever way: by what the foot did to his trunk
+# alone, a search found the crook of his hip, where a foot between trunk and thigh pushed the one
+# with 800 N s and the other back with as much, and he stood where he was.
+KICK_SPAN, KICK_FULL_PUSH = 60, 200.0
+# And by how high up it lands, in body heights: nothing at his hips, where a kick is a foul, and in
+# full from the belt up (his hips stand 0.51 up, the top of his pelvis 0.55).
+KICK_AT = (0.50, 0.56)
+KICK_SOON, KICK_LATE = 0.6, 0.9
+# And, for `KICK_OUT_SHARE` of that, by how far the leg goes out at the height of a belly, whether or
+# not anyone stands there (`PairPractice.kick_out`): the ball of the foot this far ahead of the
+# hips and this far up, from nothing to all. The player decides the distance (the user, of a
+# punch out of reach, 2026-12-08), and must see a kick when he asks for one. `ppo.py --kick-out`
+# sets it: a kick shown to the AI makes its kicker fall in 45 of 100 at first, and at a fall's price
+# (300, and the rest of the try) no kick is worth it then, unless its going out is paid for more.
+KICK_OUT_SHARE = 0.15
+KICK_OUT_AHEAD, KICK_OUT_UP = (0.15, 0.45), (0.25, 0.50)
+# How long the legs' and the trunk's work is free from a kick's key, in seconds, as a punch's arm's.
+KICK_EFFORT_FREE = 0.6
+# How long after a kick's key its fighter's fall counts as the kick's, and after its landing
+# the other's, in seconds, for the log.
+KICK_FALLS = 1.5
 # How long a punch goes out undisturbed, in seconds from its key: the next punch's key waits so
 # long for it (the engine's `ai_fighters::PUNCH_GOES_OUT`). Taken at once, as before 2026-12-21,
 # it cut the punch before it off half way, so that of a player's keys in quick succession, or of
 # this practice's random ones, about half the punches never arrived.
 PUNCH_GOES_OUT = 0.2
-# Keys: none, the jab, the cross, a step in, a step out.
-NO_KEY, JAB_KEY, CROSS_KEY, IN_KEY, OUT_KEY = 0, 1, 2, 3, 4
+# Keys: none, the jab, the cross, a step in, a step out, a kick.
+NO_KEY, JAB_KEY, CROSS_KEY, IN_KEY, OUT_KEY, KICK_KEY = 0, 1, 2, 3, 4, 5
 # The punches paid by the damage they do (the user's decision, 2026-12-14:
 # "score it mostly based on the damage it made for the brain"): how much a
 # landing on the head changes how fast the struck head turns within a blow's
@@ -328,8 +389,17 @@ def drawn_key(player: int, pick: int, apart: float, fallen: bool = False) -> int
     heights apart (`PairEnv::drawn_move`); with the other `fallen`, a pressing
     player steps away from it, as the game walks the fighter left standing to
     its corner."""
-    if player in (PRESSING, MASHING) and fallen:
+    if player in (PRESSING, MASHING, KICKER) and fallen:
         return OUT_KEY if pick <= 6 else NO_KEY
+    if player == KICKER:
+        if apart > KICK_FAR:
+            return IN_KEY
+        if apart < KICK_NEAR:
+            return OUT_KEY if pick <= 5 else JAB_KEY if pick <= 7 else CROSS_KEY
+        return KICK_KEY if pick <= 6 else JAB_KEY if pick == 7 else CROSS_KEY if pick == 8 else NO_KEY
+    # (With kicks, each of the others kicks at one of the picks that drew nothing, or a cross.)
+    if KICKS and pick == {RANDOM: 6, PACED: 9, PRESSING: 9 if apart > IN_REACH else 8}.get(player):
+        return KICK_KEY
     if player == PACED:
         return JAB_KEY if pick <= 3 else CROSS_KEY if pick <= 6 else IN_KEY if pick == 7 else OUT_KEY if pick == 8 else NO_KEY
     if player == RANDOM:
@@ -476,6 +546,50 @@ HIT_THE_FALLEN = False
 DOWN_SEEN, OTHER_DOWN_SEEN = fe.LAST + 16, fe.LAST + 17
 
 
+# The kicking leg's parts that touch: its thigh, its shin, its heel, its ball and its toes.
+LEG_PARTS = 5
+
+
+def between(a0, a1, b0, b1) -> float:
+    """How far apart two lines are at their nearest (Ericson, Real-Time Collision Detection, 5.1.9)."""
+    along, across, r = a1 - a0, b1 - b0, a0 - b0
+    a, e, f = float(along @ along), float(across @ across), float(across @ r)
+    c, held = float(along @ r), lambda x: min(max(x, 0.0), 1.0)
+    if a <= 1e-12:
+        s, t = 0.0, held(f / e) if e > 1e-12 else 0.0
+    elif e <= 1e-12:
+        s, t = held(-c / a), 0.0
+    else:
+        b = float(along @ across)
+        beside = a * e - b * b
+        s = held((b * f - c * e) / beside) if beside > 1e-9 else 0.0
+        t = (b * s + f) / e
+        if t < 0.0:
+            s, t = held(-c / a), 0.0
+        elif t > 1.0:
+            s, t = held((b - c) / a), 1.0
+    return float(np.linalg.norm(a0 + s * along - b0 - t * across))
+
+
+class Kick:
+    """A kick asked for and under way (`KICKS`): its age since the key, whether its foot has set off,
+    how it landed and what it has pushed with since (`PairPractice._follow_push`), and what of that,
+    and of the leg's going out, has been paid."""
+
+    def __init__(self):
+        self.age = 0.0
+        self.set_off = False
+        # How long after the key the action began in which it touched, how fast the foot came, how
+        # high up it touched (body heights), and the physics steps since.
+        self.landed_after = None
+        self.landed_speed, self.landed_up, self.steps = 0.0, 0.0, 0
+        self.push = 0.0
+        # What each part of the leg meets by now: nothing of the other (0), his body (1), his thighs too (2).
+        self.meets = np.zeros(LEG_PARTS, dtype=int)
+        self.paid, self.out = 0.0, 0.0
+        self.counted, self.told = False, False
+
+
 class Side:
     """One fighter of the pair: its reader, what varies with its body, and
     what its practice keeps between actions."""
@@ -500,6 +614,34 @@ class Side:
         which = meta["pair"]["prefixes"].index(prefix)
         self.beside = meta["pair"]["beside"][which]
         self.striking = meta["pair"]["striking"][which]
+        # Its lead leg, which kicks: its thigh's, shin's and foot's geoms, each one's bits standing,
+        # kicking and having landed (a copy from before the kick has none of those), and which of them
+        # push the other as a kick; and the geoms of its body, which a kick is at.
+        thigh, shin, foot = (rig[part][0] for part in ("thighs", "shins", "feet"))
+        named = [m.geom(g).name for g in range(m.ngeom)]
+        soles = [g for g, name in enumerate(named) if name.startswith(f"{prefix}sole{foot}_")]
+        self.leg_geoms = np.array([m.geom(f"{prefix}bone{thigh}").id, m.geom(f"{prefix}bone{shin}").id, *soles])
+        # By what each part meets (`Kick.meets`): (nothing, his body, his thighs too; contype and
+        # conaffinity; the parts).
+        standing = np.stack([m.geom_contype[self.leg_geoms], m.geom_conaffinity[self.leg_geoms]])
+        self.leg_bits = np.stack([standing] * 3)
+        self.can_kick = "landed" in meta["pair"]
+        for meets, state in ((1, "kicking"), (2, "landed")):
+            if self.can_kick:
+                self.leg_bits[meets] = np.array(meta["pair"][state][which])[:, None]
+                # Its thigh still meets the other's leg that has landed on it, as every thigh does.
+                self.leg_bits[meets, 1, 0] |= standing[1, 0]
+        self.leg_bodies = sorted({int(m.geom_bodyid[g]) for g in self.leg_geoms})
+        self.body_geoms |= {b: np.flatnonzero(m.geom_bodyid == b) for b in self.leg_bodies}
+        self.kick_geoms = set(int(g) for g in self.leg_geoms[1:])
+        self.whole_leg = set(int(g) for g in self.leg_geoms)
+        self.all_geoms = {g for g in range(m.ngeom) if int(m.geom_bodyid[g]) in self.bodies}
+        body_bit = m.geom_contype[self.head_geom]
+        self.struck_geoms = {g for g, name in enumerate(named)
+                             if name.startswith(f"{prefix}bone") and m.geom_contype[g] == body_bit}
+        self.thigh_geoms = [m.geom(f"{prefix}bone{b}").id for b in rig["thighs"]]
+        # The kicking foot's ball and heel.
+        self.foot_ends = [f.site(foot, "b"), f.site(foot, "a")]
         self.jaw_site = f.site(rig["skull"], "a")
         self.skull_ends = np.array([[f.site(rig["skull"], "a"), f.site(rig["skull"], "b")]])
         self.head_body = int(m.geom_bodyid[self.head_geom])
@@ -539,6 +681,7 @@ class PairPractice:
         self.step_pay = STEP_PAY
         self.punch_still = PUNCH_STILL
         self.pushes = PUSHES
+        self.kicks = KICKS
         self.eyes, self.ends = EYES, ENDS
         # What standing too near the other costs (`CROWDING`).
         self.crowding, self.crowding_room = CROWDING, CROWDING_ROOM
@@ -556,6 +699,8 @@ class PairPractice:
         prefixes = ("", "b_")
         self.sides = [Side(Fighter(Path(folder), m, self.data, prefix, facing))
                       for prefix, facing in zip(prefixes, (1.0, -1.0))]
+        if self.kicks and not self.sides[0].can_kick:
+            raise ValueError(f"{folder} was built before the kick: its legs have no bits to kick with (build_model.py)")
         f0 = self.sides[0].f
         meta = f0.meta
         self.H = f0.H
@@ -591,6 +736,8 @@ class PairPractice:
         # How high the hips and the foot of the neck stand in the stance (body
         # heights), and the ways of lying a try may begin with (`RISES`).
         self.stance_hips, self.stance_neck = (float(f0.own(site)[1]) for site in (f0.pelvis[1], f0.thorax[1]))
+        # And the middle of the lead foot (`KICK_SET_OFF`).
+        self.stance_foot = float(f0.own(f0.feet[0])[1])
         self.lying = None
         if self.rises and self.start_down > 0.0:
             from lying import fighter_joints, lying_pool
@@ -639,6 +786,7 @@ class PairPractice:
             self._vary_body(s)
             for hand in range(2):
                 self.arm_strikes(s, hand, False)
+            self.leg_meets(s, 0)
         mujoco.mj_resetData(m, d)
         for s in self.sides:
             s.f.stand()
@@ -685,6 +833,8 @@ class PairPractice:
             s.player = int(r.choice(PLAYERS))
             s.move, s.walk_left, s.walk_forward, s.age = fe.STAND, 0.0, True, 0.0
             s.punch, s.first_after_key = None, False
+            s.kick, s.since_kick, s.since_kicked = None, math.inf, math.inf
+            s.foot_then, s.foot_speed = d.site_xpos[s.foot_ends].copy(), 0.0
             s.keys = []
             s.last = np.zeros(ACT, dtype=np.float32)
             self._where_arms_are(s)
@@ -733,7 +883,8 @@ class PairPractice:
         hips, whatever brought it nearer, and within `PLACE_MOST` of where it
         stands; down, where it lies."""
         s, at = self.sides[k], self.stands_at(k)
-        walked = [key for key in s.keys if key in (IN_KEY, OUT_KEY)]
+        # (A step's key waits for a kick going out, `KICK_GOES_OUT`.)
+        walked = [] if self.kick_goes_out(s) else [key for key in s.keys if key in (IN_KEY, OUT_KEY)]
         if walked and walked[-1] == IN_KEY:
             s.place = max(s.place, at) + STEP_IN_PLACE
         elif walked:
@@ -820,6 +971,76 @@ class PairPractice:
             geoms = s.body_geoms[b]
             m.body_contype[b] = np.bitwise_or.reduce(m.geom_contype[geoms])
             m.body_conaffinity[b] = np.bitwise_or.reduce(m.geom_conaffinity[geoms])
+
+    def leg_meets(self, s: Side, meets) -> None:
+        """Each part of side `s`'s lead leg meets what `meets` says (`Kick.meets`; one number for all):
+        0, as a leg does that it stands on, nothing of the other fighter."""
+        m = self.model
+        parts = np.arange(LEG_PARTS)
+        m.geom_contype[s.leg_geoms] = s.leg_bits[meets, 0, parts]
+        m.geom_conaffinity[s.leg_geoms] = s.leg_bits[meets, 1, parts]
+        # (As `arm_strikes` says why.)
+        for b in s.leg_bodies:
+            geoms = s.body_geoms[b]
+            m.body_contype[b] = np.bitwise_or.reduce(m.geom_contype[geoms])
+            m.body_conaffinity[b] = np.bitwise_or.reduce(m.geom_conaffinity[geoms])
+
+    def clear(self, g: int, others) -> bool:
+        """Whether geom `g` lies outside each of `others`, all balls and capsules."""
+        m, d = self.model, self.data
+
+        def line(g):
+            half = d.geom_xmat[g].reshape(3, 3)[:, 2] * (m.geom_size[g][1] if m.geom_type[g] == mujoco.mjtGeom.mjGEOM_CAPSULE else 0.0)
+            return d.geom_xpos[g] - half, d.geom_xpos[g] + half
+
+        mine = line(g)
+        return all(between(*mine, *line(o)) > m.geom_size[g][0] + m.geom_size[o][0] for o in others)
+
+    def kick_goes_out(self, s: Side) -> bool:
+        """Whether side `s`'s kick is on its way out, and every other key waits for it."""
+        return s.kick is not None and s.kick.age < KICK_GOES_OUT - 1e-6
+
+    def kick_out(self, s: Side) -> float:
+        """How far side `s`'s lead leg is out as a kick at a belly goes, 0 to 1: by how far ahead of its
+        hips the ball of its foot is, times by how high up (`KICK_OUT_AHEAD`, `KICK_OUT_UP`)."""
+        ball, hips = s.f.own(s.foot_ends[0]), s.f.own(s.f.pelvis[1])
+        share = lambda at, span: min(max((at - span[0]) / (span[1] - span[0]), 0.0), 1.0)  # noqa: E731
+        return share(ball[0] - hips[0], KICK_OUT_AHEAD) * share(ball[1], KICK_OUT_UP)
+
+    def _follow_push(self, s: Side, o: Side) -> None:
+        """After a physics step: side `s`'s kick lands as its foot or its shin first touches side `o`'s
+        body, the foot having come faster than `LANDING_SPEED`, and from then on what its leg pushes `o`
+        with, along the way `s` faces, adds up for `KICK_SPAN` steps."""
+        m, d, kick = self.model, self.data, s.kick
+        push, touches, up = 0.0, False, 0.0
+        force = np.zeros(6)
+        for c in range(d.ncon):
+            con = d.contact[c]
+            leg, on = (con.geom1, con.geom2) if con.geom1 in s.whole_leg else (con.geom2, con.geom1)
+            if leg not in s.whole_leg or on not in o.all_geoms or con.efc_address < 0:
+                continue
+            mujoco.mj_contactForce(m, d, c, force)
+            world = con.frame.reshape(3, 3).T @ force[:3]
+            # (The force that the contact's second geom feels.)
+            push += float(world[0]) * s.f.facing * (1.0 if on == con.geom2 else -1.0)
+            if force[0] > 0.0 and leg in s.kick_geoms and on in o.struck_geoms:
+                touches, up = True, max(up, float(con.pos[2]) / self.H)
+        if kick.landed_after is None and touches and s.foot_speed > LANDING_SPEED:
+            kick.landed_after, kick.landed_speed, kick.landed_up = kick.age, s.foot_speed, up
+            o.since_kicked = 0.0
+        if kick.landed_after is not None and kick.steps < KICK_SPAN:
+            kick.steps += 1
+            kick.push += push * m.opt.timestep
+        # Each part of the leg meets his body once it is clear of it, and his thighs, once the kick has
+        # landed and it is clear of them.
+        met = kick.meets.copy()
+        for part, g in enumerate(s.leg_geoms):
+            if kick.meets[part] == 0 and self.clear(g, o.struck_geoms):
+                kick.meets[part] = 1
+            if kick.meets[part] == 1 and kick.landed_after is not None and self.clear(g, o.thigh_geoms):
+                kick.meets[part] = 2
+        if np.any(met != kick.meets):
+            self.leg_meets(s, kick.meets)
 
     def knuckles_reach(self, s: Side, hand: int, o: Side) -> float:
         """How far side `s`'s knuckles are from side `o`'s head's skin, in
@@ -918,6 +1139,13 @@ class PairPractice:
                         # Measured from this engine step's first physics step.
                         o = self.other(k)
                         o.blows.append((len(o.spins) - 1 - sub % 4, s, punch))
+            if self.kicks:
+                for k, s in enumerate(sides):
+                    if s.kick is not None:
+                        self._follow_push(s, self.other(k))
+                    now = d.site_xpos[s.foot_ends].copy()
+                    s.foot_speed = float(np.max(np.linalg.norm(now - s.foot_then, axis=1))) / h
+                    s.foot_then = now
             if self.pay in ("damage", "rock", "hard", "cube"):
                 self._measure_blows()
             if FIST_WAY or sub % 4 == 3:
@@ -1070,11 +1298,16 @@ class PairPractice:
         hand = punch.hand if punch is not None else None
         if punch is not None and punch.age < fe.PUNCH_EFFORT_FREE:
             tally["effort"] += f.effort(ARM_PLACES[1 - hand] + NECK_AND_HEAD) + f.blades_effort(free=hand)
+        elif s.kick is not None and s.kick.age < KICK_EFFORT_FREE:
+            # The legs' and the trunk's work is a kick's.
+            tally["effort"] += f.effort(ARM_PLACES[0] + ARM_PLACES[1] + NECK_AND_HEAD) + f.blades_effort()
         else:
             tally["effort"] += f.effort() + f.blades_effort()
         tally["tiring"] += self.tire(s, hand if punch is not None and punch.age < PUNCH_TIRES_FREE else None)
         offs = f.guard_off()
-        tally["guard"] += sum(max(0.0, off - f.meta["guard_room_m"]) for side, off in enumerate(offs) if side != hand)
+        # (Its arms balance a fighter who kicks: no guard is asked of them.)
+        if s.kick is None:
+            tally["guard"] += sum(max(0.0, off - f.meta["guard_room_m"]) for side, off in enumerate(offs) if side != hand)
         for side in range(2):
             straight = self.straightness(s, side)
             past = min(max((straight - fe.UNASKED_REACH) / (1.0 - fe.UNASKED_REACH), 0.0), 1.0)
@@ -1096,17 +1329,17 @@ class PairPractice:
                     off = (fist - self.jaw(k)[1]) * fe.METRES / fe.PROPER_AIM
                     tally["proper"] += fe.PROPER_PUNCH_PAY * landing_share(punch.fastest, punch.age) * math.exp(-off * off)
         # The player's key on this step of the engine, if one comes.
-        every = {PACED: PACED_EVERY, MASHING: MASH_EVERY}.get(s.player, MOVE_EVERY)
+        every = {PACED: PACED_EVERY, MASHING: MASH_EVERY, KICKER: MASH_EVERY}.get(s.player, MOVE_EVERY)
         if s.player != IDLE and self.rng.integers(every) == 0:
             fallen = self.other(k).floored
             key = drawn_key(s.player, int(self.rng.integers(10)), self.apart(), fallen)
-            if s.player == MASHING:
+            if s.player in (MASHING, KICKER):
                 # Not before the last is over.
                 stepping = s.walk_left > (PLACE_WALK_SECONDS - WALK_SECONDS if self.places else 0.0)
-                if stepping if key in (IN_KEY, OUT_KEY) else s.punch is not None:
+                if stepping if key in (IN_KEY, OUT_KEY) else s.punch is not None or s.kick is not None:
                     key = NO_KEY
-            # (Nothing for a fighter that is down to do but rise, and no punch at one: `RISES`.)
-            spared = fallen and not HIT_THE_FALLEN and key in (JAB_KEY, CROSS_KEY)
+            # (Nothing for a fighter that is down to do but rise, and no blow at one: `RISES`.)
+            spared = fallen and not HIT_THE_FALLEN and key in (JAB_KEY, CROSS_KEY, KICK_KEY)
             if key != NO_KEY and not s.floored and not spared:
                 s.keys.append(key)
 
@@ -1158,13 +1391,32 @@ class PairPractice:
                 task = paid + (math.exp(-4.0 * speed**2) if self.punch_still else 1.0)
             else:
                 stepped = body_speed if self.step_pay == "body" else speed
-                task = paid + math.exp(-4.0 * (stepped - self.speeds[s.move]) ** 2)
+                wanted = self.speeds[s.move] if s.move != KICKING else 0.0
+                task = paid + math.exp(-4.0 * (stepped - wanted) ** 2)
             off = s.place - self.stands_at(k)
             if self.places:
                 task = paid + place_share(off, punch is not None)
+            kick = s.kick
+            if kick is not None:
+                # A kick is paid by its push and by how far the leg goes out, wherever its fighter goes
+                # meanwhile (`KICK_FULL_PUSH`, `KICK_OUT_SHARE`).
+                late = lambda after: min(max((KICK_LATE - after) / (KICK_LATE - KICK_SOON), 0.0), 1.0)  # noqa: E731
+                gained = max(self.kick_out(s) - kick.out, 0.0)
+                kick.out += gained
+                paid += fe.LANDING_PAY * KICK_OUT_SHARE * gained * late(kick.age)
+                if kick.landed_after is not None:
+                    # (The most it has pushed yet: what is paid is not taken back.)
+                    share = max(min(kick.push / KICK_FULL_PUSH, 1.0), kick.paid)
+                    high = min(max((kick.landed_up - KICK_AT[0]) / (KICK_AT[1] - KICK_AT[0]), 0.0), 1.0)
+                    paid += fe.LANDING_PAY * (share - kick.paid) * high * late(kick.landed_after)
+                    kick.paid = share
+                task = paid + 1.0
             weights = np.ones(JOINTS)
             if s.first_after_key:
                 weights[:] = 0.0
+            elif kick is not None:
+                weights[:] = fe.PUNCH_BODY_JUMP
+                weights[LEG_PLACES[:3]] = 0.0
             elif punch is not None:
                 weights[ARM_PLACES[punch.hand]] = 0.0
                 weights[TRUNK_PLACES + LEG_PLACES] = fe.PUNCH_BODY_JUMP
@@ -1180,7 +1432,7 @@ class PairPractice:
                 jump += float(np.sum(blades * (action[fe.BLADES] - s.last[fe.BLADES]) ** 2) / JOINTS)
             # How far its face is off the other's as the action ends (`EYES`).
             eyes = s.f.eyes_off(self.jaw(k))
-            ends = s.f.past_ends()
+            ends = s.f.past_ends(legs=kick is None)
             pay = (task + t["proper"] - fe.EFFORT_COST * t["effort"] / steps - fe.GUARD_COST * t["guard"] / steps
                    - fe.UNASKED_PUNCH_COST * t["unasked"] / steps - fe.AIM_JUMP_COST * jump - self.eyes * eyes
                    - self.ends * ends - self.crowding * crowd - self.tiring * t["tiring"] / steps)
@@ -1200,7 +1452,20 @@ class PairPractice:
                     "punched": 0.0, "guard_hit": 0.0, "guard_hit_speed": 0.0, "paid": paid,
                     "unasked": t["unasked"] / steps, "head_turn": 0.0, "landing_weight": 0.0, "eyes": eyes, "ends": ends,
                     "down": float(was_down[k]), "rose": float(rose[k]), "crowd": crowd,
-                    "place_off": abs(off) if self.places else 0.0, "tiring": t["tiring"] / steps, "straight": 0.0}
+                    "place_off": abs(off) if self.places else 0.0, "tiring": t["tiring"] / steps, "straight": 0.0,
+                    "kicked": 0.0, "kick_landed": 0.0, "kick_speed": 0.0, "kick_up": 0.0, "kick_told": 0.0, "kick_push": 0.0,
+                    "kick_out": 0.0, "kick_fell": 0.0, "kick_felled": 0.0}
+            if kick is not None and kick.landed_after is not None and not kick.counted:
+                kick.counted = True
+                info["kick_landed"], info["kick_speed"], info["kick_up"] = 1.0, kick.landed_speed, kick.landed_up
+            if kick is not None and kick.steps >= KICK_SPAN and not kick.told:
+                kick.told = True
+                info["kick_told"], info["kick_push"] = 1.0, kick.push
+            # A fall soon after its own kick's key, or after a kick landed on it.
+            down_now = went[k] if self.rises else fell[k]
+            info["kick_fell"] = float(down_now and s.since_kick < KICK_FALLS)
+            info["kick_felled"] = float(down_now and s.since_kicked < KICK_FALLS)
+            s.since_kick, s.since_kicked = s.since_kick + ACTION_SECONDS, s.since_kicked + ACTION_SECONDS
             if punch is not None and punch.landing_paid is not None and not getattr(punch, "counted", False):
                 punch.counted = True
                 info["landed"], info["landing_speed"] = 1.0, punch.landed_speed
@@ -1210,14 +1475,18 @@ class PairPractice:
             pays.append(pay)
             infos.append(info)
         for k, (s, info) in enumerate(zip(self.sides, infos)):
+            self._follow_kick(s, info)
             self.keep_place(k)
             self._next_move(s, info, self.arrived(k))
         for s, now in zip(self.sides, went):
             if s.floored:
-                # Down, it is asked to stand, with no step and no punch under way.
+                # Down, it is asked to stand, with no step and no blow under way, nor any key waiting.
+                s.keys = []
                 if s.punch is not None:
                     self.arm_strikes(s, s.punch.hand, False)
-                s.punch, s.walk_left, s.move, s.first_after_key = None, 0.0, fe.STAND, False
+                if s.kick is not None:
+                    self.leg_meets(s, 0)
+                s.punch, s.kick, s.walk_left, s.move, s.first_after_key = None, None, 0.0, fe.STAND, False
                 s.age = 0.0 if now else s.age
         # A knockout ends the try for both as a time limit does, as the
         # engine's pairs end it (`pairs.rs`).
@@ -1258,6 +1527,27 @@ class PairPractice:
                 s.before, s.others_before = s.f.reading(), self.others(k)
         return obs, np.array(pays, dtype=np.float32), np.array(fell), np.array(ran_out), infos
 
+    def _follow_kick(self, s: Side, info: dict) -> None:
+        """The kick under way an action on: over once its foot, having set off, is back down, or once it
+        has waited, or lasted, too long; `info` told how far out its leg had gone."""
+        kick = s.kick
+        if kick is None:
+            return
+        kick.age += ACTION_SECONDS
+        up = float(s.f.own(s.f.feet[0])[1]) - self.stance_foot
+        if kick.set_off:
+            over = up < KICK_BACK
+        else:
+            kick.set_off = up > KICK_SET_OFF
+            over = not kick.set_off and kick.age > KICK_WAITS
+        if over or kick.age > KICK_MOST:
+            self._end_kick(s)
+            info["kick_out"] = kick.out
+
+    def _end_kick(self, s: Side) -> None:
+        s.kick = None
+        self.leg_meets(s, 0)
+
     def _next_move(self, s: Side, info: dict, arrived: tuple[bool, bool]) -> None:
         """The punch under way goes on or is over, and the keys that came over
         the action take effect, as the engine's AI fighters take them
@@ -1279,19 +1569,32 @@ class PairPractice:
                 self.arm_strikes(s, punch.hand, False)
         s.walk_left = max(s.walk_left - ACTION_SECONDS, 0.0)
         keys, s.keys = s.keys, []
-        punched = [key for key in keys if key in (JAB_KEY, CROSS_KEY)]
+        punched = [key for key in keys if key in (JAB_KEY, CROSS_KEY, KICK_KEY)]
         walked = [key for key in keys if key in (IN_KEY, OUT_KEY)]
-        if punched and s.punch is not None and s.punch.age < PUNCH_GOES_OUT - 1e-6:
-            # The next punch waits for the one going out.
+        kicking = self.kick_goes_out(s)
+        if punched and (kicking or s.punch is not None and s.punch.age < PUNCH_GOES_OUT - 1e-6
+                        or s.kick is not None and punched[-1] == KICK_KEY):
+            # The next blow waits for the one going out, and a kick for the kick before to be over.
             s.keys, punched = punched[-1:], []
+        if walked and kicking:
+            s.keys, walked = s.keys + walked[-1:], []
         if walked:
             s.walk_left = PLACE_WALK_SECONDS if self.places else WALK_SECONDS
             s.walk_forward = walked[-1] == IN_KEY
         if self.places and arrived[0 if s.walk_forward else 1]:
             s.walk_left = 0.0
         was = s.move
+        if punched and punched[-1] == KICK_KEY:
+            if s.punch is not None:
+                self.arm_strikes(s, s.punch.hand, False)
+            s.punch, s.kick = None, Kick()
+            s.move, s.age, s.first_after_key, s.since_kick = KICKING, 0.0, True, 0.0
+            info["kicked"] = 1.0
+            return
         if punched:
             hand = 0 if punched[-1] == JAB_KEY else 1
+            if s.kick is not None:
+                self._end_kick(s)
             if s.punch is not None:
                 self.arm_strikes(s, s.punch.hand, False)
             s.punch = Punch(hand, self.reach(s, hand))
@@ -1304,7 +1607,9 @@ class PairPractice:
         if walked and s.punch is not None and s.walk_left > 0.0:
             self.arm_strikes(s, s.punch.hand, False)
             s.punch = None
-        if s.punch is not None:
+        if walked and s.kick is not None and s.walk_left > 0.0:
+            self._end_kick(s)
+        if s.punch is not None or s.kick is not None:
             s.age += ACTION_SECONDS
             return
         s.move = (fe.ADVANCE if s.walk_forward else fe.RETREAT) if s.walk_left > 0.0 else fe.STAND
@@ -1315,7 +1620,8 @@ class PairPractice:
 
 INFO_NAMES = ("task", "effort", "guard", "jump", "speed", "move", "proper", "landed", "landing_speed", "punched",
               "guard_hit", "guard_hit_speed", "shaping", "head_turn", "landing_weight", "body_speed", "eyes", "ends",
-              "down", "rose", "crowd", "place_off", "tiring", "straight")
+              "down", "rose", "crowd", "place_off", "tiring", "straight", "kicked", "kick_landed", "kick_speed", "kick_up",
+              "kick_told", "kick_push", "kick_out", "kick_fell", "kick_felled")
 
 
 class PairList:

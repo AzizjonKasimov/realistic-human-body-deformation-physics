@@ -1,0 +1,189 @@
+//! What an AI's kicks do (`cargo test --release --lib print_ai_kicks -- --ignored
+//! --nocapture`, `RP_AIS=RUN\ais`; about a quarter of a minute), beside what the same
+//! AI's do in its practice (`tools/motion/mujoco/kick_search.py --check --ai`).
+//!
+//! From each of `SPACINGS` the left fighter is told one kick, at a fighter who stands
+//! still and at one who does as random keys tell him (`RandomMoves`), `RP_TRIES` times
+//! each (16), each a few steps later than the last; the 2.2 s after are watched.
+
+use super::*;
+use crate::simulation::on_all_cores::all_in_order;
+use crate::simulation::side_fights::RandomMoves;
+
+/// How far apart the two stand, hips to hips, in body heights, as the first is told to
+/// kick (the practice's, `kick_search.SPACINGS`), and too far for a kick to reach.
+const SPACINGS: [f64; 6] = [0.50, 0.55, 0.60, 0.65, 0.70, 0.90];
+/// How long a kick is watched, in steps, and when after its key it is seen how far it
+/// has moved the other.
+const WATCHED: usize = 132;
+const MOVED_BY: usize = 50;
+
+/// What came of one kick.
+#[derive(Clone, Debug, Default)]
+struct Kicked {
+    /// How long after its key it landed, in seconds, how fast, on what, and with what
+    /// weight behind the foot.
+    landed: Option<(f64, f64, Struck, f64)>,
+    /// The most it pushed him away with, in newton seconds, and how far he went.
+    pushed: f64,
+    moved: f64,
+    /// How high its foot went, in body heights.
+    up: f64,
+    kicker_fell: bool,
+    other_fell: bool,
+    /// How deep the two's skins lay in each other at the most, in millimetres.
+    deep: f64,
+    /// The fibres it tore, each by whose they are, of what and where, and how long after
+    /// the kick's key, in seconds.
+    torn: Vec<(String, f64)>,
+}
+
+/// Each torn fibre of the two fighters.
+fn torn_fibres(world: &World) -> Vec<usize> {
+    (0..world.springs.len())
+        .filter(|&index| world.springs[index].broken)
+        .collect()
+}
+
+fn kick_once(spacing: f64, fights: bool, seed: usize) -> Kicked {
+    let mut world = fighters_at(spacing);
+    let mut keys = RandomMoves::new(seed as u64 + 1);
+    let told = 66 + 5 * seed;
+    let mut out = Kicked::default();
+    let hips = |world: &World| read_fighter(world, 1).hips.0;
+    let mut his = 0.0;
+    let mut torn = Vec::new();
+    for step in 0..told + WATCHED {
+        let mut moves = Vec::new();
+        if fights && step >= 60 {
+            if let Some(made) = keys.next_step()[1] {
+                moves.push((1, made));
+            }
+        }
+        if step == told {
+            moves.push((0, Move::Kick));
+            his = hips(&world);
+            torn = torn_fibres(&world);
+        }
+        step_world(&mut world, &moves);
+        if step < told {
+            continue;
+        }
+        let since = (step - told + 1) as f64 * world.materials.fixed_dt;
+        for punch in world.landed_punches() {
+            if punch.by == 0 && punch.kind == PunchKind::Kick && out.landed.is_none() {
+                out.landed = Some((since, punch.speed, punch.struck, punch.weight));
+            }
+        }
+        if let Some(kick) = world.fighter_doing(0).and_then(|doing| doing.kick) {
+            out.pushed = out.pushed.max(kick.pushed);
+            let overlap = world.debug.max_overlap_between_bodies * world.mm_per_px();
+            out.deep = out.deep.max(overlap);
+        }
+        out.up = out.up.max(read_fighter(&world, 0).feet[0].1);
+        for index in torn_fibres(&world) {
+            if !torn.contains(&index) {
+                torn.push(index);
+                let point = world.points[world.springs[index].a];
+                let whose = ["the kicker's", "the other's"][usize::from(point.body)];
+                let place = fighter::sheet_name(point.sheet);
+                let layer = format!("{:?}", world.springs[index].layer).to_lowercase();
+                out.torn.push((format!("{whose} {layer}, {place}"), since));
+            }
+        }
+        if step == told + MOVED_BY {
+            // (He faces the kicker: back is against his own way.)
+            out.moved = (his - hips(&world)) * METRES;
+        }
+        out.kicker_fell |= world.fighter_fallen(0);
+        out.other_fell |= world.fighter_fallen(1);
+    }
+    out
+}
+
+#[test]
+#[ignore = "prints what an AI's kicks do; run with --ignored --nocapture"]
+fn print_ai_kicks() {
+    let tries = std::env::var("RP_TRIES")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(16usize);
+    let plays: Vec<(usize, bool, usize)> = (0..SPACINGS.len())
+        .flat_map(|at| [false, true].map(|fights| (at, fights)))
+        .flat_map(|(at, fights)| (0..tries).map(move |seed| (at, fights, seed)))
+        .collect();
+    let kicks = all_in_order(plays.len(), |index| {
+        let (at, fights, seed) = plays[index];
+        kick_once(SPACINGS[at], fights, seed)
+    });
+    let line = |name: String, of: &dyn Fn(usize) -> bool| {
+        let these: Vec<Kicked> = (0..plays.len())
+            .filter(|&index| of(index))
+            .map(|index| kicks[index].clone())
+            .collect();
+        let landed: Vec<&Kicked> = these.iter().filter(|kick| kick.landed.is_some()).collect();
+        let mean = |of: &dyn Fn(&Kicked) -> f64| {
+            landed.iter().map(|kick| of(kick)).sum::<f64>() / (landed.len().max(1)) as f64
+        };
+        let share = |count: usize| 100.0 * count as f64 / these.len().max(1) as f64;
+        let hit = |kick: &Kicked| kick.landed.expect("a kick that landed");
+        let on = |struck: Struck| landed.iter().filter(|kick| hit(kick).2 == struck).count();
+        println!(
+            "  {name:<22} lands {:3.0}% ({} body, {} head) {:3.0} ms after its key at {:4.1} m/s, {:4.1} kg behind it, pushes {:4.0} N s, him {:+4.0} cm; the kicker falls {:3.0}%, he {:3.0}%; the foot {:.2} up, {:3.0} mm deep at the most, {} fibres torn",
+            share(landed.len()),
+            on(Struck::Body),
+            on(Struck::Head),
+            1000.0 * mean(&|kick| hit(kick).0),
+            mean(&|kick| hit(kick).1),
+            mean(&|kick| hit(kick).3),
+            mean(&|kick| kick.pushed),
+            100.0 * mean(&|kick| kick.moved),
+            share(these.iter().filter(|kick| kick.kicker_fell).count()),
+            share(these.iter().filter(|kick| kick.other_fell).count()),
+            these.iter().map(|kick| kick.up).sum::<f64>() / these.len().max(1) as f64,
+            these.iter().map(|kick| kick.deep).fold(0.0, f64::max),
+            these.iter().map(|kick| kick.torn.len()).sum::<usize>(),
+        );
+    };
+    println!("{} kicks of the left fighter:", plays.len());
+    for (at, spacing) in SPACINGS.iter().enumerate() {
+        line(format!("from {spacing:.2}"), &|index| plays[index].0 == at);
+    }
+    let near = |index: usize| SPACINGS[plays[index].0] < 0.75;
+    line("at one who stands".into(), &|index| {
+        near(index) && !plays[index].1
+    });
+    line("at one who fights".into(), &|index| {
+        near(index) && plays[index].1
+    });
+    let mut places: std::collections::BTreeMap<&str, (usize, Vec<usize>, f64)> =
+        std::collections::BTreeMap::new();
+    for (index, kick) in kicks.iter().enumerate() {
+        for (place, since) in &kick.torn {
+            let known = places.entry(place).or_default();
+            known.0 += 1;
+            known.2 += since;
+            if !known.1.contains(&index) {
+                known.1.push(index);
+            }
+        }
+    }
+    for (place, (count, of, since)) in places {
+        let plays: Vec<String> = (of.iter().take(4))
+            .map(|&index| {
+                let (at, fights, seed) = plays[index];
+                format!(
+                    "{:.2}{} {seed}",
+                    SPACINGS[at],
+                    if fights { " fights" } else { "" }
+                )
+            })
+            .collect();
+        println!(
+            "  torn: {count} of {place}, in {} kicks, {:.2} s after the key on average ({})",
+            of.len(),
+            since / count as f64,
+            plays.join("; ")
+        );
+    }
+}

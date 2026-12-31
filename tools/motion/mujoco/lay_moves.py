@@ -1,10 +1,10 @@
 """Teaches the one AI a movement its body can make but it has not found by trying,
 in the practice fights themselves, keeping all else it does: a step found by
-`step_search.py`, straight punches found by `punch_search.py`, arms that rest in their
-guard, or going back to its place unasked.
+`step_search.py`, straight punches found by `punch_search.py`, a push kick found by
+`kick_search.py`, arms that rest in their guard, or going back to its place unasked.
 
     .venv_mjwarp\\Scripts\\python.exe -I tools\\motion\\mujoco\\lay_moves.py --init RUN\\policy.pt --out RUN2
-        [--steps STEPS.json] [--punches PUNCHES.json] [--added ADDED.txt] [--still-arms] [--returns]
+        [--steps STEPS.json] [--punches PUNCHES.json] [--added ADDED.txt] [--kicks KICK.json] [--still-arms] [--returns]
         [--minutes 2]
         [--folder COPY]
         [--tired-arms 0.4] [--near-starts]
@@ -31,6 +31,8 @@ guard, or going back to its place unasked.
   over a punch's first actions (`punch_search.py --added`; the engine's own search,
   `print_punch_ceiling`): the shoulder driven at the other, where the AI aimed it just ahead
   of where it was and its muscles braked it.
+- `--kicks` (2026-12-31, the user: "we need to start teaching our fighters how to do some ...
+  leg strikes"): the sixth move, whose key the practice draws then (`pair_env.KICKS`).
 - `--returns` (the same day, the user: "I would like to fix the pressing against each
   other"): a fighter whose place is well behind it steps back to it, and one that stands
   steps in to a place well ahead, as it does when a step's key is pressed, with no key.
@@ -76,6 +78,15 @@ from step_search import BACK, LEGS  # noqa: E402
 # An answer past this (before the tanh) is as good as it: an aim at the end of its
 # range. The size of error that counts as one, as the fighter's trial noise is.
 FARTHEST, ERROR = 2.5, 0.1
+
+
+def practise_kicks() -> None:
+    """Sets the practice about to be built as the AI's own was (its muscles, its places, getting up),
+    with kicks."""
+    fe.MUSCLE_TIME_DEFAULT, fe.MUSCLE_TIMES = 0.02, (0.01, 0.03)
+    fe.LANDING_PAY = 100.0
+    pe.RISES, pe.START_DOWN, pe.PLACES = True, 0.0, True
+    pe.KICKS, pe.PLAYERS, pe.PUNCH_STILL = True, pe.PLAYERS_KICKING, False
 
 
 class Steps:
@@ -162,6 +173,7 @@ def main():
     parser.add_argument("--steps", type=Path, help="step_search.py's JSON")
     parser.add_argument("--punches", type=Path, help="punch_search.py's JSON")
     parser.add_argument("--added", type=Path, help="what the engine's print_punch_ceiling found to add to its punches")
+    parser.add_argument("--kicks", type=Path, help="kick_search.py's JSON: the AI taught to kick at its key")
     parser.add_argument("--still-arms", action="store_true", help="hold each arm that is not punching still in its guard")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--returns", action="store_true", help="step back to its place, and in to it standing, with no key")
@@ -193,8 +205,10 @@ def main():
     norm.mask.copy_(kept)
 
     fe.MUSCLE_TIME_DEFAULT, fe.MUSCLE_TIMES = 0.015, (0.004, 0.03)
-    pe.RISES, pe.START_DOWN, pe.PLACES = True, args.start_down, True
-    pe.PLAYERS, pe.TIRED_ARMS = pe.PLAYERS_MASHING, args.tired_arms
+    pe.PLAYERS = pe.PLAYERS_MASHING
+    if args.kicks:
+        practise_kicks()
+    pe.RISES, pe.START_DOWN, pe.PLACES, pe.TIRED_ARMS = True, args.start_down, True, args.tired_arms
     if args.near_starts:
         pe.START_SPACINGS = pe.NEAR_SPACINGS
     from pair_gpu import PairGpu
@@ -211,15 +225,22 @@ def main():
         scripts.append(Straight.read(args.punches, guard))
     if args.added:
         scripts.append(Added.read(args.added, device))
+    told = lambda obs: obs  # noqa: E731
+    if args.kicks:
+        from kick_search import Kicks
+
+        scripts.append(Kicks.read(args.kicks, copies))
+        # An AI that knows no kick yet answers in one as it does standing.
+        told = Kicks.told
 
     def scripted(obs):
-        answers = base(obs)
+        answers = base(told(obs))
         for script in scripts:
             answers = script.over(obs, answers, copies)
         return answers
 
     n = 2 * args.worlds
-    seen, told = torch.zeros((args.memory, OBS), device=device), torch.zeros((args.memory, OUTS), device=device)
+    seen, answered = torch.zeros((args.memory, OBS), device=device), torch.zeros((args.memory, OUTS), device=device)
     kind = torch.zeros(args.memory, dtype=torch.long, device=device)
     filled, at = 0, 0
     learned = [p for name, p in one.named_parameters() if name != "log_std"]
@@ -239,6 +260,8 @@ def main():
     with torch.no_grad():
         if newly_seen:
             norm.mean[newly_seen], norm.var[newly_seen] = first[:, newly_seen].mean(0), first[:, newly_seen].var(0)
+            # (Whether it is asked for a kick is 0 or 1 as the other moves are, however rare it was.)
+            norm.mean[fe.KICK], norm.var[fe.KICK] = 0.0, 0.1
             one.body[0].weight[:, newly_seen] = 0.0
     # The first half of the worlds' fighters moved by the AI and the script, the rest by the learner.
     by_both = (torch.arange(n, device=device) < n // 2)[:, None]
@@ -246,18 +269,21 @@ def main():
     falls, minutes_up = torch.zeros(2, device=device), torch.zeros(2, device=device)
     back, backs, tired = (torch.zeros(2, device=device) for _ in range(3))
     thrown, landed, turned = (torch.zeros(2, device=device) for _ in range(3))
-    speed_at, tiring_at, punched_at, landed_at, turn_at = (
-        list(pe.INFO_NAMES).index(name) for name in ("speed", "tiring", "punched", "landed", "head_turn"))
+    kicked, kicks_landed, kicks_fell = (torch.zeros(2, device=device) for _ in range(3))
+    speed_at, tiring_at, punched_at, landed_at, turn_at, kicked_at, kick_landed_at, kick_fell_at = (
+        list(pe.INFO_NAMES).index(name) for name in ("speed", "tiring", "punched", "landed", "head_turn", "kicked", "kick_landed",
+                                                     "kick_fell"))
     while (gone := (time.perf_counter() - began) / 60.0) < args.minutes:
         with torch.no_grad():
             theirs = scripted(obs).clamp(-FARTHEST, FARTHEST)
             mine = one(norm(obs))
             where = (torch.arange(n, device=device) + at) % args.memory
             down = is_down(obs)[:, 0]
-            seen[where], told[where] = obs, theirs
+            seen[where], answered[where] = obs, theirs
             stepping = (copies.move == fe.ADVANCE) | (copies.move == fe.RETREAT)
             punching = copies.s["p_on"].bool().reshape(-1)
-            kind[where] = torch.where(down, 2, torch.where(punching, 3, stepping.reshape(-1).long()))
+            kicking = copies.s["k_on"].bool().reshape(-1)
+            kind[where] = torch.where(down, 2, torch.where(kicking, 4, torch.where(punching, 3, stepping.reshape(-1).long())))
             at, filled = (at + n) % args.memory, min(filled + n, args.memory)
             u = torch.where(by_both, theirs, mine) + args.noise * torch.randn_like(mine)
             retreating = (copies.move.reshape(-1) == fe.RETREAT) & ~down
@@ -271,13 +297,16 @@ def main():
                 thrown[k] += info[who, punched_at].sum()
                 landed[k] += info[who, landed_at].sum()
                 turned[k] += info[who, turn_at].sum()
+                kicked[k] += info[who, kicked_at].sum()
+                kicks_landed[k] += info[who, kick_landed_at].sum()
+                kicks_fell[k] += info[who, kick_fell_at].sum()
         for group in opt.param_groups:
             group["lr"] = 3e-4 * (0.5 + 0.5 * math.cos(math.pi * gone / args.minutes)) + 1e-5
         for _ in range(args.updates):
             idx = (torch.rand(args.batch, device=device) * filled).long()
-            off = (((one(norm(seen[idx])) - told[idx]) / ERROR) ** 2).mean(1)
-            # Each kind of moment (on its feet, in a step, down, punching) weighs alike.
-            loss = sum((off * (kind[idx] == k)).sum() / (kind[idx] == k).sum().clamp(min=1) for k in range(4))
+            off = (((one(norm(seen[idx])) - answered[idx]) / ERROR) ** 2).mean(1)
+            # Each kind of moment (on its feet, in a step, down, punching, kicking) weighs alike.
+            loss = sum((off * (kind[idx] == k)).sum() / (kind[idx] == k).sum().clamp(min=1) for k in range(5))
             opt.zero_grad()
             loss.backward()
             nn.utils.clip_grad_norm_(learned, 1.0)
@@ -286,16 +315,19 @@ def main():
             said += 0.5
             with torch.no_grad():
                 idx = (torch.rand(100_000, device=device) * filled).long()
-                off = (one(norm(seen[idx])) - told[idx]).abs().mean(1)
-                shares = [float(off[kind[idx] == k].mean()) for k in range(4)]
+                off = (one(norm(seen[idx])) - answered[idx]).abs().mean(1)
+                shares = [float(off[kind[idx] == k].mean()) for k in range(5)]
             f, m, b = falls.cpu().numpy(), minutes_up.cpu().numpy(), (back / backs.clamp(min=1)).cpu().numpy()
             w, hits = tired.cpu().numpy(), torch.stack([100 * landed / thrown.clamp(min=1), turned / landed.clamp(min=1)]).cpu().numpy()
-            for tally in (falls, minutes_up, back, backs, tired, thrown, landed, turned):
+            legs = torch.stack([kicked / minutes_up.clamp(min=1e-9), 100 * kicks_landed / kicked.clamp(min=1),
+                                100 * kicks_fell / kicked.clamp(min=1)]).cpu().numpy()
+            for tally in (falls, minutes_up, back, backs, tired, thrown, landed, turned, kicked, kicks_landed, kicks_fell):
                 tally.zero_()
             print(f"{gone:4.1f} min, {filled:,} moments kept: off by {shares[0]:.3f} on its feet, {shares[1]:.3f} in a step, "
-                  f"{shares[2]:.3f} down, {shares[3]:.3f} punching (before the tanh); " + "; ".join(
+                  f"{shares[2]:.3f} down, {shares[3]:.3f} punching, {shares[4]:.3f} kicking (before the tanh); " + "; ".join(
                       f"{name} {f[k] / max(m[k], 1e-9):.2f} falls a fighter-minute, the hips stepping back at {b[k]:+.2f} m/s, "
                       f"the arms tiring {w[k] / max(m[k], 1e-9):.1f} a minute, {hits[0, k]:.0f}% of punches landed at {hits[1, k]:.1f} rad/s"
+                      + (f", {legs[0, k]:.1f} kicks a minute, {legs[1, k]:.0f}% landed, a fall in {legs[2, k]:.0f}%" if args.kicks else "")
                       for k, name in ((1, "by itself"), (0, "the AI and the script"))), flush=True)
     path = args.out / "policy.pt"
     save(path, one, norm, folder, 0, args.minutes, None, saved.get("down_log_std", torch.full((OUTS,), math.log(0.15))))

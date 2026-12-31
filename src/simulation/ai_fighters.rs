@@ -262,7 +262,7 @@ pub(super) struct AiMover {
     /// begun.
     action: Option<usize>,
     walk: Option<Walk>,
-    /// A punch asked for and not yet its move: its move from its next
+    /// A blow asked for and not yet its move, a punch or a kick: its move from its next
     /// action on.
     punch: Option<Clip>,
     /// The punch under way, from its key until its fist is back at its
@@ -513,6 +513,8 @@ impl World {
     pub(super) fn command_ai(&mut self, body: usize, made: Move) {
         let limp = |arm: Limb| self.limp(body, arm);
         let free = [!limp(Limb::LeftArm), !limp(Limb::RightArm)];
+        // (With both legs its own: one kicks and the other bears it.)
+        let kicks = !limp(Limb::LeftLeg) && !limp(Limb::RightLeg);
         let down = self.fighter_fallen(body);
         let Some(ai) = self
             .bodies
@@ -531,6 +533,11 @@ impl World {
                 };
                 if free[punching_side(clip).index()] {
                     ai.punch = Some(clip);
+                }
+            }
+            Move::Kick => {
+                if kicks {
+                    ai.punch = Some(Clip::Kick);
                 }
             }
             Move::StepIn | Move::StepOut => {
@@ -615,7 +622,9 @@ impl World {
             return None;
         }
         let dt = self.materials.fixed_dt;
-        if let Some(walk) = &mut ai.walk {
+        let waits = self.kick_goes_out(body);
+        // (A step's key waits for a kick going out: just pressed until then.)
+        if let Some(walk) = ai.walk.as_mut().filter(|_| !waits) {
             walk.age += dt;
             let most = if self.materials.ai_keeps_place {
                 one_ai::PLACE_WALK_SECONDS
@@ -699,6 +708,7 @@ impl World {
             // Down for the fight's rules, its AI going on.
             World::went_down(ai);
         }
+        self.follow_kick(body);
         self.keep_place(body, ai);
         if !ai.down {
             self.follow_punch(body, ai);
@@ -732,13 +742,14 @@ impl World {
             ai.place = None;
             return;
         }
-        let stepped = ai.walk.filter(|walk| self.just_pressed(walk));
+        let waits = self.kick_goes_out(body);
+        let stepped = (ai.walk).filter(|walk| !waits && self.just_pressed(walk));
         let room = self.hips_room(body) + super::mover::NEAREST_STAND - one_ai::PLACE_ROOM;
         let at = one_ai::stands_at(&read_fighter(self, body));
         let place = one_ai::place_kept(ai.place, at, stepped.map(|walk| walk.forward), room);
         ai.place = Some(place);
         let left = |walk: Walk| if walk.forward { place - at } else { at - place };
-        if ai.walk.is_some_and(|walk| left(walk) < one_ai::PLACE_NEAR) {
+        if !waits && ai.walk.is_some_and(|walk| left(walk) < one_ai::PLACE_NEAR) {
             ai.walk = None;
         }
     }
@@ -783,12 +794,12 @@ impl World {
         let intended = base - one_ai::MOVES.len() - 4..base - 3;
         late[intended.clone()].copy_from_slice(&fresh[intended]);
         // The other's body, seen after them, reaches it late as its jaw does;
-        // where its own place is, last of all, does not.
+        // where its own place is, and whether it is asked for a kick, last of all, do not.
         if self.materials.ai_sees_body {
-            let place = fresh.len() - 1;
+            let place = fresh.len() - 1 - one_ai::KICK_SEEN;
             let body = place - one_ai::BODY_SEEN;
             late[base..body].copy_from_slice(&fresh[base..body]);
-            late[place] = fresh[place];
+            late[place..].copy_from_slice(&fresh[place..]);
         } else {
             late[base..].copy_from_slice(&fresh[base..]);
         }
@@ -883,6 +894,7 @@ impl World {
             ));
             let at = one_ai::stands_at(&read_fighter(self, body));
             seen.push(ai.place.map_or(0.0, |place| place - at) as f32);
+            seen.push(f32::from(u8::from(ai.clip == Clip::Kick)));
         }
         (seen, base)
     }
@@ -1564,17 +1576,22 @@ impl World {
     /// a fighter too near the other stepped back on its own, and a step in
     /// was turned into standing short of the other's feet.
     fn choose_move(&mut self, body: usize, ai: &mut AiMover) {
+        // Every other key waits for a kick going out, and a kick for the one before it to
+        // be over (`kicks.rs`).
+        let (kicking, kick_waits) = (self.kicking(body).is_some(), self.kick_goes_out(body));
         // A walk pressed since the last action, which goes before a punch
         // under way.
-        let walked = ai.walk.is_some_and(|walk| self.just_pressed(&walk));
+        let walked = !kick_waits && ai.walk.is_some_and(|walk| self.just_pressed(&walk));
         // The next punch waits for the one going out (`PUNCH_GOES_OUT`).
-        let going_out = ai
-            .punching
-            .is_some_and(|punch| punch.age < PUNCH_GOES_OUT - 1e-6);
+        let going_out = kick_waits
+            || (kicking && ai.punch == Some(Clip::Kick))
+            || ai
+                .punching
+                .is_some_and(|punch| punch.age < PUNCH_GOES_OUT - 1e-6);
         let asked = if going_out { None } else { ai.punch.take() };
         let wanted = if let Some(punch) = asked {
             punch
-        } else if ai.punching() && !walked {
+        } else if (ai.punching() || kicking) && !walked {
             return;
         } else if let Some(walk) = ai.walk {
             if walk.forward {
@@ -1590,6 +1607,16 @@ impl World {
             // A punch's clock starts where the AI's punches set off
             // (`one_ai::PUNCH_CLOCK_START`).
             ai.move_age = one_ai::move_clock_start(wanted);
+            // A kick begins, or is over for whatever else is asked for now.
+            self.set_kick(
+                body,
+                (wanted == Clip::Kick).then(super::kicks::Kick::default),
+            );
+            if wanted == Clip::Kick && ai.punching.take().is_some() {
+                if let Some(mover) = self.bodies[body].mover.as_mut() {
+                    mover.end_punch();
+                }
+            }
             if wanted.is_strike() {
                 // A strike from its key: its fist is swept for what it meets
                 // on every step from now on (`Mover::land_strikes`), so a
@@ -1741,6 +1768,7 @@ pub(crate) mod tests {
     mod feet;
     pub(crate) mod hammered;
     mod hits;
+    mod kicks;
     mod landings;
     mod leaning;
     mod mashing;
@@ -3278,7 +3306,7 @@ landed,struck";
                                         match clip {
                                             Clip::Stand => 1,
                                             Clip::Advance | Clip::Retreat => 2,
-                                            Clip::Jab | Clip::Cross => 3,
+                                            Clip::Jab | Clip::Cross | Clip::Kick => 3,
                                         }
                                     };
                                     add_wobble(

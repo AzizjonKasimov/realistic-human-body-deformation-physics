@@ -151,6 +151,19 @@ fn in_world(fighter: &Fighter, s: usize) -> [Vec2; 2] {
     })
 }
 
+/// Whether shape `s` of `one` and shape `t` of `other` lie clear of each other, as the
+/// fighters stood when the step under way began, whatever touches what
+/// (`pair_env.PairPractice.clear`).
+pub(super) fn clear(one: &Fighter, s: usize, other: &Fighter, t: usize) -> bool {
+    let reach = one.model.shapes[s].round + other.model.shapes[t].round;
+    let (a, b) = (in_world(one, s), in_world(other, t));
+    beyond(a, b, reach)
+        || nearest(a, b).into_iter().flatten().all(|(p, q)| {
+            let between = sub(q, p);
+            dot(between, between).sqrt() > reach
+        })
+}
+
 /// Whether two lines' boxes lie more than `reach` apart: the quick look
 /// before the exact one.
 fn beyond(a: [Vec2; 2], b: [Vec2; 2], reach: f64) -> bool {

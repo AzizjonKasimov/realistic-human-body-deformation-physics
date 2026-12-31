@@ -254,14 +254,27 @@ FIGHTER, ARMS, PARTNER = ("2", "1"), ("6", "9"), ("8", "4")
 # through").
 PAIR_PREFIXES = ("", "b_")
 PAIR_BUILT_APART = 0.52
+#
+# But for a leg that kicks (`kicking`, which the practice gives the lead leg from a kick's
+# key until its foot is down again, `pair_env.KICKS`; the user's yes of 2026-12-31 to
+# "the kicking leg must touch him again, but only while it kicks"): it meets the other's
+# body, and once it has landed on it (`landed`) his thighs too, through which its foot slid
+# down off the belly. Met by them on its way up as well, it was caught under his front leg,
+# which in life stands beside its way: the kick that lands 20 times in 20 from 0.50 to 0.60
+# landed 0 to 7 in 100. 128 and 256 are the first's and the second's landed leg, which nothing
+# but the other's thighs asks for.
 PAIR_BITS = (
-    {"body": ("2", "81"), "legs": ("4", "65"), "arms": ("0", "1"), "striking": ("8", "49")},
-    {"body": ("16", "11"), "legs": ("32", "9"), "arms": ("0", "1"), "striking": ("64", "7")},
+    {"body": ("2", "81"), "legs": ("4", "65"), "thighs": ("4", "321"), "arms": ("0", "1"), "striking": ("8", "49"),
+     "kicking": ("4", "81"), "landed": ("132", "81")},
+    {"body": ("16", "11"), "legs": ("32", "9"), "thighs": ("32", "137"), "arms": ("0", "1"), "striking": ("64", "7"),
+     "kicking": ("32", "11"), "landed": ("288", "11")},
 )
 # The bits as the engine has them, legs meeting the other's body.
 PAIR_BITS_LEGS_MEET_BODIES = (
-    {"body": ("2", "113"), "legs": ("4", "81"), "arms": ("0", "1"), "striking": ("8", "49")},
-    {"body": ("16", "15"), "legs": ("32", "11"), "arms": ("0", "1"), "striking": ("64", "7")},
+    {"body": ("2", "113"), "legs": ("4", "81"), "thighs": ("4", "337"), "arms": ("0", "1"), "striking": ("8", "49"),
+     "kicking": ("4", "81"), "landed": ("132", "81")},
+    {"body": ("16", "15"), "legs": ("32", "11"), "thighs": ("32", "139"), "arms": ("0", "1"), "striking": ("64", "7"),
+     "kicking": ("32", "11"), "landed": ("288", "11")},
 )
 
 
@@ -537,7 +550,7 @@ def main():
         elif bits is alone:
             extra = ""
         else:
-            part = "legs" if index in leg_bones else "body"
+            part = "thighs" if index in rig["thighs"] else "legs" if index in leg_bones else "body"
             extra = f' contype="{bits[part][0]}" conaffinity="{bits[part][1]}"'
         return (f'{indent}<geom name="{prefix}bone{index}" type="capsule" fromto="{fmt(a - body_origin)} '
                 f'{fmt(b - body_origin)}" size="{radius:.4f}"{extra}/>')
@@ -872,6 +885,8 @@ def main():
             "arm_geoms": [[f"bone{b}" for b in arm] for arm in zip(rig["upper_arms"], rig["forearms"], rig["hands"])],
             "beside": [[int(v) for v in bits["arms"]] for bits in PAIR_BITS],
             "striking": [[int(v) for v in bits["striking"]] for bits in PAIR_BITS],
+            "kicking": [[int(v) for v in bits["kicking"]] for bits in PAIR_BITS],
+            "landed": [[int(v) for v in bits["landed"]] for bits in PAIR_BITS],
         },
     }
     if long_muscles:

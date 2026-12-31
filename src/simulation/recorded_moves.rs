@@ -44,6 +44,7 @@ impl Clip {
             Clip::Stand => (0.5, 3.5),
             // A punch, guard to guard: the whole take.
             Clip::Jab | Clip::Cross => (0.0, self.recording().duration()),
+            Clip::Kick => unreachable!("no recording shows a kick"),
         }
     }
 

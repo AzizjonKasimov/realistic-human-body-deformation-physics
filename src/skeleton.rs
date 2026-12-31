@@ -139,6 +139,12 @@ impl Skeletons {
         }
     }
 
+    /// Whether shape `s` of fighter `f` and shape `t` of fighter `g` lie clear of each
+    /// other, as they stood when the step under way began.
+    pub fn clear(&self, (f, s): (usize, usize), (g, t): (usize, usize)) -> bool {
+        contacts::clear(&self.fighters[f], s, &self.fighters[g], t)
+    }
+
     /// Works out where every bone is after its joints were set by hand.
     pub fn place(&mut self) {
         for fighter in &mut self.fighters {
