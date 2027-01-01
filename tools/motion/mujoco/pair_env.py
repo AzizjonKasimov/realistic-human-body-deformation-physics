@@ -332,6 +332,23 @@ TIRE_FASTEST = np.array([20.0, 30.0, 50.0] * 2)
 FAST_FATIGUE, LEAST_STRENGTH, CALLED_UP = 30.0, 0.05, 10.0
 
 
+# What a hit costs the one it lands on, as a share of what the same harm pays (`ppo.py --hit-cost`): a fist's or a foot's
+# on the head by how hard it turns it, a leg's on the body by the energy it drives in, below the belt too, or he would
+# learn to take it there. Until 2027-01-01 a hit cost nothing, so nobody had learned to get out of its way, and a
+# player who hammered KICK won every bout (the user, asked whether the AI should learn to defend itself: "yeah ok let's
+# teach to defend itself"). What is shown or asked of him is nothing more: how he keeps out of it is his to find.
+# So fighters who practise against each other are paid elsewhere too, by the damage given less the damage taken
+# (Won, Gopinath and Hodgins 2021, doi:10.1145/3450626.3459761, boxers in a simulation).
+HIT_COST = 0.0
+# What every action on his feet earns besides, with that (`ppo.py --up-pay`). Hits that cost as much as they pay took the
+# pay of an action from 2.0 on average to -1.8 (run def_a, 2027-01-01), and where standing loses, to fall and lie there,
+# where nobody strikes (`HIT_THE_FALLEN`), is the way out: what it had feared to lose was worth more than that before.
+UP_PAY = 0.0
+# How long after its key a kick of the other's can be seen coming, in seconds (`PairGpu.threatened`): by then its foot
+# goes 3 m/s, and it lands 0.2 s later (`when_seen.py` in that day's findings).
+KICK_SEEN_AFTER = 2 * ACTION_SECONDS
+
+
 # The share of the tries in which a blow hurts the one it lands on for a while, as in the game (`ppo.py --hurts`),
 # so that an AI practises standing, striking and getting up hurt and dazed too. In the game a third of the kicks of
 # one who was either landed below the belt (2027-01-01), states that practice did not know. In the other tries blows
@@ -438,6 +455,12 @@ def kick_share(hit: float, low: float, foul: float) -> float:
     newton seconds of push below the belt (`FOUL`), less what its hit of `low` joules there costs."""
     of = lambda joules: min(max(joules, 0.0) / KICK_FULL_HIT, KICK_HARDEST)  # noqa: E731
     return of(hit) * min(max(1.0 - foul / FOUL, 0.0), 1.0) - of(low)
+
+
+def harm_share(hit: float, low: float) -> float:
+    """How much of a knockout's pay a leg's hit of `hit` joules on the body, and `low` below the belt, costs the one it
+    lands on, at a `HIT_COST` of 1."""
+    return sum(min(max(joules, 0.0) / KICK_FULL_HIT, KICK_HARDEST) for joules in (hit, low))
 
 
 def cube_share(turn: float, after: float) -> float:
@@ -682,6 +705,8 @@ class Kick:
         self.meets = np.zeros(LEG_PARTS, dtype=int)
         # How far off him the nearer foot was at the key, and the share of that way it has come (paid, once).
         self.paid, self.off, self.out = 0.0, 0.0, 0.0
+        # What of the harm it does him he has paid for (`HIT_COST`).
+        self.cost = 0.0
         self.counted, self.told = False, False
         # Whether it hurts him by now (`HURTS`).
         self.struck = False
@@ -798,7 +823,7 @@ class PairPractice:
         self.punch_still = PUNCH_STILL
         self.pushes = PUSHES
         self.kicks = KICKS
-        self.hurts, self.place_cost = HURTS, PLACE_COST
+        self.hurts, self.place_cost, self.hit_cost, self.up_pay = HURTS, PLACE_COST, HIT_COST, UP_PAY
         # Whether blows hurt in this try (`HURTS`), drawn by numbers of its own.
         self.hurt_rng, self.hurting = np.random.default_rng(seed + 15485863), False
         self.eyes, self.ends = EYES, ENDS
@@ -1465,6 +1490,8 @@ class PairPractice:
                 share = {"rock": rock_share, "hard": hard_share, "cube": cube_share}.get(self.pay, damage_share)
                 punch.landing_paid = fe.LANDING_PAY * share(turn, punch.landed_after) * straight_share(punch.landed_straight)
                 s.owed += punch.landing_paid
+                # (The one struck pays for the harm, however late it came.)
+                o.owed -= self.hit_cost * fe.LANDING_PAY * share(turn, 0.0)
                 if turn >= KNOCKOUT_TURN:
                     self.knocked_out = True
             o.blows = waiting
@@ -1569,6 +1596,12 @@ class PairPractice:
                         fell[k] = fell[k] or s.up_for >= STEADY_SECONDS and not by_blow
                         felled[k] = by_blow
                         s.floored = went[k] = True
+        # What the kicks to their bodies cost the two (`HIT_COST`).
+        for s, o in zip(self.sides, self.sides[::-1]):
+            if s.kick is not None and s.kick.landed_after is not None:
+                harm = harm_share(s.kick.hit, s.kick.low)
+                o.owed -= self.hit_cost * fe.LANDING_PAY * KICK_PAY * (harm - s.kick.cost)
+                s.kick.cost = harm
         pays, infos = [], []
         # How much nearer than `CROWDING_ROOM` the two stand, both on their feet.
         crowd = 0.0 if any(was_down) else max(0.0, self.crowding_room - self.apart())
@@ -1640,7 +1673,7 @@ class PairPractice:
             ends = s.f.past_ends(legs=kick is None)
             pay = (task + t["proper"] - fe.EFFORT_COST * t["effort"] / steps - fe.GUARD_COST * t["guard"] / steps
                    - fe.UNASKED_PUNCH_COST * t["unasked"] / steps - fe.AIM_JUMP_COST * jump - self.eyes * eyes
-                   - self.ends * ends - self.crowding * crowd - self.tiring * t["tiring"] / steps)
+                   - self.ends * ends - self.crowding * crowd - self.tiring * t["tiring"] / steps + self.up_pay)
             if was_down[k]:
                 # Down, for how far up it is: where its hands, its face and its joints are is its own
                 # business.

@@ -101,7 +101,7 @@ STATE = ("p_guard", "p_set_off", "p_thrown", "p_bent_back", "p_back_paid", "p_co
          "hips_before", "turns_before", "jaw_began", "others_before", "others_began", "load", "time", "obs", "shove_in",
          "shove_left", "place", "called", "creep",
          "floored", "up_for", "on_feet", "limit",
-         "k_age", "k_set_off", "k_paid", "k_out", "k_off", "k_counted", "k_told", "k_landed_after", "since_kick",
+         "k_age", "k_set_off", "k_paid", "k_cost", "k_out", "k_off", "k_counted", "k_told", "k_landed_after", "since_kick",
          "since_kicked", "kick_hurts", "hurting", "belly_since", "belly_joules", "rock_since", "rock_depth", "up_whole",
          "down_whole", "left_whole")
 
@@ -535,7 +535,7 @@ def _answered(
 
 @wp.kernel
 def _post_step(
-    sub: int, h: float, pay_mode: int,
+    sub: int, h: float, pay_mode: int, hit_cost: float,
     # The fighters' tables.
     facing: wp.array(dtype=float), skull_a: wp.array(dtype=int), skull_b: wp.array(dtype=int),
     head_geom: wp.array(dtype=int), head_body: wp.array(dtype=int), knuckle: wp.array2d(dtype=int),
@@ -700,6 +700,8 @@ def _post_step(
                         p_paid_on[w, k] = 1
                         p_paid[w, k] = paid
                     owed[w, k] = owed[w, k] + paid
+                    # (The one struck pays for the harm, however late it came: `pair_env.HIT_COST`.)
+                    owed[w, o] = owed[w, o] - hit_cost * LANDING_PAY * _share(pay_mode, turn, 0.0)
                     turned[w, o] = wp.max(turned[w, o], turn)
                     if turn >= KNOCKOUT_TURN:
                         knocked_out[w] = 1
@@ -1030,6 +1032,8 @@ class PairGpu:
         self.both_arms, self.arm_first = _long([0, 1], dev), _long([arm[0] for arm in fe.ARM_PLACES], dev)
         # How a blow to the body turns each joint, and whose strength it takes (`pair_env.HURTS`).
         self.hurts, self.place_cost, self.folds = pe.HURTS, pe.PLACE_COST, _float(pe.FOLDS, dev)
+        # What a hit costs the one it lands on (`pair_env.HIT_COST`).
+        self.hit_cost, self.up_pay = pe.HIT_COST, pe.UP_PAY
         self.legs_lose = _float([float(j in fe.LEG_PLACES) for j in range(J)], dev)
         self.arms_lose = _float([float(j in fe.ARM_PLACES[0] + fe.ARM_PLACES[1]) for j in range(J)], dev)
         self.knuckles, self.shoulders = _long(both(lambda s: s.knuckles), dev), _long(both(lambda s: s.shoulders), dev)
@@ -1351,7 +1355,7 @@ class PairGpu:
         self.p_age, self.p_landed_after = z(dtype=f64), z(dtype=f64)
         self.k_age, self.k_landed_after = z(dtype=f64), z(dtype=f64)
         self.k_set_off, self.k_counted, self.k_told = z(dtype=torch.bool), z(dtype=torch.bool), z(dtype=torch.bool)
-        self.k_paid, self.k_out, self.k_off = z(), z(), z()
+        self.k_paid, self.k_cost, self.k_out, self.k_off = z(), z(), z(), z()
         # What hurts each (`pair_env.HURTS`): whether its kick hurts the other by now, whether blows hurt in the
         # world at all, the last two kicks to its body, when it was dazed and how deep; and its muscles' strength
         # unhurt, `up`, `down` and `sh_left` being what of it each action has.
@@ -1428,7 +1432,7 @@ class PairGpu:
             mjw.step1(m, d)
             step2(m, d)
         wp.launch(_post_step, dim=self.W, inputs=[
-            sub, h, PAY_MODES[self.pay],
+            sub, h, PAY_MODES[self.pay], self.hit_cost,
             self.k_facing, self.k_skull_a, self.k_skull_b, self.k_head_geom, self.k_head_body, self.k_knuckle,
             self.k_rootid, self.k_punch_weight, self.k_arm_weight, self.k_arm_body,
             self.k_arm_passes, self.k_arm_geom, self.k_beside_bits, self.contype, self.conaffinity,
@@ -2124,6 +2128,13 @@ class PairGpu:
         # The pay: what its landings earned as their blows were measured, its fist back soon.
         paid = s["owed"].clone()
         s["owed"].zero_()
+        if self.kicks:
+            # What the kicks to their bodies cost the two (`pair_env.HIT_COST`).
+            landed = kick & (s["k_landed"] > 0)
+            drove = (s["k_most"] / pe.KICK_FULL_HIT).clamp(0.0, pe.KICK_HARDEST)
+            harm = torch.where(landed, drove.sum(-1), self.k_cost)
+            paid = paid - self.hit_cost * fe.LANDING_PAY * pe.KICK_PAY * (harm - self.k_cost).flip(1)
+            self.k_cost = harm
         out = reach.gather(2, hand_row[..., None])[..., 0] - self.p_guard
         paid_on = s["p_paid_on"].bool()
         back = punch & paid_on & self.p_set_off & (out < fe.FIST_SET_OFF) & ~self.p_back_paid
@@ -2150,9 +2161,7 @@ class PairGpu:
             gained = torch.where(kick, (come - self.k_out).clamp(min=0.0), 0.0)
             self.k_out = self.k_out + gained
             paid = paid + fe.LANDING_PAY * self.kick_toward * gained * late(self.k_age)
-            landed = kick & (s["k_landed"] > 0)
             fair = (1.0 - s["k_fouled"] / pe.FOUL).clamp(0.0, 1.0)
-            drove = (s["k_most"] / pe.KICK_FULL_HIT).clamp(0.0, pe.KICK_HARDEST)
             share = torch.where(landed, drove[..., 0] * fair - drove[..., 1], self.k_paid)
             paid = paid + torch.where(landed, fe.LANDING_PAY * pe.KICK_PAY * (share - self.k_paid) * late(self.k_landed_after), 0.0)
             self.k_paid = share
@@ -2181,7 +2190,7 @@ class PairGpu:
         crowd = torch.where(was_down.any(dim=1), 0.0, (self.crowding_room - apart).clamp(min=0.0))[:, None].expand(W, 2)
         pay = (task - fe.EFFORT_COST * effort / 2 - fe.GUARD_COST * guard / 2
                - fe.UNASKED_PUNCH_COST * unasked / 2 - fe.AIM_JUMP_COST * jump - self.eyes * eyes
-               - self.ends * ends - self.crowding * crowd - self.tiring * tiring / 2)
+               - self.ends * ends - self.crowding * crowd - self.tiring * tiring / 2 + self.up_pay)
         if self.rises:
             # Down, for how far up it is.
             task = torch.where(was_down, paid + pe.RISE_PAY * self._rise_share(X, hips_z), task)
@@ -2305,6 +2314,14 @@ class PairGpu:
         self.shove_left = torch.where(new, pe.SHOVE_ACTIONS, self.shove_left)
         s["shove"].copy_(torch.where(new, force, s["shove"]))
 
+    def threatened(self) -> torch.Tensor:
+        """Which fighters, a row each, stand or step, striking nothing themselves, while a kick of the other's comes
+        or is not over, once it can be seen (`pair_env.KICK_SEEN_AFTER`)."""
+        s, kicks = self.s, self.s["k_on"].bool()
+        comes = (kicks & (self.k_age > pe.KICK_SEEN_AFTER - 1e-6)).flip(1)
+        up = ~self.floored & ~self.floored.flip(1)
+        return (comes & up & ~kicks & ~s["p_on"].bool()).reshape(-1)
+
     def _kick_goes_out(self) -> torch.Tensor:
         """`PairPractice.kick_goes_out` of every fighter."""
         return self.s["k_on"].bool() & (self.k_age < pe.KICK_GOES_OUT - 1e-6)
@@ -2399,6 +2416,7 @@ class PairGpu:
             self.k_age = torch.where(kicks, 0.0, self.k_age)
             self.k_landed_after = torch.where(kicks, 0.0, self.k_landed_after)
             self.k_paid, self.k_out = torch.where(kicks, 0.0, self.k_paid), torch.where(kicks, 0.0, self.k_out)
+            self.k_cost = torch.where(kicks, 0.0, self.k_cost)
             self.k_off = torch.where(kicks, self._foot_off(self.t_xpos), self.k_off)
             self.since_kick = torch.where(kicks, 0.0, self.since_kick)
             self.move = torch.where(kicks, fe.KICKING, self.move)

@@ -544,6 +544,16 @@ def main():
     parser.add_argument("--hurts", type=float, default=0.0, metavar="SHARE",
                         help="the share of the tries in which a hard kick to the body and a hard landing on the head hurt the one they "
                              "land on for a while, as in the game (pair_env.HURTS; 0: in none, as before 2027-01-01)")
+    parser.add_argument("--hit-cost", type=float, default=0.0, metavar="SHARE",
+                        help="what a hit costs the one it lands on, as a share of what the same harm pays the one who struck, so that "
+                             "an AI learns to keep out of it (pair_env.HIT_COST; 0: nothing, as before 2027-01-01)")
+    parser.add_argument("--up-pay", type=float, default=0.0,
+                        help="what every action on its feet earns besides, so that with --hit-cost falling down is no way out (pair_env.UP_PAY)")
+    parser.add_argument("--guard-school", action="store_true",
+                        help="with --kicks and --init: a learner for the moments alone in which a kick of the other's comes at a fighter "
+                             "who strikes nothing himself (PairGpu.threatened), as --kick-school is for its kicks: the AI of --fighter, or "
+                             "--init, answers all the rest, and the fighter copies the two into one after it (lay_moves.py --guard). Its "
+                             "trial noise starts at --kick-noise, held for --held-kick-noise actions")
     parser.add_argument("--tiring", type=float, default=0.0,
                         help="what tiring its arms costs, a whole muscle's strength a second, an action, the punching arm "
                              "free for its first 0.2 s (pair_env.TIRING; 0: nothing, as before 2026-12-21)")
@@ -667,16 +677,16 @@ def main():
     if args.noise_scale != 1.0:
         with torch.no_grad():
             actor.log_std += math.log(args.noise_scale)
-    # With `--kick-school`, the AI that answers whatever the learner does not.
+    # With `--kick-school` or `--guard-school`, the AI that answers whatever the learner does not.
     fighter = None
-    if args.kick_school:
-        if not (args.kicks and args.init):
-            raise SystemExit("--kick-school needs --kicks and --init")
+    if args.kick_school or args.guard_school:
+        if not (args.kicks and args.init) or args.kick_school and args.guard_school:
+            raise SystemExit("--kick-school and --guard-school need --kicks and --init, and one of them at a time")
         fighter = Player(torch.load(args.fighter or args.init, map_location="cpu", weights_only=False)).to(device)
         with torch.no_grad():
             actor.log_std.fill_(math.log(args.kick_noise))
     learned = list(actor.parameters()) + list(critic.parameters()) + ([down_log_std] if rises else [])
-    lr = args.lr or (1e-5 if args.init and not args.kick_school else 3e-4)
+    lr = args.lr or (1e-5 if args.init and fighter is None else 3e-4)
     parts = [{"params": learned}]
     if rises:
         parts = [{"params": list(actor.parameters()) + [down_log_std]}, {"params": list(critic.parameters()), "lr": args.critic_lr}]
@@ -691,8 +701,10 @@ def main():
 
 
     def learns(obs):
-        """Which moments the learner answers ((n, 1), bool): all, or with `--kick-school` those of a kick, on
-        its feet."""
+        """Which of the moments just seen the learner answers ((n, 1), bool): all, or with `--kick-school` those of a
+        kick, on its feet, and with `--guard-school` those in which the other's comes."""
+        if args.guard_school:
+            return copies.copies.threatened()[:, None]
         return ((obs[:, KICK:KICK + 1] > 0.5) & ~is_down(obs)) if fighter is not None else torch.ones_like(obs[:, :1], dtype=torch.bool)
 
     # Read by PairPractice and PairGpu as they are built, in this process.
@@ -723,6 +735,7 @@ def main():
     pair_env.EYES, pair_env.ENDS = args.eyes, args.ends
     pair_env.CROWDING, pair_env.PLACES = args.crowding, args.places
     pair_env.PLACE_COST, pair_env.HURTS = args.place_cost, args.hurts
+    pair_env.HIT_COST, pair_env.UP_PAY = args.hit_cost, args.up_pay
     pair_env.TIRING, pair_env.TIRED_ARMS, pair_env.PUNCH_CREEP = args.tiring, args.tired_arms, args.punch_creep
     if args.near_starts:
         pair_env.START_SPACINGS = pair_env.NEAR_SPACINGS
@@ -799,6 +812,7 @@ def main():
     buf_done = torch.zeros(T, n, device=device)
     buf_val = torch.zeros(T, n, device=device)
     buf_mean = torch.zeros(T, n, OUTS, device=device)
+    buf_its = torch.ones(T, n, dtype=torch.bool, device=device)
     arm_columns = torch.zeros(1, OUTS, dtype=torch.bool, device=device)
     arm_columns[0, [4, 5, 6, 10, 11, 12] + TRUNK_OUTS + BLADE_OUTS] = True
     held_eps = torch.zeros(n, OUTS, device=device)
@@ -813,6 +827,7 @@ def main():
     kick_columns[0, KICK_OUTS] = True
     held_kick = torch.zeros(n, OUTS, device=device)
     was_kicking = torch.zeros(n, dtype=torch.bool, device=device)
+    held_guard, was_guarding = torch.zeros(n, OUTS, device=device), torch.zeros(n, dtype=torch.bool, device=device)
 
     log = open(args.out / "log.csv", "w", newline="", encoding="utf-8")
     writer = csv.writer(log)
@@ -875,6 +890,13 @@ def main():
                 spread = spread_of(obs, actor.log_std, down_log_std)
                 if fighter is not None:
                     its = learns(obs)
+                    if args.guard_school and args.held_kick_noise:
+                        # (By how long the other's kick is on its way, one try until it lands and another after.)
+                        into = torch.round(copies.copies.k_age.flip(1).reshape(-1) / ACTION_SECONDS)
+                        same = its[:, 0] & was_guarding & (into % args.held_kick_noise > 0.5)
+                        eps = torch.where(same[:, None] & kick_columns, held_guard, eps)
+                        held_guard, was_guarding = eps, its[:, 0]
+                    buf_its[t] = its[:, 0]
                     mean, spread = torch.where(its, mean, fighter(obs)), torch.where(its, spread, math.log(0.05))
                 u = mean + spread.exp() * eps
                 logp = gaussian_log_prob(u, mean, spread)
@@ -918,6 +940,7 @@ def main():
             ret = adv + buf_val
         b_obs, b_u, b_logp = buf_obs.reshape(-1, OBS), buf_u.reshape(-1, OUTS), buf_logp.reshape(-1)
         b_mean, old_log_std = buf_mean.reshape(-1, OUTS), actor.log_std.detach().clone()
+        b_its = buf_its.reshape(-1)
         old_down_std = down_log_std.detach().clone()
         rolled = time.perf_counter()
         b_adv, b_ret = adv.reshape(-1), ret.reshape(-1)
@@ -935,7 +958,7 @@ def main():
                 logp = gaussian_log_prob(b_u[idx], mean, spread)
                 ratio = (logp - b_logp[idx]).exp()
                 a = b_adv[idx]
-                its = learns(seen)[:, 0].float()
+                its = b_its[idx].float()
                 if fighter is not None:
                     many = its.sum().clamp(min=1.0)
                     middle = (a * its).sum() / many

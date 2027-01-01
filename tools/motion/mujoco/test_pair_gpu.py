@@ -126,7 +126,7 @@ def load_practice(gpu: PairGpu, worlds) -> None:
             "p_guard", "p_set_off", "p_thrown", "p_bent_back", "p_back_paid", "p_counted", "player", "move", "age",
             "walk_left", "walk_forward", "first", "punch_key", "walk_key", "last", "hips_before", "turns_before", "jaw_began",
             "others_before", "others_began", "place", "called", "creep", "load", "time", "p_age", "p_landed_after", "shove_in", "shove_left", "floored", "up_for", "limit",
-            "on_feet", "k_age", "k_set_off", "k_paid", "k_out", "k_off", "k_counted", "k_told", "k_landed_after", "since_kick",
+            "on_feet", "k_age", "k_set_off", "k_paid", "k_cost", "k_out", "k_off", "k_counted", "k_told", "k_landed_after", "since_kick",
             "since_kicked", "kick_hurts", "belly_since", "belly_joules", "rock_since", "rock_depth", "up_whole", "down_whole",
             "left_whole", "hurting")}
         for w, world in enumerate(worlds):
@@ -198,7 +198,7 @@ def load_practice(gpu: PairGpu, worlds) -> None:
                     host["k_sum"][w, k], host["k_past"][w, k], host["k_headed"][w, k] = kick.driven, kick.past, kick.headed
                     host["k_most"][w, k], host["k_fouled"][w, k] = (kick.hit, kick.low), kick.foul
                     torch_state["k_landed_after"][w, k] = kick.landed_after if landed else 0.0
-                    for name in ("age", "set_off", "paid", "out", "off", "counted", "told"):
+                    for name in ("age", "set_off", "paid", "cost", "out", "off", "counted", "told"):
                         torch_state[f"k_{name}"][w, k] = getattr(kick, name)
                 # Blows on this fighter waiting to be measured.
                 host["blow_on"][w, k] = 0
