@@ -415,3 +415,70 @@ impl World {
 /// How high the middle of each foot's bone stands in the stance, the lead one's and the
 /// rear one's, in body heights, as the practice reads them (`PairPractice.stance_feet`).
 pub(super) const STANCE_FEET: [f64; 2] = [0.0217, 0.0390];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::create_side_fighters;
+
+    /// What a kick's damage counts at is his belly and his chest: nothing from the belt
+    /// down, where the shorts are, nor his throat (the user, 2027-01-01: "sometimes the
+    /// fighters kick in genital areas, which is, kind of illegal").
+    #[test]
+    fn a_kick_hurts_from_the_belt_to_the_neck() {
+        let world = create_side_fighters(Materials::default());
+        let one = world.one_skeleton.as_ref().expect("on their skeletons");
+        for (f, fighter) in one.fighters.iter().enumerate() {
+            let shapes = &one.solved.fighters[f].model.shapes;
+            let named = |of: &[usize]| -> Vec<&str> {
+                of.iter()
+                    .map(|&shape| shapes[shape].name.as_str())
+                    .collect()
+            };
+            let (low, hurt) = (named(&fighter.kick.low), named(&fighter.kick.hurt));
+            assert_eq!(
+                low,
+                ["bone0", "bone1"],
+                "the pelvis and the lowest vertebra"
+            );
+            let back: Vec<String> = (2..=8).map(|bone| format!("bone{bone}")).collect();
+            assert_eq!(hurt, back, "the back from there to the top of the chest");
+            let rig = (world.bodies[fighter.body].fighter.as_ref()).expect("a fighter");
+            for bone in [rig.cervical, rig.skull] {
+                let name = format!("bone{}", bone - rig.pelvis);
+                let struck = named(&fighter.kick.trunk);
+                assert!(struck.contains(&name.as_str()), "a kick lands on {name}");
+                assert!(
+                    !hurt.contains(&name.as_str()),
+                    "{name} is no belly or chest"
+                );
+            }
+        }
+    }
+
+    /// A kick's hit is the most energy it drives in within a blow's time, counted from its
+    /// landing on and for a quarter of a second.
+    #[test]
+    fn a_kicks_hit_is_the_most_within_a_blows_time() {
+        let mut kick = Kick::default();
+        kick.drives([500.0, 0.0]);
+        assert_eq!(kick.seen().hit, 0.0, "before it lands it drives nothing in");
+        kick.landed = Some(0.3);
+        for driven in [60.0, 90.0, 30.0, 10.0, 40.0, 0.0, 0.0, 0.0, 25.0] {
+            kick.drives([driven, 0.1 * driven]);
+        }
+        let seen = kick.seen();
+        // (60 + 90 + 30 + 10; the 40 after them is of the next blow.)
+        assert!((seen.hit - 190.0).abs() < 1e-9, "{} J", seen.hit);
+        assert!(
+            (seen.low - 19.0).abs() < 1e-9,
+            "{} J below the belt",
+            seen.low
+        );
+        for _ in 0..SPAN {
+            kick.drives([0.0; 2]);
+        }
+        kick.drives([1000.0, 0.0]);
+        assert!((kick.seen().hit - 190.0).abs() < 1e-9, "a push long after");
+    }
+}

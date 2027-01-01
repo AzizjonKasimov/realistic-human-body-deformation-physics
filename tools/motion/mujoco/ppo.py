@@ -110,7 +110,7 @@ JAB_SEEN, CROSS_SEEN, AGE_SEEN = 54, 55, 56
 INFO = ["task", "effort", "guard", "jump", "speed", "move", "proper", "landed", "landing_speed", "punched",
         "guard_hit", "guard_hit_speed", "head_turn", "landing_weight", "body_speed", "eyes", "ends", "down", "rose", "crowd",
         "place_off", "tiring", "straight", "kicked", "kick_landed", "kick_speed", "kick_up", "kick_told", "kick_push",
-        "kick_hit", "kick_low", "kick_out", "kick_fell", "kick_felled"]
+        "kick_hit", "kick_low", "kick_foul", "kick_out", "kick_fell", "kick_felled"]
 NORM_EPS = 1e-3  # as `xqc.Norms`'s batch norm
 WIDTH, DEPTH = 256, 4  # as `xqc.Actor` (ACTOR_WIDTH, ACTOR_DEPTH)
 
@@ -394,7 +394,7 @@ def tally(info: torch.Tensor) -> dict[str, float]:
     kicks, told = of["kick_landed"] > 0, of["kick_told"] > 0
     said |= {f"{name}, all": of[name].sum() for name in ("kicked", "kick_landed", "kick_fell", "kick_felled")}
     said |= {"kick_speed": over("kick_speed", kicks), "kick_up": over("kick_up", kicks), "kick_push": over("kick_push", told),
-             "kick_hit": over("kick_hit", told), "kick_low": over("kick_low", told),
+             "kick_hit": over("kick_hit", told), "kick_low": over("kick_low", told), "kick_foul": over("kick_foul", told),
              "low blows": ((of["kick_low"] > of["kick_hit"]) * told).sum() / told.sum(),
              "kick_out": over("kick_out", of["kick_out"] > 0)}
     off = torch.rad2deg(torch.arccos(of["straight"].clamp(-1.0, 1.0)))
@@ -806,7 +806,7 @@ def main():
                      "valued_on", "head_turn", "landing_weight", "advance_body_speed", "retreat_body_speed",
                      "eyes_off", "past_ends", "down_share", "rises_per_min", "down_noise", "crowd_cm",
                      "place_off_cm", "tiring", "landed_off_degrees", "kicks_per_min", "kick_landed_share", "kick_push", "kick_speed",
-                     "kick_up", "kick_out", "kick_fell_share", "kick_felled_share", "kick_hit", "kick_low", "low_blow_share"])
+                     "kick_up", "kick_out", "kick_fell_share", "kick_felled_share", "kick_hit", "kick_low", "low_blow_share", "kick_foul"])
     down_std = down_log_std if rises else None
     start = time.perf_counter()
     samples, update = 0, 0
@@ -1006,11 +1006,12 @@ def main():
         row += [said["straight landing"]]
         # The kicks (`pair_env.KICKS`): how often, the share that lands, a landing's push (N s), speed and
         # height, how far out the leg goes, the share after which the kicker falls, or the one kicked, and the
-        # energy (J) into his belly and chest, and below his belt, and the share that hit him harder there.
+        # energy (J) into his belly and chest, and below his belt, the share that hit him harder there, and the
+        # push there (N s).
         kicked, kick_landed = said["kicked, all"], said["kick_landed, all"]
         row += [kicked / fighter_minutes, kick_landed / max(kicked, 1.0), said["kick_push"], said["kick_speed"], said["kick_up"],
                 said["kick_out"], said["kick_fell, all"] / max(kicked, 1.0), said["kick_felled, all"] / max(kick_landed, 1.0),
-                said["kick_hit"], said["kick_low"], said["low blows"]]
+                said["kick_hit"], said["kick_low"], said["low blows"], said["kick_foul"]]
         writer.writerow([f"{v:.5g}" if isinstance(v, float) else v for v in row])
         log.flush()
         if update % 10 == 1:
@@ -1025,7 +1026,7 @@ def main():
                   f"update {timing[1]:.2f} s"
                   + (f"; down {row[30]:.0%} of the time, up again {row[31]:.1f} times a fighter-minute, noise down "
                      f"{row[32]:.2f}" if rises else "")
-                  + (f"; {row[37]:.1f} kicks a minute, {row[38]:.0%} landing with {row[45]:.0f} J ({row[46]:.0f} J below the belt, {row[47]:.0%} of them low blows), {row[39]:.0f} N s at {row[40]:.1f} m/s, {row[41]:.2f} up, a foot "
+                  + (f"; {row[37]:.1f} kicks a minute, {row[38]:.0%} landing with {row[45]:.0f} J ({row[46]:.0f} J and {row[48]:.0f} N s below the belt, {row[47]:.0%} of them low blows), {row[39]:.0f} N s at {row[40]:.1f} m/s, {row[41]:.2f} up, a foot "
                      f"{row[42]:.0%} of the way to him, the kicker falling in {row[43]:.0%}, the one kicked in {row[44]:.0%}" if args.kicks else ""), flush=True)
         if elapsed / 60 >= next_save:
             save(args.out / f"policy_{int(round(next_save))}.pt", actor, norm, args.folder, samples, elapsed / 60, critic, down_std)

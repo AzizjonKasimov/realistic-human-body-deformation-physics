@@ -189,7 +189,7 @@ def load_practice(gpu: PairGpu, worlds) -> None:
                     host["k_landed"][w, k], host["k_steps"][w, k], host["k_push"][w, k] = landed, kick.steps, kick.push
                     host["k_speed"][w, k], host["k_up"][w, k] = kick.landed_speed, kick.landed_up
                     host["k_sum"][w, k], host["k_past"][w, k], host["k_headed"][w, k] = kick.driven, kick.past, kick.headed
-                    host["k_most"][w, k] = kick.hit, kick.low
+                    host["k_most"][w, k], host["k_fouled"][w, k] = (kick.hit, kick.low), kick.foul
                     torch_state["k_landed_after"][w, k] = kick.landed_after if landed else 0.0
                     for name in ("age", "set_off", "paid", "out", "off", "counted", "told"):
                         torch_state[f"k_{name}"][w, k] = getattr(kick, name)

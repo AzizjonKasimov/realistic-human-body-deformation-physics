@@ -137,8 +137,11 @@ KICK_SPAN, KICK_FULL_HIT, KICK_HARDEST = 60, 200.0, 3.0
 KICK_PAY = 1.0
 # The trunk's bones from the belt down, whose part of a blow earns nothing (a foul, and nothing there is hurt):
 # the pelvis and the lowest vertebra, over which the top of the shorts lies (`clothes::WAIST`) as a belt lies
-# over the top of the hips. Nor does his neck's: a kick at the throat is a foul too.
-BELOW_THE_BELT = 2
+# over the top of the hips. Nor does his neck's: a kick at the throat is a foul too. And a kick that pushes him
+# there, before or after it hits his belly, loses by it as by a referee: all its pay at `FOUL` newton seconds,
+# a quarter of a good kick's push. Without that the foot slid down his shorts after one hit in three, and
+# pushed on there (run both_a, 2027-01-01).
+BELOW_THE_BELT, FOUL = 2, 20.0
 KICK_SOON, KICK_LATE = 0.6, 0.9
 # And, for `KICK_TOWARD_SHARE` of that (`ppo.py --kick-toward`), by how much nearer a foot comes to the
 # other's body or head than it was at the key (`PairPractice.foot_off`): no technique, only where he is, for
@@ -368,9 +371,10 @@ def hard_share(turn: float, after: float) -> float:
     return min(turn / KNOCKOUT_TURN, 1.0) ** 2 * soon + ROCK_WEIGHT * chance * soon
 
 
-def kick_share(hit: float) -> float:
-    """How much of a knockout's pay a leg's hit of `hit` joules on the body earns (`KICK_FULL_HIT`)."""
-    return min(max(hit, 0.0) / KICK_FULL_HIT, KICK_HARDEST)
+def kick_share(hit: float, foul: float) -> float:
+    """How much of a knockout's pay a leg's hit of `hit` joules on the body earns (`KICK_FULL_HIT`), with `foul`
+    newton seconds of push below the belt (`FOUL`)."""
+    return min(max(hit, 0.0) / KICK_FULL_HIT, KICK_HARDEST) * min(max(1.0 - foul / FOUL, 0.0), 1.0)
 
 
 def cube_share(turn: float, after: float) -> float:
@@ -600,10 +604,10 @@ class Kick:
         self.landed_speed, self.landed_up, self.steps = 0.0, 0.0, 0
         self.push = 0.0
         # The energy it has driven into his belly and chest, and into him below the belt, in joules, what it
-        # had at each of the last steps of a blow's time, and the most within one yet (`hit`, `low`); and
-        # whether it has hit the head.
+        # had at each of the last steps of a blow's time, and the most within one yet (`hit`, `low`); what it
+        # has pushed him with below the belt, in newton seconds; and whether it has hit the head.
         self.driven, self.past = np.zeros(2), np.zeros((2, BLOW_SUBSTEPS))
-        self.hit, self.low, self.headed = 0.0, 0.0, False
+        self.hit, self.low, self.foul, self.headed = 0.0, 0.0, 0.0, False
         # What each part of the legs meets by now: nothing of the other (0), his body (1), his thighs too (2).
         self.meets = np.zeros(LEG_PARTS, dtype=int)
         # How far off him the nearer foot was at the key, and the share of that way it has come (paid, once).
@@ -1057,7 +1061,7 @@ class PairPractice:
         into him, of which its hit is the most within a blow's time. A hit on the head is measured by how it
         turns, as a fist's."""
         m, d, kick = self.model, self.data, s.kick
-        push, touches, up, head, driven = 0.0, False, 0.0, False, np.zeros(2)
+        push, touches, up, head, driven, foul = 0.0, False, 0.0, False, np.zeros(2), 0.0
         force = np.zeros(6)
         for c in range(d.ncon):
             con = d.contact[c]
@@ -1072,12 +1076,14 @@ class PairPractice:
                 touches, up, head = True, max(up, float(con.pos[2]) / self.H), head or on == o.head_geom
             if on in o.hurt_geoms or on in o.low_geoms:
                 driven[int(on in o.low_geoms)] += force[0] * m.opt.timestep * self.closing(con)
+                foul += force[0] * m.opt.timestep * float(on in o.low_geoms)
         if kick.landed_after is None and touches and s.foot_speed > LANDING_SPEED:
             kick.landed_after, kick.landed_speed, kick.landed_up = kick.age, s.foot_speed, up
             o.since_kicked = 0.0
         if kick.landed_after is not None and kick.steps < KICK_SPAN:
             kick.push += push * m.opt.timestep
             kick.driven += driven
+            kick.foul += foul
             before = kick.past[:, kick.steps % BLOW_SUBSTEPS].copy()
             kick.past[:, kick.steps % BLOW_SUBSTEPS] = kick.driven
             kick.steps += 1
@@ -1473,7 +1479,7 @@ class PairPractice:
                 kick.out += gained
                 paid += fe.LANDING_PAY * KICK_TOWARD_SHARE * gained * late(kick.age)
                 if kick.landed_after is not None:
-                    share = kick_share(kick.hit)
+                    share = kick_share(kick.hit, kick.foul)
                     paid += fe.LANDING_PAY * KICK_PAY * (share - kick.paid) * late(kick.landed_after)
                     kick.paid = share
                 task = paid + 1.0
@@ -1520,13 +1526,14 @@ class PairPractice:
                     "down": float(was_down[k]), "rose": float(rose[k]), "crowd": crowd,
                     "place_off": abs(off) if self.places else 0.0, "tiring": t["tiring"] / steps, "straight": 0.0,
                     "kicked": 0.0, "kick_landed": 0.0, "kick_speed": 0.0, "kick_up": 0.0, "kick_told": 0.0, "kick_push": 0.0, "kick_hit": 0.0,
-                    "kick_low": 0.0, "kick_out": 0.0, "kick_fell": 0.0, "kick_felled": 0.0}
+                    "kick_low": 0.0, "kick_foul": 0.0, "kick_out": 0.0, "kick_fell": 0.0, "kick_felled": 0.0}
             if kick is not None and kick.landed_after is not None and not kick.counted:
                 kick.counted = True
                 info["kick_landed"], info["kick_speed"], info["kick_up"] = 1.0, kick.landed_speed, kick.landed_up
             if kick is not None and kick.steps >= KICK_SPAN and not kick.told:
                 kick.told = True
-                info["kick_told"], info["kick_push"], info["kick_hit"], info["kick_low"] = 1.0, kick.push, kick.hit, kick.low
+                info["kick_told"], info["kick_push"], info["kick_foul"] = 1.0, kick.push, kick.foul
+                info["kick_hit"], info["kick_low"] = kick.hit, kick.low
             # A fall soon after its own kick's key, or after a kick landed on it.
             down_now = went[k] if self.rises else fell[k]
             info["kick_fell"] = float(down_now and s.since_kick < KICK_FALLS)
@@ -1688,7 +1695,8 @@ class PairPractice:
 INFO_NAMES = ("task", "effort", "guard", "jump", "speed", "move", "proper", "landed", "landing_speed", "punched",
               "guard_hit", "guard_hit_speed", "shaping", "head_turn", "landing_weight", "body_speed", "eyes", "ends",
               "down", "rose", "crowd", "place_off", "tiring", "straight", "kicked", "kick_landed", "kick_speed", "kick_up",
-              "kick_told", "kick_push", "kick_hit", "kick_low", "kick_out", "kick_fell", "kick_felled")
+              "kick_told", "kick_push", "kick_hit", "kick_low", "kick_foul", "kick_out", "kick_fell",
+              "kick_felled")
 
 
 class PairList:
