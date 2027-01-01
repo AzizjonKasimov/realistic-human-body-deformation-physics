@@ -2287,12 +2287,12 @@ pub struct World {
     /// The fists that touch the other fighter's skin in the substep under way
     /// (`World::stop_fists_at_the_skin`).
     fist_sweeps: Vec<mover::Sweep>,
-    /// Where the tissue and bones were as the first fist to land this step
-    /// touched the skin, and the tool, drawn for the step in place of where
-    /// it left them (`World::blend_motion`).
+    /// Where the tissue and bones were as the first fist or foot to land this
+    /// step touched the other fighter, and the tool, drawn for the step in place
+    /// of where it left them (`World::blend_motion`).
     impact: Option<motion::MotionSnapshot>,
-    /// The same as another fist touched, when one step has two: drawn for the
-    /// next step, or that fist would never be seen to touch.
+    /// The same as another touched, when one step has two: drawn for the next
+    /// step, or that one would never be seen to touch.
     impact_next: Option<motion::MotionSnapshot>,
     /// Where everything stood through the last step, while that is kept for
     /// drawing it slowly ([`World::keep_path`]).

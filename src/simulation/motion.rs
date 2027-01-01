@@ -112,6 +112,16 @@ impl World {
         snapshot.drops.clear();
     }
 
+    /// Has the step's frame show `moment`, as a fist or a foot touched the other fighter
+    /// ([`World::blend_motion`]); a second one's in the same step is the next step's frame.
+    pub(super) fn show_touch(&mut self, moment: MotionSnapshot) {
+        if self.impact.is_none() {
+            self.impact = Some(moment);
+        } else {
+            self.impact_next = Some(moment);
+        }
+    }
+
     /// Records where the tissue and bones stood `share` of the way through
     /// the substep just solved, between where it began (`previous`) and
     /// where it ended, and the tool where it is now.
@@ -181,9 +191,10 @@ impl World {
         }
     }
 
-    /// Where everything was as the first fist to land in the last step touched
-    /// the skin, which that step is drawn as ([`World::blend_motion`]): for
+    /// Where everything was as the first fist or foot to land in the last step
+    /// touched, which that step is drawn as ([`World::blend_motion`]): for
     /// holding the picture there while the world goes on ([`World::show`]).
+    /// Every blow of [`World::landed_punches`] has one, in its step or the next.
     pub fn touch(&self) -> Option<&MotionSnapshot> {
         self.impact.as_ref()
     }

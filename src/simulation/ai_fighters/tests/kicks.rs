@@ -6,6 +6,7 @@
 //! still and at one who does as random keys tell him (`RandomMoves`), `RP_TRIES` times
 //! each (16), each a few steps later than the last; the 2.2 s after are watched.
 
+use super::landings::segments_apart;
 use super::*;
 use crate::simulation::kicks;
 use crate::simulation::on_all_cores::all_in_order;
@@ -249,6 +250,70 @@ fn print_ai_kicks() {
             since / count as f64,
             plays.join("; ")
         );
+    }
+}
+
+/// How far the skin of fighter `by`'s shins and feet is from the skin of the other's trunk and
+/// head, in centimetres, at the nearest.
+fn legs_off_him(world: &World, by: usize) -> f64 {
+    let skin = |body: usize, of: &dyn Fn(BonePart) -> bool| -> Vec<(Vec2, Vec2)> {
+        let held = |index: usize| {
+            let point = &world.points[index];
+            let bone = world.point_holds[index].posture.bones[0];
+            let arm = fighter::arm_of_sheet(point.sheet).is_some();
+            let skin = point.layer == TissueLayer::Skin && !point.is_ghost();
+            skin && !arm
+                && point.body as usize == body
+                && bone != MISSING_BONE
+                && of(world.bones[bone].part)
+        };
+        (world.springs.iter())
+            .filter(|spring| spring.layer == TissueLayer::Skin && !spring.broken)
+            .filter(|spring| held(spring.a) && held(spring.b))
+            .map(|spring| [spring.a, spring.b].map(|point| world.points[point].position))
+            .map(|[a, b]| (a, b))
+            .collect()
+    };
+    let strikes = |part: BonePart| matches!(part, BonePart::Shin | BonePart::Foot);
+    let struck = |part: BonePart| !strikes(part) && part != BonePart::Thigh;
+    let (legs, him) = (skin(by, &strikes), skin(1 - by, &struck));
+    let apart = (legs.iter())
+        .flat_map(|&leg| him.iter().map(move |&his| segments_apart(leg, his)))
+        .fold(f64::INFINITY, f64::min);
+    apart * world.mm_per_px() / 10.0
+}
+
+/// The step a kick lands in is drawn as its foot touches him, as a fist's is
+/// (`World::blend_motion`): the game holds the picture there. Without a moment of its own
+/// it held on the last punch's touch, up to a metre from where the two stood by then (the
+/// user, 2027-01-01: "there is some frame cuts happening ... or glitches").
+#[test]
+fn the_step_a_kick_lands_in_is_drawn_as_its_foot_touches_him() {
+    let spacings = [0.55, 0.60, 0.65];
+    let seen = all_in_order(2 * spacings.len(), |index| {
+        let mut world = fighters_at(spacings[index / 2]);
+        let told = 66 + 5 * (index % 2);
+        for step in 0..told + 60 {
+            let mut earlier = MotionSnapshot::default();
+            world.capture_motion(&mut earlier);
+            let kick = (step == told).then_some((0, Move::Kick));
+            step_world(&mut world, &kick.into_iter().collect::<Vec<_>>());
+            let landed = (world.landed_punches().iter()).any(|punch| punch.kind == PunchKind::Kick);
+            if landed {
+                let shown = world.shows_impact();
+                world.blend_motion(&earlier, 1.0, &mut MotionSnapshot::default());
+                return Some((shown, legs_off_him(&world, 0)));
+            }
+        }
+        None
+    });
+    for (index, seen) in seen.into_iter().enumerate() {
+        let (shown, off) = seen.unwrap_or_else(|| panic!("kick {index} never landed"));
+        assert!(
+            shown,
+            "kick {index} landed in a step not drawn as it touched"
+        );
+        assert!(off < 2.0, "kick {index} is drawn {off:.1} cm off him");
     }
 }
 

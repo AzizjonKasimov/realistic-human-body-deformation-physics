@@ -416,6 +416,11 @@ impl World {
                         at: self.solver_progress - share,
                     };
                     self.landed_punches.push(landed);
+                    // The step's frame shows the foot as it touches him, as it does a fist
+                    // (`World::land_strikes`): what the substep began with.
+                    let mut moment = super::motion::MotionSnapshot::default();
+                    self.capture_motion_within_substep(0.0, &mut moment);
+                    self.show_touch(moment);
                 }
                 if kick.landed.is_some() {
                     kick.pushed += push.away * h;

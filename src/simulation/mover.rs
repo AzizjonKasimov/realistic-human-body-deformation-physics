@@ -1438,11 +1438,7 @@ impl World {
             let mut moment = super::motion::MotionSnapshot::default();
             self.capture_motion_within_substep(touched_at, &mut moment);
             self.add_moment_to_path(self.through_step(touched_at, share), &moment);
-            if self.impact.is_none() {
-                self.impact = Some(moment);
-            } else {
-                self.impact_next = Some(moment);
-            }
+            self.show_touch(moment);
         }
         let dent = Dent {
             sink: FIST_SINKS_METRES * 1000.0 / self.mm_per_px(),

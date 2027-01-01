@@ -37,7 +37,7 @@ struct Seen {
 }
 
 /// The distance between two segments: none where they cross.
-fn segments_apart((p, q): (Vec2, Vec2), (r, s): (Vec2, Vec2)) -> f64 {
+pub(super) fn segments_apart((p, q): (Vec2, Vec2), (r, s): (Vec2, Vec2)) -> f64 {
     let side = |a: Vec2, b: Vec2, c: Vec2| cross(subtract(b, a), subtract(c, a));
     let crosses = side(p, q, r) * side(p, q, s) < 0.0 && side(r, s, p) * side(r, s, q) < 0.0;
     if crosses {
