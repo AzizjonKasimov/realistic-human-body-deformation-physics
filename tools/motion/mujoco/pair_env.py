@@ -158,7 +158,7 @@ KICK_TOWARD_SHARE = 0.0
 # How long the legs', the trunk's and the arms' work is free from a kick's key, in seconds, as a punch's arm's. Nor does
 # a kick's arm cost for being straight, or for its aims' jumps: a kicker swings his hands back as his leg goes out (the
 # user, 2027-01-01, of his own front kick), and in this physics that is right: both swung back then, a kick drives in 5
-# to 22% more than with still arms, and swung forward 40% less (`swing.py` in the findings of that day). Charged for it,
+# to 22% more than with still arms, and swung forward 30 to 40% less (`swing.py` in that day's findings). Charged for it,
 # and with no bold tries of the arms, an AI came out of practice with arms that cost its kick 12%.
 KICK_EFFORT_FREE = 0.6
 # How long after a kick's key its fighter's fall counts as the kick's, and after its landing
