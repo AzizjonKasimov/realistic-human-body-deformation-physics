@@ -42,8 +42,8 @@ struct Kicked {
     knocked_out: bool,
     /// How deep the two's skins lay in each other at the most, in millimetres.
     deep: f64,
-    /// The fibres it tore, each by whose they are, of what and where, and how long after
-    /// the kick's key, in seconds.
+    /// The fibres it tore, each by whose they are, of what and where, whether he was down
+    /// or knocked out by then, and how long after the kick's key, in seconds.
     torn: Vec<(String, f64)>,
 }
 
@@ -112,7 +112,11 @@ fn kick_once(spacing: f64, fights: bool, seed: usize) -> Kicked {
                 let whose = ["the kicker's", "the other's"][usize::from(point.body)];
                 let place = fighter::sheet_name(point.sheet);
                 let layer = format!("{:?}", world.springs[index].layer).to_lowercase();
-                out.torn.push((format!("{whose} {layer}, {place}"), since));
+                let fighter = usize::from(point.body);
+                let down = world.fighter_fallen(fighter) || world.knocked_out(fighter);
+                let state = if down { "down" } else { "on his feet" };
+                out.torn
+                    .push((format!("{whose} {layer}, {place}, {state}"), since));
             }
         }
         if step == told + MOVED_BY {
@@ -218,6 +222,7 @@ fn print_ai_kicks() {
         }
     }
     for (place, (count, of, since)) in places {
+        let standing = of.iter().filter(|&&index| !plays[index].1).count();
         let plays: Vec<String> = (of.iter().take(4))
             .map(|&index| {
                 let (at, fights, seed) = plays[index];
@@ -229,8 +234,9 @@ fn print_ai_kicks() {
             })
             .collect();
         println!(
-            "  torn: {count} of {place}, in {} kicks, {:.2} s after the key on average ({})",
+            "  torn: {count} of {place}, in {} kicks ({} at one who stands), {:.2} s after the key on average ({})",
             of.len(),
+            standing,
             since / count as f64,
             plays.join("; ")
         );
