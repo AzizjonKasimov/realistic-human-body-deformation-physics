@@ -727,7 +727,24 @@ impl World {
         };
         ai.previous = Some(read_fighter(self, body));
         ai.other_before = self.others_body(body);
+        if self.bodies[body].overlooks_kicks && !self.is_kicked_at(body) {
+            self.bodies[body].other_stood = ai.other_before;
+        }
         Some(seen)
+    }
+
+    /// Whether the fighter in front of side-view fighter `body` is kicking.
+    fn is_kicked_at(&self, body: usize) -> bool {
+        (self.opponent_of(body)).is_some_and(|other| self.kicking(other).is_some())
+    }
+
+    /// Has side-view fighter `body` see none of the other fighter's kicks, or see them again:
+    /// while the other kicks he sees him stand as he stood before it. A fighter who sees one
+    /// coming gets out of its way by himself; a dummy is there to be kicked.
+    pub fn overlook_kicks(&mut self, body: usize, overlooks: bool) {
+        if let Some(state) = self.bodies.get_mut(body) {
+            state.overlooks_kicks = overlooks;
+        }
     }
 
     /// The place of fighter `body`, moved by its AI, for the action it now
@@ -765,6 +782,11 @@ impl World {
     fn others_body(&self, body: usize) -> Option<one_ai::BodyPlaces> {
         if !self.materials.ai_sees_body {
             return None;
+        }
+        if self.bodies[body].overlooks_kicks && self.is_kicked_at(body) {
+            if let Some(stood) = self.bodies[body].other_stood {
+                return Some(stood);
+            }
         }
         match self.opponent_of(body) {
             Some(other) => Some(one_ai::body_places(self, body, other)),
@@ -903,6 +925,9 @@ impl World {
     /// `body`'s own frame (`World::opponents_head`).
     fn jaw_ahead(&self, body: usize) -> Option<Place> {
         let frame = self.fighter_frame(body)?;
+        if self.bodies[body].overlooks_kicks && self.is_kicked_at(body) {
+            return self.others_body(body).map(|places| places[one_ai::JAW]);
+        }
         match self.opponents_head(body) {
             Some(jaw) => Some(frame.own(jaw)),
             None => self.bodies[body].shadow.map(|places| places[one_ai::JAW]),

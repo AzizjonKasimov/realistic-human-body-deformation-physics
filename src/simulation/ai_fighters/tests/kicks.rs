@@ -331,6 +331,40 @@ fn the_step_a_kick_lands_in_is_drawn_as_its_foot_touches_him() {
     }
 }
 
+/// A fighter who stands gets out of a kick's way by himself, and one who overlooks kicks, as
+/// the game's dummy does, takes them: of ten each from where a kick lands, at least eight hurt
+/// him, and at least four fewer the one who sees them.
+#[test]
+fn one_who_overlooks_kicks_takes_them() {
+    let hurt = |overlooks: bool| {
+        let kicks = all_in_order(10, |index| {
+            let mut world = fighters_at([0.55, 0.60][index % 2]);
+            world.overlook_kicks(1, overlooks);
+            let told = 66 + 5 * (index / 2);
+            let mut joules = 0.0_f64;
+            for step in 0..told + 60 {
+                let kick = (step == told).then_some((0, Move::Kick));
+                step_world(&mut world, &kick.into_iter().collect::<Vec<_>>());
+                if let Some(kick) = world.fighter_doing(0).and_then(|doing| doing.kick) {
+                    joules = joules.max(kick.hit);
+                }
+            }
+            joules
+        });
+        println!("overlooks them: {overlooks}, {kicks:.0?} J");
+        (kicks.iter().filter(|&&joules| joules >= 60.0)).count()
+    };
+    let (dummy, fighter) = (hurt(true), hurt(false));
+    assert!(
+        dummy >= 8,
+        "{dummy} of 10 kicks hurt one who overlooks them"
+    );
+    assert!(
+        fighter + 4 <= dummy,
+        "{fighter} hurt one who sees them, {dummy} one who does not"
+    );
+}
+
 /// What a kick in the belly did to one who stood there.
 #[derive(Clone, Copy, Debug, Default)]
 struct Hurt {
