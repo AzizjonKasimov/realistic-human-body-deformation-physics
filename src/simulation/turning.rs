@@ -10,6 +10,13 @@
 //! - A fighter on his feet faces the other: once the middle of the other lies behind him, he is
 //!   mirrored about his own hips ([`World::turn_round`]), as games seen from the side turn their
 //!   fighters. One who strikes does so once his blow is over, and one who is down once he is up.
+//! - One who is down with the other behind his back sees him as far before him: he gets up first, and
+//!   then turns (`World::down_past_him`). His AI, which had hardly met it in practice, otherwise stayed on
+//!   its knees for 13 seconds after a dive past the other (`rise::a_fighter_shoved_over_gets_up`,
+//!   2027-01-02).
+//! - Two who stand in one another, both on their feet, as when one has got up under the other, each
+//!   take a step back (`World::in_one_another`): left to keep their places alone, they stood 0.05 to 0.35
+//!   body heights apart for as long as no key was pressed (2027-01-02).
 //! - In his own frame he stands as he stood, so his AI, which has practised both sides, goes on as it
 //!   was. A step he was taking goes on the same way across the world: in was past the other, and is now
 //!   away from him.
@@ -20,6 +27,9 @@ use super::*;
 /// How far behind his hips the other's middle must lie for a fighter to turn round, in body heights: enough
 /// that one who stands right over him does not turn to and fro.
 const PAST: f64 = 0.05;
+/// How near each other, hip to hip, two on their feet stand in one another, in body heights. (No step
+/// brings them so near: `one_ai::PLACE_ROOM`.)
+const IN_ONE_ANOTHER: f64 = 0.30;
 
 impl World {
     /// How far ahead of side-view fighter `body`'s hips the middle of fighter `other` lies, half way from
@@ -40,6 +50,34 @@ impl World {
     /// who is down.
     pub fn other_ahead(&self, body: usize) -> Option<f64> {
         self.to_his_middle(body, self.opponent_of(body)?)
+    }
+
+    /// Whether fighter `body` is down, with the middle of fighter `other` behind his hips.
+    pub(super) fn down_past_him(&self, body: usize, other: usize) -> bool {
+        self.fighter_fallen(body)
+            && self
+                .to_his_middle(body, other)
+                .is_some_and(|ahead| ahead < 0.0)
+    }
+
+    /// Whether fighter `body` and the other stand in one another, both on their feet.
+    pub(super) fn in_one_another(&self, body: usize) -> bool {
+        let Some(other) = self.opponent_of(body) else {
+            return false;
+        };
+        let hips = |fighter: usize| {
+            let rig = self.bodies.get(fighter)?.fighter.as_ref()?;
+            Some(self.bones.get(rig.pelvis)?.b.x)
+        };
+        let (Some(frame), Some(own), Some(his)) =
+            (self.fighter_frame(body), hips(body), hips(other))
+        else {
+            return false;
+        };
+        let up = ![body, other]
+            .map(|one| self.fighter_fallen(one))
+            .contains(&true);
+        up && (his - own).abs() < IN_ONE_ANOTHER * frame.height
     }
 
     /// Which way side-view fighter `body` faces: 1 to the window's right, -1 to its left.

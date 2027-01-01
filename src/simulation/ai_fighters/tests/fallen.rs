@@ -200,6 +200,9 @@ const KICKS_FROM: f64 = 0.50;
 /// Try `seed` of it for `seconds` after the other is let go, limp for at least `limp` of them.
 fn go_over(seed: u64, does: Over, seconds: f64, limp: f64) -> WentOver {
     let mut world = fighters_at(0.50 + 0.12 * drawn(seed, 2));
+    // To the left, so that there is floor behind the one who goes down: at the world's side, his lead
+    // foot and hand against it, the other stood over him for as long as he lay there.
+    world.move_across(-0.45 * crate::world_frame().height);
     let dt = world.materials.fixed_dt;
     let limp_for = limp + 2.0 * drawn(seed, 0);
     let size = 90.0 + 45.0 * drawn(seed, 1);
@@ -268,12 +271,12 @@ fn go_over(seed: u64, does: Over, seconds: f64, limp: f64) -> WentOver {
                 format!("{}'s {:?} {:?}", bone.body, bone.limb, bone.part)
             };
             let mut met: Vec<String> = (pushes.met.iter())
-                .map(|&(a, b, push)| (a, b, push.x.hypot(push.y) / dt))
+                .map(|&(a, b, push)| (a, b, distance(push, Vec2::default()) / dt))
                 .filter(|&(.., newtons)| newtons > 20.0)
                 .map(|(a, b, newtons)| format!("{} on {} {newtons:.0} N", name(a), name(b)))
                 .collect();
             met.extend((pushes.skins.iter()).filter_map(|&(a, b, push)| {
-                let newtons = push.x.hypot(push.y) / dt;
+                let newtons = distance(push, Vec2::default()) / dt;
                 (newtons > 20.0).then(|| format!("skin {a:?} on {b:?} {newtons:.0} N"))
             }));
             if !met.is_empty() {
@@ -344,6 +347,92 @@ fn go_over(seed: u64, does: Over, seconds: f64, limp: f64) -> WentOver {
         out.out_of_place[body] = apart.saturating_sub(was[body].1);
     }
     out
+}
+
+/// Two fighters on their feet who stand in one another, their hips `near` body heights apart, as when
+/// one has got up under the other: every part of each passes every part of the other until they are
+/// clear (`World::note_passing_parts`). They have stood `steps` steps before it.
+fn in_one_another(near: f64, steps: usize) -> World {
+    let mut world = fighters_at(0.56);
+    for _ in 0..steps {
+        step_world(&mut world, &[]);
+    }
+    let hips = |world: &World, body: usize| world.bones[fighter_of(world, body).0.pelvis].b.x;
+    let (at, other) = (hips(&world, 1), hips(&world, 0));
+    let to = other + near * fighter_of(&world, 0).1.height;
+    // (Mirrored about one line and then about another, a body is moved across.)
+    world.mirror(Some(1), at);
+    world.mirror(Some(1), 0.5 * (at + to));
+    let parts: std::collections::BTreeSet<(u8, u8)> = (world.bones.iter())
+        .filter(|bone| !bone.splinter && !bone.pinned)
+        .map(|bone| (bone.body, bone.sheet))
+        .collect();
+    for &a in parts.iter().filter(|part| part.0 == 0) {
+        for &b in parts.iter().filter(|part| part.0 == 1) {
+            world.passing_parts.push([a, b]);
+        }
+    }
+    world
+}
+
+/// Two who stand in one another step apart by themselves, and neither falls for it.
+#[test]
+fn two_in_one_another_step_apart() {
+    let apart = all_in_order(9, |index| {
+        let near = [0.02, 0.1, 0.2][index % 3];
+        let mut world = in_one_another(near, 60 + 7 * (index / 3));
+        let mut fell = false;
+        for _ in 0..120 {
+            step_world(&mut world, &[]);
+            fell |= [0, 1]
+                .map(|body| world.fighter_fallen(body))
+                .contains(&true);
+        }
+        let hips = |body: usize| world.bones[fighter_of(&world, body).0.pelvis].b.x;
+        ((hips(1) - hips(0)) / fighter_of(&world, 0).1.height, fell)
+    });
+    assert!(
+        apart.iter().all(|&(apart, fell)| apart > 0.40 && !fell),
+        "two seconds later, hip to hip, and whether one fell: {apart:.2?}"
+    );
+}
+
+/// How far apart the hips of two are who began in one another, every half second, no key pressed.
+#[test]
+#[ignore = "has two who stand in one another make room; run with --ignored --nocapture"]
+fn print_making_room() {
+    let tries: Vec<(f64, usize)> = [0.02, 0.1, 0.2, 0.3]
+        .into_iter()
+        .flat_map(|near| [60, 67, 75].map(|steps| (near, steps)))
+        .collect();
+    let told = all_in_order(tries.len(), |index| {
+        let (near, steps) = tries[index];
+        let mut world = in_one_another(near, steps);
+        let mut apart = Vec::new();
+        for step in 0..=240 {
+            if step % 30 == 0 {
+                let hips = |body: usize| world.bones[fighter_of(&world, body).0.pelvis].b.x;
+                let height = fighter_of(&world, 0).1.height;
+                let down = [0, 1]
+                    .map(|body| world.fighter_fallen(body))
+                    .contains(&true);
+                let place = world.bodies[0]
+                    .ai
+                    .as_ref()
+                    .and_then(|ai| ai.place)
+                    .unwrap_or(f64::NAN);
+                apart.push(format!(
+                    "{:+.2}{} ({:+.2})",
+                    (hips(1) - hips(0)) / height,
+                    if down { "v" } else { "" },
+                    place - one_ai::stands_at(&read_fighter(&world, 0))
+                ));
+            }
+            step_world(&mut world, &[]);
+        }
+        format!("from {near:.2}: {}", apart.join(" "))
+    });
+    println!("{}", told.join("\n"));
 }
 
 /// A fighter told to step in and in walks over one who lies there and past him, and then faces him

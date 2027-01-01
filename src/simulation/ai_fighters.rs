@@ -722,6 +722,15 @@ impl World {
             // Who blocks holds his ground.
             ai.walk = None;
         }
+        let busy = ai.down || ai.blocks || ai.punching() || self.kicking(body).is_some();
+        let backs = ai.walk.is_some_and(|walk| !walk.forward);
+        if !busy && !backs && self.in_one_another(body) {
+            // Nobody stands inside another: a step back, as if its key had come (`turning.rs`).
+            ai.walk = Some(Walk {
+                forward: false,
+                age: 0.0,
+            });
+        }
         self.keep_place(body, ai);
         if !ai.down {
             self.follow_punch(body, ai);
@@ -806,7 +815,15 @@ impl World {
             }
         }
         match self.opponent_of(body) {
-            Some(other) => Some(one_ai::body_places(self, body, other)),
+            Some(other) => {
+                let places = one_ai::body_places(self, body, other);
+                let hips = read_fighter(self, body).hips.0;
+                Some(if self.down_past_him(body, other) {
+                    super::turning::turned(places, hips)
+                } else {
+                    places
+                })
+            }
             None => self.bodies[body].shadow,
         }
     }
@@ -946,9 +963,12 @@ impl World {
         if self.bodies[body].overlooks_kicks && self.is_kicked_at(body) {
             return self.others_body(body).map(|places| places[one_ai::JAW]);
         }
-        match self.opponents_head(body) {
-            Some(jaw) => Some(frame.own(jaw)),
-            None => self.bodies[body].shadow.map(|places| places[one_ai::JAW]),
+        match (self.opponents_head(body), self.opponent_of(body)) {
+            (Some(_), Some(other)) if self.down_past_him(body, other) => {
+                self.others_body(body).map(|places| places[one_ai::JAW])
+            }
+            (Some(jaw), _) => Some(frame.own(jaw)),
+            (None, _) => self.bodies[body].shadow.map(|places| places[one_ai::JAW]),
         }
     }
 

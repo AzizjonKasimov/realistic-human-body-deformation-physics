@@ -10,7 +10,9 @@
 //! when its muscles come back. It prints, by the side it lay on, how many
 //! stood again and how soon, how many still stood one and three seconds on,
 //! and every injury it came by from then until a second after it stood: a
-//! person gets up off a floor without a scratch. `RP_TELL=1` prints each try,
+//! person gets up off a floor without a scratch. With `RP_SHOVED=N` he is not let go limp
+//! but shoved over as he stands, with N newton seconds, as `rise::a_fighter_shoved_over_gets_up`
+//! does, back and forward by turns. `RP_TELL=1` prints each try,
 //! `RP_WHERE=1` where the flesh gave way, by which rule and how long after its
 //! muscles came back, summed up over the tries, and `RP_TRACE=N` follows try N
 //! every tenth of a second (with `RP_DRAW=FILE` written as moments for
@@ -21,7 +23,7 @@ use std::collections::BTreeMap;
 use super::*;
 use crate::inspect::{bare_bones, bone_name, shown, Shown};
 use crate::simulation::journal::{Event, EventKind, Subject};
-use crate::simulation::many_falls::fighters_on;
+use crate::simulation::many_falls::{fighters_on, with_room};
 use crate::simulation::on_all_cores::in_order;
 
 /// How far apart the fighters stand, hip to hip, in body heights: the one
@@ -93,14 +95,26 @@ fn drawn(seed: u64, n: u64) -> f64 {
 }
 
 fn rise(seed: u64) -> Rise {
-    let mut world = fighters_at(APART);
+    let shoved: Option<f64> = (std::env::var("RP_SHOVED").ok())
+        .map(|size| size.parse().expect("RP_SHOVED gives newton seconds"));
+    let (mut world, width) = match shoved {
+        Some(_) => with_room(fighters_at(APART)),
+        None => (fighters_at(APART), crate::scenarios::SCENARIO_WIDTH),
+    };
     let dt = world.materials.fixed_dt;
+    let let_go = LET_GO
+        + if shoved.is_some() {
+            (60.0 * drawn(seed, 2)) as usize
+        } else {
+            0
+        };
     let limp_for = 0.7 + 0.6 * drawn(seed, 0);
     let back = seed.is_multiple_of(2);
     // (Let go in its guard a fighter folds forward: it takes a harder shove
     // to lay it on its back.)
     let size = if back { 90.0 } else { 15.0 } + 45.0 * drawn(seed, 1);
-    let wakes = LET_GO + (limp_for / dt) as usize + 1;
+    // (One shoved over is never limp: he gets up from when he goes down.)
+    let mut wakes = let_go + (limp_for / dt) as usize + 1;
     let last = wakes + ((SECONDS + 3.2) / dt) as usize;
     let mut out = Rise {
         lay: 2,
@@ -118,17 +132,29 @@ fn rise(seed: u64) -> Rise {
     let trace = std::env::var("RP_TRACE").is_ok_and(|only| only.parse() == Ok(seed));
     let tells = trace || std::env::var("RP_TELL").is_ok();
     for step in 0..last {
-        if step == LET_GO {
-            world.drop_fighter(0, limp_for, if back { size } else { -size });
+        let mut input = InputState::default();
+        match shoved {
+            Some(size) if step == let_go => {
+                let size = if back { -size } else { size } as i32;
+                input.moves[0] = Some((0, Move::Shoved(size)));
+                wakes = usize::MAX;
+            }
+            None if step == let_go => {
+                world.drop_fighter(0, limp_for, if back { size } else { -size });
+            }
+            _ => {}
         }
-        step_world(&mut world, &[]);
+        world.step(dt, &input, width);
         let down = world.fighter_fallen(0);
-        if trace && step + 3 >= LET_GO && step % 6 == 0 {
+        if shoved.is_some() && down && wakes == usize::MAX {
+            wakes = step;
+        }
+        if trace && step + 3 >= let_go && step % 6 == 0 {
             let (rig, frame) = crate::simulation::reading::fighter_of(&world, 0);
             let at = |place: Vec2| frame.own(place);
             println!(
                 "  {:5.2} s after it was let go: {}, chest {:+4.0} degrees, hips {:.2} high {:+.2} on, neck {:.2}, head {:.2}, strength {:.2}",
-                (step as f64 - LET_GO as f64) * dt,
+                (step as f64 - let_go as f64) * dt,
                 if down { "down" } else { "up  " },
                 chest_lean(&world, 0).to_degrees(),
                 at(world.bones[rig.pelvis].b).1,

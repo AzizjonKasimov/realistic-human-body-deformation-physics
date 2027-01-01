@@ -479,12 +479,32 @@ pub(super) mod tests {
             let (at, shove) = falls[index];
             let mut world = base.clone();
             let (mut down_at, mut up_at) = (None, None);
+            let tell = std::env::var("RP_TELL").is_ok_and(|one| one == format!("{at}:{shove}"));
             for step in 0..at + 1200 {
                 let mut input = InputState::default();
                 if step == at {
                     input.moves[0] = Some((1, Move::Shoved(shove)));
                 }
                 world.step(dt, &input, width);
+                if tell && step >= at && (step - at) % 12 == 0 {
+                    let (rig, frame) = super::super::reading::fighter_of(&world, 1);
+                    let own = |at: Vec2| frame.own(at);
+                    let (hips, head) = (
+                        own(world.bones[rig.pelvis].b),
+                        own(world.bones[rig.skull].b),
+                    );
+                    println!(
+                        "  {:.1} s: {}, hips {:.2} up, head {:.2} up and {:+.2} ahead of them; the other {:+.2} ahead, {}, faces {:?}",
+                        (step - at) as f64 * dt,
+                        if world.fighter_fallen(1) { "down" } else { "up  " },
+                        hips.1,
+                        head.1,
+                        head.0 - hips.0,
+                        world.other_ahead(1).unwrap_or(f64::NAN),
+                        if world.fighter_fallen(0) { "down" } else { "up" },
+                        world.fighter_faces(1)
+                    );
+                }
                 match (down_at, world.fighter_fallen(1)) {
                     (None, true) => down_at = Some(step),
                     (Some(_), true) => up_at = None,
