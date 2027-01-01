@@ -155,7 +155,11 @@ KICK_BACK_PAY = fe.BACK_PAY
 # an AI that has never kicked. Paid for the damage alone, one lifted a leg so seldom that of 115,000 kicks
 # 34 touched him (run find_a, 2027-01-01). 0 once it strikes: what earns then is the damage.
 KICK_TOWARD_SHARE = 0.0
-# How long the legs' and the trunk's work is free from a kick's key, in seconds, as a punch's arm's.
+# How long the legs', the trunk's and the arms' work is free from a kick's key, in seconds, as a punch's arm's. Nor does
+# a kick's arm cost for being straight, or for its aims' jumps: a kicker swings his hands back as his leg goes out (the
+# user, 2027-01-01, of his own front kick), and in this physics that is right: both swung back then, a kick drives in 5
+# to 22% more than with still arms, and swung forward 40% less (`swing.py` in the findings of that day). Charged for it,
+# and with no bold tries of the arms, an AI came out of practice with arms that cost its kick 12%.
 KICK_EFFORT_FREE = 0.6
 # How long after a kick's key its fighter's fall counts as the kick's, and after its landing
 # the other's, in seconds, for the log.
@@ -1380,8 +1384,8 @@ class PairPractice:
         if punch is not None and punch.age < fe.PUNCH_EFFORT_FREE:
             tally["effort"] += f.effort(ARM_PLACES[1 - hand] + NECK_AND_HEAD) + f.blades_effort(free=hand)
         elif s.kick is not None and s.kick.age < KICK_EFFORT_FREE:
-            # The legs' and the trunk's work is a kick's.
-            tally["effort"] += f.effort(ARM_PLACES[0] + ARM_PLACES[1] + NECK_AND_HEAD) + f.blades_effort()
+            # The legs', the trunk's and the arms' work is a kick's.
+            tally["effort"] += f.effort(NECK_AND_HEAD)
         else:
             tally["effort"] += f.effort() + f.blades_effort()
         tally["tiring"] += self.tire(s, hand if punch is not None and punch.age < PUNCH_TIRES_FREE else None)
@@ -1399,7 +1403,7 @@ class PairPractice:
                     punch.bent_back = True
                 if punch.bent_back:
                     tally["unasked"] += past
-            else:
+            elif s.kick is None:
                 tally["unasked"] += past
         if punch is not None and not punch.proper_done:
             punch.fastest = max(punch.fastest, speeds[hand])
@@ -1500,7 +1504,7 @@ class PairPractice:
                 weights[:] = 0.0
             elif kick is not None:
                 weights[:] = fe.PUNCH_BODY_JUMP
-                weights[LEG_PLACES] = 0.0
+                weights[LEG_PLACES + ARM_PLACES[0] + ARM_PLACES[1]] = 0.0
             elif punch is not None:
                 weights[ARM_PLACES[punch.hand]] = 0.0
                 weights[TRUNK_PLACES + LEG_PLACES] = fe.PUNCH_BODY_JUMP

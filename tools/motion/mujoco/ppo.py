@@ -353,12 +353,17 @@ def pair_near() -> float:
     return pair_env.PLACE_NEAR
 
 
+# The outputs a kick is thrown with: the legs', the back's, the trunk's turn, and the arms', whose swing back drives
+# the leg forward (`pair_env.KICK_EFFORT_FREE`).
+KICK_OUTS = LEG_PLACES + [0, 1] + TRUNK_OUTS + ARM_PLACES[0] + ARM_PLACES[1] + BLADE_OUTS
+
+
 def kick_log_std(log_std: torch.Tensor, obs: torch.Tensor, boost: float) -> torch.Tensor:
-    """The trial noise's log spread for each moment (`log_std`, a row each), `boost` times wider for the
-    legs and the trunk while a kick is under way, as a punch's arm's is (`punch_log_std`)."""
+    """The trial noise's log spread for each moment (`log_std`, a row each), `boost` times wider for what
+    throws a kick while one is under way (`KICK_OUTS`), as a punch's arm's is (`punch_log_std`)."""
     if boost <= 1.0:
         return log_std
-    parts = math.log(boost) * ones_at(tuple(LEG_PLACES + [0, 1] + TRUNK_OUTS), obs.device)
+    parts = math.log(boost) * ones_at(tuple(KICK_OUTS), obs.device)
     return log_std + (obs[:, KICK] > 0.5).float()[:, None] * parts
 
 
@@ -487,7 +492,7 @@ def main():
                              "its way to its place, so that a try swings a leg one way rather than trembling (as "
                              "--held-arm-noise for a punch); 0: drawn afresh each action")
     parser.add_argument("--held-kick-noise", type=int, default=0, metavar="ACTIONS",
-                        help="with --kicks: hold the legs' and the trunk's trial noise for this many actions at a time while a kick "
+                        help="with --kicks: hold the trial noise of what throws a kick (KICK_OUTS) for this many actions at a time while a kick "
                              "is under way, so that a try swings a leg out rather than trembling; 0: drawn afresh each action")
     parser.add_argument("--arm-noise", type=float, default=0.0, help="the arms' trial noise to start from (before the tanh), so that an AI that never punched tries punches")
     parser.add_argument("--blade-noise", type=float, default=0.15,
@@ -572,7 +577,7 @@ def main():
                              "from one of its own runs")
     parser.add_argument("--kick-noise", type=float, default=0.8, help="with --kick-school: the learner's trial noise to start from")
     parser.add_argument("--kick-boost", type=float, default=1.0,
-                        help="with --kicks: the legs' and the trunk's trial noise this many times wider while a kick is under way")
+                        help="with --kicks: the trial noise of what throws a kick (KICK_OUTS) this many times wider while one is under way")
     parser.add_argument("--pushes", action="store_true",
                         help="shove each fighter at the chest now and then, forward or back, so that its balance "
                              "stands up to what the copy lacks (pair_env.PUSHES; the user's go of 2026-12-18)")
@@ -797,7 +802,7 @@ def main():
     was_walking = torch.zeros(n, dtype=torch.bool, device=device)
     acted = 0
     kick_columns = torch.zeros(1, OUTS, dtype=torch.bool, device=device)
-    kick_columns[0, LEG_PLACES + [0, 1] + TRUNK_OUTS] = True
+    kick_columns[0, KICK_OUTS] = True
     held_kick = torch.zeros(n, OUTS, device=device)
     was_kicking = torch.zeros(n, dtype=torch.bool, device=device)
 

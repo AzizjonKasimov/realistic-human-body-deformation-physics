@@ -1079,8 +1079,8 @@ class PairGpu:
         self.effort_places = torch.as_tensor(places, device=dev)
         # And while a kick does.
         weights, places = np.full(J, getattr(fe, "PUNCH_BODY_JUMP", 0.25)), np.zeros(J, dtype=bool)
-        weights[fe.LEG_PLACES] = 0.0
-        places[fe.ARM_PLACES[0] + fe.ARM_PLACES[1] + fe.NECK_AND_HEAD] = True
+        weights[fe.LEG_PLACES + fe.ARM_PLACES[0] + fe.ARM_PLACES[1]] = 0.0
+        places[fe.NECK_AND_HEAD] = True
         self.kick_weights, self.kick_places = _float(weights, dev), torch.as_tensor(places, device=dev)
         self.no_legs = torch.as_tensor([place not in fe.LEG_PLACES for place in fe.ENDS_PLACES], device=dev)
         # The players' keys by player and pick (`pair_env.drawn_key`): rows random, pressing near,
@@ -1921,11 +1921,14 @@ class PairGpu:
         self.p_landed_after = torch.where(s["p_landed_sub"] >= 0, self.p_age, self.p_landed_after)
         free = punch & (self.p_age < fe.PUNCH_EFFORT_FREE)
         places = self.effort_places[hand_row]
+        # Each arm whose work, its shoulder blade's with it, is a punch's or a kick's.
+        arms_free = free[..., None] & (hand[..., None] == self.both_arms)
         if self.kicks:
             landed = s["k_landed_sub"] >= 0
             self.k_landed_after = torch.where(landed, self.k_age, self.k_landed_after)
             self.since_kicked = torch.where(landed.flip(1), 0.0, self.since_kicked)
-            free = free | (kick & (self.k_age < pe.KICK_EFFORT_FREE))
+            goes = kick & (self.k_age < pe.KICK_EFFORT_FREE)
+            free, arms_free = free | goes, arms_free | goes[..., None]
             places = torch.where(kick[..., None], self.kick_places, places)
         for at in range(2):
             Xs, force = self.t_seen_x[at], self.t_seen_force[at]
@@ -1934,10 +1937,10 @@ class PairGpu:
             worked = self.max_torque * share * share
             effort = effort + torch.where(free, (worked * places).sum(-1), worked.sum(-1)) / self.total_strength
             if self.shoulder_rule is not None:
-                # `Fighter.blades_effort`, the punching arm's left out while its effort is free.
+                # `Fighter.blades_effort`, those of the arms whose effort is free left out.
                 share = (self.t_seen_gave[at].abs() / self.blade_most).clamp(0.0, 1.0)
                 worked = fe.BLADE_LEVER * self.blade_most * share * share
-                worked = torch.where(free[..., None] & (hand[..., None] == self.both_arms), 0.0, worked)
+                worked = torch.where(arms_free, 0.0, worked)
                 effort = effort + worked.sum(-1) / self.total_strength
             tiring = tiring + self._tire(torque, self.t_seen_v[at], punch & (self.p_age < pe.PUNCH_TIRES_FREE), hand_row)
             turns = self._turns(Xs)
@@ -1953,7 +1956,7 @@ class PairGpu:
                 bent = is_hand & self.p_thrown & (st < fe.PUNCH_BENT_BACK)
                 self.p_thrown |= thrown
                 self.p_bent_back |= bent
-                adds = torch.where(is_hand, self.p_bent_back, torch.ones_like(is_hand))
+                adds = torch.where(is_hand, self.p_bent_back, ~kick)
                 unasked = unasked + torch.where(adds, past[..., side], 0.0)
             apart = (Xs[:, self.hips_site[1], 0] - Xs[:, self.hips_site[0], 0]) / H
             if forced_keys is None:
