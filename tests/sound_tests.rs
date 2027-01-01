@@ -186,7 +186,7 @@ fn a_fighters_punch_sounds_as_hard_as_it_lands_on_what_it_struck() {
             .map(|punch| {
                 let kind = match punch.struck {
                     rp::Struck::Head => CueKind::PunchHead,
-                    rp::Struck::Body | rp::Struck::Leg => CueKind::PunchBody,
+                    rp::Struck::Body | rp::Struck::Low | rp::Struck::Leg => CueKind::PunchBody,
                 };
                 (kind, punch_strength(punch.speed))
             })
