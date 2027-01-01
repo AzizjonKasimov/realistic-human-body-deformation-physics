@@ -273,6 +273,7 @@ impl Fighter {
         for (old, &now) in moved.joints.iter().enumerate() {
             next.at[now] = self.at[old];
             next.speed[now] = self.speed[old];
+            next.began[now] = self.began[old];
             next.pushed[now] = self.pushed[old];
             next.gained[now] = self.gained[old];
             next.muscles[now] = self.muscles[old];

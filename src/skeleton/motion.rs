@@ -108,6 +108,8 @@ pub struct Fighter {
     /// Each joint's turn or slide, and its speed.
     pub at: Vec<f64>,
     pub speed: Vec<f64>,
+    /// Its speed as the last step began.
+    pub(super) began: Vec<f64>,
     /// What the muscles that take time to switch have switched to.
     pub switched: Vec<f64>,
     /// What each muscle is told (MuJoCo's `ctrl`).
@@ -222,6 +224,7 @@ impl Fighter {
             stand,
             at: model.joints.iter().map(|joint| joint.built).collect(),
             speed: vec![0.0; joints],
+            began: vec![0.0; joints],
             switched: vec![0.0; model.switching],
             told: vec![0.0; model.muscles.len()],
             pushed: vec![0.0; joints],
@@ -443,6 +446,7 @@ impl Fighter {
     pub(super) fn go_on(&mut self) {
         self.switch();
         self.at.copy_from_slice(&self.next_at);
+        self.began.copy_from_slice(&self.speed);
         self.speed.copy_from_slice(&self.next_speed);
     }
 
@@ -566,6 +570,19 @@ impl Fighter {
         let mut gained = moved.clone();
         solve(model, &self.braced, &mut gained);
         moved.iter().zip(&gained).map(|(by, gain)| by * gain).sum()
+    }
+
+    /// How fast what was at `place` on bone `link` as the last step began went over it, in
+    /// the world's frame: as it began and as it ended, halved. Times what pushed there, that
+    /// is the energy the push gave it, whatever else pushed on it.
+    pub fn went_over_step(&self, link: usize, place: Vec2) -> Vec2 {
+        let place = self.own(place);
+        let mut went = [0.0; 2];
+        for &j in &self.model.moved_by[link] {
+            let speed = 0.5 * (self.began[j] + self.speed[j]);
+            went = add(went, scale(self.speed_of(j, place), speed));
+        }
+        [went[0] * self.facing, went[1]]
     }
 
     /// The speed joint `j` turning or sliding by 1 gives what is at `place`

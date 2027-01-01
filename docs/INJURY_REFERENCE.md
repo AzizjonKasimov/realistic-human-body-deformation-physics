@@ -290,6 +290,21 @@ What one hard bare-knuckle punch does:
 
 In 400 random fights of 20 seconds (`strike_scenarios --side-fights 400`, engine v0.29), both fighters making a move about four times a second, no joint slipped or tore, no bone broke, 106 fights tore a fibre of skin or muscle (192 before the fighters had [a whole rib cage](#the-rib-cage)), 11 knocked a fighter out, in 56 a fighter fell with no knockout, and no bone showed through whole skin. A blow on a rib meets the rib cage's give ([How blows reach bone](#how-blows-reach-bone)), where before a cross that met the ribs broke one in two or three fights, though bare-knuckle bouts list no broken rib (Muzzi et al. 2022).
 
+## Kicks to the body
+
+What hurts the organs in a belly or a chest is how fast and how far they are pressed in, not how hard the push is. Crash research measures it by the two multiplied, the viscous criterion, and that follows the energy the body takes up; so a shove with a body's whole weight behind it may push as hard as a kick and hurt far less.
+
+| What | Figure | Source |
+|---|---|---|
+| The chest's limit | The speed it is pressed in at, times how far as a share of its depth: 1.0 m/s is one chance in four of a severe injury (AIS 4 or more), from the front | Lau and Viano 1986, [SAE 861882](https://doi.org/10.4271/861882). *Checked (abstract).* |
+| The belly's | 1.2 m/s, one chance in four of a critical injury (AIS 5 or more), from the front | The same |
+| What it follows | The energy the body takes up. It and the Blunt Criterion, which is worked out from a blow's energy alone, tell an injury equally well (R = 0.99 between the two) | Viano and Lau in [Physics Today, March 1989](https://aip.brightspotcdn.com/PTO.v42.i3.26_1.online.pdf). *Checked.* Sturdivan, Viano and Champion 2004, [J Trauma 56:651](https://doi.org/10.1097/01.ta.0000074108.36517.d4). *Checked (abstract).* |
+| What kicks carry | Swinging kicks in taekwondo 15 m/s and 200 J, thrusting ones 45% slower with 28% more energy: a model of the chest gives in 3 to 5 cm under them, at 0.9 to 1.4 m/s by the criterion, a real chance of serious injury without a body protector | Serina and Lieu 1991, [J Biomech 24:951](https://doi.org/10.1016/0021-9290(91)90173-K). *Checked (abstract).* |
+| What counts most | The kick's speed, far more than the leg's weight or how hard it pushes on | Chuang and Lieu 1992, [J Biomech Eng 114:346](https://doi.org/10.1115/1.2891394). *Checked (abstract).* |
+| Where a blow is fair | Above the belt, which lies over the top of the hips, at the navel; a kick to the groin or the throat is a foul | [Ontario's rules for boxing](https://www.ontario.ca/document/amateur-combative-sport-rules-boxing/part-iv-competition-requirements) and [for kickboxing](https://www.ontario.ca/document/professional-combative-sport-rules-boxing-hands-and-feet-low-kick-discipline/part-iii). *From a search summary.* |
+
+**In the engine: what a kick does.** A kick's damage is the energy it drives into the belly and the chest within a blow's 17 ms (`Kicking::hit`, `src/simulation/kicks.rs`): what the legs push with at each place they touch, times how fast the two come together there. What it drives into the pelvis and the lowest vertebra, over which the shorts' waistband lies, is told apart (`Kicking::low`) and counts for nothing. The AI's practice pays its kicks by the same number, a full hit being 200 J. It is measured only, so far: a kick pushes a fighter, can knock him off his feet and bruises him, but what it does to his liver or his breath does not change how he fights yet.
+
 ## Knockouts
 
 A fighter is knocked out by how hard a blow turns its head (`src/simulation/knockout.rs`). The brain lags the skull as the head turns, and the strain that comes with the turning is what takes consciousness; a blow that only throws the head does far less (Ommaya and Gennarelli 1974, Brain 97:633; Gennarelli et al. 1982, Ann Neurol 12:564: sagittal turning, as a straight punch gives, left monkeys out briefly where sideways turning left them out for hours). Mouthguards with sensors measure how fast a person's head turns, and how fast that turning changes, in radians a second squared.

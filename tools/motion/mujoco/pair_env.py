@@ -116,27 +116,29 @@ KICK_GOES_OUT = 0.4
 # to set off, and lasts at most, in seconds. The next kick's key waits until it is over.
 KICK_SET_OFF, KICK_BACK = 0.08, 0.03
 KICK_WAITS, KICK_MOST = 0.6, 1.2
-# What a strike of the legs is paid by: the damage it does. To the body, how hard it hits: the most that
-# the legs push the other with over a blow's time (`BLOW_SUBSTEPS`, 17 ms) within `KICK_SPAN` physics steps
-# (0.25 s) of the touch, as a share of `KICK_FULL_HIT` newtons, `KICK_TAPS` of it as it is, so that a tap
-# teaches, and the rest by its `KICK_POWER`th power, its square as a punch's damage to the head is
-# (`hard_share`), or its cube once the AI strikes (`ppo.py --kick-taps`, `--kick-power`); as much as a
-# knockout's landing in full. To the head, how hard it turns it, as a fist's landing there is paid. Never by
-# its speed, nor by how soon it lands (`fighter_env.LANDING_SOON`), but for one later than `KICK_SOON`
-# seconds after its key, and not at all from `KICK_LATE`. Real front kicks at a fixed plate peak at
-# 2,202 +/- 489 N (25 soldiers, Vagner et al. 2019) and 3,157 +/- 291 N (Vagner et al. 2018), the hardest of
-# 88 studies at 7,790 (Corcoran et al. 2024): a hit earns more the harder it is up to `KICK_HARDEST` full ones.
+# What a strike of the legs is paid by: the damage it does. To the body, the energy it drives into his belly
+# or his chest: the most of it within a blow's time (`BLOW_SUBSTEPS`, 17 ms) in the `KICK_SPAN` physics steps
+# (0.25 s) from the touch on, as a share of `KICK_FULL_HIT` joules, up to `KICK_HARDEST` full ones. That is
+# what hurts what lies in there: the crash tests' measure for it, how fast times how far a body is pressed in,
+# follows the energy that the body takes up, which no push and no speed alone does (Viano and Lau; Sturdivan,
+# Viano and Champion 2004, doi:10.1097/01.ta.0000074108.36517.d4). Kicks of 200 to 256 J, timed in taekwondo, press
+# a chest at 0.9 to 1.4 m/s of it, where 1.0 is one chance in four of a severe injury (Serina and Lieu 1991,
+# doi:10.1016/0021-9290(91)90173-K; Lau and Viano 1986, who give a belly 1.2). To the head, how hard it turns
+# it, as a fist's landing there is paid. Never by its speed, nor by how soon it lands
+# (`fighter_env.LANDING_SOON`), but for one later than `KICK_SOON` seconds after its key, and not at all from
+# `KICK_LATE`.
 #
-# All that the leg does to all of him counts, whatever way: by what the foot did to his trunk
-# alone, a search found the crook of his hip, where a foot between trunk and thigh pushed the one
-# with 800 N s and the other back with as much, and he stood where he was.
-KICK_SPAN, KICK_FULL_HIT, KICK_HARDEST, KICK_TAPS, KICK_POWER = 60, 3000.0, 3.0, 0.25, 2.0
+# By how hard the legs pushed all of him, from his hips up, as until 2027-01-01, a slow shove with the whole
+# body's weight behind it earned more than a quick kick that hurts more, and a kick on the front of his shorts
+# as much as one in the belly: the AI's landed at 1.00 m on average, and his belt is at 1.04 (the user: "the
+# fighters kick in genital areas, which is, kind of illegal, and also they don't do much of a damage").
+KICK_SPAN, KICK_FULL_HIT, KICK_HARDEST = 60, 200.0, 3.0
 # And how many times a knockout's landing a full hit of the body earns (`ppo.py --kick-pay`).
 KICK_PAY = 1.0
-# And by how high up it lands, in body heights: nothing below his body, and in full from the belt up (his
-# hips stand 0.51 up, the top of his pelvis 0.55). Nothing up to the hips, as at first, and an AI that found
-# its own kicks, whose foot came to 0.47, had no reason to bring it higher (run school_b, 2027-01-01).
-KICK_AT = (0.42, 0.56)
+# The trunk's bones from the belt down, whose part of a blow earns nothing (a foul, and nothing there is hurt):
+# the pelvis and the lowest vertebra, over which the top of the shorts lies (`clothes::WAIST`) as a belt lies
+# over the top of the hips. Nor does his neck's: a kick at the throat is a foul too.
+BELOW_THE_BELT = 2
 KICK_SOON, KICK_LATE = 0.6, 0.9
 # And, for `KICK_TOWARD_SHARE` of that (`ppo.py --kick-toward`), by how much nearer a foot comes to the
 # other's body or head than it was at the key (`PairPractice.foot_off`): no technique, only where he is, for
@@ -367,9 +369,8 @@ def hard_share(turn: float, after: float) -> float:
 
 
 def kick_share(hit: float) -> float:
-    """How much of a knockout's pay a leg's hit of `hit` newtons on the body earns (`KICK_FULL_HIT`)."""
-    share = min(max(hit, 0.0) / KICK_FULL_HIT, KICK_HARDEST)
-    return KICK_TAPS * share + (1.0 - KICK_TAPS) * share**KICK_POWER
+    """How much of a knockout's pay a leg's hit of `hit` joules on the body earns (`KICK_FULL_HIT`)."""
+    return min(max(hit, 0.0) / KICK_FULL_HIT, KICK_HARDEST)
 
 
 def cube_share(turn: float, after: float) -> float:
@@ -557,8 +558,8 @@ HIT_THE_FALLEN = False
 DOWN_SEEN, OTHER_DOWN_SEEN = fe.LAST + 16, fe.LAST + 17
 
 
-# How far up the line from the hips to the jaw the belly begins (`foot_off`).
-BELLY_UP = 0.15
+# How far up the line from the hips to the jaw his belt is, where the belly begins (`foot_off`).
+BELLY_UP = 0.24
 # The legs' parts that touch, the lead one's and then the rear one's: the thigh, the shin, the heel, the
 # ball and the toes.
 LEG_PARTS = 10
@@ -598,9 +599,11 @@ class Kick:
         self.landed_after = None
         self.landed_speed, self.landed_up, self.steps = 0.0, 0.0, 0
         self.push = 0.0
-        # Its hardest hit yet, in newtons over a blow's time, and what it had pushed with at each of the last
-        # steps of one; and whether it has hit the head.
-        self.hit, self.past, self.headed = 0.0, np.zeros(BLOW_SUBSTEPS), False
+        # The energy it has driven into his belly and chest, and into him below the belt, in joules, what it
+        # had at each of the last steps of a blow's time, and the most within one yet (`hit`, `low`); and
+        # whether it has hit the head.
+        self.driven, self.past = np.zeros(2), np.zeros((2, BLOW_SUBSTEPS))
+        self.hit, self.low, self.headed = 0.0, 0.0, False
         # What each part of the legs meets by now: nothing of the other (0), his body (1), his thighs too (2).
         self.meets = np.zeros(LEG_PARTS, dtype=int)
         # How far off him the nearer foot was at the key, and the share of that way it has come (paid, once).
@@ -668,6 +671,9 @@ class Side:
         body_bit = m.geom_contype[self.head_geom]
         self.struck_geoms = {g for g, name in enumerate(named)
                              if name.startswith(f"{prefix}bone") and m.geom_contype[g] == body_bit}
+        # Of those, his belly's and chest's, and those below his belt (`BELOW_THE_BELT`).
+        back = [m.geom(f"{prefix}bone{b}").id for b in range(rig["pelvis"], rig["thoracic"] + 1)]
+        self.low_geoms, self.hurt_geoms = set(back[:BELOW_THE_BELT]), set(back[BELOW_THE_BELT:])
         self.thigh_geoms = [m.geom(f"{prefix}bone{b}").id for b in rig["thighs"]]
         # From its belly to its head, what a foot is to come to (`PairPractice.foot_off`).
         self.upright = [f.pelvis[1], f.site(rig["skull"], "a")]
@@ -1047,10 +1053,11 @@ class PairPractice:
     def _follow_push(self, s: Side, o: Side, sub: int) -> None:
         """After physics step `sub` of the action: side `s`'s kick lands as a foot or a shin of it first touches
         side `o`'s body or head, a foot having come faster than `LANDING_SPEED`, and from then on what its legs
-        push `o` with, along the way `s` faces, adds up for `KICK_SPAN` steps, and how hard it hits is the most
-        of that within a blow's time. A hit on the head is measured by how it turns, as a fist's."""
+        push `o` with, along the way `s` faces, adds up for `KICK_SPAN` steps, and the energy that it drives
+        into him, of which its hit is the most within a blow's time. A hit on the head is measured by how it
+        turns, as a fist's."""
         m, d, kick = self.model, self.data, s.kick
-        push, touches, up, head = 0.0, False, 0.0, False
+        push, touches, up, head, driven = 0.0, False, 0.0, False, np.zeros(2)
         force = np.zeros(6)
         for c in range(d.ncon):
             con = d.contact[c]
@@ -1063,15 +1070,18 @@ class PairPractice:
             push += float(world[0]) * s.f.facing * (1.0 if on == con.geom2 else -1.0)
             if force[0] > 0.0 and leg in s.kick_geoms and on in o.struck_geoms:
                 touches, up, head = True, max(up, float(con.pos[2]) / self.H), head or on == o.head_geom
+            if on in o.hurt_geoms or on in o.low_geoms:
+                driven[int(on in o.low_geoms)] += force[0] * m.opt.timestep * self.closing(con)
         if kick.landed_after is None and touches and s.foot_speed > LANDING_SPEED:
             kick.landed_after, kick.landed_speed, kick.landed_up = kick.age, s.foot_speed, up
             o.since_kicked = 0.0
         if kick.landed_after is not None and kick.steps < KICK_SPAN:
             kick.push += push * m.opt.timestep
-            before = kick.past[kick.steps % BLOW_SUBSTEPS]
-            kick.past[kick.steps % BLOW_SUBSTEPS] = kick.push
+            kick.driven += driven
+            before = kick.past[:, kick.steps % BLOW_SUBSTEPS].copy()
+            kick.past[:, kick.steps % BLOW_SUBSTEPS] = kick.driven
             kick.steps += 1
-            kick.hit = max(kick.hit, (kick.push - before) / (BLOW_SUBSTEPS * m.opt.timestep))
+            kick.hit, kick.low = (max(most, float(now)) for most, now in zip((kick.hit, kick.low), kick.driven - before))
         if head and not kick.headed and s.foot_speed > LANDING_SPEED:
             kick.headed = True
             # (From this engine step's first physics step, as a fist's.)
@@ -1086,6 +1096,17 @@ class PairPractice:
                 kick.meets[part] = 2
         if np.any(met != kick.meets):
             self.leg_meets(s, kick.meets)
+
+    def closing(self, con) -> float:
+        """How fast the two sides of contact `con` came together over the physics step just solved, in metres a
+        second: as it began and as it ended, halved. Times what they pushed each other with, that is the energy
+        which the blow took from their motion, whatever else pushed on them."""
+        m, d = self.model, self.data
+        normal, jac, each = con.frame[:3], np.zeros((3, m.nv)), 0.0
+        for geom, way in ((con.geom1, 1.0), (con.geom2, -1.0)):
+            mujoco.mj_jac(m, d, jac, None, con.pos, m.geom_bodyid[geom])
+            each += way * 0.5 * float(normal @ jac @ (self.qvel_then + d.qvel))
+        return each
 
     def knuckles_reach(self, s: Side, hand: int, o: Side) -> float:
         """How far side `s`'s knuckles are from side `o`'s head's skin, in
@@ -1149,6 +1170,7 @@ class PairPractice:
                 s.activation = fe.switch_muscles(s.activation, wanted, s.up, s.down, h, s.switching)
                 shares = shares * s.activation.reshape(-1)
                 f.set_strength(s.up * shares[:JOINTS], s.down * shares[JOINTS:])
+            self.qvel_then = d.qvel.copy()
             step_physics(m, d, [s.f for s in sides], strengths)
             for s in sides:
                 s.f.read_shoulders(s)
@@ -1443,7 +1465,7 @@ class PairPractice:
                 task = paid + place_share(off, punch is not None)
             kick = s.kick
             if kick is not None:
-                # A kick is paid by how hard it hits, and at first by how near a foot comes to him, wherever its
+                # A kick is paid by the damage it does, and at first by how near a foot comes to him, wherever its
                 # fighter goes meanwhile (`KICK_FULL_HIT`, `KICK_TOWARD_SHARE`).
                 late = lambda after: min(max((KICK_LATE - after) / (KICK_LATE - KICK_SOON), 0.0), 1.0)  # noqa: E731
                 come = 1.0 - self.foot_off(s, self.other(k)) / max(kick.off, 1e-3)
@@ -1452,8 +1474,7 @@ class PairPractice:
                 paid += fe.LANDING_PAY * KICK_TOWARD_SHARE * gained * late(kick.age)
                 if kick.landed_after is not None:
                     share = kick_share(kick.hit)
-                    high = min(max((kick.landed_up - KICK_AT[0]) / (KICK_AT[1] - KICK_AT[0]), 0.0), 1.0)
-                    paid += fe.LANDING_PAY * KICK_PAY * (share - kick.paid) * high * late(kick.landed_after)
+                    paid += fe.LANDING_PAY * KICK_PAY * (share - kick.paid) * late(kick.landed_after)
                     kick.paid = share
                 task = paid + 1.0
             weights = np.ones(JOINTS)
@@ -1499,13 +1520,13 @@ class PairPractice:
                     "down": float(was_down[k]), "rose": float(rose[k]), "crowd": crowd,
                     "place_off": abs(off) if self.places else 0.0, "tiring": t["tiring"] / steps, "straight": 0.0,
                     "kicked": 0.0, "kick_landed": 0.0, "kick_speed": 0.0, "kick_up": 0.0, "kick_told": 0.0, "kick_push": 0.0, "kick_hit": 0.0,
-                    "kick_out": 0.0, "kick_fell": 0.0, "kick_felled": 0.0}
+                    "kick_low": 0.0, "kick_out": 0.0, "kick_fell": 0.0, "kick_felled": 0.0}
             if kick is not None and kick.landed_after is not None and not kick.counted:
                 kick.counted = True
                 info["kick_landed"], info["kick_speed"], info["kick_up"] = 1.0, kick.landed_speed, kick.landed_up
             if kick is not None and kick.steps >= KICK_SPAN and not kick.told:
                 kick.told = True
-                info["kick_told"], info["kick_push"], info["kick_hit"] = 1.0, kick.push, kick.hit
+                info["kick_told"], info["kick_push"], info["kick_hit"], info["kick_low"] = 1.0, kick.push, kick.hit, kick.low
             # A fall soon after its own kick's key, or after a kick landed on it.
             down_now = went[k] if self.rises else fell[k]
             info["kick_fell"] = float(down_now and s.since_kick < KICK_FALLS)
@@ -1667,7 +1688,7 @@ class PairPractice:
 INFO_NAMES = ("task", "effort", "guard", "jump", "speed", "move", "proper", "landed", "landing_speed", "punched",
               "guard_hit", "guard_hit_speed", "shaping", "head_turn", "landing_weight", "body_speed", "eyes", "ends",
               "down", "rose", "crowd", "place_off", "tiring", "straight", "kicked", "kick_landed", "kick_speed", "kick_up",
-              "kick_told", "kick_push", "kick_hit", "kick_out", "kick_fell", "kick_felled")
+              "kick_told", "kick_push", "kick_hit", "kick_low", "kick_out", "kick_fell", "kick_felled")
 
 
 class PairList:

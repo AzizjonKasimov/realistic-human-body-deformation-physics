@@ -110,7 +110,7 @@ JAB_SEEN, CROSS_SEEN, AGE_SEEN = 54, 55, 56
 INFO = ["task", "effort", "guard", "jump", "speed", "move", "proper", "landed", "landing_speed", "punched",
         "guard_hit", "guard_hit_speed", "head_turn", "landing_weight", "body_speed", "eyes", "ends", "down", "rose", "crowd",
         "place_off", "tiring", "straight", "kicked", "kick_landed", "kick_speed", "kick_up", "kick_told", "kick_push",
-        "kick_hit", "kick_out", "kick_fell", "kick_felled"]
+        "kick_hit", "kick_low", "kick_out", "kick_fell", "kick_felled"]
 NORM_EPS = 1e-3  # as `xqc.Norms`'s batch norm
 WIDTH, DEPTH = 256, 4  # as `xqc.Actor` (ACTOR_WIDTH, ACTOR_DEPTH)
 
@@ -394,7 +394,8 @@ def tally(info: torch.Tensor) -> dict[str, float]:
     kicks, told = of["kick_landed"] > 0, of["kick_told"] > 0
     said |= {f"{name}, all": of[name].sum() for name in ("kicked", "kick_landed", "kick_fell", "kick_felled")}
     said |= {"kick_speed": over("kick_speed", kicks), "kick_up": over("kick_up", kicks), "kick_push": over("kick_push", told),
-             "kick_hit": over("kick_hit", told),
+             "kick_hit": over("kick_hit", told), "kick_low": over("kick_low", told),
+             "low blows": ((of["kick_low"] > of["kick_hit"]) * told).sum() / told.sum(),
              "kick_out": over("kick_out", of["kick_out"] > 0)}
     off = torch.rad2deg(torch.arccos(of["straight"].clamp(-1.0, 1.0)))
     said["straight landing"] = (off * landed).sum() / landed.sum()
@@ -554,8 +555,6 @@ def main():
                              "for an AI that has never kicked (pair_env.KICK_TOWARD_SHARE)")
     parser.add_argument("--kick-pay", type=float, default=1.0,
                         help="with --kicks: how many times a knockout's landing a leg's full hit of the body earns (pair_env.KICK_PAY)")
-    parser.add_argument("--kick-taps", type=float, default=0.25, help="with --kicks: the share of a hit's pay that goes by its force as it is")
-    parser.add_argument("--kick-power", type=float, default=2.0, help="with --kicks: the power of its force that the rest goes by (pair_env.KICK_POWER)")
     parser.add_argument("--kick-room", type=float, nargs=2, metavar=("NEAR", "FAR"),
                         help="with --kicks: how near and how far, hips to hips in body heights, a kicker kicks from (pair_env.KICK_NEAR, KICK_FAR)")
     parser.add_argument("--toward-until", type=int, default=0, metavar="SAMPLES",
@@ -716,7 +715,6 @@ def main():
     if args.kicks:
         pair_env.KICKS, pair_env.PLAYERS = True, pair_env.players_kicking(args.kickers)
         pair_env.KICK_TOWARD_SHARE, pair_env.KICK_PAY = args.kick_toward, args.kick_pay
-        pair_env.KICK_TAPS, pair_env.KICK_POWER = args.kick_taps, args.kick_power
         if args.kick_room:
             pair_env.KICK_NEAR, pair_env.KICK_FAR = args.kick_room
     if args.crowding_room is not None:
@@ -808,7 +806,7 @@ def main():
                      "valued_on", "head_turn", "landing_weight", "advance_body_speed", "retreat_body_speed",
                      "eyes_off", "past_ends", "down_share", "rises_per_min", "down_noise", "crowd_cm",
                      "place_off_cm", "tiring", "landed_off_degrees", "kicks_per_min", "kick_landed_share", "kick_push", "kick_speed",
-                     "kick_up", "kick_out", "kick_fell_share", "kick_felled_share", "kick_hit"])
+                     "kick_up", "kick_out", "kick_fell_share", "kick_felled_share", "kick_hit", "kick_low", "low_blow_share"])
     down_std = down_log_std if rises else None
     start = time.perf_counter()
     samples, update = 0, 0
@@ -1007,11 +1005,12 @@ def main():
         # And how far off the way they point the fists flew as they landed (`pair_env.STRAIGHT`), degrees.
         row += [said["straight landing"]]
         # The kicks (`pair_env.KICKS`): how often, the share that lands, a landing's push (N s), speed and
-        # height, how far out the leg goes, and the share after which the kicker falls, or the one kicked.
+        # height, how far out the leg goes, the share after which the kicker falls, or the one kicked, and the
+        # energy (J) into his belly and chest, and below his belt, and the share that hit him harder there.
         kicked, kick_landed = said["kicked, all"], said["kick_landed, all"]
         row += [kicked / fighter_minutes, kick_landed / max(kicked, 1.0), said["kick_push"], said["kick_speed"], said["kick_up"],
                 said["kick_out"], said["kick_fell, all"] / max(kicked, 1.0), said["kick_felled, all"] / max(kick_landed, 1.0),
-                said["kick_hit"]]
+                said["kick_hit"], said["kick_low"], said["low blows"]]
         writer.writerow([f"{v:.5g}" if isinstance(v, float) else v for v in row])
         log.flush()
         if update % 10 == 1:
@@ -1026,7 +1025,7 @@ def main():
                   f"update {timing[1]:.2f} s"
                   + (f"; down {row[30]:.0%} of the time, up again {row[31]:.1f} times a fighter-minute, noise down "
                      f"{row[32]:.2f}" if rises else "")
-                  + (f"; {row[37]:.1f} kicks a minute, {row[38]:.0%} landing with {row[45]:.0f} N, {row[39]:.0f} N s at {row[40]:.1f} m/s, {row[41]:.2f} up, a foot "
+                  + (f"; {row[37]:.1f} kicks a minute, {row[38]:.0%} landing with {row[45]:.0f} J ({row[46]:.0f} J below the belt, {row[47]:.0%} of them low blows), {row[39]:.0f} N s at {row[40]:.1f} m/s, {row[41]:.2f} up, a foot "
                      f"{row[42]:.0%} of the way to him, the kicker falling in {row[43]:.0%}, the one kicked in {row[44]:.0%}" if args.kicks else ""), flush=True)
         if elapsed / 60 >= next_save:
             save(args.out / f"policy_{int(round(next_save))}.pt", actor, norm, args.folder, samples, elapsed / 60, critic, down_std)

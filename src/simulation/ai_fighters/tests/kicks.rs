@@ -28,6 +28,9 @@ struct Kicked {
     /// The most it pushed him away with, in newton seconds, and how far he went.
     pushed: f64,
     moved: f64,
+    /// The energy it drove into his belly and chest, and into him below the belt, in joules.
+    hit: f64,
+    low: f64,
     /// How high its foot went, in body heights, and how long after its key it was down
     /// again, in seconds, if it was before the watch was over.
     up: f64,
@@ -93,6 +96,7 @@ fn kick_once(spacing: f64, fights: bool, seed: usize) -> Kicked {
         }
         if let Some(kick) = world.fighter_doing(0).and_then(|doing| doing.kick) {
             out.pushed = out.pushed.max(kick.pushed);
+            (out.hit, out.low) = (out.hit.max(kick.hit), out.low.max(kick.low));
             let overlap = world.debug.max_overlap_between_bodies * world.mm_per_px();
             out.deep = out.deep.max(overlap);
         }
@@ -158,11 +162,15 @@ fn print_ai_kicks() {
         // (One still in the air as the watch ends counts as down then.)
         let down = |kick: &Kicked| kick.down.unwrap_or(WATCHED as f64 / 60.0);
         let on = |struck: Struck| landed.iter().filter(|kick| hit(kick).2 == struck).count();
+        let low = landed.iter().filter(|kick| kick.low > kick.hit).count();
         println!(
-            "  {name:<22} lands {:3.0}% ({} body, {} head) {:3.0} ms after its key at {:4.1} m/s, {:4.1} kg behind it, pushes {:4.0} N s, him {:+4.0} cm; the kicker falls {:3.0}%, he {:3.0}%; the foot {:.2} up and down again {:.2} s after its key, later than {:.1} s in {:3.0}%, {:3.0} mm deep at the most, {} fibres torn",
+            "  {name:<22} lands {:3.0}% ({} body, {} of them below the belt, {} head) with {:3.0} J into the belly and chest and {:3.0} J below the belt, {:3.0} ms after its key at {:4.1} m/s, {:4.1} kg behind it, pushes {:4.0} N s, him {:+4.0} cm; the kicker falls {:3.0}%, he {:3.0}%; the foot {:.2} up and down again {:.2} s after its key, later than {:.1} s in {:3.0}%, {:3.0} mm deep at the most, {} fibres torn",
             share(landed.len()),
             on(Struck::Body),
+            low,
             on(Struck::Head),
+            mean(&|kick| kick.hit),
+            mean(&|kick| kick.low),
             1000.0 * mean(&|kick| hit(kick).0),
             mean(&|kick| hit(kick).1),
             mean(&|kick| hit(kick).3),

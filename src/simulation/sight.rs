@@ -41,6 +41,12 @@ pub struct Kicking {
     pub landed: bool,
     /// What it has pushed the other away with since, in newton seconds.
     pub pushed: f64,
+    /// How hard it hit his belly and his chest: the energy it drove into them, the most
+    /// within a blow's 17 ms, in joules. Kicks of 200 to 256 J press a man's chest as hard as
+    /// one chance in four of a severe injury (`docs/INJURY_REFERENCE.md`, Kicks to the body).
+    pub hit: f64,
+    /// And into him below the belt: a foul, which hurts nothing here.
+    pub low: f64,
 }
 
 /// A step a fighter is taking ([`Doing::step`]).
