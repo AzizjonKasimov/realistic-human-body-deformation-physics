@@ -47,8 +47,9 @@ carry the fighter farther than one step does (a friend's right arrow first
 takes the right fighter and steps it back to its edge of the ring, where it
 then stands still, so the computer opponent's steps cannot take the room; the
 page must count fight-two-players for it); then hold STEP IN and tap JAB with
-a second finger while it is held, and tap CROSS. It checks the steps, that the
-page counted each kind of move (fight-step, fight-punch), and that it logged no
+a second finger while it is held, and tap CROSS and KICK. It checks the steps,
+that the page counted each kind of move (fight-step, fight-punch, fight-kick),
+and that it logged no
 errors, and prints the frame cost the page measured (?stats). Last it starts
 three new fights with R, as FIGHT AGAIN and another opponent do, and prints the
 longest the page stood still between two frames at each, beside the longest
@@ -60,8 +61,8 @@ where each fighter stands (window.__fightStands, since Fight v0.8.2).
 
 .PARAMETER Minutes
 With -Fight, keep playing the left fighter for this many minutes after the
-moves above, as a busy player does (steps in and out, jabs and crosses, a
-jab thrown while stepping in), and print what the page measured over each
+moves above, as a busy player does (steps in and out, jabs, crosses and
+kicks, a jab thrown while stepping in), and print what the page measured over each
 10 s: the frame rate, the frame cost on average and at most in 19 of 20
 frames, the share of frames slower than a 60 Hz screen's 16.7 ms, and the
 page's memory; then the first minute against the last, to see whether a long
@@ -424,7 +425,7 @@ return { frames: frames, wasm: wasm, heap: heap, sounds: sounds };
         & $tap "jab1" 0.5
         & $tap "cross1" 0.6
         & $holdAndTap "in1" 0.6 "jab1"
-        & $tap "cross1" 0.6
+        & $tap "kick1" 0.8
         if ($round % 3 -eq 2) {
             & $tap "out1" 0.6
         }
@@ -632,7 +633,7 @@ return await new Promise(done => {
         foreach ($button in @(Invoke-PageScript $page "return window.__fightButtons || [];")) {
             $buttons[$button.name] = @{ x = $button.x + $button.w / 2; y = $button.y + $button.h / 2 }
         }
-        foreach ($name in @("in1", "out1", "jab1", "cross1")) {
+        foreach ($name in @("in1", "out1", "jab1", "cross1", "kick1")) {
             if (-not $buttons.ContainsKey($name)) {
                 throw "The game told the page of no $name button (window.__fightButtons)."
             }
@@ -735,8 +736,11 @@ return await new Promise(done => {
         Wait-Page 0.6
         Send-Tap "cross1" 0.8
         Save-Screenshot "fight-cross.png"
+        Send-Tap "kick1" 0.25
+        Save-Screenshot "fight-kick.png"
+        Wait-Page 0.6
         $counted = Get-Counted
-        foreach ($name in @("fight-start", "fight-loaded", "fight-step", "fight-punch")) {
+        foreach ($name in @("fight-start", "fight-loaded", "fight-step", "fight-punch", "fight-kick")) {
             if ($counted -notcontains $name) {
                 $problems.Add("The page did not count $name (it counted: $($counted -join ', ')).")
             }
@@ -861,7 +865,7 @@ if ($longPlay -and $longPlay.Count -gt 0) {
 Write-Host ""
 Write-Host "Touch on a $Size phone, $fps fps$(if ($Live) { ", the live site" })$(if ($Fight) { ", the Fight page$(if ($frameCost) { ", $frameCost" })" })$(if ($null -ne $others) { "; other programs used {0:N1} of the PC's {1} threads" -f $others, [Environment]::ProcessorCount }):"
 if ($problems.Count -eq 0 -and $Fight) {
-    Write-Host "  $(if ($friend) { "$friend, " })$(if ($walked) { "$walked, " })JAB punched with STEP IN held by another finger, CROSS punched, and the console stayed clean."
+    Write-Host "  $(if ($friend) { "$friend, " })$(if ($walked) { "$walked, " })JAB punched with STEP IN held by another finger, CROSS punched, KICK kicked, and the console stayed clean."
 } elseif ($problems.Count -eq 0) {
     Write-Host "  the first touch took the hammer up without striking, the swipe struck the body, and the console stayed clean."
 } elseif ($others -gt $QuietThreads -and -not $Again) {

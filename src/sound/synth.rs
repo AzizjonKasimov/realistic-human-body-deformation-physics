@@ -96,7 +96,7 @@ impl Synth {
         // Smack, knock, and thump, the thump's pitch and how long it lasts.
         let (smack_w, knock_w, thump_w, thump_freq, thump_time) = match struck {
             Struck::Head => (1.0, 0.8, 0.6, 130.0, 0.035),
-            Struck::Body | Struck::Leg => (0.45, 0.6, 1.0, 95.0, 0.05),
+            Struck::Body | Struck::Low | Struck::Leg => (0.45, 0.6, 1.0, 95.0, 0.05),
         };
         let part = thump(n, thump_freq * pitch, thump_time, 0.6, 0.012);
         let natural = norm(

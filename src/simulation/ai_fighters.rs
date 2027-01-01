@@ -3553,7 +3553,7 @@ landed,struck";
                             }
                             let place = match punch.struck {
                                 Struck::Head => 1,
-                                Struck::Body => 2,
+                                Struck::Body | Struck::Low => 2,
                                 Struck::Leg => 3,
                             };
                             let by = punch.by.min(1);

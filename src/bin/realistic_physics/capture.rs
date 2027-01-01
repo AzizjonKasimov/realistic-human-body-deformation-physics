@@ -486,7 +486,7 @@ pub async fn run(request: CaptureRequest) {
             for punch in app.world.landed_punches() {
                 landed[match punch.struck {
                     rp::Struck::Head => 0,
-                    rp::Struck::Body => 1,
+                    rp::Struck::Body | rp::Struck::Low => 1,
                     rp::Struck::Leg => 2,
                 }] += 1;
                 // Each punch counted, to mark on a film of the fight.

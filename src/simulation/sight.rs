@@ -79,8 +79,10 @@ pub struct Doing {
 pub enum Struck {
     /// The head or the neck.
     Head,
-    /// The chest, the belly, or the hips.
+    /// The chest or the belly, or for a punch the hips.
     Body,
+    /// By a kick, his hips and the belly's lowest part, below the belt: a foul.
+    Low,
     Leg,
 }
 

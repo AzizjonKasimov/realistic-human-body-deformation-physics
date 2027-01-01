@@ -7,9 +7,9 @@ Builds the Fight game (its own repository, -Fight) natively on an engine tree
 (-Engine; this checkout by default) and opens it, both fighters moved by the
 AI of a training run (-Ais: its ais folder, with free.bin and settings.txt).
 You play
-the left fighter: A and D step, J jabs, K crosses. The computer plays the
-right one until a friend takes it with the arrow keys (steps), comma (jab)
-and full stop (cross). The script returns once the game's window is open.
+the left fighter: A and D step, J jabs, K crosses, L kicks. The computer plays
+the right one until a friend takes it with the arrow keys (steps), comma (jab),
+full stop (cross) and slash (kick). The script returns once the game's window is open.
 Run by an AI agent's session, the game opens behind the other windows, and
 the fight waits there, still and silent, until you pick it in the taskbar.
 
@@ -57,7 +57,7 @@ the same name beside it.
 
 .PARAMETER Script
 The film's moves for the left fighter, as the game's capture takes them:
-wait=N (steps, 60 a second), in1, out1, jab1, cross1 (the game's
+wait=N (steps, 60 a second), in1, out1, jab1, cross1, kick1 (the game's
 src/capture.rs lists them all).
 
 .PARAMETER Level
@@ -242,7 +242,7 @@ try {
         } else {
             "The game is open (process $($game.Id))."
         }
-        Write-Host "$where You play the left fighter: A and D step, J jabs, K crosses. The computer plays the right one until a friend takes it: the arrow keys step, comma jabs, full stop crosses."
+        Write-Host "$where You play the left fighter: A and D step, J jabs, K crosses, L kicks. The computer plays the right one until a friend takes it: the arrow keys step, comma jabs, full stop crosses, slash kicks."
     }
 } finally {
     if ($null -eq $savedAis) {

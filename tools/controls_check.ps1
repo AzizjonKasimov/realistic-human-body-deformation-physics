@@ -8,11 +8,11 @@ Serves target\web, as built with build_web.ps1 -Fight, and opens the Fight
 page in headless Edge (or Chrome) against the dummy, which only stands there,
 so nothing but this check's presses moves a fighter. On the keyboard, then on
 two fake controllers (a DualSense and an Xbox one), then on two phones, the
-left fighter's player and then the right's steps in, jabs, crosses, and steps
-back. A step works when the game says that fighter went that way
-(window.__fightStands), and a punch when it lands clean, which the game tells
-the player who threw it by a light tick: in the controllers, which stay
-connected while the keys play, or in the phone.
+left fighter's player and then the right's steps in, jabs, crosses, kicks, and
+steps back. A step works when the game says that fighter went that way
+(window.__fightStands), and a punch or a kick when it lands clean, which the
+game tells the player who made it by a light tick: in the controllers, which
+stay connected while the keys play, or in the phone.
 
 Each phone is a browser of its own at a phone's size, held sideways. It opens
 the link of the start card's QR code, types a name, taps Join, and presses its
@@ -65,17 +65,17 @@ $patience = 15
 # Each fighter's keys, as the browser names them: the key, its code, and its
 # number.
 $keys = @(
-    @{ in = @("d", "KeyD", 68); back = @("a", "KeyA", 65); jab = @("j", "KeyJ", 74); cross = @("k", "KeyK", 75) },
-    @{ in = @("ArrowLeft", "ArrowLeft", 37); back = @("ArrowRight", "ArrowRight", 39); jab = @(",", "Comma", 188); cross = @(".", "Period", 190) }
+    @{ in = @("d", "KeyD", 68); back = @("a", "KeyA", 65); jab = @("j", "KeyJ", 74); cross = @("k", "KeyK", 75); kick = @("l", "KeyL", 76) },
+    @{ in = @("ArrowLeft", "ArrowLeft", 37); back = @("ArrowRight", "ArrowRight", 39); jab = @(",", "Comma", 188); cross = @(".", "Period", 190); kick = @("/", "Slash", 191) }
 )
 # Each controller's buttons, by their place in the standard layout, or its
 # stick to the left (-1) or the right (1): the left fighter's steps in with
-# the stick, back with the D-pad, jabs with L2, and crosses with triangle; the
-# right one's steps in with the D-pad, back with the stick, jabs with X, and
-# crosses with RT.
+# the stick, back with the D-pad, jabs with L2, crosses with triangle, and kicks
+# with R1; the right one's steps in with the D-pad, back with the stick, jabs
+# with X, crosses with RT, and kicks with LB.
 $pads = @(
-    @{ in = @{ stick = 1 }; back = @{ button = 14 }; jab = @{ button = 6 }; cross = @{ button = 3 } },
-    @{ in = @{ button = 14 }; back = @{ stick = 1 }; jab = @{ button = 2 }; cross = @{ button = 7 } }
+    @{ in = @{ stick = 1 }; back = @{ button = 14 }; jab = @{ button = 6 }; cross = @{ button = 3 }; kick = @{ button = 5 } },
+    @{ in = @{ button = 14 }; back = @{ stick = 1 }; jab = @{ button = 2 }; cross = @{ button = 7 }; kick = @{ button = 4 } }
 )
 
 # Notes what a page throws, or logs as an error or a warning.
@@ -162,8 +162,8 @@ function Set-Move([string]$Control, [int]$Fighter, [string]$Move, [bool]$Down) {
     }
 }
 
-# The punches of `$Fighter` that landed clean so far, by the light tick the
-# game sends whoever threw one (src/pads.rs, rumble_for: 90 ms on a phone).
+# The punches and kicks of `$Fighter` that landed clean so far, by the light tick
+# the game sends whoever made one (src/pads.rs, rumble_for: 90 ms on a phone).
 function Get-Landed([string]$Control, [int]$Fighter) {
     if ($Control -eq "phones") {
         return [int](Invoke-PageScript $phones[$Fighter] "return window.__buzzes.filter(ms => ms === 90).length;")
@@ -194,8 +194,8 @@ function Test-Step([string]$Control, [int]$Fighter, [string]$Move, [double]$Far)
     return $went
 }
 
-# Presses a punch, again when it misses, until one lands clean.
-function Test-Punch([string]$Control, [int]$Fighter, [string]$Move) {
+# Presses a punch or a kick, again when it misses, until one lands clean.
+function Test-Strike([string]$Control, [int]$Fighter, [string]$Move) {
     $before = Get-Landed $Control $Fighter
     $deadline = (Get-Date).AddSeconds($patience)
     do {
@@ -217,14 +217,15 @@ function Test-Control([string]$Control, [string]$Named) {
     $before = $problems.Count
     $went = foreach ($fighter in 0, 1) {
         $in = Test-Step $Control $fighter "in" 0.9
-        Test-Punch $Control $fighter "jab"
-        Test-Punch $Control $fighter "cross"
+        foreach ($strike in "jab", "cross", "kick") {
+            Test-Strike $Control $fighter $strike
+        }
         $back = Test-Step $Control $fighter "back" 0.35
         "the {0} fighter {1:N2} body heights in and {2:N2} back" -f $sides[$fighter], $in, $back
     }
     Save-Screenshot $page "$Control.png"
     if ($problems.Count -eq $before) {
-        $played.Add("  $Named played every move of both fighters: $($went -join ', '), and each jab and cross landed")
+        $played.Add("  $Named played every move of both fighters: $($went -join ', '), and each jab, cross and kick landed")
     }
 }
 

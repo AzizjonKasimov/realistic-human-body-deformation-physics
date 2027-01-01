@@ -167,7 +167,7 @@ fn print_ai_kicks() {
         println!(
             "  {name:<22} lands {:3.0}% ({} body, {} of them below the belt, {} head) with {:3.0} J into the belly and chest and {:3.0} J below the belt, {:3.0} ms after its key at {:4.1} m/s, {:4.1} kg behind it, pushes {:4.0} N s, him {:+4.0} cm; the kicker falls {:3.0}%, he {:3.0}%; the foot {:.2} up and down again {:.2} s after its key, later than {:.1} s in {:3.0}%, {:3.0} mm deep at the most, {} fibres torn",
             share(landed.len()),
-            on(Struck::Body),
+            on(Struck::Body) + on(Struck::Low),
             low,
             on(Struck::Head),
             mean(&|kick| kick.hit),

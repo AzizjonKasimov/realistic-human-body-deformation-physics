@@ -396,8 +396,12 @@ impl World {
                     let link = one.solved.fighters[g].model.shapes[shape].link;
                     kick.place = (theirs.bone_on(link))
                         .map(|bone| (bone, self.place_on(bone, self.in_the_picture(place))));
-                    let struck = (theirs.bone_on(link))
-                        .map_or(Struck::Body, |bone| self.part_of_fighter(theirs.body, bone));
+                    let struck = if theirs.kick.low.contains(&shape) {
+                        Struck::Low
+                    } else {
+                        (theirs.bone_on(link))
+                            .map_or(Struck::Body, |bone| self.part_of_fighter(theirs.body, bone))
+                    };
                     let foot = &one.solved.fighters[f];
                     // (Of the leg that touches: its heel.)
                     let heel = one.fighters[f].kick.legs[part - part % LEG_PARTS + 2];

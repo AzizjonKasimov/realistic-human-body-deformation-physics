@@ -149,7 +149,7 @@ impl CueKind {
     fn punch(struck: Struck) -> CueKind {
         match struck {
             Struck::Head => CueKind::PunchHead,
-            Struck::Body | Struck::Leg => CueKind::PunchBody,
+            Struck::Body | Struck::Low | Struck::Leg => CueKind::PunchBody,
         }
     }
 
