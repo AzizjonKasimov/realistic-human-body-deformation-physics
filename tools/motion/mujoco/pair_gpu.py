@@ -2023,9 +2023,21 @@ class PairGpu:
         caller = torch.cuda.current_stream(self.dev)
         self.stream.wait_stream(caller)
         with torch.cuda.stream(self.stream), wp.ScopedStream(self.wp_stream):
+            kept = {name: getattr(self, name) for name in STATE}
             self._begin(torch.ones(self.W, dtype=torch.bool, device=self.dev))
+            self._keep_places(kept)
             out = self.obs.reshape(self.n, fe.OBS).clone()
         return self._handed((out,), caller)[0]
+
+    def _keep_places(self, kept: dict[str, torch.Tensor]) -> None:
+        """What was set anew among `STATE` copied back into the tensors `kept` from before, which a recorded
+        action's graph reads. (Left where a reset between two actions put it, `guards` was never read again: told that a
+        fighter blocked already, his arms stopped nothing in the second of two checks; 2027-01-01.)"""
+        for name, tensor in kept.items():
+            now = getattr(self, name)
+            if now is not tensor:
+                tensor.copy_(now)
+                setattr(self, name, tensor)
 
     # -- an action for every world ------------------------------------------------------
     def step(self, actions: torch.Tensor, forced_keys=None):
@@ -2068,11 +2080,7 @@ class PairGpu:
                 # Holds what Warp allocated in the capture for as long as the graph is replayed.
                 self._wp_action = wp.capture_end(stream=self.wp_stream)
             # What the action set anew, copied back where its next replay reads it.
-            for name, tensor in kept.items():
-                now = getattr(self, name)
-                if now is not tensor:
-                    tensor.copy_(now)
-                    setattr(self, name, tensor)
+            self._keep_places(kept)
         self.action_graph, self.action_out = graph, out
 
     def _step(self, actions: torch.Tensor, forced_keys, whole: bool = False):
