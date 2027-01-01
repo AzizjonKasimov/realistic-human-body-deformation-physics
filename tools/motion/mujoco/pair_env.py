@@ -143,6 +143,11 @@ KICK_PAY = 1.0
 # pushed on there (run both_a, 2027-01-01).
 BELOW_THE_BELT, FOUL = 2, 20.0
 KICK_SOON, KICK_LATE = 0.6, 0.9
+# And both feet on the floor again soon after the hit earn this share of what it earned, as a fist back at its
+# guard does (`fighter_env.BACK_PAY`, `back_share`: in full within 0.3 s of it, nothing from 0.8 s;
+# `ppo.py --kick-back-pay`). The one pay beside the damage, by the user's yes of 2027-01-01: paid for that alone,
+# the AI left the leg up his front for 0.6 s after the hit, in one kick of 20 for nearly a second or more.
+KICK_BACK_PAY = fe.BACK_PAY
 # And, for `KICK_TOWARD_SHARE` of that (`ppo.py --kick-toward`), by how much nearer a foot comes to the
 # other's body or head than it was at the key (`PairPractice.foot_off`): no technique, only where he is, for
 # an AI that has never kicked. Paid for the damage alone, one lifted a leg so seldom that of 115,000 kicks
@@ -1482,6 +1487,10 @@ class PairPractice:
                     share = kick_share(kick.hit, kick.foul)
                     paid += fe.LANDING_PAY * KICK_PAY * (share - kick.paid) * late(kick.landed_after)
                     kick.paid = share
+                    if kick.set_off and self.feet_up(s) < KICK_BACK and not (went[k] or fell[k]):
+                        # Both feet stand again, and the kick is over (`_follow_kick`).
+                        earned = fe.LANDING_PAY * KICK_PAY * share * late(kick.landed_after)
+                        paid += earned * KICK_BACK_PAY * back_share(kick.age + ACTION_SECONDS - kick.landed_after)
                 task = paid + 1.0
             weights = np.ones(JOINTS)
             if s.first_after_key:
@@ -1526,7 +1535,8 @@ class PairPractice:
                     "down": float(was_down[k]), "rose": float(rose[k]), "crowd": crowd,
                     "place_off": abs(off) if self.places else 0.0, "tiring": t["tiring"] / steps, "straight": 0.0,
                     "kicked": 0.0, "kick_landed": 0.0, "kick_speed": 0.0, "kick_up": 0.0, "kick_told": 0.0, "kick_push": 0.0, "kick_hit": 0.0,
-                    "kick_low": 0.0, "kick_foul": 0.0, "kick_out": 0.0, "kick_fell": 0.0, "kick_felled": 0.0}
+                    "kick_low": 0.0, "kick_foul": 0.0, "kick_out": 0.0, "kick_fell": 0.0, "kick_felled": 0.0,
+                    "kick_over": 0.0, "kick_back": 0.0}
             if kick is not None and kick.landed_after is not None and not kick.counted:
                 kick.counted = True
                 info["kick_landed"], info["kick_speed"], info["kick_up"] = 1.0, kick.landed_speed, kick.landed_up
@@ -1600,14 +1610,19 @@ class PairPractice:
                 s.before, s.others_before = s.f.reading(), self.others(k)
         return obs, np.array(pays, dtype=np.float32), np.array(fell), np.array(ran_out), infos
 
+    def feet_up(self, s: Side) -> float:
+        """How far over where it stands in the stance the higher foot of side `s` is, in body heights."""
+        return max(float(s.f.own(foot)[1]) - stands for foot, stands in zip(s.f.feet, self.stance_feet))
+
     def _follow_kick(self, s: Side, info: dict) -> None:
         """The kick under way an action on: over once a foot, having set off, is back down and both stand, or
-        once it has waited, or lasted, too long; `info` told how near to him a foot had come."""
+        once it has waited, or lasted, too long; `info` told how near to him a foot had come, and of one that
+        landed how long after that it was over."""
         kick = s.kick
         if kick is None:
             return
         kick.age += ACTION_SECONDS
-        up = max(float(s.f.own(foot)[1]) - stands for foot, stands in zip(s.f.feet, self.stance_feet))
+        up = self.feet_up(s)
         if kick.set_off:
             over = up < KICK_BACK
         else:
@@ -1616,6 +1631,8 @@ class PairPractice:
         if over or kick.age > KICK_MOST:
             self._end_kick(s)
             info["kick_out"] = kick.out
+            if kick.landed_after is not None:
+                info["kick_over"], info["kick_back"] = 1.0, kick.age - kick.landed_after
 
     def _end_kick(self, s: Side) -> None:
         s.kick = None
@@ -1696,7 +1713,7 @@ INFO_NAMES = ("task", "effort", "guard", "jump", "speed", "move", "proper", "lan
               "guard_hit", "guard_hit_speed", "shaping", "head_turn", "landing_weight", "body_speed", "eyes", "ends",
               "down", "rose", "crowd", "place_off", "tiring", "straight", "kicked", "kick_landed", "kick_speed", "kick_up",
               "kick_told", "kick_push", "kick_hit", "kick_low", "kick_foul", "kick_out", "kick_fell",
-              "kick_felled")
+              "kick_felled", "kick_over", "kick_back")
 
 
 class PairList:

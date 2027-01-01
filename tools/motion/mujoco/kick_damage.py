@@ -7,7 +7,7 @@ One kick for the first fighter of each world, its body varied as in practice and
 them at one who stands still and half at one who moves and punches, then by how far apart they stood: how
 many land and where (the belly and the chest, below the belt, the head), the energy driven into each
 (`pair_env.KICK_FULL_HIT`), how many push him below the belt at any time (`pair_env.FOUL`), how fast the
-foot came and how high it touched, and who falls. With `--fighter` the AI named first is a learner for the
+foot came and how high it touched, how soon after that both feet stand again, and who falls. With `--fighter` the AI named first is a learner for the
 kicks alone (`ppo.py --kick-school`), and this one does the rest. About 20 seconds an AI.
 
 Where a kick lands is what practice pays by: an AI paid by how hard it pushed him, from the hips up, kicked
@@ -45,7 +45,8 @@ def kicks_of(copies, ai) -> dict[str, np.ndarray]:
     obs = copies.reset()
     copies.player[:, 0] = pe.IDLE
     copies.player[::2, 1] = pe.IDLE
-    names = ("kick_landed", "kick_hit", "kick_low", "kick_foul", "kick_push", "kick_speed", "kick_up", "kick_fell")
+    names = ("kick_landed", "kick_hit", "kick_low", "kick_foul", "kick_push", "kick_speed", "kick_up", "kick_fell",
+             "kick_over", "kick_back")
     out = {name: torch.zeros(W, device=copies.dev) for name in names}
     out |= {"felled": torch.zeros(W, device=copies.dev), "head": torch.zeros(W, device=copies.dev)}
     for t in range(SETTLE + WATCH):
@@ -71,11 +72,12 @@ def said(r: dict[str, np.ndarray], rows) -> str:
     body = landed & ~head & ~low
     share = lambda which: 100.0 * which.mean()  # noqa: E731
     middle = lambda name, which: float(np.median(of[name][which])) if which.any() else float("nan")  # noqa: E731
-    hard = float(np.percentile(of["kick_hit"][landed], 90)) if landed.any() else float("nan")
+    most = lambda name, which: float(np.percentile(of[name][which], 90)) if which.any() else float("nan")  # noqa: E731
+    over = of["kick_over"] > 0
     return (f"lands {share(landed):3.0f}%: belly and chest {share(body):3.0f}%, below the belt {share(low):3.0f}%, head {share(head):3.0f}%; "
-            f"a landing drives {middle('kick_hit', landed):4.0f} J into the belly and chest (the hardest tenth {hard:.0f}) and "
+            f"a landing drives {middle('kick_hit', landed):4.0f} J into the belly and chest (the hardest tenth {most('kick_hit', landed):.0f}) and "
             f"{middle('kick_low', landed):4.0f} below the belt, {share(landed & (of['kick_foul'] > FELT)):2.0f}% push him there, first touch {middle('kick_up', landed):.2f} up at {middle('kick_speed', landed):4.1f} m/s, "
-            f"{middle('kick_push', landed):.0f} N s; the kicker falls {share(of['kick_fell'] > 0):2.0f}%, he {share(of['felled'] > 0):2.0f}%")
+            f"{middle('kick_push', landed):.0f} N s; both feet stand {middle('kick_back', over):.2f} s after it (the latest tenth {most('kick_back', over):.2f}); the kicker falls {share(of['kick_fell'] > 0):2.0f}%, he {share(of['felled'] > 0):2.0f}%")
 
 
 def main() -> None:

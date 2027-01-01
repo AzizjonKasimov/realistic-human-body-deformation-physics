@@ -2069,6 +2069,13 @@ class PairGpu:
             share = torch.where(landed, (s["k_most"][..., 0] / pe.KICK_FULL_HIT).clamp(0.0, pe.KICK_HARDEST) * fair, self.k_paid)
             paid = paid + torch.where(landed, fe.LANDING_PAY * pe.KICK_PAY * (share - self.k_paid) * late(self.k_landed_after), 0.0)
             self.k_paid = share
+            # Both feet stand again, and the kick is over (`_follow_kick`): soon after the hit, it earns a share
+            # of what that did (`pair_env.KICK_BACK_PAY`).
+            stands = landed & self.k_set_off & (self._feet_up(X) < pe.KICK_BACK) & ~(went | fell)
+            since = self.k_age + A - self.k_landed_after
+            soon = ((fe.BACK_LATE - since) / (fe.BACK_LATE - fe.BACK_SOON)).clamp(0.0, 1.0).float()
+            earned = fe.LANDING_PAY * pe.KICK_PAY * share * late(self.k_landed_after)
+            paid = paid + torch.where(stands, earned * pe.KICK_BACK_PAY * soon, 0.0)
             task = torch.where(kick, paid + 1.0, task)
         weights = torch.where(self.first[..., None], 0.0,
                               torch.where(punch[..., None], self.punch_weights[hand_row],
@@ -2108,7 +2115,7 @@ class PairGpu:
                 "place_off": off.abs() if self.places else zero, "tiring": tiring / 2,
                 "straight": torch.where(counted, s["p_straight"], 0.0)}
         info |= {name: zero for name in ("kicked", "kick_landed", "kick_speed", "kick_up", "kick_told", "kick_push", "kick_hit", "kick_low",
-                                         "kick_foul", "kick_out", "kick_fell", "kick_felled")}
+                                         "kick_foul", "kick_out", "kick_fell", "kick_felled", "kick_over", "kick_back")}
         if self.kicks:
             lands = landed & ~self.k_counted
             told = landed & (s["k_steps"] >= pe.KICK_SPAN) & ~self.k_told
@@ -2121,7 +2128,12 @@ class PairGpu:
                      "kick_fell": (down_now & (self.since_kick < pe.KICK_FALLS)).float(),
                      "kick_felled": (down_now & (self.since_kicked < pe.KICK_FALLS)).float()}
             self.since_kick, self.since_kicked = self.since_kick + A, self.since_kicked + A
-            kick, info["kick_out"] = self._follow_kick(X, kick)
+            over, kick = kick, self._follow_kick(X, kick)
+            over = over & ~kick
+            info["kick_out"] = torch.where(over, self.k_out, 0.0)
+            over = over & landed
+            info["kick_over"] = over.float()
+            info["kick_back"] = torch.where(over, self.k_age - self.k_landed_after, 0.0).float()
         self._clock("pay")
         # Their places moved by the steps' keys that came over the action, then the moves.
         self._keep_place(X)
@@ -2208,18 +2220,21 @@ class PairGpu:
         """`PairPractice.kick_goes_out` of every fighter."""
         return self.s["k_on"].bool() & (self.k_age < pe.KICK_GOES_OUT - 1e-6)
 
+    def _feet_up(self, X) -> torch.Tensor:
+        """`PairPractice.feet_up` of every fighter."""
+        return (X[:, self.feet, 2] / self.H - self.stance_feet).amax(-1)
+
     def _follow_kick(self, X, kick):
-        """`PairPractice._follow_kick` for the fighters that `kick`; gives which still do, and how near to
-        him a foot of those whose kick is over had come."""
+        """`PairPractice._follow_kick` for the fighters that `kick`; gives which still do."""
         s = self.s
         self.k_age = torch.where(kick, self.k_age + A, self.k_age)
-        up = (X[:, self.feet, 2] / self.H - self.stance_feet).amax(-1)
+        up = self._feet_up(X)
         over = torch.where(self.k_set_off, up < pe.KICK_BACK, ~(up > pe.KICK_SET_OFF) & (self.k_age > pe.KICK_WAITS))
         over = kick & (over | (self.k_age > pe.KICK_MOST))
         self.k_set_off = torch.where(kick & ~self.k_set_off, up > pe.KICK_SET_OFF, self.k_set_off)
         self._leg_stands(over)
         s["k_on"].copy_((kick & ~over).int())
-        return kick & ~over, torch.where(over, self.k_out, 0.0)
+        return kick & ~over
 
     def _next_move(self, punch, reach, hand_row, place_off) -> tuple[torch.Tensor, torch.Tensor]:
         """`PairPractice._next_move` for every fighter, its place `place_off`
