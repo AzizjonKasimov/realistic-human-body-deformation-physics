@@ -62,7 +62,7 @@ import torch
 import torch.nn as nn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fighter_env import ACT, ARM_PLACES, JOINTS, KICK, LEG_PLACES, OBS, PLACE, seen_now  # noqa: E402
+from fighter_env import ACT, ACTION_SECONDS, ARM_PLACES, JOINTS, KICK, LEG_PLACES, MOVE_AGE_MOST, OBS, PLACE, seen_now  # noqa: E402
 
 # What the copy never varies, masked from the AI (indices of what it sees):
 # its last action's toes (stiff feet). With `--rises` their places tell it
@@ -110,7 +110,7 @@ JAB_SEEN, CROSS_SEEN, AGE_SEEN = 54, 55, 56
 INFO = ["task", "effort", "guard", "jump", "speed", "move", "proper", "landed", "landing_speed", "punched",
         "guard_hit", "guard_hit_speed", "head_turn", "landing_weight", "body_speed", "eyes", "ends", "down", "rose", "crowd",
         "place_off", "tiring", "straight", "kicked", "kick_landed", "kick_speed", "kick_up", "kick_told", "kick_push",
-        "kick_out", "kick_fell", "kick_felled"]
+        "kick_hit", "kick_out", "kick_fell", "kick_felled"]
 NORM_EPS = 1e-3  # as `xqc.Norms`'s batch norm
 WIDTH, DEPTH = 256, 4  # as `xqc.Actor` (ACTOR_WIDTH, ACTOR_DEPTH)
 
@@ -394,6 +394,7 @@ def tally(info: torch.Tensor) -> dict[str, float]:
     kicks, told = of["kick_landed"] > 0, of["kick_told"] > 0
     said |= {f"{name}, all": of[name].sum() for name in ("kicked", "kick_landed", "kick_fell", "kick_felled")}
     said |= {"kick_speed": over("kick_speed", kicks), "kick_up": over("kick_up", kicks), "kick_push": over("kick_push", told),
+             "kick_hit": over("kick_hit", told),
              "kick_out": over("kick_out", of["kick_out"] > 0)}
     off = torch.rad2deg(torch.arccos(of["straight"].clamp(-1.0, 1.0)))
     said["straight landing"] = (off * landed).sum() / landed.sum()
@@ -484,6 +485,9 @@ def main():
                         help="with --places: hold the legs' trial noise for this many actions at a time while a fighter is on "
                              "its way to its place, so that a try swings a leg one way rather than trembling (as "
                              "--held-arm-noise for a punch); 0: drawn afresh each action")
+    parser.add_argument("--held-kick-noise", type=int, default=0, metavar="ACTIONS",
+                        help="with --kicks: hold the legs' and the trunk's trial noise for this many actions at a time while a kick "
+                             "is under way, so that a try swings a leg out rather than trembling; 0: drawn afresh each action")
     parser.add_argument("--arm-noise", type=float, default=0.0, help="the arms' trial noise to start from (before the tanh), so that an AI that never punched tries punches")
     parser.add_argument("--blade-noise", type=float, default=0.15,
                         help="with --init: the shoulder blades' trial noise to start from (before the tanh), for an AI from "
@@ -541,12 +545,30 @@ def main():
                         help="two of the seven players a try draws from mash the punches, one as soon as the last is over, "
                              "and never step back (pair_env.PLAYERS_MASHING)")
     parser.add_argument("--kicks", action="store_true",
-                        help="the fighters kick (a push kick with the lead leg, a sixth key), two of the nine players a try draws "
-                             "from kicking as soon as the last blow is over (pair_env.KICKS, PLAYERS_KICKING): for an AI that was "
-                             "shown a kick (lay_moves.py --kicks), on a copy with a kick's bits (build_model.py)")
+                        help="the fighters strike with their legs (a sixth key), paid for the damage, two of the nine players a try "
+                             "draws from kicking as soon as the last blow is over (pair_env.KICKS, PLAYERS_KICKING), on a copy "
+                             "with a kick's bits (build_model.py)")
     parser.add_argument("--kickers", type=int, default=2, help="with --kicks: how many kickers there are beside the seven other players")
-    parser.add_argument("--kick-out", type=float, default=0.15,
-                        help="with --kicks: what the leg's going out earns, as a share of a full push's pay (pair_env.KICK_OUT_SHARE)")
+    parser.add_argument("--kick-toward", type=float, default=0.0,
+                        help="with --kicks: what bringing a foot to the other's body or head earns, as a share of a full hit's pay, "
+                             "for an AI that has never kicked (pair_env.KICK_TOWARD_SHARE)")
+    parser.add_argument("--kick-pay", type=float, default=1.0,
+                        help="with --kicks: how many times a knockout's landing a leg's full hit of the body earns (pair_env.KICK_PAY)")
+    parser.add_argument("--kick-taps", type=float, default=0.25, help="with --kicks: the share of a hit's pay that goes by its force as it is")
+    parser.add_argument("--kick-power", type=float, default=2.0, help="with --kicks: the power of its force that the rest goes by (pair_env.KICK_POWER)")
+    parser.add_argument("--kick-room", type=float, nargs=2, metavar=("NEAR", "FAR"),
+                        help="with --kicks: how near and how far, hips to hips in body heights, a kicker kicks from (pair_env.KICK_NEAR, KICK_FAR)")
+    parser.add_argument("--toward-until", type=int, default=0, metavar="SAMPLES",
+                        help="with --kick-toward: that pay goes down steadily to nothing by so many samples (0: it stays)")
+    parser.add_argument("--kick-school", action="store_true",
+                        help="with --kicks and --init: a learner for the kicks alone. It answers while a kick is under way, on its feet, "
+                             "and the AI of --init, which stays as it is, all the rest, so that nothing holds its steps of learning "
+                             "small to keep the other moves; the fighter copies the two into one after it (lay_moves.py --kicker), as "
+                             "it did getting up (riser.py)")
+    parser.add_argument("--fighter", type=Path,
+                        help="with --kick-school: the AI that answers all the rest (default: that of --init), for a learner that goes on "
+                             "from one of its own runs")
+    parser.add_argument("--kick-noise", type=float, default=0.8, help="with --kick-school: the learner's trial noise to start from")
     parser.add_argument("--kick-boost", type=float, default=1.0,
                         help="with --kicks: the legs' and the trunk's trial noise this many times wider while a kick is under way")
     parser.add_argument("--pushes", action="store_true",
@@ -631,8 +653,16 @@ def main():
     if args.noise_scale != 1.0:
         with torch.no_grad():
             actor.log_std += math.log(args.noise_scale)
+    # With `--kick-school`, the AI that answers whatever the learner does not.
+    fighter = None
+    if args.kick_school:
+        if not (args.kicks and args.init):
+            raise SystemExit("--kick-school needs --kicks and --init")
+        fighter = Player(torch.load(args.fighter or args.init, map_location="cpu", weights_only=False)).to(device)
+        with torch.no_grad():
+            actor.log_std.fill_(math.log(args.kick_noise))
     learned = list(actor.parameters()) + list(critic.parameters()) + ([down_log_std] if rises else [])
-    lr = args.lr or (1e-5 if args.init else 3e-4)
+    lr = args.lr or (1e-5 if args.init and not args.kick_school else 3e-4)
     parts = [{"params": learned}]
     if rises:
         parts = [{"params": list(actor.parameters()) + [down_log_std]}, {"params": list(critic.parameters()), "lr": args.critic_lr}]
@@ -645,6 +675,11 @@ def main():
         out = kick_log_std(out, obs, args.kick_boost)
         return torch.where(is_down(obs), down_std, out) if rises else out
 
+
+    def learns(obs):
+        """Which moments the learner answers ((n, 1), bool): all, or with `--kick-school` those of a kick, on
+        its feet."""
+        return ((obs[:, KICK:KICK + 1] > 0.5) & ~is_down(obs)) if fighter is not None else torch.ones_like(obs[:, :1], dtype=torch.bool)
 
     # Read by PairPractice and PairGpu as they are built, in this process.
     import fighter_env
@@ -680,7 +715,10 @@ def main():
         pair_env.PLAYERS = pair_env.PLAYERS_MASHING
     if args.kicks:
         pair_env.KICKS, pair_env.PLAYERS = True, pair_env.players_kicking(args.kickers)
-        pair_env.KICK_OUT_SHARE = args.kick_out
+        pair_env.KICK_TOWARD_SHARE, pair_env.KICK_PAY = args.kick_toward, args.kick_pay
+        pair_env.KICK_TAPS, pair_env.KICK_POWER = args.kick_taps, args.kick_power
+        if args.kick_room:
+            pair_env.KICK_NEAR, pair_env.KICK_FAR = args.kick_room
     if args.crowding_room is not None:
         pair_env.CROWDING_ROOM = args.crowding_room
     if rises:
@@ -757,6 +795,10 @@ def main():
     held_legs = torch.zeros(n, OUTS, device=device)
     was_walking = torch.zeros(n, dtype=torch.bool, device=device)
     acted = 0
+    kick_columns = torch.zeros(1, OUTS, dtype=torch.bool, device=device)
+    kick_columns[0, LEG_PLACES + [0, 1] + TRUNK_OUTS] = True
+    held_kick = torch.zeros(n, OUTS, device=device)
+    was_kicking = torch.zeros(n, dtype=torch.bool, device=device)
 
     log = open(args.out / "log.csv", "w", newline="", encoding="utf-8")
     writer = csv.writer(log)
@@ -766,7 +808,7 @@ def main():
                      "valued_on", "head_turn", "landing_weight", "advance_body_speed", "retreat_body_speed",
                      "eyes_off", "past_ends", "down_share", "rises_per_min", "down_noise", "crowd_cm",
                      "place_off_cm", "tiring", "landed_off_degrees", "kicks_per_min", "kick_landed_share", "kick_push", "kick_speed",
-                     "kick_up", "kick_out", "kick_fell_share", "kick_felled_share"])
+                     "kick_up", "kick_out", "kick_fell_share", "kick_felled_share", "kick_hit"])
     down_std = down_log_std if rises else None
     start = time.perf_counter()
     samples, update = 0, 0
@@ -777,6 +819,8 @@ def main():
         minutes = (time.perf_counter() - start) / 60.0
         if minutes >= args.minutes or 0 < args.samples <= samples:
             break
+        if args.toward_until:
+            copies.copies.kick_toward.fill_(args.kick_toward * max(1.0 - samples / args.toward_until, 0.0))
         infos = []
         # The learner's value put on each try out of time, the mean over the
         # rollout: where it drifts far from what a try earns, the value fed
@@ -807,7 +851,16 @@ def main():
                     same = walking & was_walking & (acted % args.held_leg_noise != 0)
                     eps = torch.where(same[:, None] & leg_columns, held_legs, eps)
                     held_legs, was_walking, acted = eps, walking, acted + 1
+                if args.held_kick_noise:
+                    kicking = obs[:, KICK] > 0.5
+                    into = torch.round(obs[:, AGE_SEEN] * MOVE_AGE_MOST / ACTION_SECONDS)
+                    same = kicking & was_kicking & (into % args.held_kick_noise > 0.5)
+                    eps = torch.where(same[:, None] & kick_columns, held_kick, eps)
+                    held_kick, was_kicking = eps, kicking
                 spread = spread_of(obs, actor.log_std, down_log_std)
+                if fighter is not None:
+                    its = learns(obs)
+                    mean, spread = torch.where(its, mean, fighter(obs)), torch.where(its, spread, math.log(0.05))
                 u = mean + spread.exp() * eps
                 logp = gaussian_log_prob(u, mean, spread)
                 value = critic(x, obs)
@@ -867,7 +920,12 @@ def main():
                 logp = gaussian_log_prob(b_u[idx], mean, spread)
                 ratio = (logp - b_logp[idx]).exp()
                 a = b_adv[idx]
-                if rises:
+                its = learns(seen)[:, 0].float()
+                if fighter is not None:
+                    many = its.sum().clamp(min=1.0)
+                    middle = (a * its).sum() / many
+                    a = its * (a - middle) / ((((a - middle) ** 2 * its).sum() / many).sqrt() + 1e-8)
+                elif rises:
                     # The moments down and those up, each weighed among their own: a punch landing
                     # earns up to a hundred times what coming up off the floor does (as ReLoco
                     # weighs its robot's two routes, Fu et al. 2026).
@@ -880,7 +938,7 @@ def main():
                     a = weighed
                 else:
                     a = (a - a.mean()) / (a.std() + 1e-8)
-                policy_loss = torch.max(-a * ratio, -a * ratio.clamp(1 - 0.2, 1 + 0.2)).mean()
+                policy_loss = (torch.max(-a * ratio, -a * ratio.clamp(1 - 0.2, 1 + 0.2)) * its).sum() / its.sum().clamp(min=1.0)
                 value_loss = (critic(x, seen) - b_ret[idx]).pow(2).mean()
                 entropy = actor.log_std.sum()
                 # Going on from an AI with a new critic: the critic alone
@@ -896,7 +954,8 @@ def main():
                     new_spread = spread_of(seen, actor.log_std, down_log_std)
                     old_spread = spread_of(seen, old_log_std, old_down_std)
                     new_std, old_std = new_spread.exp(), old_spread.exp()
-                    kl = (new_spread - old_spread + (old_std**2 + (b_mean[idx] - actor(x)) ** 2) / (2 * new_std**2) - 0.5).sum(-1).mean().item()
+                    kl = (new_spread - old_spread + (old_std**2 + (b_mean[idx] - actor(x)) ** 2) / (2 * new_std**2) - 0.5).sum(-1)
+                    kl = ((kl * its).sum() / its.sum().clamp(min=1.0)).item()
                 kls.append(kl)
                 # The learning rate kept so that an update moves the AI about
                 # as far as `--kl` says (rsl_rl's adaptive schedule).
@@ -951,7 +1010,8 @@ def main():
         # height, how far out the leg goes, and the share after which the kicker falls, or the one kicked.
         kicked, kick_landed = said["kicked, all"], said["kick_landed, all"]
         row += [kicked / fighter_minutes, kick_landed / max(kicked, 1.0), said["kick_push"], said["kick_speed"], said["kick_up"],
-                said["kick_out"], said["kick_fell, all"] / max(kicked, 1.0), said["kick_felled, all"] / max(kick_landed, 1.0)]
+                said["kick_out"], said["kick_fell, all"] / max(kicked, 1.0), said["kick_felled, all"] / max(kick_landed, 1.0),
+                said["kick_hit"]]
         writer.writerow([f"{v:.5g}" if isinstance(v, float) else v for v in row])
         log.flush()
         if update % 10 == 1:
@@ -966,8 +1026,8 @@ def main():
                   f"update {timing[1]:.2f} s"
                   + (f"; down {row[30]:.0%} of the time, up again {row[31]:.1f} times a fighter-minute, noise down "
                      f"{row[32]:.2f}" if rises else "")
-                  + (f"; {row[37]:.1f} kicks a minute, {row[38]:.0%} landing with {row[39]:.0f} N s at {row[40]:.1f} m/s, {row[41]:.2f} up, the leg "
-                     f"out {row[42]:.2f}, the kicker falling in {row[43]:.0%}, the one kicked in {row[44]:.0%}" if args.kicks else ""), flush=True)
+                  + (f"; {row[37]:.1f} kicks a minute, {row[38]:.0%} landing with {row[45]:.0f} N, {row[39]:.0f} N s at {row[40]:.1f} m/s, {row[41]:.2f} up, a foot "
+                     f"{row[42]:.0%} of the way to him, the kicker falling in {row[43]:.0%}, the one kicked in {row[44]:.0%}" if args.kicks else ""), flush=True)
         if elapsed / 60 >= next_save:
             save(args.out / f"policy_{int(round(next_save))}.pt", actor, norm, args.folder, samples, elapsed / 60, critic, down_std)
             next_save += args.save_every

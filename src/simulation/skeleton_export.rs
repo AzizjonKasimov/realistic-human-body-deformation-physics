@@ -248,6 +248,7 @@ fn print_skeleton() {
             )
         };
         let pairs = |list: Vec<String>| format!("[{}]", list.join(", "));
+        let strong = world.shoulders_strong();
         let chest = [true, false].map(|inward| {
             let (turned, both) = one_ai::chest_turns(lay, inward);
             metres(&[turned, both])
@@ -271,7 +272,11 @@ fn print_skeleton() {
             ),
             format!(
                 "\"strength\": {}",
-                pairs(STRENGTH.map(|of| numbers(&of)).to_vec())
+                pairs(
+                    STRENGTH
+                        .map(|of| numbers(&of.map(|most| most * strong)))
+                        .to_vec()
+                )
             ),
             format!("\"fastest\": {}", numbers(&FASTEST)),
             format!(

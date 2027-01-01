@@ -1,10 +1,11 @@
 """Teaches the one AI a movement its body can make but it has not found by trying,
 in the practice fights themselves, keeping all else it does: a step found by
-`step_search.py`, straight punches found by `punch_search.py`, a push kick found by
-`kick_search.py`, arms that rest in their guard, or going back to its place unasked.
+`step_search.py`, straight punches found by `punch_search.py`, the kicks that a learner
+for them alone found by itself (`ppo.py --kick-school`), arms that rest in their guard, or
+going back to its place unasked.
 
     .venv_mjwarp\\Scripts\\python.exe -I tools\\motion\\mujoco\\lay_moves.py --init RUN\\policy.pt --out RUN2
-        [--steps STEPS.json] [--punches PUNCHES.json] [--added ADDED.txt] [--kicks KICK.json] [--still-arms] [--returns]
+        [--steps STEPS.json] [--punches PUNCHES.json] [--added ADDED.txt] [--kicker RUN3\\policy.pt] [--still-arms] [--returns]
         [--minutes 2]
         [--folder COPY]
         [--tired-arms 0.4] [--near-starts]
@@ -31,8 +32,9 @@ in the practice fights themselves, keeping all else it does: a step found by
   over a punch's first actions (`punch_search.py --added`; the engine's own search,
   `print_punch_ceiling`): the shoulder driven at the other, where the AI aimed it just ahead
   of where it was and its muscles braked it.
-- `--kicks` (2026-12-31, the user: "we need to start teaching our fighters how to do some ...
-  leg strikes"): the sixth move, whose key the practice draws then (`pair_env.KICKS`).
+- `--kicker` (2027-01-01, the user: "just allow AI to find the good strikes by itself"): the
+  strikes with its legs that a learner found which learned nothing else, paid for the
+  damage they do (`ppo.py --kick-school`): whatever that answers while a kick is under way.
 - `--returns` (the same day, the user: "I would like to fix the pressing against each
   other"): a fighter whose place is well behind it steps back to it, and one that stands
   steps in to a place well ahead, as it does when a step's key is pressed, with no key.
@@ -87,6 +89,18 @@ def practise_kicks() -> None:
     fe.LANDING_PAY = 100.0
     pe.RISES, pe.START_DOWN, pe.PLACES = True, 0.0, True
     pe.KICKS, pe.PLAYERS, pe.PUNCH_STILL = True, pe.PLAYERS_KICKING, False
+
+
+class Kicker:
+    """The kicks of a learner that learned them alone (`ppo.py --kick-school`), laid over the answers of
+    every fighter that kicks now, on its feet."""
+
+    def __init__(self, path: Path, device):
+        self.player = Player(torch.load(path, map_location="cpu", weights_only=False)).to(device)
+
+    def over(self, obs: torch.Tensor, answers: torch.Tensor, copies) -> torch.Tensor:
+        kicks = (obs[:, fe.KICK:fe.KICK + 1] > 0.5) & ~is_down(obs)
+        return torch.where(kicks, self.player(obs), answers)
 
 
 class Steps:
@@ -173,7 +187,8 @@ def main():
     parser.add_argument("--steps", type=Path, help="step_search.py's JSON")
     parser.add_argument("--punches", type=Path, help="punch_search.py's JSON")
     parser.add_argument("--added", type=Path, help="what the engine's print_punch_ceiling found to add to its punches")
-    parser.add_argument("--kicks", type=Path, help="kick_search.py's JSON: the AI taught to kick at its key")
+    parser.add_argument("--kicker", type=Path, help="the learner for the kicks alone (a policy.pt of ppo.py --kick-school)")
+    parser.add_argument("--kickers", type=int, default=7, help="with --kicker: how many players of a try's draw kick (ppo.py --kickers)")
     parser.add_argument("--still-arms", action="store_true", help="hold each arm that is not punching still in its guard")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--returns", action="store_true", help="step back to its place, and in to it standing, with no key")
@@ -206,8 +221,9 @@ def main():
 
     fe.MUSCLE_TIME_DEFAULT, fe.MUSCLE_TIMES = 0.015, (0.004, 0.03)
     pe.PLAYERS = pe.PLAYERS_MASHING
-    if args.kicks:
+    if args.kicker:
         practise_kicks()
+        pe.PLAYERS = pe.players_kicking(args.kickers)
     pe.RISES, pe.START_DOWN, pe.PLACES, pe.TIRED_ARMS = True, args.start_down, True, args.tired_arms
     if args.near_starts:
         pe.START_SPACINGS = pe.NEAR_SPACINGS
@@ -225,16 +241,11 @@ def main():
         scripts.append(Straight.read(args.punches, guard))
     if args.added:
         scripts.append(Added.read(args.added, device))
-    told = lambda obs: obs  # noqa: E731
-    if args.kicks:
-        from kick_search import Kicks
-
-        scripts.append(Kicks.read(args.kicks, copies))
-        # An AI that knows no kick yet answers in one as it does standing.
-        told = Kicks.told
+    if args.kicker:
+        scripts.append(Kicker(args.kicker, device))
 
     def scripted(obs):
-        answers = base(told(obs))
+        answers = base(obs)
         for script in scripts:
             answers = script.over(obs, answers, copies)
         return answers
@@ -327,7 +338,7 @@ def main():
                   f"{shares[2]:.3f} down, {shares[3]:.3f} punching, {shares[4]:.3f} kicking (before the tanh); " + "; ".join(
                       f"{name} {f[k] / max(m[k], 1e-9):.2f} falls a fighter-minute, the hips stepping back at {b[k]:+.2f} m/s, "
                       f"the arms tiring {w[k] / max(m[k], 1e-9):.1f} a minute, {hits[0, k]:.0f}% of punches landed at {hits[1, k]:.1f} rad/s"
-                      + (f", {legs[0, k]:.1f} kicks a minute, {legs[1, k]:.0f}% landed, a fall in {legs[2, k]:.0f}%" if args.kicks else "")
+                      + (f", {legs[0, k]:.1f} kicks a minute, {legs[1, k]:.0f}% landed, a fall in {legs[2, k]:.0f}%" if args.kicker else "")
                       for k, name in ((1, "by itself"), (0, "the AI and the script"))), flush=True)
     path = args.out / "policy.pt"
     save(path, one, norm, folder, 0, args.minutes, None, saved.get("down_log_std", torch.full((OUTS,), math.log(0.15))))

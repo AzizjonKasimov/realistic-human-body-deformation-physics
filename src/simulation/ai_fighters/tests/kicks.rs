@@ -84,9 +84,13 @@ fn kick_once(spacing: f64, fights: bool, seed: usize) -> Kicked {
             let overlap = world.debug.max_overlap_between_bodies * world.mm_per_px();
             out.deep = out.deep.max(overlap);
         }
-        let foot = read_fighter(&world, 0).feet[0].1;
+        // (The higher of his feet, over where it stands.)
+        let feet = read_fighter(&world, 0).feet;
+        let foot = (0..2)
+            .map(|side| feet[side].1 - kicks::STANCE_FEET[side])
+            .fold(f64::MIN, f64::max);
         out.up = out.up.max(foot);
-        if out.up > 0.1 && out.down.is_none() && foot < kicks::STANCE_FOOT + kicks::BACK {
+        if out.up > 0.08 && out.down.is_none() && foot < kicks::BACK {
             out.down = Some(since);
         }
         for index in torn_fibres(&world) {

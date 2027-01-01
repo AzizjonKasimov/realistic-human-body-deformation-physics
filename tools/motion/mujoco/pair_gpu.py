@@ -44,7 +44,7 @@ What differs from the CPU copies:
   and the weight behind the fist as `weight_behind_fist` does (`pair_env.ARM_WEIGHT`); from the
   landing the punching arm meets nothing of the other (`pair_env.LANDED_ARM_PASSES`), its world's
   contact bits set in the same physics step as `arm_strikes` sets the CPU model's.
-- A kick's push (`PairPractice._follow_push`) is read off the constraints' forces by two kernels of its
+- A kick's hit (`PairPractice._follow_push`) is read off the constraints' forces by two kernels of its
   own (`_kick_contacts`, `_kick_step`), launched only with `pair_env.KICKS`.
 - Only the pays measured by the blow's damage (`damage`, `rock`, `hard`); the fist's speed pay
   (`speed`, a control) is not here. The touch's own push in `_start_blow` (`given`) is not here
@@ -101,7 +101,7 @@ STATE = ("p_guard", "p_set_off", "p_thrown", "p_bent_back", "p_back_paid", "p_co
          "hips_before", "turns_before", "jaw_began", "others_before", "others_began", "load", "time", "obs", "shove_in",
          "shove_left", "place", "called", "creep",
          "floored", "up_for", "on_feet", "limit",
-         "k_age", "k_set_off", "k_paid", "k_out", "k_counted", "k_told", "k_landed_after", "since_kick",
+         "k_age", "k_set_off", "k_paid", "k_out", "k_off", "k_counted", "k_told", "k_landed_after", "since_kick",
          "since_kicked")
 
 PI = wp.constant(math.pi)
@@ -717,10 +717,11 @@ def _kick_contacts(
     frame: wp.array(dtype=wp.mat33), pos: wp.array(dtype=wp.vec3), condim: wp.array(dtype=int),
     efc_address: wp.array2d(dtype=int), efc_force: wp.array2d(dtype=float), height: float,
     leg_of: wp.array(dtype=int), kicks: wp.array(dtype=int), of: wp.array(dtype=int), struck: wp.array(dtype=int),
-    facing: wp.array(dtype=float), k_force: wp.array2d(dtype=float), k_touch: wp.array2d(dtype=float),
+    facing: wp.array(dtype=float), head: wp.array(dtype=int), k_force: wp.array2d(dtype=float),
+    k_touch: wp.array2d(dtype=float), k_head: wp.array2d(dtype=int),
 ):
-    """What each fighter's lead leg pushes the other with over the physics step just solved, along the
-    way it faces, and how high up its foot or its shin touches the other's body: a thread a contact."""
+    """What each fighter's legs push the other with over the physics step just solved, along the way it
+    faces, how high up a foot or a shin touches the other's body, and whether its head: a thread a contact."""
     c = wp.tid()
     if c >= nacon[0]:
         return
@@ -744,6 +745,8 @@ def _kick_contacts(
         wp.atomic_add(k_force, w, k, way * facing[k] * world[0])
         if force[0] > 0.0 and kicks[leg] != 0 and struck[on] != 0:
             wp.atomic_max(k_touch, w, k, pos[c][2] / height)
+            if on == head[1 - k]:
+                wp.atomic_max(k_head, w, k, 1)
 
 
 @wp.func
@@ -806,8 +809,12 @@ def _kick_step(
     conaffinity: wp.array2d(dtype=int), k_meets: wp.array3d(dtype=int), trunk: wp.array2d(dtype=int),
     thighs: wp.array2d(dtype=int), half: wp.array(dtype=float), geom_xpos: wp.array2d(dtype=wp.vec3),
     geom_xquat: wp.array2d(dtype=wp.quat), geom_size: wp.array2d(dtype=wp.vec3),
+    k_past: wp.array3d(dtype=float), k_hit: wp.array2d(dtype=float), k_head: wp.array2d(dtype=int),
+    k_headed: wp.array2d(dtype=int), k_since: wp.array2d(dtype=float), nspins: wp.array(dtype=int),
+    blow_on: wp.array3d(dtype=int), blow_start: wp.array3d(dtype=int), blow_punch: wp.array3d(dtype=int),
+    blow_after: wp.array3d(dtype=float), blow_straight: wp.array3d(dtype=float), crowded: wp.array(dtype=int),
 ):
-    """`PairPractice._follow_push`, one thread a fighter, and how fast its kicking foot goes."""
+    """`PairPractice._follow_push`, one thread a fighter, and how fast its faster foot goes."""
     w, k = wp.tid()
     if k_on[w, k] != 0:
         if k_landed[w, k] == 0 and k_touch[w, k] > 0.0 and foot_speed[w, k] > LANDING_SPEED:
@@ -816,8 +823,27 @@ def _kick_step(
             k_speed[w, k] = foot_speed[w, k]
             k_up[w, k] = k_touch[w, k]
         if k_landed[w, k] != 0 and k_steps[w, k] < span:
-            k_steps[w, k] = k_steps[w, k] + 1
             k_push[w, k] = k_push[w, k] + k_force[w, k] * h
+            at = k_steps[w, k] % BLOW_SUBSTEPS
+            before = k_past[w, k, at]
+            k_past[w, k, at] = k_push[w, k]
+            k_steps[w, k] = k_steps[w, k] + 1
+            k_hit[w, k] = wp.max(k_hit[w, k], (k_push[w, k] - before) / (float(BLOW_SUBSTEPS) * h))
+        if k_head[w, k] != 0 and k_headed[w, k] == 0 and foot_speed[w, k] > LANDING_SPEED:
+            k_headed[w, k] = 1
+            o = 1 - k
+            slot = int(-1)
+            for i in range(2):
+                if slot < 0 and blow_on[w, o, i] == 0:
+                    slot = i
+            if slot < 0:
+                wp.atomic_add(crowded, w, 1)
+            else:
+                blow_on[w, o, slot] = 1
+                blow_start[w, o, slot] = nspins[w] - 1 - sub % 4
+                blow_punch[w, o, slot] = -1
+                blow_after[w, o, slot] = k_since[w, k]
+                blow_straight[w, o, slot] = 1.0
         for i in range(leg_geom.shape[1]):
             g = leg_geom[k, i]
             met = k_meets[w, k, i]
@@ -831,8 +857,9 @@ def _kick_step(
                 conaffinity[w, g] = leg_bits[k, met, 1, i]
     k_force[w, k] = 0.0
     k_touch[w, k] = 0.0
+    k_head[w, k] = 0
     fastest = float(0.0)
-    for i in range(2):
+    for i in range(foot_ends.shape[1]):
         now = site_xpos[w, foot_ends[k, i]]
         fastest = wp.max(fastest, wp.length(now - foot_then[w, k, i]) / h)
         foot_then[w, k, i] = now
@@ -886,8 +913,10 @@ class PairGpu:
         self.punch_still = pe.PUNCH_STILL
         # Each fighter shoved now and then (`pair_env.PUSHES`).
         self.pushes = pe.PUSHES
-        # Whether they kick (`pair_env.KICKS`).
+        # Whether they kick (`pair_env.KICKS`), and what coming nearer to him earns, which a run may lower as
+        # it goes on (`pair_env.KICK_TOWARD_SHARE`; in place, since an action's recorded graph reads it).
         self.kicks = pe.KICKS
+        self.kick_toward = torch.tensor(float(pe.KICK_TOWARD_SHARE), device=device)
         # What turning the face off the other costs, and resting on a joint's stops
         # (`pair_env.EYES`, `ENDS`).
         self.eyes, self.ends = pe.EYES, pe.ENDS
@@ -945,7 +974,7 @@ class PairGpu:
         self.built_apart = float(ref.built_apart)
         self.move_speeds = _float(list(ref.speeds) + [0.0, 0.0], dev)
         self.arm_length = _float(ref.arm_length, dev)
-        self.stance_hips, self.stance_neck, self.stance_foot = ref.stance_hips, ref.stance_neck, ref.stance_foot
+        self.stance_hips, self.stance_neck, self.stance_feet = ref.stance_hips, ref.stance_neck, _float(ref.stance_feet, dev)
         # The ways of lying a try may begin with, and where each joint stands in each fighter.
         self.lying = None
         if self.start_down > 0.0:
@@ -995,10 +1024,11 @@ class PairGpu:
         self.arm_geoms = [[_long(arm, dev) for arm in s.arm_geoms] for s in sides]
         self.beside = [tuple(s.beside) for s in sides]
         self.striking = [tuple(s.striking) for s in sides]
-        # Each fighter's kicking leg's geoms, and their bits standing (`PairPractice.leg_meets`).
+        # Each fighter's legs' geoms, and their bits standing (`PairPractice.leg_meets`).
         self.leg_geoms = [_long(s.leg_geoms, dev) for s in sides]
         self.leg_bits = [torch.as_tensor(s.leg_bits[0], dtype=torch.int32, device=dev) for s in sides]
-        self.foot_ball = _long(both(lambda s: s.foot_ends[0]), dev)
+        self.feet_ends = _long(both(lambda s: s.foot_ends), dev)
+        self.upright = _long(both(lambda s: s.upright), dev)
         self.up0, self.down0 = _float(ref.up0, dev), _float(ref.down0, dev)
         self.K0, self.D0 = _float(ref.K, dev), _float(ref.D, dev)
         self.base_mass = _float(ref.base["body_mass"], dev)
@@ -1018,7 +1048,7 @@ class PairGpu:
         self.effort_places = torch.as_tensor(places, device=dev)
         # And while a kick does.
         weights, places = np.full(J, getattr(fe, "PUNCH_BODY_JUMP", 0.25)), np.zeros(J, dtype=bool)
-        weights[fe.LEG_PLACES[:3]] = 0.0
+        weights[fe.LEG_PLACES] = 0.0
         places[fe.ARM_PLACES[0] + fe.ARM_PLACES[1] + fe.NECK_AND_HEAD] = True
         self.kick_weights, self.kick_places = _float(weights, dev), torch.as_tensor(places, device=dev)
         self.no_legs = torch.as_tensor([place not in fe.LEG_PLACES for place in fe.ENDS_PLACES], device=dev)
@@ -1207,12 +1237,12 @@ class PairGpu:
         self.k_arm_geom = a(both(lambda s: np.array(s.arm_geoms)))
         self.k_beside_bits = a(both(lambda s: np.array(s.beside)))
         self.k_arm_body = a(both(lambda s: np.concatenate(s.arm_parts)))
-        # Whose lead leg each geom is of and whether it is its foot or shin, whose it is, and whether of
+        # Whose legs each geom is of and whether it is a foot or a shin, whose it is, and whether of
         # his body (`_kick_contacts`).
         leg_of, whose = np.full(gpu.ngeom, -1), np.full(gpu.ngeom, -1)
         kicks, struck = np.zeros(gpu.ngeom, dtype=int), np.zeros(gpu.ngeom, dtype=int)
         for k, side in enumerate(sides):
-            leg_of[list(side.whole_leg)], whose[list(side.all_geoms)] = k, k
+            leg_of[list(side.whole_legs)], whose[list(side.all_geoms)] = k, k
             kicks[list(side.kick_geoms)], struck[list(side.struck_geoms)] = 1, 1
         self.k_leg_of, self.k_kicks, self.k_whose, self.k_struck = a(leg_of), a(kicks), a(whose), a(struck)
         self.k_foot_ends = a(both(lambda s: s.foot_ends))
@@ -1249,9 +1279,12 @@ class PairGpu:
             sh_on=f(2, 3, 2), sh_gave=f(2, 2),
             # A kick's (`pair_env.Kick`): what its foot and shin push with this physics step and how high
             # up they touch, how it landed, for how many steps and with what it has pushed since; and where
-            # the kicking foot's ends were and how fast they went.
+            # the feet's ends were and how fast the fastest went.
             k_on=i(2), k_force=f(2), k_touch=f(2), k_landed=i(2), k_landed_sub=i(2), k_speed=f(2), k_up=f(2),
-            k_steps=i(2), k_push=f(2), foot_then=v(2, 2), foot_speed=f(2), k_meets=i(2, pe.LEG_PARTS),
+            k_steps=i(2), k_push=f(2), foot_then=v(2, 4), foot_speed=f(2), k_meets=i(2, pe.LEG_PARTS),
+            # How hard it hit, what it had pushed with at each of the last steps of a blow's time, whether it
+            # touches the head now or has hit it, and its age as the action began.
+            k_hit=f(2), k_past=f(2, pe.BLOW_SUBSTEPS), k_head=i(2), k_headed=i(2), k_since=f(2),
         )
         # Their torch views (the same memory).
         self.s = {name: wp.to_torch(array) for name, array in self.k_state.items()}
@@ -1270,7 +1303,7 @@ class PairGpu:
         self.p_age, self.p_landed_after = z(dtype=f64), z(dtype=f64)
         self.k_age, self.k_landed_after = z(dtype=f64), z(dtype=f64)
         self.k_set_off, self.k_counted, self.k_told = z(dtype=torch.bool), z(dtype=torch.bool), z(dtype=torch.bool)
-        self.k_paid, self.k_out = z(), z()
+        self.k_paid, self.k_out, self.k_off = z(), z(), z()
         # How long ago each one's last kick's key came, and a kick landed on it.
         self.since_kick, self.since_kicked = (torch.full((W, 2), math.inf, dtype=f64, device=dev) for _ in range(2))
         self.punch_key, self.walk_key = z(dtype=torch.long), z(dtype=torch.long)
@@ -1355,12 +1388,14 @@ class PairGpu:
             c = d.contact
             wp.launch(_kick_contacts, dim=d.naconmax, inputs=[
                 d.nacon, c.geom, c.worldid, c.frame, c.pos, c.dim, c.efc_address, d.efc.force, self.H, self.k_leg_of,
-                self.k_kicks, self.k_whose, self.k_struck, self.k_facing, s["k_force"], s["k_touch"]])
+                self.k_kicks, self.k_whose, self.k_struck, self.k_facing, self.k_head_geom, s["k_force"], s["k_touch"], s["k_head"]])
             wp.launch(_kick_step, dim=(self.W, 2), inputs=[
                 sub, h, pe.KICK_SPAN, self.k_foot_ends, d.site_xpos, s["k_on"], s["k_force"], s["k_touch"], s["k_landed"],
                 s["k_landed_sub"], s["k_speed"], s["k_up"], s["k_steps"], s["k_push"], s["foot_then"], s["foot_speed"],
                 self.k_leg_geom, self.k_leg_bits, self.contype, self.conaffinity, s["k_meets"], self.k_trunk, self.k_thighs,
-                self.k_half, d.geom_xpos, d.geom_xquat, m.geom_size])
+                self.k_half, d.geom_xpos, d.geom_xquat, m.geom_size, s["k_past"], s["k_hit"], s["k_head"], s["k_headed"],
+                s["k_since"], s["nspins"], s["blow_on"], s["blow_start"], s["blow_punch"], s["blow_after"], s["blow_straight"],
+                s["crowded"]])
         if self.shoulder_rule is not None:
             wp.launch(_read_shoulders, dim=(self.W, 2, 2), inputs=[
                 self.k_seat_q, self.k_seat_v, d.qpos, d.qvel, s["seats"], s["seat_speeds"]])
@@ -1522,12 +1557,15 @@ class PairGpu:
         past = (off.abs() - self.ends_room).clamp(min=0.0)
         return torch.where(kick[..., None] & ~self.no_legs, 0.0, past).sum(-1)
 
-    def _kick_out(self, X, hips_x) -> torch.Tensor:
-        """`PairPractice.kick_out` of every fighter."""
-        ahead = self._own_x(X, self.foot_ball) - hips_x
-        up = X[:, self.foot_ball, 2] / self.H
-        share = lambda at, span: ((at - span[0]) / (span[1] - span[0])).clamp(0.0, 1.0)  # noqa: E731
-        return share(ahead, pe.KICK_OUT_AHEAD) * share(up, pe.KICK_OUT_UP)
+    def _foot_off(self, X) -> torch.Tensor:
+        """`PairPractice.foot_off` of every fighter."""
+        flat = X[..., ::2]  # (forward and up; a list of columns would come from the CPU, which a recorded graph cannot)
+        hips, jaw = flat[:, self.upright[:, 0]].flip(1), flat[:, self.upright[:, 1]].flip(1)
+        belly = hips + pe.BELLY_UP * (jaw - hips)
+        up = (jaw - belly)[:, :, None]
+        from_belly = flat[:, self.feet_ends] - belly[:, :, None]
+        share = ((from_belly * up).sum(-1) / (up * up).sum(-1).clamp(min=1e-12)).clamp(0.0, 1.0)
+        return (from_belly - share[..., None] * up).norm(dim=-1).amin(-1) / self.H
 
     def _leg_stands(self, mask: torch.Tensor) -> None:
         """`PairPractice.leg_meets` with nothing met, for the fighters of `mask` (world, fighter)."""
@@ -1685,7 +1723,7 @@ class PairGpu:
         for name in ("knocked_out", "nspins"):
             put(s[name], torch.zeros(W, dtype=torch.int32, device=dev))
         for name in ("blow_on", "push_on", "p_on", "owed", "seats", "seat_speeds", "seat_wanted", "push_done",
-                     "k_on", "k_force", "k_touch", "foot_speed"):
+                     "k_on", "k_force", "k_touch", "k_head", "foot_speed"):
             put(s[name], torch.zeros_like(s[name]))
         put(s["foot_then"], X[:, wp.to_torch(self.k_foot_ends).long()])
         for name in ("since_kick", "since_kicked"):
@@ -1823,6 +1861,7 @@ class PairGpu:
         kick = s["k_on"].bool()
         s["p_landed_sub"].fill_(-1)
         s["k_landed_sub"].fill_(-1)
+        s["k_since"].copy_(self.k_age.float())
         self._clock("aims set")
         if self.use_graph and not whole:
             wp.capture_launch(self.graph)
@@ -1976,15 +2015,17 @@ class PairGpu:
             miss = (off.abs() - free).clamp(min=0.0) / pe.PLACE_WIDTH
             task = paid + 1.0 / (1.0 + miss * miss)
         if self.kicks:
-            # Its push and how far the leg goes out (`pair_env.KICK_FULL_PUSH`, `KICK_OUT_SHARE`).
+            # How hard it hits, and how near a foot comes to him (`pair_env.KICK_FULL_HIT`, `KICK_TOWARD_SHARE`).
             late = lambda after: ((pe.KICK_LATE - after) / (pe.KICK_LATE - pe.KICK_SOON)).clamp(0.0, 1.0).float()  # noqa: E731
-            gained = torch.where(kick, (self._kick_out(X, hips_x) - self.k_out).clamp(min=0.0), 0.0)
+            come = 1.0 - self._foot_off(X) / self.k_off.clamp(min=1e-3)
+            gained = torch.where(kick, (come - self.k_out).clamp(min=0.0), 0.0)
             self.k_out = self.k_out + gained
-            paid = paid + fe.LANDING_PAY * pe.KICK_OUT_SHARE * gained * late(self.k_age)
+            paid = paid + fe.LANDING_PAY * self.kick_toward * gained * late(self.k_age)
             landed = kick & (s["k_landed"] > 0)
-            share = torch.where(landed, torch.maximum((s["k_push"] / pe.KICK_FULL_PUSH).clamp(max=1.0), self.k_paid), self.k_paid)
+            part = (s["k_hit"] / pe.KICK_FULL_HIT).clamp(0.0, pe.KICK_HARDEST)
+            share = torch.where(landed, pe.KICK_TAPS * part + (1.0 - pe.KICK_TAPS) * part**pe.KICK_POWER, self.k_paid)
             high = ((s["k_up"] - pe.KICK_AT[0]) / (pe.KICK_AT[1] - pe.KICK_AT[0])).clamp(0.0, 1.0)
-            paid = paid + torch.where(landed, fe.LANDING_PAY * (share - self.k_paid) * high * late(self.k_landed_after), 0.0)
+            paid = paid + torch.where(landed, fe.LANDING_PAY * pe.KICK_PAY * (share - self.k_paid) * high * late(self.k_landed_after), 0.0)
             self.k_paid = share
             task = torch.where(kick, paid + 1.0, task)
         weights = torch.where(self.first[..., None], 0.0,
@@ -2024,7 +2065,7 @@ class PairGpu:
                 "down": was_down.float(), "rose": rose.float(), "crowd": crowd,
                 "place_off": off.abs() if self.places else zero, "tiring": tiring / 2,
                 "straight": torch.where(counted, s["p_straight"], 0.0)}
-        info |= {name: zero for name in ("kicked", "kick_landed", "kick_speed", "kick_up", "kick_told", "kick_push", "kick_out",
+        info |= {name: zero for name in ("kicked", "kick_landed", "kick_speed", "kick_up", "kick_told", "kick_push", "kick_hit", "kick_out",
                                          "kick_fell", "kick_felled")}
         if self.kicks:
             lands = landed & ~self.k_counted
@@ -2033,7 +2074,7 @@ class PairGpu:
             down_now = went if self.rises else fell
             info |= {"kick_landed": lands.float(), "kick_speed": torch.where(lands, s["k_speed"], 0.0),
                      "kick_up": torch.where(lands, s["k_up"], 0.0), "kick_told": told.float(),
-                     "kick_push": torch.where(told, s["k_push"], 0.0),
+                     "kick_push": torch.where(told, s["k_push"], 0.0), "kick_hit": torch.where(told, s["k_hit"], 0.0),
                      "kick_fell": (down_now & (self.since_kick < pe.KICK_FALLS)).float(),
                      "kick_felled": (down_now & (self.since_kicked < pe.KICK_FALLS)).float()}
             self.since_kick, self.since_kicked = self.since_kick + A, self.since_kicked + A
@@ -2125,11 +2166,11 @@ class PairGpu:
         return self.s["k_on"].bool() & (self.k_age < pe.KICK_GOES_OUT - 1e-6)
 
     def _follow_kick(self, X, kick):
-        """`PairPractice._follow_kick` for the fighters that `kick`; gives which still do, and how far out
-        the legs of those whose kick is over had gone."""
+        """`PairPractice._follow_kick` for the fighters that `kick`; gives which still do, and how near to
+        him a foot of those whose kick is over had come."""
         s = self.s
         self.k_age = torch.where(kick, self.k_age + A, self.k_age)
-        up = X[:, self.feet[:, 0], 2] / self.H - self.stance_foot
+        up = (X[:, self.feet, 2] / self.H - self.stance_feet).amax(-1)
         over = torch.where(self.k_set_off, up < pe.KICK_BACK, ~(up > pe.KICK_SET_OFF) & (self.k_age > pe.KICK_WAITS))
         over = kick & (over | (self.k_age > pe.KICK_MOST))
         self.k_set_off = torch.where(kick & ~self.k_set_off, up > pe.KICK_SET_OFF, self.k_set_off)
@@ -2199,14 +2240,16 @@ class PairGpu:
             k_on = (kick & ~ended) | kicks
             s["k_on"].copy_(k_on.int())
             fresh = ~kicks
-            for name in ("k_landed", "k_steps"):
+            for name in ("k_landed", "k_steps", "k_headed"):
                 s[name].copy_(s[name] * fresh.int())
-            for name in ("k_push", "k_speed", "k_up"):
+            for name in ("k_push", "k_speed", "k_up", "k_hit"):
                 s[name].copy_(torch.where(kicks, 0.0, s[name]))
+            s["k_past"].copy_(torch.where(kicks[..., None], 0.0, s["k_past"]))
             self.k_set_off, self.k_counted, self.k_told = self.k_set_off & fresh, self.k_counted & fresh, self.k_told & fresh
             self.k_age = torch.where(kicks, 0.0, self.k_age)
             self.k_landed_after = torch.where(kicks, 0.0, self.k_landed_after)
             self.k_paid, self.k_out = torch.where(kicks, 0.0, self.k_paid), torch.where(kicks, 0.0, self.k_out)
+            self.k_off = torch.where(kicks, self._foot_off(self.t_xpos), self.k_off)
             self.since_kick = torch.where(kicks, 0.0, self.since_kick)
             self.move = torch.where(kicks, fe.KICKING, self.move)
             self.age = torch.where(kicks, 0.0, self.age)

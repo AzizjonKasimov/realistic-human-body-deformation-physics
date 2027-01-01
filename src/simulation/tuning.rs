@@ -64,6 +64,7 @@ named_settings!(
     skin_holds_bones,
     ankle_push_strength,
     ankle_lift_strength,
+    best_people,
     ankle_lift_range,
     ai_sense_delay,
     ai_present_speeds,

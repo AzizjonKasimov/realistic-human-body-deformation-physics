@@ -440,6 +440,16 @@ pub struct Materials {
     /// Read as the fighter is built.
     pub ankle_push_strength: f64,
     pub ankle_lift_strength: f64,
+    /// How strong and how quick the side-view fighters are, from a healthy man (0, as
+    /// built: `fighter::hinge_drive`, `fastest`) to the strongest and the quickest people
+    /// ever measured, in one body (1: `fighter::strongest`, `quickest`): every joint's
+    /// muscles each way, the shoulder blades' and the trunk's turn, in proportion between.
+    /// The user, 2027-01-01: "I want the fighters to have the strength of at least the
+    /// strongest people that walked the earth ... to make the fights more interesting", "but
+    /// also the fastest, and basically have the body combination of the everything
+    /// strongest, everything the most powerful, the fastest, whatever possible". Read as the
+    /// fighter is built.
+    pub best_people: f64,
     /// How far a side-view fighter's ankle pulls its toes up from standing
     /// upright, in radians: 0.40 as built (`fighter::ANKLE_LIFT_RANGE`),
     /// about 23 degrees, the clinical figure for a foot hanging free. Under
@@ -825,6 +835,7 @@ impl Default for Materials {
             skin_holds_bones: true,
             ankle_push_strength: fighter::ANKLE_STRENGTH,
             ankle_lift_strength: fighter::ANKLE_STRENGTH,
+            best_people: 0.0,
             ankle_lift_range: fighter::ANKLE_LIFT_RANGE,
             ai_sense_delay: 0,
             ai_present_speeds: false,

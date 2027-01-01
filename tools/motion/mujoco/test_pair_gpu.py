@@ -80,22 +80,6 @@ class PolicyActions:
         return a.astype(np.float32)
 
 
-class KickedActions(PolicyActions):
-    """`PolicyActions` of an AI that knows no kick, with the kick of `script` over its answers."""
-
-    def __init__(self, source, seed: int, script: Path, folder: Path):
-        super().__init__(source, seed)
-        import json
-        from types import SimpleNamespace
-
-        from kick_search import Kicks
-
-        ranges = json.loads((Path(folder) / "fighter_meta.json").read_text(encoding="utf-8"))["turn_ranges"]
-        self.kicks = Kicks.read(script, SimpleNamespace(ranges=torch.tensor(ranges), dev=torch.device("cpu")))
-        plain = self.player
-        self.player = lambda obs: self.kicks.over(obs, plain(self.kicks.told(obs)), None)
-
-
 class GpuPolicy:
     """`PolicyActions` on the GPU: an AI's mean and a little noise."""
 
@@ -142,7 +126,7 @@ def load_practice(gpu: PairGpu, worlds) -> None:
             "p_guard", "p_set_off", "p_thrown", "p_bent_back", "p_back_paid", "p_counted", "player", "move", "age",
             "walk_left", "walk_forward", "first", "punch_key", "walk_key", "last", "hips_before", "turns_before", "jaw_began",
             "others_before", "others_began", "place", "called", "creep", "load", "time", "p_age", "p_landed_after", "shove_in", "shove_left", "floored", "up_for", "limit",
-            "on_feet", "k_age", "k_set_off", "k_paid", "k_out", "k_counted", "k_told", "k_landed_after", "since_kick",
+            "on_feet", "k_age", "k_set_off", "k_paid", "k_out", "k_off", "k_counted", "k_told", "k_landed_after", "since_kick",
             "since_kicked")}
         for w, world in enumerate(worlds):
             host["knocked_out"][w] = world.knocked_out
@@ -195,7 +179,7 @@ def load_practice(gpu: PairGpu, worlds) -> None:
                 # Its kick (`pair_env.Kick`).
                 kick = side.kick
                 host["k_on"][w, k] = kick is not None
-                host["k_force"][w, k] = host["k_touch"][w, k] = 0.0
+                host["k_force"][w, k] = host["k_touch"][w, k] = host["k_head"][w, k] = 0
                 host["foot_then"][w, k], host["foot_speed"][w, k] = side.foot_then, side.foot_speed
                 host["k_meets"][w, k] = 0 if kick is None else kick.meets
                 torch_state["since_kick"][w, k], torch_state["since_kicked"][w, k] = side.since_kick, side.since_kicked
@@ -204,8 +188,9 @@ def load_practice(gpu: PairGpu, worlds) -> None:
                     landed = kick.landed_after is not None
                     host["k_landed"][w, k], host["k_steps"][w, k], host["k_push"][w, k] = landed, kick.steps, kick.push
                     host["k_speed"][w, k], host["k_up"][w, k] = kick.landed_speed, kick.landed_up
+                    host["k_hit"][w, k], host["k_past"][w, k], host["k_headed"][w, k] = kick.hit, kick.past, kick.headed
                     torch_state["k_landed_after"][w, k] = kick.landed_after if landed else 0.0
-                    for name in ("age", "set_off", "paid", "out", "counted", "told"):
+                    for name in ("age", "set_off", "paid", "out", "off", "counted", "told"):
                         torch_state[f"k_{name}"][w, k] = getattr(kick, name)
                 # Blows on this fighter waiting to be measured.
                 host["blow_on"][w, k] = 0
@@ -437,7 +422,7 @@ def practice_key(folder: Path, starting: dict, **how) -> str:
 
 
 def lockstep(args) -> int:
-    policy = KickedActions(args.policy, 77, args.kick, args.folder) if args.kick else PolicyActions(args.policy, 77)
+    policy = PolicyActions(args.policy, 77)
     bad, _ = lockstep_check(args.folder, policy, args.worlds, args.actions, args.pay,
                             args.key_rate, quiet=False)
     return 1 if bad else 0
@@ -723,8 +708,6 @@ def main():
     p.add_argument("--punch-creep", type=float, default=0.0, help="how far a punch leaves a fighter ahead of its place (pair_env.PUNCH_CREEP)")
     p.add_argument("--mashers", action="store_true", help="players among them who mash the punches (pair_env.PLAYERS_MASHING)")
     p.add_argument("--kicks", action="store_true", help="the fighters kick, with kickers among the players (pair_env.KICKS)")
-    p.add_argument("--kick", type=Path, help="with --kicks and --lockstep: a kick (kick_search.py's JSON) laid over the answers of an AI "
-                                              "that knows none")
     p.add_argument("--rises", type=float, metavar="SHARE",
                    help="practice going on after a fall, this share of fighters beginning on the floor (pair_env.RISES)")
     args = p.parse_args()

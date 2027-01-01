@@ -116,6 +116,71 @@ fn hinge_drive(hinge: Hinge) -> (f64, f64) {
     (stiffness, strength)
 }
 
+/// The most the muscles across `hinge` give in the strongest people who ever lived, in
+/// newton metres: turning it against `hinge_range`'s positive way, then along it
+/// (`JointDrive::each_way`'s order for a fighter facing right), what a fighter's give with
+/// `Materials::best_people` 1.
+///
+/// The legs' by the muscles of the strongest man whose were measured, who held the deadlift's
+/// record with 500 kg (Balshaw et al. 2024, doi:10.1152/japplphysiol.00342.2024, table 2):
+/// beside untrained men's, 2.1 times as much muscle presses his thigh back, 1.65 lifts it,
+/// 2.0 to 2.3 straightens his knee, over an arm 18% longer, 2.1 bends it, 2.2 pushes his foot
+/// down and 1.5 lifts it. His hips' and his back's by what lifting takes: 1,047 and 988 N·m
+/// at both hips and at the lower back on average in the strongest class of a national
+/// powerlifting championship (Cholewicki et al. 1991); a bar of 510 kg, the record since
+/// 2025, 30 cm ahead of the hips takes 1,500 and the lifter's own trunk some 300 more, as a
+/// sum of two hips and, straight above them, of one back. His arms could not be measured,
+/// too thick for the scanner, and by the authors' word may have been further off the others'
+/// than his legs: the shoulders', elbows', hands' and neck's are 2.2 to 2.9 times a healthy
+/// man's, an estimate; the elbow's is what curling 114 kg with both arms takes, a strict
+/// curl's record.
+fn strongest(hinge: Hinge) -> [f64; 2] {
+    match hinge {
+        // Bending it forward; straightening it, and back.
+        Hinge::Back | Hinge::Mid => [350.0, 1500.0],
+        Hinge::Neck | Hinge::Head => [110.0, 110.0],
+        Hinge::Shoulder(_) => [250.0, 250.0],
+        Hinge::Elbow(_) => [190.0, 190.0],
+        Hinge::Wrist(_) => [40.0, 40.0],
+        // Pressing the thigh back; lifting it.
+        Hinge::Hip(_) => [800.0, 270.0],
+        // Bending the knee; straightening it.
+        Hinge::Knee(_) => [270.0, 600.0],
+        // Pushing the foot down; lifting it.
+        Hinge::Ankle(_) => [370.0, ANKLE_STRENGTH],
+    }
+}
+
+/// The fastest the muscles across `hinge` turn it in the quickest people ever measured, in
+/// radians a second, what a fighter's do with `Materials::best_people` 1 (`fastest`, a healthy
+/// man's). Muscles give nothing at all there, so it lies above the speeds that joints reach in
+/// the quickest movements there are.
+///
+/// The knee's over the shank's 33 as a footballer's instep meets the ball (Kellis and Katis
+/// 2007, J Sports Sci Med 6:154), the hips' over the 31 that fits what soldiers' gave at four
+/// speeds: 362, 281, 217 and 208 N·m pressing the thigh back at 30, 120, 240 and 300 degrees
+/// a second and 186, 143, 109 and 94 lifting it (Vagner et al. 2019,
+/// doi:10.2478/hukin-2019-0063, table 1), where a healthy fighter's give 169, 110, 68 and 54
+/// either way. The arms' over the 27 and 38 that bring this body's arm to the speeds of the
+/// athletes tested by Jessop and Pain 2016 (`fatigue::SHOULDER_FASTEST`), as throwers' elbows
+/// open faster than any; the rest, which no one measured so, half as fast again as built.
+fn quickest(hinge: Hinge) -> f64 {
+    match hinge {
+        Hinge::Shoulder(_) => 35.0,
+        Hinge::Elbow(_) => 50.0,
+        Hinge::Wrist(_) => 60.0,
+        Hinge::Knee(_) => 45.0,
+        Hinge::Hip(_) => 35.0,
+        Hinge::Ankle(_) => 30.0,
+        Hinge::Back | Hinge::Mid => 15.0,
+        Hinge::Neck | Hinge::Head => 18.0,
+    }
+}
+
+/// How many times a healthy man's strength the strongest people's shoulder blades' muscles
+/// have, and those that turn the trunk (`strongest`).
+pub(super) const STRONGEST_SHOULDERS: f64 = 2.5;
+
 /// How far past its angle in the stance the muscles across `hinge` are aimed, in
 /// radians in the window's angles for a fighter facing right, so that the weight they
 /// carry there leaves the joint at that angle. A person sets the muscles holding a limb
@@ -1058,8 +1123,18 @@ fn add_side_skeleton(
         (-(high - turned), -(low - turned))
     };
     let drive_of = |hinge: Hinge, limb: Limb| {
-        let (stiffness, max_torque) = hinge_drive(hinge);
+        let (stiffness, healthy) = hinge_drive(hinge);
         let aim = stance_aim(hinge);
+        // How strong its muscles are each way, between a healthy man's and the strongest
+        // people's; `max_torque` is the stronger way's, so that what tires and firms up
+        // goes by shares of it.
+        let best = materials.best_people;
+        let each = strongest(hinge).map(|most| healthy + best * (most - healthy));
+        let max_torque = if best > 0.0 {
+            each[0].max(each[1])
+        } else {
+            healthy
+        };
         // What holding the stance asks of its muscles, either way.
         let holds = stiffness * aim / max_torque;
         // An ankle whose muscles push the toes down and pull them up with
@@ -1067,6 +1142,7 @@ fn add_side_skeleton(
         // faces right, so pushing the toes down turns the foot with positive
         // torque in the window's angles: the first way of `muscles`.
         let each_way = match hinge {
+            _ if best > 0.0 => Some(each),
             Hinge::Ankle(_)
                 if materials.ankle_push_strength != max_torque
                     || materials.ankle_lift_strength != max_torque =>
@@ -1089,7 +1165,7 @@ fn add_side_skeleton(
             },
             muscles: tiring_muscles(hinge),
             each_way,
-            fastest: fastest(hinge),
+            fastest: fastest(hinge) + best * (quickest(hinge) - fastest(hinge)),
             // Built holding its guard.
             activation: [holds, -holds].map(|share| share.clamp(0.0, 1.0)),
             ..JointDrive::default()

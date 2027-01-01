@@ -1,14 +1,15 @@
-//! The push kick (the user, 2026-12-31: "we need to start teaching our fighters how
-//! to do some ... leg strikes"): the lead leg's, straight at the other fighter's
-//! belly, the one kick a side view shows as it is.
+//! Strikes with the legs (the user, 2026-12-31: "we need to start teaching our fighters
+//! how to do some ... leg strikes"): at a kick's key a fighter strikes with whichever leg,
+//! and however, his AI found to do the most damage. It found that by itself, shown none
+//! (the user, 2027-01-01: "just allow AI to find the good strikes by itself").
 //!
-//! From its key until its foot is down again the kicking leg, and it alone, meets
-//! the other fighter's trunk bone on bone, and once it has landed there his thighs
-//! too, through which the foot slid down off the belly. On its way up it passes them,
-//! as legs do (`mover::Stands::Leg`): his front leg stands beside its way, not in it.
-//! Each part of the leg meets them only once it is clear of them, as an arm does that
-//! begins to punch while it lies across the other (`World::note_passing_parts`): met
-//! while it lay in his thigh, that threw the leg out the way it had come from.
+//! From the key until both feet are down again his legs meet the other fighter's trunk
+//! bone on bone, and once one has landed there his thighs too, through which a foot slid
+//! down off the belly. On their way up they pass them, as legs do
+//! (`mover::Stands::Leg`): his front leg stands beside their way, not in it. Each part of
+//! a leg meets them only once it is clear of them, as an arm does that begins to punch
+//! while it lies across the other (`World::note_passing_parts`): met while it lay in his
+//! thigh, that threw the leg out the way it had come from.
 //!
 //! What meets are the skeletons' own shapes (`skeleton::contacts`), by the rule by
 //! which the AI's practice has them meet (MuJoCo's contacts; `pair_env.KICKS`,
@@ -29,16 +30,13 @@ use super::*;
 use crate::profile::Side;
 use crate::skeleton::{Contact, Fighter, Model};
 
-/// The leg that kicks.
-pub(super) const KICKS_WITH: Side = Side::Lead;
-
 /// How long a kick goes out undisturbed, in seconds from its key: every other key waits
 /// so long for it, a step's too, since the fighter stands on one leg meanwhile
 /// (`pair_env.KICK_GOES_OUT`).
 const GOES_OUT: f64 = 0.4;
-/// How far over where it is in the stance, in body heights, the middle of the kicking
-/// foot goes for the kick to have set off, and back within for it to be over
-/// (`KICK_SET_OFF`, `KICK_BACK`); how long a kick waits for its foot to set off, and
+/// How far over where it is in the stance, in body heights, the middle of a foot goes for
+/// the kick to have set off, and back within, both of them, for it to be over
+/// (`KICK_SET_OFF`, `KICK_BACK`); how long a kick waits for a foot to set off, and
 /// lasts at most, in seconds (`KICK_WAITS`, `KICK_MOST`).
 const SET_OFF: f64 = 0.08;
 pub(super) const BACK: f64 = 0.03;
@@ -46,8 +44,8 @@ const WAITS: f64 = 0.6;
 pub(super) const MOST: f64 = 1.2;
 
 /// What of a kick's skeletons touches what, as MuJoCo's bits (`Shape::bits`): each
-/// fighter's trunk, and his leg once its kick has landed. Neither is the floor's (1),
-/// nor asked for by anything but the other's kicking leg, and his thighs.
+/// fighter's trunk, and his legs once his kick has landed. Neither is the floor's (1),
+/// nor asked for by anything but the other's kicking legs, and his thighs.
 const TRUNK: [u32; 2] = [2, 16];
 const LANDED: [u32; 2] = [128, 256];
 const FLOOR: u32 = 1;
@@ -58,19 +56,20 @@ pub(super) struct Kick {
     /// Seconds since its key, counted by the AI's actions as in its practice.
     age: f64,
     set_off: bool,
-    /// How old it was as its foot landed, if it has.
+    /// How old it was as it landed, if it has.
     landed: Option<f64>,
     /// What it has pushed the other fighter away with since, in newton seconds.
     pushed: f64,
-    /// How fast the foot went over the last substep, in metres a second.
+    /// How fast the faster foot went over the last substep, in metres a second.
     foot_speed: f64,
-    /// What each part of the leg meets by now, in the order of `KickShapes::leg`.
+    /// What each part of the legs meets by now, in the order of `KickShapes::legs`.
     meets: [Meets; PARTS],
 }
 
 /// How many parts of a leg touch things: the thigh, the shin, the heel, the ball and the
-/// toes.
-const PARTS: usize = 5;
+/// toes; and of both.
+const LEG_PARTS: usize = 5;
+const PARTS: usize = 2 * LEG_PARTS;
 
 /// What a part of a kicking leg meets of the other fighter (`pair_env.Kick.meets`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -84,7 +83,7 @@ enum Meets {
 }
 
 impl Kick {
-    /// What part `part` of the leg meets.
+    /// What part `part` of the legs meets.
     fn meets(&self, part: usize) -> Meets {
         self.meets.get(part).copied().unwrap_or_default()
     }
@@ -104,8 +103,8 @@ impl Kick {
 /// (`Model::shapes`).
 #[derive(Clone, Debug, Default)]
 pub(super) struct KickShapes {
-    /// The kicking leg's thigh, then its shin and what is under its foot.
-    leg: Vec<usize>,
+    /// The lead leg's thigh, its shin and what is under its foot, then the rear leg's.
+    legs: Vec<usize>,
     /// The trunk's front, from the pelvis to the neck. (The head meets a leg as it
     /// meets every limb, `clash.rs`.)
     trunk: Vec<usize>,
@@ -122,16 +121,18 @@ impl KickShapes {
                 .collect()
         };
         let bone = |index: usize| format!("bone{}", index - first);
-        let side = KICKS_WITH.index();
-        let mut leg = named(&|name| name == bone(rig.thighs[side]));
-        leg.extend(named(&|name| name == bone(rig.shins[side])));
-        let sole = format!("sole{}_", rig.feet[side] - first);
-        leg.extend(named(&|name| name.starts_with(&sole)));
+        let mut legs = Vec::with_capacity(PARTS);
+        for side in [Side::Lead, Side::Rear].map(Side::index) {
+            legs.extend(named(&|name| name == bone(rig.thighs[side])));
+            legs.extend(named(&|name| name == bone(rig.shins[side])));
+            let sole = format!("sole{}_", rig.feet[side] - first);
+            legs.extend(named(&|name| name.starts_with(&sole)));
+        }
         let spine = [&[rig.pelvis, rig.cervical][..], &rig.spine.bones[..]].concat();
         let trunk = spine.into_iter().map(bone).collect::<Vec<_>>();
         let thighs = rig.thighs.map(bone);
         Self {
-            leg,
+            legs,
             trunk: named(&|name| trunk.iter().any(|bone| bone == name)),
             thighs: named(&|name| thighs.iter().any(|bone| bone == name)),
         }
@@ -152,7 +153,7 @@ impl KickShapes {
         for &shape in &self.trunk {
             touch(shape, TRUNK[f], 0);
         }
-        for (part, &shape) in self.leg.iter().enumerate() {
+        for (part, &shape) in self.legs.iter().enumerate() {
             match kick.map_or(Meets::Nothing, |kick| kick.meets(part)) {
                 Meets::Nothing => touch(shape, 0, 0),
                 Meets::Trunk => touch(shape, 0, TRUNK[other]),
@@ -165,18 +166,20 @@ impl KickShapes {
         }
     }
 
-    /// Whether `shape` is of the shin or the foot, whose push on a trunk is the kick's.
-    fn strikes(&self, shape: usize) -> bool {
-        self.leg.iter().skip(1).any(|&of| of == shape)
+    /// Which part of the legs `shape` is, if it is of a shin or a foot, whose touch on a
+    /// trunk is a landing.
+    fn strikes(&self, shape: usize) -> Option<usize> {
+        (self.legs.iter().position(|&of| of == shape)).filter(|part| part % LEG_PARTS != 0)
     }
 }
 
 /// What a kick does to the other fighter over a substep, in newtons: its push along the
-/// way the kicker faces, and which shape of his trunk its foot or shin touches, and where.
+/// way the kicker faces, and which shape of his trunk a foot or a shin touches, where, and
+/// which part of the legs that is.
 #[derive(Clone, Copy, Debug, Default)]
 struct Push {
     away: f64,
-    touches: Option<(usize, [f64; 2])>,
+    touches: Option<(usize, [f64; 2], usize)>,
 }
 
 /// What `contacts` say of the kick of fighter `f`, facing `facing`, with `mine` against
@@ -199,16 +202,19 @@ fn push_of(
         } else {
             (contact.on.1, from.1, -1.0)
         };
-        // (All that the leg does to all of him: a foot between his trunk and his thigh
+        // (All that the legs do to all of him: a foot between his trunk and his thigh
         // pushes the one as hard as it holds the other back.)
-        if !mine.leg.contains(&leg) {
+        if !mine.legs.contains(&leg) {
             continue;
         }
         let [along, across, _] = contact.push;
         push.away += way * facing * (contact.way[0] * along + contact.across()[0] * across);
-        let strikes = mine.strikes(leg) && theirs.trunk.contains(&trunk);
-        if strikes && along > 0.0 && push.touches.is_none() {
-            push.touches = Some((trunk, contact.place));
+        if let (Some(part), true, None) = (
+            mine.strikes(leg).filter(|_| along > 0.0),
+            theirs.trunk.contains(&trunk),
+            push.touches,
+        ) {
+            push.touches = Some((trunk, contact.place, part));
         }
     }
     push
@@ -233,14 +239,18 @@ impl World {
         }
     }
 
-    /// Follows fighter `body`'s kick, at the start of an action of its AI: over once its
-    /// foot, having set off, is back down, or once it has waited, or lasted, too long.
+    /// Follows fighter `body`'s kick, at the start of an action of its AI: over once a
+    /// foot having set off is back down and both stand, or once it has waited, or lasted,
+    /// too long.
     pub(super) fn follow_kick(&mut self, body: usize) {
         let Some(mut kick) = self.kicking(body).copied() else {
             return;
         };
         kick.age += action_seconds(self);
-        let up = read_fighter(self, body).feet[KICKS_WITH.index()].1 - STANCE_FOOT;
+        let feet = read_fighter(self, body).feet;
+        let up = (0..2)
+            .map(|side| feet[side].1 - STANCE_FEET[side])
+            .fold(f64::MIN, f64::max);
         let over = if kick.set_off {
             up < BACK
         } else {
@@ -252,8 +262,8 @@ impl World {
 
     /// Notes what each kick did over the substep `h` long just solved, `share` of the
     /// step: its push, and its landing, counted as a punch's is
-    /// (`World::landed_punches`), when its foot or its shin first touches the other's
-    /// trunk with the foot having come fast enough to land.
+    /// (`World::landed_punches`), when a foot or a shin first touches the other's trunk, a
+    /// foot having come fast enough to land.
     pub(super) fn note_kicks(&mut self, h: f64, share: f64) {
         if (0..self.bodies.len()).all(|body| self.kicking(body).is_none()) {
             return;
@@ -276,7 +286,7 @@ impl World {
                     &one.fighters[f].kick,
                     &theirs.kick,
                 );
-                if let (Some((shape, place)), None, true) =
+                if let (Some((shape, place, part)), None, true) =
                     (push.touches, kick.landed, kick.foot_speed > LANDING_SPEED)
                 {
                     kick.landed = Some(kick.age);
@@ -284,7 +294,9 @@ impl World {
                     let struck = (theirs.bone_on(link))
                         .map_or(Struck::Body, |bone| self.part_of_fighter(theirs.body, bone));
                     let foot = &one.solved.fighters[f];
-                    let sole = foot.model.shapes[one.fighters[f].kick.leg[2]].link;
+                    // (Of the leg that touches: its heel.)
+                    let heel = one.fighters[f].kick.legs[part - part % LEG_PARTS + 2];
+                    let sole = foot.model.shapes[heel].link;
                     let landed = LandedPunch {
                         by: body,
                         kind: PunchKind::Kick,
@@ -302,9 +314,9 @@ impl World {
                 if kick.landed.is_some() {
                     kick.pushed += push.away * h;
                 }
-                // Each part of the leg meets his trunk once it is clear of it, and his
+                // Each part of the legs meets his trunk once it is clear of it, and his
                 // thighs, once the kick has landed and it is clear of them.
-                for (part, &shape) in one.fighters[f].kick.leg.iter().enumerate() {
+                for (part, &shape) in one.fighters[f].kick.legs.iter().enumerate() {
                     let clear = |of: &[usize]| {
                         (of.iter()).all(|&theirs| one.solved.clear((f, shape), (g, theirs)))
                     };
@@ -321,7 +333,10 @@ impl World {
                 }
             }
             let foot = (self.bodies[body].fighter.as_ref()).map_or(0.0, |rig| {
-                one.fighters[f].went(rig.feet[KICKS_WITH.index()])
+                rig.feet
+                    .map(|foot| one.fighters[f].went(foot))
+                    .into_iter()
+                    .fold(0.0, f64::max)
             });
             kick.foot_speed = foot / h * self.mm_per_px() * 0.001;
             self.set_kick(body, Some(kick));
@@ -330,6 +345,6 @@ impl World {
     }
 }
 
-/// How high the middle of the lead foot's bone stands in the stance, in body heights, as
-/// the practice reads it (`PairPractice.stance_foot`).
-pub(super) const STANCE_FOOT: f64 = 0.0217;
+/// How high the middle of each foot's bone stands in the stance, the lead one's and the
+/// rear one's, in body heights, as the practice reads them (`PairPractice.stance_feet`).
+pub(super) const STANCE_FEET: [f64; 2] = [0.0217, 0.0390];

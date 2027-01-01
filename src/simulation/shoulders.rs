@@ -722,6 +722,12 @@ impl World {
         (0..self.shoulders.len()).flat_map(|index| [(index, 0), (index, 1)])
     }
 
+    /// How many times a healthy man's strength a fighter's shoulder blades' muscles have, and
+    /// those that turn its trunk (`Materials::best_people`).
+    pub(super) fn shoulders_strong(&self) -> f64 {
+        1.0 + self.materials.best_people * (super::fighter::STRONGEST_SHOULDERS - 1.0)
+    }
+
     /// How hard the muscles of shoulders `index` push each along the chest over the
     /// coming substep `h` long, in newtons, slid `slid` metres from where they were
     /// built and going `speed` metres a second.
@@ -733,7 +739,7 @@ impl World {
         h: f64,
     ) -> [f64; 2] {
         let body = self.shoulders[index].body;
-        let tone = self.muscle_strength(body) * self.rock_tone(body);
+        let tone = self.muscle_strength(body) * self.rock_tone(body) * self.shoulders_strong();
         let arms = [0, 1].map(|side| {
             let joint = &self.bone_joints[self.shoulders[index].sides[side].joint];
             if self.muscles_let_go(body, joint.drive.limb) {
