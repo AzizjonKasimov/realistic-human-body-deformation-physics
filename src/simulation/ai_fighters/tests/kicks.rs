@@ -540,15 +540,18 @@ fn print_kicks_in_fights() {
         let these: Vec<&FightKick> = kicks.iter().filter(|kick| of(kick)).collect();
         let landed: Vec<&&FightKick> = these.iter().filter(|kick| kick.landed.is_some()).collect();
         let low = landed.iter().filter(|kick| kick.low > kick.hit);
+        // (A foot that slides over his shorts after he got out of its way is no low blow.)
+        let hard = low.clone().filter(|kick| kick.low >= 20.0).count();
         let fair: Vec<f64> = (landed.iter())
             .filter(|kick| kick.hit >= kick.low)
             .map(|kick| kick.hit)
             .collect();
         println!(
-            "  {name:<32} {:4} kicks, {:3.0}% land, {:3.0}% of those below the belt; the others drive in {:3.0} J, {:2.0}% over 60 J; {} put him down",
+            "  {name:<32} {:4} kicks, {:3.0}% land, {:3.0}% of those below the belt, {:2.0}% with 20 J or more; the others drive in {:3.0} J, {:2.0}% over 60 J; {} put him down",
             these.len(),
             100.0 * landed.len() as f64 / these.len().max(1) as f64,
             100.0 * low.count() as f64 / landed.len().max(1) as f64,
+            100.0 * hard as f64 / landed.len().max(1) as f64,
             fair.iter().sum::<f64>() / fair.len().max(1) as f64,
             100.0 * fair.iter().filter(|&&hit| hit > 60.0).count() as f64 / fair.len().max(1) as f64,
             these.iter().filter(|kick| kick.felled).count(),

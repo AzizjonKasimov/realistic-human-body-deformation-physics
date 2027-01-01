@@ -144,6 +144,11 @@ KICK_PAY = 1.0
 # (`kick_share`), as a referee takes a point for a low blow: earning only nothing by them, an AI whose kicks from
 # its stance all landed in the belly still threw 12 in 100 of a fight's at his shorts, on the move or too near.
 BELOW_THE_BELT, FOUL = 2, 20.0
+# How many times what it would earn in the belly a hit there costs the kicker, and with `HIT_COST` the one he kicks
+# (`ppo.py --low-cost`). At 1, one who leans out of a kick's way took it on his shorts as gladly as in the belly, and of
+# the kicks that landed in whole fights 8 in 100 drove 20 J or more in there, 2 before he had learned to (run def_b,
+# 2027-01-01). Real fighters guard nothing better.
+LOW_COST = 1.0
 KICK_SOON, KICK_LATE = 0.6, 0.9
 # And both feet on the floor again soon after the hit earn this share of what it earned, as a fist back at its
 # guard does (`fighter_env.BACK_PAY`, `back_share`: in full within 0.3 s of it, nothing from 0.8 s;
@@ -454,13 +459,14 @@ def kick_share(hit: float, low: float, foul: float) -> float:
     """How much of a knockout's pay a leg's hit of `hit` joules on the body earns (`KICK_FULL_HIT`), with `foul`
     newton seconds of push below the belt (`FOUL`), less what its hit of `low` joules there costs."""
     of = lambda joules: min(max(joules, 0.0) / KICK_FULL_HIT, KICK_HARDEST)  # noqa: E731
-    return of(hit) * min(max(1.0 - foul / FOUL, 0.0), 1.0) - of(low)
+    return of(hit) * min(max(1.0 - foul / FOUL, 0.0), 1.0) - LOW_COST * of(low)
 
 
 def harm_share(hit: float, low: float) -> float:
     """How much of a knockout's pay a leg's hit of `hit` joules on the body, and `low` below the belt, costs the one it
     lands on, at a `HIT_COST` of 1."""
-    return sum(min(max(joules, 0.0) / KICK_FULL_HIT, KICK_HARDEST) for joules in (hit, low))
+    of = lambda joules: min(max(joules, 0.0) / KICK_FULL_HIT, KICK_HARDEST)  # noqa: E731
+    return of(hit) + LOW_COST * of(low)
 
 
 def cube_share(turn: float, after: float) -> float:

@@ -547,6 +547,9 @@ def main():
     parser.add_argument("--hit-cost", type=float, default=0.0, metavar="SHARE",
                         help="what a hit costs the one it lands on, as a share of what the same harm pays the one who struck, so that "
                              "an AI learns to keep out of it (pair_env.HIT_COST; 0: nothing, as before 2027-01-01)")
+    parser.add_argument("--low-cost", type=float, default=1.0, metavar="TIMES",
+                        help="with --kicks: how many times what it would earn in the belly a kick's hit below the belt costs the kicker, and "
+                             "with --hit-cost the one kicked (pair_env.LOW_COST)")
     parser.add_argument("--up-pay", type=float, default=0.0,
                         help="what every action on its feet earns besides, so that with --hit-cost falling down is no way out (pair_env.UP_PAY)")
     parser.add_argument("--guard-school", action="store_true",
@@ -735,7 +738,7 @@ def main():
     pair_env.EYES, pair_env.ENDS = args.eyes, args.ends
     pair_env.CROWDING, pair_env.PLACES = args.crowding, args.places
     pair_env.PLACE_COST, pair_env.HURTS = args.place_cost, args.hurts
-    pair_env.HIT_COST, pair_env.UP_PAY = args.hit_cost, args.up_pay
+    pair_env.HIT_COST, pair_env.UP_PAY, pair_env.LOW_COST = args.hit_cost, args.up_pay, args.low_cost
     pair_env.TIRING, pair_env.TIRED_ARMS, pair_env.PUNCH_CREEP = args.tiring, args.tired_arms, args.punch_creep
     if args.near_starts:
         pair_env.START_SPACINGS = pair_env.NEAR_SPACINGS

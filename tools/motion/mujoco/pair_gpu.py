@@ -2132,7 +2132,7 @@ class PairGpu:
             # What the kicks to their bodies cost the two (`pair_env.HIT_COST`).
             landed = kick & (s["k_landed"] > 0)
             drove = (s["k_most"] / pe.KICK_FULL_HIT).clamp(0.0, pe.KICK_HARDEST)
-            harm = torch.where(landed, drove.sum(-1), self.k_cost)
+            harm = torch.where(landed, drove[..., 0] + pe.LOW_COST * drove[..., 1], self.k_cost)
             paid = paid - self.hit_cost * fe.LANDING_PAY * pe.KICK_PAY * (harm - self.k_cost).flip(1)
             self.k_cost = harm
         out = reach.gather(2, hand_row[..., None])[..., 0] - self.p_guard
@@ -2162,7 +2162,7 @@ class PairGpu:
             self.k_out = self.k_out + gained
             paid = paid + fe.LANDING_PAY * self.kick_toward * gained * late(self.k_age)
             fair = (1.0 - s["k_fouled"] / pe.FOUL).clamp(0.0, 1.0)
-            share = torch.where(landed, drove[..., 0] * fair - drove[..., 1], self.k_paid)
+            share = torch.where(landed, drove[..., 0] * fair - pe.LOW_COST * drove[..., 1], self.k_paid)
             paid = paid + torch.where(landed, fe.LANDING_PAY * pe.KICK_PAY * (share - self.k_paid) * late(self.k_landed_after), 0.0)
             self.k_paid = share
             # Both feet stand again, and the kick is over (`_follow_kick`): soon after the hit, it earns a share
