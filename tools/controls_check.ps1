@@ -79,12 +79,14 @@ $pads = @(
     @{ right = @{ stick = 1 }; left = @{ button = 14 }; punch = @{ button = 6 }; kick = @{ button = 5 }; block = @{ button = 4 } },
     @{ left = @{ stick = -1 }; right = @{ button = 15 }; punch = @{ button = 2 }; kick = @{ button = 3 }; block = @{ button = 4 } }
 )
-# Which button takes a fighter in toward the other, and back: the two stand as they
-# began, the left one on the left.
-$ways = @(
-    @{ in = "right"; back = "left" },
-    @{ in = "left"; back = "right" }
-)
+# The button that takes `$Fighter` in toward the other now, or back: a kick that put one
+# down may have had them pass each other since they began.
+function Get-Way([int]$Fighter, [string]$Move) {
+    $stands = Invoke-PageScript $page "return window.__fightStands;"
+    $right = [double]$stands[1 - $Fighter] -gt [double]$stands[$Fighter]
+    if ($Move -eq "back") { $right = -not $right }
+    return $(if ($right) { "right" } else { "left" })
+}
 
 # Notes what a page throws, or logs as an error or a warning.
 function Watch-Console($Session, [string]$Whose) {
@@ -185,7 +187,7 @@ function Get-Landed([string]$Control, [int]$Fighter) {
 # Holds a step until it has carried the fighter `$Far` body heights its way,
 # or, stepping in, to where its punches reach. Says how far it went.
 function Test-Step([string]$Control, [int]$Fighter, [string]$Move, [double]$Far) {
-    $button = $ways[$Fighter][$Move]
+    $button = Get-Way $Fighter $Move
     $way = if ($button -eq "right") { 1 } else { -1 }
     $from = [double](Invoke-PageScript $page "return window.__fightStands[$Fighter];")
     $deadline = (Get-Date).AddSeconds($patience)
@@ -194,13 +196,13 @@ function Test-Step([string]$Control, [int]$Fighter, [string]$Move, [double]$Far)
         Start-Sleep -Milliseconds 50
         $left, $right = Invoke-PageScript $page "return window.__fightStands;"
         $went = (@($left, $right)[$Fighter] - $from) * $way
-        $there = $went -ge $Far -or ($Move -eq "in" -and $went -ge $aStep -and $right - $left -lt 0.5)
+        $there = $went -ge $Far -or ($Move -eq "in" -and $went -ge $aStep -and [Math]::Abs($right - $left) -lt 0.5)
     } while (-not $there -and (Get-Date) -lt $deadline)
     Set-Move $Control $Fighter $button $false
     # The step ends before the next move.
     Start-Sleep -Milliseconds 400
     if ($went -lt $aStep) {
-        $problems.Add(("{0}, {1} fighter: {2} held for {3} s carried it {4:N2} body heights its way, less than a step." -f $Control, $sides[$Fighter], $Move, $patience, $went))
+        $problems.Add(("{0}, {1} fighter: {2} held for {3} s carried it {4:N2} body heights its way, less than a step (from {5:N2} from the middle; now they stand at {6:N2} and {7:N2})." -f $Control, $sides[$Fighter], $Move, $patience, $went, $from, $left, $right))
     }
     return $went
 }
@@ -225,7 +227,7 @@ function Test-Strike([string]$Control, [int]$Fighter, [string]$Move) {
 
 # Holds the block and, behind it, a step back, which does not go while it is held.
 function Test-Block([string]$Control, [int]$Fighter) {
-    $button = $ways[$Fighter].back
+    $button = Get-Way $Fighter "back"
     if ($Control -eq "phones") {
         Send-Finger $phones[$Fighter] ".key[data-button=block]", ".key[data-button=$button]"
     } else {
@@ -252,6 +254,13 @@ function Test-Block([string]$Control, [int]$Fighter) {
 # Every move of both fighters on one of the controls.
 function Test-Control([string]$Control, [string]$Named) {
     $before = $problems.Count
+    # Each begins with the two where a fight begins: after the control before it they may stand at
+    # the ropes, or as near as two stand, where a step has nowhere to go.
+    foreach ($type in "keyDown", "keyUp") {
+        Invoke-Cdp $page "Input.dispatchKeyEvent" @{ type = $type; key = "r"; code = "KeyR"; windowsVirtualKeyCode = 82; nativeVirtualKeyCode = 82 } | Out-Null
+        Start-Sleep -Milliseconds 50
+    }
+    Start-Sleep -Milliseconds 1800
     $went = foreach ($fighter in 0, 1) {
         $in = Test-Step $Control $fighter "in" 0.9
         foreach ($strike in "punch", "kick") {

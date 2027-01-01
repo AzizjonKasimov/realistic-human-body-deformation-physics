@@ -682,8 +682,14 @@ return await new Promise(done => {
         # the computer opponent would follow the left fighter in and out and
         # take its room. The page counts fight-two-players the first time.
         $friendEarly = (Get-Counted) -contains "fight-two-players"
+        # (Held until he is there: from close to the left fighter it takes a few steps.)
         Send-Key "keyDown" "ArrowRight" "ArrowRight" 39
-        Wait-Page 1.5
+        $there = (Get-Date).AddSeconds(6)
+        do {
+            Wait-Page 0.5
+            $stands = Get-Stands
+            if ($null -ne $stands) { Write-Verbose ("the friend's fighter at {0:N2}, the left one at {1:N2}" -f $stands[1], $stands[0]) }
+        } while ($null -ne $stands -and $stands[1] -lt 0.55 -and (Get-Date) -lt $there)
         Send-Key "keyUp" "ArrowRight" "ArrowRight" 39
         $friend = $null
         if ($friendEarly) {
@@ -709,6 +715,7 @@ return await new Promise(done => {
             $in = Measure-Walk $edge 0.5 5
             Send-Key "keyUp" "d" "KeyD" 68
             Wait-Page 0.8
+            Write-Verbose ("D held took him from {0:N2} by {1:N2}, the friend's fighter at {2:N2}" -f $edge, $in, (Get-Stands)[1])
             if ($in -lt 0.42) {
                 $problems.Add(("D held for 5 s carried the fighter {0:N2} body heights in, no farther than one step does (from {1:N2} body heights from the middle, the other fighter at {2:N2})." -f $in, $edge, (Get-Stands)[1]))
             }
