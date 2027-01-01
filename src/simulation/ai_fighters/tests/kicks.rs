@@ -371,6 +371,10 @@ struct FightKick {
     apart: f64,
     coming: f64,
     at_the_fallen: bool,
+    /// How much of their strength the kicker's legs had then, hurt by a kick or dazed by a punch,
+    /// and whether the other was kicking too.
+    legs: f64,
+    both: bool,
     /// What it landed on first, if it landed, and how high up he was touched there.
     landed: Option<Struck>,
     hit: f64,
@@ -408,6 +412,8 @@ fn kicks_of_a_fight(seed: u64, steps: usize) -> Vec<FightKick> {
                     apart: fighters_apart(&world),
                     coming: (hips[body] - hips_before[body]) * METRES / world.materials.fixed_dt,
                     at_the_fallen: world.fighter_fallen(1 - body),
+                    legs: world.rock_tone(body) * world.winded_tone(body, Limb::LeftLeg),
+                    both: world.kicking(1 - body).is_some(),
                     ..FightKick::default()
                 });
             }
@@ -492,6 +498,18 @@ fn print_kicks_in_fights() {
             !kick.at_the_fallen && kick.apart >= near[0] && kick.apart < near[1]
         });
     }
+    for (name, from, to) in [
+        ("whole", 0.999, 1.1),
+        ("a little weak", 0.8, 0.999),
+        ("weak", 0.0, 0.8),
+    ] {
+        line(format!("the kicker's legs {name}"), &|kick| {
+            !kick.at_the_fallen && kick.legs >= from && kick.legs < to
+        });
+    }
+    line("as the other kicks too".into(), &|kick| {
+        !kick.at_the_fallen && kick.both
+    });
     for (name, from, to) in [
         ("going back", -9.0, -0.2),
         ("standing", -0.2, 0.2),

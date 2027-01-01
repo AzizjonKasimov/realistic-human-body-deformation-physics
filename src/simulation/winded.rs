@@ -32,8 +32,8 @@ use crate::profile::Hinge;
 
 /// The least energy a blow drives into a belly or a chest for it to hurt, in joules, and the
 /// energy that hurts as much as a blow can, as `Materials::body_blow_felt` and
-/// `body_blow_full` are built. A jab to the body (1.5 kg at 5.5 m/s) drives in 23 J at the most and is
-/// not felt; a hard cross (3 kg at 8 m/s) 96, which is.
+/// `body_blow_full` are built. A boxer's jab carries 23 J (1.5 kg at 5.5 m/s), his hard cross 93
+/// (2.9 kg at 8 m/s). Only kicks are counted so far (`kicks.rs`).
 pub(super) const FELT_JOULES: f64 = 60.0;
 pub(super) const FULL_JOULES: f64 = 250.0;
 
