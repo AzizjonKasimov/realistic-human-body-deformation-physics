@@ -1,0 +1,13 @@
+neck_flesh_give=0.1
+skull_pivot_raise_mm=19
+back_flesh_give=0.3
+ai_sees_body=true
+ai_keeps_place=true
+rock_depth=1.05
+flesh_keeps_shape=true
+flesh_spans_joints=true
+neck_pin_room_mm=9
+muscles_firm_up=true
+fighter_point_spacing=11.9
+best_people=1
+best_people=1
