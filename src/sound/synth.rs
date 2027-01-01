@@ -97,6 +97,7 @@ impl Synth {
         let (smack_w, knock_w, thump_w, thump_freq, thump_time) = match struck {
             Struck::Head => (1.0, 0.8, 0.6, 130.0, 0.035),
             Struck::Body | Struck::Low | Struck::Leg => (0.45, 0.6, 1.0, 95.0, 0.05),
+            Struck::Arm => (0.35, 0.7, 0.4, 150.0, 0.03),
         };
         let part = thump(n, thump_freq * pitch, thump_time, 0.6, 0.012);
         let natural = norm(
@@ -108,7 +109,7 @@ impl Synth {
             1.0,
         );
         let sub = thump(n, 62.0 * pitch, 0.07 + 0.03 * s, 0.9, 0.02);
-        let sub_w = 0.8 * (0.5 + 0.5 * s);
+        let sub_w = 0.8 * (0.5 + 0.5 * s) * if struck == Struck::Arm { 0.4 } else { 1.0 };
         let mut parts = vec![(1.0, natural), (sub_w, norm(sub, 1.0))];
         if struck == Struck::Head {
             let snap = decay_from(high(self.noise(n), 2600.0), 0.0003, 0.003);

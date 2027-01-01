@@ -314,8 +314,8 @@ impl World {
         if fists[0] != fists[1] && self.can_land(fist.body as usize, fist.limb) {
             return Some("a fist on its way");
         }
-        if self.kicks_the_head(&a, &b) || self.kicks_the_head(&b, &a) {
-            return Some("a kick, which meets a head skeleton on skeleton");
+        if self.kick_meets(&a, &b) || self.kick_meets(&b, &a) {
+            return Some("a kick, which meets a head or a guard skeleton on skeleton");
         }
         let landed = self.landed_arm_on_a_body(&a, &b);
         if landed && self.landed_arms_pass() {

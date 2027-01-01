@@ -35,16 +35,20 @@ fn fight(steps: usize) -> World {
 
 /// What fighter `body`'s AI sees of itself and of the other's body: all it
 /// sees up to its last action, and the other's body after it (how far off its
-/// place it stands and whether it kicks come last).
+/// place it stands, and whether it kicks and whether it blocks, come last).
 fn sees(world: &World, body: usize) -> (Vec<f64>, Vec<f64>) {
     let ai = world.bodies[body].ai.as_ref().expect("its AI");
     let (seen, base) = world.ai_senses(body, ai);
-    let own = base + one_ai::FREE_ACTION;
+    let own = base + one_ai::SEEN_ACTION;
     let place = own + one_ai::BODY_SEEN;
     let kick = place + 1;
-    assert_eq!(seen.len(), kick + one_ai::KICK_SEEN, "how much it sees");
+    assert_eq!(
+        seen.len(),
+        kick + one_ai::KICK_SEEN + one_ai::BLOCK_SEEN,
+        "how much it sees"
+    );
     assert_eq!(seen[place], 0.0, "it has no place of its own");
-    assert_eq!(seen[kick], 0.0, "it does not kick");
+    assert_eq!(seen[kick..], [0.0, 0.0], "it does not kick, nor block");
     let seen: Vec<f64> = seen.iter().map(|&value| f64::from(value)).collect();
     (seen[..base].to_vec(), seen[own..place].to_vec())
 }
@@ -111,14 +115,14 @@ fn an_ai_sees_the_whole_of_the_others_body() {
 fn a_steps_key_moves_an_ais_place() {
     let place_off = |world: &World| {
         let ai = world.bodies[0].ai.as_ref().expect("its AI");
-        // (Whether it kicks comes after it.)
+        // (Whether it kicks, and whether it blocks, come after it.)
         f64::from(
             world
                 .ai_senses(0, ai)
                 .0
                 .iter()
                 .rev()
-                .nth(one_ai::KICK_SEEN)
+                .nth(one_ai::KICK_SEEN + one_ai::BLOCK_SEEN)
                 .copied()
                 .expect("its place"),
         )
@@ -211,7 +215,7 @@ fn what_an_ai_saw_before_the_sight_comes_first() {
             let (with, without) = (senses(true), senses(false));
             assert_eq!(
                 with.len(),
-                without.len() + one_ai::BODY_SEEN + 1 + one_ai::KICK_SEEN
+                without.len() + one_ai::BODY_SEEN + 1 + one_ai::KICK_SEEN + one_ai::BLOCK_SEEN
             );
             let alike = with.iter().zip(&without);
             assert!(

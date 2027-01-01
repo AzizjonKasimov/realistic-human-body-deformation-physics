@@ -12,6 +12,13 @@
 //! turned the head; how many landed by how high its head was; how soon it stood
 //! again, and how often a punch dazed it or put it out before it did; and how
 //! often the one punching fell. `RP_TELL=1` prints each try.
+//!
+//! `print_over_the_fallen` has the other walk up to one who lies there instead (`turning.rs`): in
+//! a third of `RP_TRIES` tries (48) he steps in and in, past him, until he has turned round to face
+//! him again; in the others he stops where his kicks reach and hammers them, or punches. It prints
+//! how many got past him and how soon, how often he fell on the way, what the blows did by how
+//! high the other's head was, and what was torn or put out in each of them; `RP_TELL=N` where he stood
+//! and what he did all through try N of each.
 
 use super::*;
 use crate::simulation::on_all_cores::all_in_order;
@@ -160,6 +167,253 @@ fn try_it(seed: u64, punching: bool, seconds: f64, knockout_turn: f64) -> Try {
         was_down = down;
     }
     out
+}
+
+/// What the one left standing does over the other.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Over {
+    Walks,
+    Kicks,
+    Punches,
+}
+
+/// What came of it.
+#[derive(Clone, Default)]
+struct WentOver {
+    /// Seconds after the other was let go until he had him behind him and turned, if he did.
+    past: Option<f64>,
+    fell: u32,
+    /// By how high the other's head was as the blow began (`HIGH`): how many he made, how many of
+    /// them landed, what they drove into the belly or the chest in joules, and how many of them hurt.
+    blows: [(u32, u32, f64, u32); HIGH.len() + 1],
+    /// What is torn in each of them beyond what was as the other was let go: springs, and joints
+    /// out of their places.
+    torn: [usize; 2],
+    out_of_place: [usize; 2],
+}
+
+/// From how near to his middle a fighter kicks or punches one who lies there, in body heights.
+const KICKS_FROM: f64 = 0.50;
+
+fn go_over(seed: u64, does: Over, seconds: f64) -> WentOver {
+    let mut world = fighters_at(0.50 + 0.12 * drawn(seed, 2));
+    let dt = world.materials.fixed_dt;
+    let limp_for = 1.5 + 2.0 * drawn(seed, 0);
+    let size = 90.0 + 45.0 * drawn(seed, 1);
+    let mut out = WentOver::default();
+    let harmed = |world: &World, body: usize| {
+        let torn = (world.springs.iter())
+            .filter(|spring| {
+                spring.broken && usize::from(world.points[spring.a as usize].body) == body
+            })
+            .count();
+        let (rig, _) = fighter_of(world, body);
+        let apart = (rig.hinges.iter())
+            .filter(|&&joint| {
+                world.bone_joints[joint].broken || world.bone_joints[joint].subluxated
+            })
+            .count();
+        (torn, apart)
+    };
+    let mut was = [(0, 0); 2];
+    let mut was_down = false;
+    // The blow under way: how high the other's head was as it began, whether it has landed, and the
+    // kick as it was last seen.
+    let mut blow: Option<(usize, bool, Option<crate::Kicking>)> = None;
+    let tell = std::env::var("RP_TELL").is_ok_and(|one| one == seed.to_string());
+    if tell {
+        world.weigh_contacts();
+    }
+    for step in 0..LET_GO + (seconds / dt) as usize {
+        if step == LET_GO {
+            was = [0, 1].map(|body| harmed(&world, body));
+            world.drop_fighter(1, limp_for, size);
+        }
+        let me = world.fighter_doing(0).unwrap_or_default();
+        let free = me.punch.is_none() && me.kick.is_none() && me.step.is_none() && !me.fallen;
+        let faces = world.fighter_faces(0).unwrap_or(1.0);
+        let mut keys = Vec::new();
+        if step >= LET_GO + PUNCHES_AFTER && free && world.fighter_fallen(1) {
+            let ahead = world.other_ahead(0).unwrap_or(0.0);
+            let at = (HIGH.iter())
+                .filter(|&&high| head_height(&world, 1) > high)
+                .count();
+            if does == Over::Walks {
+                if faces > 0.0 {
+                    keys.push((0, Move::StepIn));
+                }
+            } else if ahead > KICKS_FROM {
+                keys.push((0, Move::StepIn));
+            } else {
+                let kicks = does == Over::Kicks;
+                keys.push((0, if kicks { Move::Kick } else { Move::Punch }));
+                out.blows[at].0 += 1;
+                blow = Some((at, false, None));
+            }
+        }
+        step_world(&mut world, &keys);
+        if step < LET_GO {
+            continue;
+        }
+        let now = world.fighter_doing(0).unwrap_or_default();
+        if tell {
+            // Which parts of the two press on each other, and how hard, in newtons.
+            let pushes = world.take_pushes();
+            let name = |bone: usize| {
+                let bone = &world.bones[bone];
+                format!("{}'s {:?} {:?}", bone.body, bone.limb, bone.part)
+            };
+            let mut met: Vec<String> = (pushes.met.iter())
+                .map(|&(a, b, push)| (a, b, push.x.hypot(push.y) / dt))
+                .filter(|&(.., newtons)| newtons > 20.0)
+                .map(|(a, b, newtons)| format!("{} on {} {newtons:.0} N", name(a), name(b)))
+                .collect();
+            met.extend((pushes.skins.iter()).filter_map(|&(a, b, push)| {
+                let newtons = push.x.hypot(push.y) / dt;
+                (newtons > 20.0).then(|| format!("skin {a:?} on {b:?} {newtons:.0} N"))
+            }));
+            if !met.is_empty() {
+                let at = (step - LET_GO) as f64 * dt;
+                println!("  {does:?} {seed} {at:.2} s: {}", met.join("; "));
+            }
+        }
+        if tell && step % 12 == 0 {
+            let ai = world.bodies[0].ai.as_ref().expect("his AI");
+            let at = one_ai::stands_at(&read_fighter(&world, 0));
+            if std::env::var("RP_SENSES").is_ok() {
+                println!(
+                    "senses {does:?} {seed} {step} {:?}",
+                    world.ai_senses(0, ai).0
+                );
+            }
+            println!(
+                "  {does:?} {seed} {:.2} s: his middle {:+.2} ahead, head {:.2} up; he stands at {at:+.2}, his place {:+.2}, {:?}{}",
+                (step - LET_GO) as f64 * dt,
+                world.other_ahead(0).unwrap_or(f64::NAN),
+                head_height(&world, 1),
+                ai.place.unwrap_or(f64::NAN),
+                ai.clip,
+                if keys.is_empty() { String::new() } else { format!(", told {:?}", keys[0].1) },
+            );
+        }
+        for landed in world
+            .landed_punches()
+            .iter()
+            .filter(|landed| landed.by == 0)
+        {
+            if let Some((at, counted, _)) = blow.as_mut().filter(|_| does == Over::Punches) {
+                if !*counted && matches!(landed.struck, Struck::Head | Struck::Body) {
+                    *counted = true;
+                    out.blows[*at].1 += 1;
+                }
+            }
+        }
+        if let (Some(kick), Some(last)) = (now.kick, blow.as_mut()) {
+            last.2 = Some(kick);
+        } else if let Some((at, _, Some(kick))) = blow {
+            if kick.landed {
+                out.blows[at].1 += 1;
+                out.blows[at].2 += kick.hit;
+                out.blows[at].3 += u32::from(kick.hit >= 60.0);
+            }
+            blow = None;
+        }
+        if tell && now.fallen && !was_down {
+            println!(
+                "  {does:?} {seed} {:.2} s: he goes down; knocked out {}, blows to his head {:?}, rocked {:?}, winded {:?}",
+                (step - LET_GO) as f64 * dt,
+                world.knocked_out(0),
+                world.head_blows(0),
+                world.rocked(0),
+                world.winded(0),
+            );
+        }
+        if out.past.is_none() && world.fighter_faces(0) == Some(-1.0) {
+            out.past = Some((step - LET_GO) as f64 * dt);
+        }
+        out.fell += u32::from(now.fallen && !was_down);
+        was_down = now.fallen;
+    }
+    for body in [0, 1] {
+        let (torn, apart) = harmed(&world, body);
+        out.torn[body] = torn.saturating_sub(was[body].0);
+        out.out_of_place[body] = apart.saturating_sub(was[body].1);
+    }
+    out
+}
+
+/// A fighter told to step in and in walks over one who lies there and past him, and then faces him
+/// from the other side; he hardly ever falls over him, and it tears nothing in either.
+#[test]
+fn he_walks_over_one_who_lies_there() {
+    const TRIES: usize = 12;
+    let went = all_in_order(TRIES, |index| go_over(index as u64, Over::Walks, 5.0));
+    let past: Vec<f64> = went.iter().filter_map(|went| went.past).collect();
+    let fell: u32 = went.iter().map(|went| went.fell).sum();
+    println!("past him after {past:.1?} s; {fell} falls");
+    assert!(
+        past.len() >= 9,
+        "{} of {TRIES} got past him: {past:.1?}",
+        past.len()
+    );
+    assert!(fell <= 3, "{fell} of {TRIES} fell on the way");
+    for (seed, went) in went.iter().enumerate() {
+        assert_eq!(
+            (went.torn, went.out_of_place),
+            ([0; 2], [0; 2]),
+            "try {seed}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "walks over a fighter who lies there, and kicks and punches him; run with --ignored --nocapture"]
+fn print_over_the_fallen() {
+    let count: usize =
+        std::env::var("RP_TRIES").map_or(48, |count| count.parse().expect("a count"));
+    let each = count.div_ceil(3);
+    let kinds = [Over::Walks, Over::Kicks, Over::Punches];
+    let all = all_in_order(3 * each, |index| {
+        go_over((index % each) as u64, kinds[index / each], 6.0)
+    });
+    for (does, tries) in kinds.iter().zip(all.chunks(each)) {
+        let sum = |of: fn(&WentOver) -> usize| tries.iter().map(of).sum::<usize>();
+        let mut past: Vec<f64> = tries.iter().filter_map(|went| went.past).collect();
+        past.sort_by(f64::total_cmp);
+        println!(
+            "{does:?}: past him in {} of {each}, after {:.1} s at the middle; he fell {} times; torn in him {} and in the other {}, joints out {} and {}",
+            past.len(),
+            past.get(past.len() / 2).copied().unwrap_or(f64::NAN),
+            tries.iter().map(|went| went.fell).sum::<u32>(),
+            sum(|went| went.torn[0]),
+            sum(|went| went.torn[1]),
+            sum(|went| went.out_of_place[0]),
+            sum(|went| went.out_of_place[1]),
+        );
+        if *does == Over::Walks {
+            continue;
+        }
+        let heights: Vec<String> = (0..=HIGH.len())
+            .map(|at| {
+                let all = tries.iter().fold((0, 0, 0.0, 0), |all, went| {
+                    let (made, landed, joules, hurt) = went.blows[at];
+                    (all.0 + made, all.1 + landed, all.2 + joules, all.3 + hurt)
+                });
+                let from = if at == 0 { 0.0 } else { HIGH[at - 1] };
+                let drove = if *does == Over::Kicks {
+                    format!(
+                        " with {:.0} J, {} hurt",
+                        all.2 / f64::from(all.1.max(1)),
+                        all.3
+                    )
+                } else {
+                    String::new()
+                };
+                format!("over {from:.2}: {} of {} land{drove}", all.1, all.0)
+            })
+            .collect();
+        println!("  by how high the other's head was: {}", heights.join("; "));
+    }
 }
 
 /// A fighter who is down is hit as one who stands. Told to punch on, the other

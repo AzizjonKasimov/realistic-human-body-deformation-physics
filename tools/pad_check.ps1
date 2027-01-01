@@ -14,11 +14,11 @@ checks that:
   controller the browser cannot rumble;
 - cross on it starts the fight;
 - the game gives it the left fighter (window.__fightPads), and the stick held
-  right walks in, L2 and square jab (the page counts fight-step,
+  right walks in, L2 and square punch (the page counts fight-step,
   fight-punch, and fight-controller), and the buttons show its
   symbols;
 - a second controller, an Xbox one, gets the right fighter, and its RT
-  crosses as player 2 (fight-two-players);
+  punches as player 2 (fight-two-players);
 - clean punches rumble the controllers of both players, the one whose punch
   landed and the one hit (each fake controller records its rumbles);
 - a key of the left fighter's turns the buttons back to keys, CREATE moves a
@@ -90,7 +90,7 @@ $errors = [System.Collections.Generic.List[string]]::new()
 $phoneErrors = [System.Collections.Generic.List[string]]::new()
 $phoneLines = [System.Collections.Generic.List[string]]::new()
 
-# How long the left fighter may take to land a clean jab, in seconds. It takes
+# How long the left fighter may take to land a clean punch, in seconds. It takes
 # a few, but a fighter knocked down gets up first, and its presses do nothing
 # until the referee's count has reached eight (the game's src/bout.rs).
 $patience = 40
@@ -441,7 +441,7 @@ return {
     if ($card.line -notmatch "DualSense connected" -or $card.line -match "rumble" -or -not $card.shown) {
         $problems.Add("With a DualSense connected, the start card said '$($card.line)' (its buttons shown: $($card.shown)).")
     }
-    foreach ($label in @("L2", "R2", "OPTIONS", "CREATE", "cross")) {
+    foreach ($label in @("R2", "R1", "L1", "OPTIONS", "CREATE", "cross")) {
         if ($card.labels -notcontains $label) {
             $problems.Add("The start card shows no $label button (it shows: $($card.labels -join ', ')).")
         }
@@ -475,7 +475,7 @@ return await new Promise(done => {
 });
 "@
 
-    # The DualSense plays the left fighter: walk in, jab with L2 and with
+    # The DualSense plays the left fighter: walk in, punch with L2 and with
     # square.
     Send-Stick 0 0.9 0 1.6
     Send-Press 0 6 0.12 0.6
@@ -490,7 +490,7 @@ return await new Promise(done => {
     }
     Save-Screenshot "fight-dualsense.png"
 
-    # A friend's Xbox controller takes the right fighter, and its RT crosses.
+    # A friend's Xbox controller takes the right fighter, and its RT punches.
     Invoke-PageScript $page "window.__fakePads.connect(1, 'Xbox 360 Controller (XInput STANDARD GAMEPAD)'); return true;" | Out-Null
     Wait-Page 0.3
     Send-Press 1 7 0.12 0.8
@@ -500,10 +500,10 @@ return await new Promise(done => {
         $problems.Add("The game does not have the Xbox controller playing the right fighter: $($pads | ConvertTo-Json -Compress -Depth 4).")
     }
 
-    # The DualSense steps in and jabs the friend, who throws nothing more,
+    # The DualSense steps in and punches the friend, who throws nothing more,
     # until a punch lands clean: the DualSense ticks with its light motor
     # alone, and the friend's controller thumps with its heavy one too. The
-    # friend's cross may have put the left fighter down or out of reach, so
+    # friend's punch may have put the left fighter down or out of reach, so
     # the DualSense steps in again as often as it has to, and the friend holds
     # its stick back, to the ring's edge: the computer takes over a fighter
     # whose player has rested for ten seconds, and a count takes eight.
@@ -525,7 +525,7 @@ return await new Promise(done => {
     $tick = @($rumbles | Where-Object { $_.index -eq 0 -and $_.type -eq "dual-rumble" -and $_.strongMagnitude -eq 0 -and $_.weakMagnitude -gt 0 })
     $thump = @($rumbles | Where-Object { $_.index -eq 1 -and $_.type -eq "dual-rumble" -and $_.strongMagnitude -ge 0.5 })
     if ($tick.Count -eq 0 -or $thump.Count -eq 0) {
-        $problems.Add("No clean jab ticked the DualSense and thumped the Xbox controller in $patience s of jabs (rumbles: $($rumbles | ConvertTo-Json -Compress -Depth 3)).")
+        $problems.Add("No clean punch ticked the DualSense and thumped the Xbox controller in $patience s of punches (rumbles: $($rumbles | ConvertTo-Json -Compress -Depth 3)).")
     }
 
     # A key of the left fighter's turns its buttons back to keys.
@@ -618,13 +618,13 @@ return await new Promise(done => {
         }
 
         # The DualSense's own reports now play the fighter: the stick walks
-        # in, L2 jabs until a punch lands clean or the fighter is hit, and
+        # in, L2 punches until a punch lands clean or the fighter is hit, and
         # each rumble report is followed by one that stops it.
         Invoke-PageScript $page "window.__fakeHid.input({ lx: 255 }); return true;" | Out-Null
         Wait-Page 1.6
         Invoke-PageScript $page "window.__fakeHid.input({}); return true;" | Out-Null
         Wait-Page 0.3
-        for ($jab = 0; $jab -lt 10; $jab++) {
+        for ($punch = 0; $punch -lt 10; $punch++) {
             Invoke-PageScript $page "window.__fakeHid.input({ l2: 255 }); return true;" | Out-Null
             Wait-Page 0.1
             Invoke-PageScript $page "window.__fakeHid.input({}); return true;" | Out-Null
@@ -647,7 +647,7 @@ return await new Promise(done => {
                 $began -lt $sentAll.now - 1000 -and -not ($sent | Where-Object { $_.at -gt $began -and $_.weak -eq 0 -and $_.strong -eq 0 })
             })
         if ($strong.Count -eq 0) {
-            $problems.Add("No punch landed or was taken in ten jabs, or it sent the DualSense no rumble: $($sent | ConvertTo-Json -Compress -Depth 3).")
+            $problems.Add("No punch landed or was taken in ten tries, or it sent the DualSense no rumble: $($sent | ConvertTo-Json -Compress -Depth 3).")
         } elseif ($unstopped.Count -gt 0) {
             $problems.Add("A rumble on the DualSense was never stopped: $($sent | ConvertTo-Json -Compress -Depth 3).")
         }
@@ -774,7 +774,7 @@ if ($phoneLines.Count -gt 0) {
 Write-Host ""
 Write-Host "Fake controllers on the Fight page at $Size, $fps fps:"
 if ($problems.Count -eq 0) {
-    Write-Host "  the start card named the DualSense, showed its buttons, and named a controller it cannot rumble; cross started the fight; the DualSense walked, jabbed (L2 and square) as the left fighter; the Xbox controller crossed (RT) as the right; a clean punch rumbled both (the one hit harder); J brought the keys back, CREATE switched fighters, OPTIONS paused; a DualSense the browser cannot rumble opened the window for picking it on its first press, once a visit, then the start card and a button during the fight offered it, and once picked the page drove it over WebHID (Bluetooth reports with good CRCs, the improved rumble flag, rumble on a punch and stopped after it, its own reports walking and jabbing); a phone opened the QR code's link as an iPhone, sideways and upright, and joined, with no pinch zoom anywhere on its join screen and no pinch or double-tap zoom anywhere on its controller; and both consoles stayed clean."
+    Write-Host "  the start card named the DualSense, showed its buttons, and named a controller it cannot rumble; cross started the fight; the DualSense walked, punched (L2 and square) as the left fighter; the Xbox controller crossed (RT) as the right; a clean punch rumbled both (the one hit harder); J brought the keys back, CREATE switched fighters, OPTIONS paused; a DualSense the browser cannot rumble opened the window for picking it on its first press, once a visit, then the start card and a button during the fight offered it, and once picked the page drove it over WebHID (Bluetooth reports with good CRCs, the improved rumble flag, rumble on a punch and stopped after it, its own reports walking and jabbing); a phone opened the QR code's link as an iPhone, sideways and upright, and joined, with no pinch zoom anywhere on its join screen and no pinch or double-tap zoom anywhere on its controller; and both consoles stayed clean."
 } else {
     $problems | ForEach-Object { Write-Host "  FAIL: $_" }
     exit 1

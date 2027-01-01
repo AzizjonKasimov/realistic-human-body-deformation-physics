@@ -6,7 +6,7 @@ going back to its place unasked.
 
     .venv_mjwarp\\Scripts\\python.exe -I tools\\motion\\mujoco\\lay_moves.py --init RUN\\policy.pt --out RUN2
         [--steps STEPS.json] [--punches PUNCHES.json] [--added ADDED.txt] [--kicker RUN3\\policy.pt] [--stepper RUN4\\policy.pt]
-        [--guard RUN5\\policy.pt]
+        [--guard RUN5\\policy.pt] [--blocker RUN6\\policy.pt] [--over RUN7\\policy.pt]
         [--still-arms] [--returns]
         [--minutes 2]
         [--folder COPY]
@@ -43,6 +43,11 @@ going back to its place unasked.
   find it again (run step_a).
 - `--guard` (2027-01-01, the user: "yeah ok let's teach to defend itself"): how a learner that learned nothing else, each
   hit costing it what it pays the other, gets out of a kick's way (`ppo.py --guard-school`).
+- `--blocker` (2027-01-01, the user: "I actually meant to have a button for blocking"): what a learner that learned nothing else
+  does with its arms while it blocks (`ppo.py --block-school`).
+- `--over` (the same day, the user: "it feels like there is an invisible wall that precvents it from going in", "it wpuld be
+  nice if fighters can hit a fighter who is down"): how a learner that learned nothing else walks in on one who is down and strikes
+  at him there (`ppo.py --fallen-school`).
 - `--returns` (the same day, the user: "I would like to fix the pressing against each
   other"): a fighter whose place is well behind it steps back to it, and one that stands
   steps in to a place well ahead, as it does when a step's key is pressed, with no key.
@@ -120,6 +125,34 @@ class Guard:
 
     def over(self, obs: torch.Tensor, answers: torch.Tensor, copies) -> torch.Tensor:
         return torch.where(copies.threatened()[:, None], self.player(obs), answers)
+
+
+class Blocker:
+    """How a learner that learned nothing else blocks (`ppo.py --block-school`), laid over the answers of every fighter who
+    does."""
+
+    def __init__(self, path: Path, device):
+        self.player = Player(torch.load(path, map_location="cpu", weights_only=False)).to(device)
+
+    def over(self, obs: torch.Tensor, answers: torch.Tensor, copies) -> torch.Tensor:
+        return torch.where(obs[:, fe.BLOCK:fe.BLOCK + 1] > 0.5, self.player(obs), answers)
+
+
+class Over:
+    """What a learner that learned nothing else does over one who is down (`ppo.py --fallen-school`), laid over the answers of
+    every fighter on its feet then, but for one who blocks, which that learner never did."""
+
+    def __init__(self, path: Path, device, walks_alone: bool = False):
+        self.player = Player(torch.load(path, map_location="cpu", weights_only=False)).to(device)
+        # Whether only its way there is taken, the AI to teach striking as it does already.
+        self.walks_alone = walks_alone
+
+    def over(self, obs: torch.Tensor, answers: torch.Tensor, copies) -> torch.Tensor:
+        move = copies.move.reshape(-1)
+        its = copies.over_him() & (move != fe.BLOCKING)
+        if self.walks_alone:
+            its = its & (move < fe.JAB)
+        return torch.where(its[:, None], self.player(obs), answers)
 
 
 class Stepper:
@@ -222,6 +255,11 @@ def main():
     parser.add_argument("--kickers", type=int, default=7, help="with --kicker: how many players of a try's draw kick (ppo.py --kickers)")
     parser.add_argument("--stepper", type=Path, help="an AI whose steps back the one taught is to take (a policy.pt)")
     parser.add_argument("--guard", type=Path, help="the learner for getting out of a kick's way alone (a policy.pt of ppo.py --guard-school)")
+    parser.add_argument("--blocker", type=Path, help="the learner for the block alone (a policy.pt of ppo.py --block-school)")
+    parser.add_argument("--blocks", action="store_true", help="the fighters block, as the AI to teach does already (--blocker has them block too)")
+    parser.add_argument("--blockers", type=int, default=6, help="with either: how many players of a try's draw block (ppo.py --blockers)")
+    parser.add_argument("--over", type=Path, help="the learner for blows at one who is down alone (a policy.pt of ppo.py --fallen-school)")
+    parser.add_argument("--over-walks", type=Path, help="another such learner, whose way up to him is taken rather than --over's, and not its blows")
     parser.add_argument("--still-arms", action="store_true", help="hold each arm that is not punching still in its guard")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--returns", action="store_true", help="step back to its place, and in to it standing, with no key")
@@ -237,6 +275,8 @@ def main():
     parser.add_argument("--noise", type=float, default=0.05, help="noise the fights are played with, for variety")
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
+    args.blocks = args.blocks or args.blocker is not None
+    over = args.over is not None or args.over_walks is not None
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "command.txt").write_text(shlex.join(["python"] + sys.argv) + "\n", encoding="utf-8")
     torch.manual_seed(args.seed)
@@ -254,9 +294,11 @@ def main():
 
     fe.MUSCLE_TIME_DEFAULT, fe.MUSCLE_TIMES = 0.015, (0.004, 0.03)
     pe.PLAYERS = pe.PLAYERS_MASHING
-    if args.kicker or args.guard:
+    if args.kicker or args.guard or args.blocks or over:
         practise_kicks()
-        pe.PLAYERS = pe.players_kicking(args.kickers)
+        # (Some lie limp for a while, as one knocked out does in the game: `pair_env.LIMP`.)
+        pe.BLOCKS, pe.HIT_THE_FALLEN, pe.LIMP, pe.KNOCKS = args.blocks, over, 3.0 if over else 0.0, 0.3 if over else 0.0
+        pe.PLAYERS = pe.players_kicking(args.kickers, args.blockers if args.blocks else 0)
     pe.RISES, pe.START_DOWN, pe.PLACES, pe.TIRED_ARMS = True, args.start_down, True, args.tired_arms
     if args.near_starts:
         pe.START_SPACINGS = pe.NEAR_SPACINGS
@@ -280,6 +322,12 @@ def main():
         scripts.append(Kicker(args.kicker, device))
     if args.guard:
         scripts.append(Guard(args.guard, device))
+    if args.blocker:
+        scripts.append(Blocker(args.blocker, device))
+    if args.over:
+        scripts.append(Over(args.over, device))
+    if args.over_walks:
+        scripts.append(Over(args.over_walks, device, walks_alone=True))
 
     def scripted(obs):
         answers = base(obs)
@@ -308,8 +356,9 @@ def main():
     with torch.no_grad():
         if newly_seen:
             norm.mean[newly_seen], norm.var[newly_seen] = first[:, newly_seen].mean(0), first[:, newly_seen].var(0)
-            # (Whether it is asked for a kick is 0 or 1 as the other moves are, however rare it was.)
-            norm.mean[fe.KICK], norm.var[fe.KICK] = 0.0, 0.1
+            # (Whether it is asked for a kick, or a block, is 0 or 1 as the other moves are, however rare it was.)
+            told = [at for at in (fe.KICK, fe.BLOCK) if at in newly_seen]
+            norm.mean[told], norm.var[told] = 0.0, 0.1
             one.body[0].weight[:, newly_seen] = 0.0
     # The first half of the worlds' fighters moved by the AI and the script, the rest by the learner.
     by_both = (torch.arange(n, device=device) < n // 2)[:, None]
@@ -335,6 +384,8 @@ def main():
             # (Its steps back apart, where they are what is taught.)
             kind[where] = torch.where((copies.move.reshape(-1) == fe.RETREAT) & ~down & bool(args.stepper), 5, kind[where])
             kind[where] = torch.where(copies.threatened() & bool(args.guard), 6, kind[where])
+            kind[where] = torch.where(copies.move.reshape(-1) == fe.BLOCKING, 7, kind[where])
+            kind[where] = torch.where(copies.over_him() & over, 8, kind[where])
             at, filled = (at + n) % args.memory, min(filled + n, args.memory)
             u = torch.where(by_both, theirs, mine) + args.noise * torch.randn_like(mine)
             retreating = (copies.move.reshape(-1) == fe.RETREAT) & ~down
@@ -356,8 +407,9 @@ def main():
         for _ in range(args.updates):
             idx = (torch.rand(args.batch, device=device) * filled).long()
             off = (((one(norm(seen[idx])) - answered[idx]) / ERROR) ** 2).mean(1)
-            # Each kind of moment (on its feet, in a step, down, punching, kicking, stepping back, a kick coming) weighs alike.
-            loss = sum((off * (kind[idx] == k)).sum() / (kind[idx] == k).sum().clamp(min=1) for k in range(7))
+            # Each kind of moment (on its feet, in a step, down, punching, kicking, stepping back, a kick coming, blocking, over one
+            # who is down) weighs alike.
+            loss = sum((off * (kind[idx] == k)).sum() / (kind[idx] == k).sum().clamp(min=1) for k in range(9))
             opt.zero_grad()
             loss.backward()
             nn.utils.clip_grad_norm_(learned, 1.0)
@@ -367,7 +419,7 @@ def main():
             with torch.no_grad():
                 idx = (torch.rand(100_000, device=device) * filled).long()
                 off = (one(norm(seen[idx])) - answered[idx]).abs().mean(1)
-                shares = [float(off[kind[idx] == k].mean()) for k in range(7)]
+                shares = [float(off[kind[idx] == k].mean()) for k in range(9)]
             f, m, b = falls.cpu().numpy(), minutes_up.cpu().numpy(), (back / backs.clamp(min=1)).cpu().numpy()
             w, hits = tired.cpu().numpy(), torch.stack([100 * landed / thrown.clamp(min=1), turned / landed.clamp(min=1)]).cpu().numpy()
             legs = torch.stack([kicked / minutes_up.clamp(min=1e-9), 100 * kicks_landed / kicked.clamp(min=1),
@@ -375,7 +427,7 @@ def main():
             for tally in (falls, minutes_up, back, backs, tired, thrown, landed, turned, kicked, kicks_landed, kicks_fell):
                 tally.zero_()
             print(f"{gone:4.1f} min, {filled:,} moments kept: off by {shares[0]:.3f} on its feet, {shares[1]:.3f} in a step, "
-                  f"{shares[2]:.3f} down, {shares[3]:.3f} punching, {shares[4]:.3f} kicking, {shares[5]:.3f} stepping back, {shares[6]:.3f} a kick coming "
+                  f"{shares[2]:.3f} down, {shares[3]:.3f} punching, {shares[4]:.3f} kicking, {shares[5]:.3f} stepping back, {shares[6]:.3f} a kick coming, {shares[7]:.3f} blocking, {shares[8]:.3f} over one who is down "
                   "(before the tanh); " + "; ".join(
                       f"{name} {f[k] / max(m[k], 1e-9):.2f} falls a fighter-minute, the hips stepping back at {b[k]:+.2f} m/s, "
                       f"the arms tiring {w[k] / max(m[k], 1e-9):.1f} a minute, {hits[0, k]:.0f}% of punches landed at {hits[1, k]:.1f} rad/s"

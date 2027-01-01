@@ -47,6 +47,8 @@ pub struct Kicking {
     pub hit: f64,
     /// And into him below the belt: a foul, which hurts nothing here.
     pub low: f64,
+    /// And into his arms, if he blocks it (`guard.rs`).
+    pub into_arms: f64,
 }
 
 /// A step a fighter is taking ([`Doing::step`]).
@@ -63,6 +65,8 @@ pub struct Stepping {
 pub struct Doing {
     pub punch: Option<Punching>,
     pub kick: Option<Kicking>,
+    /// Its arms stop what comes at it (`guard.rs`).
+    pub blocking: bool,
     pub step: Option<Stepping>,
     /// It is down, fallen or knocked out ([`World::fighter_fallen`]), from
     /// the moment it goes down until it stands on its feet again.
@@ -72,9 +76,7 @@ pub struct Doing {
     pub getting_up: bool,
 }
 
-/// What a landed punch struck ([`LandedPunch::struck`]). Never an arm: seen
-/// from the side, a punch goes past the other fighter's arms
-/// (`mover::Stands`).
+/// What a landed punch struck ([`LandedPunch::struck`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Struck {
     /// The head or the neck.
@@ -84,6 +86,9 @@ pub enum Struck {
     /// By a kick, his hips and the belly's lowest part, below the belt: a foul.
     Low,
     Leg,
+    /// An arm that stopped it (`guard.rs`). Seen from the side, a punch goes past arms that do not
+    /// guard (`mover::Stands`).
+    Arm,
 }
 
 /// A punch whose fist landed on another body this step, or a kick whose foot did
@@ -190,7 +195,7 @@ impl World {
 
     /// What part of side-view fighter `body` a fist that touched the skin
     /// over bone `bone` struck: its skull and neck the head, its legs' bones
-    /// a leg, and the rest (the spine, the ribs, the hips) the body. A body
+    /// a leg, its arms' an arm, and the rest (the spine, the ribs, the hips) the body. A body
     /// that is not a fighter is all body.
     pub(super) fn part_of_fighter(&self, body: usize, bone: usize) -> Struck {
         let Some(rig) = self
@@ -205,6 +210,8 @@ impl World {
             Struck::Head
         } else if in_pairs(&[rig.thighs, rig.shins, rig.feet]) {
             Struck::Leg
+        } else if in_pairs(&[rig.upper_arms, rig.forearms, rig.hands]) {
+            Struck::Arm
         } else {
             Struck::Body
         }

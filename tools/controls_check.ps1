@@ -8,11 +8,13 @@ Serves target\web, as built with build_web.ps1 -Fight, and opens the Fight
 page in headless Edge (or Chrome) against the dummy, which only stands there,
 so nothing but this check's presses moves a fighter. On the keyboard, then on
 two fake controllers (a DualSense and an Xbox one), then on two phones, the
-left fighter's player and then the right's steps in, jabs, crosses, kicks, and
-steps back. A step works when the game says that fighter went that way
-(window.__fightStands), and a punch or a kick when it lands clean, which the
-game tells the player who made it by a light tick: in the controllers, which
-stay connected while the keys play, or in the phone.
+left fighter's player and then the right's steps in, punches, kicks, steps back,
+and blocks. A step works when the game says that fighter went that way
+(window.__fightStands), a punch or a kick when it lands clean, which the
+game tells the player who made it by a light tick, in the controllers, which
+stay connected while the keys play, or in the phone; and the block when its
+fighter stands still behind it while his player holds a step too, and goes on
+once it is let go.
 
 Each phone is a browser of its own at a phone's size, held sideways. It opens
 the link of the start card's QR code, types a name, taps Join, and presses its
@@ -65,17 +67,23 @@ $patience = 15
 # Each fighter's keys, as the browser names them: the key, its code, and its
 # number.
 $keys = @(
-    @{ in = @("d", "KeyD", 68); back = @("a", "KeyA", 65); jab = @("j", "KeyJ", 74); cross = @("k", "KeyK", 75); kick = @("l", "KeyL", 76) },
-    @{ in = @("ArrowLeft", "ArrowLeft", 37); back = @("ArrowRight", "ArrowRight", 39); jab = @(",", "Comma", 188); cross = @(".", "Period", 190); kick = @("/", "Slash", 191) }
+    @{ right = @("d", "KeyD", 68); left = @("a", "KeyA", 65); punch = @("j", "KeyJ", 74); kick = @("k", "KeyK", 75); block = @("l", "KeyL", 76) },
+    @{ left = @("ArrowLeft", "ArrowLeft", 37); right = @("ArrowRight", "ArrowRight", 39); punch = @(",", "Comma", 188); kick = @(".", "Period", 190); block = @("/", "Slash", 191) }
 )
 # Each controller's buttons, by their place in the standard layout, or its
-# stick to the left (-1) or the right (1): the left fighter's steps in with
-# the stick, back with the D-pad, jabs with L2, crosses with triangle, and kicks
-# with R1; the right one's steps in with the D-pad, back with the stick, jabs
-# with X, crosses with RT, and kicks with LB.
+# stick to the left (-1) or the right (1): the left fighter's steps to the right
+# with the stick and to the left with the D-pad, punches with L2, and kicks with
+# R1; the right one's the other way about, punches with X, and kicks with Y; and
+# both block with the button over the left trigger.
 $pads = @(
-    @{ in = @{ stick = 1 }; back = @{ button = 14 }; jab = @{ button = 6 }; cross = @{ button = 3 }; kick = @{ button = 5 } },
-    @{ in = @{ button = 14 }; back = @{ stick = 1 }; jab = @{ button = 2 }; cross = @{ button = 7 }; kick = @{ button = 4 } }
+    @{ right = @{ stick = 1 }; left = @{ button = 14 }; punch = @{ button = 6 }; kick = @{ button = 5 }; block = @{ button = 4 } },
+    @{ left = @{ stick = -1 }; right = @{ button = 15 }; punch = @{ button = 2 }; kick = @{ button = 3 }; block = @{ button = 4 } }
+)
+# Which button takes a fighter in toward the other, and back: the two stand as they
+# began, the left one on the left.
+$ways = @(
+    @{ in = "right"; back = "left" },
+    @{ in = "left"; back = "right" }
 )
 
 # Notes what a page throws, or logs as an error or a warning.
@@ -121,13 +129,16 @@ function Save-Screenshot($Session, [string]$Name) {
     Write-Host "wrote $path"
 }
 
-# A finger coming down in the middle of what `$Selector` finds on a phone, and
+# A finger coming down in the middle of what each of `$Selectors` finds on a phone, and
 # lifting again.
-function Send-Finger($Phone, [string]$Selector) {
-    $at = Invoke-PageScript $Phone "const r = document.querySelector('$Selector').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 };"
-    Invoke-Cdp $Phone "Input.dispatchTouchEvent" @{
-        type = "touchStart"; touchPoints = @(@{ x = $at.x; y = $at.y; id = 1; radiusX = 6; radiusY = 6; force = 1 })
-    } | Out-Null
+function Send-Finger($Phone, [string[]]$Selectors) {
+    $id = 0
+    $points = @(foreach ($selector in $Selectors) {
+        $at = Invoke-PageScript $Phone "const r = document.querySelector('$selector').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 };"
+        $id++
+        @{ x = $at.x; y = $at.y; id = $id; radiusX = 6; radiusY = 6; force = 1 }
+    })
+    Invoke-Cdp $Phone "Input.dispatchTouchEvent" @{ type = "touchStart"; touchPoints = $points } | Out-Null
 }
 function Send-FingerUp($Phone) {
     Invoke-Cdp $Phone "Input.dispatchTouchEvent" @{ type = "touchEnd"; touchPoints = @() } | Out-Null
@@ -174,18 +185,18 @@ function Get-Landed([string]$Control, [int]$Fighter) {
 # Holds a step until it has carried the fighter `$Far` body heights its way,
 # or, stepping in, to where its punches reach. Says how far it went.
 function Test-Step([string]$Control, [int]$Fighter, [string]$Move, [double]$Far) {
-    # The left fighter's way in is to the right, the right one's to the left.
-    $way = if (($Fighter -eq 0) -eq ($Move -eq "in")) { 1 } else { -1 }
+    $button = $ways[$Fighter][$Move]
+    $way = if ($button -eq "right") { 1 } else { -1 }
     $from = [double](Invoke-PageScript $page "return window.__fightStands[$Fighter];")
     $deadline = (Get-Date).AddSeconds($patience)
-    Set-Move $Control $Fighter $Move $true
+    Set-Move $Control $Fighter $button $true
     do {
         Start-Sleep -Milliseconds 50
         $left, $right = Invoke-PageScript $page "return window.__fightStands;"
         $went = (@($left, $right)[$Fighter] - $from) * $way
         $there = $went -ge $Far -or ($Move -eq "in" -and $went -ge $aStep -and $right - $left -lt 0.5)
     } while (-not $there -and (Get-Date) -lt $deadline)
-    Set-Move $Control $Fighter $Move $false
+    Set-Move $Control $Fighter $button $false
     # The step ends before the next move.
     Start-Sleep -Milliseconds 400
     if ($went -lt $aStep) {
@@ -212,20 +223,47 @@ function Test-Strike([string]$Control, [int]$Fighter, [string]$Move) {
     }
 }
 
+# Holds the block and, behind it, a step back, which does not go while it is held.
+function Test-Block([string]$Control, [int]$Fighter) {
+    $button = $ways[$Fighter].back
+    if ($Control -eq "phones") {
+        Send-Finger $phones[$Fighter] ".key[data-button=block]", ".key[data-button=$button]"
+    } else {
+        Set-Move $Control $Fighter "block" $true
+        Start-Sleep -Milliseconds 100
+        Set-Move $Control $Fighter $button $true
+    }
+    Start-Sleep -Milliseconds 300
+    $from = [double](Invoke-PageScript $page "return window.__fightStands[$Fighter];")
+    Start-Sleep -Milliseconds 1200
+    $went = [Math]::Abs([double](Invoke-PageScript $page "return window.__fightStands[$Fighter];") - $from)
+    if ($Control -eq "phones") {
+        Send-FingerUp $phones[$Fighter]
+    } else {
+        Set-Move $Control $Fighter $button $false
+        Set-Move $Control $Fighter "block" $false
+    }
+    Start-Sleep -Milliseconds 400
+    if ($went -gt 0.5 * $aStep) {
+        $problems.Add(("{0}, {1} fighter: with the block held a step held too carried it {2:N2} body heights." -f $Control, $sides[$Fighter], $went))
+    }
+}
+
 # Every move of both fighters on one of the controls.
 function Test-Control([string]$Control, [string]$Named) {
     $before = $problems.Count
     $went = foreach ($fighter in 0, 1) {
         $in = Test-Step $Control $fighter "in" 0.9
-        foreach ($strike in "jab", "cross", "kick") {
+        foreach ($strike in "punch", "kick") {
             Test-Strike $Control $fighter $strike
         }
+        Test-Block $Control $fighter
         $back = Test-Step $Control $fighter "back" 0.35
         "the {0} fighter {1:N2} body heights in and {2:N2} back" -f $sides[$fighter], $in, $back
     }
     Save-Screenshot $page "$Control.png"
     if ($problems.Count -eq $before) {
-        $played.Add("  $Named played every move of both fighters: $($went -join ', '), and each jab, cross and kick landed")
+        $played.Add("  $Named played every move of both fighters: $($went -join ', '), each punch and kick landed, and each block held him where he stood")
     }
 }
 

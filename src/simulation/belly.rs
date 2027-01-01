@@ -125,6 +125,11 @@ impl FrontWall {
         }
     }
 
+    /// The bone its upper end holds on to, which says whose belly it is.
+    pub(super) fn bone(&self) -> usize {
+        self.ends[0].0
+    }
+
     /// Makes the pull each link carries from substep to substep `share` as
     /// large (`World::scale_soft_impulses`).
     pub(super) fn scale_impulses(&mut self, share: f64) {

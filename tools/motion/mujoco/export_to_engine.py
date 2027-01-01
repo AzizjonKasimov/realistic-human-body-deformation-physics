@@ -49,13 +49,13 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
 import export_policy  # noqa: E402
 import xqc  # noqa: E402
-from fighter_env import ACT, BLADES, JOINTS, OBS, TOES, TRUNK_TURNS, Practice  # noqa: E402
+from fighter_env import ACT, ARM, BLADES, JOINTS, OBS, TOES, TRUNK_TURNS, Practice  # noqa: E402
 from ppo import OUTS, engine_action, load_actor  # noqa: E402
 from ppo import Actor as PpoActor  # noqa: E402
 from ppo import Normaliser  # noqa: E402
 
 # Where each of the AI's outputs goes among the engine's.
-ROWS = (list(range(JOINTS)) + TRUNK_TURNS + TOES + BLADES)[:OUTS]
+ROWS = (list(range(JOINTS)) + TRUNK_TURNS + TOES + BLADES + [ARM])[:OUTS]
 FIXED20 = Path(r"E:\PersonalProjects\realistic_physics\output\movement_ai\fixed20")
 EPS = 1e-3
 
@@ -102,8 +102,8 @@ def fold(actor: PpoActor, norm: Normaliser, moments: torch.Tensor, log_std: torc
         state[f"body.{at + 1}.weight"] = (length * torch.sqrt(var + EPS)).float()
         state[f"body.{at + 1}.bias"] = (length * mean + linear.bias.detach().double()).float()
         h = torch.relu(h @ w.T + linear.bias.detach().double())
-    # The AI's outputs into the engine's 22 (`ppo.engine_action`): the joints'
-    # 16, the trunk's two, the toes' two, the shoulder blades' two.
+    # The AI's outputs into the engine's 23 (`ppo.engine_action`): the joints'
+    # 16, the trunk's two, the toes' two, the shoulder blades' two, the punch's arm.
     rows = ROWS
     mean_w = torch.zeros(ACT, xqc.ACTOR_WIDTH)
     mean_b = torch.zeros(ACT)

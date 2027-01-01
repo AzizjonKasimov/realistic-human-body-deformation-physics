@@ -51,6 +51,8 @@ pub struct BodyState {
     /// The blows to its belly and chest that hurt it still, if a side-view
     /// fighter (`winded.rs`).
     pub(super) winded: super::winded::Winded,
+    /// What its arms have left of their strength after the blows they stopped (`guard.rs`).
+    pub(super) arms: super::guard::HurtArms,
     /// Whether a blow has cracked its skull, if a side-view fighter
     /// (`World::crack_skull`).
     pub(super) skull_cracked: bool,
@@ -78,6 +80,7 @@ impl BodyState {
             ai: None,
             rocked: Default::default(),
             winded: Default::default(),
+            arms: Default::default(),
             skull_cracked: false,
             shadow: None,
             overlooks_kicks: false,
@@ -361,17 +364,42 @@ impl World {
     /// --twin mirrored-body`).
     pub fn mirrored(&self, middle: f64) -> World {
         let mut world = self.clone();
+        world.mirror(None, middle);
+        world
+    }
+
+    /// Body `of`, or every one, where its mirror image lies about `middle` across the world
+    /// ([`World::mirrored`]), its wounds and the blood on it with it. All that belongs to a body
+    /// hangs on its points and its bones, and says by them whose it is.
+    pub(super) fn mirror(&mut self, of: Option<usize>, middle: f64) {
         let place = |at: Vec2| Vec2 {
             x: 2.0 * middle - at.x,
             y: at.y,
         };
         let motion = |by: Vec2| Vec2 { x: -by.x, y: by.y };
-        for point in &mut world.points {
+        let is_of = |body: usize| of.is_none_or(|one| one == body);
+        // Whose each point and bone is.
+        let points: Vec<bool> = (self.points.iter())
+            .map(|point| is_of(point.body as usize))
+            .collect();
+        let bones: Vec<bool> = (self.bones.iter())
+            .map(|bone| is_of(bone.body as usize))
+            .collect();
+        let point_of = |index: usize| points.get(index).copied().unwrap_or(of.is_none());
+        let bone_of = |index: usize| bones.get(index).copied().unwrap_or(of.is_none());
+        for point in self
+            .points
+            .iter_mut()
+            .filter(|point| is_of(point.body as usize))
+        {
             point.position = place(point.position);
             point.previous = place(point.previous);
             point.home = place(point.home);
         }
-        for state in &mut world.bodies {
+        for (body, state) in self.bodies.iter_mut().enumerate() {
+            if !is_of(body) {
+                continue;
+            }
             state.mirrored = !state.mirrored;
             state.head.mirror();
             if let Some(rig) = &mut state.fighter {
@@ -381,27 +409,43 @@ impl World {
                 muscle.mirror(middle);
             }
         }
-        for at in &mut world.flesh_places {
-            *at = place(*at);
+        for (index, at) in self.flesh_places.iter_mut().enumerate() {
+            if point_of(index) {
+                *at = place(*at);
+            }
         }
-        for area in &mut world.firm_areas {
-            area.mirror();
+        for (firm, area) in self.firm_areas.iter_mut().zip(&self.areas) {
+            if point_of(area.a) {
+                firm.mirror();
+            }
         }
         // What is measured across a bone, a quarter turn counterclockwise
         // from it, turns the other way in the mirror; so do angles and turns.
-        world.mirror_bone_shapes();
-        world.mirror_skin_on_bone();
-        for hold in &mut world.point_holds {
+        let of_shapes: Vec<u16> = (self.bones.iter())
+            .filter(|bone| bone.shape != 0 && is_of(bone.body as usize))
+            .map(|bone| bone.shape)
+            .collect();
+        self.mirror_bone_shapes(&of_shapes);
+        self.mirror_skin_on_bone(bone_of);
+        for (index, hold) in self.point_holds.iter_mut().enumerate() {
+            if !point_of(index) {
+                continue;
+            }
             hold.posture.sigma = hold.posture.sigma.map(|sigma| -sigma);
             hold.posture_impulse = motion(hold.posture_impulse);
             hold.wrap = motion(hold.wrap);
             hold.of_muscle.mirror();
         }
-        for area in &mut world.areas {
+        for area in self.areas.iter_mut().filter(|area| point_of(area.a)) {
             area.rest_area = -area.rest_area;
             area.impulse = -area.impulse;
         }
-        for bone in &mut world.bones {
+        let mut covers: Vec<usize> = Vec::new();
+        for bone in self
+            .bones
+            .iter_mut()
+            .filter(|bone| is_of(bone.body as usize))
+        {
             for at in [
                 &mut bone.a,
                 &mut bone.b,
@@ -417,25 +461,35 @@ impl World {
             bone.broken_start_normal = motion(bone.broken_start_normal);
             bone.broken_end_normal = motion(bone.broken_end_normal);
             bone.angular_velocity = -bone.angular_velocity;
+            covers.push(bone.cover);
         }
-        for cover in &mut world.bone_covers {
-            cover.mirror();
+        // (The pieces of a broken bone share its cover.)
+        for (index, cover) in self.bone_covers.iter_mut().enumerate() {
+            if covers.contains(&index) {
+                cover.mirror();
+            }
         }
-        for fixed in &mut world.fixed_bones {
+        for fixed in self.fixed_bones.iter_mut().filter(|one| bone_of(one.bone)) {
             *fixed = fixed.mirrored();
         }
-        for shoulders in &mut world.shoulders {
+        for shoulders in self.shoulders.iter_mut().filter(|one| is_of(one.body)) {
             shoulders.mirror();
         }
-        for wall in &mut world.front_walls {
+        for wall in self
+            .front_walls
+            .iter_mut()
+            .filter(|wall| bone_of(wall.bone()))
+        {
             wall.mirror();
         }
-        for tie in &mut world.bone_attachments {
-            tie.offset = motion(tie.offset);
-            tie.across = -tie.across;
-            tie.impulse = motion(tie.impulse);
+        for tie in self.bone_attachments.iter_mut() {
+            if bone_of(tie.bone) {
+                tie.offset = motion(tie.offset);
+                tie.across = -tie.across;
+                tie.impulse = motion(tie.impulse);
+            }
         }
-        for joint in &mut world.bone_joints {
+        for joint in self.bone_joints.iter_mut().filter(|joint| bone_of(joint.a)) {
             joint.seat.y = -joint.seat.y;
             joint.seat_speed.y = -joint.seat_speed.y;
             joint.rest_angle = -joint.rest_angle;
@@ -450,21 +504,32 @@ impl World {
                 each_way.swap(0, 1);
             }
         }
-        for vessel in &mut world.vessels {
-            (vessel.a, vessel.b) = (place(vessel.a), place(vessel.b));
-            (vessel.offset_a, vessel.offset_b) = (motion(vessel.offset_a), motion(vessel.offset_b));
+        for vessel in &mut self.vessels {
+            if point_of(vessel.anchor_a) {
+                (vessel.a, vessel.b) = (place(vessel.a), place(vessel.b));
+                (vessel.offset_a, vessel.offset_b) =
+                    (motion(vessel.offset_a), motion(vessel.offset_b));
+            }
         }
-        for organ in &mut world.organs {
+        for organ in &mut self.organs {
+            if !(organ
+                .on
+                .map_or(point_of(organ.anchor_point), |on| bone_of(on.bone)))
+            {
+                continue;
+            }
             organ.center = place(organ.center);
             organ.upright = motion(organ.upright);
             if let Some(on) = &mut organ.on {
                 on.place.1 = -on.place.1;
             }
         }
-        for outline in &mut world.outlines {
-            outline.mirror();
+        for outline in &mut self.outlines {
+            if (outline.points().first()).is_some_and(|&point| point_of(point)) {
+                outline.mirror();
+            }
         }
-        for hold in &mut world.hip_holds {
+        for hold in self.hip_holds.iter_mut().filter(|hold| bone_of(hold.bone)) {
             hold.home = place(hold.home);
             hold.impulse = motion(hold.impulse);
             hold.offset = motion(hold.offset);
@@ -473,15 +538,75 @@ impl World {
             // A mirror image turns the other way.
             hold.tilt_impulse = -hold.tilt_impulse;
         }
-        for hold in &mut world.foot_holds {
+        for hold in self.foot_holds.iter_mut().filter(|hold| bone_of(hold.bone)) {
             hold.impulse = hold.impulse.map(motion);
             if let Some(toes) = &mut hold.toes {
                 toes.impulse = motion(toes.impulse);
                 toes.mirror();
             }
         }
-        world.mirror_skeletons(middle);
-        world
+        for wound in &mut self.wounds {
+            let hangs = if wound.anchor_bone == MISSING_ANCHOR {
+                point_of(wound.anchor_point)
+            } else {
+                bone_of(wound.anchor_bone)
+            };
+            if hangs {
+                wound.position = place(wound.position);
+                wound.direction = motion(wound.direction);
+                wound.anchor_offset = motion(wound.anchor_offset);
+            }
+        }
+        let skin_of = |spot: &blood::SkinSpot| {
+            (self.triangles.get(spot.triangle)).is_some_and(|triangle| point_of(triangle.a))
+        };
+        for drop in &mut self.fluids {
+            if drop.on_skin.as_ref().is_some_and(skin_of) {
+                (drop.position, drop.previous) = (place(drop.position), place(drop.previous));
+                drop.drift = -drop.drift;
+            }
+        }
+        self.mirror_skeletons(of, middle);
+    }
+
+    /// Side-view fighter `body` faces the other way from now on: mirrored about his own hips, and still,
+    /// as one who has come to a stop to turn.
+    pub(super) fn turn_round(&mut self, body: usize) {
+        let Some(rig) = self
+            .bodies
+            .get(body)
+            .and_then(|state| state.fighter.as_ref())
+        else {
+            return;
+        };
+        let middle = self.bones[rig.pelvis].b.x;
+        self.mirror(Some(body), middle);
+        for point in &mut self.points {
+            if point.body as usize == body {
+                point.previous = point.position;
+            }
+        }
+        for bone in &mut self.bones {
+            if bone.body as usize == body {
+                (bone.previous_a, bone.previous_b) = (bone.a, bone.b);
+                bone.angular_velocity = 0.0;
+            }
+        }
+        for index in 0..self.bone_joints.len() {
+            if self.joint_body(&self.bone_joints[index]) == body {
+                self.bone_joints[index].seat_speed = Vec2::default();
+            }
+        }
+        for muscle in &mut self.bodies[body].muscles {
+            muscle.stop();
+        }
+        self.stop_skeleton(body);
+        if let Some(mover) = self.bodies[body].mover.as_mut() {
+            mover.last_hips = None;
+        }
+        // What the solver had worked out for the places everything lay at holds no more.
+        self.places_moved += 1;
+        self.bones_in_skin_key = None;
     }
 }
 

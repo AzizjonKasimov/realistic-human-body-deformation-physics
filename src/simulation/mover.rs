@@ -29,8 +29,12 @@ pub enum Move {
     /// A straight punch with the rear hand, the hips and shoulders turning
     /// through.
     Cross,
-    /// A push kick with the lead leg, at the other fighter's belly (`kicks.rs`).
+    /// A straight punch with whichever hand its AI would take now (`one_ai::ARM_CHOICE`).
+    Punch,
+    /// A strike with the legs (`kicks.rs`).
     Kick,
+    /// Arms that stop what comes at it, from `true` until `false` (`guard.rs`).
+    Block(bool),
     /// A step toward the other fighter, and one away.
     StepIn,
     StepOut,
@@ -200,6 +204,8 @@ pub struct Mover {
     strike: Option<Strike>,
     /// The kick it is making (`kicks.rs`).
     pub(super) kick: Option<super::kicks::Kick>,
+    /// Its arms stop what meets them (`guard.rs`).
+    pub(super) guards: bool,
     /// For each of its arms, the lead one first, the punch it landed, while that arm
     /// has not come back clear of the other fighter (`World::note_arms_coming_back`).
     coming_back: [Option<Strike>; 2],
@@ -268,6 +274,7 @@ impl Mover {
             shoved: None,
             strike: None,
             kick: None,
+            guards: false,
             coming_back: [None; 2],
             asked_turns: None,
             last_hips: None,
@@ -286,6 +293,7 @@ impl Mover {
                 landed: strike.landed.is_some(),
             }),
             kick: self.kick.map(|kick| kick.seen()),
+            blocking: self.guards && self.down.is_none(),
             step: None,
             fallen: self.down.is_some(),
             getting_up: self.down.as_ref().is_some_and(Down::getting_up),
@@ -478,6 +486,9 @@ pub(super) enum Stands {
     Beside,
     /// A fighter's arm throwing a punch, out or back.
     Striking,
+    /// A fighter's arm that stops what comes at him (`guard.rs`): in the way of the other's
+    /// punching arms and of his legs while they kick, and of nothing else of him.
+    Guarding,
     /// A fighter's leg: in the way of the other fighter's trunk and arms,
     /// but not of its legs, which stand to one side of it. A boxer stands
     /// with its feet about shoulder-width apart across, so two facing each
@@ -588,6 +599,7 @@ impl World {
             {
                 Stands::Striking
             }
+            Some(_) if self.guards(body as usize) => Stands::Guarding,
             Some(_) => Stands::Beside,
         }
     }
@@ -596,9 +608,23 @@ impl World {
     /// of its flesh, would be in each other's way by what each is doing:
     /// neither is an arm held beside its fighter, and they are not two
     /// punching arms, which pass each other as two straight punches thrown
-    /// together do.
+    /// together do; and an arm that guards stops a punching arm and a kicking leg.
     fn stand_in_the_way(&self, a: (u8, u8), b: (u8, u8)) -> bool {
         let (stands_a, stands_b) = (self.stands(a.0, a.1), self.stands(b.0, b.1));
+        let strikes = |of: u8, stands: Stands| {
+            let kicks = stands == Stands::Leg && self.kicking(of as usize).is_some();
+            stands == Stands::Striking || kicks
+        };
+        let down = [a.0, b.0].map(|body| self.fighter_fallen(body as usize));
+        if down[0] != down[1] && !strikes(a.0, stands_a) && !strikes(b.0, stands_b) {
+            // Over one who is down the other walks (`turning.rs`).
+            return false;
+        }
+        for (guards, (of, stands)) in [(stands_a, (b.0, stands_b)), (stands_b, (a.0, stands_a))] {
+            if guards == Stands::Guarding {
+                return strikes(of, stands);
+            }
+        }
         stands_a != Stands::Beside
             && stands_b != Stands::Beside
             && !(stands_a == Stands::Striking && stands_b == Stands::Striking)
@@ -664,11 +690,13 @@ impl World {
         }
         parts.sort_by_key(|(part, _)| *part);
         let mut passing = std::mem::take(&mut self.passing_parts);
+        // (An arm passes as it is held beside its fighter; any part, while one of the two is down.)
+        let down = (0..self.bodies.len()).any(|body| self.fighter_fallen(body));
         for (slot, (a, a_bones)) in parts.iter().enumerate() {
             for (b, b_bones) in &parts[slot + 1..] {
                 let arms =
                     fighter::arm_of_sheet(a.1).is_some() || fighter::arm_of_sheet(b.1).is_some();
-                if a.0 == b.0 || !arms {
+                if a.0 == b.0 || !(arms || down || passing.contains(&[*a, *b])) {
                     continue;
                 }
                 // How near their bones come, as a share of the flesh both

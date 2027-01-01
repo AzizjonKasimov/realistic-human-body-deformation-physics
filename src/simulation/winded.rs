@@ -157,11 +157,14 @@ impl World {
     }
 
     /// The share of their strength the muscles of fighter `body`'s `limb` have, hurt by blows
-    /// to his body; those of his trunk have all of it.
+    /// to his body, and an arm's by what it stopped (`World::arm_tone`); those of his trunk have
+    /// all of it.
     pub(super) fn winded_tone(&self, body: usize, limb: Limb) -> f64 {
         match limb {
             Limb::LeftLeg | Limb::RightLeg => 1.0 - LEGS_LOSE * self.hurt_now(body, &LEGS_GONE),
-            Limb::LeftArm | Limb::RightArm => 1.0 - ARMS_LOSE * self.hurt_now(body, &FOLDED),
+            Limb::LeftArm | Limb::RightArm => {
+                (1.0 - ARMS_LOSE * self.hurt_now(body, &FOLDED)) * self.arm_tone(body, limb)
+            }
             Limb::None => 1.0,
         }
     }

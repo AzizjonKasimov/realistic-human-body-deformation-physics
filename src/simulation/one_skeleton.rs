@@ -1156,14 +1156,18 @@ impl World {
         one.solved.place();
     }
 
-    /// Mirrors the skeletons about `middle` with their bodies (`World::mirrored`): how
+    /// Mirrors the skeleton of body `of`, or all, about `middle` with their bodies (`World::mirror`): how
     /// each is bent and moves is told from the way it faces, and stays.
-    pub(super) fn mirror_skeletons(&mut self, middle: f64) {
+    pub(super) fn mirror_skeletons(&mut self, of: Option<usize>, middle: f64) {
         let metres = self.metres();
         let Some(one) = &mut self.one_skeleton else {
             return;
         };
+        let is_of = |body: usize| of.is_none_or(|one| one == body);
         for (on, fighter) in one.fighters.iter_mut().zip(&mut one.solved.fighters) {
+            if !is_of(on.body) {
+                continue;
+            }
             fighter.stand = 2.0 * middle * metres - fighter.stand;
             fighter.facing = -fighter.facing;
             on.facing = -on.facing;
@@ -1182,8 +1186,30 @@ impl World {
                 }
             }
         }
-        for (_, push) in &mut one.shoves {
-            *push = -*push;
+        for (shoved, push) in &mut one.shoves {
+            let body = shoved.first().map(|&bone| self.bones[bone].body as usize);
+            if body.is_none_or(is_of) {
+                *push = -*push;
+            }
+        }
+        one.solved.place();
+    }
+
+    /// Brings the skeleton of body `body` to a stop as it stands.
+    pub(super) fn stop_skeleton(&mut self, body: usize) {
+        let Some(one) = &mut self.one_skeleton else {
+            return;
+        };
+        for (on, fighter) in one.fighters.iter_mut().zip(&mut one.solved.fighters) {
+            if on.body != body {
+                continue;
+            }
+            fighter.stop();
+            for bone in &mut on.bones {
+                bone.went = [Vec2::default(); 2];
+                bone.free = bone.put;
+                (bone.shoved, bone.carried, bone.struck) = Default::default();
+            }
         }
         one.solved.place();
     }
@@ -1266,8 +1292,9 @@ impl World {
             self.fit_model(&mut fighter.model, h);
         }
         for f in 0..one.fighters.len() {
-            let kick = self.kicking(one.fighters[f].body);
-            (one.fighters[f].kick).let_touch(&mut one.solved.fighters[f], f, kick);
+            let body = one.fighters[f].body;
+            let (kick, guards) = (self.kicking(body), self.guards(body));
+            (one.fighters[f].kick).let_touch(&mut one.solved.fighters[f], f, kick, guards);
             one.solved.fighters[f].let_be();
             if !one.still {
                 self.command_muscles(&mut one, f, h);

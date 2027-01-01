@@ -219,6 +219,16 @@ struct Punch {
     age: f64,
 }
 
+/// A blow asked for: with the lead hand, with the rear one, with the one its AI would take
+/// (`one_ai::punches_with`), or with the legs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Blow {
+    Jab,
+    Cross,
+    Punch,
+    Kick,
+}
+
 /// A walk asked for: toward the other fighter or away, and how long ago,
 /// in seconds.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -264,7 +274,9 @@ pub(super) struct AiMover {
     walk: Option<Walk>,
     /// A blow asked for and not yet its move, a punch or a kick: its move from its next
     /// action on.
-    punch: Option<Clip>,
+    punch: Option<Blow>,
+    /// It is told to block, until it is told to stop (`Move::Block`).
+    blocks: bool,
     /// The punch under way, from its key until its fist is back at its
     /// guard (`World::follow_punch`).
     punching: Option<Punch>,
@@ -438,6 +450,7 @@ impl AiMover {
             action: None,
             walk: None,
             punch: None,
+            blocks: false,
             punching: None,
             down: false,
             fresh: true,
@@ -509,8 +522,14 @@ impl World {
 
     /// Tells body `body`'s AI the move `made`, if one moves it: a punch to
     /// throw, or a step to walk. Down, or before its AI has taken it, a
-    /// fighter takes none.
+    /// fighter takes none, but it blocks as soon as it can for as long as it is told to.
     pub(super) fn command_ai(&mut self, body: usize, made: Move) {
+        if let (Move::Block(held), Some(state)) = (made, self.bodies.get_mut(body)) {
+            if let Some(ai) = state.ai.as_mut() {
+                ai.blocks = held;
+            }
+            return;
+        }
         let limp = |arm: Limb| self.limp(body, arm);
         let free = [!limp(Limb::LeftArm), !limp(Limb::RightArm)];
         // (With both legs its own: one kicks and the other bears it.)
@@ -525,29 +544,19 @@ impl World {
             return;
         };
         match made {
-            Move::Jab | Move::Cross => {
-                let clip = if made == Move::Jab {
-                    Clip::Jab
-                } else {
-                    Clip::Cross
-                };
-                if free[punching_side(clip).index()] {
-                    ai.punch = Some(clip);
-                }
-            }
-            Move::Kick => {
-                if kicks {
-                    ai.punch = Some(Clip::Kick);
-                }
-            }
+            Move::Jab if free[0] => ai.punch = Some(Blow::Jab),
+            Move::Cross if free[1] => ai.punch = Some(Blow::Cross),
+            Move::Punch if free[0] || free[1] => ai.punch = Some(Blow::Punch),
+            Move::Kick if kicks => ai.punch = Some(Blow::Kick),
             Move::StepIn | Move::StepOut => {
                 ai.walk = Some(Walk {
                     forward: made == Move::StepIn,
                     age: 0.0,
                 });
             }
-            // Its trunk takes a shove, not its AI (`World::command`).
-            Move::Shoved(_) => {}
+            // Its trunk takes a shove, not its AI (`World::command`); and a limb that hangs
+            // strikes nobody.
+            _ => {}
         }
     }
 
@@ -709,6 +718,10 @@ impl World {
             World::went_down(ai);
         }
         self.follow_kick(body);
+        if ai.blocks && !self.kick_goes_out(body) {
+            // Who blocks holds his ground.
+            ai.walk = None;
+        }
         self.keep_place(body, ai);
         if !ai.down {
             self.follow_punch(body, ai);
@@ -761,7 +774,11 @@ impl World {
         }
         let waits = self.kick_goes_out(body);
         let stepped = (ai.walk).filter(|walk| !waits && self.just_pressed(walk));
-        let room = self.hips_room(body) + super::mover::NEAREST_STAND - one_ai::PLACE_ROOM;
+        let mut room = self.hips_room(body) + super::mover::NEAREST_STAND - one_ai::PLACE_ROOM;
+        if (self.opponent_of(body)).is_some_and(|other| self.fighter_fallen(other)) {
+            // One who is down is in nobody's way: he walks over him, and on (`turning.rs`).
+            room = f64::INFINITY;
+        }
         let at = one_ai::stands_at(&read_fighter(self, body));
         let place = one_ai::place_kept(ai.place, at, stepped.map(|walk| walk.forward), room);
         ai.place = Some(place);
@@ -816,9 +833,9 @@ impl World {
         let intended = base - one_ai::MOVES.len() - 4..base - 3;
         late[intended.clone()].copy_from_slice(&fresh[intended]);
         // The other's body, seen after them, reaches it late as its jaw does;
-        // where its own place is, and whether it is asked for a kick, last of all, do not.
+        // where its own place is, and whether it is asked for a kick or a block, last of all, do not.
         if self.materials.ai_sees_body {
-            let place = fresh.len() - 1 - one_ai::KICK_SEEN;
+            let place = fresh.len() - 1 - one_ai::KICK_SEEN - one_ai::BLOCK_SEEN;
             let body = place - one_ai::BODY_SEEN;
             late[base..body].copy_from_slice(&fresh[base..body]);
             late[place..].copy_from_slice(&fresh[place..]);
@@ -866,7 +883,7 @@ impl World {
     /// has places for, or as an AI gives that learned before its body had all of them,
     /// such as shoulder blades.
     fn action_seen(ai: &AiMover) -> usize {
-        one_ai::FREE_ACTION.min(ai.policy.outputs())
+        one_ai::SEEN_ACTION.min(ai.policy.outputs())
     }
 
     /// What fighter `body`'s AI sees now (`one_ai::free_observation`, then its
@@ -917,6 +934,7 @@ impl World {
             let at = one_ai::stands_at(&read_fighter(self, body));
             seen.push(ai.place.map_or(0.0, |place| place - at) as f32);
             seen.push(f32::from(u8::from(ai.clip == Clip::Kick)));
+            seen.push(f32::from(u8::from(ai.clip == Clip::Block)));
         }
         (seen, base)
     }
@@ -1609,13 +1627,18 @@ impl World {
         let walked = !kick_waits && ai.walk.is_some_and(|walk| self.just_pressed(&walk));
         // The next punch waits for the one going out (`PUNCH_GOES_OUT`).
         let going_out = kick_waits
-            || (kicking && ai.punch == Some(Clip::Kick))
             || ai
                 .punching
                 .is_some_and(|punch| punch.age < PUNCH_GOES_OUT - 1e-6);
-        let asked = if going_out { None } else { ai.punch.take() };
-        let wanted = if let Some(punch) = asked {
-            punch
+        let waits = going_out || (kicking && ai.punch == Some(Blow::Kick));
+        let asked = if waits { None } else { ai.punch.take() };
+        if ai.blocks && asked.is_none() && !going_out {
+            self.block(body, ai);
+            return;
+        }
+        self.set_guard(body, false);
+        let wanted = if let Some(blow) = asked {
+            self.strikes_with(body, ai, blow)
         } else if (ai.punching() || kicking) && !walked {
             return;
         } else if let Some(walk) = ai.walk {
@@ -1687,6 +1710,90 @@ impl World {
             // still short of its place after one stride takes another: sent
             // 44 cm in (`one_ai::STEP_IN_PLACE`), the AI went 30 and stood.
             ai.move_age = 0.0;
+        }
+    }
+
+    /// Whether fighter `body`'s AI is throwing a punch, or has one coming back.
+    pub(super) fn ai_punching(&self, body: usize) -> bool {
+        (self.bodies.get(body))
+            .and_then(|state| state.ai.as_ref())
+            .is_some_and(|ai| ai.punching())
+    }
+
+    /// Fighter `body` has just been turned round (`turning.rs`): what his AI remembers of the world about him
+    /// turns with him, his place and the step to it stay where they were across the world, and
+    /// the other sees him stand as he stands now, not fly there.
+    pub(super) fn turn_his_ai(&mut self, body: usize) {
+        let now = read_fighter(self, body);
+        let (hips, at) = (now.hips.0, one_ai::stands_at(&now));
+        if let Some(seen) = self.bodies[body].other_stood {
+            self.bodies[body].other_stood = Some(super::turning::turned(seen, hips));
+        }
+        if let Some(ai) = self.bodies[body].ai.as_mut() {
+            ai.other_before = (ai.other_before).map(|seen| super::turning::turned(seen, hips));
+            ai.place = ai.place.map(|place| 2.0 * at - place);
+            if let Some(walk) = &mut ai.walk {
+                walk.forward = !walk.forward;
+            }
+            ai.clip = match ai.clip {
+                Clip::Advance => Clip::Retreat,
+                Clip::Retreat => Clip::Advance,
+                clip => clip,
+            };
+            ai.sensed.clear();
+        }
+        for other in (0..self.bodies.len()).filter(|&other| other != body) {
+            let seen = self.others_body(other);
+            if let Some(ai) = self.bodies[other].ai.as_mut() {
+                ai.other_before = seen;
+                ai.sensed.clear();
+            }
+        }
+    }
+
+    /// Fighter `body` blocks (`guard.rs`): whatever is left of a blow or a step of his is over, and
+    /// his place is where he stands as he begins (`pair_env.PairPractice._next_move`).
+    fn block(&mut self, body: usize, ai: &mut AiMover) {
+        if ai.punching.take().is_some() {
+            if let Some(mover) = self.bodies[body].mover.as_mut() {
+                mover.end_punch();
+            }
+        }
+        self.set_kick(body, None);
+        ai.walk = None;
+        if ai.clip != Clip::Block {
+            ai.clip = Clip::Block;
+            ai.move_age = one_ai::move_clock_start(Clip::Block);
+            ai.place = (ai.place).map(|_| one_ai::stands_at(&read_fighter(self, body)));
+        }
+        self.set_guard(body, true);
+    }
+
+    /// The move that strikes `blow`: a punch of either arm with the one its AI would take now, as it
+    /// said in its last action, or, for an AI from before it chose, with the one that did not
+    /// throw the last; and with the other, where that one hangs limp.
+    fn strikes_with(&self, body: usize, ai: &AiMover, blow: Blow) -> Clip {
+        let side = match blow {
+            Blow::Kick => return Clip::Kick,
+            Blow::Jab => Side::Lead,
+            Blow::Cross => Side::Rear,
+            Blow::Punch => {
+                let free = [Limb::LeftArm, Limb::RightArm].map(|arm| !self.limp(body, arm));
+                let other = match ai.clip {
+                    Clip::Jab => Side::Rear,
+                    _ => Side::Lead,
+                };
+                let side = one_ai::punches_with(&ai.last_action).unwrap_or(other);
+                match side {
+                    Side::Lead if !free[0] => Side::Rear,
+                    Side::Rear if !free[1] => Side::Lead,
+                    side => side,
+                }
+            }
+        };
+        match side {
+            Side::Lead => Clip::Jab,
+            Side::Rear => Clip::Cross,
         }
     }
 
@@ -1787,6 +1894,7 @@ pub(crate) mod tests {
 
     mod apart;
     mod back;
+    mod blocks;
     mod diagnosis;
     mod fallen;
     pub(crate) mod falls;
@@ -3329,7 +3437,7 @@ landed,struck";
                                         0
                                     } else {
                                         match clip {
-                                            Clip::Stand => 1,
+                                            Clip::Stand | Clip::Block => 1,
                                             Clip::Advance | Clip::Retreat => 2,
                                             Clip::Jab | Clip::Cross | Clip::Kick => 3,
                                         }
@@ -3579,7 +3687,7 @@ landed,struck";
                             let place = match punch.struck {
                                 Struck::Head => 1,
                                 Struck::Body | Struck::Low => 2,
-                                Struck::Leg => 3,
+                                Struck::Leg | Struck::Arm => 3,
                             };
                             let by = punch.by.min(1);
                             mine[by][place] += 1.0;

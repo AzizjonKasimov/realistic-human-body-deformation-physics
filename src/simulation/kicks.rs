@@ -26,6 +26,9 @@
 //! what lies in there (`docs/INJURY_REFERENCE.md`, Kicks to the body). By that it hurts him
 //! (`winded.rs`) and reddens his skin. What it does to him below the belt counts for nothing: it
 //! is a foul, and nothing there is hurt.
+//!
+//! His arms, while he blocks, are met in the same way (`guard.rs`), each part of a leg once it is clear
+//! of both of them, and what it drives into them hurts them.
 
 use super::fighter;
 use super::mover::LANDING_SPEED;
@@ -64,6 +67,8 @@ const BELOW_THE_BELT: usize = 2;
 /// nor asked for by anything but the other's kicking legs, and his thighs.
 const TRUNK: [u32; 2] = [2, 16];
 const LANDED: [u32; 2] = [128, 256];
+/// And his arms while he blocks (`build_model.PAIR_BITS`, "guard").
+const GUARD: [u32; 2] = [512, 1024];
 const FLOOR: u32 = 1;
 
 /// A kick under way (`Mover::kick`).
@@ -89,8 +94,18 @@ pub(super) struct Kick {
     counted: usize,
     /// How fast the faster foot went over the last substep, in metres a second.
     foot_speed: f64,
-    /// What each part of the legs meets by now, in the order of `KickShapes::legs`.
+    /// What each part of the legs meets by now, in the order of `KickShapes::legs`, and whether it
+    /// meets his arms, should he block.
     meets: [Meets; PARTS],
+    meets_arms: [bool; PARTS],
+    /// The energy it has driven into each of his arms that block since its key, the lead one's first, as
+    /// `driven` is into his body, and how much of that they have felt; and whether it has touched one.
+    into_arms: Driven,
+    arms_past: [Driven; BLOW],
+    arms_most: Driven,
+    arms_felt: Driven,
+    substeps: usize,
+    blocked: bool,
 }
 
 /// Joules into the belly and the chest, and into what lies below the belt.
@@ -127,7 +142,25 @@ impl Kick {
             pushed: self.pushed,
             hit: self.most[0],
             low: self.most[1],
+            into_arms: self.arms_most[0] + self.arms_most[1],
         }
+    }
+
+    /// Counts what it drove into his arms over one more substep, and gives what each feels of it
+    /// beyond what it has felt (`PairPractice._follow_push`).
+    fn drives_into_arms(&mut self, driven: Driven) -> Driven {
+        let at = self.substeps % BLOW;
+        self.substeps += 1;
+        let mut feels = [0.0; 2];
+        for (arm, now) in driven.into_iter().enumerate() {
+            self.into_arms[arm] += now;
+            let within = self.into_arms[arm] - self.arms_past[at][arm];
+            self.arms_past[at][arm] = self.into_arms[arm];
+            self.arms_most[arm] = self.arms_most[arm].max(within);
+            feels[arm] = self.arms_most[arm] - self.arms_felt[arm];
+            self.arms_felt[arm] = self.arms_most[arm];
+        }
+        feels
     }
 
     /// Counts what it drove into him over one more substep.
@@ -159,6 +192,8 @@ pub(super) struct KickShapes {
     hurt: Vec<usize>,
     low: Vec<usize>,
     thighs: Vec<usize>,
+    /// Both his arms whole, the lead one's upper arm, forearm and hand, then the rear one's.
+    arms: Vec<usize>,
 }
 
 impl KickShapes {
@@ -191,13 +226,28 @@ impl KickShapes {
             hurt: of(hurt),
             low: of(low),
             thighs: of(&rig.thighs),
+            arms: [0, 1]
+                .map(|side| of(&[rig.upper_arms[side], rig.forearms[side], rig.hands[side]]))
+                .concat(),
         }
     }
 
+    /// Which of his arms `shape` is of, the lead one 0.
+    fn arm(&self, shape: usize) -> Option<usize> {
+        let at = self.arms.iter().position(|&of| of == shape)?;
+        Some(at / (self.arms.len() / 2))
+    }
+
     /// Has the skeleton `fighter`, the world's `f`th, touch the other as his kick
-    /// `kick` has it; none, and his legs pass the other. What of him touches the floor
-    /// is not a kick's to say, and stays as it is.
-    pub(super) fn let_touch(&self, fighter: &mut Fighter, f: usize, kick: Option<&Kick>) {
+    /// `kick` has it; none, and his legs pass the other; and his arms stop the other's legs while he
+    /// `guards`. What of him touches the floor is not a kick's to say, and stays as it is.
+    pub(super) fn let_touch(
+        &self,
+        fighter: &mut Fighter,
+        f: usize,
+        kick: Option<&Kick>,
+        guards: bool,
+    ) {
         if f >= TRUNK.len() {
             return;
         }
@@ -209,11 +259,16 @@ impl KickShapes {
         for &shape in &self.trunk {
             touch(shape, TRUNK[f], 0);
         }
+        for &shape in &self.arms {
+            touch(shape, if guards { GUARD[f] } else { 0 }, 0);
+        }
         for (part, &shape) in self.legs.iter().enumerate() {
+            let arms = kick.is_some_and(|kick| kick.meets_arms.get(part) == Some(&true));
+            let arms = if arms { GUARD[other] } else { 0 };
             match kick.map_or(Meets::Nothing, |kick| kick.meets(part)) {
-                Meets::Nothing => touch(shape, 0, 0),
-                Meets::Trunk => touch(shape, 0, TRUNK[other]),
-                Meets::Thighs => touch(shape, LANDED[f], TRUNK[other]),
+                Meets::Nothing => touch(shape, 0, arms),
+                Meets::Trunk => touch(shape, 0, TRUNK[other] | arms),
+                Meets::Thighs => touch(shape, LANDED[f], TRUNK[other] | arms),
             }
         }
         // Every thigh meets the other's leg that has landed.
@@ -232,13 +287,15 @@ impl KickShapes {
 /// What a kick does to the other fighter over a substep: its push along the way the kicker
 /// faces, in newtons, the power it drives into him, in watts, and which shape of his trunk a
 /// foot or a shin touches, where, and which part of the legs that is, and whether one touches
-/// his head.
+/// his head; and the same of his arms that block: the power into each, and what touches which.
 #[derive(Clone, Copy, Debug, Default)]
 struct Push {
     away: f64,
     drives: Driven,
     touches: Option<(usize, [f64; 2], usize)>,
     head: bool,
+    into_arms: Driven,
+    arm: Option<(usize, [f64; 2], usize)>,
 }
 
 /// What the contacts of the step that `solved` just made say of the kick of fighter `f`,
@@ -269,7 +326,8 @@ fn push_of(
         let [along, across, _] = contact.push;
         push.away += way * facing * (contact.way[0] * along + contact.across()[0] * across);
         let hurts = [&theirs.hurt, &theirs.low].map(|shapes| shapes.contains(&trunk));
-        if let Some(place) = hurts.iter().position(|&is| is) {
+        let (body, arm) = (hurts.iter().position(|&is| is), theirs.arm(trunk));
+        if body.is_some() || arm.is_some() {
             // How fast the two came together over the step (`PairPractice.closing`).
             let went = |(of, shape): (usize, usize)| {
                 let fighter = &solved.fighters[of];
@@ -277,12 +335,21 @@ fn push_of(
             };
             let (pushes, pushed) = (went(from), went(contact.on));
             let closing = [0, 1].map(|at| (pushes[at] - pushed[at]) * contact.way[at]);
-            push.drives[place] += along * (closing[0] + closing[1]);
+            let power = along * (closing[0] + closing[1]);
+            if let Some(place) = body {
+                push.drives[place] += power;
+            }
+            if let Some(arm) = arm {
+                push.into_arms[arm] += power;
+            }
         }
         let part = mine.strikes(leg).filter(|_| along > 0.0);
         if let (Some(part), true) = (part, theirs.trunk.contains(&trunk)) {
             push.touches = push.touches.or(Some((trunk, contact.place, part)));
             push.head |= theirs.head.contains(&trunk);
+        }
+        if let (Some(part), true) = (part, arm.is_some()) {
+            push.arm = push.arm.or(Some((trunk, contact.place, part)));
         }
     }
     push
@@ -322,11 +389,13 @@ impl World {
         self.bodies.get(body)?.mover.as_ref()?.kick.as_ref()
     }
 
-    /// Whether `leg`, a bone of a leg that kicks, and `head`, the other fighter's skull,
-    /// meet as the kick has them, skeleton on skeleton, and not as two limbs (`clash.rs`).
-    pub(super) fn kicks_the_head(&self, leg: &BoneSegment, head: &BoneSegment) -> bool {
+    /// Whether `leg`, a bone of a leg that kicks, and `met`, the other fighter's skull or an arm of his
+    /// that blocks, meet as the kick has them, skeleton on skeleton, and not as two limbs
+    /// (`clash.rs`).
+    pub(super) fn kick_meets(&self, leg: &BoneSegment, met: &BoneSegment) -> bool {
         let is_leg = matches!(leg.part, BonePart::Thigh | BonePart::Shin | BonePart::Foot);
-        is_leg && head.part == BonePart::Skull && self.kicking(leg.body as usize).is_some()
+        let meets = met.part == BonePart::Skull || self.of_a_guard(met);
+        is_leg && meets && self.kicking(leg.body as usize).is_some()
     }
 
     /// Whether fighter `body`'s kick is on its way out, and every other key waits for it.
@@ -391,11 +460,17 @@ impl World {
                     self.watch_blow(theirs.body);
                 }
                 let lands = push.touches.filter(|_| kick.landed.is_none() && fast);
-                if let Some((shape, place, part)) = lands {
-                    kick.landed = Some(kick.age);
+                // (An arm that stops it is a landing of its own, told once: it may yet get past.)
+                let stopped = (push.arm)
+                    .filter(|_| lands.is_none() && kick.landed.is_none() && !kick.blocked && fast);
+                kick.blocked |= stopped.is_some();
+                if let Some((shape, place, part)) = lands.or(stopped) {
                     let link = one.solved.fighters[g].model.shapes[shape].link;
-                    kick.place = (theirs.bone_on(link))
-                        .map(|bone| (bone, self.place_on(bone, self.in_the_picture(place))));
+                    if lands.is_some() {
+                        kick.landed = Some(kick.age);
+                        kick.place = (theirs.bone_on(link))
+                            .map(|bone| (bone, self.place_on(bone, self.in_the_picture(place))));
+                    }
                     let struck = if theirs.kick.low.contains(&shape) {
                         Struck::Low
                     } else {
@@ -426,6 +501,10 @@ impl World {
                     kick.pushed += push.away * h;
                 }
                 kick.drives(push.drives.map(|power| power * h));
+                let feels = kick.drives_into_arms(push.into_arms.map(|power| power * h));
+                for (side, joules) in [Side::Lead, Side::Rear].into_iter().zip(feels) {
+                    self.strike_arm(theirs.body, side, joules);
+                }
                 if kick.landed.is_some() {
                     self.strike_body(theirs.body, kick.most[0], lands.is_some());
                 }
@@ -433,11 +512,16 @@ impl World {
                     self.bruise_by_kick(theirs.body, self.place_of(bone, place), kick.most[0]);
                 }
                 // Each part of the legs meets his trunk once it is clear of it, and his
-                // thighs, once the kick has landed and it is clear of them.
+                // thighs, once the kick has landed and it is clear of them; and his arms while he
+                // blocks, once it is clear of both.
+                let guards = self.guards(theirs.body);
                 for (part, &shape) in one.fighters[f].kick.legs.iter().enumerate() {
                     let clear = |of: &[usize]| {
                         (of.iter()).all(|&theirs| one.solved.clear((f, shape), (g, theirs)))
                     };
+                    if let Some(meets) = kick.meets_arms.get_mut(part) {
+                        *meets = guards && (*meets || clear(&theirs.kick.arms));
+                    }
                     let Some(meets) = kick.meets.get_mut(part) else {
                         break;
                     };

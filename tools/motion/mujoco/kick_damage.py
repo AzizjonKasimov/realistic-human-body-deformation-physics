@@ -129,7 +129,7 @@ def kicks_in_fights(copies, ai) -> list[str]:
         obs, *_rest, info = copies.step(engine_action(torch.tanh(ai(obs))))
         begins, fell = info[:, at["kicked"]] > 0, info[:, at["kick_fell"]]
         on = copies.s["k_on"].reshape(-1) > 0
-        now = torch.stack([copies.s["k_landed"].reshape(-1).float(), *copies.s["k_most"].reshape(-1, 2).T], dim=1)
+        now = torch.stack([copies.s["k_landed"].reshape(-1).float(), *copies.s["k_most"][..., :2].reshape(-1, 2).T], dim=1)
         over = was_on & (begins | ~on)
         landed, hit, low = torch.where(begins[:, None], done, now).T
         room = torch.bucketize(apart_then, edges)

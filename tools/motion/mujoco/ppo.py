@@ -62,7 +62,8 @@ import torch
 import torch.nn as nn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fighter_env import ACT, ACTION_SECONDS, ARM_PLACES, BACK_PAY, JOINTS, KICK, LEG_PLACES, MOVE_AGE_MOST, OBS, PLACE, seen_now  # noqa: E402
+from fighter_env import (ACT, ACTION_SECONDS, ARM_PLACES, BACK_PAY, BLOCK, JOINTS, KICK, LEG_PLACES, MOVE, MOVE_AGE_MOST,  # noqa: E402
+                         NECK_AND_HEAD, OBS, PLACE, STAND, seen_now)
 
 # What the copy never varies, masked from the AI (indices of what it sees):
 # its last action's toes (stiff feet). With `--rises` their places tell it
@@ -76,25 +77,30 @@ TOLD = list(MASKED)
 # What the AI does: each joint's aim (16), then its pelvis's and chest's
 # turn, the engine's outputs 18 and 19, then what it asks of its toes'
 # muscles, the engine's 16 and 17 (`fighter_env.TOES`), then of its shoulder
-# blades, the engine's 20 and 21 (`fighter_env.BLADES`): each came last, so that
+# blades, the engine's 20 and 21 (`fighter_env.BLADES`), then which arm a punch is
+# thrown with (`fighter_env.ARM`): each came last, so that
 # an AI from before it had them goes on as it was, asking them nothing
 # (`load_actor`). A run with `--still-blades` leaves the blades out altogether, and
 # one with `--still-toes` both, for a control beside one with them, which must be
 # known before anything is sized.
 STILL_TOES, STILL_BLADES = "--still-toes" in sys.argv, "--still-blades" in sys.argv
-OUTS = JOINTS + 2 + (0 if STILL_TOES else 2 if STILL_BLADES else 4)
+OUTS = JOINTS + 2 + (0 if STILL_TOES else 2 if STILL_BLADES else 5)
 TRUNK_OUTS = [JOINTS, JOINTS + 1]
 # Each shoulder blade's output, the lead one's first, if it has them.
 BLADE_OUTS = [JOINTS + 4, JOINTS + 5] if OUTS > JOINTS + 4 else []
+# The output that picks a punch's arm, if it has one, the rear one over 0 (`pair_env.ONE_PUNCH`), and how widely it is
+# tried: it is asked for only as a punch's key takes effect, and learned from those moments alone (`used`).
+ARM_OUT = JOINTS + 6 if OUTS > JOINTS + 6 else None
+ARM_NOISE = 0.5
 
 
 def engine_action(a: torch.Tensor) -> torch.Tensor:
-    """The AI's actions as the engine's 22 (`one_ai::free_turns`,
-    `toes_asked`, `trunk_turns`, `BLADE_AIMS`): the toes' two and the shoulder
-    blades' two, its last, zero for an AI without them."""
-    a = nn.functional.pad(a, (0, JOINTS + 6 - a.shape[1]))
-    trunk, toes, blades = a[:, JOINTS:JOINTS + 2], a[:, JOINTS + 2:JOINTS + 4], a[:, JOINTS + 4:]
-    return torch.cat([a[:, :JOINTS], toes, trunk, blades], dim=1)
+    """The AI's actions as the engine's 23 (`one_ai::free_turns`,
+    `toes_asked`, `trunk_turns`, `BLADE_AIMS`, `ARM_CHOICE`): the toes' two, the shoulder
+    blades' two and the punch's arm, its last, zero for an AI without them."""
+    a = nn.functional.pad(a, (0, JOINTS + 7 - a.shape[1]))
+    trunk, toes, rest = a[:, JOINTS:JOINTS + 2], a[:, JOINTS + 2:JOINTS + 4], a[:, JOINTS + 4:]
+    return torch.cat([a[:, :JOINTS], toes, trunk, rest], dim=1)
 
 
 def with_new_outs(rows: torch.Tensor, value: float = 0.0) -> torch.Tensor:
@@ -110,7 +116,8 @@ JAB_SEEN, CROSS_SEEN, AGE_SEEN = 54, 55, 56
 INFO = ["task", "effort", "guard", "jump", "speed", "move", "proper", "landed", "landing_speed", "punched",
         "guard_hit", "guard_hit_speed", "head_turn", "landing_weight", "body_speed", "eyes", "ends", "down", "rose", "crowd",
         "place_off", "tiring", "straight", "kicked", "kick_landed", "kick_speed", "kick_up", "kick_told", "kick_push",
-        "kick_hit", "kick_low", "kick_foul", "kick_out", "kick_fell", "kick_felled", "kick_over", "kick_back", "hurt", "hurt_fell"]
+        "kick_hit", "kick_low", "kick_foul", "kick_out", "kick_fell", "kick_felled", "kick_over", "kick_back", "hurt", "hurt_fell",
+        "blocks", "rear", "other_down", "arms_left"]
 NORM_EPS = 1e-3  # as `xqc.Norms`'s batch norm
 WIDTH, DEPTH = 256, 4  # as `xqc.Actor` (ACTOR_WIDTH, ACTOR_DEPTH)
 
@@ -367,6 +374,20 @@ def kick_log_std(log_std: torch.Tensor, obs: torch.Tensor, boost: float) -> torc
     return log_std + (obs[:, KICK] > 0.5).float()[:, None] * parts
 
 
+# The outputs a block is held with: a kick's, and the neck's and the head's.
+BLOCK_OUTS = KICK_OUTS + NECK_AND_HEAD
+
+
+@torch.no_grad()
+def block_as_it_stands(first: nn.Linear, norm: "Normaliser") -> None:
+    """An AI that never blocked (`first` its first layer) answers a block's key at first as it does told to stand: none of
+    the moves' numbers on, which is all it would see of it otherwise, is nothing it has met."""
+    stand = MOVE + STAND
+    norm.mean[BLOCK], norm.var[BLOCK] = 0.0, 0.1
+    spread = lambda at: torch.sqrt(norm.var[at] + NORM_EPS)  # noqa: E731
+    first.weight[:, BLOCK] = first.weight[:, stand] * spread(BLOCK) / spread(stand)
+
+
 def punch_log_std(log_std: torch.Tensor, obs: torch.Tensor, boost: float) -> torch.Tensor:
     """The trial noise's log spread for each moment: the AI's own, and while
     a punch is under way `boost` times wider for its arm, its shoulder blade and the
@@ -403,13 +424,36 @@ def tally(info: torch.Tensor) -> dict[str, float]:
              "low blows": ((of["kick_low"] > of["kick_hit"]) * told).sum() / told.sum(),
              "kick_out": over("kick_out", of["kick_out"] > 0), "kick_back": over("kick_back", of["kick_over"] > 0),
              "hurt": of["hurt"].mean(), "hurt_fell, all": of["hurt_fell"].sum()}
+    # What is done to one who blocks, and to one who does not: the other's strikes, each in the row beside his.
+    other = lambda name: of[name].reshape(-1, 2).flip(1).reshape(-1)  # noqa: E731
+    blocks = of["blocks"] > 0.5
+    for who, rows in (("who blocks", blocks), ("who stands", ~blocks & up & (of["other_down"] < 0.5))):
+        minutes = rows.sum() * ACTION_SECONDS / 60.0
+        said[f"head hits at one {who}"] = ((other("landed") > 0) * rows).sum() / minutes
+        said[f"body hits at one {who}"] = ((other("kick_told") > 0) * (other("kick_hit") > 60.0) * rows).sum() / minutes
+    said |= {"blocks": blocks.float().mean(), "blocked at one who blocks": ((other("guard_hit") > 0) * blocks).sum()
+             / (blocks.sum() * ACTION_SECONDS / 60.0), "rear": of["rear"].sum() / of["punched"].sum(), "arms_left": of["arms_left"].mean(),
+             "punched, down": (of["punched"] * (of["other_down"] > 0.5)).sum(), "landed, down": (of["landed"] * (of["other_down"] > 0.5)).sum(),
+             "kicked, down": (of["kicked"] * (of["other_down"] > 0.5)).sum(), "kicks landed, down": (of["kick_landed"] * (of["other_down"] > 0.5)).sum()}
     off = torch.rad2deg(torch.arccos(of["straight"].clamp(-1.0, 1.0)))
     said["straight landing"] = (off * landed).sum() / landed.sum()
     return dict(zip(said, torch.stack(list(said.values())).tolist()))
 
 
-def gaussian_log_prob(u, mean, log_std):
-    return (-0.5 * ((u - mean) / log_std.exp()) ** 2 - log_std - 0.5 * math.log(2 * math.pi)).sum(-1)
+def gaussian_log_prob(u, mean, log_std, punches=None):
+    """How likely each row's answers `u` were; with `punches`, whether its punch's arm was asked for
+    (`used`), that output's alone where it was."""
+    each = -0.5 * ((u - mean) / log_std.exp()) ** 2 - log_std - 0.5 * math.log(2 * math.pi)
+    return (each if punches is None else each * used(punches)).sum(-1)
+
+
+def used(punches: torch.Tensor) -> torch.Tensor:
+    """Which of the AI's outputs did anything, a row each: all, but the one that picks a punch's arm where no punch
+    of its own began (`punches`, (n,)). Learned from the other moments too, it would learn from chance."""
+    out = torch.ones((len(punches), OUTS), device=punches.device)
+    if ARM_OUT is not None:
+        out[:, ARM_OUT] = punches
+    return out
 
 
 def save(path: Path, actor: Actor, norm: Normaliser, folder: Path, samples: int, minutes: float, critic=None,
@@ -557,6 +601,30 @@ def main():
                              "who strikes nothing himself (PairGpu.threatened), as --kick-school is for its kicks: the AI of --fighter, or "
                              "--init, answers all the rest, and the fighter copies the two into one after it (lay_moves.py --guard). Its "
                              "trial noise starts at --kick-noise, held for --held-kick-noise actions")
+    parser.add_argument("--blocks", action="store_true",
+                        help="the fighters block, a seventh key that is held: their arms stop what meets them then (pair_env.BLOCKS), on a "
+                             "copy with a block's bits (build_model.py)")
+    parser.add_argument("--blockers", type=int, default=2,
+                        help="with --kicks and --blocks: how many players who hold the block's key most of the time there are beside the others")
+    parser.add_argument("--block-school", action="store_true",
+                        help="with --blocks and --init: a learner for the moments alone in which a fighter blocks, as --guard-school is for "
+                             "those of a kick coming: the AI of --fighter, or --init, answers all the rest, and the fighter copies the two into "
+                             "one after it (lay_moves.py --blocker)")
+    parser.add_argument("--fallen-school", action="store_true",
+                        help="with --hit-the-fallen and --init: a learner for the moments alone in which the other is down and the fighter on "
+                             "its feet, as --block-school is for its blocks: walking in on him and striking at him there "
+                             "(lay_moves.py --over)")
+    parser.add_argument("--one-punch", action="store_true",
+                        help="the AI picks the arm of each punch itself, whichever punch's key came (pair_env.ONE_PUNCH)")
+    parser.add_argument("--hit-the-fallen", action="store_true",
+                        help="with --rises: the players walk in on a fighter who is down and strike at him (pair_env.HIT_THE_FALLEN)")
+    parser.add_argument("--one-down", action="store_true",
+                        help="with --hit-the-fallen: every try begins with one of the two on the floor and is over once both stand (pair_env.ONE_DOWN)")
+    parser.add_argument("--knocks", type=float, default=0.0, metavar="SHARE",
+                        help="with --rises: in this share of the tries one of the two is knocked out soon after they begin, limp for up to --limp "
+                             "seconds (pair_env.KNOCKS)")
+    parser.add_argument("--limp", type=float, default=0.0, metavar="MOST",
+                        help="with --rises: how long, at the most, one who begins a try lying lies there limp, in seconds (pair_env.LIMP)")
     parser.add_argument("--tiring", type=float, default=0.0,
                         help="what tiring its arms costs, a whole muscle's strength a second, an action, the punching arm "
                              "free for its first 0.2 s (pair_env.TIRING; 0: nothing, as before 2026-12-21)")
@@ -578,6 +646,9 @@ def main():
     parser.add_argument("--kick-toward", type=float, default=0.0,
                         help="with --kicks: what bringing a foot to the other's body or head earns, as a share of a full hit's pay, "
                              "for an AI that has never kicked (pair_env.KICK_TOWARD_SHARE)")
+    parser.add_argument("--fist-toward", type=float, default=0.0,
+                        help="with --hit-the-fallen: what bringing a punch's fist to the jaw of one who lies on the floor earns, as a share "
+                             "of a knockout's pay (pair_env.FIST_TOWARD_SHARE)")
     parser.add_argument("--kick-pay", type=float, default=1.0,
                         help="with --kicks: how many times a knockout's landing a leg's full hit of the body earns (pair_env.KICK_PAY)")
     parser.add_argument("--kick-back-pay", type=float, default=BACK_PAY,
@@ -651,6 +722,9 @@ def main():
         if BLADE_OUTS and len(saved["actor"]["log_std"]) <= BLADE_OUTS[0]:
             with torch.no_grad():
                 actor.log_std[BLADE_OUTS] = math.log(args.blade_noise)
+        if ARM_OUT is not None and len(saved["actor"]["log_std"]) <= ARM_OUT:
+            with torch.no_grad():
+                actor.log_std[ARM_OUT] = math.log(ARM_NOISE)
         if args.keep_critic:
             if "critic" not in saved:
                 raise SystemExit(f"--keep-critic: {args.init} was saved without its critic (before 2026-12-19, or given new outputs since)")
@@ -680,11 +754,14 @@ def main():
     if args.noise_scale != 1.0:
         with torch.no_grad():
             actor.log_std += math.log(args.noise_scale)
-    # With `--kick-school` or `--guard-school`, the AI that answers whatever the learner does not.
+    # With `--kick-school`, `--guard-school` or `--block-school`, the AI that answers whatever the learner does not.
     fighter = None
-    if args.kick_school or args.guard_school:
-        if not (args.kicks and args.init) or args.kick_school and args.guard_school:
-            raise SystemExit("--kick-school and --guard-school need --kicks and --init, and one of them at a time")
+    schools = args.kick_school + args.guard_school + args.block_school + args.fallen_school
+    if schools:
+        if (not (args.kicks and args.init) or schools > 1 or args.block_school and not args.blocks
+                or args.fallen_school and not args.hit_the_fallen):
+            raise SystemExit("the schools need --kicks and --init (--block-school --blocks too, --fallen-school --hit-the-fallen), "
+                             "and one of them at a time")
         fighter = Player(torch.load(args.fighter or args.init, map_location="cpu", weights_only=False)).to(device)
         with torch.no_grad():
             actor.log_std.fill_(math.log(args.kick_noise))
@@ -705,9 +782,14 @@ def main():
 
     def learns(obs):
         """Which of the moments just seen the learner answers ((n, 1), bool): all, or with `--kick-school` those of a
-        kick, on its feet, and with `--guard-school` those in which the other's comes."""
+        kick, on its feet, with `--guard-school` those in which the other's comes, and with `--block-school` those in which
+        it blocks, and with `--fallen-school` those in which the other is down and it is not."""
+        if args.fallen_school:
+            return copies.copies.over_him()[:, None]
         if args.guard_school:
             return copies.copies.threatened()[:, None]
+        if args.block_school:
+            return obs[:, BLOCK:BLOCK + 1] > 0.5
         return ((obs[:, KICK:KICK + 1] > 0.5) & ~is_down(obs)) if fighter is not None else torch.ones_like(obs[:, :1], dtype=torch.bool)
 
     # Read by PairPractice and PairGpu as they are built, in this process.
@@ -745,10 +827,13 @@ def main():
     if args.mashers:
         pair_env.PLAYERS = pair_env.PLAYERS_MASHING
     if args.kicks:
-        pair_env.KICKS, pair_env.PLAYERS = True, pair_env.players_kicking(args.kickers)
+        pair_env.KICKS, pair_env.PLAYERS = True, pair_env.players_kicking(args.kickers, args.blockers if args.blocks else 0)
         pair_env.KICK_TOWARD_SHARE, pair_env.KICK_PAY, pair_env.KICK_BACK_PAY = args.kick_toward, args.kick_pay, args.kick_back_pay
         if args.kick_room:
             pair_env.KICK_NEAR, pair_env.KICK_FAR = args.kick_room
+    pair_env.BLOCKS, pair_env.ONE_PUNCH, pair_env.HIT_THE_FALLEN = args.blocks, args.one_punch, args.hit_the_fallen
+    pair_env.LIMP, pair_env.ONE_DOWN, pair_env.FIST_TOWARD_SHARE = args.limp, args.one_down, args.fist_toward
+    pair_env.KNOCKS = args.knocks
     if args.crowding_room is not None:
         pair_env.CROWDING_ROOM = args.crowding_room
     if rises:
@@ -806,6 +891,8 @@ def main():
                 # learning moved the AI as far as the learning rate's rule
                 # allows, so that the rule held it at its floor.
                 norm.count.fill_(float(args.norm_count))
+                if BLOCK in newly_seen:
+                    block_as_it_stands(first, norm)
             print(f"went on from {args.init}: {len(newly_seen)} numbers it never saw, their weights at 0", flush=True)
         copies.stats()
     buf_obs = torch.zeros(T, n, OBS, device=device)
@@ -816,6 +903,8 @@ def main():
     buf_val = torch.zeros(T, n, device=device)
     buf_mean = torch.zeros(T, n, OUTS, device=device)
     buf_its = torch.ones(T, n, dtype=torch.bool, device=device)
+    # Where a punch of its own began, whose arm it had picked (`used`).
+    buf_punches = torch.zeros(T, n, device=device)
     arm_columns = torch.zeros(1, OUTS, dtype=torch.bool, device=device)
     arm_columns[0, [4, 5, 6, 10, 11, 12] + TRUNK_OUTS + BLADE_OUTS] = True
     held_eps = torch.zeros(n, OUTS, device=device)
@@ -831,6 +920,9 @@ def main():
     held_kick = torch.zeros(n, OUTS, device=device)
     was_kicking = torch.zeros(n, dtype=torch.bool, device=device)
     held_guard, was_guarding = torch.zeros(n, OUTS, device=device), torch.zeros(n, dtype=torch.bool, device=device)
+    block_columns = torch.zeros(1, OUTS, dtype=torch.bool, device=device)
+    block_columns[0, BLOCK_OUTS] = True
+    blocked_for = torch.zeros(n, device=device)
 
     log = open(args.out / "log.csv", "w", newline="", encoding="utf-8")
     writer = csv.writer(log)
@@ -841,7 +933,9 @@ def main():
                      "eyes_off", "past_ends", "down_share", "rises_per_min", "down_noise", "crowd_cm",
                      "place_off_cm", "tiring", "landed_off_degrees", "kicks_per_min", "kick_landed_share", "kick_push", "kick_speed",
                      "kick_up", "kick_out", "kick_fell_share", "kick_felled_share", "kick_hit", "kick_low", "low_blow_share", "kick_foul", "kick_back",
-                     "hurt_share", "blows_falls_per_min"])
+                     "hurt_share", "blows_falls_per_min", "blocks_share", "blocked_per_min", "head_hits_per_min_blocking",
+                     "head_hits_per_min_standing", "body_hits_per_min_blocking", "body_hits_per_min_standing", "arms_left", "rear_share",
+                     "punches_at_the_fallen_per_min", "of_them_landed", "kicks_at_the_fallen_per_min", "of_those_landed"])
     down_std = down_log_std if rises else None
     start = time.perf_counter()
     samples, update = 0, 0
@@ -899,10 +993,15 @@ def main():
                         same = its[:, 0] & was_guarding & (into % args.held_kick_noise > 0.5)
                         eps = torch.where(same[:, None] & kick_columns, held_guard, eps)
                         held_guard, was_guarding = eps, its[:, 0]
+                    if (args.block_school or args.fallen_school) and args.held_kick_noise:
+                        # (One way of holding its arms, or of striking down, for so many actions, then another.)
+                        blocked_for = torch.where(its[:, 0], blocked_for + 1, 0.0)
+                        same = its[:, 0] & was_guarding & (blocked_for % args.held_kick_noise > 0.5)
+                        eps = torch.where(same[:, None] & block_columns, held_guard, eps)
+                        held_guard, was_guarding = eps, its[:, 0]
                     buf_its[t] = its[:, 0]
                     mean, spread = torch.where(its, mean, fighter(obs)), torch.where(its, spread, math.log(0.05))
                 u = mean + spread.exp() * eps
-                logp = gaussian_log_prob(u, mean, spread)
                 value = critic(x, obs)
             action = engine_action(torch.tanh(u))
             # The GPU's work finished before each clock reading, so that the time waiting on the
@@ -914,6 +1013,8 @@ def main():
             if timed:
                 torch.cuda.synchronize()
             waited += time.perf_counter() - asked
+            buf_punches[t] = (info[:, INFO.index("punched")] > 0).float()
+            logp = gaussian_log_prob(u, mean, spread, buf_punches[t])
             if args.fall_cost != 0.0:
                 pay = pay - args.fall_cost * fell.float()
             # A try out of time is valued on from where it stopped: every row, without first asking
@@ -943,7 +1044,7 @@ def main():
             ret = adv + buf_val
         b_obs, b_u, b_logp = buf_obs.reshape(-1, OBS), buf_u.reshape(-1, OUTS), buf_logp.reshape(-1)
         b_mean, old_log_std = buf_mean.reshape(-1, OUTS), actor.log_std.detach().clone()
-        b_its = buf_its.reshape(-1)
+        b_its, b_punches = buf_its.reshape(-1), buf_punches.reshape(-1)
         old_down_std = down_log_std.detach().clone()
         rolled = time.perf_counter()
         b_adv, b_ret = adv.reshape(-1), ret.reshape(-1)
@@ -958,7 +1059,7 @@ def main():
                 x = norm(seen)
                 mean = actor(x)
                 spread = spread_of(seen, actor.log_std, down_log_std)
-                logp = gaussian_log_prob(b_u[idx], mean, spread)
+                logp = gaussian_log_prob(b_u[idx], mean, spread, b_punches[idx])
                 ratio = (logp - b_logp[idx]).exp()
                 a = b_adv[idx]
                 its = b_its[idx].float()
@@ -995,7 +1096,8 @@ def main():
                     new_spread = spread_of(seen, actor.log_std, down_log_std)
                     old_spread = spread_of(seen, old_log_std, old_down_std)
                     new_std, old_std = new_spread.exp(), old_spread.exp()
-                    kl = (new_spread - old_spread + (old_std**2 + (b_mean[idx] - actor(x)) ** 2) / (2 * new_std**2) - 0.5).sum(-1)
+                    kl = new_spread - old_spread + (old_std**2 + (b_mean[idx] - actor(x)) ** 2) / (2 * new_std**2) - 0.5
+                    kl = (kl * used(b_punches[idx])).sum(-1)
                     kl = ((kl * its).sum() / its.sum().clamp(min=1.0)).item()
                 kls.append(kl)
                 # The learning rate kept so that an update moves the AI about
@@ -1057,6 +1159,13 @@ def main():
                 said["kick_hit"], said["kick_low"], said["low blows"], said["kick_foul"], said["kick_back"]]
         # How much of their time the fighters were hurt, and how often one fell by a blow (`pair_env.HURTS`).
         row += [said["hurt"], said["hurt_fell, all"] / fighter_minutes]
+        # The block (`pair_env.BLOCKS`): how much of the time, how often it stops a punch, and how often one who blocks and one
+        # who stands is hit on the head, and in the body hard enough to hurt; what the arms have left; how many punches
+        # are the rear arm's; and the blows at a fighter who is down.
+        row += [said["blocks"], said["blocked at one who blocks"], said["head hits at one who blocks"], said["head hits at one who stands"],
+                said["body hits at one who blocks"], said["body hits at one who stands"], said["arms_left"], said["rear"],
+                said["punched, down"] / fighter_minutes, said["landed, down"] / max(said["punched, down"], 1.0),
+                said["kicked, down"] / fighter_minutes, said["kicks landed, down"] / max(said["kicked, down"], 1.0)]
         writer.writerow([f"{v:.5g}" if isinstance(v, float) else v for v in row])
         log.flush()
         if update % 10 == 1:
@@ -1073,7 +1182,11 @@ def main():
                      f"{row[32]:.2f}" if rises else "")
                   + (f"; {row[37]:.1f} kicks a minute, {row[38]:.0%} landing with {row[45]:.0f} J ({row[46]:.0f} J and {row[48]:.0f} N s below the belt, {row[47]:.0%} of them low blows), {row[39]:.0f} N s at {row[40]:.1f} m/s, {row[41]:.2f} up, a foot "
                      f"{row[42]:.0%} of the way to him, both feet down {row[49]:.2f} s after the hit, the kicker falling in {row[43]:.0%}, the one kicked in {row[44]:.0%}" if args.kicks else "")
-                  + (f"; hurt {row[50]:.0%} of the time, down by a blow {row[51]:.1f} times a fighter-minute" if args.hurts else ""), flush=True)
+                  + (f"; hurt {row[50]:.0%} of the time, down by a blow {row[51]:.1f} times a fighter-minute" if args.hurts else "")
+                  + (f"; BLOCKS {row[52]:.0%} of the time, stopping {row[53]:.0f} punches a minute of it, hit on the head {row[54]:.1f} times a minute (standing {row[55]:.1f}), "
+                     f"in the body {row[56]:.1f} ({row[57]:.1f}), its arms at {row[58]:.0%}" if args.blocks else "")
+                  + (f"; the rear arm throws {row[59]:.0%} of the punches" if args.one_punch else "")
+                  + (f"; at one who is down {row[60]:.1f} punches a minute, {row[61]:.0%} landing, and {row[62]:.1f} kicks, {row[63]:.0%}" if args.hit_the_fallen else ""), flush=True)
         if elapsed / 60 >= next_save:
             save(args.out / f"policy_{int(round(next_save))}.pt", actor, norm, args.folder, samples, elapsed / 60, critic, down_std)
             next_save += args.save_every

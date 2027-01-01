@@ -74,7 +74,7 @@
 //!                            `tools/motion/compare_films.py --landed` marks
 //!                            on the film
 //! --ai-kicks                 with --ai-fight, the fighters kick too, as in
-//!                            `print_kicks_in_fights`
+//!                            `print_kicks_in_fights`; `--ai-blocks`, they block too
 //! --sound FILE               write the game's own sound for the steps played,
 //!                            as a WAV mixed step by step the way the app plays
 //!                            it (`sound::Mixdown`), each step's sounds starting
@@ -130,6 +130,7 @@ pub struct CaptureRequest {
     ai_fight: Option<u64>,
     /// In which they kick too.
     ai_kicks: bool,
+    ai_blocks: bool,
     /// Bend the side-view fighters' backs this many degrees forward and then
     /// back, slowly, over the capture's frames.
     bend: Option<f64>,
@@ -183,6 +184,7 @@ pub fn request() -> Option<CaptureRequest> {
         side_tool: false,
         ai_fight: None,
         ai_kicks: false,
+        ai_blocks: false,
         bend: None,
     };
     while let Some(arg) = args.next() {
@@ -228,6 +230,7 @@ pub fn request() -> Option<CaptureRequest> {
             "--side" => request.side = true,
             "--side-tool" => request.side_tool = true,
             "--ai-kicks" => request.ai_kicks = true,
+            "--ai-blocks" => request.ai_blocks = true,
             "--ai-fight" => {
                 let text = value("--ai-fight");
                 request.ai_fight = Some(
@@ -375,13 +378,15 @@ pub async fn run(request: CaptureRequest) {
     let mut fight = request.ai_fight.map(|seed| {
         if request.ai_kicks {
             rp::RandomMoves::with_kicks(seed)
+        } else if request.ai_blocks {
+            rp::RandomMoves::with_blocks(seed)
         } else {
             rp::RandomMoves::new(seed)
         }
     });
     // The fight's punches that landed, on the head, the body and a leg, to
     // set beside the read-out's count for the same fight.
-    let mut landed = [0u32; 3];
+    let mut landed = [0u32; 4];
     let mut rocks_seen = [0u32; 2];
     for frame in 0..frames {
         if let Some((step, settings)) = &request.set_at {
@@ -488,6 +493,7 @@ pub async fn run(request: CaptureRequest) {
                     rp::Struck::Head => 0,
                     rp::Struck::Body | rp::Struck::Low => 1,
                     rp::Struck::Leg => 2,
+                    rp::Struck::Arm => 3,
                 }] += 1;
                 // Each punch counted, to mark on a film of the fight.
                 println!(
@@ -530,11 +536,12 @@ pub async fn run(request: CaptureRequest) {
     );
     if let (Some(seed), Some(_)) = (request.ai_fight, fight) {
         println!(
-            "fight {seed}: {} punches landed: on the head {}, the body {}, a leg {}",
+            "fight {seed}: {} blows landed: on the head {}, the body {}, a leg {}, an arm that blocks {}",
             landed.iter().sum::<u32>(),
             landed[0],
             landed[1],
-            landed[2]
+            landed[2],
+            landed[3]
         );
     }
     if let Some(mut out) = events {

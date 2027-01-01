@@ -30,6 +30,7 @@
 
 use super::mover::{side_of, Sweep};
 use super::sides::BonePiece;
+use super::soft::KG_PER_MASS;
 use super::tools::Spared;
 use super::*;
 use crate::profile::Side;
@@ -277,6 +278,17 @@ impl World {
         })
     }
 
+    /// What a fist's blow that an arm stopped does to it (`World::strike_arm`): the energy that the two
+    /// lose as they go on together.
+    fn hurt_a_guard(&mut self, met: BlowMet) {
+        let bone = self.bones[met.struck];
+        if let Some(side) = side_of(bone.limb).filter(|_| self.of_a_guard(&bone)) {
+            let metres = self.mm_per_px() * 0.001;
+            let joules = 0.5 * met.impulse * met.closing * KG_PER_MASS * metres * metres;
+            self.strike_arm(bone.body as usize, side, joules);
+        }
+    }
+
     /// Each fist a fighter has landed gives what it landed on, the bone under
     /// the skin it touched with its flesh as one piece (`sides.rs`), what takes
     /// the two to go on together along the fist's way, as two bodies that meet
@@ -302,6 +314,7 @@ impl World {
             }
             if let Some(met) = self.measure_fist_blow(blow, h) {
                 blow.passing = Some((met.impulse, 0.0));
+                self.hurt_a_guard(met);
                 #[cfg(test)]
                 self.blows_met.push((blow.body, met));
             }

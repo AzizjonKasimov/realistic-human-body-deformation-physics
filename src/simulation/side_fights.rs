@@ -13,8 +13,9 @@ use crate::inspect::Shown;
 #[derive(Clone, Debug)]
 pub struct RandomMoves {
     state: u64,
-    /// Whether they kick too.
+    /// Whether they kick too, and whether they block, and for how many steps more each does.
     kicks: bool,
+    blocks: Option<[u32; 2]>,
 }
 
 impl RandomMoves {
@@ -22,6 +23,7 @@ impl RandomMoves {
         RandomMoves {
             state: seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1,
             kicks: false,
+            blocks: None,
         }
     }
 
@@ -31,6 +33,15 @@ impl RandomMoves {
         RandomMoves {
             kicks: true,
             ..RandomMoves::new(seed)
+        }
+    }
+
+    /// Those of [`RandomMoves::with_kicks`] whose fighters also block now and then, for half a second to a second
+    /// and a half, where they were still told nothing.
+    pub fn with_blocks(seed: u64) -> RandomMoves {
+        RandomMoves {
+            blocks: Some([0; 2]),
+            ..RandomMoves::with_kicks(seed)
         }
     }
 
@@ -46,7 +57,14 @@ impl RandomMoves {
     /// second.
     pub fn next_step(&mut self) -> [Option<Move>; 2] {
         let mut made = [None; 2];
-        for slot in &mut made {
+        for (body, slot) in made.iter_mut().enumerate() {
+            if let Some(left) = self.blocks.as_mut().map(|left| &mut left[body]) {
+                if *left > 0 {
+                    *left -= 1;
+                    *slot = (*left == 0).then_some(Move::Block(false));
+                    continue;
+                }
+            }
             if self.next() % 15 != 0 {
                 continue;
             }
@@ -58,6 +76,13 @@ impl RandomMoves {
                 4 => Some(Move::StepIn),
                 5 => Some(Move::StepOut),
                 6 | 7 if self.kicks => Some(Move::Kick),
+                8 if self.blocks.is_some() => {
+                    let held = 30 + (self.next() % 60) as u32;
+                    if let Some(left) = &mut self.blocks {
+                        left[body] = held;
+                    }
+                    Some(Move::Block(true))
+                }
                 _ => None,
             };
         }

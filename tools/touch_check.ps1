@@ -41,15 +41,15 @@ Builds the web version and plays the touches on a 390x844 phone.
 
 .PARAMETER Fight
 Play the site's Fight page (fight/) instead, as built with build_web.ps1 -Fight
-(so it implies -SkipBuild): tap Start, tap STEP BACK with a real finger, then
-hold D on the keyboard, and then STEP BACK under a finger, each of which must
+(so it implies -SkipBuild): tap Start, tap LEFT with a real finger, then
+hold D on the keyboard, and then LEFT under a finger, each of which must
 carry the fighter farther than one step does (a friend's right arrow first
 takes the right fighter and steps it back to its edge of the ring, where it
 then stands still, so the computer opponent's steps cannot take the room; the
-page must count fight-two-players for it); then hold STEP IN and tap JAB with
-a second finger while it is held, and tap CROSS and KICK. It checks the steps,
-that the page counted each kind of move (fight-step, fight-punch, fight-kick),
-and that it logged no
+page must count fight-two-players for it); then hold RIGHT and tap PUNCH with
+a second finger while it is held, tap KICK, and hold BLOCK. It checks the steps,
+that the page counted each kind of move (fight-step, fight-punch, fight-kick,
+fight-block), and that it logged no
 errors, and prints the frame cost the page measured (?stats). Last it starts
 three new fights with R, as FIGHT AGAIN and another opponent do, and prints the
 longest the page stood still between two frames at each, beside the longest
@@ -61,8 +61,8 @@ where each fighter stands (window.__fightStands, since Fight v0.8.2).
 
 .PARAMETER Minutes
 With -Fight, keep playing the left fighter for this many minutes after the
-moves above, as a busy player does (steps in and out, jabs, crosses and
-kicks, a jab thrown while stepping in), and print what the page measured over each
+moves above, as a busy player does (steps in and out, punches, kicks and
+blocks, a punch thrown while stepping in), and print what the page measured over each
 10 s: the frame rate, the frame cost on average and at most in 19 of 20
 frames, the share of frames slower than a 60 Hz screen's 16.7 ms, and the
 page's memory; then the first minute against the last, to see whether a long
@@ -421,13 +421,14 @@ return { frames: frames, wasm: wasm, heap: heap, sounds: sounds };
         & $measure
     }
     while (-not $Watch -and ((Get-Date) - $started).TotalMinutes -lt $Minutes) {
-        & $tap "in1" 0.6
-        & $tap "jab1" 0.5
-        & $tap "cross1" 0.6
-        & $holdAndTap "in1" 0.6 "jab1"
+        & $tap "right1" 0.6
+        & $tap "punch1" 0.5
+        & $tap "punch1" 0.6
+        & $holdAndTap "right1" 0.6 "punch1"
         & $tap "kick1" 0.8
+        & $tap "block1" 0.3
         if ($round % 3 -eq 2) {
-            & $tap "out1" 0.6
+            & $tap "left1" 0.6
         }
         # The bout is over, and its card stands there with the button.
         $keep = Invoke-PageScript $page "return (window.__fightButtons || []).find(button => button.name === 'keep') || null;"
@@ -633,7 +634,7 @@ return await new Promise(done => {
         foreach ($button in @(Invoke-PageScript $page "return window.__fightButtons || [];")) {
             $buttons[$button.name] = @{ x = $button.x + $button.w / 2; y = $button.y + $button.h / 2 }
         }
-        foreach ($name in @("in1", "out1", "jab1", "cross1", "kick1")) {
+        foreach ($name in @("left1", "right1", "punch1", "kick1", "block1")) {
             if (-not $buttons.ContainsKey($name)) {
                 throw "The game told the page of no $name button (window.__fightButtons)."
             }
@@ -702,7 +703,7 @@ return await new Promise(done => {
         if ($null -eq (Get-Stands)) {
             $problems.Add("The game does not tell the page where the fighters stand (window.__fightStands), so holding a step was not checked.")
         } else {
-            Send-Tap "out1" 1.0
+            Send-Tap "left1" 1.0
             $edge = (Get-Stands)[0]
             Send-Key "keyDown" "d" "KeyD" 68
             $in = Measure-Walk $edge 0.5 5
@@ -712,35 +713,39 @@ return await new Promise(done => {
                 $problems.Add(("D held for 5 s carried the fighter {0:N2} body heights in, no farther than one step does (from {1:N2} body heights from the middle, the other fighter at {2:N2})." -f $in, $edge, (Get-Stands)[1]))
             }
             $near = (Get-Stands)[0]
-            Send-Fingers "touchStart" @(Get-Finger "out1" 1)
+            Send-Fingers "touchStart" @(Get-Finger "left1" 1)
             $back = Measure-Walk $near -0.42 5
             Save-Screenshot "fight-step-back-held.png"
             Send-Fingers "touchEnd" @()
             Wait-Page 0.8
             if ($back -gt -0.42) {
-                $problems.Add(("STEP BACK held for 5 s carried the fighter {0:N2} body heights back, no farther than one step does (from {1:N2} body heights from the middle)." -f (-$back), $near))
+                $problems.Add(("LEFT held for 5 s carried the fighter {0:N2} body heights back, no farther than one step does (from {1:N2} body heights from the middle)." -f (-$back), $near))
             }
-            $walked = "D held carried the fighter {0:N2} body heights in, STEP BACK held {1:N2} back" -f $in, (-$back)
+            $walked = "D held carried the fighter {0:N2} body heights in, LEFT held {1:N2} back" -f $in, (-$back)
         }
-        # STEP IN held, and while it is, a second finger taps JAB: the first
+        # RIGHT held, and while it is, a second finger taps PUNCH: the first
         # punch, so its count says the second finger was read while the
         # first held its button. Both fingers lift together: which finger a
         # touchEnd lifts differs between browsers' DevTools.
-        $stepIn = Get-Finger "in1" 1
+        $stepIn = Get-Finger "right1" 1
         Send-Fingers "touchStart" @($stepIn)
         Wait-Page 0.8
-        Send-Fingers "touchStart" @($stepIn, (Get-Finger "jab1" 2))
+        Send-Fingers "touchStart" @($stepIn, (Get-Finger "punch1" 2))
         Wait-Page 0.15
-        Save-Screenshot "fight-jab.png"
+        Save-Screenshot "fight-punch.png"
         Send-Fingers "touchEnd" @()
         Wait-Page 0.6
-        Send-Tap "cross1" 0.8
-        Save-Screenshot "fight-cross.png"
         Send-Tap "kick1" 0.25
         Save-Screenshot "fight-kick.png"
-        Wait-Page 0.6
+        Wait-Page 0.8
+        # BLOCK held for most of a second, and a picture of it.
+        Send-Fingers "touchStart" @(Get-Finger "block1" 1)
+        Wait-Page 0.7
+        Save-Screenshot "fight-block.png"
+        Send-Fingers "touchEnd" @()
+        Wait-Page 0.4
         $counted = Get-Counted
-        foreach ($name in @("fight-start", "fight-loaded", "fight-step", "fight-punch", "fight-kick")) {
+        foreach ($name in @("fight-start", "fight-loaded", "fight-step", "fight-punch", "fight-kick", "fight-block")) {
             if ($counted -notcontains $name) {
                 $problems.Add("The page did not count $name (it counted: $($counted -join ', ')).")
             }
@@ -865,7 +870,7 @@ if ($longPlay -and $longPlay.Count -gt 0) {
 Write-Host ""
 Write-Host "Touch on a $Size phone, $fps fps$(if ($Live) { ", the live site" })$(if ($Fight) { ", the Fight page$(if ($frameCost) { ", $frameCost" })" })$(if ($null -ne $others) { "; other programs used {0:N1} of the PC's {1} threads" -f $others, [Environment]::ProcessorCount }):"
 if ($problems.Count -eq 0 -and $Fight) {
-    Write-Host "  $(if ($friend) { "$friend, " })$(if ($walked) { "$walked, " })JAB punched with STEP IN held by another finger, CROSS punched, KICK kicked, and the console stayed clean."
+    Write-Host "  $(if ($friend) { "$friend, " })$(if ($walked) { "$walked, " })PUNCH punched with RIGHT held by another finger, KICK kicked, BLOCK blocked, and the console stayed clean."
 } elseif ($problems.Count -eq 0) {
     Write-Host "  the first touch took the hammer up without striking, the swipe struck the body, and the console stayed clean."
 } elseif ($others -gt $QuietThreads -and -not $Again) {

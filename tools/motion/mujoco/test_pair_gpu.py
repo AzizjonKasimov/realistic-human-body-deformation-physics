@@ -55,7 +55,8 @@ BLOCKS = {"hips": (fe.HIPS, fe.SPEED), "speed": (fe.SPEED, fe.LEANS), "leans": (
           "turns": (fe.TURNS, fe.TURN_SPEEDS), "turn speeds": (fe.TURN_SPEEDS, fe.PLACES),
           "places": (fe.PLACES, fe.TRUNK), "trunk": (fe.TRUNK, fe.MOVE), "move": (fe.MOVE, fe.AGE),
           "age": (fe.AGE, fe.OTHER), "other": (fe.OTHER, fe.LAST), "last": (fe.LAST, fe.BODY),
-          "the other's body": (fe.BODY, fe.PLACE), "its place": (fe.PLACE, fe.KICK), "a kick": (fe.KICK, fe.OBS)}
+          "the other's body": (fe.BODY, fe.PLACE), "its place": (fe.PLACE, fe.KICK), "a kick": (fe.KICK, fe.BLOCK),
+          "a block": (fe.BLOCK, fe.OBS)}
 
 
 class PolicyActions:
@@ -128,11 +129,12 @@ def load_practice(gpu: PairGpu, worlds) -> None:
             "others_before", "others_began", "place", "called", "creep", "load", "time", "p_age", "p_landed_after", "shove_in", "shove_left", "floored", "up_for", "limit",
             "on_feet", "k_age", "k_set_off", "k_paid", "k_cost", "k_out", "k_off", "k_counted", "k_told", "k_landed_after", "since_kick",
             "since_kicked", "kick_hurts", "belly_since", "belly_joules", "rock_since", "rock_depth", "up_whole", "down_whole",
-            "left_whole", "hurting")}
+            "left_whole", "hurting", "block_left", "guards", "arms_left", "k_arms_felt", "passing", "limp_left",
+            "near_him", "k_over", "p_over", "p_off", "p_come", "knock_in", "knock_limp", "knock_back")}
         for w, world in enumerate(worlds):
             host["knocked_out"][w] = world.knocked_out
             torch_state["time"][w], torch_state["limit"][w] = world.time, world.limit
-            torch_state["hurting"][w] = world.hurting
+            torch_state["hurting"][w], torch_state["passing"][w] = world.hurting, world.passing
             n = len(world.sides[0].spins)
             host["nspins"][w] = n
             for k, side in enumerate(world.sides):
@@ -141,6 +143,15 @@ def load_practice(gpu: PairGpu, worlds) -> None:
                 for i, (since, joules) in enumerate(side.belly):
                     torch_state["belly_since"][w, k, i], torch_state["belly_joules"][w, k, i] = since, joules
                 torch_state["rock_since"][w, k], torch_state["rock_depth"][w, k] = side.rock
+                # Its block, and what its arms have stopped (`pair_env.BLOCKS`).
+                torch_state["block_left"][w, k], torch_state["guards"][w, k] = side.block_left, side.guards
+                host["guarding"][w, k], torch_state["arms_left"][w, k] = side.guards, side.arms_left
+                host["arms_took"][w, k] = side.arms_took
+                torch_state["limp_left"][w, k] = side.limp_left
+                torch_state["near_him"][w, k] = side.near_him
+                for name in ("knock_in", "knock_limp", "knock_back"):
+                    torch_state[name][w, k] = getattr(side, name)
+                torch_state["k_over"][w, k] = side.kick is not None and side.kick.over_him
                 torch_state["kick_hurts"][w, k] = side.kick is not None and side.kick.struck
                 torch_state["load"][w, k] = side.load
                 host["delay"][w, k] = side.delay
@@ -174,6 +185,7 @@ def load_practice(gpu: PairGpu, worlds) -> None:
                     host["p_age"][w, k] = torch_state["p_age"][w, k] = punch.age
                     torch_state["p_thrown"][w, k], torch_state["p_bent_back"][w, k] = punch.thrown, punch.bent_back
                     host["p_landed"][w, k] = punch.landed_after is not None
+                    host["p_clear"][w, k], host["p_blocked"][w, k] = punch.clear, punch.blocked
                     host["p_landed_speed"][w, k] = punch.landed_speed or 0.0
                     host["p_landed_weight"][w, k] = punch.landed_weight or 0.0
                     host["p_straight"][w, k] = punch.landed_straight
@@ -181,6 +193,8 @@ def load_practice(gpu: PairGpu, worlds) -> None:
                     host["p_paid_on"][w, k] = punch.landing_paid is not None
                     host["p_paid"][w, k] = punch.landing_paid or 0.0
                     torch_state["p_back_paid"][w, k] = punch.back_paid
+                    torch_state["p_over"][w, k], torch_state["p_off"][w, k] = punch.over_him, punch.off
+                    torch_state["p_come"][w, k] = punch.come
                     torch_state["p_counted"][w, k] = getattr(punch, "counted", False)
                     host["p_head_turn"][w, k] = getattr(punch, "head_turn", 0.0)
                 # Its kick (`pair_env.Kick`).
@@ -189,14 +203,17 @@ def load_practice(gpu: PairGpu, worlds) -> None:
                 host["k_force"][w, k] = host["k_touch"][w, k] = host["k_head"][w, k] = 0
                 host["foot_then"][w, k], host["foot_speed"][w, k] = side.foot_then, side.foot_speed
                 host["k_meets"][w, k] = 0 if kick is None else kick.meets
+                host["k_arms"][w, k] = 0 if kick is None else kick.arms
                 torch_state["since_kick"][w, k], torch_state["since_kicked"][w, k] = side.since_kick, side.since_kicked
                 torch_state["on_feet"][w, k] = side.on_feet
                 if kick is not None:
                     landed = kick.landed_after is not None
                     host["k_landed"][w, k], host["k_steps"][w, k], host["k_push"][w, k] = landed, kick.steps, kick.push
                     host["k_speed"][w, k], host["k_up"][w, k] = kick.landed_speed, kick.landed_up
-                    host["k_sum"][w, k], host["k_past"][w, k], host["k_headed"][w, k] = kick.driven, kick.past, kick.headed
-                    host["k_most"][w, k], host["k_fouled"][w, k] = (kick.hit, kick.low), kick.foul
+                    host["k_sum"][w, k], host["k_headed"][w, k] = [*kick.driven, *kick.into_arms], kick.headed
+                    host["k_past"][w, k], host["k_subs"][w, k] = [*kick.past, *kick.arms_past], kick.age_steps
+                    host["k_most"][w, k], host["k_fouled"][w, k] = (kick.hit, kick.low, *kick.arms_most), kick.foul
+                    torch_state["k_arms_felt"][w, k] = kick.arms_felt
                     torch_state["k_landed_after"][w, k] = kick.landed_after if landed else 0.0
                     for name in ("age", "set_off", "paid", "cost", "out", "off", "counted", "told"):
                         torch_state[f"k_{name}"][w, k] = getattr(kick, name)
@@ -214,8 +231,8 @@ def load_practice(gpu: PairGpu, worlds) -> None:
                 host["push_on"][w, k] = 0
                 if len(side.pushing) > 2:
                     raise RuntimeError("more blows passed on at once than the GPU's two slots")
-                for i, (o, hand, at, way, momentum, done) in enumerate(side.pushing):
-                    host["push_on"][w, k, i], host["push_hand"][w, k, i] = 1, hand
+                for i, (struck, hand, at, way, momentum, done) in enumerate(side.pushing):
+                    host["push_on"][w, k, i], host["push_hand"][w, k, i], host["push_body"][w, k, i] = 1, hand, struck
                     host["push_at"][w, k, i], host["push_way"][w, k, i] = at, way
                     host["push_momentum"][w, k, i], host["push_done"][w, k, i] = momentum, done
                 host["owed"][w, k] = side.owed
@@ -288,9 +305,9 @@ def lockstep_check(folder: Path, policy, worlds: int = 32, moves: int = 600, pay
     pay_gap, qpos_gap = {g: [] for g in groups}, {g: [] for g in groups}
     where_gaps = []
     events = {"compared": 0, "falls": 0, "tries out": 0, "punch keys": 0, "landed": 0, "knockouts": 0, "down": 0, "rose": 0,
-              "kicked": 0, "kick_landed": 0}
+              "kicked": 0, "kick_landed": 0, "blocks": 0, "guard_hit": 0}
     differ = {g: {"fell": 0, "out": 0, "landed": 0, "punched": 0, "move": 0, "down": 0, "rose": 0, "kicked": 0, "kick_landed": 0,
-                  "punch on": 0, "kick on": 0}
+                  "blocks": 0, "guard_hit": 0, "punch on": 0, "kick on": 0, "passing": 0}
               for g in groups}
     examples = []
     began = time.perf_counter()
@@ -316,6 +333,7 @@ def lockstep_check(folder: Path, policy, worlds: int = 32, moves: int = 600, pay
             torch.as_tensor(actions.reshape(2 * W, -1)), (torch.as_tensor(hit), torch.as_tensor(pick))))
         g_qpos = gpu.t_qpos.cpu().numpy()
         g_on, g_kick = gpu.s["p_on"].cpu().numpy(), gpu.s["k_on"].cpu().numpy()
+        g_passing = gpu.passing.cpu().numpy()
         for w, world in enumerate(worlds):
             c_obs, c_pay, c_fell, c_out, c_infos = cpu[w]
             g = groups[int(starting[w])]
@@ -326,13 +344,13 @@ def lockstep_check(folder: Path, policy, worlds: int = 32, moves: int = 600, pay
             differ[g]["out"] += int(np.sum(c_out != g_out[rows]))
             c_info = np.array([[i[name] for name in names] for i in c_infos])
             g_info = g_infos[rows]
-            for name in ("landed", "punched", "move", "down", "rose", "kicked", "kick_landed"):
+            for name in ("landed", "punched", "move", "down", "rose", "kicked", "kick_landed", "blocks", "guard_hit"):
                 differ[g][name] += int(np.sum(c_info[:, names.index(name)] != g_info[:, names.index(name)]))
             events["compared"] += 2
             events["falls"] += int(c_fell.sum())
             events["tries out"] += int((c_out & ~c_fell).sum())
             events["punch keys"] += int(c_info[:, names.index("punched")].sum())
-            for name in ("landed", "down", "rose", "kicked", "kick_landed"):
+            for name in ("landed", "down", "rose", "kicked", "kick_landed", "blocks", "guard_hit"):
                 events[name] += int(c_info[:, names.index(name)].sum())
             events["knockouts"] += int(world.knocked_out)
             if not same_end:
@@ -353,6 +371,7 @@ def lockstep_check(folder: Path, policy, worlds: int = 32, moves: int = 600, pay
                                                     != g_on[w].astype(bool)))
                 differ[g]["kick on"] += int(np.sum(np.array([s.kick is not None for s in world.sides])
                                                    != g_kick[w].astype(bool)))
+                differ[g]["passing"] += int(world.passing != bool(g_passing[w]))
                 qpos_gap[g].append(np.abs(world.data.qpos - g_qpos[w]).max())
                 if g == "later":
                     where_gaps.append((float(qpos_gap[g][-1]), float(gap.max()), t, w, float(world.time)))

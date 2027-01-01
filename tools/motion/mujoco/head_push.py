@@ -79,7 +79,7 @@ def main() -> None:
     first_spin = len(struck.spins)
     # The blow, given as a landed punch's is, from the other fighter's hand,
     # which takes it back.
-    other.pushing.append((struck, 1, at, way, args.impulse, 0))
+    other.pushing.append((struck.head_body, 1, at, way, args.impulse, 0))
     world.step(still)
     world.step(still)
     pe.mujoco.mj_step = step

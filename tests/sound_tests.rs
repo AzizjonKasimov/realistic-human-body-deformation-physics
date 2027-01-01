@@ -160,7 +160,10 @@ fn punch_cues(step: &Heard) -> Vec<Cue> {
     step.cues
         .iter()
         .copied()
-        .filter(|cue| matches!(cue.kind, CueKind::PunchHead | CueKind::PunchBody))
+        .filter(|cue| {
+            let kinds = [CueKind::PunchHead, CueKind::PunchBody, CueKind::PunchArm];
+            kinds.contains(&cue.kind)
+        })
         .collect()
 }
 
@@ -187,6 +190,7 @@ fn a_fighters_punch_sounds_as_hard_as_it_lands_on_what_it_struck() {
                 let kind = match punch.struck {
                     rp::Struck::Head => CueKind::PunchHead,
                     rp::Struck::Body | rp::Struck::Low | rp::Struck::Leg => CueKind::PunchBody,
+                    rp::Struck::Arm => CueKind::PunchArm,
                 };
                 (kind, punch_strength(punch.speed))
             })

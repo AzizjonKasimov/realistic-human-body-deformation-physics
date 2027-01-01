@@ -139,6 +139,14 @@ impl Muscle {
         }
     }
 
+    /// Its flesh comes to rest on its bone, as the fighter it is of comes to a stop.
+    pub(super) fn stop(&mut self) {
+        self.lag_speed = Vec2::default();
+        if let Some((_, speed)) = &mut self.was {
+            *speed = Vec2::default();
+        }
+    }
+
     /// How many times as stiff as at rest its flesh is now.
     fn firmness(&self) -> f64 {
         1.0 + FIRMS * self.pull

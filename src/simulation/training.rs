@@ -208,6 +208,9 @@ pub enum Clip {
     /// A push kick with the lead leg (`kicks.rs`). Not among `MOVES`: the AI is told of
     /// it by a number of its own (`one_ai::KICK_SEEN`), and no recording shows it.
     Kick,
+    /// Arms that stop what comes at it, for as long as it is held (`guard.rs`). Told and shown as a
+    /// kick is (`one_ai::BLOCK_SEEN`).
+    Block,
 }
 
 impl Clip {
@@ -220,6 +223,7 @@ impl Clip {
             Clip::Jab => "jab",
             Clip::Cross => "cross",
             Clip::Kick => "kick",
+            Clip::Block => "block",
         }
     }
 

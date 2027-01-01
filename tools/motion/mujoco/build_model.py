@@ -262,19 +262,21 @@ PAIR_BUILT_APART = 0.52
 # down off the belly. Met by them on its way up as well, it was caught under his front leg,
 # which in life stands beside its way: the kick that lands 20 times in 20 from 0.50 to 0.60
 # landed 0 to 7 in 100. 128 and 256 are the first's and the second's landed leg, which nothing
-# but the other's thighs asks for.
+# but the other's thighs asks for. 512 and 1024 are the first's and the second's arms while he blocks with them
+# ("guard", `pair_env.BLOCKS`), which the other's kicking legs ask for, each part once it is clear of them
+# (`pair_env.PairPractice.leg_meets`); a fist lands on them by its knuckles, as on a head.
 PAIR_BITS = (
     {"body": ("2", "81"), "legs": ("4", "65"), "thighs": ("4", "321"), "arms": ("0", "1"), "striking": ("8", "49"),
-     "kicking": ("4", "81"), "landed": ("132", "81")},
+     "kicking": ("4", "81"), "landed": ("132", "81"), "guard": ("512", "1")},
     {"body": ("16", "11"), "legs": ("32", "9"), "thighs": ("32", "137"), "arms": ("0", "1"), "striking": ("64", "7"),
-     "kicking": ("32", "11"), "landed": ("288", "11")},
+     "kicking": ("32", "11"), "landed": ("288", "11"), "guard": ("1024", "1")},
 )
 # The bits as the engine has them, legs meeting the other's body.
 PAIR_BITS_LEGS_MEET_BODIES = (
     {"body": ("2", "113"), "legs": ("4", "81"), "thighs": ("4", "337"), "arms": ("0", "1"), "striking": ("8", "49"),
-     "kicking": ("4", "81"), "landed": ("132", "81")},
+     "kicking": ("4", "81"), "landed": ("132", "81"), "guard": ("512", "1")},
     {"body": ("16", "15"), "legs": ("32", "11"), "thighs": ("32", "139"), "arms": ("0", "1"), "striking": ("64", "7"),
-     "kicking": ("32", "11"), "landed": ("288", "11")},
+     "kicking": ("32", "11"), "landed": ("288", "11"), "guard": ("1024", "1")},
 )
 
 
@@ -887,6 +889,7 @@ def main():
             "striking": [[int(v) for v in bits["striking"]] for bits in PAIR_BITS],
             "kicking": [[int(v) for v in bits["kicking"]] for bits in PAIR_BITS],
             "landed": [[int(v) for v in bits["landed"]] for bits in PAIR_BITS],
+            "guard": [[int(v) for v in bits["guard"]] for bits in PAIR_BITS],
         },
     }
     if long_muscles:

@@ -1,8 +1,8 @@
 """The MuJoCo practice gym's fighter: the rigid copy `build_model.py` writes,
 read as the engine reads its fighter, so that an AI trained here sees and
 acts exactly as the engine's one AI does (`one_ai::free_observation`,
-`one_ai::free_turns`, `--last-action`, `ai_sees_body`, `ai_keeps_place`): 151
-numbers in, 22 out, 30 times a second.
+`one_ai::free_turns`, `--last-action`, `ai_sees_body`, `ai_keeps_place`): 153
+numbers in, 23 out, 30 times a second.
 
 What it sees, in order (`learner_health.py`'s names):
   0      hips height (the pelvis's lower end over the floor, body heights)
@@ -23,14 +23,18 @@ What it sees, in order (`learner_health.py`'s names):
   150    how far forward of where it stands its place is, where its steps' keys
          have sent it (`pair_env.PLACES`, `one_ai::PlaceKept`; body heights), 0
          in a practice without places
-What it does: 22 numbers in [-1, 1], each of the first 16 a joint's aim from
+  151, 152  whether it is asked for a kick (`KICK`), and to block (`BLOCK`): 1, and the
+         five moves' numbers all 0 then
+What it does: 23 numbers in [-1, 1], each of the first 16 a joint's aim from
 the low end of its range (-1) to the high (1); the toes' two (16, 17) press
 a whole foot's toes down (-1) or lift them (1), and are not read on other feet;
 the trunk's two (18, 19) turn the pelvis and the chest (`one_ai::trunk_turns`);
 and the shoulder blades' two (20, 21, since 2026-12-27) slide each blade on the
 ribs by itself, back (-1) or forward (1) of where the chest's turn has it
 (`one_ai::BLADE_AIMS`, `Shoulders`), the lead one's first. An AI from before those
-saw and did two numbers fewer (`seen_now`).
+saw and did two numbers fewer (`seen_now`). The last (22, `ARM`, since 2027-01-01) is the
+arm the next punch is thrown with, should its key come now: the rear one over 0, else the
+lead one. It is not shown among its last action's numbers.
 """
 
 from __future__ import annotations
@@ -55,7 +59,7 @@ SOLE_GRIP = (0.6, 1.1)
 MUSCLE_TIME_DEFAULT = 0.02
 MUSCLE_TIMES = (0.01, 0.05)
 
-ACT = 22
+ACT = 23
 # The toes' two places in an action, the lead foot's first (`one_ai::toes_asked`), the
 # trunk's (the pelvis's turn, then the chest's), and the shoulder blades', the lead one's
 # first (`one_ai::BLADE_AIMS`), without which an action held 20 numbers.
@@ -63,6 +67,10 @@ TOES = [16, 17]
 TRUNK_TURNS = [18, 19]
 BLADES = [20, 21]
 ACT_BEFORE_BLADES = 20
+# The arm a punch is thrown with (`one_ai::ARM_CHOICE`), and how many of its last action's numbers it sees: all
+# before that.
+ARM = 22
+SEEN_ACT = 22
 JOINTS = 16
 FIGHT = 60  # what it sees of the fight, before its own last action
 # The parts of the other fighter's body it sees, in the engine's order
@@ -70,12 +78,14 @@ FIGHT = 60  # what it sees of the fight, before its own last action
 # many numbers an AI from before it saw them takes (`ppo.load_actor` widens it).
 BODY_PARTS = ["hips", "waist", "neck", "jaw", "crown", "lead shoulder", "rear shoulder", "lead elbow", "rear elbow",
               "lead fist", "rear fist", "lead knee", "rear knee", "lead heel", "rear heel", "lead ball", "rear ball"]
-BODY = FIGHT + ACT
+BODY = FIGHT + SEEN_ACT
 PLACE = BODY + 4 * len(BODY_PARTS)
 # Whether it is asked for a kick (`Kick`): last, where an AI from before its kick, which has
-# no number for it, reads none (`one_ai::KICK_SEEN`). The five moves' numbers are all 0 then.
+# no number for it, reads none (`one_ai::KICK_SEEN`). The five moves' numbers are all 0 then. After it, and in the
+# same way, whether it is asked to block (`one_ai::BLOCK_SEEN`).
 KICK = PLACE + 1
-OBS = PLACE + 2
+BLOCK = PLACE + 2
+OBS = PLACE + 3
 STEPS_PER_ACTION = 8  # 1/30 s at the copy's 1/240 s step
 ACTION_SECONDS = 1.0 / 30.0
 MOVE_AGE_MOST = 2.0
@@ -97,7 +107,7 @@ HIPS, SPEED, LEANS, TURNS, TURN_SPEEDS, PLACES, TRUNK, MOVE, AGE, OTHER, LAST = 
     0, 1, 3, 5, 21, 37, 45, 51, 56, 57, 60,
 )
 STAND, ADVANCE, RETREAT = 0, 1, 2
-# The moves told it by a number each of their own, from `MOVE` on; a kick is told in `KICK`.
+# The moves told it by a number each of their own, from `MOVE` on; a kick is told in `KICK`, a block in `BLOCK`.
 MOVES_TOLD = 5
 
 
@@ -108,7 +118,7 @@ def seen_now(size: int) -> list[int]:
     if size > PLACE:
         return list(range(min(size, OBS)))
     after = LAST + ACT_BEFORE_BLADES
-    return [at if at < after else at + ACT - ACT_BEFORE_BLADES for at in range(size)]
+    return [at if at < after else at + SEEN_ACT - ACT_BEFORE_BLADES for at in range(size)]
 
 
 def wrap(angle):
@@ -316,6 +326,7 @@ class Fighter:
                                       for side in ("lead", "rear")])
             self.toes_most = np.array([meta["toes"]["press"][2], meta["toes"]["lift"]])
         self.root_x = m.jnt_qposadr[m.joint(prefix + "root_x").id]
+        self.root_speed = m.jnt_dofadr[m.joint(prefix + "root_x").id]
         self.root_z = m.jnt_qposadr[m.joint(prefix + "root_z").id]
         # The hinges whose muscles answer within the step (`answer`), if the copy
         # names any, and how long each takes to change its pull by its whole
@@ -579,12 +590,12 @@ class Fighter:
             places += list(now["feet"][side] - now["hips"]) + list(now["fists"][side] - now["hips"])
         out[PLACES : PLACES + 8] = places
         out[TRUNK : TRUNK + 6] = self.trunk_still if trunk is None else trunk
-        out[MOVE + move if move < MOVES_TOLD else KICK] = 1.0
+        out[MOVE + move if move < MOVES_TOLD else BLOCK if move == BLOCKING else KICK] = 1.0
         out[AGE] = min(age, MOVE_AGE_MOST) / MOVE_AGE_MOST
         if jaw is not None:
             out[OTHER] = 1.0
             out[OTHER + 1 : OTHER + 3] = jaw - now["hips"]
-        out[LAST : LAST + ACT] = last_action
+        out[LAST:BODY] = last_action[:SEEN_ACT]
         if others is not None:
             speeds = (others - (others if others_before is None else others_before)) / ACTION_SECONDS
             out[BODY:PLACE] = np.concatenate([others - now["hips"], speeds], axis=1).reshape(-1)
@@ -857,7 +868,7 @@ ARM_PLACES = ([4, 5, 6], [10, 11, 12])
 NECK_AND_HEAD = [2, 3]
 TRUNK_PLACES = [0, 1]
 LEG_PLACES = [7, 8, 9, 13, 14, 15]
-JAB, CROSS, KICKING = 3, 4, 5
+JAB, CROSS, KICKING, BLOCKING = 3, 4, 5, 6
 # The joints a practice may charge for resting on the ends of their ranges
 # (`pair_env.ENDS`), the arms' left free (a punch straightens the elbow to its
 # end), and how much of a joint's range, about its middle, costs nothing: nine
@@ -970,6 +981,12 @@ class Punch:
         self.guard_speed = None
         self.guard_share = 0.0
         self.guard_paid = 0.0
+        # Which parts of the other's arms its knuckles have been clear of while he blocks, and whether it landed on one
+        # (`pair_env.PairPractice.guard_met`).
+        self.clear, self.blocked = np.zeros(6, dtype=bool), False
+        # Whether the other lay on the floor as it began, how far from his jaw its fist was then, and how much nearer it has
+        # come since, as a share of that (`pair_env.FIST_TOWARD_SHARE`).
+        self.over_him, self.off, self.come = False, 1.0, 0.0
 
 
 class Practice:

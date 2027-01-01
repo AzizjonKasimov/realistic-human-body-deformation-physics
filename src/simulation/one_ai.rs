@@ -94,6 +94,9 @@ pub const BODY_SEEN: usize = 4 * BODY_PARTS.len();
 /// kick (`Clip::Kick`), all of the moves' numbers 0 then. An AI from before its kick takes
 /// fewer numbers and never sees it (`Policy::inputs`; `fighter_env.KICK`).
 pub(crate) const KICK_SEEN: usize = 1;
+/// And after it, in the same way, whether it is asked to block (`Clip::Block`,
+/// `fighter_env.BLOCK`).
+pub(crate) const BLOCK_SEEN: usize = 1;
 
 /// How far a step's key moves the place of the one AI's fighter, in body
 /// heights, back (30 cm) and in (44 cm: at 30, the user, 2026-12-21: "now step
@@ -271,9 +274,24 @@ pub const TRUNK_AIMS: usize = 2;
 /// none, and moves none.
 pub const BLADE_AIMS: usize = 2;
 
-/// How many numbers the one AI's action holds: each joint's turn (`free_turns`), the
-/// toes' places (`toes_asked`), the trunk's turns (`trunk_turns`) and the blades'.
-pub const FREE_ACTION: usize = ACTION_SIZE + TRUNK_AIMS + BLADE_AIMS;
+/// And one more, its last, for the arm the next punch is thrown with, should its key come now
+/// (`punches_with`; the user, 2027-01-01: "just allow AIs to punch with whichever arm is
+/// convenient at the moment"). It is not shown it among its last action's numbers.
+pub const ARM_CHOICE: usize = 1;
+
+/// How many numbers of its last action the one AI sees at the most, and how many its action
+/// holds: each joint's turn (`free_turns`), the toes' places (`toes_asked`), the trunk's turns
+/// (`trunk_turns`) and the blades', and the arm's.
+pub const SEEN_ACTION: usize = ACTION_SIZE + TRUNK_AIMS + BLADE_AIMS;
+pub const FREE_ACTION: usize = SEEN_ACTION + ARM_CHOICE;
+
+/// The side whose arm an AI that answered `action` throws a punch with now: the rear one where the
+/// number for it is over 0. None for an AI from before it chose.
+pub(crate) fn punches_with(action: &[f32]) -> Option<Side> {
+    action
+        .get(SEEN_ACTION)
+        .map(|&arm| if arm > 0.0 { Side::Rear } else { Side::Lead })
+}
 
 /// How far the one AI turns a fighter's pelvis, as `Pose::hip_turn` counts
 /// it, from side-on with the rear hip forward to side-on with the lead hip
@@ -747,7 +765,7 @@ pub(crate) fn task_reward(
         }
         Clip::Stand => going(0.0),
         // Learned in the practice in MuJoCo alone (`pair_env.KICKS`), which pays its push.
-        Clip::Kick => 1.0,
+        Clip::Kick | Clip::Block => 1.0,
     }
 }
 

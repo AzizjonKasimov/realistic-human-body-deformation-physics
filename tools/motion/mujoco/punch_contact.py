@@ -141,16 +141,17 @@ def fight(job) -> list:
     class Watched(pe.PairPractice):
         caught: list = []
 
-        def _start_blow(self, s, o, punch, moved):
+        def _start_blow(self, s, punch, moved, struck):
             waiting = len(s.pushing)
-            super()._start_blow(s, o, punch, moved)
+            drove = super()._start_blow(s, punch, moved, struck)
             if len(s.pushing) > waiting:
                 _, hand, at, way, momentum, _ = s.pushing[-1]
                 self.caught.append({
                     "model": copy.copy(self.model), "data": copy.copy(self.data), "at": at.copy(), "way": way.copy(),
                     "momentum": momentum, "speed": punch.landed_speed, "weight": punch.landed_weight, "cross": hand == 1,
-                    "head": o.head_body, "hand": s.hand_bodies[hand], "arm": s.arm_parts[hand],
-                    "under": 100 * float(self.data.xipos[o.head_body][2] - at[2])})
+                    "head": struck, "hand": s.hand_bodies[hand], "arm": s.arm_parts[hand],
+                    "under": 100 * float(self.data.xipos[struck][2] - at[2])})
+            return drove
 
     player = Player(saved)
     world = Watched(Path(saved["model_folder"]), 900 + seed, vary=False, pay="hard")

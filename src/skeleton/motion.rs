@@ -215,6 +215,13 @@ fn lie(model: &Model, at: &[f64], lies: &mut [Lie], mut slides: impl FnMut(usize
 }
 
 impl Fighter {
+    /// Brings it to a stop as it stands.
+    pub fn stop(&mut self) {
+        for of in [&mut self.speed, &mut self.began, &mut self.gained] {
+            of.fill(0.0);
+        }
+    }
+
     pub fn new(model: Arc<Model>, stand: f64, facing: f64) -> Self {
         let (joints, links) = (model.joints.len(), model.links.len());
         let side = usize::from(facing < 0.0);

@@ -275,8 +275,11 @@ impl World {
 
     /// The shapes, mirrored as the world is (`World::mirrored`): what lies
     /// across a bone lies the other way across it in the mirror.
-    pub(super) fn mirror_bone_shapes(&mut self) {
-        for shape in &mut self.bone_shapes {
+    pub(super) fn mirror_bone_shapes(&mut self, of: &[u16]) {
+        for (index, shape) in self.bone_shapes.iter_mut().enumerate() {
+            if !of.contains(&(index as u16 + 1)) {
+                continue;
+            }
             let marks = shape.hollows.iter_mut().chain(&mut shape.lines).flatten();
             for place in shape.outline.iter_mut().chain(marks) {
                 place.1 = -place.1;
@@ -318,8 +321,8 @@ impl World {
 
     /// Mirrors what lies across the bones of the skin over them, as the
     /// world is mirrored (`World::mirrored`).
-    pub(super) fn mirror_skin_on_bone(&mut self) {
-        for held in &mut self.skin_on_bone {
+    pub(super) fn mirror_skin_on_bone(&mut self, of: impl Fn(usize) -> bool) {
+        for held in self.skin_on_bone.iter_mut().filter(|held| of(held.bone)) {
             held.sigma = -held.sigma;
             held.out.1 = -held.out.1;
         }

@@ -28,6 +28,7 @@ mod folded_joints;
 #[cfg(test)]
 mod from_nowhere;
 mod grid;
+mod guard;
 mod journal;
 pub(crate) mod kept;
 mod kicks;
@@ -84,6 +85,7 @@ mod tools;
 mod torn_places;
 pub mod training;
 mod tuning;
+mod turning;
 mod winded;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -339,9 +341,9 @@ pub struct InputState {
 }
 
 /// How many moves side-view fighters can be told on one step
-/// ([`InputState::moves`]): each of two fighters a step and a punch, as a
-/// player pressing two keys at once can tell its fighter.
-pub const MOVES_A_STEP: usize = 4;
+/// ([`InputState::moves`]): each of two fighters his block, a step and a blow, as a
+/// player pressing keys at once can tell its fighter.
+pub const MOVES_A_STEP: usize = 6;
 
 impl Default for InputState {
     fn default() -> Self {
@@ -3089,6 +3091,8 @@ impl World {
 
     /// One step, phase by phase; [`World::time_phases`] can time each.
     fn run_step(&mut self, dt: f64, input: &InputState, width: f64) {
+        // A fighter who has gone past the other faces him again.
+        self.timed("turning", Self::turn_fighters_round);
         // The fighters the movement AI moves choose their moves first, from
         // the world as it stands between two steps, as they learned to.
         self.timed("ai moves", Self::drive_ai_fighters);
@@ -3160,6 +3164,7 @@ impl World {
         // A rocked fighter takes its keys late (`rocked.rs`).
         self.run_rocks(dt);
         self.run_winded(dt);
+        self.rest_hurt_arms(dt);
         let moves: Vec<(usize, Move)> = input.moves.into_iter().flatten().collect();
         for (body, made) in self.take_keys_late(moves) {
             self.command(body, made);

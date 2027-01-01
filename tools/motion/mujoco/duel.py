@@ -53,7 +53,7 @@ def fight(copies, answers, players, actions: int) -> torch.Tensor:
         obs, *_rest, info = copies.step(engine_action(torch.tanh(answers(obs))))
         begins = info[:, at["kicked"]] > 0
         on = copies.s["k_on"].reshape(-1) > 0
-        now = torch.stack([copies.s["k_landed"].reshape(-1).float(), *copies.s["k_most"].reshape(-1, 2).T], dim=1)
+        now = torch.stack([copies.s["k_landed"].reshape(-1).float(), *copies.s["k_most"][..., :2].reshape(-1, 2).T], dim=1)
         # (A kick is over as the next key cuts it short, too, which the practice's info leaves out.)
         over = was_on & (begins | ~on)
         landed, hit, low = torch.where(begins[:, None], done, now).T
