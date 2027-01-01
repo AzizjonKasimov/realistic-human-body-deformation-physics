@@ -1413,6 +1413,7 @@ impl World {
         for (place, hinge) in on.hinges.iter_mut().enumerate() {
             let joint = &self.bone_joints[rig.hinges[place]];
             let drive = &joint.drive;
+            let tone = tone * self.winded_tone(body, drive.limb);
             let (least, most) = drive.bounds(self.drive_limit(joint) * tone / newton_metres);
             // Up its turn, which runs against the window's angles for a
             // fighter facing right.
@@ -1515,6 +1516,7 @@ impl World {
             let slid = dot(subtract(self.bone_joints[joint].seat, built), slide);
             fighter.told[muscle] = slid * metres;
         }
+        let tone = tone * self.winded_tone(body, Limb::LeftLeg);
         for &(hold, _, [press, lift]) in &on.toes {
             let asked = self.foot_holds[hold].toes.map_or(0.0, |toes| toes.asked);
             fighter.told[press] = (-asked).max(0.0) * tone;

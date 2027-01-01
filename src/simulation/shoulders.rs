@@ -745,7 +745,7 @@ impl World {
             if self.muscles_let_go(body, joint.drive.limb) {
                 0.0
             } else {
-                tone
+                tone * self.winded_tone(body, joint.drive.limb)
             }
         });
         let of = &mut self.shoulders[index];
@@ -809,11 +809,12 @@ impl World {
             return;
         }
         for (index, side) in self.both_of_each() {
+            let breath = self.breath(self.shoulders[index].body);
             let of = &mut self.shoulders[index];
             let (gave, speed) = (of.pushed.muscles[side], of.pushed.speed[side]);
             for (way, forward) in [1.0, -1.0].into_iter().enumerate() {
                 let load = forward * gave / BLADE_STRENGTH[way];
-                of.sides[side].muscles[way].work(load, forward * speed, h, fast);
+                of.sides[side].muscles[way].work(load, forward * speed, h, fast, breath);
             }
         }
     }

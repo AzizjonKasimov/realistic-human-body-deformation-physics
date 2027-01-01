@@ -916,10 +916,11 @@ enum Eye {
 
 /// How fighter `body` holds its eyes: as what its body goes through has it.
 /// Shut while it is out cold, and for a moment after anything strikes its head,
-/// as people screw their eyes up; heavy-lidded for a while after a blow that
-/// rocked it; and open else.
+/// as people screw their eyes up, or after a blow to its body, for longer the more
+/// it hurts; heavy-lidded for a while after a blow that rocked it; and open else.
 fn eye_of(world: &rp::World, body: usize) -> Eye {
-    if world.knocked_out(body) || world.head_struck_ago(body) < FLINCH {
+    let winces = (world.winded(body)).is_some_and(|(since, hurts)| since < FLINCH + hurts * WINCE);
+    if world.knocked_out(body) || world.head_struck_ago(body) < FLINCH || winces {
         Eye::Shut
     } else if world.rocked(body).1.is_some_and(|since| since < DAZED) {
         Eye::Heavy
@@ -933,6 +934,8 @@ const DAZED: f64 = 2.5;
 /// How long, in seconds, a fighter's eye stays shut after its head is struck:
 /// about as long as a blink.
 const FLINCH: f64 = 0.25;
+/// And how much longer after the hardest blow to its body.
+const WINCE: f64 = 1.5;
 
 #[cfg(test)]
 mod tests {

@@ -9,6 +9,7 @@
 use super::*;
 use crate::simulation::kicks;
 use crate::simulation::on_all_cores::all_in_order;
+use crate::simulation::reading::chest_lean;
 use crate::simulation::side_fights::RandomMoves;
 
 /// How far apart the two stand, hips to hips, in body heights, as the first is told to
@@ -247,6 +248,115 @@ fn print_ai_kicks() {
             standing,
             since / count as f64,
             plays.join("; ")
+        );
+    }
+}
+
+/// What a kick in the belly did to one who stood there.
+#[derive(Clone, Copy, Debug, Default)]
+struct Hurt {
+    /// The energy it drove into his belly and chest, in joules.
+    joules: f64,
+    /// How far he bent over, his chest from upright, in degrees, and how long after the
+    /// landing he was upright again, in seconds.
+    bent: f64,
+    upright: Option<f64>,
+    /// How long after it he was down, if he went down, and how long he stayed there.
+    down: Option<f64>,
+    down_for: f64,
+    /// How many bits of his skin it left red.
+    reddened: usize,
+}
+
+/// How long he is watched, in steps.
+const HURT_WATCHED: usize = 480;
+
+fn hurt_by_a_kick(spacing: f64, seed: usize) -> Option<Hurt> {
+    let mut world = fighters_at(spacing);
+    let told = 66 + 5 * seed;
+    let mut out: Option<Hurt> = None;
+    let mut since = 0.0;
+    for step in 0..told + 60 + HURT_WATCHED {
+        let mut moves = Vec::new();
+        if step == told {
+            moves.push((0, Move::Kick));
+        }
+        step_world(&mut world, &moves);
+        let Some(hurt) = out.as_mut() else {
+            let landed = world.landed_punches().iter().any(|punch| punch.by == 0);
+            out = landed.then(Hurt::default);
+            if step > told + 60 {
+                return None;
+            }
+            continue;
+        };
+        since += world.materials.fixed_dt;
+        if let Some(kick) = world.fighter_doing(0).and_then(|doing| doing.kick) {
+            hurt.joules = hurt.joules.max(kick.hit);
+        }
+        let bent = chest_lean(&world, 1).abs().to_degrees();
+        hurt.bent = hurt.bent.max(bent);
+        let down = world.fighter_fallen(1);
+        if down {
+            hurt.down.get_or_insert(since);
+            hurt.down_for += world.materials.fixed_dt;
+        }
+        if bent < 25.0 && !down {
+            hurt.upright.get_or_insert(since);
+        } else {
+            hurt.upright = None;
+        }
+        let red = |point: &&Point| {
+            point.body == 1 && point.layer == TissueLayer::Skin && point.flush > 0.05
+        };
+        hurt.reddened = world.points.iter().filter(red).count();
+        if since > HURT_WATCHED as f64 / 60.0 {
+            break;
+        }
+    }
+    out
+}
+
+/// Prints what kicks in the belly do to one who stands there, by how hard they hit
+/// (`winded.rs`): how far he bends over, how many go down, how soon and for how long
+/// (`RP_TRIES` kicks from each distance, 6 if not; `RP_SET=body_blow_full=...`).
+#[test]
+#[ignore = "prints what a kick does to the one kicked; run with --ignored --nocapture"]
+fn print_hurt_by_kicks() {
+    let tries = std::env::var("RP_TRIES")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(6usize);
+    let near = &SPACINGS[..5];
+    let hurts: Vec<Hurt> = all_in_order(near.len() * tries, |index| {
+        hurt_by_a_kick(near[index / tries], index % tries)
+    })
+    .into_iter()
+    .flatten()
+    .collect();
+    println!("{} kicks landed of {}:", hurts.len(), near.len() * tries);
+    let edges = [0.0, 60.0, 100.0, 140.0, 170.0, 200.0, 230.0, f64::INFINITY];
+    for band in edges.windows(2) {
+        let these: Vec<&Hurt> = (hurts.iter())
+            .filter(|hurt| hurt.joules >= band[0] && hurt.joules < band[1])
+            .collect();
+        let down: Vec<&&Hurt> = these.iter().filter(|hurt| hurt.down.is_some()).collect();
+        let mean = |values: &mut dyn Iterator<Item = f64>| {
+            let all: Vec<f64> = values.collect();
+            all.iter().sum::<f64>() / all.len() as f64
+        };
+        println!(
+            "  {:3.0} to {:3.0} J: {:3} kicks, {:3.0} J; he bends {:3.0} degrees, upright again after {:.1} s; {:2} go down, {:.2} s after it, for {:.1} s; {:.1} bits of skin red",
+            band[0],
+            band[1],
+            these.len(),
+            mean(&mut these.iter().map(|hurt| hurt.joules)),
+            mean(&mut these.iter().map(|hurt| hurt.bent)),
+            mean(&mut these.iter().filter_map(|hurt| hurt.upright)),
+            down.len(),
+            mean(&mut down.iter().filter_map(|hurt| hurt.down)),
+            mean(&mut down.iter().map(|hurt| hurt.down_for)),
+            mean(&mut these.iter().map(|hurt| hurt.reddened as f64)),
         );
     }
 }

@@ -23,8 +23,9 @@
 //! When it is over, and what waits for it, is the practice's too
 //! (`PairPractice._follow_kick`, `_next_move`), and so is the damage it does ([`Kicking::hit`]):
 //! the energy it drives into his belly and his chest within a blow's time, which is what hurts
-//! what lies in there (`docs/INJURY_REFERENCE.md`, Kicks to the body). What it does to him below
-//! the belt counts for nothing: it is a foul, and nothing there is hurt.
+//! what lies in there (`docs/INJURY_REFERENCE.md`, Kicks to the body). By that it hurts him
+//! (`winded.rs`) and reddens his skin. What it does to him below the belt counts for nothing: it
+//! is a foul, and nothing there is hurt.
 
 use super::fighter;
 use super::mover::LANDING_SPEED;
@@ -50,6 +51,9 @@ pub(super) const MOST: f64 = 1.2;
 /// its landing on what a kick does is measured (0.25 s, `KICK_SPAN`).
 const BLOW: usize = 4;
 const SPAN: usize = 60;
+/// When in those a kick has done its worst, and his skin shows it (50 ms: nearly all of what it
+/// drives in comes in the first two blows' time).
+const SHOWS: usize = 12;
 /// How many of the trunk's bones lie below the belt, from the lowest up: the pelvis and the
 /// lowest vertebra, over which the top of the shorts lies (`draw::clothes::WAIST`) as a belt
 /// lies over the top of the hips (`pair_env.BELOW_THE_BELT`).
@@ -68,8 +72,10 @@ pub(super) struct Kick {
     /// Seconds since its key, counted by the AI's actions as in its practice.
     age: f64,
     set_off: bool,
-    /// How old it was as it landed, if it has.
+    /// How old it was as it landed, if it has, and where: on which of the world's bones, and how
+    /// far along it and beside it.
     landed: Option<f64>,
+    place: Option<(usize, Vec2)>,
     /// Whether it has hit the other's head.
     headed: bool,
     /// What it has pushed the other fighter away with since, in newton seconds.
@@ -283,6 +289,34 @@ fn push_of(
 }
 
 impl World {
+    /// Where `place`, in metres to the right and up from the floor, is in the picture, in pixels.
+    fn in_the_picture(&self, place: [f64; 2]) -> Vec2 {
+        let px = 1000.0 / self.mm_per_px();
+        Vec2 {
+            x: place[0] * px,
+            y: self.floor_y - place[1] * px,
+        }
+    }
+
+    /// Where `at` lies on bone `bone`: how far along it from its first end, and beside it.
+    fn place_on(&self, bone: usize, at: Vec2) -> Vec2 {
+        let bone = self.bones[bone];
+        let along = normalized(subtract(bone.b, bone.a), Vec2 { x: 0.0, y: 1.0 });
+        let from = subtract(at, bone.a);
+        Vec2 {
+            x: dot(from, along),
+            y: cross(along, from),
+        }
+    }
+
+    /// Where `place` on bone `bone` is now ([`World::place_on`]).
+    fn place_of(&self, bone: usize, place: Vec2) -> Vec2 {
+        let bone = self.bones[bone];
+        let along = normalized(subtract(bone.b, bone.a), Vec2 { x: 0.0, y: 1.0 });
+        let beside = soft::perpendicular(along);
+        add(bone.a, add(scale(along, place.x), scale(beside, place.y)))
+    }
+
     /// Whether side-view fighter `body` is kicking.
     pub(super) fn kicking(&self, body: usize) -> Option<&Kick> {
         self.bodies.get(body)?.mover.as_ref()?.kick.as_ref()
@@ -356,10 +390,12 @@ impl World {
                     kick.headed = true;
                     self.watch_blow(theirs.body);
                 }
-                if let (Some((shape, place, part)), None, true) = (push.touches, kick.landed, fast)
-                {
+                let lands = push.touches.filter(|_| kick.landed.is_none() && fast);
+                if let Some((shape, place, part)) = lands {
                     kick.landed = Some(kick.age);
                     let link = one.solved.fighters[g].model.shapes[shape].link;
+                    kick.place = (theirs.bone_on(link))
+                        .map(|bone| (bone, self.place_on(bone, self.in_the_picture(place))));
                     let struck = (theirs.bone_on(link))
                         .map_or(Struck::Body, |bone| self.part_of_fighter(theirs.body, bone));
                     let foot = &one.solved.fighters[f];
@@ -381,6 +417,12 @@ impl World {
                     kick.pushed += push.away * h;
                 }
                 kick.drives(push.drives.map(|power| power * h));
+                if kick.landed.is_some() {
+                    self.strike_body(theirs.body, kick.most[0], lands.is_some());
+                }
+                if let (Some((bone, place)), true) = (kick.place, kick.counted == SHOWS) {
+                    self.bruise_by_kick(theirs.body, self.place_of(bone, place), kick.most[0]);
+                }
                 // Each part of the legs meets his trunk once it is clear of it, and his
                 // thighs, once the kick has landed and it is clear of them.
                 for (part, &shape) in one.fighters[f].kick.legs.iter().enumerate() {

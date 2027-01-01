@@ -79,6 +79,8 @@ named_settings!(
     rock_depth,
     rock_lapse_seconds,
     rock_dazed_seconds,
+    body_blow_felt,
+    body_blow_full,
     neck_pin_room_mm,
     skull_pivot_raise_mm,
     neck_flesh_give,

@@ -1041,6 +1041,8 @@ impl World {
         let asked = joints.directions();
         let built = Joints::of(&mover.stance);
         let stood = built.directions();
+        // Hurt by a blow to the body, he is folded over it by his own muscles (`winded.rs`).
+        let folds = self.folds_over(body);
         let mut turns = [0.0; 16];
         for (place, &hinge) in Hinge::ALL.iter().enumerate() {
             // The window's angles run the other way from the figure's for
@@ -1050,6 +1052,9 @@ impl World {
             turn = into_range(turn, (low, high));
             if let Some(driven) = &mover.driven {
                 turn += driven.turns[place];
+            }
+            if let Some(folds) = &folds {
+                turn += folds[place];
             }
             turns[place] = turn.clamp(low, high);
         }

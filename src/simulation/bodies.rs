@@ -48,6 +48,9 @@ pub struct BodyState {
     /// What blows to its head have done short of a knockout, if a side-view
     /// fighter (`rocked.rs`).
     pub(super) rocked: super::rocked::Rocked,
+    /// The blows to its belly and chest that hurt it still, if a side-view
+    /// fighter (`winded.rs`).
+    pub(super) winded: super::winded::Winded,
     /// Whether a blow has cracked its skull, if a side-view fighter
     /// (`World::crack_skull`).
     pub(super) skull_cracked: bool,
@@ -70,6 +73,7 @@ impl BodyState {
             head: Default::default(),
             ai: None,
             rocked: Default::default(),
+            winded: Default::default(),
             skull_cracked: false,
             shadow: None,
         }

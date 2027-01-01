@@ -95,6 +95,11 @@ const FRACTURE_SPEED_LOSS: f64 = 0.45;
 const BRUISE_HALO: f64 = 2.2;
 /// Share of a blow's load that reaches the flesh around the face.
 const BRUISE_HALO_SHARE: f64 = 0.5;
+/// How far round where it landed a kick reddens the skin, in millimetres, in full over half of
+/// that, half a foot's sole; and how far past the load that just bruises it loads the flesh there,
+/// as a share of that load, the hardest (`World::bruise_by_kick`).
+const KICK_REDDENS_MM: f64 = 100.0;
+const KICK_BRUISES: f64 = 1.9;
 /// How a hand presses a knife that touches the body: its acceleration for each
 /// pixel the pointer is past it, up to what `hand_press_force` gives it, and the
 /// damping of its velocity, so that a light push rests on the skin and a harder
@@ -2042,6 +2047,44 @@ impl World {
                     Some(Actor::Tool),
                     Measure::Load,
                     load * falloff,
+                    self.materials.contusion_load_threshold,
+                );
+            }
+        }
+    }
+
+    /// Reddens the skin of fighter `body`'s trunk, and bruises the flesh under it, where a kick
+    /// that has driven `joules` into it landed, at `place`: in full under the middle of a foot's
+    /// sole after one that hurts as much as a blow can (`Materials::body_blow_full`), and
+    /// less in proportion after a lighter one and round it.
+    pub(super) fn bruise_by_kick(&mut self, body: usize, place: Vec2, joules: f64) {
+        let most = (joules / self.materials.body_blow_full.max(EPSILON)).min(1.0);
+        let reach = KICK_REDDENS_MM / self.mm_per_px();
+        for (index, point) in self.points.iter_mut().enumerate() {
+            let off = distance(point.position, place);
+            if off >= reach
+                || point.pinned
+                || point.body as usize != body
+                || fighter::arm_of_sheet(point.sheet).is_some()
+                || fighter::leg_sheet(point.sheet)
+                || !is_flesh(&self.flesh, index)
+            {
+                continue;
+            }
+            let share = most * (2.0 * (1.0 - off / reach)).min(1.0);
+            let load = self.materials.contusion_load_threshold * (1.0 + KICK_BRUISES * share);
+            if apply_point_contusion(point, self.materials, load, 1.0) {
+                self.stats.contusion_events += 1;
+                self.debug.contusion_events += 1;
+                self.debug.max_contusion = self.debug.max_contusion.max(point.contusion);
+                Journal::note(
+                    &mut self.journal,
+                    EventKind::Bruised,
+                    Subject::Point(index),
+                    point.position,
+                    Some(Actor::Tissue),
+                    Measure::Load,
+                    load,
                     self.materials.contusion_load_threshold,
                 );
             }

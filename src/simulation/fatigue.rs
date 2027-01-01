@@ -213,8 +213,9 @@ impl MuscleGroup {
     /// second: what is asked of them is the share of them that must work to
     /// give that at that speed. Shortening at their fastest, active units
     /// tire `fast` times as fast as holding still, and in proportion between
-    /// (`Materials::muscle_fatigue`).
-    pub fn work(&mut self, load: f64, shortening: f64, dt: f64, fast: f64) {
+    /// (`Materials::muscle_fatigue`). Tired ones recover by how much of its
+    /// `breath` their owner has, from 0 to 1 (`World::breath`).
+    pub fn work(&mut self, load: f64, shortening: f64, dt: f64, fast: f64, breath: f64) {
         let Some(rates) = self.rates else {
             return;
         };
@@ -242,7 +243,7 @@ impl MuscleGroup {
             ((WORKING_LOAD - load) / (WORKING_LOAD - RESTING_LOAD)).clamp(0.0, 1.0) * flowing;
         let recovery = rates.recovery * (1.0 + (rates.rest - 1.0) * at_rest);
         let tiring = rates.fatigue * (1.0 + (fast - 1.0) * speed) * self.active;
-        let recovering = recovery * self.fatigued;
+        let recovering = recovery * breath * self.fatigued;
         self.active = (self.active + (drive - tiring) * dt).clamp(0.0, 1.0);
         self.fatigued = (self.fatigued + (tiring - recovering) * dt).clamp(0.0, 1.0 - self.active);
     }
@@ -270,6 +271,9 @@ impl World {
         if scale <= 0.0 {
             return;
         }
+        let breaths: Vec<f64> = (0..self.bodies.len())
+            .map(|body| self.breath(body))
+            .collect();
         for index in 0..self.bone_joints.len() {
             let joint = &self.bone_joints[index];
             if !joint.drive.muscles.iter().any(MuscleGroup::tires) {
@@ -283,9 +287,10 @@ impl World {
             // How fast the joint turned this substep, the way the first
             // muscles pull it.
             let speed = JointTurn::of(joint, &self.bones).speed(&self.bones, h);
+            let breath = breaths.get(self.joint_body(joint)).copied().unwrap_or(1.0);
             let muscles = &mut self.bone_joints[index].drive.muscles;
-            muscles[0].work(load, speed, h, scale);
-            muscles[1].work(-load, -speed, h, scale);
+            muscles[0].work(load, speed, h, scale, breath);
+            muscles[1].work(-load, -speed, h, scale, breath);
         }
     }
 
@@ -514,7 +519,7 @@ mod tests {
     /// then.
     fn hold(muscle: &mut MuscleGroup, load: f64, seconds: f64) -> f64 {
         for _ in 0..(seconds / DT).round() as usize {
-            muscle.work(load, 0.0, DT, 1.0);
+            muscle.work(load, 0.0, DT, 1.0, 1.0);
         }
         muscle.capacity()
     }
@@ -525,7 +530,7 @@ mod tests {
         let mut muscle = MuscleGroup::tiring(rates, 0.0);
         let mut seconds = 0.0;
         while muscle.capacity() > load && seconds < 3600.0 {
-            muscle.work(load, 0.0, DT, 1.0);
+            muscle.work(load, 0.0, DT, 1.0, 1.0);
             seconds += DT;
         }
         seconds

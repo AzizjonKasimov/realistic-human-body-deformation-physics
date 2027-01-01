@@ -84,6 +84,7 @@ mod tools;
 mod torn_places;
 pub mod training;
 mod tuning;
+mod winded;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use ai_fighters::use_ais_from;
@@ -545,6 +546,11 @@ pub struct Materials {
     pub rock_depth: f64,
     pub rock_lapse_seconds: f64,
     pub rock_dazed_seconds: f64,
+    /// The least energy a blow drives into a side-view fighter's belly or chest for
+    /// it to hurt him, in joules, and the energy that hurts as much as a blow
+    /// can: he folds over it, and his legs go a moment later (`winded.rs`).
+    pub body_blow_felt: f64,
+    pub body_blow_full: f64,
     /// How far each of the two neck joints of a fighter on a skeleton solved
     /// whole gives along the neck before it stops, either way, in millimetres
     /// (0: the 50 the practice's copy gives it, `PIN_ROOM` of `build_model.py`,
@@ -850,6 +856,8 @@ impl Default for Materials {
             rock_depth: 1.0,
             rock_lapse_seconds: rocked::ROCK_LAPSE_SECONDS,
             rock_dazed_seconds: rocked::ROCK_DAZED_SECONDS,
+            body_blow_felt: winded::FELT_JOULES,
+            body_blow_full: winded::FULL_JOULES,
             neck_pin_room_mm: 0.0,
             skull_pivot_raise_mm: 0.0,
             neck_flesh_give: 0.0,
@@ -3151,6 +3159,7 @@ impl World {
         self.note_passing_parts();
         // A rocked fighter takes its keys late (`rocked.rs`).
         self.run_rocks(dt);
+        self.run_winded(dt);
         let moves: Vec<(usize, Move)> = input.moves.into_iter().flatten().collect();
         for (body, made) in self.take_keys_late(moves) {
             self.command(body, made);

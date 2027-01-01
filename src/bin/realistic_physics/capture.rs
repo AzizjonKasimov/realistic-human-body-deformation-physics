@@ -457,6 +457,19 @@ pub async fn run(request: CaptureRequest) {
                 );
             }
         }
+        // And each blow to the body that hurts one (`winded.rs`), once its worst is over.
+        for body in 0..2 {
+            if let Some((since, hurts)) = app.world.winded(body) {
+                if (0.245..0.245 + dt).contains(&since) {
+                    println!(
+                        "hurt: the {} fighter at step {}, {:.0}% of the most a blow to the body can",
+                        if body == 0 { "left" } else { "right" },
+                        frame + 1,
+                        100.0 * hurts
+                    );
+                }
+            }
+        }
         if fight.is_some() {
             for punch in app.world.landed_punches() {
                 landed[match punch.struck {

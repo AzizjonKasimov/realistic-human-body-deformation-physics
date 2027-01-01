@@ -662,6 +662,7 @@ impl World {
             }
             let speed = JointTurn::of(joint, &self.bones).speed(&self.bones, h);
             let gives = drive.can_give(speed);
+            let tone = tone * self.winded_tone(body, drive.limb);
             [0, 1].map(|way| (tone * gives[way] * drive.muscles[way].capacity()).clamp(0.0, 1.0))
         })
     }
