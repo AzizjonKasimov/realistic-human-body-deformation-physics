@@ -140,7 +140,9 @@ KICK_PAY = 1.0
 # over the top of the hips. Nor does his neck's: a kick at the throat is a foul too. And a kick that pushes him
 # there, before or after it hits his belly, loses by it as by a referee: all its pay at `FOUL` newton seconds,
 # a quarter of a good kick's push. Without that the foot slid down his shorts after one hit in three, and
-# pushed on there (run both_a, 2027-01-01).
+# pushed on there (run both_a, 2027-01-01). And the energy it drives in there is taken off what it earns
+# (`kick_share`), as a referee takes a point for a low blow: earning only nothing by them, an AI whose kicks from
+# its stance all landed in the belly still threw 12 in 100 of a fight's at his shorts, on the move or too near.
 BELOW_THE_BELT, FOUL = 2, 20.0
 KICK_SOON, KICK_LATE = 0.6, 0.9
 # And both feet on the floor again soon after the hit earn this share of what it earned, as a fist back at its
@@ -376,10 +378,11 @@ def hard_share(turn: float, after: float) -> float:
     return min(turn / KNOCKOUT_TURN, 1.0) ** 2 * soon + ROCK_WEIGHT * chance * soon
 
 
-def kick_share(hit: float, foul: float) -> float:
+def kick_share(hit: float, low: float, foul: float) -> float:
     """How much of a knockout's pay a leg's hit of `hit` joules on the body earns (`KICK_FULL_HIT`), with `foul`
-    newton seconds of push below the belt (`FOUL`)."""
-    return min(max(hit, 0.0) / KICK_FULL_HIT, KICK_HARDEST) * min(max(1.0 - foul / FOUL, 0.0), 1.0)
+    newton seconds of push below the belt (`FOUL`), less what its hit of `low` joules there costs."""
+    of = lambda joules: min(max(joules, 0.0) / KICK_FULL_HIT, KICK_HARDEST)  # noqa: E731
+    return of(hit) * min(max(1.0 - foul / FOUL, 0.0), 1.0) - of(low)
 
 
 def cube_share(turn: float, after: float) -> float:
@@ -1484,12 +1487,12 @@ class PairPractice:
                 kick.out += gained
                 paid += fe.LANDING_PAY * KICK_TOWARD_SHARE * gained * late(kick.age)
                 if kick.landed_after is not None:
-                    share = kick_share(kick.hit, kick.foul)
+                    share = kick_share(kick.hit, kick.low, kick.foul)
                     paid += fe.LANDING_PAY * KICK_PAY * (share - kick.paid) * late(kick.landed_after)
                     kick.paid = share
                     if kick.set_off and self.feet_up(s) < KICK_BACK and not (went[k] or fell[k]):
                         # Both feet stand again, and the kick is over (`_follow_kick`).
-                        earned = fe.LANDING_PAY * KICK_PAY * share * late(kick.landed_after)
+                        earned = fe.LANDING_PAY * KICK_PAY * max(share, 0.0) * late(kick.landed_after)
                         paid += earned * KICK_BACK_PAY * back_share(kick.age + ACTION_SECONDS - kick.landed_after)
                 task = paid + 1.0
             weights = np.ones(JOINTS)

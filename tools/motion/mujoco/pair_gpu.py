@@ -2066,7 +2066,8 @@ class PairGpu:
             paid = paid + fe.LANDING_PAY * self.kick_toward * gained * late(self.k_age)
             landed = kick & (s["k_landed"] > 0)
             fair = (1.0 - s["k_fouled"] / pe.FOUL).clamp(0.0, 1.0)
-            share = torch.where(landed, (s["k_most"][..., 0] / pe.KICK_FULL_HIT).clamp(0.0, pe.KICK_HARDEST) * fair, self.k_paid)
+            drove = (s["k_most"] / pe.KICK_FULL_HIT).clamp(0.0, pe.KICK_HARDEST)
+            share = torch.where(landed, drove[..., 0] * fair - drove[..., 1], self.k_paid)
             paid = paid + torch.where(landed, fe.LANDING_PAY * pe.KICK_PAY * (share - self.k_paid) * late(self.k_landed_after), 0.0)
             self.k_paid = share
             # Both feet stand again, and the kick is over (`_follow_kick`): soon after the hit, it earns a share
@@ -2074,7 +2075,7 @@ class PairGpu:
             stands = landed & self.k_set_off & (self._feet_up(X) < pe.KICK_BACK) & ~(went | fell)
             since = self.k_age + A - self.k_landed_after
             soon = ((fe.BACK_LATE - since) / (fe.BACK_LATE - fe.BACK_SOON)).clamp(0.0, 1.0).float()
-            earned = fe.LANDING_PAY * pe.KICK_PAY * share * late(self.k_landed_after)
+            earned = fe.LANDING_PAY * pe.KICK_PAY * share.clamp(min=0.0) * late(self.k_landed_after)
             paid = paid + torch.where(stands, earned * pe.KICK_BACK_PAY * soon, 0.0)
             task = torch.where(kick, paid + 1.0, task)
         weights = torch.where(self.first[..., None], 0.0,
