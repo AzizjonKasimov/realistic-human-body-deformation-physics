@@ -5,7 +5,8 @@ for them alone found by itself (`ppo.py --kick-school`), arms that rest in their
 going back to its place unasked.
 
     .venv_mjwarp\\Scripts\\python.exe -I tools\\motion\\mujoco\\lay_moves.py --init RUN\\policy.pt --out RUN2
-        [--steps STEPS.json] [--punches PUNCHES.json] [--added ADDED.txt] [--kicker RUN3\\policy.pt] [--still-arms] [--returns]
+        [--steps STEPS.json] [--punches PUNCHES.json] [--added ADDED.txt] [--kicker RUN3\\policy.pt] [--stepper RUN4\\policy.pt]
+        [--still-arms] [--returns]
         [--minutes 2]
         [--folder COPY]
         [--tired-arms 0.4] [--near-starts]
@@ -35,6 +36,10 @@ going back to its place unasked.
 - `--kicker` (2027-01-01, the user: "just allow AI to find the good strikes by itself"): the
   strikes with its legs that a learner found which learned nothing else, paid for the
   damage they do (`ppo.py --kick-school`): whatever that answers while a kick is under way.
+- `--stepper` (2027-01-01): the steps back of an AI that still takes them. Practised with kicks, which earn far more
+  than its place does, the AI forgot its step back run by run, down to the same lean of 15 cm as before `--steps` taught
+  it (32 cm in run best_fighter, 27 in both_b, 15 in arms_a), and practice at three times the pay for its place did not
+  find it again (run step_a).
 - `--returns` (the same day, the user: "I would like to fix the pressing against each
   other"): a fighter whose place is well behind it steps back to it, and one that stands
   steps in to a place well ahead, as it does when a step's key is pressed, with no key.
@@ -101,6 +106,18 @@ class Kicker:
     def over(self, obs: torch.Tensor, answers: torch.Tensor, copies) -> torch.Tensor:
         kicks = (obs[:, fe.KICK:fe.KICK + 1] > 0.5) & ~is_down(obs)
         return torch.where(kicks, self.player(obs), answers)
+
+
+class Stepper:
+    """The steps back of another AI (a `policy.pt`), laid over the answers of every fighter told to take one now, on
+    its feet."""
+
+    def __init__(self, path: Path, device):
+        self.player = Player(torch.load(path, map_location="cpu", weights_only=False)).to(device)
+
+    def over(self, obs: torch.Tensor, answers: torch.Tensor, copies) -> torch.Tensor:
+        back = (copies.move.reshape(-1) == fe.RETREAT) & ~is_down(obs)[:, 0]
+        return torch.where(back[:, None], self.player(obs), answers)
 
 
 class Steps:
@@ -189,6 +206,7 @@ def main():
     parser.add_argument("--added", type=Path, help="what the engine's print_punch_ceiling found to add to its punches")
     parser.add_argument("--kicker", type=Path, help="the learner for the kicks alone (a policy.pt of ppo.py --kick-school)")
     parser.add_argument("--kickers", type=int, default=7, help="with --kicker: how many players of a try's draw kick (ppo.py --kickers)")
+    parser.add_argument("--stepper", type=Path, help="an AI whose steps back the one taught is to take (a policy.pt)")
     parser.add_argument("--still-arms", action="store_true", help="hold each arm that is not punching still in its guard")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--returns", action="store_true", help="step back to its place, and in to it standing, with no key")
@@ -241,6 +259,8 @@ def main():
         scripts.append(Straight.read(args.punches, guard))
     if args.added:
         scripts.append(Added.read(args.added, device))
+    if args.stepper:
+        scripts.append(Stepper(args.stepper, device))
     if args.kicker:
         scripts.append(Kicker(args.kicker, device))
 
@@ -295,6 +315,8 @@ def main():
             punching = copies.s["p_on"].bool().reshape(-1)
             kicking = copies.s["k_on"].bool().reshape(-1)
             kind[where] = torch.where(down, 2, torch.where(kicking, 4, torch.where(punching, 3, stepping.reshape(-1).long())))
+            # (Its steps back apart, where they are what is taught.)
+            kind[where] = torch.where((copies.move.reshape(-1) == fe.RETREAT) & ~down & bool(args.stepper), 5, kind[where])
             at, filled = (at + n) % args.memory, min(filled + n, args.memory)
             u = torch.where(by_both, theirs, mine) + args.noise * torch.randn_like(mine)
             retreating = (copies.move.reshape(-1) == fe.RETREAT) & ~down
@@ -316,8 +338,8 @@ def main():
         for _ in range(args.updates):
             idx = (torch.rand(args.batch, device=device) * filled).long()
             off = (((one(norm(seen[idx])) - answered[idx]) / ERROR) ** 2).mean(1)
-            # Each kind of moment (on its feet, in a step, down, punching, kicking) weighs alike.
-            loss = sum((off * (kind[idx] == k)).sum() / (kind[idx] == k).sum().clamp(min=1) for k in range(5))
+            # Each kind of moment (on its feet, in a step, down, punching, kicking, stepping back) weighs alike.
+            loss = sum((off * (kind[idx] == k)).sum() / (kind[idx] == k).sum().clamp(min=1) for k in range(6))
             opt.zero_grad()
             loss.backward()
             nn.utils.clip_grad_norm_(learned, 1.0)
@@ -327,7 +349,7 @@ def main():
             with torch.no_grad():
                 idx = (torch.rand(100_000, device=device) * filled).long()
                 off = (one(norm(seen[idx])) - answered[idx]).abs().mean(1)
-                shares = [float(off[kind[idx] == k].mean()) for k in range(5)]
+                shares = [float(off[kind[idx] == k].mean()) for k in range(6)]
             f, m, b = falls.cpu().numpy(), minutes_up.cpu().numpy(), (back / backs.clamp(min=1)).cpu().numpy()
             w, hits = tired.cpu().numpy(), torch.stack([100 * landed / thrown.clamp(min=1), turned / landed.clamp(min=1)]).cpu().numpy()
             legs = torch.stack([kicked / minutes_up.clamp(min=1e-9), 100 * kicks_landed / kicked.clamp(min=1),
@@ -335,7 +357,8 @@ def main():
             for tally in (falls, minutes_up, back, backs, tired, thrown, landed, turned, kicked, kicks_landed, kicks_fell):
                 tally.zero_()
             print(f"{gone:4.1f} min, {filled:,} moments kept: off by {shares[0]:.3f} on its feet, {shares[1]:.3f} in a step, "
-                  f"{shares[2]:.3f} down, {shares[3]:.3f} punching, {shares[4]:.3f} kicking (before the tanh); " + "; ".join(
+                  f"{shares[2]:.3f} down, {shares[3]:.3f} punching, {shares[4]:.3f} kicking, {shares[5]:.3f} stepping back "
+                  "(before the tanh); " + "; ".join(
                       f"{name} {f[k] / max(m[k], 1e-9):.2f} falls a fighter-minute, the hips stepping back at {b[k]:+.2f} m/s, "
                       f"the arms tiring {w[k] / max(m[k], 1e-9):.1f} a minute, {hits[0, k]:.0f}% of punches landed at {hits[1, k]:.1f} rad/s"
                       + (f", {legs[0, k]:.1f} kicks a minute, {legs[1, k]:.0f}% landed, a fall in {legs[2, k]:.0f}%" if args.kicker else "")

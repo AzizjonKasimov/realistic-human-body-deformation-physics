@@ -127,14 +127,21 @@ def load_practice(gpu: PairGpu, worlds) -> None:
             "walk_left", "walk_forward", "first", "punch_key", "walk_key", "last", "hips_before", "turns_before", "jaw_began",
             "others_before", "others_began", "place", "called", "creep", "load", "time", "p_age", "p_landed_after", "shove_in", "shove_left", "floored", "up_for", "limit",
             "on_feet", "k_age", "k_set_off", "k_paid", "k_out", "k_off", "k_counted", "k_told", "k_landed_after", "since_kick",
-            "since_kicked")}
+            "since_kicked", "kick_hurts", "belly_since", "belly_joules", "rock_since", "rock_depth", "up_whole", "down_whole",
+            "left_whole", "hurting")}
         for w, world in enumerate(worlds):
             host["knocked_out"][w] = world.knocked_out
             torch_state["time"][w], torch_state["limit"][w] = world.time, world.limit
+            torch_state["hurting"][w] = world.hurting
             n = len(world.sides[0].spins)
             host["nspins"][w] = n
             for k, side in enumerate(world.sides):
-                host["up"][w, k], host["down"][w, k] = side.up, side.down
+                torch_state["up_whole"][w, k], torch_state["down_whole"][w, k] = side.up, side.down
+                # What hurts it (`pair_env.HURTS`).
+                for i, (since, joules) in enumerate(side.belly):
+                    torch_state["belly_since"][w, k, i], torch_state["belly_joules"][w, k, i] = since, joules
+                torch_state["rock_since"][w, k], torch_state["rock_depth"][w, k] = side.rock
+                torch_state["kick_hurts"][w, k] = side.kick is not None and side.kick.struck
                 torch_state["load"][w, k] = side.load
                 host["delay"][w, k] = side.delay
                 if side.activation is None:
@@ -149,7 +156,7 @@ def load_practice(gpu: PairGpu, worlds) -> None:
                 host["seat_wanted"][w, k] = side.seat_wanted
                 if side.f.shoulders is not None:
                     of = side.f.shoulders
-                    host["sh_told"][w, k], host["sh_left"][w, k] = of.told, of.left
+                    host["sh_told"][w, k], torch_state["left_whole"][w, k] = of.told, side.left
                     host["sh_turned"][w, k], host["sh_turning"][w, k] = of.turned, of.turning
                     host["sh_aim"][w, k], host["sh_on"][w, k], host["sh_gave"][w, k] = of.aim, of.on, of.gave
                 host["skull_angle"][w, k] = side.skull_angle

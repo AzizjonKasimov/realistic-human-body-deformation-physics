@@ -332,6 +332,57 @@ TIRE_FASTEST = np.array([20.0, 30.0, 50.0] * 2)
 FAST_FATIGUE, LEAST_STRENGTH, CALLED_UP = 30.0, 0.05, 10.0
 
 
+# The share of the tries in which a blow hurts the one it lands on for a while, as in the game (`ppo.py --hurts`),
+# so that an AI practises standing, striking and getting up hurt and dazed too. In the game a third of the kicks of
+# one who was either landed below the belt (2027-01-01), states that practice did not know. In the other tries blows
+# hurt nobody: there are ten times as many in practice as in a fight, and it would hardly know anything else.
+#
+# A kick that drives `BODY_FELT` joules or more into the belly or the chest folds him over it, as far as one of
+# `BODY_FULL` can (`src/simulation/winded.rs`): his joints turned further than his AI asks (`FOLDS`, radians), his
+# arms weaker, and a moment later his legs. Each of the two by its course, in seconds since the landing: when it
+# begins, when it is there in full, how long it stays after the lightest and after the hardest, how long it takes to go.
+HURTS = 0.0
+BODY_FELT, BODY_FULL = 60.0, 250.0
+FOLDED, LEGS_GONE = (0.05, 0.2, 0.3, 1.3, 1.2), (0.35, 0.55, 0.2, 1.6, 1.5)
+FOLDS = np.array([-0.35, -0.5, -0.2, -0.2] + [-0.5, 0.2, 0.0, 0.6, -0.7, 0.2] * 2)
+LEGS_LOSE, ARMS_LOSE = 1.0, 0.5
+# A landing on the head that turns it by `ROCK_EVEN_ODDS` or more and knocks nobody out dazes him (`rocked.rs`; there
+# by chance, at even odds from there): all his muscles lose as much of their tone as the blow came near a knockout,
+# `ROCK_DEPTH` times that, for `ROCK_LAPSE` seconds, then come back within `ROCK_RECOVERS` to `DAZED_SHARE` of it,
+# which fades over the last `DAZE_FADES` of `ROCK_DAZED`. (His keys come late there too, which is not in this.) Down,
+# he gets up with his whole strength.
+ROCK_DEPTH, ROCK_LAPSE, ROCK_RECOVERS, ROCK_DAZED, DAZE_FADES, DAZED_SHARE = 1.05, 0.3, 1.0, 8.0, 2.0, 0.25
+# The least of its strength a muscle keeps: the practice divides by it.
+LEAST_TONE = 0.02
+# A fall so soon after a blow to the body that hurt so much, as a share of what the hardest does, or after a daze, in
+# seconds, is the blow's and costs nothing more than the time down.
+BODY_FALLS, BODY_FALLS_FROM, ROCK_FALLS = 3.0, 0.25, 2.0
+
+
+def blow_hurts(joules: float) -> float:
+    """How much a blow of `joules` to the body hurts, as a share of what the hardest does (`World::hurts`)."""
+    return min(max((joules - BODY_FELT) / (BODY_FULL - BODY_FELT), 0.0), 1.0)
+
+
+def course_at(since: float, hurts: float, course: tuple) -> float:
+    """How much there is of what follows `course`, `since` seconds after a blow that hurts `hurts` (`winded::Course`)."""
+    begins, full, least, most, goes = course
+    stays = least + (most - least) * hurts
+    share = (since - begins) / (full - begins) if since < full else 1.0 - (since - full - stays) / goes
+    share = min(max(share, 0.0), 1.0)
+    return share * share * (3.0 - 2.0 * share)
+
+
+def rock_loses(since: float, depth: float) -> float:
+    """The share of their tone the muscles of one dazed `since` seconds ago, `depth` deep, have lost (`Rocked::lost`)."""
+    dazed = depth * DAZED_SHARE
+    if since < ROCK_LAPSE:
+        return depth
+    if since < ROCK_LAPSE + ROCK_RECOVERS:
+        return depth + (dazed - depth) * (since - ROCK_LAPSE) / ROCK_RECOVERS
+    return dazed * min((ROCK_DAZED - since) / DAZE_FADES, 1.0) if since < ROCK_DAZED else 0.0
+
+
 def practise_as(saved: dict, places: bool = False) -> None:
     """Sets the practice about to be built to show a saved AI (`ppo.save`) what it
     learned on: its place, if it learned with one (or with `places`, for a file
@@ -509,6 +560,13 @@ PLACE_MOST = 0.30
 # while a punch goes out (14 cm, so that the body may step into a punch and must
 # come back), and how fast the pay falls off past that: half at `PLACE_WIDTH`.
 PLACE_FREE, PLACE_FREE_PUNCHING, PLACE_WIDTH = 0.015, 0.08, 0.06
+# What standing off its place costs a fighter told to step, until it is there, an action, as a share of the pay it
+# misses there (`ppo.py --place-cost`). A kick's landing earns as much as two hundred actions in its place, and the
+# nearer it stays the more of them land: practised with kicks (2027-01-01) the AIs stood 22 cm off it on average, 12
+# before, and one press of a step back took the fighter of run arms_a 15 cm back in the game, 31 before. At 2 all the
+# time, a step back taught again went from 0.39 m/s to 0.32 within 8 million samples (run step_b); at 6 for one told to
+# step it held at 0.40 through 14 million, and one press in the game at 33 cm (run step_d).
+PLACE_COST = 0.0
 # With places, a step's move lasts until the fighter stands within this of its
 # place the way it was sent, `PLACE_WALK_SECONDS` after its key at the latest, in
 # place of `WALK_SECONDS`: told to stand after 0.6 s wherever it had got to, the
@@ -625,6 +683,8 @@ class Kick:
         # How far off him the nearer foot was at the key, and the share of that way it has come (paid, once).
         self.paid, self.off, self.out = 0.0, 0.0, 0.0
         self.counted, self.told = False, False
+        # Whether it hurts him by now (`HURTS`).
+        self.struck = False
 
 
 class HeadKick:
@@ -717,6 +777,9 @@ class Side:
         self.floored, self.up_for = False, math.inf
         # Down, how long it has been on its feet without a break, bent over (`FEET_SECONDS`).
         self.on_feet = 0.0
+        # The last two kicks to its body, each with how long ago it landed and its joules; how long ago it was last
+        # dazed, and how deep; and how far this action's blows have turned its head (`HURTS`).
+        self.belly, self.rock, self.turned = [[math.inf, 0.0], [math.inf, 0.0]], [math.inf, 0.0], 0.0
 
 
 class PairPractice:
@@ -735,6 +798,9 @@ class PairPractice:
         self.punch_still = PUNCH_STILL
         self.pushes = PUSHES
         self.kicks = KICKS
+        self.hurts, self.place_cost = HURTS, PLACE_COST
+        # Whether blows hurt in this try (`HURTS`), drawn by numbers of its own.
+        self.hurt_rng, self.hurting = np.random.default_rng(seed + 15485863), False
         self.eyes, self.ends = EYES, ENDS
         # What standing too near the other costs (`CROWDING`).
         self.crowding, self.crowding_room = CROWDING, CROWDING_ROOM
@@ -817,7 +883,8 @@ class PairPractice:
         if f.shoulders is not None:
             # The trunk's turning and the shoulder blades' muscles, a tired arm's blade as tired.
             whole = r.uniform(0.85, 1.15) * r.uniform(0.9, 1.1, 3) if vary else np.ones(3)
-            f.shoulders.left = whole * np.array([1.0, *tired])
+            s.left = whole * np.array([1.0, *tired])
+            f.shoulders.left = s.left.copy()
         tight = r.uniform(0.8, 1.2) if vary else 1.0
         T = r.uniform(*fe.MUSCLE_TIMES) if vary else fe.MUSCLE_TIME_DEFAULT
         f.tune(self.K * tight, self.D * tight, T)
@@ -873,7 +940,9 @@ class PairPractice:
             s.f.load(s.load)
         self.time = 0.0
         self.knocked_out = False
+        self.hurting = self.hurts > 0.0 and bool(self.hurt_rng.random() < self.hurts)
         for s in self.sides:
+            s.belly, s.rock, s.turned = [[math.inf, 0.0], [math.inf, 0.0]], [math.inf, 0.0], 0.0
             # How fast its head turned over each physics step of the try, the
             # blows on it being measured, and what its own landings have
             # earned since its last action (`pay="damage"`).
@@ -1163,18 +1232,29 @@ class PairPractice:
         actions = np.asarray(actions, dtype=np.float32)
         sides = self.sides
         aims = [s.f.aims(a) for s, a in zip(sides, actions)]
+        # Hurt, each is turned further than it asks, by muscles of less strength (`HURTS`).
+        strengths = []
+        for k, s in enumerate(sides):
+            folded, tone, whole = self.hurt_now(s)
+            if folded > 0.0:
+                low, high = s.f.ranges.T
+                aims[k] = np.clip(aims[k] + folded * FOLDS, low, high)
+            strengths.append((s.up * tone, s.down * tone))
+            s.is_hurt = bool(tone.min() < 0.95)
+            if s.f.shoulders is not None:
+                s.f.shoulders.left = s.left * np.array([whole, *(tone[arm[0]] for arm in ARM_PLACES)])
+            s.turned = 0.0
         hips_before = [s.f.own(s.f.pelvis[1]) for s in sides]
         bodies_before = [self.body_x(k) for k in range(2)]
         tally = [{"effort": 0.0, "guard": 0.0, "unasked": 0.0, "proper": 0.0, "tiring": 0.0} for _ in sides]
         steps = 0
         h = m.opt.timestep
-        strengths = [(s.up, s.down) for s in sides]
         for sub in range(STEPS_PER_ACTION):
             self._push_blows()
             for s in sides:
                 if s.shove_force != 0.0:
                     d.xfrc_applied[s.chest_body, 0] += s.shove_force
-            for s, a, aim in zip(sides, actions, aims):
+            for s, a, aim, (up, down) in zip(sides, actions, aims, strengths):
                 f = s.f
                 if sub == s.delay:
                     f.set_aims(aim)
@@ -1183,11 +1263,11 @@ class PairPractice:
                 f.move_trunk(s, sub)
                 shares = strength_shares(f.speeds() / self.fastest, f.speed_strength_joints)
                 if s.activation is None:
-                    f.begin_answering(s.up, s.down)
+                    f.begin_answering(up, down)
                 wanted = f.asked()
-                s.activation = fe.switch_muscles(s.activation, wanted, s.up, s.down, h, s.switching)
+                s.activation = fe.switch_muscles(s.activation, wanted, up, down, h, s.switching)
                 shares = shares * s.activation.reshape(-1)
-                f.set_strength(s.up * shares[:JOINTS], s.down * shares[JOINTS:])
+                f.set_strength(up * shares[:JOINTS], down * shares[JOINTS:])
             self.qvel_then = d.qvel.copy()
             step_physics(m, d, [s.f for s in sides], strengths)
             for s in sides:
@@ -1247,6 +1327,37 @@ class PairPractice:
         out = self._after(actions, hips_before, tally, max(steps, 1), bodies_before)
         self._shoves()
         return out
+
+    def hurt_now(self, s: Side) -> tuple[float, np.ndarray, float]:
+        """How far side `s` is folded over his belly now, from 0 to 1, the share of its strength each of his joints'
+        muscles has, and his trunk's own alone (`HURTS`)."""
+        of = lambda course: min(sum(blow_hurts(j) * course_at(since, blow_hurts(j), course) for since, j in s.belly), 1.0)  # noqa: E731
+        folded = of(FOLDED)
+        tone = np.ones(JOINTS)
+        tone[LEG_PLACES] -= LEGS_LOSE * of(LEGS_GONE)
+        tone[ARM_PLACES[0] + ARM_PLACES[1]] -= ARMS_LOSE * folded
+        whole = 1.0 if s.floored else 1.0 - rock_loses(*s.rock)
+        return folded, np.maximum(whole * tone, LEAST_TONE), max(whole, LEAST_TONE)
+
+    def blows_fall(self, s: Side) -> bool:
+        """Whether a fall of side `s` now is a blow's (`BODY_FALLS`, `ROCK_FALLS`)."""
+        body = any(since < BODY_FALLS and blow_hurts(joules) >= BODY_FALLS_FROM for since, joules in s.belly)
+        return body or s.rock[0] < ROCK_FALLS
+
+    def _hurt_by_blows(self) -> None:
+        """After an action: the clocks of the blows that hurt go on, and what the action's own did begins
+        (`HURTS`)."""
+        for k, s in enumerate(self.sides):
+            for blow in (*s.belly, s.rock):
+                blow[0] += ACTION_SECONDS
+            kick = self.other(k).kick
+            if self.hurting and kick is not None and kick.landed_after is not None:
+                if not kick.struck:
+                    kick.struck = True
+                    s.belly = [[0.0, kick.hit], s.belly[0]]
+                s.belly[0][1] = max(s.belly[0][1], kick.hit)
+            if self.hurting and s.turned >= ROCK_EVEN_ODDS:
+                s.rock = [0.0, min(ROCK_DEPTH * s.turned / KNOCKOUT_TURN, 1.0)]
 
     def _shoves(self) -> None:
         """After an action: a shove under way counts down, and a new one comes
@@ -1350,6 +1461,7 @@ class PairPractice:
                     continue
                 turn = blow_turn(o.spins, start)
                 punch.head_turn = turn
+                o.turned = max(o.turned, turn)
                 share = {"rock": rock_share, "hard": hard_share, "cube": cube_share}.get(self.pay, damage_share)
                 punch.landing_paid = fe.LANDING_PAY * share(turn, punch.landed_after) * straight_share(punch.landed_straight)
                 s.owed += punch.landing_paid
@@ -1441,6 +1553,7 @@ class PairPractice:
         broke = not np.all(np.isfinite(d.qpos))
         fell = [s.f.fallen() or broke for s in self.sides]
         was_down, rose, went = [s.floored for s in self.sides], [False, False], [False, False]
+        felled = [False, False]
         if self.rises:
             for k, s in enumerate(self.sides):
                 low, fell[k] = fell[k], broke
@@ -1451,8 +1564,10 @@ class PairPractice:
                 else:
                     s.up_for += ACTION_SECONDS
                     if low:
-                        # A fall, unless it had only just stood up.
-                        fell[k] = fell[k] or s.up_for >= STEADY_SECONDS
+                        # A fall, unless it had only just stood up, or a blow put it down.
+                        by_blow = self.hurting and self.blows_fall(s)
+                        fell[k] = fell[k] or s.up_for >= STEADY_SECONDS and not by_blow
+                        felled[k] = by_blow
                         s.floored = went[k] = True
         pays, infos = [], []
         # How much nearer than `CROWDING_ROOM` the two stand, both on their feet.
@@ -1480,7 +1595,9 @@ class PairPractice:
                 task = paid + math.exp(-4.0 * (stepped - wanted) ** 2)
             off = s.place - self.stands_at(k)
             if self.places:
-                task = paid + place_share(off, punch is not None)
+                share = place_share(off, punch is not None)
+                told = s.move in (fe.ADVANCE, fe.RETREAT)
+                task = paid + share - (self.place_cost * (1.0 - share) if told else 0.0)
             kick = s.kick
             if kick is not None:
                 # A kick is paid by the damage it does, and at first by how near a foot comes to him, wherever its
@@ -1543,7 +1660,8 @@ class PairPractice:
                     "place_off": abs(off) if self.places else 0.0, "tiring": t["tiring"] / steps, "straight": 0.0,
                     "kicked": 0.0, "kick_landed": 0.0, "kick_speed": 0.0, "kick_up": 0.0, "kick_told": 0.0, "kick_push": 0.0, "kick_hit": 0.0,
                     "kick_low": 0.0, "kick_foul": 0.0, "kick_out": 0.0, "kick_fell": 0.0, "kick_felled": 0.0,
-                    "kick_over": 0.0, "kick_back": 0.0}
+                    "kick_over": 0.0, "kick_back": 0.0,
+                    "hurt": float(s.is_hurt), "hurt_fell": float(felled[k])}
             if kick is not None and kick.landed_after is not None and not kick.counted:
                 kick.counted = True
                 info["kick_landed"], info["kick_speed"], info["kick_up"] = 1.0, kick.landed_speed, kick.landed_up
@@ -1564,6 +1682,7 @@ class PairPractice:
                 info["straight"] = punch.landed_straight
             pays.append(pay)
             infos.append(info)
+        self._hurt_by_blows()
         for k, (s, info) in enumerate(zip(self.sides, infos)):
             self._follow_kick(s, info)
             self.keep_place(k)
@@ -1720,7 +1839,7 @@ INFO_NAMES = ("task", "effort", "guard", "jump", "speed", "move", "proper", "lan
               "guard_hit", "guard_hit_speed", "shaping", "head_turn", "landing_weight", "body_speed", "eyes", "ends",
               "down", "rose", "crowd", "place_off", "tiring", "straight", "kicked", "kick_landed", "kick_speed", "kick_up",
               "kick_told", "kick_push", "kick_hit", "kick_low", "kick_foul", "kick_out", "kick_fell",
-              "kick_felled", "kick_over", "kick_back")
+              "kick_felled", "kick_over", "kick_back", "hurt", "hurt_fell")
 
 
 class PairList:

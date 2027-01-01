@@ -9,8 +9,10 @@ many land and where (the belly and the chest, below the belt, the head), the ene
 (`pair_env.KICK_FULL_HIT`), how many push him below the belt at any time (`pair_env.FOUL`), how fast the
 foot came and how high it touched, how soon after that both feet stand again, and who falls. Then the same
 of all the kicks of whole fights, in which both step, punch and kick at random: a kick thrown while he still steps,
-from too near, or as the other kicks too lands low far more often than one from his stance (2027-01-01). With `--fighter` the AI named first is a learner for the
-kicks alone (`ppo.py --kick-school`), and this one does the rest. About 20 seconds an AI.
+from too near, or as the other kicks too lands low far more often than one from his stance (2027-01-01). And how far
+one press of a step carries him, back and in: practice with kicks took the step back from 31 cm to 15, and no count of
+kicks or punches showed it (2027-01-01). With `--fighter` the AI named first is a learner for the kicks alone
+(`ppo.py --kick-school`), and this one does the rest. About 20 seconds an AI.
 
 Where a kick lands is what practice pays by: an AI paid by how hard it pushed him, from the hips up, kicked
 the front of his shorts (the user, 2027-01-01: "sometimes the fighters kick in genital areas").
@@ -37,6 +39,8 @@ SETTLE, WATCH = 12, 48
 FELT = 5.0
 # How far apart they stand, hips to hips, in body heights.
 SPACINGS = (0.45, 0.50, 0.55, 0.60, 0.65, 0.70)
+# How long a step is watched after its key, in actions, as the engine's `print_ai_walk` does.
+STEPPED = 45
 # How many actions of the whole fights are watched (10 s), and what rooms their kicks are told by.
 FIGHT = 300
 FIGHT_ROOM = (0.45, 0.50, 0.55, 0.60, 0.70, 0.80)
@@ -67,6 +71,29 @@ def kicks_of(copies, ai) -> dict[str, np.ndarray]:
             out["felled"] += info[:, 1, at["kick_felled"]]
             out["head"] = torch.maximum(out["head"], copies.s["k_headed"][:, 0].float())
     return {name: value.cpu().numpy() for name, value in out.items()}
+
+
+@torch.no_grad()
+def steps_of(copies, ai) -> str:
+    """How far one press of a step carries each world's first fighter, his hips, at one who stands still: back in half
+    of the worlds, in in the others, of which those count where there is room to go."""
+    obs = copies.reset()
+    copies.player[:] = pe.IDLE
+    back = torch.arange(copies.W, device=copies.dev) % 2 == 0
+    fell = torch.zeros(copies.W, device=copies.dev) > 0
+    for t in range(SETTLE + STEPPED):
+        if t == SETTLE:
+            copies.walk_key[:, 0] = torch.where(back, pe.OUT_KEY, pe.IN_KEY)
+            hips = copies.t_xpos[:, copies.hips_site, 0].clone()
+            room = (hips[:, 1] - hips[:, 0]) / copies.H > 0.64
+        obs, _pay, falls, *_rest = copies.step(engine_action(torch.tanh(ai(obs))))
+        fell |= falls.reshape(copies.W, 2)[:, 0] > 0
+    gone = (copies.t_xpos[:, copies.hips_site, 0] - hips)[:, 0] * 100.0
+    told = []
+    for name, rows, way in (("back", back & ~fell, -1.0), ("in", ~back & room & ~fell, 1.0)):
+        far = (way * gone[rows]).cpu().numpy()
+        told.append(f"{name} {np.median(far):.0f} cm (the shortest tenth {np.percentile(far, 10):.0f})")
+    return f"one press of a step carries him {', '.join(told)}; he falls in {100.0 * float(fell.float().mean()):.1f}%"
 
 
 def said(r: dict[str, np.ndarray], rows) -> str:
@@ -162,6 +189,7 @@ def main() -> None:
                 print(f"  from {max(near, 0.38):.2f} to {min(far, 0.75):.2f}: {said(r, rows)}", flush=True)
         for line in kicks_in_fights(copies, ai):
             print(f"  {line}", flush=True)
+        print(f"  {steps_of(copies, ai)}", flush=True)
 
 
 if __name__ == "__main__":
