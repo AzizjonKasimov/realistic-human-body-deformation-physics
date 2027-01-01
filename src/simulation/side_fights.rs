@@ -13,12 +13,24 @@ use crate::inspect::Shown;
 #[derive(Clone, Debug)]
 pub struct RandomMoves {
     state: u64,
+    /// Whether they kick too.
+    kicks: bool,
 }
 
 impl RandomMoves {
     pub fn new(seed: u64) -> RandomMoves {
         RandomMoves {
             state: seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1,
+            kicks: false,
+        }
+    }
+
+    /// Those of the same fight whose fighters also kick, as often as they jab, where they were
+    /// told nothing.
+    pub fn with_kicks(seed: u64) -> RandomMoves {
+        RandomMoves {
+            kicks: true,
+            ..RandomMoves::new(seed)
         }
     }
 
@@ -45,6 +57,7 @@ impl RandomMoves {
                 2 | 3 => Some(Move::Cross),
                 4 => Some(Move::StepIn),
                 5 => Some(Move::StepOut),
+                6 | 7 if self.kicks => Some(Move::Kick),
                 _ => None,
             };
         }

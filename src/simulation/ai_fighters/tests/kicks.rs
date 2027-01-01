@@ -360,3 +360,160 @@ fn print_hurt_by_kicks() {
         );
     }
 }
+
+/// A kick of a whole fight.
+#[derive(Clone, Debug, Default)]
+struct FightKick {
+    /// The fight, the step its key was taken at, and which fighter kicked.
+    at: (u64, usize, usize),
+    /// How far apart the two stood then, hips to hips, in body heights; how the kicker's hips
+    /// went toward the other, in metres a second; and whether the other was down.
+    apart: f64,
+    coming: f64,
+    at_the_fallen: bool,
+    /// What it landed on first, if it landed, and how high up he was touched there.
+    landed: Option<Struck>,
+    hit: f64,
+    low: f64,
+    /// Whether the one kicked was down within 1.5 s of the landing, and no punch on him since.
+    felled: bool,
+}
+
+/// The kicks of random fight `seed`, `steps` long, whose fighters punch, step and kick.
+fn kicks_of_a_fight(seed: u64, steps: usize) -> Vec<FightKick> {
+    let mut world = fighters_at(0.60);
+    let mut keys = RandomMoves::with_kicks(seed);
+    let mut kicks: Vec<FightKick> = Vec::new();
+    // For each fighter, its kick under way, how old it was last, and the landing watched.
+    let mut under_way: [Option<(usize, f64)>; 2] = [None; 2];
+    let mut watched: [Option<(usize, usize)>; 2] = [None; 2];
+    let mut hips_before = [0.0; 2];
+    for step in 0..steps {
+        let mut moves = Vec::new();
+        for (body, made) in keys.next_step().into_iter().enumerate() {
+            moves.extend(made.map(|made| (body, made)));
+        }
+        step_world(&mut world, &moves);
+        let hips = [0, 1].map(|body| read_fighter(&world, body).hips.0);
+        for body in 0..2 {
+            let kick = world.fighter_doing(body).and_then(|doing| doing.kick);
+            let goes_on = match (under_way[body], kick) {
+                (Some((_, age)), Some(kick)) => kick.age >= age,
+                _ => false,
+            };
+            if let (Some(kick), false) = (kick, goes_on) {
+                under_way[body] = Some((kicks.len(), kick.age));
+                kicks.push(FightKick {
+                    at: (seed, step, body),
+                    apart: fighters_apart(&world),
+                    coming: (hips[body] - hips_before[body]) * METRES / world.materials.fixed_dt,
+                    at_the_fallen: world.fighter_fallen(1 - body),
+                    ..FightKick::default()
+                });
+            }
+            under_way[body] = under_way[body].zip(kick).map(|((index, _), kick)| {
+                kicks[index].hit = kicks[index].hit.max(kick.hit);
+                kicks[index].low = kicks[index].low.max(kick.low);
+                (index, kick.age)
+            });
+        }
+        for punch in world.landed_punches() {
+            if punch.kind != PunchKind::Kick {
+                watched[punch.on] = None;
+            } else if let Some((index, _)) = under_way[punch.by] {
+                kicks[index].landed.get_or_insert(punch.struck);
+                watched[punch.on] = Some((index, step));
+            }
+        }
+        for body in 0..2 {
+            if let Some((index, landed)) = watched[body] {
+                kicks[index].felled |= world.fighter_fallen(body) && !kicks[index].at_the_fallen;
+                if step > landed + 90 {
+                    watched[body] = None;
+                }
+            }
+        }
+        hips_before = hips;
+    }
+    kicks
+}
+
+/// How far apart the two stand, hips to hips, in body heights.
+fn fighters_apart(world: &World) -> f64 {
+    let hips = [0, 1].map(|body| {
+        let rig = (world.bodies[body].fighter.as_ref()).expect("a fighter");
+        world.bones[rig.pelvis].b.x
+    });
+    (hips[1] - hips[0]).abs() / world.body_height
+}
+
+/// Prints where the kicks of whole fights land, in which both fighters punch, step and kick at
+/// random (`RP_FIGHTS`, 40 if not, of `RP_SECONDS`, 20): a single kick at one who stands says
+/// nothing of one thrown from too near or on the move (the user, 2027-01-01: "sometimes the
+/// fighters kick in genital areas"). To film one: `--side --spacing 0.6 --ai-fight FIGHT --ai-kicks`.
+#[test]
+#[ignore = "prints where kicks land in fights; run with --ignored --nocapture"]
+fn print_kicks_in_fights() {
+    let asked = |name: &str, or: usize| {
+        let value = std::env::var(name).ok();
+        value.and_then(|value| value.parse().ok()).unwrap_or(or)
+    };
+    let (fights, seconds) = (asked("RP_FIGHTS", 40), asked("RP_SECONDS", 20));
+    let kicks: Vec<FightKick> = all_in_order(fights, |index| {
+        kicks_of_a_fight(index as u64 + 1, 60 * seconds)
+    })
+    .into_iter()
+    .flatten()
+    .collect();
+    let line = |name: String, of: &dyn Fn(&FightKick) -> bool| {
+        let these: Vec<&FightKick> = kicks.iter().filter(|kick| of(kick)).collect();
+        let landed: Vec<&&FightKick> = these.iter().filter(|kick| kick.landed.is_some()).collect();
+        let low = landed.iter().filter(|kick| kick.low > kick.hit);
+        let fair: Vec<f64> = (landed.iter())
+            .filter(|kick| kick.hit >= kick.low)
+            .map(|kick| kick.hit)
+            .collect();
+        println!(
+            "  {name:<32} {:4} kicks, {:3.0}% land, {:3.0}% of those below the belt; the others drive in {:3.0} J, {:2.0}% over 60 J; {} put him down",
+            these.len(),
+            100.0 * landed.len() as f64 / these.len().max(1) as f64,
+            100.0 * low.count() as f64 / landed.len().max(1) as f64,
+            fair.iter().sum::<f64>() / fair.len().max(1) as f64,
+            100.0 * fair.iter().filter(|&&hit| hit > 60.0).count() as f64 / fair.len().max(1) as f64,
+            these.iter().filter(|kick| kick.felled).count(),
+        );
+    };
+    println!("{} kicks in {fights} fights of {seconds} s:", kicks.len());
+    line("all".into(), &|_| true);
+    line("at one who is down".into(), &|kick| kick.at_the_fallen);
+    let edges = [0.0, 0.40, 0.45, 0.50, 0.55, 0.60, 0.70, 0.80, f64::INFINITY];
+    for near in edges.windows(2) {
+        line(format!("from {:.2} to {:.2}", near[0], near[1]), &|kick| {
+            !kick.at_the_fallen && kick.apart >= near[0] && kick.apart < near[1]
+        });
+    }
+    for (name, from, to) in [
+        ("going back", -9.0, -0.2),
+        ("standing", -0.2, 0.2),
+        ("going in", 0.2, 9.0),
+    ] {
+        line(format!("the kicker {name}"), &|kick| {
+            !kick.at_the_fallen && kick.coming >= from && kick.coming < to
+        });
+    }
+    for kick in kicks
+        .iter()
+        .filter(|kick| kick.landed.is_some() && kick.low > kick.hit)
+        .take(12)
+    {
+        let (fight, step, body) = kick.at;
+        println!(
+            "  low: fight {fight}, step {step}, the {} one's from {:.2}, coming at {:.1} m/s: {:.0} J into the belly and {:.0} below the belt",
+            ["left", "right"][body],
+            kick.apart,
+            kick.coming,
+            kick.hit,
+            kick.low
+        );
+    }
+}
