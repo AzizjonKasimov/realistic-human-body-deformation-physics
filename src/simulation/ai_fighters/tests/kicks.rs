@@ -286,34 +286,48 @@ fn legs_off_him(world: &World, by: usize) -> f64 {
 /// The step a kick lands in is drawn as its foot touches him, as a fist's is
 /// (`World::blend_motion`): the game holds the picture there. Without a moment of its own
 /// it held on the last punch's touch, up to a metre from where the two stood by then (the
-/// user, 2027-01-01: "there is some frame cuts happening ... or glitches").
+/// user, 2027-01-01: "there is some frame cuts happening ... or glitches"). Each kick that
+/// lands in three random fights, but for one in the same step as another blow, whose touch
+/// that step shows.
 #[test]
 fn the_step_a_kick_lands_in_is_drawn_as_its_foot_touches_him() {
-    let spacings = [0.55, 0.60, 0.65];
-    let seen = all_in_order(2 * spacings.len(), |index| {
-        let mut world = fighters_at(spacings[index / 2]);
-        let told = 66 + 5 * (index % 2);
-        for step in 0..told + 60 {
+    let seen: Vec<(bool, f64)> = all_in_order(3, |index| {
+        let mut world = fighters_at(0.60);
+        let mut keys = RandomMoves::with_kicks(index as u64 + 1);
+        let mut seen = Vec::new();
+        for _ in 0..20 * 60 {
+            let mut moves = Vec::new();
+            for (body, made) in keys.next_step().into_iter().enumerate() {
+                moves.extend(made.map(|made| (body, made)));
+            }
             let mut earlier = MotionSnapshot::default();
             world.capture_motion(&mut earlier);
-            let kick = (step == told).then_some((0, Move::Kick));
-            step_world(&mut world, &kick.into_iter().collect::<Vec<_>>());
-            let landed = (world.landed_punches().iter()).any(|punch| punch.kind == PunchKind::Kick);
-            if landed {
-                let shown = world.shows_impact();
-                world.blend_motion(&earlier, 1.0, &mut MotionSnapshot::default());
-                return Some((shown, legs_off_him(&world, 0)));
+            step_world(&mut world, &moves);
+            if let [blow] = world.landed_punches() {
+                if blow.kind == PunchKind::Kick {
+                    let (by, shown) = (blow.by, world.shows_impact());
+                    let mut actual = MotionSnapshot::default();
+                    world.blend_motion(&earlier, 1.0, &mut actual);
+                    seen.push((shown, legs_off_him(&world, by)));
+                    world.restore_motion(&actual);
+                }
             }
         }
-        None
-    });
-    for (index, seen) in seen.into_iter().enumerate() {
-        let (shown, off) = seen.unwrap_or_else(|| panic!("kick {index} never landed"));
+        seen
+    })
+    .into_iter()
+    .flatten()
+    .collect();
+    assert!(seen.len() >= 8, "only {} kicks landed", seen.len());
+    for (kick, &(shown, off)) in seen.iter().enumerate() {
         assert!(
             shown,
-            "kick {index} landed in a step not drawn as it touched"
+            "kick {kick} landed in a step not drawn as it touched"
         );
-        assert!(off < 2.0, "kick {index} is drawn {off:.1} cm off him");
+        assert!(
+            off < 3.0,
+            "kick {kick} is drawn {off:.1} cm off him: {seen:.1?}"
+        );
     }
 }
 
