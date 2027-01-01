@@ -1,7 +1,6 @@
 //! What an AI's kicks do (`cargo test --release --lib print_ai_kicks -- --ignored
 //! --nocapture`, `RP_AIS=RUN\ais`; 192 kicks took 2.7 minutes in the tests' own build,
-//! 2027-01-01, and `RP_TRIES=4` plays a quarter of them), beside what the same
-//! AI's do in its practice (`tools/motion/mujoco/kick_search.py --check --ai`).
+//! 2027-01-01, and `RP_TRIES=4` plays a quarter of them).
 //!
 //! From each of `SPACINGS` the left fighter is told one kick, at a fighter who stands
 //! still and at one who does as random keys tell him (`RandomMoves`), `RP_TRIES` times
@@ -13,7 +12,7 @@ use crate::simulation::on_all_cores::all_in_order;
 use crate::simulation::side_fights::RandomMoves;
 
 /// How far apart the two stand, hips to hips, in body heights, as the first is told to
-/// kick (the practice's, `kick_search.SPACINGS`), and too far for a kick to reach.
+/// kick, and too far for a kick to reach.
 const SPACINGS: [f64; 6] = [0.50, 0.55, 0.60, 0.65, 0.70, 0.90];
 /// How long a kick is watched, in steps, and when after its key it is seen how far it
 /// has moved the other.
@@ -35,6 +34,12 @@ struct Kicked {
     down: Option<f64>,
     kicker_fell: bool,
     other_fell: bool,
+    /// Whether the kicker lay on the floor, or was knocked out, as the key came: no kick.
+    was_down: bool,
+    /// How many of the other's punches landed on him from the key until he fell, or the
+    /// watch was over, and whether he was knocked out by then.
+    struck: usize,
+    knocked_out: bool,
     /// How deep the two's skins lay in each other at the most, in millimetres.
     deep: f64,
     /// The fibres it tore, each by whose they are, of what and where, and how long after
@@ -68,6 +73,7 @@ fn kick_once(spacing: f64, fights: bool, seed: usize) -> Kicked {
             moves.push((0, Move::Kick));
             his = hips(&world);
             torn = torn_fibres(&world);
+            out.was_down = world.fighter_fallen(0) || world.knocked_out(0);
         }
         step_world(&mut world, &moves);
         if step < told {
@@ -78,6 +84,12 @@ fn kick_once(spacing: f64, fights: bool, seed: usize) -> Kicked {
             if punch.by == 0 && punch.kind == PunchKind::Kick && out.landed.is_none() {
                 out.landed = Some((since, punch.speed, punch.struck, punch.weight));
             }
+            if punch.on == 0 && !out.kicker_fell {
+                out.struck += 1;
+            }
+        }
+        if !out.kicker_fell {
+            out.knocked_out |= world.knocked_out(0);
         }
         if let Some(kick) = world.fighter_doing(0).and_then(|doing| doing.kick) {
             out.pushed = out.pushed.max(kick.pushed);
@@ -167,6 +179,26 @@ fn print_ai_kicks() {
         line(format!("from {spacing:.2}"), &|index| plays[index].0 == at);
     }
     let near = |index: usize| SPACINGS[plays[index].0] < 0.75;
+    for fights in [false, true] {
+        let all: Vec<&Kicked> = (0..plays.len())
+            .filter(|&index| near(index) && plays[index].1 == fights)
+            .map(|index| &kicks[index])
+            .collect();
+        let stood: Vec<&&Kicked> = all.iter().filter(|kick| !kick.was_down).collect();
+        let of = |is: &dyn Fn(&Kicked) -> bool| stood.iter().filter(|kick| is(kick)).count();
+        println!(
+            "  at one who {}: {} of {} kickers were down already as the key came; of the other {}, {} land, {} fall: {} knocked out, {} struck first, {} with no punch on them",
+            if fights { "fights" } else { "stands" },
+            all.len() - stood.len(),
+            all.len(),
+            stood.len(),
+            of(&|kick| kick.landed.is_some()),
+            of(&|kick| kick.kicker_fell),
+            of(&|kick| kick.kicker_fell && kick.knocked_out),
+            of(&|kick| kick.kicker_fell && !kick.knocked_out && kick.struck > 0),
+            of(&|kick| kick.kicker_fell && !kick.knocked_out && kick.struck == 0),
+        );
+    }
     line("at one who stands".into(), &|index| {
         near(index) && !plays[index].1
     });
