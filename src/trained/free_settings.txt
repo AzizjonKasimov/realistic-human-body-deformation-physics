@@ -9,3 +9,4 @@ flesh_spans_joints=true
 neck_pin_room_mm=9
 muscles_firm_up=true
 fighter_point_spacing=11.9
+best_people=1
