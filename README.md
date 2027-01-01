@@ -599,6 +599,14 @@ python tools\film.py output\films\crossing.gif output\captures\before-1280x720-*
 
 It plays the frames in order (a glob is expanded in order), `--crop` cuts each to that rectangle, `--ms` is how long each frame shows (67 plays frames saved every 2 steps at half speed), `--width` scales it, `--label` writes a caption, `--mark X,Y` draws a small white tick at that pixel of each frame, such as where a foot stood, and `--below` plays a second strip under the first, frame by frame, for a before-and-after film. An `OUT` ending in `.mp4` writes a video through ffmpeg instead (`winget install Gyan.FFmpeg`), which can play at the game's real speed: frames saved every step (`--every 1`) with `--fps 60`, or `--fps 15` for a quarter of it; `--font 20` writes the labels large enough to read in a video. It needs Pillow (`python -m pip install pillow`).
 
+Before a film goes to anyone, look for places where its picture jumps:
+
+```powershell
+python tools\film_jumps.py output\films\fight.mp4
+```
+
+It sets each picture's change beside its neighbours' and lists those that stand out, with their times (a few seconds; a folder of PNG pictures works too). The film's own cuts, and the game's cut to a hard hit, are listed as well; every other is a fault. On 2027-01-01 a film went out in which the picture went back to an older moment after two kicks, and the one it was sent to saw it first.
+
 ### Does It Play The Same?
 
 Code taken out, renamed, or made faster must not alter any play, to the last digit. One command says whether it does, in about a minute:
