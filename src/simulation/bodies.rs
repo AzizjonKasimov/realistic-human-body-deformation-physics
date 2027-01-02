@@ -570,8 +570,9 @@ impl World {
     }
 
     /// Side-view fighter `body` faces the other way from now on: mirrored about his own hips, and still,
-    /// as one who has come to a stop to turn.
-    pub(super) fn turn_round(&mut self, body: usize) {
+    /// as one who has come to a stop to turn; and as far from there as it takes for all of him to be
+    /// within a world `width` wide.
+    pub(super) fn turn_round(&mut self, body: usize, width: f64) {
         let Some(rig) = self
             .bodies
             .get(body)
@@ -579,8 +580,14 @@ impl World {
         else {
             return;
         };
-        let middle = self.bones[rig.pelvis].b.x;
-        self.mirror(Some(body), middle);
+        let hips = self.bones[rig.pelvis].b.x;
+        let (mut least, mut most) = (f64::INFINITY, f64::NEG_INFINITY);
+        for point in (self.points.iter()).filter(|point| point.body as usize == body) {
+            let turned = 2.0 * hips - point.position.x;
+            (least, most) = (least.min(turned), most.max(turned));
+        }
+        let beyond = (most - width).max(0.0) + least.min(0.0);
+        self.mirror(Some(body), hips - 0.5 * beyond);
         for point in &mut self.points {
             if point.body as usize == body {
                 point.previous = point.position;

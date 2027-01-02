@@ -123,15 +123,22 @@ impl World {
     }
 
     /// A blow to fighter `body`'s belly or chest, which `begins` now or is under way, has driven
-    /// `joules` into it by now.
+    /// `joules` into it by now. One that touched him long ago and did nothing that hurts begins as it
+    /// does (`pair_env.KICK_SPAN`).
     pub(super) fn strike_body(&mut self, body: usize, joules: f64, begins: bool) {
+        let hurts = self.materials.body_blow_felt;
+        let long =
+            kicks::SPAN as f64 * self.materials.fixed_dt / self.materials.substeps.max(1) as f64;
         let Some(state) = self.bodies.get_mut(body) else {
             return;
         };
         let blows = &mut state.winded.blows;
         if begins {
             blows.push((0.0, joules));
-        } else if let Some((_, driven)) = blows.last_mut() {
+        } else if let Some((since, driven)) = blows.last_mut() {
+            if *driven < hurts && joules >= hurts && *since > long {
+                *since = 0.0;
+            }
             *driven = driven.max(joules);
         }
     }

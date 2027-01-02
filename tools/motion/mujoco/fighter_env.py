@@ -89,7 +89,9 @@ OBS = PLACE + 3
 STEPS_PER_ACTION = 8  # 1/30 s at the copy's 1/240 s step
 ACTION_SECONDS = 1.0 / 30.0
 MOVE_AGE_MOST = 2.0
-FALLEN_HIPS = 0.30
+# Below which a fighter's hips have fallen, in body heights: the game's (`mover::FALLEN_HIPS`). At 0.30, as until 2027-01-02, a
+# knee on the floor was a fall here and none there.
+FALLEN_HIPS = 0.25
 FALLEN_LEAN = 1.1
 # The trunk's turn (`one_ai.rs`, `mover.rs`): how far the lead hip lies
 # forward of the hips' middle along the pelvis at the ends of its turn, and

@@ -102,10 +102,10 @@ STATE = ("p_guard", "p_set_off", "p_thrown", "p_bent_back", "p_back_paid", "p_co
          "hips_before", "turns_before", "jaw_began", "others_before", "others_began", "load", "time", "obs", "shove_in",
          "shove_left", "place", "called", "creep",
          "floored", "up_for", "on_feet", "limit",
-         "k_age", "k_set_off", "k_paid", "k_cost", "k_out", "k_off", "k_counted", "k_told", "k_landed_after", "since_kick",
+         "k_age", "k_set_off", "k_paid", "k_cost", "k_out", "k_off", "k_counted", "k_worst_after", "k_landed_after", "since_kick",
          "since_kicked", "kick_hurts", "hurting", "belly_since", "belly_joules", "rock_since", "rock_depth", "up_whole",
          "down_whole", "left_whole", "block_left", "guards", "arms_left", "k_arms_felt", "passing", "limp_left",
-         "near_him", "k_over", "p_over", "p_off", "p_come", "knock_in", "knock_limp", "knock_back", "k_touched", "k_touched_after")
+         "holds", "aims", "settled", "near_him", "k_over", "p_over", "p_off", "p_come", "knock_in", "knock_limp", "knock_back", "k_touched", "k_touched_after")
 
 PI = wp.constant(math.pi)
 TWO_PI = wp.constant(2.0 * math.pi)
@@ -122,6 +122,7 @@ KNOCKOUT_TURN = wp.constant(pe.KNOCKOUT_TURN)
 LANDING_PAY = wp.constant(fe.LANDING_PAY)
 LANDING_SOON = wp.constant(fe.LANDING_SOON)
 PUNCH_LATE = wp.constant(fe.PUNCH_LATE)
+KICK_SOON, KICK_LATE = wp.constant(pe.KICK_SOON), wp.constant(pe.KICK_LATE)
 ROCK_EVEN_ODDS = wp.constant(pe.ROCK_EVEN_ODDS)
 ROCK_SLOPE = wp.constant(pe.ROCK_SLOPE)
 ROCK_WEIGHT = wp.constant(pe.ROCK_WEIGHT)
@@ -886,15 +887,16 @@ def _kick_step(
             k_landed_sub[w, k] = sub
             k_speed[w, k] = foot_speed[w, k]
             k_up[w, k] = k_touch[w, k]
-        if k_landed[w, k] != 0 and k_steps[w, k] < span:
-            k_push[w, k] = k_push[w, k] + k_force[w, k] * h
+        if k_landed[w, k] != 0:
+            if k_steps[w, k] < span:
+                k_push[w, k] = k_push[w, k] + k_force[w, k] * h
+                k_fouled[w, k] = k_fouled[w, k] + k_foul[w, k]
             at = k_steps[w, k] % BLOW_SUBSTEPS
             for where in range(2):
                 k_sum[w, k, where] = k_sum[w, k, where] + k_driven[w, k, where]
                 before = k_past[w, k, where, at]
                 k_past[w, k, where, at] = k_sum[w, k, where]
                 k_most[w, k, where] = wp.max(k_most[w, k, where], k_sum[w, k, where] - before)
-            k_fouled[w, k] = k_fouled[w, k] + k_foul[w, k]
             k_steps[w, k] = k_steps[w, k] + 1
         # What it drives into each of his arms, from the key on.
         at = k_subs[w, k] % BLOW_SUBSTEPS
@@ -904,8 +906,9 @@ def _kick_step(
             k_past[w, k, where, at] = k_sum[w, k, where]
             k_most[w, k, where] = wp.max(k_most[w, k, where], k_sum[w, k, where] - before)
         k_subs[w, k] = k_subs[w, k] + 1
-        if k_head[w, k] != 0 and k_headed[w, k] == 0 and foot_speed[w, k] > LANDING_SPEED:
-            k_headed[w, k] = 1
+        again = k_headed[w, k] == 0 or k_subs[w, k] - k_headed[w, k] >= span
+        if k_head[w, k] != 0 and again and foot_speed[w, k] > LANDING_SPEED:
+            k_headed[w, k] = k_subs[w, k]
             o = 1 - k
             slot = int(-1)
             for i in range(2):
@@ -917,7 +920,8 @@ def _kick_step(
                 blow_on[w, o, slot] = 1
                 blow_start[w, o, slot] = nspins[w] - 1 - sub % 4
                 blow_punch[w, o, slot] = -1
-                blow_after[w, o, slot] = k_since[w, k]
+                # (`pair_env.as_a_punch`.)
+                blow_after[w, o, slot] = LANDING_SOON + (k_since[w, k] - KICK_SOON) * (PUNCH_LATE - LANDING_SOON) / (KICK_LATE - KICK_SOON)
                 blow_straight[w, o, slot] = 1.0
         for i in range(leg_geom.shape[1]):
             g = leg_geom[k, i]
@@ -1170,8 +1174,8 @@ class PairGpu:
         # The players' keys by player and pick (`pair_env.drawn_key`): rows random, pressing near,
         # pressing far (beyond `IN_REACH`), paced, idle, pressing, mashing, kicking or blocking with the other down (and
         # near his middle, or farther off), mashing near, mashing far; a kicker where a kick is for, too far off and too
-        # near; one who blocks near, and far.
-        table = np.zeros((14, 10), dtype=np.int64)
+        # near; one who blocks near, and far; and any of those who walks away from the other while he is down.
+        table = np.zeros((15, 10), dtype=np.int64)
         for pick in range(10):
             table[0, pick] = pe.drawn_key(pe.RANDOM, pick, 0.0)
             table[1, pick] = pe.drawn_key(pe.PRESSING, pick, 0.0)
@@ -1187,6 +1191,7 @@ class PairGpu:
             table[11, pick] = pe.drawn_key(pe.BLOCKER, pick, 0.0)
             table[12, pick] = pe.drawn_key(pe.BLOCKER, pick, pe.IN_REACH + 1.0)
             table[13, pick] = pe.drawn_key(pe.PRESSING, pick, pe.FALLEN_NEAR[1] + 1.0, True)
+            table[14, pick] = pe.drawn_key(pe.PRESSING, pick, 0.0, True, leaves=True)
         self.key_table = _long(table, dev)
         # By player: RANDOM, PRESSING, PACED, IDLE, MASHING, KICKER, BLOCKER.
         self.key_row = _long([0, 1, 3, 4, 6, 8, 11], dev)
@@ -1216,6 +1221,8 @@ class PairGpu:
         # go plain.
         self.whole = whole
         self.action_graph = None
+        # What each world has of its own (`worlds_own`).
+        self._worlds_own = None
 
     def _clock(self, part: str | None = None) -> None:
         """With `profile`, the time since the last reading added to `part`."""
@@ -1447,7 +1454,9 @@ class PairGpu:
         self.p_age, self.p_landed_after = z(dtype=f64), z(dtype=f64)
         self.k_age, self.k_landed_after = z(dtype=f64), z(dtype=f64)
         self.k_touched, self.k_touched_after = z(dtype=torch.bool), z(dtype=f64)
-        self.k_set_off, self.k_counted, self.k_told = z(dtype=torch.bool), z(dtype=torch.bool), z(dtype=torch.bool)
+        self.k_set_off, self.k_counted = z(dtype=torch.bool), z(dtype=torch.bool)
+        # How old each was as it did its worst, if that came long after it touched him, else 0 (`pair_env.Kick.worst_after`).
+        self.k_worst_after = z(dtype=f64)
         self.k_paid, self.k_cost, self.k_out, self.k_off = z(), z(), z(), z()
         # What hurts each (`pair_env.HURTS`): whether its kick hurts the other by now, whether blows hurt in the
         # world at all, the last two kicks to its body, when it was dazed and how deep; and its muscles' strength
@@ -1469,6 +1478,11 @@ class PairGpu:
         self.knock_in, self.knock_limp, self.knock_back = z(dtype=f64) + math.inf, z(dtype=f64), z(dtype=f64)
         # And how near one who is down its player goes before he strikes (`pair_env.FALLEN_NEAR`).
         self.near_him = z(dtype=f64) + pe.FALLEN_NEAR[1]
+        # Or whether its player walks away from him (`pair_env.LEAVES`).
+        self.leaves = z(dtype=torch.bool)
+        # Whether a blow's key waits until it stands where the blow reaches him, for how long it has been on its way there, and for how
+        # many actions it has stood there (`PairPractice.goes_there_first`).
+        self.holds, self.aims, self.settled = z(dtype=torch.bool), z(dtype=f64), z(dtype=torch.long)
         # Whether the other lay on the floor as each one's kick began (`pair_env.Kick.over_him`).
         self.k_over = z(dtype=torch.bool)
         # The same of a punch, how far from his jaw its fist was then, and how much nearer it has come (`pair_env.FIST_TOWARD_SHARE`).
@@ -1710,10 +1724,10 @@ class PairGpu:
     def _keep_place(self, X) -> None:
         """`PairPractice.keep_place` of every fighter, by the step's key that came last."""
         at = self._stands_at(X)
+        apart = (X[:, self.hips_site[1], 0] - X[:, self.hips_site[0], 0])[:, None] / self.H
         # (A step's key waits for a kick going out.)
         now = ~self._kick_goes_out()
         stepped_in, stepped_out = now & (self.walk_key == pe.IN_KEY), now & (self.walk_key == pe.OUT_KEY)
-        apart = (X[:, self.hips_site[1], 0] - X[:, self.hips_site[0], 0])[:, None] / self.H
         room = torch.where(apart > 0.0, apart - self.crowding_room, math.inf)
         if self.rises and pe.HIT_THE_FALLEN:
             room = torch.where(self.floored.flip(1), self._to_his_middle(X), room)
@@ -1723,6 +1737,31 @@ class PairGpu:
         place = torch.minimum(place, at + room)
         place = torch.minimum(torch.maximum(place, at - pe.PLACE_MOST), at + pe.PLACE_MOST)
         self.place = torch.where(self.floored, at, place)
+
+    def _goes_there_first(self, X) -> None:
+        """`PairPractice.goes_there_first` of every fighter."""
+        middle = self._to_his_middle(X)
+        (far, near), (punch,) = pe.STRIKE_FROM
+        off = torch.where((middle - far).abs() <= (middle - near).abs(), middle - far, middle - near)
+        off = torch.where(self.punch_key == pe.KICK_KEY, off, middle - punch)
+        low = (X[:, self.jaw_site, 2] / self.H < pe.LIES_UNDER) | (self.limp_left > 0.0)
+        lies = (self.floored & low).flip(1) & ~self.floored
+        goes = (self.punch_key != pe.NO_KEY) & lies & (off.abs() <= pe.STRIKE_WALKS) & ~(self.aims > pe.STRIKE_WAITS - 1e-6)
+        # (Told to step away he lets it be.)
+        away = goes & (self.walk_key == pe.OUT_KEY)
+        self.punch_key, goes = torch.where(away, pe.NO_KEY, self.punch_key), goes & ~away
+        busy, there = goes & (self.s["p_on"].bool() | self.s["k_on"].bool()), off.abs() < pe.STRIKE_NEAR
+        walks = goes & ~busy
+        settled = torch.where(walks & there, self.settled + 1, torch.where(busy, self.settled, 0))
+        now = walks & (settled > pe.STRIKE_SETTLES)
+        walks = walks & ~now
+        self.holds = busy | walks
+        self.aims = torch.where(walks, self.aims + A, torch.where(busy, self.aims, 0.0))
+        self.settled = torch.where(now, 0, settled)
+        self.walk_key = torch.where(goes, pe.NO_KEY, self.walk_key)
+        self.place = torch.where(walks, self._stands_at(X) + torch.where(there, 0.0, off.clamp(-pe.STEP_PLACE, pe.STEP_IN_PLACE)).to(self.place.dtype), self.place)
+        self.walk_left = torch.where(walks, torch.where(there, 0.0, pe.PLACE_WALK_SECONDS).double(), self.walk_left)
+        self.walk_forward = torch.where(walks, off > 0.0, self.walk_forward)
 
     def _to_his_middle(self, X) -> torch.Tensor:
         """`PairPractice.to_his_middle` of every fighter."""
@@ -1734,6 +1773,15 @@ class PairGpu:
         (world, fighter, part, forward and up), as `PairPractice.others`."""
         at = X[:, self.parts.flip(0)]
         return torch.stack([at[..., 0] * self.facing.view(1, 2, 1), at[..., 2]], dim=-1) / self.H
+
+    def _seen(self, X, hips_x):
+        """`PairPractice.sees` of every fighter: the other's jaw, forward and up, and each part of his body (`_others`)."""
+        jaw_x, jaw_z = self._jaws(X)
+        others = self._others(X)
+        past = self.floored & (self._to_his_middle(X) < 0.0)
+        jaw_x = torch.where(past, 2.0 * hips_x - jaw_x, jaw_x)
+        turned = torch.stack([2.0 * hips_x[..., None] - others[..., 0], others[..., 1]], dim=-1)
+        return jaw_x, jaw_z, torch.where(past[..., None, None], turned, others)
 
     def _eyes_off(self, X) -> torch.Tensor:
         """`Fighter.eyes_off` of every fighter, from the other's jaw as it is now."""
@@ -1889,6 +1937,8 @@ class PairGpu:
                 put(self.t_qpos, turned if noise is None else turned + noise[:, k, j, None] * share, (every, qadr[k]))
         gap = self.spacings[torch.randint(0, len(self.spacings), (W,), device=dev, generator=self.gen)]
         put(self.floored, torch.zeros_like(self.floored))
+        if pe.LEAVES > 0.0:
+            put(self.leaves, self._uniform(W, 2) < pe.LEAVES)
         put(self.up_for, torch.full_like(self.up_for, math.inf))
         put(self.on_feet, torch.zeros_like(self.on_feet))
         put(self.limit, torch.full_like(self.limit, fe.TRY_SECONDS))
@@ -1986,7 +2036,7 @@ class PairGpu:
         for name in ("walk_left", "age", "last", "p_age", "p_landed_after"):
             put(getattr(self, name), torch.zeros_like(getattr(self, name)))
         put(self.walk_forward, torch.ones_like(self.walk_forward))
-        for name in ("first", "punch_key", "walk_key"):
+        for name in ("first", "punch_key", "walk_key", "holds", "aims", "settled"):
             put(getattr(self, name), torch.zeros_like(getattr(self, name)))
         # The try's first shove (`pair_env.PUSHES`), drawn only with them, so that the practice
         # without them draws as before.
@@ -2029,6 +2079,17 @@ class PairGpu:
             self._keep_places(kept)
             out = self.obs.reshape(self.n, fe.OBS).clone()
         return self._handed((out,), caller)[0]
+
+    def worlds_own(self) -> list[torch.Tensor]:
+        """Every tensor that holds something of each world, between two actions: its bodies and how they vary, how they lie and move, and all
+        that its practice remembers. What is written over them makes a world what another is, or was (`drill.py`)."""
+        if self._worlds_own is None:
+            self._worlds_own = [wp.to_torch(value) for holder in (self.d, self.m, self.row_solver) for value in vars(holder).values()
+                                if isinstance(value, wp.array) and value.shape[0] == self.W] + list(self.s.values())
+        # (What the practice remembers anew each time: an action played by itself, not as a graph, leaves other tensors in its place.
+        # And each once, however many names it has.)
+        own = self._worlds_own + [value for value in vars(self).values() if isinstance(value, torch.Tensor)]
+        return list({value.data_ptr(): value for value in own if value.dim() and value.shape[0] == self.W}.values())
 
     def _keep_places(self, kept: dict[str, torch.Tensor]) -> None:
         """What was set anew among `STATE` copied back into the tensors `kept` from before, which a recorded
@@ -2201,7 +2262,8 @@ class PairGpu:
                 off = torch.zeros_like(fallen)
                 if pe.HIT_THE_FALLEN:
                     off = self._to_his_middle(Xs) > self.near_him
-                row = torch.where(fallen & (pressing | mashing), torch.where(off, 13, 5), row)
+                over_him = torch.where(self.leaves, 14, torch.where(off, 13, 5))
+                row = torch.where(fallen & (pressing | mashing), over_him, row)
             key = torch.where(hit & (self.player != pe.IDLE), self.key_table[row, pick], pe.NO_KEY)
             punched = (key == pe.JAB_KEY) | (key == pe.CROSS_KEY) | (key == pe.KICK_KEY)
             # (A mashing player's next punch, or step, not before the last is over.)
@@ -2212,7 +2274,7 @@ class PairGpu:
             punched = punched & (key != pe.NO_KEY)
             if self.rises:
                 # (No key for a fighter that is down, and no punch at one.)
-                spared = fallen & punched & (not pe.HIT_THE_FALLEN)
+                spared = punched & (fallen & (not pe.HIT_THE_FALLEN) | self.holds)
                 key = torch.where(self.floored | spared, pe.NO_KEY, key)
                 punched = punched & ~(self.floored | spared)
             walked = (key == pe.IN_KEY) | (key == pe.OUT_KEY)
@@ -2278,7 +2340,9 @@ class PairGpu:
             drove = self._kicks_felt().flip(1)
             since, joules = self.belly_since, self.belly_joules
             last = torch.where(new, drove, torch.where(goes_on, torch.maximum(joules[..., 0], drove), joules[..., 0]))
-            self.belly_since = torch.stack([torch.where(new, 0.0, since[..., 0]), torch.where(new, since[..., 0], since[..., 1])], dim=-1)
+            # (One that had done nothing that hurts, and does now, begins here.)
+            late = goes_on & (joules[..., 0] < pe.BODY_FELT) & (drove >= pe.BODY_FELT) & (since[..., 0] > pe.KICK_SPAN * self.h)
+            self.belly_since = torch.stack([torch.where(new | late, 0.0, since[..., 0]), torch.where(new, since[..., 0], since[..., 1])], dim=-1)
             self.belly_joules = torch.stack([last, torch.where(new, joules[..., 0], joules[..., 1])], dim=-1)
         dazed = world & (s["turned"] >= pe.ROCK_EVEN_ODDS)
         self.rock_since = torch.where(dazed, 0.0, self.rock_since)
@@ -2381,7 +2445,7 @@ class PairGpu:
             free = torch.where(punch, pe.PLACE_FREE_PUNCHING, pe.PLACE_FREE)
             miss = (off.abs() - free).clamp(min=0.0) / pe.PLACE_WIDTH
             share = 1.0 / (1.0 + miss * miss)
-            told = (self.move == fe.ADVANCE) | (self.move == fe.RETREAT) | (self.move == fe.BLOCKING)
+            told = (self.move == fe.ADVANCE) | (self.move == fe.RETREAT) | (self.move == fe.BLOCKING) | (punch & self.p_over & (off > 0.0))
             task = paid + share - torch.where(told, self.place_cost * (1.0 - share), 0.0)
         if self.kicks:
             # The damage it does, and how near a foot comes to him (`pair_env.KICK_FULL_HIT`, `KICK_TOWARD_SHARE`).
@@ -2394,12 +2458,14 @@ class PairGpu:
             fair = (1.0 - s["k_fouled"] / pe.FOUL).clamp(0.0, 1.0)
             earns = torch.where(self.k_over, hit - pe.LOW_COST_DOWN * low, hit * fair - pe.LOW_COST * low)
             share = torch.where(touched, earns, self.k_paid)
+            worse = touched & (share > self.k_paid) & (self.k_age > self.k_touched_after + pe.KICK_SPAN * self.h)
+            self.k_worst_after = torch.where(worse, self.k_age, self.k_worst_after)
             paid = paid + torch.where(touched, fe.LANDING_PAY * pe.KICK_PAY * (share - self.k_paid) * late(self.k_touched_after), 0.0)
             self.k_paid = share
             # Both feet stand again, and the kick is over (`_follow_kick`): soon after the hit, it earns a share
             # of what that did (`pair_env.KICK_BACK_PAY`).
             stands = touched & self.k_set_off & (self._feet_up(X) < pe.KICK_BACK) & ~(went | fell)
-            since = self.k_age + A - self.k_touched_after
+            since = self.k_age + A - torch.where(self.k_worst_after > 0.0, self.k_worst_after, self.k_touched_after)
             soon = ((fe.BACK_LATE - since) / (fe.BACK_LATE - fe.BACK_SOON)).clamp(0.0, 1.0).float()
             earned = fe.LANDING_PAY * pe.KICK_PAY * share.clamp(min=0.0) * late(self.k_touched_after)
             paid = paid + torch.where(stands, earned * pe.KICK_BACK_PAY * soon, 0.0)
@@ -2442,20 +2508,17 @@ class PairGpu:
                 "kick_arms": zero, "other_down": was_down.flip(1).float(), "arms_left": self.arms_left.mean(-1),
                 "head_turn": torch.where(counted, s["p_head_turn"], 0.0), "shaping": zero,
                 "landing_weight": torch.where(counted, s["p_landed_weight"], 0.0), "eyes": eyes, "ends": ends,
-                "down": was_down.float(), "rose": rose.float(), "crowd": crowd,
+                "down": was_down.float(), "rose": rose.float(), "crowd": crowd, "paid": paid,
                 "place_off": off.abs() if self.places else zero, "tiring": tiring / 2,
                 "straight": torch.where(counted, s["p_straight"], 0.0), "hurt": self.is_hurt.float(), "hurt_fell": felled.float()}
         info |= {name: zero for name in ("kicked", "kick_landed", "kick_speed", "kick_up", "kick_told", "kick_push", "kick_hit", "kick_low",
                                          "kick_foul", "kick_out", "kick_fell", "kick_felled", "kick_over", "kick_back")}
         if self.kicks:
             lands = landed & ~self.k_counted
-            told = landed & (s["k_steps"] >= pe.KICK_SPAN) & ~self.k_told
-            self.k_counted, self.k_told = self.k_counted | lands, self.k_told | told
+            self.k_counted = self.k_counted | lands
             down_now = went if self.rises else fell
             info |= {"kick_landed": lands.float(), "kick_speed": torch.where(lands, s["k_speed"], 0.0),
-                     "kick_up": torch.where(lands, s["k_up"], 0.0), "kick_told": told.float(),
-                     "kick_push": torch.where(told, s["k_push"], 0.0), "kick_hit": torch.where(told, s["k_most"][..., 0], 0.0),
-                     "kick_low": torch.where(told, s["k_most"][..., 1], 0.0), "kick_foul": torch.where(told, s["k_fouled"], 0.0),
+                     "kick_up": torch.where(lands, s["k_up"], 0.0),
                      "kick_fell": (down_now & (self.since_kick < pe.KICK_FALLS)).float(),
                      "kick_felled": (down_now & (self.since_kicked < pe.KICK_FALLS)).float()}
             self.since_kick, self.since_kicked = self.since_kick + A, self.since_kicked + A
@@ -2466,10 +2529,21 @@ class PairGpu:
             info["kick_out"] = torch.where(over, self.k_out, 0.0)
             info["kick_arms"] = torch.where(over, s["k_most"][..., 2:].sum(-1), 0.0)
             over = over & landed
-            info["kick_over"] = over.float()
-            info["kick_back"] = torch.where(over, self.k_age - self.k_landed_after, 0.0).float()
+            info["kick_over"] = info["kick_told"] = over.float()
+            worst = torch.where(self.k_worst_after > 0.0, self.k_worst_after, self.k_landed_after)
+            info["kick_back"] = torch.where(over, self.k_age - worst, 0.0).float()
+            for name, what in (("kick_push", s["k_push"]), ("kick_hit", s["k_most"][..., 0]), ("kick_low", s["k_most"][..., 1]), ("kick_foul", s["k_fouled"])):
+                info[name] = torch.where(over, what, 0.0)
         self._clock("pay")
-        # Their places moved by the steps' keys that came over the action, then the moves.
+        # Two who stand in one another step back (`PairPractice.makes_room`), one told to strike a man on the floor goes where he can, and
+        # their places are moved by the steps' keys that came over the action; then the moves.
+        apart = (X[:, self.hips_site[1], 0] - X[:, self.hips_site[0], 0])[:, None] / H
+        strikes, backs = s["p_on"].bool() | s["k_on"].bool(), (self.walk_left > 0.0) & ~self.walk_forward
+        inside = (apart.abs() < pe.IN_ONE_ANOTHER) & ~self.floored.any(dim=1, keepdim=True)
+        makes_room = inside & ~(strikes | backs | (self.block_left > A + 1e-6))
+        self.walk_key = torch.where(makes_room, pe.OUT_KEY, self.walk_key)
+        if self.rises and pe.HIT_THE_FALLEN:
+            self._goes_there_first(X)
         self._keep_place(X)
         info["punched"], info["kicked"], info["rear"] = self._next_move(punch, reach, hand_row, self.place - self._stands_at(X))
         if self.rises:
@@ -2503,8 +2577,7 @@ class PairGpu:
             ran_out = (ended[:, None] & ~fell) | knocked[:, None] | (self.time >= fe.TRY_SECONDS)[:, None]
         # What each sees next, but a fighter that fell; one whose other fell sees the other standing
         # as it did when the try began (`PairPractice._after`).
-        now_x, now_z = self._jaws(X)
-        others = self._others(X)
+        now_x, now_z, others = self._seen(X, hips_x)
         if self.rises:
             o, turns = self._observe(X, hips_x, hips_z, now_x, now_z, others, self.others_before)
             o = torch.where(finite[:, None, None], o, 0.0)
@@ -2567,6 +2640,11 @@ class PairGpu:
         """Which fighters, a row each, are on their feet while the other is down."""
         return (~self.floored & self.floored.flip(1)).reshape(-1)
 
+    def strikes_now(self) -> torch.Tensor:
+        """Which fighters, a row each, begin a kick or a punch with the action to come."""
+        s = self.s
+        return (s["k_on"].bool() & (self.k_age < 1e-6) | s["p_on"].bool() & (self.p_age < 1e-6)).reshape(-1)
+
     def _kick_goes_out(self) -> torch.Tensor:
         """`PairPractice.kick_goes_out` of every fighter."""
         return self.s["k_on"].bool() & (self.k_age < pe.KICK_GOES_OUT - 1e-6)
@@ -2614,7 +2692,7 @@ class PairGpu:
         new_hand = torch.where(self.punch_key == pe.JAB_KEY, 0, 1)
         if self.one_punch:
             new_hand = (self.last[..., fe.ARM] > 0.0).long()
-        waits = (p_on & (self.p_age < pe.PUNCH_GOES_OUT - 1e-6)) | kicking | (kick & (self.punch_key == pe.KICK_KEY))
+        waits = self.holds | (p_on & (self.p_age < pe.PUNCH_GOES_OUT - 1e-6)) | kicking | (kick & (self.punch_key == pe.KICK_KEY))
         strikes = (self.punch_key != pe.NO_KEY) & ~waits
         kicks = strikes & (self.punch_key == pe.KICK_KEY)
         began = strikes & ~kicks
@@ -2673,7 +2751,8 @@ class PairGpu:
             for name in ("k_sum", "k_most"):
                 s[name].copy_(torch.where(kicks[..., None], 0.0, s[name]))
             s["k_past"].copy_(torch.where(kicks[..., None, None], 0.0, s["k_past"]))
-            self.k_set_off, self.k_counted, self.k_told = self.k_set_off & fresh, self.k_counted & fresh, self.k_told & fresh
+            self.k_set_off, self.k_counted = self.k_set_off & fresh, self.k_counted & fresh
+            self.k_worst_after = torch.where(kicks, 0.0, self.k_worst_after)
             self.kick_hurts = self.kick_hurts & fresh
             self.k_age = torch.where(kicks, 0.0, self.k_age)
             self.k_landed_after = torch.where(kicks, 0.0, self.k_landed_after)

@@ -6,10 +6,12 @@
 In every world the first fighter lies on the floor, limp for `--limp` seconds, as one knocked out does in the game, or with
 `--falls` stands before the other and is knocked out there as the try begins, falling back before his eyes; then he
 gets up by his AI; the second walks in on him until his middle (`pair_env.FALLEN_NEAR`) is as near as `--near` says, in body
-heights, and then hammers kicks, or punches. Blows hurt as in the game. It tells, until the first stands again: how long that took,
+heights, and then hammers kicks, or punches, or, `--away`, steps away from him again and again. Blows hurt as in the game. It tells, until
+the first stands again: how long that took,
 how far off the other's middle the second came at the nearest, how often he fell, how many of his kicks land, what they drive
 into the belly or chest and how many hurt or land low, and how many of his punches land on the head and how hard they turn it, both by
-how high the head was as the blow began. An AI named `RUN\\policy.pt+SCHOOL\\policy.pt` is the first with what the second, a learner for this alone
+how high the head was as the blow began; how far he goes from where he struck first, as he strikes, and how far back he gets, told to
+step away, in one, two and three seconds. An AI named `RUN\\policy.pt+SCHOOL\\policy.pt` is the first with what the second, a learner for this alone
 (`ppo.py --fallen-school`), answers laid over its own. About 6 seconds an AI and distance.
 """
 
@@ -34,7 +36,7 @@ ACTIONS = 200
 
 
 @torch.no_grad()
-def struck(copies, ai, kicks: bool, near: float, limp: float, mashed: bool, falls: bool) -> str:
+def struck(copies, ai, kicks: bool, near: float, limp: float, mashed: bool, falls: bool, away: bool = False) -> str:
     at = {name: i for i, name in enumerate(pe.INFO_NAMES)}
     W, dev = copies.W, copies.dev
     obs = copies.reset()
@@ -50,6 +52,8 @@ def struck(copies, ai, kicks: bool, near: float, limp: float, mashed: bool, fall
     of_kicks, hardest = zero(4, len(HIGH) + 1), []
     was_on, before = zero(W) > 0, zero(W, 5)
     edges, high_then = torch.tensor(HIGH, device=dev), zero(W)
+    # Where he stood as he struck first, or turned to go, how long ago that was, and how far from there he is after each second.
+    from_there, since, went = zero(W), zero(W) - 1.0, [[] for _ in range(3)]
     for t in range(ACTIONS):
         copies.player[:] = pe.IDLE
         if falls and t == 12:
@@ -64,11 +68,20 @@ def struck(copies, ai, kicks: bool, near: float, limp: float, mashed: bool, fall
         nearest = torch.where(watched & me_up, torch.minimum(nearest, off.abs()), nearest)
         free = ~(s["p_on"].bool() | s["k_on"].bool())[:, 1] & me_up & watched & (copies.punch_key[:, 1] == pe.NO_KEY)
         strikes = free & (off < near + 0.04)
+        stands = copies._stands_at(X)[:, 1]
+        first = (since < 0) & strikes
+        from_there, since = torch.where(first, stands, from_there), torch.where(first, 0.0, torch.where(since >= 0, since + 1.0, since))
+        for second, far in enumerate(went):
+            far.append((stands - from_there)[watched & me_up & (since == 30.0 * (second + 1))])
+        if away:
+            free, strikes = free & (since < 0), strikes & False
         key = pe.KICK_KEY if kicks else (pe.JAB_KEY if n % 2 else pe.CROSS_KEY)
         n += 1
         copies.punch_key[:, 1] = torch.where(strikes, key, copies.punch_key[:, 1])
-        copies.walk_key[:, 1] = torch.where(free & ~strikes & (copies.walk_left[:, 1] <= (0.9 if mashed else 0.0)), pe.IN_KEY,
-                                            copies.walk_key[:, 1])
+        again = copies.walk_left[:, 1] <= (0.9 if mashed else 0.0)
+        copies.walk_key[:, 1] = torch.where(free & ~strikes & again, pe.IN_KEY, copies.walk_key[:, 1])
+        if away:
+            copies.walk_key[:, 1] = torch.where((since >= 0) & me_up & watched & again, pe.OUT_KEY, copies.walk_key[:, 1])
         obs, *_rest, info = copies.step(engine_action(torch.tanh(ai(obs))))
         info = info.reshape(W, 2, -1)[:, 1]
         place = torch.bucketize(high_then, edges)
@@ -98,6 +111,10 @@ def struck(copies, ai, kicks: bool, near: float, limp: float, mashed: bool, fall
     stood = up_after > 0
     line = (f"he stands again in {100 * float(stood.float().mean()):3.0f}% after {float(up_after[stood].median()) if stood.any() else float('nan'):.1f} s; the other came as near as "
             f"{float(nearest.median()):.2f} (a tenth no nearer than {float(nearest.quantile(0.9)):.2f}) and fell in {100 * float(fell.float().mean()):2.0f}%; ")
+    went = [torch.cat(far) for far in went]
+    line += "after 1, 2, 3 s " + " ".join(f"{float(far.median()):+.2f}" if len(far) else "-" for far in went) + " from there; "
+    if away:
+        return line
     names = [f"under {HIGH[0]}"] + [f"{a} to {b}" for a, b in zip(HIGH, HIGH[1:])] + [f"over {HIGH[-1]}"]
     if kicks:
         joules = torch.cat(hardest) if hardest else zero(1)
@@ -116,6 +133,7 @@ def main() -> None:
     p.add_argument("--near", type=float, nargs="*", default=[0.35])
     p.add_argument("--limp", type=float, default=2.0)
     p.add_argument("--falls", action="store_true", help="the first stands, and is knocked out before the other's eyes")
+    p.add_argument("--away", action="store_true", help="tell too how far he gets from him, told to step away")
     p.add_argument("--mashed", action="store_true", help="press the step's key again 0.6 s after the last, not once that step is over, as the game does")
     args = p.parse_args()
     practise_kicks()
@@ -145,9 +163,10 @@ def main() -> None:
             ai = lambda obs, base=base, over=over: over.over(obs, base(obs), copies)  # noqa: E731
         print("+".join(path.parent.name for path in paths) + ":")
         for near in args.near:
-            for kicks in (True, False):
+            for name in ("kicks", "punches") + ("away",) * args.away:
                 torch.manual_seed(1)
-                print(f"  {'kicks' if kicks else 'punches'} from {near:.2f}: {struck(copies, ai, kicks, near, args.limp, args.mashed, args.falls)}", flush=True)
+                told = struck(copies, ai, name == "kicks", near, args.limp, args.mashed, args.falls, name == "away")
+                print(f"  {name} from {near:.2f}: {told}", flush=True)
 
 
 if __name__ == "__main__":

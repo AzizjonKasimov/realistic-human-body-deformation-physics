@@ -229,6 +229,19 @@ enum Blow {
     Kick,
 }
 
+/// Told to strike one who lies on the floor, his jaw lower than `LIES_UNDER`, or who falls there limp, a
+/// fighter first goes as far from his middle as the nearest of `KICKS_FROM`, or `PUNCHES_FROM`, give or take
+/// `STRIKE_NEAR`, in body heights, if he is no more than `STRIKE_WALKS` off it (one who is knocked back lies
+/// 0.9 to 1.2 away); stands there for `STRIKE_SETTLES` actions; and then strikes, or anyway `STRIKE_WAITS`
+/// seconds on (`World::goes_there_first`; `pair_env.STRIKE_FROM` and its others of the same names).
+const LIES_UNDER: f64 = 0.25;
+const KICKS_FROM: &[f64] = &[0.58, 0.28];
+const PUNCHES_FROM: &[f64] = &[0.12];
+const STRIKE_NEAR: f64 = 0.06;
+const STRIKE_WALKS: f64 = 1.2;
+const STRIKE_SETTLES: u32 = 4;
+const STRIKE_WAITS: f64 = 3.0;
+
 /// A walk asked for: toward the other fighter or away, and how long ago,
 /// in seconds.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -275,6 +288,12 @@ pub(super) struct AiMover {
     /// A blow asked for and not yet its move, a punch or a kick: its move from its next
     /// action on.
     punch: Option<Blow>,
+    /// Whether that waits until it stands where the blow reaches one who lies on the floor, for how
+    /// long it has been on its way there, in seconds, and for how many actions it has stood there
+    /// (`World::goes_there_first`).
+    holds: bool,
+    aims: f64,
+    settled: u32,
     /// It is told to block, until it is told to stop (`Move::Block`).
     blocks: bool,
     /// The punch under way, from its key until its fist is back at its
@@ -450,6 +469,9 @@ impl AiMover {
             action: None,
             walk: None,
             punch: None,
+            holds: false,
+            aims: 0.0,
+            settled: 0,
             blocks: false,
             punching: None,
             down: false,
@@ -731,6 +753,7 @@ impl World {
                 age: 0.0,
             });
         }
+        self.goes_there_first(body, ai);
         self.keep_place(body, ai);
         if !ai.down {
             self.follow_punch(body, ai);
@@ -795,6 +818,68 @@ impl World {
         if !waits && ai.walk.is_some_and(|walk| left(walk) < one_ai::PLACE_NEAR) {
             ai.walk = None;
         }
+    }
+
+    /// Told to strike one who lies on the floor, fighter `body` first goes where his blow reaches him, if
+    /// that is no more than [`STRIKE_WALKS`] off, and the key waits (`AiMover::holds`) until he has stood there
+    /// for a moment, a blow of his still under way being over first. Meanwhile a step in of his player's is
+    /// not taken, and a step away calls the blow off. As his practice has it
+    /// (`pair_env.PairPractice.goes_there_first`).
+    fn goes_there_first(&self, body: usize, ai: &mut AiMover) {
+        ai.holds = false;
+        let lies = |other: usize| {
+            let jaw = (self.bodies[other].fighter.as_ref())
+                .and_then(|rig| self.bones.get(rig.skull))
+                .map_or(f64::INFINITY, |skull| self.floor_y - skull.a.y);
+            let low = jaw < LIES_UNDER * crate::world_frame().height;
+            self.fighter_fallen(other) && (low || self.lying_limp(other))
+        };
+        let other = (self.opponent_of(body)).filter(|&other| !ai.down && lies(other));
+        let off = ai.punch.zip(other).and_then(|(blow, other)| {
+            let middle = self.to_his_middle(body, other)?;
+            let from = if blow == Blow::Kick {
+                KICKS_FROM
+            } else {
+                PUNCHES_FROM
+            };
+            (from.iter().map(|reaches| middle - reaches)).min_by(|a, b| a.abs().total_cmp(&b.abs()))
+        });
+        let late = ai.aims > STRIKE_WAITS - 1e-6;
+        let Some(off) = off.filter(|off| off.abs() <= STRIKE_WALKS && !late) else {
+            (ai.aims, ai.settled) = (0.0, 0);
+            return;
+        };
+        if let Some(walk) = ai.walk.filter(|walk| self.just_pressed(walk)) {
+            if !walk.forward {
+                (ai.punch, ai.aims, ai.settled) = (None, 0.0, 0);
+                return;
+            }
+            ai.walk = None;
+        }
+        if ai.punching() || self.kicking(body).is_some() {
+            ai.holds = true;
+            return;
+        }
+        let there = off.abs() < STRIKE_NEAR;
+        ai.settled = if there { ai.settled + 1 } else { 0 };
+        if ai.settled > STRIKE_SETTLES {
+            (ai.aims, ai.settled) = (0.0, 0);
+            return;
+        }
+        let at = one_ai::stands_at(&read_fighter(self, body));
+        let action = action_seconds(self);
+        (ai.holds, ai.aims) = (true, ai.aims + action);
+        // (No farther at once than a step's key sends him.)
+        ai.place = Some(if there {
+            at
+        } else {
+            at + off.clamp(-one_ai::STEP_PLACE, one_ai::STEP_IN_PLACE)
+        });
+        // (No key's, which would send his place on: `just_pressed`.)
+        ai.walk = (!there).then_some(Walk {
+            forward: off > 0.0,
+            age: 2.0 * action,
+        });
     }
 
     /// Whether a step's key came since the AI's last action.
@@ -1650,7 +1735,8 @@ impl World {
             || ai
                 .punching
                 .is_some_and(|punch| punch.age < PUNCH_GOES_OUT - 1e-6);
-        let waits = going_out || (kicking && ai.punch == Some(Blow::Kick));
+        // And any at one who lies on the floor, until he stands where it reaches him.
+        let waits = ai.holds || going_out || (kicking && ai.punch == Some(Blow::Kick));
         let asked = if waits { None } else { ai.punch.take() };
         if ai.blocks && asked.is_none() && !going_out {
             self.block(body, ai);

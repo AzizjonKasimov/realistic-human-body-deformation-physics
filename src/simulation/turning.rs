@@ -9,11 +9,16 @@
 //!   practice's `PairPractice.bodies_pass`).
 //! - A fighter on his feet faces the other: once the middle of the other lies behind him, he is
 //!   mirrored about his own hips ([`World::turn_round`]), as games seen from the side turn their
-//!   fighters. One who strikes does so once his blow is over, and one who is down once he is up.
+//!   fighters. One who strikes does so once his blow is over and both his feet are down, and one who is
+//!   down once he is up. He never comes to stand across the world's side: his leg, which had reached far
+//!   behind him, was thrown back from there at 60 m/s, and its flesh tore (2027-01-02).
 //! - One who is down with the other behind his back sees him as far before him: he gets up first, and
 //!   then turns (`World::down_past_him`). His AI, which had hardly met it in practice, otherwise stayed on
 //!   its knees for 13 seconds after a dive past the other (`rise::a_fighter_shoved_over_gets_up`,
 //!   2027-01-02).
+//! - One told to strike a man who lies on the floor first goes where that blow reaches him, and stands
+//!   there for a moment, before he strikes (`World::goes_there_first`): over him or beside him, mid-step
+//!   or not, he would else stamp on the floor and punch the air.
 //! - Two who stand in one another, both on their feet, as when one has got up under the other, each
 //!   take a step back (`World::in_one_another`): left to keep their places alone, they stood 0.05 to 0.35
 //!   body heights apart for as long as no key was pressed (2027-01-02).
@@ -85,17 +90,18 @@ impl World {
         Some(self.fighter_frame(body)?.facing)
     }
 
-    /// Turns each fighter round that the other now stands or lies behind, as a step begins.
-    pub(super) fn turn_fighters_round(&mut self) {
+    /// Turns each fighter round that the other now stands or lies behind, as a step begins, in a world
+    /// `width` wide.
+    pub(super) fn turn_fighters_round(&mut self, width: f64) {
         for body in 0..self.bodies.len() {
             if self.turns_now(body) {
-                self.turn_round(body);
+                self.turn_round(body, width);
                 self.turn_his_ai(body);
             }
         }
     }
 
-    /// Whether fighter `body`, on his feet, moved by his AI and striking nothing, has the other behind him.
+    /// Whether fighter `body`, on both his feet, moved by his AI and striking nothing, has the other behind him.
     fn turns_now(&self, body: usize) -> bool {
         let Some(mover) = self.bodies[body].mover.as_ref() else {
             return false;
@@ -107,6 +113,7 @@ impl World {
         (self.opponent_of(body))
             .and_then(|other| self.to_his_middle(body, other))
             .is_some_and(|ahead| ahead < -PAST)
+            && self.feet_up(body) < kicks::SET_OFF
     }
 }
 
@@ -138,7 +145,7 @@ mod tests {
     fn one_who_turns_round_stands_as_he_stood() {
         let before = standing();
         let mut world = before.clone();
-        world.turn_round(1);
+        world.turn_round(1, SCENARIO_WIDTH);
         assert_eq!(
             (world.fighter_faces(0), world.fighter_faces(1)),
             (Some(1.0), Some(1.0))
@@ -161,7 +168,7 @@ mod tests {
             assert!((now.position.x - at).abs() < 1e-9 && now.position.y == was.position.y);
             assert!(!mirrored || now.previous == now.position, "it moves");
         }
-        world.turn_round(1);
+        world.turn_round(1, SCENARIO_WIDTH);
         let off = (before.points.iter().zip(&world.points))
             .map(|(was, now)| distance(was.position, now.position))
             .fold(0.0, f64::max);
@@ -180,7 +187,7 @@ mod tests {
         };
         let was = quiet(&world);
         // (He is turned away by hand, as if he had walked past.)
-        world.turn_round(1);
+        world.turn_round(1, SCENARIO_WIDTH);
         let mut fastest: f64 = 0.0;
         for step in 0..120 {
             world.step(dt, &InputState::default(), SCENARIO_WIDTH);
@@ -191,5 +198,44 @@ mod tests {
         }
         assert_eq!(quiet(&world), was, "torn, fallen");
         assert!(fastest < 1.5, "his hips went {fastest:.1} m/s");
+    }
+
+    /// One who has gone past the other up to the world's side turns round within it: his rear leg, as far
+    /// behind him as it was, would reach across it, and the side threw it back.
+    #[test]
+    fn one_who_turns_round_at_the_worlds_side_stays_within_it() {
+        let mut world = standing();
+        let dt = world.materials.fixed_dt;
+        let his = |world: &World| -> Vec<Vec2> {
+            (world.points.iter())
+                .filter(|point| point.body == 1)
+                .map(|point| point.position)
+                .collect()
+        };
+        let most = |world: &World| his(world).iter().map(|at| at.x).fold(0.0, f64::max);
+        // (Turned away by hand, and moved up to the side: mirrored about one line and then another.)
+        world.turn_round(1, SCENARIO_WIDTH);
+        let to_the_side = SCENARIO_WIDTH - 1.0 - most(&world);
+        world.mirror(Some(1), 0.0);
+        world.mirror(Some(1), 0.5 * to_the_side);
+        assert!((most(&world) - (SCENARIO_WIDTH - 1.0)).abs() < 1e-6);
+        let torn = |world: &World| world.springs.iter().filter(|spring| spring.broken).count();
+        let was = torn(&world);
+        let mut fastest: f64 = 0.0;
+        for step in 0..60 {
+            let before = his(&world);
+            world.step(dt, &InputState::default(), SCENARIO_WIDTH);
+            assert_eq!(world.fighter_faces(1), Some(-1.0), "step {step}");
+            assert!(most(&world) < SCENARIO_WIDTH + 1.0, "step {step}");
+            let went = (before.iter().zip(&his(&world)))
+                .map(|(&was, &now)| distance(was, now))
+                .fold(0.0, f64::max);
+            // (In the first he turns, and a sixth of a second on he moves by himself.)
+            fastest = fastest.max(if (1..10).contains(&step) { went } else { 0.0 });
+        }
+        let fastest = fastest / dt * world.mm_per_px() * 1e-3;
+        assert!(fastest < 10.0, "a part of him went {fastest:.1} m/s");
+        assert_eq!(torn(&world), was, "torn");
+        assert!(!world.fighter_fallen(1), "he fell");
     }
 }

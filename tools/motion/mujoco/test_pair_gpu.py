@@ -127,10 +127,10 @@ def load_practice(gpu: PairGpu, worlds) -> None:
             "p_guard", "p_set_off", "p_thrown", "p_bent_back", "p_back_paid", "p_counted", "player", "move", "age",
             "walk_left", "walk_forward", "first", "punch_key", "walk_key", "last", "hips_before", "turns_before", "jaw_began",
             "others_before", "others_began", "place", "called", "creep", "load", "time", "p_age", "p_landed_after", "shove_in", "shove_left", "floored", "up_for", "limit",
-            "on_feet", "k_age", "k_set_off", "k_paid", "k_cost", "k_out", "k_off", "k_counted", "k_told", "k_landed_after", "since_kick",
+            "on_feet", "k_age", "k_set_off", "k_paid", "k_cost", "k_out", "k_off", "k_counted", "k_worst_after", "k_landed_after", "since_kick",
             "since_kicked", "kick_hurts", "belly_since", "belly_joules", "rock_since", "rock_depth", "up_whole", "down_whole",
             "left_whole", "hurting", "block_left", "guards", "arms_left", "k_arms_felt", "passing", "limp_left",
-            "near_him", "k_over", "p_over", "p_off", "p_come", "knock_in", "knock_limp", "knock_back", "k_touched",
+            "near_him", "leaves", "holds", "aims", "settled", "k_over", "p_over", "p_off", "p_come", "knock_in", "knock_limp", "knock_back", "k_touched",
             "k_touched_after")}
         for w, world in enumerate(worlds):
             host["knocked_out"][w] = world.knocked_out
@@ -150,6 +150,9 @@ def load_practice(gpu: PairGpu, worlds) -> None:
                 host["arms_took"][w, k] = side.arms_took
                 torch_state["limp_left"][w, k] = side.limp_left
                 torch_state["near_him"][w, k] = side.near_him
+                torch_state["leaves"][w, k] = side.leaves
+                for name in ("holds", "aims", "settled"):
+                    torch_state[name][w, k] = getattr(side, name)
                 for name in ("knock_in", "knock_limp", "knock_back"):
                     torch_state[name][w, k] = getattr(side, name)
                 torch_state["k_over"][w, k] = side.kick is not None and side.kick.over_him
@@ -218,7 +221,8 @@ def load_practice(gpu: PairGpu, worlds) -> None:
                     torch_state["k_landed_after"][w, k] = kick.landed_after if landed else 0.0
                     torch_state["k_touched"][w, k] = kick.touched_after is not None
                     torch_state["k_touched_after"][w, k] = kick.touched_after or 0.0
-                    for name in ("age", "set_off", "paid", "cost", "out", "off", "counted", "told"):
+                    torch_state["k_worst_after"][w, k] = kick.worst_after or 0.0
+                    for name in ("age", "set_off", "paid", "cost", "out", "off", "counted"):
                         torch_state[f"k_{name}"][w, k] = getattr(kick, name)
                 # Blows on this fighter waiting to be measured.
                 host["blow_on"][w, k] = 0

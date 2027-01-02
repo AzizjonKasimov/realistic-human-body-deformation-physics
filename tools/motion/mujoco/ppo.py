@@ -614,6 +614,14 @@ def main():
                         help="with --hit-the-fallen and --init: a learner for the moments alone in which the other is down and the fighter on "
                              "its feet, as --block-school is for its blocks: walking in on him and striking at him there "
                              "(lay_moves.py --over)")
+    parser.add_argument("--leaves", type=float, default=0.0, metavar="SHARE",
+                        help="with --hit-the-fallen: the share of the tries in which a player walks away from one who is down in place of in on "
+                             "him (pair_env.LEAVES)")
+    parser.add_argument("--halfway", type=float, metavar="SHARE",
+                        help="with --rises: how many of those who begin a try on the floor are halfway up rather than lying (pair_env.START_HALFWAY)")
+    parser.add_argument("--fallen-near", type=float, nargs=2, metavar=("LEAST", "MOST"),
+                        help="with --hit-the-fallen: how near his middle a player goes before he strikes at one who is down, drawn for each try "
+                             "between the two, in body heights (pair_env.FALLEN_NEAR)")
     parser.add_argument("--one-punch", action="store_true",
                         help="the AI picks the arm of each punch itself, whichever punch's key came (pair_env.ONE_PUNCH)")
     parser.add_argument("--hit-the-fallen", action="store_true",
@@ -833,7 +841,10 @@ def main():
             pair_env.KICK_NEAR, pair_env.KICK_FAR = args.kick_room
     pair_env.BLOCKS, pair_env.ONE_PUNCH, pair_env.HIT_THE_FALLEN = args.blocks, args.one_punch, args.hit_the_fallen
     pair_env.LIMP, pair_env.ONE_DOWN, pair_env.FIST_TOWARD_SHARE = args.limp, args.one_down, args.fist_toward
-    pair_env.KNOCKS = args.knocks
+    pair_env.KNOCKS, pair_env.LEAVES = args.knocks, args.leaves
+    if args.halfway is not None:
+        pair_env.START_HALFWAY = args.halfway
+    pair_env.FALLEN_NEAR = tuple(args.fallen_near or pair_env.FALLEN_NEAR)
     if args.crowding_room is not None:
         pair_env.CROWDING_ROOM = args.crowding_room
     if rises:

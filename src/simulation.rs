@@ -3099,7 +3099,7 @@ impl World {
     /// One step, phase by phase; [`World::time_phases`] can time each.
     fn run_step(&mut self, dt: f64, input: &InputState, width: f64) {
         // A fighter who has gone past the other faces him again.
-        self.timed("turning", Self::turn_fighters_round);
+        self.timed("turning", |world| world.turn_fighters_round(width));
         // The fighters the movement AI moves choose their moves first, from
         // the world as it stands between two steps, as they learned to.
         self.timed("ai moves", Self::drive_ai_fighters);

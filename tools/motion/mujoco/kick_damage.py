@@ -69,7 +69,7 @@ def kicks_of(copies, ai) -> dict[str, np.ndarray]:
             for name in names:
                 out[name] += info[:, 0, at[name]]
             out["felled"] += info[:, 1, at["kick_felled"]]
-            out["head"] = torch.maximum(out["head"], copies.s["k_headed"][:, 0].float())
+            out["head"] = torch.maximum(out["head"], copies.s["k_headed"][:, 0].clamp(max=1).float())
     return {name: value.cpu().numpy() for name, value in out.items()}
 
 

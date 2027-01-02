@@ -99,10 +99,22 @@ pub(super) fn share_of_the_most(joules: f64) -> f64 {
 }
 
 /// Each torn fibre of the two fighters.
-fn torn_fibres(world: &World) -> Vec<usize> {
+pub(super) fn torn_fibres(world: &World) -> Vec<usize> {
     (0..world.springs.len())
         .filter(|&index| world.springs[index].broken)
         .collect()
+}
+
+/// What torn fibre `index` is, the left fighter's or the other's, where, and whether he is down.
+pub(super) fn torn_where(world: &World, index: usize) -> String {
+    let point = world.points[world.springs[index].a];
+    let whose = ["the kicker's", "the other's"][usize::from(point.body)];
+    let place = fighter::sheet_name(point.sheet);
+    let layer = format!("{:?}", world.springs[index].layer).to_lowercase();
+    let fighter = usize::from(point.body);
+    let down = world.fighter_fallen(fighter) || world.knocked_out(fighter);
+    let state = if down { "down" } else { "on his feet" };
+    format!("{whose} {layer}, {place}, {state}")
 }
 
 fn kick_once(spacing: f64, meanwhile: Meanwhile, seed: usize) -> Kicked {
@@ -165,15 +177,7 @@ fn kick_once(spacing: f64, meanwhile: Meanwhile, seed: usize) -> Kicked {
         for index in torn_fibres(&world) {
             if !torn.contains(&index) {
                 torn.push(index);
-                let point = world.points[world.springs[index].a];
-                let whose = ["the kicker's", "the other's"][usize::from(point.body)];
-                let place = fighter::sheet_name(point.sheet);
-                let layer = format!("{:?}", world.springs[index].layer).to_lowercase();
-                let fighter = usize::from(point.body);
-                let down = world.fighter_fallen(fighter) || world.knocked_out(fighter);
-                let state = if down { "down" } else { "on his feet" };
-                out.torn
-                    .push((format!("{whose} {layer}, {place}, {state}"), since));
+                out.torn.push((torn_where(&world, index), since));
             }
         }
         if step == told + MOVED_BY {

@@ -27,6 +27,11 @@
 //! (`winded.rs`) and reddens his skin. What it does to him below the belt counts for nothing: it
 //! is a foul, and nothing there is hurt.
 //!
+//! That is the worst it does at any time until it is over. Until 2027-01-02 only the first quarter of
+//! a second from its landing on counted: but the leg of a fighter who stands over one on the floor lies
+//! in him as it sets off, touches him at once, and comes down on him half a second later, which hurt
+//! nobody. Where it first hurts him so late, or comes to his head, it lands anew (`World::kick_lands`).
+//!
 //! His arms, while he blocks, are met in the same way (`guard.rs`), each part of a leg once it is clear
 //! of both of them, and what it drives into them hurts them, and in part the body behind them.
 
@@ -45,15 +50,15 @@ const GOES_OUT: f64 = 0.4;
 /// the kick to have set off, and back within, both of them, for it to be over
 /// (`KICK_SET_OFF`, `KICK_BACK`); how long a kick waits for a foot to set off, and
 /// lasts at most, in seconds (`KICK_WAITS`, `KICK_MOST`).
-const SET_OFF: f64 = 0.08;
+pub(super) const SET_OFF: f64 = 0.08;
 pub(super) const BACK: f64 = 0.03;
 const WAITS: f64 = 0.6;
 pub(super) const MOST: f64 = 1.2;
 
 /// How long a blow lasts, in substeps (17 ms, `pair_env.BLOW_SUBSTEPS`), and for how many from
-/// its landing on what a kick does is measured (0.25 s, `KICK_SPAN`).
+/// its landing on a kick is one blow (0.25 s, `KICK_SPAN`): what hurts him first after that is another.
 const BLOW: usize = 4;
-const SPAN: usize = 60;
+pub(super) const SPAN: usize = 60;
 /// When in those a kick has done its worst, and his skin shows it (50 ms: nearly all of what it
 /// drives in comes in the first two blows' time).
 const SHOWS: usize = 12;
@@ -81,8 +86,10 @@ pub(super) struct Kick {
     /// far along it and beside it.
     landed: Option<f64>,
     place: Option<(usize, Vec2)>,
-    /// Whether it has hit the other's head.
-    headed: bool,
+    /// At which of its substeps it last came to the other's head, if it has.
+    headed: usize,
+    /// Whether it has landed anew, long after it first did.
+    again: bool,
     /// What it has pushed the other fighter away with since, in newton seconds.
     pushed: f64,
     /// The energy it has driven into his belly and chest since, and into him below the belt,
@@ -92,8 +99,12 @@ pub(super) struct Kick {
     past: [Driven; BLOW],
     most: Driven,
     counted: usize,
-    /// How fast the faster foot went over the last substep, in metres a second.
+    /// Over how many substeps it will have been counted when his skin shows it.
+    shows: usize,
+    /// How fast the faster foot went over the last substep, in metres a second, and over each of the
+    /// last few.
     foot_speed: f64,
+    lately: [f64; SHOWS],
     /// What each part of the legs meets by now, in the order of `KickShapes::legs`, and whether it
     /// meets his arms, should he block.
     meets: [Meets; PARTS],
@@ -174,7 +185,7 @@ impl Kick {
 
     /// Counts what it drove into him over one more substep.
     fn drives(&mut self, driven: Driven) {
-        if self.landed.is_none() || self.counted >= SPAN {
+        if self.landed.is_none() {
             return;
         }
         let at = self.counted % BLOW;
@@ -298,17 +309,20 @@ const TOUCHES: f64 = 1.0;
 
 /// What a kick does to the other fighter over a substep: its push along the way the kicker
 /// faces, in newtons, the power it drives into him, in watts, and which shape of his trunk a
-/// foot or a shin touches, where, and which part of the legs that is, and whether one touches
-/// his head; and the same of his arms that block: the power into each, and what touches which.
+/// foot or a shin touches, where, and which part of the legs that is, and the same where one touches
+/// his head; and of his arms that block: the power into each, and what touches which.
 #[derive(Clone, Copy, Debug, Default)]
 struct Push {
     away: f64,
     drives: Driven,
-    touches: Option<(usize, [f64; 2], usize)>,
-    head: bool,
+    touches: Option<Touch>,
+    head: Option<Touch>,
     into_arms: Driven,
-    arm: Option<(usize, [f64; 2], usize)>,
+    arm: Option<Touch>,
 }
+
+/// A shape of the one kicked, where it is touched, and by which part of the legs.
+type Touch = (usize, [f64; 2], usize);
 
 /// What the contacts of the step that `solved` just made say of the kick of fighter `f`,
 /// facing `facing`, with `mine` against the other's `theirs`.
@@ -357,8 +371,11 @@ fn push_of(
         }
         let part = mine.strikes(leg).filter(|_| along > 0.0);
         if let (Some(part), true) = (part, theirs.trunk.contains(&trunk)) {
-            push.touches = push.touches.or(Some((trunk, contact.place, part)));
-            push.head |= theirs.head.contains(&trunk);
+            let touch = Some((trunk, contact.place, part));
+            push.touches = push.touches.or(touch);
+            if theirs.head.contains(&trunk) {
+                push.head = push.head.or(touch);
+            }
         }
         if let (Some(part), true) = (part, arm.is_some()) {
             push.arm = push.arm.or(Some((trunk, contact.place, part)));
@@ -423,6 +440,15 @@ impl World {
         }
     }
 
+    /// How far over where it stands in the stance the higher foot of side-view fighter `body` is, in body
+    /// heights (`PairPractice.feet_up`).
+    pub(super) fn feet_up(&self, body: usize) -> f64 {
+        let feet = read_fighter(self, body).feet;
+        (0..2)
+            .map(|side| feet[side].1 - STANCE_FEET[side])
+            .fold(f64::MIN, f64::max)
+    }
+
     /// Follows fighter `body`'s kick, at the start of an action of its AI: over once a
     /// foot having set off is back down and both stand, or once it has waited, or lasted,
     /// too long.
@@ -431,10 +457,7 @@ impl World {
             return;
         };
         kick.age += action_seconds(self);
-        let feet = read_fighter(self, body).feet;
-        let up = (0..2)
-            .map(|side| feet[side].1 - STANCE_FEET[side])
-            .fold(f64::MIN, f64::max);
+        let up = self.feet_up(body);
         let over = if kick.set_off {
             up < BACK
         } else {
@@ -467,9 +490,11 @@ impl World {
                 let push = push_of(&one.solved, f, facing, &one.fighters[f].kick, &theirs.kick);
                 let fast = kick.foot_speed > LANDING_SPEED;
                 // (How hard it turns a head is measured from its first touch of it on, one
-                // that came up off his chest too.)
-                if push.head && fast && !kick.headed {
-                    kick.headed = true;
+                // that came up off his chest too, and from one that comes long after it.)
+                let now = kick.substeps + 1;
+                let comes = kick.headed == 0 || now >= kick.headed + SPAN;
+                if push.head.is_some() && fast && comes {
+                    kick.headed = now;
                     self.watch_blow(theirs.body);
                 }
                 let lands = push.touches.filter(|_| kick.landed.is_none() && fast);
@@ -477,38 +502,13 @@ impl World {
                 let stopped = (push.arm)
                     .filter(|_| lands.is_none() && kick.landed.is_none() && !kick.blocked && fast);
                 kick.blocked |= stopped.is_some();
-                if let Some((shape, place, part)) = lands.or(stopped) {
-                    let link = one.solved.fighters[g].model.shapes[shape].link;
+                if let Some(touch) = lands.or(stopped) {
+                    let bone = self.kick_lands(&one, [f, g], touch, kick.foot_speed, share);
                     if lands.is_some() {
                         kick.landed = Some(kick.age);
-                        kick.place = (theirs.bone_on(link))
-                            .map(|bone| (bone, self.place_on(bone, self.in_the_picture(place))));
+                        kick.shows = SHOWS;
+                        kick.place = bone;
                     }
-                    let struck = if theirs.kick.low.contains(&shape) {
-                        Struck::Low
-                    } else {
-                        (theirs.bone_on(link))
-                            .map_or(Struck::Body, |bone| self.part_of_fighter(theirs.body, bone))
-                    };
-                    let foot = &one.solved.fighters[f];
-                    // (Of the leg that touches: its heel.)
-                    let heel = one.fighters[f].kick.legs[part - part % LEG_PARTS + 2];
-                    let sole = foot.model.shapes[heel].link;
-                    let landed = LandedPunch {
-                        by: body,
-                        kind: PunchKind::Kick,
-                        on: theirs.body,
-                        struck,
-                        speed: kick.foot_speed,
-                        weight: 1.0 / foot.gives(sole, place, [facing, 0.0]).max(EPSILON),
-                        at: self.solver_progress - share,
-                    };
-                    self.landed_punches.push(landed);
-                    // The step's frame shows the foot as it touches him, as it does a fist
-                    // (`World::land_strikes`): what the substep began with.
-                    let mut moment = super::motion::MotionSnapshot::default();
-                    self.capture_motion_within_substep(0.0, &mut moment);
-                    self.show_touch(moment);
                 }
                 if kick.landed.is_some() {
                     kick.pushed += push.away * h;
@@ -521,11 +521,22 @@ impl World {
                 // What his arms stop of it goes on into the body behind them in part (`guard.rs`).
                 let by_his_arms = kick.arms_most[0] + kick.arms_most[1];
                 let through = self.materials.kick_through_arms * by_his_arms;
+                let (hurts, had_felt) = (self.materials.body_blow_felt, kick.felt);
                 kick.felt = kick.most[0] + through.min(self.materials.kick_through_most);
                 if kick.touched() {
                     self.strike_body(theirs.body, kick.felt, !touched);
                 }
-                if let (Some((bone, place)), true) = (kick.place, kick.counted == SHOWS) {
+                // Long after it first touched him it comes down on him, and lands anew, once.
+                kick.lately[kick.substeps % SHOWS] = kick.foot_speed;
+                let stamps = had_felt < hurts && kick.felt >= hurts;
+                let anew = (push.touches.filter(|_| stamps)).or(push.head.filter(|_| fast));
+                if let Some(touch) = anew.filter(|_| kick.counted > SPAN && !kick.again) {
+                    let came = kick.lately.into_iter().fold(0.0, f64::max);
+                    kick.again = true;
+                    kick.shows = kick.counted + SHOWS;
+                    kick.place = self.kick_lands(&one, [f, g], touch, came, share);
+                }
+                if let (Some((bone, place)), true) = (kick.place, kick.counted == kick.shows) {
                     self.bruise_by_kick(theirs.body, self.place_of(bone, place), kick.most[0]);
                 }
                 // Each part of the legs meets his trunk once it is clear of it, and his
@@ -561,6 +572,48 @@ impl World {
             self.set_kick(body, Some(kick));
         }
         self.one_skeleton = Some(one);
+    }
+}
+
+impl World {
+    /// The kick of fighter `f` of `one`, his foot coming at `speed`, lands on fighter `g`'s `touch` at the end of
+    /// the substep just solved, `share` of the step long: told as a punch's landing is
+    /// (`World::landed_punches`). Gives the bone that he has there, and where on it.
+    fn kick_lands(
+        &mut self,
+        one: &one_skeleton::OneSkeleton,
+        [f, g]: [usize; 2],
+        (shape, place, part): Touch,
+        speed: f64,
+        share: f64,
+    ) -> Option<(usize, Vec2)> {
+        let theirs = &one.fighters[g];
+        let bone = theirs.bone_on(one.solved.fighters[g].model.shapes[shape].link);
+        let struck = if theirs.kick.low.contains(&shape) {
+            Struck::Low
+        } else {
+            bone.map_or(Struck::Body, |bone| self.part_of_fighter(theirs.body, bone))
+        };
+        let foot = &one.solved.fighters[f];
+        // (Of the leg that touches: its heel.)
+        let heel = one.fighters[f].kick.legs[part - part % LEG_PARTS + 2];
+        let sole = foot.model.shapes[heel].link;
+        let landed = LandedPunch {
+            by: one.fighters[f].body,
+            kind: PunchKind::Kick,
+            on: theirs.body,
+            struck,
+            speed,
+            weight: 1.0 / (foot.gives(sole, place, [one.fighters[f].facing, 0.0])).max(EPSILON),
+            at: self.solver_progress - share,
+        };
+        self.landed_punches.push(landed);
+        // The step's frame shows the foot as it touches him, as it does a fist
+        // (`World::land_strikes`): what the substep began with.
+        let mut moment = super::motion::MotionSnapshot::default();
+        self.capture_motion_within_substep(0.0, &mut moment);
+        self.show_touch(moment);
+        bone.map(|bone| (bone, self.place_on(bone, self.in_the_picture(place))))
     }
 }
 
@@ -609,7 +662,8 @@ mod tests {
     }
 
     /// A kick's hit is the most energy it drives in within a blow's time, counted from its
-    /// landing on and for a quarter of a second.
+    /// landing on and for as long as it lasts: a leg that stood in one on the floor touches him as it
+    /// sets off, and comes down on him long after.
     #[test]
     fn a_kicks_hit_is_the_most_within_a_blows_time() {
         let mut kick = Kick::default();
@@ -630,7 +684,12 @@ mod tests {
         for _ in 0..SPAN {
             kick.drives([0.0; 2]);
         }
-        kick.drives([1000.0, 0.0]);
-        assert!((kick.seen().hit - 190.0).abs() < 1e-9, "a push long after");
+        kick.drives([150.0, 0.0]);
+        assert!(
+            (kick.seen().hit - 190.0).abs() < 1e-9,
+            "a softer one long after"
+        );
+        kick.drives([150.0, 0.0]);
+        assert!((kick.seen().hit - 300.0).abs() < 1e-9, "a harder one");
     }
 }
