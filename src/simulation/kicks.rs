@@ -28,7 +28,7 @@
 //! is a foul, and nothing there is hurt.
 //!
 //! His arms, while he blocks, are met in the same way (`guard.rs`), each part of a leg once it is clear
-//! of both of them, and what it drives into them hurts them.
+//! of both of them, and what it drives into them hurts them, and in part the body behind them.
 
 use super::fighter;
 use super::mover::LANDING_SPEED;
@@ -106,6 +106,9 @@ pub(super) struct Kick {
     arms_felt: Driven,
     substeps: usize,
     blocked: bool,
+    /// What of it all his belly and chest have felt, in joules: what it drove in there, and the share
+    /// of what his arms stopped that went on into them.
+    felt: f64,
 }
 
 /// Joules into the belly and the chest, and into what lies below the belt.
@@ -143,7 +146,13 @@ impl Kick {
             hit: self.most[0],
             low: self.most[1],
             into_arms: self.arms_most[0] + self.arms_most[1],
+            felt: self.felt,
         }
+    }
+
+    /// Whether it has done anything to him yet: landed on his body, or pressed on his arms.
+    fn touched(&self) -> bool {
+        self.landed.is_some() || self.arms_most[0] + self.arms_most[1] > TOUCHES
     }
 
     /// Counts what it drove into his arms over one more substep, and gives what each feels of it
@@ -283,6 +292,9 @@ impl KickShapes {
         (self.legs.iter().position(|&of| of == shape)).filter(|part| part % LEG_PARTS != 0)
     }
 }
+
+/// More than this, in joules, driven into his arms and a kick has touched him (`pair_env.KICK_TOUCHES`).
+const TOUCHES: f64 = 1.0;
 
 /// What a kick does to the other fighter over a substep: its push along the way the kicker
 /// faces, in newtons, the power it drives into him, in watts, and which shape of his trunk a
@@ -451,6 +463,7 @@ impl World {
             let other = (0..one.fighters.len()).find(|&other| other != f);
             if let Some(g) = other {
                 let theirs = &one.fighters[g];
+                let touched = kick.touched();
                 let push = push_of(&one.solved, f, facing, &one.fighters[f].kick, &theirs.kick);
                 let fast = kick.foot_speed > LANDING_SPEED;
                 // (How hard it turns a head is measured from its first touch of it on, one
@@ -505,8 +518,11 @@ impl World {
                 for (side, joules) in [Side::Lead, Side::Rear].into_iter().zip(feels) {
                     self.strike_arm(theirs.body, side, joules);
                 }
-                if kick.landed.is_some() {
-                    self.strike_body(theirs.body, kick.most[0], lands.is_some());
+                // What his arms stop of it goes on into the body behind them in part (`guard.rs`).
+                let by_his_arms = kick.arms_most[0] + kick.arms_most[1];
+                kick.felt = kick.most[0] + self.materials.kick_through_arms * by_his_arms;
+                if kick.touched() {
+                    self.strike_body(theirs.body, kick.felt, !touched);
                 }
                 if let (Some((bone, place)), true) = (kick.place, kick.counted == SHOWS) {
                     self.bruise_by_kick(theirs.body, self.place_of(bone, place), kick.most[0]);

@@ -553,6 +553,9 @@ pub struct Materials {
     /// can: he folds over it, and his legs go a moment later (`winded.rs`).
     pub body_blow_felt: f64,
     pub body_blow_full: f64,
+    /// The share of what a kick drives into the arms of a side-view fighter who blocks it that goes
+    /// on into his belly and chest behind them, and hurts him there as a kick does (`guard.rs`).
+    pub kick_through_arms: f64,
     /// How far each of the two neck joints of a fighter on a skeleton solved
     /// whole gives along the neck before it stops, either way, in millimetres
     /// (0: the 50 the practice's copy gives it, `PIN_ROOM` of `build_model.py`,
@@ -860,6 +863,7 @@ impl Default for Materials {
             rock_dazed_seconds: rocked::ROCK_DAZED_SECONDS,
             body_blow_felt: winded::FELT_JOULES,
             body_blow_full: winded::FULL_JOULES,
+            kick_through_arms: guard::KICK_THROUGH,
             neck_pin_room_mm: 0.0,
             skull_pivot_raise_mm: 0.0,
             neck_flesh_give: 0.0,

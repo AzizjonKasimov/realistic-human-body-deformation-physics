@@ -118,6 +118,11 @@ BLOCK_HELD = np.array([0.5, 3.0, 1.0, 2.0, 0.7, 2.5, 1.4, 0.9, 1.7, 1.2])
 # that are hit again and again sink, and nobody can stand behind them for a whole fight. An estimate: that arms and hands are
 # hurt by blocking is known (Gesslein et al. 2021, doi:10.1177/2325967120973996), how much strength a blow costs them is not.
 ARM_FULL, ARM_RECOVERS, ARM_LEAST = 200.0, 6.0, 0.15
+# And a kick is felt through them (the user, 2027-01-02: "I want kicks to have some effect even with a block, but block still
+# should help to some extent"): this share of what they stop of it goes on into the belly and the chest they lie on, and hurts
+# him, and costs and earns, as a kick there does (the engine's `guard::KICK_THROUGH`, which says why so much). A kick has
+# touched him once it has landed, or has driven more than `KICK_TOUCHES` joules into them.
+KICK_THROUGH, KICK_TOUCHES = 1.0 / 3.0, 1.0
 # Whether the AI picks the arm of each punch itself (`ppo.py --one-punch`; the user, 2027-01-01: "merge jab and cross buttons and
 # just allow AIs to punch with whichever arm is convenient at the moment"), by the last number of what it
 # does (`fighter_env.ARM`) as a punch's key takes effect, whichever of the two keys it was.
@@ -794,6 +799,8 @@ class Kick:
         # steps of a blow's time, the most within one, and what of that his arms have felt; and its physics steps so far.
         self.into_arms, self.arms_past = np.zeros(2), np.zeros((2, BLOW_SUBSTEPS))
         self.arms_most, self.arms_felt, self.age_steps = np.zeros(2), np.zeros(2), 0
+        # How long after the key the action began in which it first touched him, his arms too (`KICK_TOUCHES`).
+        self.touched_after = None
         # How far off him the nearer foot was at the key, and the share of that way it has come (paid, once).
         self.paid, self.off, self.out = 0.0, 0.0, 0.0
         # What of the harm it does him he has paid for (`HIT_COST`).
@@ -801,6 +808,11 @@ class Kick:
         self.counted, self.told = False, False
         # Whether it hurts him by now (`HURTS`).
         self.struck = False
+
+    @property
+    def felt(self) -> float:
+        """What of it all his belly and chest feel, in joules: the hit, and what goes on through his arms (`KICK_THROUGH`)."""
+        return self.hit + KICK_THROUGH * float(self.arms_most.sum())
 
 
 class HeadKick:
@@ -1374,6 +1386,8 @@ class PairPractice:
         kick.arms_past[:, kick.age_steps % BLOW_SUBSTEPS] = kick.into_arms
         kick.age_steps += 1
         kick.arms_most = np.maximum(kick.arms_most, kick.into_arms - before)
+        if kick.touched_after is None and (kick.landed_after is not None or kick.arms_most.sum() > KICK_TOUCHES):
+            kick.touched_after = kick.age
         if head and not kick.headed and s.foot_speed > LANDING_SPEED:
             kick.headed = True
             # (From this engine step's first physics step, as a fist's.)
@@ -1569,11 +1583,11 @@ class PairPractice:
             for blow in (*s.belly, s.rock):
                 blow[0] += ACTION_SECONDS
             kick = self.other(k).kick
-            if self.hurting and kick is not None and kick.landed_after is not None:
+            if self.hurting and kick is not None and kick.touched_after is not None:
                 if not kick.struck:
                     kick.struck = True
-                    s.belly = [[0.0, kick.hit], s.belly[0]]
-                s.belly[0][1] = max(s.belly[0][1], kick.hit)
+                    s.belly = [[0.0, kick.felt], s.belly[0]]
+                s.belly[0][1] = max(s.belly[0][1], kick.felt)
             if self.hurting and s.turned >= ROCK_EVEN_ODDS:
                 s.rock = [0.0, min(ROCK_DEPTH * s.turned / KNOCKOUT_TURN, 1.0)]
             s.limp_left = max(s.limp_left - ACTION_SECONDS, 0.0)
@@ -1814,8 +1828,8 @@ class PairPractice:
                 self.bodies_pass(down)
         # What the kicks to their bodies cost the two (`HIT_COST`).
         for s, o in zip(self.sides, self.sides[::-1]):
-            if s.kick is not None and s.kick.landed_after is not None:
-                harm = harm_share(s.kick.hit, s.kick.low)
+            if s.kick is not None and s.kick.touched_after is not None:
+                harm = harm_share(s.kick.felt, s.kick.low)
                 o.owed -= self.hit_cost * fe.LANDING_PAY * KICK_PAY * (harm - s.kick.cost)
                 s.kick.cost = harm
         pays, infos = [], []
@@ -1850,7 +1864,9 @@ class PairPractice:
             off = s.place - self.stands_at(k)
             if self.places:
                 share = place_share(off, punch is not None)
-                told = s.move in (fe.ADVANCE, fe.RETREAT)
+                # (One who blocks holds his ground. Costing him nothing, a school for blocks alone taught him to walk
+                # away backward behind his arms, out of reach of every blow: run block_e, 2027-01-02.)
+                told = s.move in (fe.ADVANCE, fe.RETREAT, BLOCKING)
                 task = paid + share - (self.place_cost * (1.0 - share) if told else 0.0)
             kick = s.kick
             if kick is not None:
@@ -1861,14 +1877,14 @@ class PairPractice:
                 gained = max(come - kick.out, 0.0)
                 kick.out += gained
                 paid += fe.LANDING_PAY * KICK_TOWARD_SHARE * gained * late(kick.age)
-                if kick.landed_after is not None:
-                    share = kick_share(kick.hit, kick.low, kick.foul, kick.over_him)
-                    paid += fe.LANDING_PAY * KICK_PAY * (share - kick.paid) * late(kick.landed_after)
+                if kick.touched_after is not None:
+                    share = kick_share(kick.felt, kick.low, kick.foul, kick.over_him)
+                    paid += fe.LANDING_PAY * KICK_PAY * (share - kick.paid) * late(kick.touched_after)
                     kick.paid = share
                     if kick.set_off and self.feet_up(s) < KICK_BACK and not (went[k] or fell[k]):
                         # Both feet stand again, and the kick is over (`_follow_kick`).
-                        earned = fe.LANDING_PAY * KICK_PAY * max(share, 0.0) * late(kick.landed_after)
-                        paid += earned * KICK_BACK_PAY * back_share(kick.age + ACTION_SECONDS - kick.landed_after)
+                        earned = fe.LANDING_PAY * KICK_PAY * max(share, 0.0) * late(kick.touched_after)
+                        paid += earned * KICK_BACK_PAY * back_share(kick.age + ACTION_SECONDS - kick.touched_after)
                 task = paid + 1.0
             weights = np.ones(JOINTS)
             if s.first_after_key:

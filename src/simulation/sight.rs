@@ -49,6 +49,9 @@ pub struct Kicking {
     pub low: f64,
     /// And into his arms, if he blocks it (`guard.rs`).
     pub into_arms: f64,
+    /// What of it all his belly and chest feel, and are hurt by: the hit, and the share of what his arms
+    /// stopped that goes on into them (`Materials::kick_through_arms`).
+    pub felt: f64,
 }
 
 /// A step a fighter is taking ([`Doing::step`]).

@@ -81,6 +81,7 @@ named_settings!(
     rock_dazed_seconds,
     body_blow_felt,
     body_blow_full,
+    kick_through_arms,
     neck_pin_room_mm,
     skull_pivot_raise_mm,
     neck_flesh_give,

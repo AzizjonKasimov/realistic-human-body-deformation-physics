@@ -17,6 +17,12 @@
 //! (Gesslein et al. 2021, doi:10.1177/2325967120973996: most hand injuries of taekwondo's
 //! fighters come of it); how much strength a blow costs an arm is not, so the numbers are the
 //! game's, the same as the practice's.
+//!
+//! And a kick is felt through them (the user, 2027-01-02: "I want kicks to have some effect even with
+//! a block, but block still should help to some extent"): a part of what they stop of it goes on into the
+//! belly they lie on ([`KICK_THROUGH`]), and hurts him as a kick there does (`winded.rs`). Seen from the
+//! side an arm and its own trunk lie over each other and never touch, so that a forearm driven back
+//! went through his belly, and of 40 hard kicks at one whose arms were fresh none did anything to him.
 
 use super::mover::side_of;
 use super::*;
@@ -28,6 +34,14 @@ use crate::profile::Side;
 const FULL_JOULES: f64 = 200.0;
 const RECOVERS: f64 = 6.0;
 const LEAST: f64 = 0.15;
+
+/// The share of the energy a kick drives into arms that block it which goes on into the trunk behind
+/// them (`Materials::kick_through_arms`, `pair_env.KICK_THROUGH`). An estimate, for nobody has measured
+/// how much of a kick gets through a guard (searched on 2027-01-02). The AI's hard kick comes at 14.6 m/s
+/// with 4.6 kg behind it and drives about 200 J into a belly with no arms before it, and 230 into arms that
+/// stop it, as a foot does that takes 4 kg along; the two go on at 7.8 m/s, and by the same reckoning
+/// drive 70 J into the belly behind: a third of what the arms took.
+pub(super) const KICK_THROUGH: f64 = 1.0 / 3.0;
 
 /// What a fighter's arms have left of their strength after what they stopped, the lead one's
 /// first: 1, all of it, down toward 0, the least.

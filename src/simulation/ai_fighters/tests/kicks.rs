@@ -3,8 +3,9 @@
 //! 2027-01-01, and `RP_TRIES=4` plays a quarter of them).
 //!
 //! From each of `SPACINGS` the left fighter is told one kick, at a fighter who stands
-//! still and at one who does as random keys tell him (`RandomMoves`), `RP_TRIES` times
-//! each (16), each a few steps later than the last; the 2.2 s after are watched.
+//! still, at one who blocks (`guard.rs`) and at one who does as random keys tell him
+//! (`RandomMoves`), `RP_TRIES` times each (16), each a few steps later than the last; the
+//! 2.2 s after are watched.
 
 use super::landings::segments_apart;
 use super::*;
@@ -16,6 +17,30 @@ use crate::simulation::side_fights::RandomMoves;
 /// How far apart the two stand, hips to hips, in body heights, as the first is told to
 /// kick, and too far for a kick to reach.
 const SPACINGS: [f64; 6] = [0.50, 0.55, 0.60, 0.65, 0.70, 0.90];
+
+/// What the one who is kicked does meanwhile: nothing, or he has held the block's key for
+/// `RAISED` steps, or he does as random keys tell him.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Meanwhile {
+    Stands,
+    Blocks,
+    Fights,
+}
+
+pub(super) const MEANWHILE: [Meanwhile; 3] =
+    [Meanwhile::Stands, Meanwhile::Blocks, Meanwhile::Fights];
+const RAISED: usize = 40;
+
+impl Meanwhile {
+    pub(super) fn told(self) -> &'static str {
+        match self {
+            Meanwhile::Stands => "stands",
+            Meanwhile::Blocks => "blocks",
+            Meanwhile::Fights => "fights",
+        }
+    }
+}
+
 /// How long a kick is watched, in steps, and when after its key it is seen how far it
 /// has moved the other.
 const WATCHED: usize = 132;
@@ -30,9 +55,13 @@ struct Kicked {
     /// The most it pushed him away with, in newton seconds, and how far he went.
     pushed: f64,
     moved: f64,
-    /// The energy it drove into his belly and chest, and into him below the belt, in joules.
+    /// The energy it drove into his belly and chest, into him below the belt, and into his arms if he
+    /// blocked, in joules.
     hit: f64,
     low: f64,
+    arms: f64,
+    /// What of all that his belly and chest felt, in joules (`Kicking::felt`).
+    felt: f64,
     /// How high its foot went, in body heights, and how long after its key it was down
     /// again, in seconds, if it was before the watch was over.
     up: f64,
@@ -52,6 +81,14 @@ struct Kicked {
     torn: Vec<(String, f64)>,
 }
 
+/// How much a blow of `joules` to the body hurts, as a share of what the hardest does
+/// (`World::hurts`, as built).
+pub(super) fn share_of_the_most(joules: f64) -> f64 {
+    let materials = Materials::default();
+    let (felt, full) = (materials.body_blow_felt, materials.body_blow_full);
+    ((joules - felt) / (full - felt)).clamp(0.0, 1.0)
+}
+
 /// Each torn fibre of the two fighters.
 fn torn_fibres(world: &World) -> Vec<usize> {
     (0..world.springs.len())
@@ -59,7 +96,7 @@ fn torn_fibres(world: &World) -> Vec<usize> {
         .collect()
 }
 
-fn kick_once(spacing: f64, fights: bool, seed: usize) -> Kicked {
+fn kick_once(spacing: f64, meanwhile: Meanwhile, seed: usize) -> Kicked {
     let mut world = fighters_at(spacing);
     let mut keys = RandomMoves::new(seed as u64 + 1);
     let told = 66 + 5 * seed;
@@ -69,10 +106,13 @@ fn kick_once(spacing: f64, fights: bool, seed: usize) -> Kicked {
     let mut torn = Vec::new();
     for step in 0..told + WATCHED {
         let mut moves = Vec::new();
-        if fights && step >= 60 {
+        if meanwhile == Meanwhile::Fights && step >= 60 {
             if let Some(made) = keys.next_step()[1] {
                 moves.push((1, made));
             }
+        }
+        if meanwhile == Meanwhile::Blocks && step + RAISED == told {
+            moves.push((1, Move::Block(true)));
         }
         if step == told {
             moves.push((0, Move::Kick));
@@ -99,6 +139,7 @@ fn kick_once(spacing: f64, fights: bool, seed: usize) -> Kicked {
         if let Some(kick) = world.fighter_doing(0).and_then(|doing| doing.kick) {
             out.pushed = out.pushed.max(kick.pushed);
             (out.hit, out.low) = (out.hit.max(kick.hit), out.low.max(kick.low));
+            (out.arms, out.felt) = (out.arms.max(kick.into_arms), out.felt.max(kick.felt));
             let overlap = world.debug.max_overlap_between_bodies * world.mm_per_px();
             out.deep = out.deep.max(overlap);
         }
@@ -142,13 +183,13 @@ fn print_ai_kicks() {
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(16usize);
-    let plays: Vec<(usize, bool, usize)> = (0..SPACINGS.len())
-        .flat_map(|at| [false, true].map(|fights| (at, fights)))
-        .flat_map(|(at, fights)| (0..tries).map(move |seed| (at, fights, seed)))
+    let plays: Vec<(usize, Meanwhile, usize)> = (0..SPACINGS.len())
+        .flat_map(|at| MEANWHILE.map(|meanwhile| (at, meanwhile)))
+        .flat_map(|(at, meanwhile)| (0..tries).map(move |seed| (at, meanwhile, seed)))
         .collect();
     let kicks = all_in_order(plays.len(), |index| {
-        let (at, fights, seed) = plays[index];
-        kick_once(SPACINGS[at], fights, seed)
+        let (at, meanwhile, seed) = plays[index];
+        kick_once(SPACINGS[at], meanwhile, seed)
     });
     let line = |name: String, of: &dyn Fn(usize) -> bool| {
         let these: Vec<Kicked> = (0..plays.len())
@@ -165,8 +206,18 @@ fn print_ai_kicks() {
         let down = |kick: &Kicked| kick.down.unwrap_or(WATCHED as f64 / 60.0);
         let on = |struck: Struck| landed.iter().filter(|kick| hit(kick).2 == struck).count();
         let low = landed.iter().filter(|kick| kick.low > kick.hit).count();
+        let felt = these.iter().filter(|kick| kick.felt >= 60.0).count();
+        let hurts = these
+            .iter()
+            .map(|kick| share_of_the_most(kick.felt))
+            .sum::<f64>();
+        let hurt = these.iter().filter(|kick| kick.hit >= 60.0).count();
+        let arms = these.iter().map(|kick| kick.arms).sum::<f64>() / these.len().max(1) as f64;
         println!(
-            "  {name:<22} lands {:3.0}% ({} body, {} of them below the belt, {} head) with {:3.0} J into the belly and chest and {:3.0} J below the belt, {:3.0} ms after its key at {:4.1} m/s, {:4.1} kg behind it, pushes {:4.0} N s, him {:+4.0} cm; the kicker falls {:3.0}%, he {:3.0}%; the foot {:.2} up and down again {:.2} s after its key, later than {:.1} s in {:3.0}%, {:3.0} mm deep at the most, {} fibres torn",
+            "  {name:<22} felt {:3.0}%, {:2.0}% of the most one can hurt, hurts {:3.0}%, lands {:3.0}% ({} body, {} of them below the belt, {} head) with {:3.0} J into the belly and chest and {:3.0} J below the belt ({arms:3.0} J into his arms, all kicks), {:3.0} ms after its key at {:4.1} m/s, {:4.1} kg behind it, pushes {:4.0} N s, him {:+4.0} cm; the kicker falls {:3.0}%, he {:3.0}%; the foot {:.2} up and down again {:.2} s after its key, later than {:.1} s in {:3.0}%, {:3.0} mm deep at the most, {} fibres torn",
+            share(felt),
+            100.0 * hurts / these.len().max(1) as f64,
+            share(hurt),
             share(landed.len()),
             on(Struck::Body) + on(Struck::Low),
             low,
@@ -193,16 +244,16 @@ fn print_ai_kicks() {
         line(format!("from {spacing:.2}"), &|index| plays[index].0 == at);
     }
     let near = |index: usize| SPACINGS[plays[index].0] < 0.75;
-    for fights in [false, true] {
+    for meanwhile in MEANWHILE {
         let all: Vec<&Kicked> = (0..plays.len())
-            .filter(|&index| near(index) && plays[index].1 == fights)
+            .filter(|&index| near(index) && plays[index].1 == meanwhile)
             .map(|index| &kicks[index])
             .collect();
         let stood: Vec<&&Kicked> = all.iter().filter(|kick| !kick.was_down).collect();
         let of = |is: &dyn Fn(&Kicked) -> bool| stood.iter().filter(|kick| is(kick)).count();
         println!(
             "  at one who {}: {} of {} kickers were down already as the key came; of the other {}, {} land, {} fall: {} knocked out, {} struck first, {} with no punch on them",
-            if fights { "fights" } else { "stands" },
+            meanwhile.told(),
             all.len() - stood.len(),
             all.len(),
             stood.len(),
@@ -213,12 +264,11 @@ fn print_ai_kicks() {
             of(&|kick| kick.kicker_fell && !kick.knocked_out && kick.struck == 0),
         );
     }
-    line("at one who stands".into(), &|index| {
-        near(index) && !plays[index].1
-    });
-    line("at one who fights".into(), &|index| {
-        near(index) && plays[index].1
-    });
+    for meanwhile in MEANWHILE {
+        line(format!("at one who {}", meanwhile.told()), &|index| {
+            near(index) && plays[index].1 == meanwhile
+        });
+    }
     let mut places: std::collections::BTreeMap<&str, (usize, Vec<usize>, f64)> =
         std::collections::BTreeMap::new();
     for (index, kick) in kicks.iter().enumerate() {
@@ -232,15 +282,13 @@ fn print_ai_kicks() {
         }
     }
     for (place, (count, of, since)) in places {
-        let standing = of.iter().filter(|&&index| !plays[index].1).count();
+        let standing = (of.iter())
+            .filter(|&&index| plays[index].1 == Meanwhile::Stands)
+            .count();
         let plays: Vec<String> = (of.iter().take(4))
             .map(|&index| {
-                let (at, fights, seed) = plays[index];
-                format!(
-                    "{:.2}{} {seed}",
-                    SPACINGS[at],
-                    if fights { " fights" } else { "" }
-                )
+                let (at, meanwhile, seed) = plays[index];
+                format!("{:.2} {} {seed}", SPACINGS[at], meanwhile.told())
             })
             .collect();
         println!(

@@ -1,13 +1,16 @@
 //! What a guard is worth (`guard.rs`): punches, kicks, or both by turns, hammered at a fighter who
-//! blocks and at one who only stands (`cargo test --release --lib print_ai_blocks -- --ignored
-//! --nocapture`, `RP_AIS=RUN\ais`, `RP_FIGHTS` of each, 16 as built, `RP_SECONDS` long, 8). The
-//! practice's `block_check.py` asks the same of its copy.
+//! only stands, at one who blocks, and at one who does as random keys tell him (`cargo test --release
+//! --lib print_ai_blocks -- --ignored --nocapture`, `RP_AIS=RUN\ais`, `RP_FIGHTS` of each, 16 as built,
+//! `RP_SECONDS` long, 8; `RP_ONLY=kicks` for one kind of blows, and `RP_EACH=1` for a line on each kick
+//! too). The practice's `block_check.py` asks the same of its copy.
 //!
 //! The left fighter steps into reach and strikes as soon as his last blow is over; the right one
-//! holds the block's key all the time, or does nothing.
+//! does nothing, holds the block's key all the time, or fights.
 
+use super::kicks::{share_of_the_most, Meanwhile, MEANWHILE};
 use super::*;
 use crate::simulation::on_all_cores::all_in_order;
+use crate::simulation::side_fights::RandomMoves;
 
 /// How near the striker comes to strike, hips to hips, in body heights, by what he strikes with.
 const NEAR: [(&str, f64); 3] = [("punches", 0.52), ("kicks", 0.62), ("both", 0.55)];
@@ -25,13 +28,16 @@ pub(super) struct Guarded {
     arms: u32,
     turned: f64,
     /// Kicks thrown, landed on his body, the energy driven in there, how many of them hurt, how many drove
-    /// 20 J or more in below his belt, and the energy driven into his arms.
+    /// 20 J or more in below his belt, and the energy driven into his arms; how many his body felt,
+    /// through his arms or not, and how much they hurt, added up, 1 the most one can.
     kicks: u32,
     landed: u32,
     joules: f64,
     hurt: u32,
     low: u32,
     into_arms: f64,
+    felt: u32,
+    hurts: f64,
     /// What his arms have left, added up over his seconds.
     left: f64,
 }
@@ -53,14 +59,18 @@ impl std::ops::Add for Guarded {
             hurt: self.hurt + other.hurt,
             low: self.low + other.low,
             into_arms: self.into_arms + other.into_arms,
+            felt: self.felt + other.felt,
+            hurts: self.hurts + other.hurts,
             left: self.left + other.left,
         }
     }
 }
 
-/// A fight `seconds` long in which the left fighter hammers `what` of [`NEAR`] at one who `blocks`, or
-/// stands.
-pub(super) fn hammered(what: usize, blocks: bool, seed: usize, seconds: usize) -> Guarded {
+/// A fight `seconds` long in which the left fighter hammers `what` of [`NEAR`] at one who does as
+/// `meanwhile` says.
+fn hammered(what: usize, meanwhile: Meanwhile, seed: usize, seconds: usize) -> Guarded {
+    let each = std::env::var("RP_EACH").is_ok();
+    let mut his_keys = RandomMoves::new(seed as u64 + 1);
     let mut world = fighters_at(0.60 + 0.02 * (seed % 8) as f64);
     let height = crate::world_frame().height;
     let mut out = Guarded::default();
@@ -73,8 +83,11 @@ pub(super) fn hammered(what: usize, blocks: bool, seed: usize, seconds: usize) -
         let doing = |body| world.fighter_doing(body).unwrap_or_default();
         let (me, him) = (doing(0), doing(1));
         let mut keys = Vec::new();
-        if step == 62 && blocks {
+        if step == 62 && meanwhile == Meanwhile::Blocks {
             keys.push((1, Move::Block(true)));
+        }
+        if step >= 62 && meanwhile == Meanwhile::Fights {
+            keys.extend(his_keys.next_step()[1].map(|made| (1, made)));
         }
         let free = me.punch.is_none() && me.kick.is_none() && !me.fallen && !him.fallen;
         if step >= 66 + 3 * (seed / 8 % 4) && free {
@@ -111,6 +124,22 @@ pub(super) fn hammered(what: usize, blocks: bool, seed: usize, seconds: usize) -
         let now = world.fighter_doing(0).and_then(|doing| doing.kick);
         if let Some(over) = kick.filter(|last| now.is_none_or(|now| now.age < last.age)) {
             out.into_arms += over.into_arms;
+            out.felt += u32::from(over.felt >= 60.0);
+            out.hurts += share_of_the_most(over.felt);
+            if each {
+                println!(
+                    "kick of {} at one who {}, fight {seed}, {:.2} s: {:.0} J into his body, {:.0} low, {:.0} into his arms, {:.0} felt; arms at {:.0}% after it{}",
+                    NEAR[what].0,
+                    meanwhile.told(),
+                    step as f64 / 60.0,
+                    over.hit,
+                    over.low,
+                    over.into_arms,
+                    over.felt,
+                    100.0 * world.arms_left(1),
+                    if world.fighter_fallen(1) { ", down" } else { "" }
+                );
+            }
             if over.landed {
                 out.landed += 1;
                 out.joules += over.hit;
@@ -145,13 +174,15 @@ fn told(sum: Guarded) -> String {
     }
     if sum.kicks > 0 {
         said.push(format!(
-            "{:3.0} kicks: {:3.0}% land with {:3.0} J, {:4.1} a minute hurt, {:3.1} low, {:3.0} J into his arms",
+            "{:3.0} kicks: {:3.0}% land with {:3.0} J, {:4.1} a minute hurt, {:3.1} low, {:3.0} J into his arms, {:3.0}% felt, {:4.1}% of the most one can hurt",
             f64::from(sum.kicks) / minutes,
             100.0 * of(f64::from(sum.landed), sum.kicks),
             of(sum.joules, sum.landed),
             f64::from(sum.hurt) / minutes,
             f64::from(sum.low) / minutes,
             of(sum.into_arms, sum.kicks),
+            100.0 * of(f64::from(sum.felt), sum.kicks),
+            100.0 * of(sum.hurts, sum.kicks),
         ));
     }
     format!(
@@ -162,6 +193,85 @@ fn told(sum: Guarded) -> String {
     )
 }
 
+/// What a kick did to the one it was thrown at.
+#[derive(Clone, Copy, Debug)]
+struct Done {
+    /// What his belly and chest felt of it, in joules, the least his arms had left of their strength in the
+    /// two seconds after its key, and whether he went down in them.
+    felt: f64,
+    arms: f64,
+    down: bool,
+}
+
+/// What each of ten kicks did, from where a kick lands, to one who has just raised his arms to block, or
+/// to one who takes them as they come.
+fn ten_kicks(blocks: bool) -> Vec<Done> {
+    all_in_order(10, |index| {
+        let mut world = fighters_at([0.55, 0.60][index % 2]);
+        world.overlook_kicks(1, !blocks);
+        let told = 106 + 5 * (index / 2);
+        let mut done = Done {
+            felt: 0.0,
+            arms: 1.0,
+            down: false,
+        };
+        for step in 0..told + 120 {
+            let mut keys = Vec::new();
+            if blocks && step + 40 == told {
+                keys.push((1, Move::Block(true)));
+            }
+            if step == told {
+                keys.push((0, Move::Kick));
+            }
+            step_world(&mut world, &keys);
+            if let Some(kick) = world.fighter_doing(0).and_then(|doing| doing.kick) {
+                done.felt = done.felt.max(kick.felt);
+            }
+            done.arms = done.arms.min(world.arms_left(1));
+            done.down |= world.fighter_fallen(1);
+        }
+        done
+    })
+}
+
+/// A kick does something through a block, and far less than without one (the user, 2027-01-02: "I want
+/// kicks to have some effect even with a block, but block still should help to some extent"): each of ten
+/// hard kicks at fresh arms leaves them weaker, the hardest of them are felt in the belly behind, and
+/// together they hurt less than a third as much as ten that nothing stops, and put him down less than
+/// half as often (1 of 10, and 6 of 10, as it was written).
+#[test]
+fn a_kick_is_felt_through_a_block_and_hurts_far_less() {
+    let (blocked, clean) = (ten_kicks(true), ten_kicks(false));
+    for (name, kicks) in [("blocked", &blocked), ("clean", &clean)] {
+        for kick in kicks {
+            println!("{name}: {kick:.2?}");
+        }
+    }
+    let hurts =
+        |kicks: &[Done]| -> f64 { kicks.iter().map(|kick| share_of_the_most(kick.felt)).sum() };
+    for (index, kick) in blocked.iter().enumerate() {
+        assert!(
+            kick.arms < 0.9,
+            "kick {index} cost his arms nothing: {kick:.2?}"
+        );
+    }
+    let downs = |kicks: &[Done]| kicks.iter().filter(|kick| kick.down).count();
+    assert!(
+        2 * downs(&blocked) < downs(&clean),
+        "{} blocked kicks put him down, and {} clean ones",
+        downs(&blocked),
+        downs(&clean)
+    );
+    let felt = blocked.iter().filter(|kick| kick.felt > 60.0).count();
+    assert!(felt >= 3, "{felt} of 10 blocked kicks were felt");
+    assert!(
+        hurts(&blocked) < hurts(&clean) / 3.0,
+        "blocked kicks hurt {:.2} in all, clean ones {:.2}",
+        hurts(&blocked),
+        hurts(&clean)
+    );
+}
+
 #[test]
 #[ignore = "prints what a guard is worth; run with --ignored --nocapture"]
 fn print_ai_blocks() {
@@ -169,20 +279,24 @@ fn print_ai_blocks() {
         std::env::var(name).map_or(built, |value| value.parse().expect("a number"))
     };
     let (fights, seconds) = (number("RP_FIGHTS", 16), number("RP_SECONDS", 8));
-    let kinds = 2 * NEAR.len();
-    let each = all_in_order(kinds * fights, |index| {
-        let (kind, seed) = (index / fights, index % fights);
-        hammered(kind / 2, kind % 2 == 1, seed, seconds)
+    let only = std::env::var("RP_ONLY").ok();
+    let kinds: Vec<(usize, Meanwhile)> = (0..NEAR.len())
+        .filter(|&what| only.as_deref().is_none_or(|only| only == NEAR[what].0))
+        .flat_map(|what| MEANWHILE.map(|meanwhile| (what, meanwhile)))
+        .collect();
+    let each = all_in_order(kinds.len() * fights, |index| {
+        let (what, meanwhile) = kinds[index / fights];
+        hammered(what, meanwhile, index % fights, seconds)
     });
-    for (kind, fights) in each.chunks(fights).enumerate() {
+    for (&(what, meanwhile), fights) in kinds.iter().zip(each.chunks(fights)) {
         let sum = fights
             .iter()
             .copied()
             .fold(Guarded::default(), |a, b| a + b);
         println!(
             "{:7} at one who {}: {}",
-            NEAR[kind / 2].0,
-            if kind % 2 == 1 { "blocks" } else { "stands" },
+            NEAR[what].0,
+            meanwhile.told(),
             told(sum)
         );
     }

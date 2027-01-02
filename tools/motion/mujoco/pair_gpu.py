@@ -105,7 +105,7 @@ STATE = ("p_guard", "p_set_off", "p_thrown", "p_bent_back", "p_back_paid", "p_co
          "k_age", "k_set_off", "k_paid", "k_cost", "k_out", "k_off", "k_counted", "k_told", "k_landed_after", "since_kick",
          "since_kicked", "kick_hurts", "hurting", "belly_since", "belly_joules", "rock_since", "rock_depth", "up_whole",
          "down_whole", "left_whole", "block_left", "guards", "arms_left", "k_arms_felt", "passing", "limp_left",
-         "near_him", "k_over", "p_over", "p_off", "p_come", "knock_in", "knock_limp", "knock_back")
+         "near_him", "k_over", "p_over", "p_off", "p_come", "knock_in", "knock_limp", "knock_back", "k_touched", "k_touched_after")
 
 PI = wp.constant(math.pi)
 TWO_PI = wp.constant(2.0 * math.pi)
@@ -1446,6 +1446,7 @@ class PairGpu:
         self.shove_in, self.shove_left = z(dtype=f64), z(dtype=torch.long)
         self.p_age, self.p_landed_after = z(dtype=f64), z(dtype=f64)
         self.k_age, self.k_landed_after = z(dtype=f64), z(dtype=f64)
+        self.k_touched, self.k_touched_after = z(dtype=torch.bool), z(dtype=f64)
         self.k_set_off, self.k_counted, self.k_told = z(dtype=torch.bool), z(dtype=torch.bool), z(dtype=torch.bool)
         self.k_paid, self.k_cost, self.k_out, self.k_off = z(), z(), z(), z()
         # What hurts each (`pair_env.HURTS`): whether its kick hurts the other by now, whether blows hurt in the
@@ -2144,6 +2145,9 @@ class PairGpu:
         if self.kicks:
             landed = s["k_landed_sub"] >= 0
             self.k_landed_after = torch.where(landed, self.k_age, self.k_landed_after)
+            touches = kick & ((s["k_landed"] > 0) | (s["k_most"][..., 2:].sum(-1) > pe.KICK_TOUCHES)) & ~self.k_touched
+            self.k_touched_after = torch.where(touches, self.k_age, self.k_touched_after)
+            self.k_touched = self.k_touched | touches
             self.since_kicked = torch.where(landed.flip(1), 0.0, self.since_kicked)
             goes = kick & (self.k_age < pe.KICK_EFFORT_FREE)
             free, arms_free = free | goes, arms_free | goes[..., None]
@@ -2222,6 +2226,11 @@ class PairGpu:
         return self._after(actions, hips_x_before, punch, hand, hand_row, effort, guard, unasked,
                            body_x_before, tiring, kick)
 
+    def _kicks_felt(self) -> torch.Tensor:
+        """`pair_env.Kick.felt` of each fighter's kick."""
+        most = self.s["k_most"]
+        return most[..., 0] + pe.KICK_THROUGH * most[..., 2:].sum(-1)
+
     def _blow_hurts(self) -> torch.Tensor:
         """`pair_env.blow_hurts` of each kick to each body."""
         return ((self.belly_joules - pe.BODY_FELT) / (pe.BODY_FULL - pe.BODY_FELT)).clamp(0.0, 1.0)
@@ -2263,10 +2272,10 @@ class PairGpu:
         self.belly_since, self.rock_since = self.belly_since + A, self.rock_since + A
         world = self.hurting[:, None]
         if self.kicks:
-            landed = kick & (s["k_landed"] > 0) & world
-            new, goes_on = (landed & ~self.kick_hurts).flip(1), landed.flip(1)
-            self.kick_hurts = self.kick_hurts | landed
-            drove = s["k_most"][..., 0].flip(1)
+            touched = kick & self.k_touched & world
+            new, goes_on = (touched & ~self.kick_hurts).flip(1), touched.flip(1)
+            self.kick_hurts = self.kick_hurts | touched
+            drove = self._kicks_felt().flip(1)
             since, joules = self.belly_since, self.belly_joules
             last = torch.where(new, drove, torch.where(goes_on, torch.maximum(joules[..., 0], drove), joules[..., 0]))
             self.belly_since = torch.stack([torch.where(new, 0.0, since[..., 0]), torch.where(new, since[..., 0], since[..., 1])], dim=-1)
@@ -2342,9 +2351,10 @@ class PairGpu:
         s["owed"].zero_()
         if self.kicks:
             # What the kicks to their bodies cost the two (`pair_env.HIT_COST`).
-            landed = kick & (s["k_landed"] > 0)
-            drove = (s["k_most"] / pe.KICK_FULL_HIT).clamp(0.0, pe.KICK_HARDEST)
-            harm = torch.where(landed, drove[..., 0] + pe.LOW_COST * drove[..., 1], self.k_cost)
+            landed, touched = kick & (s["k_landed"] > 0), kick & self.k_touched
+            hit = (self._kicks_felt() / pe.KICK_FULL_HIT).clamp(0.0, pe.KICK_HARDEST)
+            low = (s["k_most"][..., 1] / pe.KICK_FULL_HIT).clamp(0.0, pe.KICK_HARDEST)
+            harm = torch.where(touched, hit + pe.LOW_COST * low, self.k_cost)
             paid = paid - self.hit_cost * fe.LANDING_PAY * pe.KICK_PAY * (harm - self.k_cost).flip(1)
             self.k_cost = harm
         out = reach.gather(2, hand_row[..., None])[..., 0] - self.p_guard
@@ -2371,7 +2381,7 @@ class PairGpu:
             free = torch.where(punch, pe.PLACE_FREE_PUNCHING, pe.PLACE_FREE)
             miss = (off.abs() - free).clamp(min=0.0) / pe.PLACE_WIDTH
             share = 1.0 / (1.0 + miss * miss)
-            told = (self.move == fe.ADVANCE) | (self.move == fe.RETREAT)
+            told = (self.move == fe.ADVANCE) | (self.move == fe.RETREAT) | (self.move == fe.BLOCKING)
             task = paid + share - torch.where(told, self.place_cost * (1.0 - share), 0.0)
         if self.kicks:
             # The damage it does, and how near a foot comes to him (`pair_env.KICK_FULL_HIT`, `KICK_TOWARD_SHARE`).
@@ -2382,17 +2392,16 @@ class PairGpu:
             paid = paid + fe.LANDING_PAY * self.kick_toward * gained * late(self.k_age)
             # (`pair_env.kick_share`.)
             fair = (1.0 - s["k_fouled"] / pe.FOUL).clamp(0.0, 1.0)
-            earns = torch.where(self.k_over, drove[..., 0] - pe.LOW_COST_DOWN * drove[..., 1],
-                                drove[..., 0] * fair - pe.LOW_COST * drove[..., 1])
-            share = torch.where(landed, earns, self.k_paid)
-            paid = paid + torch.where(landed, fe.LANDING_PAY * pe.KICK_PAY * (share - self.k_paid) * late(self.k_landed_after), 0.0)
+            earns = torch.where(self.k_over, hit - pe.LOW_COST_DOWN * low, hit * fair - pe.LOW_COST * low)
+            share = torch.where(touched, earns, self.k_paid)
+            paid = paid + torch.where(touched, fe.LANDING_PAY * pe.KICK_PAY * (share - self.k_paid) * late(self.k_touched_after), 0.0)
             self.k_paid = share
             # Both feet stand again, and the kick is over (`_follow_kick`): soon after the hit, it earns a share
             # of what that did (`pair_env.KICK_BACK_PAY`).
-            stands = landed & self.k_set_off & (self._feet_up(X) < pe.KICK_BACK) & ~(went | fell)
-            since = self.k_age + A - self.k_landed_after
+            stands = touched & self.k_set_off & (self._feet_up(X) < pe.KICK_BACK) & ~(went | fell)
+            since = self.k_age + A - self.k_touched_after
             soon = ((fe.BACK_LATE - since) / (fe.BACK_LATE - fe.BACK_SOON)).clamp(0.0, 1.0).float()
-            earned = fe.LANDING_PAY * pe.KICK_PAY * share.clamp(min=0.0) * late(self.k_landed_after)
+            earned = fe.LANDING_PAY * pe.KICK_PAY * share.clamp(min=0.0) * late(self.k_touched_after)
             paid = paid + torch.where(stands, earned * pe.KICK_BACK_PAY * soon, 0.0)
             task = torch.where(kick, paid + 1.0, task)
         weights = torch.where(self.first[..., None], 0.0,
@@ -2668,6 +2677,7 @@ class PairGpu:
             self.kick_hurts = self.kick_hurts & fresh
             self.k_age = torch.where(kicks, 0.0, self.k_age)
             self.k_landed_after = torch.where(kicks, 0.0, self.k_landed_after)
+            self.k_touched, self.k_touched_after = self.k_touched & fresh, torch.where(kicks, 0.0, self.k_touched_after)
             self.k_paid, self.k_out = torch.where(kicks, 0.0, self.k_paid), torch.where(kicks, 0.0, self.k_out)
             self.k_cost = torch.where(kicks, 0.0, self.k_cost)
             self.k_over = torch.where(kicks, self.floored.flip(1), self.k_over)

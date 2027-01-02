@@ -7,8 +7,9 @@ In every world the second fighter, moved by `--striker` (default: the first AI n
 his last blow is over, with punches, with kicks, or with both by turns; the first, moved by each AI in turn, holds the block's key all
 the time (`pair_env.BLOCKS`), or, for what it saves, nothing. Blows hurt as in the game (`pair_env.HURTS`). It tells, for a minute of
 his on his feet, how many punches land on his head and how hard they turn it, how many his arms stop, how many kicks drive
-enough into his belly or chest to hurt and how much those that land drive in, how much goes into his arms, how often he goes
-down, and how much strength his arms have left. `--held S` has the block's key let go for half a second after every S seconds.
+enough into his belly or chest to hurt and how much those that land drive in, how much goes into his arms, how many he feels,
+through his arms too (`pair_env.KICK_THROUGH`), and how much a kick hurts on average, as a share of what the hardest one does,
+how often he goes down, how much strength his arms have left, and how far he stands off the place where the key found him. `--held S` has the block's key let go for half a second after every S seconds.
 
 An AI named `RUN\\policy.pt+SCHOOL\\policy.pt` is the first with what the second, a learner for the block alone
 (`ppo.py --block-school`), answers while it blocks. About 10 seconds an AI.
@@ -81,9 +82,13 @@ def strikes_at(copies, his, strikers, what: str, blocks: bool, actions: int, hel
         add("hurt", (over & (landed > 0) & (hit >= pe.BODY_FELT)).sum())
         add("low", (over & (landed > 0) & (low >= 20.0)).sum())
         add("arms", torch.where(over, sum(arms), 0.0).sum())
+        felt = hit + pe.KICK_THROUGH * sum(arms)
+        add("felt", (over & (felt >= pe.BODY_FELT)).sum())
+        add("hurts", torch.where(over, ((felt - pe.BODY_FELT) / (pe.BODY_FULL - pe.BODY_FELT)).clamp(0.0, 1.0), 0.0).sum())
         add("downs", (copies.floored[:, 0] & ~down).sum())
         add("left", copies.arms_left[:, 0][up].mean(-1).sum())
         add("ups", up.sum())
+        add("off", (copies.place - copies._stands_at(copies.t_xpos))[:, 0][up].abs().sum())
         add("lean", obs[first][up, fe.LEANS + 1].sum())
         add("hips", obs[first][up, fe.HIPS].sum())
     return count
@@ -98,9 +103,10 @@ def told(c: dict[str, float]) -> str:
                     f"({c['hard'] / m:4.1f} a minute over 15), {100 * of(c['stopped'], c['punches']):3.0f}% stopped by his arms")
     if c["kicks"]:
         said.append(f"{c['kicks'] / m:3.0f} kicks: {100 * of(c['landed'], c['kicks']):3.0f}% land with {of(c['joules'], c['landed']):3.0f} J, {c['hurt'] / m:4.1f} a minute hurt, "
-                    f"{c['low'] / m:3.1f} low, {of(c['arms'], c['kicks']):3.0f} J into his arms")
+                    f"{c['low'] / m:3.1f} low, {of(c['arms'], c['kicks']):3.0f} J into his arms, {100 * of(c['felt'], c['kicks']):3.0f}% felt, "
+                    f"{100 * of(c['hurts'], c['kicks']):4.1f}% of the most one can hurt")
     return (f"{'; '.join(said)}; he goes down {c['downs'] / m:4.1f} times a minute; arms at {100 * c['left'] / c['ups']:3.0f}%, "
-            f"chest {np.degrees(c['lean'] / c['ups']):+.0f} degrees, hips {c['hips'] / c['ups']:.2f}")
+            f"chest {np.degrees(c['lean'] / c['ups']):+.0f} degrees, hips {c['hips'] / c['ups']:.2f}, {c['off'] / c['ups']:.2f} off his place")
 
 
 def main() -> None:
