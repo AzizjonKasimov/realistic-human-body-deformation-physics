@@ -39,12 +39,13 @@ const LEAST: f64 = 0.15;
 /// them, and the most that does, in joules (`Materials::kick_through_arms`, `kick_through_most`;
 /// `pair_env.KICK_THROUGH`). The game's own numbers, for nobody has measured how much of a kick gets
 /// through a guard (searched on 2027-01-02); a foot with 4.6 kg behind it that drove 200 J into a bare
-/// belly would bring 70 to 110 to one behind two forearms that lie on it, by the weight it takes along. So
-/// the hard kicks are felt through a block, from 60 J on, the weak ones are not, and none hurts him much by
-/// that alone. At a half, a block saved him nothing from a kick thrown from too near, as many of the game's
-/// are: the arms meet a foot where it is fastest, and take more from it than his belly would have (129 J,
-/// and 74). And an arm that swings at a foot meets it faster than the foot comes: of 377 blocked kicks 25 drove 300 J or
-/// more into the arms, and up to 918, which no kick brings, hence the most.
+/// belly would bring 70 to 110 to one behind two forearms that lie on it, by the weight it takes along.
+/// So the hard kicks are felt through a block, from 60 J on, the weak ones are not, and none hurts him
+/// much by that alone. At a half, a block saved him nothing from a kick thrown from too near, as many of
+/// the game's are: the arms meet a foot where it is fastest, and take more from it than his belly would
+/// have (129 J, and 74). And an arm that swings at a foot meets it faster than the foot comes: of 377
+/// blocked kicks 25 drove 300 J or more into the arms, and up to 918, which no kick brings, hence the
+/// most.
 pub(super) const KICK_THROUGH: f64 = 0.4;
 pub(super) const KICK_THROUGH_MOST: f64 = 90.0;
 
