@@ -148,9 +148,11 @@ impl World {
     /// long begins, from how its skull turned over the last, `since` seconds
     /// after it last did, a step's usual substep: a fighter whose head a blow
     /// turns past `Materials::knockout_turn` or `Materials::knockout_spin` is
-    /// knocked out. One who is down goes out only by a punch or a tool that
-    /// has just struck his head (`World::blow_watched`): his own fall turns it
-    /// as fast.
+    /// knocked out. He goes out only by a punch, a kick or a tool that has just
+    /// struck his head (`World::blow_watched`), as his AI's practice has it: his own
+    /// fall turns it as fast, and so, now and then, do his own moves. Until 2027-01-02
+    /// those of one on his feet counted, and once in 32 fighter-minutes of random fights
+    /// one fell down out with nobody near his head (`print_head_turning`).
     pub(super) fn watch_heads(&mut self, h: f64, since: f64) {
         let (turn_limit, spin_limit) = (self.materials.knockout_turn, self.materials.knockout_spin);
         for body in 0..self.bodies.len() {
@@ -164,7 +166,7 @@ impl World {
             let spin =
                 wrap_angle(angle(bone.a, bone.b) - angle(bone.previous_a, bone.previous_b)) / h;
             let (jolt, change) = self.bodies[body].head.watch(spin, since);
-            let struck = !self.fighter_fallen(body) || self.blow_watched(body);
+            let struck = self.blow_watched(body);
             if !self.bodies[body].head.knocked_out && struck {
                 if change > turn_limit {
                     self.knock_out(body, Measure::Turn, change, turn_limit);
@@ -431,7 +433,8 @@ pub(super) mod tests {
 
     /// A head whose turning a blow changes by more than a knockout takes,
     /// within the blow, or faster than one takes from one substep to the
-    /// next, is knocked out, and one turned a little less is not.
+    /// next, is knocked out, and one turned a little less is not; nor is one that
+    /// turns as far with no blow on it, as a fighter's own moves now and then do.
     #[test]
     fn a_head_turned_past_either_limit_is_knocked_out() {
         let h = Materials::default().fixed_dt / Materials::default().substeps as f64;
@@ -442,6 +445,10 @@ pub(super) mod tests {
             world.watch_heads(h, h);
             let now = world.bodies[1].head.recent[BLOW_SUBSTEPS - 1];
             world.bodies[1].head.recent = [now - share * KNOCKOUT_TURN; BLOW_SUBSTEPS];
+            let mut alone = world.clone();
+            alone.watch_heads(h, h);
+            assert!(!alone.knocked_out(1), "his own move knocked him out");
+            world.watch_blow(1);
             world.watch_heads(h, h);
             assert_eq!(
                 world.knocked_out(1),
@@ -455,6 +462,7 @@ pub(super) mod tests {
             world.watch_heads(h, h);
             let now = world.bodies[1].head.recent[BLOW_SUBSTEPS - 1];
             world.bodies[1].head.recent = [now - share * KNOCKOUT_SPIN * h; BLOW_SUBSTEPS];
+            world.watch_blow(1);
             world.watch_heads(h, h);
             assert_eq!(
                 world.knocked_out(1),

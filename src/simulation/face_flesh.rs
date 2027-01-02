@@ -338,7 +338,8 @@ mod tests {
     /// blow from a fighter's own moves (`knockout::FELT`): over random fights,
     /// the most a head's turning changed within a blow's time, on each step with
     /// no punch landed on it in the last half second, and over the six steps
-    /// after each punch that did. `RP_FIGHTS` for more than eight.
+    /// after each punch that did; the most of all; and how often a fighter went out with no blow on
+    /// his head in the last half second. `RP_FIGHTS` for more than eight.
     #[test]
     #[ignore = "prints how suddenly heads turn in random fights"]
     fn print_head_turning() {
@@ -350,6 +351,7 @@ mod tests {
             let mut moves = RandomMoves::new(index as u64 + 1);
             let mut since = [10_000; 2];
             let (mut own, mut struck) = (Vec::new(), Vec::new());
+            let (mut by_itself, mut was_out) = (0, [false; 2]);
             for _ in 0..1200 {
                 let mut input = InputState::default();
                 for (body, made) in moves.next_step().into_iter().enumerate() {
@@ -373,10 +375,13 @@ mod tests {
                     } else if *since > 30 && !world.fighter_fallen(body) {
                         own.push(most - least);
                     }
+                    let out = world.knocked_out(body);
+                    by_itself += u32::from(out && !was_out[body] && *since > 30);
+                    was_out[body] = out;
                     *since += 1;
                 }
             }
-            (own, struck)
+            (own, struck, by_itself)
         });
         for (name, turns) in [
             (
@@ -389,15 +394,20 @@ mod tests {
             ),
         ] {
             print!("{} {name}:", turns.len());
-            for change in [2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0] {
+            for change in [2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 15.0, 20.0, 25.0, 30.0] {
                 let more = turns.iter().filter(|&&&turn| turn > change).count();
                 print!(
                     "  >{change} {:.2}%",
                     100.0 * more as f64 / turns.len().max(1) as f64
                 );
             }
-            println!();
+            println!(
+                "; the most {:.1}",
+                turns.iter().fold(0.0, |most, &&turn| f64::max(most, turn))
+            );
         }
+        let by_itself: u32 = told.iter().map(|one| one.2).sum();
+        println!("went out with no blow on the head: {by_itself} times");
     }
 
     /// Where the skin of the head and the throat tears in random fights, and how

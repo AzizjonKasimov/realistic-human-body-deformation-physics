@@ -15,9 +15,10 @@ fn part(name: &str) -> usize {
 
 /// Two fighters in the middle of a fight, their AIs shown each other's body
 /// and told of no place of their own, `steps` steps in: both walking in, then
-/// punching at each other.
+/// punching at each other, on their feet all the while: nobody goes out by a punch.
 fn fight(steps: usize) -> World {
     let mut world = fighters_at(0.6);
+    world.materials.knockout_turn = f64::INFINITY;
     world.materials.ai_sees_body = true;
     world.materials.ai_keeps_place = false;
     for step in 0..steps {

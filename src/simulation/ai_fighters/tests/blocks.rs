@@ -197,21 +197,24 @@ fn told(sum: Guarded) -> String {
 /// What a kick did to the one it was thrown at.
 #[derive(Clone, Copy, Debug)]
 struct Done {
-    /// What his belly and chest felt of it, in joules, the least his arms had left of their strength in the
-    /// two seconds after its key, and whether he went down in them.
+    /// What it drove into his arms and what his belly and chest felt of it, in joules, the least his arms had
+    /// left of their strength in the two seconds after its key, and whether he went down in them.
+    into_arms: f64,
     felt: f64,
     arms: f64,
     down: bool,
 }
 
 /// What each of ten kicks did, from where a kick lands, to one who has just raised his arms to block, or
-/// to one who takes them as they come.
+/// to one who takes them as they come. (One who blocks has to see them come, to bring his arms down to them;
+/// and now and then he leans out of the way of one.)
 fn ten_kicks(blocks: bool) -> Vec<Done> {
     all_in_order(10, |index| {
-        let mut world = fighters_at([0.55, 0.60][index % 2]);
+        let mut world = fighters_at([0.50, 0.55][index % 2]);
         world.overlook_kicks(1, !blocks);
         let told = 106 + 5 * (index / 2);
         let mut done = Done {
+            into_arms: 0.0,
             felt: 0.0,
             arms: 1.0,
             down: false,
@@ -226,6 +229,7 @@ fn ten_kicks(blocks: bool) -> Vec<Done> {
             }
             step_world(&mut world, &keys);
             if let Some(kick) = world.fighter_doing(0).and_then(|doing| doing.kick) {
+                done.into_arms = done.into_arms.max(kick.into_arms);
                 done.felt = done.felt.max(kick.felt);
             }
             done.arms = done.arms.min(world.arms_left(1));
@@ -236,10 +240,10 @@ fn ten_kicks(blocks: bool) -> Vec<Done> {
 }
 
 /// A kick does something through a block, and far less than without one (the user, 2027-01-02: "I want
-/// kicks to have some effect even with a block, but block still should help to some extent"): each of ten
-/// hard kicks at fresh arms leaves them weaker, the hardest of them are felt in the belly behind, and
-/// together they hurt less than a third as much as ten that nothing stops, and put him down less than
-/// half as often (none of 10, and 6 of 10, as it was written).
+/// kicks to have some effect even with a block, but block still should help to some extent"): of ten
+/// hard kicks at fresh arms eight or more come to them, and each of those leaves them weaker, the hardest are
+/// felt in the belly behind, and together the ten hurt less than a third as much as ten that nothing stops; and
+/// none of them puts him down.
 #[test]
 fn a_kick_is_felt_through_a_block_and_hurts_far_less() {
     let (blocked, clean) = (ten_kicks(true), ten_kicks(false));
@@ -250,17 +254,20 @@ fn a_kick_is_felt_through_a_block_and_hurts_far_less() {
     }
     let hurts =
         |kicks: &[Done]| -> f64 { kicks.iter().map(|kick| share_of_the_most(kick.felt)).sum() };
-    for (index, kick) in blocked.iter().enumerate() {
-        assert!(
-            kick.arms < 0.9,
-            "kick {index} cost his arms nothing: {kick:.2?}"
-        );
+    let stopped = || blocked.iter().filter(|kick| kick.into_arms > 60.0);
+    assert!(
+        stopped().count() >= 8,
+        "{} of 10 kicks came to his arms",
+        stopped().count()
+    );
+    for kick in stopped() {
+        assert!(kick.arms < 0.9, "it cost his arms nothing: {kick:.2?}");
     }
     let downs = |kicks: &[Done]| kicks.iter().filter(|kick| kick.down).count();
-    assert!(
-        2 * downs(&blocked) < downs(&clean),
-        "{} blocked kicks put him down, and {} clean ones",
+    assert_eq!(
         downs(&blocked),
+        0,
+        "blocked kicks put him down, and clean ones {} times",
         downs(&clean)
     );
     let felt = blocked.iter().filter(|kick| kick.felt > 60.0).count();

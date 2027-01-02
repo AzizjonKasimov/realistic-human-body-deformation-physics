@@ -960,6 +960,8 @@ mod tests {
     #[test]
     fn a_shoulders_bones_and_flesh_go_with_it() {
         let mut world = fighters_at(0.6);
+        // (Nobody goes out by one of them, and falls on his shoulder.)
+        world.materials.knockout_turn = f64::INFINITY;
         let cm = world.mm_per_px() * 0.1;
         let (mut slid, mut strayed) = ([f64::INFINITY, f64::NEG_INFINITY], 0.0f64);
         let mut strayed_bone = 0.0f64;

@@ -170,18 +170,18 @@ fn punch_cues(step: &Heard) -> Vec<Cue> {
 #[test]
 fn a_fighters_punch_sounds_as_hard_as_it_lands_on_what_it_struck() {
     // The left fighter steps in and throws a cross and a jab at the right
-    // one, which stands in its guard.
+    // one, which stands in its guard, and whom neither knocks out: at one who
+    // lies on the floor it would throw the jab once it has walked up to him.
     let script = [
         (70, 0, rp::Move::StepIn),
         (127, 0, rp::Move::Cross),
         (190, 0, rp::Move::Jab),
     ];
-    let (heard, landed, ..) = hear_fight(
-        rp::Materials::default(),
-        rp::SIDE_FIGHTER_SPACING,
-        280,
-        &script,
-    );
+    let nobody_out = rp::Materials {
+        knockout_turn: f64::INFINITY,
+        ..rp::Materials::default()
+    };
+    let (heard, landed, ..) = hear_fight(nobody_out, rp::SIDE_FIGHTER_SPACING, 280, &script);
     let mut punches = 0;
     for (step, punches_landed) in landed.iter().enumerate() {
         let mut expected: Vec<(CueKind, f32)> = punches_landed

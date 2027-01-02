@@ -2091,7 +2091,9 @@ mod tests {
                 speed,
                 weight,
                 at,
-            }] if (4.0..12.0).contains(&speed)
+                // (At 20 m/s the fastest punch measured on a person came, 45 miles an hour, a Guinness
+                // record of 2013; the strongest and quickest body's crosses land at 15 to 18.)
+            }] if (4.0..20.0).contains(&speed)
                 && (0.5..5.0).contains(&weight)
                 && (0.0..=1.0).contains(&at) => {}
             _ => panic!("a cross was reported as {landed:?}"),
