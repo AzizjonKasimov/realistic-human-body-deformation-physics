@@ -246,7 +246,7 @@ fn a_fallen_fighter_thuds_once_when_its_body_reaches_the_floor() {
         0.54,
         [(70, 0, rp::Move::Cross)],
     )];
-    for newton_seconds in [200, 220, 240, 260] {
+    for newton_seconds in [220, 240, 260, 280] {
         plays.push((
             format!("shoved over with {newton_seconds} N s"),
             rp::Materials::default(),
